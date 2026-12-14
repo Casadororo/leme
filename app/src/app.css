@@ -1,0 +1,73 @@
+/* O chat do leme: uma coluna, a mensagem embaixo. Claro e escuro pelo tema do sistema. */
+:root {
+  --bg: #fbfaf8;
+  --fg: #1f1e1c;
+  --dim: #77736c;
+  --line: #e4e1db;
+  --card: #ffffff;
+  --mine: #efece6;
+  --accent: #2f5fd0;
+  --warn: #a35c00;
+  --ok: #2b7a3d;
+  color-scheme: light dark;
+  font: 15px/1.55 system-ui, -apple-system, 'Segoe UI', Ubuntu, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1b1b1d;
+    --fg: #e8e6e3;
+    --dim: #9a968f;
+    --line: #34343a;
+    --card: #232327;
+    --mine: #2a2a30;
+    --accent: #8fb0ff;
+    --warn: #e0a85a;
+    --ok: #79c78b;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); }
+p { margin: 0; }
+button, textarea { font: inherit; color: inherit; }
+kbd { font: 12px ui-monospace, monospace; color: var(--dim); margin-left: 4px; }
+
+.app { display: flex; flex-direction: column; height: 100vh; }
+.top { display: flex; gap: 12px; align-items: baseline; padding: 10px 20px; border-bottom: 1px solid var(--line); }
+.front { color: var(--dim); }
+.link { margin-left: auto; font-size: 13px; color: var(--dim); }
+.link.ligado { color: var(--ok); }
+
+.talk { flex: 1; overflow-y: auto; }
+.column { max-width: 860px; margin: 0 auto; padding: 20px; display: flex; flex-direction: column; gap: 6px; }
+/* Lista longa: o navegador só desenha o que está à vista. */
+.column > * { content-visibility: auto; contain-intrinsic-size: auto 24px; }
+
+.mine { align-self: flex-end; max-width: 80%; background: var(--mine); padding: 8px 12px; border-radius: 12px; white-space: pre-wrap; margin-top: 14px; }
+.route, .done, .live, .note.dim, .event { color: var(--dim); font-size: 13px; }
+.text { white-space: pre-wrap; }
+.done summary { cursor: pointer; list-style: none; }
+.done summary::before { content: '▸ '; }
+.done details[open] summary::before { content: '▾ '; }
+.done ol { margin: 4px 0 0; padding-left: 28px; }
+.note { white-space: pre-wrap; }
+.note.warn, .warn { color: var(--warn); }
+.event::before { content: '● '; color: var(--accent); }
+.live { font-style: italic; }
+
+.card { border: 1px solid var(--line); border-left: 3px solid var(--accent); background: var(--card); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+.card.feita { border-left-color: var(--ok); }
+.card.falhou { border-left-color: var(--warn); }
+.card.recusada, .card.expirada { border-left-color: var(--line); opacity: 0.75; }
+.card .to, .card .why { color: var(--dim); font-size: 13px; }
+.card blockquote { margin: 0; padding: 6px 10px; border-left: 2px solid var(--line); white-space: pre-wrap; }
+.card textarea { width: 100%; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); resize: vertical; }
+.card footer { display: flex; gap: 8px; align-items: center; font-size: 14px; }
+
+button { border: 1px solid var(--line); background: var(--card); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+button.primary kbd { color: inherit; opacity: 0.8; }
+button:disabled { opacity: 0.5; cursor: default; }
+
+.composer { display: flex; gap: 8px; align-items: flex-end; max-width: 860px; width: 100%; margin: 0 auto; padding: 12px 20px 16px; }
+.composer textarea { flex: 1; resize: none; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); outline: none; }
+.composer textarea:focus { border-color: var(--accent); }

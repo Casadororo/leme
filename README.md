@@ -188,6 +188,13 @@ leme serve --demo /tmp/leme-demo        # o mesmo, com dados e um claude sintét
 Electron com a interface em React + TypeScript + Vite, e o núcleo como processo filho (`leme serve`).
 Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo roda sem janela.
 
+![O app com o núcleo do demo: a pergunta, a rota antes da resposta, os passos do turno abertos, a linha de um merge, o pedido de resposta no fio, o aviso de turno contaminado e o cartão de envio com Enviar, Recusar e Editar](docs/app.png)
+
+- O mesmo chat da TUI: a rota antes da resposta, os passos de cada turno dobrados numa linha que abre
+  com um clique, os cartões de proposta com os botões (e as teclas da TUI: Enter na caixa vazia
+  envia, `x` recusa, `e` edita) e os eventos como linhas com a frente.
+- Enter envia, Shift+Enter quebra a linha, Esc para o turno em andamento.
+
 ```sh
 npm --prefix app ci --ignore-scripts        # o Electron baixa o binário dele na primeira execução
 npm --prefix app run dev                    # compila o núcleo, sobe o Vite e o Electron headless (CDP na 9222)
