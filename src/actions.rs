@@ -1,0 +1,351 @@
+//! Propostas e o que o núcleo garante nelas (`.claude/rules/seguranca.md`): nada fora de um pedido,
+//! turno contaminado, cartão + Enter para o que atinge outras pessoas, pré-condições conferidas de
+//! novo na hora de executar e o log de ações só de acréscimo.
+
+use crate::config::Config;
+use crate::{Res, db, time};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
+use std::hash::{Hash, Hasher};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
+
+/// Um turno aberto há mais que isso é de uma REPL que caiu: não vale como pedido.
+const TURN_MAX_MS: i64 = 15 * 60_000;
+
+/// T0 (descobrir: memória, ler Slack) roda direto e não vira proposta.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub enum Tier {
+    T1,
+    T2,
+    T3,
+}
+
+/// O nível de cada tipo de proposta; um tipo desconhecido vale o mais alto.
+pub fn tier(kind: &str) -> Tier {
+    match kind {
+        "envio" => Tier::T2,
+        _ => Tier::T3,
+    }
+}
+
+/// Precisa do Enter do operador? T2 e acima sempre; T1 também se o turno trouxe texto de terceiros.
+pub fn needs_enter(t: Tier, contaminated: bool) -> bool {
+    t >= Tier::T2 || (contaminated && t >= Tier::T1)
+}
+
+fn turn_path(cfg: &Config) -> PathBuf {
+    cfg.data_dir.join("run").join("turno.json")
+}
+
+/// A REPL abre o turno antes de mandar a mensagem do operador ao cérebro.
+pub fn open_turn(cfg: &Config, ws: &str) -> Res<()> {
+    std::fs::create_dir_all(cfg.data_dir.join("run"))?;
+    let t = json!({"ws": ws, "at": time::now_ms(), "contaminado": false});
+    std::fs::write(turn_path(cfg), t.to_string())?;
+    Ok(())
+}
+
+/// O turno aberto e recente, se houver.
+pub fn turn(cfg: &Config) -> Option<Value> {
+    let t: Value = serde_json::from_str(&std::fs::read_to_string(turn_path(cfg)).ok()?).ok()?;
+    let at = t["at"].as_i64()?;
+    (time::now_ms() - at < TURN_MAX_MS).then_some(t)
+}
+
+/// Nada fora de um pedido: o turno aberto pelo operador, ou a recusa.
+pub fn require_turn(cfg: &Config) -> Res<Value> {
+    turn(cfg).ok_or_else(|| "nada fora de um pedido: não há turno aberto pelo operador".into())
+}
+
+/// Fecha o turno e devolve como ele terminou (com `contaminado`).
+pub fn close_turn(cfg: &Config) -> Option<Value> {
+    let t = turn(cfg);
+    let _ = std::fs::remove_file(turn_path(cfg));
+    t
+}
+
+/// Entrou texto de terceiros no turno.
+pub fn contaminate(cfg: &Config) -> Res<()> {
+    if let Some(mut t) = turn(cfg) {
+        t["contaminado"] = true.into();
+        std::fs::write(turn_path(cfg), t.to_string())?;
+    }
+    Ok(())
+}
+
+/// `log/acoes.jsonl`: o que foi proposto, decidido e feito; só acréscimo, 0600.
+fn log_action(cfg: &Config, v: Value) -> Res<()> {
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(cfg.data_dir.join("log").join("acoes.jsonl"))?;
+    writeln!(f, "{v}")?;
+    f.sync_all()?;
+    Ok(())
+}
+
+pub fn hash(args: &Value) -> String {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    args.to_string().hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+#[derive(Debug, Clone)]
+pub struct Proposal {
+    pub id: i64,
+    pub kind: String,
+    pub args: Value,
+    pub args_hash: String,
+    pub rationale: String,
+    pub contaminated: bool,
+    pub status: String,
+}
+
+/// Grava uma proposta pendente. Recusa se não há turno aberto pelo operador.
+pub fn propose(
+    c: &Connection,
+    cfg: &Config,
+    kind: &str,
+    args: &Value,
+    rationale: &str,
+) -> Res<i64> {
+    let t = require_turn(cfg)?;
+    let contaminated = t["contaminado"] == true;
+    let ws = t["ws"].as_str().unwrap_or_default();
+    let pre = json!({"contaminado": contaminated, "turno": t["at"]});
+    let tx = c.unchecked_transaction()?;
+    let id = db::next_id(&tx, "proposal")?;
+    tx.execute(
+        "INSERT INTO proposal(id, ws, kind, args, args_hash, rationale, preconditions) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        params![id, ws, kind, args.to_string(), hash(args), rationale, pre.to_string()],
+    )?;
+    tx.commit()?;
+    log_action(
+        cfg,
+        json!({"t": "proposta", "id": id, "at": time::now_ms(), "ws": ws, "kind": kind,
+        "args": args, "motivo": rationale, "contaminado": contaminated}),
+    )?;
+    Ok(id)
+}
+
+pub fn get(c: &Connection, id: i64) -> Res<Proposal> {
+    c.query_row(
+        "SELECT id, kind, args, args_hash, coalesce(rationale, ''), coalesce(preconditions, '{}'), status
+         FROM proposal WHERE id = ?1",
+        [id],
+        |r| {
+            let pre: Value = serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default();
+            Ok(Proposal {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                args: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
+                args_hash: r.get(3)?,
+                rationale: r.get(4)?,
+                contaminated: pre["contaminado"] == true,
+                status: r.get(6)?,
+            })
+        },
+    )
+    .optional()?
+    .ok_or_else(|| format!("não há a proposta {id}").into())
+}
+
+/// As propostas pendentes com id maior que `after`.
+pub fn pending_after(c: &Connection, after: i64) -> Res<Vec<i64>> {
+    let ids = c
+        .prepare("SELECT id FROM proposal WHERE status = 'pendente' AND id > ?1 ORDER BY id")?
+        .query_map([after], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(ids)
+}
+
+pub fn last_id(c: &Connection) -> Res<i64> {
+    Ok(
+        c.query_row("SELECT coalesce(max(id), 0) FROM proposal", [], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
+/// `aprovada`, `recusada` ou `expirada`; só de uma pendente.
+pub fn decide(c: &Connection, cfg: &Config, id: i64, status: &str) -> Res<()> {
+    let n = c.execute(
+        "UPDATE proposal SET status = ?2, decided_at = ?3 WHERE id = ?1 AND status = 'pendente'",
+        params![id, status, time::now_ms()],
+    )?;
+    if n == 0 {
+        return Err(format!("a proposta {id} não está pendente").into());
+    }
+    log_action(
+        cfg,
+        json!({"t": "decisao", "id": id, "at": time::now_ms(), "status": status}),
+    )
+}
+
+/// O operador editou o texto: a proposta continua pendente e pede o Enter de novo.
+pub fn edit_text(c: &Connection, cfg: &Config, id: i64, text: &str) -> Res<()> {
+    let mut p = get(c, id)?;
+    p.args["texto"] = text.into();
+    c.execute(
+        "UPDATE proposal SET args = ?2, args_hash = ?3 WHERE id = ?1 AND status = 'pendente'",
+        params![id, p.args.to_string(), hash(&p.args)],
+    )?;
+    log_action(
+        cfg,
+        json!({"t": "edicao", "id": id, "at": time::now_ms(), "args": p.args}),
+    )
+}
+
+/// Executa uma aprovada: confere de novo as pré-condições (aprovada e com os argumentos que o
+/// operador viu) e grava `feita` ou `falhou` com o resultado.
+pub fn execute(
+    c: &Connection,
+    cfg: &Config,
+    id: i64,
+    run: impl FnOnce(&Proposal) -> Res<String>,
+) -> Res<String> {
+    let p = get(c, id)?;
+    if p.status != "aprovada" {
+        return Err(format!("a proposta {id} está {}, não aprovada", p.status).into());
+    }
+    if hash(&p.args) != p.args_hash {
+        return Err(format!("os argumentos da proposta {id} mudaram depois da aprovação").into());
+    }
+    let (status, result) = match run(&p) {
+        Ok(r) => ("feita", r),
+        Err(e) => ("falhou", e.to_string()),
+    };
+    c.execute(
+        "UPDATE proposal SET status = ?2, result = ?3 WHERE id = ?1",
+        params![id, status, result],
+    )?;
+    log_action(
+        cfg,
+        json!({"t": "resultado", "id": id, "at": time::now_ms(), "status": status, "resultado": result}),
+    )?;
+    if status == "feita" {
+        Ok(result)
+    } else {
+        Err(result.into())
+    }
+}
+
+/// O cartão da proposta, como a REPL mostra.
+pub fn card_lines(p: &Proposal) -> Vec<String> {
+    let t = tier(&p.kind);
+    let what = match p.kind.as_str() {
+        "envio" => "envio no Slack",
+        k => k,
+    };
+    let mut out = vec![format!("proposta {} · {what} · {t:?}", p.id)];
+    let canal = p.args["canal"].as_str().unwrap_or("?");
+    match p.args["fio"].as_str().filter(|f| !f.is_empty()) {
+        Some(fio) => out.push(format!("  para: {canal} · no fio {fio}")),
+        None => out.push(format!("  para: {canal}")),
+    }
+    for l in p.args["texto"].as_str().unwrap_or_default().lines() {
+        out.push(format!("  │ {l}"));
+    }
+    if !p.rationale.is_empty() {
+        out.push(format!("  por quê: {}", p.rationale));
+    }
+    if p.contaminated {
+        out.push("  ⚠ turno contaminado: entrou texto de terceiros neste turno".into());
+    }
+    out.push(if needs_enter(t, p.contaminated) {
+        "Enter envia · x recusa · e edita".into()
+    } else {
+        "roda direto".into()
+    });
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fronts::tests::config;
+
+    #[test]
+    fn proposals_need_a_turn_and_keep_what_was_approved() {
+        let cfg = config("actions");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        let args = json!({"canal": "C1", "texto": "bom dia"});
+        let err = propose(&c, &cfg, "envio", &args, "x")
+            .unwrap_err()
+            .to_string();
+        assert!(err.starts_with("nada fora de um pedido"), "{err}");
+
+        open_turn(&cfg, "pedidos").unwrap();
+        contaminate(&cfg).unwrap();
+        let id = propose(&c, &cfg, "envio", &args, "avisar o time").unwrap();
+        assert_eq!(close_turn(&cfg).unwrap()["contaminado"], true);
+        assert!(turn(&cfg).is_none());
+        let p = get(&c, id).unwrap();
+        assert!(p.contaminated && p.status == "pendente");
+        let card = card_lines(&p);
+        assert_eq!(card[0], "proposta 1 · envio no Slack · T2");
+        assert!(card.contains(&"  │ bom dia".to_string()));
+        assert!(card.iter().any(|l| l.contains("turno contaminado")));
+        assert_eq!(card.last().unwrap(), "Enter envia · x recusa · e edita");
+
+        // Editou: pede de novo; aprovada, executa com o texto editado.
+        edit_text(&c, &cfg, id, "bom dia, time").unwrap();
+        decide(&c, &cfg, id, "aprovada").unwrap();
+        let sent = execute(&c, &cfg, id, |p| {
+            Ok(p.args["texto"].as_str().unwrap().to_string())
+        })
+        .unwrap();
+        assert_eq!(sent, "bom dia, time");
+        assert!(
+            execute(&c, &cfg, id, |_| Ok(String::new())).is_err(),
+            "feita não roda de novo"
+        );
+
+        // Argumentos trocados depois da aprovação não rodam.
+        open_turn(&cfg, "pedidos").unwrap();
+        let id = propose(&c, &cfg, "envio", &args, "").unwrap();
+        decide(&c, &cfg, id, "aprovada").unwrap();
+        c.execute(
+            "UPDATE proposal SET args = '{\"canal\":\"C9\",\"texto\":\"outro\"}' WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+        let err = execute(&c, &cfg, id, |_| Ok(String::new()))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("mudaram"), "{err}");
+
+        assert!(
+            needs_enter(Tier::T1, true)
+                && !needs_enter(Tier::T1, false)
+                && needs_enter(Tier::T2, false)
+        );
+        assert_eq!(tier("desconhecida"), Tier::T3);
+        let log = std::fs::read_to_string(cfg.data_dir.join("log/acoes.jsonl")).unwrap();
+        let kinds: Vec<String> = log
+            .lines()
+            .map(|l| {
+                serde_json::from_str::<Value>(l).unwrap()["t"]
+                    .as_str()
+                    .unwrap()
+                    .into()
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "proposta",
+                "edicao",
+                "decisao",
+                "resultado",
+                "proposta",
+                "decisao"
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+}
