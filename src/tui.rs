@@ -8,7 +8,7 @@
 //! - Ctrl+C (ou Esc com a linha vazia) interrompe o turno; parado, Ctrl+C pede confirmação para
 //!   sair, e Ctrl+D sai com a linha vazia; Esc cancela.
 
-use crate::chat::{self, Kind, Out};
+use crate::chat::{self, In, Level, Out};
 use crate::config::Config;
 use crate::field::Field;
 use crate::{Res, redact};
@@ -34,6 +34,19 @@ use unicode_width::UnicodeWidthStr;
 const INPUT_ROWS: usize = 6;
 const HISTORY_MAX: usize = 500;
 const HISTORY_FILE: &str = "historico-chat.jsonl";
+
+/// O tipo de uma linha da conversa, para escolher o estilo.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    Text,
+    /// Rota, passos, avisos do núcleo.
+    Dim,
+    Warn,
+    /// O cartão de uma proposta.
+    Card,
+    /// A mensagem do operador, como ele a mandou.
+    Mine,
+}
 
 /// O que uma tecla pede para fora da tela.
 #[derive(Debug, PartialEq)]
@@ -144,22 +157,71 @@ impl App {
         }
     }
 
+    /// O que o núcleo manda vira linhas; a linha dos passos some com a próxima.
     pub fn out(&mut self, o: Out) {
-        match o {
-            Out::Line(kind, text) => {
-                self.live = None;
-                self.lines.push((kind, text));
+        let lines: Vec<(Kind, String)> = match o {
+            Out::Steps { line, .. } => {
+                self.live = Some(line);
+                return;
             }
-            Out::Live(text) => self.live = Some(text),
-            Out::Front(front) => self.front = front,
-            Out::Busy(busy) => {
+            Out::Front { ws } => {
+                self.front = ws;
+                return;
+            }
+            Out::Busy { busy } => {
                 self.busy = busy;
                 if !busy {
                     self.live = None;
                 }
+                return;
             }
-            Out::Quit => {}
-        }
+            Out::Quit => return,
+            Out::Mine { text } => {
+                self.top = None;
+                vec![(Kind::Mine, text)]
+            }
+            Out::Route { line, .. } | Out::Event { line, .. } => vec![(Kind::Dim, line)],
+            Out::Text { text } => vec![(Kind::Text, text)],
+            Out::Done {
+                line,
+                interrupted,
+                contaminated,
+                error,
+                ..
+            } => {
+                let mut v = vec![(Kind::Dim, line)];
+                if interrupted {
+                    v.push((Kind::Dim, "(interrompido)".into()));
+                }
+                if contaminated {
+                    v.push((
+                        Kind::Warn,
+                        "⚠ turno contaminado: entrou texto de terceiros".into(),
+                    ));
+                }
+                v.extend(error.map(|e| (Kind::Warn, format!("erro: {e}"))));
+                v
+            }
+            Out::Proposal { lines, .. } => lines.into_iter().map(|l| (Kind::Card, l)).collect(),
+            Out::Decided { status, line, .. } => {
+                let kind = match status.as_str() {
+                    "feita" => Kind::Text,
+                    "falhou" => Kind::Warn,
+                    _ => Kind::Dim,
+                };
+                vec![(kind, line)]
+            }
+            Out::Note { level, text } => {
+                let kind = match level {
+                    Level::Text => Kind::Text,
+                    Level::Dim => Kind::Dim,
+                    Level::Warn => Kind::Warn,
+                };
+                vec![(kind, text)]
+            }
+        };
+        self.live = None;
+        self.lines.extend(lines);
     }
 
     fn submit(&mut self) -> Act {
@@ -179,11 +241,12 @@ impl App {
         if self.history.last() != Some(&text) {
             self.history.push(text.clone());
         }
-        self.lines.push((Kind::Mine, text.clone()));
         self.top = None;
+        // A mensagem volta do núcleo (`Out::Mine`); só o que fica na tela se mostra daqui.
         match text.trim() {
             "/parar" if self.busy => Act::Interrupt,
             "/parar" => {
+                self.lines.push((Kind::Mine, text.clone()));
                 self.lines.push((Kind::Dim, "nenhum turno rodando".into()));
                 Act::Nothing
             }
@@ -515,7 +578,7 @@ fn save_history(cfg: &Config, text: &str) {
 pub fn run(cfg: &Config) -> Res<()> {
     cfg.ensure_data_dir()?;
     let history = load_history(cfg);
-    let (line_tx, line_rx) = channel::<String>();
+    let (line_tx, line_rx) = channel::<In>();
     let (out_tx, out_rx) = channel::<Out>();
     let quit = AtomicBool::new(false);
     let quit = &quit;
@@ -533,12 +596,7 @@ pub fn run(cfg: &Config) -> Res<()> {
     })
 }
 
-fn screen(
-    cfg: &Config,
-    history: Vec<String>,
-    lines: Sender<String>,
-    outs: Receiver<Out>,
-) -> Res<()> {
+fn screen(cfg: &Config, history: Vec<String>, lines: Sender<In>, outs: Receiver<Out>) -> Res<()> {
     let mut terminal = ratatui::init();
     let kitty = supports_keyboard_enhancement().unwrap_or(false);
     let mut stdout = std::io::stdout();
@@ -576,11 +634,12 @@ fn screen(
                         if !text.is_empty() {
                             save_history(cfg, &text);
                         }
-                        if lines.send(text).is_err() {
+                        if lines.send(In::Line { text }).is_err() {
                             return Ok(());
                         }
                     }
                     Act::Interrupt => {
+                        // Direto no `STOP`: o núcleo está preso no turno e não lê o canal.
                         chat::STOP.store(true, Ordering::SeqCst);
                         app.lines.push((Kind::Dim, "(interrompendo…)".into()));
                     }
@@ -636,6 +695,10 @@ mod tests {
             Act::Send("um\ndois\ntrês\nquatro".into())
         );
         assert_eq!(app.field.text, "");
+        assert!(app.lines.is_empty(), "o eco vem do núcleo");
+        app.out(Out::Mine {
+            text: "um\ndois".into(),
+        });
         assert_eq!(app.lines.last().unwrap().0, Kind::Mine);
         // A linha vazia vai vazia (decide o cartão); só espaços não vai; com turno rodando, nada.
         assert_eq!(press(&mut app, KeyCode::Enter), Act::Send(String::new()));
@@ -755,11 +818,20 @@ mod tests {
         let mut app = App::new(vec![]);
         app.view = (40, 10);
         for i in 0..50 {
-            app.out(Out::Line(Kind::Text, format!("linha {i}")));
+            app.out(Out::Text {
+                text: format!("linha {i}"),
+            });
         }
         press(&mut app, KeyCode::PageUp);
         assert_eq!(app.top, Some(32));
-        app.out(Out::Line(Kind::Text, "chegou".into()));
+        app.out(Out::Event {
+            id: 1,
+            at: 0,
+            ws: Some("pedidos".into()),
+            kind: "merge".into(),
+            reference: "acme/loja#31".into(),
+            line: "14:02 · pedidos · merge acme/loja#31".into(),
+        });
         assert_eq!(app.top, Some(32), "rolada, a tela não anda com o que chega");
         press(&mut app, KeyCode::PageDown);
         press(&mut app, KeyCode::PageDown);
@@ -793,43 +865,60 @@ mod tests {
     /// Uma conversa com o cartão, como o núcleo a manda.
     fn scene() -> App {
         let mut app = App::new(vec![]);
-        app.out(Out::Front("pedidos".into()));
-        app.lines.push((
-            Kind::Mine,
-            "responde no fio do time que a duplicação voltou por outro motivo".into(),
-        ));
+        let tools: Vec<String> = ["ler_slack", "entity", "propor_envio"]
+            .map(String::from)
+            .into();
+        let card = [
+            "proposta 1 · envio no Slack · T2",
+            "  para: C0LOJA42 · no fio 1765800000.000100",
+            "  │ A duplicação voltou pela importação em lote, não pelo webhook.",
+            "  │ Correção no PR acme/loja#31; aviso aqui quando entrar.",
+            "  por quê: o time perguntou no fio se era o mesmo erro",
+            "  ⚠ turno contaminado: entrou texto de terceiros neste turno",
+            "Enter envia · x recusa · e edita",
+        ];
         for o in [
-            (Kind::Dim, "→ pedidos · continua"),
-            (
-                Kind::Text,
-                "Li o fio: perguntaram se era o mesmo erro da semana passada. Propus a resposta abaixo; nada sai sem o seu Enter.",
-            ),
-            (
-                Kind::Dim,
-                "ler_slack 1 · entity 1 · propor_envio 1 · 11,2 s · US$ 0,042",
-            ),
-            (Kind::Warn, "⚠ turno contaminado: entrou texto de terceiros"),
-            (Kind::Card, "proposta 1 · envio no Slack · T2"),
-            (Kind::Card, "  para: C0LOJA42 · no fio 1765800000.000100"),
-            (
-                Kind::Card,
-                "  │ A duplicação voltou pela importação em lote, não pelo webhook.",
-            ),
-            (
-                Kind::Card,
-                "  │ Correção no PR acme/loja#31; aviso aqui quando entrar.",
-            ),
-            (
-                Kind::Card,
-                "  por quê: o time perguntou no fio se era o mesmo erro",
-            ),
-            (
-                Kind::Card,
-                "  ⚠ turno contaminado: entrou texto de terceiros neste turno",
-            ),
-            (Kind::Card, "Enter envia · x recusa · e edita"),
+            Out::Mine {
+                text: "responde no fio do time que a duplicação voltou por outro motivo".into(),
+            },
+            Out::Route {
+                ws: "pedidos".into(),
+                why: "continua".into(),
+                line: "→ pedidos · continua".into(),
+            },
+            Out::Front {
+                ws: "pedidos".into(),
+            },
+            Out::Steps {
+                tools: tools.clone(),
+                line: "ler_slack 1 · entity 1 · propor_envio 1".into(),
+            },
+            Out::Text {
+                text: "Li o fio: perguntaram se era o mesmo erro da semana passada. Propus a resposta abaixo; nada sai sem o seu Enter.".into(),
+            },
+            Out::Done {
+                tools,
+                line: "ler_slack 1 · entity 1 · propor_envio 1 · 11,2 s · US$ 0,042".into(),
+                secs: 11.2,
+                cost: 0.042,
+                interrupted: false,
+                contaminated: true,
+                error: None,
+            },
+            Out::Proposal {
+                id: 1,
+                kind: "envio".into(),
+                title: "envio no Slack".into(),
+                tier: "T2".into(),
+                to: "C0LOJA42 · no fio 1765800000.000100".into(),
+                text: card[2..4].join("\n"),
+                rationale: "o time perguntou no fio se era o mesmo erro".into(),
+                contaminated: true,
+                needs_enter: true,
+                lines: card.map(String::from).into(),
+            },
         ] {
-            app.out(Out::Line(o.0, o.1.into()));
+            app.out(o);
         }
         app
     }
