@@ -1,0 +1,953 @@
+//! `leme chat`: a conversa no terminal, em ratatui, feita para caber num celular por ssh, mosh ou
+//! tmux. O núcleo (`chat.rs`) roda numa thread e manda o que mostrar pelo canal; aqui ficam a tela e
+//! as teclas, que seguem o prompt do Claude Code e o que o deck já resolveu:
+//!
+//! - edição como no Claude Code (`field.rs`, do deck); Shift+Enter (onde o terminal tem o protocolo
+//!   de teclado do kitty), Alt+Enter ou `\` + Enter quebram a linha; o que se cola não envia;
+//! - ↑ ↓ no histórico, Ctrl+R busca nele; PageUp e PageDown rolam a conversa;
+//! - Ctrl+C (ou Esc com a linha vazia) interrompe o turno; parado, Ctrl+C pede confirmação para
+//!   sair, e Ctrl+D sai com a linha vazia; Esc cancela.
+
+use crate::chat::{self, Kind, Out};
+use crate::config::Config;
+use crate::field::Field;
+use crate::{Res, redact};
+use ratatui::Frame;
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
+};
+use ratatui::crossterm::{execute, terminal::supports_keyboard_enhancement};
+use ratatui::layout::{Position, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
+use unicode_width::UnicodeWidthStr;
+
+/// Quantas linhas da mensagem sendo escrita aparecem de uma vez.
+const INPUT_ROWS: usize = 6;
+const HISTORY_MAX: usize = 500;
+const HISTORY_FILE: &str = "historico-chat.jsonl";
+
+/// O que uma tecla pede para fora da tela.
+#[derive(Debug, PartialEq)]
+pub enum Act {
+    Nothing,
+    /// Uma linha para o núcleo; vazia, decide o cartão que estiver esperando.
+    Send(String),
+    Interrupt,
+    Quit,
+}
+
+pub struct App {
+    pub field: Field,
+    pub lines: Vec<(Kind, String)>,
+    /// Os passos de ferramenta do turno em andamento.
+    pub live: Option<String>,
+    pub front: String,
+    pub busy: bool,
+    /// `None` segue o fim da conversa; `Some(n)`, rolada, a primeira linha de tela mostrada.
+    pub top: Option<usize>,
+    pub history: Vec<String>,
+    browsing: Option<usize>,
+    draft: String,
+    /// Ctrl+R: o que se busca e quantas ocorrências mais novas pular.
+    pub search: Option<(String, usize)>,
+    pub confirm_quit: bool,
+    /// Largura e altura da área da conversa no último desenho.
+    pub view: (u16, u16),
+}
+
+impl App {
+    pub fn new(history: Vec<String>) -> App {
+        App {
+            field: Field::default(),
+            lines: Vec::new(),
+            live: None,
+            front: "geral".into(),
+            busy: false,
+            top: None,
+            history,
+            browsing: None,
+            draft: String::new(),
+            search: None,
+            confirm_quit: false,
+            view: (80, 20),
+        }
+    }
+
+    pub fn key(&mut self, k: KeyEvent) -> Act {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
+        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
+        if self.search.is_some() {
+            self.search_key(k, ctrl);
+            return Act::Nothing;
+        }
+        let quitting = std::mem::take(&mut self.confirm_quit);
+        match k.code {
+            KeyCode::Char('c') if ctrl => {
+                if self.busy {
+                    return Act::Interrupt;
+                }
+                if quitting {
+                    return Act::Quit;
+                }
+                self.confirm_quit = true;
+            }
+            KeyCode::Char('d') if ctrl && self.field.text.is_empty() => return Act::Quit,
+            KeyCode::Esc if quitting => {}
+            KeyCode::Esc if self.busy && self.field.text.is_empty() => return Act::Interrupt,
+            KeyCode::Esc => {
+                self.field = Field::default();
+                self.browsing = None;
+            }
+            KeyCode::Char('r') if ctrl && !self.history.is_empty() => {
+                self.search = Some((String::new(), 0));
+            }
+            KeyCode::Enter if shift || alt => self.field.insert('\n'),
+            KeyCode::Enter if self.field.text[..self.field.cursor].ends_with('\\') => {
+                // `\` + Enter quebra a linha, como no Claude Code: o `\` vira a quebra.
+                let at = self.field.cursor - 1;
+                self.field.text.replace_range(at..at + 1, "\n");
+            }
+            KeyCode::Enter => return self.submit(),
+            KeyCode::Up if !self.field.text[..self.field.cursor].contains('\n') => {
+                self.history_step(true)
+            }
+            KeyCode::Down if !self.field.text[self.field.cursor..].contains('\n') => {
+                self.history_step(false)
+            }
+            KeyCode::PageUp => self.scroll(true),
+            KeyCode::PageDown => self.scroll(false),
+            _ => {
+                self.field.key(k, true);
+            }
+        }
+        Act::Nothing
+    }
+
+    /// O que se cola entra inteiro, com as quebras, e não envia.
+    pub fn paste(&mut self, text: &str) {
+        let text = text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\t', "  ");
+        for c in text.chars().filter(|c| !c.is_control() || *c == '\n') {
+            self.field.insert(c);
+        }
+    }
+
+    pub fn out(&mut self, o: Out) {
+        match o {
+            Out::Line(kind, text) => {
+                self.live = None;
+                self.lines.push((kind, text));
+            }
+            Out::Live(text) => self.live = Some(text),
+            Out::Front(front) => self.front = front,
+            Out::Busy(busy) => {
+                self.busy = busy;
+                if !busy {
+                    self.live = None;
+                }
+            }
+            Out::Quit => {}
+        }
+    }
+
+    fn submit(&mut self) -> Act {
+        let text = std::mem::take(&mut self.field).text;
+        self.browsing = None;
+        if text.is_empty() {
+            // Enter na linha vazia decide o cartão que estiver esperando; com um turno rodando, nada.
+            return if self.busy {
+                Act::Nothing
+            } else {
+                Act::Send(text)
+            };
+        }
+        if text.trim().is_empty() {
+            return Act::Nothing;
+        }
+        if self.history.last() != Some(&text) {
+            self.history.push(text.clone());
+        }
+        self.lines.push((Kind::Mine, text.clone()));
+        self.top = None;
+        match text.trim() {
+            "/parar" if self.busy => Act::Interrupt,
+            "/parar" => {
+                self.lines.push((Kind::Dim, "nenhum turno rodando".into()));
+                Act::Nothing
+            }
+            "/sair" => Act::Quit,
+            _ => Act::Send(text),
+        }
+    }
+
+    fn history_step(&mut self, up: bool) {
+        if self.history.is_empty() {
+            return;
+        }
+        let at = match (self.browsing, up) {
+            (None, true) => {
+                self.draft = self.field.text.clone();
+                self.history.len() - 1
+            }
+            (None, false) => return,
+            (Some(i), true) => i.saturating_sub(1),
+            (Some(i), false) if i + 1 < self.history.len() => i + 1,
+            (Some(_), false) => {
+                self.browsing = None;
+                self.field = Field::new(&std::mem::take(&mut self.draft));
+                return;
+            }
+        };
+        self.browsing = Some(at);
+        self.field = Field::new(&self.history[at]);
+    }
+
+    /// A ocorrência da busca: a mais nova que contém o que se busca, pulando `skip`.
+    pub fn found(&self) -> Option<&String> {
+        let (query, skip) = self.search.as_ref()?;
+        self.history
+            .iter()
+            .rev()
+            .filter(|h| h.contains(query.as_str()))
+            .nth(*skip)
+    }
+
+    fn search_key(&mut self, k: KeyEvent, ctrl: bool) {
+        let Some((query, skip)) = self.search.as_mut() else {
+            return;
+        };
+        match k.code {
+            KeyCode::Char('r') if ctrl => {
+                *skip += 1;
+                if self.found().is_none() {
+                    self.search.as_mut().expect("em busca").1 -= 1;
+                }
+            }
+            KeyCode::Esc => self.search = None,
+            KeyCode::Char('c' | 'g') if ctrl => self.search = None,
+            KeyCode::Enter | KeyCode::Tab => {
+                if let Some(text) = self.found().cloned() {
+                    self.field = Field::new(&text);
+                }
+                self.search = None;
+            }
+            KeyCode::Backspace => {
+                query.pop();
+                *skip = 0;
+            }
+            KeyCode::Char(c) if !ctrl => {
+                query.push(c);
+                *skip = 0;
+            }
+            _ => {}
+        }
+    }
+
+    fn scroll(&mut self, up: bool) {
+        let (width, height) = (self.view.0 as usize, self.view.1 as usize);
+        let max_top = self.rows(width).len().saturating_sub(height);
+        let page = height.saturating_sub(2).max(1);
+        let top = self.top.unwrap_or(max_top);
+        let next = if up {
+            top.saturating_sub(page)
+        } else {
+            top + page
+        };
+        self.top = (next < max_top).then_some(next);
+    }
+
+    /// A conversa em linhas de tela de `width` colunas.
+    pub fn rows(&self, width: usize) -> Vec<Line<'static>> {
+        let mut rows = Vec::new();
+        for (n, (kind, text)) in self.lines.iter().enumerate() {
+            if *kind == Kind::Mine && n > 0 {
+                rows.push(Line::raw(""));
+            }
+            let style = look(*kind, text);
+            let (first, rest) = if *kind == Kind::Mine {
+                ("› ", "  ")
+            } else {
+                ("", "")
+            };
+            for (i, line) in text.split('\n').enumerate() {
+                let lead = if i == 0 { first } else { rest };
+                // O recuo da linha (o «  │ » do texto do cartão) se repete na continuação.
+                let mut hang = line.len() - line.trim_start_matches([' ', '│']).len();
+                if line[..hang].width() * 2 > width {
+                    hang = 0;
+                }
+                let (indent, body) = line.split_at(hang);
+                let room = width.saturating_sub(lead.width() + indent.width());
+                for (j, (from, to)) in wrap(body, room).into_iter().enumerate() {
+                    let lead = if j == 0 { lead } else { rest };
+                    rows.push(Line::from(vec![
+                        Span::styled(format!("{lead}{indent}"), style),
+                        Span::styled(body[from..to].to_string(), style),
+                    ]));
+                }
+            }
+        }
+        if let Some(live) = &self.live {
+            for (from, to) in wrap(live, width) {
+                rows.push(Line::styled(
+                    live[from..to].to_string(),
+                    Style::new().fg(Color::DarkGray),
+                ));
+            }
+        }
+        rows
+    }
+
+    /// A linha entre a conversa e a mensagem: a frente e o que as teclas fazem agora.
+    fn status(&self) -> String {
+        if self.confirm_quit {
+            return "Ctrl+C de novo sai · Esc continua".into();
+        }
+        if let Some((query, _)) = &self.search {
+            return format!("busca: {query} · Ctrl+R mais antiga · Enter usa · Esc cancela");
+        }
+        let mut parts = vec![self.front.clone()];
+        if self.busy {
+            parts.push("pensando… · Ctrl+C para".into());
+        } else {
+            parts.push("/ajuda".into());
+        }
+        if self.top.is_some() {
+            parts.push("rolada · PgDn volta".into());
+        }
+        parts.join(" · ")
+    }
+
+    /// A mensagem sendo escrita em linhas de tela, e onde fica o cursor (linha, coluna).
+    fn input_rows(&self, width: usize) -> (Vec<Line<'static>>, (usize, usize)) {
+        let lead_style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+        let cursor_style = Style::new().add_modifier(Modifier::REVERSED);
+        if let Some(found) = self.found().or(self.search.as_ref().map(|_| &self.draft)) {
+            let text = found.split('\n').next().unwrap_or_default().to_string();
+            let line = Line::from(vec![Span::styled("↺ ", lead_style), Span::raw(text)]);
+            return (vec![line], (0, 2));
+        }
+        let room = width.saturating_sub(2);
+        let (mut rows, mut cursor, mut at) = (Vec::new(), (0, 2), 0);
+        let field = &self.field;
+        for line in field.text.split('\n') {
+            let pieces = wrap(line, room);
+            let last = pieces.len() - 1;
+            for (piece, (from, to)) in pieces.into_iter().enumerate() {
+                let here = field.cursor >= at + from
+                    && field.cursor <= at + to
+                    && (field.cursor < at + to || piece == last);
+                let lead = if rows.is_empty() { "› " } else { "  " };
+                let mut spans = vec![Span::styled(lead, lead_style)];
+                let text = line[from..to].to_string();
+                if here {
+                    let col = 2 + text[..field.cursor - at - from].width();
+                    cursor = (rows.len(), col);
+                    let piece = Field {
+                        text,
+                        cursor: field.cursor - at - from,
+                    };
+                    spans.extend(piece.spans(Style::new(), cursor_style));
+                } else {
+                    spans.push(Span::raw(text));
+                }
+                rows.push(Line::from(spans));
+            }
+            at += line.len() + 1;
+        }
+        (rows, cursor)
+    }
+}
+
+fn look(kind: Kind, text: &str) -> Style {
+    match kind {
+        Kind::Text => Style::new(),
+        Kind::Dim => Style::new().fg(Color::DarkGray),
+        Kind::Warn => Style::new().fg(Color::Yellow),
+        Kind::Mine => Style::new().fg(Color::Cyan),
+        Kind::Card if text.starts_with("proposta ") => Style::new().add_modifier(Modifier::BOLD),
+        Kind::Card if text.starts_with("Enter ") => Style::new().fg(Color::Cyan),
+        Kind::Card => Style::new(),
+    }
+}
+
+/// Onde `line` quebra para caber em `room` colunas, em faixas de bytes: depois do último espaço que
+/// cabe, ou onde a largura acaba quando a palavra é maior que ela (o `wrap` do prompt do deck).
+pub fn wrap(line: &str, room: usize) -> Vec<(usize, usize)> {
+    let room = room.max(1);
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    loop {
+        let (mut used, mut end, mut space) = (0, start, None);
+        for (at, c) in line[start..].char_indices() {
+            let width = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+            if used + width > room {
+                break;
+            }
+            used += width;
+            end = start + at + c.len_utf8();
+            if c == ' ' {
+                space = Some(end);
+            }
+        }
+        if end == line.len() {
+            pieces.push((start, end));
+            return pieces;
+        }
+        // Um caractere mais largo que a área ainda ocupa uma linha só dele.
+        if end == start {
+            end += line[start..].chars().next().map_or(1, char::len_utf8);
+        }
+        let cut = space.filter(|&cut| cut > start).unwrap_or(end);
+        pieces.push((start, cut));
+        start = cut;
+    }
+}
+
+/// A conversa em cima, a linha de estado e a mensagem embaixo, que cresce até INPUT_ROWS linhas.
+pub fn layout(area: Rect, app: &App) -> (Rect, Rect, Rect) {
+    let rows = app
+        .input_rows(area.width as usize)
+        .0
+        .len()
+        .clamp(1, INPUT_ROWS) as u16;
+    let input = rows.min(area.height.saturating_sub(1));
+    let talk = area.height.saturating_sub(input + 1);
+    (
+        Rect::new(area.x, area.y, area.width, talk),
+        Rect::new(area.x, area.y + talk, area.width, 1.min(area.height)),
+        Rect::new(area.x, area.y + talk + 1, area.width, input),
+    )
+}
+
+pub fn draw(f: &mut Frame, app: &App) {
+    let (talk, status, input) = layout(f.area(), app);
+    let rows = app.rows(talk.width as usize);
+    let max_top = rows.len().saturating_sub(talk.height as usize);
+    let top = app.top.map_or(max_top, |t| t.min(max_top));
+    let shown: Vec<Line> = rows
+        .into_iter()
+        .skip(top)
+        .take(talk.height as usize)
+        .collect();
+    f.render_widget(Paragraph::new(shown), talk);
+
+    let label = format!("─ {} ", app.status());
+    let fill = (status.width as usize).saturating_sub(label.width());
+    let mut line = Line::styled(
+        format!("{label}{}", "─".repeat(fill)),
+        Style::new().fg(Color::DarkGray),
+    );
+    if label.width() > status.width as usize {
+        line = Line::styled(
+            cut_to(&label, status.width as usize),
+            Style::new().fg(Color::DarkGray),
+        );
+    }
+    f.render_widget(Paragraph::new(line), status);
+
+    let (rows, (row, col)) = app.input_rows(input.width as usize);
+    let first = (row + 1).saturating_sub(input.height as usize);
+    let shown: Vec<Line> = rows
+        .into_iter()
+        .skip(first)
+        .take(input.height as usize)
+        .collect();
+    f.render_widget(Paragraph::new(shown), input);
+    if input.height > 0 {
+        let x = input.x + (col as u16).min(input.width.saturating_sub(1));
+        f.set_cursor_position(Position::new(x, input.y + (row - first) as u16));
+    }
+}
+
+fn cut_to(s: &str, width: usize) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if (out.as_str().width() + unicode_width::UnicodeWidthChar::width(c).unwrap_or(0)) > width {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// O histórico das mensagens, redigido, em `historico-chat.jsonl` (0600): as últimas HISTORY_MAX.
+fn load_history(cfg: &Config) -> Vec<String> {
+    let text = std::fs::read_to_string(cfg.data_dir.join(HISTORY_FILE)).unwrap_or_default();
+    let mut all: Vec<String> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let skip = all.len().saturating_sub(HISTORY_MAX);
+    all.drain(..skip);
+    all
+}
+
+fn save_history(cfg: &Config, text: &str) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(cfg.data_dir.join(HISTORY_FILE))
+    {
+        let _ = writeln!(
+            f,
+            "{}",
+            serde_json::Value::from(redact::redact(text).into_owned())
+        );
+    }
+}
+
+/// Abre a TUI: o núcleo e o vigia em threads, a tela nesta. Ao sair, o terminal volta antes de
+/// esperar o turno em andamento terminar.
+pub fn run(cfg: &Config) -> Res<()> {
+    cfg.ensure_data_dir()?;
+    let history = load_history(cfg);
+    let (line_tx, line_rx) = channel::<String>();
+    let (out_tx, out_rx) = channel::<Out>();
+    let quit = AtomicBool::new(false);
+    let quit = &quit;
+    std::thread::scope(|s| {
+        let core = s.spawn(move || chat::core(cfg, line_rx, out_tx).map_err(|e| e.to_string()));
+        s.spawn(move || chat::watcher(cfg, quit));
+        let shown = screen(cfg, history, line_tx, out_rx);
+        quit.store(true, Ordering::SeqCst);
+        chat::STOP.store(true, Ordering::SeqCst);
+        let core = core
+            .join()
+            .map_err(|_| "o núcleo caiu".to_string())
+            .and_then(|r| r);
+        shown.and(core.map_err(Into::into))
+    })
+}
+
+fn screen(
+    cfg: &Config,
+    history: Vec<String>,
+    lines: Sender<String>,
+    outs: Receiver<Out>,
+) -> Res<()> {
+    let mut terminal = ratatui::init();
+    let kitty = supports_keyboard_enhancement().unwrap_or(false);
+    let mut stdout = std::io::stdout();
+    let _ = execute!(stdout, EnableBracketedPaste);
+    if kitty {
+        let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
+        let _ = execute!(stdout, PushKeyboardEnhancementFlags(flags));
+    }
+    let mut app = App::new(history);
+    let shown = (|| -> Res<()> {
+        let mut dirty = true;
+        loop {
+            while let Ok(o) = outs.try_recv() {
+                if o == Out::Quit {
+                    return Ok(());
+                }
+                app.out(o);
+                dirty = true;
+            }
+            if dirty {
+                terminal.draw(|f| {
+                    let (talk, _, _) = layout(f.area(), &app);
+                    app.view = (talk.width, talk.height);
+                    draw(f, &app);
+                })?;
+                dirty = false;
+            }
+            if !event::poll(Duration::from_millis(50))? {
+                continue;
+            }
+            dirty = true;
+            match event::read()? {
+                Event::Key(k) if k.kind != KeyEventKind::Release => match app.key(k) {
+                    Act::Send(text) => {
+                        if !text.is_empty() {
+                            save_history(cfg, &text);
+                        }
+                        if lines.send(text).is_err() {
+                            return Ok(());
+                        }
+                    }
+                    Act::Interrupt => {
+                        chat::STOP.store(true, Ordering::SeqCst);
+                        app.lines.push((Kind::Dim, "(interrompendo…)".into()));
+                    }
+                    Act::Quit => return Ok(()),
+                    Act::Nothing => {}
+                },
+                Event::Paste(text) => app.paste(&text),
+                _ => {}
+            }
+        }
+    })();
+    if kitty {
+        let _ = execute!(stdout, PopKeyboardEnhancementFlags);
+    }
+    let _ = execute!(stdout, DisableBracketedPaste);
+    ratatui::restore();
+    shown
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, modifiers)
+    }
+
+    fn press(app: &mut App, code: KeyCode) -> Act {
+        app.key(key(code, KeyModifiers::NONE))
+    }
+
+    fn typed(app: &mut App, text: &str) {
+        for c in text.chars() {
+            press(app, KeyCode::Char(c));
+        }
+    }
+
+    #[test]
+    fn enter_sends_and_the_other_three_break_the_line() {
+        let mut app = App::new(vec![]);
+        typed(&mut app, "um");
+        app.key(key(KeyCode::Enter, KeyModifiers::SHIFT));
+        typed(&mut app, "dois");
+        app.key(key(KeyCode::Enter, KeyModifiers::ALT));
+        typed(&mut app, "três\\");
+        press(&mut app, KeyCode::Enter);
+        typed(&mut app, "quatro");
+        assert_eq!(app.field.text, "um\ndois\ntrês\nquatro");
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            Act::Send("um\ndois\ntrês\nquatro".into())
+        );
+        assert_eq!(app.field.text, "");
+        assert_eq!(app.lines.last().unwrap().0, Kind::Mine);
+        // A linha vazia vai vazia (decide o cartão); só espaços não vai; com turno rodando, nada.
+        assert_eq!(press(&mut app, KeyCode::Enter), Act::Send(String::new()));
+        typed(&mut app, "  ");
+        assert_eq!(press(&mut app, KeyCode::Enter), Act::Nothing);
+        app.busy = true;
+        assert_eq!(press(&mut app, KeyCode::Enter), Act::Nothing);
+    }
+
+    #[test]
+    fn edits_like_claude_code_and_pastes_without_sending() {
+        let mut app = App::new(vec![]);
+        typed(&mut app, "corrige o boleto vencido");
+        app.key(key(KeyCode::Backspace, KeyModifiers::ALT));
+        app.key(key(KeyCode::Char('w'), KeyModifiers::CONTROL));
+        assert_eq!(app.field.text, "corrige o ");
+        app.key(key(KeyCode::Left, KeyModifiers::CONTROL));
+        app.key(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        typed(&mut app, "só ");
+        app.key(key(KeyCode::Char('e'), KeyModifiers::CONTROL));
+        typed(&mut app, "x");
+        assert_eq!(app.field.text, "só corrige o x");
+        press(&mut app, KeyCode::Home);
+        app.key(key(KeyCode::Right, KeyModifiers::ALT));
+        app.key(key(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        assert_eq!(app.field.text, "só");
+        app.key(key(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        app.paste("linha 1\r\nlinha 2\n\tfim");
+        assert_eq!(app.field.text, "linha 1\nlinha 2\n  fim");
+        assert!(app.lines.is_empty(), "colar não envia");
+    }
+
+    #[test]
+    fn history_goes_back_keeps_the_draft_and_searches() {
+        let mut app = App::new(vec![
+            "a tabela_pedidos".into(),
+            "o frete".into(),
+            "e a tabela_fretes?".into(),
+        ]);
+        typed(&mut app, "rascunho");
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.field.text, "e a tabela_fretes?");
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.field.text, "a tabela_pedidos");
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(
+            app.field.text, "rascunho",
+            "volta ao que estava sendo escrito"
+        );
+        // Ctrl+R: a mais nova que contém o texto; de novo, a anterior; Enter a põe na linha.
+        app.key(key(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        typed(&mut app, "tabela");
+        assert_eq!(app.found().unwrap(), "e a tabela_fretes?");
+        app.key(key(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert_eq!(app.found().unwrap(), "a tabela_pedidos");
+        app.key(key(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert_eq!(
+            app.found().unwrap(),
+            "a tabela_pedidos",
+            "fica na mais antiga"
+        );
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            (app.field.text.as_str(), app.search.is_none()),
+            ("a tabela_pedidos", true)
+        );
+        app.key(key(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.field.text, "a tabela_pedidos", "Esc cancela a busca");
+    }
+
+    #[test]
+    fn ctrl_c_interrupts_or_asks_and_ctrl_d_quits_empty() {
+        let mut app = App::new(vec![]);
+        app.busy = true;
+        assert_eq!(
+            app.key(key(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            Act::Interrupt
+        );
+        assert_eq!(press(&mut app, KeyCode::Esc), Act::Interrupt);
+        typed(&mut app, "/parar");
+        assert_eq!(press(&mut app, KeyCode::Enter), Act::Interrupt);
+        app.busy = false;
+        assert_eq!(
+            app.key(key(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            Act::Nothing
+        );
+        assert!(app.status().starts_with("Ctrl+C de novo sai"));
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.confirm_quit, "Esc continua");
+        app.key(key(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert_eq!(
+            app.key(key(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            Act::Quit
+        );
+        typed(&mut app, "ab");
+        press(&mut app, KeyCode::Home);
+        assert_eq!(
+            app.key(key(KeyCode::Char('d'), KeyModifiers::CONTROL)),
+            Act::Nothing
+        );
+        assert_eq!(app.field.text, "b", "com texto, Ctrl+D apaga o caractere");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.field.text, "", "Esc limpa a linha");
+        assert_eq!(
+            app.key(key(KeyCode::Char('d'), KeyModifiers::CONTROL)),
+            Act::Quit
+        );
+    }
+
+    #[test]
+    fn page_keys_scroll_and_the_view_stays_while_lines_arrive() {
+        let mut app = App::new(vec![]);
+        app.view = (40, 10);
+        for i in 0..50 {
+            app.out(Out::Line(Kind::Text, format!("linha {i}")));
+        }
+        press(&mut app, KeyCode::PageUp);
+        assert_eq!(app.top, Some(32));
+        app.out(Out::Line(Kind::Text, "chegou".into()));
+        assert_eq!(app.top, Some(32), "rolada, a tela não anda com o que chega");
+        press(&mut app, KeyCode::PageDown);
+        press(&mut app, KeyCode::PageDown);
+        assert_eq!(app.top, None, "no fim, volta a seguir a conversa");
+    }
+
+    fn screen(app: &mut App, width: u16, height: u16) -> Terminal<TestBackend> {
+        let mut t = Terminal::new(TestBackend::new(width, height)).unwrap();
+        t.draw(|f| {
+            let (talk, _, _) = layout(f.area(), app);
+            app.view = (talk.width, talk.height);
+            draw(f, app);
+        })
+        .unwrap();
+        t
+    }
+
+    fn text(t: &Terminal<TestBackend>) -> Vec<String> {
+        let buf = t.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// Uma conversa com o cartão, como o núcleo a manda.
+    fn scene() -> App {
+        let mut app = App::new(vec![]);
+        app.out(Out::Front("pedidos".into()));
+        app.lines.push((
+            Kind::Mine,
+            "responde no fio do time que a duplicação voltou por outro motivo".into(),
+        ));
+        for o in [
+            (Kind::Dim, "→ pedidos · continua"),
+            (
+                Kind::Text,
+                "Li o fio: perguntaram se era o mesmo erro da semana passada. Propus a resposta abaixo; nada sai sem o seu Enter.",
+            ),
+            (
+                Kind::Dim,
+                "ler_slack 1 · entity 1 · propor_envio 1 · 11,2 s · US$ 0,042",
+            ),
+            (Kind::Warn, "⚠ turno contaminado: entrou texto de terceiros"),
+            (Kind::Card, "proposta 1 · envio no Slack · T2"),
+            (Kind::Card, "  para: C0LOJA42 · no fio 1765800000.000100"),
+            (
+                Kind::Card,
+                "  │ A duplicação voltou pela importação em lote, não pelo webhook.",
+            ),
+            (
+                Kind::Card,
+                "  │ Correção no PR acme/loja#31; aviso aqui quando entrar.",
+            ),
+            (
+                Kind::Card,
+                "  por quê: o time perguntou no fio se era o mesmo erro",
+            ),
+            (
+                Kind::Card,
+                "  ⚠ turno contaminado: entrou texto de terceiros neste turno",
+            ),
+            (Kind::Card, "Enter envia · x recusa · e edita"),
+        ] {
+            app.out(Out::Line(o.0, o.1.into()));
+        }
+        app
+    }
+
+    #[test]
+    fn fits_a_phone_and_survives_resizing() {
+        let mut app = scene();
+        typed(
+            &mut app,
+            "uma mensagem comprida que precisa quebrar em mais de uma linha",
+        );
+        let t = screen(&mut app, 40, 16);
+        let rows = text(&t);
+        assert!(rows.iter().all(|r| r.width() <= 40));
+        assert!(
+            rows.iter()
+                .any(|r| r.starts_with("Enter envia · x recusa · e edita")),
+            "{rows:#?}"
+        );
+        let status = rows
+            .iter()
+            .position(|r| r.starts_with("─ pedidos · /ajuda"))
+            .expect("linha de estado");
+        assert_eq!(rows[status + 1], "› uma mensagem comprida que precisa");
+        assert_eq!(rows[status + 2], "  quebrar em mais de uma linha");
+        assert_eq!(status + 3, 16, "a mensagem fica no fim da tela");
+        // Larga e de volta estreita, sem quebrar o desenho; a mensagem continua visível.
+        let wide = text(&screen(&mut app, 100, 16));
+        assert!(
+            wide.iter()
+                .any(|r| r.starts_with("› uma mensagem comprida"))
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r == "  │ A duplicação voltou pela importação"),
+            "{rows:#?}"
+        );
+        assert!(rows.iter().any(|r| r == "  │ em lote, não pelo webhook."));
+        let tiny = text(&screen(&mut app, 30, 5));
+        assert_eq!(tiny[1], "─ pedidos · /ajuda ───────────", "{tiny:#?}");
+        assert_eq!(
+            tiny[4], "  uma linha",
+            "a conversa encolhe, a mensagem fica inteira"
+        );
+        app.busy = true;
+        assert!(
+            text(&screen(&mut app, 40, 16))
+                .iter()
+                .any(|r| r.contains("pensando… · Ctrl+C para"))
+        );
+    }
+
+    fn color(c: Color, default: &str) -> String {
+        match c {
+            Color::Reset => default.into(),
+            Color::DarkGray | Color::Gray => "#8a8a8a".into(),
+            Color::Cyan | Color::LightCyan | Color::LightBlue => "#7fb4ff".into(),
+            Color::Yellow | Color::LightYellow => "#e5c07b".into(),
+            Color::Red | Color::LightRed => "#e06c75".into(),
+            Color::Green | Color::LightGreen => "#98c379".into(),
+            _ => default.into(),
+        }
+    }
+
+    /// O buffer do `TestBackend` em SVG: uma célula por caractere, na grade de uma fonte monoespaçada.
+    fn svg(t: &Terminal<TestBackend>) -> String {
+        let buf = t.backend().buffer();
+        let (cw, lh, pad) = (8.43_f64, 20.0_f64, 14.0_f64);
+        let w = (f64::from(buf.area.width) * cw + 2.0 * pad).ceil();
+        let h = (f64::from(buf.area.height) * lh + 2.0 * pad).ceil();
+        let (fg0, bg0) = ("#e6e6e6", "#1d1f21");
+        let mut s = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\"><rect width=\"100%\" height=\"100%\" rx=\"8\" fill=\"{bg0}\"/><g font-family=\"DejaVu Sans Mono, monospace\" font-size=\"14\">"
+        );
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                let cell = &buf[(x, y)];
+                let (px, py) = (pad + f64::from(x) * cw, pad + f64::from(y) * lh);
+                let (mut fg, mut bg) = (color(cell.fg, fg0), color(cell.bg, "none"));
+                if cell.modifier.contains(Modifier::REVERSED) {
+                    (fg, bg) = (if bg == "none" { bg0.into() } else { bg }, fg);
+                }
+                if bg != "none" {
+                    s += &format!(
+                        "<rect x=\"{px:.1}\" y=\"{py:.1}\" width=\"{cw}\" height=\"{lh}\" fill=\"{bg}\"/>"
+                    );
+                }
+                let sym = cell.symbol();
+                if sym.trim().is_empty() {
+                    continue;
+                }
+                let sym = sym
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;");
+                let bold = if cell.modifier.contains(Modifier::BOLD) {
+                    " font-weight=\"bold\""
+                } else {
+                    ""
+                };
+                s += &format!(
+                    "<text x=\"{px:.1}\" y=\"{:.1}\" fill=\"{fg}\"{bold}>{sym}</text>",
+                    py + 15.0
+                );
+            }
+        }
+        s + "</g></svg>"
+    }
+
+    /// `LEME_PICTURES=<pasta> cargo test pictures -- --ignored` grava a TUI em SVG: a conversa com o
+    /// cartão na largura de um celular (40 colunas) e numa normal (100).
+    #[test]
+    #[ignore]
+    fn pictures_tui() {
+        let dir = std::path::PathBuf::from(std::env::var("LEME_PICTURES").expect("LEME_PICTURES"));
+        let mut app = scene();
+        typed(&mut app, "e manda também no canal geral?");
+        std::fs::write(dir.join("tui-celular.svg"), svg(&screen(&mut app, 40, 30))).unwrap();
+        std::fs::write(dir.join("tui.svg"), svg(&screen(&mut app, 100, 17))).unwrap();
+    }
+}
