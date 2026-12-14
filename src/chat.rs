@@ -1,6 +1,7 @@
-//! O núcleo da conversa: a rota antes da resposta, os passos de ferramenta dobrados numa linha, os
-//! cartões de proposta e os comandos sem token (`/frente`, `/mover`, `/por-que`, `/custo`, `/hoje`).
-//! Roda numa thread própria; o que mostra sai como `Out` pelo canal, e a tela é da TUI (`tui.rs`).
+//! O motor da conversa, sem tela: a rota antes da resposta, os passos de ferramenta dobrados numa
+//! linha, os cartões de proposta, as linhas de evento e os comandos sem token (`/frente`, `/mover`,
+//! `/por-que`, `/custo`, `/hoje`). Roda numa thread (`core`): recebe `In` e manda `Out`, que a REPL
+//! desenha no terminal e o `leme serve` manda ao app. Os dois tipos vão para o app pelo ts-rs.
 
 use crate::brain::{self, Event, Pool, TurnOut};
 use crate::config::Config;
@@ -9,17 +10,21 @@ use crate::fronts::{self, slug};
 use crate::router::{self, Route, Why};
 use crate::{Res, actions, check, context, db, ingest, redact, slack, time, watch};
 use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-/// Ctrl+C (ou `/parar`) com um turno rodando: o cérebro recebe o interrupt documentado.
+/// Ctrl+C, `/parar` ou o botão de parar com um turno rodando: o cérebro recebe o interrupt
+/// documentado. Quem liga é a tela, sem passar pela fila do motor (que está presa no turno).
 pub static STOP: AtomicBool = AtomicBool::new(false);
 /// Do 3º turno em diante, o começo do turno só escreve a última resposta e a mensagem nova (fase 0:
 /// ~20 tokens além delas). Bem mais que isso é o prefixo inteiro de novo.
 const CACHE_ALERT: i64 = 4_000;
 const WATCH_EVERY: Duration = Duration::from_secs(5 * 60);
+/// Parado, o motor olha o banco por eventos novos (os vigias gravam de outra thread).
+const EVENTS_EVERY: Duration = Duration::from_secs(1);
 
 const HELP: &str =
     "/frente [nome]   lista as frentes, ou passa a falar com uma (cria o cartão se não existe)
@@ -32,28 +37,122 @@ const HELP: &str =
 teclas: Shift+Enter, Alt+Enter ou \\ e Enter quebram a linha · ↑↓ histórico · Ctrl+R busca
         PgUp/PgDn rolam · Ctrl+C interrompe; parado, pede para sair · Esc cancela";
 
-/// O tipo de uma linha, para a tela escolher o estilo.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Kind {
+/// O peso de uma nota, para a tela escolher o estilo.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
     Text,
     /// Rota, passos, avisos do núcleo.
     Dim,
     Warn,
-    /// O cartão de uma proposta.
-    Card,
-    /// A mensagem do operador, como ele a mandou.
-    Mine,
 }
 
-/// O que o núcleo manda para a tela.
-#[derive(Debug, Clone, PartialEq)]
+/// O que o motor manda para a tela, na ordem em que acontece.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(tag = "t", rename_all = "lowercase")]
 pub enum Out {
-    Line(Kind, String),
-    /// A linha dos passos de ferramenta enquanto o turno anda; a próxima `Line` a substitui.
-    Live(String),
+    /// A linha do operador, como ele a mandou.
+    Mine {
+        text: String,
+    },
+    /// A frente da mensagem, antes da resposta.
+    Route {
+        ws: String,
+        why: String,
+        line: String,
+    },
+    /// Os passos de ferramenta enquanto o turno anda; a próxima linha os substitui.
+    Steps {
+        tools: Vec<String>,
+        line: String,
+    },
+    /// Um trecho da resposta do cérebro.
+    Text {
+        text: String,
+    },
+    /// O fim do turno: os passos dobrados, com o tempo e o custo.
+    Done {
+        tools: Vec<String>,
+        line: String,
+        secs: f64,
+        cost: f64,
+        interrupted: bool,
+        contaminated: bool,
+        error: Option<String>,
+    },
+    /// O cartão de uma proposta que espera a decisão; de novo, com o mesmo id, depois de editada.
+    Proposal {
+        id: i64,
+        kind: String,
+        title: String,
+        tier: String,
+        to: String,
+        text: String,
+        rationale: String,
+        contaminated: bool,
+        needs_enter: bool,
+        lines: Vec<String>,
+    },
+    /// Como a proposta terminou: `feita`, `falhou`, `recusada` ou `expirada`.
+    Decided {
+        id: i64,
+        status: String,
+        line: String,
+    },
+    /// Um acontecimento visto por um vigia (um merge…), sem pedir nada.
+    Event {
+        id: i64,
+        at: i64,
+        ws: Option<String>,
+        kind: String,
+        reference: String,
+        line: String,
+    },
+    /// Comandos, avisos e erros do núcleo.
+    Note {
+        level: Level,
+        text: String,
+    },
     /// A frente da conversa mudou.
-    Front(String),
-    Busy(bool),
+    Front {
+        ws: String,
+    },
+    /// O motor está ocupado com uma entrada (um turno, um comando, uma decisão).
+    Busy {
+        busy: bool,
+    },
+    Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "lowercase")]
+pub enum Choice {
+    Approve,
+    Refuse,
+    Edit,
+}
+
+/// O que a tela manda para o motor.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(tag = "t", rename_all = "lowercase")]
+pub enum In {
+    /// Uma linha, como na REPL: mensagem, comando, ou a decisão do cartão pendente (Enter, `x`, `e`).
+    Line { text: String },
+    /// A decisão de um cartão pelo id. `edit` com `text` troca o texto; sem, a próxima linha troca.
+    Decide {
+        id: i64,
+        choice: Choice,
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional))]
+        text: Option<String>,
+    },
+    /// Para o turno em andamento (o mesmo que ligar `STOP`).
+    Stop,
+    /// Termina o motor: os cérebros morrem e sai `Out::Quit`.
     Quit,
 }
 
@@ -71,52 +170,64 @@ pub struct Chat<'a> {
     editing: Option<i64>,
 }
 
-/// O núcleo numa thread: cada linha da tela vira um `handle`, um por vez; parado, aposenta os
-/// cérebros quietos. Acaba quando a tela fecha o canal ou o operador manda `/sair`.
-pub fn core(cfg: &Config, lines: Receiver<String>, tx: Sender<Out>) -> Res<()> {
+/// O motor numa thread: cada entrada vira um `input`, uma por vez; parado, mostra os eventos novos e
+/// aposenta os cérebros quietos. Acaba com `In::Quit`, `/sair` ou quando a tela fecha o canal.
+pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
     cfg.ensure_data_dir()?;
-    let mut chat = Chat::new(cfg, db::open(&cfg.db_path())?, tx.clone());
+    let mut chat = Chat::new(cfg, db::open(&cfg.db_path())?, tx);
     let fronts = fronts::sync(&chat.c, cfg)?;
-    chat.say(
-        Kind::Dim,
+    chat.note(
+        Level::Dim,
         format!(
             "leme · {} · /ajuda",
             fronts::index_line(&fronts, time::now_ms())
         ),
     );
-    let mut tick = std::time::Instant::now();
+    let mut seen: i64 = chat
+        .c
+        .query_row("SELECT coalesce(max(id), 0) FROM event", [], |r| r.get(0))?;
+    let (mut retired, mut looked) = (Instant::now(), Instant::now());
     loop {
-        match lines.recv_timeout(Duration::from_millis(200)) {
-            Ok(line) => {
-                let _ = tx.send(Out::Busy(true));
-                let done = chat.handle(line.trim_end());
-                let _ = tx.send(Out::Busy(false));
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(In::Stop) => STOP.store(true, Ordering::SeqCst),
+            Ok(In::Quit) => break,
+            Ok(input) => {
+                chat.out(Out::Busy { busy: true });
+                let done = chat.input(input);
+                chat.out(Out::Busy { busy: false });
                 match done {
                     Ok(true) => break,
                     Ok(false) => {}
-                    Err(e) => chat.say(Kind::Warn, format!("erro: {e}")),
+                    Err(e) => chat.note(Level::Warn, format!("erro: {e}")),
                 }
             }
-            Err(RecvTimeoutError::Timeout) if tick.elapsed() > Duration::from_secs(60) => {
-                tick = std::time::Instant::now();
-                chat.pool.retire_idle(time::now_ms());
+            Err(RecvTimeoutError::Timeout) => {
+                if looked.elapsed() >= EVENTS_EVERY {
+                    looked = Instant::now();
+                    if let Err(e) = chat.new_events(&mut seen) {
+                        chat.note(Level::Warn, format!("erro nos eventos: {e}"));
+                    }
+                }
+                if retired.elapsed() > Duration::from_secs(60) {
+                    retired = Instant::now();
+                    chat.pool.retire_idle(time::now_ms());
+                }
             }
-            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
     chat.pool.shutdown();
-    let _ = tx.send(Out::Quit);
+    chat.out(Out::Quit);
     Ok(())
 }
 
 /// A cada 5 min, ao lado da conversa: o ingest (a memória acompanha as outras sessões) e o vigia do
-/// gh (os merges viram eventos do L3). A primeira passada roda ao abrir.
+/// gh (os merges viram eventos). A primeira passada roda ao abrir; para quando `quit` liga.
 pub fn watcher(cfg: &Config, quit: &AtomicBool) {
-    let mut last: Option<std::time::Instant> = None;
+    let mut last: Option<Instant> = None;
     while !quit.load(Ordering::SeqCst) {
         if last.is_none_or(|t| t.elapsed() >= WATCH_EVERY) {
-            last = Some(std::time::Instant::now());
+            last = Some(Instant::now());
             let _ = ingest::ingest(cfg);
             let _ = watch::pass(cfg, |a| check::run("gh", a));
         }
@@ -141,39 +252,43 @@ impl<'a> Chat<'a> {
     }
 
     /// Devolve `true` para sair.
+    pub fn input(&mut self, input: In) -> Res<bool> {
+        match input {
+            In::Line { text } => self.handle(text.trim_end()),
+            In::Decide { id, choice, text } => {
+                self.decide(id, choice, text)?;
+                Ok(false)
+            }
+            In::Stop | In::Quit => Ok(false), // o `core` trata antes
+        }
+    }
+
+    /// Uma linha, como a REPL a recebe. Devolve `true` para sair.
     pub fn handle(&mut self, line: &str) -> Res<bool> {
+        if !line.is_empty() {
+            self.out(Out::Mine { text: line.into() });
+        }
         if let Some(id) = self.editing.take() {
             match line {
-                "" => self.say(Kind::Dim, "texto vazio: ficou o anterior"),
+                "" => self.note(Level::Dim, "texto vazio: ficou o anterior"),
                 text => actions::edit_text(&self.c, self.cfg, id, text)?,
             }
-            self.show_pending()?;
+            self.show(id)?;
             return Ok(false);
         }
         if let Some(&id) = self.pending.first() {
             match line {
-                "" => {
-                    self.pending.remove(0);
-                    self.approve(id)?;
-                    self.show_pending()?;
-                    return Ok(false);
-                }
-                "x" => {
-                    self.pending.remove(0);
-                    actions::decide(&self.c, self.cfg, id, "recusada")?;
-                    self.say(Kind::Dim, format!("proposta {id} recusada"));
-                    self.show_pending()?;
-                    return Ok(false);
-                }
-                "e" => {
-                    self.editing = Some(id);
-                    self.say(Kind::Dim, "texto novo, numa linha:");
-                    return Ok(false);
-                }
+                "" => return self.decide(id, Choice::Approve, None).map(|_| false),
+                "x" => return self.decide(id, Choice::Refuse, None).map(|_| false),
+                "e" => return self.decide(id, Choice::Edit, None).map(|_| false),
                 _ => {
                     for id in std::mem::take(&mut self.pending) {
                         actions::decide(&self.c, self.cfg, id, "expirada")?;
-                        self.say(Kind::Dim, format!("proposta {id} expirou: nada foi feito"));
+                        self.decided(
+                            id,
+                            "expirada",
+                            format!("proposta {id} expirou: nada foi feito"),
+                        );
                     }
                 }
             }
@@ -195,8 +310,8 @@ impl<'a> Chat<'a> {
                 for f in fronts::sync(&self.c, self.cfg)? {
                     let here = self.current.as_ref().is_some_and(|(w, _)| *w == f.id);
                     let mark = if here { "▸" } else { " " };
-                    self.say(
-                        Kind::Text,
+                    self.note(
+                        Level::Text,
                         format!(
                             "{mark} {} · {} · {}",
                             f.id,
@@ -209,20 +324,20 @@ impl<'a> Chat<'a> {
             "/frente" => {
                 let (path, created) = fronts::create(self.cfg, arg)?;
                 if created {
-                    self.say(Kind::Dim, format!("cartão novo: {}", path.display()));
+                    self.note(Level::Dim, format!("cartão novo: {}", path.display()));
                 }
                 self.current = Some((slug(arg), now));
-                self.say(Kind::Dim, format!("→ {} · escolhida", slug(arg)));
-                let _ = self.tx.send(Out::Front(slug(arg)));
+                self.note(Level::Dim, format!("→ {} · escolhida", slug(arg)));
+                self.out(Out::Front { ws: slug(arg) });
             }
             "/mover" => match (self.last.clone(), arg.is_empty()) {
-                (_, true) => self.say(Kind::Text, "diga a frente: /mover <frente>"),
-                (None, _) => self.say(Kind::Text, "nada para mover ainda"),
+                (_, true) => self.note(Level::Text, "diga a frente: /mover <frente>"),
+                (None, _) => self.note(Level::Text, "nada para mover ainda"),
                 (Some(msg), _) => {
                     let ws = slug(arg);
                     if !fronts::sync(&self.c, self.cfg)?.iter().any(|f| f.id == ws) {
-                        self.say(
-                            Kind::Text,
+                        self.note(
+                            Level::Text,
                             format!("não há a frente «{ws}»; /frente {ws} cria"),
                         );
                     } else {
@@ -236,26 +351,34 @@ impl<'a> Chat<'a> {
                     }
                 }
             },
-            "/por-que" if self.last_prompt.is_empty() => self.say(Kind::Text, "nenhum turno ainda"),
+            "/por-que" if self.last_prompt.is_empty() => {
+                self.note(Level::Text, "nenhum turno ainda")
+            }
             "/por-que" => {
                 let tokens = self.last_prompt.chars().count() / 4;
-                self.say(
-                    Kind::Dim,
+                self.note(
+                    Level::Dim,
                     format!("≈{tokens} tokens além do que já estava no cérebro:"),
                 );
-                self.say(Kind::Text, self.last_prompt.clone());
+                for l in self.last_prompt.clone().lines() {
+                    self.note(Level::Text, l);
+                }
             }
             "/custo" => {
                 for l in cost_lines(&turns_today(self.cfg, now)?, self.spent) {
-                    self.say(Kind::Text, l);
+                    self.note(Level::Text, l);
                 }
             }
             "/hoje" => {
                 for l in today_lines(&self.c, self.cfg, now)? {
-                    self.say(Kind::Text, l);
+                    self.note(Level::Text, l);
                 }
             }
-            _ => self.say(Kind::Text, HELP),
+            _ => {
+                for l in HELP.lines() {
+                    self.note(Level::Text, l);
+                }
+            }
         }
         Ok(false)
     }
@@ -274,8 +397,14 @@ impl<'a> Chat<'a> {
                 router::route(&self.c, cfg, &fronts, text, cur, now)?
             }
         };
-        self.say(Kind::Dim, route.line());
-        let _ = self.tx.send(Out::Front(route.ws.clone()));
+        self.out(Out::Route {
+            ws: route.ws.clone(),
+            why: route.why_text(),
+            line: route.line(),
+        });
+        self.out(Out::Front {
+            ws: route.ws.clone(),
+        });
         self.current = Some((route.ws.clone(), now));
         if body.is_empty() {
             return Ok(()); // só `@frente`: troca a frente atual
@@ -303,46 +432,41 @@ impl<'a> Chat<'a> {
         let before = actions::last_id(&self.c)?;
         actions::open_turn(cfg, &route.ws)?;
         STOP.store(false, Ordering::SeqCst);
+        let tx = &self.tx;
         let mut seen: Vec<String> = Vec::new();
-        let tx = self.tx.clone();
-        let out = b.turn(&prompt, &STOP, |e| match e {
-            Event::Tool(name) => {
-                seen.push(name.to_string());
-                let _ = tx.send(Out::Live(fold(&seen, None)));
-            }
-            Event::Text(t) => {
-                let _ = tx.send(Out::Line(Kind::Text, t.to_string()));
-            }
+        let out = b.turn(&prompt, &STOP, |e| {
+            let _ = tx.send(match e {
+                Event::Tool(name) => {
+                    seen.push(short(name));
+                    Out::Steps {
+                        tools: seen.clone(),
+                        line: fold(&seen, None),
+                    }
+                }
+                Event::Text(t) => Out::Text { text: t.into() },
+            });
         });
         let contaminated = actions::close_turn(cfg).is_some_and(|t| t["contaminado"] == true);
         let out = out?;
-        let tx = self.tx.clone();
-        let say = |kind, text: String| {
-            let _ = tx.send(Out::Line(kind, text));
-        };
-        say(Kind::Dim, fold(&out.tools, Some((out.secs, out.cost))));
-        if out.interrupted {
-            say(Kind::Dim, "(interrompido)".into());
-        }
-        if contaminated {
-            say(
-                Kind::Warn,
-                "⚠ turno contaminado: entrou texto de terceiros".into(),
-            );
-        }
-        if let Some(e) = &out.error {
-            say(Kind::Warn, format!("erro: {e}"));
-        }
+        let _ = tx.send(Out::Done {
+            tools: out.tools.iter().map(|t| short(t)).collect(),
+            line: fold(&out.tools, Some((out.secs, out.cost))),
+            secs: out.secs,
+            cost: out.cost,
+            interrupted: out.interrupted,
+            contaminated,
+            error: out.error.clone(),
+        });
         let wrote = out.first["cache_creation_input_tokens"]
             .as_i64()
             .unwrap_or(0);
         if b.turns >= 3 && wrote > CACHE_ALERT {
-            say(
-                Kind::Warn,
-                format!(
+            let _ = tx.send(Out::Note {
+                level: Level::Warn,
+                text: format!(
                     "⚠ cache quebrou: o turno começou escrevendo {wrote} tokens (flags, MCP ou versão mudaram?)"
                 ),
-            );
+            });
         }
         brain::save(&self.c, b)?;
         let (session, turn) = (b.session.clone(), b.turns);
@@ -398,21 +522,86 @@ impl<'a> Chat<'a> {
 }
 
 impl Chat<'_> {
-    fn say(&self, kind: Kind, text: impl Into<String>) {
-        let _ = self.tx.send(Out::Line(kind, text.into()));
+    fn out(&self, o: Out) {
+        let _ = self.tx.send(o);
+    }
+
+    fn note(&self, level: Level, text: impl Into<String>) {
+        self.out(Out::Note {
+            level,
+            text: text.into(),
+        });
+    }
+
+    fn decided(&self, id: i64, status: &str, line: String) {
+        self.out(Out::Decided {
+            id,
+            status: status.into(),
+            line,
+        });
+    }
+
+    /// O cartão de uma proposta.
+    fn show(&self, id: i64) -> Res<()> {
+        let p = actions::get(&self.c, id)?;
+        let t = actions::tier(&p.kind);
+        self.out(Out::Proposal {
+            id,
+            kind: p.kind.clone(),
+            title: actions::title(&p.kind).into(),
+            tier: format!("{t:?}"),
+            to: actions::target(&p),
+            text: p.args["texto"].as_str().unwrap_or_default().into(),
+            rationale: p.rationale.clone(),
+            contaminated: p.contaminated,
+            needs_enter: actions::needs_enter(t, p.contaminated),
+            lines: actions::card_lines(&p),
+        });
+        Ok(())
     }
 
     /// O cartão da primeira proposta pendente.
     fn show_pending(&self) -> Res<()> {
-        if let Some(&id) = self.pending.first() {
-            for l in actions::card_lines(&actions::get(&self.c, id)?) {
-                self.say(Kind::Card, l);
+        match self.pending.first() {
+            Some(&id) => self.show(id),
+            None => Ok(()),
+        }
+    }
+
+    /// A decisão de um cartão desta conversa. Só a proposta pendente aqui se decide.
+    fn decide(&mut self, id: i64, choice: Choice, text: Option<String>) -> Res<()> {
+        let Some(pos) = self.pending.iter().position(|&p| p == id) else {
+            self.note(
+                Level::Warn,
+                format!("a proposta {id} não está esperando decisão"),
+            );
+            return Ok(());
+        };
+        match (choice, text.filter(|t| !t.trim().is_empty())) {
+            (Choice::Approve, _) => {
+                self.pending.remove(pos);
+                self.approve(id)?;
+                self.show_pending()?;
+            }
+            (Choice::Refuse, _) => {
+                self.pending.remove(pos);
+                actions::decide(&self.c, self.cfg, id, "recusada")?;
+                self.decided(id, "recusada", format!("proposta {id} recusada"));
+                self.show_pending()?;
+            }
+            (Choice::Edit, Some(t)) => {
+                actions::edit_text(&self.c, self.cfg, id, t.trim())?;
+                self.show(id)?;
+            }
+            (Choice::Edit, None) => {
+                self.editing = Some(id);
+                self.note(Level::Text, "texto novo, numa linha:");
             }
         }
         Ok(())
     }
 
-    /// Enter: aprova e executa; as pré-condições são conferidas de novo em `actions::execute`.
+    /// Aprova e executa; as pré-condições são conferidas de novo em `actions::execute`.
     fn approve(&mut self, id: i64) -> Res<()> {
         actions::decide(&self.c, self.cfg, id, "aprovada")?;
         let cfg = self.cfg;
@@ -421,8 +610,41 @@ impl Chat<'_> {
             k => Err(format!("o leme ainda não executa «{k}»").into()),
         });
         match done {
-            Ok(r) => self.say(Kind::Text, format!("✓ {r}")),
-            Err(e) => self.say(Kind::Warn, format!("✗ proposta {id} falhou: {e}")),
+            Ok(r) => self.decided(id, "feita", format!("✓ {r}")),
+            Err(e) => self.decided(id, "falhou", format!("✗ proposta {id} falhou: {e}")),
+        }
+        Ok(())
+    }
+
+    /// Os eventos gravados depois de `seen`, um `Out::Event` cada.
+    fn new_events(&self, seen: &mut i64) -> Res<()> {
+        let tz = self.cfg.tz_hours;
+        let today = time::day_start(time::now_ms(), tz);
+        let rows: Vec<(i64, i64, Option<String>, String, String)> = self
+            .c
+            .prepare_cached(
+                "SELECT id, at, ws, kind, coalesce(ref, '') FROM event WHERE id > ?1 ORDER BY id",
+            )?
+            .query_map([*seen], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        for (id, at, ws, kind, reference) in rows {
+            *seen = id;
+            let when = time::minute(at, tz);
+            let when = if at >= today { &when[11..] } else { &when };
+            let line = match &ws {
+                Some(w) => format!("{when} · {w} · {kind} {reference}"),
+                None => format!("{when} · {kind} {reference}"),
+            };
+            self.out(Out::Event {
+                id,
+                at,
+                ws,
+                kind,
+                reference,
+                line,
+            });
         }
         Ok(())
     }
@@ -444,11 +666,16 @@ fn comma(x: f64, decimals: usize) -> String {
     format!("{x:.decimals$}").replace('.', ",")
 }
 
+/// `mcp__leme__recall` → `recall`.
+fn short(tool: &str) -> String {
+    tool.rsplit("__").next().unwrap_or(tool).to_lowercase()
+}
+
 /// Os passos de ferramenta de um turno numa linha: `entity 1 · recall 2 · 8,4 s · US$ 0,031`.
 pub fn fold(tools: &[String], done: Option<(f64, f64)>) -> String {
     let mut counts: Vec<(String, usize)> = Vec::new();
     for t in tools {
-        let name = t.rsplit("__").next().unwrap_or(t).to_lowercase();
+        let name = short(t);
         match counts.iter_mut().find(|(n, _)| *n == name) {
             Some((_, k)) => *k += 1,
             None => counts.push((name, 1)),
@@ -560,9 +787,23 @@ pub fn today_lines(c: &Connection, cfg: &Config, now: i64) -> Res<Vec<String>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::fronts::tests::config;
+    use std::sync::mpsc::channel;
+
+    /// O nome da variante de cada `Out`, na ordem, sem os `Busy`.
+    pub fn kinds(outs: &[Out]) -> Vec<String> {
+        outs.iter()
+            .map(|o| {
+                serde_json::to_value(o).unwrap()["t"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .filter(|t| t != "busy")
+            .collect()
+    }
 
     #[test]
     fn folds_tools_and_counts_cost() {
@@ -593,10 +834,11 @@ mod tests {
     }
 
     /// Uma conversa com o `claude` falso: rota, L1 só na primeira mensagem, rodada gravada com a
-    /// frente, registro de custo no log e o marcador de rota errada reenviando para a outra frente.
+    /// frente, registro de custo no log, o marcador de rota errada reenviando para a outra frente, e
+    /// o que sai para a tela, na ordem.
     #[test]
     fn a_message_goes_through_route_brain_and_ledger() {
-        let cfg = config("repl");
+        let cfg = config("chat");
         brain::tests::use_fake_claude();
         cfg.ensure_data_dir().unwrap();
         std::fs::write(
@@ -605,9 +847,34 @@ mod tests {
         )
         .unwrap();
         let c = db::open(&cfg.db_path()).unwrap();
-        let (tx, _rx) = std::sync::mpsc::channel();
+        let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, c, tx);
         r.handle("a tabela_pedidos duplicou?").unwrap();
+        let outs: Vec<Out> = rx.try_iter().collect();
+        assert_eq!(
+            kinds(&outs),
+            ["mine", "route", "front", "steps", "text", "done"]
+        );
+        assert_eq!(
+            outs[1],
+            Out::Route {
+                ws: "pedidos".into(),
+                why: "por tabela:tabela_pedidos".into(),
+                line: "→ pedidos · por tabela:tabela_pedidos".into()
+            }
+        );
+        assert_eq!(
+            outs[3],
+            Out::Steps {
+                tools: vec!["recall".into()],
+                line: "recall 1".into()
+            }
+        );
+        assert!(
+            matches!(&outs[5], Out::Done { line, contaminated: false, error: None, .. } if line.starts_with("recall 1 · ")),
+            "{:?}",
+            outs[5]
+        );
         assert!(
             r.last_prompt.starts_with("[leme · frente «pedidos»]"),
             "{}",
@@ -642,18 +909,36 @@ mod tests {
         assert!(
             today_lines(&r.c, &cfg, time::now_ms()).unwrap()[1].starts_with("  pedidos · 2 turnos")
         );
+        // Um evento gravado por outro (o vigia) vira uma linha, uma vez.
+        let mut seen = 0;
+        r.c.execute(
+            "INSERT INTO event(id, at, ws, kind, ref) VALUES(7, ?1, 'pedidos', 'merge', 'acme/loja#12')",
+            [time::now_ms()],
+        )
+        .unwrap();
+        let _ = rx.try_iter().count();
+        r.new_events(&mut seen).unwrap();
+        r.new_events(&mut seen).unwrap();
+        let events: Vec<Out> = rx.try_iter().collect();
+        assert_eq!(events.len(), 1);
+        assert!(
+            matches!(&events[0], Out::Event { id: 7, line, .. } if line.ends_with(" · pedidos · merge acme/loja#12")),
+            "{:?}",
+            events[0]
+        );
         r.pool.shutdown();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
     /// O cartão: a próxima linha decide. `e` edita e mostra de novo; Enter envia pelo trabalhador
-    /// (o falso), com o texto editado; `x` recusa; qualquer outra coisa expira o cartão.
+    /// (o falso), com o texto editado; `x` recusa; qualquer outra coisa expira o cartão. Pelo id
+    /// (o caminho do app), `edit` com o texto troca direto e `approve` envia.
     #[test]
-    fn a_card_is_decided_by_the_next_line() {
+    fn a_card_is_decided_by_the_next_line_or_by_id() {
         brain::tests::use_fake_claude();
         let cfg = config("cartao");
         cfg.ensure_data_dir().unwrap();
-        let (tx, _rx) = std::sync::mpsc::channel();
+        let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
         let propose = |text: &str| {
             actions::open_turn(&cfg, "geral").unwrap();
@@ -668,11 +953,21 @@ mod tests {
             actions::close_turn(&cfg);
             id
         };
-        let (a, b, c) = (propose("oi"), propose("dois"), propose("três"));
+        let (a, b, c, d) = (
+            propose("oi"),
+            propose("dois"),
+            propose("três"),
+            propose("quatro"),
+        );
         r.pending = vec![a];
         r.handle("e").unwrap();
         r.handle("oi, time").unwrap();
         assert_eq!(r.pending, [a], "editado, pede o Enter de novo");
+        let shown: Vec<Out> = rx.try_iter().collect();
+        assert!(
+            matches!(shown.last(), Some(Out::Proposal { id, text, needs_enter: true, .. }) if *id == a && text == "oi, time"),
+            "{shown:?}"
+        );
         r.handle("").unwrap();
         assert_eq!(actions::get(&r.c, a).unwrap().status, "feita");
         let texts: Vec<Value> = slack::tests::rules(&cfg)
@@ -690,6 +985,66 @@ mod tests {
         r.handle("/custo").unwrap();
         assert_eq!(actions::get(&r.c, c).unwrap().status, "expirada");
         assert!(r.pending.is_empty());
+        let _ = rx.try_iter().count();
+
+        r.pending = vec![d];
+        let edit = In::Decide {
+            id: d,
+            choice: Choice::Edit,
+            text: Some("quatro, editado".into()),
+        };
+        r.input(edit).unwrap();
+        r.input(In::Decide {
+            id: b,
+            choice: Choice::Approve,
+            text: None,
+        })
+        .unwrap();
+        assert_eq!(
+            actions::get(&r.c, b).unwrap().status,
+            "recusada",
+            "só a pendente aqui"
+        );
+        r.input(In::Decide {
+            id: d,
+            choice: Choice::Approve,
+            text: None,
+        })
+        .unwrap();
+        let p = actions::get(&r.c, d).unwrap();
+        assert_eq!(
+            (p.status.as_str(), p.args["texto"].as_str()),
+            ("feita", Some("quatro, editado"))
+        );
+        let outs: Vec<Out> = rx.try_iter().collect();
+        assert_eq!(kinds(&outs), ["proposal", "note", "decided"]);
+        assert!(
+            matches!(&outs[2], Out::Decided { status, line, .. } if status == "feita" && line.starts_with("✓ enviado")),
+            "{:?}",
+            outs[2]
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O protocolo, como o app o recebe e o manda.
+    #[test]
+    fn the_protocol_is_json_tagged_by_t() {
+        let o = Out::Busy { busy: true };
+        assert_eq!(
+            serde_json::to_string(&o).unwrap(),
+            r#"{"t":"busy","busy":true}"#
+        );
+        let i: In = serde_json::from_str(r#"{"t":"decide","id":3,"choice":"edit"}"#).unwrap();
+        assert_eq!(
+            i,
+            In::Decide {
+                id: 3,
+                choice: Choice::Edit,
+                text: None
+            }
+        );
+        let i: In = serde_json::from_str(r#"{"t":"line","text":"oi"}"#).unwrap();
+        assert_eq!(i, In::Line { text: "oi".into() });
+        assert!(serde_json::from_str::<In>(r#"{"t":"apagar"}"#).is_err());
     }
 }

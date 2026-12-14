@@ -5,6 +5,7 @@ mod check;
 mod config;
 mod context;
 mod db;
+mod demo;
 mod entities;
 mod eval;
 mod field;
@@ -14,6 +15,7 @@ mod mcp;
 mod recall;
 mod redact;
 mod router;
+mod serve;
 mod slack;
 mod time;
 mod tui;
@@ -27,6 +29,8 @@ pub type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 const USAGE: &str = "uso:
   leme chat                         a conversa no terminal, um cérebro quente por frente
+  leme serve [--port N] [--token T] [--demo <pasta>]
+                                    o chat num WebSocket em 127.0.0.1, para o app; imprime a porta
   leme slack <pedido>               o leitor do Slack (só lê), como o cérebro o chama
   leme ingest                       lê o histórico e os transcripts novos da conta configurada
   leme rebuild                      refaz o banco a partir do log
@@ -91,6 +95,9 @@ fn run(args: &[String]) -> Res<()> {
         // O hook PreToolUse dos trabalhadores: libera (0) ou bloqueia (2).
         let rule = rest.first().ok_or("portao <regra>")?;
         std::process::exit(worker::gate_main(std::path::Path::new(rule)));
+    }
+    if cmd == "serve" {
+        return serve_cmd(rest);
     }
     let cfg = Config::load()?;
     let o = opts(rest)?;
@@ -231,6 +238,34 @@ fn run(args: &[String]) -> Res<()> {
         other => return Err(format!("comando desconhecido: {other}\n{USAGE}").into()),
     }
     Ok(())
+}
+
+/// `leme serve`: o demo monta a pasta e aponta o leme para ela antes de ler a configuração.
+fn serve_cmd(args: &[String]) -> Res<()> {
+    let (mut port, mut token, mut demo) = (0u16, None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = || {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("{a} pede um valor"))
+        };
+        match a.as_str() {
+            "--port" => port = val()?.parse()?,
+            "--token" => token = Some(val()?),
+            "--demo" => demo = Some(std::path::PathBuf::from(val()?)),
+            other => return Err(format!("serve: não conheço {other}\n{USAGE}").into()),
+        }
+    }
+    if let Some(dir) = &demo {
+        demo::setup(dir)?;
+    }
+    let cfg = Config::load()?;
+    if demo.is_some() {
+        cfg.ensure_data_dir()?;
+        demo::events_later(&cfg);
+    }
+    serve::run(cfg, port, token, demo.is_none())
 }
 
 fn main() -> ExitCode {

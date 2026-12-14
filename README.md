@@ -162,3 +162,23 @@ leme chat                  # a conversa, numa TUI que cabe num celular por ssh o
   entrada aprovada no lugar da que o modelo escreveu. Depois o leitor confere no destino.
 - Tudo vai para `log/acoes.jsonl`, só de acréscimo: a proposta, a edição, a decisão e o resultado.
 - `leme slack <pedido>` roda o leitor sozinho.
+
+## O núcleo para o app (fase 3)
+
+```sh
+leme serve --port 0 --token <segredo>   # imprime {"port": N} e serve até o stdin fechar
+leme serve --demo /tmp/leme-demo        # o mesmo, com dados e um claude sintéticos
+```
+
+- O chat da TUI, sem a tela: o mesmo motor (`src/chat.rs`) num WebSocket em `127.0.0.1`, na porta
+  livre que o sistema der. Quem conecta manda o token em `ws://127.0.0.1:N/?token=<segredo>`; sem
+  ele, `401`. Cada mensagem é um JSON com o tipo em `t`: a tela manda `line` (uma linha, como na
+  TUI), `decide` (aprovar, recusar ou editar um cartão pelo id) e `stop`; o núcleo manda a rota, os
+  passos do turno, o texto, o fim do turno com tempo e custo, o cartão, a decisão, os eventos e as
+  notas. Os tipos saem do Rust para `app/src/protocol/` no `cargo test`.
+- Uma tela que conecta depois recebe a conversa até ali, e todas as telas ligadas recebem tudo.
+- Com o stdin num pipe, o fim dele termina o núcleo e os cérebros: o app que o subiu morreu.
+- `--demo <pasta>` monta na pasta a configuração, duas frentes e um `claude` de mentira, que responde
+  sempre o mesmo pelo caminho de verdade (a rota, o MCP do leme, o turno contaminado, o cartão e o
+  enviador com o portão). Um merge chega como evento logo depois de abrir. É com ele que rodam os
+  testes do app e os prints.
