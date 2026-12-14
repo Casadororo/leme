@@ -1,0 +1,550 @@
+//! `leme ingest`: os prompts (`history.jsonl`) e a prosa dos transcripts (`projects/**/*.jsonl`)
+//! da conta configurada viram rodadas redigidas no log e no banco, de forma incremental.
+
+use crate::Res;
+use crate::config::Config;
+use crate::db::{self, Round};
+use crate::entities::Extractor;
+use crate::redact::redact;
+use crate::time::{self, now_ms};
+use regex::bytes::Regex;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufRead, BufReader, BufWriter, Seek, SeekFrom, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Linhas maiores que isto são saída de ferramenta ou anexo, nunca prosa.
+const MAX_LINE: usize = 120_000;
+/// A última rodada de um transcript só se fecha quando ele está parado há esse tempo.
+const IDLE_MS: i64 = 30 * 60_000;
+/// Mensagens de usuário que são saída de comando ou texto de terceiros, não prompt.
+const DROP: [&str; 6] = [
+    "<bash-stdout>",
+    "<bash-stderr>",
+    "<local-command-stdout>",
+    "<local-command-stderr>",
+    "<artifact-content-authored-by-others>",
+    "<local-command-caveat>",
+];
+
+pub struct Stats {
+    pub files: usize,
+    pub bytes: u64,
+    pub new_rounds: usize,
+    pub failed: Vec<String>,
+}
+
+struct Parsed {
+    rel: String,
+    offset: u64,
+    line: u64,
+    rounds: Vec<(Round, Vec<String>)>,
+}
+
+struct Ctx<'a> {
+    x: &'a Extractor,
+    /// Sessões que nasceram na pasta de dados do leme (os cérebros dele) não entram.
+    skip: String,
+}
+
+impl Ctx<'_> {
+    fn finish(&self, mut r: Round) -> Option<(Round, Vec<String>)> {
+        if r.project.starts_with(&self.skip) || r.text.trim().is_empty() {
+            return None;
+        }
+        r.text = redact(&r.text).into_owned();
+        let ents = self.x.extract(&r.text);
+        Some((r, ents))
+    }
+}
+
+pub fn ingest(cfg: &Config) -> Res<Stats> {
+    cfg.ensure_data_dir()?;
+    let mut conn = db::open(&cfg.db_path())?;
+    let ctx = Ctx {
+        x: &cfg.extractor,
+        skip: cfg.data_dir.to_string_lossy().into_owned(),
+    };
+    let mut files = Vec::new();
+    walk(&cfg.claude_dir.join("projects"), &mut files)?;
+    let sessions: HashSet<String> = files
+        .iter()
+        .filter_map(|p| Some(p.file_stem()?.to_string_lossy().into_owned()))
+        .collect();
+
+    // O que mudou desde o último cursor, os maiores primeiro para dividir bem entre as threads.
+    let now = now_ms();
+    let mut jobs = Vec::new();
+    for path in files {
+        let rel = rel(&cfg.claude_dir, &path);
+        let meta = std::fs::metadata(&path)?;
+        let cur = db::cursor(&conn, &rel)?;
+        if meta.len() != cur.0 {
+            let mtime = meta
+                .modified()?
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_millis() as i64;
+            jobs.push((path, rel, cur, now - mtime > IDLE_MS, meta.len()));
+        }
+    }
+    jobs.sort_by_key(|j| std::cmp::Reverse(j.4));
+    let bytes = jobs.iter().map(|j| j.4.saturating_sub(j.2.0)).sum();
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let results: Vec<Result<Parsed, String>> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut out = Vec::new();
+                    while let Some((path, rel, cur, idle, _)) =
+                        jobs.get(next.fetch_add(1, Ordering::Relaxed))
+                    {
+                        out.push(
+                            transcript(path, rel, *cur, *idle, &ctx)
+                                .map_err(|e| format!("{rel}: {e}")),
+                        );
+                    }
+                    out
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap_or_default())
+            .collect()
+    });
+    let mut parsed = Vec::new();
+    let mut failed = Vec::new();
+    for r in results {
+        match r {
+            Ok(p) => parsed.push(p),
+            Err(e) => failed.push(e),
+        }
+    }
+    let hist = cfg.claude_dir.join("history.jsonl");
+    if hist.exists() {
+        let cur = db::cursor(&conn, "history.jsonl")?;
+        parsed
+            .push(history(&hist, cur, &sessions, &ctx).map_err(|e| format!("history.jsonl: {e}"))?);
+    }
+
+    let mut log = Log::new(cfg.data_dir.join("log"));
+    let tx = conn.transaction()?;
+    let mut new_rounds = 0;
+    for p in &parsed {
+        for (r, ents) in &p.rounds {
+            if db::insert(&tx, r, ents, &cfg.extractor)? {
+                log.append(r)?;
+                new_rounds += 1;
+            }
+        }
+        db::set_cursor(&tx, &p.rel, p.offset, p.line)?;
+    }
+    log.sync()?; // o log (a verdade) vai para o disco antes do índice
+    tx.commit()?;
+    Ok(Stats {
+        files: jobs.len(),
+        bytes,
+        new_rounds,
+        failed,
+    })
+}
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Res<()> {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {e}", dir.display()).into()),
+    };
+    for e in rd.flatten() {
+        let (p, ft) = (e.path(), e.file_type()?);
+        if ft.is_dir() && e.file_name() != "subagents" {
+            walk(&p, out)?;
+        } else if ft.is_file() && p.extension().is_some_and(|x| x == "jsonl") {
+            out.push(p);
+        }
+    }
+    Ok(())
+}
+
+fn rel(root: &Path, p: &Path) -> String {
+    p.strip_prefix(root)
+        .unwrap_or(p)
+        .to_string_lossy()
+        .into_owned()
+}
+
+enum Kind {
+    Prompt,
+    Reply,
+}
+
+struct Prose {
+    kind: Kind,
+    id: String,
+    at: i64,
+    session: String,
+    project: String,
+    text: String,
+}
+
+/// A prosa de uma linha de transcript, se houver: prompt do operador ou texto da resposta.
+fn prose(line: &[u8]) -> Option<Prose> {
+    static TYPE: OnceLock<Regex> = OnceLock::new();
+    let re = TYPE.get_or_init(|| Regex::new(r#""type":"(?:user|assistant)""#).expect("regex"));
+    if !re.is_match(line) {
+        return None;
+    }
+    let v: Value = serde_json::from_slice(line).ok()?;
+    let user = match v["type"].as_str()? {
+        "user" => true,
+        "assistant" => false,
+        _ => return None,
+    };
+    if v["isSidechain"] == true || v["isMeta"] == true {
+        return None;
+    }
+    let text = match &v["message"]["content"] {
+        Value::String(s) => s.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    let head = text.trim_start();
+    if head.is_empty() || (user && DROP.iter().any(|t| head.starts_with(t))) {
+        return None;
+    }
+    let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+    Some(Prose {
+        // O resultado de uma tarefa em background chega como mensagem de usuário, mas é resposta.
+        kind: if user && !head.starts_with("<task-notification>") {
+            Kind::Prompt
+        } else {
+            Kind::Reply
+        },
+        id: s("uuid"),
+        at: time::parse_iso_ms(v["timestamp"].as_str().unwrap_or_default())?,
+        session: s("sessionId"),
+        project: s("cwd"),
+        text,
+    })
+}
+
+/// Lê um transcript a partir do cursor. Uma rodada é um prompt e a prosa até o prompt seguinte.
+/// O cursor só passa de uma rodada fechada; a última fica aberta até o arquivo parar (`idle`).
+fn transcript(path: &Path, rel: &str, cur: (u64, u64), idle: bool, ctx: &Ctx) -> Res<Parsed> {
+    let mut f = File::open(path)?;
+    let (mut off, mut line) = if cur.0 > f.metadata()?.len() {
+        (0, 0)
+    } else {
+        cur
+    };
+    f.seek(SeekFrom::Start(off))?;
+    let mut rd = BufReader::with_capacity(1 << 20, f);
+    let mut buf = Vec::new();
+    let mut rounds = Vec::new();
+    let mut open: Option<(Round, u64)> = None; // a rodada aberta e a linha em que começou
+    let (mut keep_off, mut keep_line) = (off, line); // até onde tudo está fechado
+    let close = |o: Option<(Round, u64)>, last: u64, rounds: &mut Vec<_>| {
+        if let Some((mut r, first)) = o {
+            r.src = format!("{rel}:{first}-{last}");
+            rounds.extend(ctx.finish(r));
+        }
+    };
+    loop {
+        buf.clear();
+        let n = rd.read_until(b'\n', &mut buf)?;
+        if n == 0 || buf.last() != Some(&b'\n') {
+            break; // fim, ou uma linha ainda sendo escrita
+        }
+        let line_off = off;
+        off += n as u64;
+        line += 1;
+        if n > MAX_LINE {
+            continue;
+        }
+        let Some(p) = prose(&buf) else { continue };
+        match (p.kind, &mut open) {
+            (Kind::Reply, Some((r, _))) => {
+                r.text.push_str("\n\n");
+                r.text.push_str(&p.text);
+                r.src = line.to_string(); // a última linha com prosa
+            }
+            (_, _) => {
+                let last = open
+                    .as_ref()
+                    .map_or(line - 1, |(r, _)| r.src.parse().unwrap_or(line - 1));
+                close(open.take(), last, &mut rounds);
+                (keep_off, keep_line) = (line_off, line - 1);
+                open = Some((
+                    Round {
+                        id: p.id,
+                        at: p.at,
+                        origin: "sessão",
+                        session: p.session,
+                        project: p.project,
+                        src: line.to_string(),
+                        text: p.text,
+                    },
+                    line,
+                ));
+            }
+        }
+    }
+    match open {
+        Some((r, first)) if idle => {
+            let last = r.src.parse().unwrap_or(first);
+            close(Some((r, first)), last, &mut rounds);
+            (keep_off, keep_line) = (off, line);
+        }
+        Some(_) => {} // volta para o começo da rodada aberta na próxima vez
+        None => (keep_off, keep_line) = (off, line),
+    }
+    Ok(Parsed {
+        rel: rel.to_string(),
+        offset: keep_off,
+        line: keep_line,
+        rounds,
+    })
+}
+
+/// Os prompts do `history.jsonl` que não têm transcript (as sessões antigas, já apagadas).
+fn history(path: &Path, cur: (u64, u64), sessions: &HashSet<String>, ctx: &Ctx) -> Res<Parsed> {
+    let mut f = File::open(path)?;
+    let (mut off, mut line) = if cur.0 > f.metadata()?.len() {
+        (0, 0)
+    } else {
+        cur
+    };
+    f.seek(SeekFrom::Start(off))?;
+    let mut rd = BufReader::new(f);
+    let mut buf = Vec::new();
+    let mut rounds = Vec::new();
+    loop {
+        buf.clear();
+        let n = rd.read_until(b'\n', &mut buf)?;
+        if n == 0 || buf.last() != Some(&b'\n') {
+            break;
+        }
+        off += n as u64;
+        line += 1;
+        let Ok(v) = serde_json::from_slice::<Value>(&buf) else {
+            continue;
+        };
+        let session = v["sessionId"].as_str().unwrap_or_default();
+        let Some(at) = v["timestamp"].as_i64() else {
+            continue;
+        };
+        if sessions.contains(session) {
+            continue;
+        }
+        let mut text = v["display"].as_str().unwrap_or_default().to_string();
+        if let Some(pasted) = v["pastedContents"].as_object() {
+            for c in pasted.values().filter_map(|p| p["content"].as_str()) {
+                text.push_str("\n\n");
+                text.push_str(c);
+            }
+        }
+        rounds.extend(ctx.finish(Round {
+            id: format!("h{at}-{}", session.get(..8).unwrap_or(session)),
+            at,
+            origin: "operador",
+            session: session.to_string(),
+            project: v["project"].as_str().unwrap_or_default().to_string(),
+            src: format!("history.jsonl:{line}"),
+            text,
+        }));
+    }
+    Ok(Parsed {
+        rel: "history.jsonl".into(),
+        offset: off,
+        line,
+        rounds,
+    })
+}
+
+/// O log só de acréscimo: um arquivo por mês da rodada, `log/AAAA-MM.jsonl`, permissão 0600.
+struct Log {
+    dir: PathBuf,
+    files: HashMap<String, BufWriter<File>>,
+}
+
+impl Log {
+    fn new(dir: PathBuf) -> Log {
+        Log {
+            dir,
+            files: HashMap::new(),
+        }
+    }
+
+    fn append(&mut self, r: &Round) -> Res<()> {
+        let month = time::date(r.at, 0)[..7].to_string();
+        if !self.files.contains_key(&month) {
+            let f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .mode(0o600)
+                .open(self.dir.join(format!("{month}.jsonl")))?;
+            self.files.insert(month.clone(), BufWriter::new(f));
+        }
+        let w = self.files.get_mut(&month).expect("aberto acima");
+        writeln!(w, "{}", r.to_log())?;
+        Ok(())
+    }
+
+    fn sync(self) -> Res<()> {
+        for (_, w) in self.files {
+            w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db;
+
+    fn line(v: Value) -> String {
+        format!("{v}\n")
+    }
+
+    fn user(uuid: &str, ts: &str, content: Value) -> String {
+        line(
+            serde_json::json!({"type":"user","uuid":uuid,"timestamp":ts,"sessionId":"s1",
+            "cwd":"/src/loja","isSidechain":false,"message":{"role":"user","content":content}}),
+        )
+    }
+
+    fn assistant(uuid: &str, ts: &str, blocks: Value) -> String {
+        line(
+            serde_json::json!({"type":"assistant","uuid":uuid,"timestamp":ts,"sessionId":"s1",
+            "cwd":"/src/loja","message":{"role":"assistant","content":blocks}}),
+        )
+    }
+
+    fn setup(name: &str) -> (PathBuf, Config) {
+        let root = std::env::temp_dir().join(format!("leme-ingest-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("claude/projects/-src-loja/s1/subagents")).unwrap();
+        let cfg = Config {
+            claude_dir: root.join("claude"),
+            data_dir: root.join("data"),
+            extractor: Extractor::new(&toml::Table::new(), &[], Path::new("/h")).unwrap(),
+        };
+        (root, cfg)
+    }
+
+    #[test]
+    fn rounds_from_transcript_and_history() {
+        let (root, cfg) = setup("rounds");
+        let gh = format!("gh{}_{}", "p", "z".repeat(36));
+        let t = root.join("claude/projects/-src-loja/s1.jsonl");
+        let body = [
+            line(serde_json::json!({"type":"api-request","params":{"x":"\"type\":\"user\""}})),
+            user("u1", "2026-11-01T10:00:00Z", Value::String(format!("por que a tabela_pedidos duplica? token {gh}"))),
+            assistant("a1", "2026-11-01T10:00:05Z", serde_json::json!([
+                {"type":"thinking","thinking":"pensando"},
+                {"type":"tool_use","name":"Grep","input":{}}])),
+            user("t1", "2026-11-01T10:00:06Z", serde_json::json!([{"type":"tool_result","content":"saída enorme"}])),
+            assistant("a2", "2026-11-01T10:00:09Z", serde_json::json!([{"type":"text","text":"Corrigido em https://github.com/acme/loja/pull/9."}])),
+            line(serde_json::json!({"type":"user","uuid":"m1","isMeta":true,"timestamp":"2026-11-01T10:00:10Z","message":{"content":"meta"}})),
+            line(serde_json::json!({"type":"user","uuid":"sc","isSidechain":true,"timestamp":"2026-11-01T10:00:10Z","message":{"content":"lateral"}})),
+            user("b1", "2026-11-01T10:00:11Z", Value::String("<bash-stdout>ls</bash-stdout>".into())),
+            user("u2", "2026-11-02T09:00:00Z", Value::String("e o deploy?".into())),
+            assistant("a3", "2026-11-02T09:00:03Z", serde_json::json!([{"type":"text","text":"Sobe amanhã."}])),
+        ]
+        .concat();
+        std::fs::write(&t, &body).unwrap();
+        std::fs::write(
+            root.join("claude/projects/-src-loja/s1/subagents/a.jsonl"),
+            user(
+                "x1",
+                "2026-11-01T10:00:00Z",
+                Value::String("não entra".into()),
+            ),
+        )
+        .unwrap();
+        let hist = [
+            line(serde_json::json!({"display":"prompt antigo sobre a fila","timestamp":1_780_000_000_000_i64,"project":"/src/loja","sessionId":"velha-sessao","pastedContents":{"1":{"id":1,"type":"text","content":"log colado"}}})),
+            line(serde_json::json!({"display":"já está no transcript","timestamp":1_790_000_000_000_i64,"project":"/src/loja","sessionId":"s1","pastedContents":{}})),
+            line(serde_json::json!({"display":"sessão do próprio leme","timestamp":1_790_000_000_001_i64,"project":root.join("data/run").to_string_lossy(),"sessionId":"leme","pastedContents":{}})),
+        ]
+        .concat();
+        std::fs::write(root.join("claude/history.jsonl"), hist).unwrap();
+
+        let st = ingest(&cfg).unwrap();
+        assert!(st.failed.is_empty(), "{:?}", st.failed);
+        let conn = db::open(&cfg.db_path()).unwrap();
+        let rows: Vec<(String, String, String, String)> = conn
+            .prepare("SELECT id, origin, src, text FROM round ORDER BY at")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let ids: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+        // O arquivo está quieto há menos de 30 min: a última rodada (u2) ainda não fecha.
+        assert_eq!(ids, ["h1780000000000-velha-se", "u1"]);
+        let (_, origin, src, text) = &rows[1];
+        assert_eq!(
+            (origin.as_str(), src.as_str()),
+            ("sessão", "projects/-src-loja/s1.jsonl:2-5")
+        );
+        assert!(text.contains("duplica") && text.contains("pull/9") && text.contains("[redigido]"));
+        assert!(
+            !text.contains(&gh) && !text.contains("saída enorme") && !text.contains("pensando")
+        );
+        assert!(rows[0].3.contains("log colado"));
+        let ents: Vec<String> = conn
+            .prepare("SELECT entity FROM round_entity")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(ents.contains(&"pr:acme/loja#9".to_string()), "{ents:?}");
+        let log = std::fs::read_to_string(cfg.data_dir.join("log/2026-11.jsonl")).unwrap();
+        assert!(!log.contains(&gh) && log.contains("\"id\":\"u1\""));
+
+        // Uma segunda passada não duplica nada e não lê o que já leu.
+        assert_eq!(ingest(&cfg).unwrap().new_rounds, 0);
+        // A sessão continua: a rodada aberta é relida inteira e a nova fica aberta.
+        let more = user(
+            "u3",
+            "2026-11-03T09:00:00Z",
+            Value::String("e agora?".into()),
+        );
+        std::fs::write(&t, format!("{body}{more}")).unwrap();
+        assert_eq!(ingest(&cfg).unwrap().new_rounds, 1);
+        let u2: String = conn
+            .query_row("SELECT text FROM round WHERE id='u2'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(u2, "e o deploy?\n\nSobe amanhã.");
+
+        // O banco se refaz só a partir do log, igual.
+        let before: i64 = conn
+            .query_row("SELECT count(*) FROM round_entity", [], |r| r.get(0))
+            .unwrap();
+        drop(conn);
+        assert_eq!(
+            db::rebuild(&cfg.db_path(), &cfg.data_dir.join("log"), &cfg.extractor).unwrap(),
+            3
+        );
+        let conn = db::open(&cfg.db_path()).unwrap();
+        let after: i64 = conn
+            .query_row("SELECT count(*) FROM round_entity", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(before, after);
+        assert_eq!(db::cursor(&conn, "history.jsonl").unwrap().1, 3);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
