@@ -1,14 +1,18 @@
 //! O livro-razão: `leme.db` (índice) reconstruível a partir do log JSONL (a verdade).
 
-use crate::Res;
 use crate::entities::Extractor;
+use crate::{Res, time};
 use rusqlite::{Connection, OpenFlags, params};
-use std::io::BufRead;
-use std::path::Path;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufRead, BufWriter, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 
 /// O schema de `docs/desenho.md`. Além dele: `round` guarda origem, sessão, pasta e a citação
 /// (`src`) e tem um índice FTS5 externo; `round_entity` liga rodada e entidade; `cursor` guarda
-/// até onde o ingest leu cada arquivo.
+/// até onde o ingest leu cada arquivo e, em `gh:dono/nome`, quando o vigia leu cada repositório.
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
 CREATE TABLE IF NOT EXISTS round(
@@ -64,18 +68,14 @@ pub struct Round {
 
 impl Round {
     pub fn to_log(&self) -> String {
-        serde_json::json!({
+        json!({
             "t": "round", "id": self.id, "at": self.at, "origin": self.origin,
             "session": self.session, "project": self.project, "src": self.src, "text": self.text,
         })
         .to_string()
     }
 
-    fn from_log(line: &str) -> Option<Round> {
-        let v: serde_json::Value = serde_json::from_str(line).ok()?;
-        if v["t"] != "round" {
-            return None;
-        }
+    fn from_log(v: &Value) -> Option<Round> {
         let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
         Some(Round {
             id: s("id"),
@@ -89,6 +89,84 @@ impl Round {
             project: s("project"),
             src: s("src"),
             text: s("text"),
+        })
+    }
+}
+
+/// Um fato com validade e citação. A origem (`gh`, `operador`…) é marcada pelo núcleo, nunca por
+/// um modelo. Nada se apaga: um fato se invalida por `valid_to` e `invalidated_by`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fact {
+    /// Vai no log, para o `rebuild` refazer os mesmos ids.
+    pub id: i64,
+    pub kind: String,
+    pub text: String,
+    pub valid_from: i64,
+    pub recorded_at: i64,
+    pub origin: String,
+    pub source_ref: Option<String>,
+    pub source_hash: Option<String>,
+}
+
+impl Fact {
+    /// A linha do log, com as chaves do fato (`fact_entity`).
+    pub fn to_log(&self, entities: &[String]) -> String {
+        json!({
+            "t": "fact", "id": self.id, "kind": self.kind, "text": self.text,
+            "valid_from": self.valid_from, "recorded_at": self.recorded_at, "origin": self.origin,
+            "source_ref": self.source_ref, "source_hash": self.source_hash, "entities": entities,
+        })
+        .to_string()
+    }
+
+    fn from_log(v: &Value) -> Option<(Fact, Vec<String>)> {
+        let s = |k: &str| v[k].as_str().map(str::to_string);
+        let fact = Fact {
+            id: v["id"].as_i64()?,
+            kind: s("kind")?,
+            text: s("text")?,
+            valid_from: v["valid_from"].as_i64()?,
+            recorded_at: v["recorded_at"].as_i64()?,
+            origin: s("origin")?,
+            source_ref: s("source_ref"),
+            source_hash: s("source_hash"),
+        };
+        let ents = v["entities"].as_array()?;
+        Some((
+            fact,
+            ents.iter()
+                .filter_map(|e| e.as_str().map(str::to_string))
+                .collect(),
+        ))
+    }
+}
+
+/// Um acontecimento visto por um vigia (`merge`…), com o retrato em `payload`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    pub id: i64,
+    pub at: i64,
+    pub kind: String,
+    pub ref_: String,
+    pub payload: Value,
+}
+
+impl Event {
+    pub fn to_log(&self) -> String {
+        json!({
+            "t": "event", "id": self.id, "at": self.at, "kind": self.kind, "ref": self.ref_,
+            "payload": self.payload,
+        })
+        .to_string()
+    }
+
+    fn from_log(v: &Value) -> Option<Event> {
+        Some(Event {
+            id: v["id"].as_i64()?,
+            at: v["at"].as_i64()?,
+            kind: v["kind"].as_str()?.into(),
+            ref_: v["ref"].as_str()?.into(),
+            payload: v["payload"].clone(),
         })
     }
 }
@@ -123,17 +201,94 @@ pub fn insert(c: &Connection, r: &Round, entities: &[String], x: &Extractor) -> 
     c.prepare_cached("INSERT INTO round_fts(rowid, text) VALUES(?1, ?2)")?
         .execute(params![n, r.text])?;
     for e in entities {
-        let kind = e.split_once(':').map_or(e.as_str(), |k| k.0);
-        c.prepare_cached(
-            "INSERT INTO entity(id, kind, first_seen, last_seen, uses, stability) VALUES(?1,?2,?3,?3,1,?4)
-             ON CONFLICT(id) DO UPDATE SET first_seen = min(first_seen, excluded.first_seen),
-               last_seen = max(last_seen, excluded.last_seen), uses = uses + 1",
-        )?
-        .execute(params![e, kind, r.at, x.stability(kind)])?;
+        mention(c, e, r.at, x)?;
         c.prepare_cached("INSERT OR IGNORE INTO round_entity(entity, round) VALUES(?1, ?2)")?
             .execute(params![e, n])?;
     }
     Ok(true)
+}
+
+/// Conta uma menção da entidade em `at`; na primeira, cria a entidade.
+fn mention(c: &Connection, e: &str, at: i64, x: &Extractor) -> Res<()> {
+    let kind = e.split_once(':').map_or(e, |k| k.0);
+    c.prepare_cached(
+        "INSERT INTO entity(id, kind, first_seen, last_seen, uses, stability) VALUES(?1,?2,?3,?3,1,?4)
+         ON CONFLICT(id) DO UPDATE SET first_seen = min(first_seen, excluded.first_seen),
+           last_seen = max(last_seen, excluded.last_seen), uses = uses + 1",
+    )?
+    .execute(params![e, kind, at, x.stability(kind)])?;
+    Ok(())
+}
+
+/// O próximo id de `fact` ou `event`.
+pub fn next_id(c: &Connection, table: &str) -> Res<i64> {
+    let sql = format!("SELECT coalesce(max(id), 0) + 1 FROM {table}");
+    Ok(c.query_row(&sql, [], |r| r.get(0))?)
+}
+
+/// Grava o fato e as chaves dele (cada uma conta como menção da entidade); devolve `false` se o id
+/// já estava.
+pub fn insert_fact(c: &Connection, f: &Fact, entities: &[String], x: &Extractor) -> Res<bool> {
+    let added = c
+        .prepare_cached(
+            "INSERT OR IGNORE INTO fact(id, kind, text, valid_from, recorded_at, origin, source_ref, source_hash)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        )?
+        .execute(params![
+            f.id,
+            f.kind,
+            f.text,
+            f.valid_from,
+            f.recorded_at,
+            f.origin,
+            f.source_ref,
+            f.source_hash
+        ])?;
+    if added == 0 {
+        return Ok(false);
+    }
+    for e in entities {
+        mention(c, e, f.valid_from, x)?;
+        c.prepare_cached("INSERT OR IGNORE INTO fact_entity(fact, entity) VALUES(?1, ?2)")?
+            .execute(params![f.id, e])?;
+    }
+    Ok(true)
+}
+
+/// Grava o evento; devolve `false` se o id já estava.
+pub fn insert_event(c: &Connection, e: &Event) -> Res<bool> {
+    let added = c
+        .prepare_cached(
+            "INSERT OR IGNORE INTO event(id, at, kind, ref, payload) VALUES(?1,?2,?3,?4,?5)",
+        )?
+        .execute(params![e.id, e.at, e.kind, e.ref_, e.payload.to_string()])?;
+    Ok(added > 0)
+}
+
+/// Os fatos válidos (não invalidados, sem `valid_to` vencido) ligados a uma entidade, os mais
+/// recentes primeiro.
+pub fn facts(c: &Connection, entity: &str, limit: usize) -> Res<Vec<Fact>> {
+    let mut st = c.prepare_cached(
+        "SELECT f.id, f.kind, f.text, f.valid_from, f.recorded_at, f.origin, f.source_ref, f.source_hash
+         FROM fact_entity fe JOIN fact f ON f.id = fe.fact
+         WHERE fe.entity = ?1 AND f.invalidated_by IS NULL AND (f.valid_to IS NULL OR f.valid_to > ?2)
+         ORDER BY f.valid_from DESC, f.id DESC LIMIT ?3",
+    )?;
+    let v = st
+        .query_map(params![entity, time::now_ms(), limit as i64], |r| {
+            Ok(Fact {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                text: r.get(2)?,
+                valid_from: r.get(3)?,
+                recorded_at: r.get(4)?,
+                origin: r.get(5)?,
+                source_ref: r.get(6)?,
+                source_hash: r.get(7)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(v)
 }
 
 pub fn cursor(c: &Connection, file: &str) -> Res<(u64, u64)> {
@@ -151,8 +306,46 @@ pub fn set_cursor(c: &Connection, file: &str, offset: u64, line: u64) -> Res<()>
     Ok(())
 }
 
-/// Lê todas as rodadas do log, em ordem de arquivo.
-pub fn read_log(log_dir: &Path, mut f: impl FnMut(Round) -> Res<()>) -> Res<()> {
+/// O log só de acréscimo: um arquivo por mês do registro, `log/AAAA-MM.jsonl`, permissão 0600.
+pub struct Log {
+    dir: PathBuf,
+    files: HashMap<String, BufWriter<File>>,
+}
+
+impl Log {
+    pub fn new(dir: PathBuf) -> Log {
+        Log {
+            dir,
+            files: HashMap::new(),
+        }
+    }
+
+    /// Acrescenta a linha ao arquivo do mês de `at` (ms, em UTC).
+    pub fn append(&mut self, at: i64, line: &str) -> Res<()> {
+        let month = time::date(at, 0)[..7].to_string();
+        if !self.files.contains_key(&month) {
+            let f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .mode(0o600)
+                .open(self.dir.join(format!("{month}.jsonl")))?;
+            self.files.insert(month.clone(), BufWriter::new(f));
+        }
+        let w = self.files.get_mut(&month).expect("aberto acima");
+        writeln!(w, "{line}")?;
+        Ok(())
+    }
+
+    pub fn sync(self) -> Res<()> {
+        for (_, w) in self.files {
+            w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+        }
+        Ok(())
+    }
+}
+
+/// Lê todos os registros do log, em ordem de arquivo.
+pub fn read_log(log_dir: &Path, mut f: impl FnMut(Value) -> Res<()>) -> Res<()> {
     let mut files: Vec<_> = match std::fs::read_dir(log_dir) {
         Ok(rd) => rd.flatten().map(|e| e.path()).collect(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -161,26 +354,44 @@ pub fn read_log(log_dir: &Path, mut f: impl FnMut(Round) -> Res<()>) -> Res<()> 
     files.retain(|p| p.extension().is_some_and(|e| e == "jsonl"));
     files.sort();
     for p in files {
-        for line in std::io::BufReader::new(std::fs::File::open(&p)?).lines() {
-            if let Some(r) = Round::from_log(&line?) {
-                f(r)?;
+        for line in std::io::BufReader::new(File::open(&p)?).lines() {
+            if let Ok(v) = serde_json::from_str(&line?) {
+                f(v)?;
             }
         }
     }
     Ok(())
 }
 
-/// Monta um banco novo só a partir do log, reextraindo as entidades, e troca o antigo por ele.
-/// Os cursores do banco antigo são mantidos, se ele abrir; senão, o próximo ingest relê tudo e
-/// descarta o que já está no log.
-pub fn rebuild(db_path: &Path, log_dir: &Path, x: &Extractor) -> Res<usize> {
+/// Monta um banco novo só a partir do log e troca o antigo por ele: as rodadas, com as entidades
+/// reextraídas, e os fatos e eventos, com os mesmos ids. Devolve quantas rodadas, fatos e eventos
+/// entraram. Os cursores do banco antigo são mantidos, se ele abrir; senão, o próximo ingest relê
+/// tudo e descarta o que já está no log, e o vigia volta 14 dias e pula o que já é fato.
+pub fn rebuild(db_path: &Path, log_dir: &Path, x: &Extractor) -> Res<(usize, usize, usize)> {
     let tmp = db_path.with_extension("db.novo");
     let _ = std::fs::remove_file(&tmp);
     let mut c = open(&tmp)?;
-    let mut n = 0;
+    let (mut rounds, mut facts, mut events) = (0, 0, 0);
     let tx = c.transaction()?;
-    read_log(log_dir, |r| {
-        n += usize::from(insert(&tx, &r, &x.extract(&r.text), x)?);
+    read_log(log_dir, |v| {
+        match v["t"].as_str() {
+            Some("round") => {
+                if let Some(r) = Round::from_log(&v) {
+                    rounds += usize::from(insert(&tx, &r, &x.extract(&r.text), x)?);
+                }
+            }
+            Some("fact") => {
+                if let Some((f, ents)) = Fact::from_log(&v) {
+                    facts += usize::from(insert_fact(&tx, &f, &ents, x)?);
+                }
+            }
+            Some("event") => {
+                if let Some(e) = Event::from_log(&v) {
+                    events += usize::from(insert_event(&tx, &e)?);
+                }
+            }
+            _ => {}
+        }
         Ok(())
     })?;
     tx.commit()?;
@@ -197,5 +408,5 @@ pub fn rebuild(db_path: &Path, log_dir: &Path, x: &Extractor) -> Res<usize> {
         let _ = std::fs::remove_file(db_path.with_extension(ext));
     }
     std::fs::rename(&tmp, db_path)?;
-    Ok(n)
+    Ok((rounds, facts, events))
 }

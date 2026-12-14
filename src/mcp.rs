@@ -19,7 +19,7 @@ fn tools() -> Value {
         },
         {
             "name": "entity",
-            "description": "Rodadas que citam uma entidade exata, sem recência: tipo:valor, por exemplo pr:dono/repo#12, tabela:pedidos, branch:feat/x, arquivo:app/models/x.rb, commit:abc1234. Sem o caminho inteiro, casa pelo final (pr:12, arquivo:x.rb).",
+            "description": "Fatos válidos (com selo) e rodadas que citam uma entidade exata, sem recência: tipo:valor, por exemplo pr:dono/repo#12, tabela:pedidos, branch:feat/x, arquivo:app/models/x.rb, commit:abc1234. Sem o caminho inteiro, casa pelo final (pr:12, arquivo:x.rb).",
             "inputSchema": {"type": "object", "properties": {
                 "entidade": {"type": "string"},
                 "limite": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5}},

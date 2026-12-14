@@ -8,6 +8,7 @@ mod mcp;
 mod recall;
 mod redact;
 mod time;
+mod watch;
 
 use config::Config;
 use std::process::ExitCode;
@@ -18,7 +19,8 @@ const USAGE: &str = "uso:
   leme ingest                       lê o histórico e os transcripts novos da conta configurada
   leme rebuild                      refaz o banco a partir do log
   leme recall <texto> [opções]      lembra por texto livre
-  leme entity <tipo:valor> [opções] rodadas que citam uma entidade exata
+  leme entity <tipo:valor> [opções] fatos e rodadas de uma entidade exata
+  leme vigiar                       uma passada do vigia do gh: seus PRs mergeados viram fatos
   leme mcp                          a memória como servidor MCP (stdio), somente leitura
   leme eval                         recall@5 nas perguntas de ~/.local/share/leme/eval/
 opções: --json · -n N (quantos, padrão 5) · --sem-conferir (sem selos de gh e git)
@@ -94,8 +96,25 @@ fn run(args: &[String]) -> Res<()> {
             }
         }
         "rebuild" => {
-            let n = db::rebuild(&cfg.db_path(), &cfg.data_dir.join("log"), &cfg.extractor)?;
-            println!("leme rebuild: {n} rodadas a partir do log");
+            let (r, f, e) = db::rebuild(&cfg.db_path(), &cfg.data_dir.join("log"), &cfg.extractor)?;
+            println!("leme rebuild: {r} rodadas, {f} fatos e {e} eventos a partir do log");
+        }
+        "vigiar" => {
+            let st = watch::pass(&cfg, |a| check::run("gh", a))?;
+            println!(
+                "leme vigiar: {} repositórios, {} merges novos",
+                st.repos,
+                st.new.len()
+            );
+            if st.repos == 0 {
+                println!("nenhum repositório dono/nome no repos.toml");
+            }
+            for t in &st.new {
+                println!("  {t}");
+            }
+            for f in &st.failed {
+                eprintln!("leme: não li {f}");
+            }
         }
         "recall" => {
             let c = db::open_ro(&cfg.db_path())?;
