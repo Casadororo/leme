@@ -30,7 +30,11 @@ export async function launch(opts: { scale?: number } = {}): Promise<{ page: Pag
   delete env.VITE_DEV_URL
   const flags = ['--no-sandbox', '--ozone-platform=headless', '--disable-gpu', `--remote-debugging-port=${cdp}`]
   if (opts.scale) flags.push(`--force-device-scale-factor=${opts.scale}`)
-  const app = spawn(electron as unknown as string, [here, ...flags], { env, stdio: ['ignore', 'inherit', 'inherit'] })
+  // LEME_APP=<executável> testa o app empacotado (app/release/linux-unpacked/leme-app, ou o AppImage).
+  const packaged = process.env.LEME_APP
+  const app = packaged
+    ? spawn(packaged, flags, { env, stdio: ['ignore', 'inherit', 'inherit'] })
+    : spawn(electron as unknown as string, [here, ...flags], { env, stdio: ['ignore', 'inherit', 'inherit'] })
   const t0 = Date.now()
   for (;;) {
     try {

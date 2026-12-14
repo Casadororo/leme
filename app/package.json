@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "build": "vite build",
     "test:e2e": "vite build && playwright test",
-    "pictures": "vite build && playwright test pictures"
+    "pictures": "vite build && playwright test pictures",
+    "dist": "cargo build --release --locked --manifest-path ../Cargo.toml && vite build && electron-builder --linux AppImage deb -c.extraMetadata.repository=$(gh repo view --json url -q .url)"
   },
   "devDependencies": {
     "@playwright/test": "1.66.0",
@@ -20,9 +21,44 @@
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "5.2.0",
     "electron": "45.7.0",
+    "electron-builder": "26.18.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "typescript": "5.9.3",
     "vite": "8.4.3"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  },
+  "build": {
+    "appId": "dev.leme.app",
+    "productName": "leme",
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "dist/**"
+    ],
+    "extraResources": [
+      {
+        "from": "../target/release/leme",
+        "to": "leme"
+      }
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "linux": {
+      "executableName": "leme-app",
+      "category": "Development",
+      "maintainer": "leme"
+    },
+    "toolsets": {
+      "appimage": "1.0.3"
+    },
+    "publish": {
+      "provider": "github",
+      "private": true,
+      "releaseType": "release"
+    }
   }
 }
