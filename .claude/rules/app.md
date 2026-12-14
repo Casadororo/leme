@@ -20,7 +20,7 @@ src/                      o núcleo (Rust), o mesmo binário `leme` da linha de 
 - **O núcleo faz tudo; o app só mostra.** O processo principal sobe `leme serve --port 0 --token
   <aleatório>`, lê a porta que o núcleo imprime e a entrega à interface pelo preload. A interface fala
   com o núcleo por WebSocket em `127.0.0.1`, com o token. Nada de lógica de produto no `main.cjs` nem
-  na interface: o que a REPL e o MCP fazem, o app pede ao núcleo.
+  na interface: o que a TUI (`leme chat`) e o MCP fazem, o app pede ao núcleo.
 - **Os tipos do protocolo nascem no Rust** (`#[derive(TS)]`, ts-rs) e são gerados em
   `app/src/protocol/` pelo `cargo test`. Mudou um tipo de um lado, quebra o build do outro. O CI
   confere que os arquivos gerados estão em dia (`git diff --exit-code app/src/protocol`).

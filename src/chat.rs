@@ -1,5 +1,6 @@
-//! A REPL: a rota antes da resposta, os passos de ferramenta dobrados numa linha e os comandos sem
-//! token (`/frente`, `/mover`, `/por-que`, `/custo`, `/hoje`).
+//! O núcleo da conversa: a rota antes da resposta, os passos de ferramenta dobrados numa linha, os
+//! cartões de proposta e os comandos sem token (`/frente`, `/mover`, `/por-que`, `/custo`, `/hoje`).
+//! Roda numa thread própria; o que mostra sai como `Out` pelo canal, e a tela é da TUI (`tui.rs`).
 
 use crate::brain::{self, Event, Pool, TurnOut};
 use crate::config::Config;
@@ -9,28 +10,16 @@ use crate::router::{self, Route, Why};
 use crate::{Res, actions, check, context, db, ingest, redact, slack, time, watch};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-static STOP: AtomicBool = AtomicBool::new(false);
-
-extern "C" fn on_sigint(_: i32) {
-    STOP.store(true, Ordering::SeqCst);
-}
-
-unsafe extern "C" {
-    fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
-}
-
-const SIGINT: i32 = 2;
+/// Ctrl+C (ou `/parar`) com um turno rodando: o cérebro recebe o interrupt documentado.
+pub static STOP: AtomicBool = AtomicBool::new(false);
 /// Do 3º turno em diante, o começo do turno só escreve a última resposta e a mensagem nova (fase 0:
 /// ~20 tokens além delas). Bem mais que isso é o prefixo inteiro de novo.
 const CACHE_ALERT: i64 = 4_000;
 const WATCH_EVERY: Duration = Duration::from_secs(5 * 60);
-const DIM: &str = "\x1b[2m";
-const RESET: &str = "\x1b[0m";
 
 const HELP: &str =
     "/frente [nome]   lista as frentes, ou passa a falar com uma (cria o cartão se não existe)
@@ -38,10 +27,39 @@ const HELP: &str =
 /por-que         o que entrou no último prompt
 /custo           quanto custou hoje e nesta conversa
 /hoje            o que aconteceu hoje, por frente
-/sair            (ou Ctrl+D) · Ctrl+C cancela o turno; parado, sai";
+/parar           interrompe o turno (como Ctrl+C)
+/sair            sai (como Ctrl+D com a linha vazia)
+teclas: Shift+Enter, Alt+Enter ou \\ e Enter quebram a linha · ↑↓ histórico · Ctrl+R busca
+        PgUp/PgDn rolam · Ctrl+C interrompe; parado, pede para sair · Esc cancela";
 
-struct Repl<'a> {
+/// O tipo de uma linha, para a tela escolher o estilo.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    Text,
+    /// Rota, passos, avisos do núcleo.
+    Dim,
+    Warn,
+    /// O cartão de uma proposta.
+    Card,
+    /// A mensagem do operador, como ele a mandou.
+    Mine,
+}
+
+/// O que o núcleo manda para a tela.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Out {
+    Line(Kind, String),
+    /// A linha dos passos de ferramenta enquanto o turno anda; a próxima `Line` a substitui.
+    Live(String),
+    /// A frente da conversa mudou.
+    Front(String),
+    Busy(bool),
+    Quit,
+}
+
+pub struct Chat<'a> {
     cfg: &'a Config,
+    tx: Sender<Out>,
     c: Connection,
     pool: Pool,
     current: Option<(String, i64)>,
@@ -53,79 +71,64 @@ struct Repl<'a> {
     editing: Option<i64>,
 }
 
-pub fn run(cfg: &Config) -> Res<()> {
+/// O núcleo numa thread: cada linha da tela vira um `handle`, um por vez; parado, aposenta os
+/// cérebros quietos. Acaba quando a tela fecha o canal ou o operador manda `/sair`.
+pub fn core(cfg: &Config, lines: Receiver<String>, tx: Sender<Out>) -> Res<()> {
     cfg.ensure_data_dir()?;
-    let c = db::open(&cfg.db_path())?;
-    // SAFETY: o handler só grava num AtomicBool, o que é seguro dentro de um sinal.
-    unsafe { signal(SIGINT, on_sigint) };
-    let (tx, rx) = channel();
-    std::thread::spawn(move || {
-        for line in std::io::stdin().lines().map_while(Result::ok) {
-            if tx.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    let fronts = fronts::sync(&c, cfg)?;
-    println!(
-        "{DIM}leme · {} · /ajuda{RESET}",
-        fronts::index_line(&fronts, time::now_ms())
+    let mut chat = Chat::new(cfg, db::open(&cfg.db_path())?, tx.clone());
+    let fronts = fronts::sync(&chat.c, cfg)?;
+    chat.say(
+        Kind::Dim,
+        format!(
+            "leme · {} · /ajuda",
+            fronts::index_line(&fronts, time::now_ms())
+        ),
     );
-    let mut r = Repl::new(cfg, c);
     let mut tick = std::time::Instant::now();
-    // A cada 5 min, ao lado da conversa: o ingest (a memória acompanha as outras sessões) e o
-    // vigia do gh (os merges viram eventos do L3).
-    let watching = AtomicBool::new(false);
-    let mut watched: Option<std::time::Instant> = None;
-    std::thread::scope(|s| {
-        prompt();
-        loop {
-            if watched.is_none_or(|t| t.elapsed() >= WATCH_EVERY)
-                && !watching.swap(true, Ordering::SeqCst)
-            {
-                watched = Some(std::time::Instant::now());
-                s.spawn(|| {
-                    let _ = ingest::ingest(cfg);
-                    let _ = watch::pass(cfg, |a| check::run("gh", a));
-                    watching.store(false, Ordering::SeqCst);
-                });
-            }
-            match rx.recv_timeout(Duration::from_millis(200)) {
-                Ok(line) => {
-                    match r.handle(line.trim()) {
-                        Ok(true) => break,
-                        Ok(false) => {}
-                        Err(e) => println!("erro: {e}"),
-                    }
-                    prompt();
+    loop {
+        match lines.recv_timeout(Duration::from_millis(200)) {
+            Ok(line) => {
+                let _ = tx.send(Out::Busy(true));
+                let done = chat.handle(line.trim_end());
+                let _ = tx.send(Out::Busy(false));
+                match done {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(e) => chat.say(Kind::Warn, format!("erro: {e}")),
                 }
-                Err(RecvTimeoutError::Timeout) => {
-                    if STOP.swap(false, Ordering::SeqCst) {
-                        println!();
-                        break;
-                    }
-                    if tick.elapsed() > Duration::from_secs(60) {
-                        tick = std::time::Instant::now();
-                        r.pool.retire_idle(time::now_ms());
-                    }
-                }
-                Err(RecvTimeoutError::Disconnected) => break,
             }
+            Err(RecvTimeoutError::Timeout) if tick.elapsed() > Duration::from_secs(60) => {
+                tick = std::time::Instant::now();
+                chat.pool.retire_idle(time::now_ms());
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
         }
-        r.pool.shutdown();
-    });
+    }
+    chat.pool.shutdown();
+    let _ = tx.send(Out::Quit);
     Ok(())
 }
 
-fn prompt() {
-    print!("› ");
-    let _ = std::io::stdout().flush();
+/// A cada 5 min, ao lado da conversa: o ingest (a memória acompanha as outras sessões) e o vigia do
+/// gh (os merges viram eventos do L3). A primeira passada roda ao abrir.
+pub fn watcher(cfg: &Config, quit: &AtomicBool) {
+    let mut last: Option<std::time::Instant> = None;
+    while !quit.load(Ordering::SeqCst) {
+        if last.is_none_or(|t| t.elapsed() >= WATCH_EVERY) {
+            last = Some(std::time::Instant::now());
+            let _ = ingest::ingest(cfg);
+            let _ = watch::pass(cfg, |a| check::run("gh", a));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
-impl<'a> Repl<'a> {
-    fn new(cfg: &'a Config, c: Connection) -> Repl<'a> {
-        Repl {
+impl<'a> Chat<'a> {
+    pub fn new(cfg: &'a Config, c: Connection, tx: Sender<Out>) -> Chat<'a> {
+        Chat {
             cfg,
+            tx,
             c,
             pool: Pool::default(),
             current: None,
@@ -138,10 +141,10 @@ impl<'a> Repl<'a> {
     }
 
     /// Devolve `true` para sair.
-    fn handle(&mut self, line: &str) -> Res<bool> {
+    pub fn handle(&mut self, line: &str) -> Res<bool> {
         if let Some(id) = self.editing.take() {
             match line {
-                "" => println!("texto vazio: ficou o anterior"),
+                "" => self.say(Kind::Dim, "texto vazio: ficou o anterior"),
                 text => actions::edit_text(&self.c, self.cfg, id, text)?,
             }
             self.show_pending()?;
@@ -158,19 +161,19 @@ impl<'a> Repl<'a> {
                 "x" => {
                     self.pending.remove(0);
                     actions::decide(&self.c, self.cfg, id, "recusada")?;
-                    println!("{DIM}proposta {id} recusada{RESET}");
+                    self.say(Kind::Dim, format!("proposta {id} recusada"));
                     self.show_pending()?;
                     return Ok(false);
                 }
                 "e" => {
                     self.editing = Some(id);
-                    println!("texto novo, numa linha:");
+                    self.say(Kind::Dim, "texto novo, numa linha:");
                     return Ok(false);
                 }
                 _ => {
                     for id in std::mem::take(&mut self.pending) {
                         actions::decide(&self.c, self.cfg, id, "expirada")?;
-                        println!("{DIM}proposta {id} expirou: nada foi feito{RESET}");
+                        self.say(Kind::Dim, format!("proposta {id} expirou: nada foi feito"));
                     }
                 }
             }
@@ -192,29 +195,36 @@ impl<'a> Repl<'a> {
                 for f in fronts::sync(&self.c, self.cfg)? {
                     let here = self.current.as_ref().is_some_and(|(w, _)| *w == f.id);
                     let mark = if here { "▸" } else { " " };
-                    println!(
-                        "{mark} {} · {} · {}",
-                        f.id,
-                        f.state.as_str(),
-                        fronts::ago(now - f.last_active)
+                    self.say(
+                        Kind::Text,
+                        format!(
+                            "{mark} {} · {} · {}",
+                            f.id,
+                            f.state.as_str(),
+                            fronts::ago(now - f.last_active)
+                        ),
                     );
                 }
             }
             "/frente" => {
                 let (path, created) = fronts::create(self.cfg, arg)?;
                 if created {
-                    println!("{DIM}cartão novo: {}{RESET}", path.display());
+                    self.say(Kind::Dim, format!("cartão novo: {}", path.display()));
                 }
                 self.current = Some((slug(arg), now));
-                println!("{DIM}→ {} · escolhida{RESET}", slug(arg));
+                self.say(Kind::Dim, format!("→ {} · escolhida", slug(arg)));
+                let _ = self.tx.send(Out::Front(slug(arg)));
             }
             "/mover" => match (self.last.clone(), arg.is_empty()) {
-                (_, true) => println!("diga a frente: /mover <frente>"),
-                (None, _) => println!("nada para mover ainda"),
+                (_, true) => self.say(Kind::Text, "diga a frente: /mover <frente>"),
+                (None, _) => self.say(Kind::Text, "nada para mover ainda"),
                 (Some(msg), _) => {
                     let ws = slug(arg);
                     if !fronts::sync(&self.c, self.cfg)?.iter().any(|f| f.id == ws) {
-                        println!("não há a frente «{ws}»; /frente {ws} cria");
+                        self.say(
+                            Kind::Text,
+                            format!("não há a frente «{ws}»; /frente {ws} cria"),
+                        );
                     } else {
                         self.send(
                             &msg,
@@ -226,25 +236,26 @@ impl<'a> Repl<'a> {
                     }
                 }
             },
-            "/por-que" if self.last_prompt.is_empty() => println!("nenhum turno ainda"),
+            "/por-que" if self.last_prompt.is_empty() => self.say(Kind::Text, "nenhum turno ainda"),
             "/por-que" => {
                 let tokens = self.last_prompt.chars().count() / 4;
-                println!(
-                    "{DIM}≈{tokens} tokens além do que já estava no cérebro:{RESET}\n{}",
-                    self.last_prompt
+                self.say(
+                    Kind::Dim,
+                    format!("≈{tokens} tokens além do que já estava no cérebro:"),
                 );
+                self.say(Kind::Text, self.last_prompt.clone());
             }
             "/custo" => {
                 for l in cost_lines(&turns_today(self.cfg, now)?, self.spent) {
-                    println!("{l}");
+                    self.say(Kind::Text, l);
                 }
             }
             "/hoje" => {
                 for l in today_lines(&self.c, self.cfg, now)? {
-                    println!("{l}");
+                    self.say(Kind::Text, l);
                 }
             }
-            _ => println!("{HELP}"),
+            _ => self.say(Kind::Text, HELP),
         }
         Ok(false)
     }
@@ -263,7 +274,8 @@ impl<'a> Repl<'a> {
                 router::route(&self.c, cfg, &fronts, text, cur, now)?
             }
         };
-        println!("{DIM}{}{RESET}", route.line());
+        self.say(Kind::Dim, route.line());
+        let _ = self.tx.send(Out::Front(route.ws.clone()));
         self.current = Some((route.ws.clone(), now));
         if body.is_empty() {
             return Ok(()); // só `@frente`: troca a frente atual
@@ -292,40 +304,44 @@ impl<'a> Repl<'a> {
         actions::open_turn(cfg, &route.ws)?;
         STOP.store(false, Ordering::SeqCst);
         let mut seen: Vec<String> = Vec::new();
+        let tx = self.tx.clone();
         let out = b.turn(&prompt, &STOP, |e| match e {
             Event::Tool(name) => {
                 seen.push(name.to_string());
-                print!("\r{DIM}{}{RESET}", fold(&seen, None));
-                let _ = std::io::stdout().flush();
+                let _ = tx.send(Out::Live(fold(&seen, None)));
             }
             Event::Text(t) => {
-                if !seen.is_empty() {
-                    print!("\r\x1b[K");
-                }
-                println!("{t}");
+                let _ = tx.send(Out::Line(Kind::Text, t.to_string()));
             }
         });
         let contaminated = actions::close_turn(cfg).is_some_and(|t| t["contaminado"] == true);
         let out = out?;
-        println!(
-            "{DIM}{}{RESET}",
-            fold(&out.tools, Some((out.secs, out.cost)))
-        );
+        let tx = self.tx.clone();
+        let say = |kind, text: String| {
+            let _ = tx.send(Out::Line(kind, text));
+        };
+        say(Kind::Dim, fold(&out.tools, Some((out.secs, out.cost))));
         if out.interrupted {
-            println!("{DIM}(interrompido){RESET}");
+            say(Kind::Dim, "(interrompido)".into());
         }
         if contaminated {
-            println!("{DIM}⚠ turno contaminado: entrou texto de terceiros{RESET}");
+            say(
+                Kind::Warn,
+                "⚠ turno contaminado: entrou texto de terceiros".into(),
+            );
         }
         if let Some(e) = &out.error {
-            println!("erro: {e}");
+            say(Kind::Warn, format!("erro: {e}"));
         }
         let wrote = out.first["cache_creation_input_tokens"]
             .as_i64()
             .unwrap_or(0);
         if b.turns >= 3 && wrote > CACHE_ALERT {
-            println!(
-                "⚠ cache quebrou: o turno começou escrevendo {wrote} tokens (flags, MCP ou versão mudaram?)"
+            say(
+                Kind::Warn,
+                format!(
+                    "⚠ cache quebrou: o turno começou escrevendo {wrote} tokens (flags, MCP ou versão mudaram?)"
+                ),
             );
         }
         brain::save(&self.c, b)?;
@@ -381,12 +397,16 @@ impl<'a> Repl<'a> {
     }
 }
 
-impl Repl<'_> {
+impl Chat<'_> {
+    fn say(&self, kind: Kind, text: impl Into<String>) {
+        let _ = self.tx.send(Out::Line(kind, text.into()));
+    }
+
     /// O cartão da primeira proposta pendente.
     fn show_pending(&self) -> Res<()> {
         if let Some(&id) = self.pending.first() {
             for l in actions::card_lines(&actions::get(&self.c, id)?) {
-                println!("{l}");
+                self.say(Kind::Card, l);
             }
         }
         Ok(())
@@ -401,8 +421,8 @@ impl Repl<'_> {
             k => Err(format!("o leme ainda não executa «{k}»").into()),
         });
         match done {
-            Ok(r) => println!("✓ {r}"),
-            Err(e) => println!("✗ proposta {id} falhou: {e}"),
+            Ok(r) => self.say(Kind::Text, format!("✓ {r}")),
+            Err(e) => self.say(Kind::Warn, format!("✗ proposta {id} falhou: {e}")),
         }
         Ok(())
     }
@@ -585,7 +605,8 @@ mod tests {
         )
         .unwrap();
         let c = db::open(&cfg.db_path()).unwrap();
-        let mut r = Repl::new(&cfg, c);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut r = Chat::new(&cfg, c, tx);
         r.handle("a tabela_pedidos duplicou?").unwrap();
         assert!(
             r.last_prompt.starts_with("[leme · frente «pedidos»]"),
@@ -632,7 +653,8 @@ mod tests {
         brain::tests::use_fake_claude();
         let cfg = config("cartao");
         cfg.ensure_data_dir().unwrap();
-        let mut r = Repl::new(&cfg, db::open(&cfg.db_path()).unwrap());
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
         let propose = |text: &str| {
             actions::open_turn(&cfg, "geral").unwrap();
             let id = actions::propose(
@@ -668,172 +690,6 @@ mod tests {
         r.handle("/custo").unwrap();
         assert_eq!(actions::get(&r.c, c).unwrap().status, "expirada");
         assert!(r.pending.is_empty());
-        let _ = std::fs::remove_dir_all(&cfg.data_dir);
-    }
-
-    fn svg(lines: &[(&str, String)]) -> String {
-        let (w, lh, pad) = (820, 22, 18);
-        let h = pad * 2 + lh * lines.len();
-        let mut svg = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\"><rect width=\"100%\" height=\"100%\" rx=\"8\" fill=\"#1d1f21\"/><g font-family=\"DejaVu Sans Mono, monospace\" font-size=\"14\">"
-        );
-        for (i, (color, text)) in lines.iter().enumerate() {
-            let esc = text
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;");
-            svg += &format!(
-                "<text x=\"{pad}\" y=\"{}\" fill=\"{color}\" xml:space=\"preserve\">{esc}</text>",
-                pad + lh * (i + 1) - 6
-            );
-        }
-        svg + "</g></svg>"
-    }
-
-    /// `LEME_PICTURES=<pasta> cargo test pictures -- --ignored` grava o cartão de envio em SVG.
-    #[test]
-    #[ignore]
-    fn pictures_card() {
-        let dir = std::path::PathBuf::from(std::env::var("LEME_PICTURES").expect("LEME_PICTURES"));
-        let cfg = config("pictures-card");
-        cfg.ensure_data_dir().unwrap();
-        let c = db::open(&cfg.db_path()).unwrap();
-        actions::open_turn(&cfg, "pedidos").unwrap();
-        actions::contaminate(&cfg).unwrap();
-        let args = json!({"canal": "C0LOJA42", "fio": "1765800000.000100",
-            "texto": "A duplicação voltou pela importação em lote, não pelo webhook.\nCorreção no PR acme/loja#31; aviso aqui quando entrar."});
-        let id = actions::propose(
-            &c,
-            &cfg,
-            "envio",
-            &args,
-            "o time perguntou no fio se era o mesmo erro",
-        )
-        .unwrap();
-        actions::close_turn(&cfg);
-        let tools = [
-            "mcp__leme__ler_slack",
-            "mcp__leme__entity",
-            "mcp__leme__propor_envio",
-        ]
-        .map(String::from);
-        let (white, dim, accent) = ("#e6e6e6", "#8a8a8a", "#7fb4ff");
-        let mut lines: Vec<(&str, String)> = vec![
-            (
-                accent,
-                "› responde no fio do time que a duplicação voltou por outro motivo".into(),
-            ),
-            (dim, "→ pedidos · continua".into()),
-            (
-                white,
-                "Li o fio: perguntaram se era o mesmo erro da semana passada. Propus a".into(),
-            ),
-            (white, "resposta abaixo; nada sai sem o seu Enter.".into()),
-            (dim, fold(&tools, Some((11.2, 0.042)))),
-            (dim, "⚠ turno contaminado: entrou texto de terceiros".into()),
-        ];
-        lines.extend(
-            actions::card_lines(&actions::get(&c, id).unwrap())
-                .into_iter()
-                .map(|l| (white, l)),
-        );
-        lines.push((accent, "› ".into()));
-        lines.push((
-            white,
-            "✓ enviado e conferido no fio 1765800000.000100 do canal C0LOJA42".into(),
-        ));
-        lines.push((accent, "› ".into()));
-        std::fs::write(dir.join("cartao.svg"), svg(&lines)).unwrap();
-        let _ = std::fs::remove_dir_all(&cfg.data_dir);
-    }
-
-    /// `LEME_PICTURES=<pasta> cargo test pictures -- --ignored` grava a tela da REPL em SVG.
-    #[test]
-    #[ignore]
-    fn pictures_repl() {
-        let dir = std::path::PathBuf::from(std::env::var("LEME_PICTURES").expect("LEME_PICTURES"));
-        let cfg = config("pictures");
-        let cards = fronts::cards_dir(&cfg);
-        std::fs::write(
-            cards.join("pedidos.md"),
-            "# Pedidos\n\nA tabela_pedidos duplica linhas.\n",
-        )
-        .unwrap();
-        std::fs::write(
-            cards.join("fretes.md"),
-            "# Fretes\n\nCotação pelos correios, tabela_fretes.\n",
-        )
-        .unwrap();
-        let c = db::open(&cfg.db_path()).unwrap();
-        let fs = fronts::sync(&c, &cfg).unwrap();
-        let now = time::now_ms();
-        let msg = "a tabela_pedidos voltou a duplicar linha?";
-        let (route, _) = router::route(
-            &c,
-            &cfg,
-            &fs,
-            msg,
-            Some(("fretes", now - 3 * 3_600_000)),
-            now,
-        )
-        .unwrap();
-        let tools = [
-            "mcp__leme__entity",
-            "mcp__leme__recall",
-            "mcp__leme__recall",
-        ]
-        .map(String::from);
-        for (i, at) in [(1, now - 7_200_000), (2, now - 60_000)] {
-            c.execute(
-                "INSERT INTO round(id, ws, at, origin, src, text) VALUES(?1, 'pedidos', ?2, 'leme', 'x', 'y')",
-                params![format!("r{i}"), at],
-            )
-            .unwrap();
-        }
-        c.execute(
-            "INSERT INTO event(at, kind, ref) VALUES(?1, 'merge', 'acme/loja#12')",
-            [now - 1000],
-        )
-        .unwrap();
-        let (white, dim, accent) = ("#e6e6e6", "#8a8a8a", "#7fb4ff");
-        let mut lines: Vec<(&str, String)> = vec![
-            (
-                dim,
-                format!("leme · {} · /ajuda", fronts::index_line(&fs, now)),
-            ),
-            (accent, format!("› {msg}")),
-            (dim, route.line()),
-            (
-                white,
-                "Voltou, mas não pelo mesmo motivo. A dedup da acme/loja#12 entrou em 18/11".into(),
-            ),
-            (
-                white,
-                "(mergeado ✓) e trata o reenvio do webhook; o caso de hoje é a importação em"
-                    .into(),
-            ),
-            (
-                white,
-                "lote, que grava antes de conferir a chave (src/importacao.rs:40-58).".into(),
-            ),
-            (dim, fold(&tools, Some((8.4, 0.031)))),
-            (accent, "› /custo".into()),
-        ];
-        let turns = [
-            json!({"ws": "pedidos", "cost": 0.031}),
-            json!({"ws": "pedidos", "cost": 0.012}),
-            json!({"ws": "fretes", "cost": 0.034}),
-        ];
-        lines.extend(cost_lines(&turns, 0.043).into_iter().map(|l| (white, l)));
-        lines.push((accent, "› /hoje".into()));
-        lines.extend(
-            today_lines(&c, &cfg, now)
-                .unwrap()
-                .into_iter()
-                .map(|l| (white, l)),
-        );
-        lines.push((accent, "› ".into()));
-        std::fs::write(dir.join("repl.svg"), svg(&lines)).unwrap();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

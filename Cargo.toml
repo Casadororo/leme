@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+unicode-width = "0.2.2"
 regex = "1.13.2"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde_json = "1.0.157"
