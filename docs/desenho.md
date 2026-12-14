@@ -29,10 +29,10 @@ dono da conversa, da memória e das ações; o Claude Code pensa e executa.
 ## Arquitetura
 
 ```
-você ─ interface (v1: REPL numa aba do deck; depois casca de dois painéis)
+você ─ app desktop (Electron + React/TS; a REPL fica para o terminal)
           │  trilho de texto: o chat, com a rota de cada mensagem
           │  trilho de trabalho: propostas, agentes, cards, eventos
-          ▼
+          ▼  WebSocket em 127.0.0.1, com token (leme serve)
    núcleo leme (Rust)
      roteador (0 token) ─ pool de cérebros (1 claude -p quente por frente)
      livro-razão (SQLite + log JSONL só de acréscimo)
@@ -44,9 +44,12 @@ você ─ interface (v1: REPL numa aba do deck; depois casca de dois painéis)
                             · Slack leitor · Slack enviador · pesquisa sem memória
 ```
 
-A v1 roda como uma aba custom do deck (uma linha `leme: leme` em `~/.config/deck/tabs`), sem mudar
-o deck. A única mudança no deck é um subcomando `deck sessions --json` (fase 3), para o trilho de
-trabalho ver os agentes.
+A primeira interface foi uma REPL numa aba custom do deck (uma linha `leme: leme` em
+`~/.config/deck/tabs`). A partir da fase 3 a interface é um app desktop: Electron com a interface em
+React + TypeScript + Vite, que sobe o núcleo como processo filho (`leme serve`) e fala com ele por
+WebSocket local. O núcleo continua o mesmo binário da linha de comando, do MCP e da REPL. Como
+desenvolver o app está em `.claude/rules/app.md`. A única mudança prevista no deck é um subcomando
+`deck sessions --json`, para o trilho de trabalho ver os agentes até o scanner vir para o núcleo.
 
 ## Memória
 
@@ -154,9 +157,15 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
 Eventos: `gh` a cada 5 min (merge, review, CI); `deck sessions --json` a cada 10 s enquanto houver
 agente vivo; cards só sob demanda.
 
-## Interface v1
+## Interface
 
-Uma REPL. Cada resposta vem depois da rota; os passos de ferramenta de um turno dobram numa linha
+**No app (fase 3):** à esquerda o chat, à direita o trabalho. Cada resposta vem depois da rota, e os
+passos de ferramenta de um turno dobram numa linha que abre com um clique. Propostas são cartões com
+os botões e as teclas da REPL; eventos são linhas com a frente. O painel da direita (fase 4) lista
+agentes, propostas e eventos nos estados rodando, atenção, esperando, feito, falhou, cancelado e
+inativo, e o cabeçalho conta só o que está rodando ou pede atenção.
+
+**Na REPL (terminal):** cada resposta vem depois da rota; os passos de ferramenta de um turno dobram numa linha
 («recall 2 · conferi #123 ✓ · 1,9 s»); propostas são cartões numerados (Enter, `x`, `e`); eventos são
 linhas com a frente. Comandos: `/frente`, `/por-que` (o que entrou no último prompt), `/esquecer`
 (invalida, nunca apaga), `/custo`, `/hoje` (sem token), `/parar`.

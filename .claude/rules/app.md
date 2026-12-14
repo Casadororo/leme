@@ -1,0 +1,129 @@
+# App desktop: como desenvolver sem ficar lento
+
+O leme tem cara de app desktop: **Electron** com a interface em **React + TypeScript + Vite**, e o
+núcleo em **Rust** como um processo filho. É a mesma forma do Claude Desktop, do app do ChatGPT e
+Codex, do DeepSeek Harness e do Goose. O Tauri ficou de fora: no Linux ele exige WebKitGTK na máquina
+de quem usa, não roda o app de verdade sem tela e nenhuma ferramenta do Chrome se conecta a ele.
+
+## A forma
+
+```
+app/                      Electron + interface (um pacote npm)
+  main.cjs                processo principal: janela, sobe o núcleo, atualização
+  preload.cjs             expõe à interface só a porta e o token do núcleo
+  src/                    a interface (React + TS), servida pelo Vite
+  src/protocol/           tipos gerados a partir do Rust (ts-rs): não edite à mão
+  e2e/                    testes do app de verdade (Playwright pelo CDP)
+src/                      o núcleo (Rust), o mesmo binário `leme` da linha de comando
+```
+
+- **O núcleo faz tudo; o app só mostra.** O processo principal sobe `leme serve --port 0 --token
+  <aleatório>`, lê a porta que o núcleo imprime e a entrega à interface pelo preload. A interface fala
+  com o núcleo por WebSocket em `127.0.0.1`, com o token. Nada de lógica de produto no `main.cjs` nem
+  na interface: o que a REPL e o MCP fazem, o app pede ao núcleo.
+- **Os tipos do protocolo nascem no Rust** (`#[derive(TS)]`, ts-rs) e são gerados em
+  `app/src/protocol/` pelo `cargo test`. Mudou um tipo de um lado, quebra o build do outro. O CI
+  confere que os arquivos gerados estão em dia (`git diff --exit-code app/src/protocol`).
+- **`leme serve --demo <pasta>`** sobe o núcleo com dados sintéticos (frentes, fatos, propostas e
+  eventos inventados). É com ele que rodam os testes e os prints, sempre iguais.
+
+## Tudo headless: nunca abra janela na tela de quem trabalha
+
+Toda sessão roda o app sem tela. Uma janela aberta no display atrapalha quem está usando a máquina.
+
+- Todo comando que sobe Electron ou Chrome começa com `env -u DISPLAY -u WAYLAND_DISPLAY`.
+- Electron em desenvolvimento e teste: `--ozone-platform=headless --disable-gpu --no-sandbox
+  --remote-debugging-port=<porta>`. Sem `--disable-gpu` ele morre com `GPU process isn't usable`; sem
+  `--no-sandbox` o Ubuntu 24.04 aborta o Electron fora de pacote (`chrome-sandbox`).
+- Chrome: `--headless=new`.
+- Janela de verdade só quando o operador pedir (`npm --prefix app run dev:window`).
+
+## O ciclo de desenvolvimento
+
+| Comando | O que faz | Tempo medido |
+|:-|:-|:-|
+| `npm --prefix app run dev` | compila o núcleo, sobe o Vite e o Electron headless com o CDP na 9222 | ~0,5 s depois do build |
+| salvar um `.tsx` | o Vite troca o módulo na hora (HMR) | 24–36 ms |
+| mudar o núcleo e `cargo build` | o `main.cjs` vê o binário novo, reinicia só o núcleo, a interface reconecta | ~0,7 s |
+| `npm --prefix app run test:e2e` | Playwright no app de verdade, headless, com `leme serve --demo` | – |
+| `npm --prefix app run pictures` | os prints de cada tela, em PNG, na pasta de `LEME_PICTURES` | – |
+| `npm --prefix app run dist` | `.deb` e AppImage em `app/dist/` | ~1 min |
+
+- **Interface só com o Vite**, sem recompilar Rust. Para mexer só na tela, a interface também roda no
+  Chrome headless contra o núcleo (`leme serve`) ou o demo.
+- **Mudança no `main.cjs`** reinicia o Electron (~0,5 s). Mantenha o `main.cjs` pequeno.
+
+## O que o `main.cjs` precisa ter (descoberto no protótipo)
+
+```js
+const win = new BrowserWindow({
+  width: 1280, height: 800,
+  webPreferences: {
+    preload: path.join(__dirname, 'preload.cjs'),
+    contextIsolation: true, nodeIntegration: false, sandbox: true,
+    backgroundThrottling: false, // headless, os timers ficam lentos (HMR de 30 ms vira 400 ms)
+  },
+})
+win.setContentSize(1280, 800) // headless, a janela nasce 1×1 e o Playwright vê tudo «hidden»
+if (devUrl) {
+  // o Electron pode subir antes do Vite: tente de novo até ele responder
+  win.webContents.on('did-fail-load', () => setTimeout(() => win.loadURL(devUrl), 200))
+  win.loadURL(devUrl)
+} else {
+  win.loadFile(path.join(__dirname, 'dist/index.html'))
+}
+```
+
+- Em desenvolvimento, o núcleo vem de `target/debug/leme` e o `main.cjs` o reinicia quando o
+  binário muda (`fs.watchFile`). No pacote, vem de `process.resourcesPath` (`extraResources`).
+- O CDP só abre quando a flag `--remote-debugging-port` é passada, nunca por padrão.
+- Interface com CSP, sem `nodeIntegration`, e o preload expõe só o necessário (`contextBridge`).
+
+## Testar o app de verdade
+
+- **Testes automáticos:** `@playwright/test` liga o app (em desenvolvimento ou o
+  `app/dist/linux-unpacked/leme`) com as flags headless e uma porta livre, conecta por
+  `chromium.connectOverCDP` e usa a página da janela. Medido: conecta em ~30 ms; preencher, clicar e
+  receber a resposta do núcleo em ~80 ms.
+- **Teste manual de agente** (como o run manual tests): com `npm --prefix app run dev` no ar, o MCP
+  `leme-app` do `.mcp.json` (o `chrome-devtools-mcp` com `--browser-url=http://127.0.0.1:9222`)
+  enxerga a janela: `list_pages`, `take_snapshot`, `fill`, `click`, `wait_for`, `take_screenshot`.
+  Na versão fixada, toda ferramenta de página pede o `pageId`, e o print fora da pasta temporária pede
+  `--allow-unrestricted-paths`.
+- **No CI:** o job do app roda os testes headless no `ubuntu-latest`. Se o
+  `--ozone-platform=headless` falhar lá, o fallback é `xvfb-run`, só no CI.
+- Toda tela nova ganha um caso no `pictures` e um teste e2e do caminho principal.
+
+## Desempenho
+
+- Primeira tela em menos de 1 s no pacote (medido: 114–297 ms).
+- Memória parada abaixo de 300 MB de PSS somados (medido: 193 MB num app mínimo).
+- Lista longa (conversa, eventos) é virtualizada; nada de biblioteca de UI pesada.
+- O trabalho pesado fica no núcleo. A interface não faz busca, ranking nem leitura de arquivo.
+
+## Empacotar e atualizar
+
+- **electron-builder** gera o `.deb` e o AppImage (o Electron Forge não faz AppImage e o atualizador
+  padrão dele não serve Linux).
+- **AppImage com o runtime estático:** `toolsets: { appimage: "1.0.3" }` (padrão do electron-builder
+  27). Sem ele, o AppImage não abre no Ubuntu 24.04 (`libfuse.so.2`). Testado: com o runtime
+  estático ele abre e é dirigido pelo CDP sem nada instalado.
+- **O que a máquina de quem usa precisa:** nada além do que qualquer Linux desktop já tem (GTK3, NSS,
+  X11 ou Wayland). O `.deb` declara essas dependências e o apt resolve sozinho; o Chromium vai dentro
+  do pacote. Nada de `-dev`, nada de WebKitGTK.
+- **Release:** uma tag `v*` dispara o workflow que compila o núcleo no `ubuntu-22.04` (glibc mais
+  antiga, roda em mais distros), roda o `electron-builder --publish always` e anexa `.deb`, AppImage e
+  `latest-linux.yml` ao GitHub Release.
+- **Atualização:** `electron-updater` lendo o GitHub Release. Como o repositório é privado, o token
+  vem de `gh auth token` (o leme já depende do `gh`). O AppImage atualiza sozinho; o `.deb` pede a
+  senha (pkexec).
+- macOS e Windows ficam para quando alguém usar: precisam de assinatura (notarização da Apple,
+  assinatura no Windows). Linux não precisa.
+
+## O que não fazer
+
+- Tauri, Electrobun, Wails e Dioxus desktop: todos dependem de WebKitGTK no Linux de quem usa.
+- Lógica de produto no processo principal ou na interface.
+- Janela visível em teste ou numa sessão de agente.
+- Biblioteca de componentes, de estado global ou de roteamento sem necessidade medida: um app de uma
+  janela vive com React, CSS e um store pequeno.

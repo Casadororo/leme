@@ -5,6 +5,13 @@ cole o texto dela num bloco de código: nem no PR, nem no README, num comentári
 
 ## Como tirar
 
+**Tela do app desktop:** o `npm --prefix app run pictures` sobe o app de verdade, headless, com
+`leme serve --demo` e escala 2 (`--force-device-scale-factor=2`), e grava um PNG por tela na pasta de
+`LEME_PICTURES`. Toda tela nova ganha um caso nele, nunca um desenho (`.claude/rules/app.md`).
+Depois, o passo 3 abaixo.
+
+**Tela de terminal** (a REPL, enquanto existir):
+
 1. **A tela em SVG, gerada por teste.** Toda tela do leme ganha um caso de teste ignorado que a
    desenha com dados sintéticos e grava o SVG na pasta de `LEME_PICTURES`:
    `LEME_PICTURES=<pasta> cargo test --manifest-path <wt>/Cargo.toml pictures -- --ignored`.

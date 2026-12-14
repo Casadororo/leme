@@ -17,7 +17,7 @@ mesmo tempo e uma estimativa de consumo antes de rodar:
 Saída: `docs/medidas.md` com o método, os números e a decisão do modelo padrão. Nada de dado real
 no arquivo: as perguntas aparecem resumidas, sem nomes da org.
 
-## Fase 1 · Lembrar (2–3 dias)
+## Fase 1 · Lembrar (2–3 dias) · entregue (#2 e #3)
 
 A memória antes do chat.
 
@@ -35,29 +35,38 @@ A memória antes do chat.
 
 Já serve em qualquer sessão do Claude Code com uma regra `Bash(leme recall:*)`.
 
-## Fase 2 · Um chat, várias frentes, com Slack (~8 dias)
+## Fase 2 · Um chat, várias frentes, com Slack (~8 dias) · entregue (#4 a #7)
 
 REPL numa aba do deck; pool de cérebros; roteador; cartões escritos à mão para as frentes e
 «geral»; até 3 fatos com selo no L3; vigia `gh` com fatos de merge; persona com as diretrizes
 principais e o modo resolvedor; Slack com leitor e enviador, e o cartão de envio como primeiro tipo
 de proposta; turno contaminado; `/por-que`, `/custo`, `/hoje`.
 
-**Portão:** 5 dias úteis de uso diário antes da fase 3.
+## Fase 3 · App desktop (~1 a 1,5 semana)
 
-## Fase 3 · Trilho de trabalho (5–7 dias)
+A REPL dá lugar a um app desktop (`.claude/rules/app.md`): Electron com a interface em React +
+TypeScript + Vite, e o núcleo Rust como processo filho.
 
-Ordens internas executadas direto e canceláveis (agente na pasta certa, card, pesquisa); cartões
-para as ideias do leme; T3 com o nome digitado; as rotinas de `diretrizes/` como briefing dos
-executores; `deck sessions --json` no deck e os eventos de sessão; resumo da sessão terminada;
-chips de ligação entre frentes a partir do `links.toml`.
+- `leme serve`: WebSocket em `127.0.0.1` com porta livre e token, com as mesmas operações da REPL
+  (mandar mensagem, rota, turnos, propostas, eventos), e `--demo <pasta>` com dados sintéticos.
+- Tipos do protocolo gerados do Rust com ts-rs em `app/src/protocol/`.
+- `app/`: a janela e o chat (rota antes da resposta, passos do turno dobrados numa linha, cartões de
+  proposta, linhas de evento), com o ciclo de desenvolvimento headless da regra.
+- Testes e2e e `pictures` no app de verdade, headless, no CI.
+- Release: tag `v*` gera `.deb` e AppImage (runtime estático) no GitHub Release, e o
+  `electron-updater` atualiza a partir dele.
 
-**Portão:** 4 semanas de uso diário antes da fase 4.
+**Portão:** 5 dias úteis de uso diário do app antes da fase 4.
 
-## Fase 4 · Casca, e substituir o deck se tiver ganhado o lugar (8–10 dias)
+## Fase 4 · Trilho de trabalho no app (5–7 dias)
 
-Daemon com socket NDJSON, tela de dois painéis (texto à esquerda; à direita o trabalho, com os
-estados rodando, atenção, esperando, feito, falhou, cancelado e inativo), extração do `deck-core`
-(scan, agents, embed, fleet) e a aba agents como trilho de trabalho dentro do leme.
+O painel da direita: ordens internas executadas direto e canceláveis (agente na pasta certa, card,
+pesquisa); cartões para as ideias do leme; T3 com o nome digitado; as rotinas de `diretrizes/` como
+briefing dos executores; as sessões do Claude Code com os estados rodando, atenção, esperando,
+feito, falhou, cancelado e inativo (pelo `deck sessions --json` no começo, depois pelo scanner trazido
+para o núcleo); resumo da sessão terminada; chips de ligação entre frentes a partir do `links.toml`.
+
+**Portão:** 4 semanas de uso diário antes de o leme substituir o deck.
 
 ## Fora do plano
 
