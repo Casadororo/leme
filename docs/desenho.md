@@ -61,15 +61,22 @@ trabalho ver os agentes.
 
 ### Esfriar sem sumir
 
-- Ranking de texto livre: `bm25 × exp(-Δt / S)`, com Δt desde o último uso. `S` começa em 14 dias e
-  cresce 14 só quando o fato é citado numa resposta **e** passa na conferência.
-- Busca por entidade exata ignora a recência.
+- Ranking de texto livre: `bm25 × (p + (1 − p) × exp(-Δt / S))`, com Δt desde o último uso e um piso
+  `p = 0,9`: o que é velho perde até 10% do BM25, nunca mais. `S` começa em 14 dias e cresce 14 só
+  quando o fato é citado numa resposta **e** passa na conferência.
+- Busca por entidade exata ignora a recência, e uma rodada que cita uma entidade exata da pergunta
+  também não esfria no texto livre.
 - Uma frente fica **ociosa** depois de 7 dias quieta e **arquivada** aos 30: sai da linha de índice,
   mas continua no FTS e no índice de entidades. Uma menção a uma entidade dela a reabre.
 
 Por quê: num histórico real de 8 meses, um número de PR voltava à conversa depois de 90 dias em 0%
 das vezes, e um de card também; uma tabela voltava em 27%, um engine (pasta de módulo) em 43%, um
 branch em 29%. O «porquê» tem de ser guardado pelas chaves que vivem muito.
+
+E por que o piso: sem ele (`p = 0`, a fórmula pura), a avaliação da fase 1 deu recall@5 de 27%; com
+`p = 0,9`, 73%; sem recência nenhuma, 77%. A pergunta sobre meses atrás quase nunca traz a chave
+exata, e com `exp(-Δt / 14 dias)` puro tudo o que tem mais de dois meses some atrás de qualquer menção
+recente. O piso guarda a recência como desempate.
 
 ### «Corrigido pela PR X», sem LLM
 

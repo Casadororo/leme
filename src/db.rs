@@ -2,7 +2,7 @@
 
 use crate::Res;
 use crate::entities::Extractor;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, params};
 use std::io::BufRead;
 use std::path::Path;
 
@@ -97,6 +97,16 @@ pub fn open(path: &Path) -> Res<Connection> {
     let c = Connection::open(path)?;
     c.execute_batch(SCHEMA)?;
     Ok(c)
+}
+
+pub fn open_ro(path: &Path) -> Res<Connection> {
+    if !path.exists() {
+        return Err(format!("{} não existe: rode `leme ingest`", path.display()).into());
+    }
+    Ok(Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?)
 }
 
 /// Grava a rodada e as entidades dela; devolve `false` se o id já estava.

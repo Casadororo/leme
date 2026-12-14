@@ -438,6 +438,12 @@ mod tests {
         let cfg = Config {
             claude_dir: root.join("claude"),
             data_dir: root.join("data"),
+            rank: crate::recall::Rank {
+                s_days: 14.0,
+                floor: 0.0,
+            },
+            tz_hours: 0,
+            repos: vec![],
             extractor: Extractor::new(&toml::Table::new(), &[], Path::new("/h")).unwrap(),
         };
         (root, cfg)

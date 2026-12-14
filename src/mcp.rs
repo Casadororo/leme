@@ -1,0 +1,149 @@
+//! `leme mcp`: a memória como servidor MCP (stdio, JSON-RPC por linha), somente leitura.
+
+use crate::config::Config;
+use crate::{Res, db, recall};
+use serde_json::{Value, json};
+use std::io::{BufRead, Write};
+
+fn tools() -> Value {
+    let ro = json!({"readOnlyHint": true, "openWorldHint": false});
+    json!([
+        {
+            "name": "recall",
+            "description": "Busca em texto livre na memória do operador (prompts e prosa das sessões do Claude Code, já redigidos). Devolve trechos com data, repositório, citação e selos de conferência (gh, git). O ranking esfria com o tempo; para coisas antigas, prefira entity.",
+            "inputSchema": {"type": "object", "properties": {
+                "texto": {"type": "string", "description": "o que lembrar, em palavras do assunto"},
+                "limite": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5}},
+                "required": ["texto"]},
+            "annotations": ro,
+        },
+        {
+            "name": "entity",
+            "description": "Rodadas que citam uma entidade exata, sem recência: tipo:valor, por exemplo pr:dono/repo#12, tabela:pedidos, branch:feat/x, arquivo:app/models/x.rb, commit:abc1234. Sem o caminho inteiro, casa pelo final (pr:12, arquivo:x.rb).",
+            "inputSchema": {"type": "object", "properties": {
+                "entidade": {"type": "string"},
+                "limite": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5}},
+                "required": ["entidade"]},
+            "annotations": ro,
+        }
+    ])
+}
+
+fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
+    let c = db::open_ro(&cfg.db_path())?;
+    let limit = args["limite"].as_u64().unwrap_or(5).clamp(1, 20) as usize;
+    match name {
+        "recall" => {
+            let text = args["texto"].as_str().ok_or("falta texto")?;
+            Ok(recall::hits_text(
+                cfg,
+                &recall::recall(&c, cfg, text, limit, cfg.rank, true)?,
+            ))
+        }
+        "entity" => {
+            let key = args["entidade"].as_str().ok_or("falta entidade")?;
+            Ok(recall::entity_text(
+                cfg,
+                &recall::entity(&c, cfg, key, limit, true)?,
+            ))
+        }
+        _ => Err(format!("ferramenta desconhecida: {name}").into()),
+    }
+}
+
+/// A resposta a uma mensagem; `None` para notificações.
+pub fn handle(cfg: &Config, msg: &Value) -> Option<Value> {
+    let id = msg.get("id")?.clone();
+    let result = match msg["method"].as_str().unwrap_or_default() {
+        "initialize" => json!({
+            "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "leme", "version": env!("CARGO_PKG_VERSION")},
+        }),
+        "ping" => json!({}),
+        "tools/list" => json!({"tools": tools()}),
+        "tools/call" => {
+            let p = &msg["params"];
+            match call(cfg, p["name"].as_str().unwrap_or_default(), &p["arguments"]) {
+                Ok(text) => json!({"content": [{"type": "text", "text": text}]}),
+                Err(e) => {
+                    json!({"content": [{"type": "text", "text": format!("erro: {e}")}], "isError": true})
+                }
+            }
+        }
+        m => {
+            return Some(json!({"jsonrpc": "2.0", "id": id,
+                "error": {"code": -32601, "message": format!("método desconhecido: {m}")}}));
+        }
+    };
+    Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+}
+
+pub fn serve(cfg: &Config) -> Res<()> {
+    let stdout = std::io::stdout();
+    for line in std::io::stdin().lock().lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_str::<Value>(&line) {
+            Ok(msg) => handle(cfg, &msg),
+            Err(e) => Some(json!({"jsonrpc": "2.0", "id": null,
+                "error": {"code": -32700, "message": e.to_string()}})),
+        };
+        if let Some(r) = reply {
+            let mut out = stdout.lock();
+            writeln!(out, "{r}")?;
+            out.flush()?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entities::Extractor;
+    use std::path::Path;
+
+    #[test]
+    fn speaks_mcp() {
+        let cfg = Config {
+            claude_dir: "/nada".into(),
+            data_dir: std::env::temp_dir().join(format!("leme-mcp-{}", std::process::id())),
+            rank: crate::recall::Rank {
+                s_days: 14.0,
+                floor: 0.0,
+            },
+            tz_hours: 0,
+            repos: vec![],
+            extractor: Extractor::new(&toml::Table::new(), &[], Path::new("/h")).unwrap(),
+        };
+        let init = handle(&cfg, &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
+        assert_eq!(init["result"]["serverInfo"]["name"], "leme");
+        assert!(
+            handle(
+                &cfg,
+                &json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+            )
+            .is_none()
+        );
+        let list = handle(&cfg, &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
+        let names: Vec<&str> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["recall", "entity"]);
+        // Sem banco, a chamada vira erro da ferramenta, não do protocolo.
+        let r = handle(&cfg, &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"recall","arguments":{"texto":"x"}}})).unwrap();
+        assert_eq!(r["result"]["isError"], true);
+        let e = handle(
+            &cfg,
+            &json!({"jsonrpc":"2.0","id":4,"method":"resources/list"}),
+        )
+        .unwrap();
+        assert_eq!(e["error"]["code"], -32601);
+    }
+}

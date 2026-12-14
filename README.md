@@ -10,3 +10,83 @@ direto quando são internas e pedem uma tecla quando atingem outras pessoas.
 - Plano: [`docs/plano.md`](docs/plano.md)
 - Como o leme trabalha: [`diretrizes/diretrizes.md`](diretrizes/diretrizes.md)
 - Como desenvolver: [`CLAUDE.md`](CLAUDE.md)
+
+## A memória (fase 1)
+
+```sh
+cargo install --path .     # o binário leme em ~/.cargo/bin
+leme ingest                # lê o que é novo no histórico e nos transcripts da conta
+leme recall o que decidimos sobre a fila de e-mails
+leme entity tabela:pedidos
+leme eval                  # recall@5 nas suas perguntas (abaixo)
+```
+
+- `leme ingest` lê o `history.jsonl` e a prosa dos transcripts (`projects/**/*.jsonl`) da conta do
+  `config.toml`. Descarta saída de ferramenta, raciocínio, linhas `isMeta` e de sidechain, subagentes
+  e linhas acima de 120 KB; redige segredos; extrai entidades; guarda até onde leu cada arquivo. A
+  última rodada de uma sessão só entra quando ela fica 30 min parada.
+- Tudo vai para `~/.local/share/leme/` (0700): o log `log/AAAA-MM.jsonl` é a verdade, e o banco
+  `leme.db` se refaz a partir dele com `leme rebuild`.
+- `recall` busca em texto livre (BM25 que esfria com o tempo, `docs/desenho.md`); `entity` busca por
+  chave exata, sem recência, e casa pelo final (`pr:12`, `arquivo:pedido.rb`). Os dois conferem as
+  PRs, os commits e os arquivos citados com `gh` e `git` (`--sem-conferir` desliga) e aceitam `--json`
+  e `-n`.
+
+### Numa sessão do Claude Code
+
+Pela linha de comando, com a regra `Bash(leme recall:*)` (e `Bash(leme entity:*)`) nas permissões, ou
+como servidor MCP somente leitura, com as ferramentas `recall` e `entity`:
+
+```json
+{"mcpServers": {"leme": {"command": "leme", "args": ["mcp"]}}}
+```
+
+### Configuração
+
+Fica em `~/.config/leme/`, nunca no repositório (`.claude/rules/fronteira.md`). Tudo é opcional.
+
+```toml
+# config.toml
+config_dir = "~/.claude"   # a conta de onde vem o histórico
+s_dias = 14                # S do ranking de texto livre
+piso_recencia = 0.9        # o texto livre esfria até 90% do BM25, nunca abaixo
+fuso_horas = -3            # fuso das datas mostradas
+
+# repos.toml: repositório → pasta do clone
+"acme/loja" = "~/src/loja"
+
+# entities.toml: os padrões da sua organização
+[[padrao]]                 # regex; canonico usa os grupos
+tipo = "card"
+regex = 'https://cards\.acme\.dev/boards/[\w-]+/cards/(\d+)'
+canonico = '${1}'
+estabilidade = 0.0         # a parte das menções que volta depois de 90 dias
+
+[[schema]]                 # nomes de tabela de um schema.rb ou de um SQL
+tipo = "tabela"
+arquivos = ["~/src/loja/db/schema.rb"]
+ignorar = ["tags"]
+
+[[pastas]]                 # nomes de pasta, por exemplo os módulos de vendor/
+tipo = "modulo"
+em = "~/src/loja/vendor"
+
+[[nomes]]                  # uma lista literal; «dono/nome» casa a palavra «nome»
+tipo = "repo"
+nomes = ["acme/loja"]
+```
+
+Sem configuração, valem só os padrões genéricos: PR, issue e repositório do GitHub, branch, caminho
+de arquivo e commit.
+
+### A avaliação
+
+`~/.local/share/leme/eval/perguntas.jsonl`, uma pergunta por linha, também fora do repositório:
+
+```json
+{"id": "q01", "pergunta": "qual PR corrigiu a fila que duplicava pedidos?", "esperado": ["pull/42"], "fontes": ["history.jsonl:120"]}
+```
+
+Uma pergunta conta como lembrada se um dos 5 primeiros trechos cobre uma das `fontes` (arquivo e
+linha, relativos à pasta da conta) ou contém um dos textos `esperado`. `leme eval --s-dias S --piso P`
+compara rankings.
