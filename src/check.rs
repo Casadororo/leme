@@ -21,7 +21,8 @@ fn cache() -> &'static Cache {
 }
 
 /// Roda um dos programas permitidos (`gh`, `git`) com prazo; `None` se falhar ou demorar.
-fn run(prog: &str, args: &[&str]) -> Option<String> {
+/// A saída é lida enquanto ele roda, para uma resposta maior que o pipe não travá-lo.
+pub fn run(prog: &str, args: &[&str]) -> Option<String> {
     let mut child = Command::new(prog)
         .args(args)
         .stdin(Stdio::null())
@@ -29,6 +30,11 @@ fn run(prog: &str, args: &[&str]) -> Option<String> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut out = String::new();
+        std::io::Read::read_to_string(&mut stdout, &mut out).map(|_| out)
+    });
     let start = Instant::now();
     loop {
         match child.try_wait().ok()? {
@@ -42,9 +48,7 @@ fn run(prog: &str, args: &[&str]) -> Option<String> {
             None => std::thread::sleep(Duration::from_millis(15)),
         }
     }
-    let mut out = String::new();
-    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut out).ok()?;
-    Some(out.trim().to_string())
+    Some(reader.join().ok()?.ok()?.trim().to_string())
 }
 
 /// A pasta git da sessão; se era um worktree que já foi removido, a raiz do repositório.

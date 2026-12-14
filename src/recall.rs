@@ -2,7 +2,7 @@
 
 use crate::config::Config;
 use crate::time::{self, DAY_MS};
-use crate::{Res, check};
+use crate::{Res, check, db};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
@@ -160,10 +160,13 @@ pub struct EntityInfo {
     pub last_seen: i64,
     pub uses: i64,
     pub stability: f64,
+    /// Os fatos válidos ligados à entidade, os mais recentes primeiro, com o selo do PR citado.
+    pub facts: Vec<(db::Fact, Option<String>)>,
 }
 
 /// Chave exata `tipo:valor`; sem ela, a única entidade do tipo que termina em `valor`.
-/// Devolve a entidade (ou as candidatas, se ambígua) e as rodadas mais recentes que a citam.
+/// Devolve a entidade (ou as candidatas, se ambígua), com os fatos válidos, e as rodadas mais
+/// recentes que a citam.
 pub fn entity(c: &Connection, cfg: &Config, key: &str, limit: usize, seals: bool) -> Res<Found> {
     let (kind, val) = key
         .split_once(':')
@@ -185,7 +188,7 @@ pub fn entity(c: &Connection, cfg: &Config, key: &str, limit: usize, seals: bool
     if ids.len() != 1 {
         return Ok(Err(ids));
     }
-    let info = c.query_row(
+    let mut info = c.query_row(
         "SELECT id, first_seen, last_seen, uses, stability FROM entity WHERE id = ?1",
         [&ids[0]],
         |r| {
@@ -195,9 +198,35 @@ pub fn entity(c: &Connection, cfg: &Config, key: &str, limit: usize, seals: bool
                 last_seen: r.get(2)?,
                 uses: r.get(3)?,
                 stability: r.get(4)?,
+                facts: Vec::new(),
             })
         },
     )?;
+    let facts = db::facts(c, &info.id, limit)?;
+    let prs: Vec<Option<String>> = facts
+        .iter()
+        .map(|f| {
+            let src = f.source_ref.as_deref().unwrap_or_default();
+            cfg.extractor
+                .extract(src)
+                .into_iter()
+                .find(|e| e.starts_with("pr:"))
+        })
+        .collect();
+    let sealed = if seals {
+        let keys: Vec<&str> = prs.iter().flatten().map(String::as_str).collect();
+        check::seals(&keys, "", 0, cfg.tz_hours)
+    } else {
+        Vec::new()
+    };
+    info.facts = facts
+        .into_iter()
+        .zip(prs)
+        .map(|(f, pr)| {
+            let seal = sealed.iter().find(|(e, _)| Some(e) == pr.as_ref());
+            (f, seal.map(|(_, s)| s.clone()))
+        })
+        .collect();
     let needle = info
         .id
         .split_once(':')
@@ -307,15 +336,28 @@ pub fn hits_text(cfg: &Config, hits: &[Hit]) -> String {
 
 pub fn entity_text(cfg: &Config, found: &Found) -> String {
     match found {
-        Ok((e, hits)) => format!(
-            "{} · {} menções · de {} a {} · estabilidade {:.2}\n{}",
-            e.id,
-            e.uses,
-            time::date(e.first_seen, cfg.tz_hours),
-            time::date(e.last_seen, cfg.tz_hours),
-            e.stability,
-            hits_text(cfg, hits)
-        ),
+        Ok((e, hits)) => {
+            let mut facts = String::new();
+            if !e.facts.is_empty() {
+                facts.push_str("fatos:\n");
+                for (f, seal) in &e.facts {
+                    facts.push_str(&format!("  {} · {} · {}\n", f.kind, f.origin, f.text));
+                    if let Some(s) = seal {
+                        facts.push_str(&format!("    conferido: {s}\n"));
+                    }
+                }
+                facts.push_str("rodadas:\n");
+            }
+            format!(
+                "{} · {} menções · de {} a {} · estabilidade {:.2}\n{facts}{}",
+                e.id,
+                e.uses,
+                time::date(e.first_seen, cfg.tz_hours),
+                time::date(e.last_seen, cfg.tz_hours),
+                e.stability,
+                hits_text(cfg, hits)
+            )
+        }
         Err(c) if c.is_empty() => "entidade desconhecida.\n".into(),
         Err(c) => format!("ambígua; use uma destas:\n  {}\n", c.join("\n  ")),
     }
@@ -326,6 +368,11 @@ pub fn entity_json(cfg: &Config, found: &Found) -> Value {
         Ok((e, hits)) => json!({
             "entidade": e.id, "mencoes": e.uses, "primeira": time::date(e.first_seen, cfg.tz_hours),
             "ultima": time::date(e.last_seen, cfg.tz_hours), "estabilidade": e.stability,
+            "fatos": e.facts.iter().map(|(f, seal)| json!({
+                "id": f.id, "tipo": f.kind, "texto": f.text, "origem": f.origin,
+                "desde": time::date(f.valid_from, cfg.tz_hours), "fonte": f.source_ref,
+                "hash": f.source_hash, "selo": seal,
+            })).collect::<Vec<_>>(),
             "rodadas": hits_json(cfg, hits),
         }),
         Err(c) => json!({"entidade": null, "candidatas": c}),

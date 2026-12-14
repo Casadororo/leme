@@ -90,3 +90,19 @@ de arquivo e commit.
 Uma pergunta conta como lembrada se um dos 5 primeiros trechos cobre uma das `fontes` (arquivo e
 linha, relativos à pasta da conta) ou contém um dos textos `esperado`. `leme eval --s-dias S --piso P`
 compara rankings.
+
+## O vigia do `gh` (fase 2)
+
+```sh
+leme vigiar                # uma passada: seus PRs mergeados viram fatos de correção
+leme entity pr:12          # os fatos válidos da entidade, com selo, acima das rodadas
+```
+
+- Para cada repositório `dono/nome` do `repos.toml`, `leme vigiar` lista os seus PRs (`--author @me`)
+  mergeados desde a passada anterior (na primeira, nos últimos 14 dias). Cada PR novo vira, sem LLM,
+  um fato `correção` de origem `gh`, válido desde o merge e citando a URL e o commit de merge; as
+  chaves dele (a PR e o que os padrões acham no título, no corpo e nos caminhos alterados, como
+  módulos e tabelas); e um evento `merge` com o retrato da PR (título, corpo até 4 KB, arquivos,
+  data e commit). Um PR que já é fato não se grava de novo.
+- Fatos e eventos vão para o mesmo log e voltam com `leme rebuild`, com os mesmos ids. Nada se apaga:
+  um fato se invalida.

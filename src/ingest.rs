@@ -9,10 +9,9 @@ use crate::redact::redact;
 use crate::time::{self, now_ms};
 use regex::bytes::Regex;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Seek, SeekFrom, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -132,13 +131,13 @@ pub fn ingest(cfg: &Config) -> Res<Stats> {
             .push(history(&hist, cur, &sessions, &ctx).map_err(|e| format!("history.jsonl: {e}"))?);
     }
 
-    let mut log = Log::new(cfg.data_dir.join("log"));
+    let mut log = db::Log::new(cfg.data_dir.join("log"));
     let tx = conn.transaction()?;
     let mut new_rounds = 0;
     for p in &parsed {
         for (r, ents) in &p.rounds {
             if db::insert(&tx, r, ents, &cfg.extractor)? {
-                log.append(r)?;
+                log.append(r.at, &r.to_log())?;
                 new_rounds += 1;
             }
         }
@@ -371,43 +370,6 @@ fn history(path: &Path, cur: (u64, u64), sessions: &HashSet<String>, ctx: &Ctx) 
     })
 }
 
-/// O log só de acréscimo: um arquivo por mês da rodada, `log/AAAA-MM.jsonl`, permissão 0600.
-struct Log {
-    dir: PathBuf,
-    files: HashMap<String, BufWriter<File>>,
-}
-
-impl Log {
-    fn new(dir: PathBuf) -> Log {
-        Log {
-            dir,
-            files: HashMap::new(),
-        }
-    }
-
-    fn append(&mut self, r: &Round) -> Res<()> {
-        let month = time::date(r.at, 0)[..7].to_string();
-        if !self.files.contains_key(&month) {
-            let f = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .mode(0o600)
-                .open(self.dir.join(format!("{month}.jsonl")))?;
-            self.files.insert(month.clone(), BufWriter::new(f));
-        }
-        let w = self.files.get_mut(&month).expect("aberto acima");
-        writeln!(w, "{}", r.to_log())?;
-        Ok(())
-    }
-
-    fn sync(self) -> Res<()> {
-        for (_, w) in self.files {
-            w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -543,7 +505,7 @@ mod tests {
         drop(conn);
         assert_eq!(
             db::rebuild(&cfg.db_path(), &cfg.data_dir.join("log"), &cfg.extractor).unwrap(),
-            3
+            (3, 0, 0)
         );
         let conn = db::open(&cfg.db_path()).unwrap();
         let after: i64 = conn
