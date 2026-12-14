@@ -1,0 +1,189 @@
+# Desenho do leme
+
+## O que é
+
+Um chat só, no estilo do Muse e do Grok Bot, que sabe do seu trabalho, lembra por meses e põe
+agentes do Claude Code para trabalhar. Por trás do chat único há vários cérebros, um por assunto (uma
+**frente**), e uma memória que esfria sem sumir.
+
+O leme não é plugin nem harness sobre a API. É um núcleo nosso que dirige o binário oficial do
+Claude Code sem modificá-lo, o único jeito que o fornecedor aceita com a assinatura. O núcleo é
+dono da conversa, da memória e das ações; o Claude Code pensa e executa.
+
+## Princípios
+
+1. **Resolvedor.** Dentro de um pedido, o leme não para para perguntar como fazer. Ele descobre
+   (memória, código, pesquisa, um agente) e faz. Volta ao operador em três casos: tentou e não
+   conseguiu (dizendo o que tentou e onde parou), a decisão é de produto ou de quem vê o quê, ou o
+   próximo passo é T2 ou T3.
+2. **Não inventa trabalho.** Proposta só nasce de um pedido, ou como melhoria ou outra abordagem
+   achada no meio dele. Parado, o leme não sugere nada. Eventos (CI, merge, sessão terminou)
+   aparecem como linhas de estado, sem pedir nada.
+3. **A memória é o produto.** Nada se apaga; só o ranking esfria. Um fato antigo é conferido na
+   fonte antes de ser afirmado.
+4. **O cérebro não age.** Ele lê e pede; trabalhadores estreitos agem, nos níveis de
+   `.claude/rules/seguranca.md`.
+5. **Uma conta, um provedor.** Claude agora. Gemini entra quando houver como testar, pelo mesmo
+   contrato (memória e ferramentas por MCP, cérebro por stream NDJSON).
+
+## Arquitetura
+
+```
+você ─ interface (v1: REPL numa aba do deck; depois casca de dois painéis)
+          │  trilho de texto: o chat, com a rota de cada mensagem
+          │  trilho de trabalho: propostas, agentes, cards, eventos
+          ▼
+   núcleo leme (Rust)
+     roteador (0 token) ─ pool de cérebros (1 claude -p quente por frente)
+     livro-razão (SQLite + log JSONL só de acréscimo)
+     níveis de ação, propostas e executores
+     vigias (gh, deck sessions --json) e conferência (gh, git)
+          │
+          ├─ cérebros: claude -p stream-json, um por frente, no máx. 5 quentes
+          └─ trabalhadores: claude --bg na pasta certa · Haiku com 1 ferramenta (cards)
+                            · Slack leitor · Slack enviador · pesquisa sem memória
+```
+
+A v1 roda como uma aba custom do deck (uma linha `leme: leme` em `~/.config/deck/tabs`), sem mudar
+o deck. A única mudança no deck é um subcomando `deck sessions --json` (fase 3), para o trilho de
+trabalho ver os agentes.
+
+## Memória
+
+### Quatro camadas, e só uma entra sempre
+
+| Camada | O que é | Tamanho | Como entra no prompt |
+|:-|:-|:-|:-|
+| T0 persona | quem é o leme e as diretrizes principais; sem fatos | ≤ 1,5 mil tokens | sempre, no prefixo em cache |
+| T1 cartão da frente | objetivo, estado (≤ 1.200 caracteres), PRs e cards abertos, entidades, últimas 5 decisões, ligações; espelhado em `cards/<frente>.md` e editável | ≤ 2 mil tokens | só no processo da frente |
+| T2 livro-razão | fatos com validade e citação; entidades com peso de estabilidade | dezenas de MB | por `recall()` e `entity()`; e até 3 fatos de entidade exata, com selo, quando a mensagem cita uma |
+| T3 evidência bruta | o log do leme, os prompts, a prosa dos transcripts, retratos de PR e card | +10–15 MB por semana | só como trecho citado |
+
+### Esfriar sem sumir
+
+- Ranking de texto livre: `bm25 × exp(-Δt / S)`, com Δt desde o último uso. `S` começa em 14 dias e
+  cresce 14 só quando o fato é citado numa resposta **e** passa na conferência.
+- Busca por entidade exata ignora a recência.
+- Uma frente fica **ociosa** depois de 7 dias quieta e **arquivada** aos 30: sai da linha de índice,
+  mas continua no FTS e no índice de entidades. Uma menção a uma entidade dela a reabre.
+
+Por quê: num histórico real de 8 meses, um número de PR voltava à conversa depois de 90 dias em 0%
+das vezes, e um de card também; uma tabela voltava em 27%, um engine (pasta de módulo) em 43%, um
+branch em 29%. O «porquê» tem de ser guardado pelas chaves que vivem muito.
+
+### «Corrigido pela PR X», sem LLM
+
+Quando o vigia do `gh` vê um merge, o núcleo tira um retrato
+(`gh pr view --json title,body,files,mergedAt,mergeCommit`) e grava um fato `correção` com as
+chaves da PR, dos módulos, das tabelas (nomes do diff e do corpo que existem no schema, pelo
+`entities.toml`) e do chamado ou card citado. O fato de bug da mesma frente só é fechado
+(`valid_to = mergedAt`) quando a PR cita o chamado ou o card; sem esse elo, os dois ficam ligados
+como `possivelmente corrigido por`, e nada é invalidado por palpite.
+
+### Conferir antes de afirmar
+
+Fato com mais de 24 h, ou cujo arquivo citado mudou, é conferido antes do turno: `gh pr view`
+(~0,35 s), `git log -1` e `git merge-base` (10–60 ms), `line_hash` do trecho citado. O resultado é
+um selo: `mergeado ✓`, `⚠ arquivo mudou desde`, `era verdade até <data>`. Mergeado nunca é dito como
+em produção; quando o repositório tem tags, o núcleo diz qual tag contém o commit.
+
+## Contexto de um cérebro
+
+| Parte | O que é | Tamanho |
+|:-|:-|:-|
+| L0 | base do Claude Code + persona + esquemas do MCP do leme; igual em todos os cérebros, em cache | ~19 mil tokens |
+| L1 | linha de índice das frentes + cartão da frente + últimos 6 turnos; a primeira mensagem do processo | ≤ 4,3 mil |
+| L2 | os turnos, só acréscimo; gira aos 80–100 mil | – |
+| L3 | no fim: hora com minuto (nunca segundo), eventos desde o último turno, até 3 fatos com selo | ≤ 800 |
+
+Todos os cérebros sobem da mesma pasta sem git (`~/.local/share/leme/run/`), com as mesmas flags e
+`CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1`, para o segundo processo ler o L0 do cache em vez de
+pagar a escrita.
+
+## Pool de cérebros
+
+```
+claude -p --input-format stream-json --output-format stream-json \
+  --restricted --tools Read,Grep,Glob --strict-mcp-config --mcp-config <leme> \
+  --allowedTools mcp__leme --permission-prompts none --model sonnet --effort low \
+  --session-id <uuid>
+env: CLAUDE_CONFIG_DIR=<config.toml> ENABLE_CLAUDEAI_MCP_SERVERS=false
+     CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1 DISABLE_AUTOUPDATER=1
+```
+
+- No máximo 5 processos quentes (LRU). Perto de 55 min parado, com o cache ainda quente, o cartão é
+  salvo e o processo morre. A sessão fica persistida (`--session-id`), então uma queda retoma pelo
+  preço do cache dentro da hora.
+- Ctrl+C cancela o turno pelo interrupt documentado, sem matar o processo.
+- Modelo padrão Sonnet com esforço baixo; Opus escolhível por frente. A fase 0 compara os dois.
+- Medidor de cache: um salto em `cache_creation` acende o alerta «cache quebrou» (flags, MCP ou
+  versão mudaram).
+
+## Roteador (0 token)
+
+Em ordem: `@frente` explícito → voto das entidades da mensagem, pesado pela estabilidade de cada
+tipo → a frente atual, se o último turno foi há menos de 30 min → margem de BM25 sobre os cartões →
+«geral». A rota aparece numa linha antes da resposta, e uma tecla move a mensagem. O cérebro pode
+devolver um marcador de rota errada, e o núcleo reenvia. Nenhum LLM em série no caminho.
+
+Por quê: num histórico real, só 8,9% dos prompts traziam um identificador que um regex pega, mas 44%
+das sessões tinham algum e concentravam 65% dos prompts. O roteador precisa ser «grudento».
+
+## Ações
+
+Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack estão em
+`.claude/rules/seguranca.md`. Os executores:
+
+- **Agente:** `claude --bg --model <m> [--effort <e>] <prompt>` na pasta do `repos.toml`, com o
+  briefing da rotina que cabe (`diretrizes/`). Clonar é outra ação.
+- **Card:** um `claude -p` Haiku com `--tools ""` e uma única ferramenta de cards liberada, que relê o
+  card depois de escrever.
+- **Pesquisa:** um Claude restrito, sem memória e sem escrita.
+- **Slack:** leitor e enviador separados.
+
+Eventos: `gh` a cada 5 min (merge, review, CI); `deck sessions --json` a cada 10 s enquanto houver
+agente vivo; cards só sob demanda.
+
+## Interface v1
+
+Uma REPL. Cada resposta vem depois da rota; os passos de ferramenta de um turno dobram numa linha
+(«recall 2 · conferi #123 ✓ · 1,9 s»); propostas são cartões numerados (Enter, `x`, `e`); eventos são
+linhas com a frente. Comandos: `/frente`, `/por-que` (o que entrou no último prompt), `/esquecer`
+(invalida, nunca apaga), `/custo`, `/hoje` (sem token), `/parar`.
+
+## Modelo de dados
+
+```
+~/.local/share/leme/             (0700, nunca sincronizado)
+  log/AAAA-MM.jsonl              a verdade: mensagem, rota, turno, evento, ação; só acréscimo
+  log/acoes.jsonl                propostas decididas e o resultado
+  leme.db                        índice, reconstruível a partir do log
+    round(id, ws, at, text)                      FTS5 unicode61, sem acento, por rodada
+    entity(id 'tipo:canônico', kind, first_seen, last_seen, uses, stability)
+    ws(id, name, state ativa|ociosa|arquivada, last_active, card_md)
+    ws_entity(ws, entity, weight)                fact_entity(fact, entity)
+    fact(id, ws, kind estado|causa|correção|decisão|preferência|pendência, text,
+         valid_from, valid_to, invalidated_by, recorded_at,
+         origin operador|gh|git|cards|sessão|pesquisa|inferido, source_ref, source_hash,
+         verified_at, verify_status, strength_S)
+    event(id, ws, at, kind, ref, payload)
+    proposal(id, ws, kind, args, args_hash, rationale, evidence, preconditions,
+             status pendente|aprovada|recusada|expirada|feita|falhou, decided_at, result)
+  cards/<frente>.md              espelho legível e editável do cartão
+  run/                           pasta sem git de onde sobem os cérebros
+
+~/.config/leme/                  (privado; o que é da organização de quem usa)
+  config.toml                    a conta (CLAUDE_CONFIG_DIR), o modelo, os limiares
+  entities.toml                  padrões de entidade: tabelas, módulos, URLs de board, card, chamado, chat
+  repos.toml                     repositório → pasta
+  links.toml                     ligações entre frentes tiradas do código
+  persona.local.md               o que se soma à persona genérica
+  proibidos.txt                  termos que o teste `fronteira` procura no repositório
+```
+
+## Custo esperado
+
+~US$ 0,015 por mensagem com a frente quente no Sonnet (US$ 0,03 no Opus), ~US$ 0,034 numa frente
+fria com o L0 quente, ~US$ 1,5 a 2,5 por dia em equivalente de API. Na assinatura, é consumo do
+limite. Primeiro token em ~2 s com a frente quente. Um contexto único sem fim sairia por ~US$ 10 por
+dia e deixaria a compactação decidir o que se esquece.
