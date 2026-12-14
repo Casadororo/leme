@@ -106,3 +106,29 @@ leme entity pr:12          # os fatos válidos da entidade, com selo, acima das 
   data e commit). Um PR que já é fato não se grava de novo.
 - Fatos e eventos vão para o mesmo log e voltam com `leme rebuild`, com os mesmos ids. Nada se apaga:
   um fato se invalida.
+
+## O chat (fase 2)
+
+```sh
+leme frente pedidos        # cria ~/.local/share/leme/cards/pedidos.md: escreva o objetivo e as chaves
+leme chat                  # a conversa
+```
+
+![A REPL do leme com uma pergunta roteada pela tabela, a resposta, os passos dobrados, /custo e /hoje](docs/repl.png)
+
+- Cada mensagem passa pelo roteador (`@frente`, as entidades citadas, a frente atual há menos de
+  30 min, o BM25 dos cartões, «geral»), e a rota aparece numa linha antes da resposta.
+- Cada frente tem o seu `claude -p` quente, com as flags de `docs/desenho.md`, a persona de
+  [`diretrizes/persona.md`](diretrizes/persona.md) e só a memória como ferramenta, no máximo 5 ao
+  mesmo tempo. Parado há 55 min, o cérebro morre, e a frente volta pelo `--resume` da mesma sessão.
+- A primeira mensagem de um cérebro leva o L1: a linha de índice das frentes, o cartão e os últimos 6
+  turnos da frente. Toda mensagem leva no fim o L3: a hora, os eventos desde o último turno e até 3
+  fatos das entidades citadas, com o selo da conferência.
+- `modelo: opus` numa linha do cartão troca o modelo da frente; o padrão é o `modelo` do
+  `config.toml` (`sonnet`).
+- A cada 5 min, ao lado da conversa, rodam o `ingest` e o vigia do `gh`.
+- Cada turno vai para o log: a rodada (mensagem e resposta, redigidas, com a frente) e um registro
+  com custo, tempo e o cache do começo do turno. Do 3º turno de um cérebro em diante, um começo que
+  escreve mais de 4 mil tokens acende «cache quebrou».
+- Comandos: `/frente [nome]`, `/mover <frente>`, `/por-que`, `/custo`, `/hoje`, `/sair`. Ctrl+C
+  cancela o turno pelo interrupt do stream-json, sem matar o cérebro; parado, sai.

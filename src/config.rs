@@ -20,6 +20,9 @@ pub struct Config {
     pub tz_hours: i64,
     pub repos: Vec<(String, PathBuf)>,
     pub extractor: Extractor,
+    /// Modelo e esforço padrão dos cérebros (`modelo`, `esforco`); o cartão troca o modelo.
+    pub model: String,
+    pub effort: String,
 }
 
 pub fn expand(p: &str, home: &Path) -> PathBuf {
@@ -56,6 +59,12 @@ impl Config {
         // O prefixo mais longo primeiro, para `loja-admin/` não virar `loja/` + resto.
         repos.sort_by_key(|(_, p)| std::cmp::Reverse(p.as_os_str().len()));
         let extractor = Extractor::new(&read_toml(&conf.join("entities.toml"))?, &repos, &home)?;
+        let text = |k: &str, default: &str| {
+            main.get(k)
+                .and_then(|v| v.as_str())
+                .unwrap_or(default)
+                .to_string()
+        };
         Ok(Config {
             claude_dir: main
                 .get("config_dir")
@@ -69,6 +78,8 @@ impl Config {
             tz_hours: num("fuso_horas").unwrap_or(0.0) as i64,
             repos,
             extractor,
+            model: text("modelo", "sonnet"),
+            effort: text("esforco", "low"),
         })
     }
 

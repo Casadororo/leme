@@ -1,5 +1,7 @@
+mod brain;
 mod check;
 mod config;
+mod context;
 mod db;
 mod entities;
 mod eval;
@@ -8,6 +10,7 @@ mod ingest;
 mod mcp;
 mod recall;
 mod redact;
+mod repl;
 mod router;
 mod time;
 mod watch;
@@ -18,6 +21,7 @@ use std::process::ExitCode;
 pub type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 const USAGE: &str = "uso:
+  leme chat                         a conversa: uma REPL, um cérebro quente por frente
   leme ingest                       lê o histórico e os transcripts novos da conta configurada
   leme rebuild                      refaz o banco a partir do log
   leme recall <texto> [opções]      lembra por texto livre
@@ -141,6 +145,7 @@ fn run(args: &[String]) -> Res<()> {
             }
         }
         "mcp" => mcp::serve(&cfg)?,
+        "chat" => repl::run(&cfg)?,
         "frentes" => {
             cfg.ensure_data_dir()?;
             let c = db::open(&cfg.db_path())?;

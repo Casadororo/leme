@@ -206,6 +206,8 @@ mod tests {
             tz_hours: 0,
             extractor: Extractor::new(&ents, &repos, Path::new("/h")).unwrap(),
             repos,
+            model: "sonnet".into(),
+            effort: "low".into(),
         };
         let now = now_ms();
         let noon = |ms: i64| format!("{}T12:00:00Z", time::date(ms, 0));

@@ -30,6 +30,17 @@ pub fn parse_iso_ms(s: &str) -> Option<i64> {
 }
 
 /// ms → `AAAA-MM-DD` no fuso dado em horas.
+/// `AAAA-MM-DD HH:MM` no fuso: a hora vai com minuto, nunca segundo.
+pub fn minute(ms: i64, tz_hours: i64) -> String {
+    let m = (ms + tz_hours * 3_600_000).rem_euclid(DAY_MS) / 60_000;
+    format!("{} {:02}:{:02}", date(ms, tz_hours), m / 60, m % 60)
+}
+
+/// O começo do dia de `ms` no fuso, em ms.
+pub fn day_start(ms: i64, tz_hours: i64) -> i64 {
+    ms - (ms + tz_hours * 3_600_000).rem_euclid(DAY_MS)
+}
+
 pub fn date(ms: i64, tz_hours: i64) -> String {
     let (y, m, d) = civil_from_days((ms + tz_hours * 3_600_000).div_euclid(DAY_MS));
     format!("{y:04}-{m:02}-{d:02}")

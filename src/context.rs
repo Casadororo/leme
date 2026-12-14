@@ -1,0 +1,156 @@
+//! O que vai ao cérebro além da mensagem: o L1 na primeira mensagem do processo e o L3 no fim de
+//! cada uma (`docs/desenho.md`, «Contexto de um cérebro»). Sem modelo: só banco, cartão e selos.
+
+use crate::config::Config;
+use crate::fronts::{Front, index_line};
+use crate::{Res, check, db, time};
+use rusqlite::{Connection, params};
+
+/// ~2 mil tokens de cartão; ~2 mil nos 6 últimos turnos: o L1 fica abaixo de 4,3 mil.
+const CARD_MAX: usize = 6_000;
+const TURN_MAX: usize = 1_100;
+const TURNS: i64 = 6;
+const FACTS: usize = 3;
+const FACT_MAX: usize = 300;
+const EVENTS: i64 = 5;
+
+/// Os primeiros `max` caracteres, cortados num limite de caractere, com `…` se cortou.
+pub fn cut(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s.to_string(),
+    }
+}
+
+/// L1: a linha de índice das frentes, o cartão e os últimos 6 turnos da frente.
+pub fn l1(c: &Connection, fronts: &[Front], ws: &str, now: i64, tz: i64) -> Res<String> {
+    let card: String = c
+        .query_row(
+            "SELECT coalesce(card_md, '') FROM ws WHERE id = ?1",
+            [ws],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    let mut out = format!("[leme · frente «{ws}»]\n{}\n", index_line(fronts, now));
+    if !card.trim().is_empty() {
+        out += &format!("\n## Cartão da frente\n{}\n", cut(card.trim(), CARD_MAX));
+    }
+    let mut turns: Vec<(i64, String)> = c
+        .prepare_cached("SELECT at, text FROM round WHERE ws = ?1 ORDER BY at DESC LIMIT ?2")?
+        .query_map(params![ws, TURNS], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    if !turns.is_empty() {
+        turns.reverse();
+        out += "\n## Últimos turnos desta frente\n";
+        for (at, text) in turns {
+            out += &format!(
+                "- {} · {}\n",
+                time::minute(at, tz),
+                cut(text.trim(), TURN_MAX)
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// L3: a hora, os eventos desde o último turno e até 3 fatos válidos das entidades exatas da
+/// mensagem, cada um com o selo da conferência.
+pub fn l3(c: &Connection, cfg: &Config, msg: &str, since: Option<i64>, now: i64) -> Res<String> {
+    let tz = cfg.tz_hours;
+    let mut out = format!("[leme · agora {}]", time::minute(now, tz));
+    if let Some(since) = since {
+        let mut st = c.prepare_cached(
+            "SELECT at, kind, coalesce(ref, '') FROM event WHERE at > ?1 ORDER BY at LIMIT ?2",
+        )?;
+        for row in st.query_map(params![since, EVENTS], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })? {
+            let (at, kind, rf) = row?;
+            out += &format!("\nevento {}: {kind} {rf}", time::minute(at, tz));
+        }
+    }
+    let ents = cfg.extractor.extract(msg);
+    if ents.is_empty() {
+        return Ok(out);
+    }
+    let mut facts: Vec<db::Fact> = Vec::new();
+    for e in &ents {
+        for f in db::facts(c, e, FACTS)? {
+            if !facts.iter().any(|x| x.id == f.id) {
+                facts.push(f);
+            }
+        }
+    }
+    facts.sort_by_key(|f| std::cmp::Reverse((f.valid_from, f.id)));
+    facts.truncate(FACTS);
+    for f in facts {
+        // O selo é o do PR citado, como em `leme entity`.
+        let src = f.source_ref.as_deref().unwrap_or_default();
+        let pr = cfg
+            .extractor
+            .extract(src)
+            .into_iter()
+            .find(|e| e.starts_with("pr:"));
+        let seal = pr
+            .and_then(|pr| check::seals(&[pr.as_str()], "", 0, tz).pop())
+            .map_or("sem selo".to_string(), |(_, s)| s);
+        out += &format!(
+            "\nfato ({}): {} · {seal}",
+            time::date(f.valid_from, tz),
+            cut(&f.text, FACT_MAX)
+        );
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fronts::{self, tests::config};
+
+    #[test]
+    fn l1_and_l3_carry_card_turns_events_and_facts() {
+        let cfg = config("context");
+        std::fs::write(
+            fronts::cards_dir(&cfg).join("pedidos.md"),
+            "# Pedidos\n\nA tabela_pedidos duplica.\n",
+        )
+        .unwrap();
+        let c = crate::db::open(&cfg.db_path()).unwrap();
+        let fs = fronts::sync(&c, &cfg).unwrap();
+        let now = 1_794_996_366_566; // 2026-11-18 10:06 UTC
+        c.execute(
+            "INSERT INTO round(id, ws, at, origin, src, text) VALUES('l1', 'pedidos', ?1, 'leme', 'x', 'olhei a fila')",
+            [now - 60_000],
+        )
+        .unwrap();
+        let l1 = l1(&c, &fs, "pedidos", now, 0).unwrap();
+        assert!(l1.contains("frentes: geral · pedidos"), "{l1}");
+        assert!(l1.contains("## Cartão da frente\n# Pedidos"), "{l1}");
+        assert!(l1.contains("- 2026-11-18 10:05 · olhei a fila"), "{l1}");
+
+        c.execute(
+            "INSERT INTO event(at, kind, ref) VALUES(?1, 'merge', 'acme/loja#12')",
+            [now - 1000],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO fact(id, kind, text, valid_from, recorded_at, origin) VALUES(1, 'correção', 'A dedup entrou.', ?1, ?1, 'gh')",
+            [now - 1000],
+        )
+        .unwrap();
+        c.execute("INSERT INTO fact(id, kind, text, valid_to, recorded_at, origin) VALUES(2, 'estado', 'Velho.', 1, 1, 'gh')", []).unwrap();
+        c.execute("INSERT INTO fact_entity(fact, entity) VALUES(1, 'tabela:tabela_pedidos'), (2, 'tabela:tabela_pedidos')", []).unwrap();
+        let l3 = l3(&c, &cfg, "e a tabela_pedidos?", Some(now - 60_000), now).unwrap();
+        assert_eq!(
+            l3,
+            "[leme · agora 2026-11-18 10:06]\nevento 2026-11-18 10:06: merge acme/loja#12\nfato (2026-11-18): A dedup entrou. · sem selo"
+        );
+        assert_eq!(cut("ação", 2), "aç…");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+}

@@ -21,19 +21,32 @@ pub struct Hit {
 const STOP: &[&str] = &[
     "a", "o", "as", "os", "um", "uma", "uns", "umas", "de", "do", "da", "dos", "das", "em", "no",
     "na", "nos", "nas", "por", "pelo", "pela", "para", "pra", "com", "sem", "que", "qual", "quais",
-    "quando", "onde", "como", "quem", "porque", "se", "e", "é", "ou", "mas", "foi", "era", "ser",
-    "ter", "tem", "tinha", "isso", "isto", "aquilo", "aquele", "aquela", "esse", "essa", "este",
-    "esta", "eu", "voce", "você", "gente", "nao", "não", "sim", "ja", "já", "mais", "the", "an",
-    "of", "to", "in", "on", "for", "is", "was", "and", "or", "what", "which", "how", "why",
-    "where", "who", "it", "this", "that",
+    "quando", "onde", "como", "quem", "porque", "se", "e", "ou", "mas", "foi", "era", "ser", "ter",
+    "tem", "tinha", "isso", "isto", "aquilo", "aquele", "aquela", "esse", "essa", "este", "esta",
+    "eu", "voce", "gente", "nao", "sim", "ja", "mais", "the", "an", "of", "to", "in", "on", "for",
+    "is", "was", "and", "or", "what", "which", "how", "why", "where", "who", "it", "this", "that",
 ];
 
 /// O texto livre vira uma consulta FTS5: as palavras que contam, entre aspas, unidas por OR.
+fn unaccent(c: char) -> char {
+    match c {
+        'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' => 'u',
+        'ç' => 'c',
+        c => c,
+    }
+}
+
 pub fn fts_query(text: &str) -> Option<String> {
     let mut terms: Vec<String> = Vec::new();
     for w in text.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
         let w = w.to_lowercase();
-        if w.chars().count() >= 2 && !STOP.contains(&w.as_str()) && !terms.contains(&w) {
+        // O FTS ignora acento: «quê» casa com «que», então a stopword também ignora.
+        let bare: String = w.chars().map(unaccent).collect();
+        if w.chars().count() >= 2 && !STOP.contains(&bare.as_str()) && !terms.contains(&w) {
             terms.push(w);
         }
     }
@@ -390,6 +403,11 @@ mod tests {
             r#""pr" OR "corrigiu" OR "tabela_pedidos" OR "novo""#
         );
         assert_eq!(fts_query("o que é isso?"), None);
+        assert_eq!(
+            fts_query("e por quê?"),
+            None,
+            "a stopword ignora acento, como o FTS"
+        );
         assert_eq!(fts_query("ação \"x\" -y"), Some(r#""ação""#.into()));
     }
 
@@ -411,10 +429,13 @@ mod tests {
             repos: vec![],
             extractor: Extractor::new(&toml::Table::new(), &[], std::path::Path::new("/h"))
                 .unwrap(),
+            model: "sonnet".into(),
+            effort: "low".into(),
         };
         let c = db::open(&cfg.db_path()).unwrap();
         let now = time::now_ms();
         let round = |id: &str, days: i64, text: &str| Round {
+            ws: String::new(),
             id: id.into(),
             at: now - days * DAY_MS,
             origin: "sessão",
