@@ -8,5 +8,9 @@ ratatui = { version = "0.30.2", default-features = false, features = ["crossterm
 unicode-width = "0.2.2"
 regex = "1.13.2"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
+
+[dev-dependencies]
+ts-rs = "12.0.1"

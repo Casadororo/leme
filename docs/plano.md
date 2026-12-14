@@ -77,6 +77,24 @@ rotinas de `diretrizes/` como briefing dos executores; as sessões do Claude Cod
 feito, falhou, cancelado e inativo (pelo `deck sessions --json` no começo, depois pelo scanner trazido
 para o núcleo); resumo da sessão terminada; chips de ligação entre frentes a partir do `links.toml`.
 
+**Modelo e esforço por tarefa.** O leme escolhe o modelo e o esforço de cada trabalhador e de cada
+agente que sobe pelo tipo de tarefa, nunca pelo padrão da conta. Hoje o operador gasta muito mais
+token do que precisa porque tudo roda no modelo mais caro, inclusive ler e entender, e o Claude não
+desce de modelo sozinho nem nos workflows.
+
+- **A hipótese do operador, ainda sem prova:**
+  - Opus só para o plano e as decisões.
+  - Sonnet para o resto, desenvolvimento incluído. Por ora, o operador prefere Opus no
+    desenvolvimento.
+  - Haiku para o que não tem como não gastar token, como ler um volume enorme de texto para extrair
+    ou resumir.
+- **Medir antes de virar regra**, como na fase 0:
+  - tarefas reais de cada tipo (ler e entender, planejar, implementar, revisar);
+  - nos três modelos e em dois esforços;
+  - com o custo e a qualidade de cada combinação.
+- A tabela que sair vira o padrão do leme. O operador força outro modelo no pedido.
+- Vale também para os workflows que o leme montar: cada agente com o modelo e o esforço da sua etapa.
+
 **Portão:** 4 semanas de uso diário antes de o leme substituir o deck.
 
 ## Fora do plano

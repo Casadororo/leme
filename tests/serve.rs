@@ -1,0 +1,170 @@
+//! `leme serve --demo` de ponta a ponta, como o app o usa: o binário sobe, imprime a porta, recusa o
+//! token errado e conversa por WebSocket com o núcleo de verdade e o `claude` do demo: a rota, os
+//! passos, a resposta, o cartão, a aprovação que envia, o evento, e o fim quando o stdin fecha.
+
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+fn connect(port: u16, token: &str) -> (TcpStream, String) {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    write!(
+        s,
+        "GET /?token={token} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    )
+    .unwrap();
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") && s.read(&mut b).unwrap() == 1 {
+        head.push(b[0]);
+    }
+    (s, String::from_utf8(head).unwrap())
+}
+
+fn send(s: &mut TcpStream, v: Value) {
+    let data = v.to_string().into_bytes();
+    assert!(data.len() < 126);
+    let mask = [1u8, 2, 3, 4];
+    let mut f = vec![0x81, 0x80 | data.len() as u8];
+    f.extend(mask);
+    f.extend(data.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+    s.write_all(&f).unwrap();
+}
+
+fn recv(s: &mut TcpStream) -> Value {
+    let mut h = [0u8; 2];
+    s.read_exact(&mut h).unwrap();
+    assert_eq!(h[0], 0x81, "um quadro de texto inteiro");
+    let len = match h[1] {
+        126 => {
+            let mut b = [0u8; 2];
+            s.read_exact(&mut b).unwrap();
+            u16::from_be_bytes(b) as usize
+        }
+        n => n as usize,
+    };
+    let mut data = vec![0u8; len];
+    s.read_exact(&mut data).unwrap();
+    serde_json::from_slice(&data).unwrap()
+}
+
+/// Lê até a mensagem do tipo `t` e devolve todas, sem os `busy`.
+fn until(s: &mut TcpStream, t: &str) -> Vec<Value> {
+    let mut got = Vec::new();
+    loop {
+        let v = recv(s);
+        let done = v["t"] == t;
+        if v["t"] != "busy" {
+            got.push(v);
+        }
+        if done {
+            return got;
+        }
+    }
+}
+
+fn kinds(vs: &[Value]) -> Vec<&str> {
+    vs.iter().map(|v| v["t"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
+    let dir = std::env::temp_dir().join(format!("leme-serve-demo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_leme"))
+        .args(["serve", "--port", "0", "--token", TOKEN, "--demo"])
+        .arg(&dir)
+        .env_remove("LEME_CLAUDE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut first)
+        .unwrap();
+    let hello: Value = serde_json::from_str(&first).unwrap();
+    assert!(hello.get("token").is_none(), "o token veio de fora");
+    let port = hello["port"].as_u64().unwrap() as u16;
+
+    let (_, head) = connect(port, "errado");
+    assert!(head.starts_with("HTTP/1.1 401"), "{head}");
+
+    let (mut s, head) = connect(port, TOKEN);
+    assert!(
+        head.starts_with("HTTP/1.1 101") && head.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="),
+        "{head}"
+    );
+    let hi = recv(&mut s);
+    assert_eq!(hi["t"], "note");
+    assert!(
+        hi["text"].as_str().unwrap().starts_with("leme · frentes:"),
+        "{hi}"
+    );
+
+    send(
+        &mut s,
+        json!({"t": "line", "text": "a tabela_pedidos voltou a duplicar?"}),
+    );
+    let turn = until(&mut s, "done");
+    assert_eq!(
+        kinds(&turn),
+        [
+            "mine", "route", "front", "steps", "steps", "steps", "text", "done"
+        ]
+    );
+    assert_eq!(turn[1]["ws"], "pedidos");
+    assert_eq!(turn[5]["line"], "entity 1 · recall 2");
+    assert_eq!(turn[7]["contaminated"], false);
+
+    // O evento do demo chega sozinho, como linha com a frente.
+    let ev = until(&mut s, "event");
+    let ev = ev.last().unwrap();
+    assert!(
+        ev["line"]
+            .as_str()
+            .unwrap()
+            .ends_with(" · pedidos · merge acme/loja#31"),
+        "{ev}"
+    );
+
+    send(
+        &mut s,
+        json!({"t": "line", "text": "responde no fio do time que voltou por outro motivo"}),
+    );
+    let turn = until(&mut s, "proposal");
+    let done = turn.iter().find(|v| v["t"] == "done").unwrap();
+    assert_eq!(done["contaminated"], true, "leu o Slack");
+    let card = turn.last().unwrap();
+    assert_eq!(card["to"], "C0LOJA42 · no fio 1765800000.000100");
+    assert_eq!(card["needs_enter"], true);
+    let id = card["id"].as_i64().unwrap();
+
+    // Uma tela que liga agora recebe a conversa até aqui.
+    let (mut late, _) = connect(port, TOKEN);
+    let replay = until(&mut late, "proposal");
+    assert_eq!(replay.last().unwrap()["id"], id);
+
+    send(
+        &mut s,
+        json!({"t": "decide", "id": id, "choice": "approve"}),
+    );
+    let decided = until(&mut s, "decided");
+    let decided = decided.last().unwrap();
+    assert_eq!(decided["status"], "feita", "{decided}");
+    assert_eq!(
+        decided["line"],
+        "✓ enviado e conferido no fio 1765800000.000100 do canal C0LOJA42"
+    );
+    assert_eq!(until(&mut late, "decided").last().unwrap()["id"], id);
+
+    drop(child.stdin.take());
+    until(&mut s, "quit");
+    assert!(child.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&dir);
+}

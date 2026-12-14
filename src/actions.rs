@@ -249,19 +249,30 @@ pub fn execute(
     }
 }
 
+/// O nome do tipo de proposta, para pessoas.
+pub fn title(kind: &str) -> &str {
+    match kind {
+        "envio" => "envio no Slack",
+        k => k,
+    }
+}
+
+/// O destino: o canal e, se for resposta, o fio.
+pub fn target(p: &Proposal) -> String {
+    let canal = p.args["canal"].as_str().unwrap_or("?");
+    match p.args["fio"].as_str().filter(|f| !f.is_empty()) {
+        Some(fio) => format!("{canal} · no fio {fio}"),
+        None => canal.to_string(),
+    }
+}
+
 /// O cartão da proposta, como a REPL mostra.
 pub fn card_lines(p: &Proposal) -> Vec<String> {
     let t = tier(&p.kind);
-    let what = match p.kind.as_str() {
-        "envio" => "envio no Slack",
-        k => k,
-    };
-    let mut out = vec![format!("proposta {} · {what} · {t:?}", p.id)];
-    let canal = p.args["canal"].as_str().unwrap_or("?");
-    match p.args["fio"].as_str().filter(|f| !f.is_empty()) {
-        Some(fio) => out.push(format!("  para: {canal} · no fio {fio}")),
-        None => out.push(format!("  para: {canal}")),
-    }
+    let mut out = vec![
+        format!("proposta {} · {} · {t:?}", p.id, title(&p.kind)),
+        format!("  para: {}", target(p)),
+    ];
     for l in p.args["texto"].as_str().unwrap_or_default().lines() {
         out.push(format!("  │ {l}"));
     }

@@ -40,7 +40,12 @@ pub struct Route {
 impl Route {
     /// A linha que aparece antes da resposta.
     pub fn line(&self) -> String {
-        let why = match &self.why {
+        format!("→ {} · {}", self.ws, self.why_text())
+    }
+
+    /// Por que a mensagem foi para essa frente, em palavras.
+    pub fn why_text(&self) -> String {
+        match &self.why {
             Why::Explicit => "pedida com @".to_string(),
             Why::Entity {
                 key,
@@ -55,8 +60,7 @@ impl Route {
             Why::General => "sem frente clara".into(),
             Why::Moved => "movida".into(),
             Why::Brain => "o cérebro pediu".into(),
-        };
-        format!("→ {} · {why}", self.ws)
+        }
     }
 }
 

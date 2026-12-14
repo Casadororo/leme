@@ -179,10 +179,31 @@ leme chat                  # a conversa, numa TUI que cabe num celular por ssh o
   que a pergunta envolve e a do leme, e a web só quando o cérebro pede, e devolve a resposta com as
   fontes (`arquivo:linha`, URL), que o cérebro usa para responder.
 - `/fundo <pergunta>` força: a mensagem vai ao cérebro com a ordem de aprofundar.
-- O passo dobra na linha do turno com o modelo, o tempo e o custo
-  (`recall 1 · aprofundei (opus · 48 s · US$ 0,41) · 55,1 s · US$ 0,032`) e vai ao log à parte do
-  turno; o `/custo` mostra quanto o aprofundar gastou.
+- O passo dobra na linha do turno com o modelo, o tempo e o custo dele, e o custo do fim da linha é
+  o do turno inteiro (`recall 1 · aprofundei (opus · 48 s · US$ 0,41) · 55,1 s · US$ 0,444`). O
+  passo vai ao log à parte do turno, o `/custo` mostra quanto o aprofundar gastou, e o app recebe
+  o passo também como dado (`deep` no fim do turno).
 - Cada chamada tem um teto de custo (`teto_fundo_usd`, padrão US$ 1). Ao passar dele, o trabalhador
   para e o cérebro diz o que ele já tinha. `/parar` e Ctrl+C também o param.
 - O que veio da web deixa o turno contaminado.
 - `leme fundo <pergunta>` roda o trabalhador sozinho, em todas as pastas e sem web.
+
+## O núcleo para o app (fase 3)
+
+```sh
+leme serve --port 0 --token <segredo>   # imprime {"port": N} e serve até o stdin fechar
+leme serve --demo /tmp/leme-demo        # o mesmo, com dados e um claude sintéticos
+```
+
+- O chat da TUI, sem a tela: o mesmo motor (`src/chat.rs`) num WebSocket em `127.0.0.1`, na porta
+  livre que o sistema der. Quem conecta manda o token em `ws://127.0.0.1:N/?token=<segredo>`; sem
+  ele, `401`. Cada mensagem é um JSON com o tipo em `t`: a tela manda `line` (uma linha, como na
+  TUI), `decide` (aprovar, recusar ou editar um cartão pelo id) e `stop`; o núcleo manda a rota, os
+  passos do turno, o texto, o fim do turno com tempo e custo, o cartão, a decisão, os eventos e as
+  notas. Os tipos saem do Rust para `app/src/protocol/` no `cargo test`.
+- Uma tela que conecta depois recebe a conversa até ali, e todas as telas ligadas recebem tudo.
+- Com o stdin num pipe, o fim dele termina o núcleo e os cérebros: o app que o subiu morreu.
+- `--demo <pasta>` monta na pasta a configuração, duas frentes e um `claude` de mentira, que responde
+  sempre o mesmo pelo caminho de verdade (a rota, o MCP do leme, o turno contaminado, o cartão e o
+  enviador com o portão). Um merge chega como evento logo depois de abrir. É com ele que rodam os
+  testes do app e os prints.
