@@ -158,7 +158,10 @@ linhas com a frente. Comandos: `/frente`, `/por-que` (o que entrou no último pr
   log/AAAA-MM.jsonl              a verdade: mensagem, rota, turno, evento, ação; só acréscimo
   log/acoes.jsonl                propostas decididas e o resultado
   leme.db                        índice, reconstruível a partir do log
-    round(id, ws, at, text)                      FTS5 unicode61, sem acento, por rodada
+    round(id, ws, at, origin, session, project, src, text)
+                                                 FTS5 unicode61, sem acento, «_» dentro da palavra,
+                                                 por rodada; src é a citação (arquivo:linhas)
+    round_entity(entity, round)                  cursor(file, offset, line): até onde o ingest leu
     entity(id 'tipo:canônico', kind, first_seen, last_seen, uses, stability)
     ws(id, name, state ativa|ociosa|arquivada, last_active, card_md)
     ws_entity(ws, entity, weight)                fact_entity(fact, entity)
