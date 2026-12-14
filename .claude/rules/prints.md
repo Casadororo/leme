@@ -10,7 +10,7 @@ cole o texto dela num bloco de código: nem no PR, nem no README, num comentári
 `LEME_PICTURES`. Toda tela nova ganha um caso nele, nunca um desenho (`.claude/rules/app.md`).
 Depois, o passo 3 abaixo.
 
-**Tela de terminal** (a REPL, enquanto existir):
+**Tela de terminal** (a TUI do `leme chat`):
 
 1. **A tela em SVG, gerada por teste.** Toda tela do leme ganha um caso de teste ignorado que a
    desenha com dados sintéticos e grava o SVG na pasta de `LEME_PICTURES`:

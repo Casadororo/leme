@@ -114,10 +114,10 @@ leme entity pr:12          # os fatos válidos da entidade, com selo, acima das 
 
 ```sh
 leme frente pedidos        # cria ~/.local/share/leme/cards/pedidos.md: escreva o objetivo e as chaves
-leme chat                  # a conversa
+leme chat                  # a conversa, numa TUI que cabe num celular por ssh ou tmux
 ```
 
-![A REPL do leme com uma pergunta roteada pela tabela, a resposta, os passos dobrados, /custo e /hoje](docs/repl.png)
+![A TUI do leme a 100 colunas: a pergunta, a rota, a resposta, os passos dobrados, o aviso de turno contaminado, o cartão de envio e, embaixo, a linha de estado com a frente e a mensagem sendo escrita](docs/tui.png)
 
 - Cada mensagem passa pelo roteador (`@frente`, as entidades citadas, a frente atual há menos de
   30 min, o BM25 dos cartões, «geral»), e a rota aparece numa linha antes da resposta.
@@ -135,12 +135,24 @@ leme chat                  # a conversa
   com custo, tempo e o cache do começo do turno. Do 3º turno de um cérebro em diante, um começo que
   escreve mais de 4 mil tokens acende «cache quebrou».
 - Comandos: `/frente [nome]`, `/mover <frente>`, `/fundo <pergunta>`, `/por-que`, `/custo`, `/hoje`,
-  `/parar`, `/sair`. Ctrl+C (ou `/parar`) cancela o turno pelo interrupt do stream-json, sem matar o
-  cérebro, e para o trabalhador que estiver rodando; parado, Ctrl+C sai.
+  `/parar`, `/sair`.
+- A linha de estado, entre a conversa e a mensagem, mostra a frente atual e o que as teclas fazem
+  naquele momento.
+- A edição segue o prompt do Claude Code: Alt+Backspace ou Ctrl+W apagam a palavra antes do cursor,
+  Ctrl+U e Ctrl+K o resto da linha antes e depois dele, Ctrl+A e Ctrl+E (ou Home e End) vão ao
+  começo e ao fim, e Alt ou Ctrl com as setas andam por palavra.
+- Shift+Enter quebra a linha onde o terminal tem o protocolo de teclado do kitty. Alt+Enter e `\`
+  seguido de Enter quebram em qualquer terminal, inclusive no teclado do celular. O que se cola
+  entra inteiro, com as quebras, e não envia.
+- ↑ ↓ trazem as mensagens anteriores, guardadas redigidas em `historico-chat.jsonl`; Ctrl+R busca
+  nelas. PageUp e PageDown rolam a conversa, sem mouse.
+- Ctrl+C (ou `/parar`, ou Esc com a linha vazia) interrompe o turno pelo interrupt do stream-json,
+  sem matar o cérebro, e para o trabalhador que estiver rodando. Parado, Ctrl+C pede confirmação
+  para sair, e Ctrl+D sai com a linha vazia. Esc limpa a linha.
 
 ### Slack e o cartão de envio
 
-![Uma resposta no fio: o cérebro leu o Slack, propôs o texto, o turno ficou contaminado e o cartão pediu Enter](docs/cartao.png)
+![A mesma conversa a 40 colunas, a largura de um celular: o cérebro leu o fio, propôs o texto, o turno ficou contaminado e o cartão pede Enter; as linhas do cartão quebram mantendo o recuo](docs/tui-celular.png)
 
 - O cérebro lê o Slack com `ler_slack`. Quem lê é um trabalhador à parte, um `claude -p` sem
   ferramentas embutidas e com os conectores da conta, em que cada pedido de ferramenta vem ao leme

@@ -30,7 +30,7 @@ dono da conversa, da memória e das ações; o Claude Code pensa e executa.
 ## Arquitetura
 
 ```
-você ─ app desktop (Electron + React/TS; a REPL fica para o terminal)
+você ─ app desktop (Electron + React/TS; no terminal, a TUI do leme chat)
           │  trilho de texto: o chat, com a rota de cada mensagem
           │  trilho de trabalho: propostas, agentes, cards, eventos
           ▼  WebSocket em 127.0.0.1, com token (leme serve)
@@ -48,7 +48,8 @@ você ─ app desktop (Electron + React/TS; a REPL fica para o terminal)
 A primeira interface foi uma REPL numa aba custom do deck (uma linha `leme: leme` em
 `~/.config/deck/tabs`). A partir da fase 3 a interface é um app desktop: Electron com a interface em
 React + TypeScript + Vite, que sobe o núcleo como processo filho (`leme serve`) e fala com ele por
-WebSocket local. O núcleo continua o mesmo binário da linha de comando, do MCP e da REPL. Como
+WebSocket local. O núcleo continua o mesmo binário da linha de comando, do MCP e da TUI do terminal
+(`leme chat`, em ratatui, que substituiu a REPL). Como
 desenvolver o app está em `.claude/rules/app.md`. A única mudança prevista no deck é um subcomando
 `deck sessions --json`, para o trilho de trabalho ver os agentes até o scanner vir para o núcleo.
 
@@ -184,14 +185,18 @@ agente vivo; cards só sob demanda.
 
 **No app (fase 3):** à esquerda o chat, à direita o trabalho. Cada resposta vem depois da rota, e os
 passos de ferramenta de um turno dobram numa linha que abre com um clique. Propostas são cartões com
-os botões e as teclas da REPL; eventos são linhas com a frente. O painel da direita (fase 4) lista
+os botões e as teclas da TUI; eventos são linhas com a frente. O painel da direita (fase 4) lista
 agentes, propostas e eventos nos estados rodando, atenção, esperando, feito, falhou, cancelado e
 inativo, e o cabeçalho conta só o que está rodando ou pede atenção.
 
-**Na REPL (terminal):** cada resposta vem depois da rota; os passos de ferramenta de um turno dobram numa linha
-(«recall 2 · conferi #123 ✓ · 1,9 s»); propostas são cartões numerados (Enter, `x`, `e`); eventos são
-linhas com a frente. Comandos: `/frente`, `/fundo <pergunta>` (aprofunda), `/por-que` (o que entrou
-no último prompt), `/esquecer` (invalida, nunca apaga), `/custo`, `/hoje` (sem token), `/parar`.
+**No terminal (`leme chat`, uma TUI em ratatui que cabe num celular por ssh, mosh ou tmux):** cada
+resposta vem depois da rota; os passos de ferramenta de um turno dobram numa linha («recall 2 ·
+conferi #123 ✓ · 1,9 s»); propostas são cartões numerados (Enter, `x`, `e`); eventos são linhas com
+a frente. Uma linha de estado mostra a frente atual. A mensagem se edita como no prompt do Claude
+Code; Shift+Enter, Alt+Enter ou `\` + Enter quebram a linha, o que se cola não envia, ↑ ↓ e Ctrl+R
+andam no histórico, PageUp e PageDown rolam, e Ctrl+C interrompe o turno (e para o trabalhador que
+estiver rodando). Comandos: `/frente`, `/fundo <pergunta>` (aprofunda), `/por-que` (o que entrou no
+último prompt), `/esquecer` (invalida, nunca apaga), `/custo`, `/hoje` (sem token), `/parar`.
 
 ## Modelo de dados
 
