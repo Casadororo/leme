@@ -234,3 +234,22 @@ npm --prefix app run dev:window             # a janela de verdade, só quando vo
 - Em desenvolvimento, o núcleo vem de `target/debug/leme`: um `cargo build` novo o reinicia na mesma
   porta (medido: ~0,6 s até a interface religar), e o Vite troca a interface na hora.
 - Com o `npm run dev` no ar, o MCP `leme-app` do `.mcp.json` enxerga a janela pela 9222.
+
+### Instalar e atualizar
+
+Cada release (uma tag `v*`) traz o `.deb` e o AppImage na página de Releases do repositório.
+
+- **AppImage:** baixe, `chmod +x leme-*.AppImage` e abra. Não precisa do `libfuse2` nem de nada
+  instalado.
+- **`.deb`:** `sudo apt install ./leme_*_amd64.deb`. O app fica no menu como «leme» e no terminal
+  como `leme-app`, para não tomar o nome do `leme` da linha de comando.
+- **A atualização é sozinha:** ao abrir e a cada 4 horas, o app procura uma release nova com o token
+  do `gh auth token` (o repositório é privado), baixa e avisa; ela entra quando você fecha o app. O
+  AppImage se troca sozinho; o `.deb` pede a senha. Sem o `gh` logado, o app só não se atualiza.
+- O perfil do Chromium (cache, cookies) fica em `~/.config/leme-app`, fora da configuração do leme.
+
+```sh
+npm --prefix app run dist        # compila o núcleo em release e gera .deb e AppImage em app/release/
+LEME_APP=$PWD/app/release/linux-unpacked/leme-app \
+  env -u DISPLAY -u WAYLAND_DISPLAY npm --prefix app run test:e2e    # os testes no app empacotado
+```

@@ -1,0 +1,41 @@
+name: Release
+
+# A tag v* builds the .deb and the AppImage, tests the packaged app and publishes both to the GitHub
+# Release with latest-linux.yml, which electron-updater reads (.claude/rules/app.md). A PR that
+# touches the packaging only builds and tests.
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - app/package.json
+      - app/package-lock.json
+      - app/main.cjs
+      - .github/workflows/release.yml
+
+jobs:
+  package:
+    # The oldest glibc we build on is the oldest one the core runs on.
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write # the Release; a PR build publishes nothing
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: node --version
+      - run: npm --prefix app ci --ignore-scripts
+      # The version comes from the tag (v0.1.2 builds 0.1.2); a PR builds package.json's.
+      - name: Package
+        run: |
+          version=$(node -p "require('./app/package.json').version")
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version=${GITHUB_REF_NAME#v}; fi
+          npm --prefix app run dist -- -c.extraMetadata.version="$version" --publish never
+      - name: The packaged app opens and talks
+        run: env -u DISPLAY -u WAYLAND_DISPLAY LEME_APP="$PWD/app/release/linux-unpacked/leme-app" npm --prefix app run test:e2e
+      - name: Publish
+        if: github.ref_type == 'tag'
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "leme $GITHUB_REF_NAME" --generate-notes \
+            app/release/leme-*.AppImage app/release/leme_*.deb app/release/latest-linux.yml

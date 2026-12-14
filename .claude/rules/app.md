@@ -47,7 +47,7 @@ Toda sessão roda o app sem tela. Uma janela aberta no display atrapalha quem es
 | mudar o núcleo e `cargo build` | o `main.cjs` vê o binário novo, reinicia só o núcleo, a interface reconecta | ~0,7 s |
 | `npm --prefix app run test:e2e` | Playwright no app de verdade, headless, com `leme serve --demo` | – |
 | `npm --prefix app run pictures` | os prints de cada tela, em PNG, na pasta de `LEME_PICTURES` | – |
-| `npm --prefix app run dist` | `.deb` e AppImage em `app/dist/` | ~1 min |
+| `npm --prefix app run dist` | núcleo em release, `.deb` e AppImage em `app/release/` | ~1 min |
 
 - **Interface só com o Vite**, sem recompilar Rust. Para mexer só na tela, a interface também roda no
   Chrome headless contra o núcleo (`leme serve`) ou o demo.
@@ -81,8 +81,8 @@ if (devUrl) {
 
 ## Testar o app de verdade
 
-- **Testes automáticos:** `@playwright/test` liga o app (em desenvolvimento ou o
-  `app/dist/linux-unpacked/leme`) com as flags headless e uma porta livre, conecta por
+- **Testes automáticos:** `@playwright/test` liga o app (em desenvolvimento, ou o empacotado com
+  `LEME_APP=app/release/linux-unpacked/leme-app`) com as flags headless e uma porta livre, conecta por
   `chromium.connectOverCDP` e usa a página da janela. Medido: conecta em ~30 ms; preencher, clicar e
   receber a resposta do núcleo em ~80 ms.
 - **Teste manual de agente** (como o run manual tests): com `npm --prefix app run dev` no ar, o MCP
@@ -112,11 +112,18 @@ if (devUrl) {
   X11 ou Wayland). O `.deb` declara essas dependências e o apt resolve sozinho; o Chromium vai dentro
   do pacote. Nada de `-dev`, nada de WebKitGTK.
 - **Release:** uma tag `v*` dispara o workflow que compila o núcleo no `ubuntu-22.04` (glibc mais
-  antiga, roda em mais distros), roda o `electron-builder --publish always` e anexa `.deb`, AppImage e
-  `latest-linux.yml` ao GitHub Release.
-- **Atualização:** `electron-updater` lendo o GitHub Release. Como o repositório é privado, o token
-  vem de `gh auth token` (o leme já depende do `gh`). O AppImage atualiza sozinho; o `.deb` pede a
-  senha (pkexec).
+  antiga, roda em mais distros), gera os pacotes com a versão da tag, roda os testes e2e no app
+  empacotado e só então anexa `.deb`, AppImage e `latest-linux.yml` ao GitHub Release
+  (`gh release create`). Um PR que mexe no pacote roda o mesmo workflow sem publicar.
+- **Atualização:** `electron-updater` lendo o GitHub Release, ao abrir e a cada 4 horas, só no pacote
+  e nunca no demo. Como o repositório é privado, o token vem de `gh auth token` (o leme já depende do
+  `gh`) e o núcleo não o herda. O AppImage atualiza sozinho; o `.deb` pede a senha (pkexec).
+- **O dono e o repositório** que o atualizador consulta vêm do `gh repo view` na hora do build, e não
+  de um arquivo: o código não leva o nome do dono (`.claude/rules/fronteira.md`).
+- **O perfil do Chromium** fica em `~/.config/leme-app` (no demo, dentro da pasta do demo): pelo nome
+  do pacote, o Electron o poria em `~/.config/leme`, a configuração do leme.
+- **Ubuntu 24.04:** o AppImage abre com o sandbox do Chromium ligado, sem `--no-sandbox` (medido:
+  janela ligada ao núcleo em ~0,6 s); o `.deb` instala o perfil do AppArmor que o Chromium pede.
 - macOS e Windows ficam para quando alguém usar: precisam de assinatura (notarização da Apple,
   assinatura no Windows). Linux não precisa.
 
