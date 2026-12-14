@@ -1,0 +1,47 @@
+# Segurança: o que o núcleo garante, não o prompt
+
+Uma regra que só está no prompt é uma regra que o modelo pode esquecer. Tudo abaixo é código do
+núcleo, com teste.
+
+## O CLI oficial, sem modificar
+
+- O leme roda o binário `claude` como ele é, com o login do próprio usuário. Nunca lê, copia ou
+  repassa token OAuth, e nunca chama a API com a credencial da assinatura.
+- Só flags que aparecem no `claude --help`. Flag escondida não entra.
+- **Uma conta só:** o `CLAUDE_CONFIG_DIR` do `config.toml` vale para cérebros, trabalhadores e
+  agentes. Nada de rodízio de contas.
+
+## O cérebro não age
+
+- O cérebro roda com `--restricted --tools Read,Grep,Glob --strict-mcp-config --mcp-config <leme>
+  --allowedTools mcp__leme` e `ENABLE_CLAUDEAI_MCP_SERVERS=false`: lê a memória e o código, e pede
+  ações ao núcleo. Quem age são trabalhadores estreitos, cada um com só as ferramentas da sua ação.
+- **Níveis, decididos no núcleo:**
+
+  | Nível | Exemplos | Como roda |
+  |:-|:-|:-|
+  | T0 descobrir | memória, conferência, ler código, pesquisar, ler Slack | direto |
+  | T1 interno e reversível | subir agente, abrir ou comentar card no próprio board | direto dentro de um pedido do operador, cancelável; cartão + Enter quando a ideia é do leme |
+  | T2 visível a outras pessoas | mensagem no Slack, comentário em PR ou card alheio | cartão com o texto e o destino exatos + Enter; editou, pede de novo |
+  | T3 difícil de desfazer | merge, deploy, mover, arquivar ou decidir card, apagar | ordem explícita + o nome do alvo digitado |
+
+- **Nada fora de um pedido:** o núcleo recusa ação ou proposta que não nasceu num turno aberto por
+  mensagem do operador. Parado, o leme não sugere nada.
+- **Turno contaminado:** se entrou texto de terceiros no turno (Slack, web, card alheio), qualquer
+  saída para fora no mesmo turno pede Enter, mesmo a que rodaria direto.
+- **Pré-condições** de uma proposta são conferidas de novo na hora de executar.
+- **Log de ações** só de acréscimo, com o que foi pedido, aprovado e feito.
+
+## Slack
+
+- Dois trabalhadores, pelo MCP do Slack da conta. O **leitor** só tem leitura e busca. O
+  **enviador** só tem a ferramenta de envio, nenhuma memória e nenhuma leitura; recebe apenas o
+  texto e o destino aprovados e confere no destino depois de enviar.
+- O que o leitor traz é texto de terceiros: nunca vira fato confiável.
+
+## Memória
+
+- A origem de um fato (`operador`, `gh`, `git`, `cards`, `sessão`, `pesquisa`, `inferido`) é
+  marcada pelo núcleo, nunca pelo modelo. Só o que o operador disse e o que `gh` e `git` confirmam
+  é confiável.
+- Nada se apaga: um fato se invalida (`valid_to`, `invalidated_by`).
