@@ -147,7 +147,7 @@ pub enum Out {
 /// O passo do trabalhador de pesquisa (`aprofundar`) num turno: o modelo, o tempo e o custo dele, se
 /// passou do teto, se foi parado e se leu a web.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = PROTOCOL))]
 pub struct Deep {
     pub model: String,
     pub secs: f64,
