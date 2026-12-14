@@ -118,6 +118,8 @@ mod tests {
             tz_hours: 0,
             repos: vec![],
             extractor: Extractor::new(&toml::Table::new(), &[], Path::new("/h")).unwrap(),
+            model: "sonnet".into(),
+            effort: "low".into(),
         };
         let init = handle(&cfg, &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "leme");

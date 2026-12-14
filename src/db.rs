@@ -57,7 +57,10 @@ CREATE TABLE IF NOT EXISTS cursor(file TEXT PRIMARY KEY, offset INTEGER NOT NULL
 pub struct Round {
     pub id: String,
     pub at: i64,
-    /// `operador` (só o prompt, do histórico) ou `sessão` (prompt e resposta, do transcript).
+    /// A frente, nas rodadas da REPL; vazio nas que vêm do Claude Code.
+    pub ws: String,
+    /// `operador` (só o prompt, do histórico), `sessão` (prompt e resposta, do transcript) ou
+    /// `leme` (mensagem e resposta, da REPL).
     pub origin: &'static str,
     pub session: String,
     pub project: String,
@@ -68,11 +71,14 @@ pub struct Round {
 
 impl Round {
     pub fn to_log(&self) -> String {
-        json!({
+        let mut v = json!({
             "t": "round", "id": self.id, "at": self.at, "origin": self.origin,
             "session": self.session, "project": self.project, "src": self.src, "text": self.text,
-        })
-        .to_string()
+        });
+        if !self.ws.is_empty() {
+            v["ws"] = self.ws.clone().into();
+        }
+        v.to_string()
     }
 
     fn from_log(v: &Value) -> Option<Round> {
@@ -80,10 +86,11 @@ impl Round {
         Some(Round {
             id: s("id"),
             at: v["at"].as_i64()?,
-            origin: if v["origin"] == "operador" {
-                "operador"
-            } else {
-                "sessão"
+            ws: s("ws"),
+            origin: match v["origin"].as_str() {
+                Some("operador") => "operador",
+                Some("leme") => "leme",
+                _ => "sessão",
             },
             session: s("session"),
             project: s("project"),
@@ -191,9 +198,12 @@ pub fn open_ro(path: &Path) -> Res<Connection> {
 pub fn insert(c: &Connection, r: &Round, entities: &[String], x: &Extractor) -> Res<bool> {
     let added = c
         .prepare_cached(
-            "INSERT OR IGNORE INTO round(id, at, origin, session, project, src, text) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            "INSERT OR IGNORE INTO round(id, at, origin, session, project, src, text, ws)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,nullif(?8,''))",
         )?
-        .execute(params![r.id, r.at, r.origin, r.session, r.project, r.src, r.text])?;
+        .execute(params![
+            r.id, r.at, r.origin, r.session, r.project, r.src, r.text, r.ws
+        ])?;
     if added == 0 {
         return Ok(false);
     }

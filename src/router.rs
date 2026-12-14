@@ -10,6 +10,9 @@ use rusqlite::{Connection, params};
 const STICKY_MS: i64 = 30 * 60_000;
 /// No BM25 dos cartões, a primeira tem de valer tanto mais que a segunda.
 const MARGIN: f64 = 1.5;
+/// E valer algo sozinha: uma palavra que está em quase todos os cartões tem IDF quase zero, e só
+/// o tamanho do cartão a desempataria.
+const MIN_SCORE: f64 = 0.5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Why {
@@ -22,6 +25,10 @@ pub enum Why {
     Sticky,
     Card,
     General,
+    /// `/mover`.
+    Moved,
+    /// O cérebro devolveu `[rota: x]`.
+    Brain,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +53,8 @@ impl Route {
             Why::Sticky => "continua".into(),
             Why::Card => "pelo cartão".into(),
             Why::General => "sem frente clara".into(),
+            Why::Moved => "movida".into(),
+            Why::Brain => "o cérebro pediu".into(),
         };
         format!("→ {} · {why}", self.ws)
     }
@@ -137,7 +146,7 @@ pub fn route(
             .query_map(params![q], |r| Ok((r.get(0)?, -r.get::<_, f64>(1)?)))?
             .collect::<Result<_, _>>()?;
         if let Some((ws, s)) = top.first()
-            && *s > 0.0
+            && *s >= MIN_SCORE
             && top.get(1).is_none_or(|(_, s2)| *s >= MARGIN * s2.max(0.0))
             && ws != GERAL
         {

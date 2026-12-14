@@ -1,0 +1,419 @@
+//! O pool de cérebros: um `claude -p` stream-json quente por frente, com as flags de
+//! `docs/desenho.md`, no máximo 5, aposentados perto de 55 min parados.
+
+use crate::Res;
+use crate::config::Config;
+use crate::time;
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
+
+pub const MAX_WARM: usize = 5;
+/// Parado há tanto, o cérebro morre com o cache ainda quente; a sessão fica para o `--resume`.
+pub const RETIRE_MS: i64 = 55 * 60_000;
+/// Dentro desse tempo, voltar a uma frente retoma a sessão em vez de começar outra.
+const RESUME_MS: i64 = 60 * 60_000;
+
+pub const PERSONA: &str = include_str!("../diretrizes/persona.md");
+
+/// O que um turno mostra enquanto acontece.
+pub enum Event<'a> {
+    Text(&'a str),
+    Tool(&'a str),
+}
+
+#[derive(Default, Debug)]
+pub struct TurnOut {
+    pub text: String,
+    pub tools: Vec<String>,
+    pub cost: f64,
+    /// `usage` do primeiro pedido à API do turno: é ele que mostra o que veio do cache.
+    pub first: Value,
+    pub usage: Value,
+    pub secs: f64,
+    pub interrupted: bool,
+    pub error: Option<String>,
+}
+
+pub struct Brain {
+    pub ws: String,
+    pub session: String,
+    pub model: String,
+    pub turns: u32,
+    pub last_turn: i64,
+    child: Child,
+    stdin: ChildStdin,
+    events: Receiver<Value>,
+    asks: u32,
+}
+
+/// Um UUID v4 de `/dev/urandom`, para o `--session-id`.
+pub fn uuid() -> Res<String> {
+    let mut b = [0u8; 16];
+    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut b)?;
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    ))
+}
+
+/// A pasta de onde sobem todos os cérebros (sem git, igual para todos: o L0 vem do cache).
+pub fn run_dir(cfg: &Config) -> Res<std::path::PathBuf> {
+    let dir = cfg.data_dir.join("run");
+    std::fs::create_dir_all(&dir)?;
+    let exe = std::env::current_exe()?;
+    let mcp = json!({"mcpServers": {"leme": {"command": exe, "args": ["mcp"]}}});
+    std::fs::write(dir.join("mcp.json"), mcp.to_string())?;
+    Ok(dir)
+}
+
+impl Brain {
+    /// Sobe um cérebro. `resume` retoma a sessão gravada; senão, `session` é uma sessão nova.
+    pub fn spawn(cfg: &Config, ws: &str, session: &str, resume: bool, model: &str) -> Res<Brain> {
+        let dir = run_dir(cfg)?;
+        let prog = std::env::var("LEME_CLAUDE").unwrap_or_else(|_| "claude".into());
+        let mut cmd = Command::new(prog);
+        cmd.args([
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+        ])
+        .args([
+            "--restricted",
+            "--tools",
+            "Read,Grep,Glob",
+            "--strict-mcp-config",
+            "--mcp-config",
+        ])
+        .arg(dir.join("mcp.json"))
+        .args([
+            "--allowedTools",
+            "mcp__leme",
+            "--permission-prompts",
+            "none",
+        ])
+        .args(["--model", model, "--effort", &cfg.effort])
+        .args(["--append-system-prompt", PERSONA])
+        .args(if resume {
+            ["--resume", session]
+        } else {
+            ["--session-id", session]
+        })
+        .current_dir(&dir)
+        .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
+        .env("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", "1")
+        .env("DISABLE_AUTOUPDATER", "1")
+        // O Ctrl+C do terminal vai só para o leme, que manda o interrupt documentado.
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+        // A conta padrão é a de `CLAUDE_CONFIG_DIR` sem valor; outra conta vai explícita.
+        let default = std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".claude"));
+        if default.as_deref() == Some(cfg.claude_dir.as_path()) {
+            cmd.env_remove("CLAUDE_CONFIG_DIR");
+        } else {
+            cmd.env("CLAUDE_CONFIG_DIR", &cfg.claude_dir);
+        }
+        let mut child = cmd.spawn().map_err(|e| format!("não subi o claude: {e}"))?;
+        let stdin = child.stdin.take().ok_or("sem stdin")?;
+        let stdout = child.stdout.take().ok_or("sem stdout")?;
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Ok(v) = serde_json::from_str::<Value>(&line)
+                    && tx.send(v).is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Ok(Brain {
+            ws: ws.into(),
+            session: session.into(),
+            model: model.into(),
+            turns: 0,
+            last_turn: time::now_ms(),
+            child,
+            stdin,
+            events: rx,
+            asks: 0,
+        })
+    }
+
+    fn write(&mut self, v: &Value) -> Res<()> {
+        writeln!(self.stdin, "{v}")?;
+        self.stdin.flush()?;
+        Ok(())
+    }
+
+    /// Manda a mensagem e acompanha o turno até o `result`. `stop` (o Ctrl+C) manda o interrupt
+    /// documentado uma vez, sem matar o processo.
+    pub fn turn(
+        &mut self,
+        text: &str,
+        stop: &AtomicBool,
+        mut show: impl FnMut(Event),
+    ) -> Res<TurnOut> {
+        let t0 = Instant::now();
+        self.write(&json!({"type": "user", "message": {"role": "user", "content": text}}))?;
+        let mut out = TurnOut::default();
+        let mut last_id = String::new();
+        loop {
+            if stop.swap(false, Ordering::SeqCst) && !out.interrupted {
+                self.asks += 1;
+                let id = format!("leme-{}", self.asks);
+                self.write(&json!({"type": "control_request", "request_id": id, "request": {"subtype": "interrupt"}}))?;
+                out.interrupted = true;
+            }
+            let v = match self.events.recv_timeout(Duration::from_millis(100)) {
+                Ok(v) => v,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => {
+                    out.error = Some("o cérebro saiu no meio do turno".into());
+                    break;
+                }
+            };
+            match v["type"].as_str() {
+                Some("assistant") => {
+                    let m = &v["message"];
+                    let id = m["id"].as_str().unwrap_or_default();
+                    if id != last_id {
+                        last_id = id.to_string();
+                        if out.first.is_null() {
+                            out.first = m["usage"].clone();
+                        }
+                    }
+                    for b in m["content"].as_array().into_iter().flatten() {
+                        match b["type"].as_str() {
+                            Some("text") => {
+                                let t = b["text"].as_str().unwrap_or_default();
+                                if !out.text.is_empty() {
+                                    out.text.push_str("\n\n");
+                                }
+                                out.text.push_str(t);
+                                show(Event::Text(t));
+                            }
+                            Some("tool_use") => {
+                                let name = b["name"].as_str().unwrap_or("?");
+                                out.tools.push(name.to_string());
+                                show(Event::Tool(name));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Some("result") => {
+                    out.cost = v["total_cost_usd"].as_f64().unwrap_or(0.0);
+                    out.usage = v["usage"].clone();
+                    if v["is_error"] == true && !out.interrupted {
+                        out.error =
+                            Some(v["result"].as_str().unwrap_or("erro no turno").to_string());
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+        out.secs = t0.elapsed().as_secs_f64();
+        self.turns += 1;
+        self.last_turn = time::now_ms();
+        Ok(out)
+    }
+
+    pub fn kill(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A sessão de cada frente fica no banco, para o `--resume` depois de uma queda ou aposentadoria.
+fn ensure_table(c: &Connection) -> Res<()> {
+    c.execute_batch("CREATE TABLE IF NOT EXISTS brain(ws TEXT PRIMARY KEY, session TEXT NOT NULL, last_turn INTEGER NOT NULL)")?;
+    Ok(())
+}
+
+pub fn save(c: &Connection, b: &Brain) -> Res<()> {
+    ensure_table(c)?;
+    c.execute(
+        "INSERT OR REPLACE INTO brain(ws, session, last_turn) VALUES(?1, ?2, ?3)",
+        params![b.ws, b.session, b.last_turn],
+    )?;
+    Ok(())
+}
+
+#[derive(Default)]
+pub struct Pool {
+    pub brains: Vec<Brain>,
+}
+
+impl Pool {
+    /// O cérebro da frente, subindo um se preciso (e aposentando o menos recente se já há 5).
+    /// Devolve o índice e se é uma sessão nova (que precisa do L1 na primeira mensagem).
+    pub fn get(
+        &mut self,
+        cfg: &Config,
+        c: &Connection,
+        ws: &str,
+        model: &str,
+    ) -> Res<(usize, bool)> {
+        if let Some(i) = self
+            .brains
+            .iter()
+            .position(|b| b.ws == ws && b.model == model)
+        {
+            return Ok((i, false));
+        }
+        if let Some(i) = self.brains.iter().position(|b| b.ws == ws) {
+            self.brains.swap_remove(i).kill(); // trocou o modelo da frente
+        }
+        if self.brains.len() >= MAX_WARM
+            && let Some(i) = (0..self.brains.len()).min_by_key(|&i| self.brains[i].last_turn)
+        {
+            self.brains.swap_remove(i).kill();
+        }
+        ensure_table(c)?;
+        let saved: Option<(String, i64)> = c
+            .query_row(
+                "SELECT session, last_turn FROM brain WHERE ws = ?1",
+                [ws],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        let now = time::now_ms();
+        let (session, resume) = match saved {
+            Some((s, at)) if now - at < RESUME_MS => (s, true),
+            _ => (uuid()?, false),
+        };
+        self.brains
+            .push(Brain::spawn(cfg, ws, &session, resume, model)?);
+        Ok((self.brains.len() - 1, !resume))
+    }
+
+    /// Mata os cérebros parados há mais de 55 min; devolve as frentes aposentadas.
+    pub fn retire_idle(&mut self, now: i64) -> Vec<String> {
+        let mut gone = Vec::new();
+        let mut i = 0;
+        while i < self.brains.len() {
+            if now - self.brains[i].last_turn >= RETIRE_MS {
+                let b = self.brains.swap_remove(i);
+                gone.push(b.ws.clone());
+                b.kill();
+            } else {
+                i += 1;
+            }
+        }
+        gone
+    }
+
+    pub fn shutdown(&mut self) {
+        for b in self.brains.drain(..) {
+            b.kill();
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::fronts::tests::config;
+
+    /// Um `claude` falso, um só por processo de teste: grava os argumentos em `args.txt` na pasta
+    /// de onde sobe (a `run/` de cada teste) e responde cada mensagem com uma ferramenta, um texto
+    /// e o `result`.
+    pub fn use_fake_claude() {
+        static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        ONCE.get_or_init(|| {
+            let path = std::env::temp_dir().join(format!("leme-claude-falso-{}.sh", std::process::id()));
+            std::fs::write(
+            &path,
+            r#"#!/bin/sh
+echo "$@" > args.txt
+echo '{"type":"system","subtype":"init"}'
+n=0
+while read -r line; do
+  case "$line" in *control_request*) echo '{"type":"result","is_error":true,"total_cost_usd":0,"usage":{}}'; continue;; esac
+  n=$((n+1))
+  echo '{"type":"assistant","message":{"id":"m'$n'","usage":{"cache_creation_input_tokens":10,"cache_read_input_tokens":6000},"content":[{"type":"tool_use","name":"mcp__leme__recall","input":{}}]}}'
+  echo '{"type":"assistant","message":{"id":"m'$n'b","usage":{},"content":[{"type":"text","text":"resposta '$n'"}]}}'
+  echo '{"type":"result","is_error":false,"total_cost_usd":0.01,"usage":{"output_tokens":5}}'
+done
+"#,
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            // SAFETY: só os testes leem LEME_CLAUDE, e o valor é o mesmo para todos.
+            unsafe { std::env::set_var("LEME_CLAUDE", path) };
+        });
+    }
+
+    #[test]
+    fn pool_spawns_resumes_and_retires() {
+        let cfg = config("brain");
+        use_fake_claude();
+        let c = crate::db::open(&cfg.db_path()).unwrap();
+        let mut pool = Pool::default();
+        let (i, fresh) = pool.get(&cfg, &c, "pedidos", "sonnet").unwrap();
+        assert!(fresh);
+        let stop = AtomicBool::new(false);
+        let mut seen = Vec::new();
+        let out = pool.brains[i]
+            .turn("oi", &stop, |e| {
+                seen.push(match e {
+                    Event::Text(t) => t.to_string(),
+                    Event::Tool(t) => format!("[{t}]"),
+                })
+            })
+            .unwrap();
+        assert_eq!(out.text, "resposta 1");
+        assert_eq!(seen, ["[mcp__leme__recall]", "resposta 1"]);
+        assert_eq!(out.first["cache_read_input_tokens"], 6000);
+        assert!((out.cost - 0.01).abs() < 1e-9);
+        let args = std::fs::read_to_string(cfg.data_dir.join("run/args.txt")).unwrap();
+        for flag in [
+            "--restricted",
+            "--tools Read,Grep,Glob",
+            "--strict-mcp-config",
+            "--allowedTools mcp__leme",
+            "--permission-prompts none",
+            "--model sonnet",
+            "--session-id",
+        ] {
+            assert!(args.contains(flag), "faltou {flag} em {args}");
+        }
+        // Ctrl+C no meio do turno vira o interrupt documentado.
+        stop.store(true, Ordering::SeqCst);
+        assert!(
+            pool.brains[i]
+                .turn("de novo", &stop, |_| {})
+                .unwrap()
+                .interrupted
+        );
+        save(&c, &pool.brains[i]).unwrap();
+        // Aposentado, volta pelo --resume da mesma sessão.
+        let session = pool.brains[i].session.clone();
+        assert_eq!(pool.retire_idle(time::now_ms() + RETIRE_MS), ["pedidos"]);
+        let (i, fresh) = pool.get(&cfg, &c, "pedidos", "sonnet").unwrap();
+        assert!(!fresh && pool.brains[i].session == session);
+        pool.brains[i].turn("voltei", &stop, |_| {}).unwrap(); // o falso já gravou os argumentos
+        let args = std::fs::read_to_string(cfg.data_dir.join("run/args.txt")).unwrap();
+        assert!(args.contains(&format!("--resume {session}")), "{args}");
+        pool.shutdown();
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+}

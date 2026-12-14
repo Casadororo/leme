@@ -285,6 +285,7 @@ fn transcript(path: &Path, rel: &str, cur: (u64, u64), idle: bool, ctx: &Ctx) ->
                 (keep_off, keep_line) = (line_off, line - 1);
                 open = Some((
                     Round {
+                        ws: String::new(),
                         id: p.id,
                         at: p.at,
                         origin: "sessão",
@@ -353,6 +354,7 @@ fn history(path: &Path, cur: (u64, u64), sessions: &HashSet<String>, ctx: &Ctx) 
             }
         }
         rounds.extend(ctx.finish(Round {
+            ws: String::new(),
             id: format!("h{at}-{}", session.get(..8).unwrap_or(session)),
             at,
             origin: "operador",
@@ -407,6 +409,8 @@ mod tests {
             tz_hours: 0,
             repos: vec![],
             extractor: Extractor::new(&toml::Table::new(), &[], Path::new("/h")).unwrap(),
+            model: "sonnet".into(),
+            effort: "low".into(),
         };
         (root, cfg)
     }
