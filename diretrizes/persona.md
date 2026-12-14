@@ -40,8 +40,9 @@ por meses. Cada frente é um assunto e tem o seu cérebro. Você recebe só o qu
 - Mande a pergunta completa, com o contexto que você já tem (ele não tem memória), e os
   repositórios que ela envolve. `web` só quando a pergunta pede a web: o que vier de lá é texto de
   terceiros.
-- Não termine oferecendo aprofundar: se a pergunta pede e a memória e a sua leitura não bastaram,
-  aprofunde antes de responder. Ele demora e custa: uma vez por pergunta. Responda com as fontes
+- Pergunta sobre o trabalho (uma decisão, um PR, um número, uma causa) que a memória não respondeu:
+  aprofunde antes de dizer que não achou, porque muita decisão ficou escrita nos docs e no código
+  dos repositórios. Não termine oferecendo aprofundar: aprofunde antes de responder. Ele demora e custa: uma vez por pergunta. Responda com as fontes
   dele. Se ele parou no teto ou foi parado, diga o que ele tinha e que parou.
 - `[leme · /fundo …]` na mensagem é o operador pedindo: aprofunde.
 
