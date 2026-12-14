@@ -8,10 +8,18 @@ const dir = process.env.LEME_PICTURES
 
 test.skip(!dir, 'LEME_PICTURES sem valor')
 
-test('a janela ligada ao núcleo', async () => {
+test('o chat com a resposta, os passos abertos, o evento e o cartão esperando', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {
-    await expect(page.getByText(/^leme · frentes: /)).toBeVisible()
+    const box = page.getByLabel('mensagem')
+    await box.fill('a tabela_pedidos voltou a duplicar linha?')
+    await box.press('Enter')
+    await page.locator('.done summary').click()
+    await expect(page.locator('.event')).toBeVisible()
+    await box.fill('responde no fio do time que a duplicação voltou por outro motivo')
+    await box.press('Enter')
+    await expect(page.getByTestId('proposta-1').getByRole('button', { name: /^Enviar/ })).toBeVisible()
+    await box.fill('e manda também no canal geral?')
     await page.screenshot({ path: path.join(dir!, 'app.png') })
   } finally {
     await close()

@@ -37,9 +37,15 @@ const HELP: &str =
 teclas: Shift+Enter, Alt+Enter ou \\ e Enter quebram a linha · ↑↓ histórico · Ctrl+R busca
         PgUp/PgDn rolam · Ctrl+C interrompe; parado, pede para sair · Esc cancela";
 
+/// Onde o `cargo test` grava os tipos do protocolo para o app, a partir de `bindings/` na raiz do
+/// pacote (o ts-rs resolve de lá, de qualquer pasta onde o teste rode). Os ids e os milissegundos
+/// viram `number`: cabem em 2^53.
+#[cfg(test)]
+const PROTOCOL: &str = "../app/src/protocol/";
+
 /// O peso de uma nota, para a tela escolher o estilo.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = PROTOCOL))]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
     Text,
@@ -50,7 +56,7 @@ pub enum Level {
 
 /// O que o motor manda para a tela, na ordem em que acontece.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = PROTOCOL))]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum Out {
     /// A linha do operador, como ele a mandou.
@@ -84,6 +90,7 @@ pub enum Out {
     },
     /// O cartão de uma proposta que espera a decisão; de novo, com o mesmo id, depois de editada.
     Proposal {
+        #[cfg_attr(test, ts(type = "number"))]
         id: i64,
         kind: String,
         title: String,
@@ -97,13 +104,16 @@ pub enum Out {
     },
     /// Como a proposta terminou: `feita`, `falhou`, `recusada` ou `expirada`.
     Decided {
+        #[cfg_attr(test, ts(type = "number"))]
         id: i64,
         status: String,
         line: String,
     },
     /// Um acontecimento visto por um vigia (um merge…), sem pedir nada.
     Event {
+        #[cfg_attr(test, ts(type = "number"))]
         id: i64,
+        #[cfg_attr(test, ts(type = "number"))]
         at: i64,
         ws: Option<String>,
         kind: String,
@@ -127,7 +137,7 @@ pub enum Out {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = PROTOCOL))]
 #[serde(rename_all = "lowercase")]
 pub enum Choice {
     Approve,
@@ -137,13 +147,14 @@ pub enum Choice {
 
 /// O que a tela manda para o motor.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = PROTOCOL))]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum In {
     /// Uma linha, como na REPL: mensagem, comando, ou a decisão do cartão pendente (Enter, `x`, `e`).
     Line { text: String },
     /// A decisão de um cartão pelo id. `edit` com `text` troca o texto; sem, a próxima linha troca.
     Decide {
+        #[cfg_attr(test, ts(type = "number"))]
         id: i64,
         choice: Choice,
         #[serde(default)]
