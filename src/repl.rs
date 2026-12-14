@@ -6,7 +6,7 @@ use crate::config::Config;
 use crate::db::Log;
 use crate::fronts::{self, slug};
 use crate::router::{self, Route, Why};
-use crate::{Res, check, context, db, ingest, redact, time, watch};
+use crate::{Res, actions, check, context, db, ingest, redact, slack, time, watch};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -48,6 +48,9 @@ struct Repl<'a> {
     last: Option<String>,
     last_prompt: String,
     spent: f64,
+    /// Propostas esperando a decisão; a próxima linha decide a primeira.
+    pending: Vec<i64>,
+    editing: Option<i64>,
 }
 
 pub fn run(cfg: &Config) -> Res<()> {
@@ -68,15 +71,7 @@ pub fn run(cfg: &Config) -> Res<()> {
         "{DIM}leme · {} · /ajuda{RESET}",
         fronts::index_line(&fronts, time::now_ms())
     );
-    let mut r = Repl {
-        cfg,
-        c,
-        pool: Pool::default(),
-        current: None,
-        last: None,
-        last_prompt: String::new(),
-        spent: 0.0,
-    };
+    let mut r = Repl::new(cfg, c);
     let mut tick = std::time::Instant::now();
     // A cada 5 min, ao lado da conversa: o ingest (a memória acompanha as outras sessões) e o
     // vigia do gh (os merges viram eventos do L3).
@@ -127,9 +122,59 @@ fn prompt() {
     let _ = std::io::stdout().flush();
 }
 
-impl Repl<'_> {
+impl<'a> Repl<'a> {
+    fn new(cfg: &'a Config, c: Connection) -> Repl<'a> {
+        Repl {
+            cfg,
+            c,
+            pool: Pool::default(),
+            current: None,
+            last: None,
+            last_prompt: String::new(),
+            spent: 0.0,
+            pending: Vec::new(),
+            editing: None,
+        }
+    }
+
     /// Devolve `true` para sair.
     fn handle(&mut self, line: &str) -> Res<bool> {
+        if let Some(id) = self.editing.take() {
+            match line {
+                "" => println!("texto vazio: ficou o anterior"),
+                text => actions::edit_text(&self.c, self.cfg, id, text)?,
+            }
+            self.show_pending()?;
+            return Ok(false);
+        }
+        if let Some(&id) = self.pending.first() {
+            match line {
+                "" => {
+                    self.pending.remove(0);
+                    self.approve(id)?;
+                    self.show_pending()?;
+                    return Ok(false);
+                }
+                "x" => {
+                    self.pending.remove(0);
+                    actions::decide(&self.c, self.cfg, id, "recusada")?;
+                    println!("{DIM}proposta {id} recusada{RESET}");
+                    self.show_pending()?;
+                    return Ok(false);
+                }
+                "e" => {
+                    self.editing = Some(id);
+                    println!("texto novo, numa linha:");
+                    return Ok(false);
+                }
+                _ => {
+                    for id in std::mem::take(&mut self.pending) {
+                        actions::decide(&self.c, self.cfg, id, "expirada")?;
+                        println!("{DIM}proposta {id} expirou: nada foi feito{RESET}");
+                    }
+                }
+            }
+        }
         if line.is_empty() {
             return Ok(false);
         }
@@ -243,6 +288,8 @@ impl Repl<'_> {
         prompt += "\n\n";
         prompt += &context::l3(&self.c, cfg, &body, (!fresh).then_some(b.last_turn), now)?;
 
+        let before = actions::last_id(&self.c)?;
+        actions::open_turn(cfg, &route.ws)?;
         STOP.store(false, Ordering::SeqCst);
         let mut seen: Vec<String> = Vec::new();
         let out = b.turn(&prompt, &STOP, |e| match e {
@@ -257,13 +304,18 @@ impl Repl<'_> {
                 }
                 println!("{t}");
             }
-        })?;
+        });
+        let contaminated = actions::close_turn(cfg).is_some_and(|t| t["contaminado"] == true);
+        let out = out?;
         println!(
             "{DIM}{}{RESET}",
             fold(&out.tools, Some((out.secs, out.cost)))
         );
         if out.interrupted {
             println!("{DIM}(interrompido){RESET}");
+        }
+        if contaminated {
+            println!("{DIM}⚠ turno contaminado: entrou texto de terceiros{RESET}");
         }
         if let Some(e) = &out.error {
             println!("erro: {e}");
@@ -309,6 +361,9 @@ impl Repl<'_> {
         } else {
             log.sync()?;
         }
+        self.pending
+            .extend(actions::pending_after(&self.c, before)?);
+        self.show_pending()?;
         if let Some(ws) = marker
             && !moved
             && ws != route.ws
@@ -321,6 +376,33 @@ impl Repl<'_> {
                     why: Why::Brain,
                 }),
             );
+        }
+        Ok(())
+    }
+}
+
+impl Repl<'_> {
+    /// O cartão da primeira proposta pendente.
+    fn show_pending(&self) -> Res<()> {
+        if let Some(&id) = self.pending.first() {
+            for l in actions::card_lines(&actions::get(&self.c, id)?) {
+                println!("{l}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Enter: aprova e executa; as pré-condições são conferidas de novo em `actions::execute`.
+    fn approve(&mut self, id: i64) -> Res<()> {
+        actions::decide(&self.c, self.cfg, id, "aprovada")?;
+        let cfg = self.cfg;
+        let done = actions::execute(&self.c, cfg, id, |p| match p.kind.as_str() {
+            "envio" => slack::send(cfg, &p.args),
+            k => Err(format!("o leme ainda não executa «{k}»").into()),
+        });
+        match done {
+            Ok(r) => println!("✓ {r}"),
+            Err(e) => println!("✗ proposta {id} falhou: {e}"),
         }
         Ok(())
     }
@@ -503,15 +585,7 @@ mod tests {
         )
         .unwrap();
         let c = db::open(&cfg.db_path()).unwrap();
-        let mut r = Repl {
-            cfg: &cfg,
-            c,
-            pool: Pool::default(),
-            current: None,
-            last: None,
-            last_prompt: String::new(),
-            spent: 0.0,
-        };
+        let mut r = Repl::new(&cfg, c);
         r.handle("a tabela_pedidos duplicou?").unwrap();
         assert!(
             r.last_prompt.starts_with("[leme · frente «pedidos»]"),
@@ -548,6 +622,128 @@ mod tests {
             today_lines(&r.c, &cfg, time::now_ms()).unwrap()[1].starts_with("  pedidos · 2 turnos")
         );
         r.pool.shutdown();
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O cartão: a próxima linha decide. `e` edita e mostra de novo; Enter envia pelo trabalhador
+    /// (o falso), com o texto editado; `x` recusa; qualquer outra coisa expira o cartão.
+    #[test]
+    fn a_card_is_decided_by_the_next_line() {
+        brain::tests::use_fake_claude();
+        let cfg = config("cartao");
+        cfg.ensure_data_dir().unwrap();
+        let mut r = Repl::new(&cfg, db::open(&cfg.db_path()).unwrap());
+        let propose = |text: &str| {
+            actions::open_turn(&cfg, "geral").unwrap();
+            let id = actions::propose(
+                &r.c,
+                &cfg,
+                "envio",
+                &json!({"canal": "C1", "texto": text}),
+                "avisar",
+            )
+            .unwrap();
+            actions::close_turn(&cfg);
+            id
+        };
+        let (a, b, c) = (propose("oi"), propose("dois"), propose("três"));
+        r.pending = vec![a];
+        r.handle("e").unwrap();
+        r.handle("oi, time").unwrap();
+        assert_eq!(r.pending, [a], "editado, pede o Enter de novo");
+        r.handle("").unwrap();
+        assert_eq!(actions::get(&r.c, a).unwrap().status, "feita");
+        let texts: Vec<Value> = slack::tests::rules(&cfg)
+            .into_iter()
+            .filter_map(|r| r.get("entrada").cloned())
+            .collect();
+        assert_eq!(
+            texts[0]["message"], "oi, time",
+            "o portão recebe o texto editado"
+        );
+        r.pending = vec![b];
+        r.handle("x").unwrap();
+        assert_eq!(actions::get(&r.c, b).unwrap().status, "recusada");
+        r.pending = vec![c];
+        r.handle("/custo").unwrap();
+        assert_eq!(actions::get(&r.c, c).unwrap().status, "expirada");
+        assert!(r.pending.is_empty());
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    fn svg(lines: &[(&str, String)]) -> String {
+        let (w, lh, pad) = (820, 22, 18);
+        let h = pad * 2 + lh * lines.len();
+        let mut svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\"><rect width=\"100%\" height=\"100%\" rx=\"8\" fill=\"#1d1f21\"/><g font-family=\"DejaVu Sans Mono, monospace\" font-size=\"14\">"
+        );
+        for (i, (color, text)) in lines.iter().enumerate() {
+            let esc = text
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            svg += &format!(
+                "<text x=\"{pad}\" y=\"{}\" fill=\"{color}\" xml:space=\"preserve\">{esc}</text>",
+                pad + lh * (i + 1) - 6
+            );
+        }
+        svg + "</g></svg>"
+    }
+
+    /// `LEME_PICTURES=<pasta> cargo test pictures -- --ignored` grava o cartão de envio em SVG.
+    #[test]
+    #[ignore]
+    fn pictures_card() {
+        let dir = std::path::PathBuf::from(std::env::var("LEME_PICTURES").expect("LEME_PICTURES"));
+        let cfg = config("pictures-card");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        actions::open_turn(&cfg, "pedidos").unwrap();
+        actions::contaminate(&cfg).unwrap();
+        let args = json!({"canal": "C0LOJA42", "fio": "1765800000.000100",
+            "texto": "A duplicação voltou pela importação em lote, não pelo webhook.\nCorreção no PR acme/loja#31; aviso aqui quando entrar."});
+        let id = actions::propose(
+            &c,
+            &cfg,
+            "envio",
+            &args,
+            "o time perguntou no fio se era o mesmo erro",
+        )
+        .unwrap();
+        actions::close_turn(&cfg);
+        let tools = [
+            "mcp__leme__ler_slack",
+            "mcp__leme__entity",
+            "mcp__leme__propor_envio",
+        ]
+        .map(String::from);
+        let (white, dim, accent) = ("#e6e6e6", "#8a8a8a", "#7fb4ff");
+        let mut lines: Vec<(&str, String)> = vec![
+            (
+                accent,
+                "› responde no fio do time que a duplicação voltou por outro motivo".into(),
+            ),
+            (dim, "→ pedidos · continua".into()),
+            (
+                white,
+                "Li o fio: perguntaram se era o mesmo erro da semana passada. Propus a".into(),
+            ),
+            (white, "resposta abaixo; nada sai sem o seu Enter.".into()),
+            (dim, fold(&tools, Some((11.2, 0.042)))),
+            (dim, "⚠ turno contaminado: entrou texto de terceiros".into()),
+        ];
+        lines.extend(
+            actions::card_lines(&actions::get(&c, id).unwrap())
+                .into_iter()
+                .map(|l| (white, l)),
+        );
+        lines.push((accent, "› ".into()));
+        lines.push((
+            white,
+            "✓ enviado e conferido no fio 1765800000.000100 do canal C0LOJA42".into(),
+        ));
+        lines.push((accent, "› ".into()));
+        std::fs::write(dir.join("cartao.svg"), svg(&lines)).unwrap();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -637,23 +833,7 @@ mod tests {
                 .map(|l| (white, l)),
         );
         lines.push((accent, "› ".into()));
-        let (w, lh, pad) = (820, 22, 18);
-        let h = pad * 2 + lh * lines.len();
-        let mut svg = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\"><rect width=\"100%\" height=\"100%\" rx=\"8\" fill=\"#1d1f21\"/><g font-family=\"DejaVu Sans Mono, monospace\" font-size=\"14\">"
-        );
-        for (i, (color, text)) in lines.iter().enumerate() {
-            let esc = text
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;");
-            svg += &format!(
-                "<text x=\"{pad}\" y=\"{}\" fill=\"{color}\" xml:space=\"preserve\">{esc}</text>",
-                pad + lh * (i + 1) - 6
-            );
-        }
-        svg += "</g></svg>";
-        std::fs::write(dir.join("repl.svg"), svg).unwrap();
+        std::fs::write(dir.join("repl.svg"), svg(&lines)).unwrap();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

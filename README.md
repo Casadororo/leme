@@ -132,3 +132,21 @@ leme chat                  # a conversa
   escreve mais de 4 mil tokens acende «cache quebrou».
 - Comandos: `/frente [nome]`, `/mover <frente>`, `/por-que`, `/custo`, `/hoje`, `/sair`. Ctrl+C
   cancela o turno pelo interrupt do stream-json, sem matar o cérebro; parado, sai.
+
+### Slack e o cartão de envio
+
+![Uma resposta no fio: o cérebro leu o Slack, propôs o texto, o turno ficou contaminado e o cartão pediu Enter](docs/cartao.png)
+
+- O cérebro lê o Slack com `ler_slack`. Quem lê é um trabalhador à parte, um `claude -p` sem
+  ferramentas embutidas e com os conectores da conta, em que cada pedido de ferramenta vem ao leme
+  (`--permission-prompts host`). O leme libera só as de leitura e busca do Slack. O que volta vai
+  marcado como texto de terceiros e deixa o turno contaminado.
+- Para mandar uma mensagem, o cérebro só propõe (`propor_envio`). O leme recusa a proposta que não
+  nasceu num turno aberto por uma mensagem sua. A proposta vira um cartão com o destino e o texto
+  exatos: Enter envia, `x` recusa, `e` edita (e o cartão pede o Enter de novo). Qualquer outra linha
+  faz o cartão expirar sem enviar.
+- No Enter, o leme confere de novo que a proposta está aprovada e com o texto que você viu. Então o
+  enviador, outro trabalhador que só pode chamar o envio do Slack, uma vez, manda a mensagem com a
+  entrada aprovada no lugar da que o modelo escreveu. Depois o leitor confere no destino.
+- Tudo vai para `log/acoes.jsonl`, só de acréscimo: a proposta, a edição, a decisão e o resultado.
+- `leme slack <pedido>` roda o leitor sozinho.

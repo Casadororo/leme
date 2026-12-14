@@ -79,21 +79,60 @@ pub fn run_dir(cfg: &Config) -> Res<std::path::PathBuf> {
     Ok(dir)
 }
 
+/// O `claude -p` stream-json comum a cérebros e trabalhadores: a conta do `config.toml`, sem git
+/// nem atualização, num grupo de processos próprio (o Ctrl+C do terminal vai só para o leme).
+pub fn command(cfg: &Config, dir: &std::path::Path) -> Command {
+    let prog = std::env::var("LEME_CLAUDE").unwrap_or_else(|_| "claude".into());
+    let mut cmd = Command::new(prog);
+    cmd.args([
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+    ])
+    .current_dir(dir)
+    .env("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", "1")
+    .env("DISABLE_AUTOUPDATER", "1")
+    .process_group(0)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+    // A conta padrão é a de `CLAUDE_CONFIG_DIR` sem valor; outra conta vai explícita.
+    let default = std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".claude"));
+    if default.as_deref() == Some(cfg.claude_dir.as_path()) {
+        cmd.env_remove("CLAUDE_CONFIG_DIR");
+    } else {
+        cmd.env("CLAUDE_CONFIG_DIR", &cfg.claude_dir);
+    }
+    cmd
+}
+
+/// Sobe o processo e lê o stdout numa thread: cada linha JSON vira uma mensagem do canal.
+pub fn start(mut cmd: Command) -> Res<(Child, ChildStdin, Receiver<Value>)> {
+    let mut child = cmd.spawn().map_err(|e| format!("não subi o claude: {e}"))?;
+    let stdin = child.stdin.take().ok_or("sem stdin")?;
+    let stdout = child.stdout.take().ok_or("sem stdout")?;
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str::<Value>(&line)
+                && tx.send(v).is_err()
+            {
+                break;
+            }
+        }
+    });
+    Ok((child, stdin, rx))
+}
+
 impl Brain {
     /// Sobe um cérebro. `resume` retoma a sessão gravada; senão, `session` é uma sessão nova.
     pub fn spawn(cfg: &Config, ws: &str, session: &str, resume: bool, model: &str) -> Res<Brain> {
         let dir = run_dir(cfg)?;
-        let prog = std::env::var("LEME_CLAUDE").unwrap_or_else(|_| "claude".into());
-        let mut cmd = Command::new(prog);
+        let mut cmd = command(cfg, &dir);
         cmd.args([
-            "-p",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-        ])
-        .args([
             "--restricted",
             "--tools",
             "Read,Grep,Glob",
@@ -114,35 +153,8 @@ impl Brain {
         } else {
             ["--session-id", session]
         })
-        .current_dir(&dir)
-        .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
-        .env("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", "1")
-        .env("DISABLE_AUTOUPDATER", "1")
-        // O Ctrl+C do terminal vai só para o leme, que manda o interrupt documentado.
-        .process_group(0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-        // A conta padrão é a de `CLAUDE_CONFIG_DIR` sem valor; outra conta vai explícita.
-        let default = std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".claude"));
-        if default.as_deref() == Some(cfg.claude_dir.as_path()) {
-            cmd.env_remove("CLAUDE_CONFIG_DIR");
-        } else {
-            cmd.env("CLAUDE_CONFIG_DIR", &cfg.claude_dir);
-        }
-        let mut child = cmd.spawn().map_err(|e| format!("não subi o claude: {e}"))?;
-        let stdin = child.stdin.take().ok_or("sem stdin")?;
-        let stdout = child.stdout.take().ok_or("sem stdout")?;
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Ok(v) = serde_json::from_str::<Value>(&line)
-                    && tx.send(v).is_err()
-                {
-                    break;
-                }
-            }
-        });
+        .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
+        let (child, stdin, rx) = start(cmd)?;
         Ok(Brain {
             ws: ws.into(),
             session: session.into(),
@@ -343,6 +355,17 @@ pub mod tests {
             std::fs::write(
             &path,
             r#"#!/bin/sh
+case "$*" in *"--settings "*)
+  read -r line
+  echo "$@" >> args-worker.txt
+  prev=""; for a in "$@"; do [ "$prev" = "--settings" ] && settings="$a"; prev="$a"; done
+  rule=$(grep -o "portao '[^']*'" "$settings" | cut -d"'" -f2)
+  echo 1 > "${rule%.json}.usado"
+  echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
+  echo '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"SIM https://x/p1"}]}}'
+  echo '{"type":"result","is_error":false,"total_cost_usd":0.001}'
+  exit 0;;
+esac
 echo "$@" > args.txt
 echo '{"type":"system","subtype":"init"}'
 n=0

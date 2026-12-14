@@ -146,7 +146,10 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
 - **Card:** um `claude -p` Haiku com `--tools ""` e uma única ferramenta de cards liberada, que relê o
   card depois de escrever.
 - **Pesquisa:** um Claude restrito, sem memória e sem escrita.
-- **Slack:** leitor e enviador separados.
+- **Slack:** leitor e enviador separados, pelo conector da conta. Cada trabalhador sobe com só as suas
+  ferramentas em `--allowedTools` (o resto é negado por `--permission-prompts none`) e um portão: um
+  hook `PreToolUse` (`--settings`) que roda `leme portao` e confere cada chamada. O do enviador só
+  deixa passar a entrada aprovada, uma vez. A conferência no destino é do leitor.
 
 Eventos: `gh` a cada 5 min (merge, review, CI); `deck sessions --json` a cada 10 s enquanto houver
 agente vivo; cards só sob demanda.

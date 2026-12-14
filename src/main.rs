@@ -1,3 +1,4 @@
+mod actions;
 mod brain;
 mod check;
 mod config;
@@ -12,8 +13,10 @@ mod recall;
 mod redact;
 mod repl;
 mod router;
+mod slack;
 mod time;
 mod watch;
+mod worker;
 
 use config::Config;
 use std::process::ExitCode;
@@ -22,6 +25,7 @@ pub type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 const USAGE: &str = "uso:
   leme chat                         a conversa: uma REPL, um cérebro quente por frente
+  leme slack <pedido>               o leitor do Slack (só lê), como o cérebro o chama
   leme ingest                       lê o histórico e os transcripts novos da conta configurada
   leme rebuild                      refaz o banco a partir do log
   leme recall <texto> [opções]      lembra por texto livre
@@ -80,6 +84,11 @@ fn run(args: &[String]) -> Res<()> {
     if matches!(cmd.as_str(), "-h" | "--help" | "help") {
         println!("{USAGE}");
         return Ok(());
+    }
+    if cmd == "portao" {
+        // O hook PreToolUse dos trabalhadores: libera (0) ou bloqueia (2).
+        let rule = rest.first().ok_or("portao <regra>")?;
+        std::process::exit(worker::gate_main(std::path::Path::new(rule)));
     }
     let cfg = Config::load()?;
     let o = opts(rest)?;
@@ -146,6 +155,7 @@ fn run(args: &[String]) -> Res<()> {
         }
         "mcp" => mcp::serve(&cfg)?,
         "chat" => repl::run(&cfg)?,
+        "slack" => println!("{}", slack::read(&cfg, &o.words.join(" "))?),
         "frentes" => {
             cfg.ensure_data_dir()?;
             let c = db::open(&cfg.db_path())?;
