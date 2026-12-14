@@ -3,10 +3,12 @@ mod config;
 mod db;
 mod entities;
 mod eval;
+mod fronts;
 mod ingest;
 mod mcp;
 mod recall;
 mod redact;
+mod router;
 mod time;
 
 use config::Config;
@@ -21,6 +23,9 @@ const USAGE: &str = "uso:
   leme entity <tipo:valor> [opções] rodadas que citam uma entidade exata
   leme mcp                          a memória como servidor MCP (stdio), somente leitura
   leme eval                         recall@5 nas perguntas de ~/.local/share/leme/eval/
+  leme frentes                      as frentes, dos cartões em ~/.local/share/leme/cards/
+  leme frente <nome>                cria o cartão de uma frente nova e mostra o caminho
+  leme rota <mensagem>              para que frente a mensagem iria, e por quê
 opções: --json · -n N (quantos, padrão 5) · --sem-conferir (sem selos de gh e git)
         --s-dias S · --piso P (recência: score = bm25 × (P + (1 − P) × e^(−Δt/S)); S ≤ 0 desliga)";
 
@@ -117,6 +122,72 @@ fn run(args: &[String]) -> Res<()> {
             }
         }
         "mcp" => mcp::serve(&cfg)?,
+        "frentes" => {
+            cfg.ensure_data_dir()?;
+            let c = db::open(&cfg.db_path())?;
+            let fs = fronts::sync(&c, &cfg)?;
+            let now = time::now_ms();
+            for f in &fs {
+                println!(
+                    "{} · {} · {} · {}",
+                    f.id,
+                    f.name,
+                    f.state.as_str(),
+                    fronts::ago(now - f.last_active)
+                );
+            }
+            println!("{}", fronts::index_line(&fs, now));
+        }
+        "frente" => {
+            let name = o.words.join(" ");
+            let (path, created) = fronts::create(&cfg, &name)?;
+            let what = if created { "criado" } else { "já existia" };
+            println!("{} ({what})", path.display());
+        }
+        "rota" => {
+            cfg.ensure_data_dir()?;
+            let c = db::open(&cfg.db_path())?;
+            let fs = fronts::sync(&c, &cfg)?;
+            if !o.words.is_empty() {
+                let (r, _) =
+                    router::route(&c, &cfg, &fs, &o.words.join(" "), None, time::now_ms())?;
+                println!("{}", r.line());
+                return Ok(());
+            }
+            // Sem mensagem: lê `ms<TAB>texto` por linha e roteia em sequência, com a frente atual
+            // grudando como na conversa, para conferir os cartões contra mensagens reais.
+            let mut current: Option<(String, i64)> = None;
+            let mut count: Vec<(String, usize)> = Vec::new();
+            for line in std::io::stdin().lines() {
+                let line = line?;
+                let Some((at, msg)) = line.split_once('\t') else {
+                    continue;
+                };
+                let at: i64 = at.parse()?;
+                let cur = current.as_ref().map(|(w, t)| (w.as_str(), *t));
+                let (r, _) = router::route(&c, &cfg, &fs, msg, cur, at)?;
+                let why = r
+                    .line()
+                    .split(" · ")
+                    .nth(1)
+                    .unwrap_or("")
+                    .split(' ')
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                for key in [format!("frente {}", r.ws), format!("motivo {why}")] {
+                    match count.iter_mut().find(|(k, _)| *k == key) {
+                        Some((_, n)) => *n += 1,
+                        None => count.push((key, 1)),
+                    }
+                }
+                current = Some((r.ws, at));
+            }
+            count.sort();
+            for (k, n) in count {
+                println!("{k}: {n}");
+            }
+        }
         "eval" => {
             let c = db::open_ro(&cfg.db_path())?;
             print!("{}", eval::run(&c, &cfg, rank, o.n)?);
