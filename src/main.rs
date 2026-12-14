@@ -1,7 +1,11 @@
+mod check;
 mod config;
 mod db;
 mod entities;
+mod eval;
 mod ingest;
+mod mcp;
+mod recall;
 mod redact;
 mod time;
 
@@ -11,19 +15,69 @@ use std::process::ExitCode;
 pub type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 const USAGE: &str = "uso:
-  leme ingest    lê o histórico e os transcripts novos da conta configurada
-  leme rebuild   refaz o banco a partir do log";
+  leme ingest                       lê o histórico e os transcripts novos da conta configurada
+  leme rebuild                      refaz o banco a partir do log
+  leme recall <texto> [opções]      lembra por texto livre
+  leme entity <tipo:valor> [opções] rodadas que citam uma entidade exata
+  leme mcp                          a memória como servidor MCP (stdio), somente leitura
+  leme eval                         recall@5 nas perguntas de ~/.local/share/leme/eval/
+opções: --json · -n N (quantos, padrão 5) · --sem-conferir (sem selos de gh e git)
+        --s-dias S · --piso P (recência: score = bm25 × (P + (1 − P) × e^(−Δt/S)); S ≤ 0 desliga)";
+
+struct Opts {
+    words: Vec<String>,
+    json: bool,
+    n: usize,
+    check: bool,
+    s_days: Option<f64>,
+    floor: Option<f64>,
+}
+
+fn opts(args: &[String]) -> Res<Opts> {
+    let mut o = Opts {
+        words: Vec::new(),
+        json: false,
+        n: 5,
+        check: true,
+        s_days: None,
+        floor: None,
+    };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = |name: &str| it.next().ok_or_else(|| format!("{name} pede um valor"));
+        match a.as_str() {
+            "--json" => o.json = true,
+            "--sem-conferir" => o.check = false,
+            "-n" => o.n = val("-n")?.parse()?,
+            "--s-dias" => o.s_days = Some(val("--s-dias")?.parse()?),
+            "--piso" => o.floor = Some(val("--piso")?.parse()?),
+            _ => o.words.push(a.clone()),
+        }
+    }
+    Ok(o)
+}
 
 fn run(args: &[String]) -> Res<()> {
-    let Some(cmd) = args.first() else {
+    let Some((cmd, rest)) = args.split_first() else {
         println!("{USAGE}");
         return Ok(());
     };
+    if matches!(cmd.as_str(), "-V" | "--version") {
+        println!("leme {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if matches!(cmd.as_str(), "-h" | "--help" | "help") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let cfg = Config::load()?;
+    let o = opts(rest)?;
+    let rank = recall::Rank {
+        s_days: o.s_days.unwrap_or(cfg.rank.s_days),
+        floor: o.floor.unwrap_or(cfg.rank.floor),
+    };
     match cmd.as_str() {
-        "-V" | "--version" => println!("leme {}", env!("CARGO_PKG_VERSION")),
-        "-h" | "--help" | "help" => println!("{USAGE}"),
         "ingest" => {
-            let cfg = Config::load()?;
             let t = std::time::Instant::now();
             let st = ingest::ingest(&cfg)?;
             let size = std::fs::metadata(cfg.db_path()).map_or(0, |m| m.len());
@@ -40,9 +94,32 @@ fn run(args: &[String]) -> Res<()> {
             }
         }
         "rebuild" => {
-            let cfg = Config::load()?;
             let n = db::rebuild(&cfg.db_path(), &cfg.data_dir.join("log"), &cfg.extractor)?;
             println!("leme rebuild: {n} rodadas a partir do log");
+        }
+        "recall" => {
+            let c = db::open_ro(&cfg.db_path())?;
+            let hits = recall::recall(&c, &cfg, &o.words.join(" "), o.n, rank, o.check)?;
+            if o.json {
+                println!("{}", recall::hits_json(&cfg, &hits));
+            } else {
+                print!("{}", recall::hits_text(&cfg, &hits));
+            }
+        }
+        "entity" => {
+            let c = db::open_ro(&cfg.db_path())?;
+            let key = o.words.first().ok_or("entity pede tipo:valor")?;
+            let found = recall::entity(&c, &cfg, key, o.n, o.check)?;
+            if o.json {
+                println!("{}", recall::entity_json(&cfg, &found));
+            } else {
+                print!("{}", recall::entity_text(&cfg, &found));
+            }
+        }
+        "mcp" => mcp::serve(&cfg)?,
+        "eval" => {
+            let c = db::open_ro(&cfg.db_path())?;
+            print!("{}", eval::run(&c, &cfg, rank, o.n)?);
         }
         other => return Err(format!("comando desconhecido: {other}\n{USAGE}").into()),
     }

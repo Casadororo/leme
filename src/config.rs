@@ -2,14 +2,23 @@
 
 use crate::Res;
 use crate::entities::Extractor;
+use crate::recall::Rank;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+
+/// O piso da recência: com 0 (a fórmula pura) o recall@5 da avaliação foi 27%; com 0,9, 73%.
+pub const FLOOR: f64 = 0.9;
 
 pub struct Config {
     /// A conta do Claude Code de onde vêm o histórico e os transcripts.
     pub claude_dir: PathBuf,
     /// `~/.local/share/leme`: log, banco e avaliação.
     pub data_dir: PathBuf,
+    /// Como o ranking de texto livre esfria (`s_dias` e `piso_recencia`).
+    pub rank: Rank,
+    /// Fuso das datas mostradas, em horas.
+    pub tz_hours: i64,
+    pub repos: Vec<(String, PathBuf)>,
     pub extractor: Extractor,
 }
 
@@ -36,6 +45,10 @@ impl Config {
         let data_dir =
             std::env::var_os("LEME_DATA").map_or(home.join(".local/share/leme"), PathBuf::from);
         let main = read_toml(&conf.join("config.toml"))?;
+        let num = |k: &str| {
+            main.get(k)
+                .and_then(|v| v.as_float().or(v.as_integer().map(|i| i as f64)))
+        };
         let mut repos: Vec<(String, PathBuf)> = read_toml(&conf.join("repos.toml"))?
             .into_iter()
             .filter_map(|(k, v)| Some((k, expand(v.as_str()?, &home))))
@@ -49,6 +62,12 @@ impl Config {
                 .and_then(|v| v.as_str())
                 .map_or(home.join(".claude"), |s| expand(s, &home)),
             data_dir,
+            rank: Rank {
+                s_days: num("s_dias").unwrap_or(14.0),
+                floor: num("piso_recencia").unwrap_or(FLOOR),
+            },
+            tz_hours: num("fuso_horas").unwrap_or(0.0) as i64,
+            repos,
             extractor,
         })
     }
@@ -65,6 +84,19 @@ impl Config {
 
     pub fn db_path(&self) -> PathBuf {
         self.data_dir.join("leme.db")
+    }
+
+    /// O nome curto do repositório de uma pasta, pelo `repos.toml`; senão, o nome da pasta.
+    pub fn project_name(&self, project: &str) -> String {
+        let p = Path::new(project);
+        self.repos
+            .iter()
+            .find(|(_, dir)| p.starts_with(dir))
+            .map(|(name, _)| name.rsplit('/').next().unwrap_or(name).to_string())
+            .unwrap_or_else(|| {
+                p.file_name()
+                    .map_or(project.to_string(), |s| s.to_string_lossy().into_owned())
+            })
     }
 }
 
