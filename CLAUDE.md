@@ -39,7 +39,16 @@ cargo clippy --manifest-path <wt>/Cargo.toml --all-targets --locked -- -D warnin
 cargo test --manifest-path <wt>/Cargo.toml --locked
 ```
 
-- O CI roda os três. Verde no commit atual é o único verde que vale.
+Quando o PR mexe em `app/` (`.claude/rules/app.md`), também:
+
+```sh
+npm --prefix <wt>/app ci --ignore-scripts
+npm --prefix <wt>/app run typecheck
+env -u DISPLAY -u WAYLAND_DISPLAY npm --prefix <wt>/app run test:e2e
+```
+
+- O CI roda esses passos (os do app, a partir do PR que cria o `app/`). Verde no commit atual é o
+  único verde que vale.
 - O PR se abre com `gh pr create`. O corpo diz o que muda para quem usa, por quê e como testar; uma
   tela que mudou vai em PNG (`.claude/rules/prints.md`). Se o código mudar depois, título e corpo
   são atualizados.
@@ -58,6 +67,9 @@ outros passos, cai no portão de aprovação e trava a sessão.
 - **Caminho absoluto, nunca `cd` no começo de um comando composto**: `git -C <wt> …`,
   `cargo test --manifest-path <wt>/Cargo.toml`.
 - **Arquivo se edita com Edit ou Write**, ou um script que reescreve o arquivo, nunca `sed -i`.
+- **Nunca abra janela na tela de quem trabalha.** O app e o Chrome rodam headless
+  (`env -u DISPLAY -u WAYLAND_DISPLAY`, `--ozone-platform=headless`, `--headless=new`); janela de
+  verdade só quando o operador pedir.
 - **Nunca limpe uma pasta de saída antes de gerar de novo** (`rm -f <pasta>/*`): gere numa pasta
   nova para comparar.
 - **Um passo destrutivo de verdade** (`git worktree remove`, `git reset`, apagar um arquivo que não
@@ -71,3 +83,4 @@ outros passos, cai no portão de aprovação e trava a sessão.
 | `.claude/rules/dependencias.md` | só bibliotecas, poucas e travadas; nenhuma ferramenta externa |
 | `.claude/rules/seguranca.md` | o CLI oficial sem modificar, os níveis de ação no código, o Slack |
 | `.claude/rules/prints.md` | tela se mostra em PNG real |
+| `.claude/rules/app.md` | o app desktop: Electron + React/TS, núcleo Rust como processo filho, tudo headless, testes e release |
