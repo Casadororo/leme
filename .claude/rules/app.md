@@ -124,6 +124,12 @@ if (devUrl) {
 
 - Tauri, Electrobun, Wails e Dioxus desktop: todos dependem de WebKitGTK no Linux de quem usa.
 - Lógica de produto no processo principal ou na interface.
+- Aprovação por chamada vinda do Claude Code. A aprovação que o app mostra é a proposta do núcleo
+  (cartão com os botões), nunca o pedido de permissão do CLI repassado à interface: num teste real,
+  `--permission-prompts host` não entregou o `can_use_tool` a um host stream-json sem um handshake do
+  SDK que não está no `--help`, e o CLI só negou a ferramenta. Os trabalhadores usam `--allowedTools`
+  e o portão `PreToolUse`; se um dia a interface precisar aprovar chamada a chamada, esse caminho
+  precisa ser verificado antes.
 - Janela visível em teste ou numa sessão de agente.
 - Biblioteca de componentes, de estado global ou de roteamento sem necessidade medida: um app de uma
   janela vive com React, CSS e um store pequeno.
