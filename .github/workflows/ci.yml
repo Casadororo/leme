@@ -30,3 +30,16 @@ jobs:
         run: |
           git status --porcelain app/src/protocol
           test -z "$(git status --porcelain app/src/protocol)"
+
+  # The desktop app (.claude/rules/app.md): typecheck and the real app end to end, headless, against
+  # the core's synthetic demo. Node is the runner's own; npm runs no package install script.
+  app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --locked
+      - run: node --version
+      - run: npm --prefix app ci --ignore-scripts
+      - run: npm --prefix app run typecheck
+      - run: env -u DISPLAY -u WAYLAND_DISPLAY npm --prefix app run test:e2e
