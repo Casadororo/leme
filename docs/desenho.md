@@ -241,6 +241,6 @@ fria com o L0 quente (medido na fase 0: US$ 0,029 no Sonnet e US$ 0,057 no Opus,
 limite. Primeiro token em ~2 s com a frente quente. Um contexto único sem fim sairia por ~US$ 10 por
 dia e deixaria a compactação decidir o que se esquece.
 
-Um `aprofundar` custa bem mais que um turno: na avaliação de 14/12, quatro chamadas no Opus com
-esforço alto custaram de US$ 0,36 a 0,74 (média US$ 0,55) e levaram de 65 a 119 s, nenhuma perto do
+Um `aprofundar` custa bem mais que um turno: na avaliação de 14/12, seis chamadas no Opus com
+esforço alto custaram de US$ 0,34 a 0,74 (média US$ 0,49) e levaram de 53 a 119 s, nenhuma perto do
 teto de US$ 1. Por isso ele é a exceção, e o teto por chamada fica no `config.toml`.
