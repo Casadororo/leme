@@ -3,10 +3,17 @@
 
 use crate::Res;
 use crate::config::Config;
-use crate::worker::{self, BLOCKED};
+use crate::worker::{self, BLOCKED, Kind};
 use serde_json::{Value, json};
+use std::time::Duration;
 
-const MODEL: &str = "haiku";
+/// O leitor e o enviador: Haiku, esforço baixo, até US$ 0,25 e 3 min por chamada.
+const KIND: Kind = Kind {
+    model: "haiku",
+    effort: "low",
+    cap_usd: 0.25,
+    deadline: Duration::from_secs(180),
+};
 /// O nome do conector do Slack da conta no Claude Code (`mcp__<nome>__<ferramenta>`).
 // ponytail: fixo; vira chave do config.toml quando aparecer uma conta com outro nome.
 const SERVER: &str = "claude_ai_Slack";
@@ -33,7 +40,7 @@ fn read_raw(cfg: &Config, request: &str) -> Res<String> {
          data e hora, o autor, o texto e o link. Sem opinião.\n\nPedido: {request}"
     );
     let rule = json!({"ferramentas": READ.iter().map(|t| full(t)).collect::<Vec<_>>()});
-    let out = worker::run(cfg, MODEL, &prompt, &rule)?;
+    let out = worker::run(cfg, &KIND, &prompt, &rule)?;
     match out.error {
         Some(e) => Err(e.into()),
         None => Ok(out.text),
@@ -71,7 +78,7 @@ pub fn send(cfg: &Config, args: &Value) -> Res<String> {
          nenhum outro, e responda só com o link da mensagem:\n{input}"
     );
     let rule = json!({"ferramentas": [full(SEND)], "entrada": input});
-    let out = worker::run(cfg, MODEL, &prompt, &rule)?;
+    let out = worker::run(cfg, &KIND, &prompt, &rule)?;
     let result = out.results.join("\n");
     if out.allowed == 0 || result.contains(BLOCKED) {
         let why = match (out.error, result.is_empty()) {

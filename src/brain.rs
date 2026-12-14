@@ -21,6 +21,29 @@ const RESUME_MS: i64 = 60 * 60_000;
 
 pub const PERSONA: &str = include_str!("../diretrizes/persona.md");
 
+/// Arquivos de segredo que o cérebro não lê nem procura, nas pastas que ele lê. O Glob ainda lista
+/// os nomes.
+const SECRETS: &[&str] = &[
+    "**/.env*",
+    "**/*.pem",
+    "**/*.key",
+    "**/id_rsa*",
+    "**/id_ed25519*",
+    "**/*credentials*",
+    "**/*secret*",
+    "**/.kamal/secrets*",
+    "**/tmp/local_secret.txt",
+];
+
+/// As regras de permissão do cérebro (`--settings`): Read e Grep negados nos segredos.
+pub fn deny_secrets() -> Value {
+    let deny: Vec<String> = ["Read", "Grep"]
+        .iter()
+        .flat_map(|t| SECRETS.iter().map(move |p| format!("{t}({p})")))
+        .collect();
+    json!({"permissions": {"deny": deny}})
+}
+
 /// O que um turno mostra enquanto acontece.
 pub enum Event<'a> {
     Text(&'a str),
@@ -46,6 +69,8 @@ pub struct Brain {
     pub model: String,
     pub turns: u32,
     pub last_turn: i64,
+    /// A pasta de onde ele e os trabalhadores sobem.
+    run: std::path::PathBuf,
     child: Child,
     stdin: ChildStdin,
     events: Receiver<Value>,
@@ -146,14 +171,21 @@ impl Brain {
             "--permission-prompts",
             "none",
         ])
-        .args(["--model", model, "--effort", &cfg.effort])
-        .args(["--append-system-prompt", PERSONA])
-        .args(if resume {
-            ["--resume", session]
-        } else {
-            ["--session-id", session]
-        })
-        .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
+        .arg("--settings")
+        .arg(deny_secrets().to_string());
+        // `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a `run/` e estas.
+        let dirs = cfg.read_dirs();
+        if !dirs.is_empty() {
+            cmd.arg("--add-dir").args(&dirs);
+        }
+        cmd.args(["--model", model, "--effort", &cfg.effort])
+            .args(["--append-system-prompt", PERSONA])
+            .args(if resume {
+                ["--resume", session]
+            } else {
+                ["--session-id", session]
+            })
+            .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
         let (child, stdin, rx) = start(cmd)?;
         Ok(Brain {
             ws: ws.into(),
@@ -161,6 +193,7 @@ impl Brain {
             model: model.into(),
             turns: 0,
             last_turn: time::now_ms(),
+            run: dir,
             child,
             stdin,
             events: rx,
@@ -174,8 +207,9 @@ impl Brain {
         Ok(())
     }
 
-    /// Manda a mensagem e acompanha o turno até o `result`. `stop` (o Ctrl+C) manda o interrupt
-    /// documentado uma vez, sem matar o processo.
+    /// Manda a mensagem e acompanha o turno até o `result`. `stop` (o Ctrl+C, o `/parar`) pede aos
+    /// trabalhadores vivos que parem e manda ao cérebro o interrupt documentado, uma vez, sem matar
+    /// o processo.
     pub fn turn(
         &mut self,
         text: &str,
@@ -188,6 +222,7 @@ impl Brain {
         let mut last_id = String::new();
         loop {
             if stop.swap(false, Ordering::SeqCst) && !out.interrupted {
+                crate::worker::stop_all(&self.run);
                 self.asks += 1;
                 let id = format!("leme-{}", self.asks);
                 self.write(&json!({"type": "control_request", "request_id": id, "request": {"subtype": "interrupt"}}))?;
@@ -355,12 +390,19 @@ pub mod tests {
             std::fs::write(
             &path,
             r#"#!/bin/sh
-case "$*" in *"--settings "*)
+case "$*" in *".settings.json"*)
   read -r line
   echo "$@" >> args-worker.txt
   prev=""; for a in "$@"; do [ "$prev" = "--settings" ] && settings="$a"; prev="$a"; done
   rule=$(grep -o "portao '[^']*'" "$settings" | cut -d"'" -f2)
   echo 1 > "${rule%.json}.usado"
+  case "$line" in *TETO*|*DEVAGAR*)
+    echo '{"type":"assistant","message":{"id":"w","content":[{"type":"tool_use","name":"Grep"},{"type":"text","text":"achei metade"}]}}'
+    case "$line" in *TETO*) echo '{"type":"result","subtype":"error_max_budget_usd","is_error":true,"total_cost_usd":1.02}'; exit 0;; esac
+    read -r ctl
+    case "$ctl" in *interrupt*) echo '{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.3}';; esac
+    exit 0;;
+  esac
   echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
   echo '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"SIM https://x/p1"}]}}'
   echo '{"type":"result","is_error":false,"total_cost_usd":0.001}'
@@ -419,7 +461,28 @@ done
         ] {
             assert!(args.contains(flag), "faltou {flag} em {args}");
         }
-        // Ctrl+C no meio do turno vira o interrupt documentado.
+        // Lê as pastas do repos.toml (aqui, nenhuma) e a do leme, sem os segredos.
+        let reads = format!(
+            "--settings {} --add-dir {} --model",
+            deny_secrets(),
+            env!("CARGO_MANIFEST_DIR")
+        );
+        assert!(args.contains(&reads), "faltou {reads} em {args}");
+        let deny = deny_secrets()["permissions"]["deny"].clone();
+        for rule in [
+            "Read(**/.env*)",
+            "Grep(**/.env*)",
+            "Read(**/*.pem)",
+            "Grep(**/.kamal/secrets*)",
+        ] {
+            assert!(
+                deny.as_array().unwrap().contains(&json!(rule)),
+                "faltou {rule}"
+            );
+        }
+        // Ctrl+C no meio do turno vira o interrupt documentado e o pedido de parar ao trabalhador vivo.
+        let alive = cfg.data_dir.join("run/portao-1.vivo");
+        std::fs::write(&alive, "").unwrap();
         stop.store(true, Ordering::SeqCst);
         assert!(
             pool.brains[i]
@@ -427,6 +490,7 @@ done
                 .unwrap()
                 .interrupted
         );
+        assert!(alive.with_extension("parar").exists());
         save(&c, &pool.brains[i]).unwrap();
         // Aposentado, volta pelo --resume da mesma sessão.
         let session = pool.brains[i].session.clone();

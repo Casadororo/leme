@@ -51,8 +51,11 @@ config_dir = "~/.claude"   # a conta de onde vem o histórico
 s_dias = 14                # S do ranking de texto livre
 piso_recencia = 0.9        # o texto livre esfria até 90% do BM25, nunca abaixo
 fuso_horas = -3            # fuso das datas mostradas
+modelo_fundo = "opus"      # o trabalhador de pesquisa (aprofundar): modelo,
+esforco_fundo = "high"     # esforço
+teto_fundo_usd = 1.0       # e teto de custo por chamada
 
-# repos.toml: repositório → pasta do clone
+# repos.toml: repositório → pasta do clone (o cérebro e o trabalhador de pesquisa leem essas pastas)
 "acme/loja" = "~/src/loja"
 
 # entities.toml: os padrões da sua organização
@@ -118,9 +121,10 @@ leme chat                  # a conversa
 
 - Cada mensagem passa pelo roteador (`@frente`, as entidades citadas, a frente atual há menos de
   30 min, o BM25 dos cartões, «geral»), e a rota aparece numa linha antes da resposta.
-- Cada frente tem o seu `claude -p` quente, com as flags de `docs/desenho.md`, a persona de
-  [`diretrizes/persona.md`](diretrizes/persona.md) e só a memória como ferramenta, no máximo 5 ao
-  mesmo tempo. Parado há 55 min, o cérebro morre, e a frente volta pelo `--resume` da mesma sessão.
+- Cada frente tem o seu `claude -p` quente, com as flags de `docs/desenho.md` e a persona de
+  [`diretrizes/persona.md`](diretrizes/persona.md), no máximo 5 ao mesmo tempo. Ele consulta a
+  memória e lê (Read, Grep, Glob) as pastas do `repos.toml` e a do próprio leme, com os arquivos de
+  segredo negados; não escreve nem roda nada. Parado há 55 min, o cérebro morre, e a frente volta pelo `--resume` da mesma sessão.
 - A primeira mensagem de um cérebro leva o L1: a linha de índice das frentes, o cartão e os últimos 6
   turnos da frente. Toda mensagem leva no fim o L3: a hora, os eventos desde o último turno e até 3
   fatos das entidades citadas, com o selo da conferência.
@@ -130,8 +134,9 @@ leme chat                  # a conversa
 - Cada turno vai para o log: a rodada (mensagem e resposta, redigidas, com a frente) e um registro
   com custo, tempo e o cache do começo do turno. Do 3º turno de um cérebro em diante, um começo que
   escreve mais de 4 mil tokens acende «cache quebrou».
-- Comandos: `/frente [nome]`, `/mover <frente>`, `/por-que`, `/custo`, `/hoje`, `/sair`. Ctrl+C
-  cancela o turno pelo interrupt do stream-json, sem matar o cérebro; parado, sai.
+- Comandos: `/frente [nome]`, `/mover <frente>`, `/fundo <pergunta>`, `/por-que`, `/custo`, `/hoje`,
+  `/parar`, `/sair`. Ctrl+C (ou `/parar`) cancela o turno pelo interrupt do stream-json, sem matar o
+  cérebro, e para o trabalhador que estiver rodando; parado, Ctrl+C sai.
 
 ### Slack e o cartão de envio
 
@@ -150,3 +155,22 @@ leme chat                  # a conversa
   entrada aprovada no lugar da que o modelo escreveu. Depois o leitor confere no destino.
 - Tudo vai para `log/acoes.jsonl`, só de acréscimo: a proposta, a edição, a decisão e o resultado.
 - `leme slack <pedido>` roda o leitor sozinho.
+
+### Aprofundar
+
+![Um /fundo: a resposta com as fontes, o passo do trabalhador dobrado na linha do turno e o custo dele à parte no /custo](docs/fundo.png)
+
+- Quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários
+  passos, ou quando a memória voltou fraca, o cérebro chama `aprofundar`: o leme sobe o trabalhador
+  de pesquisa, um `claude -p` com o modelo forte (`modelo_fundo`, padrão `opus`, esforço
+  `esforco_fundo`, padrão `high`), só de leitura e sem memória. Ele lê as pastas dos repositórios
+  que a pergunta envolve e a do leme, e a web só quando o cérebro pede, e devolve a resposta com as
+  fontes (`arquivo:linha`, URL), que o cérebro usa para responder.
+- `/fundo <pergunta>` força: a mensagem vai ao cérebro com a ordem de aprofundar.
+- O passo dobra na linha do turno com o modelo, o tempo e o custo
+  (`recall 1 · aprofundei (opus · 48 s · US$ 0,41) · 55,1 s · US$ 0,032`) e vai ao log à parte do
+  turno; o `/custo` mostra quanto o aprofundar gastou.
+- Cada chamada tem um teto de custo (`teto_fundo_usd`, padrão US$ 1). Ao passar dele, o trabalhador
+  para e o cérebro diz o que ele já tinha. `/parar` e Ctrl+C também o param.
+- O que veio da web deixa o turno contaminado.
+- `leme fundo <pergunta>` roda o trabalhador sozinho, em todas as pastas e sem web.

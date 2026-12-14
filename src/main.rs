@@ -12,6 +12,7 @@ mod mcp;
 mod recall;
 mod redact;
 mod repl;
+mod research;
 mod router;
 mod slack;
 mod time;
@@ -26,6 +27,7 @@ pub type Res<T> = Result<T, Box<dyn std::error::Error>>;
 const USAGE: &str = "uso:
   leme chat                         a conversa: uma REPL, um cérebro quente por frente
   leme slack <pedido>               o leitor do Slack (só lê), como o cérebro o chama
+  leme fundo <pergunta>             o trabalhador de pesquisa (só lê), como o cérebro o chama
   leme ingest                       lê o histórico e os transcripts novos da conta configurada
   leme rebuild                      refaz o banco a partir do log
   leme recall <texto> [opções]      lembra por texto livre
@@ -156,6 +158,7 @@ fn run(args: &[String]) -> Res<()> {
         "mcp" => mcp::serve(&cfg)?,
         "chat" => repl::run(&cfg)?,
         "slack" => println!("{}", slack::read(&cfg, &o.words.join(" "))?),
+        "fundo" => println!("{}", research::ask(&cfg, &o.words.join(" "), &[], false)?.0),
         "frentes" => {
             cfg.ensure_data_dir()?;
             let c = db::open(&cfg.db_path())?;

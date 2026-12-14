@@ -431,6 +431,7 @@ mod tests {
                 .unwrap(),
             model: "sonnet".into(),
             effort: "low".into(),
+            deep: Default::default(),
         };
         let c = db::open(&cfg.db_path()).unwrap();
         let now = time::now_ms();

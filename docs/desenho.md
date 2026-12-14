@@ -15,7 +15,8 @@ dono da conversa, da memória e das ações; o Claude Code pensa e executa.
 1. **Resolvedor.** Dentro de um pedido, o leme não para para perguntar como fazer. Ele descobre
    (memória, código, pesquisa, um agente) e faz. Volta ao operador em três casos: tentou e não
    conseguiu (dizendo o que tentou e onde parou), a decisão é de produto ou de quem vê o quê, ou o
-   próximo passo é T2 ou T3.
+   próximo passo é T2 ou T3. Hoje o cérebro descobre pela memória, lendo ele mesmo o código e os docs
+   das pastas do `repos.toml` e aprofundando no trabalhador de pesquisa; o agente vem na fase 4.
 2. **Não inventa trabalho.** Proposta só nasce de um pedido, ou como melhoria ou outra abordagem
    achada no meio dele. Parado, o leme não sugere nada. Eventos (CI, merge, sessão terminou)
    aparecem como linhas de estado, sem pedir nada.
@@ -41,7 +42,7 @@ você ─ app desktop (Electron + React/TS; a REPL fica para o terminal)
           │
           ├─ cérebros: claude -p stream-json, um por frente, no máx. 5 quentes
           └─ trabalhadores: claude --bg na pasta certa · Haiku com 1 ferramenta (cards)
-                            · Slack leitor · Slack enviador · pesquisa sem memória
+                            · Slack leitor · Slack enviador · pesquisa (aprofundar)
 ```
 
 A primeira interface foi uma REPL numa aba custom do deck (uma linha `leme: leme` em
@@ -118,12 +119,16 @@ nenhuma flag documentada desliga. Cada cérebro novo escreve ~1,6 mil tokens al�
 ```
 claude -p --input-format stream-json --output-format stream-json \
   --restricted --tools Read,Grep,Glob --strict-mcp-config --mcp-config <leme> \
-  --allowedTools mcp__leme --permission-prompts none --model sonnet --effort low \
+  --allowedTools mcp__leme --permission-prompts none --settings <negação de segredos> \
+  --add-dir <as pastas do repos.toml e a do leme> --model sonnet --effort low \
   --session-id <uuid>
 env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CLAUDEAI_MCP_SERVERS=false
      CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1 DISABLE_AUTOUPDATER=1
 ```
 
+- O `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a `run/` e as do
+  `--add-dir`. A negação de segredos (`.claude/rules/seguranca.md`) é uma regra de permissão do
+  `--settings`, igual em todos os cérebros e trabalhadores.
 - No máximo 5 processos quentes (LRU). Perto de 55 min parado, o processo morre e a sessão fica
   persistida (`--session-id`); voltar dentro da hora retoma por `--resume`. Medido na fase 0: o
   processo aguenta mais de 70 min parado, e quem expira é o cache, de 1 h (aos 55 min o turno seguinte
@@ -155,11 +160,22 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   briefing da rotina que cabe (`diretrizes/`). Clonar é outra ação.
 - **Card:** um `claude -p` Haiku com `--tools ""` e uma única ferramenta de cards liberada, que relê o
   card depois de escrever.
-- **Pesquisa:** um Claude restrito, sem memória e sem escrita.
+- **Pesquisa (`aprofundar`):** um `claude -p` com o modelo forte (`modelo_fundo` e `esforco_fundo`
+  do `config.toml`, padrão Opus e alto), sem memória e sem escrita: Read, Grep e Glob nas pastas dos
+  repositórios que a pergunta envolve e na do leme, WebSearch e WebFetch só quando a pergunta pede a
+  web, nenhum MCP. O cérebro o chama sozinho quando a pergunta pede ler muito código ou docs, juntar
+  fontes ou raciocinar em vários passos, ou quando a memória voltou fraca; o operador força com
+  `/fundo`. Um teto de custo por chamada (`teto_fundo_usd`, padrão US$ 1, pelo `--max-budget-usd`):
+  passou dele, o trabalhador para e o cérebro diz o que ele tinha. `/parar` e Ctrl+C mandam a ele o
+  interrupt documentado. O passo dobra na linha do turno e vai ao log como `fundo`, com o modelo, o
+  tempo e o custo, à parte do turno.
 - **Slack:** leitor e enviador separados, pelo conector da conta. Cada trabalhador sobe com só as suas
   ferramentas em `--allowedTools` (o resto é negado por `--permission-prompts none`) e um portão: um
   hook `PreToolUse` (`--settings`) que roda `leme portao` e confere cada chamada. O do enviador só
   deixa passar a entrada aprovada, uma vez. A conferência no destino é do leitor.
+- **Um caminho só para todos:** cada executor é um tipo de trabalhador do mesmo `worker::run` (o
+  modelo, o esforço, o teto e o prazo) com uma regra do portão (as ferramentas, as pastas, a entrada
+  aprovada). O agente e o card da fase 4 entram por ele.
 
 Eventos: `gh` a cada 5 min (merge, review, CI); `deck sessions --json` a cada 10 s enquanto houver
 agente vivo; cards só sob demanda.
@@ -174,14 +190,15 @@ inativo, e o cabeçalho conta só o que está rodando ou pede atenção.
 
 **Na REPL (terminal):** cada resposta vem depois da rota; os passos de ferramenta de um turno dobram numa linha
 («recall 2 · conferi #123 ✓ · 1,9 s»); propostas são cartões numerados (Enter, `x`, `e`); eventos são
-linhas com a frente. Comandos: `/frente`, `/por-que` (o que entrou no último prompt), `/esquecer`
-(invalida, nunca apaga), `/custo`, `/hoje` (sem token), `/parar`.
+linhas com a frente. Comandos: `/frente`, `/fundo <pergunta>` (aprofunda), `/por-que` (o que entrou
+no último prompt), `/esquecer` (invalida, nunca apaga), `/custo`, `/hoje` (sem token), `/parar`.
 
 ## Modelo de dados
 
 ```
 ~/.local/share/leme/             (0700, nunca sincronizado)
-  log/AAAA-MM.jsonl              a verdade: mensagem, rota, turno, evento, ação; só acréscimo
+  log/AAAA-MM.jsonl              a verdade: mensagem, rota, turno, passo de trabalhador (fundo),
+                                 evento, ação; só acréscimo
   log/acoes.jsonl                propostas decididas e o resultado
   leme.db                        índice, reconstruível a partir do log
     round(id, ws, at, origin, session, project, src, text)
@@ -202,7 +219,8 @@ linhas com a frente. Comandos: `/frente`, `/por-que` (o que entrou no último pr
   run/                           pasta sem git de onde sobem os cérebros
 
 ~/.config/leme/                  (privado; o que é da organização de quem usa)
-  config.toml                    a conta (CLAUDE_CONFIG_DIR), o modelo, os limiares
+  config.toml                    a conta (CLAUDE_CONFIG_DIR), o modelo, o trabalhador de pesquisa,
+                                 os limiares
   entities.toml                  padrões de entidade: tabelas, módulos, URLs de board, card, chamado, chat
   repos.toml                     repositório → pasta
   links.toml                     ligações entre frentes tiradas do código

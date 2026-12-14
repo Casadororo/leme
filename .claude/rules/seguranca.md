@@ -14,21 +14,27 @@ núcleo, com teste.
 ## O cérebro não age
 
 - O cérebro roda com `--restricted --tools Read,Grep,Glob --strict-mcp-config --mcp-config <leme>
-  --allowedTools mcp__leme` e `ENABLE_CLAUDEAI_MCP_SERVERS=false`: lê a memória e o código, e pede
-  ações ao núcleo. Quem age são trabalhadores estreitos, cada um com só as ferramentas da sua ação.
+  --allowedTools mcp__leme --add-dir <as pastas do repos.toml e a do leme>` e
+  `ENABLE_CLAUDEAI_MCP_SERVERS=false`: lê a memória, o código e os docs dessas pastas, e pede ações
+  ao núcleo. Quem age são trabalhadores estreitos, cada um com só as ferramentas da sua ação. A única
+  saída do cérebro para fora continua sendo a proposta (texto e destino exatos + Enter).
+- **Segredos:** uma regra de permissão do `--settings`, igual no cérebro e nos trabalhadores, nega o
+  Read e o Grep em `.env*`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `*credentials*`,
+  `*secret*`, `.kamal/secrets*` e `tmp/local_secret.txt`. A busca numa pasta inteira também pula
+  esses arquivos (testado com isca). O Glob ainda lista os nomes.
 - **Níveis, decididos no núcleo:**
 
   | Nível | Exemplos | Como roda |
   |:-|:-|:-|
-  | T0 descobrir | memória, conferência, ler código, pesquisar, ler Slack | direto |
+  | T0 descobrir | memória, conferência, ler código e docs, ler Slack, aprofundar (o trabalhador de pesquisa, só dentro de um turno aberto pelo operador) | direto |
   | T1 interno e reversível | subir agente, abrir ou comentar card no próprio board | direto dentro de um pedido do operador, cancelável; cartão + Enter quando a ideia é do leme |
   | T2 visível a outras pessoas | mensagem no Slack, comentário em PR ou card alheio | cartão com o texto e o destino exatos + Enter; editou, pede de novo |
   | T3 difícil de desfazer | merge, deploy, mover, arquivar ou decidir card, apagar | ordem explícita + o nome do alvo digitado |
 
 - **Nada fora de um pedido:** o núcleo recusa ação ou proposta que não nasceu num turno aberto por
   mensagem do operador. Parado, o leme não sugere nada.
-- **Turno contaminado:** se entrou texto de terceiros no turno (Slack, web, card alheio), qualquer
-  saída para fora no mesmo turno pede Enter, mesmo a que rodaria direto.
+- **Turno contaminado:** se entrou texto de terceiros no turno (Slack, a web que o aprofundar leu,
+  card alheio), qualquer saída para fora no mesmo turno pede Enter, mesmo a que rodaria direto.
 - **Pré-condições** de uma proposta são conferidas de novo na hora de executar.
 - **Log de ações** só de acréscimo, com o que foi pedido, aprovado e feito.
 
@@ -38,6 +44,14 @@ núcleo, com teste.
   **enviador** só tem a ferramenta de envio, nenhuma memória e nenhuma leitura; recebe apenas o
   texto e o destino aprovados e confere no destino depois de enviar.
 - O que o leitor traz é texto de terceiros: nunca vira fato confiável.
+
+## Pesquisa (`aprofundar`)
+
+- Um trabalhador só de leitura e sem memória: Read, Grep e Glob nas pastas da pergunta e na do leme,
+  e WebSearch e WebFetch só quando o cérebro pede a web. Nada de escrita, de memória, de Slack ou de
+  MCP (`--strict-mcp-config`). O portão libera só essas ferramentas e só caminho dentro das pastas.
+- Um teto de custo por chamada (`--max-budget-usd`) e um prazo; `/parar` e Ctrl+C o param.
+- Usou a web, o turno fica contaminado.
 
 ## Memória
 

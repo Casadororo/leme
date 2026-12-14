@@ -6,7 +6,7 @@ use crate::config::Config;
 use crate::db::Log;
 use crate::fronts::{self, slug};
 use crate::router::{self, Route, Why};
-use crate::{Res, actions, check, context, db, ingest, redact, slack, time, watch};
+use crate::{Res, actions, check, context, db, ingest, redact, research, slack, time, watch};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -15,6 +15,8 @@ use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
 static STOP: AtomicBool = AtomicBool::new(false);
+/// Um turno está rodando: `/parar` vale como o Ctrl+C, sem esperar a vez na fila.
+static BUSY: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_sigint(_: i32) {
     STOP.store(true, Ordering::SeqCst);
@@ -32,8 +34,14 @@ const WATCH_EVERY: Duration = Duration::from_secs(5 * 60);
 const DIM: &str = "\x1b[2m";
 const RESET: &str = "\x1b[0m";
 
+/// O que o `/fundo` acrescenta à mensagem: a ordem de aprofundar, que vem do operador.
+const FUNDO: &str = "[leme · /fundo: o operador pediu para aprofundar. Chame mcp__leme__aprofundar \
+                     com a pergunta e o contexto antes de responder.]";
+
 const HELP: &str =
     "/frente [nome]   lista as frentes, ou passa a falar com uma (cria o cartão se não existe)
+/fundo <pergunta> manda a pergunta ao trabalhador de pesquisa, com o modelo forte
+/parar           para o turno e o trabalhador que estiver rodando (como o Ctrl+C)
 /mover <frente>  reenvia a última mensagem para outra frente
 /por-que         o que entrou no último prompt
 /custo           quanto custou hoje e nesta conversa
@@ -51,6 +59,8 @@ struct Repl<'a> {
     /// Propostas esperando a decisão; a próxima linha decide a primeira.
     pending: Vec<i64>,
     editing: Option<i64>,
+    /// A próxima mensagem vai com a ordem de aprofundar (`/fundo`).
+    deep: bool,
 }
 
 pub fn run(cfg: &Config) -> Res<()> {
@@ -61,6 +71,10 @@ pub fn run(cfg: &Config) -> Res<()> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         for line in std::io::stdin().lines().map_while(Result::ok) {
+            if BUSY.load(Ordering::SeqCst) && line.trim() == "/parar" {
+                STOP.store(true, Ordering::SeqCst);
+                continue;
+            }
             if tx.send(line).is_err() {
                 break;
             }
@@ -134,6 +148,7 @@ impl<'a> Repl<'a> {
             spent: 0.0,
             pending: Vec::new(),
             editing: None,
+            deep: false,
         }
     }
 
@@ -234,6 +249,14 @@ impl<'a> Repl<'a> {
                     self.last_prompt
                 );
             }
+            "/fundo" if arg.is_empty() => println!("diga a pergunta: /fundo <pergunta>"),
+            "/fundo" => {
+                self.deep = true;
+                let sent = self.send(arg, None);
+                self.deep = false;
+                sent?;
+            }
+            "/parar" => println!("nada rodando"),
             "/custo" => {
                 for l in cost_lines(&turns_today(self.cfg, now)?, self.spent) {
                     println!("{l}");
@@ -253,6 +276,7 @@ impl<'a> Repl<'a> {
     /// grava a rodada. O marcador `[rota: x]` do cérebro reenvia uma vez.
     fn send(&mut self, text: &str, forced: Option<Route>) -> Res<()> {
         let cfg = self.cfg;
+        let deep = std::mem::take(&mut self.deep);
         let fronts = fronts::sync(&self.c, cfg)?;
         let now = time::now_ms();
         let moved = forced.is_some();
@@ -286,16 +310,21 @@ impl<'a> Repl<'a> {
         }
         prompt += &body;
         prompt += "\n\n";
+        if deep {
+            prompt += FUNDO;
+            prompt += "\n\n";
+        }
         prompt += &context::l3(&self.c, cfg, &body, (!fresh).then_some(b.last_turn), now)?;
 
         let before = actions::last_id(&self.c)?;
         actions::open_turn(cfg, &route.ws)?;
         STOP.store(false, Ordering::SeqCst);
+        BUSY.store(true, Ordering::SeqCst);
         let mut seen: Vec<String> = Vec::new();
         let out = b.turn(&prompt, &STOP, |e| match e {
             Event::Tool(name) => {
                 seen.push(name.to_string());
-                print!("\r{DIM}{}{RESET}", fold(&seen, None));
+                print!("\r{DIM}{}{RESET}", fold(&seen, &[], None));
                 let _ = std::io::stdout().flush();
             }
             Event::Text(t) => {
@@ -305,12 +334,19 @@ impl<'a> Repl<'a> {
                 println!("{t}");
             }
         });
-        let contaminated = actions::close_turn(cfg).is_some_and(|t| t["contaminado"] == true);
+        BUSY.store(false, Ordering::SeqCst);
+        STOP.store(false, Ordering::SeqCst); // um /parar no fim do turno não fecha a conversa
+        let turn = actions::close_turn(cfg).unwrap_or_default();
+        let contaminated = turn["contaminado"] == true;
+        let steps = turn["passos"].as_array().cloned().unwrap_or_default();
         let out = out?;
         println!(
             "{DIM}{}{RESET}",
-            fold(&out.tools, Some((out.secs, out.cost)))
+            fold(&out.tools, &steps, Some((out.secs, out.cost)))
         );
+        if deep && !out.tools.iter().any(|t| t.ends_with("__aprofundar")) {
+            println!("⚠ /fundo: o cérebro não chamou o aprofundar");
+        }
         if out.interrupted {
             println!("{DIM}(interrompido){RESET}");
         }
@@ -331,6 +367,7 @@ impl<'a> Repl<'a> {
         brain::save(&self.c, b)?;
         let (session, turn) = (b.session.clone(), b.turns);
         self.spent += out.cost;
+        self.spent += steps.iter().filter_map(|s| s["cost"].as_f64()).sum::<f64>();
         self.last_prompt = prompt;
         self.last = Some(body.clone());
 
@@ -424,11 +461,16 @@ fn comma(x: f64, decimals: usize) -> String {
     format!("{x:.decimals$}").replace('.', ",")
 }
 
-/// Os passos de ferramenta de um turno numa linha: `entity 1 · recall 2 · 8,4 s · US$ 0,031`.
-pub fn fold(tools: &[String], done: Option<(f64, f64)>) -> String {
+/// Os passos de ferramenta de um turno numa linha: `entity 1 · recall 2 · 8,4 s · US$ 0,031`. O
+/// passo de um trabalhador (`steps`) toma o lugar da chamada que o pediu, com o modelo, o tempo e o
+/// custo dele: `recall 1 · aprofundei (opus · 48 s · US$ 0,41) · 55,1 s · US$ 0,032`.
+pub fn fold(tools: &[String], steps: &[Value], done: Option<(f64, f64)>) -> String {
     let mut counts: Vec<(String, usize)> = Vec::new();
     for t in tools {
         let name = t.rsplit("__").next().unwrap_or(t).to_lowercase();
+        if name == "aprofundar" && !steps.is_empty() {
+            continue;
+        }
         match counts.iter_mut().find(|(n, _)| *n == name) {
             Some((_, k)) => *k += 1,
             None => counts.push((name, 1)),
@@ -438,6 +480,7 @@ pub fn fold(tools: &[String], done: Option<(f64, f64)>) -> String {
         .into_iter()
         .map(|(n, k)| format!("{n} {k}"))
         .collect();
+    parts.extend(steps.iter().map(research::label));
     if let Some((secs, cost)) = done {
         parts.push(format!("{} s", comma(secs, 1)));
         parts.push(format!("US$ {}", comma(cost, 3)));
@@ -445,7 +488,8 @@ pub fn fold(tools: &[String], done: Option<(f64, f64)>) -> String {
     parts.join(" · ")
 }
 
-/// Os registros `turn` de hoje, do log do mês (e do anterior, se o dia começou nele).
+/// Os registros `turn` e os passos de trabalhador (`fundo`) de hoje, do log do mês (e do anterior,
+/// se o dia começou nele).
 fn turns_today(cfg: &Config, now: i64) -> Res<Vec<Value>> {
     let start = time::day_start(now, cfg.tz_hours);
     let mut months = vec![
@@ -459,7 +503,10 @@ fn turns_today(cfg: &Config, now: i64) -> Res<Vec<Value>> {
         else {
             continue;
         };
-        for line in s.lines().filter(|l| l.contains("\"t\":\"turn\"")) {
+        for line in s
+            .lines()
+            .filter(|l| l.contains("\"t\":\"turn\"") || l.contains("\"t\":\"fundo\""))
+        {
             if let Ok(v) = serde_json::from_str::<Value>(line)
                 && v["at"].as_i64().is_some_and(|at| at >= start)
             {
@@ -470,15 +517,22 @@ fn turns_today(cfg: &Config, now: i64) -> Res<Vec<Value>> {
     Ok(out)
 }
 
-pub fn cost_lines(turns: &[Value], spent: f64) -> Vec<String> {
-    let total: f64 = turns.iter().filter_map(|t| t["cost"].as_f64()).sum();
+/// O custo de hoje: os turnos e, dentro deles, o que o trabalhador de pesquisa gastou à parte.
+pub fn cost_lines(records: &[Value], spent: f64) -> Vec<String> {
+    let total: f64 = records.iter().filter_map(|t| t["cost"].as_f64()).sum();
+    let (mut deep, mut deep_n, mut turns) = (0.0, 0, 0);
     let mut by: Vec<(String, f64, usize)> = Vec::new();
-    for t in turns {
+    for t in records {
         let ws = t["ws"].as_str().unwrap_or("?").to_string();
         let cost = t["cost"].as_f64().unwrap_or(0.0);
+        let turn = usize::from(t["t"] != "fundo");
+        turns += turn;
+        if turn == 0 {
+            (deep, deep_n) = (deep + cost, deep_n + 1);
+        }
         match by.iter_mut().find(|(w, _, _)| *w == ws) {
-            Some((_, c, n)) => (*c, *n) = (*c + cost, *n + 1),
-            None => by.push((ws, cost, 1)),
+            Some((_, c, n)) => (*c, *n) = (*c + cost, *n + turn),
+            None => by.push((ws, cost, turn)),
         }
     }
     by.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -487,13 +541,20 @@ pub fn cost_lines(turns: &[Value], spent: f64) -> Vec<String> {
         format!(
             "hoje: US$ {} em {}",
             comma(total, 3),
-            plural(turns.len(), "turno")
+            plural(turns, "turno")
         ),
     ];
     out.extend(
         by.into_iter()
             .map(|(ws, c, n)| format!("  {ws}: US$ {} · {}", comma(c, 3), plural(n, "turno"))),
     );
+    if deep_n > 0 {
+        out.push(format!(
+            "  dos quais aprofundar: US$ {} · {}",
+            comma(deep, 3),
+            plural(deep_n, "chamada")
+        ));
+    }
     out
 }
 
@@ -553,21 +614,32 @@ mod tests {
         ]
         .map(String::from);
         assert_eq!(
-            fold(&tools, Some((8.44, 0.0312))),
+            fold(&tools, &[], Some((8.44, 0.0312))),
             "entity 1 · recall 2 · 8,4 s · US$ 0,031"
+        );
+        let deep = [
+            "mcp__leme__recall".to_string(),
+            "mcp__leme__aprofundar".into(),
+        ];
+        let step = json!({"t": "fundo", "model": "opus", "secs": 47.6, "cost": 0.4123});
+        assert_eq!(
+            fold(&deep, std::slice::from_ref(&step), Some((55.1, 0.032))),
+            "recall 1 · aprofundei (opus · 48 s · US$ 0,41) · 55,1 s · US$ 0,032"
         );
         let turns = [
             json!({"ws": "pedidos", "cost": 0.03}),
             json!({"ws": "geral", "cost": 0.01}),
             json!({"ws": "pedidos", "cost": 0.02}),
+            json!({"t": "fundo", "ws": "pedidos", "cost": 0.4}),
         ];
         assert_eq!(
-            cost_lines(&turns, 0.05),
+            cost_lines(&turns, 0.45),
             [
-                "nesta conversa: US$ 0,050",
-                "hoje: US$ 0,060 em 3 turnos",
-                "  pedidos: US$ 0,050 · 2 turnos",
-                "  geral: US$ 0,010 · 1 turno"
+                "nesta conversa: US$ 0,450",
+                "hoje: US$ 0,460 em 3 turnos",
+                "  pedidos: US$ 0,450 · 2 turnos",
+                "  geral: US$ 0,010 · 1 turno",
+                "  dos quais aprofundar: US$ 0,400 · 1 chamada"
             ]
         );
     }
@@ -621,6 +693,18 @@ mod tests {
         assert!(
             today_lines(&r.c, &cfg, time::now_ms()).unwrap()[1].starts_with("  pedidos · 2 turnos")
         );
+        // `/fundo` manda a pergunta com a ordem de aprofundar, só nessa mensagem.
+        r.handle("/fundo por que a tabela_pedidos duplica?")
+            .unwrap();
+        assert!(
+            r.last_prompt.starts_with(&format!(
+                "por que a tabela_pedidos duplica?\n\n{FUNDO}\n\n[leme · agora "
+            )),
+            "{}",
+            r.last_prompt
+        );
+        r.handle("e agora?").unwrap();
+        assert!(!r.last_prompt.contains(FUNDO), "{}", r.last_prompt);
         r.pool.shutdown();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
@@ -729,7 +813,7 @@ mod tests {
                 "Li o fio: perguntaram se era o mesmo erro da semana passada. Propus a".into(),
             ),
             (white, "resposta abaixo; nada sai sem o seu Enter.".into()),
-            (dim, fold(&tools, Some((11.2, 0.042)))),
+            (dim, fold(&tools, &[], Some((11.2, 0.042)))),
             (dim, "⚠ turno contaminado: entrou texto de terceiros".into()),
         ];
         lines.extend(
@@ -745,6 +829,53 @@ mod tests {
         lines.push((accent, "› ".into()));
         std::fs::write(dir.join("cartao.svg"), svg(&lines)).unwrap();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// `LEME_PICTURES=<pasta> cargo test pictures -- --ignored` grava o `/fundo` em SVG: o passo
+    /// do trabalhador dobrado na linha do turno e o custo dele à parte no `/custo`.
+    #[test]
+    #[ignore]
+    fn pictures_fundo() {
+        let dir = std::path::PathBuf::from(std::env::var("LEME_PICTURES").expect("LEME_PICTURES"));
+        let tools = ["mcp__leme__recall", "Read", "mcp__leme__aprofundar"].map(String::from);
+        let step = json!({"t": "fundo", "model": "opus", "secs": 47.6, "cost": 0.412});
+        let (white, dim, accent) = ("#e6e6e6", "#8a8a8a", "#7fb4ff");
+        let mut lines: Vec<(&str, String)> = vec![
+            (
+                accent,
+                "› /fundo por que a importação em lote duplica pedido e o webhook não?".into(),
+            ),
+            (dim, "→ pedidos · continua".into()),
+            (
+                white,
+                "A importação grava antes de conferir a chave: o lote abre uma transação por"
+                    .into(),
+            ),
+            (
+                white,
+                "arquivo e só checa o número do pedido no commit (src/importacao.rs:40-58). O"
+                    .into(),
+            ),
+            (
+                white,
+                "webhook confere a chave antes de gravar desde a acme/loja#12 (src/webhook.rs:22)."
+                    .into(),
+            ),
+            (
+                dim,
+                fold(&tools, std::slice::from_ref(&step), Some((55.1, 0.032))),
+            ),
+            (accent, "› /custo".into()),
+        ];
+        let turns = [
+            json!({"ws": "pedidos", "cost": 0.032}),
+            json!({"ws": "pedidos", "cost": 0.012}),
+            json!({"t": "fundo", "ws": "pedidos", "cost": 0.412}),
+            json!({"ws": "fretes", "cost": 0.034}),
+        ];
+        lines.extend(cost_lines(&turns, 0.456).into_iter().map(|l| (white, l)));
+        lines.push((accent, "› ".into()));
+        std::fs::write(dir.join("fundo.svg"), svg(&lines)).unwrap();
     }
 
     /// `LEME_PICTURES=<pasta> cargo test pictures -- --ignored` grava a tela da REPL em SVG.
@@ -816,7 +947,7 @@ mod tests {
                 white,
                 "lote, que grava antes de conferir a chave (src/importacao.rs:40-58).".into(),
             ),
-            (dim, fold(&tools, Some((8.4, 0.031)))),
+            (dim, fold(&tools, &[], Some((8.4, 0.031)))),
             (accent, "› /custo".into()),
         ];
         let turns = [

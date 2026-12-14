@@ -269,6 +269,7 @@ pub mod tests {
             extractor: Extractor::new(&ents, &[], std::path::Path::new("/h")).unwrap(),
             model: "sonnet".into(),
             effort: "low".into(),
+            deep: Default::default(),
         }
     }
 

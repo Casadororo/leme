@@ -2,12 +2,16 @@
 //! (somente leitura), o leitor do Slack e o pedido de envio, que vira proposta e nunca envia.
 
 use crate::config::Config;
-use crate::{Res, actions, db, recall, slack};
+use crate::{Res, actions, db, recall, research, slack, time};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
-fn tools() -> Value {
+fn tools(cfg: &Config) -> Value {
     let ro = json!({"readOnlyHint": true, "openWorldHint": false});
+    let mut repos = json!({"type": "string"});
+    if !cfg.repos.is_empty() {
+        repos["enum"] = cfg.repos.iter().map(|(k, _)| k.as_str()).collect();
+    }
     json!([
         {
             "name": "recall",
@@ -45,6 +49,16 @@ fn tools() -> Value {
                 "motivo": {"type": "string"}},
                 "required": ["canal", "texto", "motivo"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
+        },
+        {
+            "name": "aprofundar",
+            "description": "Passa a pergunta a um trabalhador com um modelo mais forte e mais tempo, só de leitura e sem memória: ele lê o código e os docs das pastas dos repositórios (e a web, se web for true) e devolve a resposta com as fontes (arquivo:linha, URL). Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
+            "inputSchema": {"type": "object", "properties": {
+                "pergunta": {"type": "string", "description": "a pergunta completa, com o contexto que a memória e a conversa já trouxeram: ele não tem memória"},
+                "repos": {"type": "array", "items": repos, "description": "os repositórios que a pergunta envolve; vazio, todos. A pasta do leme vai sempre."},
+                "web": {"type": "boolean", "default": false, "description": "true só quando a pergunta pede a web (documentação pública, versão, notícia)"}},
+                "required": ["pergunta"]},
+            "annotations": {"readOnlyHint": true, "openWorldHint": true},
         }
     ])
 }
@@ -55,6 +69,28 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let request = args["pedido"].as_str().ok_or("falta pedido")?;
             actions::contaminate(cfg)?;
             return slack::read(cfg, request);
+        }
+        "aprofundar" => {
+            // T0, mas só dentro de um turno aberto pelo operador.
+            let t = actions::require_turn(cfg)?;
+            let question = args["pergunta"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("falta pergunta")?;
+            let repos: Vec<&str> = args["repos"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let (text, mut step) = research::ask(cfg, question, &repos, args["web"] == true)?;
+            if step["web"] == true {
+                actions::contaminate(cfg)?;
+            }
+            step["at"] = time::now_ms().into();
+            step["ws"] = t["ws"].clone();
+            actions::record_step(cfg, &step)?;
+            return Ok(text);
         }
         "propor_envio" => {
             actions::require_turn(cfg)?;
@@ -104,7 +140,7 @@ pub fn handle(cfg: &Config, msg: &Value) -> Option<Value> {
             "serverInfo": {"name": "leme", "version": env!("CARGO_PKG_VERSION")},
         }),
         "ping" => json!({}),
-        "tools/list" => json!({"tools": tools()}),
+        "tools/list" => json!({"tools": tools(cfg)}),
         "tools/call" => {
             let p = &msg["params"];
             match call(cfg, p["name"].as_str().unwrap_or_default(), &p["arguments"]) {
@@ -163,6 +199,7 @@ mod tests {
             extractor: Extractor::new(&toml::Table::new(), &[], Path::new("/h")).unwrap(),
             model: "sonnet".into(),
             effort: "low".into(),
+            deep: Default::default(),
         };
         let init = handle(&cfg, &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "leme");
@@ -180,11 +217,23 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["recall", "entity", "ler_slack", "propor_envio"]);
+        assert_eq!(
+            names,
+            [
+                "recall",
+                "entity",
+                "ler_slack",
+                "propor_envio",
+                "aprofundar"
+            ]
+        );
         // Fora de um turno aberto pelo operador, a proposta é recusada.
         let args = json!({"canal": "C1", "texto": "oi", "motivo": "x"});
         let r = handle(&cfg, &json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"propor_envio","arguments":args}})).unwrap();
         assert_eq!(r["result"]["isError"], true);
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("nada fora de um pedido"), "{text}");
+        let r = handle(&cfg, &json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"aprofundar","arguments":{"pergunta":"x"}}})).unwrap();
         let text = r["result"]["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("nada fora de um pedido"), "{text}");
         // Sem banco, a chamada vira erro da ferramenta, não do protocolo.
