@@ -1,0 +1,174 @@
+# Medidas da fase 0
+
+O que o desenho supunha sobre os cérebros, medido antes de construir o pool. A medição foi feita em
+14/12/2026, no Claude Code 2.1.346, com a conta única (a padrão) na máquina do operador.
+
+## Decisão
+
+- **O modelo padrão continua Sonnet com esforço baixo.** Nas 20 perguntas reais, o Sonnet acertou 16 e o
+  Opus 12, e o Opus custou o dobro. O critério do desenho era trocar só se o Opus ganhasse com folga. O
+  Opus continua escolhível por frente.
+- **O L0 vem do cache, mas cada cérebro novo escreve ~1,6 mil tokens.** O segundo processo na mesma
+  pasta lê as ferramentas e o prompt de sistema (~4,3–4,8 mil tokens). Tudo o que fica depois da
+  primeira mensagem é escrito de novo, incluindo um hook de plugin gerenciado pela organização que
+  nenhuma flag documentada desliga.
+- **A partida a frio custa ~6 mil tokens,** não ~19 mil: 5,9 mil sem MCP e 6,5 mil com o MCP do leme,
+  iguais no Sonnet e no Opus. `--restricted` com três ferramentas encolhe a base do Claude Code.
+- **O processo aguenta 70 min parado; quem expira é o cache, que vale 1 hora.** Aos 55 min, o turno
+  seguinte leu a conversa inteira do cache (6.330 tokens) e escreveu 19; aos 70 min, escreveu tudo de
+  novo (6.349) e leu 0. Aposentar o cérebro aos 55 min não economiza cache: só libera a vaga.
+
+## Método
+
+Um script descartável, que não está no repositório porque embute as perguntas, sobe `claude -p` com
+exatamente as flags de `docs/desenho.md`:
+
+```sh
+claude -p --input-format stream-json --output-format stream-json --verbose \
+  --restricted --tools Read,Grep,Glob --strict-mcp-config --mcp-config <cfg> \
+  --allowedTools mcp__leme --permission-prompts none --model <sonnet|opus> --effort low \
+  --session-id <uuid>
+# env: CLAUDE_CONFIG_DIR sem valor (a conta padrão), ENABLE_CLAUDEAI_MCP_SERVERS=false,
+#      CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1, DISABLE_AUTOUPDATER=1
+```
+
+- Todas as flags estão no `claude --help`. A única que o desenho não cita é `--verbose`; entrou para o
+  stream trazer o `usage` de cada pedido à API.
+- O uso de cada pedido vem do `message.usage` das mensagens `assistant` do stream. O custo vem do
+  `total_cost_usd` do `result`: é o equivalente de API, e na assinatura vira consumo do limite.
+- Nos itens 1 a 3, o `<cfg>` era um MCP vazio (`{"mcpServers":{}}`), porque o `leme mcp` ainda não
+  existia; a rodada corrigida do item 3 usou um servidor de nome único por processo. No item 4 ele já era o `leme mcp` da fase 1, sobre a memória real (12,8 mil rodadas).
+- As pastas eram separadas: `run/` para os itens 1, 2 e 4, e `run-55/`, `run-70/` (e `run-55b/`,
+  `run-70b/` na rodada corrigida) para o item 3, para nenhum outro processo reaquecer o prefixo do
+  teste de espera.
+- No máximo 3 processos ao mesmo tempo. Foram 57 chamadas: 4 nos itens 1 e 2, 13 no item 3 (dois
+  processos com dois turnos, o controle com três e a rodada corrigida, dois com três) e 40 no item 4.
+  O orçamento estimado antes era de até 60 chamadas, ~1,5 M tokens, quase tudo leitura de cache.
+
+## 1. O segundo processo lê o L0 do cache?
+
+Dois processos na mesma pasta, um depois do outro, cada um com uma mensagem curta e diferente:
+
+| processo | modelo | 1º pedido: escrita no cache | leitura do cache | total | custo |
+|:-|:-|-:|-:|-:|-:|
+| A (primeiro) | Sonnet | 1.303 | 4.561 | 5.866 | US$ 0,0057 |
+| B (depois, mesma pasta) | Sonnet | 1.569 | 4.298 | 5.869 | US$ 0,0068 |
+| A (primeiro) | Opus | 2.624 | 3.312 | 5.938 | US$ 0,0217 |
+| B (depois, mesma pasta) | Opus | 1.565 | 4.374 | 5.941 | US$ 0,0135 |
+
+**Sim, para o L0.** As ferramentas e o prompt de sistema vêm do cache. Uma parte do prompt de sistema
+(~3,3 mil tokens) tem cache de escopo global, compartilhado entre pastas e processos. Por isso até o
+«primeiro» lê do cache, e uma pasta que nunca rodou nada (`run-55/`, `run-70/`) leu 3.312 e escreveu
+2.554.
+
+**O que não vem do cache** é tudo o que fica depois da primeira mensagem do usuário, e essa mensagem
+muda a cada processo (no leme, é o L1 da frente). O Claude Code põe ali dois textos:
+
+- um lembrete de sistema com o e-mail da conta;
+- o contexto de um hook `SessionStart` de um **plugin gerenciado pela organização** (~1,3 mil tokens).
+  Ele roda mesmo com `--restricted` e `--strict-mcp-config`, e pelo `--help` nem `--bare` nem
+  `--safe-mode` desligam hooks de plugin gerenciado.
+
+Cada cérebro novo paga, então, ~1,6 mil tokens de escrita no cache. No item 4, o primeiro pedido de cada
+pergunta (todas com o L0 quente) escreveu em mediana 1.711 tokens e leu 4.742 no Sonnet; no Opus, 1.707
+e 4.818. Para a fase 2, isso também quer dizer que um texto da organização entra no contexto do cérebro
+sem o leme pedir.
+
+## 2. Quanto custa a partida a frio
+
+| | Sonnet | Opus |
+|:-|-:|-:|
+| 1º pedido, MCP vazio | 5.866 tokens | 5.938 tokens |
+| 1º pedido, com o `leme mcp` (2 ferramentas) | 6.455 tokens | 6.527 tokens |
+| custo do 1º turno frio, MCP vazio | US$ 0,0057 | US$ 0,0217 |
+
+- O L0 tem o mesmo tamanho nos dois modelos e ficou bem abaixo dos ~19 mil do desenho: `--restricted`
+  com `Read,Grep,Glob` tira quase toda a base do Claude Code. A persona (≤ 1,5 mil) ainda não entrou.
+- Trocar a lista de ferramentas (pôr ou tirar um servidor MCP) invalida o prefixo inteiro, inclusive a
+  parte global: com o `leme mcp`, a primeira pergunta escreveu tudo (6.453 tokens, nenhuma leitura).
+  É o «cache quebrou» que o medidor da fase 2 deve acusar.
+
+## 3. Um stream-json aberto aguenta 70 min parado?
+
+**O processo aguenta.** Um `claude -p` com o stdin aberto e parado respondeu ao turno seguinte depois de
+55 e de 70 min, em 1,3 s e 1,5 s, sem reconectar.
+
+**O cache: a primeira rodada não media isso.** Com dois turnos (o 1º, a espera, o 2º), o 2º turno leu
+4.561 tokens e escreveu 1.322 depois de 55 min, e exatamente o mesmo depois de 70 min. O controle,
+três turnos com 10 s de intervalo, explicou por quê:
+
+| turno (10 s de intervalo) | escrita no cache | leitura do cache |
+|:-|-:|-:|
+| 1º | 1.307 | 4.561 |
+| 2º | 1.324 | 4.561 |
+| 3º | 19 | 5.885 |
+
+- **O 2º turno de todo processo reescreve a primeira troca** (~1,3 mil tokens), espere 10 s ou 70 min.
+  Do 3º turno em diante, o cache é incremental: só se escreve o que é novo. Para a fase 2, isso quer
+  dizer que um cérebro novo paga duas vezes a escrita da primeira troca (o L1) antes de o cache
+  engrenar.
+- O L0 que o 2º turno leu depois de 70 min não prova nada sobre a validade do cache. O prefixo sem MCP
+  é o mesmo em todas as pastas, e o turno de 55 min o tinha reaquecido 15 min antes.
+
+**A rodada corrigida:** três turnos (0 s, 10 s e, depois da espera, o 3º, que é o primeiro a ler a
+conversa inteira do cache), com um servidor MCP de nome único em cada processo, para o prefixo ser
+exclusivo do teste e nenhum outro processo o reaquecer.
+
+| processo | 1º turno: escrita · leitura | 2º turno (10 s depois) | espera | 3º turno: escrita · leitura |
+|:-|-:|-:|-:|-:|
+| 55 min | 6.313 · 0 | 1.323 · 5.007 | 55 min | **19 · 6.330** |
+| 70 min | 6.313 · 0 | 1.323 · 5.007 | 70 min | **6.349 · 0** |
+
+- **O cache vale 1 hora.** As escritas vêm marcadas `ephemeral_1h`. Aos 55 min, o 3º turno leu o
+  prefixo inteiro e escreveu só a mensagem nova; aos 70 min, o prefixo tinha expirado e foi escrito de
+  novo: o 3º turno custou US$ 0,0255, contra US$ 0,0008 aos 55 min (a conversa curta do teste;
+  numa frente de verdade, a diferença cresce com o tamanho da conversa).
+- **Os dois processos ficaram vivos** e responderam sem reconectar.
+- **Para o pool:** passada a hora, o próximo turno reescreve a conversa inteira, com o processo vivo ou
+  retomado por `--resume`. Aposentar aos 55 min não economiza cache: libera a vaga e a memória. Que o
+  `--resume` dentro da hora lê o mesmo cache não foi medido; é a hipótese que o pool da fase 2 usa.
+
+## 4. Sonnet contra Opus
+
+**As perguntas:** 20 perguntas reais tiradas do histórico do operador, com a resposta conhecida. São
+5 de PR («qual PR corrigiu…»), 5 de decisão («o que decidimos sobre…»), 2 de tabela, 2 de conversa
+de chat, 1 de branch, 1 de card, 1 de arquivo e 3 de causa ou de onde algo foi parar. Elas vão de
+junho a dezembro, e 8 só existem nos prompts antigos, cujas sessões já foram apagadas. Ficam em
+`~/.local/share/leme/eval/`, fora do repositório.
+
+**Como rodou:** cada pergunta num processo próprio, na mesma pasta e com as flags acima. A memória era o
+`leme mcp`. O prompt, igual para os dois, foi:
+
+> Pergunta do operador: «…». Responda em português, em até 3 frases, com o identificador exato (PR,
+> tabela, branch, caminho, card ou comando) quando houver, e diga de onde tirou. Procure na memória do
+> leme antes de responder.
+
+**Como corrigi:** primeiro de forma automática, contando acerto quando a resposta traz o texto esperado
+(`pull/720`, um nome de tabela). Depois revisei à mão as que falharam: conta como acerto a resposta que
+traz o fato conhecido com outra grafia (`#720` em vez de `pull/720`, a regra descrita em vez do nome
+da constante). Resposta parcial conta como erro.
+
+| | Sonnet | Opus |
+|:-|-:|-:|
+| acertos, automático | 9/20 | 8/20 |
+| **acertos, revisados** | **16/20** | **12/20** |
+| custo por pergunta (média) | US$ 0,029 | US$ 0,057 |
+| custo das 20 | US$ 0,58 | US$ 1,14 |
+| turnos (mediana) | 3 | 3 |
+| chamadas à memória (média) | 2,05 | 2,35 |
+| tempo até a resposta (mediana · p90) | 9,5 s · 15,2 s | 11,5 s · 14,9 s |
+| primeiro token (mediana) | 1,9 s | 2,0 s |
+| tokens: leitura de cache · escrita · saída | 388 mil · 108 mil · 11 mil | 463 mil · 101 mil · 12 mil |
+
+- **Cruzado:** 12 os dois acertaram, 4 só o Sonnet, nenhuma só o Opus, e 4 nenhum dos dois.
+- **Onde o Opus perdeu:** em duas, respondeu a partir de um trecho vizinho e errou a decisão; em duas, achou metade da resposta (a PR certa, mas não os nomes antigos; o bot, mas não o
+  «em nome de quem»).
+- **Onde os dois erraram:** em três, a memória não trouxe o trecho com a resposta, e os dois disseram
+  que não acharam ou levantaram uma hipótese marcada como tal. Na outra, os dois deram a correção que
+  a sessão escolheu depois, e não a que a pergunta tinha como conhecida.
+- **Achado para a memória:** os dois modelos reclamaram várias vezes de trecho cortado. O `recall`
+  devolve uma janela de ~200 caracteres, e a resposta às vezes estava logo depois. Uma ferramenta que
+  lê a rodada inteira pela citação é o próximo passo natural do MCP.
+
+Com 20 perguntas, 4 de diferença é sinal, não prova. Somado ao custo dobrado e a nenhuma vitória isolada
+do Opus, basta para a decisão.

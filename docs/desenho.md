@@ -101,14 +101,17 @@ em produção; quando o repositório tem tags, o núcleo diz qual tag contém o 
 
 | Parte | O que é | Tamanho |
 |:-|:-|:-|
-| L0 | base do Claude Code + persona + esquemas do MCP do leme; igual em todos os cérebros, em cache | ~19 mil tokens |
+| L0 | base do Claude Code + persona + esquemas do MCP do leme; igual em todos os cérebros, em cache | ~6,5 mil tokens sem a persona (medido) |
 | L1 | linha de índice das frentes + cartão da frente + últimos 6 turnos; a primeira mensagem do processo | ≤ 4,3 mil |
 | L2 | os turnos, só acréscimo; gira aos 80–100 mil | – |
 | L3 | no fim: hora com minuto (nunca segundo), eventos desde o último turno, até 3 fatos com selo | ≤ 800 |
 
 Todos os cérebros sobem da mesma pasta sem git (`~/.local/share/leme/run/`), com as mesmas flags e
 `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1`, para o segundo processo ler o L0 do cache em vez de
-pagar a escrita.
+pagar a escrita. O que vem depois da primeira mensagem não se divide: o Claude Code põe ali um
+lembrete com o e-mail da conta e o contexto dos hooks de plugin gerenciado pela organização, que
+nenhuma flag documentada desliga. Cada cérebro novo escreve ~1,6 mil tokens além do L1
+(`docs/medidas.md`).
 
 ## Pool de cérebros
 
@@ -117,15 +120,19 @@ claude -p --input-format stream-json --output-format stream-json \
   --restricted --tools Read,Grep,Glob --strict-mcp-config --mcp-config <leme> \
   --allowedTools mcp__leme --permission-prompts none --model sonnet --effort low \
   --session-id <uuid>
-env: CLAUDE_CONFIG_DIR=<config.toml> ENABLE_CLAUDEAI_MCP_SERVERS=false
+env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CLAUDEAI_MCP_SERVERS=false
      CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1 DISABLE_AUTOUPDATER=1
 ```
 
-- No máximo 5 processos quentes (LRU). Perto de 55 min parado, com o cache ainda quente, o cartão é
-  salvo e o processo morre. A sessão fica persistida (`--session-id`), então uma queda retoma pelo
-  preço do cache dentro da hora.
+- No máximo 5 processos quentes (LRU). Perto de 55 min parado, o processo morre e a sessão fica
+  persistida (`--session-id`); voltar dentro da hora retoma por `--resume`. Medido na fase 0: o
+  processo aguenta mais de 70 min parado, e quem expira é o cache, de 1 h (aos 55 min o turno seguinte
+  leu 6,3 mil tokens e escreveu 19; aos 70 min, escreveu 6,3 mil e leu 0). Aposentar aos 55 min libera
+  a vaga, não economiza cache: passada a hora, o próximo turno reescreve a conversa inteira de
+  qualquer jeito.
 - Ctrl+C cancela o turno pelo interrupt documentado, sem matar o processo.
-- Modelo padrão Sonnet com esforço baixo; Opus escolhível por frente. A fase 0 compara os dois.
+- Modelo padrão Sonnet com esforço baixo; Opus escolhível por frente. Na fase 0, o Sonnet acertou 16
+  de 20 perguntas reais e o Opus 12, pelo dobro do custo.
 - Medidor de cache: um salto em `cache_creation` acende o alerta «cache quebrou» (flags, MCP ou
   versão mudaram).
 
@@ -205,7 +212,8 @@ linhas com a frente. Comandos: `/frente`, `/por-que` (o que entrou no último pr
 
 ## Custo esperado
 
-~US$ 0,015 por mensagem com a frente quente no Sonnet (US$ 0,03 no Opus), ~US$ 0,034 numa frente
-fria com o L0 quente, ~US$ 1,5 a 2,5 por dia em equivalente de API. Na assinatura, é consumo do
+~US$ 0,015 por mensagem com a frente quente no Sonnet (US$ 0,03 no Opus), ~US$ 0,03 numa frente
+fria com o L0 quente (medido na fase 0: US$ 0,029 no Sonnet e US$ 0,057 no Opus, com duas consultas
+à memória), ~US$ 1,5 a 2,5 por dia em equivalente de API. Na assinatura, é consumo do
 limite. Primeiro token em ~2 s com a frente quente. Um contexto único sem fim sairia por ~US$ 10 por
 dia e deixaria a compactação decidir o que se esquece.
