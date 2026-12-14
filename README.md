@@ -207,3 +207,30 @@ leme serve --demo /tmp/leme-demo        # o mesmo, com dados e um claude sintét
   sempre o mesmo pelo caminho de verdade (a rota, o MCP do leme, o turno contaminado, o cartão e o
   enviador com o portão). Um merge chega como evento logo depois de abrir. É com ele que rodam os
   testes do app e os prints.
+
+## O app desktop (fase 3)
+
+Electron com a interface em React + TypeScript + Vite, e o núcleo como processo filho (`leme serve`).
+Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo roda sem janela.
+
+![O app com o núcleo do demo: a pergunta, a rota antes da resposta, os passos do turno abertos, a linha de um merge, o pedido de resposta no fio, o aviso de turno contaminado e o cartão de envio com Enviar, Recusar e Editar](docs/app.png)
+
+- O mesmo chat da TUI: a rota antes da resposta, os passos de cada turno dobrados numa linha que abre
+  com um clique, os cartões de proposta com os botões (e as teclas da TUI: Enter na caixa vazia
+  envia, `x` recusa, `e` edita) e os eventos como linhas com a frente.
+- Enter envia, Shift+Enter quebra a linha, Esc para o turno em andamento.
+
+```sh
+npm --prefix app ci --ignore-scripts        # o Electron baixa o binário dele na primeira execução
+npm --prefix app run dev                    # compila o núcleo, sobe o Vite e o Electron headless (CDP na 9222)
+LEME_DEMO=/tmp/leme-demo npm --prefix app run dev   # o mesmo, com o núcleo do demo
+npm --prefix app run typecheck
+env -u DISPLAY -u WAYLAND_DISPLAY npm --prefix app run test:e2e
+npm --prefix app run dev:window             # a janela de verdade, só quando você quiser vê-la
+```
+
+- O processo principal sobe o núcleo com uma porta livre e um token aleatório e entrega os dois à
+  interface pelo preload; a interface fala com ele por WebSocket em `127.0.0.1`.
+- Em desenvolvimento, o núcleo vem de `target/debug/leme`: um `cargo build` novo o reinicia na mesma
+  porta (medido: ~0,6 s até a interface religar), e o Vite troca a interface na hora.
+- Com o `npm run dev` no ar, o MCP `leme-app` do `.mcp.json` enxerga a janela pela 9222.
