@@ -152,6 +152,8 @@ impl Fact {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Event {
     pub id: i64,
+    /// A frente, quando o evento nasce numa (um agente que o leme subiu).
+    pub ws: Option<String>,
     pub at: i64,
     pub kind: String,
     pub ref_: String,
@@ -160,16 +162,20 @@ pub struct Event {
 
 impl Event {
     pub fn to_log(&self) -> String {
-        json!({
+        let mut v = json!({
             "t": "event", "id": self.id, "at": self.at, "kind": self.kind, "ref": self.ref_,
             "payload": self.payload,
-        })
-        .to_string()
+        });
+        if let Some(ws) = &self.ws {
+            v["ws"] = ws.as_str().into();
+        }
+        v.to_string()
     }
 
     fn from_log(v: &Value) -> Option<Event> {
         Some(Event {
             id: v["id"].as_i64()?,
+            ws: v["ws"].as_str().map(String::from),
             at: v["at"].as_i64()?,
             kind: v["kind"].as_str()?.into(),
             ref_: v["ref"].as_str()?.into(),
@@ -269,9 +275,16 @@ pub fn insert_fact(c: &Connection, f: &Fact, entities: &[String], x: &Extractor)
 pub fn insert_event(c: &Connection, e: &Event) -> Res<bool> {
     let added = c
         .prepare_cached(
-            "INSERT OR IGNORE INTO event(id, at, kind, ref, payload) VALUES(?1,?2,?3,?4,?5)",
+            "INSERT OR IGNORE INTO event(id, ws, at, kind, ref, payload) VALUES(?1,?2,?3,?4,?5,?6)",
         )?
-        .execute(params![e.id, e.at, e.kind, e.ref_, e.payload.to_string()])?;
+        .execute(params![
+            e.id,
+            e.ws,
+            e.at,
+            e.kind,
+            e.ref_,
+            e.payload.to_string()
+        ])?;
     Ok(added > 0)
 }
 

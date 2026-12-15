@@ -10,11 +10,14 @@
 use crate::Res;
 use crate::config::Config;
 use crate::tasks::{STATES, Task};
-use crate::{brain, fronts, ingest, redact, time};
-use serde_json::Value;
+use crate::{brain, db, fronts, ingest, redact, time};
+use rusqlite::{Connection, OptionalExtension};
+use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -50,6 +53,9 @@ pub struct Agent {
     pub since: String,
     /// A última mensagem do Claude na sessão, redigida.
     pub last: Option<String>,
+    /// O leme subiu este agente (`launch`), nesta frente.
+    pub leme: bool,
+    pub ws: Option<String>,
 }
 
 /// O estado do desenho a partir do `state` e do `status` do CLI. Pedir o operador (`blocked`, ou um
@@ -93,9 +99,9 @@ pub fn task(a: &Agent) -> Task {
     };
     Task {
         id: format!("sessao:{}", a.session),
-        kind: "sessão".into(),
+        kind: if a.leme { "agente" } else { "sessão" }.into(),
         title: a.name.clone(),
-        ws: None,
+        ws: a.ws.clone(),
         state: a.state.clone(),
         place: a.place.clone(),
         started_at: a.started_at,
@@ -154,10 +160,12 @@ pub fn list(cfg: &Config, last: &mut Last) -> Res<Vec<Agent>> {
     }
     let raw: Vec<Value> = serde_json::from_slice(&out.stdout)
         .map_err(|e| format!("o claude agents --json mudou de formato: {e}"))?;
-    Ok(parse(cfg, &raw, time::now_ms(), last))
+    Ok(parse(cfg, &raw, time::now_ms(), last, &launched(cfg)))
 }
 
-fn parse(cfg: &Config, raw: &[Value], now: i64, last: &mut Last) -> Vec<Agent> {
+type Launched = HashMap<String, (Option<String>, String)>;
+
+fn parse(cfg: &Config, raw: &[Value], now: i64, last: &mut Last, ours: &Launched) -> Vec<Agent> {
     let run = cfg.data_dir.join("run");
     let mut out: Vec<Agent> = raw
         .iter()
@@ -180,10 +188,14 @@ fn parse(cfg: &Config, raw: &[Value], now: i64, last: &mut Last) -> Vec<Agent> {
                 (a, b, _) => a.or(b).unwrap_or("?").to_string(),
             };
             let started_at = v["startedAt"].as_i64().unwrap_or(0);
+            let id = s("id")
+                .map(String::from)
+                .unwrap_or_else(|| session.chars().take(8).collect());
+            let ours = ours.get(&id);
             Some(Agent {
-                id: s("id")
-                    .map(String::from)
-                    .unwrap_or_else(|| session.chars().take(8).collect()),
+                leme: ours.is_some(),
+                ws: ours.and_then(|(ws, _)| ws.clone()),
+                id,
                 session: session.into(),
                 name: s("name").unwrap_or("(sem nome)").into(),
                 cwd: cwd.into(),
@@ -268,6 +280,247 @@ fn last_reply(path: &Path, len: u64) -> Option<String> {
         Some((i, _)) => format!("{}…", &text[..i]),
         None => text,
     })
+}
+
+/// Os itens das diretrizes que vão no briefing de todo agente (`diretrizes/`, rotina «Delegar a um
+/// agente em background»): o que vale para quem trabalha sozinho numa pasta compartilhada.
+const RULES: [u32; 7] = [40, 41, 31, 33, 35, 12, 11];
+const DIRETRIZES: &str = include_str!("../diretrizes/diretrizes.md");
+/// O nome no painel: o operador vê que foi o leme quem subiu.
+const PREFIX: &str = "leme · ";
+
+/// O pedido de subir um agente, conferido: o repositório do `repos.toml` e a pasta dele, o nome, o
+/// briefing (`texto`, que o operador pode editar no cartão), o modelo e a frente.
+pub fn launch_args(cfg: &Config, args: &Value, ws: &str) -> Res<Value> {
+    let s = |k: &str| args[k].as_str().map(str::trim).filter(|v| !v.is_empty());
+    let repo = s("repo").ok_or("falta repo")?;
+    let Some((full, dir)) = cfg
+        .repos
+        .iter()
+        .find(|(k, _)| k == repo || k.rsplit('/').next() == Some(repo))
+    else {
+        let known: Vec<&str> = cfg.repos.iter().map(|(k, _)| k.as_str()).collect();
+        return Err(format!(
+            "não conheço «{repo}»; os repositórios são: {}",
+            known.join(", ")
+        )
+        .into());
+    };
+    if !dir.is_dir() {
+        return Err(format!("a pasta de {full} não existe: {}", dir.display()).into());
+    }
+    let name = s("nome").ok_or("falta nome")?;
+    let text = s("briefing").or(s("texto")).ok_or("falta briefing")?;
+    Ok(json!({
+        "repo": full, "pasta": dir, "nome": name.chars().take(60).collect::<String>(),
+        "texto": text, "modelo": s("modelo").unwrap_or(&cfg.agent_model), "frente": ws,
+    }))
+}
+
+/// O briefing em arquivo (D42): o pedido, o contexto da frente e como trabalhar.
+pub fn briefing(c: &Connection, args: &Value) -> Res<String> {
+    let s = |k: &str| args[k].as_str().unwrap_or_default();
+    let ws = s("frente");
+    let card: String = c
+        .query_row(
+            "SELECT coalesce(card_md, '') FROM ws WHERE id = ?1",
+            [ws],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_default();
+    let facts: Vec<String> = c
+        .prepare(
+            "SELECT text, origin FROM fact WHERE ws = ?1 AND invalidated_by IS NULL
+             AND (valid_to IS NULL OR valid_to > ?2) ORDER BY recorded_at DESC LIMIT 5",
+        )?
+        .query_map(rusqlite::params![ws, time::now_ms()], |r| {
+            Ok(format!(
+                "- {} ({})",
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut out = format!(
+        "# Briefing do leme: {}\n\nVocê é um agente do Claude Code que o leme subiu a pedido do \
+         operador, em {} (o repositório {}). Siga o CLAUDE.md desta pasta e as regras dela, inclusive \
+         o fluxo de worktree. Leia este briefing inteiro antes de começar.\n\n## O pedido\n\n{}\n",
+        s("nome"),
+        s("pasta"),
+        s("repo"),
+        s("texto")
+    );
+    if !ws.is_empty() && (!card.trim().is_empty() || !facts.is_empty()) {
+        out += &format!("\n## O contexto da frente «{ws}»\n\n");
+        let card = card.trim();
+        out += &card[..card.floor_char_boundary(4000)];
+        out += "\n";
+        if !facts.is_empty() {
+            out += &format!("\nFatos válidos da frente:\n\n{}\n", facts.join("\n"));
+        }
+    }
+    out += "\n## Como trabalhar\n\nDas diretrizes do leme, rotina «Delegar a um agente em background»:\n\n";
+    out += &rules();
+    out += "\nO que fica visível a outras pessoas ou é difícil de desfazer (merge, deploy, mensagem, \
+            comentário, mover ou arquivar card, apagar) só com a ordem explícita no pedido acima. Ao \
+            terminar, escreva o resultado concreto (o PR, o commit, a saída do teste) e o que ficou \
+            pendente: o leme lê o fim desta conversa.\n";
+    Ok(redact::redact(&out).into_owned())
+}
+
+/// Os itens `RULES` das diretrizes: o título e a primeira linha de cada um.
+fn rules() -> String {
+    RULES
+        .iter()
+        .filter_map(|n| {
+            let head = format!("**D{n} ");
+            let mut lines = DIRETRIZES.lines().skip_while(|l| !l.starts_with(&head));
+            let title = lines.next()?.trim_start_matches("**").split("**").next()?;
+            let body = lines.next().unwrap_or_default();
+            Some(format!("- **{title}.** {body}\n"))
+        })
+        .collect()
+}
+
+/// O `claude --bg` de um agente: a pasta do repositório, o nome, o modelo, o esforço (se o
+/// `config.toml` diz) e o prompt curto que manda ler o briefing. Só essas flags: o modo de permissão
+/// fica o padrão da conta, nunca `--dangerously-skip-permissions`, `--permission-mode` ou
+/// `--allow-dangerously-skip-permissions`. O ambiente do Claude Code em que o leme roda (o cérebro, ou
+/// um terminal dentro de uma sessão) não passa: o agente sobe como uma sessão comum da conta.
+pub fn bg(cfg: &Config, dir: &Path, name: &str, model: &str, prompt: &str) -> Command {
+    let mut cmd = brain::claude(cfg);
+    for (k, _) in std::env::vars_os() {
+        let k = k.to_string_lossy();
+        if k.starts_with("CLAUDE") && k != "CLAUDE_CONFIG_DIR" {
+            cmd.env_remove(&*k);
+        }
+    }
+    cmd.env_remove("ENABLE_CLAUDEAI_MCP_SERVERS")
+        .env_remove("DISABLE_AUTOUPDATER");
+    cmd.current_dir(dir)
+        .args(["--bg", "--name", name, "--model", model]);
+    if !cfg.agent_effort.is_empty() {
+        cmd.args(["--effort", &cfg.agent_effort]);
+    }
+    cmd.arg(prompt)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd
+}
+
+/// Sobe o agente de um pedido conferido (`launch_args`): grava o briefing em
+/// `agentes/<quando>-<nome>.md` (0600), roda o `claude --bg` e grava o evento `agente` na frente.
+/// Devolve a linha do resultado, com o id que `claude stop` e `claude rm` aceitam.
+pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
+    let s = |k: &str| args[k].as_str().unwrap_or_default();
+    let c = db::open(&cfg.db_path())?;
+    let folder = cfg.data_dir.join("agentes");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&folder)?;
+    let now = time::now_ms();
+    let file = folder.join(format!("{now}-{}.md", fronts::slug(s("nome"))));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file)?;
+    f.write_all(briefing(&c, args)?.as_bytes())?;
+    let prompt = format!(
+        "Leia inteiro o briefing em {} e siga-o: ele traz o pedido, o contexto e como trabalhar.",
+        file.display()
+    );
+    let name = format!("{PREFIX}{}", s("nome"));
+    let out = bg(cfg, Path::new(s("pasta")), &name, s("modelo"), &prompt)
+        .output()
+        .map_err(|e| format!("não rodei o claude: {e}"))?;
+    let said = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&file);
+        return Err(refused(s("pasta"), said.trim()).into());
+    }
+    let id = said
+        .split(|c: char| !c.is_ascii_hexdigit())
+        .find(|w| w.len() == 8)
+        .unwrap_or("?")
+        .to_string();
+    let line = format!(
+        "subiu o agente «{}» em {} ({}, {})",
+        s("nome"),
+        s("repo"),
+        s("modelo"),
+        id
+    );
+    let event = db::Event {
+        id: 0,
+        ws: Some(s("frente"))
+            .filter(|w| !w.is_empty())
+            .map(String::from),
+        at: now,
+        kind: "agente".into(),
+        ref_: id.clone(),
+        payload: json!({"linha": line, "nome": s("nome"), "repo": s("repo"), "pasta": s("pasta"),
+            "modelo": s("modelo"), "briefing": file}),
+    };
+    record(cfg, &c, event)?;
+    Ok(format!("{line}; para parar: claude stop {id}"))
+}
+
+/// O que dizer ao operador quando o `claude --bg` recusa. A recusa comum é a da pasta que o Claude
+/// Code ainda não marcou como confiável: ele julga pela raiz do repositório, então um clone ou um
+/// worktree onde nunca se abriu o `claude` é recusado mesmo dentro de uma pasta confiável. O agente
+/// não sobe de outra pasta: ele precisa subir na do repositório para seguir o CLAUDE.md de lá.
+fn refused(dir: &str, said: &str) -> String {
+    if said.contains("Workspace not trusted") {
+        format!(
+            "o Claude Code ainda não confia em {dir}, e o agente não subiu. Abra `claude` nessa pasta \
+             uma vez, aceite a pergunta de confiança e peça de novo. (CLI: {said})"
+        )
+    } else {
+        format!("o Claude Code não subiu o agente: {said}")
+    }
+}
+
+/// Grava um evento no log (a verdade) e no banco.
+fn record(cfg: &Config, c: &Connection, mut e: db::Event) -> Res<()> {
+    let tx = c.unchecked_transaction()?;
+    e.id = db::next_id(&tx, "event")?;
+    let mut log = db::Log::new(cfg.data_dir.join("log"));
+    log.append(e.at, &e.to_log())?;
+    log.sync()?;
+    db::insert_event(&tx, &e)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Os agentes que o leme subiu, pelo id curto: a frente e o nome.
+fn launched(cfg: &Config) -> Launched {
+    let read = || -> Res<Launched> {
+        let c = db::open_ro(&cfg.db_path())?;
+        let rows = c
+            .prepare("SELECT ref, ws, payload FROM event WHERE kind = 'agente'")?
+            .query_map([], |r| {
+                let payload: Value =
+                    serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default();
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (
+                        r.get::<_, Option<String>>(1)?,
+                        payload["nome"].as_str().unwrap_or_default().to_string(),
+                    ),
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    };
+    read().unwrap_or_default()
 }
 
 /// Enquanto `quit` não liga, relê as sessões e chama `send` com a lista (ou o erro) quando muda.
@@ -370,7 +623,11 @@ mod tests {
              "sessionId": "c3d4e5f6-0000", "status": "waiting", "waitingFor": "permission prompt"},
         ]);
         let mut last = Last::default();
-        let list = parse(&cfg, raw.as_array().unwrap(), now, &mut last);
+        let ours = HashMap::from([(
+            "bbbb2222".to_string(),
+            (Some("pedidos".to_string()), "dedup".to_string()),
+        )]);
+        let list = parse(&cfg, raw.as_array().unwrap(), now, &mut last, &ours);
         assert_eq!(
             list.iter()
                 .map(|a| (
@@ -387,6 +644,13 @@ mod tests {
             ]
         );
         assert_eq!(head(&list), "1 rodando · 1 atenção");
+        // O que o leme subiu vira tarefa «agente», na frente em que nasceu.
+        let t = task(&list[1]);
+        assert_eq!(
+            (t.kind.as_str(), t.ws.as_deref()),
+            ("agente", Some("pedidos"))
+        );
+        assert_eq!(task(&list[2]).kind, "sessão");
         assert_eq!(head(&list[2..]), "nada rodando");
         assert_eq!(list[1].since, "há 1 min");
         assert_eq!(
@@ -400,6 +664,170 @@ mod tests {
         assert_eq!(long.chars().count(), LAST_CHARS + 1);
         assert!(long.ends_with('…'));
         assert_eq!(list[0].last, None);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A montagem do `claude --bg`: a pasta do repositório, o nome, o modelo e o prompt, e nenhuma
+    /// flag de permissão; o ambiente do cérebro não passa.
+    #[test]
+    fn the_bg_command_has_only_the_safe_flags() {
+        let mut cfg = config("bg-montagem");
+        cfg.agent_effort = "high".into();
+        let cmd = bg(
+            &cfg,
+            Path::new("/src/loja"),
+            "leme · dedup",
+            "opus",
+            "Leia o briefing",
+        );
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
+        assert_eq!(
+            args,
+            [
+                "--bg",
+                "--name",
+                "leme · dedup",
+                "--model",
+                "opus",
+                "--effort",
+                "high",
+                "Leia o briefing"
+            ]
+        );
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.contains("permission") || a.contains("dangerously"))
+        );
+        assert_eq!(cmd.get_current_dir(), Some(Path::new("/src/loja")));
+        let removed: Vec<_> = cmd
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        for k in ["ENABLE_CLAUDEAI_MCP_SERVERS", "DISABLE_AUTOUPDATER"] {
+            assert!(removed.contains(&k.to_string()), "{k} passou: {removed:?}");
+        }
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O cérebro pede um agente: com as palavras do operador e o turno limpo, sobe na hora (T1), com
+    /// o briefing em arquivo e o evento na frente; ideia do leme ou turno contaminado viram cartão;
+    /// a pasta que o Claude Code não confia volta com o que fazer.
+    #[test]
+    fn subir_agente_runs_when_asked_and_proposes_otherwise() {
+        crate::brain::tests::use_fake_claude();
+        let mut cfg = config("bg-subir");
+        let repo = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(&repo).unwrap();
+        cfg.repos = vec![("acme/loja".into(), repo.clone())];
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        c.execute(
+            "INSERT INTO ws(id, name, state, last_active, card_md) VALUES('pedidos', 'Pedidos', 'ativa', 0, ?1)",
+            ["# Pedidos\n\nA tabela_pedidos duplica na importação."],
+        )
+        .unwrap();
+        let call = |args: Value| {
+            let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "subir_agente", "arguments": args}});
+            let r = crate::mcp::handle(&cfg, &msg).unwrap();
+            let text = r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            (r["result"]["isError"] == true, text)
+        };
+        let ask = |nome: &str, ordem: &str| {
+            json!({"repo": "loja", "nome": nome, "briefing": "Liste a raiz, sem mudar nada.",
+                "ordem": ordem, "motivo": "x"})
+        };
+        let (err, text) = call(ask("listar", "sobe um agente"));
+        assert!(err && text.contains("nada fora de um pedido"), "{text}");
+
+        crate::actions::open_turn(&cfg, "pedidos", "Sobe um agente na loja pra listar a raiz")
+            .unwrap();
+        let (err, text) = call(ask("listar", "sobe um agente na loja"));
+        assert!(!err, "{text}");
+        assert_eq!(
+            text,
+            "subiu o agente «listar» em acme/loja (opus, 1a2b3c4d); para parar: claude stop 1a2b3c4d"
+        );
+        let bg = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+        assert!(
+            bg.starts_with("--bg --name leme · listar --model opus Leia inteiro o briefing em "),
+            "{bg}"
+        );
+        let (ws, payload): (String, String) = c
+            .query_row(
+                "SELECT ws, payload FROM event WHERE kind = 'agente' AND ref = '1a2b3c4d'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(ws, "pedidos");
+        let payload: Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(
+            payload["linha"],
+            "subiu o agente «listar» em acme/loja (opus, 1a2b3c4d)"
+        );
+        let brief = std::fs::read_to_string(payload["briefing"].as_str().unwrap()).unwrap();
+        for part in [
+            "# Briefing do leme: listar",
+            "## O pedido\n\nListe a raiz, sem mudar nada.",
+            "## O contexto da frente «pedidos»",
+            "A tabela_pedidos duplica na importação.",
+            "- **D40 Nunca mexer no trabalho de outra sessão.** Antes de checkout",
+            "- **D11 Fechar a tarefa sem sobras, depois do deploy.**",
+        ] {
+            assert!(brief.contains(part), "faltou «{part}» em\n{brief}");
+        }
+        assert_eq!(
+            rules().lines().count(),
+            RULES.len(),
+            "um item das diretrizes sumiu"
+        );
+        let launched = launched(&cfg);
+        assert_eq!(
+            launched["1a2b3c4d"],
+            (Some("pedidos".into()), "listar".into())
+        );
+
+        // A ideia é do leme: cartão, com o Enter.
+        let (_, text) = call(ask("importação", ""));
+        assert!(text.starts_with("Proposta 2 criada"), "{text}");
+        let p = crate::actions::get(&c, 2).unwrap();
+        assert_eq!((p.status.as_str(), p.asked), ("pendente", false));
+        assert_eq!(
+            crate::actions::card_lines(&p).last().unwrap(),
+            "Enter sobe · x recusa · e edita"
+        );
+        assert_eq!(crate::actions::target(&p), "importação · acme/loja · opus");
+
+        // Turno contaminado: mesmo pedido pelo operador, cartão.
+        crate::actions::contaminate(&cfg).unwrap();
+        let (_, text) = call(ask("listar de novo", "sobe um agente na loja"));
+        assert!(text.starts_with("Proposta 3 criada"), "{text}");
+
+        // A pasta que o Claude Code não confia: a mensagem diz o que fazer, e o briefing não fica.
+        crate::actions::open_turn(&cfg, "pedidos", "sobe um agente na loja: recusa").unwrap();
+        let (err, text) = call(ask("recusa", "sobe um agente na loja"));
+        assert!(err, "{text}");
+        assert!(
+            text.contains(&format!(
+                "o Claude Code ainda não confia em {}",
+                repo.display()
+            )) && text.contains("Abra `claude` nessa pasta uma vez"),
+            "{text}"
+        );
+        let briefs = std::fs::read_dir(cfg.data_dir.join("agentes"))
+            .unwrap()
+            .count();
+        assert_eq!(briefs, 1, "só o briefing do agente que subiu");
+        assert_eq!(crate::actions::get(&c, 4).unwrap().status, "falhou");
+        let (err, text) =
+            call(json!({"repo": "outra", "nome": "x", "briefing": "y", "motivo": "z"}));
+        assert!(err && text.contains("acme/loja"), "{text}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

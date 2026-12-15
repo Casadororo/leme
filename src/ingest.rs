@@ -412,6 +412,8 @@ mod tests {
             model: "sonnet".into(),
             effort: "low".into(),
             deep: Default::default(),
+            agent_model: "opus".into(),
+            agent_effort: String::new(),
         };
         (root, cfg)
     }

@@ -439,6 +439,15 @@ pub mod tests {
             std::fs::write(
             &path,
             r#"#!/bin/sh
+case "$*" in *--bg*)
+  echo "$@" >> args-bg.txt
+  case "$*" in *recusa*)
+    echo "Workspace not trusted. Run \`claude\` in $PWD once and accept the trust prompt, then retry." >&2
+    exit 1;;
+  esac
+  echo "Background session 1a2b3c4d started"
+  exit 0;;
+esac
 case "$*" in *".settings.json"*)
   read -r line
   echo "$@" >> args-worker.txt

@@ -54,6 +54,8 @@ fuso_horas = -3            # fuso das datas mostradas
 modelo_fundo = "opus"      # o trabalhador de pesquisa (aprofundar): modelo,
 esforco_fundo = "high"     # esforço
 teto_fundo_usd = 1.0       # e teto de custo por chamada
+modelo_agente = "opus"     # os agentes que o leme sobe: modelo
+esforco_agente = ""        # e esforço (vazio: o da conta)
 
 # repos.toml: repositório → pasta do clone (o cérebro e o trabalhador de pesquisa leem essas pastas)
 "acme/loja" = "~/src/loja"
@@ -272,6 +274,23 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 - Os cérebros e os trabalhadores do próprio leme (as sessões que sobem da `run/` dele) ficam de fora.
 - Na TUI, `/agentes` mostra a mesma lista, e `/agentes <id ou parte do nome>`, o detalhe de uma.
   `leme agentes` faz o mesmo na linha de comando.
+
+#### Subir um agente
+
+![O operador pede um agente na loja: o leme responde que subiu, a linha de evento «subiu o agente «listar a raiz» em acme/loja (opus, d0c0b001)» entra na conversa e o agente aparece rodando no painel, na frente geral; depois o leme sugere outro agente e o cartão «agente em background · T1» mostra o repositório, o modelo e o briefing exato, esperando o Enter](docs/agente.png)
+
+- Peça na conversa («sobe um agente na loja para corrigir a importação»): o cérebro escreve o
+  briefing e o leme sobe um `claude --bg` na pasta do repositório (`repos.toml`), com o nome
+  `leme · <nome>`, o modelo do `modelo_agente` e o modo de permissão padrão da sua conta. O agente
+  segue o `CLAUDE.md` daquela pasta, inclusive o fluxo de worktree, e aparece no painel como
+  «agente», na frente em que nasceu; a linha de evento traz o id, e `claude stop <id>` o para.
+- Quando a ideia é do leme, ou o turno leu texto de terceiros (Slack, web), vira um cartão com o
+  briefing exato: Enter sobe, `e` edita o briefing, `x` recusa.
+- O briefing vai num arquivo em `~/.local/share/leme/agentes/`: o pedido, o cartão e os fatos da
+  frente, e as regras da rotina «Delegar a um agente em background» de `diretrizes/`.
+- Se o Claude Code ainda não confia na pasta do repositório, nada sobe e o leme diz o que fazer:
+  abrir `claude` nela uma vez e aceitar a pergunta de confiança.
+- `leme agente <repo> <pedido>` sobe um agente pela linha de comando.
 
 ```sh
 npm --prefix app ci --ignore-scripts        # o Electron baixa o binário dele na primeira execução
