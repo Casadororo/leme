@@ -175,10 +175,28 @@ impl App {
                 self.live.insert(ws, line);
                 return;
             }
-            Out::Front { ws, links } => {
+            Out::Front { ws, links, task } => {
+                let switched = self.front != ws;
                 self.front = ws;
                 self.links = links.into_iter().map(|l| l.ws).collect();
-                return;
+                // Ao abrir a conversa de uma tarefa, o cartão dela: a pergunta e o resultado.
+                match task {
+                    Some(t) if switched => {
+                        let mut v = vec![(
+                            Kind::Dim,
+                            format!(
+                                "── conversa da tarefa {} · {} · /frente volta a {}",
+                                t.id, t.state, t.back
+                            ),
+                        )];
+                        if !t.question.is_empty() {
+                            v.push((Kind::Dim, format!("pergunta: {}", t.question)));
+                        }
+                        v.extend(t.text.lines().map(|l| (Kind::Text, l.to_string())));
+                        v
+                    }
+                    _ => return,
+                }
             }
             Out::Busy { busy } => {
                 self.busy = busy;
@@ -210,7 +228,10 @@ impl App {
                 self.turn_ws = ws;
                 vec![(Kind::Dim, line)]
             }
-            Out::Event { line, .. } => vec![(Kind::Dim, line)],
+            Out::Event { line, open, .. } => match open {
+                Some(open) => vec![(Kind::Dim, format!("{line} · {open}"))],
+                None => vec![(Kind::Dim, line)],
+            },
             Out::Text { ws, text } => {
                 self.partial.remove(&ws);
                 self.live.remove(&ws);
@@ -903,11 +924,58 @@ mod tests {
             kind: "merge".into(),
             reference: "acme/loja#31".into(),
             line: "14:02 · pedidos · merge acme/loja#31".into(),
+            open: None,
         });
         assert_eq!(app.top, Some(32), "rolada, a tela não anda com o que chega");
         press(&mut app, KeyCode::PageDown);
         press(&mut app, KeyCode::PageDown);
         assert_eq!(app.top, None, "no fim, volta a seguir a conversa");
+    }
+
+    /// Abrir a conversa de uma tarefa mostra o cartão dela uma vez; o evento do fim diz como abrir.
+    #[test]
+    fn a_task_conversation_shows_its_card_once() {
+        let mut app = App::new(vec![]);
+        let front = || Out::Front {
+            ws: "pesquisa:a".into(),
+            links: vec![],
+            task: Some(crate::chat::Opened {
+                id: "pesquisa:a".into(),
+                kind: "pesquisa".into(),
+                title: "por que duplica?".into(),
+                state: "feito".into(),
+                question: "por que duplica?".into(),
+                text: "Resposta direta\n\nO lote grava antes.".into(),
+                back: "pedidos".into(),
+            }),
+        };
+        app.out(front());
+        app.out(front());
+        let text: Vec<&str> = app.lines.iter().map(|(_, l)| l.as_str()).collect();
+        assert_eq!(
+            text,
+            [
+                "── conversa da tarefa pesquisa:a · feito · /frente volta a pedidos",
+                "pergunta: por que duplica?",
+                "Resposta direta",
+                "",
+                "O lote grava antes."
+            ]
+        );
+        assert_eq!(app.front, "pesquisa:a");
+        app.out(Out::Event {
+            id: 2,
+            at: 0,
+            ws: Some("pedidos".into()),
+            kind: "tarefa".into(),
+            reference: "pesquisa:a".into(),
+            line: "14:02 · pedidos · pesquisa terminou: por que duplica?".into(),
+            open: Some("/abrir pesquisa:a".into()),
+        });
+        assert_eq!(
+            app.lines.last().unwrap().1,
+            "14:02 · pedidos · pesquisa terminou: por que duplica? · /abrir pesquisa:a"
+        );
     }
 
     fn screen(app: &mut App, width: u16, height: u16) -> Terminal<TestBackend> {
@@ -961,6 +1029,7 @@ mod tests {
             Out::Front {
                 ws: "pedidos".into(),
                 links: vec![],
+                task: None,
             },
             Out::Steps {
                 ws: "pedidos".into(),
@@ -1213,6 +1282,7 @@ mod tests {
             Out::Front {
                 ws: "pedidos".into(),
                 links: vec![],
+                task: None,
             },
             Out::Mine {
                 text: "/fundo por que a importação em lote duplica pedido e o webhook não?".into(),
@@ -1280,6 +1350,7 @@ mod tests {
             Out::Front {
                 ws: "pedidos".into(),
                 links: vec![],
+                task: None,
             },
             Out::Note {
                 level: Level::Dim,

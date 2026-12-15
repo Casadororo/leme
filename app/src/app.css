@@ -76,3 +76,10 @@ button:disabled { opacity: 0.5; cursor: default; }
   /* A altura acompanha o texto, inclusive a linha longa que quebra sozinha, e só rola depois de 8 linhas. */
   field-sizing: content; min-height: 1lh; max-height: 8lh; overflow-y: auto; }
 .composer textarea:focus { border-color: var(--accent); }
+.event .open { padding: 0 8px; font-size: 13px; }
+.opened { border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; display: flex; flex-direction: column; gap: 6px; }
+.opened .back { align-self: flex-start; font-size: 13px; padding: 2px 10px; }
+.opened h2 { font-size: 17px; margin: 4px 0 0; }
+.opened .where { color: var(--dim); font-size: 13px; margin: 0; }
+.opened .question { margin: 0; font-style: italic; white-space: pre-wrap; }
+.opened blockquote { margin: 0; padding: 6px 10px; border-left: 2px solid var(--line); white-space: pre-wrap; }

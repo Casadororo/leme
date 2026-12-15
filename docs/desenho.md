@@ -283,6 +283,14 @@ cérebro da frente recebe o resultado no L3 da próxima mensagem.
   TUI abertos juntos não gravam dois. O fim nunca dispara ação sozinho.
 - **No L3:** a próxima mensagem da frente leva o resumo e o id de cada tarefa dela terminada desde
   a última rodada da frente, nunca o texto inteiro. Uma que leu a web contamina o turno que a recebe.
+- **A conversa da tarefa:** «abrir» (no painel e na linha do evento) manda `/abrir <id>`. Ela é uma
+  frente efêmera, com o id da tarefa por nome: não tem cartão, não entra no roteador, e o cartão dela
+  é o resultado. O cérebro dela começa sabendo a pergunta (ou o briefing do agente) e o resultado
+  inteiro, e cada turno dela fica contaminado se o resultado leu a web. Enquanto ela está aberta, a
+  mensagem sem `@` vai para ela; `@frente` ou `/frente <nome>` saem dela, e `/frente` sozinho (ou «←
+  conversa principal») volta à frente de antes. Abrir uma tarefa «pronto» a marca «feito». No app, a
+  conversa dela ocupa a coluna do chat, com o cartão no topo; na TUI, o cartão entra na conversa e a
+  linha de estado mostra o id.
 
 **No terminal (`leme chat`, uma TUI em ratatui que cabe num celular por ssh, mosh ou tmux):** cada
 resposta vem depois da rota e aparece palavra por palavra enquanto o cérebro escreve; os passos de

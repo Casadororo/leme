@@ -58,6 +58,7 @@ const HELP: &str =
 /mover <frente>  reenvia a última mensagem para outra frente
 /fundo <pergunta> manda a pergunta ao trabalhador de pesquisa, com o modelo forte, em segundo plano
 /parar           para os turnos rodando e as pesquisas em segundo plano
+/abrir <id>      abre a conversa de uma tarefa, com o resultado inteiro; /frente volta
 /agentes [id]    as sessões do Claude Code; com o id (ou parte do nome), a pasta e a última mensagem
 /por-que         o que entrou no último prompt
 /custo           quanto custou hoje e nesta conversa
@@ -171,6 +172,9 @@ pub enum Out {
         kind: String,
         reference: String,
         line: String,
+        /// A linha que «abrir» manda ao núcleo (o fim de uma tarefa); sem ela, não há «abrir».
+        #[serde(default)]
+        open: Option<String>,
     },
     /// Comandos, avisos e erros do núcleo.
     Note {
@@ -182,6 +186,9 @@ pub enum Out {
         ws: String,
         /// As frentes ligadas a ela no `links.toml`, para os chips.
         links: Vec<Linked>,
+        /// A conversa de uma tarefa (`/abrir`): o resultado é o cartão dela, e `/frente` volta.
+        #[serde(default)]
+        task: Option<Opened>,
     },
     /// Há turno rodando, em qualquer frente: a tela oferece parar. A caixa de mensagem envia do
     /// mesmo jeito.
@@ -240,6 +247,22 @@ pub enum Choice {
     Edit,
 }
 
+/// A tarefa aberta numa conversa própria (`/abrir`): o cartão dela, e a frente para onde se volta.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = PROTOCOL))]
+pub struct Opened {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub state: String,
+    /// A pergunta, ou o briefing do agente.
+    pub question: String,
+    /// O resultado inteiro.
+    pub text: String,
+    /// A frente da conversa principal, para onde «← conversa principal» e `/frente` voltam.
+    pub back: String,
+}
+
 /// Uma frente ligada à atual (`links.toml`): o chip que leva a ela, e o porquê.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = PROTOCOL))]
@@ -291,6 +314,8 @@ pub struct Chat<'a> {
     /// As tarefas em segundo plano que o painel já recebeu, e as que já tiveram o fim gravado.
     tasks: Seen,
     recorded: HashSet<String>,
+    /// A tarefa aberta numa conversa própria (`/abrir`), e a frente para onde se volta.
+    opened: Option<Opened>,
 }
 
 /// Uma mensagem já roteada, que começa agora ou espera a frente.
@@ -426,6 +451,7 @@ impl<'a> Chat<'a> {
             ended: std::sync::mpsc::channel(),
             tasks: Seen::default(),
             recorded: HashSet::new(),
+            opened: None,
         }
     }
 
@@ -492,6 +518,8 @@ impl<'a> Chat<'a> {
             "/sair" => return Ok(true),
             // Só a tela: o log, o banco e as sessões dos cérebros ficam como estão.
             "/clear" => self.out(Out::Clear),
+            "/frente" if arg.is_empty() && self.opened.is_some() => self.close_task(),
+            "/abrir" => self.open_task(arg)?,
             "/frente" if arg.is_empty() => {
                 for f in fronts::sync(&self.c, self.cfg)? {
                     let here = self.current.as_ref().is_some_and(|(w, _)| *w == f.id);
@@ -512,6 +540,7 @@ impl<'a> Chat<'a> {
                 if created {
                     self.note(Level::Dim, format!("cartão novo: {}", path.display()));
                 }
+                self.opened = None;
                 self.current = Some((slug(arg), now));
                 self.note(Level::Dim, format!("→ {} · escolhida", slug(arg)));
                 self.front(&slug(arg));
@@ -587,14 +616,26 @@ impl<'a> Chat<'a> {
         let cfg = self.cfg;
         let now = time::now_ms();
         let moved = forced.is_some();
-        let (route, body) = match forced {
-            Some(r) => (r, text.to_string()),
-            None => {
+        let (route, body) = match (forced, &self.opened) {
+            (Some(r), _) => (r, text.to_string()),
+            // Na conversa de uma tarefa, o que não pede outra frente com `@` fica nela.
+            (None, Some(o)) if !text.trim_start().starts_with('@') => (
+                Route {
+                    ws: o.id.clone(),
+                    why: Why::Task,
+                },
+                text.to_string(),
+            ),
+            (None, _) => {
                 let fronts = fronts::sync(&self.c, cfg)?;
                 let cur = self.current.as_ref().map(|(w, t)| (w.as_str(), *t));
                 router::route(&self.c, cfg, &fronts, text, cur, now)?
             }
         };
+        if self.opened.as_ref().is_some_and(|o| o.id != route.ws) {
+            // Foi para outra frente: a conversa da tarefa fecha.
+            self.opened = None;
+        }
         self.current = Some((route.ws.clone(), now));
         if body.is_empty() {
             // Só `@frente`: troca a frente atual.
@@ -665,9 +706,17 @@ impl<'a> Chat<'a> {
         let model = fronts::model_of(&card).unwrap_or(&cfg.model).to_string();
         let (i, fresh) = self.pool.get(cfg, &self.c, &ws, &model)?;
         let mut prompt = String::new();
+        // A conversa de uma tarefa: o cérebro começa sabendo a pergunta e o resultado inteiro; o
+        // resultado que leu a web contamina cada turno dela.
+        let task = tasks::load(&tasks::path(cfg, &ws)).ok();
         if fresh {
-            let fronts = fronts::sync(&self.c, cfg)?;
-            prompt += &context::l1(&self.c, &fronts, &ws, now, cfg.tz_hours)?;
+            prompt += &match &task {
+                Some(t) => context::task_l1(&self.c, t, cfg.tz_hours)?,
+                None => {
+                    let fronts = fronts::sync(&self.c, cfg)?;
+                    context::l1(&self.c, &fronts, &ws, now, cfg.tz_hours)?
+                }
+            };
             prompt += "\n";
         }
         prompt += &body;
@@ -680,6 +729,7 @@ impl<'a> Chat<'a> {
         prompt += &context::l3(&self.c, cfg, &body, since, now)?;
         // O que as tarefas em segundo plano da frente trouxeram desde a última mensagem dela.
         let (results, web) = context::results(&self.c, &ws, cfg.tz_hours)?;
+        let web = web || task.is_some_and(|t| t.web);
         prompt += &results;
         let before = actions::last_id(&self.c)?;
         let file = actions::turn_file(cfg, &ws);
@@ -938,6 +988,9 @@ impl<'a> Chat<'a> {
                 continue;
             }
             t.since = fronts::ago(now - t.started_at);
+            if t.kind == "pesquisa" && tasks::ENDED.contains(&t.state.as_str()) {
+                t.open = Some(format!("/abrir {}", t.id));
+            }
             if t.state == "rodando" {
                 t.progress = actions::progress_at(&path).map(|p| working(&[], &p, now));
             }
@@ -978,14 +1031,83 @@ impl Chat<'_> {
 
     /// A frente atual, com as ligadas a ela.
     fn front(&self, ws: &str) {
-        let links = fronts::linked(self.cfg, ws)
-            .into_iter()
-            .map(|(ws, why)| Linked { ws, why })
-            .collect();
+        let task = self.opened.clone().filter(|o| o.id == ws);
+        let links = match task {
+            Some(_) => vec![],
+            None => fronts::linked(self.cfg, ws)
+                .into_iter()
+                .map(|(ws, why)| Linked { ws, why })
+                .collect(),
+        };
         self.out(Out::Front {
             ws: ws.into(),
             links,
+            task,
         });
+    }
+
+    /// `/abrir <id>` (o que «abrir» manda): a conversa da tarefa, numa frente só dela que não entra
+    /// no roteador; o resultado é o cartão. A tarefa «pronto» vira «feito»: o operador a viu.
+    fn open_task(&mut self, id: &str) -> Res<()> {
+        if id.is_empty() || id.contains(['/', '.']) {
+            self.note(Level::Text, "diga a tarefa: /abrir <id>");
+            return Ok(());
+        }
+        let path = tasks::path(self.cfg, id);
+        let Ok(mut s) = tasks::load(&path) else {
+            self.note(Level::Text, format!("não há a tarefa «{id}»"));
+            return Ok(());
+        };
+        if s.task.state == "rodando" {
+            self.note(
+                Level::Text,
+                format!("«{id}» ainda está rodando: abra quando ela terminar"),
+            );
+            return Ok(());
+        }
+        if s.task.state == "pronto" {
+            s.task.state = "feito".into();
+            tasks::save(&path, &s)?;
+        }
+        let briefing = s
+            .briefing
+            .as_ref()
+            .and_then(|b| std::fs::read_to_string(b).ok());
+        let back = match &self.opened {
+            Some(o) => o.back.clone(),
+            None => self
+                .current
+                .as_ref()
+                .map_or(fronts::GERAL.to_string(), |(w, _)| w.clone()),
+        };
+        let t = &s.task;
+        self.opened = Some(Opened {
+            id: t.id.clone(),
+            kind: t.kind.clone(),
+            title: t.title.clone(),
+            state: t.state.clone(),
+            question: s.pergunta.clone().or(briefing).unwrap_or_default(),
+            text: t
+                .text
+                .clone()
+                .or(t.summary.clone())
+                .unwrap_or_else(|| "(sem resultado)".into()),
+            back,
+        });
+        self.current = Some((id.to_string(), time::now_ms()));
+        self.front(id);
+        Ok(())
+    }
+
+    /// `/frente` na conversa de uma tarefa, ou «← conversa principal»: volta à frente de antes.
+    fn close_task(&mut self) {
+        let Some(o) = self.opened.take() else {
+            return;
+        };
+        self.current = Some((o.back.clone(), time::now_ms()));
+        // A frente antes da nota: a tela já voltou à conversa principal quando a nota chega.
+        self.front(&o.back);
+        self.note(Level::Dim, format!("→ {} · de volta à conversa principal", o.back));
     }
 
     fn decided(&self, id: i64, status: &str, line: String) {
@@ -1115,6 +1237,7 @@ impl Chat<'_> {
                 Some(w) => format!("{when} · {w} · {what}"),
                 None => format!("{when} · {what}"),
             };
+            let open = (kind == "tarefa").then(|| format!("/abrir {reference}"));
             self.out(Out::Event {
                 id,
                 at,
@@ -1122,6 +1245,7 @@ impl Chat<'_> {
                 kind,
                 reference,
                 line,
+                open,
             });
         }
         Ok(())
@@ -2310,6 +2434,91 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// A conversa da tarefa: o «abrir» do evento manda `/abrir`, que mostra o cartão (a pergunta e o
+    /// resultado) e marca a tarefa vista; a mensagem seguinte vai para ela sem o roteador, e o
+    /// cérebro começa sabendo a pergunta e a resposta inteira (contaminado, porque ela leu a web);
+    /// `/frente` volta à frente de antes.
+    #[test]
+    fn opening_a_task_starts_its_own_conversation() {
+        brain::tests::use_fake_claude();
+        let cfg = config("abrir");
+        cfg.ensure_data_dir().unwrap();
+        std::fs::write(
+            fronts::cards_dir(&cfg).join("pedidos.md"),
+            "# Pedidos\n\nA tabela_pedidos duplica.\n",
+        )
+        .unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.say("@pedidos a tabela_pedidos duplicou?").unwrap();
+        let mut seen: i64 = r
+            .c
+            .query_row("SELECT coalesce(max(id), 0) FROM event", [], |r| r.get(0))
+            .unwrap();
+        let mut a = tasks::tests::research("pesquisa:a", "pedidos");
+        a.task.state = "pronto".into();
+        a.task.ended_at = Some(time::now_ms());
+        a.task.title = "por que duplica?".into();
+        a.task.text = Some("## Resposta direta\n\nO LOTE GRAVA ANTES DE CONFERIR.".into());
+        a.web = true;
+        tasks::save(&tasks::path(&cfg, "pesquisa:a"), &a).unwrap();
+        r.tasks().unwrap();
+        r.new_events(&mut seen).unwrap();
+        let outs = unbusy(&rx);
+        assert!(outs.iter().any(|o| matches!(o, Out::Event { open: Some(open), .. }
+            if open == "/abrir pesquisa:a")));
+        assert!(outs.iter().any(|o| matches!(o, Out::Task { task }
+            if task.open.as_deref() == Some("/abrir pesquisa:a"))));
+
+        r.say("/abrir pesquisa:a").unwrap();
+        let outs = unbusy(&rx);
+        let opened = outs
+            .iter()
+            .find_map(|o| match o {
+                Out::Front { ws, task: Some(t), .. } if ws == "pesquisa:a" => Some(t.clone()),
+                _ => None,
+            })
+            .expect("abriu a conversa da tarefa");
+        assert_eq!(opened.back, "pedidos");
+        assert_eq!(opened.question, "por que duplica?");
+        assert!(opened.text.ends_with("O LOTE GRAVA ANTES DE CONFERIR."));
+        assert_eq!(
+            tasks::load(&tasks::path(&cfg, "pesquisa:a")).unwrap().task.state,
+            "feito"
+        );
+
+        r.say("e o webhook, também?").unwrap();
+        assert!(
+            r.last_prompt
+                .starts_with("[leme · conversa da tarefa «pesquisa:a» · pesquisa feito]"),
+            "{}",
+            r.last_prompt
+        );
+        assert!(r.last_prompt.contains("## Pergunta\npor que duplica?"));
+        assert!(r.last_prompt.contains("O LOTE GRAVA ANTES DE CONFERIR."));
+        let outs = unbusy(&rx);
+        assert!(outs.iter().any(|o| matches!(o, Out::Route { ws, why, .. }
+            if ws == "pesquisa:a" && why == "conversa da tarefa")));
+        assert!(outs.iter().any(|o| matches!(
+            o,
+            Out::Done {
+                contaminated: true,
+                ..
+            }
+        )));
+
+        r.say("/frente").unwrap();
+        let outs = unbusy(&rx);
+        assert!(outs.iter().any(|o| matches!(o, Out::Front { ws, task: None, .. } if ws == "pedidos")));
+        r.say("e agora?").unwrap();
+        assert!(unbusy(&rx).iter().any(|o| matches!(o, Out::Route { ws, .. } if ws == "pedidos")));
+
+        r.say("/abrir pesquisa:nada").unwrap();
+        assert!(unbusy(&rx).iter().any(|o| matches!(o, Out::Note { text, .. }
+            if text == "não há a tarefa «pesquisa:nada»")));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// Palavra a palavra: os pedaços vão à tela antes de cada bloco inteiro, antes e depois da
     /// ferramenta; `tela.jsonl`, o log e o banco guardam só o texto inteiro.
     #[test]
@@ -2450,6 +2659,7 @@ pub mod tests {
             kind: "merge".into(),
             reference: "acme/loja#31".into(),
             line: "merge acme/loja#31".into(),
+            open: None,
         };
         for i in 0..5 {
             s.send(Out::Mine {

@@ -121,12 +121,11 @@ deveria cair no meio da conversa.
   («aprofundar · opus · 45 s · read 12»).
   - O cérebro dispara a tarefa, responde na hora que começou, e o turno fecha (entregue para o
     aprofundar).
-- **O retorno não cai na conversa** (entregue para o aprofundar; o «abrir» vem com a conversa da
-  tarefa).
+- **O retorno não cai na conversa** (entregue para o aprofundar).
   - O cartão da tarefa vira «pronto», com um resumo de duas linhas.
   - No chat entra só uma linha de evento, «… terminou · abrir».
-- **«Abrir» leva à conversa da tarefa**: o resultado inteiro, e as perguntas sobre ele ficam ali, sem
-  poluir a conversa principal.
+- **«Abrir» leva à conversa da tarefa** (entregue): o resultado inteiro, e as perguntas sobre ele
+  ficam ali, sem poluir a conversa principal.
 - **O cérebro da frente fica sabendo sozinho** (entregue): o resultado entra no L3 da próxima
   mensagem, como os eventos de merge e CI.
 

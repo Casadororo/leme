@@ -165,6 +165,24 @@ test('a pesquisa em segundo plano: rodando no painel enquanto a conversa segue, 
   }
 })
 
+test('a conversa da tarefa: o resultado inteiro no topo da coluna, e uma pergunta sobre ele', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('/fundo por que a tabela_pedidos duplica no lote?')
+    await box.press('Enter')
+    const event = page.locator('.event').filter({ hasText: 'pesquisa terminou' })
+    await event.getByRole('button', { name: 'abrir' }).click()
+    await box.fill('e o webhook, precisa mudar também?')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(1)
+    await page.screenshot({ path: path.join(dir!, 'conversa-da-tarefa.png') })
+  } finally {
+    await close()
+  }
+})
+
 test('o app reaberto: a conversa anterior volta, com o cartão expirado', async () => {
   const demo = demoDir()
   try {

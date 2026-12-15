@@ -1,6 +1,7 @@
 // A conversa na tela, feita do que o núcleo manda. Nenhuma regra de produto aqui (o núcleo já
 // decidiu tudo): só onde cada coisa aparece e o que substitui o quê.
 import type { Level } from './protocol/Level'
+import type { Opened } from './protocol/Opened'
 import type { Linked } from './protocol/Linked'
 import type { Out } from './protocol/Out'
 import type { Task } from './protocol/Task'
@@ -16,7 +17,7 @@ export type Item =
   | { k: 'text'; text: string }
   | { k: 'done'; turn: Turn }
   | { k: 'card'; p: Proposal; decided: Decided | null }
-  | { k: 'event'; line: string }
+  | { k: 'event'; line: string; open: string | null }
   | { k: 'note'; level: Level; text: string }
 
 export type Chat = {
@@ -36,9 +37,13 @@ export type Chat = {
   busy: boolean
   /** As tarefas do painel da direita, pelo id: a última versão de cada uma que o núcleo mandou. */
   tasks: Record<string, Task>
+  /** A tarefa aberta (`/abrir`): a coluna do chat mostra a conversa dela, com o cartão no topo. */
+  task: Opened | null
+  /** A conversa de cada tarefa aberta, pelo id; a principal fica em `items`. */
+  sides: Record<string, Item[]>
 }
 
-export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {} }
+export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {} }
 
 /** O registro sem a frente. */
 function without(r: Record<string, string>, ws: string): Record<string, string> {
@@ -53,10 +58,18 @@ export type Action = Out | { t: 'fresh' }
 
 // ponytail: copia a lista a cada mensagem; uma conversa de dias pede uma estrutura que não copie.
 export function step(c: Chat, o: Action): Chat {
-  const add = (it: Item): Chat => ({ ...c, items: [...c.items, it] })
+  // Com uma tarefa aberta, o que é da conversa dela (a mensagem, a nota, o que vem da frente dela) vai
+  // para a coluna dela; o resto (eventos, cartões, outras frentes) fica na principal.
+  const side = (ws?: string) => (c.task && (ws === undefined || ws === c.task.id) ? c.task.id : null)
+  const add = (it: Item, ws?: string): Chat => {
+    const id = side(ws)
+    if (id) return { ...c, sides: { ...c.sides, [id]: [...(c.sides[id] ?? []), it] } }
+    return { ...c, items: [...c.items, it] }
+  }
   // O texto ou o fim de uma frente: sai o que estava ao vivo dela, e, se a conversa mostrava outra
   // frente, o nome desta vem antes.
   const answer = (ws: string, it: Item): Chat => {
+    if (side(ws)) return { ...add(it, ws), live: without(c.live, ws), partial: without(c.partial, ws) }
     const items = ws && ws !== c.turnWs ? [...c.items, { k: 'route', line: `→ ${ws}` } as Item, it] : [...c.items, it]
     return { ...c, items, turnWs: ws || c.turnWs, live: without(c.live, ws), partial: without(c.partial, ws) }
   }
@@ -76,7 +89,7 @@ export function step(c: Chat, o: Action): Chat {
     case 'steps':
       return { ...c, live: { ...c.live, [o.ws]: o.line } }
     case 'front':
-      return { ...c, front: o.ws, links: o.links }
+      return { ...c, front: o.ws, links: o.links, task: o.task ?? null }
     case 'busy':
       return o.busy ? { ...c, busy: true } : { ...c, busy: false, live: {}, partial: {} }
     case 'partial':
@@ -95,13 +108,13 @@ export function step(c: Chat, o: Action): Chat {
     case 'mine':
       return add({ k: 'mine', text: o.text })
     case 'route':
-      return { ...add({ k: 'route', line: o.line }), turnWs: o.ws }
+      return { ...add({ k: 'route', line: o.line }, o.ws), turnWs: o.ws }
     case 'text':
       return answer(o.ws, { k: 'text', text: o.text })
     case 'done':
       return answer(o.ws, { k: 'done', turn: o })
     case 'event':
-      return add({ k: 'event', line: o.line })
+      return { ...c, items: [...c.items, { k: 'event', line: o.line, open: o.open ?? null }] }
     case 'note':
       return add({ k: 'note', level: o.level, text: o.text })
     case 'proposal': {

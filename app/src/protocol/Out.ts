@@ -2,6 +2,7 @@
 import type { Deep } from "./Deep";
 import type { Level } from "./Level";
 import type { Linked } from "./Linked";
+import type { Opened } from "./Opened";
 import type { Task } from "./Task";
 
 /**
@@ -13,8 +14,16 @@ export type Out = { "t": "mine", text: string, } | { "t": "route", ws: string, w
 /**
  * T3: o nome que o operador digita para aprovar.
  */
-confirm: string | null, } | { "t": "decided", id: number, status: string, line: string, } | { "t": "event", id: number, at: number, ws: string | null, kind: string, reference: string, line: string, } | { "t": "note", level: Level, text: string, } | { "t": "front", ws: string, 
+confirm: string | null, } | { "t": "decided", id: number, status: string, line: string, } | { "t": "event", id: number, at: number, ws: string | null, kind: string, reference: string, line: string, 
+/**
+ * A linha que «abrir» manda ao núcleo (o fim de uma tarefa); sem ela, não há «abrir».
+ */
+open: string | null, } | { "t": "note", level: Level, text: string, } | { "t": "front", ws: string, 
 /**
  * As frentes ligadas a ela no `links.toml`, para os chips.
  */
-links: Array<Linked>, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "clear" } | { "t": "quit" };
+links: Array<Linked>, 
+/**
+ * A conversa de uma tarefa (`/abrir`): o resultado é o cartão dela, e `/frente` volta.
+ */
+task: Opened | null, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "clear" } | { "t": "quit" };
