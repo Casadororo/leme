@@ -28,7 +28,7 @@ const CARDS: &[(&str, &str)] = &[
 ];
 
 const LINKS: &str = "[[ligacao]]\nfrentes = [\"pedidos\", \"fretes\"]\nporque = \"a cotação de frete lê a tabela_pedidos\"\n";
-const CARDS_TOML: &str = "criar = \"mcp__cartoes__criar_card\"\nler = \"mcp__cartoes__ler_card\"\n\n[quadros.loja]\nboard = \"acme-loja\"\ncolumn = \"todo\"\n";
+const CARDS_TOML: &str = "criar = \"mcp__cartoes__criar_card\"\nler = \"mcp__cartoes__ler_card\"\n";
 const ENTITIES: &str = "[[nomes]]\ntipo = \"tabela\"\nnomes = [\"tabela_pedidos\", \"tabela_fretes\"]\nestabilidade = 0.27\n";
 
 /// As respostas prontas. `LEME` é o binário que montou o demo.
@@ -163,9 +163,11 @@ while read -r line; do
       say "Propus o merge do acme/loja#32 no head de agora; digite acme/loja#32 no cartão para aprovar."
       end 12;;
     *card*)
+      step recall
+      step ler_cards
       step propor_card
-      mcp propor_card '{"quadro":"loja","texto":"Dedup na importação em lote\n\nConferir a chave antes de gravar na tabela_pedidos, com teste do lote de exemplo.","motivo":"o operador pediu um card para a correção"}'
-      say "Propus o card abaixo no quadro loja; nada é criado sem a sua decisão."
+      mcp propor_card '{"quadro":"acme-loja","texto":"Dedup na importação em lote\n\nConferir a chave antes de gravar na tabela_pedidos, com teste do lote de exemplo.","motivo":"os dois cards da dedup do webhook foram para acme-loja, e a correção é da mesma tabela; a alternativa era acme-dados, que recebe os de relatório"}'
+      say "Propus o card abaixo no quadro acme-loja; nada é criado sem a sua decisão."
       end 18;;
     *agente*)
       step subir_agente

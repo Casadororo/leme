@@ -115,7 +115,7 @@ test('o agente que o operador pediu, no painel, e o cartão do agente que o leme
   }
 })
 
-test('o cartão de um card novo, com o texto e o quadro exatos', async () => {
+test('o cartão de um card novo, com o texto, o quadro que o leme escolheu e o porquê', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')

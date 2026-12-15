@@ -40,7 +40,7 @@ pub struct Config {
     pub deep: Deep,
     /// O modelo e o esforço de cada tipo de tarefa (`TASKS`, trocados por `[tarefas.<tipo>]`).
     pub tasks: Vec<(String, String, String)>,
-    /// O conector de cards da conta e os quadros onde o leme abre card (`cards.toml`).
+    /// O conector de cards da conta (`cards.toml`).
     pub cards: Cards,
     /// As frentes ligadas (`links.toml`): cada ligação junta frentes que mexem no mesmo código.
     pub links: Vec<Link>,
@@ -53,9 +53,9 @@ pub struct Link {
     pub why: String,
 }
 
-/// `cards.toml`: as ferramentas do conector de cards (o nome inteiro, `mcp__<conector>__<nome>`), o
-/// argumento que leva o texto do card e, por quadro, os argumentos fixos da criação (o quadro, a
-/// coluna). Fica na configuração privada: o nome do conector e dos quadros é da organização.
+/// `cards.toml`: as ferramentas do conector de cards (o nome inteiro, `mcp__<conector>__<nome>`) e o
+/// argumento que leva o texto do card. Não há mapa de quadros: o cérebro escolhe o quadro a cada
+/// pedido. Fica na configuração privada: o nome do conector é da organização.
 #[derive(Default, Clone)]
 pub struct Cards {
     pub create: String,
@@ -64,7 +64,6 @@ pub struct Cards {
     /// comentários, o estado de um quadro, a lista dos quadros, a caixa de entrada. Vazio, o `ler`.
     pub reading: Vec<String>,
     pub text_field: String,
-    pub boards: Vec<(String, serde_json::Map<String, serde_json::Value>)>,
 }
 
 /// O modelo, o esforço e o teto de custo por chamada do trabalhador de pesquisa (`modelo_fundo`,
@@ -214,16 +213,6 @@ impl Config {
                         .filter_map(|v| v.as_str().map(String::from))
                         .collect(),
                     text_field: s("campo_texto", "body"),
-                    boards: t
-                        .get("quadros")
-                        .and_then(|q| q.as_table())
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|(k, v)| {
-                            let fixed = serde_json::to_value(v.as_table()?).ok()?;
-                            Some((k.clone(), fixed.as_object()?.clone()))
-                        })
-                        .collect(),
                 }
             },
         })

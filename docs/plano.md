@@ -83,7 +83,8 @@ sessão terminada; chips de ligação entre frentes a partir do `links.toml`.
   - subir um agente (`claude --bg`) na pasta do `repos.toml`, direto quando o operador pede e com
     cartão quando a ideia é do leme, com o briefing em arquivo e a tarefa «agente» no painel;
   - abrir card (T2): cartão com o texto e o quadro exatos, o escritor com só a ferramenta de criar
-    e o portão, e o leitor que relê o card; os quadros no `cards.toml` privado;
+    e o portão, e o leitor que relê o card; o conector no `cards.toml` privado e o quadro escolhido
+    pelo cérebro a cada pedido, com o raciocínio no cartão e a troca de quadro antes do Enter;
   - T3 com o nome digitado, com o merge de PR (`gh pr merge` no head que o cartão mostrou) como a
     primeira ação T3;
   - chips de ligação entre frentes, do `links.toml`, ao lado da frente atual;
@@ -92,8 +93,8 @@ sessão terminada; chips de ligação entre frentes a partir do `links.toml`.
   - ler cards (T0), pedido do operador no uso real: o cérebro lê o card que a mensagem cita, por um
     trabalhador só com as ferramentas de leitura do `cards.toml`.
 - **Em aberto:**
-  - criar card fica desligado até o operador escolher os quadros no `cards.toml` (a leitura já está
-    ligada); nenhum card foi criado de verdade, só no demo;
+  - nenhum card foi criado de verdade, só no demo: a criação está ligada, e o primeiro card real
+    espera o Enter do operador;
   - o card aprovado não vira tarefa no painel: roda numa thread (não trava a conversa, #34) e o
     resultado volta no próprio cartão, mas a fase 4.1 o pedia como tarefa, como o aprofundar e o
     agente;

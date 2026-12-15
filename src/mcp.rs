@@ -105,16 +105,16 @@ fn tools(cfg: &Config) -> Value {
             "annotations": {"readOnlyHint": true, "openWorldHint": true},
         }));
     }
-    // Sem quadro no cards.toml, o cérebro nem vê a ferramenta de card.
-    let boards = cards::boards(cfg);
-    if !boards.is_empty() {
+    // Sem a ferramenta de criar e a de reler no cards.toml, o cérebro nem vê a de card.
+    if cards::enabled(cfg) {
         list.as_array_mut().unwrap().push(json!({
             "name": "propor_card",
-            "description": "Propõe um card novo num quadro do operador. Não cria: o operador vê o cartão com o texto e o quadro exatos e decide com Enter. Só dentro de um pedido do operador. A primeira linha do texto é o título; o resto, o que fazer, com o contexto que a memória e a conversa trouxeram.",
+            "description": "Propõe um card novo em qualquer quadro que o operador alcança. Não cria: o operador vê o cartão com o texto, o quadro e o seu raciocínio, e decide com Enter (pode trocar o quadro antes). Só dentro de um pedido do operador. Você escolhe o quadro: antes, recall com o assunto e «card quadro» (onde cards parecidos foram parar, e os quadros que o operador trocou) e ler_cards com os quadros de agora. Sem um quadro claro, não proponha: pergunte ao operador numa frase, com as opções. A primeira linha do texto é o título; o resto, o que fazer, com o contexto que a memória e a conversa trouxeram.",
             "inputSchema": {"type": "object", "properties": {
-                "quadro": {"type": "string", "enum": boards},
+                "quadro": {"type": "string", "description": "o slug do quadro, como o leitor de cards o devolve"},
+                "coluna": {"type": "string", "description": "só quando o pedido ou o quadro pede outra; sem ela, o card nasce na coluna de entrada do quadro"},
                 "texto": {"type": "string", "description": "o texto exato do card: a primeira linha é o título"},
-                "motivo": {"type": "string"}},
+                "motivo": {"type": "string", "description": "o raciocínio que o cartão mostra: por que este quadro (o que a memória e os quadros mostraram) e qual era a alternativa"}},
                 "required": ["quadro", "texto", "motivo"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": true},
         }));

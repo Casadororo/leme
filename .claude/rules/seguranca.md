@@ -55,9 +55,11 @@ núcleo, com teste.
 - Dois trabalhadores, pelo conector de cards da conta, como no Slack. O **escritor** só tem a
   ferramenta de criar; o portão só deixa passar o quadro e o texto aprovados, uma vez, sem campo a
   mais. O **leitor** só tem a de ler e relê o card criado.
-- O conector, as ferramentas e os quadros ficam no `cards.toml` privado; sem ele, o cérebro nem vê
-  a ferramenta de card. Na hora de criar, o núcleo confere que o quadro ainda é o que o cartão
-  mostrou.
+- O conector e as ferramentas ficam no `cards.toml` privado; sem ele, o cérebro nem vê a ferramenta
+  de card. O quadro não vem de mapa nenhum: o cérebro o escolhe e o mostra no cartão com o
+  raciocínio, e o operador pode trocá-lo antes do Enter. Na hora de criar, o núcleo confere que o
+  quadro e o texto são os que o cartão mostrou (a proposta aprovada não mudou), e o leitor confere no
+  card criado o quadro e o texto.
 - **Ler cards é T0:** o cérebro chama um terceiro trabalhador, só com as ferramentas de leitura do
   `cards.toml` (`leitura`: um card com os comentários, o estado de um quadro, os quadros, a caixa de
   entrada), sem as que contam como presença no quadro ou assumem card. O que ele traz é texto de

@@ -186,6 +186,8 @@ pub fn hash(args: &Value) -> String {
 #[derive(Debug, Clone)]
 pub struct Proposal {
     pub id: i64,
+    /// A frente do turno em que ela nasceu.
+    pub ws: String,
     pub kind: String,
     pub args: Value,
     pub args_hash: String,
@@ -227,13 +229,15 @@ pub fn propose(
 
 pub fn get(c: &Connection, id: i64) -> Res<Proposal> {
     c.query_row(
-        "SELECT id, kind, args, args_hash, coalesce(rationale, ''), coalesce(preconditions, '{}'), status
+        "SELECT id, kind, args, args_hash, coalesce(rationale, ''), coalesce(preconditions, '{}'), status,
+                coalesce(ws, '')
          FROM proposal WHERE id = ?1",
         [id],
         |r| {
             let pre: Value = serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default();
             Ok(Proposal {
                 id: r.get(0)?,
+                ws: r.get(7)?,
                 kind: r.get(1)?,
                 args: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
                 args_hash: r.get(3)?,
@@ -302,11 +306,17 @@ pub fn approve(c: &Connection, cfg: &Config, id: i64, typed: Option<&str>) -> Re
 /// O operador editou o texto: a proposta continua pendente e pede o Enter de novo. Um T3 não se
 /// edita: o texto dele é só a descrição do alvo.
 pub fn edit_text(c: &Connection, cfg: &Config, id: i64, text: &str) -> Res<()> {
+    edit(c, cfg, id, |a| a["texto"] = text.into())
+}
+
+/// Troca os argumentos de uma pendente (o texto, o quadro de um card): ela continua pendente e pede
+/// o Enter de novo, e a troca vai para o log de ações.
+pub fn edit(c: &Connection, cfg: &Config, id: i64, change: impl FnOnce(&mut Value)) -> Res<()> {
     let mut p = get(c, id)?;
     if confirm(&p).is_some() {
         return Err("um T3 não se edita: recuse e peça outro".into());
     }
-    p.args["texto"] = text.into();
+    change(&mut p.args);
     c.execute(
         "UPDATE proposal SET args = ?2, args_hash = ?3 WHERE id = ?1 AND status = 'pendente'",
         params![id, p.args.to_string(), hash(&p.args)],
@@ -417,7 +427,7 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
     } else if let Some(name) = confirm(p) {
         format!("digite {name} e Enter para aprovar · x recusa")
     } else if p.kind == "card" {
-        "Enter cria · x recusa · e edita".into()
+        "Enter cria · x recusa · e edita · q <quadro> troca o quadro".into()
     } else {
         "Enter envia · x recusa · e edita".into()
     });
