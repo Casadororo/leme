@@ -2,6 +2,7 @@ import { useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } 
 import { empty, step, type Chat, type Decided, type Item, type Proposal, type Turn } from './chat'
 import { connect, type Core, type Link } from './core'
 import type { Choice } from './protocol/Choice'
+import type { Opened } from './protocol/Opened'
 import Work from './Work'
 
 /** O botão de aprovar diz a ação que o Enter faz. */
@@ -28,7 +29,9 @@ export default function App() {
   const stop = () => core.current?.send({ t: 'stop' })
   // Enquanto o cérebro escreve, a tela muda dezenas de vezes por segundo: a lista só se refaz quando
   // ela muda.
-  const rows = useMemo(() => chat.items.map((it, i) => <Row key={i} it={it} decide={decide} />), [chat.items])
+  // Com uma tarefa aberta, a coluna mostra a conversa dela.
+  const shown = chat.task ? (chat.sides[chat.task.id] ?? []) : chat.items
+  const rows = useMemo(() => shown.map((it, i) => <Row key={i} it={it} decide={decide} send={send} />), [shown])
   // Pelo tamanho, e não pela mensagem: um cartão ou os passos abertos crescem depois de chegar.
   useEffect(() => {
     const el = talk.current
@@ -65,6 +68,7 @@ export default function App() {
         }}
       >
         <div className="column">
+          {chat.task && <TaskCard task={chat.task} back={() => send('/frente')} />}
           {rows}
           <Going chat={chat} />
         </div>
@@ -102,7 +106,32 @@ function Going({ chat }: { chat: Chat }) {
   ))
 }
 
-function Row({ it, decide }: { it: Item; decide: (id: number, c: Choice, text?: string) => void }) {
+/** O cartão da conversa de uma tarefa: a pergunta e o resultado inteiro, e a volta. */
+function TaskCard({ task, back }: { task: Opened; back: () => void }) {
+  return (
+    <section className="opened" data-testid="tarefa-aberta">
+      <button className="back" onClick={back}>
+        ← conversa principal
+      </button>
+      <h2>{task.title}</h2>
+      <p className="where">
+        {task.kind} · {task.state} · {task.id}
+      </p>
+      {task.question && task.question !== task.title && <p className="question">{task.question}</p>}
+      <blockquote>{task.text}</blockquote>
+    </section>
+  )
+}
+
+function Row({
+  it,
+  decide,
+  send,
+}: {
+  it: Item
+  decide: (id: number, c: Choice, text?: string) => void
+  send: (text: string) => void
+}) {
   switch (it.k) {
     case 'mine':
       return <p className="mine">{it.text}</p>
@@ -115,7 +144,19 @@ function Row({ it, decide }: { it: Item; decide: (id: number, c: Choice, text?: 
     case 'card':
       return <Card p={it.p} decided={it.decided} decide={decide} />
     case 'event':
-      return <p className="event">{it.line}</p>
+      return (
+        <p className="event">
+          {it.line}
+          {it.open && (
+            <>
+              {' · '}
+              <button className="open" onClick={() => send(it.open!)}>
+                abrir
+              </button>
+            </>
+          )}
+        </p>
+      )
     case 'note':
       return <p className={`note ${it.level}`}>{it.text}</p>
   }

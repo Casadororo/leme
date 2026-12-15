@@ -29,6 +29,8 @@ pub enum Why {
     Moved,
     /// O cérebro devolveu `[rota: x]`.
     Brain,
+    /// A conversa de uma tarefa aberta (`/abrir`).
+    Task,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -60,6 +62,7 @@ impl Route {
             Why::General => "sem frente clara".into(),
             Why::Moved => "movida".into(),
             Why::Brain => "o cérebro pediu".into(),
+            Why::Task => "conversa da tarefa".into(),
         }
     }
 }
