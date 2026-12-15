@@ -177,7 +177,8 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   entre parênteses quando o texto é outro.
 - HTML cru aparece como texto, e uma imagem aparece como `[imagem: texto] (endereço)`, sem carregar
   nada. Uma quebra de linha da resposta é uma quebra de linha.
-- Markdown pela metade desenha o que já dá: uma cerca de código aberta é código até o fim, e um `**`
+- A resposta que ainda está chegando, palavra por palavra, já sai formatada, no app e na TUI. O
+  markdown pela metade desenha o que já dá: uma cerca de código aberta é código até o fim, e um `**`
   sem par fica como está.
 - O cartão de proposta não se formata: ele mostra o texto exato que vai sair.
 
@@ -273,7 +274,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 - Enter envia, Shift+Enter quebra a linha, Esc para o turno em andamento.
 
-![O app no meio de um turno: a pergunta, a rota e a resposta parada no meio da frase enquanto o cérebro ainda escreve, com o botão Parar ativo](docs/app-escrevendo.png)
+![O app no meio de um turno: a pergunta, a rota e a resposta em markdown chegando, já com o parágrafo, o título e a tabela parada no meio de uma linha, sem quebrar o desenho, enquanto o cérebro ainda escreve, com o botão Parar ativo](docs/app-escrevendo.png)
 - Fechado e reaberto, o app volta com a conversa, como a TUI: o mesmo `tela.jsonl`, desde o último
   `/clear`, com os cartões de antes expirados e sem botões.
 - **O app e a TUI abertos ao mesmo tempo** sobem um núcleo cada um, sobre os mesmos dados. Os dois
