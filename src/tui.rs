@@ -290,11 +290,7 @@ impl App {
         // A mensagem volta do núcleo (`Out::Mine`); só o que fica na tela se mostra daqui.
         match text.trim() {
             "/parar" if self.busy => Act::Interrupt,
-            "/parar" => {
-                self.lines.push((Kind::Mine, text.clone()));
-                self.lines.push((Kind::Dim, "nenhum turno rodando".into()));
-                Act::Nothing
-            }
+            // Sem turno rodando, o núcleo ainda para as pesquisas em segundo plano.
             "/sair" => Act::Quit,
             _ => Act::Send(text),
         }

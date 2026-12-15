@@ -107,7 +107,7 @@ em produção; quando o repositório tem tags, o núcleo diz qual tag contém o 
 | L0 | base do Claude Code + persona + esquemas do MCP do leme; igual em todos os cérebros, em cache | ~6,5 mil tokens sem a persona (medido) |
 | L1 | linha de índice das frentes + cartão da frente + últimos 6 turnos; a primeira mensagem do processo | ≤ 4,3 mil |
 | L2 | os turnos, só acréscimo; gira aos 80–100 mil | – |
-| L3 | no fim: hora com minuto (nunca segundo), eventos desde o último turno, até 3 fatos com selo | ≤ 800 |
+| L3 | no fim: hora com minuto (nunca segundo), eventos desde o último turno, o resumo e o id de cada tarefa da frente que terminou desde a última mensagem dela, até 3 fatos com selo | ≤ 800 |
 
 Todos os cérebros sobem da mesma pasta sem git (`~/.local/share/leme/run/`), com as mesmas flags e
 `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1`, para o segundo processo ler o L0 do cache em vez de
@@ -210,9 +210,14 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   web, nenhum MCP. O cérebro o chama sozinho quando a pergunta pede ler muito código ou docs, juntar
   fontes ou raciocinar em vários passos, ou quando a memória voltou fraca; o operador força com
   `/fundo`. Um teto de custo por chamada (`teto_fundo_usd`, padrão US$ 1, pelo `--max-budget-usd`):
-  passou dele, o trabalhador para e o cérebro diz o que ele tinha. `/parar` e Ctrl+C mandam a ele o
-  interrupt documentado. O passo dobra na linha do turno e vai ao log como `fundo`, com o modelo, o
-  tempo e o custo, à parte do turno.
+  passou dele, o trabalhador para e o resultado diz o que ele tinha. **Roda em segundo plano (fase
+  4.1):** o `leme mcp` grava a tarefa em `tarefas/<id>.json` e sobe `leme pesquisa <id>`, solto do
+  cérebro, e a ferramenta volta na hora com o id; o turno fecha. O processo grava o andamento ao lado
+  da tarefa e, no fim, o estado (`pronto`, `cancelado` com o que tinha, `falhou`), o texto e um resumo
+  de duas frases tirado do próprio texto (a «Resposta direta», sem outra chamada de modelo). `/parar`
+  e Ctrl+C param as pesquisas do núcleo (o arquivo `<id>.parar` leva o interrupt documentado); o
+  núcleo que a pediu fechado, ela para sozinha. O custo vai ao log como `fundo`, com a tarefa. O
+  cérebro lê o texto inteiro pela ferramenta `tarefa(id)`, só de leitura.
 - **Slack:** leitor e enviador separados, pelo conector da conta. Cada trabalhador sobe com só as suas
   ferramentas em `--allowedTools` (o resto é negado por `--permission-prompts none`) e um portão: um
   hook `PreToolUse` (`--settings`) que roda `leme portao` e confere cada chamada. O do enviador só
@@ -268,6 +273,17 @@ conversa: o cartão da tarefa vira «pronto» com um resumo, o chat ganha uma li
 «abrir», e «abrir» leva à conversa daquela tarefa, onde ficam as perguntas sobre o resultado. O
 cérebro da frente recebe o resultado no L3 da próxima mensagem.
 
+- **A tarefa em arquivo:** o que roda em segundo plano grava `tarefas/<id>.json` (os campos da
+  tarefa do painel e os de quem roda: a pergunta, a web, o pid e o núcleo), inteiro e trocado por
+  renomeação. Cada núcleo lê a pasta a cada segundo e manda ao painel o que mudou, com as
+  terminadas nas últimas 24 h. A que diz rodar e cujo processo sumiu vira `cancelado` (o app fechou
+  no meio).
+- **O fim, uma vez:** o núcleo que vê uma tarefa terminada grava o evento `tarefa` (a linha da
+  conversa, o resumo, se leu a web) numa transação que pega a escrita no começo, então o app e a
+  TUI abertos juntos não gravam dois. O fim nunca dispara ação sozinho.
+- **No L3:** a próxima mensagem da frente leva o resumo e o id de cada tarefa dela terminada desde
+  a última rodada da frente, nunca o texto inteiro. Uma que leu a web contamina o turno que a recebe.
+
 **No terminal (`leme chat`, uma TUI em ratatui que cabe num celular por ssh, mosh ou tmux):** cada
 resposta vem depois da rota e aparece palavra por palavra enquanto o cérebro escreve; os passos de
 ferramenta de um turno dobram numa linha («recall 2 · conferi #123 ✓ · 1,9 s»), e enquanto um
@@ -305,6 +321,8 @@ a tela, não a memória), `/parar`.
   cards/<frente>.md              espelho legível e editável do cartão
   tela.jsonl                     o que a tela mostrou (os Out do motor) e as marcas do /clear; só
                                  acréscimo, 0600, redigido; volta à tela ao reabrir
+  tarefas/<id>.json              as tarefas em segundo plano (a pesquisa), com o resultado; 0600;
+                                 <id>.andamento.json e <id>.parar ao lado enquanto roda
   run/                           pasta sem git de onde sobem os cérebros; turno-<pid>-<frente>.json, o
                                  turno aberto de cada frente em cada núcleo, e
                                  turno-<pid>-<frente>.andamento.json, o trabalhador que roda nele

@@ -42,7 +42,7 @@ case "$1 $2" in
 esac
 "#;
 
-const CLAUDE: &str = r#"#!/bin/sh
+const CLAUDE: &str = r###"#!/bin/sh
 # O claude do demo do leme: respostas prontas, no formato stream-json do real.
 set -f
 out() { printf '%s\n' "$1"; }
@@ -78,6 +78,21 @@ case "$*" in *".settings.json"*)
   prev=""; for a in "$@"; do [ "$prev" = "--settings" ] && settings="$a"; prev="$a"; done
   rule=$(grep -o "portao '[^']*'" "$settings" | cut -d"'" -f2)
   echo 1 > "${rule%.json}.usado"
+  case "$*" in *opus*)
+    # A pesquisa (o modelo forte): alguns segundos, com as ferramentas no andamento. O `/parar`
+    # chega como o interrupt documentado: ela devolve o fim e para.
+    ( read -r ctl; case "$ctl" in *interrupt*)
+      out '{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.1}'
+      kill $$;; esac ) &
+    for t in Grep Read Read Grep Read; do
+      out '{"type":"assistant","message":{"id":"w'$t'","content":[{"type":"tool_use","name":"'$t'","input":{}}]}}'
+      sleep 1
+      out '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
+    done
+    out '{"type":"assistant","message":{"id":"wr","content":[{"type":"text","text":"## Resposta direta\n\nA importação em lote duplica porque grava o pedido antes de conferir a chave (src/importacao.rs:40-58). A dedup da acme/loja#12 só cobre o reenvio do webhook. Mover a conferência para antes da gravação resolve os dois caminhos.\n\n## O que encontrei\n\nO webhook confere a chave em src/webhook.rs:22 antes de gravar; a importação em lote grava primeiro e confere depois, em src/importacao.rs:40-58, então duas linhas com a mesma chave entram quando o arquivo repete um pedido."}]}}'
+    out '{"type":"result","is_error":false,"total_cost_usd":0.38}'
+    exit 0;;
+  esac
   out '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
   case "$line" in *"leitor de cards"*) said="SIM card #42";; *) said="SIM";; esac
   out '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"'"$said"'"}]}}'
@@ -104,6 +119,11 @@ while read -r line; do
   case "$line" in *control_request*) out '{"type":"result","is_error":true,"total_cost_usd":0,"usage":{}}'; continue;; esac
   n=$((n+1))
   case "$line" in
+    *"/fundo"*)
+      step aprofundar
+      mcp aprofundar '{"pergunta":"Por que a importação em lote duplica pedido e o webhook não?","repos":["acme/loja"]}'
+      say "Comecei a pesquisa em segundo plano; ela aparece no painel, e o resultado chega na próxima mensagem desta frente."
+      end 0.012;;
     *fio*|*Slack*|*slack*)
       step ler_slack
       mcp ler_slack '{"pedido":"o fio do time no canal C0LOJA42"}'
@@ -141,7 +161,7 @@ while read -r line; do
       end 0.031;;
   esac
 done
-"#;
+"###;
 
 /// O fim da conversa de algumas sessões do demo, para a última mensagem do painel.
 const LAST: &[(&str, &str, &str)] = &[
