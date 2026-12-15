@@ -19,7 +19,7 @@
 .agent .state, .agent .where { color: var(--dim); }
 .agent .where { margin: 1px 0 0 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent .detail { margin: 6px 0 2px 16px; display: flex; flex-direction: column; gap: 4px; color: var(--dim); }
-.agent .detail code { font: 12px ui-monospace, monospace; color: var(--fg); overflow-wrap: anywhere; }
+.agent .detail code { font: 12px var(--mono); color: var(--fg); overflow-wrap: anywhere; }
 .agent .detail blockquote { margin: 2px 0 0; padding: 4px 8px; border-left: 2px solid var(--line); color: var(--fg); white-space: pre-wrap; }
 
 /* O ponto do estado: o que pede o operador em destaque, o que acabou apagado. */
