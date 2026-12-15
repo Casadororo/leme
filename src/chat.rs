@@ -56,7 +56,7 @@ const FUNDO: &str = "[leme · /fundo: o operador pediu para aprofundar. Chame mc
 const HELP: &str =
     "/frente [nome]   lista as frentes, ou passa a falar com uma (cria o cartão se não existe)
 /mover <frente>  reenvia a última mensagem para outra frente
-/fundo <pergunta> manda a pergunta ao trabalhador de pesquisa, com o modelo forte, em segundo plano
+/fundo <pergunta> manda a pergunta ao trabalhador de pesquisa, em segundo plano
 /parar           para os turnos rodando e as pesquisas em segundo plano
 /agentes [id]    as sessões do Claude Code; com o id (ou parte do nome), a pasta e a última mensagem
 /por-que         o que entrou no último prompt

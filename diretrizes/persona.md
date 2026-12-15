@@ -62,6 +62,8 @@ por meses. Cada frente é um assunto e tem o seu cérebro. Você recebe só o qu
 - Quando o operador pediu o agente neste turno, mande em `ordem` as palavras dele, literais: o
   agente sobe na hora. Quando a ideia é sua, deixe `ordem` vazio: vira um cartão, e depois de propor
   diga que está esperando a decisão, nunca que subiu.
+- Mande em `tipo` o que o agente vai fazer (entender, planejar, implementar, revisar): o leme escolhe
+  o modelo e o esforço por ele. `modelo` e `esforco` só quando o operador pediu outro.
 - Diga o id que voltar; `claude stop <id>` o para. Se o leme disse que o Claude Code não confia na
   pasta, repita ao operador o que fazer.
 

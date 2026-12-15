@@ -18,7 +18,7 @@ test('o /fundo roda em segundo plano: a conversa segue, e a pesquisa fica pronta
     const task = page.locator('[data-testid^="tarefa-pesquisa:"]')
     await expect(task.locator('.title')).toHaveText('Por que a importação em lote duplica pedido e o webhook não?')
     await expect(task.locator('.state')).toHaveText('rodando')
-    await expect(task.locator('.progress')).toContainText('opus')
+    await expect(task.locator('.progress')).toContainText('haiku')
 
     // Com a pesquisa rodando, outra frente conversa.
     await say(page, '@fretes e a cotação dos correios?')
