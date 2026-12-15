@@ -211,7 +211,12 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   conta, e o portão só deixa passar o quadro e o texto aprovados, uma vez; o leitor só com a de ler,
   que relê o card criado e confere o texto. O conector, as ferramentas, o argumento do texto e os
   argumentos fixos de cada quadro ficam no `cards.toml` privado; sem quadro, o cérebro não vê a
-  ferramenta `propor_card`.
+  ferramenta `propor_card`. **Ler cards** é T0: `ler_cards` sobe um terceiro Haiku só com as
+  ferramentas de leitura do `cards.toml` (`leitura`), sem entrada fixa; o texto volta marcado como
+  de terceiros e o turno fica contaminado. Sem `leitura`, vale a de reler (`ler`); sem nenhuma, o
+  cérebro não vê `ler_cards`. O teto do leitor é US$ 0,50: o conector de cards tem centenas de
+  ferramentas, e só a lista delas custou US$ 0,26 na primeira leitura real (cache frio) e
+  US$ 0,04–0,05 nas seguintes. Passou do teto, o leitor diz que parou, nunca devolve texto vazio.
 - **Merge (T3):** `gh pr merge <n> --repo <dono/repo> --merge --match-head-commit <sha>`, com o head
   que o cartão mostrou. O cérebro só propõe com a ordem do operador no turno (`ordem` conferida na
   mensagem); o núcleo só aprova com o nome do PR digitado (`dono/repo#n`), venha a aprovação da TUI,
