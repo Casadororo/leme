@@ -456,6 +456,8 @@ case "$*" in *".settings.json"*)
   echo 1 > "${rule%.json}.usado"
   # O andamento que o trabalhador grava para a conversa, como ele está ao subir.
   cat turno-*.andamento.json > andamento-visto.txt 2>/dev/null
+  # Um trabalhador lento (um envio que demora).
+  case "$line" in *DEMORA*) sleep 1;; esac
   case "$line" in *RESPOSTA*)
     # A resposta da pesquisa no formato da persona; com WEB, ela leu a web.
     case "$line" in *WEB*) echo '{"type":"assistant","message":{"id":"w0","content":[{"type":"tool_use","name":"WebFetch"}]}}';; esac

@@ -26,7 +26,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -316,6 +316,8 @@ pub struct Chat<'a> {
     recorded: HashSet<String>,
     /// A tarefa aberta numa conversa própria (`/abrir`), e a frente para onde se volta.
     opened: Option<Opened>,
+    /// Quantas propostas aprovadas estão rodando, cada uma na sua thread.
+    acting: Arc<AtomicUsize>,
 }
 
 /// Uma mensagem já roteada, que começa agora ou espera a frente.
@@ -383,7 +385,9 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
             chat.stop();
         }
         if quitting {
-            if chat.running.is_empty() {
+            // Sair espera também o envio aprovado que está no meio: cortá-lo deixaria a proposta
+            // sem o resultado gravado.
+            if chat.running.is_empty() && chat.acting.load(Ordering::SeqCst) == 0 {
                 break;
             }
             std::thread::sleep(TICK);
@@ -452,6 +456,7 @@ impl<'a> Chat<'a> {
             tasks: Seen::default(),
             recorded: HashSet::new(),
             opened: None,
+            acting: Arc::default(),
         }
     }
 
@@ -1013,6 +1018,9 @@ impl<'a> Chat<'a> {
             let e = self.ended.1.recv()?;
             self.finish(e)?;
         }
+        while self.acting.load(Ordering::SeqCst) > 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         Ok(())
     }
 }
@@ -1187,20 +1195,34 @@ impl Chat<'_> {
         Ok(())
     }
 
-    /// Executa uma aprovada; as pré-condições são conferidas de novo em `actions::execute`.
+    /// Executa uma aprovada numa thread: o envio e o card sobem um trabalhador, o merge chama o
+    /// `gh`, e a conversa não para por eles. As pré-condições são conferidas de novo em
+    /// `actions::execute`; o fim chega como `Decided`.
     fn run(&mut self, id: i64) -> Res<()> {
-        let cfg = self.cfg;
-        let done = actions::execute(&self.c, cfg, id, |p| match p.kind.as_str() {
-            "envio" => slack::send(cfg, &p.args),
-            "agente" => agents::launch(cfg, &p.args),
-            "card" => cards::create(cfg, &p.args),
-            "merge" => merge::run(cfg, &p.args),
-            k => Err(format!("o leme ainda não executa «{k}»").into()),
+        let cfg = self.cfg.clone();
+        let (tx, acting) = (self.tx.clone(), self.acting.clone());
+        acting.fetch_add(1, Ordering::SeqCst);
+        std::thread::spawn(move || {
+            let done = db::open(&cfg.db_path()).and_then(|c| {
+                actions::execute(&c, &cfg, id, |p| match p.kind.as_str() {
+                    "envio" => slack::send(&cfg, &p.args),
+                    "agente" => agents::launch(&cfg, &p.args),
+                    "card" => cards::create(&cfg, &p.args),
+                    "merge" => merge::run(&cfg, &p.args),
+                    k => Err(format!("o leme ainda não executa «{k}»").into()),
+                })
+            });
+            let (status, line) = match done {
+                Ok(r) => ("feita", format!("✓ {r}")),
+                Err(e) => ("falhou", format!("✗ proposta {id} falhou: {e}")),
+            };
+            tx.send(Out::Decided {
+                id,
+                status: status.into(),
+                line,
+            });
+            acting.fetch_sub(1, Ordering::SeqCst);
         });
-        match done {
-            Ok(r) => self.decided(id, "feita", format!("✓ {r}")),
-            Err(e) => self.decided(id, "falhou", format!("✗ proposta {id} falhou: {e}")),
-        }
         Ok(())
     }
 
@@ -1903,7 +1925,7 @@ pub mod tests {
         );
         assert!(!cfg.data_dir.join("run/gh-merge.txt").exists());
 
-        r.handle("acme/loja#12").unwrap();
+        r.say("acme/loja#12").unwrap();
         assert!(r.pending.is_empty());
         assert_eq!(actions::get(&r.c, 1).unwrap().status, "feita");
         let line = rx.try_iter().find_map(|o| match o {
@@ -1996,6 +2018,8 @@ pub mod tests {
             text: None,
         })
         .unwrap();
+        // O envio roda na thread dele; a resposta chega como `decided`.
+        r.settle().unwrap();
         let p = actions::get(&r.c, d).unwrap();
         assert_eq!(
             (p.status.as_str(), p.args["texto"].as_str()),
@@ -2537,6 +2561,37 @@ pub mod tests {
                 .any(|o| matches!(o, Out::Note { text, .. }
             if text == "não há a tarefa «pesquisa:nada»"))
         );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Aprovar não prende a conversa: o envio roda na thread dele, e a mensagem seguinte começa
+    /// antes de ele terminar. Com a execução no motor, a rota só saía depois do envio.
+    #[test]
+    fn an_approved_action_runs_beside_the_chat() {
+        brain::tests::use_fake_claude();
+        let cfg = config("acao-ao-lado");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        actions::open_turn(&cfg, "geral", "avisa o time").unwrap();
+        let args = json!({"canal": "C1", "texto": "DEMORA: a importação voltou"});
+        let id = actions::propose(&r.c, &cfg, "envio", &args, "avisar", true).unwrap();
+        actions::close_turn(&cfg);
+        r.pending = vec![id];
+        r.input(In::Decide {
+            id,
+            choice: Choice::Approve,
+            text: None,
+        })
+        .unwrap();
+        r.handle("e a tabela_pedidos?").unwrap();
+        r.settle().unwrap();
+        let outs = unbusy(&rx);
+        let at = |want: &dyn Fn(&Out) -> bool| outs.iter().position(want).unwrap();
+        let route = at(&|o| matches!(o, Out::Route { .. }));
+        let decided = at(&|o| matches!(o, Out::Decided { status, .. } if status == "feita"));
+        assert!(route < decided, "a conversa esperou o envio: {outs:#?}");
+        assert_eq!(actions::get(&r.c, id).unwrap().status, "feita");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
