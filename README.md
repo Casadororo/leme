@@ -239,6 +239,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   com o trabalhador que estiver rodando, os cartões de proposta com os botões (e as teclas da TUI: Enter na caixa vazia
   envia, `x` recusa, `e` edita) e os eventos como linhas com a frente.
 - Enter envia, Shift+Enter quebra a linha, Esc para o turno em andamento.
+
+![O app no meio de um turno: a pergunta, a rota e a resposta parada no meio da frase enquanto o cérebro ainda escreve, com o botão Parar ativo](docs/app-escrevendo.png)
 - Fechado e reaberto, o app volta com a conversa, como a TUI: o mesmo `tela.jsonl`, desde o último
   `/clear`, com os cartões de antes expirados e sem botões.
 - **O app e a TUI abertos ao mesmo tempo** sobem um núcleo cada um, sobre os mesmos dados. Os dois
