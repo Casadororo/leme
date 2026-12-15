@@ -209,11 +209,12 @@ leme serve --demo /tmp/leme-demo        # o mesmo, com dados e um claude sintét
   livre que o sistema der. Quem conecta manda o token em `ws://127.0.0.1:N/?token=<segredo>`; sem
   ele, `401`. Cada mensagem é um JSON com o tipo em `t`: a tela manda `line` (uma linha, como na
   TUI), `decide` (aprovar, recusar ou editar um cartão pelo id) e `stop`; o núcleo manda a rota, os
-  passos do turno, o texto, o fim do turno com tempo e custo, o cartão, a decisão, os eventos e as
-  notas. Os tipos saem do Rust para `app/src/protocol/` no `cargo test`.
+  passos do turno, o texto, o fim do turno com tempo e custo, o cartão, a decisão, os eventos, as
+  notas e as tarefas do painel (`task`, nova ou mudada, e `taskgone`). Os tipos saem do Rust para
+  `app/src/protocol/` no `cargo test`.
 - Uma tela que conecta depois recebe a conversa até ali (desde o último `/clear`, começando pela que o
-  núcleo trouxe de `tela.jsonl` ao subir), e todas as telas ligadas recebem tudo. O `/clear` chega
-  como `clear`.
+  núcleo trouxe de `tela.jsonl` ao subir) e, depois dela, o painel como está; todas as telas ligadas
+  recebem tudo. O `/clear` chega como `clear` e não mexe no painel.
 - Com o stdin num pipe, o fim dele termina o núcleo e os cérebros: o app que o subiu morreu.
 - `--demo <pasta>` monta na pasta a configuração, duas frentes e um `claude` de mentira, que responde
   sempre o mesmo pelo caminho de verdade (a rota, o MCP do leme, o turno contaminado, o cartão e o
@@ -225,7 +226,7 @@ leme serve --demo /tmp/leme-demo        # o mesmo, com dados e um claude sintét
 Electron com a interface em React + TypeScript + Vite, e o núcleo como processo filho (`leme serve`).
 Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo roda sem janela.
 
-![O app com o núcleo do demo: a pergunta, a rota antes da resposta, os passos do turno abertos, a linha de um merge, o pedido de resposta no fio, o aviso de turno contaminado e o cartão de envio com Enviar, Recusar e Editar; à direita, o painel das sessões](docs/app.png)
+![O app com o núcleo do demo: a pergunta, a rota antes da resposta, os passos do turno abertos, a linha de um merge, o pedido de resposta no fio, o aviso de turno contaminado e o cartão de envio com Enviar, Recusar e Editar; à direita, o painel do trabalho](docs/app.png)
 
 - O mesmo chat da TUI: a rota antes da resposta, os passos de cada turno dobrados numa linha que abre
   com um clique, os cartões de proposta com os botões (e as teclas da TUI: Enter na caixa vazia
@@ -241,13 +242,14 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ![O app reaberto: as duas perguntas da execução anterior com as rotas, as respostas e os passos, o merge, o aviso de turno contaminado e o cartão de envio expirado, sem botões, com «proposta 1 expirou: era de uma execução anterior, nada foi feito»; depois, a linha de abertura do núcleo](docs/app-reaberto.png)
 
-### O painel das sessões (fase 4)
+### O painel do trabalho (fase 4)
 
-![O app com o painel das sessões à direita: o cabeçalho «2 rodando · 1 atenção», a sessão que pede atenção aberta com a pasta, o tempo, o estado do CLI e a última mensagem do Claude, e as outras sessões nos estados rodando, esperando, falhou, feito, cancelado e inativo](docs/painel.png)
+![O app com o painel do trabalho à direita: o cabeçalho «2 rodando · 1 atenção», a sessão que pede atenção aberta com a pasta, o tempo, o estado do CLI e a última mensagem do Claude, e as outras sessões nos estados rodando, esperando, falhou, feito, cancelado e inativo](docs/painel.png)
 
-- À direita da conversa, as sessões do Claude Code da conta: as interativas e as de background,
-  como o `claude agents --json --all` as lista. O núcleo relê a lista a cada 3 s enquanto o app está
-  aberto (~50 ms por leitura, nenhuma chamada ao modelo) e manda à tela só quando algo muda.
+- À direita da conversa, o trabalho que corre fora dela, como tarefas. Por ora, as sessões do
+  Claude Code da conta: as interativas e as de background, como o `claude agents --json --all` as
+  lista. O núcleo relê a lista a cada 3 s enquanto o app está aberto (~50 ms por leitura, nenhuma
+  chamada ao modelo) e manda à tela só o que mudou.
 - Cada sessão aparece num estado do desenho: **atenção** (pede você: `blocked`, ou um prompt de
   permissão aberto), **rodando**, **esperando** (entre os passos de um trabalho que ela toca
   sozinha), **falhou**, **feito**, **cancelado** (`claude stop`) e **inativo** (o terminal parado no
