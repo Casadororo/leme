@@ -1,0 +1,30 @@
+import { expect, test } from '@playwright/test'
+import { launch } from './app'
+
+test('T3: o merge só aprova com o nome do PR digitado', async () => {
+  const { page, close } = await launch()
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('mergeia o acme/loja#32 que o CI ficou verde')
+    await box.press('Enter')
+    const card = page.getByTestId('proposta-1')
+    await expect(card.locator('header')).toHaveText('merge de PR · T3 · proposta 1')
+    await expect(card.locator('.to')).toHaveText('para acme/loja#32 · head 5e1f0c2')
+    await expect(card.getByRole('button', { name: /^Editar/ })).toHaveCount(0)
+    const merge = card.getByRole('button', { name: /^Mergear/ })
+    await expect(merge).toBeDisabled()
+    // Enter na caixa de mensagem, sem o nome, não aprova: o núcleo avisa o que digitar.
+    await box.press('Enter')
+    await expect(page.locator('.note.warn').last()).toHaveText('para aprovar, digite o nome do alvo: acme/loja#32')
+    const name = card.getByLabel('nome do alvo')
+    await name.fill('acme/loja#23')
+    await expect(merge).toBeDisabled()
+    await name.fill('acme/loja#32')
+    await expect(merge).toBeEnabled()
+    await name.press('Enter')
+    await expect(card.getByTestId('decisao')).toHaveText('✓ acme/loja#32 mergeado e conferido')
+  } finally {
+    await close()
+  }
+})

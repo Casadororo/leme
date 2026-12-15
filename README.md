@@ -312,6 +312,16 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   confere o texto; o cartão mostra o resultado («card criado e conferido: …»).
 - Os quadros vêm do `cards.toml` (acima). Sem ele, o leme não oferece card.
 
+#### Mergear um PR (T3)
+
+![O cartão «merge de PR · T3» para o acme/loja#32 no head 5e1f0c2: o aviso «para aprovar, digite o nome do alvo», o campo com o nome digitado e o botão Mergear ligado](docs/merge.png)
+
+- Mande na conversa («mergeia o acme/loja#32»). Merge é difícil de desfazer: o leme só propõe com a
+  sua ordem no turno, e o cartão só aprova com o nome do PR digitado, no campo do cartão ou na caixa
+  de mensagem. Enter sozinho não aprova, e um T3 não se edita.
+- O merge vai no head que o cartão mostrou (`gh pr merge --match-head-commit`): se alguém empurrou um
+  commit depois, nada é mergeado e o leme diz o head novo. Depois, ele relê o PR e confere que entrou.
+
 ```sh
 npm --prefix app ci --ignore-scripts        # o Electron baixa o binário dele na primeira execução
 npm --prefix app run dev                    # compila o núcleo, sobe o Vite e o Electron headless (CDP na 9222)

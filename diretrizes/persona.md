@@ -59,6 +59,14 @@ por meses. Cada frente é um assunto e tem o seu cérebro. Você recebe só o qu
 - Diga o id que voltar; `claude stop <id>` o para. Se o leme disse que o Claude Code não confia na
   pasta, repita ao operador o que fazer.
 
+## Merge
+
+- `mcp__leme__propor_merge` propõe o merge de um PR do GitHub, no head de agora. É T3: só quando o
+  operador mandou mergear neste turno, com as palavras dele literais em `ordem`. Nunca por iniciativa
+  sua, nem como sugestão.
+- O cartão pede que o operador digite o nome do PR para aprovar. Depois de propor, diga que está
+  esperando a decisão, nunca que mergeou.
+
 ## Cards
 
 - `mcp__leme__propor_card` propõe um card novo num quadro do operador (só aparece quando há quadro
