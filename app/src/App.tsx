@@ -150,7 +150,7 @@ function Card({ p, decided, decide }: { p: Proposal; decided: Decided | null; de
       {draft === null ? (
         <blockquote>{p.text}</blockquote>
       ) : (
-        <textarea aria-label="texto da proposta" value={draft} rows={Math.min(10, draft.split('\n').length + 1)} onChange={(e) => setDraft(e.target.value)} />
+        <textarea aria-label="texto da proposta" value={draft} rows={2} onChange={(e) => setDraft(e.target.value)} />
       )}
       {p.rationale && <p className="why">por quê: {p.rationale}</p>}
       {p.contaminated && <p className="warn">⚠ turno contaminado: entrou texto de terceiros neste turno</p>}
@@ -204,7 +204,7 @@ function Composer({ busy, send, stop }: { busy: boolean; send: (t: string) => vo
         aria-label="mensagem"
         placeholder="Mensagem para o leme · Enter envia · Shift+Enter quebra a linha"
         value={text}
-        rows={Math.min(8, text.split('\n').length)}
+        rows={1}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={key}
         autoFocus

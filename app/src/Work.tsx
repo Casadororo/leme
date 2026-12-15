@@ -38,7 +38,7 @@ export default function Work({ tasks, open }: { tasks: Record<string, Task>; ope
                 <span className="title">{t.title}</span>
                 <span className="state">{t.state}</span>
               </button>
-              <p className="where">{[t.place, t.since].filter(Boolean).join(' · ')}</p>
+              <p className="where">{[t.place, t.ws, t.since].filter(Boolean).join(' · ')}</p>
               {t.progress && <p className="progress">{t.progress}</p>}
               {t.summary && <p className="summary">{t.summary}</p>}
               {t.open && (

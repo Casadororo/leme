@@ -2,7 +2,7 @@
 //! (somente leitura), o leitor do Slack e o pedido de envio, que vira proposta e nunca envia.
 
 use crate::config::Config;
-use crate::{Res, actions, db, recall, research, slack, time};
+use crate::{Res, actions, agents, db, recall, research, slack, time};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
@@ -51,6 +51,19 @@ fn tools(cfg: &Config) -> Value {
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
         },
         {
+            "name": "subir_agente",
+            "description": "Sobe um agente do Claude Code em background (claude --bg) na pasta de um repositório, para trabalho de várias etapas: código e PR, uma investigação longa, um lote. O leme grava o briefing em arquivo, com o contexto da frente e as rotinas de trabalho, e o agente segue o CLAUDE.md do repositório, inclusive o fluxo de worktree. Quando o operador pediu neste turno, passe em ordem as palavras dele, literais: o agente sobe na hora e aparece no painel. Quando a ideia é sua, deixe ordem vazia: vira um cartão e o operador decide com Enter. Diga o id que voltar; o operador para o agente com claude stop <id>.",
+            "inputSchema": {"type": "object", "properties": {
+                "repo": repos,
+                "nome": {"type": "string", "description": "nome curto da tarefa, como aparece no painel"},
+                "briefing": {"type": "string", "description": "o que fazer: o pedido, o que entregar e em que formato, o que é proibido, o critério de parada. O agente não tem a memória nem a conversa: ponha aqui o que a memória e a conversa trouxeram."},
+                "ordem": {"type": "string", "description": "as palavras do operador, literais, que pediram o agente neste turno; vazio quando a ideia é sua"},
+                "modelo": {"type": "string", "description": "só quando o operador pediu outro modelo (opus, sonnet, haiku)"},
+                "motivo": {"type": "string"}},
+                "required": ["repo", "nome", "briefing", "motivo"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
+        },
+        {
             "name": "aprofundar",
             "description": "Passa a pergunta a um trabalhador com um modelo mais forte e mais tempo, só de leitura e sem memória: ele lê o código e os docs das pastas dos repositórios (e a web, se web for true) e devolve a resposta com as fontes (arquivo:linha, URL). Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
             "inputSchema": {"type": "object", "properties": {
@@ -92,6 +105,27 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             actions::record_step(cfg, &step)?;
             return Ok(text);
         }
+        "subir_agente" => {
+            // T1: direto quando o operador pediu com as palavras dele e o turno está limpo; senão,
+            // cartão e Enter (`.claude/rules/seguranca.md`).
+            let t = actions::require_turn(cfg)?;
+            let a = agents::launch_args(cfg, args, t["ws"].as_str().unwrap_or_default())?;
+            let rationale = args["motivo"].as_str().unwrap_or_default();
+            let asked = actions::asked(
+                t["pedido"].as_str().unwrap_or_default(),
+                args["ordem"].as_str().unwrap_or_default(),
+            );
+            let c = db::open(&cfg.db_path())?;
+            let id = actions::propose(&c, cfg, "agente", &a, rationale, asked)?;
+            if actions::needs_enter(actions::Tier::T1, t["contaminado"] == true, asked) {
+                return Ok(format!(
+                    "Proposta {id} criada: o operador vê o cartão com o briefing e decide com Enter. \
+                     Não diga que o agente subiu: diga que está esperando a decisão."
+                ));
+            }
+            actions::decide(&c, cfg, id, "aprovada")?;
+            return actions::execute(&c, cfg, id, |p| agents::launch(cfg, &p.args));
+        }
         "propor_envio" => {
             actions::require_turn(cfg)?;
             let c = db::open(&cfg.db_path())?;
@@ -101,7 +135,7 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 .ok_or("argumentos inválidos")?
                 .remove("motivo");
             slack::approved(&a)?;
-            let id = actions::propose(&c, cfg, "envio", &a, &rationale)?;
+            let id = actions::propose(&c, cfg, "envio", &a, &rationale, true)?;
             return Ok(format!(
                 "Proposta {id} criada. O operador vê o cartão com o texto e o destino e decide com Enter. \
                  Não diga que foi enviado: diga que está esperando a decisão."
@@ -200,6 +234,8 @@ mod tests {
             model: "sonnet".into(),
             effort: "low".into(),
             deep: Default::default(),
+            agent_model: "opus".into(),
+            agent_effort: String::new(),
         };
         let init = handle(&cfg, &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "leme");
@@ -224,6 +260,7 @@ mod tests {
                 "entity",
                 "ler_slack",
                 "propor_envio",
+                "subir_agente",
                 "aprofundar"
             ]
         );

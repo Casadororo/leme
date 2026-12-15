@@ -78,7 +78,10 @@ rotinas de `diretrizes/` como briefing dos executores; as sessões do Claude Cod
 feito, falhou, cancelado e inativo (pelo `claude agents --json --all`, do próprio CLI); resumo da
 sessão terminada; chips de ligação entre frentes a partir do `links.toml`.
 
-- **Entregue:** as sessões do Claude Code no painel da direita, e o `/agentes` na TUI.
+- **Entregue:**
+  - as sessões do Claude Code no painel da direita, e o `/agentes` na TUI;
+  - subir um agente (`claude --bg`) na pasta do `repos.toml`, direto quando o operador pede e com
+    cartão quando a ideia é do leme, com o briefing em arquivo e a tarefa «agente» no painel.
 
 **Modelo e esforço por tarefa.** O leme escolhe o modelo e o esforço de cada trabalhador e de cada
 agente que sobe pelo tipo de tarefa, nunca pelo padrão da conta. Hoje o operador gasta muito mais

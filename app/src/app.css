@@ -61,7 +61,7 @@ kbd { font: 12px ui-monospace, monospace; color: var(--dim); margin-left: 4px; }
 .card.recusada, .card.expirada { border-left-color: var(--line); opacity: 0.75; }
 .card .to, .card .why { color: var(--dim); font-size: 13px; }
 .card blockquote { margin: 0; padding: 6px 10px; border-left: 2px solid var(--line); white-space: pre-wrap; }
-.card textarea { width: 100%; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); resize: vertical; }
+.card textarea { width: 100%; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); resize: vertical; field-sizing: content; max-height: 10lh; }
 .card footer { display: flex; gap: 8px; align-items: center; font-size: 14px; }
 
 button { border: 1px solid var(--line); background: var(--card); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
@@ -70,5 +70,7 @@ button.primary kbd { color: inherit; opacity: 0.8; }
 button:disabled { opacity: 0.5; cursor: default; }
 
 .composer { display: flex; gap: 8px; align-items: flex-end; max-width: 860px; width: 100%; margin: 0 auto; padding: 12px 20px 16px; }
-.composer textarea { flex: 1; resize: none; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); outline: none; }
+.composer textarea { flex: 1; resize: none; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); outline: none;
+  /* A altura acompanha o texto, inclusive a linha longa que quebra sozinha, e só rola depois de 8 linhas. */
+  field-sizing: content; min-height: 1lh; max-height: 8lh; overflow-y: auto; }
 .composer textarea:focus { border-color: var(--accent); }

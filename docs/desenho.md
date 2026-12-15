@@ -16,7 +16,8 @@ dono da conversa, da memória e das ações; o Claude Code pensa e executa.
    (memória, código, pesquisa, um agente) e faz. Volta ao operador em três casos: tentou e não
    conseguiu (dizendo o que tentou e onde parou), a decisão é de produto ou de quem vê o quê, ou o
    próximo passo é T2 ou T3. Hoje o cérebro descobre pela memória, lendo ele mesmo o código e os docs
-   das pastas do `repos.toml` e aprofundando no trabalhador de pesquisa; o agente vem na fase 4.
+   das pastas do `repos.toml`, aprofundando no trabalhador de pesquisa e subindo um agente na pasta
+   de um repositório.
 2. **Não inventa trabalho.** Proposta só nasce de um pedido, ou como melhoria ou outra abordagem
    achada no meio dele. Parado, o leme não sugere nada. Eventos (CI, merge, sessão terminou)
    aparecem como linhas de estado, sem pedir nada.
@@ -178,8 +179,20 @@ das sessões tinham algum e concentravam 65% dos prompts. O roteador precisa ser
 Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack estão em
 `.claude/rules/seguranca.md`. Os executores:
 
-- **Agente:** `claude --bg --model <m> [--effort <e>] <prompt>` na pasta do `repos.toml`, com o
-  briefing da rotina que cabe (`diretrizes/`). Clonar é outra ação.
+- **Agente:** `claude --bg --name "leme · <nome>" --model <m> [--effort <e>] <prompt>` na pasta do
+  `repos.toml`, e só essas flags: o modo de permissão é o padrão da conta, e o agente segue o
+  `CLAUDE.md` e as regras daquela pasta, inclusive o fluxo de worktree. O ambiente do Claude Code em
+  que o leme roda não passa (as variáveis `CLAUDE*`, fora o `CLAUDE_CONFIG_DIR` da conta): o agente
+  sobe como uma sessão comum. O prompt só manda ler o briefing, um arquivo 0600 em
+  `agentes/<quando>-<nome>.md` com o pedido, o cartão e os fatos válidos da frente, os itens da
+  rotina «Delegar a um agente em background» (`diretrizes/`) e a regra de T2 e T3 só com ordem
+  explícita. O modelo é o `modelo_agente` do `config.toml` (padrão Opus até a medição da fase 4),
+  ou o que o operador pediu. É T1: sobe direto quando o operador pediu com as palavras dele no turno
+  (o cérebro as cita em `ordem` e o núcleo confere na mensagem guardada no turno) e o turno está
+  limpo; senão vira cartão com o briefing e o Enter. O evento `agente` (o id, a frente) vai ao livro
+  e à conversa, e o painel mostra a sessão como tarefa «agente», na frente. Se o Claude Code não
+  confia na pasta (`Workspace not trusted`), nada sobe e o leme diz ao operador para abrir `claude`
+  nela uma vez. Clonar é outra ação.
 - **Card:** um `claude -p` Haiku com `--tools ""` e uma única ferramenta de cards liberada, que relê o
   card depois de escrever.
 - **Pesquisa (`aprofundar`):** um `claude -p` com o modelo forte (`modelo_fundo` e `esforco_fundo`
@@ -197,7 +210,8 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   deixa passar a entrada aprovada, uma vez. A conferência no destino é do leitor.
 - **Um caminho só para todos:** cada executor é um tipo de trabalhador do mesmo `worker::run` (o
   modelo, o esforço, o teto e o prazo) com uma regra do portão (as ferramentas, as pastas, a entrada
-  aprovada). O agente e o card da fase 4 entram por ele.
+  aprovada). O card da fase 4 entra por ele. O agente não: é uma sessão do Claude Code como as do
+  operador, com o modo de permissão da conta.
 
 Eventos: `gh` a cada 5 min (merge, review, CI); `claude agents --json --all` a cada 3 s enquanto o
 app está aberto (~50 ms por leitura, sem modelo); cards só sob demanda.

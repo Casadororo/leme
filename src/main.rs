@@ -37,6 +37,7 @@ const USAGE: &str = "uso:
   leme slack <pedido>               o leitor do Slack (só lê), como o cérebro o chama
   leme fundo <pergunta>             o trabalhador de pesquisa (só lê), como o cérebro o chama
   leme agentes                      as sessões do Claude Code, como o painel do app as mostra
+  leme agente <repo> <pedido>       sobe um agente do Claude Code na pasta do repositório (claude --bg)
   leme ingest                       lê o histórico e os transcripts novos da conta configurada
   leme rebuild                      refaz o banco a partir do log
   leme recall <texto> [opções]      lembra por texto livre
@@ -171,6 +172,16 @@ fn run(args: &[String]) -> Res<()> {
             }
         }
         "mcp" => mcp::serve(&cfg)?,
+        "agente" => {
+            // A ordem do operador, digitada: T1 direto, como no chat quando ele pede.
+            let (repo, ask) = o.words.split_first().ok_or("agente <repo> <pedido>")?;
+            let ask = ask.join(" ");
+            let name: String = ask.split_whitespace().take(6).collect::<Vec<_>>().join(" ");
+            let args = serde_json::json!({"repo": repo, "nome": name, "briefing": ask});
+            cfg.ensure_data_dir()?;
+            let args = agents::launch_args(&cfg, &args, "geral")?;
+            println!("{}", agents::launch(&cfg, &args)?);
+        }
         "agentes" => {
             let list = agents::list(&cfg, &mut agents::Last::default())?;
             println!("{}", agents::head(&list));

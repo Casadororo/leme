@@ -46,7 +46,7 @@ test('duas frentes ao mesmo tempo, e uma mensagem na fila da que está rodando',
     const box = page.getByLabel('mensagem')
     await box.fill('a tabela_pedidos voltou a duplicar linha?')
     await box.press('Enter')
-    await expect(page.getByTestId('live')).toBeVisible()
+    await expect(page.getByRole('button', { name: /^Parar/ })).toBeVisible()
     await box.fill('@fretes a cotação dos correios já usa a tabela_fretes?')
     await box.press('Enter')
     await box.fill('@pedidos e a importação em lote?')
@@ -73,6 +73,24 @@ test('o painel das sessões, com a que pede atenção aberta, no claro e no escu
     await page.screenshot({ path: path.join(dir!, 'painel.png') })
     await page.emulateMedia({ colorScheme: 'dark' })
     await page.screenshot({ path: path.join(dir!, 'painel-escuro.png') })
+  } finally {
+    await close()
+  }
+})
+
+test('o agente que o operador pediu, no painel, e o cartão do agente que o leme sugere', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    // Antes de ligar ao núcleo, o Enter não leva a mensagem a lugar nenhum.
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('sobe um agente na loja para listar os arquivos da raiz')
+    await box.press('Enter')
+    await expect(page.getByTestId('tarefa-sessao:d0c0b001-0000-4000-8000-00000000b001')).toBeVisible()
+    await box.fill('sugira um agente para a importação em lote')
+    await box.press('Enter')
+    await expect(page.getByTestId('proposta-2').getByRole('button', { name: /^Aprovar/ })).toBeVisible()
+    await page.screenshot({ path: path.join(dir!, 'agente.png') })
   } finally {
     await close()
   }
