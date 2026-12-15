@@ -11,7 +11,7 @@
 use crate::chat::{self, In, Level, Out};
 use crate::config::Config;
 use crate::field::Field;
-use crate::{Res, redact};
+use crate::{Res, markdown, redact};
 use ratatui::Frame;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -39,6 +39,8 @@ const HISTORY_FILE: &str = "historico-chat.jsonl";
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
     Text,
+    /// A resposta do cérebro, em markdown (`markdown.rs`).
+    Md,
     /// Rota, passos, avisos do núcleo.
     Dim,
     Warn,
@@ -187,7 +189,7 @@ impl App {
                 vec![(Kind::Mine, text)]
             }
             Out::Route { line, .. } | Out::Event { line, .. } => vec![(Kind::Dim, line)],
-            Out::Text { text } => vec![(Kind::Text, text)],
+            Out::Text { text } => vec![(Kind::Md, text)],
             Out::Done {
                 line,
                 interrupted,
@@ -344,6 +346,10 @@ impl App {
             if *kind == Kind::Mine && n > 0 {
                 rows.push(Line::raw(""));
             }
+            if *kind == Kind::Md {
+                rows.extend(markdown::rows(text, width));
+                continue;
+            }
             let style = look(*kind, text);
             let (first, rest) = if *kind == Kind::Mine {
                 ("› ", "  ")
@@ -442,7 +448,7 @@ impl App {
 
 fn look(kind: Kind, text: &str) -> Style {
     match kind {
-        Kind::Text => Style::new(),
+        Kind::Text | Kind::Md => Style::new(),
         Kind::Dim => Style::new().fg(Color::DarkGray),
         Kind::Warn => Style::new().fg(Color::Yellow),
         Kind::Mine => Style::new().fg(Color::Cyan),
@@ -1025,6 +1031,7 @@ mod tests {
             Color::Yellow | Color::LightYellow => "#e5c07b".into(),
             Color::Red | Color::LightRed => "#e06c75".into(),
             Color::Green | Color::LightGreen => "#98c379".into(),
+            Color::Magenta | Color::LightMagenta => "#c678dd".into(),
             _ => default.into(),
         }
     }
@@ -1052,21 +1059,32 @@ mod tests {
                         "<rect x=\"{px:.1}\" y=\"{py:.1}\" width=\"{cw}\" height=\"{lh}\" fill=\"{bg}\"/>"
                     );
                 }
+                let lined = cell
+                    .modifier
+                    .intersects(Modifier::UNDERLINED | Modifier::CROSSED_OUT);
                 let sym = cell.symbol();
-                if sym.trim().is_empty() {
+                if sym.trim().is_empty() && !lined {
                     continue;
                 }
+                // Um espaço sublinhado (no meio de um link) desenha o traço também.
+                let sym = if sym.trim().is_empty() { "\u{a0}" } else { sym };
                 let sym = sym
                     .replace('&', "&amp;")
                     .replace('<', "&lt;")
                     .replace('>', "&gt;");
-                let bold = if cell.modifier.contains(Modifier::BOLD) {
-                    " font-weight=\"bold\""
-                } else {
-                    ""
-                };
+                let mut look = String::new();
+                for (m, attr) in [
+                    (Modifier::BOLD, " font-weight=\"bold\""),
+                    (Modifier::ITALIC, " font-style=\"italic\""),
+                    (Modifier::UNDERLINED, " text-decoration=\"underline\""),
+                    (Modifier::CROSSED_OUT, " text-decoration=\"line-through\""),
+                ] {
+                    if cell.modifier.contains(m) {
+                        look += attr;
+                    }
+                }
                 s += &format!(
-                    "<text x=\"{px:.1}\" y=\"{:.1}\" fill=\"{fg}\"{bold}>{sym}</text>",
+                    "<text x=\"{px:.1}\" y=\"{:.1}\" fill=\"{fg}\"{look}>{sym}</text>",
                     py + 15.0
                 );
             }
@@ -1130,6 +1148,49 @@ mod tests {
             app.out(o);
         }
         std::fs::write(dir.join("fundo.svg"), svg(&screen(&mut app, 100, 17))).unwrap();
+    }
+
+    /// `LEME_PICTURES=<pasta> cargo test pictures -- --ignored` grava a resposta do cérebro em
+    /// markdown (a do demo): título, negrito, itálico, tabela alinhada como texto, lista de tarefas,
+    /// código e link.
+    #[test]
+    #[ignore]
+    fn pictures_markdown() {
+        let dir = std::path::PathBuf::from(std::env::var("LEME_PICTURES").expect("LEME_PICTURES"));
+        let mut app = App::new(vec![]);
+        for o in [
+            Out::Front {
+                ws: "pedidos".into(),
+            },
+            Out::Mine {
+                text: "a tabela_pedidos voltou a duplicar linha?".into(),
+            },
+            Out::Route {
+                ws: "pedidos".into(),
+                why: "por tabela:tabela_pedidos".into(),
+                line: "→ pedidos · por tabela:tabela_pedidos".into(),
+            },
+            Out::Text {
+                text: "Voltou, mas **não pelo mesmo motivo**: a dedup da acme/loja#12 trata o reenvio do webhook, e o caso de hoje é a *importação em lote*.\n\n### Onde está\n\n| PR | o quê | estado |\n|:-|:-|:-|\n| acme/loja#12 | dedup do webhook | mergeado ✓ |\n| acme/loja#31 | dedup da importação | aberto |\n\n### O que falta\n\n- [x] o webhook confere a chave desde 18/11\n- [ ] a importação grava antes de conferir (`src/importacao.rs:40-58`)\n\n```rust\nif existe(&chave)? { return Ok(()); }\n```\n\n> A correção é conferir a chave na mesma transação do lote.\n\nMais no [desenho da importação](https://example.com/loja/importacao).".into(),
+            },
+            Out::Done {
+                tools: vec!["entity".into(), "recall".into(), "recall".into()],
+                line: "entity 1 · recall 2 · 2,4 s · US$ 0,031".into(),
+                secs: 2.4,
+                cost: 0.031,
+                deep: vec![],
+                interrupted: false,
+                contaminated: false,
+                error: None,
+            },
+        ] {
+            app.out(o);
+        }
+        std::fs::write(
+            dir.join("tui-markdown.svg"),
+            svg(&screen(&mut app, 100, 25)),
+        )
+        .unwrap();
     }
 
     /// `LEME_PICTURES=<pasta> cargo test pictures -- --ignored` grava a TUI em SVG: a conversa com o

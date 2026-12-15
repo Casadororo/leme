@@ -20,7 +20,7 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
     await expect(page.getByTestId('front')).toHaveText('pedidos')
     // A rota vem antes da resposta.
     const order = await page.locator('.column > *').evaluateAll((els) => els.map((e) => e.className))
-    expect(order.indexOf('route')).toBeLessThan(order.indexOf('text'))
+    expect(order.indexOf('route')).toBeLessThan(order.indexOf('text md'))
 
     // Os passos dobram numa linha que abre com um clique.
     const steps = page.locator('.done summary').last()

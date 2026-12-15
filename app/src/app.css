@@ -1,26 +1,36 @@
-/* O chat do leme: uma coluna, a mensagem embaixo. Claro e escuro pelo tema do sistema. */
+/* O chat do leme: uma coluna de leitura, a mensagem embaixo. Claro e escuro pelo tema do sistema.
+ * A resposta do cérebro (.md) tem um tema de leitura no estilo do Obsidian; o resto da tela usa as
+ * mesmas cores e o mesmo espaçamento. Só fontes do sistema: o app abre sem rede. */
 :root {
-  --bg: #fbfaf8;
-  --fg: #1f1e1c;
-  --dim: #77736c;
-  --line: #e4e1db;
-  --card: #ffffff;
-  --mine: #efece6;
-  --accent: #2f5fd0;
+  --bg: #ffffff;
+  --bg-alt: #f5f5f6;
+  --fg: #222222;
+  --dim: #6e6e73;
+  --line: #e3e3e6;
+  --card: #fbfbfc;
+  --mine: #f1eefa;
+  --accent: #7255d6;
+  --title: #4f3aa3;
+  --code: #a3305e;
   --warn: #a35c00;
   --ok: #2b7a3d;
+  --sans: system-ui, -apple-system, 'Segoe UI', Ubuntu, Cantarell, 'Noto Sans', sans-serif;
+  --mono: ui-monospace, 'SF Mono', 'Cascadia Code', 'DejaVu Sans Mono', 'Ubuntu Mono', Menlo, Consolas, monospace;
   color-scheme: light dark;
-  font: 15px/1.55 system-ui, -apple-system, 'Segoe UI', Ubuntu, sans-serif;
+  font: 15px/1.5 var(--sans);
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #1b1b1d;
-    --fg: #e8e6e3;
-    --dim: #9a968f;
-    --line: #34343a;
-    --card: #232327;
-    --mine: #2a2a30;
-    --accent: #8fb0ff;
+    --bg: #1e1e1e;
+    --bg-alt: #2a2a2b;
+    --fg: #dcddde;
+    --dim: #9a9a9e;
+    --line: #38383b;
+    --card: #242425;
+    --mine: #2c2935;
+    --accent: #a48ef5;
+    --title: #c2b4f7;
+    --code: #ec8eb0;
     --warn: #e0a85a;
     --ok: #79c78b;
   }
@@ -29,7 +39,7 @@
 body { margin: 0; background: var(--bg); color: var(--fg); }
 p { margin: 0; }
 button, textarea { font: inherit; color: inherit; }
-kbd { font: 12px ui-monospace, monospace; color: var(--dim); margin-left: 4px; }
+kbd { font: 12px var(--mono); color: var(--dim); margin-left: 4px; }
 
 .app { display: flex; flex-direction: column; height: 100vh; }
 .top { display: flex; gap: 12px; align-items: baseline; padding: 10px 20px; border-bottom: 1px solid var(--line); }
@@ -37,14 +47,15 @@ kbd { font: 12px ui-monospace, monospace; color: var(--dim); margin-left: 4px; }
 .link { margin-left: auto; font-size: 13px; color: var(--dim); }
 .link.ligado { color: var(--ok); }
 
-.talk { flex: 1; overflow-y: auto; }
-.column { max-width: 860px; margin: 0 auto; padding: 20px; display: flex; flex-direction: column; gap: 6px; }
+/* A coluna de leitura: ~70 caracteres da prosa, e a mensagem embaixo na mesma largura. */
+.talk { flex: 1; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.column, .composer { font-size: 16px; max-width: calc(70ch + 40px); width: 100%; margin: 0 auto; }
+.column { padding: 24px 20px; display: flex; flex-direction: column; gap: 8px; }
 /* Lista longa: o navegador só desenha o que está à vista. */
 .column > * { content-visibility: auto; contain-intrinsic-size: auto 24px; }
 
-.mine { align-self: flex-end; max-width: 80%; background: var(--mine); padding: 8px 12px; border-radius: 12px; white-space: pre-wrap; margin-top: 14px; }
+.mine { align-self: flex-end; max-width: 80%; background: var(--mine); padding: 8px 14px; border-radius: 14px; white-space: pre-wrap; margin-top: 18px; }
 .route, .done, .live, .note.dim, .event { color: var(--dim); font-size: 13px; }
-.text { white-space: pre-wrap; }
 .done summary { cursor: pointer; list-style: none; }
 .done summary::before { content: '▸ '; }
 .done details[open] summary::before { content: '▾ '; }
@@ -53,6 +64,37 @@ kbd { font: 12px ui-monospace, monospace; color: var(--dim); margin-left: 4px; }
 .note.warn, .warn { color: var(--warn); }
 .event::before { content: '● '; color: var(--accent); }
 .live { font-style: italic; }
+
+/* O tema de leitura da resposta. */
+.md { line-height: 1.6; overflow-wrap: anywhere; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md :is(p, ul, ol, pre, blockquote, table) { margin: 0 0 0.75em; }
+.md :is(h1, h2, h3, h4, h5, h6) { color: var(--title); line-height: 1.3; margin: 1.1em 0 0.45em; }
+.md h1 { font-size: 1.55em; font-weight: 700; }
+.md h2 { font-size: 1.3em; font-weight: 650; }
+.md h3 { font-size: 1.12em; font-weight: 600; }
+.md :is(h4, h5, h6) { font-size: 1em; font-weight: 600; }
+.md a { color: var(--accent); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent); text-underline-offset: 2px; }
+.md a:hover { text-decoration-color: var(--accent); }
+.md strong { font-weight: 650; }
+.md :is(ul, ol) { padding-left: 1.5em; }
+.md li + li, .md li > :is(ul, ol) { margin-top: 0.2em; }
+.md li > :is(ul, ol) { margin-bottom: 0; }
+.md li::marker { color: var(--dim); }
+.md li:has(> input[type='checkbox']), .md li:has(> p > input[type='checkbox']) { list-style: none; margin-left: -1.3em; }
+.md input[type='checkbox'] { appearance: none; display: inline-grid; place-content: center; width: 0.95em; height: 0.95em; margin: 0 0.45em 0 0; vertical-align: middle; position: relative; top: -0.1em; border: 1.5px solid var(--dim); border-radius: 3px; }
+.md input[type='checkbox']:checked { background: var(--accent); border-color: var(--accent); }
+.md input[type='checkbox']:checked::before { content: ''; width: 0.45em; height: 0.25em; margin-top: -0.12em; border: solid var(--bg); border-width: 0 0 2px 2px; transform: rotate(-45deg); }
+.md code { font-family: var(--mono); font-size: 0.86em; background: var(--bg-alt); color: var(--code); padding: 0.12em 0.35em; border-radius: 4px; }
+.md pre { background: var(--bg-alt); padding: 0.75em 1em; border-radius: 6px; overflow-x: auto; overflow-wrap: normal; line-height: 1.5; }
+.md pre code { background: none; color: var(--fg); padding: 0; font-size: 0.86em; }
+.md blockquote { padding: 0.1em 0 0.1em 1em; border-left: 3px solid var(--accent); color: color-mix(in srgb, var(--fg) 80%, var(--bg)); }
+.md hr { border: 0; border-top: 1px solid var(--line); margin: 1.4em 0; }
+.md table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: 0.94em; }
+.md :is(th, td) { border: 1px solid var(--line); padding: 0.35em 0.75em; overflow-wrap: normal; }
+.md th { background: var(--bg-alt); font-weight: 600; text-align: left; }
+.md .img { color: var(--dim); }
 
 .card { border: 1px solid var(--line); border-left: 3px solid var(--accent); background: var(--card); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
 .card.feita { border-left-color: var(--ok); }
@@ -68,6 +110,6 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 button.primary kbd { color: inherit; opacity: 0.8; }
 button:disabled { opacity: 0.5; cursor: default; }
 
-.composer { display: flex; gap: 8px; align-items: flex-end; max-width: 860px; width: 100%; margin: 0 auto; padding: 12px 20px 16px; }
+.composer { display: flex; gap: 8px; align-items: flex-end; padding: 12px 20px 16px; }
 .composer textarea { flex: 1; resize: none; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); outline: none; }
 .composer textarea:focus { border-color: var(--accent); }

@@ -1,6 +1,6 @@
 // O processo principal do app: a janela e o núcleo (`leme serve`) como processo filho. Nada de
 // lógica de produto aqui (.claude/rules/app.md): o que o chat faz, a interface pede ao núcleo.
-const { app, BrowserWindow, ipcMain } = require('electron')
+const { app, BrowserWindow, ipcMain, shell } = require('electron')
 const { execFile, spawn } = require('node:child_process')
 const crypto = require('node:crypto')
 const fs = require('node:fs')
@@ -50,6 +50,20 @@ function restartCore() {
   old.stdin.end()
 }
 
+// Um link da resposta abre no navegador do sistema, nunca na janela, e só http, https e mailto. No
+// demo, só se anota em <demo>/links-abertos.txt: os testes conferem sem abrir nada na tela.
+function openOutside(url) {
+  let u
+  try {
+    u = new URL(url)
+  } catch {
+    return
+  }
+  if (!['http:', 'https:', 'mailto:'].includes(u.protocol)) return
+  if (demo) fs.appendFileSync(path.join(demo, 'links-abertos.txt'), `${u.href}\n`)
+  else shell.openExternal(u.href)
+}
+
 function createWindow() {
   const win = new BrowserWindow({
     width: 1280,
@@ -64,8 +78,15 @@ function createWindow() {
     },
   })
   win.setContentSize(1280, 800) // headless, a janela nasce 1×1 e o Playwright vê tudo «hidden»
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  win.webContents.on('will-navigate', (e) => e.preventDefault())
+  // A janela nunca sai da interface: nem janela nova, nem navegação.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    openOutside(url)
+    return { action: 'deny' }
+  })
+  win.webContents.on('will-navigate', (e) => {
+    e.preventDefault()
+    openOutside(e.url)
+  })
   if (devUrl) {
     // o Electron pode subir antes do Vite: tente de novo até ele responder
     win.webContents.on('did-fail-load', () => setTimeout(() => win.loadURL(devUrl), 200))

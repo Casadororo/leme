@@ -9,19 +9,38 @@ const dir = process.env.LEME_PICTURES
 
 test.skip(!dir, 'LEME_PICTURES sem valor')
 
-test('o chat com a resposta, os passos abertos, o evento e o cartão esperando', async () => {
+// A resposta em markdown no tema de leitura, clara e escura: a pergunta, a rota, a resposta, os passos
+// abertos e o merge.
+for (const scheme of ['light', 'dark'] as const) {
+  test(`a resposta em markdown, tema ${scheme === 'light' ? 'claro' : 'escuro'}`, async () => {
+    const { page, close } = await launch({ scale: 2 })
+    try {
+      await page.emulateMedia({ colorScheme: scheme })
+      const box = page.getByLabel('mensagem')
+      await box.fill('a tabela_pedidos voltou a duplicar linha?')
+      await box.press('Enter')
+      await page.locator('.done summary').click()
+      await expect(page.locator('.event')).toBeVisible()
+      await box.fill('e o lote, entra quando?')
+      await page.screenshot({ path: path.join(dir!, scheme === 'light' ? 'app.png' : 'app-escuro.png') })
+    } finally {
+      await close()
+    }
+  })
+}
+
+test('o cartão esperando, depois da resposta', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {
     const box = page.getByLabel('mensagem')
     await box.fill('a tabela_pedidos voltou a duplicar linha?')
     await box.press('Enter')
-    await page.locator('.done summary').click()
     await expect(page.locator('.event')).toBeVisible()
     await box.fill('responde no fio do time que a duplicação voltou por outro motivo')
     await box.press('Enter')
     await expect(page.getByTestId('proposta-1').getByRole('button', { name: /^Enviar/ })).toBeVisible()
     await box.fill('e manda também no canal geral?')
-    await page.screenshot({ path: path.join(dir!, 'app.png') })
+    await page.screenshot({ path: path.join(dir!, 'app-cartao.png') })
   } finally {
     await close()
   }

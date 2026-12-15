@@ -1,6 +1,7 @@
-import { useEffect, useReducer, useRef, useState, type KeyboardEvent } from 'react'
+import { memo, useEffect, useReducer, useRef, useState, type KeyboardEvent } from 'react'
 import { empty, step, type Decided, type Item, type Proposal, type Turn } from './chat'
 import { connect, type Core, type Link } from './core'
+import { render } from './markdown'
 import type { Choice } from './protocol/Choice'
 
 export default function App() {
@@ -16,6 +17,7 @@ export default function App() {
   // está, até mandar uma mensagem (aí quer ver a resposta).
   const talk = useRef<HTMLDivElement>(null)
   const atEnd = useRef(true)
+  const lastTop = useRef(0)
   const send = (text: string) => {
     atEnd.current = true
     core.current?.send({ t: 'line', text })
@@ -48,8 +50,12 @@ export default function App() {
         className="talk"
         ref={talk}
         onScroll={(e) => {
+          // Só rolar para cima deixa de seguir o fim. Um bloco alto que o navegador só desenha ao
+          // aparecer (content-visibility) cresce depois da rolagem e a afasta do fim sem ser o operador.
           const el = e.currentTarget
-          atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
+          if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) atEnd.current = true
+          else if (el.scrollTop < lastTop.current) atEnd.current = false
+          lastTop.current = el.scrollTop
         }}
       >
         <div className="column">
@@ -75,7 +81,7 @@ function Row({ it, decide }: { it: Item; decide: (id: number, c: Choice, text?: 
     case 'route':
       return <p className="route">{it.line}</p>
     case 'text':
-      return <p className="text">{it.text}</p>
+      return <Markdown text={it.text} />
     case 'done':
       return <Done turn={it.turn} />
     case 'card':
@@ -86,6 +92,12 @@ function Row({ it, decide }: { it: Item; decide: (id: number, c: Choice, text?: 
       return <p className={`note ${it.level}`}>{it.text}</p>
   }
 }
+
+/** A resposta do cérebro em markdown, no tema de leitura (`markdown.ts`), desenhada de novo só quando
+ * o texto muda. */
+export const Markdown = memo(function Markdown({ text, className = 'text' }: { text: string; className?: string }) {
+  return <div className={`${className} md`} dangerouslySetInnerHTML={{ __html: render(text) }} />
+})
 
 /** Os passos de um turno dobrados numa linha, que abre com um clique. */
 function Done({ turn }: { turn: Turn }) {
