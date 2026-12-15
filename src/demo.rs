@@ -5,7 +5,8 @@
 //! O `claude` do demo fala o stream-json do real, com a resposta palavra por palavra como o cérebro a
 //! recebe (`--include-partial-messages`). Uma mensagem que fala de fio ou de Slack lê o fio e
 //! propõe uma resposta pelo `leme mcp` de verdade (o turno fica contaminado e o cartão aparece); as
-//! outras respondem sobre a tabela_pedidos. Aprovar o cartão envia pelo enviador de verdade, que
+//! outras respondem sobre a tabela_pedidos, em markdown (título, tabela, lista de tarefas, código e
+//! link). Aprovar o cartão envia pelo enviador de verdade, que
 //! sobe este mesmo `claude` e é liberado pelo portão.
 
 use crate::Res;
@@ -124,11 +125,13 @@ step() {
   out '{"type":"assistant","message":{"id":"m'$n$1'","usage":{"cache_creation_input_tokens":12,"cache_read_input_tokens":6400},"content":[{"type":"tool_use","name":"mcp__leme__'$1'","input":{}}]}}'
   sleep 0.2
 }
-# A resposta palavra por palavra (`--include-partial-messages`), depois o bloco inteiro.
+# A resposta palavra por palavra (`--include-partial-messages`), depois o bloco inteiro. Uns 50
+# pedaços por segundo, perto do ritmo do real: a resposta em markdown tem ~80 palavras, e o turno não
+# pode demorar mais que a pesquisa em segundo plano dos testes.
 say() {
   for w in $1; do
     out '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$w"' "}}}'
-    sleep 0.04
+    sleep 0.02
   done
   out '{"type":"assistant","message":{"id":"m'$n't","usage":{},"content":[{"type":"text","text":"'"$1"'"}]}}'
 }
@@ -151,7 +154,7 @@ while read -r line; do
       mcp ler_slack '{"pedido":"o fio do time no canal C0LOJA42"}'
       step entity
       step propor_envio
-      mcp propor_envio '{"canal":"C0LOJA42","fio":"1765800000.000100","texto":"A duplicação voltou pela importação em lote, não pelo webhook.\nCorreção no PR acme/loja#31; aviso aqui quando entrar.","motivo":"o time perguntou no fio se era o mesmo erro"}'
+      mcp propor_envio '{"canal":"C0LOJA42","fio":"1765800000.000100","texto":"A duplicação voltou pela *importação em lote*, não pelo webhook.\nCorreção no PR acme/loja#31; aviso aqui quando entrar.","motivo":"o time perguntou no fio se era o mesmo erro"}'
       say "Li o fio: perguntaram se era o mesmo erro da semana passada. Propus a resposta abaixo; nada sai sem a sua decisão."
       end 42;;
     *mergeia*)
@@ -182,7 +185,7 @@ while read -r line; do
       step entity
       step recall
       step recall
-      say "Voltou, mas não pelo mesmo motivo. A dedup da acme/loja#12 entrou em 18/11 (mergeado ✓) e trata o reenvio do webhook; o caso de hoje é a importação em lote, que grava antes de conferir a chave (src/importacao.rs:40-58)."
+      say "Voltou, mas **não pelo mesmo motivo**: a dedup da acme/loja#12 trata o reenvio do webhook, e o caso de hoje é a *importação em lote*.\n\n### Onde está\n\n| PR | o quê | estado |\n|:-|:-|:-|\n| acme/loja#12 | dedup do webhook | mergeado ✓ |\n| acme/loja#31 | dedup da importação | aberto |\n\n### O que falta\n\n- [x] o webhook confere a chave desde 18/11\n- [ ] a importação grava antes de conferir (\`src/importacao.rs:40-58\`)\n\n\`\`\`rust\nif existe(&chave)? { return Ok(()); }\n\`\`\`\n\n> A correção é conferir a chave na mesma transação do lote.\n\nMais no [desenho da importação](https://example.com/loja/importacao)."
       end 31;;
   esac
 done

@@ -48,6 +48,8 @@ export async function launch(opts: { scale?: number; demo?: string } = {}): Prom
       for (;;) {
         const page = browser.contexts().flatMap((c) => c.pages()).find((p) => !p.url().startsWith('devtools'))
         if (page) {
+          // Antes de ligar ao núcleo, a interface descarta o que se digita: o teste espera o «ligado».
+          await page.getByTestId('link').getByText('ligado', { exact: true }).waitFor({ timeout: 30_000 })
           return {
             page,
             async close() {

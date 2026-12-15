@@ -9,19 +9,38 @@ const dir = process.env.LEME_PICTURES
 
 test.skip(!dir, 'LEME_PICTURES sem valor')
 
-test('o chat com a resposta, os passos abertos, o evento e o cartão esperando', async () => {
+// A resposta em markdown no tema de leitura, clara e escura: a pergunta, a rota, a resposta, os passos
+// abertos e o merge.
+for (const scheme of ['light', 'dark'] as const) {
+  test(`a resposta em markdown, tema ${scheme === 'light' ? 'claro' : 'escuro'}`, async () => {
+    const { page, close } = await launch({ scale: 2 })
+    try {
+      await page.emulateMedia({ colorScheme: scheme })
+      const box = page.getByLabel('mensagem')
+      await box.fill('a tabela_pedidos voltou a duplicar linha?')
+      await box.press('Enter')
+      await page.locator('.done summary').click()
+      await expect(page.locator('.event')).toBeVisible()
+      await box.fill('e o lote, entra quando?')
+      await page.screenshot({ path: path.join(dir!, scheme === 'light' ? 'app.png' : 'app-escuro.png') })
+    } finally {
+      await close()
+    }
+  })
+}
+
+test('o cartão esperando, depois da resposta', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {
     const box = page.getByLabel('mensagem')
     await box.fill('a tabela_pedidos voltou a duplicar linha?')
     await box.press('Enter')
-    await page.locator('.done summary').click()
     await expect(page.locator('.event')).toBeVisible()
     await box.fill('responde no fio do time que a duplicação voltou por outro motivo')
     await box.press('Enter')
     await expect(page.getByTestId('proposta-1').getByRole('button', { name: /^Enviar/ })).toBeVisible()
     await box.fill('e manda também no canal geral?')
-    await page.screenshot({ path: path.join(dir!, 'app.png') })
+    await page.screenshot({ path: path.join(dir!, 'app-cartao.png') })
   } finally {
     await close()
   }
@@ -183,23 +202,30 @@ test('a pesquisa em segundo plano: rodando no painel enquanto a conversa segue, 
   }
 })
 
-test('a conversa da tarefa: o resultado inteiro no topo da coluna, e uma pergunta sobre ele', async () => {
-  const { page, close } = await launch({ scale: 2 })
-  try {
-    await expect(page.getByTestId('link')).toHaveText('ligado')
-    const box = page.getByLabel('mensagem')
-    await box.fill('/fundo por que a tabela_pedidos duplica no lote?')
-    await box.press('Enter')
-    const event = page.locator('.event').filter({ hasText: 'pesquisa terminou' })
-    await event.getByRole('button', { name: 'abrir' }).click()
-    await box.fill('e o webhook, precisa mudar também?')
-    await box.press('Enter')
-    await expect(page.locator('.done')).toHaveCount(1)
-    await page.screenshot({ path: path.join(dir!, 'conversa-da-tarefa.png') })
-  } finally {
-    await close()
-  }
-})
+// A conversa da tarefa, com o resultado no tema de leitura das respostas, clara e escura.
+for (const scheme of ['light', 'dark'] as const) {
+  test(`a conversa da tarefa: o resultado inteiro no topo da coluna, e uma pergunta sobre ele, tema ${scheme === 'light' ? 'claro' : 'escuro'}`, async () => {
+    const { page, close } = await launch({ scale: 2 })
+    try {
+      await page.emulateMedia({ colorScheme: scheme })
+      await expect(page.getByTestId('link')).toHaveText('ligado')
+      const box = page.getByLabel('mensagem')
+      await box.fill('/fundo por que a tabela_pedidos duplica no lote?')
+      await box.press('Enter')
+      const event = page.locator('.event').filter({ hasText: 'pesquisa terminou' })
+      await event.getByRole('button', { name: 'abrir' }).click()
+      await box.fill('e o webhook, precisa mudar também?')
+      await box.press('Enter')
+      // A resposta inteira, e a coluna de volta ao topo: o resultado e a pergunta, iguais nos dois temas.
+      await expect(page.locator('.column > .md')).toHaveCount(1)
+      await expect(page.getByRole('button', { name: /^Parar/ })).toHaveCount(0)
+      await page.locator('.talk').evaluate((el) => (el.scrollTop = 0))
+      await page.screenshot({ path: path.join(dir!, scheme === 'light' ? 'conversa-da-tarefa.png' : 'conversa-da-tarefa-escura.png') })
+    } finally {
+      await close()
+    }
+  })
+}
 
 test('o app reaberto: a conversa anterior volta, com o cartão expirado', async () => {
   const demo = demoDir()

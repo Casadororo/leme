@@ -11,8 +11,8 @@ async function say(page: Page, text: string) {
 /** A última resposta inteira do cérebro (não a que ainda está sendo escrita, nem uma nota). */
 const reply = (page: Page) => page.locator('.column > .text:not(.partial):not(.note)').last()
 
-const FINAL =
-  'Voltou, mas não pelo mesmo motivo. A dedup da acme/loja#12 entrou em 18/11 (mergeado ✓) e trata o reenvio do webhook; o caso de hoje é a importação em lote, que grava antes de conferir a chave (src/importacao.rs:40-58).'
+/** A resposta do demo, em markdown, como a tela a mostra: o texto, sem as marcas. */
+const FINAL = /^Voltou, mas não pelo mesmo motivo: a dedup da acme\/loja#12 [\s\S]*\sMais no desenho da importação\.\s*$/
 
 test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão decidido', async () => {
   const { page, close } = await launch()
@@ -26,7 +26,7 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
     await expect(page.getByTestId('front')).toHaveText('pedidos')
     // A rota vem antes da resposta.
     const order = await page.locator('.column > *').evaluateAll((els) => els.map((e) => e.className))
-    expect(order.indexOf('route')).toBeLessThan(order.indexOf('text'))
+    expect(order.indexOf('route')).toBeLessThan(order.indexOf('text md'))
 
     // Os passos dobram numa linha que abre com um clique.
     const steps = page.locator('.done summary').last()
@@ -148,18 +148,33 @@ test('palavra a palavra: a resposta aparece enquanto é escrita, e o texto intei
   const { page, close } = await launch()
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
+    // Sem piscar: depois da primeira palavra, a tela sempre tem o texto sendo escrito ou a resposta
+    // inteira que o substitui, nunca nenhum dos dois.
+    await page.evaluate(() => {
+      const w = window as unknown as { gap: boolean; seen: boolean }
+      const before = document.querySelectorAll('.column > .md').length
+      w.gap = w.seen = false
+      new MutationObserver(() => {
+        if (document.querySelector('[data-testid="partial"]')) w.seen = true
+        else if (w.seen && document.querySelectorAll('.column > .md').length === before) w.gap = true
+      }).observe(document.body, { childList: true, subtree: true, characterData: true })
+    })
     await say(page, 'a tabela_pedidos voltou a duplicar?')
     // Até a primeira palavra, fica a linha do «pensando…» (e dos passos).
     await expect(page.getByTestId('live')).toBeVisible()
     const partial = page.getByTestId('partial')
     await expect(partial).toHaveText(/^Voltou, mas /)
+    // O texto que cresce já sai em markdown, como a resposta inteira.
+    await expect(partial.locator('strong')).toHaveText('não pelo mesmo motivo')
     // Ainda escrevendo: o turno não acabou e o texto não chegou inteiro.
     await expect(page.getByTestId('live')).toHaveCount(0)
     expect(await page.locator('.done').count()).toBe(0)
-    expect((await partial.textContent())!.length).toBeLessThan(FINAL.length)
+    const early = (await partial.textContent())!.length
     await expect(reply(page)).toHaveText(FINAL)
+    expect(early).toBeLessThan((await reply(page).textContent())!.length)
     await expect(partial).toHaveCount(0)
     await expect(page.locator('.done')).toHaveCount(1)
+    expect(await page.evaluate(() => (window as unknown as { gap: boolean }).gap)).toBe(false)
   } finally {
     await close()
   }

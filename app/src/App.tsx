@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } from 'react'
+import { memo, useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } from 'react'
 import { empty, step, type Chat, type Decided, type Item, type Proposal, type Turn } from './chat'
 import { connect, type Core, type Link } from './core'
+import { render } from './markdown'
 import type { Choice } from './protocol/Choice'
 import type { Opened } from './protocol/Opened'
 import Work from './Work'
@@ -21,6 +22,7 @@ export default function App() {
   // está, até mandar uma mensagem (aí quer ver a resposta).
   const talk = useRef<HTMLDivElement>(null)
   const atEnd = useRef(true)
+  const lastTop = useRef(0)
   const send = (text: string) => {
     atEnd.current = true
     core.current?.send({ t: 'line', text })
@@ -63,8 +65,12 @@ export default function App() {
         className="talk"
         ref={talk}
         onScroll={(e) => {
+          // Só rolar para cima deixa de seguir o fim. Um bloco alto que o navegador só desenha ao
+          // aparecer (content-visibility) cresce depois da rolagem e a afasta do fim sem ser o operador.
           const el = e.currentTarget
-          atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
+          if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) atEnd.current = true
+          else if (el.scrollTop < lastTop.current) atEnd.current = false
+          lastTop.current = el.scrollTop
         }}
       >
         <div className="column">
@@ -94,9 +100,7 @@ function Going({ chat }: { chat: Chat }) {
     <div key={ws} className="going">
       {(going.length > 1 || ws !== chat.turnWs) && <p className="going-ws">→ {ws}</p>}
       {chat.partial[ws] ? (
-        <p className="text partial" data-testid="partial">
-          {chat.partial[ws]}
-        </p>
+        <Markdown text={chat.partial[ws]} className="text partial" testId="partial" />
       ) : (
         <p className="live" data-testid="live">
           {chat.live[ws]}…
@@ -106,7 +110,8 @@ function Going({ chat }: { chat: Chat }) {
   ))
 }
 
-/** O cartão da conversa de uma tarefa: a pergunta e o resultado inteiro, e a volta. */
+/** O cartão da conversa de uma tarefa: a pergunta e o resultado inteiro, no tema de leitura das
+ * respostas, e a volta. */
 function TaskCard({ task, back }: { task: Opened; back: () => void }) {
   return (
     <section className="opened" data-testid="tarefa-aberta">
@@ -118,7 +123,7 @@ function TaskCard({ task, back }: { task: Opened; back: () => void }) {
         {task.kind} · {task.state} · {task.id}
       </p>
       {task.question && task.question !== task.title && <p className="question">{task.question}</p>}
-      <blockquote>{task.text}</blockquote>
+      <Markdown text={task.text} className="result" testId="resultado" />
     </section>
   )
 }
@@ -138,7 +143,7 @@ function Row({
     case 'route':
       return <p className="route">{it.line}</p>
     case 'text':
-      return <p className="text">{it.text}</p>
+      return <Markdown text={it.text} />
     case 'done':
       return <Done turn={it.turn} />
     case 'card':
@@ -161,6 +166,12 @@ function Row({
       return <p className={`note ${it.level}`}>{it.text}</p>
   }
 }
+
+/** A resposta do cérebro em markdown, no tema de leitura (`markdown.ts`), desenhada de novo só quando
+ * o texto muda. */
+export const Markdown = memo(function Markdown({ text, className = 'text', testId }: { text: string; className?: string; testId?: string }) {
+  return <div className={`${className} md`} data-testid={testId} dangerouslySetInnerHTML={{ __html: render(text) }} />
+})
 
 /** Os passos de um turno dobrados numa linha, que abre com um clique. */
 function Done({ turn }: { turn: Turn }) {

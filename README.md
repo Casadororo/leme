@@ -184,6 +184,21 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   sem matar o cérebro, e para o trabalhador que estiver rodando. Parado, Ctrl+C pede confirmação
   para sair, e Ctrl+D sai com a linha vazia. Esc limpa a linha.
 
+### A resposta em markdown
+
+![A resposta do demo na TUI a 100 colunas: o negrito e o itálico no parágrafo, os títulos «Onde está» e «O que falta» em negrito e cor, a tabela alinhada como texto com o cabeçalho em negrito, a lista de tarefas com [x] e [ ], o caminho em código, o bloco de código recuado, a citação com a barra e o link sublinhado com o endereço entre parênteses](docs/tui-markdown.png)
+
+- O cérebro responde em markdown, e a TUI o desenha: títulos em negrito e cor, negrito, itálico,
+  riscado, código em linha e em bloco, listas numeradas, com marcador e de tarefa (`[x]`, `[ ]`),
+  citação com a barra, linha horizontal e tabela alinhada como texto. Um link mostra o endereço
+  entre parênteses quando o texto é outro.
+- HTML cru aparece como texto, e uma imagem aparece como `[imagem: texto] (endereço)`, sem carregar
+  nada. Uma quebra de linha da resposta é uma quebra de linha.
+- A resposta que ainda está chegando, palavra por palavra, já sai formatada, no app e na TUI. O
+  markdown pela metade desenha o que já dá: uma cerca de código aberta é código até o fim, e um `**`
+  sem par fica como está.
+- O cartão de proposta não se formata: ele mostra o texto exato que vai sair.
+
 ### Slack e o cartão de envio
 
 ![A mesma conversa a 40 colunas, a largura de um celular: o cérebro leu o fio, propôs o texto, o turno ficou contaminado e o cartão pede Enter; as linhas do cartão quebram mantendo o recuo](docs/tui-celular.png)
@@ -241,8 +256,9 @@ leme serve --demo /tmp/leme-demo        # o mesmo, com dados e um claude sintét
   recebem tudo. O `/clear` chega como `clear` e não mexe no painel.
 - Com o stdin num pipe, o fim dele termina o núcleo e os cérebros: o app que o subiu morreu.
 - `--demo <pasta>` monta na pasta a configuração, duas frentes e um `claude` de mentira, que responde
-  sempre o mesmo pelo caminho de verdade (a rota, o MCP do leme, o turno contaminado, o cartão e o
-  enviador com o portão). Um merge chega como evento logo depois da primeira abertura da pasta. É com
+  sempre o mesmo pelo caminho de verdade (a rota, o MCP do leme, a resposta em markdown com título,
+  tabela, lista de tarefas, código, citação e link, o turno contaminado, o cartão e o enviador com o
+  portão). Um merge chega como evento logo depois da primeira abertura da pasta. É com
   ele que rodam os testes do app e os prints, e a TUI também o aceita (`leme chat --demo`).
 
 ## O app desktop (fase 3)
@@ -250,15 +266,36 @@ leme serve --demo /tmp/leme-demo        # o mesmo, com dados e um claude sintét
 Electron com a interface em React + TypeScript + Vite, e o núcleo como processo filho (`leme serve`).
 Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo roda sem janela.
 
-![O app com o núcleo do demo: a pergunta, a rota antes da resposta, os passos do turno abertos, a linha de um merge, o pedido de resposta no fio, o aviso de turno contaminado e o cartão de envio com Enviar, Recusar e Editar; à direita, o painel do trabalho](docs/app.png)
+![O app com o núcleo do demo, no tema claro: a pergunta, a rota antes da resposta, a resposta em markdown na coluna de leitura (o parágrafo com negrito e itálico, os títulos em violeta, a tabela com bordas leves, a lista de tarefas, o caminho em código, o bloco de código com fundo sutil, a citação com a barra violeta e o link), os passos do turno abertos e a linha de um merge; à direita, o painel do trabalho](docs/app.png)
 
 - O mesmo chat da TUI: a rota antes da resposta, a resposta palavra por palavra (o «pensando…» fica
   até a primeira), os passos de cada turno dobrados numa linha que abre com um clique, a linha ao vivo
   com o trabalhador que estiver rodando, os cartões de proposta com os botões (e as teclas da TUI: Enter na caixa vazia
   envia, `x` recusa, `e` edita) e os eventos como linhas com a frente.
+- **A resposta em markdown, num tema de leitura** no estilo do Obsidian: uma coluna de ~70
+  caracteres, entrelinha 1,6, a fonte sem serifa do sistema na prosa e a monoespaçada no código,
+  títulos em tamanhos e pesos distintos, um violeta discreto nos links e títulos, código com fundo
+  sutil, citação com a barra à esquerda e tabela com bordas leves. Claro e escuro seguem o tema do
+  sistema. Nenhuma fonte vem da web, e o app abre sem rede. O resto da tela (a rota, os passos, os
+  eventos, os cartões, a caixa de mensagem e o painel) usa as mesmas cores.
+- **Nada do que vem do modelo vira HTML ativo**, porque a resposta pode trazer texto de terceiros
+  (Slack, web): HTML cru sai escapado, uma imagem vira o texto alternativo e o endereço, como texto
+  (nenhuma imagem remota carrega), e só `http`, `https` e `mailto` saem como link. O clique abre o
+  navegador do sistema: a janela nunca navega nem abre outra. No demo, o link só se anota em
+  `<pasta>/links-abertos.txt`, sem abrir nada.
+- **O cartão de proposta mostra o texto exato**, sem formatar, porque é o que vai ser enviado.
+- **A conversa de uma tarefa** (o «abrir» do painel ou da linha da conversa) mostra o resultado
+  inteiro no mesmo tema de leitura, com os títulos e as listas do resultado formatados.
+
+![A conversa da tarefa de uma pesquisa: o cartão com a pergunta, o estado e o resultado no tema de leitura, com os títulos «Resposta direta» e «O que encontrei» formatados; abaixo, a pergunta sobre o resultado e a resposta em markdown](docs/conversa-da-tarefa.png)
+
+![O mesmo app no tema escuro: a resposta em markdown com os títulos e o link em violeta claro, o código com fundo um pouco mais claro que a página, e o painel do trabalho](docs/app-escuro.png)
+
+![O cartão de envio esperando a decisão, depois da resposta: o pedido de resposta no fio, a rota, a resposta curta, o aviso de turno contaminado e o cartão com o texto exato, os asteriscos incluídos, e os botões Enviar, Recusar e Editar](docs/app-cartao.png)
+
 - Enter envia, Shift+Enter quebra a linha, Esc para o turno em andamento.
 
-![O app no meio de um turno: a pergunta, a rota e a resposta parada no meio da frase enquanto o cérebro ainda escreve, com o botão Parar ativo](docs/app-escrevendo.png)
+![O app no meio de um turno: a pergunta, a rota e a resposta em markdown chegando, já com o parágrafo, o título e a tabela parada no meio de uma linha, sem quebrar o desenho, enquanto o cérebro ainda escreve, com o botão Parar ativo](docs/app-escrevendo.png)
 - Fechado e reaberto, o app volta com a conversa, como a TUI: o mesmo `tela.jsonl`, desde o último
   `/clear`, com os cartões de antes expirados e sem botões.
 - **O app e a TUI abertos ao mesmo tempo** sobem um núcleo cada um, sobre os mesmos dados. Os dois

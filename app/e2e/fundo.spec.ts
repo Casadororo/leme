@@ -36,8 +36,12 @@ test('o /fundo roda em segundo plano: a conversa segue, a pesquisa fica pronta c
     // «abrir» leva à conversa da tarefa: o cartão com a pergunta e o resultado inteiro ocupa a coluna.
     await event.getByRole('button', { name: 'abrir' }).click()
     const opened = page.getByTestId('tarefa-aberta')
-    await expect(opened.locator('h2')).toHaveText('Por que a importação em lote duplica pedido e o webhook não?')
-    await expect(opened.locator('blockquote')).toContainText('O webhook confere a chave em src/webhook.rs:22')
+    await expect(opened.locator(':scope > h2')).toHaveText('Por que a importação em lote duplica pedido e o webhook não?')
+    // O resultado no tema de leitura: os títulos do markdown viram títulos, não «##».
+    const result = opened.getByTestId('resultado')
+    await expect(result).toContainText('O webhook confere a chave em src/webhook.rs:22')
+    await expect(result.locator('h2')).toHaveText(['Resposta direta', 'O que encontrei'])
+    await expect(result).not.toContainText('##')
     await expect(page.getByTestId('front')).toHaveText(/^pesquisa:/)
     await expect(page.locator('.mine')).toHaveCount(0)
     await expect(task.locator('.state')).toHaveText('feito')

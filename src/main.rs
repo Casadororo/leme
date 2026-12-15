@@ -14,6 +14,7 @@ mod eval;
 mod field;
 mod fronts;
 mod ingest;
+mod markdown;
 mod mcp;
 mod merge;
 mod recall;
