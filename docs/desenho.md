@@ -195,7 +195,15 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   operador pediu. É T1: sobe direto quando o operador pediu com as palavras dele no turno
   (o cérebro as cita em `ordem` e o núcleo confere na mensagem guardada no turno) e o turno está
   limpo; senão vira cartão com o briefing e o Enter. O evento `agente` (o id, a frente) vai ao livro
-  e à conversa, e o painel mostra a sessão como tarefa «agente», na frente. Se o Claude Code não
+  e à conversa, e o agente vira a tarefa `tarefas/agente:<id>.json` (sem pid: quem diz o estado é o
+  CLI), que o painel mostra no lugar da sessão dele. O vigia das sessões (`agents::follow`, no
+  `leme serve` e no `leme agentes`) copia para ela o estado e a última mensagem e, quando a sessão
+  acaba, grava o resultado: a última mensagem como texto e um resumo de duas linhas de um Haiku com
+  esforço baixo e nenhuma ferramenta (`--tools ""`), que só lê a mensagem no prompt; terminou bem, a
+  tarefa fica `pronto`. Um arquivo `<id>.fim` criado só uma vez garante um resumo só com o app e a
+  TUI abertos. O resultado vai como texto de terceiros (o agente pode ter lido a web, o Slack ou um
+  card), então o turno que o recebe no L3 fica contaminado. A sessão que sai da lista (`claude rm`)
+  vira `cancelado`. Se o Claude Code não
   confia na pasta (`Workspace not trusted`), nada sobe e o leme diz ao operador para abrir `claude`
   nela uma vez. Clonar é outra ação.
 - **Card:** T2, sempre cartão com o texto e o quadro exatos e o Enter. Dois `claude -p` Haiku pelo

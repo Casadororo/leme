@@ -465,6 +465,12 @@ case "$*" in *".settings.json"*)
     echo '{"type":"result","is_error":false,"total_cost_usd":0.21}'
     exit 0;;
   esac
+  case "$line" in *"resume para o painel"*)
+    # O resumo do fim de um agente.
+    echo '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"Listou a raiz da loja sem mudar nada."}]}}'
+    echo '{"type":"result","is_error":false,"total_cost_usd":0.002}'
+    exit 0;;
+  esac
   case "$line" in *TETO*|*DEVAGAR*)
     echo '{"type":"assistant","message":{"id":"w","content":[{"type":"tool_use","name":"Grep"},{"type":"text","text":"achei metade"}]}}'
     case "$line" in *TETO*) echo '{"type":"result","subtype":"error_max_budget_usd","is_error":true,"total_cost_usd":1.02}'; exit 0;; esac
