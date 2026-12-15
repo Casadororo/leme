@@ -122,6 +122,28 @@ test('fechar e reabrir: a conversa volta com o cartão expirado; o /clear limpa 
   }
 })
 
+test('a caixa de mensagem cresce com o texto e só rola depois de 8 linhas', async () => {
+  const { page, close } = await launch()
+  try {
+    const box = page.getByLabel('mensagem')
+    const rolls = () => box.evaluate((el) => el.scrollHeight > el.clientHeight + 1)
+    const height = () => box.evaluate((el) => el.clientHeight)
+    await box.fill('oi')
+    expect(await rolls()).toBe(false)
+    const one = await height()
+    // Uma linha longa que quebra sozinha na largura da caixa também conta como linhas.
+    await box.fill('palavra '.repeat(60))
+    expect(await rolls()).toBe(false)
+    expect(await height()).toBeGreaterThan(one)
+    await box.fill('linha\n'.repeat(3) + 'fim')
+    expect(await rolls()).toBe(false)
+    await box.fill('linha\n'.repeat(20) + 'fim')
+    expect(await rolls()).toBe(true)
+  } finally {
+    await close()
+  }
+})
+
 test('palavra a palavra: a resposta aparece enquanto é escrita, e o texto inteiro a substitui', async () => {
   const { page, close } = await launch()
   try {
