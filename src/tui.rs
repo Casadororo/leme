@@ -70,6 +70,8 @@ pub struct App {
     /// com o nome da frente antes.
     turn_ws: String,
     pub front: String,
+    /// As frentes ligadas à atual (`links.toml`).
+    pub links: Vec<String>,
     pub busy: bool,
     /// `None` segue o fim da conversa; `Some(n)`, rolada, a primeira linha de tela mostrada.
     pub top: Option<usize>,
@@ -92,6 +94,7 @@ impl App {
             partial: BTreeMap::new(),
             turn_ws: String::new(),
             front: "geral".into(),
+            links: Vec::new(),
             busy: false,
             top: None,
             history,
@@ -172,8 +175,9 @@ impl App {
                 self.live.insert(ws, line);
                 return;
             }
-            Out::Front { ws } => {
+            Out::Front { ws, links } => {
                 self.front = ws;
+                self.links = links.into_iter().map(|l| l.ws).collect();
                 return;
             }
             Out::Busy { busy } => {
@@ -442,6 +446,9 @@ impl App {
             return format!("busca: {query} · Ctrl+R mais antiga · Enter usa · Esc cancela");
         }
         let mut parts = vec![self.front.clone()];
+        if !self.links.is_empty() {
+            parts[0] += &format!(" ↔ {}", self.links.join(", "));
+        }
         if self.busy {
             parts.push("pensando… · Ctrl+C para".into());
         } else {
@@ -957,6 +964,7 @@ mod tests {
             },
             Out::Front {
                 ws: "pedidos".into(),
+                links: vec![],
             },
             Out::Steps {
                 ws: "pedidos".into(),
@@ -989,6 +997,7 @@ mod tests {
                 contaminated: true,
                 needs_enter: true,
                 lines: card.map(String::from).into(),
+                confirm: None,
             },
         ] {
             app.out(o);
@@ -1207,6 +1216,7 @@ mod tests {
         let mut outs = vec![
             Out::Front {
                 ws: "pedidos".into(),
+                links: vec![],
             },
             Out::Mine {
                 text: "/fundo por que a importação em lote duplica pedido e o webhook não?".into(),
@@ -1273,6 +1283,7 @@ mod tests {
             },
             Out::Front {
                 ws: "pedidos".into(),
+                links: vec![],
             },
             Out::Note {
                 level: Level::Dim,

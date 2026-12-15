@@ -110,6 +110,40 @@ test('o cartão de um card novo, com o texto e o quadro exatos', async () => {
   }
 })
 
+test('o cartão T3 do merge: o Enter sozinho avisa, e o nome digitado liga o botão', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('mergeia o acme/loja#32 que o CI ficou verde')
+    await box.press('Enter')
+    const card = page.getByTestId('proposta-1')
+    await expect(card.getByRole('button', { name: /^Mergear/ })).toBeDisabled()
+    await box.press('Enter')
+    await expect(page.locator('.note.warn').last()).toBeVisible()
+    await card.getByLabel('nome do alvo').fill('acme/loja#32')
+    await expect(card.getByRole('button', { name: /^Mergear/ })).toBeEnabled()
+    await page.screenshot({ path: path.join(dir!, 'merge.png') })
+  } finally {
+    await close()
+  }
+})
+
+test('os chips de ligação no topo: a frente pedidos e a fretes, ligada a ela', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('a tabela_pedidos voltou a duplicar linha?')
+    await box.press('Enter')
+    await expect(page.locator('.event')).toBeVisible()
+    await page.getByTestId('chip-fretes').hover()
+    await page.screenshot({ path: path.join(dir!, 'chips.png'), clip: { x: 0, y: 0, width: 1280, height: 260 } })
+  } finally {
+    await close()
+  }
+})
+
 test('o app reaberto: a conversa anterior volta, com o cartão expirado', async () => {
   const demo = demoDir()
   try {

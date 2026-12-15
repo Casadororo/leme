@@ -34,6 +34,7 @@ kbd { font: 12px ui-monospace, monospace; color: var(--dim); margin-left: 4px; }
 .app { display: flex; flex-direction: column; height: 100vh; }
 .top { display: flex; gap: 12px; align-items: baseline; padding: 10px 20px; border-bottom: 1px solid var(--line); }
 .front { color: var(--dim); }
+.chip { padding: 1px 10px; border-radius: 999px; font-size: 13px; color: var(--dim); }
 .link { margin-left: auto; font-size: 13px; color: var(--dim); }
 .link.ligado { color: var(--ok); }
 
@@ -63,6 +64,7 @@ kbd { font: 12px ui-monospace, monospace; color: var(--dim); margin-left: 4px; }
 .card blockquote { margin: 0; padding: 6px 10px; border-left: 2px solid var(--line); white-space: pre-wrap; }
 .card textarea { width: 100%; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); resize: vertical; field-sizing: content; max-height: 10lh; }
 .card footer { display: flex; gap: 8px; align-items: center; font-size: 14px; }
+.card footer input { width: 16em; padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font: inherit; }
 
 button { border: 1px solid var(--line); background: var(--card); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }

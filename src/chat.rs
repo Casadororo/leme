@@ -15,7 +15,7 @@ use crate::fronts::{self, slug};
 use crate::router::{self, Route, Why};
 use crate::tasks::Task;
 use crate::{
-    Res, actions, cards, check, context, db, ingest, redact, research, slack, time, watch,
+    Res, actions, cards, check, context, db, ingest, merge, redact, research, slack, time, watch,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -149,6 +149,8 @@ pub enum Out {
         contaminated: bool,
         needs_enter: bool,
         lines: Vec<String>,
+        /// T3: o nome que o operador digita para aprovar.
+        confirm: Option<String>,
     },
     /// Como a proposta terminou: `feita`, `falhou`, `recusada` ou `expirada`.
     Decided {
@@ -176,6 +178,8 @@ pub enum Out {
     /// A frente da conversa mudou.
     Front {
         ws: String,
+        /// As frentes ligadas a ela no `links.toml`, para os chips.
+        links: Vec<Linked>,
     },
     /// Há turno rodando, em qualquer frente: a tela oferece parar. A caixa de mensagem envia do
     /// mesmo jeito.
@@ -232,6 +236,14 @@ pub enum Choice {
     Approve,
     Refuse,
     Edit,
+}
+
+/// Uma frente ligada à atual (`links.toml`): o chip que leva a ela, e o porquê.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = PROTOCOL))]
+pub struct Linked {
+    pub ws: String,
+    pub why: String,
 }
 
 /// O que a tela manda para o motor.
@@ -437,6 +449,12 @@ impl<'a> Chat<'a> {
                 "" => return self.decide(id, Choice::Approve, None).map(|_| false),
                 "x" => return self.decide(id, Choice::Refuse, None).map(|_| false),
                 "e" => return self.decide(id, Choice::Edit, None).map(|_| false),
+                // T3: o nome do alvo digitado é o Enter dele.
+                typed if actions::confirm(&actions::get(&self.c, id)?) == Some(typed.trim()) => {
+                    return self
+                        .decide(id, Choice::Approve, Some(typed.into()))
+                        .map(|_| false);
+                }
                 _ => {
                     for id in std::mem::take(&mut self.pending) {
                         actions::decide(&self.c, self.cfg, id, "expirada")?;
@@ -486,7 +504,7 @@ impl<'a> Chat<'a> {
                 }
                 self.current = Some((slug(arg), now));
                 self.note(Level::Dim, format!("→ {} · escolhida", slug(arg)));
-                self.out(Out::Front { ws: slug(arg) });
+                self.front(&slug(arg));
             }
             "/mover" => match (self.last.clone(), arg.is_empty()) {
                 (_, true) => self.note(Level::Text, "diga a frente: /mover <frente>"),
@@ -570,7 +588,7 @@ impl<'a> Chat<'a> {
         if body.is_empty() {
             // Só `@frente`: troca a frente atual.
             self.route_line(&route);
-            self.out(Out::Front { ws: route.ws });
+            self.front(&route.ws);
             return Ok(());
         }
         let ws = route.ws.clone();
@@ -583,7 +601,7 @@ impl<'a> Chat<'a> {
         if self.running.contains_key(&ws) {
             let ahead = 1 + self.queue.iter().filter(|q| q.route.ws == ws).count();
             self.queue.push_back(w);
-            self.out(Out::Front { ws: ws.clone() });
+            self.front(&ws);
             self.note(
                 Level::Dim,
                 format!(
@@ -622,9 +640,7 @@ impl<'a> Chat<'a> {
         self.route_line(&route);
         // A frente da tela muda com a mensagem, não com a da fila que começa depois.
         if self.current.as_ref().is_some_and(|(c, _)| *c == route.ws) {
-            self.out(Out::Front {
-                ws: route.ws.clone(),
-            });
+            self.front(&route.ws);
         }
         let ws = route.ws;
         let card: String = self
@@ -889,6 +905,18 @@ impl Chat<'_> {
         });
     }
 
+    /// A frente atual, com as ligadas a ela.
+    fn front(&self, ws: &str) {
+        let links = fronts::linked(self.cfg, ws)
+            .into_iter()
+            .map(|(ws, why)| Linked { ws, why })
+            .collect();
+        self.out(Out::Front {
+            ws: ws.into(),
+            links,
+        });
+    }
+
     fn decided(&self, id: i64, status: &str, line: String) {
         self.out(Out::Decided {
             id,
@@ -912,6 +940,7 @@ impl Chat<'_> {
             contaminated: p.contaminated,
             needs_enter: actions::needs_enter(t, p.contaminated, p.asked),
             lines: actions::card_lines(&p),
+            confirm: actions::confirm(&p).map(String::from),
         });
         Ok(())
     }
@@ -934,9 +963,14 @@ impl Chat<'_> {
             return Ok(());
         };
         match (choice, text.filter(|t| !t.trim().is_empty())) {
-            (Choice::Approve, _) => {
+            (Choice::Approve, typed) => {
+                // Um T3 sem o nome digitado continua esperando, com o aviso do que digitar.
+                if let Err(e) = actions::approve(&self.c, self.cfg, id, typed.as_deref()) {
+                    self.note(Level::Warn, e.to_string());
+                    return Ok(());
+                }
                 self.pending.remove(pos);
-                self.approve(id)?;
+                self.run(id)?;
                 self.show_pending()?;
             }
             (Choice::Refuse, _) => {
@@ -957,14 +991,14 @@ impl Chat<'_> {
         Ok(())
     }
 
-    /// Aprova e executa; as pré-condições são conferidas de novo em `actions::execute`.
-    fn approve(&mut self, id: i64) -> Res<()> {
-        actions::decide(&self.c, self.cfg, id, "aprovada")?;
+    /// Executa uma aprovada; as pré-condições são conferidas de novo em `actions::execute`.
+    fn run(&mut self, id: i64) -> Res<()> {
         let cfg = self.cfg;
         let done = actions::execute(&self.c, cfg, id, |p| match p.kind.as_str() {
             "envio" => slack::send(cfg, &p.args),
             "agente" => agents::launch(cfg, &p.args),
             "card" => cards::create(cfg, &p.args),
+            "merge" => merge::run(cfg, &p.args),
             k => Err(format!("o leme ainda não executa «{k}»").into()),
         });
         match done {
@@ -1590,6 +1624,95 @@ pub mod tests {
             events[0]
         );
         r.pool.shutdown();
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// T3: o merge só nasce com a ordem do operador, e o cartão só aprova com o nome digitado. Enter
+    /// sozinho, o nome errado e o `e` deixam o cartão esperando; o nome certo, digitado na linha ou
+    /// mandado pelo id (o caminho do app), mergeia o head que o operador viu.
+    #[test]
+    fn a_t3_card_needs_the_target_name_typed() {
+        crate::merge::tests::use_fake_gh();
+        let cfg = config("t3");
+        cfg.ensure_data_dir().unwrap();
+        std::fs::create_dir_all(cfg.data_dir.join("run")).unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let call = |pr: &str, ordem: &str| {
+            let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": "propor_merge", "arguments": {"pr": pr, "ordem": ordem, "motivo": "CI verde"}}});
+            let r = crate::mcp::handle(&cfg, &msg).unwrap();
+            r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        actions::open_turn(&cfg, "pedidos", "pode mergear o acme/loja#12 agora").unwrap();
+        let refused = call("acme/loja#12", "");
+        assert!(
+            refused.contains("merge é T3: só com a ordem explícita"),
+            "{refused}"
+        );
+        let made = call("acme/loja#12", "pode mergear o acme/loja#12");
+        assert!(
+            made.starts_with("Proposta 1 criada. O operador digita acme/loja#12"),
+            "{made}"
+        );
+        actions::close_turn(&cfg);
+        let p = actions::get(&r.c, 1).unwrap();
+        assert_eq!(actions::target(&p), "acme/loja#12 · head abc1234");
+        assert_eq!(
+            actions::card_lines(&p).last().unwrap(),
+            "digite acme/loja#12 e Enter para aprovar · x recusa"
+        );
+        r.pending = vec![1];
+        r.show(1).unwrap();
+        assert!(
+            matches!(rx.try_iter().last(), Some(Out::Proposal { confirm: Some(c), .. }) if c == "acme/loja#12")
+        );
+
+        r.handle("").unwrap();
+        r.input(In::Decide {
+            id: 1,
+            choice: Choice::Approve,
+            text: Some("acme/loja#21".into()),
+        })
+        .unwrap();
+        r.input(In::Decide {
+            id: 1,
+            choice: Choice::Edit,
+            text: Some("outro".into()),
+        })
+        .ok();
+        assert_eq!(r.pending, [1], "sem o nome certo, continua esperando");
+        assert_eq!(actions::get(&r.c, 1).unwrap().status, "pendente");
+        let warns: Vec<String> = rx
+            .try_iter()
+            .filter_map(|o| match o {
+                Out::Note {
+                    level: Level::Warn,
+                    text,
+                } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            warns,
+            [
+                "para aprovar, digite o nome do alvo: acme/loja#12",
+                "para aprovar, digite o nome do alvo: acme/loja#12"
+            ]
+        );
+        assert!(!cfg.data_dir.join("run/gh-merge.txt").exists());
+
+        r.handle("acme/loja#12").unwrap();
+        assert!(r.pending.is_empty());
+        assert_eq!(actions::get(&r.c, 1).unwrap().status, "feita");
+        let line = rx.try_iter().find_map(|o| match o {
+            Out::Decided { line, .. } => Some(line),
+            _ => None,
+        });
+        assert_eq!(line.as_deref(), Some("✓ acme/loja#12 mergeado e conferido"));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

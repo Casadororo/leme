@@ -31,6 +31,14 @@ pub struct Config {
     pub agent_effort: String,
     /// O conector de cards da conta e os quadros onde o leme abre card (`cards.toml`).
     pub cards: Cards,
+    /// As frentes ligadas (`links.toml`): cada ligação junta frentes que mexem no mesmo código.
+    pub links: Vec<Link>,
+}
+
+/// `[[ligacao]]` do `links.toml`: as frentes e o porquê.
+pub struct Link {
+    pub fronts: Vec<String>,
+    pub why: String,
 }
 
 /// `cards.toml`: as ferramentas do conector de cards (o nome inteiro, `mcp__<conector>__<nome>`), o
@@ -127,6 +135,26 @@ impl Config {
             },
             agent_model: text("modelo_agente", "opus"),
             agent_effort: text("esforco_agente", ""),
+            links: read_toml(&conf.join("links.toml"))?
+                .get("ligacao")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|l| {
+                    let fronts = l.get("frentes")?.as_array()?;
+                    Some(Link {
+                        fronts: fronts
+                            .iter()
+                            .filter_map(|f| f.as_str().map(crate::fronts::slug))
+                            .collect(),
+                        why: l
+                            .get("porque")
+                            .and_then(|w| w.as_str())
+                            .unwrap_or_default()
+                            .into(),
+                    })
+                })
+                .collect(),
             cards: {
                 let t = read_toml(&conf.join("cards.toml"))?;
                 let s =
