@@ -2,7 +2,7 @@
 //! (somente leitura), o leitor do Slack e o pedido de envio, que vira proposta e nunca envia.
 
 use crate::config::Config;
-use crate::{Res, actions, agents, db, recall, research, slack, time};
+use crate::{Res, actions, agents, db, recall, research, slack, tasks};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
@@ -65,13 +65,21 @@ fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "aprofundar",
-            "description": "Passa a pergunta a um trabalhador com um modelo mais forte e mais tempo, só de leitura e sem memória: ele lê o código e os docs das pastas dos repositórios (e a web, se web for true) e devolve a resposta com as fontes (arquivo:linha, URL). Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
+            "description": "Passa a pergunta a um trabalhador com um modelo mais forte e mais tempo, só de leitura e sem memória: ele lê o código e os docs das pastas dos repositórios (e a web, se web for true) e escreve a resposta com as fontes (arquivo:linha, URL). Roda em segundo plano: a ferramenta volta na hora com o id da tarefa, e o resultado chega numa próxima mensagem desta frente, com o resumo e o id. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
             "inputSchema": {"type": "object", "properties": {
                 "pergunta": {"type": "string", "description": "a pergunta completa, com o contexto que a memória e a conversa já trouxeram: ele não tem memória"},
                 "repos": {"type": "array", "items": repos, "description": "os repositórios que a pergunta envolve; vazio, todos. A pasta do leme vai sempre."},
                 "web": {"type": "boolean", "default": false, "description": "true só quando a pergunta pede a web (documentação pública, versão, notícia)"}},
                 "required": ["pergunta"]},
             "annotations": {"readOnlyHint": true, "openWorldHint": true},
+        },
+        {
+            "name": "tarefa",
+            "description": "O resultado inteiro de uma tarefa em segundo plano (a pesquisa do aprofundar), pelo id que a mensagem trouxe: o estado, a pergunta e o texto com as fontes. Só leitura.",
+            "inputSchema": {"type": "object", "properties": {
+                "id": {"type": "string", "description": "o id, como pesquisa:mj9x2k1f"}},
+                "required": ["id"]},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false},
         }
     ])
 }
@@ -96,14 +104,37 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 .flatten()
                 .filter_map(Value::as_str)
                 .collect();
-            let (text, mut step) = research::ask(cfg, question, &repos, args["web"] == true)?;
-            if step["web"] == true {
+            let id = research::start(cfg, question, &repos, args["web"] == true, &t)?;
+            return Ok(format!(
+                "tarefa {id} começou: a pesquisa roda em segundo plano e o resultado chega numa \
+                 próxima mensagem desta frente. Diga ao operador que ela começou, com o id, e responda \
+                 o que já dá para responder; não espere por ela."
+            ));
+        }
+        "tarefa" => {
+            let id = args["id"].as_str().ok_or("falta id")?;
+            // Só o nome de uma tarefa da pasta, nunca um caminho.
+            if id.contains(['/', '.']) {
+                return Err(format!("id inválido: {id}").into());
+            }
+            let s = tasks::load(&tasks::path(cfg, id))
+                .map_err(|_| format!("não há tarefa {id}"))?;
+            let t = &s.task;
+            if s.web {
+                // O texto traz a web: o turno que o lê fica contaminado.
                 actions::contaminate(cfg)?;
             }
-            step["at"] = time::now_ms().into();
-            step["ws"] = t["ws"].clone();
-            actions::record_step(cfg, &step)?;
-            return Ok(text);
+            return Ok(format!(
+                "tarefa {} · {} · {}\npergunta: {}\n\n{}",
+                t.id,
+                t.kind,
+                t.state,
+                s.pergunta.as_deref().unwrap_or(&t.title),
+                t.text
+                    .as_deref()
+                    .or(t.summary.as_deref())
+                    .unwrap_or("(ainda sem resultado)")
+            ));
         }
         "subir_agente" => {
             // T1: direto quando o operador pediu com as palavras dele e o turno está limpo; senão,
@@ -261,7 +292,8 @@ mod tests {
                 "ler_slack",
                 "propor_envio",
                 "subir_agente",
-                "aprofundar"
+                "aprofundar",
+                "tarefa"
             ]
         );
         // Fora de um turno aberto pelo operador, a proposta é recusada.

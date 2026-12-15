@@ -438,7 +438,7 @@ pub mod tests {
             let path = std::env::temp_dir().join(format!("leme-claude-falso-{}.sh", std::process::id()));
             std::fs::write(
             &path,
-            r#"#!/bin/sh
+            r###"#!/bin/sh
 case "$*" in *--bg*)
   echo "$@" >> args-bg.txt
   case "$*" in *recusa*)
@@ -456,6 +456,13 @@ case "$*" in *".settings.json"*)
   echo 1 > "${rule%.json}.usado"
   # O andamento que o trabalhador grava para a conversa, como ele está ao subir.
   cat turno-*.andamento.json > andamento-visto.txt 2>/dev/null
+  case "$line" in *RESPOSTA*)
+    # A resposta da pesquisa no formato da persona; com WEB, ela leu a web.
+    case "$line" in *WEB*) echo '{"type":"assistant","message":{"id":"w0","content":[{"type":"tool_use","name":"WebFetch"}]}}';; esac
+    printf '%s\n' '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"## Resposta direta\n\nA importação em lote grava antes de conferir a chave. A dedup da acme/loja#12 só cobre o webhook. Mover a conferência resolve os dois.\n\n## O que encontrei\n\nsrc/importacao.rs:40 grava antes de conferir."}]}}'
+    echo '{"type":"result","is_error":false,"total_cost_usd":0.21}'
+    exit 0;;
+  esac
   case "$line" in *TETO*|*DEVAGAR*)
     echo '{"type":"assistant","message":{"id":"w","content":[{"type":"tool_use","name":"Grep"},{"type":"text","text":"achei metade"}]}}'
     case "$line" in *TETO*) echo '{"type":"result","subtype":"error_max_budget_usd","is_error":true,"total_cost_usd":1.02}'; exit 0;; esac
@@ -505,7 +512,7 @@ while read -r line; do
   echo '{"type":"assistant","message":{"id":"m'$n'b","usage":{},"content":[{"type":"text","text":"resposta '$n'"}]}}'
   echo '{"type":"result","is_error":false,"total_cost_usd":0.01,"usage":{"output_tokens":5}}'
 done
-"#,
+"###,
             )
             .unwrap();
             std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();

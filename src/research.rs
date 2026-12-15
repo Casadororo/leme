@@ -5,9 +5,13 @@
 
 use crate::Res;
 use crate::config::Config;
+use crate::tasks::{self, Saved, Task};
 use crate::worker::{self, Kind};
+use crate::{actions, time};
 use serde_json::{Value, json};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 const READ: &[&str] = &["Read", "Grep", "Glob"];
@@ -99,10 +103,139 @@ pub fn label(step: &Value) -> String {
     s + ")"
 }
 
+/// Começa a pesquisa em segundo plano (o `aprofundar`): grava a tarefa em `tarefas/<id>.json` e sobe
+/// `leme pesquisa <id>`, que roda solto do cérebro e do turno. Devolve o id na hora. `turn` é o turno
+/// que pediu: a frente e o núcleo, que, fechado, cancela a pesquisa.
+pub fn start(
+    cfg: &Config,
+    question: &str,
+    repos: &[&str],
+    web: bool,
+    turn: &Value,
+) -> Res<String> {
+    // Um repositório que não existe falha agora, na resposta da ferramenta.
+    dirs(cfg, repos)?;
+    let now = time::now_ms();
+    let id = tasks::new_id("pesquisa", now);
+    let path = tasks::path(cfg, &id);
+    let s = Saved {
+        task: Task {
+            id: id.clone(),
+            kind: "pesquisa".into(),
+            title: crate::context::cut(question.lines().next().unwrap_or_default(), 80),
+            ws: turn["ws"].as_str().map(String::from),
+            state: "rodando".into(),
+            place: if repos.is_empty() {
+                "todos os repositórios".into()
+            } else {
+                repos.join(", ")
+            },
+            started_at: now,
+            ended_at: None,
+            since: String::new(),
+            progress: None,
+            summary: None,
+            detail: vec![],
+            text: None,
+            open: None,
+        },
+        pergunta: Some(question.into()),
+        briefing: None,
+        repos: repos.iter().map(|r| r.to_string()).collect(),
+        web,
+        pid: None,
+        nucleo: turn["nucleo"].as_u64().map(|n| n as u32),
+    };
+    tasks::save(&path, &s)?;
+    // O processo grava o pid dele na tarefa ao começar; quem sobe não grava mais nada nela, para não
+    // pisar no resultado de uma pesquisa que acaba logo.
+    let spawned = Command::new(std::env::current_exe()?)
+        .args(["pesquisa", &id])
+        .env_remove("LEME_TURNO")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn();
+    match spawned {
+        // Quem espera o processo é uma thread, para ele não ficar zumbi no MCP.
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+            Ok(id)
+        }
+        Err(e) => {
+            let mut s = s;
+            s.task.state = "falhou".into();
+            s.task.ended_at = Some(time::now_ms());
+            s.task.summary = Some(format!("não subi a pesquisa: {e}"));
+            tasks::save(&path, &s)?;
+            Err(format!("não subi a pesquisa: {e}").into())
+        }
+    }
+}
+
+/// `leme pesquisa <id>`: roda a pesquisa da tarefa e grava nela o resultado (`pronto`), o que tinha
+/// ao ser parada (`cancelado`) ou o erro (`falhou`). Para quando aparece `<id>.parar` (o `/parar`,
+/// Ctrl+C) ou quando o núcleo que a pediu fecha.
+pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
+    let path = tasks::path(cfg, id);
+    let mut s = tasks::load(&path)?;
+    s.pid = Some(std::process::id());
+    tasks::save(&path, &s)?;
+    let stop = path.with_extension("parar");
+    if let Some(core) = s.nucleo {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            while tasks::alive(core, "") {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            let _ = std::fs::write(&stop, "");
+        });
+    }
+    let repos: Vec<&str> = s.repos.iter().map(String::as_str).collect();
+    let question = s.pergunta.clone().unwrap_or_default();
+    let done = ask(cfg, &question, &repos, s.web, Some(&path));
+    let t = &mut s.task;
+    t.ended_at = Some(time::now_ms());
+    match done {
+        Ok((text, mut step)) => {
+            t.state = if step["stopped"] == true {
+                "cancelado"
+            } else {
+                "pronto"
+            }
+            .into();
+            t.summary = Some(tasks::summary(&text));
+            t.text = Some(text);
+            s.web = step["web"] == true;
+            // O custo vai para o log do mês (o `/custo` e o `/hoje` o somam), com a frente.
+            step["at"] = time::now_ms().into();
+            step["ws"] = t.ws.clone().into();
+            step["tarefa"] = id.into();
+            actions::record_step(cfg, &step)?;
+        }
+        Err(e) => {
+            t.state = "falhou".into();
+            t.summary = Some(e.to_string());
+        }
+    }
+    tasks::save(&path, &s)?;
+    let _ = std::fs::remove_file(&stop);
+    let _ = std::fs::remove_file(path.with_extension("andamento.json"));
+    Ok(())
+}
+
 /// Roda a pergunta e devolve o texto para o cérebro e o passo (`t: fundo`, com `model`, `secs` e
 /// `cost`, como o registro do turno). Passou do teto ou foi parado, devolve o que o trabalhador
-/// tinha até ali.
-pub fn ask(cfg: &Config, question: &str, repos: &[&str], web: bool) -> Res<(String, Value)> {
+/// tinha até ali. Numa tarefa (`task`), o andamento vai ao lado dela, e o arquivo `.parar` dela a
+/// para.
+pub fn ask(
+    cfg: &Config,
+    question: &str,
+    repos: &[&str],
+    web: bool,
+    task: Option<&Path>,
+) -> Res<(String, Value)> {
     let dirs = dirs(cfg, repos)?;
     if dirs.is_empty() {
         return Err("nenhuma pasta para ler: confira o repos.toml".into());
@@ -112,6 +245,7 @@ pub fn ask(cfg: &Config, question: &str, repos: &[&str], web: bool) -> Res<(Stri
         effort: &cfg.deep.effort,
         cap_usd: cfg.deep.cap_usd,
         deadline: DEADLINE,
+        task,
     };
     let out = worker::run(cfg, &kind, &prompt(question, &dirs, web), &rule(&dirs, web))?;
     let used_web = out.tools.iter().any(|t| WEB.contains(&t.as_str()));
@@ -171,7 +305,7 @@ mod tests {
     fn the_worker_reads_only_the_asked_folders() {
         let (cfg, repo) = setup("pesquisa");
         let leme = env!("CARGO_MANIFEST_DIR");
-        let (text, step) = ask(&cfg, "como a loja cobra o frete?", &["loja"], false).unwrap();
+        let (text, step) = ask(&cfg, "como a loja cobra o frete?", &["loja"], false, None).unwrap();
         assert!(text.starts_with("[aprofundei (opus · "), "{text}");
         assert!(text.ends_with("SIM https://x/p1"), "{text}");
         assert_eq!(
@@ -217,7 +351,7 @@ mod tests {
                 .contains(&json!("Read(**/.env*)"))
         );
 
-        ask(&cfg, "e a tabela de preços do correio?", &[], true).unwrap();
+        ask(&cfg, "e a tabela de preços do correio?", &[], true, None).unwrap();
         let calls = std::fs::read_to_string(cfg.data_dir.join("run/args-worker.txt")).unwrap();
         let call = calls.lines().nth(1).unwrap();
         assert!(
@@ -228,7 +362,7 @@ mod tests {
             call.contains(&format!("--add-dir {} {leme} ", repo.display())),
             "{call}"
         );
-        let err = ask(&cfg, "x", &["outra"], false).unwrap_err().to_string();
+        let err = ask(&cfg, "x", &["outra"], false, None).unwrap_err().to_string();
         assert!(err.contains("acme/loja"), "{err}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
@@ -237,7 +371,7 @@ mod tests {
     #[test]
     fn over_the_cap_the_worker_stops_with_what_it_had() {
         let (cfg, _) = setup("teto");
-        let (text, step) = ask(&cfg, "TETO: leia tudo", &[], false).unwrap();
+        let (text, step) = ask(&cfg, "TETO: leia tudo", &[], false, None).unwrap();
         assert_eq!(step["capped"], true);
         assert!((step["cost"].as_f64().unwrap() - 1.02).abs() < 1e-9);
         assert!(
@@ -263,11 +397,62 @@ mod tests {
             }
             false
         });
-        let (text, step) = ask(&cfg, "DEVAGAR: leia tudo", &[], false).unwrap();
+        let (text, step) = ask(&cfg, "DEVAGAR: leia tudo", &[], false, None).unwrap();
         assert!(stopper.join().unwrap(), "o trabalhador não estava vivo");
         assert_eq!(step["stopped"], true);
         assert!(text.contains("o operador parou o trabalhador"), "{text}");
         assert!(text.ends_with("achei metade"), "{text}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A pesquisa em segundo plano: grava o pid ao começar e, no fim, o resultado com o resumo, a
+    /// web que leu e o custo no log; parada pelo arquivo dela, fica `cancelado` com o que tinha; o
+    /// núcleo que a pediu fechado, também.
+    #[test]
+    fn the_background_research_ends_ready_or_cancelled() {
+        let (cfg, _) = setup("tarefa");
+        cfg.ensure_data_dir().unwrap();
+        let run = |id: &str, question: &str, nucleo: Option<u32>| {
+            let mut s = tasks::tests::research(id, "pedidos");
+            s.pergunta = Some(question.into());
+            s.nucleo = nucleo;
+            tasks::save(&tasks::path(&cfg, id), &s).unwrap();
+            run_task(&cfg, id).unwrap();
+            tasks::load(&tasks::path(&cfg, id)).unwrap()
+        };
+        let me = Some(std::process::id());
+        let s = run("pesquisa:a", "RESPOSTA WEB: por que duplica?", me);
+        assert_eq!(s.task.state, "pronto");
+        assert_eq!(s.pid, me, "grava o próprio pid");
+        assert_eq!(
+            s.task.summary.as_deref(),
+            Some("A importação em lote grava antes de conferir a chave. A dedup da acme/loja#12 só cobre o webhook.")
+        );
+        assert!(s.task.text.as_deref().unwrap().contains("src/importacao.rs:40"));
+        assert!(s.web, "leu a web");
+        let log = std::fs::read_dir(cfg.data_dir.join("log"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+            .map(|e| std::fs::read_to_string(e.path()).unwrap())
+            .collect::<String>();
+        assert!(log.contains("\"tarefa\":\"pesquisa:a\""), "o custo vai ao log");
+
+        // `/parar`: o arquivo da tarefa a para, e ela fica com o que tinha.
+        let stop = tasks::path(&cfg, "pesquisa:b").with_extension("parar");
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::write(stop, "").unwrap();
+        });
+        let s = run("pesquisa:b", "DEVAGAR: leia tudo", me);
+        stopper.join().unwrap();
+        assert_eq!(s.task.state, "cancelado");
+        assert!(s.task.text.as_deref().unwrap().ends_with("achei metade"));
+        assert!(!tasks::path(&cfg, "pesquisa:b").with_extension("parar").exists());
+
+        // O núcleo que a pediu fechou: ela para sozinha.
+        let s = run("pesquisa:c", "DEVAGAR: leia tudo", Some(u32::MAX));
+        assert_eq!(s.task.state, "cancelado");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

@@ -13,7 +13,7 @@ use crate::config::Config;
 use crate::db::Log;
 use crate::fronts::{self, slug};
 use crate::router::{self, Route, Why};
-use crate::tasks::Task;
+use crate::tasks::{self, Seen, Task};
 use crate::{Res, actions, check, context, db, ingest, redact, research, slack, time, watch};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -48,12 +48,14 @@ const KEEP: usize = 200;
 
 /// O que o `/fundo` acrescenta à mensagem: a ordem de aprofundar, que vem do operador.
 const FUNDO: &str = "[leme · /fundo: o operador pediu para aprofundar. Chame mcp__leme__aprofundar \
-                     com a pergunta e o contexto antes de responder.]";
+                     com a pergunta e o contexto: a pesquisa roda em segundo plano, e o resultado \
+                     chega numa próxima mensagem.]";
 
 const HELP: &str =
     "/frente [nome]   lista as frentes, ou passa a falar com uma (cria o cartão se não existe)
 /mover <frente>  reenvia a última mensagem para outra frente
-/fundo <pergunta> manda a pergunta ao trabalhador de pesquisa, com o modelo forte
+/fundo <pergunta> manda a pergunta ao trabalhador de pesquisa, com o modelo forte, em segundo plano
+/parar           para os turnos rodando e as pesquisas em segundo plano
 /agentes [id]    as sessões do Claude Code; com o id (ou parte do nome), a pasta e a última mensagem
 /por-que         o que entrou no último prompt
 /custo           quanto custou hoje e nesta conversa
@@ -272,6 +274,9 @@ pub struct Chat<'a> {
     queue: VecDeque<Waiting>,
     /// Por onde a thread de cada turno devolve o cérebro e o resultado.
     ended: (Sender<Ended>, Receiver<Ended>),
+    /// As tarefas em segundo plano que o painel já recebeu, e as que já tiveram o fim gravado.
+    tasks: Seen,
+    recorded: HashSet<String>,
 }
 
 /// Uma mensagem já roteada, que começa agora ou espera a frente.
@@ -356,6 +361,9 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
             Err(RecvTimeoutError::Timeout) => {
                 if looked.elapsed() >= EVENTS_EVERY {
                     looked = Instant::now();
+                    if let Err(e) = chat.tasks() {
+                        chat.note(Level::Warn, format!("erro nas tarefas: {e}"));
+                    }
                     if let Err(e) = chat.new_events(&mut seen) {
                         chat.note(Level::Warn, format!("erro nos eventos: {e}"));
                     }
@@ -402,6 +410,8 @@ impl<'a> Chat<'a> {
             running: HashMap::new(),
             queue: VecDeque::new(),
             ended: std::sync::mpsc::channel(),
+            tasks: Seen::default(),
+            recorded: HashSet::new(),
         }
     }
 
@@ -525,6 +535,7 @@ impl<'a> Chat<'a> {
                 self.note(Level::Text, "diga a pergunta: /fundo <pergunta>")
             }
             "/fundo" => self.send(arg, None, true)?,
+            "/parar" => self.stop(),
             "/agentes" => {
                 let list = agents::list(self.cfg, &mut agents::Last::default());
                 for (level, l) in agents_lines(list, arg) {
@@ -649,9 +660,16 @@ impl<'a> Chat<'a> {
         }
         let since = (!fresh).then_some(self.pool.brains[i].last_turn);
         prompt += &context::l3(&self.c, cfg, &body, since, now)?;
+        // O que as tarefas em segundo plano da frente trouxeram desde a última mensagem dela.
+        let (results, web) = context::results(&self.c, &ws, cfg.tz_hours)?;
+        prompt += &results;
         let before = actions::last_id(&self.c)?;
         let file = actions::turn_file(cfg, &ws);
         actions::open_at(&file, &ws, &body)?;
+        if web {
+            // O resumo veio de uma pesquisa que leu a web: texto de terceiros neste turno.
+            actions::contaminate_at(&file)?;
+        }
 
         let mut b = self.pool.brains.swap_remove(i);
         let stop = Arc::new(AtomicBool::new(false));
@@ -853,6 +871,16 @@ impl<'a> Chat<'a> {
         for s in self.running.values() {
             s.store(true, Ordering::SeqCst);
         }
+        // As pesquisas em segundo plano que este núcleo pediu: cada uma devolve o que tinha e fica
+        // `cancelado`.
+        let me = std::process::id();
+        let mut tasks = 0;
+        for s in tasks::all(self.cfg) {
+            if s.task.state == "rodando" && s.nucleo == Some(me) {
+                let stop = tasks::path(self.cfg, &s.task.id).with_extension("parar");
+                tasks += usize::from(std::fs::write(stop, "").is_ok());
+            }
+        }
         let n = self.queue.len();
         self.queue.clear();
         if n > 0 {
@@ -862,6 +890,49 @@ impl<'a> Chat<'a> {
             };
             self.note(Level::Dim, format!("{what}: mande de novo se ainda quiser"));
         }
+        if self.running.is_empty() && tasks == 0 && n == 0 {
+            self.note(Level::Dim, "nada rodando");
+        }
+    }
+
+    /// As tarefas em segundo plano (`tarefas/`), a cada segundo: a que dizia rodar e cujo processo
+    /// sumiu vira `cancelado`; a que acabou grava uma vez o evento `tarefa`, de onde vêm a linha da
+    /// conversa e o resultado no L3; o painel recebe só o que mudou, com as terminadas há menos de
+    /// 24 h.
+    fn tasks(&mut self) -> Res<()> {
+        let (cfg, now) = (self.cfg, time::now_ms());
+        let mut shown = Vec::new();
+        for mut s in tasks::all(cfg) {
+            let path = tasks::path(cfg, &s.task.id);
+            if s.task.state == "rodando" && !tasks::running(&s, now) {
+                s.task.state = "cancelado".into();
+                s.task.ended_at = Some(now);
+                s.task.summary = Some("parou sem terminar: o leme fechou antes".into());
+                tasks::save(&path, &s)?;
+            }
+            if tasks::ENDED.contains(&s.task.state.as_str()) && !self.recorded.contains(&s.task.id)
+            {
+                tasks::record_end(cfg, &self.c, &s)?;
+                self.recorded.insert(s.task.id.clone());
+            }
+            let mut t = s.task;
+            if t.ended_at.is_some_and(|e| now - e > tasks::SHOWN_MS) {
+                continue;
+            }
+            t.since = fronts::ago(now - t.started_at);
+            if t.state == "rodando" {
+                t.progress = actions::progress_at(&path).map(|p| working(&[], &p, now));
+            }
+            shown.push(t);
+        }
+        let (changed, gone) = self.tasks.diff(shown);
+        for task in changed {
+            self.out(Out::Task { task });
+        }
+        for id in gone {
+            self.out(Out::TaskGone { id });
+        }
+        Ok(())
     }
 
     /// Espera os turnos rodando terminarem, e os da fila que eles soltarem.
