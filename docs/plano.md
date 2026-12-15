@@ -97,8 +97,8 @@ sessão terminada; chips de ligação entre frentes a partir do `links.toml`.
   - o card aprovado não vira tarefa no painel: roda numa thread (não trava a conversa, #34) e o
     resultado volta no próprio cartão, mas a fase 4.1 o pedia como tarefa, como o aprofundar e o
     agente;
-  - os leitores do Slack e de cards precisam do filtro de conectores (#29) para caber no teto a
-    frio; depois dele, medir a segunda leitura de card e baixar o teto do leitor (hoje US$ 0,50);
+  - o filtro de conectores (#29) entrou: falta medir na main a segunda leitura de card (a primeira
+    grava a lista de ferramentas do conector) e baixar o teto do leitor de cards (hoje US$ 0,50);
   - medir uma tarefa longa de agente (um PR de horas) antes de passar implementar ao Haiku;
   - o fim do agente só é visto com o app aberto ou pelo `leme agentes`: a TUI sozinha não vigia as
     sessões;
