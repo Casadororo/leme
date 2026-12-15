@@ -37,6 +37,7 @@ const USAGE: &str = "uso:
   leme serve [--port N] [--token T] [--demo <pasta>]
                                     o chat num WebSocket em 127.0.0.1, para o app; imprime a porta
   leme slack <pedido>               o leitor do Slack (só lê), como o cérebro o chama
+  leme cards <pedido>               o leitor de cards (só lê), como o cérebro o chama
   leme fundo <pergunta>             o trabalhador de pesquisa (só lê), como o cérebro o chama
   leme agentes                      as sessões do Claude Code, como o painel do app as mostra
   leme agente <repo> <pedido>       sobe um agente do Claude Code na pasta do repositório (claude --bg)
@@ -199,6 +200,7 @@ fn run(args: &[String]) -> Res<()> {
             }
         }
         "slack" => println!("{}", slack::read(&cfg, &o.words.join(" "))?),
+        "cards" => println!("{}", cards::read(&cfg, &o.words.join(" "))?),
         "fundo" => println!(
             "{}",
             research::ask(&cfg, &o.words.join(" "), &[], false, None)?.0

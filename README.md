@@ -60,6 +60,8 @@ esforco = "high"           # (docs/medidas.md, seção 6)
 # cards.toml: o conector de cards da conta e os quadros onde o leme abre card
 criar = "mcp__<conector>__create_card"   # a ferramenta de criar, com o nome inteiro
 ler = "mcp__<conector>__get_card"        # a de reler o card criado
+leitura = ["mcp__<conector>__get_card", "mcp__<conector>__board_status"]
+                                         # as de ler cards na conversa (só leitura)
 campo_texto = "body"                     # o argumento do texto (a primeira linha é o título)
 [quadros.loja]                           # o nome que o leme usa; o resto são os argumentos fixos
 board = "loja"
@@ -333,6 +335,11 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   portão só deixa passar o quadro e o texto aprovados. Depois, outro trabalhador relê o card e
   confere o texto; o cartão mostra o resultado («card criado e conferido: …»).
 - Os quadros vêm do `cards.toml` (acima). Sem ele, o leme não oferece card.
+- Cole o link ou diga o número de um card na conversa e o cérebro o lê: um trabalhador com só as
+  ferramentas de `leitura` do `cards.toml` traz o card com os comentários (ou o estado do quadro, a
+  caixa de entrada). Ponha ali só ferramentas de leitura, e nenhuma que conte presença no quadro ou
+  assuma card. O que ele traz é texto de terceiros, como o do Slack. `leme cards <pedido>` roda o
+  leitor sozinho.
 
 #### Mergear um PR (T3)
 
