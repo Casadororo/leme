@@ -291,3 +291,65 @@ pasta `.claude` como sensível, pedindo permissão mesmo com o `Edit` liberado e
 ou duas tarefas por tipo, todas no próprio leme e curtas (de 12 s a 70 s), e o estilo de resposta da
 conta (o output style da organização) igual em todas. Uma tarefa longa de agente (um PR de várias
 horas) é a próxima medida, antes de pôr implementar no Haiku.
+
+## 7. O trabalhador com conector e o custo do turno
+
+Medido em 15/12/2026, no Claude Code 2.1.347, com a conta padrão.
+
+### O leitor do Slack só com o conector dele
+
+O `worker::run` tirava o `ENABLE_CLAUDEAI_MCP_SERVERS` para o leitor ter o Slack, e com isso subiam
+todos os servidores MCP da conta: 49 conectores do claude.ai e 3 locais. Agora ele nega no
+`--settings` todos os que não são o das ferramentas dele. O leitor é um `claude -p` Haiku com esforço
+baixo, `--tools ""` e teto de US$ 0,25.
+
+| | ferramentas | cache gravado na 1ª chamada | custo | tempo | o que voltou |
+|:-|-:|-:|-:|-:|:-|
+| antes, a frio (o operador, `claude -p` com as flags do leitor) | 1.057 | 977.905 | US$ 0,98 | – | – |
+| antes, o leitor de verdade, um pedido real às 14:05 | 1.057 | 948.888 | passou do teto | 8,8 s | nada (vazio, sem erro) |
+| depois, a frio (o primeiro pedido com só o Slack, resposta curta) | 30 | 47.227 | US$ 0,0094 | 6,2 s | a resposta |
+| depois, o mesmo pedido das 14:05 pelo `leme slack` | 30 | 9.195 (e leu 38.207) | – | 24 s | 3,9 KB |
+| depois, o mesmo pedido de novo, com o stream gravado | 30 | 26.172 em 6 chamadas (e leu 164.119) | US$ 0,0115 | 39,8 s | 7,8 KB |
+| com o filtro por ferramenta, primeira rodada (cache frio, grava a lista) | 30 | 47.402 | US$ 0,0199 | 45 s | 4,6 KB |
+| com o filtro por ferramenta, a seguinte (prefixo novo, frio) | 7 | 20.451 | US$ 0,0120 | 33 s | 5,0 KB |
+
+- **O filtro por ferramenta:** dentro do Slack, as 23 ferramentas que o leitor não pede (o envio, os
+  canvas, as listas) também vão negadas pelo nome inteiro, tirado do `tools` do `init` da rodada
+  anterior. Num teste direto, negar uma ferramenta pelo nome a tira do contexto: com só duas do Slack
+  liberadas, o `init` listou 2 ferramentas e a chamada gravou 13.528 tokens (US$ 0,0027). Num conector
+  de cards com ~270 ferramentas, a sessão da fase 4 mediu US$ 0,26 a frio com o filtro só por
+  servidor; com o filtro por ferramenta, só as da regra sobem a partir da segunda rodada.
+- **Sem a lista no cache,** a primeira vez na máquina, o leitor esperou o `claude mcp list` (~13 s)
+  antes de subir. Medido à mão, o `claude mcp list` leva de 13 a 22 s.
+- **O `init` traz os servidores negados:** com a negação, ele listou 49 servidores e só as 30
+  ferramentas do Slack. Por isso cada trabalhador pode somar os nomes dele à lista sem encolhê-la.
+- **O nome da ferramenta** sai do nome do servidor: o que não é letra, número, `_` ou `-` vira `_` e,
+  nos conectores do claude.ai, cada sequência de `_` vira uma só, sem `_` nas pontas. Conferido nos 52
+  nomes da conta contra os nomes das ferramentas que o Claude Code mostra.
+
+### O custo do turno é a diferença dentro do processo
+
+O `total_cost_usd` do `result` de um cérebro soma todos os turnos do processo. Num `claude -p` Haiku
+direto, cinco perguntas curtas na mesma sessão:
+
+| processo | turno | `total_cost_usd` |
+|:-|-:|-:|
+| o primeiro | 1 | 0,00122 |
+| | 2 | 0,00223 |
+| | 3 | 0,00234 |
+| o segundo, com `--resume` da mesma sessão | 1 | 0,00011 |
+| | 2 | 0,00023 |
+
+O total recomeça do zero num processo novo, mesmo retomando a sessão. O turno passa a custar a
+diferença para o anterior do mesmo processo. Pelo leme de verdade (`leme serve` numa pasta de dados
+descartável, Sonnet, três mensagens curtas na mesma frente):
+
+| turno | `total_cost_usd` (o que a tela mostrava) | o custo do turno agora | cache gravado | cache lido |
+|-:|-:|-:|-:|-:|
+| 1 | 0,0151 | 0,0151 | 3.526 | 9.327 |
+| 2 | 0,0291 | 0,0140 | 3.259 | 9.630 |
+| 3 | 0,0306 | 0,0015 | 37 | 12.889 |
+
+O log de antes não foi reescrito, porque ele é só de acréscimo. Um registro `turn` sem o campo
+`total` traz em `cost` o total do processo; o `/custo` só lê os registros do dia, então o número de
+hoje mistura os dois até o fim do dia em que a versão nova entrou.

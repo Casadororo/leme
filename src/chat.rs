@@ -1469,9 +1469,12 @@ fn agents_lines(list: Res<Vec<Agent>>, pick: &str) -> Vec<(Level, String)> {
     out
 }
 
+/// O registro `turn` do log. `cost` é o custo deste turno e `total` o do processo do cérebro até
+/// aqui; um registro sem `total` (de antes de 15/12/2026) traz em `cost` o total do processo.
 fn turn_record(at: i64, ws: &str, session: &str, model: &str, out: &TurnOut) -> Value {
     json!({
         "t": "turn", "at": at, "ws": ws, "session": session, "model": model, "cost": out.cost,
+        "total": out.total,
         "secs": out.secs, "tools": out.tools.len(), "interrupted": out.interrupted,
         "write": out.first["cache_creation_input_tokens"], "read": out.first["cache_read_input_tokens"],
     })
@@ -1807,6 +1810,11 @@ pub mod tests {
         let turns = turns_today(&cfg, time::now_ms()).unwrap();
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0]["read"], 6000);
+        // O segundo turno do mesmo cérebro registra o custo dele, não o do processo inteiro.
+        assert_eq!(
+            (turns[1]["cost"].as_f64(), turns[1]["total"].as_f64()),
+            (Some(0.01), Some(0.02))
+        );
         assert!(
             today_lines(&r.c, &cfg, time::now_ms()).unwrap()[1].starts_with("  pedidos · 2 turnos")
         );
