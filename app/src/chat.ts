@@ -33,7 +33,15 @@ export type Action = Out | { t: 'fresh' }
 // ponytail: copia a lista a cada mensagem; uma conversa de dias pede uma estrutura que não copie.
 export function step(c: Chat, o: Action): Chat {
   const add = (it: Item): Chat => ({ ...c, live: null, items: [...c.items, it] })
-  const card = (id: number) => c.items.findIndex((it) => it.k === 'card' && it.p.id === id)
+  // O último cartão com o id: depois de um `leme rebuild` os ids recomeçam, e um cartão novo não pode
+  // cair em cima de um antigo que veio da execução anterior.
+  const card = (id: number) => {
+    for (let i = c.items.length - 1; i >= 0; i--) {
+      const it = c.items[i]
+      if (it.k === 'card' && it.p.id === id) return i
+    }
+    return -1
+  }
   const put = (i: number, it: Item): Chat => ({ ...c, live: null, items: c.items.map((x, j) => (j === i ? it : x)) })
   switch (o.t) {
     case 'fresh':
@@ -46,6 +54,8 @@ export function step(c: Chat, o: Action): Chat {
       return { ...c, busy: o.busy, live: o.busy ? c.live : null }
     case 'quit':
       return c
+    case 'clear':
+      return { ...c, items: [], live: null }
     case 'mine':
       return add({ k: 'mine', text: o.text })
     case 'route':
@@ -59,9 +69,11 @@ export function step(c: Chat, o: Action): Chat {
     case 'note':
       return add({ k: 'note', level: o.level, text: o.text })
     case 'proposal': {
-      // Editada, a proposta volta com o mesmo id: o cartão muda no lugar e pede a decisão de novo.
+      // Editada, a proposta volta com o mesmo id: o cartão que espera muda no lugar e pede a decisão
+      // de novo. Um decidido (ou expirado) com o mesmo id fica como está.
       const i = card(o.id)
-      return i < 0 ? add({ k: 'card', p: o, decided: null }) : put(i, { k: 'card', p: o, decided: null })
+      const it = c.items[i]
+      return it?.k === 'card' && it.decided === null ? put(i, { k: 'card', p: o, decided: null }) : add({ k: 'card', p: o, decided: null })
     }
     case 'decided': {
       const i = card(o.id)

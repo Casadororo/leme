@@ -29,7 +29,7 @@ use std::process::ExitCode;
 pub type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 const USAGE: &str = "uso:
-  leme chat                         a conversa no terminal, um cérebro quente por frente
+  leme chat [--demo <pasta>]        a conversa no terminal, um cérebro quente por frente
   leme serve [--port N] [--token T] [--demo <pasta>]
                                     o chat num WebSocket em 127.0.0.1, para o app; imprime a porta
   leme slack <pedido>               o leitor do Slack (só lê), como o cérebro o chama
@@ -101,6 +101,9 @@ fn run(args: &[String]) -> Res<()> {
     if cmd == "serve" {
         return serve_cmd(rest);
     }
+    if cmd == "chat" {
+        return chat_cmd(rest);
+    }
     let cfg = Config::load()?;
     let o = opts(rest)?;
     let rank = recall::Rank {
@@ -165,7 +168,6 @@ fn run(args: &[String]) -> Res<()> {
             }
         }
         "mcp" => mcp::serve(&cfg)?,
-        "chat" => tui::run(&cfg)?,
         "slack" => println!("{}", slack::read(&cfg, &o.words.join(" "))?),
         "fundo" => println!("{}", research::ask(&cfg, &o.words.join(" "), &[], false)?.0),
         "frentes" => {
@@ -269,6 +271,25 @@ fn serve_cmd(args: &[String]) -> Res<()> {
         demo::events_later(&cfg);
     }
     serve::run(cfg, port, token, demo.is_none())
+}
+
+/// `leme chat [--demo <pasta>]`: o demo é o mesmo do `leme serve`, para ver e testar a TUI sem
+/// chamar o modelo.
+fn chat_cmd(args: &[String]) -> Res<()> {
+    let demo = match args {
+        [] => None,
+        [flag, dir] if flag == "--demo" => Some(std::path::Path::new(dir)),
+        _ => return Err(format!("chat: uso errado\n{USAGE}").into()),
+    };
+    if let Some(dir) = demo {
+        demo::setup(dir)?;
+    }
+    let cfg = Config::load()?;
+    if demo.is_some() {
+        cfg.ensure_data_dir()?;
+        demo::events_later(&cfg);
+    }
+    tui::run(&cfg, demo.is_none())
 }
 
 fn main() -> ExitCode {

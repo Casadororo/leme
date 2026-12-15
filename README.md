@@ -115,6 +115,7 @@ leme entity pr:12          # os fatos válidos da entidade, com selo, acima das 
 ```sh
 leme frente pedidos        # cria ~/.local/share/leme/cards/pedidos.md: escreva o objetivo e as chaves
 leme chat                  # a conversa, numa TUI que cabe num celular por ssh ou tmux
+leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem chamar o modelo
 ```
 
 ![A TUI do leme a 100 colunas: a pergunta, a rota, a resposta, os passos dobrados, o aviso de turno contaminado, o cartão de envio e, embaixo, a linha de estado com a frente e a mensagem sendo escrita](docs/tui.png)
@@ -135,7 +136,16 @@ leme chat                  # a conversa, numa TUI que cabe num celular por ssh o
   com custo, tempo e o cache do começo do turno. Do 3º turno de um cérebro em diante, um começo que
   escreve mais de 4 mil tokens acende «cache quebrou».
 - Comandos: `/frente [nome]`, `/mover <frente>`, `/fundo <pergunta>`, `/por-que`, `/custo`, `/hoje`,
-  `/parar`, `/sair`.
+  `/clear`, `/parar`, `/sair`.
+- **A conversa continua na tela ao reabrir.** O que a tela mostra vai para `tela.jsonl` (só
+  acréscimo, 0600, redigido), e ao abrir o leme mostra de novo tudo desde o último `/clear`, até as
+  últimas 200 mensagens suas e o que veio depois de cada uma. Os passos ao vivo não se guardam: fica
+  a linha do fim do turno, com o aviso de turno contaminado quando houve.
+- **Um cartão de uma execução anterior volta expirado**, sem as teclas: a aprovação só vale na
+  execução em que a proposta nasceu. Enter na linha vazia não o envia.
+- **`/clear` limpa a tela, e só ela**: grava a marca em `tela.jsonl`, e reabrir continua vazio. O log,
+  o banco e as sessões dos cérebros não mudam, então o cérebro de cada frente continua lembrando da
+  conversa, e a memória continua achando tudo pelo `recall`.
 - A linha de estado, entre a conversa e a mensagem, mostra a frente atual e o que as teclas fazem
   naquele momento.
 - A edição segue o prompt do Claude Code: Alt+Backspace ou Ctrl+W apagam a palavra antes do cursor,
@@ -201,12 +211,14 @@ leme serve --demo /tmp/leme-demo        # o mesmo, com dados e um claude sintét
   TUI), `decide` (aprovar, recusar ou editar um cartão pelo id) e `stop`; o núcleo manda a rota, os
   passos do turno, o texto, o fim do turno com tempo e custo, o cartão, a decisão, os eventos e as
   notas. Os tipos saem do Rust para `app/src/protocol/` no `cargo test`.
-- Uma tela que conecta depois recebe a conversa até ali, e todas as telas ligadas recebem tudo.
+- Uma tela que conecta depois recebe a conversa até ali (desde o último `/clear`, começando pela que o
+  núcleo trouxe de `tela.jsonl` ao subir), e todas as telas ligadas recebem tudo. O `/clear` chega
+  como `clear`.
 - Com o stdin num pipe, o fim dele termina o núcleo e os cérebros: o app que o subiu morreu.
 - `--demo <pasta>` monta na pasta a configuração, duas frentes e um `claude` de mentira, que responde
   sempre o mesmo pelo caminho de verdade (a rota, o MCP do leme, o turno contaminado, o cartão e o
-  enviador com o portão). Um merge chega como evento logo depois de abrir. É com ele que rodam os
-  testes do app e os prints.
+  enviador com o portão). Um merge chega como evento logo depois da primeira abertura da pasta. É com
+  ele que rodam os testes do app e os prints, e a TUI também o aceita (`leme chat --demo`).
 
 ## O app desktop (fase 3)
 
@@ -219,6 +231,15 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   com um clique, os cartões de proposta com os botões (e as teclas da TUI: Enter na caixa vazia
   envia, `x` recusa, `e` edita) e os eventos como linhas com a frente.
 - Enter envia, Shift+Enter quebra a linha, Esc para o turno em andamento.
+- Fechado e reaberto, o app volta com a conversa, como a TUI: o mesmo `tela.jsonl`, desde o último
+  `/clear`, com os cartões de antes expirados e sem botões.
+- **O app e a TUI abertos ao mesmo tempo** sobem um núcleo cada um, sobre os mesmos dados. Os dois
+  gravam no mesmo `tela.jsonl`, uma linha inteira por escrita, então o arquivo não se corrompe. As
+  duas telas não se sincronizam ao vivo: cada uma mostra a sua conversa, e ao reabrir mostra o que
+  as duas gravaram, na ordem em que gravaram (um merge que as duas viram aparece uma vez). O
+  `/clear` de uma limpa a reabertura das duas, mas não a outra tela que está aberta.
+
+![O app reaberto: as duas perguntas da execução anterior com as rotas, as respostas e os passos, o merge, o aviso de turno contaminado e o cartão de envio expirado, sem botões, com «proposta 1 expirou: era de uma execução anterior, nada foi feito»; depois, a linha de abertura do núcleo](docs/app-reaberto.png)
 
 ```sh
 npm --prefix app ci --ignore-scripts        # o Electron baixa o binário dele na primeira execução

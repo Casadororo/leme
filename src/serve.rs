@@ -1,6 +1,7 @@
 //! `leme serve`: o motor do chat (`chat.rs`) num WebSocket em 127.0.0.1, para o app desktop
 //! (`.claude/rules/app.md`). Cada mensagem é um JSON: `In` da tela para o motor, `Out` do motor para
-//! todas as telas ligadas. Quem conecta depois recebe o que já saiu (a interface recarregou).
+//! todas as telas ligadas. Quem conecta depois recebe o que já saiu desde o último `/clear` (a
+//! interface recarregou), começando pela conversa que o motor trouxe de `tela.jsonl` ao subir.
 //!
 //! O WebSocket é o mínimo da RFC 6455 que um navegador fala: o aperto de mão com o token na query,
 //! quadros de texto mascarados, ping e close. Escrito aqui para não trazer um servidor e as dezenas de
@@ -66,7 +67,12 @@ pub fn start(
         for o in out_rx {
             let quit = o == Out::Quit;
             if let Ok(msg) = serde_json::to_string(&o) {
-                h.lock().unwrap_or_else(|e| e.into_inner()).broadcast(msg);
+                let mut h = h.lock().unwrap_or_else(|e| e.into_inner());
+                // Depois do `/clear`, quem liga não recebe o que veio antes.
+                if o == Out::Clear {
+                    h.backlog.clear();
+                }
+                h.broadcast(msg);
             }
             if quit {
                 break;

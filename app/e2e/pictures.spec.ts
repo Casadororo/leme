@@ -1,8 +1,9 @@
 // `LEME_PICTURES=<pasta> npm --prefix app run pictures`: um PNG por tela do app de verdade, headless,
 // com o núcleo do demo e escala 2 (.claude/rules/prints.md). Sem LEME_PICTURES, não roda.
 import { expect, test } from '@playwright/test'
+import fs from 'node:fs'
 import path from 'node:path'
-import { launch } from './app'
+import { demoDir, launch } from './app'
 
 const dir = process.env.LEME_PICTURES
 
@@ -23,5 +24,33 @@ test('o chat com a resposta, os passos abertos, o evento e o cartão esperando',
     await page.screenshot({ path: path.join(dir!, 'app.png') })
   } finally {
     await close()
+  }
+})
+
+test('o app reaberto: a conversa anterior volta, com o cartão expirado', async () => {
+  const demo = demoDir()
+  try {
+    const first = await launch({ demo })
+    try {
+      const box = first.page.getByLabel('mensagem')
+      await box.fill('a tabela_pedidos voltou a duplicar linha?')
+      await box.press('Enter')
+      await expect(first.page.locator('.event')).toBeVisible()
+      await box.fill('responde no fio do time que a duplicação voltou por outro motivo')
+      await box.press('Enter')
+      await expect(first.page.getByTestId('proposta-1').getByRole('button', { name: /^Enviar/ })).toBeVisible()
+    } finally {
+      await first.close()
+    }
+    const { page, close } = await launch({ demo, scale: 2 })
+    try {
+      await expect(page.getByTestId('proposta-1').getByTestId('decisao')).toHaveText(/expirou/)
+      await expect(page.locator('.event')).toHaveCount(1)
+      await page.screenshot({ path: path.join(dir!, 'app-reaberto.png') })
+    } finally {
+      await close()
+    }
+  } finally {
+    fs.rmSync(demo, { recursive: true, force: true })
   }
 })

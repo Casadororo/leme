@@ -176,6 +176,12 @@ impl App {
                 return;
             }
             Out::Quit => return,
+            Out::Clear => {
+                self.lines.clear();
+                self.live = None;
+                self.top = None;
+                return;
+            }
             Out::Mine { text } => {
                 self.top = None;
                 vec![(Kind::Mine, text)]
@@ -573,9 +579,9 @@ fn save_history(cfg: &Config, text: &str) {
     }
 }
 
-/// Abre a TUI: o núcleo e o vigia em threads, a tela nesta. Ao sair, o terminal volta antes de
-/// esperar o turno em andamento terminar.
-pub fn run(cfg: &Config) -> Res<()> {
+/// Abre a TUI: o núcleo e o vigia (`watch`, desligado no demo) em threads, a tela nesta. Ao sair, o
+/// terminal volta antes de esperar o turno em andamento terminar.
+pub fn run(cfg: &Config, watch: bool) -> Res<()> {
     cfg.ensure_data_dir()?;
     let history = load_history(cfg);
     let (line_tx, line_rx) = channel::<In>();
@@ -584,7 +590,9 @@ pub fn run(cfg: &Config) -> Res<()> {
     let quit = &quit;
     std::thread::scope(|s| {
         let core = s.spawn(move || chat::core(cfg, line_rx, out_tx).map_err(|e| e.to_string()));
-        s.spawn(move || chat::watcher(cfg, quit));
+        if watch {
+            s.spawn(move || chat::watcher(cfg, quit));
+        }
         let shown = screen(cfg, history, line_tx, out_rx);
         quit.store(true, Ordering::SeqCst);
         chat::STOP.store(true, Ordering::SeqCst);
@@ -970,6 +978,43 @@ mod tests {
                 .iter()
                 .any(|r| r.contains("pensando… · Ctrl+C para"))
         );
+    }
+
+    /// Fechar e reabrir a TUI, com o núcleo de verdade e o `claude` falso (nenhuma chamada ao
+    /// modelo): a conversa volta; o `/clear` deixa a conversa vazia; reabrir de novo continua vazia.
+    #[test]
+    fn reopening_shows_the_conversation_and_clear_empties_it() {
+        crate::brain::tests::use_fake_claude();
+        let cfg = crate::fronts::tests::config("tui-tela");
+        cfg.ensure_data_dir().unwrap();
+        let shown = |inputs: Vec<In>| -> Vec<String> {
+            let mut app = App::new(vec![]);
+            for o in chat::tests::run(&cfg, inputs) {
+                app.out(o);
+            }
+            text(&screen(&mut app, 60, 14))
+        };
+        let has = |rows: &[String], s: &str| rows.iter().any(|r| r.contains(s));
+        let first = shown(vec![chat::tests::line("a tabela_pedidos duplicou?")]);
+        assert!(
+            has(&first, "› a tabela_pedidos duplicou?") && has(&first, "resposta 1"),
+            "{first:#?}"
+        );
+        let again = shown(vec![]);
+        assert!(
+            has(&again, "› a tabela_pedidos duplicou?") && has(&again, "resposta 1"),
+            "{again:#?}"
+        );
+        let cleared = shown(vec![chat::tests::line("/clear")]);
+        let status = cleared.iter().position(|r| r.starts_with("─ ")).unwrap();
+        assert!(
+            cleared[..status].iter().all(String::is_empty),
+            "{cleared:#?}"
+        );
+        let reopened = shown(vec![]);
+        assert!(!has(&reopened, "tabela_pedidos"), "{reopened:#?}");
+        assert!(has(&reopened, "leme · "), "só a abertura: {reopened:#?}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
     fn color(c: Color, default: &str) -> String {

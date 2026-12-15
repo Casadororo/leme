@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
-import { launch } from './app'
+import fs from 'node:fs'
+import { demoDir, launch } from './app'
 
 async function say(page: Page, text: string) {
   const box = page.getByLabel('mensagem')
@@ -57,5 +58,60 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
     await expect(page.locator('.route')).toHaveCount(3)
   } finally {
     await close()
+  }
+})
+
+test('fechar e reabrir: a conversa volta com o cartão expirado; o /clear limpa e continua limpo', async () => {
+  const demo = demoDir()
+  try {
+    let app = await launch({ demo })
+    try {
+      const { page } = app
+      await expect(page.getByTestId('link')).toHaveText('ligado')
+      await say(page, 'a tabela_pedidos voltou a duplicar?')
+      await expect(page.getByText(/^Voltou, mas não pelo mesmo motivo/)).toBeVisible()
+      await expect(page.locator('.event')).toHaveCount(1)
+      await say(page, 'responde no fio do time que voltou por outro motivo')
+      await expect(page.getByTestId('proposta-1').getByRole('button', { name: /^Enviar/ })).toBeVisible()
+    } finally {
+      await app.close()
+    }
+
+    app = await launch({ demo })
+    try {
+      const { page } = app
+      await expect(page.getByTestId('link')).toHaveText('ligado')
+      await expect(page.locator('.mine')).toHaveText(['a tabela_pedidos voltou a duplicar?', 'responde no fio do time que voltou por outro motivo'])
+      await expect(page.getByText(/^Voltou, mas não pelo mesmo motivo/)).toBeVisible()
+      await expect(page.locator('.done .warn')).toHaveText('⚠ turno contaminado: entrou texto de terceiros')
+      // O cartão da execução anterior volta expirado, sem botões.
+      const card = page.getByTestId('proposta-1')
+      await expect(card.getByTestId('decisao')).toHaveText('proposta 1 expirou: era de uma execução anterior, nada foi feito')
+      await expect(card.getByRole('button')).toHaveCount(0)
+      await expect(card.getByText('⚠ turno contaminado: entrou texto de terceiros neste turno')).toBeVisible()
+      // Enter na caixa vazia não o envia: o núcleo lê as linhas em ordem, então quando o /custo
+      // responde, o Enter já passou.
+      await page.getByLabel('mensagem').press('Enter')
+      await say(page, '/custo')
+      await expect(page.getByText(/^nesta conversa: /)).toBeVisible()
+      await expect(page.getByText(/enviado/)).toHaveCount(0)
+      // O merge da primeira abertura volta uma vez só; o /clear deixa a tela vazia.
+      await expect(page.locator('.event')).toHaveCount(1)
+      await say(page, '/clear')
+      await expect(page.locator('.column > *')).toHaveCount(0)
+    } finally {
+      await app.close()
+    }
+
+    app = await launch({ demo })
+    try {
+      const { page } = app
+      await expect(page.getByText(/^leme · frentes: /)).toBeVisible()
+      await expect(page.locator('.mine, .route, .text, .done, .card, .note:not(.dim)')).toHaveCount(0)
+    } finally {
+      await app.close()
+    }
+  } finally {
+    fs.rmSync(demo, { recursive: true, force: true })
   }
 })
