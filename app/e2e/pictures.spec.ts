@@ -152,7 +152,7 @@ test('a pesquisa em segundo plano: rodando no painel enquanto a conversa segue, 
     await box.fill('/fundo por que a tabela_pedidos duplica no lote?')
     await box.press('Enter')
     const task = page.locator('[data-testid^="tarefa-pesquisa:"]')
-    await expect(task.locator('.progress')).toContainText('opus')
+    await expect(task.locator('.progress')).toContainText('haiku')
     await box.fill('@fretes e a cotação dos correios?')
     await box.press('Enter')
     await expect(page.locator('.done')).toHaveCount(2)

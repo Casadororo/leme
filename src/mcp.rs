@@ -68,7 +68,9 @@ fn tools(cfg: &Config) -> Value {
                 "nome": {"type": "string", "description": "nome curto da tarefa, como aparece no painel"},
                 "briefing": {"type": "string", "description": "o que fazer: o pedido, o que entregar e em que formato, o que é proibido, o critério de parada. O agente não tem a memória nem a conversa: ponha aqui o que a memória e a conversa trouxeram."},
                 "ordem": {"type": "string", "description": "as palavras do operador, literais, que pediram o agente neste turno; vazio quando a ideia é sua"},
+                "tipo": {"type": "string", "enum": ["entender", "planejar", "implementar", "revisar"], "description": "o tipo da tarefa, que escolhe o modelo e o esforço (padrão: implementar)"},
                 "modelo": {"type": "string", "description": "só quando o operador pediu outro modelo (opus, sonnet, haiku)"},
+                "esforco": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "só quando o operador pediu outro esforço"},
                 "motivo": {"type": "string"}},
                 "required": ["repo", "nome", "briefing", "motivo"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
@@ -326,8 +328,10 @@ mod tests {
             model: "sonnet".into(),
             effort: "low".into(),
             deep: Default::default(),
-            agent_model: "opus".into(),
-            agent_effort: String::new(),
+            tasks: crate::config::TASKS
+                .iter()
+                .map(|(k, m, e)| (k.to_string(), m.to_string(), e.to_string()))
+                .collect(),
             cards: Default::default(),
             links: Vec::new(),
         };

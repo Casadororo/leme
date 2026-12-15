@@ -366,7 +366,15 @@ pub fn title(kind: &str) -> &str {
 pub fn target(p: &Proposal) -> String {
     if p.kind == "agente" {
         let s = |k: &str| p.args[k].as_str().unwrap_or("?");
-        return format!("{} · {} · {}", s("nome"), s("repo"), s("modelo"));
+        return format!(
+            "{} · {} · {} {}",
+            s("nome"),
+            s("repo"),
+            s("modelo"),
+            s("esforco")
+        )
+        .trim_end()
+        .to_string();
     }
     if p.kind == "card" {
         return p.args["destino"].as_str().unwrap_or("?").to_string();

@@ -49,8 +49,8 @@ pela fase 3, respondeu sem ler o plano), e faltava subir as perguntas difíceis 
 forte. Por isso o trabalhador de pesquisa da fase 4 veio para agora.
 
 - O cérebro lê (Read, Grep, Glob) as pastas do `repos.toml` e a do leme, com os segredos negados.
-- `aprofundar`: o trabalhador de pesquisa, com o modelo forte, só de leitura, pelo mesmo
-  `worker::run` e o mesmo portão dos do Slack. O cérebro o chama sozinho, o operador força com
+- `aprofundar`: o trabalhador de pesquisa, com o modelo da tarefa «entender», só de leitura, pelo
+  mesmo `worker::run` e o mesmo portão dos do Slack. O cérebro o chama sozinho, o operador força com
   `/fundo`, `/parar` e Ctrl+C o param, e um teto de custo por chamada o corta.
 
 ## Fase 3 · App desktop (~1 a 1,5 semana)
@@ -104,6 +104,10 @@ desce de modelo sozinho nem nos workflows.
   - nos três modelos e em dois esforços;
   - com o custo e a qualidade de cada combinação.
 - A tabela que sair vira o padrão do leme. O operador força outro modelo no pedido.
+- **Medido em 15/12** (`docs/medidas.md`, seção 6): 42 execuções, US$ 6,54. Os três modelos
+  acertaram tudo, e o Haiku custou 5% do Opus. Padrão: entender, planejar e revisar no Haiku,
+  implementar no Sonnet, todos com esforço alto. Falta medir uma tarefa longa de agente (um PR de
+  horas) antes de descer implementar ao Haiku.
 - Vale também para os workflows que o leme montar: cada agente com o modelo e o esforço da sua etapa.
 
 **Portão:** 4 semanas de uso diário antes de o leme substituir o deck.

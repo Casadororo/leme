@@ -1,4 +1,8 @@
-# Medidas da fase 0
+# Medidas
+
+As medidas da fase 0 (seções 1 a 5) e a de modelo e esforço por tarefa da fase 4 (seção 6).
+
+## Medidas da fase 0
 
 O que o desenho supunha sobre os cérebros, medido antes de construir o pool. A medição foi feita em
 14/12/2026, no Claude Code 2.1.346, com a conta única (a padrão) na máquina do operador.
@@ -209,3 +213,81 @@ envio da linha; inclui a rota e o contexto que o núcleo monta):
   sem erro.
 - **O ritmo:** ~30 pedaços por segundo. O app só refaz o texto que cresce (a lista da conversa fica
   memorizada) e a TUI desenha no máximo um quadro a cada 50 ms.
+
+## 6. Modelo e esforço por tipo de tarefa (fase 4)
+
+Medido em 15/12/2026, no Claude Code 2.1.347, com a conta única, numa cópia do leme no commit
+b5e0cab. A medição pedida no `docs/plano.md`: tarefas reais de quatro tipos, nos três modelos e em
+dois esforços, com o custo e a qualidade de cada combinação.
+
+**Decisão.** Os três modelos acertaram tudo nas 42 execuções; o Haiku custou, em média, 5% do Opus e
+10% do Sonnet. O padrão do `config.rs` (`TASKS`) passa a ser:
+
+| Tipo | Modelo | Esforço | Quem usa |
+|:-|:-|:-|:-|
+| entender | Haiku | alto | o trabalhador de pesquisa (`aprofundar`) e o agente de tipo «entender» |
+| planejar | Haiku | alto | o agente de tipo «planejar» |
+| implementar | Sonnet | alto | o agente de tipo «implementar» (o padrão do `subir_agente`) |
+| revisar | Haiku | alto | o agente de tipo «revisar» |
+
+- **Implementar fica no Sonnet, não no Haiku**, por uma lacuna da medição e não por um resultado: as
+  duas tarefas de implementar eram mudanças de uma função, e o agente típico trabalha horas num PR. Até
+  medir uma tarefa longa, o Sonnet é a margem; custou 40% a 60% do Opus.
+- **Esforço alto em todos:** no Haiku, ele custou meio centavo a mais por tarefa e deu respostas mais
+  cuidadosas (o Haiku alto apontou, sem ser perguntado, um risco real na leitura do id do agente).
+- O operador troca um tipo no `config.toml` (`[tarefas.implementar]` com `modelo` e `esforco`) e força
+  outro modelo ou esforço no pedido. Os trabalhadores do Slack e de card já eram Haiku com esforço
+  baixo e continuam.
+
+**Método.** Cada execução foi um `claude -p` numa cópia do repositório, com `--model`, `--effort`,
+`--output-format json`, `--max-budget-usd`, `--strict-mcp-config`, `--setting-sources project,local`,
+`--no-session-persistence` e só as ferramentas da tarefa (`Read,Grep,Glob` nas de leitura; mais
+`Edit`, `Write` e `cargo test|clippy|build|fmt` na de implementar). Duas rodadas, a segunda mais
+difícil porque a primeira não separou os modelos:
+
+| Tarefa | O que pedia | Como a nota foi dada |
+|:-|:-|:-|
+| entender | como o núcleo decide se uma proposta roda direto (níveis, turno contaminado, `ordem`, T3) | 6 pontos fixos e as linhas citadas conferidas no código |
+| planejar | pôr as ligações do `links.toml` no L1 do cérebro | 6 pontos fixos (reuso, chamadas, espaço, testes, riscos, conferência) |
+| revisar | um diff com 2 bugs plantados (o portão deixando a ação rodar duas vezes; o agente perdendo a conta) e uma troca de nome certa | bugs achados, sem falso alarme |
+| implementar | `parse` de PR aceitar `dono/repo/pull/12` e links com sufixo | 10 casos de um teste oculto, os testes do projeto e o clippy |
+| entender 2 | o caminho do agente: ambiente, briefing, id, pasta sem confiança, painel | 6 pontos fixos |
+| revisar 2 | 3 bugs sutis (bytes contados como letras no mínimo da `ordem`; o painel que para de atualizar; a primeira resposta no lugar da última) | bugs achados, sem falso alarme |
+| implementar 2 | `asked` ignorar acentos e pontuação, inclusive travessão e « » | 10 casos de um teste oculto, os testes do projeto e o clippy |
+
+**Resultado.** Nota cheia em todas as 42: as respostas de entender e planejar cobriram os 6 pontos (o
+Opus com esforço baixo deixou de dizer onde o turno é contaminado); as 12 revisões acharam todos os
+bugs plantados e nenhuma acusou a troca certa; as 12 implementações passaram nos 10 casos ocultos, em
+todos os testes e no clippy.
+
+Custo (US$) e tempo de cada execução:
+
+| Tarefa | Haiku baixo | Haiku alto | Sonnet baixo | Sonnet alto | Opus baixo | Opus alto |
+|:-|-:|-:|-:|-:|-:|-:|
+| entender | 0,010 · 16 s | 0,013 · 46 s | 0,156 · 20 s | 0,200 · 30 s | 0,275 · 18 s | 0,312 · 25 s |
+| planejar | 0,012 · 32 s | 0,020 · 70 s | 0,166 · 25 s | 0,235 · 45 s | 0,216 · 24 s | 0,303 · 46 s |
+| revisar | 0,007 · 16 s | 0,010 · 31 s | 0,089 · 12 s | 0,122 · 21 s | 0,182 · 15 s | 0,223 · 21 s |
+| implementar | 0,009 · 31 s | 0,012 · 45 s | 0,099 · 19 s | 0,119 · 27 s | 0,217 · 23 s | 0,298 · 41 s |
+| entender 2 | 0,010 · 23 s | 0,016 · 47 s | 0,140 · 21 s | 0,163 · 35 s | 0,310 · 25 s | 0,329 · 30 s |
+| revisar 2 | 0,007 · 23 s | 0,012 · 54 s | 0,083 · 18 s | 0,111 · 22 s | 0,180 · 20 s | 0,237 · 25 s |
+| implementar 2 | 0,013 · 52 s | 0,015 · 56 s | 0,110 · 24 s | 0,212 · 53 s | 0,256 · 40 s | 0,315 · 59 s |
+| **média** | **0,010 · 28 s** | **0,014 · 50 s** | **0,120 · 20 s** | **0,166 · 33 s** | **0,234 · 24 s** | **0,288 · 35 s** |
+
+- O Haiku é o mais barato e o mais lento: com esforço alto, leva o dobro do tempo do Sonnet, porque
+  dá mais passos (13 a 15 turnos contra 5 a 8). Numa tarefa em segundo plano, o tempo pesa menos que o
+  custo.
+- A maior parte do custo é o contexto lido do cache (de 100 a 160 mil tokens por execução), não a
+  resposta; por isso a diferença de preço entre os modelos aparece quase inteira.
+
+**Gasto.** US$ 6,54 no total, contra o teto de US$ 15 e a estimativa de ~US$ 7 feita antes (pela
+avaliação do `aprofundar` de 14/12 e pela proporção de preço entre os modelos; o pior caso dos tetos
+por execução era US$ 14,50). US$ 0,72 disso foram as seis primeiras execuções de implementar, que
+não mudaram nada: a cópia estava dentro de `~/.claude`, e o Claude Code trata arquivo dentro de uma
+pasta `.claude` como sensível, pedindo permissão mesmo com o `Edit` liberado em `--allowedTools`. No
+`-p`, sem ninguém para aprovar, os seis pararam ali e não contornaram. Refeitas numa cópia fora de
+`.claude`.
+
+**O que a medição não cobre.** Uma execução por combinação (sem repetição para medir a variação), uma
+ou duas tarefas por tipo, todas no próprio leme e curtas (de 12 s a 70 s), e o estilo de resposta da
+conta (o output style da organização) igual em todas. Uma tarefa longa de agente (um PR de várias
+horas) é a próxima medida, antes de pôr implementar no Haiku.

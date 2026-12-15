@@ -6,6 +6,18 @@ use crate::recall::Rank;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+/// O modelo e o esforço de cada tipo de tarefa, da medição da fase 4 (`docs/medidas.md`, seção 6):
+/// o agente que o leme sobe e o trabalhador de pesquisa usam o do tipo dele. `[tarefas.<tipo>]` no
+/// `config.toml` troca um (`modelo`, `esforco`); o operador força outro no pedido. Nas 42 execuções,
+/// os três modelos acertaram tudo, e o Haiku custou 5% do Opus. Implementar fica no Sonnet: a
+/// medição só cobriu mudanças pequenas, e o agente que trabalha horas num PR não foi medido.
+pub const TASKS: [(&str, &str, &str); 4] = [
+    ("entender", "haiku", "high"),
+    ("planejar", "haiku", "high"),
+    ("implementar", "sonnet", "high"),
+    ("revisar", "haiku", "high"),
+];
+
 /// O piso da recência: com 0 (a fórmula pura) o recall@5 da avaliação foi 27%; com 0,9, 73%.
 pub const FLOOR: f64 = 0.9;
 
@@ -26,10 +38,8 @@ pub struct Config {
     pub effort: String,
     /// O trabalhador de pesquisa (`aprofundar`).
     pub deep: Deep,
-    /// O modelo e o esforço dos agentes que o leme sobe (`modelo_agente`, padrão `opus`, a
-    /// preferência do operador até a medição da fase 4; `esforco_agente`, vazio = o da conta).
-    pub agent_model: String,
-    pub agent_effort: String,
+    /// O modelo e o esforço de cada tipo de tarefa (`TASKS`, trocados por `[tarefas.<tipo>]`).
+    pub tasks: Vec<(String, String, String)>,
     /// O conector de cards da conta e os quadros onde o leme abre card (`cards.toml`).
     pub cards: Cards,
     /// As frentes ligadas (`links.toml`): cada ligação junta frentes que mexem no mesmo código.
@@ -65,9 +75,11 @@ pub struct Deep {
 
 impl Default for Deep {
     fn default() -> Deep {
+        // O trabalhador de pesquisa lê e entende: o modelo e o esforço da tarefa «entender».
+        let (_, model, effort) = TASKS[0];
         Deep {
-            model: "opus".into(),
-            effort: "high".into(),
+            model: model.into(),
+            effort: effort.into(),
             cap_usd: 1.0,
         }
     }
@@ -80,6 +92,24 @@ pub fn expand(p: &str, home: &Path) -> PathBuf {
     }
 }
 
+/// A tabela `TASKS` com o que o `[tarefas.<tipo>]` do `config.toml` troca.
+fn tasks(main: &toml::Table) -> Vec<(String, String, String)> {
+    let t = main.get("tarefas").and_then(|v| v.as_table());
+    TASKS
+        .iter()
+        .map(|(kind, model, effort)| {
+            let k = t.and_then(|t| t.get(*kind)).and_then(|v| v.as_table());
+            let s = |key: &str, d: &str| {
+                k.and_then(|k| k.get(key))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(d)
+                    .to_string()
+            };
+            (kind.to_string(), s("modelo", model), s("esforco", effort))
+        })
+        .collect()
+}
+
 fn read_toml(path: &Path) -> Res<toml::Table> {
     match std::fs::read_to_string(path) {
         Ok(s) => Ok(s.parse().map_err(|e| format!("{}: {e}", path.display()))?),
@@ -89,6 +119,15 @@ fn read_toml(path: &Path) -> Res<toml::Table> {
 }
 
 impl Config {
+    /// O modelo e o esforço de um tipo de tarefa; um tipo desconhecido vale o de implementar.
+    pub fn task(&self, kind: &str) -> (&str, &str) {
+        let pick = |k: &str| self.tasks.iter().find(|(t, _, _)| t == k);
+        let (_, model, effort) = pick(kind)
+            .or_else(|| pick("implementar"))
+            .expect("a tabela tem implementar");
+        (model, effort)
+    }
+
     /// `LEME_CONFIG` e `LEME_DATA` trocam as pastas (testes, uma segunda instalação).
     pub fn load() -> Res<Config> {
         let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME sem valor")?);
@@ -136,8 +175,7 @@ impl Config {
                     cap_usd: num("teto_fundo_usd").unwrap_or(d.cap_usd),
                 }
             },
-            agent_model: text("modelo_agente", "opus"),
-            agent_effort: text("esforco_agente", ""),
+            tasks: tasks(&main),
             links: read_toml(&conf.join("links.toml"))?
                 .get("ligacao")
                 .and_then(|v| v.as_array())
