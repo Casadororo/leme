@@ -1,6 +1,7 @@
 // A conversa na tela, feita do que o núcleo manda. Nenhuma regra de produto aqui (o núcleo já
 // decidiu tudo): só onde cada coisa aparece e o que substitui o quê.
 import type { Level } from './protocol/Level'
+import type { Linked } from './protocol/Linked'
 import type { Out } from './protocol/Out'
 import type { Task } from './protocol/Task'
 
@@ -25,12 +26,14 @@ export type Chat = {
   /** O texto que o cérebro está escrevendo, até o bloco chegar inteiro (`text`) ou o turno acabar. */
   partial: string
   front: string
+  /** As frentes ligadas à atual (`links.toml`), os chips do topo. */
+  links: Linked[]
   busy: boolean
   /** As tarefas do painel da direita, pelo id: a última versão de cada uma que o núcleo mandou. */
   tasks: Record<string, Task>
 }
 
-export const empty: Chat = { items: [], live: null, partial: '', front: 'geral', busy: false, tasks: {} }
+export const empty: Chat = { items: [], live: null, partial: '', front: 'geral', links: [], busy: false, tasks: {} }
 
 /** `fresh`: o núcleo vai mandar a conversa desde o começo (a tela religou). */
 export type Action = Out | { t: 'fresh' }
@@ -54,7 +57,7 @@ export function step(c: Chat, o: Action): Chat {
     case 'steps':
       return { ...c, live: o.line }
     case 'front':
-      return { ...c, front: o.ws }
+      return { ...c, front: o.ws, links: o.links }
     case 'busy':
       return o.busy ? { ...c, busy: true } : { ...c, busy: false, live: null, partial: '' }
     case 'partial':

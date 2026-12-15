@@ -34,6 +34,7 @@ kbd { font: 12px ui-monospace, monospace; color: var(--dim); margin-left: 4px; }
 .app { display: flex; flex-direction: column; height: 100vh; }
 .top { display: flex; gap: 12px; align-items: baseline; padding: 10px 20px; border-bottom: 1px solid var(--line); }
 .front { color: var(--dim); }
+.chip { padding: 1px 10px; border-radius: 999px; font-size: 13px; color: var(--dim); }
 .link { margin-left: auto; font-size: 13px; color: var(--dim); }
 .link.ligado { color: var(--ok); }
 

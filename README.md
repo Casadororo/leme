@@ -65,6 +65,11 @@ campo_texto = "body"                     # o argumento do texto (a primeira linh
 board = "loja"
 column = "todo"
 
+# links.toml: frentes ligadas (o que muda numa toca a outra); viram chips no topo do app
+[[ligacao]]
+frentes = ["pedidos", "fretes"]
+porque = "a cotação de frete lê a tabela_pedidos"
+
 # repos.toml: repositório → pasta do clone (o cérebro e o trabalhador de pesquisa leem essas pastas)
 "acme/loja" = "~/src/loja"
 
@@ -282,6 +287,14 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 - Os cérebros e os trabalhadores do próprio leme (as sessões que sobem da `run/` dele) ficam de fora.
 - Na TUI, `/agentes` mostra a mesma lista, e `/agentes <id ou parte do nome>`, o detalhe de uma.
   `leme agentes` faz o mesmo na linha de comando.
+
+#### Chips de ligação entre frentes
+
+![O topo do app na frente pedidos, com o chip «↔ fretes» ao lado do nome da frente](docs/chips.png)
+
+- Ao lado do nome da frente atual, um chip para cada frente ligada a ela no `links.toml` (acima); o
+  porquê aparece ao passar o mouse, e o clique passa a falar com aquela frente (`/frente <nome>`).
+  Na TUI, a linha de estado mostra `pedidos ↔ fretes`.
 
 #### Subir um agente
 
