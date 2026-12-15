@@ -81,7 +81,9 @@ sessão terminada; chips de ligação entre frentes a partir do `links.toml`.
 - **Entregue:**
   - as sessões do Claude Code no painel da direita, e o `/agentes` na TUI;
   - subir um agente (`claude --bg`) na pasta do `repos.toml`, direto quando o operador pede e com
-    cartão quando a ideia é do leme, com o briefing em arquivo e a tarefa «agente» no painel.
+    cartão quando a ideia é do leme, com o briefing em arquivo e a tarefa «agente» no painel;
+  - abrir card (T2): cartão com o texto e o quadro exatos, o escritor com só a ferramenta de criar
+    e o portão, e o leitor que relê o card; os quadros no `cards.toml` privado.
 
 **Modelo e esforço por tarefa.** O leme escolhe o modelo e o esforço de cada trabalhador e de cada
 agente que sobe pelo tipo de tarefa, nunca pelo padrão da conta. Hoje o operador gasta muito mais

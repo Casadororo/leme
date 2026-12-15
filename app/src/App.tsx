@@ -4,6 +4,9 @@ import { connect, type Core, type Link } from './core'
 import type { Choice } from './protocol/Choice'
 import Work from './Work'
 
+/** O botão de aprovar diz a ação que o Enter faz. */
+const VERB: Record<string, string> = { envio: 'Enviar', card: 'Criar', agente: 'Subir' }
+
 export default function App() {
   const [chat, dispatch] = useReducer(step, empty)
   const [link, setLink] = useState<Link>('ligando')
@@ -150,7 +153,7 @@ function Card({ p, decided, decide }: { p: Proposal; decided: Decided | null; de
         {open && draft === null && p.needs_enter && (
           <>
             <button className="primary" onClick={() => decide(p.id, 'approve')}>
-              {p.kind === 'envio' ? 'Enviar' : 'Aprovar'} <kbd>Enter</kbd>
+              {VERB[p.kind] ?? 'Aprovar'} <kbd>Enter</kbd>
             </button>
             <button onClick={() => decide(p.id, 'refuse')}>
               Recusar <kbd>x</kbd>

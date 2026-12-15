@@ -184,8 +184,12 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   e à conversa, e o painel mostra a sessão como tarefa «agente», na frente. Se o Claude Code não
   confia na pasta (`Workspace not trusted`), nada sobe e o leme diz ao operador para abrir `claude`
   nela uma vez. Clonar é outra ação.
-- **Card:** um `claude -p` Haiku com `--tools ""` e uma única ferramenta de cards liberada, que relê o
-  card depois de escrever.
+- **Card:** T2, sempre cartão com o texto e o quadro exatos e o Enter. Dois `claude -p` Haiku pelo
+  `worker::run`, como no Slack: o escritor só com a ferramenta de criar do conector de cards da
+  conta, e o portão só deixa passar o quadro e o texto aprovados, uma vez; o leitor só com a de ler,
+  que relê o card criado e confere o texto. O conector, as ferramentas, o argumento do texto e os
+  argumentos fixos de cada quadro ficam no `cards.toml` privado; sem quadro, o cérebro não vê a
+  ferramenta `propor_card`.
 - **Pesquisa (`aprofundar`):** um `claude -p` com o modelo forte (`modelo_fundo` e `esforco_fundo`
   do `config.toml`, padrão Opus e alto), sem memória e sem escrita: Read, Grep e Glob nas pastas dos
   repositórios que a pergunta envolve e na do leme, WebSearch e WebFetch só quando a pergunta pede a

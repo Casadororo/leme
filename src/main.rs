@@ -1,6 +1,7 @@
 mod actions;
 mod agents;
 mod brain;
+mod cards;
 mod chat;
 mod check;
 mod config;
