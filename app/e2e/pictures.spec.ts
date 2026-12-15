@@ -89,8 +89,22 @@ test('o agente que o operador pediu, no painel, e o cartão do agente que o leme
     await expect(page.getByTestId('tarefa-sessao:d0c0b001-0000-4000-8000-00000000b001')).toBeVisible()
     await box.fill('sugira um agente para a importação em lote')
     await box.press('Enter')
-    await expect(page.getByTestId('proposta-2').getByRole('button', { name: /^Aprovar/ })).toBeVisible()
+    await expect(page.getByTestId('proposta-2').getByRole('button', { name: /^Subir/ })).toBeVisible()
     await page.screenshot({ path: path.join(dir!, 'agente.png') })
+  } finally {
+    await close()
+  }
+})
+
+test('o cartão de um card novo, com o texto e o quadro exatos', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('abre um card no quadro da loja para a dedup em lote')
+    await box.press('Enter')
+    await expect(page.getByTestId('proposta-1').getByRole('button', { name: /^Criar/ })).toBeVisible()
+    await page.screenshot({ path: path.join(dir!, 'card.png') })
   } finally {
     await close()
   }

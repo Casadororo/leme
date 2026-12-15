@@ -2,7 +2,7 @@
 //! (somente leitura), o leitor do Slack e o pedido de envio, que vira proposta e nunca envia.
 
 use crate::config::Config;
-use crate::{Res, actions, agents, db, recall, research, slack, time};
+use crate::{Res, actions, agents, cards, db, recall, research, slack, time};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
@@ -12,7 +12,7 @@ fn tools(cfg: &Config) -> Value {
     if !cfg.repos.is_empty() {
         repos["enum"] = cfg.repos.iter().map(|(k, _)| k.as_str()).collect();
     }
-    json!([
+    let mut list = json!([
         {
             "name": "recall",
             "description": "Busca em texto livre na memória do operador (prompts e prosa das sessões do Claude Code, já redigidos). Devolve trechos com data, repositório, citação e selos de conferência (gh, git). O ranking esfria com o tempo; para coisas antigas, prefira entity.",
@@ -73,7 +73,22 @@ fn tools(cfg: &Config) -> Value {
                 "required": ["pergunta"]},
             "annotations": {"readOnlyHint": true, "openWorldHint": true},
         }
-    ])
+    ]);
+    // Sem quadro no cards.toml, o cérebro nem vê a ferramenta de card.
+    let boards = cards::boards(cfg);
+    if !boards.is_empty() {
+        list.as_array_mut().unwrap().push(json!({
+            "name": "propor_card",
+            "description": "Propõe um card novo num quadro do operador. Não cria: o operador vê o cartão com o texto e o quadro exatos e decide com Enter. Só dentro de um pedido do operador. A primeira linha do texto é o título; o resto, o que fazer, com o contexto que a memória e a conversa trouxeram.",
+            "inputSchema": {"type": "object", "properties": {
+                "quadro": {"type": "string", "enum": boards},
+                "texto": {"type": "string", "description": "o texto exato do card: a primeira linha é o título"},
+                "motivo": {"type": "string"}},
+                "required": ["quadro", "texto", "motivo"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": true},
+        }));
+    }
+    list
 }
 
 fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
@@ -104,6 +119,18 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             step["ws"] = t["ws"].clone();
             actions::record_step(cfg, &step)?;
             return Ok(text);
+        }
+        "propor_card" => {
+            // T2: sempre cartão, com o texto e o quadro exatos, e o Enter.
+            actions::require_turn(cfg)?;
+            let a = cards::proposal(cfg, args)?;
+            let c = db::open(&cfg.db_path())?;
+            let rationale = args["motivo"].as_str().unwrap_or_default();
+            let id = actions::propose(&c, cfg, "card", &a, rationale, true)?;
+            return Ok(format!(
+                "Proposta {id} criada. O operador vê o cartão com o texto e o quadro e decide com \
+                 Enter. Não diga que o card foi criado: diga que está esperando a decisão."
+            ));
         }
         "subir_agente" => {
             // T1: direto quando o operador pediu com as palavras dele e o turno está limpo; senão,
@@ -236,6 +263,7 @@ mod tests {
             deep: Default::default(),
             agent_model: "opus".into(),
             agent_effort: String::new(),
+            cards: Default::default(),
         };
         let init = handle(&cfg, &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "leme");

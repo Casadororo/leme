@@ -26,7 +26,7 @@ pub enum Tier {
 pub fn tier(kind: &str) -> Tier {
     match kind {
         "agente" => Tier::T1,
-        "envio" => Tier::T2,
+        "envio" | "card" => Tier::T2,
         _ => Tier::T3,
     }
 }
@@ -330,6 +330,7 @@ pub fn title(kind: &str) -> &str {
     match kind {
         "envio" => "envio no Slack",
         "agente" => "agente em background",
+        "card" => "card novo",
         k => k,
     }
 }
@@ -339,6 +340,9 @@ pub fn target(p: &Proposal) -> String {
     if p.kind == "agente" {
         let s = |k: &str| p.args[k].as_str().unwrap_or("?");
         return format!("{} · {} · {}", s("nome"), s("repo"), s("modelo"));
+    }
+    if p.kind == "card" {
+        return p.args["destino"].as_str().unwrap_or("?").to_string();
     }
     let canal = p.args["canal"].as_str().unwrap_or("?");
     match p.args["fio"].as_str().filter(|f| !f.is_empty()) {
@@ -367,6 +371,8 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
         "roda direto".into()
     } else if p.kind == "agente" {
         "Enter sobe · x recusa · e edita".into()
+    } else if p.kind == "card" {
+        "Enter cria · x recusa · e edita".into()
     } else {
         "Enter envia · x recusa · e edita".into()
     });

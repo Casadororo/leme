@@ -28,7 +28,7 @@ test('subir um agente: direto quando o operador pede, cartão quando a ideia é 
     await expect(card.locator('.to')).toHaveText('para importação em lote · acme/loja · opus')
     await expect(card.locator('blockquote')).toHaveText('Corrija a importação em lote para conferir a chave antes de gravar, com teste, e abra o PR.')
     await expect(page.getByTestId('tarefa-sessao:d0c0b002-0000-4000-8000-00000000b002')).toHaveCount(0)
-    await card.getByRole('button', { name: /^Aprovar/ }).click()
+    await card.getByRole('button', { name: /^Subir/ }).click()
     await expect(card.getByTestId('decisao')).toHaveText('✓ subiu o agente «importação em lote» em acme/loja (opus, d0c0b002); para parar: claude stop d0c0b002')
     await expect(page.getByTestId('tarefa-sessao:d0c0b002-0000-4000-8000-00000000b002').locator('.state')).toHaveText('rodando')
   } finally {
