@@ -195,6 +195,12 @@ os botões e as teclas da TUI; eventos são linhas com a frente. O painel da dir
 agentes, propostas e eventos nos estados rodando, atenção, esperando, feito, falhou, cancelado e
 inativo, e o cabeçalho conta só o que está rodando ou pede atenção.
 
+**Tarefas (fase 4.1):** o chat nunca trava. Tudo o que demora (o aprofundar, um agente, um card) é
+uma tarefa no painel da direita, um tipo de item só, com o progresso ao vivo. O retorno não cai na
+conversa: o cartão da tarefa vira «pronto» com um resumo, o chat ganha uma linha de evento com
+«abrir», e «abrir» leva à conversa daquela tarefa, onde ficam as perguntas sobre o resultado. O
+cérebro da frente recebe o resultado no L3 da próxima mensagem.
+
 **No terminal (`leme chat`, uma TUI em ratatui que cabe num celular por ssh, mosh ou tmux):** cada
 resposta vem depois da rota; os passos de ferramenta de um turno dobram numa linha («recall 2 ·
 conferi #123 ✓ · 1,9 s»); propostas são cartões numerados (Enter, `x`, `e`); eventos são linhas com
