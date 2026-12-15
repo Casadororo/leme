@@ -7,6 +7,7 @@
 //! O que vai para a tela também vai para `tela.jsonl` (`Screen`), e ao subir o motor reenvia a
 //! conversa desde o último `/clear` (`saved`): fechar e reabrir o leme não apaga a tela.
 
+use crate::agents::{self, Agent};
 use crate::brain::{self, Event, Pool, TurnOut};
 use crate::config::Config;
 use crate::db::Log;
@@ -49,6 +50,7 @@ const HELP: &str =
     "/frente [nome]   lista as frentes, ou passa a falar com uma (cria o cartão se não existe)
 /mover <frente>  reenvia a última mensagem para outra frente
 /fundo <pergunta> manda a pergunta ao trabalhador de pesquisa, com o modelo forte
+/agentes [id]    as sessões do Claude Code; com o id (ou parte do nome), a pasta e a última mensagem
 /por-que         o que entrou no último prompt
 /custo           quanto custou hoje e nesta conversa
 /hoje            o que aconteceu hoje, por frente
@@ -62,7 +64,7 @@ teclas: Shift+Enter, Alt+Enter ou \\ e Enter quebram a linha · ↑↓ históric
 /// pacote (o ts-rs resolve de lá, de qualquer pasta onde o teste rode). Os ids e os milissegundos
 /// viram `number`: cabem em 2^53.
 #[cfg(test)]
-const PROTOCOL: &str = "../app/src/protocol/";
+pub(crate) const PROTOCOL: &str = "../app/src/protocol/";
 
 /// O peso de uma nota, para a tela escolher o estilo.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -157,6 +159,14 @@ pub enum Out {
     /// O motor está ocupado com uma entrada (um turno, um comando, uma decisão).
     Busy {
         busy: bool,
+    },
+    /// As sessões do Claude Code para o painel da direita (`agents.rs`): a lista inteira a cada
+    /// mudança, com o cabeçalho, ou o erro de lê-la. Estado ao vivo: o `leme serve` a manda direto às
+    /// telas, guarda só a última e nunca a grava em `tela.jsonl`.
+    Agents {
+        head: String,
+        agents: Vec<Agent>,
+        error: Option<String>,
     },
     /// `/clear`: a tela esquece o que mostrou. Em `tela.jsonl`, é a marca de onde a conversa
     /// reaberta começa.
@@ -448,6 +458,12 @@ impl<'a> Chat<'a> {
                 let sent = self.send(arg, None);
                 self.deep = false;
                 sent?;
+            }
+            "/agentes" => {
+                let list = agents::list(self.cfg, &mut agents::Last::default());
+                for (level, l) in agents_lines(list, arg) {
+                    self.note(level, l);
+                }
             }
             "/custo" => {
                 for l in cost_lines(&turns_today(self.cfg, now)?, self.spent) {
@@ -894,6 +910,46 @@ pub fn saved(path: &Path, keep: usize) -> Vec<Out> {
     shown
 }
 
+/// O `/agentes`: a lista, com o cabeçalho do painel; com `pick` (o id, ou parte do nome), o que o
+/// clique no painel mostra de uma sessão.
+fn agents_lines(list: Res<Vec<Agent>>, pick: &str) -> Vec<(Level, String)> {
+    let list = match list {
+        Ok(l) => l,
+        Err(e) => return vec![(Level::Warn, format!("não li as sessões: {e}"))],
+    };
+    if pick.is_empty() {
+        let mut out = vec![(
+            Level::Dim,
+            format!("sessões do Claude Code · {}", agents::head(&list)),
+        )];
+        out.extend(list.iter().map(|a| (Level::Text, agents::line(a))));
+        return out;
+    }
+    let Some(a) = list
+        .iter()
+        .find(|a| a.id == pick)
+        .or_else(|| list.iter().find(|a| a.name.contains(pick)))
+    else {
+        return vec![(
+            Level::Text,
+            format!("nenhuma sessão «{pick}»; /agentes lista"),
+        )];
+    };
+    let mut out = vec![
+        (Level::Text, format!("{} · {}", a.name, a.state)),
+        (Level::Dim, format!("pasta: {}", a.cwd)),
+        (
+            Level::Dim,
+            format!("começou {} · {} · {} · {}", a.since, a.kind, a.raw, a.id),
+        ),
+    ];
+    out.push(match &a.last {
+        Some(l) => (Level::Text, l.clone()),
+        None => (Level::Dim, "(sem mensagem do Claude ainda)".into()),
+    });
+    out
+}
+
 fn turn_record(at: i64, ws: &str, session: &str, model: &str, out: &TurnOut) -> Value {
     json!({
         "t": "turn", "at": at, "ws": ws, "session": session, "model": model, "cost": out.cost,
@@ -1327,6 +1383,48 @@ pub mod tests {
     }
 
     /// O protocolo, como o app o recebe e o manda.
+    /// O `/agentes`: a lista com o cabeçalho do painel; com o id ou parte do nome, o detalhe que o
+    /// clique mostra; sem o CLI, o erro.
+    #[test]
+    fn agentes_lists_and_details_the_sessions() {
+        let a = Agent {
+            id: "d0c0a001".into(),
+            session: "s".into(),
+            name: "dedup da importação".into(),
+            cwd: "/src/loja".into(),
+            place: "loja".into(),
+            kind: "background".into(),
+            state: "atenção".into(),
+            raw: "blocked".into(),
+            started_at: 0,
+            since: "há 25 min".into(),
+            last: Some("Sigo pelo lote ou pelo webhook?".into()),
+        };
+        let text = |v: Vec<(Level, String)>| v.into_iter().map(|(_, t)| t).collect::<Vec<_>>();
+        assert_eq!(
+            text(agents_lines(Ok(vec![a.clone()]), "")),
+            [
+                "sessões do Claude Code · 1 atenção",
+                "atenção · dedup da importação · loja · há 25 min · d0c0a001"
+            ]
+        );
+        let detail = [
+            "dedup da importação · atenção",
+            "pasta: /src/loja",
+            "começou há 25 min · background · blocked · d0c0a001",
+            "Sigo pelo lote ou pelo webhook?",
+        ];
+        assert_eq!(text(agents_lines(Ok(vec![a.clone()]), "d0c0a001")), detail);
+        assert_eq!(text(agents_lines(Ok(vec![a]), "dedup")), detail);
+        assert_eq!(
+            text(agents_lines(Ok(vec![]), "x")),
+            ["nenhuma sessão «x»; /agentes lista"]
+        );
+        let err = agents_lines(Err("sem claude".into()), "");
+        assert_eq!(err[0].0, Level::Warn);
+        assert_eq!(err[0].1, "não li as sessões: sem claude");
+    }
+
     #[test]
     fn the_protocol_is_json_tagged_by_t() {
         let o = Out::Busy { busy: true };

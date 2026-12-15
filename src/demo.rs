@@ -31,6 +31,22 @@ const ENTITIES: &str = "[[nomes]]\ntipo = \"tabela\"\nnomes = [\"tabela_pedidos\
 const CLAUDE: &str = r#"#!/bin/sh
 # O claude do demo do leme: respostas prontas, no formato stream-json do real.
 out() { printf '%s\n' "$1"; }
+if [ "$1" = agents ]; then
+  # `claude agents --json --all`: uma sessão em cada estado do painel.
+  now=$(($(date +%s) * 1000))
+  ago() { echo $((now - $1 * 60000)); }
+  s() { printf '{"id":"%s","sessionId":"%s-0000-4000-8000-00000000000%s","kind":"%s","cwd":"%s","name":"%s","startedAt":%s%s}' "$1" "$1" "$2" "$3" "$4" "$5" "$(ago "$6")" "$7"; }
+  printf '[%s,%s,%s,%s,%s,%s,%s,%s]\n' \
+    "$(s d0c0a001 1 background /src/loja 'dedup da importação em lote' 25 ',"state":"blocked","pid":4101,"status":"idle"')" \
+    "$(s d0c0a002 2 background /src/loja/.claude/worktrees/lote 'testes da importação' 12 ',"state":"working","pid":4102,"status":"busy"')" \
+    "$(s d0c0a003 3 interactive /src/loja-admin 'revisão do acme/loja#31' 40 ',"pid":4103,"status":"busy"')" \
+    "$(s d0c0a004 4 background /src/loja 'vigia do CI' 95 ',"state":"working","pid":4104,"status":"idle"')" \
+    "$(s d0c0a005 5 background /src/fretes 'cotação dos correios' 180 ',"state":"done"')" \
+    "$(s d0c0a006 6 background /src/loja 'testes do checkout' 300 ',"state":"failed"')" \
+    "$(s d0c0a007 7 background /src/fretes 'refatorar a busca' 1500 ',"state":"stopped"')" \
+    "$(s d0c0a008 8 interactive /src/loja 'terminal da loja' 2900 ',"pid":4108,"status":"idle"')"
+  exit 0
+fi
 case "$*" in *".settings.json"*)
   # Um trabalhador: faz o papel do hook que libera a chamada e devolve o que o leitor confere.
   read -r line
@@ -73,6 +89,25 @@ while read -r line; do
 done
 "#;
 
+/// O fim da conversa de algumas sessões do demo, para a última mensagem do painel.
+const LAST: &[(&str, &str, &str)] = &[
+    (
+        "-src-loja",
+        "d0c0a001",
+        "Achei duas causas para a duplicação. Sigo pela importação em lote, que é a mais simples, ou pelo webhook? Preciso da sua escolha antes de mexer na tabela_pedidos.",
+    ),
+    (
+        "-src-loja",
+        "d0c0a002",
+        "Rodando os testes da importação em lote: 42 de 57 passaram até agora, nenhum falhou.",
+    ),
+    (
+        "-src-fretes",
+        "d0c0a005",
+        "Pronto: a cotação usa a tabela_fretes e o PR acme/fretes#7 está com o CI verde.",
+    ),
+];
+
 fn toml_str(p: &Path) -> String {
     serde_json::Value::from(p.to_string_lossy()).to_string()
 }
@@ -94,6 +129,14 @@ pub fn setup(dir: &Path) -> Res<()> {
     std::fs::write(conf.join("entities.toml"), ENTITIES)?;
     for (name, card) in CARDS {
         std::fs::write(data.join("cards").join(format!("{name}.md")), card)?;
+    }
+    for (project, id, text) in LAST {
+        let session = format!("{id}-0000-4000-8000-00000000000{}", &id[7..]);
+        let line = serde_json::json!({"type": "assistant", "timestamp": "2026-12-15T12:00:00Z",
+            "sessionId": session, "message": {"content": [{"type": "text", "text": text}]}});
+        let folder = dir.join("claude/projects").join(project);
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join(format!("{session}.jsonl")), format!("{line}\n"))?;
     }
     let exe = std::env::current_exe()?;
     let claude = dir.join("claude.sh");

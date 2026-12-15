@@ -107,8 +107,7 @@ pub fn run_dir(cfg: &Config) -> Res<std::path::PathBuf> {
 /// O `claude -p` stream-json comum a cérebros e trabalhadores: a conta do `config.toml`, sem git
 /// nem atualização, num grupo de processos próprio (o Ctrl+C do terminal vai só para o leme).
 pub fn command(cfg: &Config, dir: &std::path::Path) -> Command {
-    let prog = std::env::var("LEME_CLAUDE").unwrap_or_else(|_| "claude".into());
-    let mut cmd = Command::new(prog);
+    let mut cmd = claude(cfg);
     cmd.args([
         "-p",
         "--input-format",
@@ -124,6 +123,13 @@ pub fn command(cfg: &Config, dir: &std::path::Path) -> Command {
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::null());
+    cmd
+}
+
+/// O binário `claude` (ou o de `LEME_CLAUDE`, nos testes e no demo) com a conta do `config.toml`.
+pub fn claude(cfg: &Config) -> Command {
+    let prog = std::env::var("LEME_CLAUDE").unwrap_or_else(|_| "claude".into());
+    let mut cmd = Command::new(prog);
     // A conta padrão é a de `CLAUDE_CONFIG_DIR` sem valor; outra conta vai explícita.
     let default = std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".claude"));
     if default.as_deref() == Some(cfg.claude_dir.as_path()) {

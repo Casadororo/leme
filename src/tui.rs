@@ -175,7 +175,8 @@ impl App {
                 }
                 return;
             }
-            Out::Quit => return,
+            // O painel é do app; na TUI, o `/agentes`.
+            Out::Quit | Out::Agents { .. } => return,
             Out::Clear => {
                 self.lines.clear();
                 self.live = None;

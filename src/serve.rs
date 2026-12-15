@@ -8,6 +8,7 @@
 //! crates dele (`.claude/rules/dependencias.md`).
 
 use crate::Res;
+use crate::agents;
 use crate::chat::{self, In, Out, STOP};
 use crate::config::Config;
 use std::collections::VecDeque;
@@ -28,6 +29,8 @@ struct Hub {
     next: u64,
     clients: Vec<(u64, TcpStream)>,
     backlog: VecDeque<String>,
+    /// A última lista das sessões do Claude Code: estado ao vivo, fora da conversa e do backlog.
+    agents: Option<String>,
 }
 
 impl Hub {
@@ -39,6 +42,13 @@ impl Hub {
             self.backlog.pop_front();
         }
         self.backlog.push_back(msg);
+    }
+
+    /// As sessões: a todas as telas, e só a última fica para quem liga depois.
+    fn agents(&mut self, msg: String) {
+        self.clients
+            .retain_mut(|(_, s)| write_frame(s, 1, msg.as_bytes()).is_ok());
+        self.agents = Some(msg);
     }
 }
 
@@ -61,6 +71,24 @@ pub fn start(
         if let Err(e) = chat::core(cfg, in_rx, out_tx) {
             eprintln!("leme serve: o motor parou: {e}");
         }
+    });
+    // As sessões do Claude Code, para o painel: relidas a cada poucos segundos, sem modelo.
+    let h = hub.clone();
+    std::thread::spawn(move || {
+        agents::watch(cfg, &QUIT, |now| {
+            let (agents, error) = match now {
+                Ok(a) => (a, None),
+                Err(e) => (Vec::new(), Some(e)),
+            };
+            let head = agents::head(&agents);
+            if let Ok(msg) = serde_json::to_string(&Out::Agents {
+                head,
+                agents,
+                error,
+            }) {
+                h.lock().unwrap_or_else(|e| e.into_inner()).agents(msg);
+            }
+        })
     });
     let h = hub.clone();
     std::thread::spawn(move || {
@@ -154,7 +182,7 @@ fn client(mut s: TcpStream, token: &str, tx: &Sender<In>, hub: &Mutex<Hub>) {
         if s.write_all(reply.as_bytes()).is_err() {
             return;
         }
-        for m in &h.backlog {
+        for m in h.backlog.iter().chain(&h.agents) {
             if write_frame(&mut s, 1, m.as_bytes()).is_err() {
                 return;
             }
