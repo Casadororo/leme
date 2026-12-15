@@ -78,8 +78,8 @@ case "$*" in *".settings.json"*)
   prev=""; for a in "$@"; do [ "$prev" = "--settings" ] && settings="$a"; prev="$a"; done
   rule=$(grep -o "portao '[^']*'" "$settings" | cut -d"'" -f2)
   echo 1 > "${rule%.json}.usado"
-  case "$*" in *opus*)
-    # A pesquisa (o modelo forte): alguns segundos, com as ferramentas no andamento. O `/parar`
+  case "$*" in *--add-dir*)
+    # A pesquisa (o único trabalhador que lê pastas): alguns segundos, com as ferramentas no andamento. O `/parar`
     # chega como o interrupt documentado: ela devolve o fim e para.
     ( read -r ctl; case "$ctl" in *interrupt*)
       out '{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.1}'

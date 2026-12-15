@@ -311,9 +311,13 @@ pub fn launch_args(cfg: &Config, args: &Value, ws: &str) -> Res<Value> {
     }
     let name = s("nome").ok_or("falta nome")?;
     let text = s("briefing").or(s("texto")).ok_or("falta briefing")?;
+    // O modelo e o esforço do tipo da tarefa (`config::TASKS`), salvo o que o operador forçou.
+    let kind = s("tipo").unwrap_or("implementar");
+    let (model, effort) = cfg.task(kind);
     Ok(json!({
         "repo": full, "pasta": dir, "nome": name.chars().take(60).collect::<String>(),
-        "texto": text, "modelo": s("modelo").unwrap_or(&cfg.agent_model), "frente": ws,
+        "texto": text, "tipo": kind, "modelo": s("modelo").unwrap_or(model),
+        "esforco": s("esforco").unwrap_or(effort), "frente": ws,
     }))
 }
 
@@ -383,12 +387,19 @@ fn rules() -> String {
         .collect()
 }
 
-/// O `claude --bg` de um agente: a pasta do repositório, o nome, o modelo, o esforço (se o
-/// `config.toml` diz) e o prompt curto que manda ler o briefing. Só essas flags: o modo de permissão
+/// O `claude --bg` de um agente: a pasta do repositório, o nome, o modelo, o esforço (vazio: o da
+/// conta) e o prompt curto que manda ler o briefing. Só essas flags: o modo de permissão
 /// fica o padrão da conta, nunca `--dangerously-skip-permissions`, `--permission-mode` ou
 /// `--allow-dangerously-skip-permissions`. O ambiente do Claude Code em que o leme roda (o cérebro, ou
 /// um terminal dentro de uma sessão) não passa: o agente sobe como uma sessão comum da conta.
-pub fn bg(cfg: &Config, dir: &Path, name: &str, model: &str, prompt: &str) -> Command {
+pub fn bg(
+    cfg: &Config,
+    dir: &Path,
+    name: &str,
+    model: &str,
+    effort: &str,
+    prompt: &str,
+) -> Command {
     let mut cmd = brain::claude(cfg);
     for (k, _) in std::env::vars_os() {
         let k = k.to_string_lossy();
@@ -400,8 +411,8 @@ pub fn bg(cfg: &Config, dir: &Path, name: &str, model: &str, prompt: &str) -> Co
         .env_remove("DISABLE_AUTOUPDATER");
     cmd.current_dir(dir)
         .args(["--bg", "--name", name, "--model", model]);
-    if !cfg.agent_effort.is_empty() {
-        cmd.args(["--effort", &cfg.agent_effort]);
+    if !effort.is_empty() {
+        cmd.args(["--effort", effort]);
     }
     cmd.arg(prompt)
         .stdin(Stdio::null())
@@ -434,9 +445,16 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
         file.display()
     );
     let name = format!("{PREFIX}{}", s("nome"));
-    let out = bg(cfg, Path::new(s("pasta")), &name, s("modelo"), &prompt)
-        .output()
-        .map_err(|e| format!("não rodei o claude: {e}"))?;
+    let out = bg(
+        cfg,
+        Path::new(s("pasta")),
+        &name,
+        s("modelo"),
+        s("esforco"),
+        &prompt,
+    )
+    .output()
+    .map_err(|e| format!("não rodei o claude: {e}"))?;
     let said = format!(
         "{}\n{}",
         String::from_utf8_lossy(&out.stdout),
@@ -671,13 +689,13 @@ mod tests {
     /// flag de permissão; o ambiente do cérebro não passa.
     #[test]
     fn the_bg_command_has_only_the_safe_flags() {
-        let mut cfg = config("bg-montagem");
-        cfg.agent_effort = "high".into();
+        let cfg = config("bg-montagem");
         let cmd = bg(
             &cfg,
             Path::new("/src/loja"),
             "leme · dedup",
             "opus",
+            "high",
             "Leia o briefing",
         );
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
@@ -751,11 +769,13 @@ mod tests {
         assert!(!err, "{text}");
         assert_eq!(
             text,
-            "subiu o agente «listar» em acme/loja (opus, 1a2b3c4d); para parar: claude stop 1a2b3c4d"
+            "subiu o agente «listar» em acme/loja (sonnet, 1a2b3c4d); para parar: claude stop 1a2b3c4d"
         );
         let bg = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
         assert!(
-            bg.starts_with("--bg --name leme · listar --model opus Leia inteiro o briefing em "),
+            bg.starts_with(
+                "--bg --name leme · listar --model sonnet --effort high Leia inteiro o briefing em "
+            ),
             "{bg}"
         );
         let (ws, payload): (String, String) = c
@@ -769,7 +789,7 @@ mod tests {
         let payload: Value = serde_json::from_str(&payload).unwrap();
         assert_eq!(
             payload["linha"],
-            "subiu o agente «listar» em acme/loja (opus, 1a2b3c4d)"
+            "subiu o agente «listar» em acme/loja (sonnet, 1a2b3c4d)"
         );
         let brief = std::fs::read_to_string(payload["briefing"].as_str().unwrap()).unwrap();
         for part in [
@@ -802,7 +822,31 @@ mod tests {
             crate::actions::card_lines(&p).last().unwrap(),
             "Enter sobe · x recusa · e edita"
         );
-        assert_eq!(crate::actions::target(&p), "importação · acme/loja · opus");
+        assert_eq!(
+            crate::actions::target(&p),
+            "importação · acme/loja · sonnet high"
+        );
+        // O tipo da tarefa escolhe o modelo e o esforço (`config::TASKS`); o operador força outro.
+        let pick = |extra: Value| {
+            let mut a = json!({"repo": "loja", "nome": "x", "briefing": "y"});
+            a.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let a = launch_args(&cfg, &a, "pedidos").unwrap();
+            (
+                a["modelo"].as_str().unwrap().to_string(),
+                a["esforco"].as_str().unwrap().to_string(),
+            )
+        };
+        assert_eq!(pick(json!({})), ("sonnet".into(), "high".into()));
+        assert_eq!(
+            pick(json!({"tipo": "revisar"})),
+            ("haiku".into(), "high".into())
+        );
+        assert_eq!(
+            pick(json!({"tipo": "entender", "modelo": "opus", "esforco": "max"})),
+            ("opus".into(), "max".into())
+        );
 
         // Turno contaminado: mesmo pedido pelo operador, cartão.
         crate::actions::contaminate(&cfg).unwrap();
