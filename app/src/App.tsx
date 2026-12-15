@@ -71,7 +71,7 @@ export default function App() {
         </div>
       </div>
       <Composer busy={chat.busy} send={send} stop={stop} />
-      <Work sessions={chat.sessions} />
+      <Work tasks={chat.tasks} open={send} />
     </div>
   )
 }

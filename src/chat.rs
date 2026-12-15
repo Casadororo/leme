@@ -13,6 +13,7 @@ use crate::config::Config;
 use crate::db::Log;
 use crate::fronts::{self, slug};
 use crate::router::{self, Route, Why};
+use crate::tasks::Task;
 use crate::{Res, actions, check, context, db, ingest, redact, research, slack, time, watch};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -160,13 +161,15 @@ pub enum Out {
     Busy {
         busy: bool,
     },
-    /// As sessões do Claude Code para o painel da direita (`agents.rs`): a lista inteira a cada
-    /// mudança, com o cabeçalho, ou o erro de lê-la. Estado ao vivo: o `leme serve` a manda direto às
-    /// telas, guarda só a última e nunca a grava em `tela.jsonl`.
-    Agents {
-        head: String,
-        agents: Vec<Agent>,
-        error: Option<String>,
+    /// Uma tarefa do painel da direita (`tasks.rs`), nova ou mudada. Estado ao vivo: o `leme serve`
+    /// a manda direto às telas, guarda a última de cada id para quem liga depois e nunca a grava em
+    /// `tela.jsonl`.
+    Task {
+        task: Task,
+    },
+    /// A tarefa saiu do painel.
+    TaskGone {
+        id: String,
     },
     /// `/clear`: a tela esquece o que mostrou. Em `tela.jsonl`, é a marca de onde a conversa
     /// reaberta começa.

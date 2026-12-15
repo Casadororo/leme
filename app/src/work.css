@@ -1,4 +1,5 @@
-/* O painel do trabalho, à direita da conversa: a coluna da conversa fica como está. */
+/* O painel do trabalho, à direita da conversa: a coluna da conversa fica como está. Cada item é uma
+   tarefa (uma sessão do Claude Code, um agente, a pesquisa, o card). */
 .app:has(> .work) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 320px;
@@ -8,19 +9,22 @@
 .work { grid-column: 2; grid-row: 2 / 4; border-left: 1px solid var(--line); overflow-y: auto; font-size: 13px; }
 .work > header { position: sticky; top: 0; background: var(--bg); display: flex; gap: 8px; align-items: baseline; padding: 12px 14px 8px; }
 .work > header span { color: var(--dim); margin-left: auto; }
-.work > .warn { padding: 0 14px 8px; }
 .work ul { list-style: none; margin: 0; padding: 0 8px 12px; }
 
-.agent { border-radius: 8px; padding: 6px 6px 6px 8px; }
-.agent:hover, .agent:has(> button[aria-expanded='true']) { background: var(--card); }
-.agent > button { all: unset; cursor: pointer; display: flex; gap: 8px; align-items: center; width: 100%; }
-.agent > button:focus-visible { outline: 2px solid var(--accent); border-radius: 4px; }
-.agent .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
-.agent .state, .agent .where { color: var(--dim); }
-.agent .where { margin: 1px 0 0 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent .detail { margin: 6px 0 2px 16px; display: flex; flex-direction: column; gap: 4px; color: var(--dim); }
-.agent .detail code { font: 12px var(--mono); color: var(--fg); overflow-wrap: anywhere; }
-.agent .detail blockquote { margin: 2px 0 0; padding: 4px 8px; border-left: 2px solid var(--line); color: var(--fg); white-space: pre-wrap; }
+.task { border-radius: 8px; padding: 6px 6px 6px 8px; }
+.task:hover, .task:has(> button[aria-expanded='true']) { background: var(--card); }
+.task > button[aria-expanded] { all: unset; cursor: pointer; display: flex; gap: 8px; align-items: center; width: 100%; }
+.task > button[aria-expanded]:focus-visible { outline: 2px solid var(--accent); border-radius: 4px; }
+.task .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.task .state, .task .where, .task .progress { color: var(--dim); }
+.task .where, .task .progress, .task .summary { margin: 1px 0 0 16px; }
+.task .where, .task .progress { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task .progress { font-style: italic; }
+/* O resultado à vista sem abrir: até duas linhas. */
+.task .summary { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.task .open { margin: 4px 0 0 16px; padding: 2px 10px; font-size: 13px; }
+.task .detail { margin: 6px 0 2px 16px; display: flex; flex-direction: column; gap: 4px; color: var(--dim); overflow-wrap: anywhere; }
+.task .detail blockquote { margin: 2px 0 0; padding: 4px 8px; border-left: 2px solid var(--line); color: var(--fg); white-space: pre-wrap; }
 
 /* O ponto do estado: o que pede o operador em destaque, o que acabou apagado. */
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--line); }
@@ -28,6 +32,8 @@
 .atencao .dot { background: var(--warn); }
 .atencao .state { color: var(--warn); font-weight: 600; }
 .esperando .dot { background: transparent; border: 2px solid var(--accent); width: 6px; height: 6px; }
+.pronto .dot { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 30%, transparent); }
+.pronto .state { color: var(--ok); font-weight: 600; }
 .feito .dot { background: var(--ok); }
 .falhou .dot { background: var(--fail); }
 .falhou .state { color: var(--fail); }

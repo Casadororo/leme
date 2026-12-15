@@ -20,6 +20,7 @@ mod research;
 mod router;
 mod serve;
 mod slack;
+mod tasks;
 mod time;
 mod tui;
 mod watch;
