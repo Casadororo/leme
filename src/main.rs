@@ -5,6 +5,7 @@ mod cards;
 mod chat;
 mod check;
 mod config;
+mod connectors;
 mod context;
 mod db;
 mod demo;
@@ -301,6 +302,7 @@ fn serve_cmd(args: &[String]) -> Res<()> {
         demo::setup(dir)?;
     }
     let cfg = Config::load()?;
+    connectors::refresh_later(&cfg);
     if demo.is_some() {
         cfg.ensure_data_dir()?;
         demo::events_later(&cfg);
@@ -320,6 +322,7 @@ fn chat_cmd(args: &[String]) -> Res<()> {
         demo::setup(dir)?;
     }
     let cfg = Config::load()?;
+    connectors::refresh_later(&cfg);
     if demo.is_some() {
         cfg.ensure_data_dir()?;
         demo::events_later(&cfg);

@@ -42,10 +42,24 @@ fn read_raw(cfg: &Config, request: &str) -> Res<String> {
     );
     let rule = json!({"ferramentas": READ.iter().map(|t| full(t)).collect::<Vec<_>>()});
     let out = worker::run(cfg, &KIND, &prompt, &rule)?;
-    match out.error {
-        Some(e) => Err(e.into()),
-        None => Ok(out.text),
+    // Nunca uma resposta vazia: o cérebro diria que não achou nada.
+    if let Some(e) = out.error {
+        return Err(e.into());
     }
+    if out.capped {
+        return Err(format!(
+            "o leitor do Slack passou do teto de US$ {} antes de responder",
+            format!("{:.2}", KIND.cap_usd).replace('.', ",")
+        )
+        .into());
+    }
+    if out.stopped {
+        return Err("o operador parou o leitor do Slack antes da resposta".into());
+    }
+    if out.text.trim().is_empty() {
+        return Err("o leitor do Slack terminou sem devolver nada".into());
+    }
+    Ok(out.text)
 }
 
 /// T0: o leitor. O que ele traz vai marcado como texto de terceiros.
@@ -84,6 +98,8 @@ pub fn send(cfg: &Config, args: &Value) -> Res<String> {
     if out.allowed == 0 || result.contains(BLOCKED) {
         let why = match (out.error, result.is_empty()) {
             (Some(e), _) => e,
+            (None, true) if out.capped => "o enviador passou do teto antes de enviar".into(),
+            (None, true) if out.stopped => "o operador parou o enviador antes do envio".into(),
             (None, true) => "o enviador não chamou o envio".into(),
             (None, false) => result,
         };
@@ -104,14 +120,13 @@ pub fn send(cfg: &Config, args: &Value) -> Res<String> {
              mensagem enviada agora com exatamente este texto, senão NÃO:\n{}",
             input["message"]
         ),
-    )?;
-    if check.trim_start().starts_with("SIM") {
-        Ok(format!("enviado e conferido {place}"))
-    } else {
-        Ok(format!(
-            "enviado {place}, mas a conferência não achou a mensagem"
-        ))
-    }
+    );
+    // A mensagem já saiu: a conferência que falha não vira «falhou».
+    Ok(match check {
+        Ok(c) if c.trim_start().starts_with("SIM") => format!("enviado e conferido {place}"),
+        Ok(_) => format!("enviado {place}, mas a conferência não achou a mensagem"),
+        Err(e) => format!("enviado {place}, mas a conferência falhou: {e}"),
+    })
 }
 
 #[cfg(test)]
@@ -173,6 +188,38 @@ pub mod tests {
             json!({"channel_id": "C1", "message": "o texto aprovado", "thread_ts": "1.2"})
         );
         assert!(approved(&json!({"canal": "C1"})).is_err());
+        // Sobe com o conector do Slack e mais nenhum: os outros da conta vão negados.
+        let settings = calls[1].split("--settings ").nth(1).unwrap();
+        let settings: Value = serde_json::from_str(
+            &std::fs::read_to_string(settings.split(' ').next().unwrap()).unwrap(),
+        )
+        .unwrap();
+        let deny = settings["permissions"]["deny"].as_array().unwrap();
+        for server in ["mcp__claude_ai_Notas_2", "mcp__ferramentas-locais"] {
+            assert!(deny.contains(&json!(server)), "faltou {server}: {deny:?}");
+        }
+        assert!(deny.contains(&json!("Read(**/.env*)")), "{deny:?}");
+        // E, no Slack, o leitor nem vê o envio: o `init` do enviador deixou o nome inteiro na lista.
+        assert!(deny.contains(&json!(full(SEND))), "{deny:?}");
+        assert!(!deny.contains(&json!(full("slack_read_thread"))));
+        assert!(!deny.contains(&json!("mcp__claude_ai_Slack")));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O leitor que passa do teto ou termina sem texto vira erro claro para o cérebro, nunca uma
+    /// resposta vazia.
+    #[test]
+    fn an_empty_or_capped_read_is_an_error() {
+        use_fake_claude();
+        let cfg = config("slack-vazio");
+        let err = read(&cfg, "TETO: o canal inteiro").unwrap_err().to_string();
+        assert_eq!(
+            err,
+            "o leitor do Slack passou do teto de US$ 0,25 antes de responder"
+        );
+        let err = read(&cfg, "VAZIO").unwrap_err().to_string();
+        assert_eq!(err, "o leitor do Slack terminou sem devolver nada");
+        assert!(read(&cfg, "o fio C1").unwrap().starts_with(THIRD_PARTY));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

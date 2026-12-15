@@ -155,6 +155,8 @@ pub fn create(cfg: &Config, args: &Value) -> Res<String> {
     if out.allowed == 0 || result.contains(BLOCKED) {
         let why = match (out.error, result.is_empty()) {
             (Some(e), _) => e,
+            (None, true) if out.capped => "o escritor passou do teto antes de criar".into(),
+            (None, true) if out.stopped => "o operador parou o escritor antes da criação".into(),
             (None, true) => "o escritor não chamou a criação".into(),
             (None, false) => result,
         };
@@ -171,14 +173,21 @@ pub fn create(cfg: &Config, args: &Value) -> Res<String> {
          Resultado da criação:\n{result}\n\nTexto:\n{text}",
         cfg.cards.read
     );
-    let check = worker::run(
+    // O card já existe: a releitura que falha não vira «falhou».
+    let check = match worker::run(
         cfg,
         &KIND,
         &prompt,
         &json!({"ferramentas": [cfg.cards.read]}),
-    )?;
+    ) {
+        Ok(c) => c,
+        Err(e) => return Ok(format!("card criado, mas o leitor não o releu: {e}")),
+    };
     if let Some(e) = check.error {
         return Ok(format!("card criado, mas o leitor não o releu: {e}"));
+    }
+    if check.capped {
+        return Ok("card criado, mas o leitor passou do teto antes de relê-lo".into());
     }
     let said = check.text.trim();
     let ok = said.starts_with("SIM");

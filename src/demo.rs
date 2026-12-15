@@ -66,6 +66,13 @@ if [ "$1" = agents ]; then
     "$(s d0c0a008 8 interactive /src/loja 'terminal da loja' 2900 ',"pid":4108,"status":"idle"')"
   exit 0
 fi
+if [ "$1 $2" = "mcp list" ]; then
+  # Os servidores da conta, para o trabalhador com conector negar os outros.
+  out 'claude.ai Slack: https://mcp.example/slack - ✔ Connected'
+  out 'cartoes: https://mcp.example/cartoes - ✔ Connected'
+  out 'claude.ai Notas: https://mcp.example/notas - ! Needs authentication'
+  exit 0
+fi
 case "$*" in *--bg*)
   # `claude --bg --name <nome> ... <prompt>`: devolve o id e o agente passa a aparecer no `agents`.
   bg="$(dirname "$0")/bg.jsonl"
@@ -125,17 +132,20 @@ say() {
   done
   out '{"type":"assistant","message":{"id":"m'$n't","usage":{},"content":[{"type":"text","text":"'"$1"'"}]}}'
 }
-end() { out '{"type":"result","is_error":false,"total_cost_usd":'$1',"usage":{"output_tokens":90}}'; }
+# Como o de verdade, o `total_cost_usd` soma os turnos do processo (em milésimos de dólar aqui).
+spent=0
+total() { printf '%d.%03d' $((spent / 1000)) $((spent % 1000)); }
+end() { spent=$((spent + $1)); out '{"type":"result","is_error":false,"total_cost_usd":'$(total)',"usage":{"output_tokens":90}}'; }
 mcp() { out '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"'$1'","arguments":'"$2"'}}' | "$LEME" mcp > /dev/null; }
 while read -r line; do
-  case "$line" in *control_request*) out '{"type":"result","is_error":true,"total_cost_usd":0,"usage":{}}'; continue;; esac
+  case "$line" in *control_request*) out '{"type":"result","is_error":true,"total_cost_usd":'$(total)',"usage":{}}'; continue;; esac
   n=$((n+1))
   case "$line" in
     *"/fundo"*)
       step aprofundar
       mcp aprofundar '{"pergunta":"Por que a importação em lote duplica pedido e o webhook não?","repos":["acme/loja"]}'
       say "Comecei a pesquisa em segundo plano; ela aparece no painel, e o resultado chega na próxima mensagem desta frente."
-      end 0.012;;
+      end 12;;
     *fio*|*Slack*|*slack*)
       step ler_slack
       mcp ler_slack '{"pedido":"o fio do time no canal C0LOJA42"}'
@@ -143,17 +153,17 @@ while read -r line; do
       step propor_envio
       mcp propor_envio '{"canal":"C0LOJA42","fio":"1765800000.000100","texto":"A duplicação voltou pela importação em lote, não pelo webhook.\nCorreção no PR acme/loja#31; aviso aqui quando entrar.","motivo":"o time perguntou no fio se era o mesmo erro"}'
       say "Li o fio: perguntaram se era o mesmo erro da semana passada. Propus a resposta abaixo; nada sai sem a sua decisão."
-      end 0.042;;
+      end 42;;
     *mergeia*)
       step propor_merge
       mcp propor_merge '{"pr":"acme/loja#32","ordem":"mergeia o acme/loja#32","motivo":"o operador mandou mergear; o CI está verde"}'
       say "Propus o merge do acme/loja#32 no head de agora; digite acme/loja#32 no cartão para aprovar."
-      end 0.012;;
+      end 12;;
     *card*)
       step propor_card
       mcp propor_card '{"quadro":"loja","texto":"Dedup na importação em lote\n\nConferir a chave antes de gravar na tabela_pedidos, com teste do lote de exemplo.","motivo":"o operador pediu um card para a correção"}'
       say "Propus o card abaixo no quadro loja; nada é criado sem a sua decisão."
-      end 0.018;;
+      end 18;;
     *agente*)
       step subir_agente
       case "$line" in
@@ -167,13 +177,13 @@ while read -r line; do
           mcp subir_agente '{"repo":"acme/loja","nome":"listar a raiz","briefing":"Liste os arquivos da raiz da loja, sem mudar nada.","ordem":"sobe um agente","motivo":"o operador pediu"}'
           say "Subi o agente na acme/loja; ele aparece no painel, e claude stop o para.";;
       esac
-      end 0.02;;
+      end 20;;
     *)
       step entity
       step recall
       step recall
       say "Voltou, mas não pelo mesmo motivo. A dedup da acme/loja#12 entrou em 18/11 (mergeado ✓) e trata o reenvio do webhook; o caso de hoje é a importação em lote, que grava antes de conferir a chave (src/importacao.rs:40-58)."
-      end 0.031;;
+      end 31;;
   esac
 done
 "###;
