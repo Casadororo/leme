@@ -9,8 +9,8 @@
 
 use crate::Res;
 use crate::config::Config;
+use crate::tasks::{STATES, Task};
 use crate::{brain, fronts, ingest, redact, time};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -28,20 +28,8 @@ const LAST_CHARS: usize = 600;
 // limpa com `claude rm`, ou o painel pede paginar.
 const MAX: usize = 100;
 
-/// Os estados do desenho, na ordem do painel: o que pede o operador primeiro.
-pub const STATES: [&str; 7] = [
-    "atenção",
-    "rodando",
-    "esperando",
-    "falhou",
-    "feito",
-    "cancelado",
-    "inativo",
-];
-
-/// Uma sessão do Claude Code, como o painel a mostra.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+/// Uma sessão do Claude Code, como o CLI a lista.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Agent {
     /// O id curto que `claude attach`, `logs`, `stop` e `rm` aceitam; na interativa, que não tem,
     /// o começo do id da sessão.
@@ -53,11 +41,10 @@ pub struct Agent {
     pub place: String,
     /// `background` ou `interactive`.
     pub kind: String,
-    /// Um dos `STATES`.
+    /// Um dos estados do desenho (`state`).
     pub state: String,
     /// O que o CLI disse, para quem quer o detalhe: `working · idle`, `blocked`, `waiting: permission prompt`.
     pub raw: String,
-    #[cfg_attr(test, ts(type = "number"))]
     pub started_at: i64,
     /// `há 12 min`, desde o começo da sessão.
     pub since: String,
@@ -93,6 +80,55 @@ pub fn head(agents: &[Agent]) -> String {
         "nada rodando".into()
     } else {
         parts.join(" · ")
+    }
+}
+
+/// A sessão como tarefa do painel: o clique mostra a pasta, o estado como o CLI deu, o id e a última
+/// mensagem.
+pub fn task(a: &Agent) -> Task {
+    let how = if a.kind == "interactive" {
+        "no terminal"
+    } else {
+        "em background"
+    };
+    Task {
+        id: format!("sessao:{}", a.session),
+        kind: "sessão".into(),
+        title: a.name.clone(),
+        ws: None,
+        state: a.state.clone(),
+        place: a.place.clone(),
+        started_at: a.started_at,
+        ended_at: None,
+        since: a.since.clone(),
+        progress: None,
+        summary: None,
+        detail: vec![
+            format!("pasta {}", a.cwd),
+            format!("começou {} · {how} · {} · {}", a.since, a.raw, a.id),
+        ],
+        text: a.last.clone(),
+        open: None,
+    }
+}
+
+/// O erro de ler as sessões, como uma tarefa que some quando a leitura volta a dar certo.
+pub fn error_task(e: &str) -> Task {
+    Task {
+        id: "sessao:erro".into(),
+        kind: "sessão".into(),
+        title: "não li as sessões do Claude Code".into(),
+        ws: None,
+        state: "falhou".into(),
+        place: "claude agents --json".into(),
+        started_at: 0,
+        ended_at: None,
+        since: String::new(),
+        progress: None,
+        summary: Some(e.into()),
+        detail: vec![],
+        text: None,
+        open: None,
     }
 }
 
