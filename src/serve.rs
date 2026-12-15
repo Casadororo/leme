@@ -11,7 +11,8 @@ use crate::Res;
 use crate::agents;
 use crate::chat::{self, In, Out, STOP};
 use crate::config::Config;
-use std::collections::VecDeque;
+use crate::tasks::Seen;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{IsTerminal, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,8 +30,9 @@ struct Hub {
     next: u64,
     clients: Vec<(u64, TcpStream)>,
     backlog: VecDeque<String>,
-    /// A última lista das sessões do Claude Code: estado ao vivo, fora da conversa e do backlog.
-    agents: Option<String>,
+    /// As tarefas do painel, a última mensagem de cada id: estado ao vivo, fora da conversa e do
+    /// backlog.
+    tasks: BTreeMap<String, String>,
 }
 
 impl Hub {
@@ -49,11 +51,23 @@ impl Hub {
         self.backlog.push_back(msg);
     }
 
-    /// As sessões: a todas as telas, e só a última fica para quem liga depois.
-    fn agents(&mut self, msg: String) {
+    /// Uma tarefa nova, mudada ou que saiu: a todas as telas, e o painel atual fica para quem liga
+    /// depois.
+    fn task(&mut self, o: &Out) {
+        let Ok(msg) = serde_json::to_string(o) else {
+            return;
+        };
         self.clients
             .retain_mut(|(_, s)| write_frame(s, 1, msg.as_bytes()).is_ok());
-        self.agents = Some(msg);
+        match o {
+            Out::Task { task } => {
+                self.tasks.insert(task.id.clone(), msg);
+            }
+            Out::TaskGone { id } => {
+                self.tasks.remove(id);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -80,18 +94,19 @@ pub fn start(
     // As sessões do Claude Code, para o painel: relidas a cada poucos segundos, sem modelo.
     let h = hub.clone();
     std::thread::spawn(move || {
+        let mut seen = Seen::default();
         agents::watch(cfg, &QUIT, |now| {
-            let (agents, error) = match now {
-                Ok(a) => (a, None),
-                Err(e) => (Vec::new(), Some(e)),
+            let now = match now {
+                Ok(a) => a.iter().map(agents::task).collect(),
+                Err(e) => vec![agents::error_task(&e)],
             };
-            let head = agents::head(&agents);
-            if let Ok(msg) = serde_json::to_string(&Out::Agents {
-                head,
-                agents,
-                error,
-            }) {
-                h.lock().unwrap_or_else(|e| e.into_inner()).agents(msg);
+            let (changed, gone) = seen.diff(now);
+            let mut h = h.lock().unwrap_or_else(|e| e.into_inner());
+            for id in gone {
+                h.task(&Out::TaskGone { id });
+            }
+            for task in changed {
+                h.task(&Out::Task { task });
             }
         })
     });
@@ -187,7 +202,7 @@ fn client(mut s: TcpStream, token: &str, tx: &Sender<In>, hub: &Mutex<Hub>) {
         if s.write_all(reply.as_bytes()).is_err() {
             return;
         }
-        for m in h.backlog.iter().chain(&h.agents) {
+        for m in h.backlog.iter().chain(h.tasks.values()) {
             if write_frame(&mut s, 1, m.as_bytes()).is_err() {
                 return;
             }

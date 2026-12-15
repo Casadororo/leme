@@ -2,12 +2,12 @@
 // decidiu tudo): só onde cada coisa aparece e o que substitui o quê.
 import type { Level } from './protocol/Level'
 import type { Out } from './protocol/Out'
+import type { Task } from './protocol/Task'
 
 type Of<T extends Out['t']> = Extract<Out, { t: T }>
 export type Proposal = Of<'proposal'>
 export type Decided = Of<'decided'>
 export type Turn = Of<'done'>
-export type Sessions = Of<'agents'>
 
 export type Item =
   | { k: 'mine'; text: string }
@@ -26,11 +26,11 @@ export type Chat = {
   partial: string
   front: string
   busy: boolean
-  /** As sessões do Claude Code do painel: a última lista que o núcleo mandou. */
-  sessions: Sessions | null
+  /** As tarefas do painel da direita, pelo id: a última versão de cada uma que o núcleo mandou. */
+  tasks: Record<string, Task>
 }
 
-export const empty: Chat = { items: [], live: null, partial: '', front: 'geral', busy: false, sessions: null }
+export const empty: Chat = { items: [], live: null, partial: '', front: 'geral', busy: false, tasks: {} }
 
 /** `fresh`: o núcleo vai mandar a conversa desde o começo (a tela religou). */
 export type Action = Out | { t: 'fresh' }
@@ -59,8 +59,13 @@ export function step(c: Chat, o: Action): Chat {
       return o.busy ? { ...c, busy: true } : { ...c, busy: false, live: null, partial: '' }
     case 'partial':
       return { ...c, live: null, partial: c.partial + o.text }
-    case 'agents':
-      return { ...c, sessions: o }
+    case 'task':
+      return { ...c, tasks: { ...c.tasks, [o.task.id]: o.task } }
+    case 'taskgone': {
+      const tasks = { ...c.tasks }
+      delete tasks[o.id]
+      return { ...c, tasks }
+    }
     case 'quit':
       return c
     case 'clear':

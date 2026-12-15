@@ -206,9 +206,15 @@ aparece palavra por palavra (o «pensando…» fica até a primeira), e os passo
 turno dobram numa linha que abre com um clique; enquanto um trabalhador roda, a linha ao vivo mostra
 o modelo, os segundos e as ferramentas dele. Propostas são cartões com
 os botões e as teclas da TUI; eventos são linhas com a frente. O painel da direita (fase 4) lista
-as sessões do Claude Code nos estados rodando, atenção, esperando, feito, falhou, cancelado e
-inativo, e o cabeçalho conta só o que está rodando ou pede atenção. Um clique numa sessão mostra o
-nome, a pasta, o tempo e a última mensagem do Claude, lida do fim do transcript. Os estados vêm do
+**tarefas**, um tipo de item só para tudo o que trabalha fora da conversa (`Task` em `src/tasks.rs`:
+o tipo, o título, a frente, o estado, onde, desde quando, a linha ao vivo, o resumo, o detalhe, o
+texto longo e o «abrir»). Cada fonte manda só o que mudou (`task` para a nova ou mudada, `taskgone`
+para a que saiu), e o `leme serve` guarda o painel atual para a tela que liga depois, fora da
+conversa e de `tela.jsonl`. Os estados são os sete do desenho e `pronto` (terminou com um resultado
+ainda não aberto, a partir da fase 4.1); o cabeçalho conta só o que está rodando ou pede atenção.
+
+Hoje a fonte são as sessões do Claude Code: um clique numa delas mostra a pasta, o tempo, o estado
+como o CLI deu e a última mensagem do Claude, lida do fim do transcript. Os estados vêm do
 `claude agents --json --all`:
 
 | Estado | O que o CLI dá |

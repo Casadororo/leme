@@ -54,8 +54,8 @@ fn recv(s: &mut TcpStream) -> Value {
     serde_json::from_slice(&data).unwrap()
 }
 
-/// Lê até a mensagem do tipo `t` e devolve todas, sem os `busy` e sem a lista das sessões, que
-/// chega a qualquer momento (a não ser que seja ela a pedida).
+/// Lê até a mensagem do tipo `t` e devolve todas, sem os `busy` e sem as tarefas do painel, que
+/// chegam a qualquer momento (a não ser que seja delas a pedida).
 fn until(s: &mut TcpStream, t: &str) -> Vec<Value> {
     let mut got = Vec::new();
     loop {
@@ -64,7 +64,7 @@ fn until(s: &mut TcpStream, t: &str) -> Vec<Value> {
             got.push(v);
             return got;
         }
-        if v["t"] != "busy" && v["t"] != "agents" {
+        if !matches!(v["t"].as_str(), Some("busy" | "task" | "taskgone")) {
             got.push(v);
         }
     }
@@ -164,21 +164,17 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
     let id = card["id"].as_i64().unwrap();
 
     // Uma tela que liga agora recebe a conversa até aqui, com os textos inteiros e sem os pedaços, e
-    // logo depois a última lista das sessões do Claude Code (o `claude` do demo responde ao
-    // `agents --json`), sem o histórico das listas.
+    // logo depois as tarefas do painel como
+    // estão (as sessões do Claude Code que o `claude` do demo lista), uma vez cada, pela ordem do id.
     let (mut late, _) = connect(port, TOKEN);
     let replay = until(&mut late, "proposal");
     assert_eq!(replay.last().unwrap()["id"], id);
     assert!(replay.iter().any(|v| v["t"] == "text"));
     assert!(!replay.iter().any(|v| v["t"] == "partial"), "{replay:?}");
-    let agents = until(&mut late, "agents").pop().unwrap();
-    assert_eq!(agents["head"], "2 rodando · 1 atenção");
-    let states: Vec<&str> = agents["agents"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a["state"].as_str().unwrap())
+    let tasks: Vec<Value> = (0..8)
+        .map(|_| until(&mut late, "task").pop().unwrap()["task"].clone())
         .collect();
+    let states: Vec<&str> = tasks.iter().map(|t| t["state"].as_str().unwrap()).collect();
     assert_eq!(
         states,
         [
@@ -186,18 +182,24 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
             "rodando",
             "rodando",
             "esperando",
-            "falhou",
             "feito",
+            "falhou",
             "cancelado",
             "inativo"
         ]
     );
+    assert_eq!(
+        tasks[0]["id"],
+        "sessao:d0c0a001-0000-4000-8000-000000000001"
+    );
+    assert_eq!(tasks[0]["kind"], "sessão");
     assert!(
-        agents["agents"][0]["last"]
+        tasks[0]["text"]
             .as_str()
             .unwrap()
             .starts_with("Achei duas causas"),
-        "{agents}"
+        "{}",
+        tasks[0]
     );
 
     send(
