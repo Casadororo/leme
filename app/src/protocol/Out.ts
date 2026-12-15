@@ -3,6 +3,8 @@ import type { Deep } from "./Deep";
 import type { Level } from "./Level";
 
 /**
- * O que o motor manda para a tela, na ordem em que acontece.
+ * O que o motor manda para a tela, na ordem em que acontece. Também é o que `tela.jsonl` guarda e
+ * lê de volta ao reabrir: um campo novo leva `#[serde(default)]`, para as linhas antigas continuarem
+ * lidas (a que não se lê fica fora da tela).
  */
-export type Out = { "t": "mine", text: string, } | { "t": "route", ws: string, why: string, line: string, } | { "t": "steps", tools: Array<string>, line: string, } | { "t": "text", text: string, } | { "t": "done", tools: Array<string>, line: string, secs: number, cost: number, deep: Array<Deep>, interrupted: boolean, contaminated: boolean, error: string | null, } | { "t": "proposal", id: number, kind: string, title: string, tier: string, to: string, text: string, rationale: string, contaminated: boolean, needs_enter: boolean, lines: Array<string>, } | { "t": "decided", id: number, status: string, line: string, } | { "t": "event", id: number, at: number, ws: string | null, kind: string, reference: string, line: string, } | { "t": "note", level: Level, text: string, } | { "t": "front", ws: string, } | { "t": "busy", busy: boolean, } | { "t": "quit" };
+export type Out = { "t": "mine", text: string, } | { "t": "route", ws: string, why: string, line: string, } | { "t": "steps", tools: Array<string>, line: string, } | { "t": "text", text: string, } | { "t": "done", tools: Array<string>, line: string, secs: number, cost: number, deep: Array<Deep>, interrupted: boolean, contaminated: boolean, error: string | null, } | { "t": "proposal", id: number, kind: string, title: string, tier: string, to: string, text: string, rationale: string, contaminated: boolean, needs_enter: boolean, lines: Array<string>, } | { "t": "decided", id: number, status: string, line: string, } | { "t": "event", id: number, at: number, ws: string | null, kind: string, reference: string, line: string, } | { "t": "note", level: Level, text: string, } | { "t": "front", ws: string, } | { "t": "busy", busy: boolean, } | { "t": "clear" } | { "t": "quit" };

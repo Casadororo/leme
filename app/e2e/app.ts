@@ -1,5 +1,6 @@
-// Sobe o app de verdade, headless, com o núcleo do `leme serve --demo` numa pasta nova, e liga o
-// Playwright à janela pelo CDP (.claude/rules/app.md).
+// Sobe o app de verdade, headless, com o núcleo do `leme serve --demo` numa pasta nova (ou na que se
+// passar, para fechar e reabrir sobre os mesmos dados), e liga o Playwright à janela pelo CDP
+// (.claude/rules/app.md).
 import { chromium, type Page } from '@playwright/test'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -21,8 +22,13 @@ function freePort(): Promise<number> {
   })
 }
 
-export async function launch(opts: { scale?: number } = {}): Promise<{ page: Page; close(): Promise<void> }> {
-  const demo = fs.mkdtempSync(path.join(os.tmpdir(), 'leme-e2e-'))
+/** Uma pasta de demo para várias aberturas; quem a pede a apaga no fim. */
+export function demoDir(): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'leme-e2e-'))
+}
+
+export async function launch(opts: { scale?: number; demo?: string } = {}): Promise<{ page: Page; close(): Promise<void> }> {
+  const demo = opts.demo ?? demoDir()
   const cdp = await freePort()
   const env: NodeJS.ProcessEnv = { ...process.env, LEME_DEMO: demo }
   delete env.DISPLAY
@@ -48,7 +54,7 @@ export async function launch(opts: { scale?: number } = {}): Promise<{ page: Pag
               await browser.close()
               app.kill()
               await new Promise((r) => app.once('exit', r))
-              fs.rmSync(demo, { recursive: true, force: true })
+              if (!opts.demo) fs.rmSync(demo, { recursive: true, force: true })
             },
           }
         }

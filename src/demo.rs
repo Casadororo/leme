@@ -117,7 +117,8 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// Um merge que chega logo depois de abrir, para a linha de evento aparecer.
+/// Um merge que chega logo depois de abrir, para a linha de evento aparecer; uma vez por pasta, como
+/// um merge de verdade, para o demo reaberto não ver o mesmo merge de novo.
 pub fn events_later(cfg: &Config) {
     let db = cfg.db_path();
     std::thread::spawn(move || {
@@ -126,7 +127,8 @@ pub fn events_later(cfg: &Config) {
             let c = db::open(&db)?;
             let id = db::next_id(&c, "event")?;
             c.execute(
-                "INSERT INTO event(id, ws, at, kind, ref) VALUES(?1, 'pedidos', ?2, 'merge', 'acme/loja#31')",
+                "INSERT INTO event(id, ws, at, kind, ref) SELECT ?1, 'pedidos', ?2, 'merge', 'acme/loja#31'
+                 WHERE NOT EXISTS (SELECT 1 FROM event WHERE ref = 'acme/loja#31')",
                 rusqlite::params![id, time::now_ms()],
             )?;
             Ok(())

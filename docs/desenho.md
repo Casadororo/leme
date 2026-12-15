@@ -183,6 +183,12 @@ agente vivo; cards só sob demanda.
 
 ## Interface
 
+**Nas duas telas,** a conversa continua ao reabrir: o núcleo grava o que mandou para a tela em
+`tela.jsonl` e, ao subir, manda de novo tudo desde o último `/clear` (até as últimas 200 mensagens do
+operador). Um cartão de uma execução anterior volta expirado e sem teclas, porque a aprovação só vale
+na execução em que a proposta nasceu. O `/clear` só limpa a tela: o log, o banco e as sessões dos
+cérebros ficam como estão.
+
 **No app (fase 3):** à esquerda o chat, à direita o trabalho. Cada resposta vem depois da rota, e os
 passos de ferramenta de um turno dobram numa linha que abre com um clique. Propostas são cartões com
 os botões e as teclas da TUI; eventos são linhas com a frente. O painel da direita (fase 4) lista
@@ -196,7 +202,8 @@ a frente. Uma linha de estado mostra a frente atual. A mensagem se edita como no
 Code; Shift+Enter, Alt+Enter ou `\` + Enter quebram a linha, o que se cola não envia, ↑ ↓ e Ctrl+R
 andam no histórico, PageUp e PageDown rolam, e Ctrl+C interrompe o turno (e para o trabalhador que
 estiver rodando). Comandos: `/frente`, `/fundo <pergunta>` (aprofunda), `/por-que` (o que entrou no
-último prompt), `/esquecer` (invalida, nunca apaga), `/custo`, `/hoje` (sem token), `/parar`.
+último prompt), `/esquecer` (invalida, nunca apaga), `/custo`, `/hoje` (sem token), `/clear` (limpa
+a tela, não a memória), `/parar`.
 
 ## Modelo de dados
 
@@ -221,6 +228,8 @@ estiver rodando). Comandos: `/frente`, `/fundo <pergunta>` (aprofunda), `/por-qu
     proposal(id, ws, kind, args, args_hash, rationale, evidence, preconditions,
              status pendente|aprovada|recusada|expirada|feita|falhou, decided_at, result)
   cards/<frente>.md              espelho legível e editável do cartão
+  tela.jsonl                     o que a tela mostrou (os Out do motor) e as marcas do /clear; só
+                                 acréscimo, 0600, redigido; volta à tela ao reabrir
   run/                           pasta sem git de onde sobem os cérebros
 
 ~/.config/leme/                  (privado; o que é da organização de quem usa)

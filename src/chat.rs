@@ -1,7 +1,11 @@
 //! O motor da conversa, sem tela: a rota antes da resposta, os passos de ferramenta dobrados numa
 //! linha, os cartões de proposta, as linhas de evento e os comandos sem token (`/frente`, `/mover`,
-//! `/por-que`, `/custo`, `/hoje`) e o `/fundo`, que manda a pergunta com a ordem de aprofundar. Roda numa thread (`core`): recebe `In` e manda `Out`, que a REPL
-//! desenha no terminal e o `leme serve` manda ao app. Os dois tipos vão para o app pelo ts-rs.
+//! `/por-que`, `/custo`, `/hoje`, `/clear`) e o `/fundo`, que manda a pergunta com a ordem de
+//! aprofundar. Roda numa thread (`core`): recebe `In` e manda `Out`, que a TUI desenha no terminal e
+//! o `leme serve` manda ao app. Os dois tipos vão para o app pelo ts-rs.
+//!
+//! O que vai para a tela também vai para `tela.jsonl` (`Screen`), e ao subir o motor reenvia a
+//! conversa desde o último `/clear` (`saved`): fechar e reabrir o leme não apaga a tela.
 
 use crate::brain::{self, Event, Pool, TurnOut};
 use crate::config::Config;
@@ -12,6 +16,11 @@ use crate::{Res, actions, check, context, db, ingest, redact, research, slack, t
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -26,6 +35,11 @@ const CACHE_ALERT: i64 = 4_000;
 const WATCH_EVERY: Duration = Duration::from_secs(5 * 60);
 /// Parado, o motor olha o banco por eventos novos (os vigias gravam de outra thread).
 const EVENTS_EVERY: Duration = Duration::from_secs(1);
+/// A conversa da tela, na pasta de dados: o que a tela mostrou, para mostrar de novo ao reabrir.
+pub const SCREEN: &str = "tela.jsonl";
+/// Ao reabrir, a tela volta com no máximo esta quantidade de mensagens do operador (e o que veio
+/// depois de cada uma).
+const KEEP: usize = 200;
 
 /// O que o `/fundo` acrescenta à mensagem: a ordem de aprofundar, que vem do operador.
 const FUNDO: &str = "[leme · /fundo: o operador pediu para aprofundar. Chame mcp__leme__aprofundar \
@@ -38,6 +52,7 @@ const HELP: &str =
 /por-que         o que entrou no último prompt
 /custo           quanto custou hoje e nesta conversa
 /hoje            o que aconteceu hoje, por frente
+/clear           limpa a tela; a memória e os cérebros continuam lembrando da conversa
 /parar           interrompe o turno e o trabalhador que estiver rodando (como Ctrl+C)
 /sair            sai (como Ctrl+D com a linha vazia)
 teclas: Shift+Enter, Alt+Enter ou \\ e Enter quebram a linha · ↑↓ histórico · Ctrl+R busca
@@ -50,7 +65,7 @@ teclas: Shift+Enter, Alt+Enter ou \\ e Enter quebram a linha · ↑↓ históric
 const PROTOCOL: &str = "../app/src/protocol/";
 
 /// O peso de uma nota, para a tela escolher o estilo.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = PROTOCOL))]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
@@ -60,8 +75,10 @@ pub enum Level {
     Warn,
 }
 
-/// O que o motor manda para a tela, na ordem em que acontece.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// O que o motor manda para a tela, na ordem em que acontece. Também é o que `tela.jsonl` guarda e
+/// lê de volta ao reabrir: um campo novo leva `#[serde(default)]`, para as linhas antigas continuarem
+/// lidas (a que não se lê fica fora da tela).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = PROTOCOL))]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum Out {
@@ -141,12 +158,15 @@ pub enum Out {
     Busy {
         busy: bool,
     },
+    /// `/clear`: a tela esquece o que mostrou. Em `tela.jsonl`, é a marca de onde a conversa
+    /// reaberta começa.
+    Clear,
     Quit,
 }
 
 /// O passo do trabalhador de pesquisa (`aprofundar`) num turno: o modelo, o tempo e o custo dele, se
 /// passou do teto, se foi parado e se leu a web.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = PROTOCOL))]
 pub struct Deep {
     pub model: String,
@@ -204,7 +224,7 @@ pub enum In {
 
 pub struct Chat<'a> {
     cfg: &'a Config,
-    tx: Sender<Out>,
+    tx: Screen,
     c: Connection,
     pool: Pool,
     current: Option<(String, i64)>,
@@ -223,14 +243,19 @@ pub struct Chat<'a> {
 pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
     cfg.ensure_data_dir()?;
     let mut chat = Chat::new(cfg, db::open(&cfg.db_path())?, tx);
+    // A conversa de antes volta à tela, e a linha de abertura vem depois dela; nenhuma das duas se
+    // grava de novo (a abertura viria repetida a cada vez que o leme abre).
+    for o in saved(&cfg.data_dir.join(SCREEN), KEEP) {
+        chat.tx.show(o);
+    }
     let fronts = fronts::sync(&chat.c, cfg)?;
-    chat.note(
-        Level::Dim,
-        format!(
+    chat.tx.show(Out::Note {
+        level: Level::Dim,
+        text: format!(
             "leme · {} · /ajuda",
             fronts::index_line(&fronts, time::now_ms())
         ),
-    );
+    });
     let mut seen: i64 = chat
         .c
         .query_row("SELECT coalesce(max(id), 0) FROM event", [], |r| r.get(0))?;
@@ -287,7 +312,7 @@ impl<'a> Chat<'a> {
     pub fn new(cfg: &'a Config, c: Connection, tx: Sender<Out>) -> Chat<'a> {
         Chat {
             cfg,
-            tx,
+            tx: Screen::open(&cfg.data_dir.join(SCREEN), tx),
             c,
             pool: Pool::default(),
             current: None,
@@ -355,6 +380,8 @@ impl<'a> Chat<'a> {
         let now = time::now_ms();
         match cmd {
             "/sair" => return Ok(true),
+            // Só a tela: o log, o banco e as sessões dos cérebros ficam como estão.
+            "/clear" => self.out(Out::Clear),
             "/frente" if arg.is_empty() => {
                 for f in fronts::sync(&self.c, self.cfg)? {
                     let here = self.current.as_ref().is_some_and(|(w, _)| *w == f.id);
@@ -722,6 +749,149 @@ impl Chat<'_> {
         }
         Ok(())
     }
+}
+
+/// O caminho até a tela, que grava em `tela.jsonl` o que ela mostra: só acréscimo, 0600, uma linha
+/// inteira por escrita e os segredos redigidos. O app e a TUI abertos juntos sobem dois núcleos que
+/// gravam no mesmo arquivo; cada escrita é uma linha inteira, então as linhas dos dois se alternam,
+/// sem se cortar.
+struct Screen {
+    tx: Sender<Out>,
+    file: Option<File>,
+}
+
+impl Screen {
+    /// Sem o arquivo (disco cheio, permissão), a conversa segue, só não volta ao reabrir.
+    fn open(path: &Path, tx: Sender<Out>) -> Screen {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .open(path)
+            .ok();
+        // Uma queda no meio da escrita deixa a última linha sem o fim: a próxima começa numa nova,
+        // para não colar nela e se perder junto.
+        if let Some(mut f) = file.as_ref() {
+            let mut last = [0u8; 1];
+            if f.seek(SeekFrom::End(-1)).is_ok()
+                && f.read_exact(&mut last).is_ok()
+                && last[0] != b'\n'
+            {
+                let _ = f.write_all(b"\n");
+            }
+        }
+        Screen { tx, file }
+    }
+
+    /// Manda à tela e grava o que é da conversa; devolve se a tela ainda estava lá. Os passos ao vivo
+    /// não se gravam (a linha do fim do turno os traz dobrados), nem o ocupado, a frente e o fim, que
+    /// são estado desta execução.
+    fn send(&self, o: Out) -> bool {
+        let kept = !matches!(
+            o,
+            Out::Steps { .. } | Out::Busy { .. } | Out::Front { .. } | Out::Quit
+        );
+        if let Some(mut f) = self.file.as_ref()
+            && kept
+            && let Ok(mut v) = serde_json::to_value(&o)
+        {
+            redact_strings(&mut v);
+            let _ = f.write_all(format!("{v}\n").as_bytes());
+        }
+        self.tx.send(o).is_ok()
+    }
+
+    /// Só manda: a conversa que veio do arquivo e a linha de abertura.
+    fn show(&self, o: Out) {
+        let _ = self.tx.send(o);
+    }
+}
+
+fn redact_strings(v: &mut Value) {
+    match v {
+        Value::String(s) => *s = redact::redact(s).into_owned(),
+        Value::Array(a) => a.iter_mut().for_each(redact_strings),
+        Value::Object(m) => m.values_mut().for_each(redact_strings),
+        _ => {}
+    }
+}
+
+/// A conversa de `tela.jsonl` desde o último `/clear`, com no máximo `keep` mensagens do operador,
+/// pronta para a tela. Uma linha que não se lê (cortada por uma queda) fica de fora. Os cartões voltam
+/// sem as teclas e expirados, porque a aprovação só vale na execução em que a proposta nasceu
+/// (`.claude/rules/seguranca.md`); nesta, o motor não os tem como pendentes, e nem Enter nem o botão
+/// os decide. Um evento que dois núcleos gravaram (o app e a TUI juntos) aparece uma vez.
+// ponytail: lê o arquivo inteiro a cada abertura (~100 KB por dia de conversa); anos dele pedem ler
+// só o fim, de trás para a frente.
+pub fn saved(path: &Path, keep: usize) -> Vec<Out> {
+    // Lossy: uma queda no meio de um caractere não pode esconder a conversa inteira.
+    let bytes = std::fs::read(path).unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes);
+    let mut outs = Vec::new();
+    let mut mine = 0;
+    for line in text.lines().rev() {
+        let Ok(o) = serde_json::from_str::<Out>(line) else {
+            continue;
+        };
+        match o {
+            Out::Clear => break,
+            Out::Mine { .. } => mine += 1,
+            _ => {}
+        }
+        outs.push(o);
+        if mine == keep {
+            break;
+        }
+    }
+    outs.reverse();
+    let decided: HashSet<i64> = outs
+        .iter()
+        .filter_map(|o| match o {
+            Out::Decided { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    // O cartão editado vem de novo com o mesmo id: a expiração vai depois do último.
+    let last: HashMap<i64, usize> = outs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, o)| match o {
+            Out::Proposal { id, .. } => Some((*id, i)),
+            _ => None,
+        })
+        .collect();
+    let mut events = HashSet::new();
+    let mut shown = Vec::with_capacity(outs.len());
+    for (i, mut o) in outs.into_iter().enumerate() {
+        let mut expired = None;
+        match &mut o {
+            Out::Event { id, .. } if !events.insert(*id) => continue,
+            Out::Proposal { id, lines, .. } => {
+                if lines
+                    .last()
+                    .is_some_and(|l| l.starts_with("Enter ") || l == "roda direto")
+                {
+                    lines.pop();
+                }
+                if !decided.contains(id) && last[id] == i {
+                    expired = Some(*id);
+                }
+            }
+            _ => {}
+        }
+        shown.push(o);
+        if let Some(id) = expired {
+            shown.push(Out::Decided {
+                id,
+                status: "expirada".into(),
+                line: format!(
+                    "proposta {id} expirou: era de uma execução anterior, nada foi feito"
+                ),
+            });
+        }
+    }
+    shown
 }
 
 fn turn_record(at: i64, ws: &str, session: &str, model: &str, out: &TurnOut) -> Value {
@@ -1176,5 +1346,249 @@ pub mod tests {
         let i: In = serde_json::from_str(r#"{"t":"line","text":"oi"}"#).unwrap();
         assert_eq!(i, In::Line { text: "oi".into() });
         assert!(serde_json::from_str::<In>(r#"{"t":"apagar"}"#).is_err());
+    }
+
+    /// Uma execução do motor, como a TUI e o `leme serve` o sobem: as entradas, depois o fim.
+    /// Devolve o que foi à tela, sem os `busy`.
+    pub fn run(cfg: &Config, inputs: Vec<In>) -> Vec<Out> {
+        let (itx, irx) = channel();
+        let (otx, orx) = channel();
+        for i in inputs {
+            itx.send(i).unwrap();
+        }
+        itx.send(In::Quit).unwrap();
+        core(cfg, irx, otx).unwrap();
+        orx.try_iter()
+            .filter(|o| !matches!(o, Out::Busy { .. }))
+            .collect()
+    }
+
+    pub fn line(text: &str) -> In {
+        In::Line { text: text.into() }
+    }
+
+    /// Fechar e reabrir: a conversa volta (redigida), com o aviso de turno contaminado e o cartão
+    /// expirado, sem as teclas; nem Enter nem o id o decidem. O `/clear` esconde o que veio antes, de
+    /// vez, e não toca no log nem no banco.
+    #[test]
+    fn the_screen_comes_back_on_reopen_and_clear_hides_it() {
+        brain::tests::use_fake_claude();
+        let cfg = config("tela");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, _rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let secret = format!("senha={}", "hunter2");
+        r.handle(&format!("a tabela_pedidos duplicou? {secret}"))
+            .unwrap();
+        // Um turno que leu o Slack: contaminado, com o cartão esperando a decisão.
+        actions::open_turn(&cfg, "pedidos").unwrap();
+        let id = actions::propose(
+            &r.c,
+            &cfg,
+            "envio",
+            &json!({"canal": "C1", "texto": "oi"}),
+            "avisar",
+        )
+        .unwrap();
+        actions::close_turn(&cfg);
+        r.out(Out::Done {
+            tools: vec!["ler_slack".into()],
+            line: "ler_slack 1".into(),
+            secs: 1.0,
+            cost: 0.0,
+            deep: vec![],
+            interrupted: false,
+            contaminated: true,
+            error: None,
+        });
+        r.pending = vec![id];
+        r.show(id).unwrap();
+        r.pool.shutdown();
+        drop(r);
+        let file = std::fs::read_to_string(cfg.data_dir.join(SCREEN)).unwrap();
+        assert!(!file.contains(&secret), "redigido antes de gravar");
+        let mode = std::fs::metadata(cfg.data_dir.join(SCREEN))
+            .unwrap()
+            .permissions();
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+            0o600
+        );
+
+        let again = run(&cfg, vec![]);
+        assert_eq!(
+            kinds(&again),
+            [
+                "mine", "route", "text", "done", "done", "proposal", "decided", "note", "quit"
+            ],
+            "{again:#?}"
+        );
+        assert_eq!(
+            again[0],
+            Out::Mine {
+                text: "a tabela_pedidos duplicou? senha=[redigido]".into()
+            }
+        );
+        assert!(matches!(
+            &again[4],
+            Out::Done {
+                contaminated: true,
+                ..
+            }
+        ));
+        assert!(
+            matches!(&again[5], Out::Proposal { id: p, lines, .. }
+                if *p == id && lines.contains(&"  │ oi".to_string())
+                    && !lines.iter().any(|l| l.starts_with("Enter "))),
+            "{:?}",
+            again[5]
+        );
+        assert!(
+            matches!(&again[6], Out::Decided { id: p, status, .. } if *p == id && status == "expirada")
+        );
+        assert!(
+            matches!(&again[7], Out::Note { text, .. } if text.starts_with("leme · ")),
+            "a abertura vem depois da conversa"
+        );
+
+        // Nesta execução o cartão não se decide: nem Enter na linha vazia, nem aprovar pelo id.
+        let tried = run(
+            &cfg,
+            vec![
+                line(""),
+                In::Decide {
+                    id,
+                    choice: Choice::Approve,
+                    text: None,
+                },
+            ],
+        );
+        assert!(tried.iter().any(
+            |o| matches!(o, Out::Note { text, .. } if text == &format!("a proposta {id} não está esperando decisão"))
+        ));
+        let c = db::open(&cfg.db_path()).unwrap();
+        assert_eq!(actions::get(&c, id).unwrap().status, "pendente");
+
+        let log = cfg.data_dir.join("log");
+        let month = std::fs::read_dir(&log)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.file_name().unwrap() != "acoes.jsonl")
+            .unwrap();
+        let before = std::fs::read(&month).unwrap();
+        let rounds = |c: &Connection| -> i64 {
+            c.query_row("SELECT count(*) FROM round", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(rounds(&c), 1);
+        let cleared = run(&cfg, vec![line("/clear")]);
+        assert_eq!(
+            kinds(&cleared[cleared.len() - 3..]),
+            ["mine", "clear", "quit"]
+        );
+        assert_eq!(kinds(&run(&cfg, vec![])), ["note", "quit"], "nada volta");
+        assert_eq!(kinds(&run(&cfg, vec![])), ["note", "quit"], "nem de novo");
+        assert_eq!(std::fs::read(&month).unwrap(), before, "o log não muda");
+        assert_eq!(rounds(&c), 1, "o banco não muda");
+
+        // O que vem depois do `/clear` volta.
+        run(&cfg, vec![line("e agora?")]);
+        let after = run(&cfg, vec![]);
+        assert_eq!(
+            kinds(&after),
+            ["mine", "route", "text", "done", "note", "quit"]
+        );
+        assert_eq!(
+            after[0],
+            Out::Mine {
+                text: "e agora?".into()
+            }
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O app e a TUI abertos juntos: dois motores, cada um com o seu arquivo aberto, gravam na mesma
+    /// `tela.jsonl`, e quem reabre vê o que os dois gravaram, na ordem em que gravaram.
+    #[test]
+    fn two_cores_write_the_same_screen() {
+        brain::tests::use_fake_claude();
+        let cfg = config("tela-dois");
+        cfg.ensure_data_dir().unwrap();
+        let (ta, _ra) = channel();
+        let (tb, _rb) = channel();
+        let mut tui = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), ta);
+        let mut app = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tb);
+        tui.handle("da TUI").unwrap();
+        app.handle("do app").unwrap();
+        tui.handle("da TUI de novo").unwrap();
+        tui.pool.shutdown();
+        app.pool.shutdown();
+        let mine: Vec<String> = saved(&cfg.data_dir.join(SCREEN), KEEP)
+            .into_iter()
+            .filter_map(|o| match o {
+                Out::Mine { text } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(mine, ["da TUI", "do app", "da TUI de novo"]);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O limite corta as mensagens mais antigas; o que é estado da execução não se grava; um evento
+    /// que dois núcleos gravaram aparece uma vez; e a linha cortada por uma queda no meio da escrita
+    /// (até no meio de um caractere) fica de fora sem levar junto a primeira da próxima execução.
+    #[test]
+    fn saved_keeps_the_last_turns_and_skips_a_cut_line() {
+        let dir = std::env::temp_dir().join(format!("leme-tela-cortada-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(SCREEN);
+        let (tx, _rx) = channel();
+        let s = Screen::open(&path, tx.clone());
+        let event = Out::Event {
+            id: 9,
+            at: 0,
+            ws: None,
+            kind: "merge".into(),
+            reference: "acme/loja#31".into(),
+            line: "merge acme/loja#31".into(),
+        };
+        for i in 0..5 {
+            s.send(Out::Mine {
+                text: format!("m{i}"),
+            });
+            s.send(Out::Busy { busy: true });
+            s.send(Out::Steps {
+                tools: vec!["recall".into()],
+                line: "recall 1".into(),
+            });
+            s.send(Out::Text {
+                text: format!("r{i}"),
+            });
+        }
+        s.send(event.clone());
+        s.send(event);
+        drop(s);
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        f.write_all(&"{\"t\":\"text\",\"text\":\"não".as_bytes()[..22])
+            .unwrap();
+        drop(f);
+        Screen::open(&path, tx).send(Out::Mine { text: "m5".into() });
+
+        let texts: Vec<String> = saved(&path, 3)
+            .into_iter()
+            .map(|o| match o {
+                Out::Mine { text } | Out::Text { text } => text,
+                Out::Event { reference, .. } => reference,
+                o => panic!("{o:?}"),
+            })
+            .collect();
+        assert_eq!(texts, ["m3", "r3", "m4", "r4", "acme/loja#31", "m5"]);
+        assert_eq!(saved(&path, 200).len(), 12);
+        assert!(saved(&dir.join("nada.jsonl"), 200).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
