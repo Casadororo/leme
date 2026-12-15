@@ -70,7 +70,7 @@ TypeScript + Vite, e o núcleo Rust como processo filho.
 **Portão:** 5 dias úteis de uso diário do app antes da fase 4. Dispensado pelo operador em 15/12
 («podemos já puxar o passo 4 em paralelo»): a fase 4 começou junto com o uso do app.
 
-## Fase 4 · Trilho de trabalho no app (5–7 dias) · em andamento
+## Fase 4 · Trilho de trabalho no app (5–7 dias) · entregue (#19, #21, #25, #26, #28, #30, #32, #35 e #36)
 
 O painel da direita: ordens internas executadas direto e canceláveis (agente na pasta certa, card;
 a pesquisa já foi entregue, adiantada); cartões para as ideias do leme; T3 com o nome digitado; as
@@ -91,6 +91,18 @@ sessão terminada; chips de ligação entre frentes a partir do `links.toml`.
     um Haiku e a linha «agente terminou» na conversa, e o resumo vai ao L3 da frente;
   - ler cards (T0), pedido do operador no uso real: o cérebro lê o card que a mensagem cita, por um
     trabalhador só com as ferramentas de leitura do `cards.toml`.
+- **Em aberto:**
+  - criar card fica desligado até o operador escolher os quadros no `cards.toml` (a leitura já está
+    ligada); nenhum card foi criado de verdade, só no demo;
+  - o card aprovado não vira tarefa no painel: roda numa thread (não trava a conversa, #34) e o
+    resultado volta no próprio cartão, mas a fase 4.1 o pedia como tarefa, como o aprofundar e o
+    agente;
+  - o filtro de conectores (#29) entrou: falta medir na main a segunda leitura de card (a primeira
+    grava a lista de ferramentas do conector) e baixar o teto do leitor de cards (hoje US$ 0,50);
+  - medir uma tarefa longa de agente (um PR de horas) antes de passar implementar ao Haiku;
+  - o fim do agente só é visto com o app aberto ou pelo `leme agentes`: a TUI sozinha não vigia as
+    sessões;
+  - nenhum merge de PR real pelo leme ainda: o caminho T3 foi provado com um `gh` de mentira.
 
 **Modelo e esforço por tarefa.** O leme escolhe o modelo e o esforço de cada trabalhador e de cada
 agente que sobe pelo tipo de tarefa, nunca pelo padrão da conta. Hoje o operador gasta muito mais
@@ -116,7 +128,7 @@ desce de modelo sozinho nem nos workflows.
 
 **Portão:** 4 semanas de uso diário antes de o leme substituir o deck.
 
-## Fase 4.1 · Tarefas em segundo plano (3–5 dias)
+## Fase 4.1 · Tarefas em segundo plano (3–5 dias) · entregue (#27, #31, #33 e #34)
 
 Começa quando o painel da direita da fase 4 entrar, e corre em paralelo com o resto da fase 4. Pedido
 do operador em 15/12: um `/fundo` prendeu o chat por 2 minutos, e o retorno de uma tarefa longa não
@@ -126,10 +138,11 @@ deveria cair no meio da conversa.
   frente, a mensagem vai direto; para a mesma frente, entra na fila dela.
 - **Tudo o que passa de uns 10 s vira uma tarefa no painel da direita**: o aprofundar, o agente na
   pasta certa, o card. Um tipo de item só, com os estados do painel e o progresso ao vivo
-  («aprofundar · opus · 45 s · read 12»).
+  («aprofundar · opus · 45 s · read 12»). Entregue para o aprofundar e o agente (#35); o card não
+  (fase 4, «Em aberto»).
   - O cérebro dispara a tarefa, responde na hora que começou, e o turno fecha (entregue para o
-    aprofundar).
-- **O retorno não cai na conversa** (entregue para o aprofundar).
+    aprofundar e o agente).
+- **O retorno não cai na conversa** (entregue para o aprofundar e o agente).
   - O cartão da tarefa vira «pronto», com um resumo de duas linhas.
   - No chat entra só uma linha de evento, «… terminou · abrir».
 - **«Abrir» leva à conversa da tarefa** (entregue): o resultado inteiro, e as perguntas sobre ele
