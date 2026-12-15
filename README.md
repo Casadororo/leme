@@ -284,6 +284,10 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   navegador do sistema: a janela nunca navega nem abre outra. No demo, o link só se anota em
   `<pasta>/links-abertos.txt`, sem abrir nada.
 - **O cartão de proposta mostra o texto exato**, sem formatar, porque é o que vai ser enviado.
+- **A conversa de uma tarefa** (o «abrir» do painel ou da linha da conversa) mostra o resultado
+  inteiro no mesmo tema de leitura, com os títulos e as listas do resultado formatados.
+
+![A conversa da tarefa de uma pesquisa: o cartão com a pergunta, o estado e o resultado no tema de leitura, com os títulos «Resposta direta» e «O que encontrei» formatados; abaixo, a pergunta sobre o resultado e a resposta em markdown](docs/conversa-da-tarefa.png)
 
 ![O mesmo app no tema escuro: a resposta em markdown com os títulos e o link em violeta claro, o código com fundo um pouco mais claro que a página, e o painel do trabalho](docs/app-escuro.png)
 

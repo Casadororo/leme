@@ -275,8 +275,10 @@ na execução em que a proposta nasceu. O `/clear` só limpa a tela: o log, o ba
 cérebros ficam como estão.
 
 **No app (fase 3):** à esquerda o chat, à direita o trabalho. Cada resposta vem depois da rota e
-aparece palavra por palavra (o «pensando…» fica até a primeira), e os passos de ferramenta de um
-turno dobram numa linha que abre com um clique; enquanto um trabalhador roda, a linha ao vivo mostra
+aparece palavra por palavra (o «pensando…» fica até a primeira), já em markdown num tema de leitura,
+no app e na TUI: nada do modelo vira HTML ativo (HTML cru escapado, imagem como texto, link só http,
+https e mailto, aberto fora da janela), e o cartão de proposta mostra o texto exato, sem formatar. Os
+passos de ferramenta de um turno dobram numa linha que abre com um clique; enquanto um trabalhador roda, a linha ao vivo mostra
 o modelo, os segundos e as ferramentas dele. Propostas são cartões com
 os botões e as teclas da TUI; eventos são linhas com a frente. O painel da direita (fase 4) lista
 **tarefas**, um tipo de item só para tudo o que trabalha fora da conversa (`Task` em `src/tasks.rs`:
@@ -325,7 +327,8 @@ cérebro da frente recebe o resultado no L3 da próxima mensagem.
   inteiro, e cada turno dela fica contaminado se o resultado leu a web. Enquanto ela está aberta, a
   mensagem sem `@` vai para ela; `@frente` ou `/frente <nome>` saem dela, e `/frente` sozinho (ou «←
   conversa principal») volta à frente de antes. Abrir uma tarefa «pronto» a marca «feito». No app, a
-  conversa dela ocupa a coluna do chat, com o cartão no topo; na TUI, o cartão entra na conversa e a
+  conversa dela ocupa a coluna do chat, com o cartão no topo e o resultado no tema de leitura das
+  respostas; na TUI, o cartão entra na conversa e a
   linha de estado mostra o id.
 
 **No terminal (`leme chat`, uma TUI em ratatui que cabe num celular por ssh, mosh ou tmux):** cada
