@@ -36,7 +36,8 @@ if [ "$1" = agents ]; then
   now=$(($(date +%s) * 1000))
   ago() { echo $((now - $1 * 60000)); }
   s() { printf '{"id":"%s","sessionId":"%s-0000-4000-8000-00000000000%s","kind":"%s","cwd":"%s","name":"%s","startedAt":%s%s}' "$1" "$1" "$2" "$3" "$4" "$5" "$(ago "$6")" "$7"; }
-  printf '[%s,%s,%s,%s,%s,%s,%s,%s]\n' \
+  # Os agentes que o leme subiu pelo `--bg` abaixo vêm antes.
+  printf '[%s%s,%s,%s,%s,%s,%s,%s,%s]\n' "$(tr '\n' ',' < "$(dirname "$0")/bg.jsonl" 2>/dev/null)" \
     "$(s d0c0a001 1 background /src/loja 'dedup da importação em lote' 25 ',"state":"blocked","pid":4101,"status":"idle"')" \
     "$(s d0c0a002 2 background /src/loja/.claude/worktrees/lote 'testes da importação' 12 ',"state":"working","pid":4102,"status":"busy"')" \
     "$(s d0c0a003 3 interactive /src/loja-admin 'revisão do acme/loja#31' 40 ',"pid":4103,"status":"busy"')" \
@@ -47,6 +48,15 @@ if [ "$1" = agents ]; then
     "$(s d0c0a008 8 interactive /src/loja 'terminal da loja' 2900 ',"pid":4108,"status":"idle"')"
   exit 0
 fi
+case "$*" in *--bg*)
+  # `claude --bg --name <nome> ... <prompt>`: devolve o id e o agente passa a aparecer no `agents`.
+  bg="$(dirname "$0")/bg.jsonl"
+  n=$(($(cat "$bg" 2>/dev/null | wc -l) + 1))
+  prev=""; for a in "$@"; do [ "$prev" = "--name" ] && name="$a"; prev="$a"; done
+  printf '{"id":"d0c0b00%s","sessionId":"d0c0b00%s-0000-4000-8000-00000000b00%s","kind":"background","cwd":"%s","name":"%s","startedAt":%s,"state":"working","pid":%s,"status":"busy"}\n' "$n" "$n" "$n" "$PWD" "$name" "$(($(date +%s) * 1000))" "$$" >> "$bg"
+  echo "Background session d0c0b00$n started"
+  exit 0;;
+esac
 case "$*" in *".settings.json"*)
   # Um trabalhador: faz o papel do hook que libera a chamada e devolve o que o leitor confere.
   read -r line
@@ -79,6 +89,17 @@ while read -r line; do
       mcp propor_envio '{"canal":"C0LOJA42","fio":"1765800000.000100","texto":"A duplicação voltou pela importação em lote, não pelo webhook.\nCorreção no PR acme/loja#31; aviso aqui quando entrar.","motivo":"o time perguntou no fio se era o mesmo erro"}'
       say "Li o fio: perguntaram se era o mesmo erro da semana passada. Propus a resposta abaixo; nada sai sem a sua decisão."
       end 0.042;;
+    *agente*)
+      step subir_agente
+      case "$line" in
+        *sugira*)
+          mcp subir_agente '{"repo":"acme/loja","nome":"importação em lote","briefing":"Corrija a importação em lote para conferir a chave antes de gravar, com teste, e abra o PR.","ordem":"","motivo":"a importação em lote duplica pela mesma causa que o webhook duplicava"}'
+          say "Sugiro um agente para corrigir a importação em lote; o cartão abaixo espera a sua decisão.";;
+        *)
+          mcp subir_agente '{"repo":"acme/loja","nome":"listar a raiz","briefing":"Liste os arquivos da raiz da loja, sem mudar nada.","ordem":"sobe um agente","motivo":"o operador pediu"}'
+          say "Subi o agente na acme/loja; ele aparece no painel, e claude stop o para.";;
+      esac
+      end 0.02;;
     *)
       step entity
       step recall
@@ -127,6 +148,12 @@ pub fn setup(dir: &Path) -> Res<()> {
         ),
     )?;
     std::fs::write(conf.join("entities.toml"), ENTITIES)?;
+    // Um repositório de mentira, para o agente subir numa pasta do `repos.toml`.
+    std::fs::create_dir_all(dir.join("loja"))?;
+    std::fs::write(
+        conf.join("repos.toml"),
+        format!("\"acme/loja\" = {}\n", toml_str(&dir.join("loja"))),
+    )?;
     for (name, card) in CARDS {
         std::fs::write(data.join("cards").join(format!("{name}.md")), card)?;
     }

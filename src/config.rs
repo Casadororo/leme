@@ -25,6 +25,10 @@ pub struct Config {
     pub effort: String,
     /// O trabalhador de pesquisa (`aprofundar`).
     pub deep: Deep,
+    /// O modelo e o esforço dos agentes que o leme sobe (`modelo_agente`, padrão `opus`, a
+    /// preferência do operador até a medição da fase 4; `esforco_agente`, vazio = o da conta).
+    pub agent_model: String,
+    pub agent_effort: String,
 }
 
 /// O modelo, o esforço e o teto de custo por chamada do trabalhador de pesquisa (`modelo_fundo`,
@@ -108,6 +112,8 @@ impl Config {
                     cap_usd: num("teto_fundo_usd").unwrap_or(d.cap_usd),
                 }
             },
+            agent_model: text("modelo_agente", "opus"),
+            agent_effort: text("esforco_agente", ""),
         })
     }
 

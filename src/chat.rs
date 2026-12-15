@@ -539,7 +539,7 @@ impl<'a> Chat<'a> {
         prompt += &context::l3(&self.c, cfg, &body, (!fresh).then_some(b.last_turn), now)?;
 
         let before = actions::last_id(&self.c)?;
-        actions::open_turn(cfg, &route.ws)?;
+        actions::open_turn(cfg, &route.ws, &body)?;
         STOP.store(false, Ordering::SeqCst);
         let tx = &self.tx;
         let mut seen: Vec<String> = Vec::new();
@@ -674,7 +674,7 @@ impl Chat<'_> {
             text: p.args["texto"].as_str().unwrap_or_default().into(),
             rationale: p.rationale.clone(),
             contaminated: p.contaminated,
-            needs_enter: actions::needs_enter(t, p.contaminated),
+            needs_enter: actions::needs_enter(t, p.contaminated, p.asked),
             lines: actions::card_lines(&p),
         });
         Ok(())
@@ -727,6 +727,7 @@ impl Chat<'_> {
         let cfg = self.cfg;
         let done = actions::execute(&self.c, cfg, id, |p| match p.kind.as_str() {
             "envio" => slack::send(cfg, &p.args),
+            "agente" => agents::launch(cfg, &p.args),
             k => Err(format!("o leme ainda não executa «{k}»").into()),
         });
         match done {
@@ -740,22 +741,37 @@ impl Chat<'_> {
     fn new_events(&self, seen: &mut i64) -> Res<()> {
         let tz = self.cfg.tz_hours;
         let today = time::day_start(time::now_ms(), tz);
-        let rows: Vec<(i64, i64, Option<String>, String, String)> = self
+        type Row = (i64, i64, Option<String>, String, String, String);
+        let rows: Vec<Row> = self
             .c
             .prepare_cached(
-                "SELECT id, at, ws, kind, coalesce(ref, '') FROM event WHERE id > ?1 ORDER BY id",
+                "SELECT id, at, ws, kind, coalesce(ref, ''), coalesce(payload, '') FROM event
+                 WHERE id > ?1 ORDER BY id",
             )?
             .query_map([*seen], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
             })?
             .collect::<Result<_, _>>()?;
-        for (id, at, ws, kind, reference) in rows {
+        for (id, at, ws, kind, reference, payload) in rows {
             *seen = id;
             let when = time::minute(at, tz);
             let when = if at >= today { &when[11..] } else { &when };
+            // O evento que traz a própria linha (`linha` no payload) a mostra no lugar do tipo e da
+            // referência.
+            let what = serde_json::from_str::<Value>(&payload)
+                .ok()
+                .and_then(|p| p["linha"].as_str().map(String::from))
+                .unwrap_or_else(|| format!("{kind} {reference}"));
             let line = match &ws {
-                Some(w) => format!("{when} · {w} · {kind} {reference}"),
-                None => format!("{when} · {kind} {reference}"),
+                Some(w) => format!("{when} · {w} · {what}"),
+                None => format!("{when} · {what}"),
             };
             self.out(Out::Event {
                 id,
@@ -1300,13 +1316,14 @@ pub mod tests {
         let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
         let propose = |text: &str| {
-            actions::open_turn(&cfg, "geral").unwrap();
+            actions::open_turn(&cfg, "geral", "avisa o time").unwrap();
             let id = actions::propose(
                 &r.c,
                 &cfg,
                 "envio",
                 &json!({"canal": "C1", "texto": text}),
                 "avisar",
+                true,
             )
             .unwrap();
             actions::close_turn(&cfg);
@@ -1402,6 +1419,8 @@ pub mod tests {
             started_at: 0,
             since: "há 25 min".into(),
             last: Some("Sigo pelo lote ou pelo webhook?".into()),
+            leme: false,
+            ws: None,
         };
         let text = |v: Vec<(Level, String)>| v.into_iter().map(|(_, t)| t).collect::<Vec<_>>();
         assert_eq!(
@@ -1482,13 +1501,14 @@ pub mod tests {
         r.handle(&format!("a tabela_pedidos duplicou? {secret}"))
             .unwrap();
         // Um turno que leu o Slack: contaminado, com o cartão esperando a decisão.
-        actions::open_turn(&cfg, "pedidos").unwrap();
+        actions::open_turn(&cfg, "pedidos", "responde no fio").unwrap();
         let id = actions::propose(
             &r.c,
             &cfg,
             "envio",
             &json!({"canal": "C1", "texto": "oi"}),
             "avisar",
+            true,
         )
         .unwrap();
         actions::close_turn(&cfg);

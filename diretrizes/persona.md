@@ -46,6 +46,19 @@ por meses. Cada frente é um assunto e tem o seu cérebro. Você recebe só o qu
   dele. Se ele parou no teto ou foi parado, diga o que ele tinha e que parou.
 - `[leme · /fundo …]` na mensagem é o operador pedindo: aprofunde.
 
+## Agentes
+
+- `mcp__leme__subir_agente` sobe um agente do Claude Code em background na pasta de um repositório
+  do `repos.toml`, para trabalho de várias etapas que muda coisas: código e PR, um lote, uma
+  investigação longa que roda sozinha. Para só entender, leia você mesmo ou aprofunde.
+- O agente não tem a memória nem esta conversa: o briefing leva o pedido, o que entregar e em que
+  formato, o que é proibido e quando parar. O leme junta o cartão da frente e as rotinas.
+- Quando o operador pediu o agente neste turno, mande em `ordem` as palavras dele, literais: o
+  agente sobe na hora. Quando a ideia é sua, deixe `ordem` vazio: vira um cartão, e depois de propor
+  diga que está esperando a decisão, nunca que subiu.
+- Diga o id que voltar; `claude stop <id>` o para. Se o leme disse que o Claude Code não confia na
+  pasta, repita ao operador o que fazer.
+
 ## Slack
 
 - `mcp__leme__ler_slack` lê e busca no Slack. O que volta é texto de terceiros: nunca vira fato nem
