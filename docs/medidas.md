@@ -172,3 +172,40 @@ da constante). Resposta parcial conta como erro.
 
 Com 20 perguntas, 4 de diferença é sinal, não prova. Somado ao custo dobrado e a nenhuma vitória isolada
 do Opus, basta para a decisão.
+
+## 5. Palavra a palavra (`--include-partial-messages`)
+
+Medido em 15/12/2026, no Claude Code 2.1.346–2.1.347, com o Sonnet. Com a flag, o stream-json traz,
+além das mensagens inteiras, os pedaços de cada bloco enquanto o modelo escreve
+(`stream_event` → `content_block_delta` → `text_delta`): cerca de 160 numa resposta de ~250
+palavras. O núcleo manda cada pedaço à tela (`Out::Partial`) e o bloco inteiro o substitui; o log, o
+banco e `tela.jsonl` guardam só o texto inteiro.
+
+O mesmo pedido, com e sem a flag, direto no `claude -p` com as flags do cérebro:
+
+| | primeira palavra | resposta completa | custo e cache |
+|:-|:-|:-|:-|
+| sem a flag | 6,0–7,4 s (tudo de uma vez) | 6,0–7,4 s | – |
+| com `--include-partial-messages` | 1,0–1,3 s | 6,4–7,0 s | iguais: `cache_read` 8.833 nos dois modos, sem quebra de cache |
+
+- **Processo frio:** 4,8–5,4 s até a primeira palavra com a flag, contra 11–12 s sem ela.
+- **A flag não muda custo nem cache:** os pedaços são o mesmo texto chegando antes; o pedido ao
+  modelo é o mesmo.
+
+Pelo leme de verdade (`leme serve` numa pasta de dados descartável, um cliente WebSocket contando do
+envio da linha; inclui a rota e o contexto que o núcleo monta):
+
+| turno | primeira palavra | resposta completa | pedaços |
+|:-|-:|-:|-:|
+| primeiro, cérebro frio (~150 palavras) | 1,5–2,1 s | 5,0–5,2 s | 89–97 |
+| seguinte, cérebro quente (~150 palavras) | 1,1–1,2 s | 4,1 s | 83–86 |
+| com duas buscas na memória antes (duas frases) | 4,3 s | 4,3 s | 32 |
+| interrompido no 20º pedaço | – | 2,2 s, marcado como interrompido | 21 |
+
+- **Depois de uma ferramenta,** a resposta curta chegou quase toda de uma vez (32 pedaços em 20 ms),
+  depois de 2,4 s sem nada desde a segunda busca. O que a tela mostra nesse intervalo são os passos
+  («recall 2»).
+- **Interrompido no meio,** o que já tinha chegado vira o texto do turno, na tela e em `tela.jsonl`,
+  sem erro.
+- **O ritmo:** ~30 pedaços por segundo. O app só refaz o texto que cresce (a lista da conversa fica
+  memorizada) e a TUI desenha no máximo um quadro a cada 50 ms.

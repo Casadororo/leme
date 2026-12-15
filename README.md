@@ -137,6 +137,13 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   escreve mais de 4 mil tokens acende «cache quebrou».
 - Comandos: `/frente [nome]`, `/mover <frente>`, `/fundo <pergunta>`, `/agentes [id]`, `/por-que`,
   `/custo`, `/hoje`, `/clear`, `/parar`, `/sair`.
+- **A resposta aparece palavra por palavra** enquanto o cérebro escreve (a primeira chega em ~1 s,
+  `docs/medidas.md`), no lugar da linha dos passos, e o texto inteiro a substitui. Só o texto inteiro
+  vai para o log, o banco e `tela.jsonl`. Interrompido no meio, o que já tinha chegado fica como a
+  resposta do turno.
+- **Um trabalhador demorado não deixa a tela parada:** enquanto ele roda, a linha dos passos mostra o
+  modelo, os segundos, contando, e as ferramentas que ele já pediu
+  (`aprofundar · opus · 45 s · read 12 · grep 4`). Essa linha não se guarda.
 - **A conversa continua na tela ao reabrir.** O que a tela mostra vai para `tela.jsonl` (só
   acréscimo, 0600, redigido), e ao abrir o leme mostra de novo tudo desde o último `/clear`, até as
   últimas 200 mensagens suas e o que veio depois de cada uma. Os passos ao vivo não se guardam: fica
@@ -243,8 +250,9 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ![O app com o núcleo do demo, no tema claro: a pergunta, a rota antes da resposta, a resposta em markdown na coluna de leitura (o parágrafo com negrito e itálico, os títulos em violeta, a tabela com bordas leves, a lista de tarefas, o caminho em código, o bloco de código com fundo sutil, a citação com a barra violeta e o link), os passos do turno abertos e a linha de um merge; à direita, o painel do trabalho](docs/app.png)
 
-- O mesmo chat da TUI: a rota antes da resposta, os passos de cada turno dobrados numa linha que abre
-  com um clique, os cartões de proposta com os botões (e as teclas da TUI: Enter na caixa vazia
+- O mesmo chat da TUI: a rota antes da resposta, a resposta palavra por palavra (o «pensando…» fica
+  até a primeira), os passos de cada turno dobrados numa linha que abre com um clique, a linha ao vivo
+  com o trabalhador que estiver rodando, os cartões de proposta com os botões (e as teclas da TUI: Enter na caixa vazia
   envia, `x` recusa, `e` edita) e os eventos como linhas com a frente.
 - **A resposta em markdown, num tema de leitura** no estilo do Obsidian: uma coluna de ~70
   caracteres, entrelinha 1,6, a fonte sem serifa do sistema na prosa e a monoespaçada no código,
@@ -264,13 +272,17 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 ![O cartão de envio esperando a decisão, depois da resposta: o pedido de resposta no fio, a rota, a resposta curta, o aviso de turno contaminado e o cartão com o texto exato, os asteriscos incluídos, e os botões Enviar, Recusar e Editar](docs/app-cartao.png)
 
 - Enter envia, Shift+Enter quebra a linha, Esc para o turno em andamento.
+
+![O app no meio de um turno: a pergunta, a rota e a resposta parada no meio da frase enquanto o cérebro ainda escreve, com o botão Parar ativo](docs/app-escrevendo.png)
 - Fechado e reaberto, o app volta com a conversa, como a TUI: o mesmo `tela.jsonl`, desde o último
   `/clear`, com os cartões de antes expirados e sem botões.
 - **O app e a TUI abertos ao mesmo tempo** sobem um núcleo cada um, sobre os mesmos dados. Os dois
   gravam no mesmo `tela.jsonl`, uma linha inteira por escrita, então o arquivo não se corrompe. As
   duas telas não se sincronizam ao vivo: cada uma mostra a sua conversa, e ao reabrir mostra o que
   as duas gravaram, na ordem em que gravaram (um merge que as duas viram aparece uma vez). O
-  `/clear` de uma limpa a reabertura das duas, mas não a outra tela que está aberta.
+  `/clear` de uma limpa a reabertura das duas, mas não a outra tela que está aberta. Cada núcleo
+  tem o seu turno (`run/turno-<pid>.json`): uma pergunta feita no app enquanto a TUI responde outra
+  não apaga nem contamina o turno da TUI, e os cartões de cada um saem certos.
 
 ![O app reaberto: as duas perguntas da execução anterior com as rotas, as respostas e os passos, o merge, o aviso de turno contaminado e o cartão de envio expirado, sem botões, com «proposta 1 expirou: era de uma execução anterior, nada foi feito»; depois, a linha de abertura do núcleo](docs/app-reaberto.png)
 

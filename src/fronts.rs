@@ -158,6 +158,10 @@ pub fn sync(c: &Connection, cfg: &Config) -> Res<Vec<Front>> {
         cards.push((GERAL.into(), String::new(), now));
     }
     cards.sort();
+    // Apaga e refaz numa transação que pega a escrita no começo: dois núcleos (o app e a TUI) que
+    // sincronizam juntos esperam um pelo outro, em vez de intercalar e bater na chave única.
+    let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
+    let c: &Connection = &tx;
     c.execute_batch(
         "CREATE VIRTUAL TABLE IF NOT EXISTS ws_fts USING fts5(id UNINDEXED, card,
            tokenize=\"unicode61 remove_diacritics 2 tokenchars '_'\");
@@ -209,6 +213,7 @@ pub fn sync(c: &Connection, cfg: &Config) -> Res<Vec<Front>> {
             last_active,
         });
     }
+    tx.commit()?;
     Ok(fronts)
 }
 

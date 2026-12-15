@@ -227,6 +227,18 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
     }
     let (alive, stop) = (stem.with_extension("vivo"), stem.with_extension("parar"));
     std::fs::write(&alive, "")?;
+    // O andamento, para a conversa mostrar que ele está trabalhando: trocado inteiro a cada
+    // ferramenta (escreve ao lado e renomeia), para quem lê nunca pegar meio arquivo.
+    let progress = crate::actions::progress_path(cfg);
+    let since = time::now_ms();
+    let report = |tools: &[String]| {
+        let tmp = progress.with_extension("novo");
+        let v = json!({"model": kind.model, "since": since, "tools": tools});
+        if std::fs::write(&tmp, v.to_string()).is_ok() {
+            let _ = std::fs::rename(&tmp, &progress);
+        }
+    };
+    report(&[]);
     let (mut child, mut stdin, rx) = start(cmd)?;
     let msg = json!({"type": "user", "message": {"role": "user", "content": prompt}});
     writeln!(stdin, "{msg}")?;
@@ -279,6 +291,7 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
                         out.text.push_str(t);
                     } else if b["type"] == "tool_use" {
                         out.tools.push(b["name"].as_str().unwrap_or("?").into());
+                        report(&out.tools);
                     }
                 }
             }
@@ -301,6 +314,7 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
     let _ = child.wait();
     let _ = std::fs::remove_file(&alive);
     let _ = std::fs::remove_file(&stop);
+    let _ = std::fs::remove_file(&progress);
     out.allowed = std::fs::read_to_string(rule_path.with_extension("usado"))
         .ok()
         .and_then(|s| s.trim().parse().ok())

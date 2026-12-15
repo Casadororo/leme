@@ -1,4 +1,4 @@
-import { memo, useEffect, useReducer, useRef, useState, type KeyboardEvent } from 'react'
+import { memo, useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } from 'react'
 import { empty, step, type Decided, type Item, type Proposal, type Turn } from './chat'
 import { connect, type Core, type Link } from './core'
 import { render } from './markdown'
@@ -25,6 +25,9 @@ export default function App() {
   }
   const decide = (id: number, choice: Choice, text?: string) => core.current?.send({ t: 'decide', id, choice, text })
   const stop = () => core.current?.send({ t: 'stop' })
+  // Enquanto o cérebro escreve, a tela muda dezenas de vezes por segundo: a lista só se refaz quando
+  // ela muda.
+  const rows = useMemo(() => chat.items.map((it, i) => <Row key={i} it={it} decide={decide} />), [chat.items])
   // Pelo tamanho, e não pela mensagem: um cartão ou os passos abertos crescem depois de chegar.
   useEffect(() => {
     const el = talk.current
@@ -60,13 +63,15 @@ export default function App() {
         }}
       >
         <div className="column">
-          {chat.items.map((it, i) => (
-            <Row key={i} it={it} decide={decide} />
-          ))}
-          {chat.busy && (
-            <p className="live" data-testid="live">
-              {chat.live ?? 'pensando'}…
-            </p>
+          {rows}
+          {chat.partial ? (
+            <Markdown text={chat.partial} className="text partial" testId="partial" />
+          ) : (
+            chat.busy && (
+              <p className="live" data-testid="live">
+                {chat.live ?? 'pensando'}…
+              </p>
+            )
           )}
         </div>
       </div>
@@ -97,8 +102,8 @@ function Row({ it, decide }: { it: Item; decide: (id: number, c: Choice, text?: 
 
 /** A resposta do cérebro em markdown, no tema de leitura (`markdown.ts`), desenhada de novo só quando
  * o texto muda. */
-export const Markdown = memo(function Markdown({ text, className = 'text' }: { text: string; className?: string }) {
-  return <div className={`${className} md`} dangerouslySetInnerHTML={{ __html: render(text) }} />
+export const Markdown = memo(function Markdown({ text, className = 'text', testId }: { text: string; className?: string; testId?: string }) {
+  return <div className={`${className} md`} data-testid={testId} dangerouslySetInnerHTML={{ __html: render(text) }} />
 })
 
 /** Os passos de um turno dobrados numa linha, que abre com um clique. */

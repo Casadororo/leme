@@ -46,6 +46,19 @@ test('o cartão esperando, depois da resposta', async () => {
   }
 })
 
+test('a resposta sendo escrita, palavra por palavra, antes do fim do turno', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    const box = page.getByLabel('mensagem')
+    await box.fill('a tabela_pedidos voltou a duplicar linha?')
+    await box.press('Enter')
+    await expect(page.getByTestId('partial')).toHaveText(/mergeado/)
+    await page.screenshot({ path: path.join(dir!, 'app-escrevendo.png') })
+  } finally {
+    await close()
+  }
+})
+
 test('o painel das sessões, com a que pede atenção aberta, no claro e no escuro', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {
