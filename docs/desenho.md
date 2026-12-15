@@ -38,7 +38,7 @@ você ─ app desktop (Electron + React/TS; no terminal, a TUI do leme chat)
      roteador (0 token) ─ pool de cérebros (1 claude -p quente por frente)
      livro-razão (SQLite + log JSONL só de acréscimo)
      níveis de ação, propostas e executores
-     vigias (gh, deck sessions --json) e conferência (gh, git)
+     vigias (gh, claude agents --json) e conferência (gh, git)
           │
           ├─ cérebros: claude -p stream-json, um por frente, no máx. 5 quentes
           └─ trabalhadores: claude --bg na pasta certa · Haiku com 1 ferramenta (cards)
@@ -50,8 +50,8 @@ A primeira interface foi uma REPL numa aba custom do deck (uma linha `leme: leme
 React + TypeScript + Vite, que sobe o núcleo como processo filho (`leme serve`) e fala com ele por
 WebSocket local. O núcleo continua o mesmo binário da linha de comando, do MCP e da TUI do terminal
 (`leme chat`, em ratatui, que substituiu a REPL). Como
-desenvolver o app está em `.claude/rules/app.md`. A única mudança prevista no deck é um subcomando
-`deck sessions --json`, para o trilho de trabalho ver os agentes até o scanner vir para o núcleo.
+desenvolver o app está em `.claude/rules/app.md`. O trilho de trabalho vê as sessões do Claude Code
+pelo `claude agents --json --all`, que é do próprio CLI e documentado, sem mudança no deck.
 
 ## Memória
 
@@ -178,8 +178,8 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   modelo, o esforço, o teto e o prazo) com uma regra do portão (as ferramentas, as pastas, a entrada
   aprovada). O agente e o card da fase 4 entram por ele.
 
-Eventos: `gh` a cada 5 min (merge, review, CI); `deck sessions --json` a cada 10 s enquanto houver
-agente vivo; cards só sob demanda.
+Eventos: `gh` a cada 5 min (merge, review, CI); `claude agents --json --all` a cada 3 s enquanto o
+app está aberto (~50 ms por leitura, sem modelo); cards só sob demanda.
 
 ## Interface
 
@@ -192,8 +192,29 @@ cérebros ficam como estão.
 **No app (fase 3):** à esquerda o chat, à direita o trabalho. Cada resposta vem depois da rota, e os
 passos de ferramenta de um turno dobram numa linha que abre com um clique. Propostas são cartões com
 os botões e as teclas da TUI; eventos são linhas com a frente. O painel da direita (fase 4) lista
-agentes, propostas e eventos nos estados rodando, atenção, esperando, feito, falhou, cancelado e
-inativo, e o cabeçalho conta só o que está rodando ou pede atenção.
+as sessões do Claude Code nos estados rodando, atenção, esperando, feito, falhou, cancelado e
+inativo, e o cabeçalho conta só o que está rodando ou pede atenção. Um clique numa sessão mostra o
+nome, a pasta, o tempo e a última mensagem do Claude, lida do fim do transcript. Os estados vêm do
+`claude agents --json --all`:
+
+| Estado | O que o CLI dá |
+|:-|:-|
+| atenção | `state: blocked`, ou o processo com `status: waiting` (um prompt aberto) |
+| rodando | o processo com `status: busy` |
+| esperando | `state: working` com o processo `idle`: entre os passos de um trabalho que a sessão toca sozinha |
+| feito | `state: done` |
+| falhou | `state: failed` |
+| cancelado | `state: stopped` (`claude stop`) |
+| inativo | a sessão interativa parada no prompt, ou uma em background sem processo e sem terminar |
+
+As sessões que sobem da `run/` do leme (os cérebros e os trabalhadores) ficam fora: são do leme, não
+do operador. O leme ainda não põe propostas e eventos no painel; eles continuam na conversa.
+
+**Tarefas (fase 4.1):** o chat nunca trava. Tudo o que demora (o aprofundar, um agente, um card) é
+uma tarefa no painel da direita, um tipo de item só, com o progresso ao vivo. O retorno não cai na
+conversa: o cartão da tarefa vira «pronto» com um resumo, o chat ganha uma linha de evento com
+«abrir», e «abrir» leva à conversa daquela tarefa, onde ficam as perguntas sobre o resultado. O
+cérebro da frente recebe o resultado no L3 da próxima mensagem.
 
 **No terminal (`leme chat`, uma TUI em ratatui que cabe num celular por ssh, mosh ou tmux):** cada
 resposta vem depois da rota; os passos de ferramenta de um turno dobram numa linha («recall 2 ·

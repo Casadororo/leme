@@ -1,4 +1,5 @@
 mod actions;
+mod agents;
 mod brain;
 mod chat;
 mod check;
@@ -35,6 +36,7 @@ const USAGE: &str = "uso:
                                     o chat num WebSocket em 127.0.0.1, para o app; imprime a porta
   leme slack <pedido>               o leitor do Slack (só lê), como o cérebro o chama
   leme fundo <pergunta>             o trabalhador de pesquisa (só lê), como o cérebro o chama
+  leme agentes                      as sessões do Claude Code, como o painel do app as mostra
   leme ingest                       lê o histórico e os transcripts novos da conta configurada
   leme rebuild                      refaz o banco a partir do log
   leme recall <texto> [opções]      lembra por texto livre
@@ -169,6 +171,13 @@ fn run(args: &[String]) -> Res<()> {
             }
         }
         "mcp" => mcp::serve(&cfg)?,
+        "agentes" => {
+            let list = agents::list(&cfg, &mut agents::Last::default())?;
+            println!("{}", agents::head(&list));
+            for a in &list {
+                println!("{}", agents::line(a));
+            }
+        }
         "slack" => println!("{}", slack::read(&cfg, &o.words.join(" "))?),
         "fundo" => println!("{}", research::ask(&cfg, &o.words.join(" "), &[], false)?.0),
         "frentes" => {

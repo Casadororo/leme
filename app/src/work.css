@@ -1,0 +1,39 @@
+/* O painel do trabalho, à direita da conversa: a coluna da conversa fica como está. */
+.app:has(> .work) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.app > .top { grid-column: 1 / -1; }
+.work { grid-column: 2; grid-row: 2 / 4; border-left: 1px solid var(--line); overflow-y: auto; font-size: 13px; }
+.work > header { position: sticky; top: 0; background: var(--bg); display: flex; gap: 8px; align-items: baseline; padding: 12px 14px 8px; }
+.work > header span { color: var(--dim); margin-left: auto; }
+.work > .warn { padding: 0 14px 8px; }
+.work ul { list-style: none; margin: 0; padding: 0 8px 12px; }
+
+.agent { border-radius: 8px; padding: 6px 6px 6px 8px; }
+.agent:hover, .agent:has(> button[aria-expanded='true']) { background: var(--card); }
+.agent > button { all: unset; cursor: pointer; display: flex; gap: 8px; align-items: center; width: 100%; }
+.agent > button:focus-visible { outline: 2px solid var(--accent); border-radius: 4px; }
+.agent .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.agent .state, .agent .where { color: var(--dim); }
+.agent .where { margin: 1px 0 0 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent .detail { margin: 6px 0 2px 16px; display: flex; flex-direction: column; gap: 4px; color: var(--dim); }
+.agent .detail code { font: 12px ui-monospace, monospace; color: var(--fg); overflow-wrap: anywhere; }
+.agent .detail blockquote { margin: 2px 0 0; padding: 4px 8px; border-left: 2px solid var(--line); color: var(--fg); white-space: pre-wrap; }
+
+/* O ponto do estado: o que pede o operador em destaque, o que acabou apagado. */
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--line); }
+.rodando .dot { background: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
+.atencao .dot { background: var(--warn); }
+.atencao .state { color: var(--warn); font-weight: 600; }
+.esperando .dot { background: transparent; border: 2px solid var(--accent); width: 6px; height: 6px; }
+.feito .dot { background: var(--ok); }
+.falhou .dot { background: var(--fail); }
+.falhou .state { color: var(--fail); }
+.cancelado, .inativo { opacity: 0.7; }
+@keyframes pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .rodando .dot { animation: none; } }
+
+:root { --fail: #b3261e; }
+@media (prefers-color-scheme: dark) { :root { --fail: #f2847b; } }

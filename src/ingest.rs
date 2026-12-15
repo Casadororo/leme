@@ -177,22 +177,22 @@ fn rel(root: &Path, p: &Path) -> String {
         .into_owned()
 }
 
-enum Kind {
+pub(crate) enum Kind {
     Prompt,
     Reply,
 }
 
-struct Prose {
-    kind: Kind,
+pub(crate) struct Prose {
+    pub kind: Kind,
     id: String,
     at: i64,
     session: String,
     project: String,
-    text: String,
+    pub text: String,
 }
 
 /// A prosa de uma linha de transcript, se houver: prompt do operador ou texto da resposta.
-fn prose(line: &[u8]) -> Option<Prose> {
+pub(crate) fn prose(line: &[u8]) -> Option<Prose> {
     static TYPE: OnceLock<Regex> = OnceLock::new();
     let re = TYPE.get_or_init(|| Regex::new(r#""type":"(?:user|assistant)""#).expect("regex"));
     if !re.is_match(line) {

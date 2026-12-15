@@ -53,17 +53,18 @@ fn recv(s: &mut TcpStream) -> Value {
     serde_json::from_slice(&data).unwrap()
 }
 
-/// Lê até a mensagem do tipo `t` e devolve todas, sem os `busy`.
+/// Lê até a mensagem do tipo `t` e devolve todas, sem os `busy` e sem a lista das sessões, que
+/// chega a qualquer momento (a não ser que seja ela a pedida).
 fn until(s: &mut TcpStream, t: &str) -> Vec<Value> {
     let mut got = Vec::new();
     loop {
         let v = recv(s);
-        let done = v["t"] == t;
-        if v["t"] != "busy" {
+        if v["t"] == t {
             got.push(v);
-        }
-        if done {
             return got;
+        }
+        if v["t"] != "busy" && v["t"] != "agents" {
+            got.push(v);
         }
     }
 }
@@ -100,8 +101,7 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
         head.starts_with("HTTP/1.1 101") && head.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="),
         "{head}"
     );
-    let hi = recv(&mut s);
-    assert_eq!(hi["t"], "note");
+    let hi = until(&mut s, "note").remove(0);
     assert!(
         hi["text"].as_str().unwrap().starts_with("leme · frentes:"),
         "{hi}"
@@ -145,10 +145,39 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
     assert_eq!(card["needs_enter"], true);
     let id = card["id"].as_i64().unwrap();
 
-    // Uma tela que liga agora recebe a conversa até aqui.
+    // Uma tela que liga agora recebe a conversa até aqui e, logo depois, a última lista das sessões
+    // do Claude Code (o `claude` do demo responde ao `agents --json`), sem o histórico das listas.
     let (mut late, _) = connect(port, TOKEN);
     let replay = until(&mut late, "proposal");
     assert_eq!(replay.last().unwrap()["id"], id);
+    let agents = until(&mut late, "agents").pop().unwrap();
+    assert_eq!(agents["head"], "2 rodando · 1 atenção");
+    let states: Vec<&str> = agents["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        states,
+        [
+            "atenção",
+            "rodando",
+            "rodando",
+            "esperando",
+            "falhou",
+            "feito",
+            "cancelado",
+            "inativo"
+        ]
+    );
+    assert!(
+        agents["agents"][0]["last"]
+            .as_str()
+            .unwrap()
+            .starts_with("Achei duas causas"),
+        "{agents}"
+    );
 
     send(
         &mut s,

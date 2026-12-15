@@ -67,15 +67,18 @@ TypeScript + Vite, e o núcleo Rust como processo filho.
 - Release: tag `v*` gera `.deb` e AppImage (runtime estático) no GitHub Release, e o
   `electron-updater` atualiza a partir dele.
 
-**Portão:** 5 dias úteis de uso diário do app antes da fase 4.
+**Portão:** 5 dias úteis de uso diário do app antes da fase 4. Dispensado pelo operador em 15/12
+(«podemos já puxar o passo 4 em paralelo»): a fase 4 começou junto com o uso do app.
 
-## Fase 4 · Trilho de trabalho no app (5–7 dias)
+## Fase 4 · Trilho de trabalho no app (5–7 dias) · em andamento
 
 O painel da direita: ordens internas executadas direto e canceláveis (agente na pasta certa, card;
 a pesquisa já foi entregue, adiantada); cartões para as ideias do leme; T3 com o nome digitado; as
 rotinas de `diretrizes/` como briefing dos executores; as sessões do Claude Code com os estados rodando, atenção, esperando,
-feito, falhou, cancelado e inativo (pelo `deck sessions --json` no começo, depois pelo scanner trazido
-para o núcleo); resumo da sessão terminada; chips de ligação entre frentes a partir do `links.toml`.
+feito, falhou, cancelado e inativo (pelo `claude agents --json --all`, do próprio CLI); resumo da
+sessão terminada; chips de ligação entre frentes a partir do `links.toml`.
+
+- **Entregue:** as sessões do Claude Code no painel da direita, e o `/agentes` na TUI.
 
 **Modelo e esforço por tarefa.** O leme escolhe o modelo e o esforço de cada trabalhador e de cada
 agente que sobe pelo tipo de tarefa, nunca pelo padrão da conta. Hoje o operador gasta muito mais
@@ -96,6 +99,26 @@ desce de modelo sozinho nem nos workflows.
 - Vale também para os workflows que o leme montar: cada agente com o modelo e o esforço da sua etapa.
 
 **Portão:** 4 semanas de uso diário antes de o leme substituir o deck.
+
+## Fase 4.1 · Tarefas em segundo plano (3–5 dias)
+
+Começa quando o painel da direita da fase 4 entrar, e corre em paralelo com o resto da fase 4. Pedido
+do operador em 15/12: um `/fundo` prendeu o chat por 2 minutos, e o retorno de uma tarefa longa não
+deveria cair no meio da conversa.
+
+- **O chat nunca trava.** A caixa de mensagem envia com um turno rodando: para outra frente, a
+  mensagem vai direto; para a mesma frente, entra na fila dela.
+- **Tudo o que passa de uns 10 s vira uma tarefa no painel da direita**: o aprofundar, o agente na
+  pasta certa, o card. Um tipo de item só, com os estados do painel e o progresso ao vivo
+  («aprofundar · opus · 45 s · read 12»).
+  - O cérebro dispara a tarefa, responde na hora que começou, e o turno fecha.
+- **O retorno não cai na conversa.**
+  - O cartão da tarefa vira «pronto», com um resumo de duas linhas.
+  - No chat entra só uma linha de evento, «… terminou · abrir».
+- **«Abrir» leva à conversa da tarefa**: o resultado inteiro, e as perguntas sobre ele ficam ali, sem
+  poluir a conversa principal.
+- **O cérebro da frente fica sabendo sozinho**: o resultado entra no L3 da próxima mensagem, como os
+  eventos de merge e CI.
 
 ## Fora do plano
 

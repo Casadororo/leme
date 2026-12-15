@@ -3,6 +3,7 @@ import { empty, step, type Decided, type Item, type Proposal, type Turn } from '
 import { connect, type Core, type Link } from './core'
 import { render } from './markdown'
 import type { Choice } from './protocol/Choice'
+import Work from './Work'
 
 export default function App() {
   const [chat, dispatch] = useReducer(step, empty)
@@ -70,6 +71,7 @@ export default function App() {
         </div>
       </div>
       <Composer busy={chat.busy} send={send} stop={stop} />
+      <Work sessions={chat.sessions} />
     </div>
   )
 }
