@@ -2,7 +2,8 @@
 //! que responde sempre o mesmo, para os testes e os prints do app (`.claude/rules/app.md`). Nada sai
 //! da pasta: a configuração, o banco e o `claude` ficam nela, e o vigia do gh não roda.
 //!
-//! O `claude` do demo fala o stream-json do real. Uma mensagem que fala de fio ou de Slack lê o fio e
+//! O `claude` do demo fala o stream-json do real, com a resposta palavra por palavra como o cérebro a
+//! recebe (`--include-partial-messages`). Uma mensagem que fala de fio ou de Slack lê o fio e
 //! propõe uma resposta pelo `leme mcp` de verdade (o turno fica contaminado e o cartão aparece); as
 //! outras respondem sobre a tabela_pedidos. Aprovar o cartão envia pelo enviador de verdade, que
 //! sobe este mesmo `claude` e é liberado pelo portão.
@@ -30,6 +31,7 @@ const ENTITIES: &str = "[[nomes]]\ntipo = \"tabela\"\nnomes = [\"tabela_pedidos\
 /// As respostas prontas. `LEME` é o binário que montou o demo.
 const CLAUDE: &str = r#"#!/bin/sh
 # O claude do demo do leme: respostas prontas, no formato stream-json do real.
+set -f
 out() { printf '%s\n' "$1"; }
 if [ "$1" = agents ]; then
   # `claude agents --json --all`: uma sessão em cada estado do painel.
@@ -74,7 +76,14 @@ step() {
   out '{"type":"assistant","message":{"id":"m'$n$1'","usage":{"cache_creation_input_tokens":12,"cache_read_input_tokens":6400},"content":[{"type":"tool_use","name":"mcp__leme__'$1'","input":{}}]}}'
   sleep 0.2
 }
-say() { out '{"type":"assistant","message":{"id":"m'$n't","usage":{},"content":[{"type":"text","text":"'"$1"'"}]}}'; }
+# A resposta palavra por palavra (`--include-partial-messages`), depois o bloco inteiro.
+say() {
+  for w in $1; do
+    out '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$w"' "}}}'
+    sleep 0.04
+  done
+  out '{"type":"assistant","message":{"id":"m'$n't","usage":{},"content":[{"type":"text","text":"'"$1"'"}]}}'
+}
 end() { out '{"type":"result","is_error":false,"total_cost_usd":'$1',"usage":{"output_tokens":90}}'; }
 mcp() { out '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"'$1'","arguments":'"$2"'}}' | "$LEME" mcp > /dev/null; }
 while read -r line; do

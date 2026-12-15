@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } from 'react'
 import { empty, step, type Decided, type Item, type Proposal, type Turn } from './chat'
 import { connect, type Core, type Link } from './core'
 import type { Choice } from './protocol/Choice'
@@ -23,6 +23,9 @@ export default function App() {
   }
   const decide = (id: number, choice: Choice, text?: string) => core.current?.send({ t: 'decide', id, choice, text })
   const stop = () => core.current?.send({ t: 'stop' })
+  // Enquanto o cérebro escreve, a tela muda dezenas de vezes por segundo: a lista só se refaz quando
+  // ela muda.
+  const rows = useMemo(() => chat.items.map((it, i) => <Row key={i} it={it} decide={decide} />), [chat.items])
   // Pelo tamanho, e não pela mensagem: um cartão ou os passos abertos crescem depois de chegar.
   useEffect(() => {
     const el = talk.current
@@ -54,13 +57,17 @@ export default function App() {
         }}
       >
         <div className="column">
-          {chat.items.map((it, i) => (
-            <Row key={i} it={it} decide={decide} />
-          ))}
-          {chat.busy && (
-            <p className="live" data-testid="live">
-              {chat.live ?? 'pensando'}…
+          {rows}
+          {chat.partial ? (
+            <p className="text partial" data-testid="partial">
+              {chat.partial}
             </p>
+          ) : (
+            chat.busy && (
+              <p className="live" data-testid="live">
+                {chat.live ?? 'pensando'}…
+              </p>
+            )
           )}
         </div>
       </div>
@@ -126,7 +133,7 @@ function Card({ p, decided, decide }: { p: Proposal; decided: Decided | null; de
       {draft === null ? (
         <blockquote>{p.text}</blockquote>
       ) : (
-        <textarea aria-label="texto da proposta" value={draft} rows={Math.min(10, draft.split('\n').length + 1)} onChange={(e) => setDraft(e.target.value)} />
+        <textarea aria-label="texto da proposta" value={draft} rows={2} onChange={(e) => setDraft(e.target.value)} />
       )}
       {p.rationale && <p className="why">por quê: {p.rationale}</p>}
       {p.contaminated && <p className="warn">⚠ turno contaminado: entrou texto de terceiros neste turno</p>}
@@ -180,7 +187,7 @@ function Composer({ busy, send, stop }: { busy: boolean; send: (t: string) => vo
         aria-label="mensagem"
         placeholder="Mensagem para o leme · Enter envia · Shift+Enter quebra a linha"
         value={text}
-        rows={Math.min(8, text.split('\n').length)}
+        rows={1}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={key}
         autoFocus

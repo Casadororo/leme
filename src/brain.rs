@@ -44,10 +44,19 @@ pub fn deny_secrets() -> Value {
     json!({"permissions": {"deny": deny}})
 }
 
+/// Parado esperando (um trabalhador lendo código por minutos), o turno avisa a cada segundo, para a
+/// tela mostrar o tempo e o andamento.
+const TICK: Duration = Duration::from_secs(1);
+
 /// O que um turno mostra enquanto acontece.
 pub enum Event<'a> {
+    /// Um bloco de texto inteiro: substitui os pedaços (`Delta`) dele.
     Text(&'a str),
+    /// Um pedaço do texto enquanto o cérebro escreve (`--include-partial-messages`).
+    Delta(&'a str),
     Tool(&'a str),
+    /// Um segundo sem nada do cérebro.
+    Tick,
 }
 
 #[derive(Default, Debug)]
@@ -176,6 +185,7 @@ impl Brain {
             "mcp__leme",
             "--permission-prompts",
             "none",
+            "--include-partial-messages",
         ])
         .arg("--settings")
         .arg(deny_secrets().to_string());
@@ -191,7 +201,9 @@ impl Brain {
             } else {
                 ["--session-id", session]
             })
-            .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
+            .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
+            // O `leme mcp` que o cérebro sobe herda o ambiente e acha o turno deste núcleo.
+            .env("LEME_TURNO", crate::actions::turn_path(cfg));
         let (child, stdin, rx) = start(cmd)?;
         Ok(Brain {
             ws: ws.into(),
@@ -215,7 +227,8 @@ impl Brain {
 
     /// Manda a mensagem e acompanha o turno até o `result`. `stop` (o Ctrl+C, o `/parar`) pede aos
     /// trabalhadores vivos que parem e manda ao cérebro o interrupt documentado, uma vez, sem matar
-    /// o processo.
+    /// o processo. O texto chega aos pedaços (`Delta`) e depois inteiro (`Text`); interrompido no meio
+    /// de um bloco, o que já tinha chegado dele vale como o texto inteiro.
     pub fn turn(
         &mut self,
         text: &str,
@@ -226,6 +239,9 @@ impl Brain {
         self.write(&json!({"type": "user", "message": {"role": "user", "content": text}}))?;
         let mut out = TurnOut::default();
         let mut last_id = String::new();
+        // Os pedaços do bloco de texto que ainda não chegou inteiro.
+        let mut partial = String::new();
+        let mut tick = Instant::now();
         loop {
             if stop.swap(false, Ordering::SeqCst) && !out.interrupted {
                 crate::worker::stop_all(&self.run);
@@ -236,13 +252,32 @@ impl Brain {
             }
             let v = match self.events.recv_timeout(Duration::from_millis(100)) {
                 Ok(v) => v,
-                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Timeout) => {
+                    if tick.elapsed() >= TICK {
+                        tick = Instant::now();
+                        show(Event::Tick);
+                    }
+                    continue;
+                }
                 Err(RecvTimeoutError::Disconnected) => {
                     out.error = Some("o cérebro saiu no meio do turno".into());
                     break;
                 }
             };
+            tick = Instant::now();
             match v["type"].as_str() {
+                // Só o texto: os pedaços da entrada de uma ferramenta (`input_json_delta`) não são
+                // resposta.
+                Some("stream_event") => {
+                    let e = &v["event"];
+                    if e["type"] == "content_block_delta"
+                        && e["delta"]["type"] == "text_delta"
+                        && let Some(t) = e["delta"]["text"].as_str()
+                    {
+                        partial.push_str(t);
+                        show(Event::Delta(t));
+                    }
+                }
                 Some("assistant") => {
                     let m = &v["message"];
                     let id = m["id"].as_str().unwrap_or_default();
@@ -255,6 +290,7 @@ impl Brain {
                     for b in m["content"].as_array().into_iter().flatten() {
                         match b["type"].as_str() {
                             Some("text") => {
+                                partial.clear();
                                 let t = b["text"].as_str().unwrap_or_default();
                                 if !out.text.is_empty() {
                                     out.text.push_str("\n\n");
@@ -282,6 +318,13 @@ impl Brain {
                 }
                 _ => {}
             }
+        }
+        if !partial.is_empty() {
+            if !out.text.is_empty() {
+                out.text.push_str("\n\n");
+            }
+            out.text.push_str(&partial);
+            show(Event::Text(&partial));
         }
         out.secs = t0.elapsed().as_secs_f64();
         self.turns += 1;
@@ -411,6 +454,8 @@ case "$*" in *".settings.json"*)
   prev=""; for a in "$@"; do [ "$prev" = "--settings" ] && settings="$a"; prev="$a"; done
   rule=$(grep -o "portao '[^']*'" "$settings" | cut -d"'" -f2)
   echo 1 > "${rule%.json}.usado"
+  # O andamento que o trabalhador grava para a conversa, como ele está ao subir.
+  cat turno-*.andamento.json > andamento-visto.txt 2>/dev/null
   case "$line" in *TETO*|*DEVAGAR*)
     echo '{"type":"assistant","message":{"id":"w","content":[{"type":"tool_use","name":"Grep"},{"type":"text","text":"achei metade"}]}}'
     case "$line" in *TETO*) echo '{"type":"result","subtype":"error_max_budget_usd","is_error":true,"total_cost_usd":1.02}'; exit 0;; esac
@@ -429,6 +474,31 @@ n=0
 while read -r line; do
   case "$line" in *control_request*) echo '{"type":"result","is_error":true,"total_cost_usd":0,"usage":{}}'; continue;; esac
   n=$((n+1))
+  delta() { echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$1"'"}}}'; }
+  case "$line" in
+    *parcial*)
+      # Texto aos pedaços antes e depois de uma ferramenta, com os pedaços da entrada dela no meio.
+      delta "Antes "; delta "da busca."
+      echo '{"type":"assistant","message":{"id":"p'$n'","usage":{"cache_creation_input_tokens":10,"cache_read_input_tokens":6000},"content":[{"type":"text","text":"Antes da busca."}]}}'
+      echo '{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"texto"}}}'
+      echo '{"type":"assistant","message":{"id":"p'$n'","usage":{},"content":[{"type":"tool_use","name":"mcp__leme__recall","input":{}}]}}'
+      delta "Depois."
+      echo '{"type":"assistant","message":{"id":"p'$n'b","usage":{},"content":[{"type":"text","text":"Depois."}]}}'
+      echo '{"type":"result","is_error":false,"total_cost_usd":0.01,"usage":{"output_tokens":5}}'
+      continue;;
+    *interrompe*)
+      # Para no meio do bloco; o resto vem com o interrupt (o `result` de erro, lá em cima).
+      delta "Meia "; delta "resposta"
+      continue;;
+    *trabalha*)
+      # Um trabalhador demorado: o andamento que o `leme mcp` gravaria no turno deste núcleo.
+      echo '{"type":"assistant","message":{"id":"t'$n'","usage":{"cache_creation_input_tokens":10,"cache_read_input_tokens":6000},"content":[{"type":"tool_use","name":"mcp__leme__aprofundar","input":{}}]}}'
+      echo '{"model":"opus","since":'$(date +%s%3N)',"tools":["Read","Read","Grep"]}' > "${LEME_TURNO%.json}.andamento.json"
+      sleep 1.6
+      echo '{"type":"assistant","message":{"id":"t'$n'b","usage":{},"content":[{"type":"text","text":"achei"}]}}'
+      echo '{"type":"result","is_error":false,"total_cost_usd":0.01,"usage":{"output_tokens":5}}'
+      continue;;
+  esac
   echo '{"type":"assistant","message":{"id":"m'$n'","usage":{"cache_creation_input_tokens":10,"cache_read_input_tokens":6000},"content":[{"type":"tool_use","name":"mcp__leme__recall","input":{}}]}}'
   echo '{"type":"assistant","message":{"id":"m'$n'b","usage":{},"content":[{"type":"text","text":"resposta '$n'"}]}}'
   echo '{"type":"result","is_error":false,"total_cost_usd":0.01,"usage":{"output_tokens":5}}'
@@ -442,6 +512,61 @@ done
         });
     }
 
+    fn event(e: Event) -> String {
+        match e {
+            Event::Text(t) => t.to_string(),
+            Event::Delta(t) => format!("~{t}"),
+            Event::Tool(t) => format!("[{t}]"),
+            Event::Tick => "tique".into(),
+        }
+    }
+
+    /// Palavra a palavra: os pedaços de texto chegam antes do bloco inteiro, antes e depois de uma
+    /// ferramenta, e os da entrada da ferramenta não aparecem. Interrompido no meio de um bloco, o que
+    /// já tinha chegado dele vira o texto do turno.
+    #[test]
+    fn text_arrives_in_pieces_and_an_interrupt_keeps_them() {
+        let cfg = config("parciais");
+        use_fake_claude();
+        let c = crate::db::open(&cfg.db_path()).unwrap();
+        let mut pool = Pool::default();
+        let (i, _) = pool.get(&cfg, &c, "geral", "sonnet").unwrap();
+        let stop = AtomicBool::new(false);
+        let mut seen = Vec::new();
+        let out = pool.brains[i]
+            .turn("escreve parcial", &stop, |e| seen.push(event(e)))
+            .unwrap();
+        assert_eq!(
+            seen,
+            [
+                "~Antes ",
+                "~da busca.",
+                "Antes da busca.",
+                "[mcp__leme__recall]",
+                "~Depois.",
+                "Depois."
+            ]
+        );
+        assert_eq!(out.text, "Antes da busca.\n\nDepois.");
+
+        let mut seen = Vec::new();
+        let out = pool.brains[i]
+            .turn("interrompe no meio", &stop, |e| {
+                if matches!(e, Event::Delta(_)) {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                seen.push(event(e));
+            })
+            .unwrap();
+        assert!(out.interrupted && out.error.is_none(), "{out:?}");
+        assert_eq!(out.text, "Meia resposta");
+        assert_eq!(seen, ["~Meia ", "~resposta", "Meia resposta"]);
+        let args = std::fs::read_to_string(cfg.data_dir.join("run/args.txt")).unwrap();
+        assert!(args.contains("--include-partial-messages"), "{args}");
+        pool.shutdown();
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     #[test]
     fn pool_spawns_resumes_and_retires() {
         let cfg = config("brain");
@@ -453,12 +578,7 @@ done
         let stop = AtomicBool::new(false);
         let mut seen = Vec::new();
         let out = pool.brains[i]
-            .turn("oi", &stop, |e| {
-                seen.push(match e {
-                    Event::Text(t) => t.to_string(),
-                    Event::Tool(t) => format!("[{t}]"),
-                })
-            })
+            .turn("oi", &stop, |e| seen.push(event(e)))
             .unwrap();
         assert_eq!(out.text, "resposta 1");
         assert_eq!(seen, ["[mcp__leme__recall]", "resposta 1"]);

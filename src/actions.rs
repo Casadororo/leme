@@ -11,7 +11,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
-/// Um turno aberto há mais que isso é de uma REPL que caiu: não vale como pedido.
+/// Um turno aberto há mais que isso é de um núcleo que caiu: não vale como pedido.
 const TURN_MAX_MS: i64 = 15 * 60_000;
 
 /// T0 (descobrir: memória, ler Slack) roda direto e não vira proposta.
@@ -51,14 +51,36 @@ pub fn asked(message: &str, quote: &str) -> bool {
     quote.chars().count() >= 8 && norm(message).contains(&quote)
 }
 
-fn turn_path(cfg: &Config) -> PathBuf {
-    cfg.data_dir.join("run").join("turno.json")
+/// O arquivo do turno aberto, um por núcleo: o app e a TUI abertos juntos sobem dois núcleos, e um
+/// não abre, contamina nem fecha o turno do outro. O núcleo põe o caminho em `LEME_TURNO` no ambiente
+/// do cérebro, e o `leme mcp` que o cérebro sobe o herda (o Claude Code passa o ambiente aos
+/// servidores MCP). Um `leme mcp` de fora (o de uma sessão do Claude Code) não acha turno nenhum.
+pub fn turn_path(cfg: &Config) -> PathBuf {
+    std::env::var_os("LEME_TURNO").map_or_else(
+        || {
+            cfg.data_dir
+                .join("run")
+                .join(format!("turno-{}.json", std::process::id()))
+        },
+        PathBuf::from,
+    )
 }
 
-/// A REPL abre o turno antes de mandar a mensagem do operador ao cérebro; a mensagem fica no turno
+/// O andamento do trabalhador que está rodando no turno (`worker::run` o grava, a conversa o mostra
+/// na linha dos passos): o modelo, desde quando e as ferramentas que ele já pediu.
+pub fn progress_path(cfg: &Config) -> PathBuf {
+    turn_path(cfg).with_extension("andamento.json")
+}
+
+pub fn progress(cfg: &Config) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(progress_path(cfg)).ok()?).ok()
+}
+
+/// O núcleo abre o turno antes de mandar a mensagem do operador ao cérebro; a mensagem fica no turno
 /// para o núcleo conferir se uma ação foi pedida por ela (`asked`).
 pub fn open_turn(cfg: &Config, ws: &str, message: &str) -> Res<()> {
     std::fs::create_dir_all(cfg.data_dir.join("run"))?;
+    let _ = std::fs::remove_file(progress_path(cfg));
     let t = json!({"ws": ws, "at": time::now_ms(), "contaminado": false, "pedido": message});
     std::fs::write(turn_path(cfg), t.to_string())?;
     Ok(())
@@ -80,6 +102,7 @@ pub fn require_turn(cfg: &Config) -> Res<Value> {
 pub fn close_turn(cfg: &Config) -> Option<Value> {
     let t = turn(cfg);
     let _ = std::fs::remove_file(turn_path(cfg));
+    let _ = std::fs::remove_file(progress_path(cfg));
     t
 }
 

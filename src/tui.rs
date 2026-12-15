@@ -63,6 +63,8 @@ pub struct App {
     pub lines: Vec<(Kind, String)>,
     /// Os passos de ferramenta do turno em andamento.
     pub live: Option<String>,
+    /// O texto que o cérebro está escrevendo, até o bloco chegar inteiro (`Out::Text`).
+    pub partial: String,
     pub front: String,
     pub busy: bool,
     /// `None` segue o fim da conversa; `Some(n)`, rolada, a primeira linha de tela mostrada.
@@ -83,6 +85,7 @@ impl App {
             field: Field::default(),
             lines: Vec::new(),
             live: None,
+            partial: String::new(),
             front: "geral".into(),
             busy: false,
             top: None,
@@ -172,13 +175,20 @@ impl App {
                 self.busy = busy;
                 if !busy {
                     self.live = None;
+                    self.partial.clear();
                 }
+                return;
+            }
+            Out::Partial { text } => {
+                self.partial.push_str(&text);
+                self.live = None;
                 return;
             }
             // O painel é do app; na TUI, o `/agentes`.
             Out::Quit | Out::Task { .. } | Out::TaskGone { .. } => return,
             Out::Clear => {
                 self.lines.clear();
+                self.partial.clear();
                 self.live = None;
                 self.top = None;
                 return;
@@ -188,7 +198,10 @@ impl App {
                 vec![(Kind::Mine, text)]
             }
             Out::Route { line, .. } | Out::Event { line, .. } => vec![(Kind::Dim, line)],
-            Out::Text { text } => vec![(Kind::Text, text)],
+            Out::Text { text } => {
+                self.partial.clear();
+                vec![(Kind::Text, text)]
+            }
             Out::Done {
                 line,
                 interrupted,
@@ -196,6 +209,7 @@ impl App {
                 error,
                 ..
             } => {
+                self.partial.clear();
                 let mut v = vec![(Kind::Dim, line)];
                 if interrupted {
                     v.push((Kind::Dim, "(interrompido)".into()));
@@ -369,7 +383,14 @@ impl App {
                 }
             }
         }
-        if let Some(live) = &self.live {
+        // O texto sendo escrito toma o lugar dos passos, que voltam com a próxima ferramenta.
+        if !self.partial.is_empty() {
+            for line in self.partial.split('\n') {
+                for (from, to) in wrap(line, width) {
+                    rows.push(Line::raw(line[from..to].to_string()));
+                }
+            }
+        } else if let Some(live) = &self.live {
             for (from, to) in wrap(live, width) {
                 rows.push(Line::styled(
                     live[from..to].to_string(),
@@ -1016,6 +1037,50 @@ mod tests {
         assert!(!has(&reopened, "tabela_pedidos"), "{reopened:#?}");
         assert!(has(&reopened, "leme · "), "só a abertura: {reopened:#?}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Palavra a palavra: a resposta cresce no fim da conversa, no lugar dos passos, e o bloco
+    /// inteiro a substitui sem repetir; o fim do turno leva o que tiver sobrado.
+    #[test]
+    fn the_reply_grows_while_written_and_the_whole_block_replaces_it() {
+        let mut app = App::new(vec![]);
+        app.out(Out::Mine {
+            text: "e a fila?".into(),
+        });
+        app.out(Out::Busy { busy: true });
+        app.out(Out::Steps {
+            tools: vec!["recall".into()],
+            line: "recall 1".into(),
+        });
+        for piece in ["A fila ", "voltou a "] {
+            app.out(Out::Partial { text: piece.into() });
+        }
+        let rows = text(&screen(&mut app, 40, 8));
+        assert!(rows.iter().any(|r| r == "A fila voltou a"), "{rows:#?}");
+        assert!(
+            !rows.iter().any(|r| r.contains("recall 1")),
+            "o texto toma o lugar dos passos: {rows:#?}"
+        );
+        app.out(Out::Partial {
+            text: "andar.".into(),
+        });
+        app.out(Out::Text {
+            text: "A fila voltou a andar.".into(),
+        });
+        let rows = text(&screen(&mut app, 40, 8));
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r.contains("A fila voltou a andar."))
+                .count(),
+            1,
+            "{rows:#?}"
+        );
+        app.out(Out::Partial {
+            text: "sobrou".into(),
+        });
+        app.out(Out::Busy { busy: false });
+        assert!(app.partial.is_empty());
+        assert!(!text(&screen(&mut app, 40, 8)).iter().any(|r| r == "sobrou"));
     }
 
     fn color(c: Color, default: &str) -> String {
