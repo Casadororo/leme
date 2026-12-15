@@ -1,6 +1,6 @@
 //! O motor da conversa, sem tela: a rota antes da resposta, os passos de ferramenta dobrados numa
 //! linha, os cartões de proposta, as linhas de evento e os comandos sem token (`/frente`, `/mover`,
-//! `/por-que`, `/custo`, `/hoje`). Roda numa thread (`core`): recebe `In` e manda `Out`, que a REPL
+//! `/por-que`, `/custo`, `/hoje`) e o `/fundo`, que manda a pergunta com a ordem de aprofundar. Roda numa thread (`core`): recebe `In` e manda `Out`, que a REPL
 //! desenha no terminal e o `leme serve` manda ao app. Os dois tipos vão para o app pelo ts-rs.
 
 use crate::brain::{self, Event, Pool, TurnOut};
@@ -8,7 +8,7 @@ use crate::config::Config;
 use crate::db::Log;
 use crate::fronts::{self, slug};
 use crate::router::{self, Route, Why};
-use crate::{Res, actions, check, context, db, ingest, redact, slack, time, watch};
+use crate::{Res, actions, check, context, db, ingest, redact, research, slack, time, watch};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -17,7 +17,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 /// Ctrl+C, `/parar` ou o botão de parar com um turno rodando: o cérebro recebe o interrupt
-/// documentado. Quem liga é a tela, sem passar pela fila do motor (que está presa no turno).
+/// documentado, e o trabalhador que estiver rodando (o `aprofundar`), o pedido de parar. Quem liga é
+/// a tela, sem passar pela fila do motor (que está presa no turno).
 pub static STOP: AtomicBool = AtomicBool::new(false);
 /// Do 3º turno em diante, o começo do turno só escreve a última resposta e a mensagem nova (fase 0:
 /// ~20 tokens além delas). Bem mais que isso é o prefixo inteiro de novo.
@@ -26,13 +27,18 @@ const WATCH_EVERY: Duration = Duration::from_secs(5 * 60);
 /// Parado, o motor olha o banco por eventos novos (os vigias gravam de outra thread).
 const EVENTS_EVERY: Duration = Duration::from_secs(1);
 
+/// O que o `/fundo` acrescenta à mensagem: a ordem de aprofundar, que vem do operador.
+const FUNDO: &str = "[leme · /fundo: o operador pediu para aprofundar. Chame mcp__leme__aprofundar \
+                     com a pergunta e o contexto antes de responder.]";
+
 const HELP: &str =
     "/frente [nome]   lista as frentes, ou passa a falar com uma (cria o cartão se não existe)
 /mover <frente>  reenvia a última mensagem para outra frente
+/fundo <pergunta> manda a pergunta ao trabalhador de pesquisa, com o modelo forte
 /por-que         o que entrou no último prompt
 /custo           quanto custou hoje e nesta conversa
 /hoje            o que aconteceu hoje, por frente
-/parar           interrompe o turno (como Ctrl+C)
+/parar           interrompe o turno e o trabalhador que estiver rodando (como Ctrl+C)
 /sair            sai (como Ctrl+D com a linha vazia)
 teclas: Shift+Enter, Alt+Enter ou \\ e Enter quebram a linha · ↑↓ histórico · Ctrl+R busca
         PgUp/PgDn rolam · Ctrl+C interrompe; parado, pede para sair · Esc cancela";
@@ -78,12 +84,14 @@ pub enum Out {
     Text {
         text: String,
     },
-    /// O fim do turno: os passos dobrados, com o tempo e o custo.
+    /// O fim do turno: os passos dobrados, com o tempo e o custo do turno inteiro (o cérebro e os
+    /// trabalhadores); `deep`, o passo de cada trabalhador de pesquisa, já contado na linha.
     Done {
         tools: Vec<String>,
         line: String,
         secs: f64,
         cost: f64,
+        deep: Vec<Deep>,
         interrupted: bool,
         contaminated: bool,
         error: Option<String>,
@@ -136,6 +144,33 @@ pub enum Out {
     Quit,
 }
 
+/// O passo do trabalhador de pesquisa (`aprofundar`) num turno: o modelo, o tempo e o custo dele, se
+/// passou do teto, se foi parado e se leu a web.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = PROTOCOL))]
+pub struct Deep {
+    pub model: String,
+    pub secs: f64,
+    pub cost: f64,
+    pub capped: bool,
+    pub stopped: bool,
+    pub web: bool,
+}
+
+impl Deep {
+    /// Do registro `fundo` (`research::ask`).
+    fn of(step: &Value) -> Deep {
+        Deep {
+            model: step["model"].as_str().unwrap_or("?").into(),
+            secs: step["secs"].as_f64().unwrap_or(0.0),
+            cost: step["cost"].as_f64().unwrap_or(0.0),
+            capped: step["capped"] == true,
+            stopped: step["stopped"] == true,
+            web: step["web"] == true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = PROTOCOL))]
 #[serde(rename_all = "lowercase")]
@@ -179,6 +214,8 @@ pub struct Chat<'a> {
     /// Propostas esperando a decisão; a próxima linha decide a primeira.
     pending: Vec<i64>,
     editing: Option<i64>,
+    /// A próxima mensagem vai com a ordem de aprofundar (`/fundo`).
+    deep: bool,
 }
 
 /// O motor numa thread: cada entrada vira um `input`, uma por vez; parado, mostra os eventos novos e
@@ -259,6 +296,7 @@ impl<'a> Chat<'a> {
             spent: 0.0,
             pending: Vec::new(),
             editing: None,
+            deep: false,
         }
     }
 
@@ -375,6 +413,15 @@ impl<'a> Chat<'a> {
                     self.note(Level::Text, l);
                 }
             }
+            "/fundo" if arg.is_empty() => {
+                self.note(Level::Text, "diga a pergunta: /fundo <pergunta>")
+            }
+            "/fundo" => {
+                self.deep = true;
+                let sent = self.send(arg, None);
+                self.deep = false;
+                sent?;
+            }
             "/custo" => {
                 for l in cost_lines(&turns_today(self.cfg, now)?, self.spent) {
                     self.note(Level::Text, l);
@@ -398,6 +445,7 @@ impl<'a> Chat<'a> {
     /// grava a rodada. O marcador `[rota: x]` do cérebro reenvia uma vez.
     fn send(&mut self, text: &str, forced: Option<Route>) -> Res<()> {
         let cfg = self.cfg;
+        let deep = std::mem::take(&mut self.deep);
         let fronts = fronts::sync(&self.c, cfg)?;
         let now = time::now_ms();
         let moved = forced.is_some();
@@ -438,6 +486,10 @@ impl<'a> Chat<'a> {
         }
         prompt += &body;
         prompt += "\n\n";
+        if deep {
+            prompt += FUNDO;
+            prompt += "\n\n";
+        }
         prompt += &context::l3(&self.c, cfg, &body, (!fresh).then_some(b.last_turn), now)?;
 
         let before = actions::last_id(&self.c)?;
@@ -451,23 +503,34 @@ impl<'a> Chat<'a> {
                     seen.push(short(name));
                     Out::Steps {
                         tools: seen.clone(),
-                        line: fold(&seen, None),
+                        line: fold(&seen, &[], None),
                     }
                 }
                 Event::Text(t) => Out::Text { text: t.into() },
             });
         });
-        let contaminated = actions::close_turn(cfg).is_some_and(|t| t["contaminado"] == true);
+        let turn = actions::close_turn(cfg).unwrap_or_default();
+        let contaminated = turn["contaminado"] == true;
+        // Os passos dos trabalhadores (o `aprofundar`): entram na linha e no custo do turno.
+        let steps = turn["passos"].as_array().cloned().unwrap_or_default();
         let out = out?;
+        let cost = out.cost + steps.iter().filter_map(|s| s["cost"].as_f64()).sum::<f64>();
         let _ = tx.send(Out::Done {
             tools: out.tools.iter().map(|t| short(t)).collect(),
-            line: fold(&out.tools, Some((out.secs, out.cost))),
+            line: fold(&out.tools, &steps, Some((out.secs, cost))),
             secs: out.secs,
-            cost: out.cost,
+            cost,
+            deep: steps.iter().map(Deep::of).collect(),
             interrupted: out.interrupted,
             contaminated,
             error: out.error.clone(),
         });
+        if deep && !out.tools.iter().any(|t| short(t) == "aprofundar") {
+            let _ = tx.send(Out::Note {
+                level: Level::Warn,
+                text: "⚠ /fundo: o cérebro não chamou o aprofundar".into(),
+            });
+        }
         let wrote = out.first["cache_creation_input_tokens"]
             .as_i64()
             .unwrap_or(0);
@@ -481,7 +544,7 @@ impl<'a> Chat<'a> {
         }
         brain::save(&self.c, b)?;
         let (session, turn) = (b.session.clone(), b.turns);
-        self.spent += out.cost;
+        self.spent += cost;
         self.last_prompt = prompt;
         self.last = Some(body.clone());
 
@@ -682,11 +745,17 @@ fn short(tool: &str) -> String {
     tool.rsplit("__").next().unwrap_or(tool).to_lowercase()
 }
 
-/// Os passos de ferramenta de um turno numa linha: `entity 1 · recall 2 · 8,4 s · US$ 0,031`.
-pub fn fold(tools: &[String], done: Option<(f64, f64)>) -> String {
+/// Os passos de ferramenta de um turno numa linha: `entity 1 · recall 2 · 8,4 s · US$ 0,031`. O
+/// passo de um trabalhador (`steps`) toma o lugar da chamada que o pediu, com o modelo, o tempo e o
+/// custo dele, e o custo do fim é o do turno inteiro:
+/// `recall 1 · aprofundei (opus · 48 s · US$ 0,41) · 55,1 s · US$ 0,444`.
+pub fn fold(tools: &[String], steps: &[Value], done: Option<(f64, f64)>) -> String {
     let mut counts: Vec<(String, usize)> = Vec::new();
     for t in tools {
         let name = short(t);
+        if name == "aprofundar" && !steps.is_empty() {
+            continue;
+        }
         match counts.iter_mut().find(|(n, _)| *n == name) {
             Some((_, k)) => *k += 1,
             None => counts.push((name, 1)),
@@ -696,6 +765,7 @@ pub fn fold(tools: &[String], done: Option<(f64, f64)>) -> String {
         .into_iter()
         .map(|(n, k)| format!("{n} {k}"))
         .collect();
+    parts.extend(steps.iter().map(research::label));
     if let Some((secs, cost)) = done {
         parts.push(format!("{} s", comma(secs, 1)));
         parts.push(format!("US$ {}", comma(cost, 3)));
@@ -703,7 +773,8 @@ pub fn fold(tools: &[String], done: Option<(f64, f64)>) -> String {
     parts.join(" · ")
 }
 
-/// Os registros `turn` de hoje, do log do mês (e do anterior, se o dia começou nele).
+/// Os registros `turn` e os passos de trabalhador (`fundo`) de hoje, do log do mês (e do anterior,
+/// se o dia começou nele).
 fn turns_today(cfg: &Config, now: i64) -> Res<Vec<Value>> {
     let start = time::day_start(now, cfg.tz_hours);
     let mut months = vec![
@@ -717,7 +788,10 @@ fn turns_today(cfg: &Config, now: i64) -> Res<Vec<Value>> {
         else {
             continue;
         };
-        for line in s.lines().filter(|l| l.contains("\"t\":\"turn\"")) {
+        for line in s
+            .lines()
+            .filter(|l| l.contains("\"t\":\"turn\"") || l.contains("\"t\":\"fundo\""))
+        {
             if let Ok(v) = serde_json::from_str::<Value>(line)
                 && v["at"].as_i64().is_some_and(|at| at >= start)
             {
@@ -728,15 +802,22 @@ fn turns_today(cfg: &Config, now: i64) -> Res<Vec<Value>> {
     Ok(out)
 }
 
-pub fn cost_lines(turns: &[Value], spent: f64) -> Vec<String> {
-    let total: f64 = turns.iter().filter_map(|t| t["cost"].as_f64()).sum();
+/// O custo de hoje: os turnos e, dentro deles, o que o trabalhador de pesquisa gastou à parte.
+pub fn cost_lines(records: &[Value], spent: f64) -> Vec<String> {
+    let total: f64 = records.iter().filter_map(|t| t["cost"].as_f64()).sum();
+    let (mut deep, mut deep_n, mut turns) = (0.0, 0, 0);
     let mut by: Vec<(String, f64, usize)> = Vec::new();
-    for t in turns {
+    for t in records {
         let ws = t["ws"].as_str().unwrap_or("?").to_string();
         let cost = t["cost"].as_f64().unwrap_or(0.0);
+        let turn = usize::from(t["t"] != "fundo");
+        turns += turn;
+        if turn == 0 {
+            (deep, deep_n) = (deep + cost, deep_n + 1);
+        }
         match by.iter_mut().find(|(w, _, _)| *w == ws) {
-            Some((_, c, n)) => (*c, *n) = (*c + cost, *n + 1),
-            None => by.push((ws, cost, 1)),
+            Some((_, c, n)) => (*c, *n) = (*c + cost, *n + turn),
+            None => by.push((ws, cost, turn)),
         }
     }
     by.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -745,13 +826,20 @@ pub fn cost_lines(turns: &[Value], spent: f64) -> Vec<String> {
         format!(
             "hoje: US$ {} em {}",
             comma(total, 3),
-            plural(turns.len(), "turno")
+            plural(turns, "turno")
         ),
     ];
     out.extend(
         by.into_iter()
             .map(|(ws, c, n)| format!("  {ws}: US$ {} · {}", comma(c, 3), plural(n, "turno"))),
     );
+    if deep_n > 0 {
+        out.push(format!(
+            "  dos quais aprofundar: US$ {} · {}",
+            comma(deep, 3),
+            plural(deep_n, "chamada")
+        ));
+    }
     out
 }
 
@@ -825,21 +913,35 @@ pub mod tests {
         ]
         .map(String::from);
         assert_eq!(
-            fold(&tools, Some((8.44, 0.0312))),
+            fold(&tools, &[], Some((8.44, 0.0312))),
             "entity 1 · recall 2 · 8,4 s · US$ 0,031"
         );
+        let deep = [
+            "mcp__leme__recall".to_string(),
+            "mcp__leme__aprofundar".into(),
+        ];
+        let step =
+            json!({"t": "fundo", "model": "opus", "secs": 47.6, "cost": 0.4123, "capped": true});
+        assert_eq!(
+            fold(&deep, std::slice::from_ref(&step), Some((55.1, 0.444))),
+            "recall 1 · aprofundei (opus · 48 s · US$ 0,41 · parou no teto) · 55,1 s · US$ 0,444"
+        );
+        let d = Deep::of(&step);
+        assert!(d.model == "opus" && d.capped && !d.stopped && (d.cost - 0.4123).abs() < 1e-9);
         let turns = [
             json!({"ws": "pedidos", "cost": 0.03}),
             json!({"ws": "geral", "cost": 0.01}),
             json!({"ws": "pedidos", "cost": 0.02}),
+            json!({"t": "fundo", "ws": "pedidos", "cost": 0.4}),
         ];
         assert_eq!(
-            cost_lines(&turns, 0.05),
+            cost_lines(&turns, 0.45),
             [
-                "nesta conversa: US$ 0,050",
-                "hoje: US$ 0,060 em 3 turnos",
-                "  pedidos: US$ 0,050 · 2 turnos",
-                "  geral: US$ 0,010 · 1 turno"
+                "nesta conversa: US$ 0,450",
+                "hoje: US$ 0,460 em 3 turnos",
+                "  pedidos: US$ 0,450 · 2 turnos",
+                "  geral: US$ 0,010 · 1 turno",
+                "  dos quais aprofundar: US$ 0,400 · 1 chamada"
             ]
         );
     }
@@ -920,6 +1022,23 @@ pub mod tests {
         assert!(
             today_lines(&r.c, &cfg, time::now_ms()).unwrap()[1].starts_with("  pedidos · 2 turnos")
         );
+        // `/fundo` manda a pergunta com a ordem de aprofundar, só nessa mensagem; o falso não
+        // aprofunda, e a conversa avisa.
+        let _ = rx.try_iter().count();
+        r.handle("/fundo por que a tabela_pedidos duplica?")
+            .unwrap();
+        assert!(
+            r.last_prompt.starts_with(&format!(
+                "por que a tabela_pedidos duplica?\n\n{FUNDO}\n\n[leme · agora "
+            )),
+            "{}",
+            r.last_prompt
+        );
+        assert!(rx.try_iter().any(
+            |o| matches!(&o, Out::Note { text, .. } if text.contains("não chamou o aprofundar"))
+        ));
+        r.handle("e agora?").unwrap();
+        assert!(!r.last_prompt.contains(FUNDO), "{}", r.last_prompt);
         // Um evento gravado por outro (o vigia) vira uma linha, uma vez.
         let mut seen = 0;
         r.c.execute(

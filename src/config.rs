@@ -23,6 +23,26 @@ pub struct Config {
     /// Modelo e esforço padrão dos cérebros (`modelo`, `esforco`); o cartão troca o modelo.
     pub model: String,
     pub effort: String,
+    /// O trabalhador de pesquisa (`aprofundar`).
+    pub deep: Deep,
+}
+
+/// O modelo, o esforço e o teto de custo por chamada do trabalhador de pesquisa (`modelo_fundo`,
+/// `esforco_fundo`, `teto_fundo_usd`).
+pub struct Deep {
+    pub model: String,
+    pub effort: String,
+    pub cap_usd: f64,
+}
+
+impl Default for Deep {
+    fn default() -> Deep {
+        Deep {
+            model: "opus".into(),
+            effort: "high".into(),
+            cap_usd: 1.0,
+        }
+    }
 }
 
 pub fn expand(p: &str, home: &Path) -> PathBuf {
@@ -80,6 +100,14 @@ impl Config {
             extractor,
             model: text("modelo", "sonnet"),
             effort: text("esforco", "low"),
+            deep: {
+                let d = Deep::default();
+                Deep {
+                    model: text("modelo_fundo", &d.model),
+                    effort: text("esforco_fundo", &d.effort),
+                    cap_usd: num("teto_fundo_usd").unwrap_or(d.cap_usd),
+                }
+            },
         })
     }
 
@@ -95,6 +123,22 @@ impl Config {
 
     pub fn db_path(&self) -> PathBuf {
         self.data_dir.join("leme.db")
+    }
+
+    /// As pastas que o cérebro lê: as do `repos.toml` que existem e a do próprio leme (a de onde o
+    /// binário foi compilado), se ainda existe e não está dentro de outra.
+    pub fn read_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = self
+            .repos
+            .iter()
+            .map(|(_, p)| p.clone())
+            .filter(|p| p.is_absolute() && p.is_dir())
+            .collect();
+        let leme = Path::new(env!("CARGO_MANIFEST_DIR"));
+        if leme.is_dir() && !dirs.iter().any(|d| leme.starts_with(d)) {
+            dirs.push(leme.to_path_buf());
+        }
+        dirs
     }
 
     /// O nome curto do repositório de uma pasta, pelo `repos.toml`; senão, o nome da pasta.

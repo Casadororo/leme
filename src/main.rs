@@ -14,6 +14,7 @@ mod ingest;
 mod mcp;
 mod recall;
 mod redact;
+mod research;
 mod router;
 mod serve;
 mod slack;
@@ -32,6 +33,7 @@ const USAGE: &str = "uso:
   leme serve [--port N] [--token T] [--demo <pasta>]
                                     o chat num WebSocket em 127.0.0.1, para o app; imprime a porta
   leme slack <pedido>               o leitor do Slack (só lê), como o cérebro o chama
+  leme fundo <pergunta>             o trabalhador de pesquisa (só lê), como o cérebro o chama
   leme ingest                       lê o histórico e os transcripts novos da conta configurada
   leme rebuild                      refaz o banco a partir do log
   leme recall <texto> [opções]      lembra por texto livre
@@ -165,6 +167,7 @@ fn run(args: &[String]) -> Res<()> {
         "mcp" => mcp::serve(&cfg)?,
         "chat" => tui::run(&cfg)?,
         "slack" => println!("{}", slack::read(&cfg, &o.words.join(" "))?),
+        "fundo" => println!("{}", research::ask(&cfg, &o.words.join(" "), &[], false)?.0),
         "frentes" => {
             cfg.ensure_data_dir()?;
             let c = db::open(&cfg.db_path())?;

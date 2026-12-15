@@ -411,6 +411,7 @@ mod tests {
             extractor: Extractor::new(&toml::Table::new(), &[], Path::new("/h")).unwrap(),
             model: "sonnet".into(),
             effort: "low".into(),
+            deep: Default::default(),
         };
         (root, cfg)
     }

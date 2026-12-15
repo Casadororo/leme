@@ -901,6 +901,7 @@ mod tests {
                 line: "ler_slack 1 · entity 1 · propor_envio 1 · 11,2 s · US$ 0,042".into(),
                 secs: 11.2,
                 cost: 0.042,
+                deep: vec![],
                 interrupted: false,
                 contaminated: true,
                 error: None,
@@ -1026,6 +1027,64 @@ mod tests {
             }
         }
         s + "</g></svg>"
+    }
+
+    /// `LEME_PICTURES=<pasta> cargo test pictures -- --ignored` grava o `/fundo` em SVG: o passo do
+    /// trabalhador de pesquisa dobrado na linha do turno e o custo dele à parte no `/custo`.
+    #[test]
+    #[ignore]
+    fn pictures_fundo() {
+        let dir = std::path::PathBuf::from(std::env::var("LEME_PICTURES").expect("LEME_PICTURES"));
+        let tools = ["mcp__leme__recall", "Read", "mcp__leme__aprofundar"].map(String::from);
+        let step = serde_json::json!({"t": "fundo", "model": "opus", "secs": 47.6, "cost": 0.412});
+        let records = [
+            serde_json::json!({"ws": "pedidos", "cost": 0.032}),
+            serde_json::json!({"ws": "pedidos", "cost": 0.012}),
+            serde_json::json!({"t": "fundo", "ws": "pedidos", "cost": 0.412}),
+            serde_json::json!({"ws": "fretes", "cost": 0.034}),
+        ];
+        let mut app = App::new(vec![]);
+        let mut outs = vec![
+            Out::Front {
+                ws: "pedidos".into(),
+            },
+            Out::Mine {
+                text: "/fundo por que a importação em lote duplica pedido e o webhook não?".into(),
+            },
+            Out::Route {
+                ws: "pedidos".into(),
+                why: "continua".into(),
+                line: "→ pedidos · continua".into(),
+            },
+            Out::Text {
+                text: "A importação grava antes de conferir a chave: o lote abre uma transação por arquivo e só checa o número do pedido no commit (src/importacao.rs:40-58). O webhook confere a chave antes de gravar desde a acme/loja#12 (src/webhook.rs:22).".into(),
+            },
+            Out::Done {
+                tools: vec!["recall".into(), "read".into(), "aprofundar".into()],
+                line: chat::fold(&tools, std::slice::from_ref(&step), Some((55.1, 0.444))),
+                secs: 55.1,
+                cost: 0.444,
+                deep: vec![],
+                interrupted: false,
+                contaminated: false,
+                error: None,
+            },
+            Out::Mine {
+                text: "/custo".into(),
+            },
+        ];
+        outs.extend(
+            chat::cost_lines(&records, 0.456)
+                .into_iter()
+                .map(|text| Out::Note {
+                    level: chat::Level::Text,
+                    text,
+                }),
+        );
+        for o in outs {
+            app.out(o);
+        }
+        std::fs::write(dir.join("fundo.svg"), svg(&screen(&mut app, 100, 17))).unwrap();
     }
 
     /// `LEME_PICTURES=<pasta> cargo test pictures -- --ignored` grava a TUI em SVG: a conversa com o

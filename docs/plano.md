@@ -42,6 +42,17 @@ REPL numa aba do deck; pool de cérebros; roteador; cartões escritos à mão pa
 principais e o modo resolvedor; Slack com leitor e enviador, e o cartão de envio como primeiro tipo
 de proposta; turno contaminado; `/por-que`, `/custo`, `/hoje`.
 
+## Adiantado da fase 4 · Ler o código e aprofundar · entregue
+
+O operador usou o chat um dia e pediu duas coisas: o cérebro não lia o código nem os docs (perguntado
+pela fase 3, respondeu sem ler o plano), e faltava subir as perguntas difíceis para um modelo mais
+forte. Por isso o trabalhador de pesquisa da fase 4 veio para agora.
+
+- O cérebro lê (Read, Grep, Glob) as pastas do `repos.toml` e a do leme, com os segredos negados.
+- `aprofundar`: o trabalhador de pesquisa, com o modelo forte, só de leitura, pelo mesmo
+  `worker::run` e o mesmo portão dos do Slack. O cérebro o chama sozinho, o operador força com
+  `/fundo`, `/parar` e Ctrl+C o param, e um teto de custo por chamada o corta.
+
 ## Fase 3 · App desktop (~1 a 1,5 semana)
 
 A REPL dá lugar a um app desktop (`.claude/rules/app.md`): Electron com a interface em React +
@@ -60,9 +71,9 @@ TypeScript + Vite, e o núcleo Rust como processo filho.
 
 ## Fase 4 · Trilho de trabalho no app (5–7 dias)
 
-O painel da direita: ordens internas executadas direto e canceláveis (agente na pasta certa, card,
-pesquisa); cartões para as ideias do leme; T3 com o nome digitado; as rotinas de `diretrizes/` como
-briefing dos executores; as sessões do Claude Code com os estados rodando, atenção, esperando,
+O painel da direita: ordens internas executadas direto e canceláveis (agente na pasta certa, card;
+a pesquisa já foi entregue, adiantada); cartões para as ideias do leme; T3 com o nome digitado; as
+rotinas de `diretrizes/` como briefing dos executores; as sessões do Claude Code com os estados rodando, atenção, esperando,
 feito, falhou, cancelado e inativo (pelo `deck sessions --json` no começo, depois pelo scanner trazido
 para o núcleo); resumo da sessão terminada; chips de ligação entre frentes a partir do `links.toml`.
 

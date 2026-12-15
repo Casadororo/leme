@@ -75,6 +75,22 @@ pub fn contaminate(cfg: &Config) -> Res<()> {
     Ok(())
 }
 
+/// O passo de um trabalhador no turno (`aprofundar`): vai para o turno aberto, que a conversa lê ao
+/// fechar, e para o log do mês, à parte do registro do turno.
+pub fn record_step(cfg: &Config, step: &Value) -> Res<()> {
+    if let Some(mut t) = turn(cfg) {
+        match t["passos"].as_array_mut() {
+            Some(a) => a.push(step.clone()),
+            None => t["passos"] = json!([step]),
+        }
+        std::fs::write(turn_path(cfg), t.to_string())?;
+    }
+    let mut log = db::Log::new(cfg.data_dir.join("log"));
+    let at = step["at"].as_i64().unwrap_or_else(time::now_ms);
+    log.append(at, &step.to_string())?;
+    log.sync()
+}
+
 /// `log/acoes.jsonl`: o que foi proposto, decidido e feito; só acréscimo, 0600.
 fn log_action(cfg: &Config, v: Value) -> Res<()> {
     let mut f = std::fs::OpenOptions::new()

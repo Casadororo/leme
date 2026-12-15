@@ -31,7 +31,7 @@ const ENTITIES: &str = "[[nomes]]\ntipo = \"tabela\"\nnomes = [\"tabela_pedidos\
 const CLAUDE: &str = r#"#!/bin/sh
 # O claude do demo do leme: respostas prontas, no formato stream-json do real.
 out() { printf '%s\n' "$1"; }
-case "$*" in *"--settings "*)
+case "$*" in *".settings.json"*)
   # Um trabalhador: faz o papel do hook que libera a chamada e devolve o que o leitor confere.
   read -r line
   prev=""; for a in "$@"; do [ "$prev" = "--settings" ] && settings="$a"; prev="$a"; done
