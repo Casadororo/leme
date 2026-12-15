@@ -54,6 +54,7 @@ kbd { font: 12px ui-monospace, monospace; color: var(--dim); margin-left: 4px; }
 .note.warn, .warn { color: var(--warn); }
 .event::before { content: '● '; color: var(--accent); }
 .live { font-style: italic; }
+.going-ws { color: var(--dim); font-size: 13px; margin-bottom: 0; }
 
 .card { border: 1px solid var(--line); border-left: 3px solid var(--accent); background: var(--card); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
 .card.feita { border-left-color: var(--ok); }

@@ -8,7 +8,7 @@
 //! conversa desde o último `/clear` (`saved`): fechar e reabrir o leme não apaga a tela.
 
 use crate::agents::{self, Agent};
-use crate::brain::{self, Event, Pool, TurnOut};
+use crate::brain::{self, Brain, Event, Pool, TurnOut};
 use crate::config::Config;
 use crate::db::Log;
 use crate::fronts::{self, slug};
@@ -20,11 +20,12 @@ use crate::{
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -39,6 +40,8 @@ const CACHE_ALERT: i64 = 4_000;
 const WATCH_EVERY: Duration = Duration::from_secs(5 * 60);
 /// Parado, o motor olha o banco por eventos novos (os vigias gravam de outra thread).
 const EVENTS_EVERY: Duration = Duration::from_secs(1);
+/// De quanto em quanto o motor olha os turnos que terminaram e o `STOP`, entre uma entrada e outra.
+const TICK: Duration = Duration::from_millis(50);
 /// A conversa da tela, na pasta de dados: o que a tela mostrou, para mostrar de novo ao reabrir.
 pub const SCREEN: &str = "tela.jsonl";
 /// Ao reabrir, a tela volta com no máximo esta quantidade de mensagens do operador (e o que veio
@@ -97,23 +100,33 @@ pub enum Out {
         why: String,
         line: String,
     },
-    /// Os passos de ferramenta enquanto o turno anda; a próxima linha os substitui.
+    /// Os passos de ferramenta enquanto o turno anda; a próxima linha os substitui. Turnos de frentes
+    /// diferentes andam ao mesmo tempo: o `ws` de `Steps`, `Text`, `Partial` e `Done` diz de qual turno
+    /// é cada um (vazio nas linhas antigas de `tela.jsonl`).
     Steps {
+        #[serde(default)]
+        ws: String,
         tools: Vec<String>,
         line: String,
     },
     /// Um trecho da resposta do cérebro, inteiro: substitui os `Partial` dele.
     Text {
+        #[serde(default)]
+        ws: String,
         text: String,
     },
     /// Um pedaço do texto enquanto o cérebro escreve, para somar ao que já veio. O `Text` seguinte
     /// (ou o fim do turno) o substitui; não se grava em `tela.jsonl`.
     Partial {
+        #[serde(default)]
+        ws: String,
         text: String,
     },
     /// O fim do turno: os passos dobrados, com o tempo e o custo do turno inteiro (o cérebro e os
     /// trabalhadores); `deep`, o passo de cada trabalhador de pesquisa, já contado na linha.
     Done {
+        #[serde(default)]
+        ws: String,
         tools: Vec<String>,
         line: String,
         secs: f64,
@@ -168,7 +181,8 @@ pub enum Out {
         /// As frentes ligadas a ela no `links.toml`, para os chips.
         links: Vec<Linked>,
     },
-    /// O motor está ocupado com uma entrada (um turno, um comando, uma decisão).
+    /// Há turno rodando, em qualquer frente: a tela oferece parar. A caixa de mensagem envia do
+    /// mesmo jeito.
     Busy {
         busy: bool,
     },
@@ -248,7 +262,7 @@ pub enum In {
         #[cfg_attr(test, ts(optional))]
         text: Option<String>,
     },
-    /// Para o turno em andamento (o mesmo que ligar `STOP`).
+    /// Para os turnos em andamento (o mesmo que ligar `STOP`).
     Stop,
     /// Termina o motor: os cérebros morrem e sai `Out::Quit`.
     Quit,
@@ -266,12 +280,47 @@ pub struct Chat<'a> {
     /// Propostas esperando a decisão; a próxima linha decide a primeira.
     pending: Vec<i64>,
     editing: Option<i64>,
-    /// A próxima mensagem vai com a ordem de aprofundar (`/fundo`).
-    deep: bool,
+    /// Os turnos rodando, um por frente, cada um com o seu pedido de parar.
+    running: HashMap<String, Arc<AtomicBool>>,
+    /// As mensagens que esperam o turno da frente delas terminar, na ordem em que chegaram.
+    queue: VecDeque<Waiting>,
+    /// Por onde a thread de cada turno devolve o cérebro e o resultado.
+    ended: (Sender<Ended>, Receiver<Ended>),
 }
 
-/// O motor numa thread: cada entrada vira um `input`, uma por vez; parado, mostra os eventos novos e
-/// aposenta os cérebros quietos. Acaba com `In::Quit`, `/sair` ou quando a tela fecha o canal.
+/// Uma mensagem já roteada, que começa agora ou espera a frente.
+struct Waiting {
+    route: Route,
+    body: String,
+    /// Vai com a ordem de aprofundar (`/fundo`).
+    deep: bool,
+    /// Veio de `/mover` ou do marcador de rota: não se reenvia de novo.
+    moved: bool,
+}
+
+/// Um turno que terminou na thread dele: o cérebro volta ao pool e o resto acontece no motor
+/// (`finish`).
+struct Ended {
+    brain: Brain,
+    out: Result<TurnOut, String>,
+    /// O turno como fechou: `contaminado` e os `passos` dos trabalhadores.
+    turn: Value,
+    ws: String,
+    body: String,
+    prompt: String,
+    model: String,
+    deep: bool,
+    moved: bool,
+    now: i64,
+    /// A última proposta antes do turno: as novas da frente viram cartões.
+    before: i64,
+}
+
+/// O motor numa thread: cada entrada vira um `input`, uma por vez, e o turno de cada mensagem roda
+/// numa thread dele, então o motor nunca fica preso num turno: a próxima mensagem chega com o turno
+/// rodando, vai direto se for para outra frente e espera na fila se for para a mesma. Parado, mostra
+/// os eventos novos e aposenta os cérebros quietos. Acaba com `In::Quit`, `/sair` ou quando a tela
+/// fecha o canal, depois de os turnos rodando terminarem (com `STOP`, parados).
 pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
     cfg.ensure_data_dir()?;
     let mut chat = Chat::new(cfg, db::open(&cfg.db_path())?, tx);
@@ -292,20 +341,32 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
         .c
         .query_row("SELECT coalesce(max(id), 0) FROM event", [], |r| r.get(0))?;
     let (mut retired, mut looked) = (Instant::now(), Instant::now());
+    let mut quitting = false;
     loop {
-        match rx.recv_timeout(Duration::from_millis(200)) {
-            Ok(In::Stop) => STOP.store(true, Ordering::SeqCst),
-            Ok(In::Quit) => break,
-            Ok(input) => {
-                chat.out(Out::Busy { busy: true });
-                let done = chat.input(input);
-                chat.out(Out::Busy { busy: false });
-                match done {
-                    Ok(true) => break,
-                    Ok(false) => {}
-                    Err(e) => chat.note(Level::Warn, format!("erro: {e}")),
-                }
+        while let Ok(e) = chat.ended.1.try_recv() {
+            if let Err(e) = chat.finish(e) {
+                chat.note(Level::Warn, format!("erro: {e}"));
             }
+        }
+        // A tela liga o `STOP` direto (o Ctrl+C da TUI, o botão do app).
+        if STOP.swap(false, Ordering::SeqCst) {
+            chat.stop();
+        }
+        if quitting {
+            if chat.running.is_empty() {
+                break;
+            }
+            std::thread::sleep(TICK);
+            continue;
+        }
+        match rx.recv_timeout(TICK) {
+            Ok(In::Stop) => chat.stop(),
+            Ok(In::Quit) | Err(RecvTimeoutError::Disconnected) => quitting = true,
+            Ok(input) => match chat.input(input) {
+                Ok(true) => quitting = true,
+                Ok(false) => {}
+                Err(e) => chat.note(Level::Warn, format!("erro: {e}")),
+            },
             Err(RecvTimeoutError::Timeout) => {
                 if looked.elapsed() >= EVENTS_EVERY {
                     looked = Instant::now();
@@ -318,7 +379,6 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
                     chat.pool.retire_idle(time::now_ms());
                 }
             }
-            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
     chat.pool.shutdown();
@@ -353,7 +413,9 @@ impl<'a> Chat<'a> {
             spent: 0.0,
             pending: Vec::new(),
             editing: None,
-            deep: false,
+            running: HashMap::new(),
+            queue: VecDeque::new(),
+            ended: std::sync::mpsc::channel(),
         }
     }
 
@@ -409,7 +471,7 @@ impl<'a> Chat<'a> {
             return Ok(false);
         }
         if !line.starts_with('/') {
-            self.send(line, None)?;
+            self.send(line, None, false)?;
             return Ok(false);
         }
         let (cmd, arg) = line
@@ -461,6 +523,7 @@ impl<'a> Chat<'a> {
                                 ws,
                                 why: Why::Moved,
                             }),
+                            false,
                         )?;
                     }
                 }
@@ -481,12 +544,7 @@ impl<'a> Chat<'a> {
             "/fundo" if arg.is_empty() => {
                 self.note(Level::Text, "diga a pergunta: /fundo <pergunta>")
             }
-            "/fundo" => {
-                self.deep = true;
-                let sent = self.send(arg, None);
-                self.deep = false;
-                sent?;
-            }
+            "/fundo" => self.send(arg, None, true)?,
             "/agentes" => {
                 let list = agents::list(self.cfg, &mut agents::Last::default());
                 for (level, l) in agents_lines(list, arg) {
@@ -512,45 +570,93 @@ impl<'a> Chat<'a> {
         Ok(false)
     }
 
-    /// Roteia (ou usa a rota dada), sobe o cérebro se preciso, monta L1/L3, acompanha o turno e
-    /// grava a rodada. O marcador `[rota: x]` do cérebro reenvia uma vez.
-    fn send(&mut self, text: &str, forced: Option<Route>) -> Res<()> {
+    /// Roteia (ou usa a rota dada) e começa o turno; se a frente já tem um rodando, a mensagem espera
+    /// na fila dela. O turno roda numa thread (`start`), e o motor segue recebendo mensagens.
+    fn send(&mut self, text: &str, forced: Option<Route>, deep: bool) -> Res<()> {
         let cfg = self.cfg;
-        let deep = std::mem::take(&mut self.deep);
-        let fronts = fronts::sync(&self.c, cfg)?;
         let now = time::now_ms();
         let moved = forced.is_some();
         let (route, body) = match forced {
             Some(r) => (r, text.to_string()),
             None => {
+                let fronts = fronts::sync(&self.c, cfg)?;
                 let cur = self.current.as_ref().map(|(w, t)| (w.as_str(), *t));
                 router::route(&self.c, cfg, &fronts, text, cur, now)?
             }
         };
-        self.out(Out::Route {
-            ws: route.ws.clone(),
-            why: route.why_text(),
-            line: route.line(),
-        });
-        self.front(&route.ws);
         self.current = Some((route.ws.clone(), now));
         if body.is_empty() {
-            return Ok(()); // só `@frente`: troca a frente atual
+            // Só `@frente`: troca a frente atual.
+            self.route_line(&route);
+            self.front(&route.ws);
+            return Ok(());
         }
+        let ws = route.ws.clone();
+        let w = Waiting {
+            route,
+            body,
+            deep,
+            moved,
+        };
+        if self.running.contains_key(&ws) {
+            let ahead = 1 + self.queue.iter().filter(|q| q.route.ws == ws).count();
+            self.queue.push_back(w);
+            self.front(&ws);
+            self.note(
+                Level::Dim,
+                format!(
+                    "na fila de {ws}: vai quando {} terminar",
+                    if ahead == 1 {
+                        "o turno de lá".to_string()
+                    } else {
+                        format!("os {ahead} antes dela")
+                    }
+                ),
+            );
+            return Ok(());
+        }
+        self.start(w)
+    }
+
+    fn route_line(&self, r: &Route) {
+        self.out(Out::Route {
+            ws: r.ws.clone(),
+            why: r.why_text(),
+            line: r.line(),
+        });
+    }
+
+    /// Começa o turno: sobe o cérebro da frente se preciso, monta L1/L3, abre o turno da frente e o
+    /// roda numa thread, que devolve o cérebro e o resultado por `ended`.
+    fn start(&mut self, w: Waiting) -> Res<()> {
+        let cfg = self.cfg;
+        let Waiting {
+            route,
+            body,
+            deep,
+            moved,
+        } = w;
+        let now = time::now_ms();
+        self.route_line(&route);
+        // A frente da tela muda com a mensagem, não com a da fila que começa depois.
+        if self.current.as_ref().is_some_and(|(c, _)| *c == route.ws) {
+            self.front(&route.ws);
+        }
+        let ws = route.ws;
         let card: String = self
             .c
             .query_row(
                 "SELECT coalesce(card_md, '') FROM ws WHERE id = ?1",
-                [&route.ws],
+                [&ws],
                 |r| r.get(0),
             )
             .unwrap_or_default();
         let model = fronts::model_of(&card).unwrap_or(&cfg.model).to_string();
-        let (i, fresh) = self.pool.get(cfg, &self.c, &route.ws, &model)?;
-        let b = &mut self.pool.brains[i];
+        let (i, fresh) = self.pool.get(cfg, &self.c, &ws, &model)?;
         let mut prompt = String::new();
         if fresh {
-            prompt += &context::l1(&self.c, &fronts, &route.ws, now, cfg.tz_hours)?;
+            let fronts = fronts::sync(&self.c, cfg)?;
+            prompt += &context::l1(&self.c, &fronts, &ws, now, cfg.tz_hours)?;
             prompt += "\n";
         }
         prompt += &body;
@@ -559,49 +665,126 @@ impl<'a> Chat<'a> {
             prompt += FUNDO;
             prompt += "\n\n";
         }
-        prompt += &context::l3(&self.c, cfg, &body, (!fresh).then_some(b.last_turn), now)?;
-
+        let since = (!fresh).then_some(self.pool.brains[i].last_turn);
+        prompt += &context::l3(&self.c, cfg, &body, since, now)?;
         let before = actions::last_id(&self.c)?;
-        actions::open_turn(cfg, &route.ws, &body)?;
-        STOP.store(false, Ordering::SeqCst);
-        let tx = &self.tx;
-        let mut seen: Vec<String> = Vec::new();
-        let mut shown = String::new();
-        let out = b.turn(&prompt, &STOP, |e| {
-            let line = match e {
-                Event::Tool(name) => {
-                    seen.push(short(name));
-                    fold(&seen, &[], None)
+        let file = actions::turn_file(cfg, &ws);
+        actions::open_at(&file, &ws, &body)?;
+
+        let mut b = self.pool.brains.swap_remove(i);
+        let stop = Arc::new(AtomicBool::new(false));
+        self.running.insert(ws.clone(), stop.clone());
+        if self.running.len() == 1 {
+            self.out(Out::Busy { busy: true });
+        }
+        let (tx, ended) = (self.tx.clone(), self.ended.0.clone());
+        std::thread::spawn(move || {
+            let mut seen: Vec<String> = Vec::new();
+            let mut shown = String::new();
+            let out = b.turn(&prompt, &stop, |e| {
+                let line = match e {
+                    Event::Tool(name) => {
+                        seen.push(short(name));
+                        fold(&seen, &[], None)
+                    }
+                    // Parado esperando: o trabalhador que está rodando, com o tempo e as ferramentas.
+                    Event::Tick => match actions::progress_at(&file) {
+                        Some(p) => working(&seen, &p, time::now_ms()),
+                        None => return,
+                    },
+                    Event::Text(t) => {
+                        tx.send(Out::Text {
+                            ws: ws.clone(),
+                            text: t.into(),
+                        });
+                        return;
+                    }
+                    Event::Delta(t) => {
+                        tx.send(Out::Partial {
+                            ws: ws.clone(),
+                            text: t.into(),
+                        });
+                        return;
+                    }
+                };
+                if line != shown {
+                    shown.clone_from(&line);
+                    tx.send(Out::Steps {
+                        ws: ws.clone(),
+                        tools: seen.clone(),
+                        line,
+                    });
                 }
-                // Parado esperando: o trabalhador que está rodando, com o tempo e as ferramentas dele.
-                Event::Tick => match actions::progress(cfg) {
-                    Some(p) => working(&seen, &p, time::now_ms()),
-                    None => return,
-                },
-                Event::Text(t) => {
-                    let _ = tx.send(Out::Text { text: t.into() });
-                    return;
-                }
-                Event::Delta(t) => {
-                    let _ = tx.send(Out::Partial { text: t.into() });
-                    return;
-                }
-            };
-            if line != shown {
-                shown.clone_from(&line);
-                let _ = tx.send(Out::Steps {
-                    tools: seen.clone(),
-                    line,
-                });
-            }
+            });
+            let turn = actions::close_at(&file).unwrap_or_default();
+            let _ = ended.send(Ended {
+                brain: b,
+                out: out.map_err(|e| e.to_string()),
+                turn,
+                ws,
+                body,
+                prompt,
+                model,
+                deep,
+                moved,
+                now,
+                before,
+            });
         });
-        let turn = actions::close_turn(cfg).unwrap_or_default();
+        Ok(())
+    }
+
+    /// O fim de um turno, no motor: o cérebro volta ao pool, a linha do fim, o registro, a rodada,
+    /// os cartões da frente, o reenvio pelo marcador de rota e a próxima mensagem da fila da frente.
+    fn finish(&mut self, e: Ended) -> Res<()> {
+        let ws = e.ws.clone();
+        self.running.remove(&ws);
+        let done = self.finish_turn(e);
+        let next = self
+            .queue
+            .iter()
+            .position(|w| w.route.ws == ws)
+            .and_then(|i| self.queue.remove(i));
+        if let Some(w) = next
+            && let Err(e) = self.start(w)
+        {
+            self.note(Level::Warn, format!("erro: {e}"));
+        }
+        if self.running.is_empty() {
+            self.out(Out::Busy { busy: false });
+        }
+        done
+    }
+
+    fn finish_turn(&mut self, e: Ended) -> Res<()> {
+        let cfg = self.cfg;
+        let Ended {
+            brain: b,
+            out,
+            turn,
+            ws,
+            body,
+            prompt,
+            model,
+            deep,
+            moved,
+            now,
+            before,
+        } = e;
+        let saved = brain::save(&self.c, &b);
+        let (session, turns) = (b.session.clone(), b.turns);
+        self.pool.brains.push(b);
+        saved?;
         let contaminated = turn["contaminado"] == true;
         // Os passos dos trabalhadores (o `aprofundar`): entram na linha e no custo do turno.
         let steps = turn["passos"].as_array().cloned().unwrap_or_default();
-        let out = out?;
+        let out = out.unwrap_or_else(|e| TurnOut {
+            error: Some(e),
+            ..TurnOut::default()
+        });
         let cost = out.cost + steps.iter().filter_map(|s| s["cost"].as_f64()).sum::<f64>();
-        let _ = tx.send(Out::Done {
+        self.out(Out::Done {
+            ws: ws.clone(),
             tools: out.tools.iter().map(|t| short(t)).collect(),
             line: fold(&out.tools, &steps, Some((out.secs, cost))),
             secs: out.secs,
@@ -612,24 +795,19 @@ impl<'a> Chat<'a> {
             error: out.error.clone(),
         });
         if deep && !out.tools.iter().any(|t| short(t) == "aprofundar") {
-            let _ = tx.send(Out::Note {
-                level: Level::Warn,
-                text: "⚠ /fundo: o cérebro não chamou o aprofundar".into(),
-            });
+            self.note(Level::Warn, "⚠ /fundo: o cérebro não chamou o aprofundar");
         }
         let wrote = out.first["cache_creation_input_tokens"]
             .as_i64()
             .unwrap_or(0);
-        if b.turns >= 3 && wrote > CACHE_ALERT {
-            let _ = tx.send(Out::Note {
-                level: Level::Warn,
-                text: format!(
+        if turns >= 3 && wrote > CACHE_ALERT {
+            self.note(
+                Level::Warn,
+                format!(
                     "⚠ cache quebrou: o turno começou escrevendo {wrote} tokens (flags, MCP ou versão mudaram?)"
                 ),
-            });
+            );
         }
-        brain::save(&self.c, b)?;
-        let (session, turn) = (b.session.clone(), b.turns);
         self.spent += cost;
         self.last_prompt = prompt;
         self.last = Some(body.clone());
@@ -642,17 +820,17 @@ impl<'a> Chat<'a> {
         let mut log = Log::new(cfg.data_dir.join("log"));
         log.append(
             now,
-            &turn_record(now, &route.ws, &session, &model, &out).to_string(),
+            &turn_record(now, &ws, &session, &model, &out).to_string(),
         )?;
         if marker.is_none() && out.error.is_none() && !reply.is_empty() {
             let r = db::Round {
                 id: format!("l{now}-{}", session.get(..8).unwrap_or(&session)),
                 at: now,
-                ws: route.ws.clone(),
+                ws: ws.clone(),
                 origin: "leme",
                 session: session.clone(),
                 project: "leme".into(),
-                src: format!("leme/{}#{turn}", route.ws),
+                src: format!("leme/{ws}#{turns}"),
                 text: redact::redact(&format!("{body}\n\n{reply}")).into_owned(),
             };
             log.append(r.at, &r.to_log())?;
@@ -661,21 +839,55 @@ impl<'a> Chat<'a> {
         } else {
             log.sync()?;
         }
+        // Um cartão por vez: o de um turno que acabou com outro já esperando vem quando aquele for
+        // decidido.
+        let waiting = !self.pending.is_empty();
         self.pending
-            .extend(actions::pending_after(&self.c, before)?);
-        self.show_pending()?;
-        if let Some(ws) = marker
+            .extend(actions::pending_after(&self.c, before, &ws)?);
+        if !waiting {
+            self.show_pending()?;
+        }
+        if let Some(to) = marker
             && !moved
-            && ws != route.ws
-            && fronts.iter().any(|f| f.id == ws)
+            && to != ws
+            && fronts::sync(&self.c, cfg)?.iter().any(|f| f.id == to)
         {
             return self.send(
                 &body,
                 Some(Route {
-                    ws,
+                    ws: to,
                     why: Why::Brain,
                 }),
+                deep,
             );
+        }
+        Ok(())
+    }
+
+    /// `/parar`, Ctrl+C, o botão de parar: cada turno rodando recebe o pedido de parar (e para os
+    /// trabalhadores dele), e a fila não vai: quem para não quer que outro turno comece sozinho (nem
+    /// ao sair). A tela diz quantas mensagens ficaram sem ir.
+    fn stop(&mut self) {
+        for s in self.running.values() {
+            s.store(true, Ordering::SeqCst);
+        }
+        let n = self.queue.len();
+        self.queue.clear();
+        if n > 0 {
+            let what = match n {
+                1 => "1 mensagem da fila não foi".to_string(),
+                n => format!("{n} mensagens da fila não foram"),
+            };
+            self.note(Level::Dim, format!("{what}: mande de novo se ainda quiser"));
+        }
+    }
+
+    /// Espera os turnos rodando terminarem, e os da fila que eles soltarem.
+    #[cfg(test)]
+    pub fn settle(&mut self) -> Res<()> {
+        while !self.running.is_empty() {
+            let e = self.ended.1.recv()?;
+            self.finish(e)?;
         }
         Ok(())
     }
@@ -849,9 +1061,11 @@ impl Chat<'_> {
 /// inteira por escrita e os segredos redigidos. O app e a TUI abertos juntos sobem dois núcleos que
 /// gravam no mesmo arquivo; cada escrita é uma linha inteira, então as linhas dos dois se alternam,
 /// sem se cortar.
+#[derive(Clone)]
 struct Screen {
     tx: Sender<Out>,
-    file: Option<File>,
+    /// O mesmo arquivo para o motor e as threads dos turnos.
+    file: Option<Arc<File>>,
 }
 
 impl Screen {
@@ -863,10 +1077,11 @@ impl Screen {
             .create(true)
             .mode(0o600)
             .open(path)
-            .ok();
+            .ok()
+            .map(Arc::new);
         // Uma queda no meio da escrita deixa a última linha sem o fim: a próxima começa numa nova,
         // para não colar nela e se perder junto.
-        if let Some(mut f) = file.as_ref() {
+        if let Some(mut f) = file.as_deref() {
             let mut last = [0u8; 1];
             if f.seek(SeekFrom::End(-1)).is_ok()
                 && f.read_exact(&mut last).is_ok()
@@ -888,9 +1103,11 @@ impl Screen {
                 | Out::Partial { .. }
                 | Out::Busy { .. }
                 | Out::Front { .. }
+                | Out::Task { .. }
+                | Out::TaskGone { .. }
                 | Out::Quit
         );
-        if let Some(mut f) = self.file.as_ref()
+        if let Some(mut f) = self.file.as_deref()
             && kept
             && let Ok(mut v) = serde_json::to_value(&o)
         {
@@ -1225,6 +1442,22 @@ pub mod tests {
     use crate::fronts::tests::config;
     use std::sync::mpsc::channel;
 
+    impl Chat<'_> {
+        /// Uma linha, como `handle`, e espera os turnos que ela começou terminarem.
+        pub fn say(&mut self, line: &str) -> Res<bool> {
+            let quit = self.handle(line)?;
+            self.settle()?;
+            Ok(quit)
+        }
+    }
+
+    /// O que foi à tela, sem os `Busy`.
+    pub fn unbusy(rx: &Receiver<Out>) -> Vec<Out> {
+        rx.try_iter()
+            .filter(|o| !matches!(o, Out::Busy { .. }))
+            .collect()
+    }
+
     /// O nome da variante de cada `Out`, na ordem, sem os `Busy`.
     pub fn kinds(outs: &[Out]) -> Vec<String> {
         outs.iter()
@@ -1296,8 +1529,8 @@ pub mod tests {
         let c = db::open(&cfg.db_path()).unwrap();
         let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, c, tx);
-        r.handle("a tabela_pedidos duplicou?").unwrap();
-        let outs: Vec<Out> = rx.try_iter().collect();
+        r.say("a tabela_pedidos duplicou?").unwrap();
+        let outs = unbusy(&rx);
         assert_eq!(
             kinds(&outs),
             ["mine", "route", "front", "steps", "text", "done"]
@@ -1313,6 +1546,7 @@ pub mod tests {
         assert_eq!(
             outs[3],
             Out::Steps {
+                ws: "pedidos".into(),
                 tools: vec!["recall".into()],
                 line: "recall 1".into()
             }
@@ -1331,7 +1565,7 @@ pub mod tests {
             r.last_prompt
                 .contains("a tabela_pedidos duplicou?\n\n[leme · agora ")
         );
-        r.handle("e agora?").unwrap();
+        r.say("e agora?").unwrap();
         assert!(
             r.last_prompt.starts_with("e agora?"),
             "sem L1 no segundo turno: {}",
@@ -1359,8 +1593,7 @@ pub mod tests {
         // `/fundo` manda a pergunta com a ordem de aprofundar, só nessa mensagem; o falso não
         // aprofunda, e a conversa avisa.
         let _ = rx.try_iter().count();
-        r.handle("/fundo por que a tabela_pedidos duplica?")
-            .unwrap();
+        r.say("/fundo por que a tabela_pedidos duplica?").unwrap();
         assert!(
             r.last_prompt.starts_with(&format!(
                 "por que a tabela_pedidos duplica?\n\n{FUNDO}\n\n[leme · agora "
@@ -1371,7 +1604,7 @@ pub mod tests {
         assert!(rx.try_iter().any(
             |o| matches!(&o, Out::Note { text, .. } if text.contains("não chamou o aprofundar"))
         ));
-        r.handle("e agora?").unwrap();
+        r.say("e agora?").unwrap();
         assert!(!r.last_prompt.contains(FUNDO), "{}", r.last_prompt);
         // Um evento gravado por outro (o vigia) vira uma linha, uma vez.
         let mut seen = 0;
@@ -1514,15 +1747,15 @@ pub mod tests {
             propose("quatro"),
         );
         r.pending = vec![a];
-        r.handle("e").unwrap();
-        r.handle("oi, time").unwrap();
+        r.say("e").unwrap();
+        r.say("oi, time").unwrap();
         assert_eq!(r.pending, [a], "editado, pede o Enter de novo");
         let shown: Vec<Out> = rx.try_iter().collect();
         assert!(
             matches!(shown.last(), Some(Out::Proposal { id, text, needs_enter: true, .. }) if *id == a && text == "oi, time"),
             "{shown:?}"
         );
-        r.handle("").unwrap();
+        r.say("").unwrap();
         assert_eq!(actions::get(&r.c, a).unwrap().status, "feita");
         let texts: Vec<Value> = slack::tests::rules(&cfg)
             .into_iter()
@@ -1533,10 +1766,10 @@ pub mod tests {
             "o portão recebe o texto editado"
         );
         r.pending = vec![b];
-        r.handle("x").unwrap();
+        r.say("x").unwrap();
         assert_eq!(actions::get(&r.c, b).unwrap().status, "recusada");
         r.pending = vec![c];
-        r.handle("/custo").unwrap();
+        r.say("/custo").unwrap();
         assert_eq!(actions::get(&r.c, c).unwrap().status, "expirada");
         assert!(r.pending.is_empty());
         let _ = rx.try_iter().count();
@@ -1676,7 +1909,7 @@ pub mod tests {
         let (tx, _rx) = channel();
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
         let secret = format!("senha={}", "hunter2");
-        r.handle(&format!("a tabela_pedidos duplicou? {secret}"))
+        r.say(&format!("a tabela_pedidos duplicou? {secret}"))
             .unwrap();
         // Um turno que leu o Slack: contaminado, com o cartão esperando a decisão.
         actions::open_turn(&cfg, "pedidos", "responde no fio").unwrap();
@@ -1691,6 +1924,7 @@ pub mod tests {
         .unwrap();
         actions::close_turn(&cfg);
         r.out(Out::Done {
+            ws: "pedidos".into(),
             tools: vec!["ler_slack".into()],
             line: "ler_slack 1".into(),
             secs: 1.0,
@@ -1806,6 +2040,105 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// O chat nunca trava: com um turno lento rodando em pedidos, a mensagem para fretes vai direto e
+    /// termina antes; a segunda para pedidos espera na fila (a tela diz) e vai depois do turno de lá,
+    /// no mesmo cérebro. Cada turno grava a sua rodada, com a sua frente.
+    #[test]
+    fn two_fronts_run_at_once_and_the_same_front_queues() {
+        brain::tests::use_fake_claude();
+        let cfg = config("duas-frentes");
+        cfg.ensure_data_dir().unwrap();
+        for (name, card) in [
+            ("pedidos", "# Pedidos\n\nA tabela_pedidos duplica.\n"),
+            ("fretes", "# Fretes\n\nA cotação dos correios.\n"),
+        ] {
+            std::fs::write(fronts::cards_dir(&cfg).join(format!("{name}.md")), card).unwrap();
+        }
+        let outs = run(
+            &cfg,
+            vec![
+                line("devagar: a tabela_pedidos duplicou?"),
+                line("@fretes e a cotação?"),
+                line("@pedidos e depois?"),
+            ],
+        );
+        let at = |want: &dyn Fn(&Out) -> bool| outs.iter().position(want).unwrap();
+        let done = |ws: &str| {
+            outs.iter()
+                .enumerate()
+                .filter(|(_, o)| matches!(o, Out::Done { ws: w, .. } if w == ws))
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
+        };
+        let (pedidos, fretes) = (done("pedidos"), done("fretes"));
+        assert_eq!((pedidos.len(), fretes.len()), (2, 1), "{outs:#?}");
+        assert!(
+            fretes[0] < pedidos[0],
+            "fretes não esperou pedidos: {outs:#?}"
+        );
+        let queued =
+            at(&|o| matches!(o, Out::Note { text, .. } if text.starts_with("na fila de pedidos")));
+        assert!(queued < fretes[0] && queued < pedidos[0], "{outs:#?}");
+        // A da fila começa (a rota dela sai) só depois do fim do primeiro turno de pedidos.
+        let routes: Vec<usize> = outs
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| matches!(o, Out::Route { ws, .. } if ws == "pedidos"))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(routes.len(), 2);
+        assert!(
+            pedidos[0] < routes[1] && routes[1] < pedidos[1],
+            "{outs:#?}"
+        );
+        let c = db::open(&cfg.db_path()).unwrap();
+        let rounds: Vec<(String, String)> = c
+            .prepare("SELECT ws, src FROM round ORDER BY src")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            rounds,
+            [
+                ("fretes".to_string(), "leme/fretes#1".to_string()),
+                ("pedidos".into(), "leme/pedidos#1".into()),
+                ("pedidos".into(), "leme/pedidos#2".into()),
+            ],
+            "a da fila foi no mesmo cérebro de pedidos"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Parar com um turno rodando e outro na fila da mesma frente: o que roda para, e o da fila não
+    /// começa sozinho (a tela diz).
+    #[test]
+    fn stop_interrupts_and_drops_the_queue() {
+        brain::tests::use_fake_claude();
+        let cfg = config("parar-fila");
+        cfg.ensure_data_dir().unwrap();
+        let outs = run(
+            &cfg,
+            vec![line("devagar: e a fila?"), line("e depois?"), In::Stop],
+        );
+        let done: Vec<&Out> = outs
+            .iter()
+            .filter(|o| matches!(o, Out::Done { .. }))
+            .collect();
+        assert_eq!(done.len(), 1, "{outs:#?}");
+        assert!(matches!(
+            done[0],
+            Out::Done {
+                interrupted: true,
+                ..
+            }
+        ));
+        assert!(outs.iter().any(|o| matches!(o, Out::Note { text, .. }
+            if text == "1 mensagem da fila não foi: mande de novo se ainda quiser")));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// Palavra a palavra: os pedaços vão à tela antes de cada bloco inteiro, antes e depois da
     /// ferramenta; `tela.jsonl`, o log e o banco guardam só o texto inteiro.
     #[test]
@@ -1815,8 +2148,8 @@ pub mod tests {
         cfg.ensure_data_dir().unwrap();
         let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
-        r.handle("escreve parcial").unwrap();
-        let outs: Vec<Out> = rx.try_iter().collect();
+        r.say("escreve parcial").unwrap();
+        let outs = unbusy(&rx);
         assert_eq!(
             kinds(&outs),
             [
@@ -1827,12 +2160,14 @@ pub mod tests {
         assert_eq!(
             outs[3],
             Out::Partial {
+                ws: "geral".into(),
                 text: "Antes ".into()
             }
         );
         assert_eq!(
             outs[5],
             Out::Text {
+                ws: "geral".into(),
                 text: "Antes da busca.".into()
             }
         );
@@ -1842,7 +2177,7 @@ pub mod tests {
         let texts: Vec<String> = saved(&cfg.data_dir.join(SCREEN), KEEP)
             .into_iter()
             .filter_map(|o| match o {
-                Out::Text { text } => Some(text),
+                Out::Text { text, .. } => Some(text),
                 _ => None,
             })
             .collect();
@@ -1875,7 +2210,7 @@ pub mod tests {
         cfg.ensure_data_dir().unwrap();
         let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
-        r.handle("trabalha bastante").unwrap();
+        r.say("trabalha bastante").unwrap();
         r.pool.shutdown();
         let lines: Vec<String> = rx
             .try_iter()
@@ -1910,9 +2245,9 @@ pub mod tests {
         let (tb, _rb) = channel();
         let mut tui = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), ta);
         let mut app = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tb);
-        tui.handle("da TUI").unwrap();
-        app.handle("do app").unwrap();
-        tui.handle("da TUI de novo").unwrap();
+        tui.say("da TUI").unwrap();
+        app.say("do app").unwrap();
+        tui.say("da TUI de novo").unwrap();
         tui.pool.shutdown();
         app.pool.shutdown();
         let mine: Vec<String> = saved(&cfg.data_dir.join(SCREEN), KEEP)
@@ -1951,10 +2286,12 @@ pub mod tests {
             });
             s.send(Out::Busy { busy: true });
             s.send(Out::Steps {
+                ws: String::new(),
                 tools: vec!["recall".into()],
                 line: "recall 1".into(),
             });
             s.send(Out::Text {
+                ws: String::new(),
                 text: format!("r{i}"),
             });
         }
@@ -1973,7 +2310,7 @@ pub mod tests {
         let texts: Vec<String> = saved(&path, 3)
             .into_iter()
             .map(|o| match o {
-                Out::Mine { text } | Out::Text { text } => text,
+                Out::Mine { text } | Out::Text { text, .. } => text,
                 Out::Event { reference, .. } => reference,
                 o => panic!("{o:?}"),
             })

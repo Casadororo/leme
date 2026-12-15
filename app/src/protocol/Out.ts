@@ -9,7 +9,7 @@ import type { Task } from "./Task";
  * lê de volta ao reabrir: um campo novo leva `#[serde(default)]`, para as linhas antigas continuarem
  * lidas (a que não se lê fica fora da tela).
  */
-export type Out = { "t": "mine", text: string, } | { "t": "route", ws: string, why: string, line: string, } | { "t": "steps", tools: Array<string>, line: string, } | { "t": "text", text: string, } | { "t": "partial", text: string, } | { "t": "done", tools: Array<string>, line: string, secs: number, cost: number, deep: Array<Deep>, interrupted: boolean, contaminated: boolean, error: string | null, } | { "t": "proposal", id: number, kind: string, title: string, tier: string, to: string, text: string, rationale: string, contaminated: boolean, needs_enter: boolean, lines: Array<string>, 
+export type Out = { "t": "mine", text: string, } | { "t": "route", ws: string, why: string, line: string, } | { "t": "steps", ws: string, tools: Array<string>, line: string, } | { "t": "text", ws: string, text: string, } | { "t": "partial", ws: string, text: string, } | { "t": "done", ws: string, tools: Array<string>, line: string, secs: number, cost: number, deep: Array<Deep>, interrupted: boolean, contaminated: boolean, error: string | null, } | { "t": "proposal", id: number, kind: string, title: string, tier: string, to: string, text: string, rationale: string, contaminated: boolean, needs_enter: boolean, lines: Array<string>, 
 /**
  * T3: o nome que o operador digita para aprovar.
  */

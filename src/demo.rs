@@ -236,12 +236,14 @@ pub fn events_later(cfg: &Config) {
         std::thread::sleep(Duration::from_millis(1500));
         let add = || -> Res<()> {
             let c = db::open(&db)?;
-            let id = db::next_id(&c, "event")?;
-            c.execute(
+            let tx = db::write(&c)?;
+            let id = db::next_id(&tx, "event")?;
+            tx.execute(
                 "INSERT INTO event(id, ws, at, kind, ref) SELECT ?1, 'pedidos', ?2, 'merge', 'acme/loja#31'
                  WHERE NOT EXISTS (SELECT 1 FROM event WHERE ref = 'acme/loja#31')",
                 rusqlite::params![id, time::now_ms()],
             )?;
+            tx.commit()?;
             Ok(())
         };
         if let Err(e) = add() {

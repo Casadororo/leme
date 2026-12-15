@@ -40,6 +40,26 @@ test('a resposta sendo escrita, palavra por palavra, antes do fim do turno', asy
   }
 })
 
+test('duas frentes ao mesmo tempo, e uma mensagem na fila da que está rodando', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    const box = page.getByLabel('mensagem')
+    await box.fill('a tabela_pedidos voltou a duplicar linha?')
+    await box.press('Enter')
+    await expect(page.getByRole('button', { name: /^Parar/ })).toBeVisible()
+    await box.fill('@fretes a cotação dos correios já usa a tabela_fretes?')
+    await box.press('Enter')
+    await box.fill('@pedidos e a importação em lote?')
+    await box.press('Enter')
+    await expect(page.getByText(/^na fila de pedidos/)).toBeVisible()
+    await expect(page.getByTestId('partial')).toHaveCount(2)
+    await box.fill('e o prazo de entrega?')
+    await page.screenshot({ path: path.join(dir!, 'app-duas-frentes.png') })
+  } finally {
+    await close()
+  }
+})
+
 test('o painel das sessões, com a que pede atenção aberta, no claro e no escuro', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {

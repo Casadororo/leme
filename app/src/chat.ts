@@ -21,10 +21,15 @@ export type Item =
 
 export type Chat = {
   items: Item[]
-  /** Os passos do turno em andamento; a próxima linha os substitui. */
-  live: string | null
-  /** O texto que o cérebro está escrevendo, até o bloco chegar inteiro (`text`) ou o turno acabar. */
-  partial: string
+  /** Os passos de cada turno em andamento, pela frente: frentes diferentes rodam juntas. A próxima
+   * linha da frente os substitui, e o texto dela os esconde. */
+  live: Record<string, string>
+  /** O texto que o cérebro de cada frente está escrevendo, até o bloco chegar inteiro (`text`) ou o
+   * turno acabar. */
+  partial: Record<string, string>
+  /** A frente do último turno mostrado: a resposta de outra frente que chega no meio vem com o nome
+   * dela antes. */
+  turnWs: string
   front: string
   /** As frentes ligadas à atual (`links.toml`), os chips do topo. */
   links: Linked[]
@@ -33,14 +38,28 @@ export type Chat = {
   tasks: Record<string, Task>
 }
 
-export const empty: Chat = { items: [], live: null, partial: '', front: 'geral', links: [], busy: false, tasks: {} }
+export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {} }
+
+/** O registro sem a frente. */
+function without(r: Record<string, string>, ws: string): Record<string, string> {
+  if (!(ws in r)) return r
+  const copy = { ...r }
+  delete copy[ws]
+  return copy
+}
 
 /** `fresh`: o núcleo vai mandar a conversa desde o começo (a tela religou). */
 export type Action = Out | { t: 'fresh' }
 
 // ponytail: copia a lista a cada mensagem; uma conversa de dias pede uma estrutura que não copie.
 export function step(c: Chat, o: Action): Chat {
-  const add = (it: Item): Chat => ({ ...c, live: null, items: [...c.items, it] })
+  const add = (it: Item): Chat => ({ ...c, items: [...c.items, it] })
+  // O texto ou o fim de uma frente: sai o que estava ao vivo dela, e, se a conversa mostrava outra
+  // frente, o nome desta vem antes.
+  const answer = (ws: string, it: Item): Chat => {
+    const items = ws && ws !== c.turnWs ? [...c.items, { k: 'route', line: `→ ${ws}` } as Item, it] : [...c.items, it]
+    return { ...c, items, turnWs: ws || c.turnWs, live: without(c.live, ws), partial: without(c.partial, ws) }
+  }
   // O último cartão com o id: depois de um `leme rebuild` os ids recomeçam, e um cartão novo não pode
   // cair em cima de um antigo que veio da execução anterior.
   const card = (id: number) => {
@@ -50,18 +69,18 @@ export function step(c: Chat, o: Action): Chat {
     }
     return -1
   }
-  const put = (i: number, it: Item): Chat => ({ ...c, live: null, items: c.items.map((x, j) => (j === i ? it : x)) })
+  const put = (i: number, it: Item): Chat => ({ ...c, items: c.items.map((x, j) => (j === i ? it : x)) })
   switch (o.t) {
     case 'fresh':
       return empty
     case 'steps':
-      return { ...c, live: o.line }
+      return { ...c, live: { ...c.live, [o.ws]: o.line } }
     case 'front':
       return { ...c, front: o.ws, links: o.links }
     case 'busy':
-      return o.busy ? { ...c, busy: true } : { ...c, busy: false, live: null, partial: '' }
+      return o.busy ? { ...c, busy: true } : { ...c, busy: false, live: {}, partial: {} }
     case 'partial':
-      return { ...c, live: null, partial: c.partial + o.text }
+      return { ...c, live: without(c.live, o.ws), partial: { ...c.partial, [o.ws]: (c.partial[o.ws] ?? '') + o.text } }
     case 'task':
       return { ...c, tasks: { ...c.tasks, [o.task.id]: o.task } }
     case 'taskgone': {
@@ -72,15 +91,15 @@ export function step(c: Chat, o: Action): Chat {
     case 'quit':
       return c
     case 'clear':
-      return { ...c, items: [], live: null, partial: '' }
+      return { ...c, items: [], live: {}, partial: {} }
     case 'mine':
       return add({ k: 'mine', text: o.text })
     case 'route':
-      return add({ k: 'route', line: o.line })
+      return { ...add({ k: 'route', line: o.line }), turnWs: o.ws }
     case 'text':
-      return { ...add({ k: 'text', text: o.text }), partial: '' }
+      return answer(o.ws, { k: 'text', text: o.text })
     case 'done':
-      return { ...add({ k: 'done', turn: o }), partial: '' }
+      return answer(o.ws, { k: 'done', turn: o })
     case 'event':
       return add({ k: 'event', line: o.line })
     case 'note':
