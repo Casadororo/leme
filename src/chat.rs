@@ -14,7 +14,9 @@ use crate::db::Log;
 use crate::fronts::{self, slug};
 use crate::router::{self, Route, Why};
 use crate::tasks::Task;
-use crate::{Res, actions, check, context, db, ingest, redact, research, slack, time, watch};
+use crate::{
+    Res, actions, cards, check, context, db, ingest, redact, research, slack, time, watch,
+};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -750,6 +752,7 @@ impl Chat<'_> {
         let done = actions::execute(&self.c, cfg, id, |p| match p.kind.as_str() {
             "envio" => slack::send(cfg, &p.args),
             "agente" => agents::launch(cfg, &p.args),
+            "card" => cards::create(cfg, &p.args),
             k => Err(format!("o leme ainda não executa «{k}»").into()),
         });
         match done {

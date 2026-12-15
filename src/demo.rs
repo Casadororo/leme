@@ -26,6 +26,7 @@ const CARDS: &[(&str, &str)] = &[
     ),
 ];
 
+const CARDS_TOML: &str = "criar = \"mcp__cartoes__criar_card\"\nler = \"mcp__cartoes__ler_card\"\n\n[quadros.loja]\nboard = \"acme-loja\"\ncolumn = \"todo\"\n";
 const ENTITIES: &str = "[[nomes]]\ntipo = \"tabela\"\nnomes = [\"tabela_pedidos\", \"tabela_fretes\"]\nestabilidade = 0.27\n";
 
 /// As respostas prontas. `LEME` é o binário que montou o demo.
@@ -66,7 +67,8 @@ case "$*" in *".settings.json"*)
   rule=$(grep -o "portao '[^']*'" "$settings" | cut -d"'" -f2)
   echo 1 > "${rule%.json}.usado"
   out '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
-  out '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"SIM"}]}}'
+  case "$line" in *"leitor de cards"*) said="SIM card #42";; *) said="SIM";; esac
+  out '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"'"$said"'"}]}}'
   out '{"type":"result","is_error":false,"total_cost_usd":0.001}'
   exit 0;;
 esac
@@ -98,6 +100,11 @@ while read -r line; do
       mcp propor_envio '{"canal":"C0LOJA42","fio":"1765800000.000100","texto":"A duplicação voltou pela importação em lote, não pelo webhook.\nCorreção no PR acme/loja#31; aviso aqui quando entrar.","motivo":"o time perguntou no fio se era o mesmo erro"}'
       say "Li o fio: perguntaram se era o mesmo erro da semana passada. Propus a resposta abaixo; nada sai sem a sua decisão."
       end 0.042;;
+    *card*)
+      step propor_card
+      mcp propor_card '{"quadro":"loja","texto":"Dedup na importação em lote\n\nConferir a chave antes de gravar na tabela_pedidos, com teste do lote de exemplo.","motivo":"o operador pediu um card para a correção"}'
+      say "Propus o card abaixo no quadro loja; nada é criado sem a sua decisão."
+      end 0.018;;
     *agente*)
       step subir_agente
       case "$line" in
@@ -157,6 +164,8 @@ pub fn setup(dir: &Path) -> Res<()> {
         ),
     )?;
     std::fs::write(conf.join("entities.toml"), ENTITIES)?;
+    // Um conector de cards de mentira e um quadro, para o cartão de card.
+    std::fs::write(conf.join("cards.toml"), CARDS_TOML)?;
     // Um repositório de mentira, para o agente subir numa pasta do `repos.toml`.
     std::fs::create_dir_all(dir.join("loja"))?;
     std::fs::write(
