@@ -1,0 +1,258 @@
+//! Os servidores MCP da conta (os conectores do claude.ai e os locais), para o trabalhador que usa um
+//! conector subir só com ele: o `worker::run` nega todos os outros no `--settings`. Sem isso, o
+//! leitor do Slack subia com todos os conectores da conta (medido: 1.057 ferramentas e ~978 mil tokens
+//! gravados no cache na primeira chamada, US$ 0,98). A lista fica em `run/conectores.json`, só nos
+//! dados: o núcleo a refaz ao subir (`claude mcp list`), cada trabalhador soma a ela os nomes do
+//! `init` dele, e o trabalhador que não acha nela o seu conector espera a lista ser refeita, uma vez.
+
+use crate::Res;
+use crate::config::Config;
+use serde_json::Value;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::mpsc::channel;
+use std::time::Duration;
+
+/// Quanto o `claude mcp list` pode levar: ele confere a saúde de cada servidor (medido: 13 a 22 s).
+const LIST_DEADLINE: Duration = Duration::from_secs(90);
+
+fn path(data_dir: &Path) -> PathBuf {
+    data_dir.join("run").join("conectores.json")
+}
+
+/// O nome do servidor como ele aparece nas ferramentas (`mcp__<nome>__…`): o que não é letra,
+/// número, `_` ou `-` vira `_`; nos conectores do claude.ai, cada sequência de `_` vira uma só, sem
+/// `_` nas pontas (`claude.ai GitHub · URL` → `claude_ai_GitHub_URL`).
+pub fn normalize(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '-' => c,
+            _ => '_',
+        })
+        .collect();
+    if !name.starts_with("claude.ai ") {
+        return s;
+    }
+    s.split('_')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+/// A negação de um trabalhador: `mcp__<servidor>` para cada servidor da lista, menos os que ele usa.
+pub fn deny(names: &[String], keep: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = names
+        .iter()
+        .map(|n| normalize(n))
+        .filter(|n| !keep.contains(&n.as_str()))
+        .map(|n| format!("mcp__{n}"))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Os nomes da saída do `claude mcp list`, uma linha por servidor: `<nome>: <comando ou URL> - <estado>`.
+pub fn parse_list(out: &str) -> Vec<String> {
+    out.lines()
+        .filter_map(|l| l.split_once(": "))
+        .map(|(n, _)| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+pub fn cached(cfg: &Config) -> Option<Vec<String>> {
+    serde_json::from_str(&std::fs::read_to_string(path(&cfg.data_dir)).ok()?).ok()
+}
+
+/// Grava a lista inteira de uma vez (escreve ao lado e renomeia), para quem lê nunca pegar meio
+/// arquivo.
+fn save(data_dir: &Path, names: &[String]) -> Res<()> {
+    let mut names = names.to_vec();
+    names.sort();
+    names.dedup();
+    let p = path(data_dir);
+    std::fs::create_dir_all(p.parent().ok_or("sem pasta")?)?;
+    let tmp = p.with_extension(format!("{}.novo", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_string(&names)?)?;
+    std::fs::rename(&tmp, &p)?;
+    Ok(())
+}
+
+/// Refaz a lista com o `claude mcp list`, com a conta, a pasta e os conectores do claude.ai dos
+/// trabalhadores (o `leme mcp` herda do cérebro `ENABLE_CLAUDEAI_MCP_SERVERS=false`).
+fn list(account: &Path, data_dir: &Path) -> Res<Vec<String>> {
+    let dir = data_dir.join("run");
+    std::fs::create_dir_all(&dir)?;
+    let mut child = crate::brain::claude_at(account)
+        .args(["mcp", "list"])
+        .current_dir(&dir)
+        .env_remove("ENABLE_CLAUDEAI_MCP_SERVERS")
+        .env("DISABLE_AUTOUPDATER", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("não subi o claude mcp list: {e}"))?;
+    let mut stdout = child.stdout.take().ok_or("sem stdout")?;
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = stdout.read_to_string(&mut s);
+        let _ = tx.send(s);
+    });
+    let Ok(out) = rx.recv_timeout(LIST_DEADLINE) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("o claude mcp list passou de {} s", LIST_DEADLINE.as_secs()).into());
+    };
+    let status = child.wait()?;
+    if !status.success() {
+        return Err(format!("o claude mcp list falhou ({status})").into());
+    }
+    let names = parse_list(&out);
+    save(data_dir, &names)?;
+    Ok(names)
+}
+
+pub fn refresh(cfg: &Config) -> Res<Vec<String>> {
+    list(&cfg.claude_dir, &cfg.data_dir)
+}
+
+/// Ao subir o núcleo: refaz a lista em segundo plano. Se falhar, o trabalhador que precisar dela
+/// tenta de novo e diz o erro.
+pub fn refresh_later(cfg: &Config) {
+    let (account, data) = (cfg.claude_dir.clone(), cfg.data_dir.clone());
+    std::thread::spawn(move || {
+        let _ = list(&account, &data);
+    });
+}
+
+/// Soma à lista os servidores do `init` de um trabalhador (`mcp_servers: [{name}]`), que traz também
+/// os negados.
+pub fn add_from_init(cfg: &Config, init: &Value) {
+    let new = init["mcp_servers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["name"].as_str());
+    let mut names = cached(cfg).unwrap_or_default();
+    let before = names.len();
+    names.extend(new.map(String::from));
+    names.sort();
+    names.dedup();
+    if names.len() != before {
+        let _ = save(&cfg.data_dir, &names);
+    }
+}
+
+/// A negação para um trabalhador com estas ferramentas. Sem lista, ou sem um dos servidores pedidos
+/// nela, espera o `claude mcp list`; se o servidor ainda faltar, o trabalhador não sobe, porque subir
+/// sem filtro carrega todos os conectores da conta.
+pub fn deny_for(cfg: &Config, tools: &[&str]) -> Res<Vec<String>> {
+    let need: Vec<&str> = tools
+        .iter()
+        .filter_map(|t| t.strip_prefix("mcp__"))
+        .filter_map(|t| t.split("__").next())
+        .collect();
+    let missing = |names: &[String]| {
+        need.iter()
+            .find(|n| !names.iter().any(|s| normalize(s) == **n))
+            .map(|n| n.to_string())
+    };
+    let names = match cached(cfg) {
+        Some(names) if missing(&names).is_none() => names,
+        _ => refresh(cfg)?,
+    };
+    if let Some(n) = missing(&names) {
+        return Err(format!(
+            "o conector «{n}» não está na lista de servidores do Claude Code (claude mcp list): \
+             confira se ele está ligado na conta"
+        )
+        .into());
+    }
+    Ok(deny(&names, &need))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brain::tests::use_fake_claude;
+    use crate::fronts::tests::config;
+    use serde_json::json;
+
+    /// Os nomes como o `init` e o `claude mcp list` os dão viram os das ferramentas, e a negação leva
+    /// todos menos o do trabalhador.
+    #[test]
+    fn the_deny_list_comes_from_the_server_names() {
+        for (name, tool) in [
+            ("claude.ai Slack", "claude_ai_Slack"),
+            ("claude.ai GitHub · URL", "claude_ai_GitHub_URL"),
+            ("claude.ai Notas (2)", "claude_ai_Notas_2"),
+            ("claude.ai Windsor.ai", "claude_ai_Windsor_ai"),
+            ("claude.ai monday.com", "claude_ai_monday_com"),
+            ("chrome-devtools", "chrome-devtools"),
+            ("ferramentas_locais", "ferramentas_locais"),
+        ] {
+            assert_eq!(normalize(name), tool, "{name}");
+        }
+        let names: Vec<String> = ["claude.ai Slack", "claude.ai Notas (2)", "chrome-devtools"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(
+            deny(&names, &["claude_ai_Slack"]),
+            ["mcp__chrome-devtools", "mcp__claude_ai_Notas_2"]
+        );
+        let out = "Checking MCP server health…\n\nclaude.ai Slack: https://mcp.example/slack - ✔ \
+                   Connected\nclaude.ai Asana: https://mcp.example/asana - ✘ Failed to connect — \
+                   HTTP 410: erro\nlocal: npx local --x - - Not checked (folder not trusted)\n";
+        assert_eq!(
+            parse_list(out),
+            ["claude.ai Slack", "claude.ai Asana", "local"]
+        );
+    }
+
+    /// Sem cache, o trabalhador espera o `claude mcp list` uma vez e grava a lista; com ela, não
+    /// chama de novo; o `init` soma nomes novos; um conector que não está na lista não sobe.
+    #[test]
+    fn without_a_cache_the_worker_waits_for_the_list_once() {
+        use_fake_claude();
+        let cfg = config("conectores");
+        let calls = || {
+            std::fs::read_to_string(cfg.data_dir.join("run/mcp-list.txt"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        assert!(cached(&cfg).is_none());
+        let slack = ["mcp__claude_ai_Slack__slack_read_channel"];
+        let denied = deny_for(&cfg, &slack).unwrap();
+        assert_eq!(
+            denied,
+            ["mcp__claude_ai_Notas_2", "mcp__ferramentas-locais"]
+        );
+        assert_eq!(calls(), 1);
+        assert_eq!(deny_for(&cfg, &slack).unwrap(), denied);
+        assert_eq!(calls(), 1, "com a lista no cache, não chama de novo");
+
+        add_from_init(
+            &cfg,
+            &json!({"mcp_servers": [{"name": "claude.ai Slack"}, {"name": "claude.ai Novo"}]}),
+        );
+        assert!(
+            deny_for(&cfg, &slack)
+                .unwrap()
+                .contains(&"mcp__claude_ai_Novo".into())
+        );
+        assert_eq!(calls(), 1);
+
+        let err = deny_for(&cfg, &["mcp__claude_ai_Outro__x"])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("«claude_ai_Outro»"), "{err}");
+        assert_eq!(calls(), 2, "faltou o conector: refaz a lista uma vez");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+}

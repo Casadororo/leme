@@ -63,7 +63,10 @@ pub enum Event<'a> {
 pub struct TurnOut {
     pub text: String,
     pub tools: Vec<String>,
+    /// O custo deste turno: a diferença do `total` para o do turno anterior do mesmo processo.
     pub cost: f64,
+    /// O `total_cost_usd` do `result`, que soma todos os turnos do processo.
+    pub total: f64,
     /// `usage` do primeiro pedido à API do turno: é ele que mostra o que veio do cache.
     pub first: Value,
     pub usage: Value,
@@ -84,6 +87,9 @@ pub struct Brain {
     stdin: ChildStdin,
     events: Receiver<Value>,
     asks: u32,
+    /// O `total_cost_usd` do último turno: o processo soma os turnos (e recomeça do zero num processo
+    /// novo, mesmo com `--resume`).
+    spent: f64,
 }
 
 /// Um UUID v4 de `/dev/urandom`, para o `--session-id`.
@@ -137,14 +143,19 @@ pub fn command(cfg: &Config, dir: &std::path::Path) -> Command {
 
 /// O binário `claude` (ou o de `LEME_CLAUDE`, nos testes e no demo) com a conta do `config.toml`.
 pub fn claude(cfg: &Config) -> Command {
+    claude_at(&cfg.claude_dir)
+}
+
+/// O mesmo, a partir da pasta da conta (para uma thread que não leva o `Config`).
+pub fn claude_at(account: &std::path::Path) -> Command {
     let prog = std::env::var("LEME_CLAUDE").unwrap_or_else(|_| "claude".into());
     let mut cmd = Command::new(prog);
     // A conta padrão é a de `CLAUDE_CONFIG_DIR` sem valor; outra conta vai explícita.
     let default = std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".claude"));
-    if default.as_deref() == Some(cfg.claude_dir.as_path()) {
+    if default.as_deref() == Some(account) {
         cmd.env_remove("CLAUDE_CONFIG_DIR");
     } else {
-        cmd.env("CLAUDE_CONFIG_DIR", &cfg.claude_dir);
+        cmd.env("CLAUDE_CONFIG_DIR", account);
     }
     cmd
 }
@@ -216,6 +227,7 @@ impl Brain {
             stdin,
             events: rx,
             asks: 0,
+            spent: 0.0,
         })
     }
 
@@ -308,7 +320,14 @@ impl Brain {
                     }
                 }
                 Some("result") => {
-                    out.cost = v["total_cost_usd"].as_f64().unwrap_or(0.0);
+                    // O `result` traz o custo do processo até aqui; o do turno é a diferença.
+                    out.total = v["total_cost_usd"].as_f64().unwrap_or(self.spent);
+                    out.cost = if out.total >= self.spent {
+                        out.total - self.spent
+                    } else {
+                        out.total
+                    };
+                    self.spent = out.total;
                     out.usage = v["usage"].clone();
                     if v["is_error"] == true && !out.interrupted {
                         out.error =
@@ -439,8 +458,14 @@ pub mod tests {
             std::fs::write(
             &path,
             r#"#!/bin/sh
+if [ "$1 $2" = "mcp list" ]; then
+  echo x >> mcp-list.txt
+  printf 'Checking MCP server health…\n\nclaude.ai Slack: https://mcp.example/slack - ✔ Connected\nclaude.ai Notas (2): https://mcp.example/notas - ! Needs authentication\nferramentas-locais: npx ferramentas - ✔ Connected\n'
+  exit 0
+fi
 case "$*" in *".settings.json"*)
   read -r line
+  echo '{"type":"system","subtype":"init","mcp_servers":[{"name":"claude.ai Slack","status":"connected"},{"name":"claude.ai Novo","status":"needs-auth"}]}'
   echo "$@" >> args-worker.txt
   prev=""; for a in "$@"; do [ "$prev" = "--settings" ] && settings="$a"; prev="$a"; done
   rule=$(grep -o "portao '[^']*'" "$settings" | cut -d"'" -f2)
@@ -454,6 +479,7 @@ case "$*" in *".settings.json"*)
     case "$ctl" in *interrupt*) echo '{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.3}';; esac
     exit 0;;
   esac
+  case "$line" in *VAZIO*) echo '{"type":"result","is_error":false,"total_cost_usd":0.001}'; exit 0;; esac
   echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
   echo '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"SIM https://x/p1"}]}}'
   echo '{"type":"result","is_error":false,"total_cost_usd":0.001}'
@@ -462,8 +488,10 @@ esac
 echo "$@" > args.txt
 echo '{"type":"system","subtype":"init"}'
 n=0
+# Como o de verdade, o `total_cost_usd` soma os turnos do processo: US$ 0,01 por mensagem.
+total() { printf '%d.%02d' $((n / 100)) $((n % 100)); }
 while read -r line; do
-  case "$line" in *control_request*) echo '{"type":"result","is_error":true,"total_cost_usd":0,"usage":{}}'; continue;; esac
+  case "$line" in *control_request*) echo '{"type":"result","is_error":true,"total_cost_usd":'$(total)',"usage":{}}'; continue;; esac
   n=$((n+1))
   delta() { echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$1"'"}}}'; }
   case "$line" in
@@ -475,7 +503,7 @@ while read -r line; do
       echo '{"type":"assistant","message":{"id":"p'$n'","usage":{},"content":[{"type":"tool_use","name":"mcp__leme__recall","input":{}}]}}'
       delta "Depois."
       echo '{"type":"assistant","message":{"id":"p'$n'b","usage":{},"content":[{"type":"text","text":"Depois."}]}}'
-      echo '{"type":"result","is_error":false,"total_cost_usd":0.01,"usage":{"output_tokens":5}}'
+      echo '{"type":"result","is_error":false,"total_cost_usd":'$(total)',"usage":{"output_tokens":5}}'
       continue;;
     *interrompe*)
       # Para no meio do bloco; o resto vem com o interrupt (o `result` de erro, lá em cima).
@@ -487,12 +515,12 @@ while read -r line; do
       echo '{"model":"opus","since":'$(date +%s%3N)',"tools":["Read","Read","Grep"]}' > "${LEME_TURNO%.json}.andamento.json"
       sleep 1.6
       echo '{"type":"assistant","message":{"id":"t'$n'b","usage":{},"content":[{"type":"text","text":"achei"}]}}'
-      echo '{"type":"result","is_error":false,"total_cost_usd":0.01,"usage":{"output_tokens":5}}'
+      echo '{"type":"result","is_error":false,"total_cost_usd":'$(total)',"usage":{"output_tokens":5}}'
       continue;;
   esac
   echo '{"type":"assistant","message":{"id":"m'$n'","usage":{"cache_creation_input_tokens":10,"cache_read_input_tokens":6000},"content":[{"type":"tool_use","name":"mcp__leme__recall","input":{}}]}}'
   echo '{"type":"assistant","message":{"id":"m'$n'b","usage":{},"content":[{"type":"text","text":"resposta '$n'"}]}}'
-  echo '{"type":"result","is_error":false,"total_cost_usd":0.01,"usage":{"output_tokens":5}}'
+  echo '{"type":"result","is_error":false,"total_cost_usd":'$(total)',"usage":{"output_tokens":5}}'
 done
 "#,
             )
@@ -610,12 +638,16 @@ done
         let alive = cfg.data_dir.join("run/portao-1.vivo");
         std::fs::write(&alive, "").unwrap();
         stop.store(true, Ordering::SeqCst);
-        assert!(
-            pool.brains[i]
-                .turn("de novo", &stop, |_| {})
-                .unwrap()
-                .interrupted
-        );
+        let out = pool.brains[i].turn("de novo", &stop, |_| {}).unwrap();
+        assert!(out.interrupted);
+        // O `result` soma os turnos do processo (US$ 0,02 aqui): o turno custa a diferença.
+        let paid = |out: &TurnOut, total: f64| {
+            assert!(
+                (out.total - total).abs() < 1e-9 && (out.cost - 0.01).abs() < 1e-9,
+                "{out:?}"
+            );
+        };
+        paid(&out, 0.02);
         assert!(alive.with_extension("parar").exists());
         save(&c, &pool.brains[i]).unwrap();
         // Aposentado, volta pelo --resume da mesma sessão.
@@ -623,7 +655,9 @@ done
         assert_eq!(pool.retire_idle(time::now_ms() + RETIRE_MS), ["pedidos"]);
         let (i, fresh) = pool.get(&cfg, &c, "pedidos", "sonnet").unwrap();
         assert!(!fresh && pool.brains[i].session == session);
-        pool.brains[i].turn("voltei", &stop, |_| {}).unwrap(); // o falso já gravou os argumentos
+        // O processo novo do `--resume` recomeça a soma do zero, e a diferença segue certa.
+        paid(&pool.brains[i].turn("voltei", &stop, |_| {}).unwrap(), 0.01);
+        paid(&pool.brains[i].turn("e mais", &stop, |_| {}).unwrap(), 0.02);
         let args = std::fs::read_to_string(cfg.data_dir.join("run/args.txt")).unwrap();
         assert!(args.contains(&format!("--resume {session}")), "{args}");
         pool.shutdown();

@@ -49,6 +49,12 @@ if [ "$1" = agents ]; then
     "$(s d0c0a008 8 interactive /src/loja 'terminal da loja' 2900 ',"pid":4108,"status":"idle"')"
   exit 0
 fi
+if [ "$1 $2" = "mcp list" ]; then
+  # Os servidores da conta, para o trabalhador do Slack negar os outros.
+  out 'claude.ai Slack: https://mcp.example/slack - ✔ Connected'
+  out 'claude.ai Notas: https://mcp.example/notas - ! Needs authentication'
+  exit 0
+fi
 case "$*" in *".settings.json"*)
   # Um trabalhador: faz o papel do hook que libera a chamada e devolve o que o leitor confere.
   read -r line
@@ -74,10 +80,13 @@ say() {
   done
   out '{"type":"assistant","message":{"id":"m'$n't","usage":{},"content":[{"type":"text","text":"'"$1"'"}]}}'
 }
-end() { out '{"type":"result","is_error":false,"total_cost_usd":'$1',"usage":{"output_tokens":90}}'; }
+# Como o de verdade, o `total_cost_usd` soma os turnos do processo (em milésimos de dólar aqui).
+spent=0
+total() { printf '%d.%03d' $((spent / 1000)) $((spent % 1000)); }
+end() { spent=$((spent + $1)); out '{"type":"result","is_error":false,"total_cost_usd":'$(total)',"usage":{"output_tokens":90}}'; }
 mcp() { out '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"'$1'","arguments":'"$2"'}}' | "$LEME" mcp > /dev/null; }
 while read -r line; do
-  case "$line" in *control_request*) out '{"type":"result","is_error":true,"total_cost_usd":0,"usage":{}}'; continue;; esac
+  case "$line" in *control_request*) out '{"type":"result","is_error":true,"total_cost_usd":'$(total)',"usage":{}}'; continue;; esac
   n=$((n+1))
   case "$line" in
     *fio*|*Slack*|*slack*)
@@ -87,13 +96,13 @@ while read -r line; do
       step propor_envio
       mcp propor_envio '{"canal":"C0LOJA42","fio":"1765800000.000100","texto":"A duplicação voltou pela importação em lote, não pelo webhook.\nCorreção no PR acme/loja#31; aviso aqui quando entrar.","motivo":"o time perguntou no fio se era o mesmo erro"}'
       say "Li o fio: perguntaram se era o mesmo erro da semana passada. Propus a resposta abaixo; nada sai sem a sua decisão."
-      end 0.042;;
+      end 42;;
     *)
       step entity
       step recall
       step recall
       say "Voltou, mas não pelo mesmo motivo. A dedup da acme/loja#12 entrou em 18/11 (mergeado ✓) e trata o reenvio do webhook; o caso de hoje é a importação em lote, que grava antes de conferir a chave (src/importacao.rs:40-58)."
-      end 0.031;;
+      end 31;;
   esac
 done
 "#;

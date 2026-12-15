@@ -2,7 +2,9 @@
 //! liberadas (`--allowedTools`; o resto é negado por `--permission-prompts none`). Cada chamada passa
 //! ainda pelo portão do núcleo, um hook `PreToolUse` que roda `leme portao <regra>` e bloqueia o que
 //! a regra não permite. A regra diz tudo do trabalhador: as ferramentas (as embutidas, como Read, e as
-//! dos conectores, `mcp__…`), as pastas que ele lê e, se houver, a entrada aprovada.
+//! dos conectores, `mcp__…`), as pastas que ele lê e, se houver, a entrada aprovada. Um trabalhador
+//! com conector sobe só com os servidores das suas ferramentas: os outros da conta vão negados no
+//! `--settings` (`connectors.rs`).
 
 use crate::Res;
 use crate::brain::{command, deny_secrets, run_dir, start};
@@ -178,12 +180,6 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
         std::env::current_exe()?.display(),
         rule_path.display()
     );
-    let settings = json!({
-        "hooks": {"PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": hook}]}]},
-        "permissions": deny_secrets()["permissions"],
-    });
-    let settings_path = stem.with_extension("settings.json");
-    std::fs::write(&settings_path, settings.to_string())?;
     let list = |k: &str| -> Vec<&str> {
         rule[k]
             .as_array()
@@ -199,6 +195,21 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
         .filter(|t| !t.starts_with("mcp__"))
         .collect();
     let dirs = list("pastas");
+    let uses_connector = builtin.len() < tools.len();
+    let mut deny = deny_secrets()["permissions"]["deny"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if uses_connector {
+        let servers = crate::connectors::deny_for(cfg, &tools)?;
+        deny.extend(servers.into_iter().map(Value::from));
+    }
+    let settings = json!({
+        "hooks": {"PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": hook}]}]},
+        "permissions": {"deny": deny},
+    });
+    let settings_path = stem.with_extension("settings.json");
+    std::fs::write(&settings_path, settings.to_string())?;
 
     let mut cmd = command(cfg, &dir);
     cmd.args([
@@ -217,13 +228,14 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
     }
     cmd.args(["--model", kind.model, "--effort", kind.effort])
         .args(["--max-budget-usd", &kind.cap_usd.to_string()]);
-    if builtin.len() == tools.len() {
+    if uses_connector {
+        // O trabalhador precisa de um conector da conta (o Slack); o cérebro que o pediu não tem. Os
+        // outros servidores vão negados no `--settings`.
+        cmd.env_remove("ENABLE_CLAUDEAI_MCP_SERVERS");
+    } else {
         // Nenhuma ferramenta de conector: nenhum servidor MCP.
         cmd.arg("--strict-mcp-config")
             .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
-    } else {
-        // O trabalhador precisa dos conectores da conta (o Slack); o cérebro que o pediu não tem.
-        cmd.env_remove("ENABLE_CLAUDEAI_MCP_SERVERS");
     }
     let (alive, stop) = (stem.with_extension("vivo"), stem.with_extension("parar"));
     std::fs::write(&alive, "")?;
@@ -274,6 +286,8 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
             .cloned()
             .unwrap_or_default();
         match v["type"].as_str() {
+            // O `init` lista os servidores da conta, inclusive os negados: a lista fica em dia.
+            Some("system") if v["subtype"] == "init" => crate::connectors::add_from_init(cfg, &v),
             Some("user") => {
                 for b in blocks.iter().filter(|b| b["type"] == "tool_result") {
                     out.results.push(match &b["content"] {
