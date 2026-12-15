@@ -435,6 +435,7 @@ mod tests {
             agent_model: "opus".into(),
             agent_effort: String::new(),
             cards: Default::default(),
+            links: Vec::new(),
         };
         let c = db::open(&cfg.db_path()).unwrap();
         let now = time::now_ms();

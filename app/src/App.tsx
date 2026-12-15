@@ -47,6 +47,11 @@ export default function App() {
         <span className="front" data-testid="front">
           {chat.front}
         </span>
+        {chat.links.map((l) => (
+          <button key={l.ws} className="chip" title={l.why} data-testid={`chip-${l.ws}`} onClick={() => send(`/frente ${l.ws}`)}>
+            ↔ {l.ws}
+          </button>
+        ))}
         <span className={`link ${link}`} data-testid="link">
           {link}
         </span>

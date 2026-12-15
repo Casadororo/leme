@@ -100,6 +100,23 @@ pub fn slug(s: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
+/// As frentes ligadas a `ws` pelo `links.toml`, com o porquê, sem repetir.
+pub fn linked(cfg: &Config, ws: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for l in cfg
+        .links
+        .iter()
+        .filter(|l| l.fronts.iter().any(|f| f == ws))
+    {
+        for f in l.fronts.iter().filter(|f| *f != ws) {
+            if !out.iter().any(|(o, _)| o == f) {
+                out.push((f.clone(), l.why.clone()));
+            }
+        }
+    }
+    out
+}
+
 /// `modelo: opus` numa linha do cartão escolhe o modelo da frente.
 pub fn model_of(card: &str) -> Option<&str> {
     card.lines()
@@ -278,7 +295,37 @@ pub mod tests {
             agent_model: "opus".into(),
             agent_effort: String::new(),
             cards: Default::default(),
+            links: Vec::new(),
         }
+    }
+
+    /// As ligadas de uma frente: todas as outras das ligações em que ela está, sem repetir, com o
+    /// porquê da primeira; uma frente sem ligação não tem chip.
+    #[test]
+    fn linked_fronts_come_from_every_link_of_the_front() {
+        use crate::config::Link;
+        let mut cfg = config("ligadas");
+        let link = |fronts: &[&str], why: &str| Link {
+            fronts: fronts.iter().map(|f| f.to_string()).collect(),
+            why: why.into(),
+        };
+        cfg.links = vec![
+            link(&["pedidos", "fretes"], "a cotação lê a tabela_pedidos"),
+            link(&["pedidos", "estoque", "fretes"], "a baixa de estoque"),
+        ];
+        let names = |ws: &str| -> Vec<(String, String)> { linked(&cfg, ws) };
+        assert_eq!(
+            names("pedidos"),
+            [
+                (
+                    "fretes".to_string(),
+                    "a cotação lê a tabela_pedidos".to_string()
+                ),
+                ("estoque".to_string(), "a baixa de estoque".to_string())
+            ]
+        );
+        assert_eq!(names("estoque").len(), 2);
+        assert!(names("geral").is_empty());
     }
 
     #[test]

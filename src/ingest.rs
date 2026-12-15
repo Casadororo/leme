@@ -415,6 +415,7 @@ mod tests {
             agent_model: "opus".into(),
             agent_effort: String::new(),
             cards: Default::default(),
+            links: Vec::new(),
         };
         (root, cfg)
     }

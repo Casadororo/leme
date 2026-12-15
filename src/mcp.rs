@@ -298,6 +298,7 @@ mod tests {
             agent_model: "opus".into(),
             agent_effort: String::new(),
             cards: Default::default(),
+            links: Vec::new(),
         };
         let init = handle(&cfg, &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "leme");

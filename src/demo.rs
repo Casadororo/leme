@@ -26,6 +26,7 @@ const CARDS: &[(&str, &str)] = &[
     ),
 ];
 
+const LINKS: &str = "[[ligacao]]\nfrentes = [\"pedidos\", \"fretes\"]\nporque = \"a cotação de frete lê a tabela_pedidos\"\n";
 const CARDS_TOML: &str = "criar = \"mcp__cartoes__criar_card\"\nler = \"mcp__cartoes__ler_card\"\n\n[quadros.loja]\nboard = \"acme-loja\"\ncolumn = \"todo\"\n";
 const ENTITIES: &str = "[[nomes]]\ntipo = \"tabela\"\nnomes = [\"tabela_pedidos\", \"tabela_fretes\"]\nestabilidade = 0.27\n";
 
@@ -183,6 +184,7 @@ pub fn setup(dir: &Path) -> Res<()> {
     std::fs::write(conf.join("entities.toml"), ENTITIES)?;
     // Um conector de cards de mentira e um quadro, para o cartão de card.
     std::fs::write(conf.join("cards.toml"), CARDS_TOML)?;
+    std::fs::write(conf.join("links.toml"), LINKS)?;
     // Um repositório de mentira, para o agente subir numa pasta do `repos.toml`.
     std::fs::create_dir_all(dir.join("loja"))?;
     std::fs::write(

@@ -305,7 +305,8 @@ a tela, não a memória), `/parar`.
                                  os limiares
   entities.toml                  padrões de entidade: tabelas, módulos, URLs de board, card, chamado, chat
   repos.toml                     repositório → pasta
-  links.toml                     ligações entre frentes tiradas do código
+  links.toml                     ligações entre frentes tiradas do código ([[ligacao]] frentes,
+                                 porque); viram chips ao lado da frente atual
   persona.local.md               o que se soma à persona genérica
   proibidos.txt                  termos que o teste `fronteira` procura no repositório
 ```

@@ -165,6 +165,8 @@ pub enum Out {
     /// A frente da conversa mudou.
     Front {
         ws: String,
+        /// As frentes ligadas a ela no `links.toml`, para os chips.
+        links: Vec<Linked>,
     },
     /// O motor está ocupado com uma entrada (um turno, um comando, uma decisão).
     Busy {
@@ -220,6 +222,14 @@ pub enum Choice {
     Approve,
     Refuse,
     Edit,
+}
+
+/// Uma frente ligada à atual (`links.toml`): o chip que leva a ela, e o porquê.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = PROTOCOL))]
+pub struct Linked {
+    pub ws: String,
+    pub why: String,
 }
 
 /// O que a tela manda para o motor.
@@ -432,7 +442,7 @@ impl<'a> Chat<'a> {
                 }
                 self.current = Some((slug(arg), now));
                 self.note(Level::Dim, format!("→ {} · escolhida", slug(arg)));
-                self.out(Out::Front { ws: slug(arg) });
+                self.front(&slug(arg));
             }
             "/mover" => match (self.last.clone(), arg.is_empty()) {
                 (_, true) => self.note(Level::Text, "diga a frente: /mover <frente>"),
@@ -522,9 +532,7 @@ impl<'a> Chat<'a> {
             why: route.why_text(),
             line: route.line(),
         });
-        self.out(Out::Front {
-            ws: route.ws.clone(),
-        });
+        self.front(&route.ws);
         self.current = Some((route.ws.clone(), now));
         if body.is_empty() {
             return Ok(()); // só `@frente`: troca a frente atual
@@ -682,6 +690,18 @@ impl Chat<'_> {
         self.out(Out::Note {
             level,
             text: text.into(),
+        });
+    }
+
+    /// A frente atual, com as ligadas a ela.
+    fn front(&self, ws: &str) {
+        let links = fronts::linked(self.cfg, ws)
+            .into_iter()
+            .map(|(ws, why)| Linked { ws, why })
+            .collect();
+        self.out(Out::Front {
+            ws: ws.into(),
+            links,
         });
     }
 
