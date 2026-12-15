@@ -4,6 +4,11 @@
 //! gravados no cache na primeira chamada, US$ 0,98). A lista fica em `run/conectores.json`, só nos
 //! dados: o núcleo a refaz ao subir (`claude mcp list`), cada trabalhador soma a ela os nomes do
 //! `init` dele, e o trabalhador que não acha nela o seu conector espera a lista ser refeita, uma vez.
+//!
+//! Dentro do servidor liberado, as ferramentas que a regra não pede também vão negadas: um conector
+//! pode ter centenas (medido: ~270 num de cards). Os nomes inteiros vêm do `tools` do `init` das
+//! rodadas anteriores, em `run/ferramentas.json`; na primeira rodada com um conector, ele sobe com
+//! todas as ferramentas dele, e a lista fica para as próximas.
 
 use crate::Res;
 use crate::config::Config;
@@ -17,8 +22,22 @@ use std::time::Duration;
 /// Quanto o `claude mcp list` pode levar: ele confere a saúde de cada servidor (medido: 13 a 22 s).
 const LIST_DEADLINE: Duration = Duration::from_secs(90);
 
-fn path(data_dir: &Path) -> PathBuf {
-    data_dir.join("run").join("conectores.json")
+/// Os servidores da conta, pelo nome que o Claude Code dá (`claude.ai Slack`).
+const SERVERS: &str = "conectores.json";
+/// As ferramentas dos conectores, pelo nome inteiro (`mcp__<servidor>__<ferramenta>`).
+const TOOLS: &str = "ferramentas.json";
+
+fn path(data_dir: &Path, file: &str) -> PathBuf {
+    data_dir.join("run").join(file)
+}
+
+fn load(data_dir: &Path, file: &str) -> Option<Vec<String>> {
+    serde_json::from_str(&std::fs::read_to_string(path(data_dir, file)).ok()?).ok()
+}
+
+/// O servidor de uma ferramenta de conector: `mcp__<servidor>__<ferramenta>` → `<servidor>`.
+fn server_of(tool: &str) -> Option<&str> {
+    tool.strip_prefix("mcp__")?.split("__").next()
 }
 
 /// O nome do servidor como ele aparece nas ferramentas (`mcp__<nome>__…`): o que não é letra,
@@ -64,16 +83,16 @@ pub fn parse_list(out: &str) -> Vec<String> {
 }
 
 pub fn cached(cfg: &Config) -> Option<Vec<String>> {
-    serde_json::from_str(&std::fs::read_to_string(path(&cfg.data_dir)).ok()?).ok()
+    load(&cfg.data_dir, SERVERS)
 }
 
 /// Grava a lista inteira de uma vez (escreve ao lado e renomeia), para quem lê nunca pegar meio
 /// arquivo.
-fn save(data_dir: &Path, names: &[String]) -> Res<()> {
+fn save(data_dir: &Path, file: &str, names: &[String]) -> Res<()> {
     let mut names = names.to_vec();
     names.sort();
     names.dedup();
-    let p = path(data_dir);
+    let p = path(data_dir, file);
     std::fs::create_dir_all(p.parent().ok_or("sem pasta")?)?;
     let tmp = p.with_extension(format!("{}.novo", std::process::id()));
     std::fs::write(&tmp, serde_json::to_string(&names)?)?;
@@ -113,7 +132,7 @@ fn list(account: &Path, data_dir: &Path) -> Res<Vec<String>> {
         return Err(format!("o claude mcp list falhou ({status})").into());
     }
     let names = parse_list(&out);
-    save(data_dir, &names)?;
+    save(data_dir, SERVERS, &names)?;
     Ok(names)
 }
 
@@ -130,33 +149,42 @@ pub fn refresh_later(cfg: &Config) {
     });
 }
 
-/// Soma à lista os servidores do `init` de um trabalhador (`mcp_servers: [{name}]`), que traz também
-/// os negados.
+/// Soma às listas o que o `init` de um trabalhador traz: os servidores (`mcp_servers: [{name}]`,
+/// inclusive os negados) e as ferramentas de conector que ele carregou (`tools`). Só soma: o `init`
+/// não traz o que foi negado, e negar o que não existe mais não custa nada.
 pub fn add_from_init(cfg: &Config, init: &Value) {
-    let new = init["mcp_servers"]
+    let servers = init["mcp_servers"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|s| s["name"].as_str());
-    let mut names = cached(cfg).unwrap_or_default();
-    let before = names.len();
-    names.extend(new.map(String::from));
-    names.sort();
-    names.dedup();
-    if names.len() != before {
-        let _ = save(&cfg.data_dir, &names);
+    let tools = init["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|t| t.starts_with("mcp__"));
+    for (file, new) in [
+        (SERVERS, servers.collect::<Vec<_>>()),
+        (TOOLS, tools.collect()),
+    ] {
+        let mut names = load(&cfg.data_dir, file).unwrap_or_default();
+        let before = names.len();
+        names.extend(new.into_iter().map(String::from));
+        names.sort();
+        names.dedup();
+        if names.len() != before {
+            let _ = save(&cfg.data_dir, file, &names);
+        }
     }
 }
 
-/// A negação para um trabalhador com estas ferramentas. Sem lista, ou sem um dos servidores pedidos
-/// nela, espera o `claude mcp list`; se o servidor ainda faltar, o trabalhador não sobe, porque subir
-/// sem filtro carrega todos os conectores da conta.
+/// A negação para um trabalhador com estas ferramentas: os outros servidores e, nos dele, as
+/// ferramentas que ele não pede. Sem lista, ou sem um dos servidores pedidos nela, espera o
+/// `claude mcp list`; se o servidor ainda faltar, o trabalhador não sobe, porque subir sem filtro
+/// carrega todos os conectores da conta.
 pub fn deny_for(cfg: &Config, tools: &[&str]) -> Res<Vec<String>> {
-    let need: Vec<&str> = tools
-        .iter()
-        .filter_map(|t| t.strip_prefix("mcp__"))
-        .filter_map(|t| t.split("__").next())
-        .collect();
+    let need: Vec<&str> = tools.iter().filter_map(|t| server_of(t)).collect();
     let missing = |names: &[String]| {
         need.iter()
             .find(|n| !names.iter().any(|s| normalize(s) == **n))
@@ -173,7 +201,16 @@ pub fn deny_for(cfg: &Config, tools: &[&str]) -> Res<Vec<String>> {
         )
         .into());
     }
-    Ok(deny(&names, &need))
+    let mut out = deny(&names, &need);
+    out.extend(
+        load(&cfg.data_dir, TOOLS)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| {
+                server_of(t).is_some_and(|s| need.contains(&s)) && !tools.contains(&t.as_str())
+            }),
+    );
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -241,14 +278,21 @@ mod tests {
         assert_eq!(deny_for(&cfg, &slack).unwrap(), denied);
         assert_eq!(calls(), 1, "com a lista no cache, não chama de novo");
 
+        // O `init` soma um servidor novo e as ferramentas que carregou: as do Slack que o
+        // trabalhador não pede vão negadas pelo nome inteiro, a pedida não.
         add_from_init(
             &cfg,
-            &json!({"mcp_servers": [{"name": "claude.ai Slack"}, {"name": "claude.ai Novo"}]}),
+            &json!({"mcp_servers": [{"name": "claude.ai Slack"}, {"name": "claude.ai Novo"}],
+                "tools": ["Read", "mcp__claude_ai_Slack__slack_read_channel",
+                    "mcp__claude_ai_Slack__slack_send_message", "mcp__claude_ai_Novo__x"]}),
         );
+        let denied = deny_for(&cfg, &slack).unwrap();
+        assert!(denied.contains(&"mcp__claude_ai_Novo".into()), "{denied:?}");
+        assert!(denied.contains(&"mcp__claude_ai_Slack__slack_send_message".into()));
         assert!(
-            deny_for(&cfg, &slack)
-                .unwrap()
-                .contains(&"mcp__claude_ai_Novo".into())
+            !denied
+                .iter()
+                .any(|d| d.ends_with("slack_read_channel") || d.ends_with("Novo__x"))
         );
         assert_eq!(calls(), 1);
 

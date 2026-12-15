@@ -248,7 +248,11 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   ferramentas da regra (`mcp__<servidor>`), pela lista em `run/conectores.json`: o núcleo a refaz em
   segundo plano ao subir (`claude mcp list`, ~13–22 s), e cada trabalhador soma a ela os nomes do
   `init`, que traz também os negados. Sem a lista, ou sem o conector nela, o trabalhador espera o
-  `claude mcp list` uma vez; se o conector ainda faltar, não sobe. A lista fica só nos dados.
+  `claude mcp list` uma vez; se o conector ainda faltar, não sobe. Dentro do servidor liberado, as
+  ferramentas que a regra não pede também vão negadas, pelo nome inteiro
+  (`mcp__<servidor>__<ferramenta>`), a partir do `tools` do `init` das rodadas anteriores, em
+  `run/ferramentas.json` (um conector de cards tem ~270): a primeira rodada com um conector sobe com
+  todas as ferramentas dele, as seguintes só com as da regra. As listas ficam só nos dados.
 - **Um caminho só para todos:** cada executor é um tipo de trabalhador do mesmo `worker::run` (o
   modelo, o esforço, o teto e o prazo) com uma regra do portão (as ferramentas, as pastas, a entrada
   aprovada). O card da fase 4 entra por ele. O agente não: é uma sessão do Claude Code como as do

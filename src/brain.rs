@@ -474,7 +474,7 @@ case "$*" in *--bg*)
 esac
 case "$*" in *".settings.json"*)
   read -r line
-  echo '{"type":"system","subtype":"init","mcp_servers":[{"name":"claude.ai Slack","status":"connected"},{"name":"claude.ai Novo","status":"needs-auth"}]}'
+  echo '{"type":"system","subtype":"init","mcp_servers":[{"name":"claude.ai Slack","status":"connected"},{"name":"claude.ai Novo","status":"needs-auth"}],"tools":["mcp__claude_ai_Slack__slack_send_message","mcp__claude_ai_Slack__slack_read_thread"]}'
   echo "$@" >> args-worker.txt
   prev=""; for a in "$@"; do [ "$prev" = "--settings" ] && settings="$a"; prev="$a"; done
   rule=$(grep -o "portao '[^']*'" "$settings" | cut -d"'" -f2)

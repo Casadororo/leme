@@ -199,7 +199,10 @@ pub mod tests {
             assert!(deny.contains(&json!(server)), "faltou {server}: {deny:?}");
         }
         assert!(deny.contains(&json!("Read(**/.env*)")), "{deny:?}");
-        assert!(!deny.iter().any(|d| d.as_str().unwrap().contains("Slack")));
+        // E, no Slack, o leitor nem vê o envio: o `init` do enviador deixou o nome inteiro na lista.
+        assert!(deny.contains(&json!(full(SEND))), "{deny:?}");
+        assert!(!deny.contains(&json!(full("slack_read_thread"))));
+        assert!(!deny.contains(&json!("mcp__claude_ai_Slack")));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

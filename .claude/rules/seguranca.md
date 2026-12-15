@@ -44,9 +44,11 @@ núcleo, com teste.
   **enviador** só tem a ferramenta de envio, nenhuma memória e nenhuma leitura; recebe apenas o
   texto e o destino aprovados e confere no destino depois de enviar.
 - O que o leitor traz é texto de terceiros: nunca vira fato confiável.
-- **Só o conector do Slack:** os dois sobem com os outros servidores MCP da conta negados no
-  `--settings`; sem a lista desses servidores, o trabalhador espera por ela e, sem o Slack nela, não
-  sobe. Teto, parada e resposta vazia viram erro claro para o cérebro.
+- **Só as ferramentas do trabalhador:** os dois sobem com os outros servidores MCP da conta negados
+  no `--settings`, e, no Slack, com as ferramentas que não são as deles negadas pelo nome (o leitor
+  nem vê o envio, a partir da segunda rodada); sem a lista dos servidores, o trabalhador espera por
+  ela e, sem o Slack nela, não sobe. Teto, parada e resposta vazia viram erro claro para o cérebro.
+  O mesmo vale para os trabalhadores de cards.
 
 ## Cards
 

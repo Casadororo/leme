@@ -310,7 +310,15 @@ baixo, `--tools ""` e teto de US$ 0,25.
 | depois, a frio (o primeiro pedido com só o Slack, resposta curta) | 30 | 47.227 | US$ 0,0094 | 6,2 s | a resposta |
 | depois, o mesmo pedido das 14:05 pelo `leme slack` | 30 | 9.195 (e leu 38.207) | – | 24 s | 3,9 KB |
 | depois, o mesmo pedido de novo, com o stream gravado | 30 | 26.172 em 6 chamadas (e leu 164.119) | US$ 0,0115 | 39,8 s | 7,8 KB |
+| com o filtro por ferramenta, primeira rodada (cache frio, grava a lista) | 30 | 47.402 | US$ 0,0199 | 45 s | 4,6 KB |
+| com o filtro por ferramenta, a seguinte (prefixo novo, frio) | 7 | 20.451 | US$ 0,0120 | 33 s | 5,0 KB |
 
+- **O filtro por ferramenta:** dentro do Slack, as 23 ferramentas que o leitor não pede (o envio, os
+  canvas, as listas) também vão negadas pelo nome inteiro, tirado do `tools` do `init` da rodada
+  anterior. Num teste direto, negar uma ferramenta pelo nome a tira do contexto: com só duas do Slack
+  liberadas, o `init` listou 2 ferramentas e a chamada gravou 13.528 tokens (US$ 0,0027). Num conector
+  de cards com ~270 ferramentas, a sessão da fase 4 mediu US$ 0,26 a frio com o filtro só por
+  servidor; com o filtro por ferramenta, só as da regra sobem a partir da segunda rodada.
 - **Sem a lista no cache,** a primeira vez na máquina, o leitor esperou o `claude mcp list` (~13 s)
   antes de subir. Medido à mão, o `claude mcp list` leva de 13 a 22 s.
 - **O `init` traz os servidores negados:** com a negação, ele listou 49 servidores e só as 30
