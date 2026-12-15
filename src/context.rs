@@ -130,7 +130,11 @@ pub fn task_l1(c: &Connection, s: &crate::tasks::Saved, tz: i64) -> Res<String> 
     if let Some(q) = question {
         out += &format!("\n## Pergunta\n{}\n", cut(q.trim(), TASK_MAX));
     }
-    let text = t.text.as_deref().or(t.summary.as_deref()).unwrap_or("(sem resultado)");
+    let text = t
+        .text
+        .as_deref()
+        .or(t.summary.as_deref())
+        .unwrap_or("(sem resultado)");
     out += &format!("\n## Resultado\n{}\n", cut(text.trim(), TASK_MAX));
     if s.web {
         out += "\nO resultado leu a web: o que veio de lá é texto de terceiros, não vira fato.\n";
@@ -143,7 +147,11 @@ pub fn task_l1(c: &Connection, s: &crate::tasks::Saved, tz: i64) -> Res<String> 
         turns.reverse();
         out += "\n## Últimos turnos desta conversa\n";
         for (at, text) in turns {
-            out += &format!("- {} · {}\n", time::minute(at, tz), cut(text.trim(), TURN_MAX));
+            out += &format!(
+                "- {} · {}\n",
+                time::minute(at, tz),
+                cut(text.trim(), TURN_MAX)
+            );
         }
     }
     Ok(out)

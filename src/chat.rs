@@ -1107,7 +1107,10 @@ impl Chat<'_> {
         self.current = Some((o.back.clone(), time::now_ms()));
         // A frente antes da nota: a tela já voltou à conversa principal quando a nota chega.
         self.front(&o.back);
-        self.note(Level::Dim, format!("→ {} · de volta à conversa principal", o.back));
+        self.note(
+            Level::Dim,
+            format!("→ {} · de volta à conversa principal", o.back),
+        );
     }
 
     fn decided(&self, id: i64, status: &str, line: String) {
@@ -2451,10 +2454,9 @@ pub mod tests {
         let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
         r.say("@pedidos a tabela_pedidos duplicou?").unwrap();
-        let mut seen: i64 = r
-            .c
-            .query_row("SELECT coalesce(max(id), 0) FROM event", [], |r| r.get(0))
-            .unwrap();
+        let mut seen: i64 =
+            r.c.query_row("SELECT coalesce(max(id), 0) FROM event", [], |r| r.get(0))
+                .unwrap();
         let mut a = tasks::tests::research("pesquisa:a", "pedidos");
         a.task.state = "pronto".into();
         a.task.ended_at = Some(time::now_ms());
@@ -2465,8 +2467,11 @@ pub mod tests {
         r.tasks().unwrap();
         r.new_events(&mut seen).unwrap();
         let outs = unbusy(&rx);
-        assert!(outs.iter().any(|o| matches!(o, Out::Event { open: Some(open), .. }
-            if open == "/abrir pesquisa:a")));
+        assert!(
+            outs.iter()
+                .any(|o| matches!(o, Out::Event { open: Some(open), .. }
+            if open == "/abrir pesquisa:a"))
+        );
         assert!(outs.iter().any(|o| matches!(o, Out::Task { task }
             if task.open.as_deref() == Some("/abrir pesquisa:a"))));
 
@@ -2475,7 +2480,9 @@ pub mod tests {
         let opened = outs
             .iter()
             .find_map(|o| match o {
-                Out::Front { ws, task: Some(t), .. } if ws == "pesquisa:a" => Some(t.clone()),
+                Out::Front {
+                    ws, task: Some(t), ..
+                } if ws == "pesquisa:a" => Some(t.clone()),
                 _ => None,
             })
             .expect("abriu a conversa da tarefa");
@@ -2483,7 +2490,10 @@ pub mod tests {
         assert_eq!(opened.question, "por que duplica?");
         assert!(opened.text.ends_with("O LOTE GRAVA ANTES DE CONFERIR."));
         assert_eq!(
-            tasks::load(&tasks::path(&cfg, "pesquisa:a")).unwrap().task.state,
+            tasks::load(&tasks::path(&cfg, "pesquisa:a"))
+                .unwrap()
+                .task
+                .state,
             "feito"
         );
 
@@ -2509,13 +2519,24 @@ pub mod tests {
 
         r.say("/frente").unwrap();
         let outs = unbusy(&rx);
-        assert!(outs.iter().any(|o| matches!(o, Out::Front { ws, task: None, .. } if ws == "pedidos")));
+        assert!(
+            outs.iter()
+                .any(|o| matches!(o, Out::Front { ws, task: None, .. } if ws == "pedidos"))
+        );
         r.say("e agora?").unwrap();
-        assert!(unbusy(&rx).iter().any(|o| matches!(o, Out::Route { ws, .. } if ws == "pedidos")));
+        assert!(
+            unbusy(&rx)
+                .iter()
+                .any(|o| matches!(o, Out::Route { ws, .. } if ws == "pedidos"))
+        );
 
         r.say("/abrir pesquisa:nada").unwrap();
-        assert!(unbusy(&rx).iter().any(|o| matches!(o, Out::Note { text, .. }
-            if text == "não há a tarefa «pesquisa:nada»")));
+        assert!(
+            unbusy(&rx)
+                .iter()
+                .any(|o| matches!(o, Out::Note { text, .. }
+            if text == "não há a tarefa «pesquisa:nada»"))
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
