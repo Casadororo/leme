@@ -86,7 +86,7 @@ test('o agente que o operador pediu, no painel, e o cartão do agente que o leme
     const box = page.getByLabel('mensagem')
     await box.fill('sobe um agente na loja para listar os arquivos da raiz')
     await box.press('Enter')
-    await expect(page.getByTestId('tarefa-sessao:d0c0b001-0000-4000-8000-00000000b001')).toBeVisible()
+    await expect(page.getByTestId('tarefa-agente:d0c0b001')).toBeVisible()
     await box.fill('sugira um agente para a importação em lote')
     await box.press('Enter')
     await expect(page.getByTestId('proposta-2').getByRole('button', { name: /^Subir/ })).toBeVisible()
@@ -139,6 +139,24 @@ test('os chips de ligação no topo: a frente pedidos e a fretes, ligada a ela',
     await expect(page.locator('.event')).toBeVisible()
     await page.getByTestId('chip-fretes').hover()
     await page.screenshot({ path: path.join(dir!, 'chips.png'), clip: { x: 0, y: 0, width: 1280, height: 260 } })
+  } finally {
+    await close()
+  }
+})
+
+test('o agente que terminou: pronto no painel com o resumo, aberto com a última mensagem', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('sobe um agente na loja para contar os arquivos da raiz')
+    await box.press('Enter')
+    const agent = page.getByTestId('tarefa-agente:d0c0b001')
+    await expect(agent.locator('.state')).toHaveText('pronto', { timeout: 15_000 })
+    await expect(page.locator('.event').filter({ hasText: 'agente terminou' })).toBeVisible()
+    await agent.locator('.title').click()
+    await expect(agent.locator('blockquote')).toBeVisible()
+    await page.screenshot({ path: path.join(dir!, 'agente-pronto.png') })
   } finally {
     await close()
   }

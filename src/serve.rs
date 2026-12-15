@@ -91,13 +91,20 @@ pub fn start(
             eprintln!("leme serve: o motor parou: {e}");
         }
     });
-    // As sessões do Claude Code, para o painel: relidas a cada poucos segundos, sem modelo.
+    // As sessões do Claude Code, para o painel: relidas a cada poucos segundos, sem modelo. Os
+    // agentes que o leme subiu vão pela tarefa deles (`follow`), que o motor manda ao painel.
     let h = hub.clone();
     std::thread::spawn(move || {
         let mut seen = Seen::default();
         agents::watch(cfg, &QUIT, |now| {
             let now = match now {
-                Ok(a) => a.iter().map(agents::task).collect(),
+                Ok(a) => {
+                    let ours = agents::follow(cfg, &a);
+                    a.iter()
+                        .filter(|a| !ours.contains(&a.id))
+                        .map(agents::task)
+                        .collect()
+                }
                 Err(e) => vec![agents::error_task(&e)],
             };
             let (changed, gone) = seen.diff(now);

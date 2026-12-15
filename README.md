@@ -305,6 +305,12 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   `leme · <nome>`, o modelo e o esforço do tipo da tarefa e o modo de permissão padrão da sua conta. O agente
   segue o `CLAUDE.md` daquela pasta, inclusive o fluxo de worktree, e aparece no painel como
   «agente», na frente em que nasceu; a linha de evento traz o id, e `claude stop <id>` o para.
+- Quando ele termina, a tarefa fica «pronto» com um resumo de duas linhas, a conversa ganha a linha
+  «agente terminou: …», e o clique mostra a última mensagem dele inteira. O cérebro da frente recebe
+  o resumo na próxima mensagem. O resumo é de um Haiku sem ferramenta nenhuma, que só lê a última
+  mensagem; o leme vê o fim com o app aberto, ou com `leme agentes`.
+
+![O agente «contar os arquivos» terminou: no painel ele está «pronto», com o resumo de duas linhas, e aberto mostra a pasta, o id e a última mensagem; na conversa, a linha «agente terminou: leme · contar os arquivos»](docs/agente-pronto.png)
 - O tipo da tarefa escolhe o modelo e o esforço, pela medição da fase 4 (`docs/medidas.md`, seção
   6): entender, planejar e revisar no Haiku, implementar (o padrão) no Sonnet, todos com esforço
   alto. «Sobe um agente no Opus» força outro; o `[tarefas.<tipo>]` do `config.toml` troca o padrão.

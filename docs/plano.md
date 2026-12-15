@@ -86,7 +86,9 @@ sessão terminada; chips de ligação entre frentes a partir do `links.toml`.
     e o portão, e o leitor que relê o card; os quadros no `cards.toml` privado;
   - T3 com o nome digitado, com o merge de PR (`gh pr merge` no head que o cartão mostrou) como a
     primeira ação T3;
-  - chips de ligação entre frentes, do `links.toml`, ao lado da frente atual.
+  - chips de ligação entre frentes, do `links.toml`, ao lado da frente atual;
+  - o resumo da sessão terminada: o agente vira tarefa em `tarefas/`, fica «pronto» com o resumo de
+    um Haiku e a linha «agente terminou» na conversa, e o resumo vai ao L3 da frente.
 
 **Modelo e esforço por tarefa.** O leme escolhe o modelo e o esforço de cada trabalhador e de cada
 agente que sobe pelo tipo de tarefa, nunca pelo padrão da conta. Hoje o operador gasta muito mais

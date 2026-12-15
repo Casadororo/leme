@@ -191,6 +191,8 @@ fn run(args: &[String]) -> Res<()> {
         }
         "agentes" => {
             let list = agents::list(&cfg, &mut agents::Last::default())?;
+            // O agente do leme que terminou ganha o resultado aqui também, sem o app aberto.
+            agents::follow(&cfg, &list);
             println!("{}", agents::head(&list));
             for a in &list {
                 println!("{}", agents::line(a));
