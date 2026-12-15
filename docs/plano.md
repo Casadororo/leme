@@ -100,6 +100,26 @@ desce de modelo sozinho nem nos workflows.
 
 **Portão:** 4 semanas de uso diário antes de o leme substituir o deck.
 
+## Fase 4.1 · Tarefas em segundo plano (3–5 dias)
+
+Começa quando o painel da direita da fase 4 entrar, e corre em paralelo com o resto da fase 4. Pedido
+do operador em 15/12: um `/fundo` prendeu o chat por 2 minutos, e o retorno de uma tarefa longa não
+deveria cair no meio da conversa.
+
+- **O chat nunca trava.** A caixa de mensagem envia com um turno rodando: para outra frente, a
+  mensagem vai direto; para a mesma frente, entra na fila dela.
+- **Tudo o que passa de uns 10 s vira uma tarefa no painel da direita**: o aprofundar, o agente na
+  pasta certa, o card. Um tipo de item só, com os estados do painel e o progresso ao vivo
+  («aprofundar · opus · 45 s · read 12»).
+  - O cérebro dispara a tarefa, responde na hora que começou, e o turno fecha.
+- **O retorno não cai na conversa.**
+  - O cartão da tarefa vira «pronto», com um resumo de duas linhas.
+  - No chat entra só uma linha de evento, «… terminou · abrir».
+- **«Abrir» leva à conversa da tarefa**: o resultado inteiro, e as perguntas sobre ele ficam ali, sem
+  poluir a conversa principal.
+- **O cérebro da frente fica sabendo sozinho**: o resultado entra no L3 da próxima mensagem, como os
+  eventos de merge e CI.
+
 ## Fora do plano
 
 O polo Gemini (até haver como testar), e-mail, várias contas.

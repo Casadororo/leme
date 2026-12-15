@@ -210,6 +210,12 @@ nome, a pasta, o tempo e a última mensagem do Claude, lida do fim do transcript
 As sessões que sobem da `run/` do leme (os cérebros e os trabalhadores) ficam fora: são do leme, não
 do operador. O leme ainda não põe propostas e eventos no painel; eles continuam na conversa.
 
+**Tarefas (fase 4.1):** o chat nunca trava. Tudo o que demora (o aprofundar, um agente, um card) é
+uma tarefa no painel da direita, um tipo de item só, com o progresso ao vivo. O retorno não cai na
+conversa: o cartão da tarefa vira «pronto» com um resumo, o chat ganha uma linha de evento com
+«abrir», e «abrir» leva à conversa daquela tarefa, onde ficam as perguntas sobre o resultado. O
+cérebro da frente recebe o resultado no L3 da próxima mensagem.
+
 **No terminal (`leme chat`, uma TUI em ratatui que cabe num celular por ssh, mosh ou tmux):** cada
 resposta vem depois da rota; os passos de ferramenta de um turno dobram numa linha («recall 2 ·
 conferi #123 ✓ · 1,9 s»); propostas são cartões numerados (Enter, `x`, `e`); eventos são linhas com
