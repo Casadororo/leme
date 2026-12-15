@@ -26,6 +26,9 @@ pub struct Kind<'a> {
     pub effort: &'a str,
     pub cap_usd: f64,
     pub deadline: Duration,
+    /// A tarefa em segundo plano que ele roda (`tarefas/<id>.json`): o andamento vai ao lado dela
+    /// (`<id>.andamento.json`), e não ao do turno, que já fechou.
+    pub task: Option<&'a Path>,
 }
 
 #[derive(Default, Debug)]
@@ -229,7 +232,10 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
     std::fs::write(&alive, "")?;
     // O andamento, para a conversa mostrar que ele está trabalhando: trocado inteiro a cada
     // ferramenta (escreve ao lado e renomeia), para quem lê nunca pegar meio arquivo.
-    let progress = crate::actions::progress_path(cfg);
+    let progress = kind.task.map_or_else(
+        || crate::actions::progress_path(cfg),
+        |t| t.with_extension("andamento.json"),
+    );
     let since = time::now_ms();
     let report = |tools: &[String]| {
         let tmp = progress.with_extension("novo");
@@ -246,8 +252,11 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
     let t0 = Instant::now();
     let mut out = WorkerOut::default();
     let mut asked: Option<Instant> = None;
+    // A tarefa em segundo plano também para pelo arquivo dela: o núcleo que a subiu pede, ou ele
+    // fechou (`research::run_task`).
+    let task_stop = kind.task.map(|t| t.with_extension("parar"));
     loop {
-        if asked.is_none() && stop.exists() {
+        if asked.is_none() && (stop.exists() || task_stop.as_ref().is_some_and(|s| s.exists())) {
             let ask = json!({"type": "control_request", "request_id": "leme-parar",
                 "request": {"subtype": "interrupt"}});
             let _ = writeln!(stdin, "{ask}").and_then(|()| stdin.flush());

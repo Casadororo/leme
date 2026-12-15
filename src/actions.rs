@@ -99,7 +99,8 @@ pub fn open_at(path: &Path, ws: &str, message: &str) -> Res<()> {
         std::fs::create_dir_all(dir)?;
     }
     let _ = std::fs::remove_file(path.with_extension("andamento.json"));
-    let t = json!({"ws": ws, "at": time::now_ms(), "contaminado": false, "pedido": message});
+    let t = json!({"ws": ws, "at": time::now_ms(), "contaminado": false, "pedido": message,
+        "nucleo": std::process::id()});
     std::fs::write(path, t.to_string())?;
     Ok(())
 }
@@ -136,9 +137,14 @@ pub fn close_at(path: &Path) -> Option<Value> {
 
 /// Entrou texto de terceiros no turno.
 pub fn contaminate(cfg: &Config) -> Res<()> {
-    if let Some(mut t) = turn(cfg) {
+    contaminate_at(&turn_path(cfg))
+}
+
+/// Marca contaminado o turno do arquivo `path` (`turn_file`).
+pub fn contaminate_at(path: &Path) -> Res<()> {
+    if let Some(mut t) = read_at(path) {
         t["contaminado"] = true.into();
-        std::fs::write(turn_path(cfg), t.to_string())?;
+        std::fs::write(path, t.to_string())?;
     }
     Ok(())
 }

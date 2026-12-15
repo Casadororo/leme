@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
@@ -302,6 +302,113 @@ fn two_fronts_at_once_keep_their_own_turns() {
     let second = until(&mut s, "proposal").pop().unwrap();
     assert_ne!(first["id"], second["id"]);
     assert_eq!(second["needs_enter"], true);
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// O `/fundo` não prende o chat: a ferramenta volta na hora com o id e o turno fecha; a pesquisa
+/// roda em segundo plano como tarefa do painel, com o andamento, enquanto outra frente conversa; no
+/// fim ela fica `pronto` com o resumo, e a linha «terminou» chega na conversa. Fechado o núcleo no
+/// meio de outra pesquisa, ela volta `cancelado` ao reabrir.
+#[test]
+fn the_deep_research_runs_in_the_background() {
+    let dir = std::env::temp_dir().join(format!("leme-serve-fundo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (mut child, port) = serve(&dir);
+    let (mut s, _) = connect(port, TOKEN);
+    let t0 = Instant::now();
+    send(
+        &mut s,
+        json!({"t": "line", "text": "/fundo por que a tabela_pedidos duplica no lote?"}),
+    );
+    let turn = until(&mut s, "done");
+    let answered = t0.elapsed();
+    assert!(
+        answered < Duration::from_secs(3),
+        "esperou a pesquisa: {answered:?}"
+    );
+    let text = turn.iter().find(|v| v["t"] == "text").unwrap();
+    assert!(
+        text["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Comecei a pesquisa")
+    );
+    // Com a pesquisa rodando, outra frente conversa.
+    send(
+        &mut s,
+        json!({"t": "line", "text": "@fretes e a cotação dos correios?"}),
+    );
+    let mut got: Vec<Value> = Vec::new();
+    loop {
+        let v = recv(&mut s);
+        let ready = v["t"] == "task" && v["task"]["state"] == "pronto";
+        got.push(v);
+        if ready {
+            break;
+        }
+    }
+    let ready = t0.elapsed();
+    let tasks: Vec<&Value> = got
+        .iter()
+        .filter(|v| v["t"] == "task" && v["task"]["kind"] == "pesquisa")
+        .map(|v| &v["task"])
+        .collect();
+    assert!(
+        tasks.iter().any(|t| t["state"] == "rodando"
+            && t["progress"].as_str().is_some_and(|p| p.contains("haiku"))),
+        "o andamento não apareceu: {tasks:?}"
+    );
+    let fretes = got
+        .iter()
+        .position(|v| v["t"] == "done" && v["ws"] == "fretes")
+        .expect("fretes respondeu");
+    assert!(fretes < got.len() - 1, "fretes esperou a pesquisa");
+    let last = tasks.last().unwrap();
+    assert_eq!(last["ws"], "pedidos");
+    assert_eq!(
+        last["summary"],
+        "A importação em lote duplica porque grava o pedido antes de conferir a chave \
+         (src/importacao.rs:40-58). A dedup da acme/loja#12 só cobre o reenvio do webhook."
+    );
+    let event = until(&mut s, "event").pop().unwrap();
+    assert!(
+        event["line"]
+            .as_str()
+            .unwrap()
+            .ends_with(" · pedidos · pesquisa terminou: Por que a importação em lote duplica pedido e o webhook não?"),
+        "{event}"
+    );
+    eprintln!(
+        "/fundo respondeu em {:.1} s; a pesquisa ficou pronta em {:.1} s",
+        answered.as_secs_f64(),
+        ready.as_secs_f64()
+    );
+
+    // Outra pesquisa, e o núcleo fecha no meio dela.
+    send(
+        &mut s,
+        json!({"t": "line", "text": "/fundo e o webhook, duplica também?"}),
+    );
+    until(&mut s, "done");
+    let id = loop {
+        let v = recv(&mut s);
+        if v["t"] == "task" && v["task"]["kind"] == "pesquisa" && v["task"]["state"] == "rodando" {
+            break v["task"]["id"].as_str().unwrap().to_string();
+        }
+    };
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+    let (mut child, port) = serve(&dir);
+    let (mut s, _) = connect(port, TOKEN);
+    let state = loop {
+        let v = recv(&mut s);
+        if v["t"] == "task" && v["task"]["id"] == id.as_str() && v["task"]["state"] != "rodando" {
+            break v["task"]["state"].clone();
+        }
+    };
+    assert_eq!(state, "cancelado");
     drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
     let _ = std::fs::remove_dir_all(&dir);

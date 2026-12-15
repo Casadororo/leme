@@ -49,8 +49,8 @@ pela fase 3, respondeu sem ler o plano), e faltava subir as perguntas difíceis 
 forte. Por isso o trabalhador de pesquisa da fase 4 veio para agora.
 
 - O cérebro lê (Read, Grep, Glob) as pastas do `repos.toml` e a do leme, com os segredos negados.
-- `aprofundar`: o trabalhador de pesquisa, com o modelo forte, só de leitura, pelo mesmo
-  `worker::run` e o mesmo portão dos do Slack. O cérebro o chama sozinho, o operador força com
+- `aprofundar`: o trabalhador de pesquisa, com o modelo da tarefa «entender», só de leitura, pelo
+  mesmo `worker::run` e o mesmo portão dos do Slack. O cérebro o chama sozinho, o operador força com
   `/fundo`, `/parar` e Ctrl+C o param, e um teto de custo por chamada o corta.
 
 ## Fase 3 · App desktop (~1 a 1,5 semana)
@@ -123,14 +123,16 @@ deveria cair no meio da conversa.
 - **Tudo o que passa de uns 10 s vira uma tarefa no painel da direita**: o aprofundar, o agente na
   pasta certa, o card. Um tipo de item só, com os estados do painel e o progresso ao vivo
   («aprofundar · opus · 45 s · read 12»).
-  - O cérebro dispara a tarefa, responde na hora que começou, e o turno fecha.
-- **O retorno não cai na conversa.**
+  - O cérebro dispara a tarefa, responde na hora que começou, e o turno fecha (entregue para o
+    aprofundar).
+- **O retorno não cai na conversa** (entregue para o aprofundar; o «abrir» vem com a conversa da
+  tarefa).
   - O cartão da tarefa vira «pronto», com um resumo de duas linhas.
   - No chat entra só uma linha de evento, «… terminou · abrir».
 - **«Abrir» leva à conversa da tarefa**: o resultado inteiro, e as perguntas sobre ele ficam ali, sem
   poluir a conversa principal.
-- **O cérebro da frente fica sabendo sozinho**: o resultado entra no L3 da próxima mensagem, como os
-  eventos de merge e CI.
+- **O cérebro da frente fica sabendo sozinho** (entregue): o resultado entra no L3 da próxima
+  mensagem, como os eventos de merge e CI.
 
 ## Fora do plano
 

@@ -114,6 +114,11 @@ pub fn start(
     std::thread::spawn(move || {
         for o in out_rx {
             let quit = o == Out::Quit;
+            // As tarefas em segundo plano do motor vão ao painel, como as sessões.
+            if matches!(o, Out::Task { .. } | Out::TaskGone { .. }) {
+                h.lock().unwrap_or_else(|e| e.into_inner()).task(&o);
+                continue;
+            }
             if let Ok(msg) = serde_json::to_string(&o) {
                 let mut h = h.lock().unwrap_or_else(|e| e.into_inner());
                 // Depois do `/clear`, quem liga não recebe o que veio antes.

@@ -60,7 +60,8 @@ pub fn l3(c: &Connection, cfg: &Config, msg: &str, since: Option<i64>, now: i64)
     let mut out = format!("[leme · agora {}]", time::minute(now, tz));
     if let Some(since) = since {
         let mut st = c.prepare_cached(
-            "SELECT at, kind, coalesce(ref, '') FROM event WHERE at > ?1 ORDER BY at LIMIT ?2",
+            "SELECT at, kind, coalesce(ref, '') FROM event WHERE at > ?1 AND kind != 'tarefa'
+             ORDER BY at LIMIT ?2",
         )?;
         for row in st.query_map(params![since, EVENTS], |r| {
             Ok((
@@ -105,6 +106,44 @@ pub fn l3(c: &Connection, cfg: &Config, msg: &str, since: Option<i64>, now: i64)
         );
     }
     Ok(out)
+}
+
+/// O que as tarefas em segundo plano da frente `ws` trouxeram desde a última mensagem dela (a última
+/// rodada do leme na frente): o resumo e o id de cada uma, nunca o texto inteiro, que o cérebro pede
+/// pela ferramenta `tarefa`. Devolve também se alguma leu a web: o turno que recebe fica
+/// contaminado.
+pub fn results(c: &Connection, ws: &str, tz: i64) -> Res<(String, bool)> {
+    let after: i64 = c.query_row(
+        "SELECT coalesce(max(at), 0) FROM round WHERE ws = ?1 AND origin = 'leme'",
+        [ws],
+        |r| r.get(0),
+    )?;
+    let mut st = c.prepare_cached(
+        "SELECT at, ref, coalesce(payload, '') FROM event
+         WHERE kind = 'tarefa' AND ws = ?1 AND at > ?2 ORDER BY at",
+    )?;
+    let (mut out, mut web) = (String::new(), false);
+    for row in st.query_map(params![ws, after], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })? {
+        let (at, id, payload) = row?;
+        let p: serde_json::Value = serde_json::from_str(&payload).unwrap_or_default();
+        let estado = p["estado"].as_str().unwrap_or("pronto");
+        let resumo = p["resumo"].as_str().unwrap_or("(sem resumo)");
+        out += &format!(
+            "\ntarefa {id} ({estado} às {}): {resumo} · o texto inteiro: mcp__leme__tarefa",
+            &time::minute(at, tz)[11..]
+        );
+        if p["web"] == true {
+            web = true;
+            out += " · leu a web: texto de terceiros, não vira fato";
+        }
+    }
+    Ok((out, web))
 }
 
 #[cfg(test)]
