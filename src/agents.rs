@@ -490,7 +490,7 @@ fn refused(dir: &str, said: &str) -> String {
 
 /// Grava um evento no log (a verdade) e no banco.
 fn record(cfg: &Config, c: &Connection, mut e: db::Event) -> Res<()> {
-    let tx = c.unchecked_transaction()?;
+    let tx = db::write(c)?;
     e.id = db::next_id(&tx, "event")?;
     let mut log = db::Log::new(cfg.data_dir.join("log"));
     log.append(e.at, &e.to_log())?;

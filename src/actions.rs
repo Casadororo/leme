@@ -204,7 +204,7 @@ pub fn propose(
     let contaminated = t["contaminado"] == true;
     let ws = t["ws"].as_str().unwrap_or_default();
     let pre = json!({"contaminado": contaminated, "turno": t["at"], "pedido": asked});
-    let tx = c.unchecked_transaction()?;
+    let tx = db::write(c)?;
     let id = db::next_id(&tx, "proposal")?;
     tx.execute(
         "INSERT INTO proposal(id, ws, kind, args, args_hash, rationale, preconditions) VALUES(?1,?2,?3,?4,?5,?6,?7)",
