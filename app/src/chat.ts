@@ -22,13 +22,15 @@ export type Chat = {
   items: Item[]
   /** Os passos do turno em andamento; a próxima linha os substitui. */
   live: string | null
+  /** O texto que o cérebro está escrevendo, até o bloco chegar inteiro (`text`) ou o turno acabar. */
+  partial: string
   front: string
   busy: boolean
   /** As tarefas do painel da direita, pelo id: a última versão de cada uma que o núcleo mandou. */
   tasks: Record<string, Task>
 }
 
-export const empty: Chat = { items: [], live: null, front: 'geral', busy: false, tasks: {} }
+export const empty: Chat = { items: [], live: null, partial: '', front: 'geral', busy: false, tasks: {} }
 
 /** `fresh`: o núcleo vai mandar a conversa desde o começo (a tela religou). */
 export type Action = Out | { t: 'fresh' }
@@ -54,7 +56,9 @@ export function step(c: Chat, o: Action): Chat {
     case 'front':
       return { ...c, front: o.ws }
     case 'busy':
-      return { ...c, busy: o.busy, live: o.busy ? c.live : null }
+      return o.busy ? { ...c, busy: true } : { ...c, busy: false, live: null, partial: '' }
+    case 'partial':
+      return { ...c, live: null, partial: c.partial + o.text }
     case 'task':
       return { ...c, tasks: { ...c.tasks, [o.task.id]: o.task } }
     case 'taskgone': {
@@ -65,15 +69,15 @@ export function step(c: Chat, o: Action): Chat {
     case 'quit':
       return c
     case 'clear':
-      return { ...c, items: [], live: null }
+      return { ...c, items: [], live: null, partial: '' }
     case 'mine':
       return add({ k: 'mine', text: o.text })
     case 'route':
       return add({ k: 'route', line: o.line })
     case 'text':
-      return add({ k: 'text', text: o.text })
+      return { ...add({ k: 'text', text: o.text }), partial: '' }
     case 'done':
-      return add({ k: 'done', turn: o })
+      return { ...add({ k: 'done', turn: o }), partial: '' }
     case 'event':
       return add({ k: 'event', line: o.line })
     case 'note':
