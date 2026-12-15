@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 /// O piso da recência: com 0 (a fórmula pura) o recall@5 da avaliação foi 27%; com 0,9, 73%.
 pub const FLOOR: f64 = 0.9;
 
+#[derive(Clone)]
 pub struct Config {
     /// A conta do Claude Code de onde vêm o histórico e os transcripts.
     pub claude_dir: PathBuf,
@@ -36,6 +37,7 @@ pub struct Config {
 }
 
 /// `[[ligacao]]` do `links.toml`: as frentes e o porquê.
+#[derive(Clone)]
 pub struct Link {
     pub fronts: Vec<String>,
     pub why: String,
@@ -44,7 +46,7 @@ pub struct Link {
 /// `cards.toml`: as ferramentas do conector de cards (o nome inteiro, `mcp__<conector>__<nome>`), o
 /// argumento que leva o texto do card e, por quadro, os argumentos fixos da criação (o quadro, a
 /// coluna). Fica na configuração privada: o nome do conector e dos quadros é da organização.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Cards {
     pub create: String,
     pub read: String,
@@ -54,6 +56,7 @@ pub struct Cards {
 
 /// O modelo, o esforço e o teto de custo por chamada do trabalhador de pesquisa (`modelo_fundo`,
 /// `esforco_fundo`, `teto_fundo_usd`).
+#[derive(Clone)]
 pub struct Deep {
     pub model: String,
     pub effort: String,

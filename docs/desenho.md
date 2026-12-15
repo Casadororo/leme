@@ -143,6 +143,9 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CL
   que está rodando por frente, com o nome antes quando há mais de uma. Ctrl+C, `/parar` e o botão
   param todos os turnos rodando e descartam a fila (a tela diz quantas mensagens não foram): parar
   não começa outro turno sozinho, nem ao sair.
+- **A ação aprovada também roda ao lado:** o Enter num cartão (o envio no Slack, o card, o merge, o
+  agente) executa numa thread própria, com a sua conexão ao banco; o motor segue, e o fim chega como
+  `decided`. Sair espera a ação que está no meio, para a proposta não ficar sem o resultado.
 - **O turno de cada frente, em cada núcleo:** o núcleo abre o turno num arquivo só da frente
   (`run/turno-<pid>-<frente>.json`) e põe o caminho em `LEME_TURNO` no ambiente do cérebro daquela
   frente; o `leme mcp` que o cérebro sobe o herda. Dois turnos ao mesmo tempo (de frentes diferentes,

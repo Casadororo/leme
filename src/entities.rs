@@ -11,12 +11,14 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::OnceLock;
 
+#[derive(Clone)]
 struct Pattern {
     kind: String,
     re: Regex,
     template: String,
 }
 
+#[derive(Clone)]
 pub struct Extractor {
     patterns: Vec<Pattern>,
     words: HashMap<String, String>,
