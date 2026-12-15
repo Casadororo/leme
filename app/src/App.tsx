@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } from 'react'
-import { empty, step, type Decided, type Item, type Proposal, type Turn } from './chat'
+import { empty, step, type Chat, type Decided, type Item, type Proposal, type Turn } from './chat'
 import { connect, type Core, type Link } from './core'
 import type { Choice } from './protocol/Choice'
 import Work from './Work'
@@ -58,23 +58,40 @@ export default function App() {
       >
         <div className="column">
           {rows}
-          {chat.partial ? (
-            <p className="text partial" data-testid="partial">
-              {chat.partial}
-            </p>
-          ) : (
-            chat.busy && (
-              <p className="live" data-testid="live">
-                {chat.live ?? 'pensando'}…
-              </p>
-            )
-          )}
+          <Going chat={chat} />
         </div>
       </div>
       <Composer busy={chat.busy} send={send} stop={stop} />
       <Work tasks={chat.tasks} open={send} />
     </div>
   )
+}
+
+/** O que está rodando agora, por frente: o texto sendo escrito ou, antes dele, os passos. Com mais de
+ * uma frente (ou uma que não é a do último turno mostrado), o nome dela vem antes. */
+function Going({ chat }: { chat: Chat }) {
+  const going = [...new Set([...Object.keys(chat.partial), ...Object.keys(chat.live)])].sort()
+  if (going.length === 0) {
+    return chat.busy ? (
+      <p className="live" data-testid="live">
+        pensando…
+      </p>
+    ) : null
+  }
+  return going.map((ws) => (
+    <div key={ws} className="going">
+      {(going.length > 1 || ws !== chat.turnWs) && <p className="going-ws">→ {ws}</p>}
+      {chat.partial[ws] ? (
+        <p className="text partial" data-testid="partial">
+          {chat.partial[ws]}
+        </p>
+      ) : (
+        <p className="live" data-testid="live">
+          {chat.live[ws]}…
+        </p>
+      )}
+    </div>
+  ))
 }
 
 function Row({ it, decide }: { it: Item; decide: (id: number, c: Choice, text?: string) => void }) {
@@ -166,18 +183,18 @@ function Card({ p, decided, decide }: { p: Proposal; decided: Decided | null; de
   )
 }
 
-/** A mensagem: Enter envia (vazia, decide o cartão que espera, como na TUI), Shift+Enter quebra a
- * linha, Esc para o turno em andamento ou limpa. */
+/** A mensagem: Enter envia, com ou sem turno rodando (para outra frente vai direto; para a mesma,
+ * espera na fila dela); vazia, decide o cartão que espera, como na TUI. Shift+Enter quebra a linha;
+ * Esc limpa o que se escreve ou, com a caixa vazia, para os turnos em andamento. */
 function Composer({ busy, send, stop }: { busy: boolean; send: (t: string) => void; stop: () => void }) {
   const [text, setText] = useState('')
   const key = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
       e.preventDefault()
-      if (busy && !text.trim()) return
       send(text)
       setText('')
     } else if (e.key === 'Escape') {
-      if (busy) stop()
+      if (busy && !text) stop()
       else setText('')
     }
   }
@@ -192,15 +209,14 @@ function Composer({ busy, send, stop }: { busy: boolean; send: (t: string) => vo
         onKeyDown={key}
         autoFocus
       />
-      {busy ? (
+      {busy && (
         <button onClick={stop}>
           Parar <kbd>Esc</kbd>
         </button>
-      ) : (
-        <button className="primary" onClick={() => (send(text), setText(''))} disabled={!text.trim()}>
-          Enviar
-        </button>
       )}
+      <button className="primary" onClick={() => (send(text), setText(''))} disabled={!text.trim()}>
+        Enviar
+      </button>
     </footer>
   )
 }

@@ -106,8 +106,8 @@ Começa quando o painel da direita da fase 4 entrar, e corre em paralelo com o r
 do operador em 15/12: um `/fundo` prendeu o chat por 2 minutos, e o retorno de uma tarefa longa não
 deveria cair no meio da conversa.
 
-- **O chat nunca trava.** A caixa de mensagem envia com um turno rodando: para outra frente, a
-  mensagem vai direto; para a mesma frente, entra na fila dela.
+- **O chat nunca trava** (entregue). A caixa de mensagem envia com um turno rodando: para outra
+  frente, a mensagem vai direto; para a mesma frente, entra na fila dela.
 - **Tudo o que passa de uns 10 s vira uma tarefa no painel da direita**: o aprofundar, o agente na
   pasta certa, o card. Um tipo de item só, com os estados do painel e o progresso ao vivo
   («aprofundar · opus · 45 s · read 12»).

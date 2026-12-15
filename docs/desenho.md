@@ -124,7 +124,7 @@ claude -p --input-format stream-json --output-format stream-json \
   --settings <negação de segredos> --add-dir <as pastas do repos.toml e a do leme> \
   --model sonnet --effort low --session-id <uuid>
 env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CLAUDEAI_MCP_SERVERS=false
-     CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1 DISABLE_AUTOUPDATER=1 LEME_TURNO=<run/turno-<pid>.json>
+     CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1 DISABLE_AUTOUPDATER=1 LEME_TURNO=<run/turno-<pid>-<frente>.json>
 ```
 
 - **Palavra a palavra:** com `--include-partial-messages`, o texto chega aos pedaços
@@ -134,10 +134,19 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CL
   hub do `leme serve` não guarda os pedaços para quem liga depois. Interrompido no meio de um bloco,
   o que já tinha chegado vira o texto do turno. A flag não muda custo nem cache
   (`docs/medidas.md`, seção 5): a primeira palavra chega em ~1 s em vez de no fim da resposta.
-- **O turno de cada núcleo:** o núcleo abre o turno num arquivo só dele (`run/turno-<pid>.json`) e
-  põe o caminho em `LEME_TURNO` no ambiente do cérebro; o `leme mcp` que o cérebro sobe o herda. O
-  app e a TUI abertos juntos (dois núcleos) não abrem, contaminam nem fecham o turno um do outro, e
-  um `leme mcp` de fora não acha turno nenhum.
+- **O chat nunca trava (fase 4.1):** cada turno roda numa thread do núcleo, com o cérebro da frente
+  fora do pool enquanto roda; o motor segue recebendo mensagens. Uma mensagem para outra frente
+  começa na hora, e turnos de frentes diferentes andam juntos; uma para a frente que já tem turno
+  rodando espera na fila dela (a tela diz «na fila de …») e vai no mesmo cérebro quando o turno de
+  lá termina. Os `Out` do turno (`steps`, `partial`, `text`, `done`) levam a frente, e a tela mostra o
+  que está rodando por frente, com o nome antes quando há mais de uma. Ctrl+C, `/parar` e o botão
+  param todos os turnos rodando e descartam a fila (a tela diz quantas mensagens não foram): parar
+  não começa outro turno sozinho, nem ao sair.
+- **O turno de cada frente, em cada núcleo:** o núcleo abre o turno num arquivo só da frente
+  (`run/turno-<pid>-<frente>.json`) e põe o caminho em `LEME_TURNO` no ambiente do cérebro daquela
+  frente; o `leme mcp` que o cérebro sobe o herda. Dois turnos ao mesmo tempo (de frentes diferentes,
+  ou do app e da TUI abertos juntos) não abrem, contaminam nem fecham o turno um do outro, e um
+  `leme mcp` de fora não acha turno nenhum.
 
 - O `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a `run/` e as do
   `--add-dir`. A negação de segredos (`.claude/rules/seguranca.md`) é uma regra de permissão do
@@ -148,7 +157,7 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CL
   leu 6,3 mil tokens e escreveu 19; aos 70 min, escreveu 6,3 mil e leu 0). Aposentar aos 55 min libera
   a vaga, não economiza cache: passada a hora, o próximo turno reescreve a conversa inteira de
   qualquer jeito.
-- Ctrl+C cancela o turno pelo interrupt documentado, sem matar o processo.
+- Ctrl+C cancela os turnos pelo interrupt documentado, sem matar o processo.
 - Modelo padrão Sonnet com esforço baixo; Opus escolhível por frente. Na fase 0, o Sonnet acertou 16
   de 20 perguntas reais e o Opus 12, pelo dobro do custo.
 - Medidor de cache: um salto em `cache_creation` acende o alerta «cache quebrou» (flags, MCP ou
@@ -243,8 +252,8 @@ trabalhador roda a mesma linha mostra o modelo, os segundos e as ferramentas del
 45 s · read 12 · grep 4»); propostas são cartões numerados (Enter, `x`, `e`); eventos são linhas com
 a frente. Uma linha de estado mostra a frente atual. A mensagem se edita como no prompt do Claude
 Code; Shift+Enter, Alt+Enter ou `\` + Enter quebram a linha, o que se cola não envia, ↑ ↓ e Ctrl+R
-andam no histórico, PageUp e PageDown rolam, e Ctrl+C interrompe o turno (e para o trabalhador que
-estiver rodando). Comandos: `/frente`, `/fundo <pergunta>` (aprofunda), `/por-que` (o que entrou no
+andam no histórico, PageUp e PageDown rolam, e Ctrl+C interrompe os turnos (e para o trabalhador que
+estiver rodando). Com um turno rodando, Enter envia do mesmo jeito. Comandos: `/frente`, `/fundo <pergunta>` (aprofunda), `/por-que` (o que entrou no
 último prompt), `/esquecer` (invalida, nunca apaga), `/custo`, `/hoje` (sem token), `/clear` (limpa
 a tela, não a memória), `/parar`.
 
@@ -273,9 +282,10 @@ a tela, não a memória), `/parar`.
   cards/<frente>.md              espelho legível e editável do cartão
   tela.jsonl                     o que a tela mostrou (os Out do motor) e as marcas do /clear; só
                                  acréscimo, 0600, redigido; volta à tela ao reabrir
-  run/                           pasta sem git de onde sobem os cérebros; turno-<pid>.json, o turno
-                                 aberto de cada núcleo, e turno-<pid>.andamento.json, o trabalhador
-                                 que roda nele (modelo, desde quando, ferramentas); somem no fim
+  run/                           pasta sem git de onde sobem os cérebros; turno-<pid>-<frente>.json, o
+                                 turno aberto de cada frente em cada núcleo, e
+                                 turno-<pid>-<frente>.andamento.json, o trabalhador que roda nele
+                                 (modelo, desde quando, ferramentas); somem no fim
 
 ~/.config/leme/                  (privado; o que é da organização de quem usa)
   config.toml                    a conta (CLAUDE_CONFIG_DIR), o modelo, o trabalhador de pesquisa,

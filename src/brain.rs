@@ -202,8 +202,8 @@ impl Brain {
                 ["--session-id", session]
             })
             .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
-            // O `leme mcp` que o cérebro sobe herda o ambiente e acha o turno deste núcleo.
-            .env("LEME_TURNO", crate::actions::turn_path(cfg));
+            // O `leme mcp` que o cérebro sobe herda o ambiente e acha o turno da frente, neste núcleo.
+            .env("LEME_TURNO", crate::actions::turn_file(cfg, ws));
         let (child, stdin, rx) = start(cmd)?;
         Ok(Brain {
             ws: ws.into(),
@@ -489,6 +489,8 @@ while read -r line; do
       echo '{"type":"assistant","message":{"id":"t'$n'b","usage":{},"content":[{"type":"text","text":"achei"}]}}'
       echo '{"type":"result","is_error":false,"total_cost_usd":0.01,"usage":{"output_tokens":5}}'
       continue;;
+    # Um turno lento: os outros seguem enquanto ele pensa.
+    *devagar*) sleep 1;;
   esac
   echo '{"type":"assistant","message":{"id":"m'$n'","usage":{"cache_creation_input_tokens":10,"cache_read_input_tokens":6000},"content":[{"type":"tool_use","name":"mcp__leme__recall","input":{}}]}}'
   echo '{"type":"assistant","message":{"id":"m'$n'b","usage":{},"content":[{"type":"text","text":"resposta '$n'"}]}}'

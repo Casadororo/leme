@@ -23,6 +23,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,10 +62,13 @@ pub enum Act {
 pub struct App {
     pub field: Field,
     pub lines: Vec<(Kind, String)>,
-    /// Os passos de ferramenta do turno em andamento.
-    pub live: Option<String>,
-    /// O texto que o cérebro está escrevendo, até o bloco chegar inteiro (`Out::Text`).
-    pub partial: String,
+    /// Os passos de ferramenta de cada turno em andamento, por frente.
+    pub live: BTreeMap<String, String>,
+    /// O texto que o cérebro de cada frente está escrevendo, até o bloco chegar inteiro (`Out::Text`).
+    pub partial: BTreeMap<String, String>,
+    /// A frente do último turno mostrado: quando a resposta de outra frente chega no meio, ela vem
+    /// com o nome da frente antes.
+    turn_ws: String,
     pub front: String,
     pub busy: bool,
     /// `None` segue o fim da conversa; `Some(n)`, rolada, a primeira linha de tela mostrada.
@@ -84,8 +88,9 @@ impl App {
         App {
             field: Field::default(),
             lines: Vec::new(),
-            live: None,
-            partial: String::new(),
+            live: BTreeMap::new(),
+            partial: BTreeMap::new(),
+            turn_ws: String::new(),
             front: "geral".into(),
             busy: false,
             top: None,
@@ -160,11 +165,11 @@ impl App {
         }
     }
 
-    /// O que o núcleo manda vira linhas; a linha dos passos some com a próxima.
+    /// O que o núcleo manda vira linhas; a linha dos passos de uma frente some com o texto dela.
     pub fn out(&mut self, o: Out) {
         let lines: Vec<(Kind, String)> = match o {
-            Out::Steps { line, .. } => {
-                self.live = Some(line);
+            Out::Steps { ws, line, .. } => {
+                self.live.insert(ws, line);
                 return;
             }
             Out::Front { ws } => {
@@ -174,14 +179,14 @@ impl App {
             Out::Busy { busy } => {
                 self.busy = busy;
                 if !busy {
-                    self.live = None;
+                    self.live.clear();
                     self.partial.clear();
                 }
                 return;
             }
-            Out::Partial { text } => {
-                self.partial.push_str(&text);
-                self.live = None;
+            Out::Partial { ws, text } => {
+                self.live.remove(&ws);
+                self.partial.entry(ws).or_default().push_str(&text);
                 return;
             }
             // O painel é do app; na TUI, o `/agentes`.
@@ -189,7 +194,7 @@ impl App {
             Out::Clear => {
                 self.lines.clear();
                 self.partial.clear();
-                self.live = None;
+                self.live.clear();
                 self.top = None;
                 return;
             }
@@ -197,20 +202,30 @@ impl App {
                 self.top = None;
                 vec![(Kind::Mine, text)]
             }
-            Out::Route { line, .. } | Out::Event { line, .. } => vec![(Kind::Dim, line)],
-            Out::Text { text } => {
-                self.partial.clear();
-                vec![(Kind::Text, text)]
+            Out::Route { ws, line, .. } => {
+                self.turn_ws = ws;
+                vec![(Kind::Dim, line)]
+            }
+            Out::Event { line, .. } => vec![(Kind::Dim, line)],
+            Out::Text { ws, text } => {
+                self.partial.remove(&ws);
+                self.live.remove(&ws);
+                let mut v = self.switch(ws);
+                v.push((Kind::Text, text));
+                v
             }
             Out::Done {
+                ws,
                 line,
                 interrupted,
                 contaminated,
                 error,
                 ..
             } => {
-                self.partial.clear();
-                let mut v = vec![(Kind::Dim, line)];
+                self.partial.remove(&ws);
+                self.live.remove(&ws);
+                let mut v = self.switch(ws);
+                v.push((Kind::Dim, line));
                 if interrupted {
                     v.push((Kind::Dim, "(interrompido)".into()));
                 }
@@ -241,20 +256,25 @@ impl App {
                 vec![(kind, text)]
             }
         };
-        self.live = None;
         self.lines.extend(lines);
+    }
+
+    /// A resposta de uma frente chegando depois de a conversa mostrar outra: o nome dela antes.
+    fn switch(&mut self, ws: String) -> Vec<(Kind, String)> {
+        if ws.is_empty() || ws == self.turn_ws {
+            return vec![];
+        }
+        let line = format!("→ {ws}");
+        self.turn_ws = ws;
+        vec![(Kind::Dim, line)]
     }
 
     fn submit(&mut self) -> Act {
         let text = std::mem::take(&mut self.field).text;
         self.browsing = None;
         if text.is_empty() {
-            // Enter na linha vazia decide o cartão que estiver esperando; com um turno rodando, nada.
-            return if self.busy {
-                Act::Nothing
-            } else {
-                Act::Send(text)
-            };
+            // Enter na linha vazia decide o cartão que estiver esperando, com ou sem turno rodando.
+            return Act::Send(text);
         }
         if text.trim().is_empty() {
             return Act::Nothing;
@@ -383,19 +403,31 @@ impl App {
                 }
             }
         }
-        // O texto sendo escrito toma o lugar dos passos, que voltam com a próxima ferramenta.
-        if !self.partial.is_empty() {
-            for line in self.partial.split('\n') {
-                for (from, to) in wrap(line, width) {
-                    rows.push(Line::raw(line[from..to].to_string()));
-                }
+        // Por frente rodando: o texto sendo escrito toma o lugar dos passos, que voltam com a próxima
+        // ferramenta. Com mais de uma frente (ou uma que não é a do último turno mostrado), o nome dela
+        // vem antes.
+        let dim = Style::new().fg(Color::DarkGray);
+        let mut going: Vec<&String> = self.partial.keys().chain(self.live.keys()).collect();
+        going.sort();
+        going.dedup();
+        for ws in &going {
+            if going.len() > 1 || **ws != self.turn_ws {
+                rows.push(Line::styled(format!("→ {ws}"), dim));
             }
-        } else if let Some(live) = &self.live {
-            for (from, to) in wrap(live, width) {
-                rows.push(Line::styled(
-                    live[from..to].to_string(),
-                    Style::new().fg(Color::DarkGray),
-                ));
+            match (self.partial.get(*ws), self.live.get(*ws)) {
+                (Some(text), _) => {
+                    for line in text.split('\n') {
+                        for (from, to) in wrap(line, width) {
+                            rows.push(Line::raw(line[from..to].to_string()));
+                        }
+                    }
+                }
+                (None, Some(live)) => {
+                    for (from, to) in wrap(live, width) {
+                        rows.push(Line::styled(live[from..to].to_string(), dim));
+                    }
+                }
+                (None, None) => {}
             }
         }
         rows
@@ -730,12 +762,18 @@ mod tests {
             text: "um\ndois".into(),
         });
         assert_eq!(app.lines.last().unwrap().0, Kind::Mine);
-        // A linha vazia vai vazia (decide o cartão); só espaços não vai; com turno rodando, nada.
+        // A linha vazia vai vazia (decide o cartão), com ou sem turno rodando; só espaços não vai. Com
+        // turno rodando, a mensagem vai do mesmo jeito: o núcleo nunca fica preso no turno.
         assert_eq!(press(&mut app, KeyCode::Enter), Act::Send(String::new()));
         typed(&mut app, "  ");
         assert_eq!(press(&mut app, KeyCode::Enter), Act::Nothing);
         app.busy = true;
-        assert_eq!(press(&mut app, KeyCode::Enter), Act::Nothing);
+        assert_eq!(press(&mut app, KeyCode::Enter), Act::Send(String::new()));
+        typed(&mut app, "e a outra frente?");
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            Act::Send("e a outra frente?".into())
+        );
     }
 
     #[test]
@@ -849,6 +887,7 @@ mod tests {
         app.view = (40, 10);
         for i in 0..50 {
             app.out(Out::Text {
+                ws: String::new(),
                 text: format!("linha {i}"),
             });
         }
@@ -920,13 +959,16 @@ mod tests {
                 ws: "pedidos".into(),
             },
             Out::Steps {
+                ws: "pedidos".into(),
                 tools: tools.clone(),
                 line: "ler_slack 1 · entity 1 · propor_envio 1".into(),
             },
             Out::Text {
+                ws: "pedidos".into(),
                 text: "Li o fio: perguntaram se era o mesmo erro da semana passada. Propus a resposta abaixo; nada sai sem o seu Enter.".into(),
             },
             Out::Done {
+                ws: "pedidos".into(),
                 tools,
                 line: "ler_slack 1 · entity 1 · propor_envio 1 · 11,2 s · US$ 0,042".into(),
                 secs: 11.2,
@@ -1049,11 +1091,15 @@ mod tests {
         });
         app.out(Out::Busy { busy: true });
         app.out(Out::Steps {
+            ws: String::new(),
             tools: vec!["recall".into()],
             line: "recall 1".into(),
         });
         for piece in ["A fila ", "voltou a "] {
-            app.out(Out::Partial { text: piece.into() });
+            app.out(Out::Partial {
+                ws: String::new(),
+                text: piece.into(),
+            });
         }
         let rows = text(&screen(&mut app, 40, 8));
         assert!(rows.iter().any(|r| r == "A fila voltou a"), "{rows:#?}");
@@ -1062,9 +1108,11 @@ mod tests {
             "o texto toma o lugar dos passos: {rows:#?}"
         );
         app.out(Out::Partial {
+            ws: String::new(),
             text: "andar.".into(),
         });
         app.out(Out::Text {
+            ws: String::new(),
             text: "A fila voltou a andar.".into(),
         });
         let rows = text(&screen(&mut app, 40, 8));
@@ -1076,6 +1124,7 @@ mod tests {
             "{rows:#?}"
         );
         app.out(Out::Partial {
+            ws: String::new(),
             text: "sobrou".into(),
         });
         app.out(Out::Busy { busy: false });
@@ -1168,9 +1217,11 @@ mod tests {
                 line: "→ pedidos · continua".into(),
             },
             Out::Text {
+                ws: "pedidos".into(),
                 text: "A importação grava antes de conferir a chave: o lote abre uma transação por arquivo e só checa o número do pedido no commit (src/importacao.rs:40-58). O webhook confere a chave antes de gravar desde a acme/loja#12 (src/webhook.rs:22).".into(),
             },
             Out::Done {
+                ws: "pedidos".into(),
                 tools: vec!["recall".into(), "read".into(), "aprofundar".into()],
                 line: chat::fold(&tools, std::slice::from_ref(&step), Some((55.1, 0.444))),
                 secs: 55.1,
@@ -1196,6 +1247,95 @@ mod tests {
             app.out(o);
         }
         std::fs::write(dir.join("fundo.svg"), svg(&screen(&mut app, 100, 17))).unwrap();
+    }
+
+    /// Duas frentes rodando: pedidos escrevendo e fretes ainda nos passos, e uma mensagem na fila de
+    /// pedidos.
+    fn two_fronts() -> App {
+        let mut app = App::new(vec![]);
+        let route = |ws: &str, why: &str| Out::Route {
+            ws: ws.into(),
+            why: why.into(),
+            line: format!("→ {ws} · {why}"),
+        };
+        for o in [
+            Out::Mine {
+                text: "a tabela_pedidos voltou a duplicar linha?".into(),
+            },
+            route("pedidos", "por tabela:tabela_pedidos"),
+            Out::Busy { busy: true },
+            Out::Mine {
+                text: "@fretes a cotação já usa a tabela_fretes?".into(),
+            },
+            route("fretes", "pedida com @"),
+            Out::Mine {
+                text: "@pedidos e a importação em lote?".into(),
+            },
+            Out::Front {
+                ws: "pedidos".into(),
+            },
+            Out::Note {
+                level: Level::Dim,
+                text: "na fila de pedidos: vai quando o turno de lá terminar".into(),
+            },
+            Out::Steps {
+                ws: "fretes".into(),
+                tools: vec!["entity".into()],
+                line: "entity 1".into(),
+            },
+            Out::Partial {
+                ws: "pedidos".into(),
+                text: "Voltou, mas não pelo mesmo motivo. A dedup".into(),
+            },
+        ] {
+            app.out(o);
+        }
+        app
+    }
+
+    /// Duas frentes ao mesmo tempo: cada uma com o nome antes do que está rodando, e a resposta da que
+    /// não é a do último turno mostrado vem com o nome dela; o fim de uma não leva o que é da outra.
+    #[test]
+    fn two_fronts_show_their_names_when_they_interleave() {
+        let mut app = two_fronts();
+        let rows = text(&screen(&mut app, 60, 16));
+        let tail: Vec<&str> = rows
+            .iter()
+            .map(|r| r.trim_end())
+            .filter(|r| !r.is_empty())
+            .collect();
+        let at = |want: &str| tail.iter().position(|r| *r == want).unwrap();
+        assert!(at("→ fretes") < at("entity 1"), "{tail:#?}");
+        assert!(at("→ pedidos") < at("Voltou, mas não pelo mesmo motivo. A dedup"));
+        app.out(Out::Text {
+            ws: "pedidos".into(),
+            text: "Voltou, mas não pelo mesmo motivo.".into(),
+        });
+        assert_eq!(
+            app.lines[app.lines.len() - 2..],
+            [
+                (Kind::Dim, "→ pedidos".to_string()),
+                (Kind::Text, "Voltou, mas não pelo mesmo motivo.".into())
+            ],
+            "a última rota mostrada era a de fretes"
+        );
+        assert!(app.partial.is_empty());
+        assert_eq!(app.live["fretes"], "entity 1");
+    }
+
+    /// `LEME_PICTURES=<pasta> cargo test pictures -- --ignored` grava a TUI em SVG com duas frentes
+    /// rodando ao mesmo tempo.
+    #[test]
+    #[ignore]
+    fn pictures_duas_frentes() {
+        let dir = std::path::PathBuf::from(std::env::var("LEME_PICTURES").expect("LEME_PICTURES"));
+        let mut app = two_fronts();
+        typed(&mut app, "e o prazo de entrega?");
+        std::fs::write(
+            dir.join("tui-duas-frentes.svg"),
+            svg(&screen(&mut app, 100, 17)),
+        )
+        .unwrap();
     }
 
     /// `LEME_PICTURES=<pasta> cargo test pictures -- --ignored` grava a TUI em SVG: a conversa com o
