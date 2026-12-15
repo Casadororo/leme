@@ -114,7 +114,7 @@ fn tools(cfg: &Config) -> Value {
                 "quadro": {"type": "string", "description": "o slug do quadro, como o leitor de cards o devolve"},
                 "coluna": {"type": "string", "description": "só quando o pedido ou o quadro pede outra; sem ela, o card nasce na coluna de entrada do quadro"},
                 "texto": {"type": "string", "description": "o texto exato do card: a primeira linha é o título"},
-                "motivo": {"type": "string", "description": "o raciocínio que o cartão mostra: por que este quadro (o que a memória e os quadros mostraram) e qual era a alternativa"}},
+                "motivo": {"type": "string", "description": "o raciocínio que o cartão mostra: por que este quadro (o assunto, o dono, se está vivo, o que a memória mostrou) e qual era a alternativa"}},
                 "required": ["quadro", "texto", "motivo"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": true},
         }));
