@@ -129,7 +129,7 @@ pub fn start(cfg: &Config, question: &str, repos: &[&str], web: bool, turn: &Val
             since: String::new(),
             progress: None,
             summary: None,
-            detail: vec![],
+            detail: vec![format!("pesquisa em segundo plano · {id}")],
             text: None,
             open: None,
         },
