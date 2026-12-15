@@ -144,6 +144,27 @@ test('os chips de ligação no topo: a frente pedidos e a fretes, ligada a ela',
   }
 })
 
+test('a pesquisa em segundo plano: rodando no painel enquanto a conversa segue, e pronta com o resumo', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('/fundo por que a tabela_pedidos duplica no lote?')
+    await box.press('Enter')
+    const task = page.locator('[data-testid^="tarefa-pesquisa:"]')
+    await expect(task.locator('.progress')).toContainText('opus')
+    await box.fill('@fretes e a cotação dos correios?')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(2)
+    await expect(task.locator('.state')).toHaveText('rodando')
+    await page.screenshot({ path: path.join(dir!, 'pesquisa-rodando.png') })
+    await expect(page.locator('.event').filter({ hasText: 'pesquisa terminou' })).toBeVisible()
+    await page.screenshot({ path: path.join(dir!, 'pesquisa-pronta.png') })
+  } finally {
+    await close()
+  }
+})
+
 test('o app reaberto: a conversa anterior volta, com o cartão expirado', async () => {
   const demo = demoDir()
   try {

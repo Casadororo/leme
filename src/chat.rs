@@ -2210,6 +2210,106 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// As tarefas em segundo plano: a que acabou grava o evento uma vez e a linha vai à conversa; o
+    /// resumo e o id (não o texto) vão na próxima mensagem da frente dela, uma vez só; a que leu a
+    /// web contamina o turno que a recebe; a que dizia rodar sem o processo vira `cancelado`; o
+    /// `/parar` pede às deste núcleo que parem.
+    #[test]
+    fn background_tasks_reach_the_panel_the_chat_and_the_next_message() {
+        brain::tests::use_fake_claude();
+        let cfg = config("tarefas-motor");
+        cfg.ensure_data_dir().unwrap();
+        for name in ["pedidos", "fretes"] {
+            let card = format!("# {name}\n\nA frente {name}.\n");
+            std::fs::write(fronts::cards_dir(&cfg).join(format!("{name}.md")), card).unwrap();
+        }
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.say("@pedidos a tabela_pedidos duplicou?").unwrap();
+        let mut seen: i64 =
+            r.c.query_row("SELECT coalesce(max(id), 0) FROM event", [], |r| r.get(0))
+                .unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        let now = time::now_ms();
+        let mut a = tasks::tests::research("pesquisa:a", "pedidos");
+        a.task.state = "pronto".into();
+        a.task.ended_at = Some(now);
+        a.task.title = "por que duplica?".into();
+        a.task.summary = Some("A importação grava antes de conferir.".into());
+        a.task.text = Some("O TEXTO INTEIRO, com as fontes.".into());
+        a.web = true;
+        // Dizia rodar, mas o processo sumiu (o leme fechou no meio).
+        let mut b = tasks::tests::research("pesquisa:b", "fretes");
+        b.pid = Some(u32::MAX);
+        // Acabou de subir, por este núcleo.
+        let mut c = tasks::tests::research("pesquisa:c", "pedidos");
+        c.task.started_at = now;
+        c.nucleo = Some(std::process::id());
+        for s in [&a, &b, &c] {
+            tasks::save(&tasks::path(&cfg, &s.task.id), s).unwrap();
+        }
+        r.tasks().unwrap();
+        r.tasks().unwrap();
+        r.new_events(&mut seen).unwrap();
+        let outs = unbusy(&rx);
+        let panel: Vec<(String, String)> = outs
+            .iter()
+            .filter_map(|o| match o {
+                Out::Task { task } => Some((task.id.clone(), task.state.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(panel.len(), 3, "cada uma vai ao painel uma vez: {panel:?}");
+        assert!(panel.contains(&("pesquisa:b".into(), "cancelado".into())));
+        assert_eq!(
+            tasks::load(&tasks::path(&cfg, "pesquisa:b"))
+                .unwrap()
+                .task
+                .state,
+            "cancelado"
+        );
+        let lines: Vec<&str> = outs
+            .iter()
+            .filter_map(|o| match o {
+                Out::Event { line, .. } => Some(line.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].ends_with(" · pedidos · pesquisa terminou: por que duplica?"));
+        assert!(lines[1].ends_with(" · fretes · pesquisa parou: pesquisa:b"));
+
+        // A próxima mensagem de pedidos leva o resumo e o id, e sai contaminada pela web.
+        r.say("e agora?").unwrap();
+        assert!(
+            r.last_prompt.contains("tarefa pesquisa:a (pronto às ")
+                && r.last_prompt
+                    .contains("A importação grava antes de conferir.")
+                && r.last_prompt.contains("leu a web"),
+            "{}",
+            r.last_prompt
+        );
+        assert!(!r.last_prompt.contains("TEXTO INTEIRO"));
+        assert!(!r.last_prompt.contains("pesquisa:b"), "é de fretes");
+        assert!(unbusy(&rx).iter().any(|o| matches!(
+            o,
+            Out::Done {
+                contaminated: true,
+                ..
+            }
+        )));
+        r.say("e depois?").unwrap();
+        assert!(!r.last_prompt.contains("pesquisa:a"), "vai uma vez só");
+
+        r.say("/parar").unwrap();
+        assert!(
+            tasks::path(&cfg, "pesquisa:c")
+                .with_extension("parar")
+                .exists()
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// Palavra a palavra: os pedaços vão à tela antes de cada bloco inteiro, antes e depois da
     /// ferramenta; `tela.jsonl`, o log e o banco guardam só o texto inteiro.
     #[test]

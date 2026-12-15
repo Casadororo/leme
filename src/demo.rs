@@ -79,8 +79,12 @@ case "$*" in *".settings.json"*)
   rule=$(grep -o "portao '[^']*'" "$settings" | cut -d"'" -f2)
   echo 1 > "${rule%.json}.usado"
   case "$*" in *opus*)
-    # A pesquisa (o modelo forte): alguns segundos, com as ferramentas no andamento.
-    for t in Grep Read Read Grep; do
+    # A pesquisa (o modelo forte): alguns segundos, com as ferramentas no andamento. O `/parar`
+    # chega como o interrupt documentado: ela devolve o fim e para.
+    ( read -r ctl; case "$ctl" in *interrupt*)
+      out '{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.1}'
+      kill $$;; esac ) &
+    for t in Grep Read Read Grep Read; do
       out '{"type":"assistant","message":{"id":"w'$t'","content":[{"type":"tool_use","name":"'$t'","input":{}}]}}'
       sleep 1
       out '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'

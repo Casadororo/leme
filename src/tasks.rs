@@ -199,7 +199,10 @@ pub fn summary(text: &str) -> String {
         .map_or(0, |i| i + 1);
     let mut para = String::new();
     for l in &lines[from..] {
-        let l = l.trim().trim_start_matches(['#', '>', '*', '-', ' ']).trim();
+        let l = l
+            .trim()
+            .trim_start_matches(['#', '>', '*', '-', ' '])
+            .trim();
         if l.is_empty() || (para.is_empty() && l.starts_with('[')) {
             if para.is_empty() {
                 continue;
@@ -394,7 +397,10 @@ pub mod tests {
         s.task.summary = Some("A importação grava antes.".into());
         s.web = true;
         assert!(record_end(&cfg, &c, &s).unwrap());
-        assert!(!record_end(&cfg, &c, &s).unwrap(), "o fim se grava uma vez só");
+        assert!(
+            !record_end(&cfg, &c, &s).unwrap(),
+            "o fim se grava uma vez só"
+        );
         let (ws, payload): (String, String) = c
             .query_row(
                 "SELECT ws, payload FROM event WHERE kind = 'tarefa' AND ref = ?1",

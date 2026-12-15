@@ -197,7 +197,10 @@ fn run(args: &[String]) -> Res<()> {
             }
         }
         "slack" => println!("{}", slack::read(&cfg, &o.words.join(" "))?),
-        "fundo" => println!("{}", research::ask(&cfg, &o.words.join(" "), &[], false, None)?.0),
+        "fundo" => println!(
+            "{}",
+            research::ask(&cfg, &o.words.join(" "), &[], false, None)?.0
+        ),
         "frentes" => {
             cfg.ensure_data_dir()?;
             let c = db::open(&cfg.db_path())?;

@@ -106,13 +106,7 @@ pub fn label(step: &Value) -> String {
 /// Começa a pesquisa em segundo plano (o `aprofundar`): grava a tarefa em `tarefas/<id>.json` e sobe
 /// `leme pesquisa <id>`, que roda solto do cérebro e do turno. Devolve o id na hora. `turn` é o turno
 /// que pediu: a frente e o núcleo, que, fechado, cancela a pesquisa.
-pub fn start(
-    cfg: &Config,
-    question: &str,
-    repos: &[&str],
-    web: bool,
-    turn: &Value,
-) -> Res<String> {
+pub fn start(cfg: &Config, question: &str, repos: &[&str], web: bool, turn: &Value) -> Res<String> {
     // Um repositório que não existe falha agora, na resposta da ferramenta.
     dirs(cfg, repos)?;
     let now = time::now_ms();
@@ -362,7 +356,9 @@ mod tests {
             call.contains(&format!("--add-dir {} {leme} ", repo.display())),
             "{call}"
         );
-        let err = ask(&cfg, "x", &["outra"], false, None).unwrap_err().to_string();
+        let err = ask(&cfg, "x", &["outra"], false, None)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("acme/loja"), "{err}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
@@ -426,9 +422,17 @@ mod tests {
         assert_eq!(s.pid, me, "grava o próprio pid");
         assert_eq!(
             s.task.summary.as_deref(),
-            Some("A importação em lote grava antes de conferir a chave. A dedup da acme/loja#12 só cobre o webhook.")
+            Some(
+                "A importação em lote grava antes de conferir a chave. A dedup da acme/loja#12 só cobre o webhook."
+            )
         );
-        assert!(s.task.text.as_deref().unwrap().contains("src/importacao.rs:40"));
+        assert!(
+            s.task
+                .text
+                .as_deref()
+                .unwrap()
+                .contains("src/importacao.rs:40")
+        );
         assert!(s.web, "leu a web");
         let log = std::fs::read_dir(cfg.data_dir.join("log"))
             .unwrap()
@@ -436,7 +440,10 @@ mod tests {
             .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
             .map(|e| std::fs::read_to_string(e.path()).unwrap())
             .collect::<String>();
-        assert!(log.contains("\"tarefa\":\"pesquisa:a\""), "o custo vai ao log");
+        assert!(
+            log.contains("\"tarefa\":\"pesquisa:a\""),
+            "o custo vai ao log"
+        );
 
         // `/parar`: o arquivo da tarefa a para, e ela fica com o que tinha.
         let stop = tasks::path(&cfg, "pesquisa:b").with_extension("parar");
@@ -448,7 +455,11 @@ mod tests {
         stopper.join().unwrap();
         assert_eq!(s.task.state, "cancelado");
         assert!(s.task.text.as_deref().unwrap().ends_with("achei metade"));
-        assert!(!tasks::path(&cfg, "pesquisa:b").with_extension("parar").exists());
+        assert!(
+            !tasks::path(&cfg, "pesquisa:b")
+                .with_extension("parar")
+                .exists()
+        );
 
         // O núcleo que a pediu fechou: ela para sozinha.
         let s = run("pesquisa:c", "DEVAGAR: leia tudo", Some(u32::MAX));

@@ -142,8 +142,8 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             if id.contains(['/', '.']) {
                 return Err(format!("id inválido: {id}").into());
             }
-            let s = tasks::load(&tasks::path(cfg, id))
-                .map_err(|_| format!("não há tarefa {id}"))?;
+            let s =
+                tasks::load(&tasks::path(cfg, id)).map_err(|_| format!("não há tarefa {id}"))?;
             let t = &s.task;
             if s.web {
                 // O texto traz a web: o turno que o lê fica contaminado.
@@ -378,5 +378,44 @@ mod tests {
         )
         .unwrap();
         assert_eq!(e["error"]["code"], -32601);
+    }
+
+    /// `tarefa(id)`: o texto inteiro da tarefa, só leitura; o de uma pesquisa que leu a web
+    /// contamina o turno que o lê; um id é nome de tarefa, nunca caminho.
+    #[test]
+    fn the_task_tool_returns_the_whole_text() {
+        let cfg = crate::fronts::tests::config("mcp-tarefa");
+        cfg.ensure_data_dir().unwrap();
+        let mut s = tasks::tests::research("pesquisa:a", "pedidos");
+        s.task.state = "pronto".into();
+        s.task.text = Some("O TEXTO INTEIRO, com src/a.rs:1.".into());
+        s.web = true;
+        tasks::save(&tasks::path(&cfg, "pesquisa:a"), &s).unwrap();
+        actions::open_turn(&cfg, "pedidos", "e a pesquisa?").unwrap();
+        let call = |id: &str| {
+            let r = handle(
+                &cfg,
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"tarefa","arguments":{"id": id}}}),
+            )
+            .unwrap();
+            let text = r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            (r["result"]["isError"] == true, text)
+        };
+        let (err, text) = call("pesquisa:a");
+        assert!(!err, "{text}");
+        assert!(
+            text.starts_with("tarefa pesquisa:a · pesquisa · pronto\npergunta: por que duplica?")
+        );
+        assert!(text.ends_with("O TEXTO INTEIRO, com src/a.rs:1."), "{text}");
+        assert_eq!(actions::close_turn(&cfg).unwrap()["contaminado"], true);
+        let (err, text) = call("../config");
+        assert!(err && text.contains("id inválido"), "{text}");
+        let (err, text) = call("pesquisa:nada");
+        assert!(err && text.contains("não há tarefa"), "{text}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }
