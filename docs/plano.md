@@ -67,15 +67,18 @@ TypeScript + Vite, e o núcleo Rust como processo filho.
 - Release: tag `v*` gera `.deb` e AppImage (runtime estático) no GitHub Release, e o
   `electron-updater` atualiza a partir dele.
 
-**Portão:** 5 dias úteis de uso diário do app antes da fase 4.
+**Portão:** 5 dias úteis de uso diário do app antes da fase 4. Dispensado pelo operador em 15/12
+(«podemos já puxar o passo 4 em paralelo»): a fase 4 começou junto com o uso do app.
 
-## Fase 4 · Trilho de trabalho no app (5–7 dias)
+## Fase 4 · Trilho de trabalho no app (5–7 dias) · em andamento
 
 O painel da direita: ordens internas executadas direto e canceláveis (agente na pasta certa, card;
 a pesquisa já foi entregue, adiantada); cartões para as ideias do leme; T3 com o nome digitado; as
 rotinas de `diretrizes/` como briefing dos executores; as sessões do Claude Code com os estados rodando, atenção, esperando,
-feito, falhou, cancelado e inativo (pelo `deck sessions --json` no começo, depois pelo scanner trazido
-para o núcleo); resumo da sessão terminada; chips de ligação entre frentes a partir do `links.toml`.
+feito, falhou, cancelado e inativo (pelo `claude agents --json --all`, do próprio CLI); resumo da
+sessão terminada; chips de ligação entre frentes a partir do `links.toml`.
+
+- **Entregue:** as sessões do Claude Code no painel da direita, e o `/agentes` na TUI.
 
 **Modelo e esforço por tarefa.** O leme escolhe o modelo e o esforço de cada trabalhador e de cada
 agente que sobe pelo tipo de tarefa, nunca pelo padrão da conta. Hoje o operador gasta muito mais

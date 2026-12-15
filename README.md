@@ -135,8 +135,8 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 - Cada turno vai para o log: a rodada (mensagem e resposta, redigidas, com a frente) e um registro
   com custo, tempo e o cache do começo do turno. Do 3º turno de um cérebro em diante, um começo que
   escreve mais de 4 mil tokens acende «cache quebrou».
-- Comandos: `/frente [nome]`, `/mover <frente>`, `/fundo <pergunta>`, `/por-que`, `/custo`, `/hoje`,
-  `/clear`, `/parar`, `/sair`.
+- Comandos: `/frente [nome]`, `/mover <frente>`, `/fundo <pergunta>`, `/agentes [id]`, `/por-que`,
+  `/custo`, `/hoje`, `/clear`, `/parar`, `/sair`.
 - **A conversa continua na tela ao reabrir.** O que a tela mostra vai para `tela.jsonl` (só
   acréscimo, 0600, redigido), e ao abrir o leme mostra de novo tudo desde o último `/clear`, até as
   últimas 200 mensagens suas e o que veio depois de cada uma. Os passos ao vivo não se guardam: fica
@@ -225,7 +225,7 @@ leme serve --demo /tmp/leme-demo        # o mesmo, com dados e um claude sintét
 Electron com a interface em React + TypeScript + Vite, e o núcleo como processo filho (`leme serve`).
 Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo roda sem janela.
 
-![O app com o núcleo do demo: a pergunta, a rota antes da resposta, os passos do turno abertos, a linha de um merge, o pedido de resposta no fio, o aviso de turno contaminado e o cartão de envio com Enviar, Recusar e Editar](docs/app.png)
+![O app com o núcleo do demo: a pergunta, a rota antes da resposta, os passos do turno abertos, a linha de um merge, o pedido de resposta no fio, o aviso de turno contaminado e o cartão de envio com Enviar, Recusar e Editar; à direita, o painel das sessões](docs/app.png)
 
 - O mesmo chat da TUI: a rota antes da resposta, os passos de cada turno dobrados numa linha que abre
   com um clique, os cartões de proposta com os botões (e as teclas da TUI: Enter na caixa vazia
@@ -240,6 +240,24 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   `/clear` de uma limpa a reabertura das duas, mas não a outra tela que está aberta.
 
 ![O app reaberto: as duas perguntas da execução anterior com as rotas, as respostas e os passos, o merge, o aviso de turno contaminado e o cartão de envio expirado, sem botões, com «proposta 1 expirou: era de uma execução anterior, nada foi feito»; depois, a linha de abertura do núcleo](docs/app-reaberto.png)
+
+### O painel das sessões (fase 4)
+
+![O app com o painel das sessões à direita: o cabeçalho «2 rodando · 1 atenção», a sessão que pede atenção aberta com a pasta, o tempo, o estado do CLI e a última mensagem do Claude, e as outras sessões nos estados rodando, esperando, falhou, feito, cancelado e inativo](docs/painel.png)
+
+- À direita da conversa, as sessões do Claude Code da conta: as interativas e as de background,
+  como o `claude agents --json --all` as lista. O núcleo relê a lista a cada 3 s enquanto o app está
+  aberto (~50 ms por leitura, nenhuma chamada ao modelo) e manda à tela só quando algo muda.
+- Cada sessão aparece num estado do desenho: **atenção** (pede você: `blocked`, ou um prompt de
+  permissão aberto), **rodando**, **esperando** (entre os passos de um trabalho que ela toca
+  sozinha), **falhou**, **feito**, **cancelado** (`claude stop`) e **inativo** (o terminal parado no
+  prompt). O que pede você vem primeiro, e o cabeçalho conta só o que está rodando ou pede atenção.
+- Um clique mostra o nome, a pasta, há quanto tempo começou, o estado como o CLI o deu, o id (o que
+  `claude attach`, `logs`, `stop` e `rm` aceitam) e a última mensagem do Claude, lida do fim do
+  transcript e redigida.
+- Os cérebros e os trabalhadores do próprio leme (as sessões que sobem da `run/` dele) ficam de fora.
+- Na TUI, `/agentes` mostra a mesma lista, e `/agentes <id ou parte do nome>`, o detalhe de uma.
+  `leme agentes` faz o mesmo na linha de comando.
 
 ```sh
 npm --prefix app ci --ignore-scripts        # o Electron baixa o binário dele na primeira execução

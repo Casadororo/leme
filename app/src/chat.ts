@@ -7,6 +7,7 @@ type Of<T extends Out['t']> = Extract<Out, { t: T }>
 export type Proposal = Of<'proposal'>
 export type Decided = Of<'decided'>
 export type Turn = Of<'done'>
+export type Sessions = Of<'agents'>
 
 export type Item =
   | { k: 'mine'; text: string }
@@ -23,9 +24,11 @@ export type Chat = {
   live: string | null
   front: string
   busy: boolean
+  /** As sessões do Claude Code do painel: a última lista que o núcleo mandou. */
+  sessions: Sessions | null
 }
 
-export const empty: Chat = { items: [], live: null, front: 'geral', busy: false }
+export const empty: Chat = { items: [], live: null, front: 'geral', busy: false, sessions: null }
 
 /** `fresh`: o núcleo vai mandar a conversa desde o começo (a tela religou). */
 export type Action = Out | { t: 'fresh' }
@@ -52,6 +55,8 @@ export function step(c: Chat, o: Action): Chat {
       return { ...c, front: o.ws }
     case 'busy':
       return { ...c, busy: o.busy, live: o.busy ? c.live : null }
+    case 'agents':
+      return { ...c, sessions: o }
     case 'quit':
       return c
     case 'clear':

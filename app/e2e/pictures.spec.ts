@@ -27,6 +27,23 @@ test('o chat com a resposta, os passos abertos, o evento e o cartão esperando',
   }
 })
 
+test('o painel das sessões, com a que pede atenção aberta, no claro e no escuro', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    const box = page.getByLabel('mensagem')
+    await box.fill('a tabela_pedidos voltou a duplicar linha?')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toBeVisible()
+    await page.getByTestId('sessao-d0c0a001').getByRole('button').click()
+    await expect(page.getByTestId('sessao-d0c0a001').locator('blockquote')).toBeVisible()
+    await page.screenshot({ path: path.join(dir!, 'painel.png') })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.screenshot({ path: path.join(dir!, 'painel-escuro.png') })
+  } finally {
+    await close()
+  }
+})
+
 test('o app reaberto: a conversa anterior volta, com o cartão expirado', async () => {
   const demo = demoDir()
   try {
