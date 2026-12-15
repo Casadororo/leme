@@ -186,8 +186,10 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   sobe como uma sessão comum. O prompt só manda ler o briefing, um arquivo 0600 em
   `agentes/<quando>-<nome>.md` com o pedido, o cartão e os fatos válidos da frente, os itens da
   rotina «Delegar a um agente em background» (`diretrizes/`) e a regra de T2 e T3 só com ordem
-  explícita. O modelo é o `modelo_agente` do `config.toml` (padrão Opus até a medição da fase 4),
-  ou o que o operador pediu. É T1: sobe direto quando o operador pediu com as palavras dele no turno
+  explícita. O modelo e o esforço vêm do tipo da tarefa (`tipo`: entender, planejar,
+  implementar, revisar; padrão implementar), pela tabela medida na fase 4 (`config::TASKS`,
+  `docs/medidas.md`, seção 6) com o `[tarefas.<tipo>]` do `config.toml` por cima, ou do que o
+  operador pediu. É T1: sobe direto quando o operador pediu com as palavras dele no turno
   (o cérebro as cita em `ordem` e o núcleo confere na mensagem guardada no turno) e o turno está
   limpo; senão vira cartão com o briefing e o Enter. O evento `agente` (o id, a frente) vai ao livro
   e à conversa, e o painel mostra a sessão como tarefa «agente», na frente. Se o Claude Code não
@@ -204,8 +206,8 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   mensagem); o núcleo só aprova com o nome do PR digitado (`dono/repo#n`), venha a aprovação da TUI,
   do app ou de uma linha; e, na hora, confere de novo que o PR está aberto e no mesmo head. Depois do
   merge, relê o PR e só diz «mergeado e conferido» com ele `MERGED`. Um T3 não se edita.
-- **Pesquisa (`aprofundar`):** um `claude -p` com o modelo forte (`modelo_fundo` e `esforco_fundo`
-  do `config.toml`, padrão Opus e alto), sem memória e sem escrita: Read, Grep e Glob nas pastas dos
+- **Pesquisa (`aprofundar`):** um `claude -p` com o modelo forte (o da tarefa «entender», Haiku e alto;
+  `modelo_fundo` e `esforco_fundo` do `config.toml` trocam), sem memória e sem escrita: Read, Grep e Glob nas pastas dos
   repositórios que a pergunta envolve e na do leme, WebSearch e WebFetch só quando a pergunta pede a
   web, nenhum MCP. O cérebro o chama sozinho quando a pergunta pede ler muito código ou docs, juntar
   fontes ou raciocinar em vários passos, ou quando a memória voltou fraca; o operador força com

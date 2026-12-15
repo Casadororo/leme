@@ -165,14 +165,14 @@ mod tests {
         (cfg, repo)
     }
 
-    /// A montagem: o modelo forte, o teto do config, só leitura nas pastas pedidas e na do leme,
+    /// A montagem: o modelo da tarefa «entender», o teto do config, só leitura nas pastas pedidas e na do leme,
     /// nenhum servidor MCP; com `web`, as duas ferramentas da web.
     #[test]
     fn the_worker_reads_only_the_asked_folders() {
         let (cfg, repo) = setup("pesquisa");
         let leme = env!("CARGO_MANIFEST_DIR");
         let (text, step) = ask(&cfg, "como a loja cobra o frete?", &["loja"], false).unwrap();
-        assert!(text.starts_with("[aprofundei (opus · "), "{text}");
+        assert!(text.starts_with("[aprofundei (haiku · "), "{text}");
         assert!(text.ends_with("SIM https://x/p1"), "{text}");
         assert_eq!(
             (step["t"].as_str(), step["web"].as_bool()),
@@ -188,7 +188,7 @@ mod tests {
                 progress["model"].as_str(),
                 progress["tools"].as_array().map(Vec::len)
             ),
-            (Some("opus"), Some(0))
+            (Some("haiku"), Some(0))
         );
         assert!(!crate::actions::progress_path(&cfg).exists());
         let calls = std::fs::read_to_string(cfg.data_dir.join("run/args-worker.txt")).unwrap();
@@ -197,7 +197,7 @@ mod tests {
             "--restricted --tools Read,Grep,Glob --permission-prompts none".to_string(),
             "--allowedTools Read,Grep,Glob --settings".into(),
             format!(
-                "--add-dir {} {leme} --model opus --effort high",
+                "--add-dir {} {leme} --model haiku --effort high",
                 repo.display()
             ),
             "--max-budget-usd 1 --strict-mcp-config".into(),
