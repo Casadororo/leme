@@ -169,6 +169,7 @@ fn snapshot(cfg: &Config, repo: &str, v: &Value, now: i64) -> Option<(Fact, Vec<
     };
     let event = Event {
         id: 0,
+        ws: None,
         at: merged,
         kind: "merge".into(),
         ref_: url.into(),
@@ -209,6 +210,12 @@ mod tests {
             model: "sonnet".into(),
             effort: "low".into(),
             deep: Default::default(),
+            tasks: crate::config::TASKS
+                .iter()
+                .map(|(k, m, e)| (k.to_string(), m.to_string(), e.to_string()))
+                .collect(),
+            cards: Default::default(),
+            links: Vec::new(),
         };
         let now = now_ms();
         let noon = |ms: i64| format!("{}T12:00:00Z", time::date(ms, 0));

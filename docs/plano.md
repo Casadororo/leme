@@ -49,8 +49,8 @@ pela fase 3, respondeu sem ler o plano), e faltava subir as perguntas difíceis 
 forte. Por isso o trabalhador de pesquisa da fase 4 veio para agora.
 
 - O cérebro lê (Read, Grep, Glob) as pastas do `repos.toml` e a do leme, com os segredos negados.
-- `aprofundar`: o trabalhador de pesquisa, com o modelo forte, só de leitura, pelo mesmo
-  `worker::run` e o mesmo portão dos do Slack. O cérebro o chama sozinho, o operador força com
+- `aprofundar`: o trabalhador de pesquisa, com o modelo da tarefa «entender», só de leitura, pelo
+  mesmo `worker::run` e o mesmo portão dos do Slack. O cérebro o chama sozinho, o operador força com
   `/fundo`, `/parar` e Ctrl+C o param, e um teto de custo por chamada o corta.
 
 ## Fase 3 · App desktop (~1 a 1,5 semana)
@@ -78,7 +78,17 @@ rotinas de `diretrizes/` como briefing dos executores; as sessões do Claude Cod
 feito, falhou, cancelado e inativo (pelo `claude agents --json --all`, do próprio CLI); resumo da
 sessão terminada; chips de ligação entre frentes a partir do `links.toml`.
 
-- **Entregue:** as sessões do Claude Code no painel da direita, e o `/agentes` na TUI.
+- **Entregue:**
+  - as sessões do Claude Code no painel da direita, e o `/agentes` na TUI;
+  - subir um agente (`claude --bg`) na pasta do `repos.toml`, direto quando o operador pede e com
+    cartão quando a ideia é do leme, com o briefing em arquivo e a tarefa «agente» no painel;
+  - abrir card (T2): cartão com o texto e o quadro exatos, o escritor com só a ferramenta de criar
+    e o portão, e o leitor que relê o card; os quadros no `cards.toml` privado;
+  - T3 com o nome digitado, com o merge de PR (`gh pr merge` no head que o cartão mostrou) como a
+    primeira ação T3;
+  - chips de ligação entre frentes, do `links.toml`, ao lado da frente atual;
+  - o resumo da sessão terminada: o agente vira tarefa em `tarefas/`, fica «pronto» com o resumo de
+    um Haiku e a linha «agente terminou» na conversa, e o resumo vai ao L3 da frente.
 
 **Modelo e esforço por tarefa.** O leme escolhe o modelo e o esforço de cada trabalhador e de cada
 agente que sobe pelo tipo de tarefa, nunca pelo padrão da conta. Hoje o operador gasta muito mais
@@ -96,6 +106,10 @@ desce de modelo sozinho nem nos workflows.
   - nos três modelos e em dois esforços;
   - com o custo e a qualidade de cada combinação.
 - A tabela que sair vira o padrão do leme. O operador força outro modelo no pedido.
+- **Medido em 15/12** (`docs/medidas.md`, seção 6): 42 execuções, US$ 6,54. Os três modelos
+  acertaram tudo, e o Haiku custou 5% do Opus. Padrão: entender, planejar e revisar no Haiku,
+  implementar no Sonnet, todos com esforço alto. Falta medir uma tarefa longa de agente (um PR de
+  horas) antes de descer implementar ao Haiku.
 - Vale também para os workflows que o leme montar: cada agente com o modelo e o esforço da sua etapa.
 
 **Portão:** 4 semanas de uso diário antes de o leme substituir o deck.
@@ -106,19 +120,20 @@ Começa quando o painel da direita da fase 4 entrar, e corre em paralelo com o r
 do operador em 15/12: um `/fundo` prendeu o chat por 2 minutos, e o retorno de uma tarefa longa não
 deveria cair no meio da conversa.
 
-- **O chat nunca trava.** A caixa de mensagem envia com um turno rodando: para outra frente, a
-  mensagem vai direto; para a mesma frente, entra na fila dela.
+- **O chat nunca trava** (entregue). A caixa de mensagem envia com um turno rodando: para outra
+  frente, a mensagem vai direto; para a mesma frente, entra na fila dela.
 - **Tudo o que passa de uns 10 s vira uma tarefa no painel da direita**: o aprofundar, o agente na
   pasta certa, o card. Um tipo de item só, com os estados do painel e o progresso ao vivo
   («aprofundar · opus · 45 s · read 12»).
-  - O cérebro dispara a tarefa, responde na hora que começou, e o turno fecha.
-- **O retorno não cai na conversa.**
+  - O cérebro dispara a tarefa, responde na hora que começou, e o turno fecha (entregue para o
+    aprofundar).
+- **O retorno não cai na conversa** (entregue para o aprofundar).
   - O cartão da tarefa vira «pronto», com um resumo de duas linhas.
   - No chat entra só uma linha de evento, «… terminou · abrir».
-- **«Abrir» leva à conversa da tarefa**: o resultado inteiro, e as perguntas sobre ele ficam ali, sem
-  poluir a conversa principal.
-- **O cérebro da frente fica sabendo sozinho**: o resultado entra no L3 da próxima mensagem, como os
-  eventos de merge e CI.
+- **«Abrir» leva à conversa da tarefa** (entregue): o resultado inteiro, e as perguntas sobre ele
+  ficam ali, sem poluir a conversa principal.
+- **O cérebro da frente fica sabendo sozinho** (entregue): o resultado entra no L3 da próxima
+  mensagem, como os eventos de merge e CI.
 
 ## Fora do plano
 

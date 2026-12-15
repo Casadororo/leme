@@ -44,6 +44,7 @@ kbd { font: 12px var(--mono); color: var(--dim); margin-left: 4px; }
 .app { display: flex; flex-direction: column; height: 100vh; }
 .top { display: flex; gap: 12px; align-items: baseline; padding: 10px 20px; border-bottom: 1px solid var(--line); }
 .front { color: var(--dim); }
+.chip { padding: 1px 10px; border-radius: 999px; font-size: 13px; color: var(--dim); }
 .link { margin-left: auto; font-size: 13px; color: var(--dim); }
 .link.ligado { color: var(--ok); }
 
@@ -64,6 +65,7 @@ kbd { font: 12px var(--mono); color: var(--dim); margin-left: 4px; }
 .note.warn, .warn { color: var(--warn); }
 .event::before { content: '● '; color: var(--accent); }
 .live { font-style: italic; }
+.going-ws { color: var(--dim); font-size: 13px; margin-bottom: 0; }
 
 /* O tema de leitura da resposta. */
 .md { line-height: 1.6; overflow-wrap: anywhere; }
@@ -104,6 +106,7 @@ kbd { font: 12px var(--mono); color: var(--dim); margin-left: 4px; }
 .card blockquote { margin: 0; padding: 6px 10px; border-left: 2px solid var(--line); white-space: pre-wrap; }
 .card textarea { width: 100%; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); resize: vertical; field-sizing: content; max-height: 10lh; }
 .card footer { display: flex; gap: 8px; align-items: center; font-size: 14px; }
+.card footer input { width: 16em; padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font: inherit; }
 
 button { border: 1px solid var(--line); background: var(--card); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }
@@ -115,3 +118,11 @@ button:disabled { opacity: 0.5; cursor: default; }
   /* A altura acompanha o texto, inclusive a linha longa que quebra sozinha, e só rola depois de 8 linhas. */
   field-sizing: content; min-height: 1lh; max-height: 8lh; overflow-y: auto; }
 .composer textarea:focus { border-color: var(--accent); }
+.event .open { padding: 0 8px; font-size: 13px; }
+.opened { border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; display: flex; flex-direction: column; gap: 6px; }
+.opened .back { align-self: flex-start; font-size: 13px; padding: 2px 10px; }
+.opened > h2 { font-size: 17px; margin: 4px 0 0; }
+.opened > .where { color: var(--dim); font-size: 13px; margin: 0; }
+.opened > .question { margin: 0; font-style: italic; white-space: pre-wrap; }
+/* O resultado no tema de leitura das respostas (.md), separado do cabeçalho do cartão. */
+.opened > .result { margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--line); }

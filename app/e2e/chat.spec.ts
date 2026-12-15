@@ -148,11 +148,24 @@ test('palavra a palavra: a resposta aparece enquanto é escrita, e o texto intei
   const { page, close } = await launch()
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
+    // Sem piscar: depois da primeira palavra, a tela sempre tem o texto sendo escrito ou a resposta
+    // inteira que o substitui, nunca nenhum dos dois.
+    await page.evaluate(() => {
+      const w = window as unknown as { gap: boolean; seen: boolean }
+      const before = document.querySelectorAll('.column > .md').length
+      w.gap = w.seen = false
+      new MutationObserver(() => {
+        if (document.querySelector('[data-testid="partial"]')) w.seen = true
+        else if (w.seen && document.querySelectorAll('.column > .md').length === before) w.gap = true
+      }).observe(document.body, { childList: true, subtree: true, characterData: true })
+    })
     await say(page, 'a tabela_pedidos voltou a duplicar?')
     // Até a primeira palavra, fica a linha do «pensando…» (e dos passos).
     await expect(page.getByTestId('live')).toBeVisible()
     const partial = page.getByTestId('partial')
     await expect(partial).toHaveText(/^Voltou, mas /)
+    // O texto que cresce já sai em markdown, como a resposta inteira.
+    await expect(partial.locator('strong')).toHaveText('não pelo mesmo motivo')
     // Ainda escrevendo: o turno não acabou e o texto não chegou inteiro.
     await expect(page.getByTestId('live')).toHaveCount(0)
     expect(await page.locator('.done').count()).toBe(0)
@@ -161,6 +174,34 @@ test('palavra a palavra: a resposta aparece enquanto é escrita, e o texto intei
     expect(early).toBeLessThan((await reply(page).textContent())!.length)
     await expect(partial).toHaveCount(0)
     await expect(page.locator('.done')).toHaveCount(1)
+    expect(await page.evaluate(() => (window as unknown as { gap: boolean }).gap)).toBe(false)
+  } finally {
+    await close()
+  }
+})
+
+test('o chat nunca trava: outra frente vai na hora, a mesma frente espera na fila', async () => {
+  const { page, close } = await launch()
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await say(page, 'a tabela_pedidos voltou a duplicar?')
+    // Com pedidos pensando, a caixa envia e oferece parar; a mensagem para fretes sai na hora.
+    await expect(page.getByRole('button', { name: /^Parar/ })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Enviar' })).toBeVisible()
+    await say(page, '@fretes e a cotação dos correios?')
+    await expect(page.locator('.route', { hasText: '→ fretes · pedida com @' })).toBeVisible()
+    expect(await page.locator('.done').count()).toBe(0)
+    // Para a mesma frente, a mensagem espera na fila dela, e a tela diz.
+    await say(page, '@pedidos e a importação em lote?')
+    await expect(page.getByText('na fila de pedidos: vai quando o turno de lá terminar')).toBeVisible()
+    // As três terminam: a de fretes sem esperar pedidos, e a segunda de pedidos depois da primeira.
+    await expect(page.locator('.done')).toHaveCount(3, { timeout: 20_000 })
+    const rows = await page.locator('.column > *').evaluateAll((els) => els.map((e) => `${e.className}|${e.textContent}`))
+    const at = (want: string) => rows.findIndex((r) => r.startsWith(want))
+    // A de fretes começou antes de qualquer turno acabar; a segunda de pedidos, só depois do primeiro.
+    expect(at('route|→ fretes · pedida com @')).toBeLessThan(at('done|'))
+    expect(at('route|→ pedidos · pedida com @')).toBeGreaterThan(at('done|'))
+    await expect(page.getByRole('button', { name: /^Parar/ })).toHaveCount(0)
   } finally {
     await close()
   }

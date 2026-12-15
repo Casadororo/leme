@@ -432,6 +432,12 @@ mod tests {
             model: "sonnet".into(),
             effort: "low".into(),
             deep: Default::default(),
+            tasks: crate::config::TASKS
+                .iter()
+                .map(|(k, m, e)| (k.to_string(), m.to_string(), e.to_string()))
+                .collect(),
+            cards: Default::default(),
+            links: Vec::new(),
         };
         let c = db::open(&cfg.db_path()).unwrap();
         let now = time::now_ms();

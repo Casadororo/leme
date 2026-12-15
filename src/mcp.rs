@@ -2,7 +2,7 @@
 //! (somente leitura), o leitor do Slack e o pedido de envio, que vira proposta e nunca envia.
 
 use crate::config::Config;
-use crate::{Res, actions, db, recall, research, slack, time};
+use crate::{Res, actions, agents, cards, db, merge, recall, research, slack, tasks};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
@@ -12,7 +12,7 @@ fn tools(cfg: &Config) -> Value {
     if !cfg.repos.is_empty() {
         repos["enum"] = cfg.repos.iter().map(|(k, _)| k.as_str()).collect();
     }
-    json!([
+    let mut list = json!([
         {
             "name": "recall",
             "description": "Busca em texto livre na memória do operador (prompts e prosa das sessões do Claude Code, já redigidos). Devolve trechos com data, repositório, citação e selos de conferência (gh, git). O ranking esfria com o tempo; para coisas antigas, prefira entity.",
@@ -51,16 +51,64 @@ fn tools(cfg: &Config) -> Value {
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
         },
         {
+            "name": "propor_merge",
+            "description": "Propõe o merge de um PR do GitHub, com o head de agora. É T3, difícil de desfazer: só quando o operador mandou mergear neste turno, com as palavras dele literais em ordem; o cartão pede que ele digite o nome do PR para aprovar. Nunca proponha merge por iniciativa sua.",
+            "inputSchema": {"type": "object", "properties": {
+                "pr": {"type": "string", "description": "dono/repo#12 ou o link do PR"},
+                "ordem": {"type": "string", "description": "as palavras do operador, literais, que mandaram mergear"},
+                "motivo": {"type": "string"}},
+                "required": ["pr", "ordem", "motivo"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true},
+        },
+        {
+            "name": "subir_agente",
+            "description": "Sobe um agente do Claude Code em background (claude --bg) na pasta de um repositório, para trabalho de várias etapas: código e PR, uma investigação longa, um lote. O leme grava o briefing em arquivo, com o contexto da frente e as rotinas de trabalho, e o agente segue o CLAUDE.md do repositório, inclusive o fluxo de worktree. Quando o operador pediu neste turno, passe em ordem as palavras dele, literais: o agente sobe na hora e aparece no painel. Quando a ideia é sua, deixe ordem vazia: vira um cartão e o operador decide com Enter. Diga o id que voltar; o operador para o agente com claude stop <id>.",
+            "inputSchema": {"type": "object", "properties": {
+                "repo": repos,
+                "nome": {"type": "string", "description": "nome curto da tarefa, como aparece no painel"},
+                "briefing": {"type": "string", "description": "o que fazer: o pedido, o que entregar e em que formato, o que é proibido, o critério de parada. O agente não tem a memória nem a conversa: ponha aqui o que a memória e a conversa trouxeram."},
+                "ordem": {"type": "string", "description": "as palavras do operador, literais, que pediram o agente neste turno; vazio quando a ideia é sua"},
+                "tipo": {"type": "string", "enum": ["entender", "planejar", "implementar", "revisar"], "description": "o tipo da tarefa, que escolhe o modelo e o esforço (padrão: implementar)"},
+                "modelo": {"type": "string", "description": "só quando o operador pediu outro modelo (opus, sonnet, haiku)"},
+                "esforco": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "só quando o operador pediu outro esforço"},
+                "motivo": {"type": "string"}},
+                "required": ["repo", "nome", "briefing", "motivo"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
+        },
+        {
             "name": "aprofundar",
-            "description": "Passa a pergunta a um trabalhador com um modelo mais forte e mais tempo, só de leitura e sem memória: ele lê o código e os docs das pastas dos repositórios (e a web, se web for true) e devolve a resposta com as fontes (arquivo:linha, URL). Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
+            "description": "Passa a pergunta a um trabalhador com um modelo mais forte e mais tempo, só de leitura e sem memória: ele lê o código e os docs das pastas dos repositórios (e a web, se web for true) e escreve a resposta com as fontes (arquivo:linha, URL). Roda em segundo plano: a ferramenta volta na hora com o id da tarefa, e o resultado chega numa próxima mensagem desta frente, com o resumo e o id. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
             "inputSchema": {"type": "object", "properties": {
                 "pergunta": {"type": "string", "description": "a pergunta completa, com o contexto que a memória e a conversa já trouxeram: ele não tem memória"},
                 "repos": {"type": "array", "items": repos, "description": "os repositórios que a pergunta envolve; vazio, todos. A pasta do leme vai sempre."},
                 "web": {"type": "boolean", "default": false, "description": "true só quando a pergunta pede a web (documentação pública, versão, notícia)"}},
                 "required": ["pergunta"]},
             "annotations": {"readOnlyHint": true, "openWorldHint": true},
+        },
+        {
+            "name": "tarefa",
+            "description": "O resultado inteiro de uma tarefa em segundo plano (a pesquisa do aprofundar), pelo id que a mensagem trouxe: o estado, a pergunta e o texto com as fontes. Só leitura.",
+            "inputSchema": {"type": "object", "properties": {
+                "id": {"type": "string", "description": "o id, como pesquisa:mj9x2k1f"}},
+                "required": ["id"]},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false},
         }
-    ])
+    ]);
+    // Sem quadro no cards.toml, o cérebro nem vê a ferramenta de card.
+    let boards = cards::boards(cfg);
+    if !boards.is_empty() {
+        list.as_array_mut().unwrap().push(json!({
+            "name": "propor_card",
+            "description": "Propõe um card novo num quadro do operador. Não cria: o operador vê o cartão com o texto e o quadro exatos e decide com Enter. Só dentro de um pedido do operador. A primeira linha do texto é o título; o resto, o que fazer, com o contexto que a memória e a conversa trouxeram.",
+            "inputSchema": {"type": "object", "properties": {
+                "quadro": {"type": "string", "enum": boards},
+                "texto": {"type": "string", "description": "o texto exato do card: a primeira linha é o título"},
+                "motivo": {"type": "string"}},
+                "required": ["quadro", "texto", "motivo"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": true},
+        }));
+    }
+    list
 }
 
 fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
@@ -83,14 +131,94 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 .flatten()
                 .filter_map(Value::as_str)
                 .collect();
-            let (text, mut step) = research::ask(cfg, question, &repos, args["web"] == true)?;
-            if step["web"] == true {
+            let id = research::start(cfg, question, &repos, args["web"] == true, &t)?;
+            return Ok(format!(
+                "tarefa {id} começou: a pesquisa roda em segundo plano e o resultado chega numa \
+                 próxima mensagem desta frente. Diga ao operador que ela começou, com o id, e responda \
+                 o que já dá para responder; não espere por ela."
+            ));
+        }
+        "tarefa" => {
+            let id = args["id"].as_str().ok_or("falta id")?;
+            // Só o nome de uma tarefa da pasta, nunca um caminho.
+            if id.contains(['/', '.']) {
+                return Err(format!("id inválido: {id}").into());
+            }
+            let s =
+                tasks::load(&tasks::path(cfg, id)).map_err(|_| format!("não há tarefa {id}"))?;
+            let t = &s.task;
+            if s.web {
+                // O texto traz a web: o turno que o lê fica contaminado.
                 actions::contaminate(cfg)?;
             }
-            step["at"] = time::now_ms().into();
-            step["ws"] = t["ws"].clone();
-            actions::record_step(cfg, &step)?;
-            return Ok(text);
+            return Ok(format!(
+                "tarefa {} · {} · {}\npergunta: {}\n\n{}",
+                t.id,
+                t.kind,
+                t.state,
+                s.pergunta.as_deref().unwrap_or(&t.title),
+                t.text
+                    .as_deref()
+                    .or(t.summary.as_deref())
+                    .unwrap_or("(ainda sem resultado)")
+            ));
+        }
+        "propor_merge" => {
+            // T3: só com a ordem explícita do operador neste turno, e o cartão pede o nome digitado.
+            let t = actions::require_turn(cfg)?;
+            let asked = actions::asked(
+                t["pedido"].as_str().unwrap_or_default(),
+                args["ordem"].as_str().unwrap_or_default(),
+            );
+            if !asked {
+                return Err(
+                    "merge é T3: só com a ordem explícita do operador neste turno. Passe \
+                            em ordem as palavras dele, literais; sem ordem, não proponha."
+                        .into(),
+                );
+            }
+            let a = merge::proposal(cfg, args["pr"].as_str().ok_or("falta o pr")?)?;
+            let c = db::open(&cfg.db_path())?;
+            let rationale = args["motivo"].as_str().unwrap_or_default();
+            let id = actions::propose(&c, cfg, "merge", &a, rationale, true)?;
+            return Ok(format!(
+                "Proposta {id} criada. O operador digita {} no cartão para aprovar. Não diga que \
+                 mergeou: diga que está esperando a decisão.",
+                a["alvo"].as_str().unwrap_or_default()
+            ));
+        }
+        "propor_card" => {
+            // T2: sempre cartão, com o texto e o quadro exatos, e o Enter.
+            actions::require_turn(cfg)?;
+            let a = cards::proposal(cfg, args)?;
+            let c = db::open(&cfg.db_path())?;
+            let rationale = args["motivo"].as_str().unwrap_or_default();
+            let id = actions::propose(&c, cfg, "card", &a, rationale, true)?;
+            return Ok(format!(
+                "Proposta {id} criada. O operador vê o cartão com o texto e o quadro e decide com \
+                 Enter. Não diga que o card foi criado: diga que está esperando a decisão."
+            ));
+        }
+        "subir_agente" => {
+            // T1: direto quando o operador pediu com as palavras dele e o turno está limpo; senão,
+            // cartão e Enter (`.claude/rules/seguranca.md`).
+            let t = actions::require_turn(cfg)?;
+            let a = agents::launch_args(cfg, args, t["ws"].as_str().unwrap_or_default())?;
+            let rationale = args["motivo"].as_str().unwrap_or_default();
+            let asked = actions::asked(
+                t["pedido"].as_str().unwrap_or_default(),
+                args["ordem"].as_str().unwrap_or_default(),
+            );
+            let c = db::open(&cfg.db_path())?;
+            let id = actions::propose(&c, cfg, "agente", &a, rationale, asked)?;
+            if actions::needs_enter(actions::Tier::T1, t["contaminado"] == true, asked) {
+                return Ok(format!(
+                    "Proposta {id} criada: o operador vê o cartão com o briefing e decide com Enter. \
+                     Não diga que o agente subiu: diga que está esperando a decisão."
+                ));
+            }
+            actions::decide(&c, cfg, id, "aprovada")?;
+            return actions::execute(&c, cfg, id, |p| agents::launch(cfg, &p.args));
         }
         "propor_envio" => {
             actions::require_turn(cfg)?;
@@ -101,7 +229,7 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 .ok_or("argumentos inválidos")?
                 .remove("motivo");
             slack::approved(&a)?;
-            let id = actions::propose(&c, cfg, "envio", &a, &rationale)?;
+            let id = actions::propose(&c, cfg, "envio", &a, &rationale, true)?;
             return Ok(format!(
                 "Proposta {id} criada. O operador vê o cartão com o texto e o destino e decide com Enter. \
                  Não diga que foi enviado: diga que está esperando a decisão."
@@ -200,6 +328,12 @@ mod tests {
             model: "sonnet".into(),
             effort: "low".into(),
             deep: Default::default(),
+            tasks: crate::config::TASKS
+                .iter()
+                .map(|(k, m, e)| (k.to_string(), m.to_string(), e.to_string()))
+                .collect(),
+            cards: Default::default(),
+            links: Vec::new(),
         };
         let init = handle(&cfg, &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "leme");
@@ -224,7 +358,10 @@ mod tests {
                 "entity",
                 "ler_slack",
                 "propor_envio",
-                "aprofundar"
+                "propor_merge",
+                "subir_agente",
+                "aprofundar",
+                "tarefa"
             ]
         );
         // Fora de um turno aberto pelo operador, a proposta é recusada.
@@ -245,5 +382,44 @@ mod tests {
         )
         .unwrap();
         assert_eq!(e["error"]["code"], -32601);
+    }
+
+    /// `tarefa(id)`: o texto inteiro da tarefa, só leitura; o de uma pesquisa que leu a web
+    /// contamina o turno que o lê; um id é nome de tarefa, nunca caminho.
+    #[test]
+    fn the_task_tool_returns_the_whole_text() {
+        let cfg = crate::fronts::tests::config("mcp-tarefa");
+        cfg.ensure_data_dir().unwrap();
+        let mut s = tasks::tests::research("pesquisa:a", "pedidos");
+        s.task.state = "pronto".into();
+        s.task.text = Some("O TEXTO INTEIRO, com src/a.rs:1.".into());
+        s.web = true;
+        tasks::save(&tasks::path(&cfg, "pesquisa:a"), &s).unwrap();
+        actions::open_turn(&cfg, "pedidos", "e a pesquisa?").unwrap();
+        let call = |id: &str| {
+            let r = handle(
+                &cfg,
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"tarefa","arguments":{"id": id}}}),
+            )
+            .unwrap();
+            let text = r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            (r["result"]["isError"] == true, text)
+        };
+        let (err, text) = call("pesquisa:a");
+        assert!(!err, "{text}");
+        assert!(
+            text.starts_with("tarefa pesquisa:a · pesquisa · pronto\npergunta: por que duplica?")
+        );
+        assert!(text.ends_with("O TEXTO INTEIRO, com src/a.rs:1."), "{text}");
+        assert_eq!(actions::close_turn(&cfg).unwrap()["contaminado"], true);
+        let (err, text) = call("../config");
+        assert!(err && text.contains("id inválido"), "{text}");
+        let (err, text) = call("pesquisa:nada");
+        assert!(err && text.contains("não há tarefa"), "{text}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

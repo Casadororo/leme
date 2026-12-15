@@ -51,9 +51,24 @@ config_dir = "~/.claude"   # a conta de onde vem o histórico
 s_dias = 14                # S do ranking de texto livre
 piso_recencia = 0.9        # o texto livre esfria até 90% do BM25, nunca abaixo
 fuso_horas = -3            # fuso das datas mostradas
-modelo_fundo = "opus"      # o trabalhador de pesquisa (aprofundar): modelo,
-esforco_fundo = "high"     # esforço
-teto_fundo_usd = 1.0       # e teto de custo por chamada
+teto_fundo_usd = 1.0       # teto de custo por chamada do trabalhador de pesquisa (aprofundar)
+
+[tarefas.implementar]      # troca o modelo e o esforço de um tipo de tarefa (entender, planejar,
+modelo = "opus"            # implementar, revisar); sem esta seção, vale a tabela medida
+esforco = "high"           # (docs/medidas.md, seção 6)
+
+# cards.toml: o conector de cards da conta e os quadros onde o leme abre card
+criar = "mcp__<conector>__create_card"   # a ferramenta de criar, com o nome inteiro
+ler = "mcp__<conector>__get_card"        # a de reler o card criado
+campo_texto = "body"                     # o argumento do texto (a primeira linha é o título)
+[quadros.loja]                           # o nome que o leme usa; o resto são os argumentos fixos
+board = "loja"
+column = "todo"
+
+# links.toml: frentes ligadas (o que muda numa toca a outra); viram chips no topo do app
+[[ligacao]]
+frentes = ["pedidos", "fretes"]
+porque = "a cotação de frete lê a tabela_pedidos"
 
 # repos.toml: repositório → pasta do clone (o cérebro e o trabalhador de pesquisa leem essas pastas)
 "acme/loja" = "~/src/loja"
@@ -206,8 +221,8 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 
 - Quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários
   passos, ou quando a memória voltou fraca, o cérebro chama `aprofundar`: o leme sobe o trabalhador
-  de pesquisa, um `claude -p` com o modelo forte (`modelo_fundo`, padrão `opus`, esforço
-  `esforco_fundo`, padrão `high`), só de leitura e sem memória. Ele lê as pastas dos repositórios
+  de pesquisa, um `claude -p` com o modelo e o esforço da tarefa «entender» (Haiku, alto, pela
+  medição da fase 4; `modelo_fundo` e `esforco_fundo` trocam), só de leitura e sem memória. Ele lê as pastas dos repositórios
   que a pergunta envolve e a do leme, e a web só quando o cérebro pede, e devolve a resposta com as
   fontes (`arquivo:linha`, URL), que o cérebro usa para responder.
 - `/fundo <pergunta>` força: a mensagem vai ao cérebro com a ordem de aprofundar.
@@ -305,6 +320,62 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 - Os cérebros e os trabalhadores do próprio leme (as sessões que sobem da `run/` dele) ficam de fora.
 - Na TUI, `/agentes` mostra a mesma lista, e `/agentes <id ou parte do nome>`, o detalhe de uma.
   `leme agentes` faz o mesmo na linha de comando.
+
+#### Chips de ligação entre frentes
+
+![O topo do app na frente pedidos, com o chip «↔ fretes» ao lado do nome da frente](docs/chips.png)
+
+- Ao lado do nome da frente atual, um chip para cada frente ligada a ela no `links.toml` (acima); o
+  porquê aparece ao passar o mouse, e o clique passa a falar com aquela frente (`/frente <nome>`).
+  Na TUI, a linha de estado mostra `pedidos ↔ fretes`.
+
+#### Subir um agente
+
+![O operador pede um agente na loja: o leme responde que subiu, a linha de evento «subiu o agente «listar a raiz» em acme/loja (sonnet, d0c0b001)» entra na conversa e o agente aparece rodando no painel, na frente geral; depois o leme sugere outro agente e o cartão «agente em background · T1» mostra o repositório, o modelo e o briefing exato, esperando o Enter](docs/agente.png)
+
+- Peça na conversa («sobe um agente na loja para corrigir a importação»): o cérebro escreve o
+  briefing e o leme sobe um `claude --bg` na pasta do repositório (`repos.toml`), com o nome
+  `leme · <nome>`, o modelo e o esforço do tipo da tarefa e o modo de permissão padrão da sua conta. O agente
+  segue o `CLAUDE.md` daquela pasta, inclusive o fluxo de worktree, e aparece no painel como
+  «agente», na frente em que nasceu; a linha de evento traz o id, e `claude stop <id>` o para.
+- Quando ele termina, a tarefa fica «pronto» com um resumo de duas linhas, a conversa ganha a linha
+  «agente terminou: …», e o clique mostra a última mensagem dele inteira. O cérebro da frente recebe
+  o resumo na próxima mensagem. O resumo é de um Haiku sem ferramenta nenhuma, que só lê a última
+  mensagem; o leme vê o fim com o app aberto, ou com `leme agentes`.
+
+![O agente «contar os arquivos» terminou: no painel ele está «pronto», com o resumo de duas linhas, e aberto mostra a pasta, o id e a última mensagem; na conversa, a linha «agente terminou: leme · contar os arquivos»](docs/agente-pronto.png)
+- O tipo da tarefa escolhe o modelo e o esforço, pela medição da fase 4 (`docs/medidas.md`, seção
+  6): entender, planejar e revisar no Haiku, implementar (o padrão) no Sonnet, todos com esforço
+  alto. «Sobe um agente no Opus» força outro; o `[tarefas.<tipo>]` do `config.toml` troca o padrão.
+- Quando a ideia é do leme, ou o turno leu texto de terceiros (Slack, web), vira um cartão com o
+  briefing exato: Enter sobe, `e` edita o briefing, `x` recusa.
+- O briefing vai num arquivo em `~/.local/share/leme/agentes/`: o pedido, o cartão e os fatos da
+  frente, e as regras da rotina «Delegar a um agente em background» de `diretrizes/`.
+- Se o Claude Code ainda não confia na pasta do repositório, nada sobe e o leme diz o que fazer:
+  abrir `claude` nela uma vez e aceitar a pergunta de confiança.
+- `leme agente <repo> <pedido>` sobe um agente pela linha de comando.
+
+#### Abrir um card
+
+![O operador pede um card no quadro da loja e o cartão «card novo · T2» mostra o quadro com os argumentos fixos, o texto exato com o título na primeira linha e o botão Criar](docs/card.png)
+
+- Peça na conversa («abre um card no quadro da loja para a dedup em lote»). Criar card é visível a
+  outras pessoas, então vira sempre um cartão com o texto e o quadro exatos: Enter cria, `e` edita o
+  texto, `x` recusa.
+- Quem cria é um trabalhador com só a ferramenta de criar do conector de cards da sua conta, e o
+  portão só deixa passar o quadro e o texto aprovados. Depois, outro trabalhador relê o card e
+  confere o texto; o cartão mostra o resultado («card criado e conferido: …»).
+- Os quadros vêm do `cards.toml` (acima). Sem ele, o leme não oferece card.
+
+#### Mergear um PR (T3)
+
+![O cartão «merge de PR · T3» para o acme/loja#32 no head 5e1f0c2: o aviso «para aprovar, digite o nome do alvo», o campo com o nome digitado e o botão Mergear ligado](docs/merge.png)
+
+- Mande na conversa («mergeia o acme/loja#32»). Merge é difícil de desfazer: o leme só propõe com a
+  sua ordem no turno, e o cartão só aprova com o nome do PR digitado, no campo do cartão ou na caixa
+  de mensagem. Enter sozinho não aprova, e um T3 não se edita.
+- O merge vai no head que o cartão mostrou (`gh pr merge --match-head-commit`): se alguém empurrou um
+  commit depois, nada é mergeado e o leme diz o head novo. Depois, ele relê o PR e confere que entrou.
 
 ```sh
 npm --prefix app ci --ignore-scripts        # o Electron baixa o binário dele na primeira execução

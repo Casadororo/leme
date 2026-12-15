@@ -202,8 +202,8 @@ impl Brain {
                 ["--session-id", session]
             })
             .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
-            // O `leme mcp` que o cérebro sobe herda o ambiente e acha o turno deste núcleo.
-            .env("LEME_TURNO", crate::actions::turn_path(cfg));
+            // O `leme mcp` que o cérebro sobe herda o ambiente e acha o turno da frente, neste núcleo.
+            .env("LEME_TURNO", crate::actions::turn_file(cfg, ws));
         let (child, stdin, rx) = start(cmd)?;
         Ok(Brain {
             ws: ws.into(),
@@ -438,7 +438,16 @@ pub mod tests {
             let path = std::env::temp_dir().join(format!("leme-claude-falso-{}.sh", std::process::id()));
             std::fs::write(
             &path,
-            r#"#!/bin/sh
+            r###"#!/bin/sh
+case "$*" in *--bg*)
+  echo "$@" >> args-bg.txt
+  case "$*" in *recusa*)
+    echo "Workspace not trusted. Run \`claude\` in $PWD once and accept the trust prompt, then retry." >&2
+    exit 1;;
+  esac
+  echo "Background session 1a2b3c4d started"
+  exit 0;;
+esac
 case "$*" in *".settings.json"*)
   read -r line
   echo "$@" >> args-worker.txt
@@ -447,6 +456,21 @@ case "$*" in *".settings.json"*)
   echo 1 > "${rule%.json}.usado"
   # O andamento que o trabalhador grava para a conversa, como ele está ao subir.
   cat turno-*.andamento.json > andamento-visto.txt 2>/dev/null
+  # Um trabalhador lento (um envio que demora).
+  case "$line" in *DEMORA*) sleep 1;; esac
+  case "$line" in *RESPOSTA*)
+    # A resposta da pesquisa no formato da persona; com WEB, ela leu a web.
+    case "$line" in *WEB*) echo '{"type":"assistant","message":{"id":"w0","content":[{"type":"tool_use","name":"WebFetch"}]}}';; esac
+    printf '%s\n' '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"## Resposta direta\n\nA importação em lote grava antes de conferir a chave. A dedup da acme/loja#12 só cobre o webhook. Mover a conferência resolve os dois.\n\n## O que encontrei\n\nsrc/importacao.rs:40 grava antes de conferir."}]}}'
+    echo '{"type":"result","is_error":false,"total_cost_usd":0.21}'
+    exit 0;;
+  esac
+  case "$line" in *"resume para o painel"*)
+    # O resumo do fim de um agente.
+    echo '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"Listou a raiz da loja sem mudar nada."}]}}'
+    echo '{"type":"result","is_error":false,"total_cost_usd":0.002}'
+    exit 0;;
+  esac
   case "$line" in *TETO*|*DEVAGAR*)
     echo '{"type":"assistant","message":{"id":"w","content":[{"type":"tool_use","name":"Grep"},{"type":"text","text":"achei metade"}]}}'
     case "$line" in *TETO*) echo '{"type":"result","subtype":"error_max_budget_usd","is_error":true,"total_cost_usd":1.02}'; exit 0;; esac
@@ -489,12 +513,14 @@ while read -r line; do
       echo '{"type":"assistant","message":{"id":"t'$n'b","usage":{},"content":[{"type":"text","text":"achei"}]}}'
       echo '{"type":"result","is_error":false,"total_cost_usd":0.01,"usage":{"output_tokens":5}}'
       continue;;
+    # Um turno lento: os outros seguem enquanto ele pensa.
+    *devagar*) sleep 1;;
   esac
   echo '{"type":"assistant","message":{"id":"m'$n'","usage":{"cache_creation_input_tokens":10,"cache_read_input_tokens":6000},"content":[{"type":"tool_use","name":"mcp__leme__recall","input":{}}]}}'
   echo '{"type":"assistant","message":{"id":"m'$n'b","usage":{},"content":[{"type":"text","text":"resposta '$n'"}]}}'
   echo '{"type":"result","is_error":false,"total_cost_usd":0.01,"usage":{"output_tokens":5}}'
 done
-"#,
+"###,
             )
             .unwrap();
             std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();

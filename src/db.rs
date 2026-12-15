@@ -152,6 +152,8 @@ impl Fact {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Event {
     pub id: i64,
+    /// A frente, quando o evento nasce numa (um agente que o leme subiu).
+    pub ws: Option<String>,
     pub at: i64,
     pub kind: String,
     pub ref_: String,
@@ -160,16 +162,20 @@ pub struct Event {
 
 impl Event {
     pub fn to_log(&self) -> String {
-        json!({
+        let mut v = json!({
             "t": "event", "id": self.id, "at": self.at, "kind": self.kind, "ref": self.ref_,
             "payload": self.payload,
-        })
-        .to_string()
+        });
+        if let Some(ws) = &self.ws {
+            v["ws"] = ws.as_str().into();
+        }
+        v.to_string()
     }
 
     fn from_log(v: &Value) -> Option<Event> {
         Some(Event {
             id: v["id"].as_i64()?,
+            ws: v["ws"].as_str().map(String::from),
             at: v["at"].as_i64()?,
             kind: v["kind"].as_str()?.into(),
             ref_: v["ref"].as_str()?.into(),
@@ -230,7 +236,17 @@ fn mention(c: &Connection, e: &str, at: i64, x: &Extractor) -> Res<()> {
     Ok(())
 }
 
-/// O próximo id de `fact` ou `event`.
+/// Uma transação que pega a escrita já no começo. O `next_id` lido nela não se repete: com dois
+/// processos gravando ao mesmo tempo (o MCP de duas frentes, o demo), a leitura do maior id e a
+/// gravação ficam juntas, e o segundo espera o primeiro.
+pub fn write(c: &Connection) -> Res<rusqlite::Transaction<'_>> {
+    Ok(rusqlite::Transaction::new_unchecked(
+        c,
+        rusqlite::TransactionBehavior::Immediate,
+    )?)
+}
+
+/// O próximo id de `fact`, `event` ou `proposal`; dentro de `write`.
 pub fn next_id(c: &Connection, table: &str) -> Res<i64> {
     let sql = format!("SELECT coalesce(max(id), 0) + 1 FROM {table}");
     Ok(c.query_row(&sql, [], |r| r.get(0))?)
@@ -269,9 +285,16 @@ pub fn insert_fact(c: &Connection, f: &Fact, entities: &[String], x: &Extractor)
 pub fn insert_event(c: &Connection, e: &Event) -> Res<bool> {
     let added = c
         .prepare_cached(
-            "INSERT OR IGNORE INTO event(id, at, kind, ref, payload) VALUES(?1,?2,?3,?4,?5)",
+            "INSERT OR IGNORE INTO event(id, ws, at, kind, ref, payload) VALUES(?1,?2,?3,?4,?5,?6)",
         )?
-        .execute(params![e.id, e.at, e.kind, e.ref_, e.payload.to_string()])?;
+        .execute(params![
+            e.id,
+            e.ws,
+            e.at,
+            e.kind,
+            e.ref_,
+            e.payload.to_string()
+        ])?;
     Ok(added > 0)
 }
 
@@ -419,4 +442,50 @@ pub fn rebuild(db_path: &Path, log_dir: &Path, x: &Extractor) -> Res<(usize, usi
     }
     std::fs::rename(&tmp, db_path)?;
     Ok((rounds, facts, events))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fronts::tests::config;
+
+    /// Quatro processos gravando eventos ao mesmo tempo: nenhum id se repete, nenhum evento some.
+    #[test]
+    fn concurrent_writers_never_share_an_id() {
+        let cfg = config("db-concorrente");
+        cfg.ensure_data_dir().unwrap();
+        let path = cfg.db_path();
+        open(&path).unwrap();
+        let writers: Vec<_> = (0..4)
+            .map(|w| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let c = open(&path).unwrap();
+                    for i in 0..25 {
+                        let tx = write(&c).unwrap();
+                        let e = Event {
+                            id: next_id(&tx, "event").unwrap(),
+                            ws: None,
+                            at: 0,
+                            kind: "teste".into(),
+                            ref_: format!("{w}-{i}"),
+                            payload: Value::Null,
+                        };
+                        assert!(insert_event(&tx, &e).unwrap(), "id repetido: {}", e.id);
+                        tx.commit().unwrap();
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        let c = open(&path).unwrap();
+        let n: i64 = c
+            .query_row("SELECT count(*) FROM event WHERE kind = 'teste'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(n, 100);
+    }
 }

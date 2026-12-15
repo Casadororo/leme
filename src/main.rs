@@ -1,6 +1,7 @@
 mod actions;
 mod agents;
 mod brain;
+mod cards;
 mod chat;
 mod check;
 mod config;
@@ -14,6 +15,7 @@ mod fronts;
 mod ingest;
 mod markdown;
 mod mcp;
+mod merge;
 mod recall;
 mod redact;
 mod research;
@@ -38,6 +40,7 @@ const USAGE: &str = "uso:
   leme slack <pedido>               o leitor do Slack (só lê), como o cérebro o chama
   leme fundo <pergunta>             o trabalhador de pesquisa (só lê), como o cérebro o chama
   leme agentes                      as sessões do Claude Code, como o painel do app as mostra
+  leme agente <repo> <pedido>       sobe um agente do Claude Code na pasta do repositório (claude --bg)
   leme ingest                       lê o histórico e os transcripts novos da conta configurada
   leme rebuild                      refaz o banco a partir do log
   leme recall <texto> [opções]      lembra por texto livre
@@ -104,6 +107,11 @@ fn run(args: &[String]) -> Res<()> {
     }
     if cmd == "serve" {
         return serve_cmd(rest);
+    }
+    if cmd == "pesquisa" {
+        // A pesquisa em segundo plano que o `aprofundar` sobe (`research::start`).
+        let id = rest.first().ok_or("pesquisa <id>")?;
+        return research::run_task(&Config::load()?, id);
     }
     if cmd == "chat" {
         return chat_cmd(rest);
@@ -172,15 +180,30 @@ fn run(args: &[String]) -> Res<()> {
             }
         }
         "mcp" => mcp::serve(&cfg)?,
+        "agente" => {
+            // A ordem do operador, digitada: T1 direto, como no chat quando ele pede.
+            let (repo, ask) = o.words.split_first().ok_or("agente <repo> <pedido>")?;
+            let ask = ask.join(" ");
+            let name: String = ask.split_whitespace().take(6).collect::<Vec<_>>().join(" ");
+            let args = serde_json::json!({"repo": repo, "nome": name, "briefing": ask});
+            cfg.ensure_data_dir()?;
+            let args = agents::launch_args(&cfg, &args, "geral")?;
+            println!("{}", agents::launch(&cfg, &args)?);
+        }
         "agentes" => {
             let list = agents::list(&cfg, &mut agents::Last::default())?;
+            // O agente do leme que terminou ganha o resultado aqui também, sem o app aberto.
+            agents::follow(&cfg, &list);
             println!("{}", agents::head(&list));
             for a in &list {
                 println!("{}", agents::line(a));
             }
         }
         "slack" => println!("{}", slack::read(&cfg, &o.words.join(" "))?),
-        "fundo" => println!("{}", research::ask(&cfg, &o.words.join(" "), &[], false)?.0),
+        "fundo" => println!(
+            "{}",
+            research::ask(&cfg, &o.words.join(" "), &[], false, None)?.0
+        ),
         "frentes" => {
             cfg.ensure_data_dir()?;
             let c = db::open(&cfg.db_path())?;
