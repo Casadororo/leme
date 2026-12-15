@@ -99,8 +99,13 @@ pub enum Out {
         tools: Vec<String>,
         line: String,
     },
-    /// Um trecho da resposta do cérebro.
+    /// Um trecho da resposta do cérebro, inteiro: substitui os `Partial` dele.
     Text {
+        text: String,
+    },
+    /// Um pedaço do texto enquanto o cérebro escreve, para somar ao que já veio. O `Text` seguinte
+    /// (ou o fim do turno) o substitui; não se grava em `tela.jsonl`.
+    Partial {
         text: String,
     },
     /// O fim do turno: os passos dobrados, com o tempo e o custo do turno inteiro (o cérebro e os
@@ -540,17 +545,34 @@ impl<'a> Chat<'a> {
         STOP.store(false, Ordering::SeqCst);
         let tx = &self.tx;
         let mut seen: Vec<String> = Vec::new();
+        let mut shown = String::new();
         let out = b.turn(&prompt, &STOP, |e| {
-            let _ = tx.send(match e {
+            let line = match e {
                 Event::Tool(name) => {
                     seen.push(short(name));
-                    Out::Steps {
-                        tools: seen.clone(),
-                        line: fold(&seen, &[], None),
-                    }
+                    fold(&seen, &[], None)
                 }
-                Event::Text(t) => Out::Text { text: t.into() },
-            });
+                // Parado esperando: o trabalhador que está rodando, com o tempo e as ferramentas dele.
+                Event::Tick => match actions::progress(cfg) {
+                    Some(p) => working(&seen, &p, time::now_ms()),
+                    None => return,
+                },
+                Event::Text(t) => {
+                    let _ = tx.send(Out::Text { text: t.into() });
+                    return;
+                }
+                Event::Delta(t) => {
+                    let _ = tx.send(Out::Partial { text: t.into() });
+                    return;
+                }
+            };
+            if line != shown {
+                shown.clone_from(&line);
+                let _ = tx.send(Out::Steps {
+                    tools: seen.clone(),
+                    line,
+                });
+            }
         });
         let turn = actions::close_turn(cfg).unwrap_or_default();
         let contaminated = turn["contaminado"] == true;
@@ -806,7 +828,11 @@ impl Screen {
     fn send(&self, o: Out) -> bool {
         let kept = !matches!(
             o,
-            Out::Steps { .. } | Out::Busy { .. } | Out::Front { .. } | Out::Quit
+            Out::Steps { .. }
+                | Out::Partial { .. }
+                | Out::Busy { .. }
+                | Out::Front { .. }
+                | Out::Quit
         );
         if let Some(mut f) = self.file.as_ref()
             && kept
@@ -996,6 +1022,32 @@ pub fn fold(tools: &[String], steps: &[Value], done: Option<(f64, f64)>) -> Stri
         parts.push(format!("{} s", comma(secs, 1)));
         parts.push(format!("US$ {}", comma(cost, 3)));
     }
+    parts.join(" · ")
+}
+
+/// A linha dos passos com o trabalhador que está rodando no lugar da chamada que o pediu (a última),
+/// o modelo, o tempo desde que ele começou e as ferramentas dele:
+/// `recall 1 · aprofundar · opus · 45 s · read 12 · grep 4`.
+pub fn working(seen: &[String], progress: &Value, now: i64) -> String {
+    let (current, before) = seen
+        .split_last()
+        .map_or(("trabalhador", seen), |(c, b)| (c.as_str(), b));
+    let secs = (now - progress["since"].as_i64().unwrap_or(now)).max(0) / 1000;
+    let tools: Vec<String> = progress["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.as_str().map(String::from))
+        .collect();
+    let mut parts = vec![
+        fold(before, &[], None),
+        format!(
+            "{current} · {} · {secs} s",
+            progress["model"].as_str().unwrap_or("?")
+        ),
+        fold(&tools, &[], None),
+    ];
+    parts.retain(|p| !p.is_empty());
     parts.join(" · ")
 }
 
@@ -1601,6 +1653,99 @@ pub mod tests {
             Out::Mine {
                 text: "e agora?".into()
             }
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Palavra a palavra: os pedaços vão à tela antes de cada bloco inteiro, antes e depois da
+    /// ferramenta; `tela.jsonl`, o log e o banco guardam só o texto inteiro.
+    #[test]
+    fn the_reply_goes_out_in_pieces_and_is_kept_whole() {
+        brain::tests::use_fake_claude();
+        let cfg = config("palavra");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.handle("escreve parcial").unwrap();
+        let outs: Vec<Out> = rx.try_iter().collect();
+        assert_eq!(
+            kinds(&outs),
+            [
+                "mine", "route", "front", "partial", "partial", "text", "steps", "partial", "text",
+                "done"
+            ]
+        );
+        assert_eq!(
+            outs[3],
+            Out::Partial {
+                text: "Antes ".into()
+            }
+        );
+        assert_eq!(
+            outs[5],
+            Out::Text {
+                text: "Antes da busca.".into()
+            }
+        );
+        r.pool.shutdown();
+        let file = std::fs::read_to_string(cfg.data_dir.join(SCREEN)).unwrap();
+        assert!(!file.contains("partial"), "{file}");
+        let texts: Vec<String> = saved(&cfg.data_dir.join(SCREEN), KEEP)
+            .into_iter()
+            .filter_map(|o| match o {
+                Out::Text { text } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["Antes da busca.", "Depois."]);
+        let round: String =
+            r.c.query_row("SELECT text FROM round", [], |x| x.get(0))
+                .unwrap();
+        assert_eq!(round, "escreve parcial\n\nAntes da busca.\n\nDepois.");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Um trabalhador demorado não deixa a tela parada: a cada segundo, a linha dos passos traz o
+    /// modelo dele, o tempo e as ferramentas que ele já pediu, pelo arquivo de andamento do turno
+    /// deste núcleo (o `claude` falso o grava onde o `leme mcp` gravaria, por `LEME_TURNO`).
+    #[test]
+    fn a_long_worker_shows_its_progress_in_the_steps_line() {
+        let p = json!({"model": "opus", "since": 1_000, "tools": ["Read", "Read", "Grep"]});
+        let seen = ["recall".to_string(), "aprofundar".into()];
+        assert_eq!(
+            working(&seen, &p, 46_500),
+            "recall 1 · aprofundar · opus · 45 s · read 2 · grep 1"
+        );
+        assert_eq!(
+            working(&[], &json!({"model": "haiku", "since": 0}), 0),
+            "trabalhador · haiku · 0 s"
+        );
+
+        brain::tests::use_fake_claude();
+        let cfg = config("andamento");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.handle("trabalha bastante").unwrap();
+        r.pool.shutdown();
+        let lines: Vec<String> = rx
+            .try_iter()
+            .filter_map(|o| match o {
+                Out::Steps { line, .. } => Some(line),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines[0], "aprofundar 1");
+        assert!(
+            lines[1..]
+                .iter()
+                .any(|l| l.starts_with("aprofundar · opus · ")
+                    && l.ends_with(" s · read 2 · grep 1")),
+            "{lines:?}"
+        );
+        assert!(
+            !actions::progress_path(&cfg).exists(),
+            "o fim do turno leva o andamento"
         );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }

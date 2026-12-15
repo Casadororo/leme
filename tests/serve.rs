@@ -1,6 +1,7 @@
 //! `leme serve --demo` de ponta a ponta, como o app o usa: o binário sobe, imprime a porta, recusa o
 //! token errado e conversa por WebSocket com o núcleo de verdade e o `claude` do demo: a rota, os
-//! passos, a resposta, o cartão, a aprovação que envia, o evento, e o fim quando o stdin fecha.
+//! passos, a resposta palavra por palavra, o cartão, a aprovação que envia, o evento, e o fim quando o
+//! stdin fecha. E dois núcleos juntos sobre a mesma pasta (o app e a TUI), cada um com o seu turno.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -73,14 +74,13 @@ fn kinds(vs: &[Value]) -> Vec<&str> {
     vs.iter().map(|v| v["t"].as_str().unwrap()).collect()
 }
 
-#[test]
-fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
-    let dir = std::env::temp_dir().join(format!("leme-serve-demo-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+/// `leme serve --demo <dir>` com o token fixo; devolve o processo e a porta.
+fn serve(dir: &std::path::Path) -> (std::process::Child, u16) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_leme"))
         .args(["serve", "--port", "0", "--token", TOKEN, "--demo"])
-        .arg(&dir)
+        .arg(dir)
         .env_remove("LEME_CLAUDE")
+        .env_remove("LEME_TURNO")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -91,7 +91,14 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
         .unwrap();
     let hello: Value = serde_json::from_str(&first).unwrap();
     assert!(hello.get("token").is_none(), "o token veio de fora");
-    let port = hello["port"].as_u64().unwrap() as u16;
+    (child, hello["port"].as_u64().unwrap() as u16)
+}
+
+#[test]
+fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
+    let dir = std::env::temp_dir().join(format!("leme-serve-demo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (mut child, port) = serve(&dir);
 
     let (_, head) = connect(port, "errado");
     assert!(head.starts_with("HTTP/1.1 401"), "{head}");
@@ -112,6 +119,17 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
         json!({"t": "line", "text": "a tabela_pedidos voltou a duplicar?"}),
     );
     let turn = until(&mut s, "done");
+    // Palavra por palavra antes do texto inteiro, que diz o mesmo.
+    let first_piece = turn.iter().position(|v| v["t"] == "partial").unwrap();
+    let whole = turn.iter().position(|v| v["t"] == "text").unwrap();
+    assert!(first_piece < whole);
+    let pieces: String = turn
+        .iter()
+        .filter(|v| v["t"] == "partial")
+        .map(|v| v["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(pieces.trim_end(), turn[whole]["text"]);
+    let turn: Vec<Value> = turn.into_iter().filter(|v| v["t"] != "partial").collect();
     assert_eq!(
         kinds(&turn),
         [
@@ -145,11 +163,14 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
     assert_eq!(card["needs_enter"], true);
     let id = card["id"].as_i64().unwrap();
 
-    // Uma tela que liga agora recebe a conversa até aqui e, logo depois, a última lista das sessões
-    // do Claude Code (o `claude` do demo responde ao `agents --json`), sem o histórico das listas.
+    // Uma tela que liga agora recebe a conversa até aqui, com os textos inteiros e sem os pedaços, e
+    // logo depois a última lista das sessões do Claude Code (o `claude` do demo responde ao
+    // `agents --json`), sem o histórico das listas.
     let (mut late, _) = connect(port, TOKEN);
     let replay = until(&mut late, "proposal");
     assert_eq!(replay.last().unwrap()["id"], id);
+    assert!(replay.iter().any(|v| v["t"] == "text"));
+    assert!(!replay.iter().any(|v| v["t"] == "partial"), "{replay:?}");
     let agents = until(&mut late, "agents").pop().unwrap();
     assert_eq!(agents["head"], "2 rodando · 1 atenção");
     let states: Vec<&str> = agents["agents"]
@@ -195,5 +216,39 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
     drop(child.stdin.take());
     until(&mut s, "quit");
     assert!(child.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// O app e a TUI abertos juntos: dois núcleos sobre a mesma pasta, com turnos que se sobrepõem. Cada
+/// um abre, contamina e fecha o seu turno (o `leme mcp` do cérebro acha o do seu núcleo por
+/// `LEME_TURNO`): os dois leem o fio, saem contaminados e propõem o cartão. Com um turno só para os
+/// dois, o que fechava primeiro apagava o do outro.
+#[test]
+fn two_cores_at_once_keep_their_own_turns() {
+    let dir = std::env::temp_dir().join(format!("leme-serve-dois-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (mut a, pa) = serve(&dir);
+    let (mut b, pb) = serve(&dir);
+    let (mut sa, _) = connect(pa, TOKEN);
+    let (mut sb, _) = connect(pb, TOKEN);
+    send(
+        &mut sb,
+        json!({"t": "line", "text": "responde no fio do time B"}),
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    send(
+        &mut sa,
+        json!({"t": "line", "text": "responde no fio do time A"}),
+    );
+    for s in [&mut sa, &mut sb] {
+        let turn = until(s, "proposal");
+        let done = turn.iter().find(|v| v["t"] == "done").unwrap();
+        assert_eq!(done["contaminated"], true, "{turn:?}");
+        assert_eq!(turn.last().unwrap()["needs_enter"], true);
+    }
+    for c in [&mut a, &mut b] {
+        drop(c.stdin.take());
+        assert!(c.wait().unwrap().success());
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

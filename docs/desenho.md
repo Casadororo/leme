@@ -120,12 +120,24 @@ nenhuma flag documentada desliga. Cada cérebro novo escreve ~1,6 mil tokens al�
 ```
 claude -p --input-format stream-json --output-format stream-json \
   --restricted --tools Read,Grep,Glob --strict-mcp-config --mcp-config <leme> \
-  --allowedTools mcp__leme --permission-prompts none --settings <negação de segredos> \
-  --add-dir <as pastas do repos.toml e a do leme> --model sonnet --effort low \
-  --session-id <uuid>
+  --allowedTools mcp__leme --permission-prompts none --include-partial-messages \
+  --settings <negação de segredos> --add-dir <as pastas do repos.toml e a do leme> \
+  --model sonnet --effort low --session-id <uuid>
 env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CLAUDEAI_MCP_SERVERS=false
-     CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1 DISABLE_AUTOUPDATER=1
+     CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1 DISABLE_AUTOUPDATER=1 LEME_TURNO=<run/turno-<pid>.json>
 ```
+
+- **Palavra a palavra:** com `--include-partial-messages`, o texto chega aos pedaços
+  (`text_delta`) antes do bloco inteiro. O núcleo manda cada pedaço à tela (`Out::Partial`), e o
+  bloco inteiro (`Out::Text`) o substitui; os pedaços da entrada de uma ferramenta
+  (`input_json_delta`) não aparecem. O log, o banco e `tela.jsonl` guardam só o texto inteiro, e o
+  hub do `leme serve` não guarda os pedaços para quem liga depois. Interrompido no meio de um bloco,
+  o que já tinha chegado vira o texto do turno. A flag não muda custo nem cache
+  (`docs/medidas.md`, seção 5): a primeira palavra chega em ~1 s em vez de no fim da resposta.
+- **O turno de cada núcleo:** o núcleo abre o turno num arquivo só dele (`run/turno-<pid>.json`) e
+  põe o caminho em `LEME_TURNO` no ambiente do cérebro; o `leme mcp` que o cérebro sobe o herda. O
+  app e a TUI abertos juntos (dois núcleos) não abrem, contaminam nem fecham o turno um do outro, e
+  um `leme mcp` de fora não acha turno nenhum.
 
 - O `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a `run/` e as do
   `--add-dir`. A negação de segredos (`.claude/rules/seguranca.md`) é uma regra de permissão do
@@ -189,8 +201,10 @@ operador). Um cartão de uma execução anterior volta expirado e sem teclas, po
 na execução em que a proposta nasceu. O `/clear` só limpa a tela: o log, o banco e as sessões dos
 cérebros ficam como estão.
 
-**No app (fase 3):** à esquerda o chat, à direita o trabalho. Cada resposta vem depois da rota, e os
-passos de ferramenta de um turno dobram numa linha que abre com um clique. Propostas são cartões com
+**No app (fase 3):** à esquerda o chat, à direita o trabalho. Cada resposta vem depois da rota e
+aparece palavra por palavra (o «pensando…» fica até a primeira), e os passos de ferramenta de um
+turno dobram numa linha que abre com um clique; enquanto um trabalhador roda, a linha ao vivo mostra
+o modelo, os segundos e as ferramentas dele. Propostas são cartões com
 os botões e as teclas da TUI; eventos são linhas com a frente. O painel da direita (fase 4) lista
 as sessões do Claude Code nos estados rodando, atenção, esperando, feito, falhou, cancelado e
 inativo, e o cabeçalho conta só o que está rodando ou pede atenção. Um clique numa sessão mostra o
@@ -217,8 +231,10 @@ conversa: o cartão da tarefa vira «pronto» com um resumo, o chat ganha uma li
 cérebro da frente recebe o resultado no L3 da próxima mensagem.
 
 **No terminal (`leme chat`, uma TUI em ratatui que cabe num celular por ssh, mosh ou tmux):** cada
-resposta vem depois da rota; os passos de ferramenta de um turno dobram numa linha («recall 2 ·
-conferi #123 ✓ · 1,9 s»); propostas são cartões numerados (Enter, `x`, `e`); eventos são linhas com
+resposta vem depois da rota e aparece palavra por palavra enquanto o cérebro escreve; os passos de
+ferramenta de um turno dobram numa linha («recall 2 · conferi #123 ✓ · 1,9 s»), e enquanto um
+trabalhador roda a mesma linha mostra o modelo, os segundos e as ferramentas dele («aprofundar · opus ·
+45 s · read 12 · grep 4»); propostas são cartões numerados (Enter, `x`, `e`); eventos são linhas com
 a frente. Uma linha de estado mostra a frente atual. A mensagem se edita como no prompt do Claude
 Code; Shift+Enter, Alt+Enter ou `\` + Enter quebram a linha, o que se cola não envia, ↑ ↓ e Ctrl+R
 andam no histórico, PageUp e PageDown rolam, e Ctrl+C interrompe o turno (e para o trabalhador que
@@ -251,7 +267,9 @@ a tela, não a memória), `/parar`.
   cards/<frente>.md              espelho legível e editável do cartão
   tela.jsonl                     o que a tela mostrou (os Out do motor) e as marcas do /clear; só
                                  acréscimo, 0600, redigido; volta à tela ao reabrir
-  run/                           pasta sem git de onde sobem os cérebros
+  run/                           pasta sem git de onde sobem os cérebros; turno-<pid>.json, o turno
+                                 aberto de cada núcleo, e turno-<pid>.andamento.json, o trabalhador
+                                 que roda nele (modelo, desde quando, ferramentas); somem no fim
 
 ~/.config/leme/                  (privado; o que é da organização de quem usa)
   config.toml                    a conta (CLAUDE_CONFIG_DIR), o modelo, o trabalhador de pesquisa,

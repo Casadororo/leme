@@ -8,6 +8,12 @@ async function say(page: Page, text: string) {
   await box.press('Enter')
 }
 
+/** A última resposta inteira do cérebro (não a que ainda está sendo escrita, nem uma nota). */
+const reply = (page: Page) => page.locator('.column > .text:not(.partial):not(.note)').last()
+
+const FINAL =
+  'Voltou, mas não pelo mesmo motivo. A dedup da acme/loja#12 entrou em 18/11 (mergeado ✓) e trata o reenvio do webhook; o caso de hoje é a importação em lote, que grava antes de conferir a chave (src/importacao.rs:40-58).'
+
 test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão decidido', async () => {
   const { page, close } = await launch()
   try {
@@ -16,7 +22,7 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
     await expect(page.locator('.mine').last()).toHaveText('a tabela_pedidos voltou a duplicar?')
     const route = page.locator('.route').last()
     await expect(route).toHaveText('→ pedidos · por tabela:tabela_pedidos')
-    await expect(page.getByText(/^Voltou, mas não pelo mesmo motivo/)).toBeVisible()
+    await expect(reply(page)).toHaveText(FINAL)
     await expect(page.getByTestId('front')).toHaveText('pedidos')
     // A rota vem antes da resposta.
     const order = await page.locator('.column > *').evaluateAll((els) => els.map((e) => e.className))
@@ -69,7 +75,7 @@ test('fechar e reabrir: a conversa volta com o cartão expirado; o /clear limpa 
       const { page } = app
       await expect(page.getByTestId('link')).toHaveText('ligado')
       await say(page, 'a tabela_pedidos voltou a duplicar?')
-      await expect(page.getByText(/^Voltou, mas não pelo mesmo motivo/)).toBeVisible()
+      await expect(reply(page)).toHaveText(FINAL)
       await expect(page.locator('.event')).toHaveCount(1)
       await say(page, 'responde no fio do time que voltou por outro motivo')
       await expect(page.getByTestId('proposta-1').getByRole('button', { name: /^Enviar/ })).toBeVisible()
@@ -113,5 +119,26 @@ test('fechar e reabrir: a conversa volta com o cartão expirado; o /clear limpa 
     }
   } finally {
     fs.rmSync(demo, { recursive: true, force: true })
+  }
+})
+
+test('palavra a palavra: a resposta aparece enquanto é escrita, e o texto inteiro a substitui', async () => {
+  const { page, close } = await launch()
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await say(page, 'a tabela_pedidos voltou a duplicar?')
+    // Até a primeira palavra, fica a linha do «pensando…» (e dos passos).
+    await expect(page.getByTestId('live')).toBeVisible()
+    const partial = page.getByTestId('partial')
+    await expect(partial).toHaveText(/^Voltou, mas /)
+    // Ainda escrevendo: o turno não acabou e o texto não chegou inteiro.
+    await expect(page.getByTestId('live')).toHaveCount(0)
+    expect(await page.locator('.done').count()).toBe(0)
+    expect((await partial.textContent())!.length).toBeLessThan(FINAL.length)
+    await expect(reply(page)).toHaveText(FINAL)
+    await expect(partial).toHaveCount(0)
+    await expect(page.locator('.done')).toHaveCount(1)
+  } finally {
+    await close()
   }
 })
