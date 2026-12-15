@@ -178,6 +178,19 @@ mod tests {
             (step["t"].as_str(), step["web"].as_bool()),
             (Some("fundo"), Some(false))
         );
+        // O andamento: gravado ao subir, onde a conversa o lê, e levado no fim.
+        let progress: Value = serde_json::from_str(
+            &std::fs::read_to_string(cfg.data_dir.join("run/andamento-visto.txt")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                progress["model"].as_str(),
+                progress["tools"].as_array().map(Vec::len)
+            ),
+            (Some("opus"), Some(0))
+        );
+        assert!(!crate::actions::progress_path(&cfg).exists());
         let calls = std::fs::read_to_string(cfg.data_dir.join("run/args-worker.txt")).unwrap();
         let call = calls.lines().next().unwrap();
         for part in [

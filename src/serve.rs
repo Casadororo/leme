@@ -36,10 +36,15 @@ struct Hub {
 }
 
 impl Hub {
-    /// Manda a todas as telas; a que falhar sai da lista.
-    fn broadcast(&mut self, msg: String) {
+    /// Manda a todas as telas; a que falhar sai da lista. Os pedaços de texto (`Partial`) não ficam
+    /// para quem liga depois: o texto inteiro vem logo atrás, e cerca de 160 pedaços por resposta
+    /// empurrariam a conversa para fora das 5 mil.
+    fn broadcast(&mut self, msg: String, keep: bool) {
         self.clients
             .retain_mut(|(_, s)| write_frame(s, 1, msg.as_bytes()).is_ok());
+        if !keep {
+            return;
+        }
         if self.backlog.len() == BACKLOG {
             self.backlog.pop_front();
         }
@@ -115,7 +120,7 @@ pub fn start(
                 if o == Out::Clear {
                     h.backlog.clear();
                 }
-                h.broadcast(msg);
+                h.broadcast(msg, !matches!(o, Out::Partial { .. }));
             }
             if quit {
                 break;
