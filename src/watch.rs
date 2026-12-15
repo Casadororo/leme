@@ -212,6 +212,8 @@ mod tests {
             deep: Default::default(),
             agent_model: "opus".into(),
             agent_effort: String::new(),
+            cards: Default::default(),
+            links: Vec::new(),
         };
         let now = now_ms();
         let noon = |ms: i64| format!("{}T12:00:00Z", time::date(ms, 0));

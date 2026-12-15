@@ -29,6 +29,27 @@ pub struct Config {
     /// preferência do operador até a medição da fase 4; `esforco_agente`, vazio = o da conta).
     pub agent_model: String,
     pub agent_effort: String,
+    /// O conector de cards da conta e os quadros onde o leme abre card (`cards.toml`).
+    pub cards: Cards,
+    /// As frentes ligadas (`links.toml`): cada ligação junta frentes que mexem no mesmo código.
+    pub links: Vec<Link>,
+}
+
+/// `[[ligacao]]` do `links.toml`: as frentes e o porquê.
+pub struct Link {
+    pub fronts: Vec<String>,
+    pub why: String,
+}
+
+/// `cards.toml`: as ferramentas do conector de cards (o nome inteiro, `mcp__<conector>__<nome>`), o
+/// argumento que leva o texto do card e, por quadro, os argumentos fixos da criação (o quadro, a
+/// coluna). Fica na configuração privada: o nome do conector e dos quadros é da organização.
+#[derive(Default)]
+pub struct Cards {
+    pub create: String,
+    pub read: String,
+    pub text_field: String,
+    pub boards: Vec<(String, serde_json::Map<String, serde_json::Value>)>,
 }
 
 /// O modelo, o esforço e o teto de custo por chamada do trabalhador de pesquisa (`modelo_fundo`,
@@ -114,6 +135,46 @@ impl Config {
             },
             agent_model: text("modelo_agente", "opus"),
             agent_effort: text("esforco_agente", ""),
+            links: read_toml(&conf.join("links.toml"))?
+                .get("ligacao")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|l| {
+                    let fronts = l.get("frentes")?.as_array()?;
+                    Some(Link {
+                        fronts: fronts
+                            .iter()
+                            .filter_map(|f| f.as_str().map(crate::fronts::slug))
+                            .collect(),
+                        why: l
+                            .get("porque")
+                            .and_then(|w| w.as_str())
+                            .unwrap_or_default()
+                            .into(),
+                    })
+                })
+                .collect(),
+            cards: {
+                let t = read_toml(&conf.join("cards.toml"))?;
+                let s =
+                    |k: &str, d: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or(d).to_string();
+                Cards {
+                    create: s("criar", ""),
+                    read: s("ler", ""),
+                    text_field: s("campo_texto", "body"),
+                    boards: t
+                        .get("quadros")
+                        .and_then(|q| q.as_table())
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|(k, v)| {
+                            let fixed = serde_json::to_value(v.as_table()?).ok()?;
+                            Some((k.clone(), fixed.as_object()?.clone()))
+                        })
+                        .collect(),
+                }
+            },
         })
     }
 

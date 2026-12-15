@@ -1,6 +1,7 @@
 // A conversa na tela, feita do que o núcleo manda. Nenhuma regra de produto aqui (o núcleo já
 // decidiu tudo): só onde cada coisa aparece e o que substitui o quê.
 import type { Level } from './protocol/Level'
+import type { Linked } from './protocol/Linked'
 import type { Out } from './protocol/Out'
 import type { Task } from './protocol/Task'
 
@@ -30,12 +31,14 @@ export type Chat = {
    * dela antes. */
   turnWs: string
   front: string
+  /** As frentes ligadas à atual (`links.toml`), os chips do topo. */
+  links: Linked[]
   busy: boolean
   /** As tarefas do painel da direita, pelo id: a última versão de cada uma que o núcleo mandou. */
   tasks: Record<string, Task>
 }
 
-export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', busy: false, tasks: {} }
+export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {} }
 
 /** O registro sem a frente. */
 function without(r: Record<string, string>, ws: string): Record<string, string> {
@@ -73,7 +76,7 @@ export function step(c: Chat, o: Action): Chat {
     case 'steps':
       return { ...c, live: { ...c.live, [o.ws]: o.line } }
     case 'front':
-      return { ...c, front: o.ws }
+      return { ...c, front: o.ws, links: o.links }
     case 'busy':
       return o.busy ? { ...c, busy: true } : { ...c, busy: false, live: {}, partial: {} }
     case 'partial':

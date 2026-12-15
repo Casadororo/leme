@@ -11,7 +11,7 @@
 
 use crate::config::Config;
 use crate::{Res, db, redact, time};
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
@@ -231,7 +231,7 @@ pub fn summary(text: &str) -> String {
 /// começo. O evento leva a linha da conversa, o resumo e se usou a web; o log é a verdade.
 pub fn record_end(cfg: &Config, c: &Connection, s: &Saved) -> Res<bool> {
     let t = &s.task;
-    let tx = rusqlite::Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
+    let tx = db::write(c)?;
     let seen: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM event WHERE kind = 'tarefa' AND ref = ?1)",
         params![t.id],

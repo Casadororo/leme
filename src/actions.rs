@@ -26,7 +26,7 @@ pub enum Tier {
 pub fn tier(kind: &str) -> Tier {
     match kind {
         "agente" => Tier::T1,
-        "envio" => Tier::T2,
+        "envio" | "card" => Tier::T2,
         _ => Tier::T3,
     }
 }
@@ -210,7 +210,7 @@ pub fn propose(
     let contaminated = t["contaminado"] == true;
     let ws = t["ws"].as_str().unwrap_or_default();
     let pre = json!({"contaminado": contaminated, "turno": t["at"], "pedido": asked});
-    let tx = c.unchecked_transaction()?;
+    let tx = db::write(c)?;
     let id = db::next_id(&tx, "proposal")?;
     tx.execute(
         "INSERT INTO proposal(id, ws, kind, args, args_hash, rationale, preconditions) VALUES(?1,?2,?3,?4,?5,?6,?7)",
@@ -283,9 +283,29 @@ pub fn decide(c: &Connection, cfg: &Config, id: i64, status: &str) -> Res<()> {
     )
 }
 
-/// O operador editou o texto: a proposta continua pendente e pede o Enter de novo.
+/// O nome que o operador digita para aprovar um T3 (`alvo`); `None` abaixo de T3.
+pub fn confirm(p: &Proposal) -> Option<&str> {
+    (tier(&p.kind) == Tier::T3).then(|| p.args["alvo"].as_str().unwrap_or("?"))
+}
+
+/// Aprova: um T3 só com o nome do alvo digitado, igual (`.claude/rules/seguranca.md`).
+pub fn approve(c: &Connection, cfg: &Config, id: i64, typed: Option<&str>) -> Res<()> {
+    let p = get(c, id)?;
+    if let Some(name) = confirm(&p)
+        && typed.map(str::trim) != Some(name)
+    {
+        return Err(format!("para aprovar, digite o nome do alvo: {name}").into());
+    }
+    decide(c, cfg, id, "aprovada")
+}
+
+/// O operador editou o texto: a proposta continua pendente e pede o Enter de novo. Um T3 não se
+/// edita: o texto dele é só a descrição do alvo.
 pub fn edit_text(c: &Connection, cfg: &Config, id: i64, text: &str) -> Res<()> {
     let mut p = get(c, id)?;
+    if confirm(&p).is_some() {
+        return Err("um T3 não se edita: recuse e peça outro".into());
+    }
     p.args["texto"] = text.into();
     c.execute(
         "UPDATE proposal SET args = ?2, args_hash = ?3 WHERE id = ?1 AND status = 'pendente'",
@@ -336,6 +356,8 @@ pub fn title(kind: &str) -> &str {
     match kind {
         "envio" => "envio no Slack",
         "agente" => "agente em background",
+        "card" => "card novo",
+        "merge" => "merge de PR",
         k => k,
     }
 }
@@ -345,6 +367,17 @@ pub fn target(p: &Proposal) -> String {
     if p.kind == "agente" {
         let s = |k: &str| p.args[k].as_str().unwrap_or("?");
         return format!("{} · {} · {}", s("nome"), s("repo"), s("modelo"));
+    }
+    if p.kind == "card" {
+        return p.args["destino"].as_str().unwrap_or("?").to_string();
+    }
+    if p.kind == "merge" {
+        let sha = p.args["sha"].as_str().unwrap_or("?");
+        return format!(
+            "{} · head {}",
+            confirm(p).unwrap_or("?"),
+            &sha[..sha.len().min(7)]
+        );
     }
     let canal = p.args["canal"].as_str().unwrap_or("?");
     match p.args["fio"].as_str().filter(|f| !f.is_empty()) {
@@ -373,6 +406,10 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
         "roda direto".into()
     } else if p.kind == "agente" {
         "Enter sobe · x recusa · e edita".into()
+    } else if let Some(name) = confirm(p) {
+        format!("digite {name} e Enter para aprovar · x recusa")
+    } else if p.kind == "card" {
+        "Enter cria · x recusa · e edita".into()
     } else {
         "Enter envia · x recusa · e edita".into()
     });

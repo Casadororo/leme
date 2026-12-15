@@ -1,6 +1,7 @@
 mod actions;
 mod agents;
 mod brain;
+mod cards;
 mod chat;
 mod check;
 mod config;
@@ -13,6 +14,7 @@ mod field;
 mod fronts;
 mod ingest;
 mod mcp;
+mod merge;
 mod recall;
 mod redact;
 mod research;

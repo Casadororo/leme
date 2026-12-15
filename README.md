@@ -57,6 +57,19 @@ teto_fundo_usd = 1.0       # e teto de custo por chamada
 modelo_agente = "opus"     # os agentes que o leme sobe: modelo
 esforco_agente = ""        # e esforço (vazio: o da conta)
 
+# cards.toml: o conector de cards da conta e os quadros onde o leme abre card
+criar = "mcp__<conector>__create_card"   # a ferramenta de criar, com o nome inteiro
+ler = "mcp__<conector>__get_card"        # a de reler o card criado
+campo_texto = "body"                     # o argumento do texto (a primeira linha é o título)
+[quadros.loja]                           # o nome que o leme usa; o resto são os argumentos fixos
+board = "loja"
+column = "todo"
+
+# links.toml: frentes ligadas (o que muda numa toca a outra); viram chips no topo do app
+[[ligacao]]
+frentes = ["pedidos", "fretes"]
+porque = "a cotação de frete lê a tabela_pedidos"
+
 # repos.toml: repositório → pasta do clone (o cérebro e o trabalhador de pesquisa leem essas pastas)
 "acme/loja" = "~/src/loja"
 
@@ -275,6 +288,14 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 - Na TUI, `/agentes` mostra a mesma lista, e `/agentes <id ou parte do nome>`, o detalhe de uma.
   `leme agentes` faz o mesmo na linha de comando.
 
+#### Chips de ligação entre frentes
+
+![O topo do app na frente pedidos, com o chip «↔ fretes» ao lado do nome da frente](docs/chips.png)
+
+- Ao lado do nome da frente atual, um chip para cada frente ligada a ela no `links.toml` (acima); o
+  porquê aparece ao passar o mouse, e o clique passa a falar com aquela frente (`/frente <nome>`).
+  Na TUI, a linha de estado mostra `pedidos ↔ fretes`.
+
 #### Subir um agente
 
 ![O operador pede um agente na loja: o leme responde que subiu, a linha de evento «subiu o agente «listar a raiz» em acme/loja (opus, d0c0b001)» entra na conversa e o agente aparece rodando no painel, na frente geral; depois o leme sugere outro agente e o cartão «agente em background · T1» mostra o repositório, o modelo e o briefing exato, esperando o Enter](docs/agente.png)
@@ -291,6 +312,28 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 - Se o Claude Code ainda não confia na pasta do repositório, nada sobe e o leme diz o que fazer:
   abrir `claude` nela uma vez e aceitar a pergunta de confiança.
 - `leme agente <repo> <pedido>` sobe um agente pela linha de comando.
+
+#### Abrir um card
+
+![O operador pede um card no quadro da loja e o cartão «card novo · T2» mostra o quadro com os argumentos fixos, o texto exato com o título na primeira linha e o botão Criar](docs/card.png)
+
+- Peça na conversa («abre um card no quadro da loja para a dedup em lote»). Criar card é visível a
+  outras pessoas, então vira sempre um cartão com o texto e o quadro exatos: Enter cria, `e` edita o
+  texto, `x` recusa.
+- Quem cria é um trabalhador com só a ferramenta de criar do conector de cards da sua conta, e o
+  portão só deixa passar o quadro e o texto aprovados. Depois, outro trabalhador relê o card e
+  confere o texto; o cartão mostra o resultado («card criado e conferido: …»).
+- Os quadros vêm do `cards.toml` (acima). Sem ele, o leme não oferece card.
+
+#### Mergear um PR (T3)
+
+![O cartão «merge de PR · T3» para o acme/loja#32 no head 5e1f0c2: o aviso «para aprovar, digite o nome do alvo», o campo com o nome digitado e o botão Mergear ligado](docs/merge.png)
+
+- Mande na conversa («mergeia o acme/loja#32»). Merge é difícil de desfazer: o leme só propõe com a
+  sua ordem no turno, e o cartão só aprova com o nome do PR digitado, no campo do cartão ou na caixa
+  de mensagem. Enter sozinho não aprova, e um T3 não se edita.
+- O merge vai no head que o cartão mostrou (`gh pr merge --match-head-commit`): se alguém empurrou um
+  commit depois, nada é mergeado e o leme diz o head novo. Depois, ele relê o PR e confere que entrou.
 
 ```sh
 npm --prefix app ci --ignore-scripts        # o Electron baixa o binário dele na primeira execução

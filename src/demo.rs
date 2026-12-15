@@ -26,9 +26,22 @@ const CARDS: &[(&str, &str)] = &[
     ),
 ];
 
+const LINKS: &str = "[[ligacao]]\nfrentes = [\"pedidos\", \"fretes\"]\nporque = \"a cotação de frete lê a tabela_pedidos\"\n";
+const CARDS_TOML: &str = "criar = \"mcp__cartoes__criar_card\"\nler = \"mcp__cartoes__ler_card\"\n\n[quadros.loja]\nboard = \"acme-loja\"\ncolumn = \"todo\"\n";
 const ENTITIES: &str = "[[nomes]]\ntipo = \"tabela\"\nnomes = [\"tabela_pedidos\", \"tabela_fretes\"]\nestabilidade = 0.27\n";
 
 /// As respostas prontas. `LEME` é o binário que montou o demo.
+/// Um `gh` de mentira para o merge: o acme/loja#32 aberto até o merge, que o marca como mergeado.
+const GH: &str = r#"#!/bin/sh
+case "$1 $2" in
+  "pr view")
+    state=OPEN; [ -f "merged-$3" ] && state=MERGED
+    printf '{"state":"%s","headRefOid":"5e1f0c2a9b","title":"Dedup na importação em lote","isDraft":false}\n' "$state";;
+  "pr merge") touch "merged-$3";;
+  *) exit 1;;
+esac
+"#;
+
 const CLAUDE: &str = r###"#!/bin/sh
 # O claude do demo do leme: respostas prontas, no formato stream-json do real.
 set -f
@@ -77,7 +90,8 @@ case "$*" in *".settings.json"*)
     exit 0;;
   esac
   out '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
-  out '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"SIM"}]}}'
+  case "$line" in *"leitor de cards"*) said="SIM card #42";; *) said="SIM";; esac
+  out '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"'"$said"'"}]}}'
   out '{"type":"result","is_error":false,"total_cost_usd":0.001}'
   exit 0;;
 esac
@@ -114,6 +128,16 @@ while read -r line; do
       mcp propor_envio '{"canal":"C0LOJA42","fio":"1765800000.000100","texto":"A duplicação voltou pela importação em lote, não pelo webhook.\nCorreção no PR acme/loja#31; aviso aqui quando entrar.","motivo":"o time perguntou no fio se era o mesmo erro"}'
       say "Li o fio: perguntaram se era o mesmo erro da semana passada. Propus a resposta abaixo; nada sai sem a sua decisão."
       end 0.042;;
+    *mergeia*)
+      step propor_merge
+      mcp propor_merge '{"pr":"acme/loja#32","ordem":"mergeia o acme/loja#32","motivo":"o operador mandou mergear; o CI está verde"}'
+      say "Propus o merge do acme/loja#32 no head de agora; digite acme/loja#32 no cartão para aprovar."
+      end 0.012;;
+    *card*)
+      step propor_card
+      mcp propor_card '{"quadro":"loja","texto":"Dedup na importação em lote\n\nConferir a chave antes de gravar na tabela_pedidos, com teste do lote de exemplo.","motivo":"o operador pediu um card para a correção"}'
+      say "Propus o card abaixo no quadro loja; nada é criado sem a sua decisão."
+      end 0.018;;
     *agente*)
       step subir_agente
       case "$line" in
@@ -158,8 +182,9 @@ fn toml_str(p: &Path) -> String {
     serde_json::Value::from(p.to_string_lossy()).to_string()
 }
 
-/// Monta a pasta do demo e aponta o leme para ela (`LEME_CONFIG`, `LEME_DATA`, `LEME_CLAUDE`). Roda
-/// antes de qualquer thread: as variáveis valem para os cérebros e trabalhadores que sobem depois.
+/// Monta a pasta do demo e aponta o leme para ela (`LEME_CONFIG`, `LEME_DATA`, `LEME_CLAUDE`,
+/// `LEME_GH`). Roda antes de qualquer thread: as variáveis valem para os cérebros e trabalhadores que
+/// sobem depois.
 pub fn setup(dir: &Path) -> Res<()> {
     let dir = std::path::absolute(dir)?;
     let (conf, data) = (dir.join("config"), dir.join("data"));
@@ -173,6 +198,9 @@ pub fn setup(dir: &Path) -> Res<()> {
         ),
     )?;
     std::fs::write(conf.join("entities.toml"), ENTITIES)?;
+    // Um conector de cards de mentira e um quadro, para o cartão de card.
+    std::fs::write(conf.join("cards.toml"), CARDS_TOML)?;
+    std::fs::write(conf.join("links.toml"), LINKS)?;
     // Um repositório de mentira, para o agente subir numa pasta do `repos.toml`.
     std::fs::create_dir_all(dir.join("loja"))?;
     std::fs::write(
@@ -199,11 +227,15 @@ pub fn setup(dir: &Path) -> Res<()> {
     );
     std::fs::write(&claude, script)?;
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755))?;
+    let gh = dir.join("gh.sh");
+    std::fs::write(&gh, GH)?;
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755))?;
     // SAFETY: roda no começo do `leme serve`, antes de subir qualquer thread.
     unsafe {
         std::env::set_var("LEME_CONFIG", &conf);
         std::env::set_var("LEME_DATA", &data);
         std::env::set_var("LEME_CLAUDE", &claude);
+        std::env::set_var("LEME_GH", &gh);
     }
     Ok(())
 }
@@ -220,12 +252,14 @@ pub fn events_later(cfg: &Config) {
         std::thread::sleep(Duration::from_millis(1500));
         let add = || -> Res<()> {
             let c = db::open(&db)?;
-            let id = db::next_id(&c, "event")?;
-            c.execute(
+            let tx = db::write(&c)?;
+            let id = db::next_id(&tx, "event")?;
+            tx.execute(
                 "INSERT INTO event(id, ws, at, kind, ref) SELECT ?1, 'pedidos', ?2, 'merge', 'acme/loja#31'
                  WHERE NOT EXISTS (SELECT 1 FROM event WHERE ref = 'acme/loja#31')",
                 rusqlite::params![id, time::now_ms()],
             )?;
+            tx.commit()?;
             Ok(())
         };
         if let Err(e) = add() {
