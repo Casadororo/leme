@@ -5,6 +5,7 @@ mod cards;
 mod chat;
 mod check;
 mod config;
+mod connectors;
 mod context;
 mod db;
 mod demo;
@@ -38,6 +39,7 @@ const USAGE: &str = "uso:
   leme serve [--port N] [--token T] [--demo <pasta>]
                                     o chat num WebSocket em 127.0.0.1, para o app; imprime a porta
   leme slack <pedido>               o leitor do Slack (só lê), como o cérebro o chama
+  leme cards <pedido>               o leitor de cards (só lê), como o cérebro o chama
   leme fundo <pergunta>             o trabalhador de pesquisa (só lê), como o cérebro o chama
   leme agentes                      as sessões do Claude Code, como o painel do app as mostra
   leme agente <repo> <pedido>       sobe um agente do Claude Code na pasta do repositório (claude --bg)
@@ -200,6 +202,7 @@ fn run(args: &[String]) -> Res<()> {
             }
         }
         "slack" => println!("{}", slack::read(&cfg, &o.words.join(" "))?),
+        "cards" => println!("{}", cards::read(&cfg, &o.words.join(" "))?),
         "fundo" => println!(
             "{}",
             research::ask(&cfg, &o.words.join(" "), &[], false, None)?.0
@@ -300,6 +303,7 @@ fn serve_cmd(args: &[String]) -> Res<()> {
         demo::setup(dir)?;
     }
     let cfg = Config::load()?;
+    connectors::refresh_later(&cfg);
     if demo.is_some() {
         cfg.ensure_data_dir()?;
         demo::events_later(&cfg);
@@ -319,6 +323,7 @@ fn chat_cmd(args: &[String]) -> Res<()> {
         demo::setup(dir)?;
     }
     let cfg = Config::load()?;
+    connectors::refresh_later(&cfg);
     if demo.is_some() {
         cfg.ensure_data_dir()?;
         demo::events_later(&cfg);

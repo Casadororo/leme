@@ -26,7 +26,7 @@ núcleo, com teste.
 
   | Nível | Exemplos | Como roda |
   |:-|:-|:-|
-  | T0 descobrir | memória, conferência, ler código e docs, ler Slack, aprofundar (o trabalhador de pesquisa, só dentro de um turno aberto pelo operador) | direto |
+  | T0 descobrir | memória, conferência, ler código e docs, ler Slack, ler cards, aprofundar (o trabalhador de pesquisa, só dentro de um turno aberto pelo operador) | direto |
   | T1 interno e reversível | subir agente | direto dentro de um pedido do operador (as palavras dele no turno), cancelável; cartão + Enter quando a ideia é do leme |
   | T2 visível a outras pessoas | mensagem no Slack, abrir card, comentário em PR ou card | cartão com o texto e o destino exatos + Enter; editou, pede de novo |
   | T3 difícil de desfazer | merge, deploy, mover, arquivar ou decidir card, apagar | ordem explícita + o nome do alvo digitado (o núcleo recusa a aprovação sem ele, venha de onde vier) |
@@ -44,6 +44,11 @@ núcleo, com teste.
   **enviador** só tem a ferramenta de envio, nenhuma memória e nenhuma leitura; recebe apenas o
   texto e o destino aprovados e confere no destino depois de enviar.
 - O que o leitor traz é texto de terceiros: nunca vira fato confiável.
+- **Só as ferramentas do trabalhador:** os dois sobem com os outros servidores MCP da conta negados
+  no `--settings`, e, no Slack, com as ferramentas que não são as deles negadas pelo nome (o leitor
+  nem vê o envio, a partir da segunda rodada); sem a lista dos servidores, o trabalhador espera por
+  ela e, sem o Slack nela, não sobe. Teto, parada e resposta vazia viram erro claro para o cérebro.
+  O mesmo vale para os trabalhadores de cards.
 
 ## Cards
 
@@ -53,6 +58,10 @@ núcleo, com teste.
 - O conector, as ferramentas e os quadros ficam no `cards.toml` privado; sem ele, o cérebro nem vê
   a ferramenta de card. Na hora de criar, o núcleo confere que o quadro ainda é o que o cartão
   mostrou.
+- **Ler cards é T0:** o cérebro chama um terceiro trabalhador, só com as ferramentas de leitura do
+  `cards.toml` (`leitura`: um card com os comentários, o estado de um quadro, os quadros, a caixa de
+  entrada), sem as que contam como presença no quadro ou assumem card. O que ele traz é texto de
+  terceiros: não vira fato, e o turno fica contaminado.
 
 ## Pesquisa (`aprofundar`)
 

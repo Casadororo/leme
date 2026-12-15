@@ -166,6 +166,11 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CL
   de 20 perguntas reais e o Opus 12, pelo dobro do custo.
 - Medidor de cache: um salto em `cache_creation` acende o alerta «cache quebrou» (flags, MCP ou
   versão mudaram).
+- **O custo do turno:** o `total_cost_usd` do `result` soma todos os turnos do processo e recomeça do
+  zero num processo novo, mesmo com `--resume` (medido, `docs/medidas.md`, seção 7). O turno custa a
+  diferença para o anterior do mesmo processo; o registro `turn` do log traz os dois (`cost`, o do
+  turno, e `total`, o do processo). Os registros sem `total`, de antes de 15/12/2026, trazem em
+  `cost` o total do processo.
 
 ## Roteador (0 token)
 
@@ -211,7 +216,12 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   conta, e o portão só deixa passar o quadro e o texto aprovados, uma vez; o leitor só com a de ler,
   que relê o card criado e confere o texto. O conector, as ferramentas, o argumento do texto e os
   argumentos fixos de cada quadro ficam no `cards.toml` privado; sem quadro, o cérebro não vê a
-  ferramenta `propor_card`.
+  ferramenta `propor_card`. **Ler cards** é T0: `ler_cards` sobe um terceiro Haiku só com as
+  ferramentas de leitura do `cards.toml` (`leitura`), sem entrada fixa; o texto volta marcado como
+  de terceiros e o turno fica contaminado. Sem `leitura`, vale a de reler (`ler`); sem nenhuma, o
+  cérebro não vê `ler_cards`. O teto do leitor é US$ 0,50: o conector de cards tem centenas de
+  ferramentas, e só a lista delas custou US$ 0,26 na primeira leitura real (cache frio) e
+  US$ 0,04–0,05 nas seguintes. Passou do teto, o leitor diz que parou, nunca devolve texto vazio.
 - **Merge (T3):** `gh pr merge <n> --repo <dono/repo> --merge --match-head-commit <sha>`, com o head
   que o cartão mostrou. O cérebro só propõe com a ordem do operador no turno (`ordem` conferida na
   mensagem); o núcleo só aprova com o nome do PR digitado (`dono/repo#n`), venha a aprovação da TUI,
@@ -234,7 +244,20 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
 - **Slack:** leitor e enviador separados, pelo conector da conta. Cada trabalhador sobe com só as suas
   ferramentas em `--allowedTools` (o resto é negado por `--permission-prompts none`) e um portão: um
   hook `PreToolUse` (`--settings`) que roda `leme portao` e confere cada chamada. O do enviador só
-  deixa passar a entrada aprovada, uma vez. A conferência no destino é do leitor.
+  deixa passar a entrada aprovada, uma vez. A conferência no destino é do leitor. Passou do teto,
+  foi parado ou terminou sem texto, o leitor devolve um erro claro ao cérebro, nunca uma resposta
+  vazia.
+- **Só o conector do trabalhador:** um trabalhador com conector (o Slack, o card da fase 4) carregaria
+  todos os conectores da conta (medido: 1.057 ferramentas e ~978 mil tokens gravados no cache na
+  primeira chamada). O `worker::run` nega no `--settings` todo servidor MCP da conta que não é o das
+  ferramentas da regra (`mcp__<servidor>`), pela lista em `run/conectores.json`: o núcleo a refaz em
+  segundo plano ao subir (`claude mcp list`, ~13–22 s), e cada trabalhador soma a ela os nomes do
+  `init`, que traz também os negados. Sem a lista, ou sem o conector nela, o trabalhador espera o
+  `claude mcp list` uma vez; se o conector ainda faltar, não sobe. Dentro do servidor liberado, as
+  ferramentas que a regra não pede também vão negadas, pelo nome inteiro
+  (`mcp__<servidor>__<ferramenta>`), a partir do `tools` do `init` das rodadas anteriores, em
+  `run/ferramentas.json` (um conector de cards tem ~270): a primeira rodada com um conector sobe com
+  todas as ferramentas dele, as seguintes só com as da regra. As listas ficam só nos dados.
 - **Um caminho só para todos:** cada executor é um tipo de trabalhador do mesmo `worker::run` (o
   modelo, o esforço, o teto e o prazo) com uma regra do portão (as ferramentas, as pastas, a entrada
   aprovada). O card da fase 4 entra por ele. O agente não: é uma sessão do Claude Code como as do
@@ -347,7 +370,9 @@ a tela, não a memória), `/parar`.
   run/                           pasta sem git de onde sobem os cérebros; turno-<pid>-<frente>.json, o
                                  turno aberto de cada frente em cada núcleo, e
                                  turno-<pid>-<frente>.andamento.json, o trabalhador que roda nele
-                                 (modelo, desde quando, ferramentas); somem no fim
+                                 (modelo, desde quando, ferramentas); somem no fim;
+                                 conectores.json, os servidores MCP da conta que o trabalhador com
+                                 conector nega
 
 ~/.config/leme/                  (privado; o que é da organização de quem usa)
   config.toml                    a conta (CLAUDE_CONFIG_DIR), o modelo, o trabalhador de pesquisa,

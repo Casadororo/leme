@@ -60,6 +60,9 @@ pub struct Link {
 pub struct Cards {
     pub create: String,
     pub read: String,
+    /// As ferramentas do leitor de cards do cérebro (`leitura`), só de leitura: um card com os
+    /// comentários, o estado de um quadro, a lista dos quadros, a caixa de entrada. Vazio, o `ler`.
+    pub reading: Vec<String>,
     pub text_field: String,
     pub boards: Vec<(String, serde_json::Map<String, serde_json::Value>)>,
 }
@@ -203,6 +206,13 @@ impl Config {
                 Cards {
                     create: s("criar", ""),
                     read: s("ler", ""),
+                    reading: t
+                        .get("leitura")
+                        .and_then(|v| v.as_array())
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect(),
                     text_field: s("campo_texto", "body"),
                     boards: t
                         .get("quadros")
