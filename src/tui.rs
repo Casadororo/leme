@@ -947,6 +947,7 @@ mod tests {
                 contaminated: true,
                 needs_enter: true,
                 lines: card.map(String::from).into(),
+                confirm: None,
             },
         ] {
             app.out(o);

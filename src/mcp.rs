@@ -2,7 +2,7 @@
 //! (somente leitura), o leitor do Slack e o pedido de envio, que vira proposta e nunca envia.
 
 use crate::config::Config;
-use crate::{Res, actions, agents, cards, db, recall, research, slack, time};
+use crate::{Res, actions, agents, cards, db, merge, recall, research, slack, time};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
@@ -49,6 +49,16 @@ fn tools(cfg: &Config) -> Value {
                 "motivo": {"type": "string"}},
                 "required": ["canal", "texto", "motivo"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
+        },
+        {
+            "name": "propor_merge",
+            "description": "Propõe o merge de um PR do GitHub, com o head de agora. É T3, difícil de desfazer: só quando o operador mandou mergear neste turno, com as palavras dele literais em ordem; o cartão pede que ele digite o nome do PR para aprovar. Nunca proponha merge por iniciativa sua.",
+            "inputSchema": {"type": "object", "properties": {
+                "pr": {"type": "string", "description": "dono/repo#12 ou o link do PR"},
+                "ordem": {"type": "string", "description": "as palavras do operador, literais, que mandaram mergear"},
+                "motivo": {"type": "string"}},
+                "required": ["pr", "ordem", "motivo"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true},
         },
         {
             "name": "subir_agente",
@@ -119,6 +129,30 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             step["ws"] = t["ws"].clone();
             actions::record_step(cfg, &step)?;
             return Ok(text);
+        }
+        "propor_merge" => {
+            // T3: só com a ordem explícita do operador neste turno, e o cartão pede o nome digitado.
+            let t = actions::require_turn(cfg)?;
+            let asked = actions::asked(
+                t["pedido"].as_str().unwrap_or_default(),
+                args["ordem"].as_str().unwrap_or_default(),
+            );
+            if !asked {
+                return Err(
+                    "merge é T3: só com a ordem explícita do operador neste turno. Passe \
+                            em ordem as palavras dele, literais; sem ordem, não proponha."
+                        .into(),
+                );
+            }
+            let a = merge::proposal(cfg, args["pr"].as_str().ok_or("falta o pr")?)?;
+            let c = db::open(&cfg.db_path())?;
+            let rationale = args["motivo"].as_str().unwrap_or_default();
+            let id = actions::propose(&c, cfg, "merge", &a, rationale, true)?;
+            return Ok(format!(
+                "Proposta {id} criada. O operador digita {} no cartão para aprovar. Não diga que \
+                 mergeou: diga que está esperando a decisão.",
+                a["alvo"].as_str().unwrap_or_default()
+            ));
         }
         "propor_card" => {
             // T2: sempre cartão, com o texto e o quadro exatos, e o Enter.
@@ -288,6 +322,7 @@ mod tests {
                 "entity",
                 "ler_slack",
                 "propor_envio",
+                "propor_merge",
                 "subir_agente",
                 "aprofundar"
             ]

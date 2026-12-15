@@ -190,6 +190,11 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   que relê o card criado e confere o texto. O conector, as ferramentas, o argumento do texto e os
   argumentos fixos de cada quadro ficam no `cards.toml` privado; sem quadro, o cérebro não vê a
   ferramenta `propor_card`.
+- **Merge (T3):** `gh pr merge <n> --repo <dono/repo> --merge --match-head-commit <sha>`, com o head
+  que o cartão mostrou. O cérebro só propõe com a ordem do operador no turno (`ordem` conferida na
+  mensagem); o núcleo só aprova com o nome do PR digitado (`dono/repo#n`), venha a aprovação da TUI,
+  do app ou de uma linha; e, na hora, confere de novo que o PR está aberto e no mesmo head. Depois do
+  merge, relê o PR e só diz «mergeado e conferido» com ele `MERGED`. Um T3 não se edita.
 - **Pesquisa (`aprofundar`):** um `claude -p` com o modelo forte (`modelo_fundo` e `esforco_fundo`
   do `config.toml`, padrão Opus e alto), sem memória e sem escrita: Read, Grep e Glob nas pastas dos
   repositórios que a pergunta envolve e na do leme, WebSearch e WebFetch só quando a pergunta pede a

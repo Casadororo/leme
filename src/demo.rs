@@ -30,6 +30,17 @@ const CARDS_TOML: &str = "criar = \"mcp__cartoes__criar_card\"\nler = \"mcp__car
 const ENTITIES: &str = "[[nomes]]\ntipo = \"tabela\"\nnomes = [\"tabela_pedidos\", \"tabela_fretes\"]\nestabilidade = 0.27\n";
 
 /// As respostas prontas. `LEME` é o binário que montou o demo.
+/// Um `gh` de mentira para o merge: o acme/loja#32 aberto até o merge, que o marca como mergeado.
+const GH: &str = r#"#!/bin/sh
+case "$1 $2" in
+  "pr view")
+    state=OPEN; [ -f "merged-$3" ] && state=MERGED
+    printf '{"state":"%s","headRefOid":"5e1f0c2a9b","title":"Dedup na importação em lote","isDraft":false}\n' "$state";;
+  "pr merge") touch "merged-$3";;
+  *) exit 1;;
+esac
+"#;
+
 const CLAUDE: &str = r#"#!/bin/sh
 # O claude do demo do leme: respostas prontas, no formato stream-json do real.
 set -f
@@ -100,6 +111,11 @@ while read -r line; do
       mcp propor_envio '{"canal":"C0LOJA42","fio":"1765800000.000100","texto":"A duplicação voltou pela importação em lote, não pelo webhook.\nCorreção no PR acme/loja#31; aviso aqui quando entrar.","motivo":"o time perguntou no fio se era o mesmo erro"}'
       say "Li o fio: perguntaram se era o mesmo erro da semana passada. Propus a resposta abaixo; nada sai sem a sua decisão."
       end 0.042;;
+    *mergeia*)
+      step propor_merge
+      mcp propor_merge '{"pr":"acme/loja#32","ordem":"mergeia o acme/loja#32","motivo":"o operador mandou mergear; o CI está verde"}'
+      say "Propus o merge do acme/loja#32 no head de agora; digite acme/loja#32 no cartão para aprovar."
+      end 0.012;;
     *card*)
       step propor_card
       mcp propor_card '{"quadro":"loja","texto":"Dedup na importação em lote\n\nConferir a chave antes de gravar na tabela_pedidos, com teste do lote de exemplo.","motivo":"o operador pediu um card para a correção"}'
@@ -149,8 +165,9 @@ fn toml_str(p: &Path) -> String {
     serde_json::Value::from(p.to_string_lossy()).to_string()
 }
 
-/// Monta a pasta do demo e aponta o leme para ela (`LEME_CONFIG`, `LEME_DATA`, `LEME_CLAUDE`). Roda
-/// antes de qualquer thread: as variáveis valem para os cérebros e trabalhadores que sobem depois.
+/// Monta a pasta do demo e aponta o leme para ela (`LEME_CONFIG`, `LEME_DATA`, `LEME_CLAUDE`,
+/// `LEME_GH`). Roda antes de qualquer thread: as variáveis valem para os cérebros e trabalhadores que
+/// sobem depois.
 pub fn setup(dir: &Path) -> Res<()> {
     let dir = std::path::absolute(dir)?;
     let (conf, data) = (dir.join("config"), dir.join("data"));
@@ -192,11 +209,15 @@ pub fn setup(dir: &Path) -> Res<()> {
     );
     std::fs::write(&claude, script)?;
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755))?;
+    let gh = dir.join("gh.sh");
+    std::fs::write(&gh, GH)?;
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755))?;
     // SAFETY: roda no começo do `leme serve`, antes de subir qualquer thread.
     unsafe {
         std::env::set_var("LEME_CONFIG", &conf);
         std::env::set_var("LEME_DATA", &data);
         std::env::set_var("LEME_CLAUDE", &claude);
+        std::env::set_var("LEME_GH", &gh);
     }
     Ok(())
 }
