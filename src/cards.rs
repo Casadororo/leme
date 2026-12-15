@@ -15,6 +15,7 @@ const KIND: Kind = Kind {
     effort: "low",
     cap_usd: 0.25,
     deadline: Duration::from_secs(180),
+    task: None,
 };
 
 /// Os quadros do `cards.toml`, para o cérebro escolher. Vazio: o leme não abre card.

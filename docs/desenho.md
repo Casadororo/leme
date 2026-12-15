@@ -107,7 +107,7 @@ em produção; quando o repositório tem tags, o núcleo diz qual tag contém o 
 | L0 | base do Claude Code + persona + esquemas do MCP do leme; igual em todos os cérebros, em cache | ~6,5 mil tokens sem a persona (medido) |
 | L1 | linha de índice das frentes + cartão da frente + últimos 6 turnos; a primeira mensagem do processo | ≤ 4,3 mil |
 | L2 | os turnos, só acréscimo; gira aos 80–100 mil | – |
-| L3 | no fim: hora com minuto (nunca segundo), eventos desde o último turno, até 3 fatos com selo | ≤ 800 |
+| L3 | no fim: hora com minuto (nunca segundo), eventos desde o último turno, o resumo e o id de cada tarefa da frente que terminou desde a última mensagem dela, até 3 fatos com selo | ≤ 800 |
 
 Todos os cérebros sobem da mesma pasta sem git (`~/.local/share/leme/run/`), com as mesmas flags e
 `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1`, para o segundo processo ler o L0 do cache em vez de
@@ -125,7 +125,7 @@ claude -p --input-format stream-json --output-format stream-json \
   --settings <negação de segredos> --add-dir <as pastas do repos.toml e a do leme> \
   --model sonnet --effort low --session-id <uuid>
 env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CLAUDEAI_MCP_SERVERS=false
-     CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1 DISABLE_AUTOUPDATER=1 LEME_TURNO=<run/turno-<pid>.json>
+     CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1 DISABLE_AUTOUPDATER=1 LEME_TURNO=<run/turno-<pid>-<frente>.json>
 ```
 
 - **Palavra a palavra:** com `--include-partial-messages`, o texto chega aos pedaços
@@ -135,10 +135,22 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CL
   hub do `leme serve` não guarda os pedaços para quem liga depois. Interrompido no meio de um bloco,
   o que já tinha chegado vira o texto do turno. A flag não muda custo nem cache
   (`docs/medidas.md`, seção 5): a primeira palavra chega em ~1 s em vez de no fim da resposta.
-- **O turno de cada núcleo:** o núcleo abre o turno num arquivo só dele (`run/turno-<pid>.json`) e
-  põe o caminho em `LEME_TURNO` no ambiente do cérebro; o `leme mcp` que o cérebro sobe o herda. O
-  app e a TUI abertos juntos (dois núcleos) não abrem, contaminam nem fecham o turno um do outro, e
-  um `leme mcp` de fora não acha turno nenhum.
+- **O chat nunca trava (fase 4.1):** cada turno roda numa thread do núcleo, com o cérebro da frente
+  fora do pool enquanto roda; o motor segue recebendo mensagens. Uma mensagem para outra frente
+  começa na hora, e turnos de frentes diferentes andam juntos; uma para a frente que já tem turno
+  rodando espera na fila dela (a tela diz «na fila de …») e vai no mesmo cérebro quando o turno de
+  lá termina. Os `Out` do turno (`steps`, `partial`, `text`, `done`) levam a frente, e a tela mostra o
+  que está rodando por frente, com o nome antes quando há mais de uma. Ctrl+C, `/parar` e o botão
+  param todos os turnos rodando e descartam a fila (a tela diz quantas mensagens não foram): parar
+  não começa outro turno sozinho, nem ao sair.
+- **A ação aprovada também roda ao lado:** o Enter num cartão (o envio no Slack, o card, o merge, o
+  agente) executa numa thread própria, com a sua conexão ao banco; o motor segue, e o fim chega como
+  `decided`. Sair espera a ação que está no meio, para a proposta não ficar sem o resultado.
+- **O turno de cada frente, em cada núcleo:** o núcleo abre o turno num arquivo só da frente
+  (`run/turno-<pid>-<frente>.json`) e põe o caminho em `LEME_TURNO` no ambiente do cérebro daquela
+  frente; o `leme mcp` que o cérebro sobe o herda. Dois turnos ao mesmo tempo (de frentes diferentes,
+  ou do app e da TUI abertos juntos) não abrem, contaminam nem fecham o turno um do outro, e um
+  `leme mcp` de fora não acha turno nenhum.
 
 - O `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a `run/` e as do
   `--add-dir`. A negação de segredos (`.claude/rules/seguranca.md`) é uma regra de permissão do
@@ -149,13 +161,13 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CL
   leu 6,3 mil tokens e escreveu 19; aos 70 min, escreveu 6,3 mil e leu 0). Aposentar aos 55 min libera
   a vaga, não economiza cache: passada a hora, o próximo turno reescreve a conversa inteira de
   qualquer jeito.
-- Ctrl+C cancela o turno pelo interrupt documentado, sem matar o processo.
+- Ctrl+C cancela os turnos pelo interrupt documentado, sem matar o processo.
 - Modelo padrão Sonnet com esforço baixo; Opus escolhível por frente. Na fase 0, o Sonnet acertou 16
   de 20 perguntas reais e o Opus 12, pelo dobro do custo.
 - Medidor de cache: um salto em `cache_creation` acende o alerta «cache quebrou» (flags, MCP ou
   versão mudaram).
 - **O custo do turno:** o `total_cost_usd` do `result` soma todos os turnos do processo e recomeça do
-  zero num processo novo, mesmo com `--resume` (medido, `docs/medidas.md`, seção 6). O turno custa a
+  zero num processo novo, mesmo com `--resume` (medido, `docs/medidas.md`, seção 7). O turno custa a
   diferença para o anterior do mesmo processo; o registro `turn` do log traz os dois (`cost`, o do
   turno, e `total`, o do processo). Os registros sem `total`, de antes de 15/12/2026, trazem em
   `cost` o total do processo.
@@ -182,11 +194,21 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   sobe como uma sessão comum. O prompt só manda ler o briefing, um arquivo 0600 em
   `agentes/<quando>-<nome>.md` com o pedido, o cartão e os fatos válidos da frente, os itens da
   rotina «Delegar a um agente em background» (`diretrizes/`) e a regra de T2 e T3 só com ordem
-  explícita. O modelo é o `modelo_agente` do `config.toml` (padrão Opus até a medição da fase 4),
-  ou o que o operador pediu. É T1: sobe direto quando o operador pediu com as palavras dele no turno
+  explícita. O modelo e o esforço vêm do tipo da tarefa (`tipo`: entender, planejar,
+  implementar, revisar; padrão implementar), pela tabela medida na fase 4 (`config::TASKS`,
+  `docs/medidas.md`, seção 6) com o `[tarefas.<tipo>]` do `config.toml` por cima, ou do que o
+  operador pediu. É T1: sobe direto quando o operador pediu com as palavras dele no turno
   (o cérebro as cita em `ordem` e o núcleo confere na mensagem guardada no turno) e o turno está
   limpo; senão vira cartão com o briefing e o Enter. O evento `agente` (o id, a frente) vai ao livro
-  e à conversa, e o painel mostra a sessão como tarefa «agente», na frente. Se o Claude Code não
+  e à conversa, e o agente vira a tarefa `tarefas/agente:<id>.json` (sem pid: quem diz o estado é o
+  CLI), que o painel mostra no lugar da sessão dele. O vigia das sessões (`agents::follow`, no
+  `leme serve` e no `leme agentes`) copia para ela o estado e a última mensagem e, quando a sessão
+  acaba, grava o resultado: a última mensagem como texto e um resumo de duas linhas de um Haiku com
+  esforço baixo e nenhuma ferramenta (`--tools ""`), que só lê a mensagem no prompt; terminou bem, a
+  tarefa fica `pronto`. Um arquivo `<id>.fim` criado só uma vez garante um resumo só com o app e a
+  TUI abertos. O resultado vai como texto de terceiros (o agente pode ter lido a web, o Slack ou um
+  card), então o turno que o recebe no L3 fica contaminado. A sessão que sai da lista (`claude rm`)
+  vira `cancelado`. Se o Claude Code não
   confia na pasta (`Workspace not trusted`), nada sobe e o leme diz ao operador para abrir `claude`
   nela uma vez. Clonar é outra ação.
 - **Card:** T2, sempre cartão com o texto e o quadro exatos e o Enter. Dois `claude -p` Haiku pelo
@@ -200,15 +222,20 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   mensagem); o núcleo só aprova com o nome do PR digitado (`dono/repo#n`), venha a aprovação da TUI,
   do app ou de uma linha; e, na hora, confere de novo que o PR está aberto e no mesmo head. Depois do
   merge, relê o PR e só diz «mergeado e conferido» com ele `MERGED`. Um T3 não se edita.
-- **Pesquisa (`aprofundar`):** um `claude -p` com o modelo forte (`modelo_fundo` e `esforco_fundo`
-  do `config.toml`, padrão Opus e alto), sem memória e sem escrita: Read, Grep e Glob nas pastas dos
+- **Pesquisa (`aprofundar`):** um `claude -p` com o modelo da tarefa «entender» (Haiku e alto;
+  `modelo_fundo` e `esforco_fundo` do `config.toml` trocam), sem memória e sem escrita: Read, Grep e Glob nas pastas dos
   repositórios que a pergunta envolve e na do leme, WebSearch e WebFetch só quando a pergunta pede a
   web, nenhum MCP. O cérebro o chama sozinho quando a pergunta pede ler muito código ou docs, juntar
   fontes ou raciocinar em vários passos, ou quando a memória voltou fraca; o operador força com
   `/fundo`. Um teto de custo por chamada (`teto_fundo_usd`, padrão US$ 1, pelo `--max-budget-usd`):
-  passou dele, o trabalhador para e o cérebro diz o que ele tinha. `/parar` e Ctrl+C mandam a ele o
-  interrupt documentado. O passo dobra na linha do turno e vai ao log como `fundo`, com o modelo, o
-  tempo e o custo, à parte do turno.
+  passou dele, o trabalhador para e o resultado diz o que ele tinha. **Roda em segundo plano (fase
+  4.1):** o `leme mcp` grava a tarefa em `tarefas/<id>.json` e sobe `leme pesquisa <id>`, solto do
+  cérebro, e a ferramenta volta na hora com o id; o turno fecha. O processo grava o andamento ao lado
+  da tarefa e, no fim, o estado (`pronto`, `cancelado` com o que tinha, `falhou`), o texto e um resumo
+  de duas frases tirado do próprio texto (a «Resposta direta», sem outra chamada de modelo). `/parar`
+  e Ctrl+C param as pesquisas do núcleo (o arquivo `<id>.parar` leva o interrupt documentado); o
+  núcleo que a pediu fechado, ela para sozinha. O custo vai ao log como `fundo`, com a tarefa. O
+  cérebro lê o texto inteiro pela ferramenta `tarefa(id)`, só de leitura.
 - **Slack:** leitor e enviador separados, pelo conector da conta. Cada trabalhador sobe com só as suas
   ferramentas em `--allowedTools` (o resto é negado por `--permission-prompts none`) e um portão: um
   hook `PreToolUse` (`--settings`) que roda `leme portao` e confere cada chamada. O do enviador só
@@ -273,6 +300,25 @@ conversa: o cartão da tarefa vira «pronto» com um resumo, o chat ganha uma li
 «abrir», e «abrir» leva à conversa daquela tarefa, onde ficam as perguntas sobre o resultado. O
 cérebro da frente recebe o resultado no L3 da próxima mensagem.
 
+- **A tarefa em arquivo:** o que roda em segundo plano grava `tarefas/<id>.json` (os campos da
+  tarefa do painel e os de quem roda: a pergunta, a web, o pid e o núcleo), inteiro e trocado por
+  renomeação. Cada núcleo lê a pasta a cada segundo e manda ao painel o que mudou, com as
+  terminadas nas últimas 24 h. A que diz rodar e cujo processo sumiu vira `cancelado` (o app fechou
+  no meio).
+- **O fim, uma vez:** o núcleo que vê uma tarefa terminada grava o evento `tarefa` (a linha da
+  conversa, o resumo, se leu a web) numa transação que pega a escrita no começo, então o app e a
+  TUI abertos juntos não gravam dois. O fim nunca dispara ação sozinho.
+- **No L3:** a próxima mensagem da frente leva o resumo e o id de cada tarefa dela terminada desde
+  a última rodada da frente, nunca o texto inteiro. Uma que leu a web contamina o turno que a recebe.
+- **A conversa da tarefa:** «abrir» (no painel e na linha do evento) manda `/abrir <id>`. Ela é uma
+  frente efêmera, com o id da tarefa por nome: não tem cartão, não entra no roteador, e o cartão dela
+  é o resultado. O cérebro dela começa sabendo a pergunta (ou o briefing do agente) e o resultado
+  inteiro, e cada turno dela fica contaminado se o resultado leu a web. Enquanto ela está aberta, a
+  mensagem sem `@` vai para ela; `@frente` ou `/frente <nome>` saem dela, e `/frente` sozinho (ou «←
+  conversa principal») volta à frente de antes. Abrir uma tarefa «pronto» a marca «feito». No app, a
+  conversa dela ocupa a coluna do chat, com o cartão no topo; na TUI, o cartão entra na conversa e a
+  linha de estado mostra o id.
+
 **No terminal (`leme chat`, uma TUI em ratatui que cabe num celular por ssh, mosh ou tmux):** cada
 resposta vem depois da rota e aparece palavra por palavra enquanto o cérebro escreve; os passos de
 ferramenta de um turno dobram numa linha («recall 2 · conferi #123 ✓ · 1,9 s»), e enquanto um
@@ -280,8 +326,8 @@ trabalhador roda a mesma linha mostra o modelo, os segundos e as ferramentas del
 45 s · read 12 · grep 4»); propostas são cartões numerados (Enter, `x`, `e`); eventos são linhas com
 a frente. Uma linha de estado mostra a frente atual. A mensagem se edita como no prompt do Claude
 Code; Shift+Enter, Alt+Enter ou `\` + Enter quebram a linha, o que se cola não envia, ↑ ↓ e Ctrl+R
-andam no histórico, PageUp e PageDown rolam, e Ctrl+C interrompe o turno (e para o trabalhador que
-estiver rodando). Comandos: `/frente`, `/fundo <pergunta>` (aprofunda), `/por-que` (o que entrou no
+andam no histórico, PageUp e PageDown rolam, e Ctrl+C interrompe os turnos (e para o trabalhador que
+estiver rodando). Com um turno rodando, Enter envia do mesmo jeito. Comandos: `/frente`, `/fundo <pergunta>` (aprofunda), `/por-que` (o que entrou no
 último prompt), `/esquecer` (invalida, nunca apaga), `/custo`, `/hoje` (sem token), `/clear` (limpa
 a tela, não a memória), `/parar`.
 
@@ -310,9 +356,12 @@ a tela, não a memória), `/parar`.
   cards/<frente>.md              espelho legível e editável do cartão
   tela.jsonl                     o que a tela mostrou (os Out do motor) e as marcas do /clear; só
                                  acréscimo, 0600, redigido; volta à tela ao reabrir
-  run/                           pasta sem git de onde sobem os cérebros; turno-<pid>.json, o turno
-                                 aberto de cada núcleo, e turno-<pid>.andamento.json, o trabalhador
-                                 que roda nele (modelo, desde quando, ferramentas); somem no fim;
+  tarefas/<id>.json              as tarefas em segundo plano (a pesquisa), com o resultado; 0600;
+                                 <id>.andamento.json e <id>.parar ao lado enquanto roda
+  run/                           pasta sem git de onde sobem os cérebros; turno-<pid>-<frente>.json, o
+                                 turno aberto de cada frente em cada núcleo, e
+                                 turno-<pid>-<frente>.andamento.json, o trabalhador que roda nele
+                                 (modelo, desde quando, ferramentas); somem no fim;
                                  conectores.json, os servidores MCP da conta que o trabalhador com
                                  conector nega
 
@@ -321,7 +370,8 @@ a tela, não a memória), `/parar`.
                                  os limiares
   entities.toml                  padrões de entidade: tabelas, módulos, URLs de board, card, chamado, chat
   repos.toml                     repositório → pasta
-  links.toml                     ligações entre frentes tiradas do código
+  links.toml                     ligações entre frentes tiradas do código ([[ligacao]] frentes,
+                                 porque); viram chips ao lado da frente atual
   persona.local.md               o que se soma à persona genérica
   proibidos.txt                  termos que o teste `fronteira` procura no repositório
 ```

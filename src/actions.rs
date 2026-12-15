@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Um turno aberto há mais que isso é de um núcleo que caiu: não vale como pedido.
 const TURN_MAX_MS: i64 = 15 * 60_000;
@@ -51,10 +51,10 @@ pub fn asked(message: &str, quote: &str) -> bool {
     quote.chars().count() >= 8 && norm(message).contains(&quote)
 }
 
-/// O arquivo do turno aberto, um por núcleo: o app e a TUI abertos juntos sobem dois núcleos, e um
-/// não abre, contamina nem fecha o turno do outro. O núcleo põe o caminho em `LEME_TURNO` no ambiente
-/// do cérebro, e o `leme mcp` que o cérebro sobe o herda (o Claude Code passa o ambiente aos
-/// servidores MCP). Um `leme mcp` de fora (o de uma sessão do Claude Code) não acha turno nenhum.
+/// O arquivo do turno aberto, como o `leme mcp` o acha: o núcleo põe o caminho em `LEME_TURNO` no
+/// ambiente do cérebro (`turn_file`), e o `leme mcp` que o cérebro sobe o herda (o Claude Code passa
+/// o ambiente aos servidores MCP). Sem a variável, um por processo. Um `leme mcp` de fora (o de uma
+/// sessão do Claude Code) não acha turno nenhum.
 pub fn turn_path(cfg: &Config) -> PathBuf {
     std::env::var_os("LEME_TURNO").map_or_else(
         || {
@@ -66,29 +66,52 @@ pub fn turn_path(cfg: &Config) -> PathBuf {
     )
 }
 
+/// O turno de uma frente neste núcleo. Um por núcleo e frente: o app e a TUI abertos juntos sobem
+/// dois núcleos, e cada núcleo roda turnos de frentes diferentes ao mesmo tempo; nenhum abre,
+/// contamina nem fecha o turno de outro.
+pub fn turn_file(cfg: &Config, ws: &str) -> PathBuf {
+    cfg.data_dir
+        .join("run")
+        .join(format!("turno-{}-{ws}.json", std::process::id()))
+}
+
 /// O andamento do trabalhador que está rodando no turno (`worker::run` o grava, a conversa o mostra
 /// na linha dos passos): o modelo, desde quando e as ferramentas que ele já pediu.
 pub fn progress_path(cfg: &Config) -> PathBuf {
     turn_path(cfg).with_extension("andamento.json")
 }
 
-pub fn progress(cfg: &Config) -> Option<Value> {
-    serde_json::from_str(&std::fs::read_to_string(progress_path(cfg)).ok()?).ok()
+/// O andamento do turno no arquivo `turn` (`turn_file`).
+pub fn progress_at(turn: &Path) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(turn.with_extension("andamento.json")).ok()?).ok()
 }
 
-/// O núcleo abre o turno antes de mandar a mensagem do operador ao cérebro; a mensagem fica no turno
-/// para o núcleo conferir se uma ação foi pedida por ela (`asked`).
+/// Abre o turno do processo (o dos testes que propõem sem cérebro).
+#[cfg(test)]
 pub fn open_turn(cfg: &Config, ws: &str, message: &str) -> Res<()> {
-    std::fs::create_dir_all(cfg.data_dir.join("run"))?;
-    let _ = std::fs::remove_file(progress_path(cfg));
-    let t = json!({"ws": ws, "at": time::now_ms(), "contaminado": false, "pedido": message});
-    std::fs::write(turn_path(cfg), t.to_string())?;
+    open_at(&turn_path(cfg), ws, message)
+}
+
+/// O núcleo abre o turno da frente (`turn_file`) antes de mandar a mensagem do operador ao cérebro;
+/// a mensagem fica no turno para o núcleo conferir se uma ação foi pedida por ela (`asked`).
+pub fn open_at(path: &Path, ws: &str, message: &str) -> Res<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let _ = std::fs::remove_file(path.with_extension("andamento.json"));
+    let t = json!({"ws": ws, "at": time::now_ms(), "contaminado": false, "pedido": message,
+        "nucleo": std::process::id()});
+    std::fs::write(path, t.to_string())?;
     Ok(())
 }
 
 /// O turno aberto e recente, se houver.
 pub fn turn(cfg: &Config) -> Option<Value> {
-    let t: Value = serde_json::from_str(&std::fs::read_to_string(turn_path(cfg)).ok()?).ok()?;
+    read_at(&turn_path(cfg))
+}
+
+fn read_at(path: &Path) -> Option<Value> {
+    let t: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
     let at = t["at"].as_i64()?;
     (time::now_ms() - at < TURN_MAX_MS).then_some(t)
 }
@@ -98,19 +121,30 @@ pub fn require_turn(cfg: &Config) -> Res<Value> {
     turn(cfg).ok_or_else(|| "nada fora de um pedido: não há turno aberto pelo operador".into())
 }
 
-/// Fecha o turno e devolve como ele terminou (com `contaminado`).
+/// Fecha o turno do processo e devolve como ele terminou (com `contaminado`).
+#[cfg(test)]
 pub fn close_turn(cfg: &Config) -> Option<Value> {
-    let t = turn(cfg);
-    let _ = std::fs::remove_file(turn_path(cfg));
-    let _ = std::fs::remove_file(progress_path(cfg));
+    close_at(&turn_path(cfg))
+}
+
+/// Fecha o turno do arquivo dado (`turn_file`).
+pub fn close_at(path: &Path) -> Option<Value> {
+    let t = read_at(path);
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(path.with_extension("andamento.json"));
     t
 }
 
 /// Entrou texto de terceiros no turno.
 pub fn contaminate(cfg: &Config) -> Res<()> {
-    if let Some(mut t) = turn(cfg) {
+    contaminate_at(&turn_path(cfg))
+}
+
+/// Marca contaminado o turno do arquivo `path` (`turn_file`).
+pub fn contaminate_at(path: &Path) -> Res<()> {
+    if let Some(mut t) = read_at(path) {
         t["contaminado"] = true.into();
-        std::fs::write(turn_path(cfg), t.to_string())?;
+        std::fs::write(path, t.to_string())?;
     }
     Ok(())
 }
@@ -176,7 +210,7 @@ pub fn propose(
     let contaminated = t["contaminado"] == true;
     let ws = t["ws"].as_str().unwrap_or_default();
     let pre = json!({"contaminado": contaminated, "turno": t["at"], "pedido": asked});
-    let tx = c.unchecked_transaction()?;
+    let tx = db::write(c)?;
     let id = db::next_id(&tx, "proposal")?;
     tx.execute(
         "INSERT INTO proposal(id, ws, kind, args, args_hash, rationale, preconditions) VALUES(?1,?2,?3,?4,?5,?6,?7)",
@@ -214,11 +248,14 @@ pub fn get(c: &Connection, id: i64) -> Res<Proposal> {
     .ok_or_else(|| format!("não há a proposta {id}").into())
 }
 
-/// As propostas pendentes com id maior que `after`.
-pub fn pending_after(c: &Connection, after: i64) -> Res<Vec<i64>> {
+/// As propostas pendentes da frente com id maior que `after`: as do turno que acabou, sem as de um
+/// turno de outra frente que rodou ao mesmo tempo.
+pub fn pending_after(c: &Connection, after: i64, ws: &str) -> Res<Vec<i64>> {
     let ids = c
-        .prepare("SELECT id FROM proposal WHERE status = 'pendente' AND id > ?1 ORDER BY id")?
-        .query_map([after], |r| r.get(0))?
+        .prepare(
+            "SELECT id FROM proposal WHERE status = 'pendente' AND id > ?1 AND ws = ?2 ORDER BY id",
+        )?
+        .query_map(params![after, ws], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     Ok(ids)
 }
@@ -329,7 +366,15 @@ pub fn title(kind: &str) -> &str {
 pub fn target(p: &Proposal) -> String {
     if p.kind == "agente" {
         let s = |k: &str| p.args[k].as_str().unwrap_or("?");
-        return format!("{} · {} · {}", s("nome"), s("repo"), s("modelo"));
+        return format!(
+            "{} · {} · {} {}",
+            s("nome"),
+            s("repo"),
+            s("modelo"),
+            s("esforco")
+        )
+        .trim_end()
+        .to_string();
     }
     if p.kind == "card" {
         return p.args["destino"].as_str().unwrap_or("?").to_string();

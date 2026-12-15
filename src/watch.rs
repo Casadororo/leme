@@ -210,9 +210,12 @@ mod tests {
             model: "sonnet".into(),
             effort: "low".into(),
             deep: Default::default(),
-            agent_model: "opus".into(),
-            agent_effort: String::new(),
+            tasks: crate::config::TASKS
+                .iter()
+                .map(|(k, m, e)| (k.to_string(), m.to_string(), e.to_string()))
+                .collect(),
             cards: Default::default(),
+            links: Vec::new(),
         };
         let now = now_ms();
         let noon = |ms: i64| format!("{}T12:00:00Z", time::date(ms, 0));

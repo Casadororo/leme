@@ -108,6 +108,11 @@ fn run(args: &[String]) -> Res<()> {
     if cmd == "serve" {
         return serve_cmd(rest);
     }
+    if cmd == "pesquisa" {
+        // A pesquisa em segundo plano que o `aprofundar` sobe (`research::start`).
+        let id = rest.first().ok_or("pesquisa <id>")?;
+        return research::run_task(&Config::load()?, id);
+    }
     if cmd == "chat" {
         return chat_cmd(rest);
     }
@@ -187,13 +192,18 @@ fn run(args: &[String]) -> Res<()> {
         }
         "agentes" => {
             let list = agents::list(&cfg, &mut agents::Last::default())?;
+            // O agente do leme que terminou ganha o resultado aqui também, sem o app aberto.
+            agents::follow(&cfg, &list);
             println!("{}", agents::head(&list));
             for a in &list {
                 println!("{}", agents::line(a));
             }
         }
         "slack" => println!("{}", slack::read(&cfg, &o.words.join(" "))?),
-        "fundo" => println!("{}", research::ask(&cfg, &o.words.join(" "), &[], false)?.0),
+        "fundo" => println!(
+            "{}",
+            research::ask(&cfg, &o.words.join(" "), &[], false, None)?.0
+        ),
         "frentes" => {
             cfg.ensure_data_dir()?;
             let c = db::open(&cfg.db_path())?;

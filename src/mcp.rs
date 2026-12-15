@@ -2,7 +2,7 @@
 //! (somente leitura), o leitor do Slack e o pedido de envio, que vira proposta e nunca envia.
 
 use crate::config::Config;
-use crate::{Res, actions, agents, cards, db, merge, recall, research, slack, time};
+use crate::{Res, actions, agents, cards, db, merge, recall, research, slack, tasks};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
@@ -68,20 +68,30 @@ fn tools(cfg: &Config) -> Value {
                 "nome": {"type": "string", "description": "nome curto da tarefa, como aparece no painel"},
                 "briefing": {"type": "string", "description": "o que fazer: o pedido, o que entregar e em que formato, o que é proibido, o critério de parada. O agente não tem a memória nem a conversa: ponha aqui o que a memória e a conversa trouxeram."},
                 "ordem": {"type": "string", "description": "as palavras do operador, literais, que pediram o agente neste turno; vazio quando a ideia é sua"},
+                "tipo": {"type": "string", "enum": ["entender", "planejar", "implementar", "revisar"], "description": "o tipo da tarefa, que escolhe o modelo e o esforço (padrão: implementar)"},
                 "modelo": {"type": "string", "description": "só quando o operador pediu outro modelo (opus, sonnet, haiku)"},
+                "esforco": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "só quando o operador pediu outro esforço"},
                 "motivo": {"type": "string"}},
                 "required": ["repo", "nome", "briefing", "motivo"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
         },
         {
             "name": "aprofundar",
-            "description": "Passa a pergunta a um trabalhador com um modelo mais forte e mais tempo, só de leitura e sem memória: ele lê o código e os docs das pastas dos repositórios (e a web, se web for true) e devolve a resposta com as fontes (arquivo:linha, URL). Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
+            "description": "Passa a pergunta a um trabalhador com um modelo mais forte e mais tempo, só de leitura e sem memória: ele lê o código e os docs das pastas dos repositórios (e a web, se web for true) e escreve a resposta com as fontes (arquivo:linha, URL). Roda em segundo plano: a ferramenta volta na hora com o id da tarefa, e o resultado chega numa próxima mensagem desta frente, com o resumo e o id. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
             "inputSchema": {"type": "object", "properties": {
                 "pergunta": {"type": "string", "description": "a pergunta completa, com o contexto que a memória e a conversa já trouxeram: ele não tem memória"},
                 "repos": {"type": "array", "items": repos, "description": "os repositórios que a pergunta envolve; vazio, todos. A pasta do leme vai sempre."},
                 "web": {"type": "boolean", "default": false, "description": "true só quando a pergunta pede a web (documentação pública, versão, notícia)"}},
                 "required": ["pergunta"]},
             "annotations": {"readOnlyHint": true, "openWorldHint": true},
+        },
+        {
+            "name": "tarefa",
+            "description": "O resultado inteiro de uma tarefa em segundo plano (a pesquisa do aprofundar), pelo id que a mensagem trouxe: o estado, a pergunta e o texto com as fontes. Só leitura.",
+            "inputSchema": {"type": "object", "properties": {
+                "id": {"type": "string", "description": "o id, como pesquisa:mj9x2k1f"}},
+                "required": ["id"]},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false},
         }
     ]);
     // Sem quadro no cards.toml, o cérebro nem vê a ferramenta de card.
@@ -121,14 +131,37 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 .flatten()
                 .filter_map(Value::as_str)
                 .collect();
-            let (text, mut step) = research::ask(cfg, question, &repos, args["web"] == true)?;
-            if step["web"] == true {
+            let id = research::start(cfg, question, &repos, args["web"] == true, &t)?;
+            return Ok(format!(
+                "tarefa {id} começou: a pesquisa roda em segundo plano e o resultado chega numa \
+                 próxima mensagem desta frente. Diga ao operador que ela começou, com o id, e responda \
+                 o que já dá para responder; não espere por ela."
+            ));
+        }
+        "tarefa" => {
+            let id = args["id"].as_str().ok_or("falta id")?;
+            // Só o nome de uma tarefa da pasta, nunca um caminho.
+            if id.contains(['/', '.']) {
+                return Err(format!("id inválido: {id}").into());
+            }
+            let s =
+                tasks::load(&tasks::path(cfg, id)).map_err(|_| format!("não há tarefa {id}"))?;
+            let t = &s.task;
+            if s.web {
+                // O texto traz a web: o turno que o lê fica contaminado.
                 actions::contaminate(cfg)?;
             }
-            step["at"] = time::now_ms().into();
-            step["ws"] = t["ws"].clone();
-            actions::record_step(cfg, &step)?;
-            return Ok(text);
+            return Ok(format!(
+                "tarefa {} · {} · {}\npergunta: {}\n\n{}",
+                t.id,
+                t.kind,
+                t.state,
+                s.pergunta.as_deref().unwrap_or(&t.title),
+                t.text
+                    .as_deref()
+                    .or(t.summary.as_deref())
+                    .unwrap_or("(ainda sem resultado)")
+            ));
         }
         "propor_merge" => {
             // T3: só com a ordem explícita do operador neste turno, e o cartão pede o nome digitado.
@@ -295,9 +328,12 @@ mod tests {
             model: "sonnet".into(),
             effort: "low".into(),
             deep: Default::default(),
-            agent_model: "opus".into(),
-            agent_effort: String::new(),
+            tasks: crate::config::TASKS
+                .iter()
+                .map(|(k, m, e)| (k.to_string(), m.to_string(), e.to_string()))
+                .collect(),
             cards: Default::default(),
+            links: Vec::new(),
         };
         let init = handle(&cfg, &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "leme");
@@ -324,7 +360,8 @@ mod tests {
                 "propor_envio",
                 "propor_merge",
                 "subir_agente",
-                "aprofundar"
+                "aprofundar",
+                "tarefa"
             ]
         );
         // Fora de um turno aberto pelo operador, a proposta é recusada.
@@ -345,5 +382,44 @@ mod tests {
         )
         .unwrap();
         assert_eq!(e["error"]["code"], -32601);
+    }
+
+    /// `tarefa(id)`: o texto inteiro da tarefa, só leitura; o de uma pesquisa que leu a web
+    /// contamina o turno que o lê; um id é nome de tarefa, nunca caminho.
+    #[test]
+    fn the_task_tool_returns_the_whole_text() {
+        let cfg = crate::fronts::tests::config("mcp-tarefa");
+        cfg.ensure_data_dir().unwrap();
+        let mut s = tasks::tests::research("pesquisa:a", "pedidos");
+        s.task.state = "pronto".into();
+        s.task.text = Some("O TEXTO INTEIRO, com src/a.rs:1.".into());
+        s.web = true;
+        tasks::save(&tasks::path(&cfg, "pesquisa:a"), &s).unwrap();
+        actions::open_turn(&cfg, "pedidos", "e a pesquisa?").unwrap();
+        let call = |id: &str| {
+            let r = handle(
+                &cfg,
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"tarefa","arguments":{"id": id}}}),
+            )
+            .unwrap();
+            let text = r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            (r["result"]["isError"] == true, text)
+        };
+        let (err, text) = call("pesquisa:a");
+        assert!(!err, "{text}");
+        assert!(
+            text.starts_with("tarefa pesquisa:a · pesquisa · pronto\npergunta: por que duplica?")
+        );
+        assert!(text.ends_with("O TEXTO INTEIRO, com src/a.rs:1."), "{text}");
+        assert_eq!(actions::close_turn(&cfg).unwrap()["contaminado"], true);
+        let (err, text) = call("../config");
+        assert!(err && text.contains("id inválido"), "{text}");
+        let (err, text) = call("pesquisa:nada");
+        assert!(err && text.contains("não há tarefa"), "{text}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

@@ -14,8 +14,8 @@ test('subir um agente: direto quando o operador pede, cartão quando a ideia é 
     // O operador pede: o agente sobe na hora, a linha de evento chega na conversa e ele entra no
     // painel como agente, com a frente.
     await say(page, 'sobe um agente na loja para listar os arquivos da raiz')
-    await expect(page.locator('.event').filter({ hasText: 'subiu o agente' })).toHaveText(/ · geral · subiu o agente «listar a raiz» em acme\/loja \(opus, d0c0b001\)$/)
-    const agent = page.getByTestId('tarefa-sessao:d0c0b001-0000-4000-8000-00000000b001')
+    await expect(page.locator('.event').filter({ hasText: 'subiu o agente' })).toHaveText(/ · geral · subiu o agente «listar a raiz» em acme\/loja \(sonnet, d0c0b001\)$/)
+    const agent = page.getByTestId('tarefa-agente:d0c0b001')
     await expect(agent.locator('.title')).toHaveText('leme · listar a raiz')
     await expect(agent.locator('.state')).toHaveText('rodando')
     await expect(agent.locator('.where')).toHaveText('loja · geral · agora')
@@ -25,12 +25,12 @@ test('subir um agente: direto quando o operador pede, cartão quando a ideia é 
     await say(page, 'sugira um agente para a importação em lote')
     const card = page.getByTestId('proposta-2')
     await expect(card.locator('header')).toHaveText('agente em background · T1 · proposta 2')
-    await expect(card.locator('.to')).toHaveText('para importação em lote · acme/loja · opus')
+    await expect(card.locator('.to')).toHaveText('para importação em lote · acme/loja · sonnet high')
     await expect(card.locator('blockquote')).toHaveText('Corrija a importação em lote para conferir a chave antes de gravar, com teste, e abra o PR.')
-    await expect(page.getByTestId('tarefa-sessao:d0c0b002-0000-4000-8000-00000000b002')).toHaveCount(0)
+    await expect(page.getByTestId('tarefa-agente:d0c0b002')).toHaveCount(0)
     await card.getByRole('button', { name: /^Subir/ }).click()
-    await expect(card.getByTestId('decisao')).toHaveText('✓ subiu o agente «importação em lote» em acme/loja (opus, d0c0b002); para parar: claude stop d0c0b002')
-    await expect(page.getByTestId('tarefa-sessao:d0c0b002-0000-4000-8000-00000000b002').locator('.state')).toHaveText('rodando')
+    await expect(card.getByTestId('decisao')).toHaveText('✓ subiu o agente «importação em lote» em acme/loja (sonnet, d0c0b002); para parar: claude stop d0c0b002')
+    await expect(page.getByTestId('tarefa-agente:d0c0b002').locator('.state')).toHaveText('rodando')
   } finally {
     await close()
   }

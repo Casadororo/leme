@@ -40,6 +40,26 @@ test('a resposta sendo escrita, palavra por palavra, antes do fim do turno', asy
   }
 })
 
+test('duas frentes ao mesmo tempo, e uma mensagem na fila da que está rodando', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    const box = page.getByLabel('mensagem')
+    await box.fill('a tabela_pedidos voltou a duplicar linha?')
+    await box.press('Enter')
+    await expect(page.getByRole('button', { name: /^Parar/ })).toBeVisible()
+    await box.fill('@fretes a cotação dos correios já usa a tabela_fretes?')
+    await box.press('Enter')
+    await box.fill('@pedidos e a importação em lote?')
+    await box.press('Enter')
+    await expect(page.getByText(/^na fila de pedidos/)).toBeVisible()
+    await expect(page.getByTestId('partial')).toHaveCount(2)
+    await box.fill('e o prazo de entrega?')
+    await page.screenshot({ path: path.join(dir!, 'app-duas-frentes.png') })
+  } finally {
+    await close()
+  }
+})
+
 test('o painel das sessões, com a que pede atenção aberta, no claro e no escuro', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {
@@ -66,7 +86,7 @@ test('o agente que o operador pediu, no painel, e o cartão do agente que o leme
     const box = page.getByLabel('mensagem')
     await box.fill('sobe um agente na loja para listar os arquivos da raiz')
     await box.press('Enter')
-    await expect(page.getByTestId('tarefa-sessao:d0c0b001-0000-4000-8000-00000000b001')).toBeVisible()
+    await expect(page.getByTestId('tarefa-agente:d0c0b001')).toBeVisible()
     await box.fill('sugira um agente para a importação em lote')
     await box.press('Enter')
     await expect(page.getByTestId('proposta-2').getByRole('button', { name: /^Subir/ })).toBeVisible()
@@ -104,6 +124,78 @@ test('o cartão T3 do merge: o Enter sozinho avisa, e o nome digitado liga o bot
     await card.getByLabel('nome do alvo').fill('acme/loja#32')
     await expect(card.getByRole('button', { name: /^Mergear/ })).toBeEnabled()
     await page.screenshot({ path: path.join(dir!, 'merge.png') })
+  } finally {
+    await close()
+  }
+})
+
+test('os chips de ligação no topo: a frente pedidos e a fretes, ligada a ela', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('a tabela_pedidos voltou a duplicar linha?')
+    await box.press('Enter')
+    await expect(page.locator('.event')).toBeVisible()
+    await page.getByTestId('chip-fretes').hover()
+    await page.screenshot({ path: path.join(dir!, 'chips.png'), clip: { x: 0, y: 0, width: 1280, height: 260 } })
+  } finally {
+    await close()
+  }
+})
+
+test('o agente que terminou: pronto no painel com o resumo, aberto com a última mensagem', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('sobe um agente na loja para contar os arquivos da raiz')
+    await box.press('Enter')
+    const agent = page.getByTestId('tarefa-agente:d0c0b001')
+    await expect(agent.locator('.state')).toHaveText('pronto', { timeout: 15_000 })
+    await expect(page.locator('.event').filter({ hasText: 'agente terminou' })).toBeVisible()
+    await agent.locator('.title').click()
+    await expect(agent.locator('blockquote')).toBeVisible()
+    await page.screenshot({ path: path.join(dir!, 'agente-pronto.png') })
+  } finally {
+    await close()
+  }
+})
+
+test('a pesquisa em segundo plano: rodando no painel enquanto a conversa segue, e pronta com o resumo', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('/fundo por que a tabela_pedidos duplica no lote?')
+    await box.press('Enter')
+    const task = page.locator('[data-testid^="tarefa-pesquisa:"]')
+    await expect(task.locator('.progress')).toContainText('haiku')
+    await box.fill('@fretes e a cotação dos correios?')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(2)
+    await expect(task.locator('.state')).toHaveText('rodando')
+    await page.screenshot({ path: path.join(dir!, 'pesquisa-rodando.png') })
+    await expect(page.locator('.event').filter({ hasText: 'pesquisa terminou' })).toBeVisible()
+    await page.screenshot({ path: path.join(dir!, 'pesquisa-pronta.png') })
+  } finally {
+    await close()
+  }
+})
+
+test('a conversa da tarefa: o resultado inteiro no topo da coluna, e uma pergunta sobre ele', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('/fundo por que a tabela_pedidos duplica no lote?')
+    await box.press('Enter')
+    const event = page.locator('.event').filter({ hasText: 'pesquisa terminou' })
+    await event.getByRole('button', { name: 'abrir' }).click()
+    await box.fill('e o webhook, precisa mudar também?')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(1)
+    await page.screenshot({ path: path.join(dir!, 'conversa-da-tarefa.png') })
   } finally {
     await close()
   }

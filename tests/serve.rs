@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
@@ -129,7 +129,23 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
         .map(|v| v["text"].as_str().unwrap())
         .collect();
     assert_eq!(pieces.trim_end(), turn[whole]["text"]);
-    let turn: Vec<Value> = turn.into_iter().filter(|v| v["t"] != "partial").collect();
+    // O evento do demo chega sozinho, como linha com a frente: com o turno rodando, no meio dele,
+    // porque o motor não fica preso no turno.
+    let (mut events, turn): (Vec<Value>, Vec<Value>) = turn
+        .into_iter()
+        .filter(|v| v["t"] != "partial")
+        .partition(|v| v["t"] == "event");
+    if events.is_empty() {
+        events = until(&mut s, "event");
+    }
+    let ev = events.last().unwrap();
+    assert!(
+        ev["line"]
+            .as_str()
+            .unwrap()
+            .ends_with(" · pedidos · merge acme/loja#31"),
+        "{ev}"
+    );
     assert_eq!(
         kinds(&turn),
         [
@@ -139,17 +155,7 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
     assert_eq!(turn[1]["ws"], "pedidos");
     assert_eq!(turn[5]["line"], "entity 1 · recall 2");
     assert_eq!(turn[7]["contaminated"], false);
-
-    // O evento do demo chega sozinho, como linha com a frente.
-    let ev = until(&mut s, "event");
-    let ev = ev.last().unwrap();
-    assert!(
-        ev["line"]
-            .as_str()
-            .unwrap()
-            .ends_with(" · pedidos · merge acme/loja#31"),
-        "{ev}"
-    );
+    assert_eq!(turn[7]["ws"], "pedidos");
 
     send(
         &mut s,
@@ -252,5 +258,158 @@ fn two_cores_at_once_keep_their_own_turns() {
         drop(c.stdin.take());
         assert!(c.wait().unwrap().success());
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Num núcleo só, dois turnos de frentes diferentes ao mesmo tempo, cada um com o seu turno: os dois
+/// leem o fio, saem contaminados e propõem o cartão. Com um turno por núcleo, o que fechava primeiro
+/// apagava o do outro, e a proposta do segundo era recusada («nada fora de um pedido»).
+#[test]
+fn two_fronts_at_once_keep_their_own_turns() {
+    let dir = std::env::temp_dir().join(format!("leme-serve-frentes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (mut child, port) = serve(&dir);
+    let (mut s, _) = connect(port, TOKEN);
+    send(
+        &mut s,
+        json!({"t": "line", "text": "@pedidos responde no fio do time"}),
+    );
+    send(
+        &mut s,
+        json!({"t": "line", "text": "@fretes responde no fio do time"}),
+    );
+    let mut got: Vec<Value> = Vec::new();
+    while got.iter().filter(|v| v["t"] == "done").count() < 2
+        || !got.iter().any(|v| v["t"] == "proposal")
+    {
+        got.push(recv(&mut s));
+    }
+    let done: Vec<&Value> = got.iter().filter(|v| v["t"] == "done").collect();
+    let mut fronts: Vec<&str> = done.iter().map(|d| d["ws"].as_str().unwrap()).collect();
+    fronts.sort();
+    assert_eq!(fronts, ["fretes", "pedidos"]);
+    assert!(done.iter().all(|d| d["contaminated"] == true), "{done:?}");
+    // Os dois turnos rodaram juntos: a segunda rota saiu antes do primeiro fim.
+    let at = |t: &str| got.iter().position(|v| v["t"] == t).unwrap();
+    let second_route = got.iter().rposition(|v| v["t"] == "route").unwrap();
+    assert!(second_route < at("done"), "{got:?}");
+    // Um cartão por vez: decidido o primeiro, vem o da outra frente.
+    let first = got.iter().find(|v| v["t"] == "proposal").unwrap().clone();
+    send(
+        &mut s,
+        json!({"t": "decide", "id": first["id"], "choice": "refuse"}),
+    );
+    let second = until(&mut s, "proposal").pop().unwrap();
+    assert_ne!(first["id"], second["id"]);
+    assert_eq!(second["needs_enter"], true);
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// O `/fundo` não prende o chat: a ferramenta volta na hora com o id e o turno fecha; a pesquisa
+/// roda em segundo plano como tarefa do painel, com o andamento, enquanto outra frente conversa; no
+/// fim ela fica `pronto` com o resumo, e a linha «terminou» chega na conversa. Fechado o núcleo no
+/// meio de outra pesquisa, ela volta `cancelado` ao reabrir.
+#[test]
+fn the_deep_research_runs_in_the_background() {
+    let dir = std::env::temp_dir().join(format!("leme-serve-fundo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (mut child, port) = serve(&dir);
+    let (mut s, _) = connect(port, TOKEN);
+    let t0 = Instant::now();
+    send(
+        &mut s,
+        json!({"t": "line", "text": "/fundo por que a tabela_pedidos duplica no lote?"}),
+    );
+    let turn = until(&mut s, "done");
+    let answered = t0.elapsed();
+    assert!(
+        answered < Duration::from_secs(3),
+        "esperou a pesquisa: {answered:?}"
+    );
+    let text = turn.iter().find(|v| v["t"] == "text").unwrap();
+    assert!(
+        text["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Comecei a pesquisa")
+    );
+    // Com a pesquisa rodando, outra frente conversa.
+    send(
+        &mut s,
+        json!({"t": "line", "text": "@fretes e a cotação dos correios?"}),
+    );
+    let mut got: Vec<Value> = Vec::new();
+    loop {
+        let v = recv(&mut s);
+        let ready = v["t"] == "task" && v["task"]["state"] == "pronto";
+        got.push(v);
+        if ready {
+            break;
+        }
+    }
+    let ready = t0.elapsed();
+    let tasks: Vec<&Value> = got
+        .iter()
+        .filter(|v| v["t"] == "task" && v["task"]["kind"] == "pesquisa")
+        .map(|v| &v["task"])
+        .collect();
+    assert!(
+        tasks.iter().any(|t| t["state"] == "rodando"
+            && t["progress"].as_str().is_some_and(|p| p.contains("haiku"))),
+        "o andamento não apareceu: {tasks:?}"
+    );
+    let fretes = got
+        .iter()
+        .position(|v| v["t"] == "done" && v["ws"] == "fretes")
+        .expect("fretes respondeu");
+    assert!(fretes < got.len() - 1, "fretes esperou a pesquisa");
+    let last = tasks.last().unwrap();
+    assert_eq!(last["ws"], "pedidos");
+    assert_eq!(
+        last["summary"],
+        "A importação em lote duplica porque grava o pedido antes de conferir a chave \
+         (src/importacao.rs:40-58). A dedup da acme/loja#12 só cobre o reenvio do webhook."
+    );
+    let event = until(&mut s, "event").pop().unwrap();
+    assert!(
+        event["line"]
+            .as_str()
+            .unwrap()
+            .ends_with(" · pedidos · pesquisa terminou: Por que a importação em lote duplica pedido e o webhook não?"),
+        "{event}"
+    );
+    eprintln!(
+        "/fundo respondeu em {:.1} s; a pesquisa ficou pronta em {:.1} s",
+        answered.as_secs_f64(),
+        ready.as_secs_f64()
+    );
+
+    // Outra pesquisa, e o núcleo fecha no meio dela.
+    send(
+        &mut s,
+        json!({"t": "line", "text": "/fundo e o webhook, duplica também?"}),
+    );
+    until(&mut s, "done");
+    let id = loop {
+        let v = recv(&mut s);
+        if v["t"] == "task" && v["task"]["kind"] == "pesquisa" && v["task"]["state"] == "rodando" {
+            break v["task"]["id"].as_str().unwrap().to_string();
+        }
+    };
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+    let (mut child, port) = serve(&dir);
+    let (mut s, _) = connect(port, TOKEN);
+    let state = loop {
+        let v = recv(&mut s);
+        if v["t"] == "task" && v["task"]["id"] == id.as_str() && v["task"]["state"] != "rodando" {
+            break v["task"]["state"].clone();
+        }
+    };
+    assert_eq!(state, "cancelado");
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
     let _ = std::fs::remove_dir_all(&dir);
 }

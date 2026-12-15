@@ -26,6 +26,7 @@ const CARDS: &[(&str, &str)] = &[
     ),
 ];
 
+const LINKS: &str = "[[ligacao]]\nfrentes = [\"pedidos\", \"fretes\"]\nporque = \"a cotação de frete lê a tabela_pedidos\"\n";
 const CARDS_TOML: &str = "criar = \"mcp__cartoes__criar_card\"\nler = \"mcp__cartoes__ler_card\"\n\n[quadros.loja]\nboard = \"acme-loja\"\ncolumn = \"todo\"\n";
 const ENTITIES: &str = "[[nomes]]\ntipo = \"tabela\"\nnomes = [\"tabela_pedidos\", \"tabela_fretes\"]\nestabilidade = 0.27\n";
 
@@ -41,7 +42,7 @@ case "$1 $2" in
 esac
 "#;
 
-const CLAUDE: &str = r#"#!/bin/sh
+const CLAUDE: &str = r###"#!/bin/sh
 # O claude do demo do leme: respostas prontas, no formato stream-json do real.
 set -f
 out() { printf '%s\n' "$1"; }
@@ -50,8 +51,11 @@ if [ "$1" = agents ]; then
   now=$(($(date +%s) * 1000))
   ago() { echo $((now - $1 * 60000)); }
   s() { printf '{"id":"%s","sessionId":"%s-0000-4000-8000-00000000000%s","kind":"%s","cwd":"%s","name":"%s","startedAt":%s%s}' "$1" "$1" "$2" "$3" "$4" "$5" "$(ago "$6")" "$7"; }
-  # Os agentes que o leme subiu pelo `--bg` abaixo vêm antes.
-  printf '[%s%s,%s,%s,%s,%s,%s,%s,%s]\n' "$(tr '\n' ',' < "$(dirname "$0")/bg.jsonl" 2>/dev/null)" \
+  # Os agentes que o leme subiu pelo `--bg` abaixo vêm antes; o que conta arquivos termina em 3 s.
+  bg=$(awk -v now="$now" '/contar/ { match($0, /"startedAt":[0-9]+/); at = substr($0, RSTART + 12, RLENGTH - 12)
+    if (now - at >= 3000) sub(/"state":"working","pid":[0-9]+,"status":"busy"/, "\"state\":\"done\"") }
+    { printf "%s,", $0 }' "$(dirname "$0")/bg.jsonl" 2>/dev/null)
+  printf '[%s%s,%s,%s,%s,%s,%s,%s,%s]\n' "$bg" \
     "$(s d0c0a001 1 background /src/loja 'dedup da importação em lote' 25 ',"state":"blocked","pid":4101,"status":"idle"')" \
     "$(s d0c0a002 2 background /src/loja/.claude/worktrees/lote 'testes da importação' 12 ',"state":"working","pid":4102,"status":"busy"')" \
     "$(s d0c0a003 3 interactive /src/loja-admin 'revisão do acme/loja#31' 40 ',"pid":4103,"status":"busy"')" \
@@ -75,6 +79,11 @@ case "$*" in *--bg*)
   n=$(($(cat "$bg" 2>/dev/null | wc -l) + 1))
   prev=""; for a in "$@"; do [ "$prev" = "--name" ] && name="$a"; prev="$a"; done
   printf '{"id":"d0c0b00%s","sessionId":"d0c0b00%s-0000-4000-8000-00000000b00%s","kind":"background","cwd":"%s","name":"%s","startedAt":%s,"state":"working","pid":%s,"status":"busy"}\n' "$n" "$n" "$n" "$PWD" "$name" "$(($(date +%s) * 1000))" "$$" >> "$bg"
+  # A última mensagem do agente, no transcript onde o Claude Code a guarda.
+  session="d0c0b00$n-0000-4000-8000-00000000b00$n"
+  folder="$(dirname "$0")/claude/projects/$(printf '%s' "$PWD" | sed 's/[^A-Za-z0-9]/-/g')"
+  mkdir -p "$folder"
+  printf '{"type":"assistant","timestamp":"2026-12-15T12:00:00Z","sessionId":"%s","message":{"content":[{"type":"text","text":"Pronto: a raiz da loja tem 3 itens (README.md, src/ e docs/). Não mudei nada."}]}}\n' "$session" > "$folder/$session.jsonl"
   echo "Background session d0c0b00$n started"
   exit 0;;
 esac
@@ -84,8 +93,27 @@ case "$*" in *".settings.json"*)
   prev=""; for a in "$@"; do [ "$prev" = "--settings" ] && settings="$a"; prev="$a"; done
   rule=$(grep -o "portao '[^']*'" "$settings" | cut -d"'" -f2)
   echo 1 > "${rule%.json}.usado"
+  case "$*" in *--add-dir*)
+    # A pesquisa (o único trabalhador que lê pastas): alguns segundos, com as ferramentas no andamento. O `/parar`
+    # chega como o interrupt documentado: ela devolve o fim e para.
+    ( read -r ctl; case "$ctl" in *interrupt*)
+      out '{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.1}'
+      kill $$;; esac ) &
+    for t in Grep Read Read Grep Read; do
+      out '{"type":"assistant","message":{"id":"w'$t'","content":[{"type":"tool_use","name":"'$t'","input":{}}]}}'
+      sleep 1
+      out '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
+    done
+    out '{"type":"assistant","message":{"id":"wr","content":[{"type":"text","text":"## Resposta direta\n\nA importação em lote duplica porque grava o pedido antes de conferir a chave (src/importacao.rs:40-58). A dedup da acme/loja#12 só cobre o reenvio do webhook. Mover a conferência para antes da gravação resolve os dois caminhos.\n\n## O que encontrei\n\nO webhook confere a chave em src/webhook.rs:22 antes de gravar; a importação em lote grava primeiro e confere depois, em src/importacao.rs:40-58, então duas linhas com a mesma chave entram quando o arquivo repete um pedido."}]}}'
+    out '{"type":"result","is_error":false,"total_cost_usd":0.38}'
+    exit 0;;
+  esac
   out '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
-  case "$line" in *"leitor de cards"*) said="SIM card #42";; *) said="SIM";; esac
+  case "$line" in
+    *"leitor de cards"*) said="SIM card #42";;
+    *"resume para o painel"*) said="Contou 3 itens na raiz da loja (README.md, src/ e docs/), sem mudar nada.";;
+    *) said="SIM";;
+  esac
   out '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"'"$said"'"}]}}'
   out '{"type":"result","is_error":false,"total_cost_usd":0.001}'
   exit 0;;
@@ -113,6 +141,11 @@ while read -r line; do
   case "$line" in *control_request*) out '{"type":"result","is_error":true,"total_cost_usd":'$(total)',"usage":{}}'; continue;; esac
   n=$((n+1))
   case "$line" in
+    *"/fundo"*)
+      step aprofundar
+      mcp aprofundar '{"pergunta":"Por que a importação em lote duplica pedido e o webhook não?","repos":["acme/loja"]}'
+      say "Comecei a pesquisa em segundo plano; ela aparece no painel, e o resultado chega na próxima mensagem desta frente."
+      end 12;;
     *fio*|*Slack*|*slack*)
       step ler_slack
       mcp ler_slack '{"pedido":"o fio do time no canal C0LOJA42"}'
@@ -134,6 +167,9 @@ while read -r line; do
     *agente*)
       step subir_agente
       case "$line" in
+        *contar*)
+          mcp subir_agente '{"repo":"acme/loja","nome":"contar os arquivos","briefing":"Conte os arquivos da raiz da loja, sem mudar nada.","ordem":"sobe um agente","motivo":"o operador pediu"}'
+          say "Subi o agente na acme/loja; o resultado chega no painel quando ele terminar.";;
         *sugira*)
           mcp subir_agente '{"repo":"acme/loja","nome":"importação em lote","briefing":"Corrija a importação em lote para conferir a chave antes de gravar, com teste, e abra o PR.","ordem":"","motivo":"a importação em lote duplica pela mesma causa que o webhook duplicava"}'
           say "Sugiro um agente para corrigir a importação em lote; o cartão abaixo espera a sua decisão.";;
@@ -150,7 +186,7 @@ while read -r line; do
       end 31;;
   esac
 done
-"#;
+"###;
 
 /// O fim da conversa de algumas sessões do demo, para a última mensagem do painel.
 const LAST: &[(&str, &str, &str)] = &[
@@ -193,6 +229,7 @@ pub fn setup(dir: &Path) -> Res<()> {
     std::fs::write(conf.join("entities.toml"), ENTITIES)?;
     // Um conector de cards de mentira e um quadro, para o cartão de card.
     std::fs::write(conf.join("cards.toml"), CARDS_TOML)?;
+    std::fs::write(conf.join("links.toml"), LINKS)?;
     // Um repositório de mentira, para o agente subir numa pasta do `repos.toml`.
     std::fs::create_dir_all(dir.join("loja"))?;
     std::fs::write(
@@ -244,12 +281,14 @@ pub fn events_later(cfg: &Config) {
         std::thread::sleep(Duration::from_millis(1500));
         let add = || -> Res<()> {
             let c = db::open(&db)?;
-            let id = db::next_id(&c, "event")?;
-            c.execute(
+            let tx = db::write(&c)?;
+            let id = db::next_id(&tx, "event")?;
+            tx.execute(
                 "INSERT INTO event(id, ws, at, kind, ref) SELECT ?1, 'pedidos', ?2, 'merge', 'acme/loja#31'
                  WHERE NOT EXISTS (SELECT 1 FROM event WHERE ref = 'acme/loja#31')",
                 rusqlite::params![id, time::now_ms()],
             )?;
+            tx.commit()?;
             Ok(())
         };
         if let Err(e) = add() {
