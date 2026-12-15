@@ -26,9 +26,21 @@ const CARDS: &[(&str, &str)] = &[
     ),
 ];
 
+const CARDS_TOML: &str = "criar = \"mcp__cartoes__criar_card\"\nler = \"mcp__cartoes__ler_card\"\n\n[quadros.loja]\nboard = \"acme-loja\"\ncolumn = \"todo\"\n";
 const ENTITIES: &str = "[[nomes]]\ntipo = \"tabela\"\nnomes = [\"tabela_pedidos\", \"tabela_fretes\"]\nestabilidade = 0.27\n";
 
 /// As respostas prontas. `LEME` é o binário que montou o demo.
+/// Um `gh` de mentira para o merge: o acme/loja#32 aberto até o merge, que o marca como mergeado.
+const GH: &str = r#"#!/bin/sh
+case "$1 $2" in
+  "pr view")
+    state=OPEN; [ -f "merged-$3" ] && state=MERGED
+    printf '{"state":"%s","headRefOid":"5e1f0c2a9b","title":"Dedup na importação em lote","isDraft":false}\n' "$state";;
+  "pr merge") touch "merged-$3";;
+  *) exit 1;;
+esac
+"#;
+
 const CLAUDE: &str = r#"#!/bin/sh
 # O claude do demo do leme: respostas prontas, no formato stream-json do real.
 set -f
@@ -38,7 +50,8 @@ if [ "$1" = agents ]; then
   now=$(($(date +%s) * 1000))
   ago() { echo $((now - $1 * 60000)); }
   s() { printf '{"id":"%s","sessionId":"%s-0000-4000-8000-00000000000%s","kind":"%s","cwd":"%s","name":"%s","startedAt":%s%s}' "$1" "$1" "$2" "$3" "$4" "$5" "$(ago "$6")" "$7"; }
-  printf '[%s,%s,%s,%s,%s,%s,%s,%s]\n' \
+  # Os agentes que o leme subiu pelo `--bg` abaixo vêm antes.
+  printf '[%s%s,%s,%s,%s,%s,%s,%s,%s]\n' "$(tr '\n' ',' < "$(dirname "$0")/bg.jsonl" 2>/dev/null)" \
     "$(s d0c0a001 1 background /src/loja 'dedup da importação em lote' 25 ',"state":"blocked","pid":4101,"status":"idle"')" \
     "$(s d0c0a002 2 background /src/loja/.claude/worktrees/lote 'testes da importação' 12 ',"state":"working","pid":4102,"status":"busy"')" \
     "$(s d0c0a003 3 interactive /src/loja-admin 'revisão do acme/loja#31' 40 ',"pid":4103,"status":"busy"')" \
@@ -50,11 +63,21 @@ if [ "$1" = agents ]; then
   exit 0
 fi
 if [ "$1 $2" = "mcp list" ]; then
-  # Os servidores da conta, para o trabalhador do Slack negar os outros.
+  # Os servidores da conta, para o trabalhador com conector negar os outros.
   out 'claude.ai Slack: https://mcp.example/slack - ✔ Connected'
+  out 'cartoes: https://mcp.example/cartoes - ✔ Connected'
   out 'claude.ai Notas: https://mcp.example/notas - ! Needs authentication'
   exit 0
 fi
+case "$*" in *--bg*)
+  # `claude --bg --name <nome> ... <prompt>`: devolve o id e o agente passa a aparecer no `agents`.
+  bg="$(dirname "$0")/bg.jsonl"
+  n=$(($(cat "$bg" 2>/dev/null | wc -l) + 1))
+  prev=""; for a in "$@"; do [ "$prev" = "--name" ] && name="$a"; prev="$a"; done
+  printf '{"id":"d0c0b00%s","sessionId":"d0c0b00%s-0000-4000-8000-00000000b00%s","kind":"background","cwd":"%s","name":"%s","startedAt":%s,"state":"working","pid":%s,"status":"busy"}\n' "$n" "$n" "$n" "$PWD" "$name" "$(($(date +%s) * 1000))" "$$" >> "$bg"
+  echo "Background session d0c0b00$n started"
+  exit 0;;
+esac
 case "$*" in *".settings.json"*)
   # Um trabalhador: faz o papel do hook que libera a chamada e devolve o que o leitor confere.
   read -r line
@@ -62,7 +85,8 @@ case "$*" in *".settings.json"*)
   rule=$(grep -o "portao '[^']*'" "$settings" | cut -d"'" -f2)
   echo 1 > "${rule%.json}.usado"
   out '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
-  out '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"SIM"}]}}'
+  case "$line" in *"leitor de cards"*) said="SIM card #42";; *) said="SIM";; esac
+  out '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"'"$said"'"}]}}'
   out '{"type":"result","is_error":false,"total_cost_usd":0.001}'
   exit 0;;
 esac
@@ -97,6 +121,27 @@ while read -r line; do
       mcp propor_envio '{"canal":"C0LOJA42","fio":"1765800000.000100","texto":"A duplicação voltou pela importação em lote, não pelo webhook.\nCorreção no PR acme/loja#31; aviso aqui quando entrar.","motivo":"o time perguntou no fio se era o mesmo erro"}'
       say "Li o fio: perguntaram se era o mesmo erro da semana passada. Propus a resposta abaixo; nada sai sem a sua decisão."
       end 42;;
+    *mergeia*)
+      step propor_merge
+      mcp propor_merge '{"pr":"acme/loja#32","ordem":"mergeia o acme/loja#32","motivo":"o operador mandou mergear; o CI está verde"}'
+      say "Propus o merge do acme/loja#32 no head de agora; digite acme/loja#32 no cartão para aprovar."
+      end 12;;
+    *card*)
+      step propor_card
+      mcp propor_card '{"quadro":"loja","texto":"Dedup na importação em lote\n\nConferir a chave antes de gravar na tabela_pedidos, com teste do lote de exemplo.","motivo":"o operador pediu um card para a correção"}'
+      say "Propus o card abaixo no quadro loja; nada é criado sem a sua decisão."
+      end 18;;
+    *agente*)
+      step subir_agente
+      case "$line" in
+        *sugira*)
+          mcp subir_agente '{"repo":"acme/loja","nome":"importação em lote","briefing":"Corrija a importação em lote para conferir a chave antes de gravar, com teste, e abra o PR.","ordem":"","motivo":"a importação em lote duplica pela mesma causa que o webhook duplicava"}'
+          say "Sugiro um agente para corrigir a importação em lote; o cartão abaixo espera a sua decisão.";;
+        *)
+          mcp subir_agente '{"repo":"acme/loja","nome":"listar a raiz","briefing":"Liste os arquivos da raiz da loja, sem mudar nada.","ordem":"sobe um agente","motivo":"o operador pediu"}'
+          say "Subi o agente na acme/loja; ele aparece no painel, e claude stop o para.";;
+      esac
+      end 20;;
     *)
       step entity
       step recall
@@ -130,8 +175,9 @@ fn toml_str(p: &Path) -> String {
     serde_json::Value::from(p.to_string_lossy()).to_string()
 }
 
-/// Monta a pasta do demo e aponta o leme para ela (`LEME_CONFIG`, `LEME_DATA`, `LEME_CLAUDE`). Roda
-/// antes de qualquer thread: as variáveis valem para os cérebros e trabalhadores que sobem depois.
+/// Monta a pasta do demo e aponta o leme para ela (`LEME_CONFIG`, `LEME_DATA`, `LEME_CLAUDE`,
+/// `LEME_GH`). Roda antes de qualquer thread: as variáveis valem para os cérebros e trabalhadores que
+/// sobem depois.
 pub fn setup(dir: &Path) -> Res<()> {
     let dir = std::path::absolute(dir)?;
     let (conf, data) = (dir.join("config"), dir.join("data"));
@@ -145,6 +191,14 @@ pub fn setup(dir: &Path) -> Res<()> {
         ),
     )?;
     std::fs::write(conf.join("entities.toml"), ENTITIES)?;
+    // Um conector de cards de mentira e um quadro, para o cartão de card.
+    std::fs::write(conf.join("cards.toml"), CARDS_TOML)?;
+    // Um repositório de mentira, para o agente subir numa pasta do `repos.toml`.
+    std::fs::create_dir_all(dir.join("loja"))?;
+    std::fs::write(
+        conf.join("repos.toml"),
+        format!("\"acme/loja\" = {}\n", toml_str(&dir.join("loja"))),
+    )?;
     for (name, card) in CARDS {
         std::fs::write(data.join("cards").join(format!("{name}.md")), card)?;
     }
@@ -165,11 +219,15 @@ pub fn setup(dir: &Path) -> Res<()> {
     );
     std::fs::write(&claude, script)?;
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755))?;
+    let gh = dir.join("gh.sh");
+    std::fs::write(&gh, GH)?;
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755))?;
     // SAFETY: roda no começo do `leme serve`, antes de subir qualquer thread.
     unsafe {
         std::env::set_var("LEME_CONFIG", &conf);
         std::env::set_var("LEME_DATA", &data);
         std::env::set_var("LEME_CLAUDE", &claude);
+        std::env::set_var("LEME_GH", &gh);
     }
     Ok(())
 }

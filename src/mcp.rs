@@ -2,7 +2,7 @@
 //! (somente leitura), o leitor do Slack e o pedido de envio, que vira proposta e nunca envia.
 
 use crate::config::Config;
-use crate::{Res, actions, db, recall, research, slack, time};
+use crate::{Res, actions, agents, cards, db, merge, recall, research, slack, time};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
@@ -12,7 +12,7 @@ fn tools(cfg: &Config) -> Value {
     if !cfg.repos.is_empty() {
         repos["enum"] = cfg.repos.iter().map(|(k, _)| k.as_str()).collect();
     }
-    json!([
+    let mut list = json!([
         {
             "name": "recall",
             "description": "Busca em texto livre na memória do operador (prompts e prosa das sessões do Claude Code, já redigidos). Devolve trechos com data, repositório, citação e selos de conferência (gh, git). O ranking esfria com o tempo; para coisas antigas, prefira entity.",
@@ -51,6 +51,29 @@ fn tools(cfg: &Config) -> Value {
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
         },
         {
+            "name": "propor_merge",
+            "description": "Propõe o merge de um PR do GitHub, com o head de agora. É T3, difícil de desfazer: só quando o operador mandou mergear neste turno, com as palavras dele literais em ordem; o cartão pede que ele digite o nome do PR para aprovar. Nunca proponha merge por iniciativa sua.",
+            "inputSchema": {"type": "object", "properties": {
+                "pr": {"type": "string", "description": "dono/repo#12 ou o link do PR"},
+                "ordem": {"type": "string", "description": "as palavras do operador, literais, que mandaram mergear"},
+                "motivo": {"type": "string"}},
+                "required": ["pr", "ordem", "motivo"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true},
+        },
+        {
+            "name": "subir_agente",
+            "description": "Sobe um agente do Claude Code em background (claude --bg) na pasta de um repositório, para trabalho de várias etapas: código e PR, uma investigação longa, um lote. O leme grava o briefing em arquivo, com o contexto da frente e as rotinas de trabalho, e o agente segue o CLAUDE.md do repositório, inclusive o fluxo de worktree. Quando o operador pediu neste turno, passe em ordem as palavras dele, literais: o agente sobe na hora e aparece no painel. Quando a ideia é sua, deixe ordem vazia: vira um cartão e o operador decide com Enter. Diga o id que voltar; o operador para o agente com claude stop <id>.",
+            "inputSchema": {"type": "object", "properties": {
+                "repo": repos,
+                "nome": {"type": "string", "description": "nome curto da tarefa, como aparece no painel"},
+                "briefing": {"type": "string", "description": "o que fazer: o pedido, o que entregar e em que formato, o que é proibido, o critério de parada. O agente não tem a memória nem a conversa: ponha aqui o que a memória e a conversa trouxeram."},
+                "ordem": {"type": "string", "description": "as palavras do operador, literais, que pediram o agente neste turno; vazio quando a ideia é sua"},
+                "modelo": {"type": "string", "description": "só quando o operador pediu outro modelo (opus, sonnet, haiku)"},
+                "motivo": {"type": "string"}},
+                "required": ["repo", "nome", "briefing", "motivo"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
+        },
+        {
             "name": "aprofundar",
             "description": "Passa a pergunta a um trabalhador com um modelo mais forte e mais tempo, só de leitura e sem memória: ele lê o código e os docs das pastas dos repositórios (e a web, se web for true) e devolve a resposta com as fontes (arquivo:linha, URL). Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
             "inputSchema": {"type": "object", "properties": {
@@ -60,7 +83,22 @@ fn tools(cfg: &Config) -> Value {
                 "required": ["pergunta"]},
             "annotations": {"readOnlyHint": true, "openWorldHint": true},
         }
-    ])
+    ]);
+    // Sem quadro no cards.toml, o cérebro nem vê a ferramenta de card.
+    let boards = cards::boards(cfg);
+    if !boards.is_empty() {
+        list.as_array_mut().unwrap().push(json!({
+            "name": "propor_card",
+            "description": "Propõe um card novo num quadro do operador. Não cria: o operador vê o cartão com o texto e o quadro exatos e decide com Enter. Só dentro de um pedido do operador. A primeira linha do texto é o título; o resto, o que fazer, com o contexto que a memória e a conversa trouxeram.",
+            "inputSchema": {"type": "object", "properties": {
+                "quadro": {"type": "string", "enum": boards},
+                "texto": {"type": "string", "description": "o texto exato do card: a primeira linha é o título"},
+                "motivo": {"type": "string"}},
+                "required": ["quadro", "texto", "motivo"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": true},
+        }));
+    }
+    list
 }
 
 fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
@@ -92,6 +130,63 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             actions::record_step(cfg, &step)?;
             return Ok(text);
         }
+        "propor_merge" => {
+            // T3: só com a ordem explícita do operador neste turno, e o cartão pede o nome digitado.
+            let t = actions::require_turn(cfg)?;
+            let asked = actions::asked(
+                t["pedido"].as_str().unwrap_or_default(),
+                args["ordem"].as_str().unwrap_or_default(),
+            );
+            if !asked {
+                return Err(
+                    "merge é T3: só com a ordem explícita do operador neste turno. Passe \
+                            em ordem as palavras dele, literais; sem ordem, não proponha."
+                        .into(),
+                );
+            }
+            let a = merge::proposal(cfg, args["pr"].as_str().ok_or("falta o pr")?)?;
+            let c = db::open(&cfg.db_path())?;
+            let rationale = args["motivo"].as_str().unwrap_or_default();
+            let id = actions::propose(&c, cfg, "merge", &a, rationale, true)?;
+            return Ok(format!(
+                "Proposta {id} criada. O operador digita {} no cartão para aprovar. Não diga que \
+                 mergeou: diga que está esperando a decisão.",
+                a["alvo"].as_str().unwrap_or_default()
+            ));
+        }
+        "propor_card" => {
+            // T2: sempre cartão, com o texto e o quadro exatos, e o Enter.
+            actions::require_turn(cfg)?;
+            let a = cards::proposal(cfg, args)?;
+            let c = db::open(&cfg.db_path())?;
+            let rationale = args["motivo"].as_str().unwrap_or_default();
+            let id = actions::propose(&c, cfg, "card", &a, rationale, true)?;
+            return Ok(format!(
+                "Proposta {id} criada. O operador vê o cartão com o texto e o quadro e decide com \
+                 Enter. Não diga que o card foi criado: diga que está esperando a decisão."
+            ));
+        }
+        "subir_agente" => {
+            // T1: direto quando o operador pediu com as palavras dele e o turno está limpo; senão,
+            // cartão e Enter (`.claude/rules/seguranca.md`).
+            let t = actions::require_turn(cfg)?;
+            let a = agents::launch_args(cfg, args, t["ws"].as_str().unwrap_or_default())?;
+            let rationale = args["motivo"].as_str().unwrap_or_default();
+            let asked = actions::asked(
+                t["pedido"].as_str().unwrap_or_default(),
+                args["ordem"].as_str().unwrap_or_default(),
+            );
+            let c = db::open(&cfg.db_path())?;
+            let id = actions::propose(&c, cfg, "agente", &a, rationale, asked)?;
+            if actions::needs_enter(actions::Tier::T1, t["contaminado"] == true, asked) {
+                return Ok(format!(
+                    "Proposta {id} criada: o operador vê o cartão com o briefing e decide com Enter. \
+                     Não diga que o agente subiu: diga que está esperando a decisão."
+                ));
+            }
+            actions::decide(&c, cfg, id, "aprovada")?;
+            return actions::execute(&c, cfg, id, |p| agents::launch(cfg, &p.args));
+        }
         "propor_envio" => {
             actions::require_turn(cfg)?;
             let c = db::open(&cfg.db_path())?;
@@ -101,7 +196,7 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 .ok_or("argumentos inválidos")?
                 .remove("motivo");
             slack::approved(&a)?;
-            let id = actions::propose(&c, cfg, "envio", &a, &rationale)?;
+            let id = actions::propose(&c, cfg, "envio", &a, &rationale, true)?;
             return Ok(format!(
                 "Proposta {id} criada. O operador vê o cartão com o texto e o destino e decide com Enter. \
                  Não diga que foi enviado: diga que está esperando a decisão."
@@ -200,6 +295,9 @@ mod tests {
             model: "sonnet".into(),
             effort: "low".into(),
             deep: Default::default(),
+            agent_model: "opus".into(),
+            agent_effort: String::new(),
+            cards: Default::default(),
         };
         let init = handle(&cfg, &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "leme");
@@ -224,6 +322,8 @@ mod tests {
                 "entity",
                 "ler_slack",
                 "propor_envio",
+                "propor_merge",
+                "subir_agente",
                 "aprofundar"
             ]
         );

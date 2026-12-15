@@ -25,6 +25,23 @@ pub struct Config {
     pub effort: String,
     /// O trabalhador de pesquisa (`aprofundar`).
     pub deep: Deep,
+    /// O modelo e o esforço dos agentes que o leme sobe (`modelo_agente`, padrão `opus`, a
+    /// preferência do operador até a medição da fase 4; `esforco_agente`, vazio = o da conta).
+    pub agent_model: String,
+    pub agent_effort: String,
+    /// O conector de cards da conta e os quadros onde o leme abre card (`cards.toml`).
+    pub cards: Cards,
+}
+
+/// `cards.toml`: as ferramentas do conector de cards (o nome inteiro, `mcp__<conector>__<nome>`), o
+/// argumento que leva o texto do card e, por quadro, os argumentos fixos da criação (o quadro, a
+/// coluna). Fica na configuração privada: o nome do conector e dos quadros é da organização.
+#[derive(Default)]
+pub struct Cards {
+    pub create: String,
+    pub read: String,
+    pub text_field: String,
+    pub boards: Vec<(String, serde_json::Map<String, serde_json::Value>)>,
 }
 
 /// O modelo, o esforço e o teto de custo por chamada do trabalhador de pesquisa (`modelo_fundo`,
@@ -106,6 +123,28 @@ impl Config {
                     model: text("modelo_fundo", &d.model),
                     effort: text("esforco_fundo", &d.effort),
                     cap_usd: num("teto_fundo_usd").unwrap_or(d.cap_usd),
+                }
+            },
+            agent_model: text("modelo_agente", "opus"),
+            agent_effort: text("esforco_agente", ""),
+            cards: {
+                let t = read_toml(&conf.join("cards.toml"))?;
+                let s =
+                    |k: &str, d: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or(d).to_string();
+                Cards {
+                    create: s("criar", ""),
+                    read: s("ler", ""),
+                    text_field: s("campo_texto", "body"),
+                    boards: t
+                        .get("quadros")
+                        .and_then(|q| q.as_table())
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|(k, v)| {
+                            let fixed = serde_json::to_value(v.as_table()?).ok()?;
+                            Some((k.clone(), fixed.as_object()?.clone()))
+                        })
+                        .collect(),
                 }
             },
         })

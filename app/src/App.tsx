@@ -4,6 +4,9 @@ import { connect, type Core, type Link } from './core'
 import type { Choice } from './protocol/Choice'
 import Work from './Work'
 
+/** O botão de aprovar diz a ação que o Enter faz. */
+const VERB: Record<string, string> = { envio: 'Enviar', card: 'Criar', agente: 'Subir', merge: 'Mergear' }
+
 export default function App() {
   const [chat, dispatch] = useReducer(step, empty)
   const [link, setLink] = useState<Link>('ligando')
@@ -123,6 +126,10 @@ function Done({ turn }: { turn: Turn }) {
  * `x` e `e` na caixa de mensagem. */
 function Card({ p, decided, decide }: { p: Proposal; decided: Decided | null; decide: (id: number, c: Choice, text?: string) => void }) {
   const [draft, setDraft] = useState<string | null>(null)
+  // T3: o nome do alvo digitado; o botão só liga quando ele bate (o núcleo confere de novo).
+  const [typed, setTyped] = useState('')
+  const named = !p.confirm || typed.trim() === p.confirm
+  const approve = () => named && decide(p.id, 'approve', p.confirm ? typed.trim() : undefined)
   const open = decided === null
   return (
     <article className={`card ${decided?.status ?? 'pendente'}`} data-testid={`proposta-${p.id}`}>
@@ -149,15 +156,26 @@ function Card({ p, decided, decide }: { p: Proposal; decided: Decided | null; de
         )}
         {open && draft === null && p.needs_enter && (
           <>
-            <button className="primary" onClick={() => decide(p.id, 'approve')}>
-              {p.kind === 'envio' ? 'Enviar' : 'Aprovar'} <kbd>Enter</kbd>
+            {p.confirm && (
+              <input
+                aria-label="nome do alvo"
+                placeholder={`digite ${p.confirm}`}
+                value={typed}
+                onChange={(e) => setTyped(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && approve()}
+              />
+            )}
+            <button className="primary" disabled={!named} onClick={approve}>
+              {VERB[p.kind] ?? 'Aprovar'} <kbd>Enter</kbd>
             </button>
             <button onClick={() => decide(p.id, 'refuse')}>
               Recusar <kbd>x</kbd>
             </button>
-            <button onClick={() => setDraft(p.text)}>
-              Editar <kbd>e</kbd>
-            </button>
+            {!p.confirm && (
+              <button onClick={() => setDraft(p.text)}>
+                Editar <kbd>e</kbd>
+              </button>
+            )}
           </>
         )}
         {open && !p.needs_enter && <span>roda direto</span>}

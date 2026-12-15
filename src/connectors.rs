@@ -231,7 +231,11 @@ mod tests {
         let denied = deny_for(&cfg, &slack).unwrap();
         assert_eq!(
             denied,
-            ["mcp__claude_ai_Notas_2", "mcp__ferramentas-locais"]
+            [
+                "mcp__cartoes",
+                "mcp__claude_ai_Notas_2",
+                "mcp__ferramentas-locais"
+            ]
         );
         assert_eq!(calls(), 1);
         assert_eq!(deny_for(&cfg, &slack).unwrap(), denied);

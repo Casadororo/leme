@@ -25,14 +25,30 @@ pub enum Tier {
 /// O nível de cada tipo de proposta; um tipo desconhecido vale o mais alto.
 pub fn tier(kind: &str) -> Tier {
     match kind {
-        "envio" => Tier::T2,
+        "agente" => Tier::T1,
+        "envio" | "card" => Tier::T2,
         _ => Tier::T3,
     }
 }
 
-/// Precisa do Enter do operador? T2 e acima sempre; T1 também se o turno trouxe texto de terceiros.
-pub fn needs_enter(t: Tier, contaminated: bool) -> bool {
-    t >= Tier::T2 || (contaminated && t >= Tier::T1)
+/// Precisa do Enter do operador? T2 e acima sempre; T1 também se o turno trouxe texto de terceiros
+/// ou se a ideia foi do leme (o operador não pediu a ação com as palavras dele neste turno).
+pub fn needs_enter(t: Tier, contaminated: bool, asked: bool) -> bool {
+    t >= Tier::T2 || (t >= Tier::T1 && (contaminated || !asked))
+}
+
+/// O operador pediu a ação neste turno: as palavras que o cérebro cita (`ordem`) estão na mensagem
+/// dele, sem contar maiúsculas, espaços e as aspas e a pontuação nas pontas. Uma citação curta demais
+/// («sim», «ok») não conta: a ideia vira cartão e o Enter confirma.
+pub fn asked(message: &str, quote: &str) -> bool {
+    let norm = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    let quote = norm(quote.trim_matches(|c: char| !c.is_alphanumeric()));
+    quote.chars().count() >= 8 && norm(message).contains(&quote)
 }
 
 /// O arquivo do turno aberto, um por núcleo: o app e a TUI abertos juntos sobem dois núcleos, e um
@@ -60,11 +76,12 @@ pub fn progress(cfg: &Config) -> Option<Value> {
     serde_json::from_str(&std::fs::read_to_string(progress_path(cfg)).ok()?).ok()
 }
 
-/// O núcleo abre o turno antes de mandar a mensagem do operador ao cérebro.
-pub fn open_turn(cfg: &Config, ws: &str) -> Res<()> {
+/// O núcleo abre o turno antes de mandar a mensagem do operador ao cérebro; a mensagem fica no turno
+/// para o núcleo conferir se uma ação foi pedida por ela (`asked`).
+pub fn open_turn(cfg: &Config, ws: &str, message: &str) -> Res<()> {
     std::fs::create_dir_all(cfg.data_dir.join("run"))?;
     let _ = std::fs::remove_file(progress_path(cfg));
-    let t = json!({"ws": ws, "at": time::now_ms(), "contaminado": false});
+    let t = json!({"ws": ws, "at": time::now_ms(), "contaminado": false, "pedido": message});
     std::fs::write(turn_path(cfg), t.to_string())?;
     Ok(())
 }
@@ -140,21 +157,25 @@ pub struct Proposal {
     pub args_hash: String,
     pub rationale: String,
     pub contaminated: bool,
+    /// O operador pediu a ação com as palavras dele no turno em que ela nasceu.
+    pub asked: bool,
     pub status: String,
 }
 
-/// Grava uma proposta pendente. Recusa se não há turno aberto pelo operador.
+/// Grava uma proposta pendente. Recusa se não há turno aberto pelo operador. `asked`: o operador pediu
+/// a ação com as palavras dele neste turno.
 pub fn propose(
     c: &Connection,
     cfg: &Config,
     kind: &str,
     args: &Value,
     rationale: &str,
+    asked: bool,
 ) -> Res<i64> {
     let t = require_turn(cfg)?;
     let contaminated = t["contaminado"] == true;
     let ws = t["ws"].as_str().unwrap_or_default();
-    let pre = json!({"contaminado": contaminated, "turno": t["at"]});
+    let pre = json!({"contaminado": contaminated, "turno": t["at"], "pedido": asked});
     let tx = c.unchecked_transaction()?;
     let id = db::next_id(&tx, "proposal")?;
     tx.execute(
@@ -184,6 +205,7 @@ pub fn get(c: &Connection, id: i64) -> Res<Proposal> {
                 args_hash: r.get(3)?,
                 rationale: r.get(4)?,
                 contaminated: pre["contaminado"] == true,
+                asked: pre["pedido"] != false,
                 status: r.get(6)?,
             })
         },
@@ -224,9 +246,29 @@ pub fn decide(c: &Connection, cfg: &Config, id: i64, status: &str) -> Res<()> {
     )
 }
 
-/// O operador editou o texto: a proposta continua pendente e pede o Enter de novo.
+/// O nome que o operador digita para aprovar um T3 (`alvo`); `None` abaixo de T3.
+pub fn confirm(p: &Proposal) -> Option<&str> {
+    (tier(&p.kind) == Tier::T3).then(|| p.args["alvo"].as_str().unwrap_or("?"))
+}
+
+/// Aprova: um T3 só com o nome do alvo digitado, igual (`.claude/rules/seguranca.md`).
+pub fn approve(c: &Connection, cfg: &Config, id: i64, typed: Option<&str>) -> Res<()> {
+    let p = get(c, id)?;
+    if let Some(name) = confirm(&p)
+        && typed.map(str::trim) != Some(name)
+    {
+        return Err(format!("para aprovar, digite o nome do alvo: {name}").into());
+    }
+    decide(c, cfg, id, "aprovada")
+}
+
+/// O operador editou o texto: a proposta continua pendente e pede o Enter de novo. Um T3 não se
+/// edita: o texto dele é só a descrição do alvo.
 pub fn edit_text(c: &Connection, cfg: &Config, id: i64, text: &str) -> Res<()> {
     let mut p = get(c, id)?;
+    if confirm(&p).is_some() {
+        return Err("um T3 não se edita: recuse e peça outro".into());
+    }
     p.args["texto"] = text.into();
     c.execute(
         "UPDATE proposal SET args = ?2, args_hash = ?3 WHERE id = ?1 AND status = 'pendente'",
@@ -276,12 +318,30 @@ pub fn execute(
 pub fn title(kind: &str) -> &str {
     match kind {
         "envio" => "envio no Slack",
+        "agente" => "agente em background",
+        "card" => "card novo",
+        "merge" => "merge de PR",
         k => k,
     }
 }
 
-/// O destino: o canal e, se for resposta, o fio.
+/// O destino: o canal e, se for resposta, o fio; o repositório e a pasta do agente.
 pub fn target(p: &Proposal) -> String {
+    if p.kind == "agente" {
+        let s = |k: &str| p.args[k].as_str().unwrap_or("?");
+        return format!("{} · {} · {}", s("nome"), s("repo"), s("modelo"));
+    }
+    if p.kind == "card" {
+        return p.args["destino"].as_str().unwrap_or("?").to_string();
+    }
+    if p.kind == "merge" {
+        let sha = p.args["sha"].as_str().unwrap_or("?");
+        return format!(
+            "{} · head {}",
+            confirm(p).unwrap_or("?"),
+            &sha[..sha.len().min(7)]
+        );
+    }
     let canal = p.args["canal"].as_str().unwrap_or("?");
     match p.args["fio"].as_str().filter(|f| !f.is_empty()) {
         Some(fio) => format!("{canal} · no fio {fio}"),
@@ -305,10 +365,16 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
     if p.contaminated {
         out.push("  ⚠ turno contaminado: entrou texto de terceiros neste turno".into());
     }
-    out.push(if needs_enter(t, p.contaminated) {
-        "Enter envia · x recusa · e edita".into()
-    } else {
+    out.push(if !needs_enter(t, p.contaminated, p.asked) {
         "roda direto".into()
+    } else if p.kind == "agente" {
+        "Enter sobe · x recusa · e edita".into()
+    } else if let Some(name) = confirm(p) {
+        format!("digite {name} e Enter para aprovar · x recusa")
+    } else if p.kind == "card" {
+        "Enter cria · x recusa · e edita".into()
+    } else {
+        "Enter envia · x recusa · e edita".into()
     });
     out
 }
@@ -318,20 +384,36 @@ mod tests {
     use super::*;
     use crate::fronts::tests::config;
 
+    /// As palavras que o cérebro cita como ordem têm de estar na mensagem do operador.
+    #[test]
+    fn asked_needs_the_operators_own_words() {
+        let msg = "Sobe um agente   na loja pra corrigir a dedup, por favor";
+        assert!(asked(msg, "sobe um agente na loja"));
+        assert!(asked(msg, "«Sobe um agente na loja pra corrigir a dedup»"));
+        assert!(asked(msg, "corrigir a dedup."));
+        assert!(
+            !asked(msg, "sobe um agente no fretes"),
+            "não está na mensagem"
+        );
+        assert!(!asked(msg, "sobe"), "curta demais");
+        assert!(!asked("sim", "sim"), "curta demais");
+        assert!(!asked(msg, ""));
+    }
+
     #[test]
     fn proposals_need_a_turn_and_keep_what_was_approved() {
         let cfg = config("actions");
         cfg.ensure_data_dir().unwrap();
         let c = db::open(&cfg.db_path()).unwrap();
         let args = json!({"canal": "C1", "texto": "bom dia"});
-        let err = propose(&c, &cfg, "envio", &args, "x")
+        let err = propose(&c, &cfg, "envio", &args, "x", true)
             .unwrap_err()
             .to_string();
         assert!(err.starts_with("nada fora de um pedido"), "{err}");
 
-        open_turn(&cfg, "pedidos").unwrap();
+        open_turn(&cfg, "pedidos", "avisa o time").unwrap();
         contaminate(&cfg).unwrap();
-        let id = propose(&c, &cfg, "envio", &args, "avisar o time").unwrap();
+        let id = propose(&c, &cfg, "envio", &args, "avisar o time", true).unwrap();
         assert_eq!(close_turn(&cfg).unwrap()["contaminado"], true);
         assert!(turn(&cfg).is_none());
         let p = get(&c, id).unwrap();
@@ -356,8 +438,8 @@ mod tests {
         );
 
         // Argumentos trocados depois da aprovação não rodam.
-        open_turn(&cfg, "pedidos").unwrap();
-        let id = propose(&c, &cfg, "envio", &args, "").unwrap();
+        open_turn(&cfg, "pedidos", "avisa o time").unwrap();
+        let id = propose(&c, &cfg, "envio", &args, "", true).unwrap();
         decide(&c, &cfg, id, "aprovada").unwrap();
         c.execute(
             "UPDATE proposal SET args = '{\"canal\":\"C9\",\"texto\":\"outro\"}' WHERE id = ?1",
@@ -369,11 +451,14 @@ mod tests {
             .to_string();
         assert!(err.contains("mudaram"), "{err}");
 
+        // T1 roda direto só pedido pelo operador e com o turno limpo; T2 pede o Enter sempre.
         assert!(
-            needs_enter(Tier::T1, true)
-                && !needs_enter(Tier::T1, false)
-                && needs_enter(Tier::T2, false)
+            needs_enter(Tier::T1, true, true)
+                && !needs_enter(Tier::T1, false, true)
+                && needs_enter(Tier::T1, false, false)
+                && needs_enter(Tier::T2, false, true)
         );
+        assert_eq!(tier("agente"), Tier::T1);
         assert_eq!(tier("desconhecida"), Tier::T3);
         let log = std::fs::read_to_string(cfg.data_dir.join("log/acoes.jsonl")).unwrap();
         let kinds: Vec<String> = log

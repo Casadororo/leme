@@ -460,9 +460,18 @@ pub mod tests {
             r#"#!/bin/sh
 if [ "$1 $2" = "mcp list" ]; then
   echo x >> mcp-list.txt
-  printf 'Checking MCP server health…\n\nclaude.ai Slack: https://mcp.example/slack - ✔ Connected\nclaude.ai Notas (2): https://mcp.example/notas - ! Needs authentication\nferramentas-locais: npx ferramentas - ✔ Connected\n'
+  printf 'Checking MCP server health…\n\nclaude.ai Slack: https://mcp.example/slack - ✔ Connected\nclaude.ai Notas (2): https://mcp.example/notas - ! Needs authentication\ncartoes: https://mcp.example/cartoes - ✔ Connected\nferramentas-locais: npx ferramentas - ✔ Connected\n'
   exit 0
 fi
+case "$*" in *--bg*)
+  echo "$@" >> args-bg.txt
+  case "$*" in *recusa*)
+    echo "Workspace not trusted. Run \`claude\` in $PWD once and accept the trust prompt, then retry." >&2
+    exit 1;;
+  esac
+  echo "Background session 1a2b3c4d started"
+  exit 0;;
+esac
 case "$*" in *".settings.json"*)
   read -r line
   echo '{"type":"system","subtype":"init","mcp_servers":[{"name":"claude.ai Slack","status":"connected"},{"name":"claude.ai Novo","status":"needs-auth"}]}'

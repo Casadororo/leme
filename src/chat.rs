@@ -14,7 +14,9 @@ use crate::db::Log;
 use crate::fronts::{self, slug};
 use crate::router::{self, Route, Why};
 use crate::tasks::Task;
-use crate::{Res, actions, check, context, db, ingest, redact, research, slack, time, watch};
+use crate::{
+    Res, actions, cards, check, context, db, ingest, merge, redact, research, slack, time, watch,
+};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -134,6 +136,8 @@ pub enum Out {
         contaminated: bool,
         needs_enter: bool,
         lines: Vec<String>,
+        /// T3: o nome que o operador digita para aprovar.
+        confirm: Option<String>,
     },
     /// Como a proposta terminou: `feita`, `falhou`, `recusada` ou `expirada`.
     Decided {
@@ -373,6 +377,12 @@ impl<'a> Chat<'a> {
                 "" => return self.decide(id, Choice::Approve, None).map(|_| false),
                 "x" => return self.decide(id, Choice::Refuse, None).map(|_| false),
                 "e" => return self.decide(id, Choice::Edit, None).map(|_| false),
+                // T3: o nome do alvo digitado é o Enter dele.
+                typed if actions::confirm(&actions::get(&self.c, id)?) == Some(typed.trim()) => {
+                    return self
+                        .decide(id, Choice::Approve, Some(typed.into()))
+                        .map(|_| false);
+                }
                 _ => {
                     for id in std::mem::take(&mut self.pending) {
                         actions::decide(&self.c, self.cfg, id, "expirada")?;
@@ -544,7 +554,7 @@ impl<'a> Chat<'a> {
         prompt += &context::l3(&self.c, cfg, &body, (!fresh).then_some(b.last_turn), now)?;
 
         let before = actions::last_id(&self.c)?;
-        actions::open_turn(cfg, &route.ws)?;
+        actions::open_turn(cfg, &route.ws, &body)?;
         STOP.store(false, Ordering::SeqCst);
         let tx = &self.tx;
         let mut seen: Vec<String> = Vec::new();
@@ -696,8 +706,9 @@ impl Chat<'_> {
             text: p.args["texto"].as_str().unwrap_or_default().into(),
             rationale: p.rationale.clone(),
             contaminated: p.contaminated,
-            needs_enter: actions::needs_enter(t, p.contaminated),
+            needs_enter: actions::needs_enter(t, p.contaminated, p.asked),
             lines: actions::card_lines(&p),
+            confirm: actions::confirm(&p).map(String::from),
         });
         Ok(())
     }
@@ -720,9 +731,14 @@ impl Chat<'_> {
             return Ok(());
         };
         match (choice, text.filter(|t| !t.trim().is_empty())) {
-            (Choice::Approve, _) => {
+            (Choice::Approve, typed) => {
+                // Um T3 sem o nome digitado continua esperando, com o aviso do que digitar.
+                if let Err(e) = actions::approve(&self.c, self.cfg, id, typed.as_deref()) {
+                    self.note(Level::Warn, e.to_string());
+                    return Ok(());
+                }
                 self.pending.remove(pos);
-                self.approve(id)?;
+                self.run(id)?;
                 self.show_pending()?;
             }
             (Choice::Refuse, _) => {
@@ -743,12 +759,14 @@ impl Chat<'_> {
         Ok(())
     }
 
-    /// Aprova e executa; as pré-condições são conferidas de novo em `actions::execute`.
-    fn approve(&mut self, id: i64) -> Res<()> {
-        actions::decide(&self.c, self.cfg, id, "aprovada")?;
+    /// Executa uma aprovada; as pré-condições são conferidas de novo em `actions::execute`.
+    fn run(&mut self, id: i64) -> Res<()> {
         let cfg = self.cfg;
         let done = actions::execute(&self.c, cfg, id, |p| match p.kind.as_str() {
             "envio" => slack::send(cfg, &p.args),
+            "agente" => agents::launch(cfg, &p.args),
+            "card" => cards::create(cfg, &p.args),
+            "merge" => merge::run(cfg, &p.args),
             k => Err(format!("o leme ainda não executa «{k}»").into()),
         });
         match done {
@@ -762,22 +780,37 @@ impl Chat<'_> {
     fn new_events(&self, seen: &mut i64) -> Res<()> {
         let tz = self.cfg.tz_hours;
         let today = time::day_start(time::now_ms(), tz);
-        let rows: Vec<(i64, i64, Option<String>, String, String)> = self
+        type Row = (i64, i64, Option<String>, String, String, String);
+        let rows: Vec<Row> = self
             .c
             .prepare_cached(
-                "SELECT id, at, ws, kind, coalesce(ref, '') FROM event WHERE id > ?1 ORDER BY id",
+                "SELECT id, at, ws, kind, coalesce(ref, ''), coalesce(payload, '') FROM event
+                 WHERE id > ?1 ORDER BY id",
             )?
             .query_map([*seen], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
             })?
             .collect::<Result<_, _>>()?;
-        for (id, at, ws, kind, reference) in rows {
+        for (id, at, ws, kind, reference, payload) in rows {
             *seen = id;
             let when = time::minute(at, tz);
             let when = if at >= today { &when[11..] } else { &when };
+            // O evento que traz a própria linha (`linha` no payload) a mostra no lugar do tipo e da
+            // referência.
+            let what = serde_json::from_str::<Value>(&payload)
+                .ok()
+                .and_then(|p| p["linha"].as_str().map(String::from))
+                .unwrap_or_else(|| format!("{kind} {reference}"));
             let line = match &ws {
-                Some(w) => format!("{when} · {w} · {kind} {reference}"),
-                None => format!("{when} · {kind} {reference}"),
+                Some(w) => format!("{when} · {w} · {what}"),
+                None => format!("{when} · {what}"),
             };
             self.out(Out::Event {
                 id,
@@ -1349,6 +1382,95 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// T3: o merge só nasce com a ordem do operador, e o cartão só aprova com o nome digitado. Enter
+    /// sozinho, o nome errado e o `e` deixam o cartão esperando; o nome certo, digitado na linha ou
+    /// mandado pelo id (o caminho do app), mergeia o head que o operador viu.
+    #[test]
+    fn a_t3_card_needs_the_target_name_typed() {
+        crate::merge::tests::use_fake_gh();
+        let cfg = config("t3");
+        cfg.ensure_data_dir().unwrap();
+        std::fs::create_dir_all(cfg.data_dir.join("run")).unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let call = |pr: &str, ordem: &str| {
+            let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": "propor_merge", "arguments": {"pr": pr, "ordem": ordem, "motivo": "CI verde"}}});
+            let r = crate::mcp::handle(&cfg, &msg).unwrap();
+            r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        actions::open_turn(&cfg, "pedidos", "pode mergear o acme/loja#12 agora").unwrap();
+        let refused = call("acme/loja#12", "");
+        assert!(
+            refused.contains("merge é T3: só com a ordem explícita"),
+            "{refused}"
+        );
+        let made = call("acme/loja#12", "pode mergear o acme/loja#12");
+        assert!(
+            made.starts_with("Proposta 1 criada. O operador digita acme/loja#12"),
+            "{made}"
+        );
+        actions::close_turn(&cfg);
+        let p = actions::get(&r.c, 1).unwrap();
+        assert_eq!(actions::target(&p), "acme/loja#12 · head abc1234");
+        assert_eq!(
+            actions::card_lines(&p).last().unwrap(),
+            "digite acme/loja#12 e Enter para aprovar · x recusa"
+        );
+        r.pending = vec![1];
+        r.show(1).unwrap();
+        assert!(
+            matches!(rx.try_iter().last(), Some(Out::Proposal { confirm: Some(c), .. }) if c == "acme/loja#12")
+        );
+
+        r.handle("").unwrap();
+        r.input(In::Decide {
+            id: 1,
+            choice: Choice::Approve,
+            text: Some("acme/loja#21".into()),
+        })
+        .unwrap();
+        r.input(In::Decide {
+            id: 1,
+            choice: Choice::Edit,
+            text: Some("outro".into()),
+        })
+        .ok();
+        assert_eq!(r.pending, [1], "sem o nome certo, continua esperando");
+        assert_eq!(actions::get(&r.c, 1).unwrap().status, "pendente");
+        let warns: Vec<String> = rx
+            .try_iter()
+            .filter_map(|o| match o {
+                Out::Note {
+                    level: Level::Warn,
+                    text,
+                } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            warns,
+            [
+                "para aprovar, digite o nome do alvo: acme/loja#12",
+                "para aprovar, digite o nome do alvo: acme/loja#12"
+            ]
+        );
+        assert!(!cfg.data_dir.join("run/gh-merge.txt").exists());
+
+        r.handle("acme/loja#12").unwrap();
+        assert!(r.pending.is_empty());
+        assert_eq!(actions::get(&r.c, 1).unwrap().status, "feita");
+        let line = rx.try_iter().find_map(|o| match o {
+            Out::Decided { line, .. } => Some(line),
+            _ => None,
+        });
+        assert_eq!(line.as_deref(), Some("✓ acme/loja#12 mergeado e conferido"));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// O cartão: a próxima linha decide. `e` edita e mostra de novo; Enter envia pelo trabalhador
     /// (o falso), com o texto editado; `x` recusa; qualquer outra coisa expira o cartão. Pelo id
     /// (o caminho do app), `edit` com o texto troca direto e `approve` envia.
@@ -1360,13 +1482,14 @@ pub mod tests {
         let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
         let propose = |text: &str| {
-            actions::open_turn(&cfg, "geral").unwrap();
+            actions::open_turn(&cfg, "geral", "avisa o time").unwrap();
             let id = actions::propose(
                 &r.c,
                 &cfg,
                 "envio",
                 &json!({"canal": "C1", "texto": text}),
                 "avisar",
+                true,
             )
             .unwrap();
             actions::close_turn(&cfg);
@@ -1462,6 +1585,8 @@ pub mod tests {
             started_at: 0,
             since: "há 25 min".into(),
             last: Some("Sigo pelo lote ou pelo webhook?".into()),
+            leme: false,
+            ws: None,
         };
         let text = |v: Vec<(Level, String)>| v.into_iter().map(|(_, t)| t).collect::<Vec<_>>();
         assert_eq!(
@@ -1542,13 +1667,14 @@ pub mod tests {
         r.handle(&format!("a tabela_pedidos duplicou? {secret}"))
             .unwrap();
         // Um turno que leu o Slack: contaminado, com o cartão esperando a decisão.
-        actions::open_turn(&cfg, "pedidos").unwrap();
+        actions::open_turn(&cfg, "pedidos", "responde no fio").unwrap();
         let id = actions::propose(
             &r.c,
             &cfg,
             "envio",
             &json!({"canal": "C1", "texto": "oi"}),
             "avisar",
+            true,
         )
         .unwrap();
         actions::close_turn(&cfg);
