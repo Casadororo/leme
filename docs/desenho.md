@@ -140,6 +140,23 @@ pedido (`docs/medidas.md`, seção 7); o de cards, US$ 0,26 a frio, e as ferrame
 seria ler todos os quadros a cada abertura e guardar as colunas de antes. Com isso, a linha chegaria
 dezenas de segundos depois e o leme chamaria um modelo todo dia sem um pedido do operador.
 
+### O que o operador manda guardar
+
+«Guarda isso», «lembra que…», «anota que…»: o cérebro chama `guardar_na_memoria`, e o `leme mcp`
+grava um fato com a origem `operador`, a frente do turno (`fact.ws`), as entidades que o extrator
+acha e a fonte (o arquivo que o cérebro leu, ou «mensagem do operador») em `source_ref`. O log vai
+antes do banco, com a frente, e o `rebuild` a refaz. A trava é a do `parar_tarefa` e do
+`comecar_trabalho`, no núcleo: as palavras que o cérebro cita em `ordem` têm de estar na mensagem do
+operador neste turno e pedir para guardar («guard», «lembr», «anot», «memória», «grav», «salv»,
+«registr»); ler um arquivo não é pedir para guardá-lo, e texto de terceiros nunca grava sozinho. Com
+texto de terceiros no turno, o fato grava, mas a fonte vira «a partir de <fonte>», e a origem aparece
+como «operador, a partir de …». O `recall` traz até 3 desses fatos antes das rodadas, como fato
+conferido pelo operador: casam com duas palavras da pergunta (uma, se ela só tem uma), inteiras ou
+pelo começo, sem acento; a busca varre os fatos do operador, que são poucos. O turno anota cada fato
+guardado (`guardados`), e a conversa mostra, depois da resposta, a linha «guardei na memória: …»
+(`Out::Remembered`), que fica em `tela.jsonl`. O «não vale mais» da tela de memória invalida o fato
+como qualquer outro.
+
 ### Conferir antes de afirmar
 
 Fato com mais de 24 h, ou cujo arquivo citado mudou, é conferido antes do turno: `gh pr view`
@@ -156,6 +173,21 @@ em produção; quando o repositório tem tags, o núcleo diz qual tag contém o 
 | troca | quando a conversa troca de frente, antes da primeira mensagem para lá: as 4 últimas trocas da frente de onde ela veio (a mensagem até 600 caracteres, a resposta até 1,4 mil), guardadas pelo motor (`context::carry`) | ≤ 2,1 mil |
 | L2 | os turnos, só acréscimo; gira aos 80–100 mil | – |
 | L3 | no fim: hora com minuto (nunca segundo), eventos desde o último turno, o resumo e o id de cada tarefa da frente que terminou desde a última mensagem dela, o que mudou nos PRs abertos desde ela (até 3 passadas do vigia, só os nomes), até 3 fatos com selo | ≤ 800 |
+| Regras | depois do L3, as regras dos repositórios que a mensagem ou a frente citam e o índice das pastas extras (abaixo), cada arquivo uma vez por processo | ≤ 6 mil |
+
+**As regras do repositório.** O cérebro sobe na `run/` e nunca veria o que o Claude Code carrega da
+pasta de um repositório. Quando a mensagem cita um repositório do `repos.toml` (a entidade `repo:`, o
+nome inteiro, ou o nome curto como palavra) ou ele é o `repo:` de mais peso da frente, a mensagem leva
+o `CLAUDE.md` e o `CLAUDE.local.md` dele (até 8 mil caracteres cada) e a lista de `.claude/rules/`
+com a primeira linha de cada arquivo, que o cérebro lê inteiro quando o assunto pede. Das pastas
+extras vai o índice (`CLAUDE.md`, `CLAUDE.local.md`, `index.md`, ou o `README.md` sem outro). Cada
+arquivo vai a um processo de cérebro uma vez e de novo só quando a hora de mudança dele muda
+(`Brain::sent`); a lista de `.claude/rules/` conta como um arquivo. O teto do turno é de 24 mil
+caracteres; a pasta que não cabe vira uma linha («não couberam: leia os arquivos») e volta no próximo
+turno que a citar. O texto passa pela redação de segredos. Na avaliação sintética
+(`tests/consulta.rs`), a «consulta genérica» que só o `CLAUDE.local.md` define saiu certa em 3 de 3
+com as regras na mensagem e em 2 de 3 sem elas; sem o arquivo, o leme disse que não conhecia o
+processo em 3 de 3, contra 0 de 3 antes (inventou um SQL nas três).
 
 Todos os cérebros sobem da mesma pasta sem git (`~/.local/share/leme/run/`), com as mesmas flags e
 `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1`, para o segundo processo ler o L0 do cache em vez de
@@ -170,7 +202,7 @@ nenhuma flag documentada desliga. Cada cérebro novo escreve ~1,6 mil tokens al�
 claude -p --input-format stream-json --output-format stream-json \
   --restricted --tools Read,Grep,Glob --strict-mcp-config --mcp-config <leme> \
   --allowedTools mcp__leme --permission-prompts none --include-partial-messages \
-  --settings <negação de segredos> --add-dir <as pastas do repos.toml e a do leme> \
+  --settings <negação de segredos> --add-dir <as pastas do repos.toml, a do leme e as extras> \
   --model sonnet --effort low --session-id <uuid>
 env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CLAUDEAI_MCP_SERVERS=false
      CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1 DISABLE_AUTOUPDATER=1 LEME_TURNO=<run/turno-<pid>-<frente>.json>
@@ -212,6 +244,14 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CL
 - O `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a `run/` e as do
   `--add-dir`. A negação de segredos (`.claude/rules/seguranca.md`) é uma regra de permissão do
   `--settings`, igual em todos os cérebros e trabalhadores.
+- **As pastas extras:** além das do `repos.toml` e da do leme, o cérebro lê as pastas que o operador
+  pôs em Configurações › Leitura (`folders` no `app.toml`, com `~`). Entram as que existem e não estão
+  dentro de outra; a casa do operador, ou uma pasta acima dela, não entra, porque abriria tudo o que
+  ele tem (o token do `gh` em `~/.config/gh` não tem nome de segredo). A negação de segredos vale
+  nelas: conferido com isca, o Claude Code nega o Read de `.env` e de `.env.local` numa pasta do
+  `--add-dir` fora da `run/`, e a busca não traz o conteúdo deles. As pastas também entram na regra do
+  portão do histórico (`git -C` só de leitura). Mudou a lista, o cérebro de cada frente sobe de novo
+  na mesma sessão, pelo `--resume`, no turno seguinte (`Pool::get` compara as pastas).
 - No máximo 5 processos quentes (LRU). Perto de 55 min parado, o processo morre e a sessão fica
   persistida (`--session-id`); voltar dentro da hora retoma por `--resume`. Medido na fase 0: o
   processo aguenta mais de 70 min parado, e quem expira é o cache, de 1 h (aos 55 min o turno seguinte
@@ -363,10 +403,12 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
 - **A resposta a um trabalho que precisa do operador:** a mensagem na conversa da tarefa vai ao
   trabalho, sem cérebro. O núcleo grava antes, na tarefa, `rodando`, a hora da resposta
   (`respondido`) e mais uma resposta (`respostas`), e então roda `claude stop <id curto>` e `claude
-  --bg --resume <conversa> <resposta>` na pasta do trabalho: o CLI acorda a mesma conversa, com o
-  mesmo id curto, nome, modelo e esforço (medido no Claude Code 2.1.348: o `--resume` de uma conversa
-  ainda viva começaria uma cópia, por isso o `stop` antes). O vigia ignora as linhas da lista
-  anteriores à resposta. Se o CLI recusa, a tarefa volta como estava e o operador lê o erro.
+  --bg --name "leme · <nome>" --resume <conversa> <resposta>` na pasta do trabalho: o CLI acorda a
+  mesma conversa, com o mesmo modelo e esforço (medido no Claude Code 2.1.348: o `--resume` de uma
+  conversa ainda viva começaria uma cópia, por isso o `stop` antes). No 2.1.350 ele pode continuar
+  numa cópia com outro id curto, que o leme passa a seguir, e com um nome dado por ele; por isso o
+  `--name` vai de novo, e o trabalho fica com o «leme · …» na lista do `claude agents`. O vigia
+  ignora as linhas da lista anteriores à resposta. Se o CLI recusa, a tarefa volta como estava e o operador lê o erro.
 - **Dizer a uma tarefa que roda (fase 5):** a mensagem do operador na conversa de uma pesquisa ou de
   um trabalho que roda (`tasks::tell`), ou a ferramenta `dizer_ao_trabalho` do cérebro, só com as
   palavras do operador no turno (`actions::asked`), entra numa fila ao lado da tarefa,

@@ -225,6 +225,14 @@ pub enum Out {
         #[serde(default)]
         detail: Vec<String>,
     },
+    /// O cérebro guardou na memória o que o operador mandou (`guardar_na_memoria`): a linha
+    /// «guardei na memória», com o desfazer, que tira o fato do que vale.
+    Remembered {
+        ws: String,
+        #[cfg_attr(test, ts(type = "number"))]
+        id: i64,
+        text: String,
+    },
     /// As mensagens que esperam o turno da frente delas, na ordem: a tela mostra a fila.
     Queue {
         items: Vec<Queued>,
@@ -1143,6 +1151,9 @@ impl<'a> Chat<'a> {
         }
         let since = (!fresh).then_some(self.pool.brains[i].last_turn);
         prompt += &context::l3(&self.c, cfg, &body, since, now)?;
+        // As regras dos repositórios que a mensagem ou a frente citam, e o índice das pastas extras,
+        // cada arquivo uma vez por cérebro.
+        prompt += &context::rules(&self.c, cfg, &ws, &body, &mut self.pool.brains[i].sent);
         // O que as tarefas em segundo plano da frente trouxeram desde a última mensagem dela.
         let (results, web) = context::results(&self.c, &ws, cfg.tz_hours)?;
         prompt += &results;
@@ -1325,6 +1336,16 @@ impl<'a> Chat<'a> {
             contaminated,
             error: out.error.clone(),
         });
+        // O que o operador mandou guardar neste turno, uma linha por fato, depois da resposta.
+        for g in turn["guardados"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(text)) = (g["id"].as_i64(), g["texto"].as_str()) {
+                self.out(Out::Remembered {
+                    ws: ws.clone(),
+                    id,
+                    text: context::cut(&text.split_whitespace().collect::<Vec<_>>().join(" "), 160),
+                });
+            }
+        }
         if let Err(e) = saved {
             self.note(
                 Level::Warn,
@@ -2208,6 +2229,7 @@ pub fn said(name: &str, input: &Value) -> String {
         ),
         "seguir_analise" => "seguiu na análise".into(),
         "parar_tarefa" => "parou uma tarefa".into(),
+        "guardar_na_memoria" => "guardou na memória".into(),
         "dizer_ao_trabalho" => "deixou uma mensagem para uma tarefa".into(),
         "pensar_fundo" => "pensou a fundo".into(),
         "verificar" => format!("conferiu com{}", quoted("nome")),
@@ -2248,6 +2270,7 @@ fn words(tool: &str) -> (&'static str, &'static str, &'static str) {
         "Bash:cmd" => ("rodou", "comando", "comandos"),
         "Write" => ("escreveu", "arquivo", "arquivos"),
         "parar_tarefa" => ("parou", "tarefa", "tarefas"),
+        "guardar_na_memoria" => ("guardou", "fato", "fatos"),
         "dizer_ao_trabalho" => ("deixou", "mensagem", "mensagens"),
         "pensar_fundo" => ("pensou a fundo", "vez", "vezes"),
         "verificar" => ("rodou", "conferência", "conferências"),
@@ -3916,7 +3939,10 @@ pub mod tests {
         let back = tasks::load(&path).unwrap();
         assert_eq!((back.task.state.as_str(), back.respostas), ("rodando", 1));
         let resumed = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
-        assert_eq!(resumed.trim(), "--bg --resume s-a Só as visíveis.");
+        assert_eq!(
+            resumed.trim(),
+            "--bg --name leme · listar a raiz --resume s-a Só as visíveis."
+        );
 
         // A resposta dada no próprio bloco da conversa, sem abrir a tarefa: o mesmo caminho.
         let mut again = tasks::load(&path).unwrap();
@@ -4317,6 +4343,31 @@ pub mod tests {
             !actions::progress_path(&cfg).exists(),
             "o fim do turno leva o andamento"
         );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O fato que o operador mandou guardar no turno vira a linha «guardei na memória», depois da
+    /// resposta, e fica na conversa reaberta.
+    #[test]
+    fn what_was_kept_shows_after_the_reply() {
+        brain::tests::use_fake_claude();
+        let cfg = config("guardou");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.say("guarda na memória que a consulta genérica não usa UNION")
+            .unwrap();
+        r.pool.shutdown();
+        let outs = unbusy(&rx);
+        let k = kinds(&outs);
+        assert_eq!(k[k.len() - 2..], ["done", "remembered"], "{k:?}");
+        let kept = Out::Remembered {
+            ws: "geral".into(),
+            id: 7,
+            text: "A consulta genérica não usa UNION.".into(),
+        };
+        assert_eq!(outs.last(), Some(&kept));
+        assert!(saved(&cfg.data_dir.join(SCREEN), KEEP).contains(&kept));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

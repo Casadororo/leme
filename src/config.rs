@@ -262,8 +262,9 @@ impl Config {
         self.data_dir.join("leme.db")
     }
 
-    /// As pastas que o cérebro lê: as do `repos.toml` que existem e a do próprio leme (a de onde o
-    /// binário foi compilado), se ainda existe e não está dentro de outra.
+    /// As pastas que o cérebro lê: as do `repos.toml` que existem, a do próprio leme (a de onde o
+    /// binário foi compilado) e as pastas extras das configurações (`extra_dirs`), cada uma se existe
+    /// e não está dentro de outra.
     pub fn read_dirs(&self) -> Vec<PathBuf> {
         let mut dirs: Vec<PathBuf> = self
             .repos
@@ -271,11 +272,26 @@ impl Config {
             .map(|(_, p)| p.clone())
             .filter(|p| p.is_absolute() && p.is_dir())
             .collect();
-        let leme = Path::new(env!("CARGO_MANIFEST_DIR"));
-        if leme.is_dir() && !dirs.iter().any(|d| leme.starts_with(d)) {
-            dirs.push(leme.to_path_buf());
+        let leme = Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf();
+        for d in std::iter::once(leme).chain(self.extra_dirs()) {
+            if d.is_dir() && !dirs.iter().any(|x| d.starts_with(x)) {
+                dirs.push(d);
+            }
         }
         dirs
+    }
+
+    /// As pastas extras que o operador pôs nas configurações (`folders` do `app.toml`), as que
+    /// existem. A casa dele, ou uma pasta acima dela, não entra: abriria tudo o que ele tem, e o token
+    /// do `gh` (`~/.config/gh`) não tem nome de segredo.
+    pub fn extra_dirs(&self) -> Vec<PathBuf> {
+        let home = std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from);
+        crate::settings::load(&self.conf_dir)
+            .folders
+            .iter()
+            .map(|f| expand(f, &home))
+            .filter(|p| p.is_absolute() && p.is_dir() && !home.starts_with(p))
+            .collect()
     }
 
     /// O nome curto do repositório de uma pasta, pelo `repos.toml`; senão, o nome da pasta.

@@ -10,7 +10,12 @@ export type Settings = { theme: Theme, reading: Reading,
 /**
  * A verificação ortográfica da caixa de mensagem, e os idiomas dela (`pt-BR`, `en-US`…).
  */
-spellcheck: boolean, languages: Array<string>, sounds: Sounds, notifications: Notifications, 
+spellcheck: boolean, languages: Array<string>, 
+/**
+ * As pastas que o cérebro lê além das do `repos.toml` (`config::read_dirs`), como o operador as
+ * escreveu (`~/notas`). Os segredos continuam negados nelas.
+ */
+folders: Array<string>, sounds: Sounds, notifications: Notifications, 
 /**
  * O painel das tarefas recolhido numa faixa fina.
  */

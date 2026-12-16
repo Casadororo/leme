@@ -123,6 +123,11 @@ pub struct Brain {
     pub last_turn: i64,
     /// A pasta de onde ele e os trabalhadores sobem.
     run: std::path::PathBuf,
+    /// As pastas que ele lê (`--add-dir`): mudaram nas configurações, ele sobe de novo (`Pool::get`).
+    dirs: Vec<std::path::PathBuf>,
+    /// Os arquivos de regras que já foram a este processo, com a hora de mudança de cada um quando
+    /// foram (`context::rules`): só vão de novo se mudarem.
+    pub sent: std::collections::HashMap<std::path::PathBuf, std::time::SystemTime>,
     /// O turno da frente neste núcleo (`actions::turn_file`), onde a troca de modelo fica marcada.
     turn_file: std::path::PathBuf,
     /// O esforço da frente, para onde o processo volta depois de um turno no modelo forte.
@@ -248,7 +253,8 @@ impl Brain {
         .args(["--permission-prompts", "none", "--include-partial-messages"])
         .arg("--settings")
         .arg(settings(cfg, &dir)?.to_string());
-        // `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a `run/` e estas.
+        // `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a `run/` e estas. Os
+        // segredos negados no `--settings` valem nelas todas, as extras também (`**/`).
         let dirs = cfg.read_dirs();
         if !dirs.is_empty() {
             cmd.arg("--add-dir").args(&dirs);
@@ -275,6 +281,8 @@ impl Brain {
             turns: 0,
             last_turn: time::now_ms(),
             run: dir,
+            dirs,
+            sent: Default::default(),
             turn_file,
             effort: cfg.effort.clone(),
             strong: cfg.strong.clone(),
@@ -520,15 +528,17 @@ impl Pool {
         ws: &str,
         model: &str,
     ) -> Res<(usize, bool)> {
+        let dirs = cfg.read_dirs();
         if let Some(i) = self
             .brains
             .iter()
-            .position(|b| b.ws == ws && b.model == model)
+            .position(|b| b.ws == ws && b.model == model && b.dirs == dirs)
         {
             return Ok((i, false));
         }
         if let Some(i) = self.brains.iter().position(|b| b.ws == ws) {
-            self.brains.swap_remove(i).kill(); // trocou o modelo da frente
+            // Trocou o modelo da frente, ou as pastas que ele lê: a mesma sessão, pelo `--resume`.
+            self.brains.swap_remove(i).kill();
         }
         if self.brains.len() >= MAX_WARM
             && let Some(i) = (0..self.brains.len()).min_by_key(|&i| self.brains[i].last_turn)
@@ -808,6 +818,10 @@ while read -r line; do
       continue;;
     # Um turno lento: os outros seguem enquanto ele pensa.
     *devagar*) sleep 1;;
+    # O `leme mcp` guardou um fato que o operador mandou guardar: ele fica anotado no turno.
+    *guarda*)
+      t=$(cat "$LEME_TURNO")
+      printf '%s' "${t%\}},\"guardados\":[{\"id\":7,\"texto\":\"A consulta genérica não usa UNION.\"}]}" > "$LEME_TURNO";;
   esac
   echo '{"type":"assistant","message":{"id":"m'$n'","usage":{"cache_creation_input_tokens":10,"cache_read_input_tokens":6000},"content":[{"type":"tool_use","name":"mcp__leme__recall","input":{}}]}}'
   echo '{"type":"assistant","message":{"id":"m'$n'b","usage":{},"content":[{"type":"text","text":"resposta '$n'"}]}}'
@@ -876,6 +890,61 @@ done
         assert_eq!(seen, ["~Meia ", "~resposta", "Meia resposta"]);
         let args = std::fs::read_to_string(cfg.data_dir.join("run/args.txt")).unwrap();
         assert!(args.contains("--include-partial-messages"), "{args}");
+        pool.shutdown();
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// As pastas extras das configurações entram no `--add-dir`, com os segredos negados como nas
+    /// outras (o Claude Code aplica o `**/.env*` fora da pasta de onde sobe: conferido com isca, no
+    /// PR); a casa do operador nunca entra. Trocou a lista, o cérebro sobe de novo na mesma sessão.
+    #[test]
+    fn extra_folders_are_read_with_the_secrets_denied() {
+        let cfg = config("pastas-extras");
+        use_fake_claude();
+        let extra = cfg.data_dir.join("notas");
+        std::fs::create_dir_all(&extra).unwrap();
+        std::fs::write(extra.join(".env"), "SEGREDO=isca").unwrap();
+        let folders = |list: &[&str]| {
+            let s = crate::settings::Settings {
+                folders: list.iter().map(|f| f.to_string()).collect(),
+                ..Default::default()
+            };
+            crate::settings::save(&cfg.conf_dir, s).unwrap();
+        };
+        folders(&[extra.to_str().unwrap(), "~", "/", "/nao/existe"]);
+        let leme = env!("CARGO_MANIFEST_DIR");
+        assert_eq!(
+            cfg.read_dirs(),
+            [std::path::PathBuf::from(leme), extra.clone()],
+            "a casa, a raiz e a que não existe ficam fora"
+        );
+        let c = crate::db::open(&cfg.db_path()).unwrap();
+        let mut pool = Pool::default();
+        let (i, _) = pool.get(&cfg, &c, "notas", "sonnet").unwrap();
+        // O `claude` falso grava os argumentos quando sobe: depois de um turno, eles estão lá.
+        let stop = AtomicBool::new(false);
+        let args = |pool: &mut Pool, i: usize| {
+            pool.brains[i].turn("oi", &[], &stop, |_| {}).unwrap();
+            std::fs::read_to_string(cfg.data_dir.join("run/args.txt")).unwrap()
+        };
+        let a = args(&mut pool, i);
+        assert!(
+            a.contains(&format!("--add-dir {leme} {} --model", extra.display())),
+            "{a}"
+        );
+        for rule in ["Read(**/.env*)", "Grep(**/.env*)"] {
+            assert!(a.contains(rule), "faltou {rule}: {a}");
+        }
+        save(&c, &pool.brains[i]).unwrap();
+        let session = pool.brains[i].session.clone();
+        // O mesmo cérebro enquanto a lista não muda; mudou, outro processo, a mesma sessão.
+        assert_eq!(pool.get(&cfg, &c, "notas", "sonnet").unwrap(), (i, false));
+        folders(&[]);
+        let (i, fresh) = pool.get(&cfg, &c, "notas", "sonnet").unwrap();
+        assert!(!fresh && pool.brains[i].session == session);
+        let a = args(&mut pool, i);
+        assert!(a.contains(&format!("--add-dir {leme} --model")), "{a}");
+        assert!(a.contains(&format!("--resume {session}")), "{a}");
         pool.shutdown();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
