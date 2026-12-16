@@ -31,14 +31,16 @@ const LINKS: &str = "[[ligacao]]\nfrentes = [\"pedidos\", \"fretes\"]\nporque = 
 const CARDS_TOML: &str = "criar = \"mcp__cartoes__criar_card\"\nler = \"mcp__cartoes__ler_card\"\n";
 const ENTITIES: &str = "[[nomes]]\ntipo = \"tabela\"\nnomes = [\"tabela_pedidos\", \"tabela_fretes\"]\nestabilidade = 0.27\n";
 
-/// As respostas prontas. `LEME` é o binário que montou o demo.
-/// Um `gh` de mentira para o merge: o acme/loja#32 aberto até o merge, que o marca como mergeado.
+/// Um `gh` de mentira: o acme/loja#32 aberto, verde e aprovado até o merge, que o marca como
+/// mergeado; e o PR da branch da loja (`feat/importacao`), com o CI rodando.
 const GH: &str = r#"#!/bin/sh
 case "$1 $2" in
   "pr view")
     state=OPEN; [ -f "merged-$3" ] && state=MERGED
-    printf '{"state":"%s","headRefOid":"5e1f0c2a9b","title":"Dedup na importação em lote","isDraft":false}\n' "$state";;
+    printf '{"state":"%s","headRefOid":"5e1f0c2a9b","title":"Dedup na importação em lote","isDraft":false,"statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}],"reviewDecision":"APPROVED","latestReviews":[{"state":"APPROVED"}],"mergeable":"MERGEABLE","additions":46,"deletions":7,"changedFiles":3}\n' "$state";;
   "pr merge") touch "merged-$3";;
+  "pr list")
+    printf '[{"number":91,"title":"Importação confere a chave antes de gravar","state":"OPEN","statusCheckRollup":[{"status":"IN_PROGRESS"}],"latestReviews":[],"reviewRequests":[]}]\n';;
   *) exit 1;;
 esac
 "#;
@@ -49,6 +51,29 @@ set -f
 out() { printf '%s\n' "$1"; }
 now=$(($(date +%s%N) / 1000000))
 jobs="$(dirname "$0")/bg"
+loja="$(dirname "$0")/loja"
+# A mensagem do trabalho, no transcript onde o Claude Code a guarda.
+tell() {
+  folder="$(dirname "$0")/claude/projects/$(cat "$jobs/$1.pasta" | sed 's/[^A-Za-z0-9]/-/g')"
+  mkdir -p "$folder"
+  printf '{"type":"assistant","timestamp":"2026-12-15T12:00:00Z","sessionId":"%s-0000-4000-8000-000000000000","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$1" "$2" >> "$folder/$1-0000-4000-8000-000000000000.jsonl"
+}
+# O roteiro de um trabalho: `script <id> "<ms>|<mensagem>"...` grava as mensagens com a hora, e cada
+# `claude agents` leva ao transcript as que já chegaram (`play`), como um trabalho que escreve aos
+# poucos.
+script() {
+  id=$1; shift
+  for l in "$@"; do printf '%s\t%s\n' "$((now + ${l%%|*}))" "${l#*|}"; done > "$jobs/$id.roteiro"
+  play "$id"
+}
+play() {
+  [ -e "$jobs/$1.roteiro" ] || return 0
+  : > "$jobs/$1.resto"
+  while IFS='	' read -r at text; do
+    if [ "$now" -ge "$at" ]; then tell "$1" "$text"; else printf '%s\t%s\n' "$at" "$text" >> "$jobs/$1.resto"; fi
+  done < "$jobs/$1.roteiro"
+  mv "$jobs/$1.resto" "$jobs/$1.roteiro"
+}
 if [ "$1" = agents ]; then
   # `claude agents --json --all`: as sessões do operador, uma em cada estado do CLI, que o leme não
   # mostra, e os trabalhos que o leme começou pelo `--bg` abaixo, cada um no estado da hora.
@@ -57,6 +82,7 @@ if [ "$1" = agents ]; then
   out=""
   # O script roda com `set -f`: a lista dos trabalhos vem do `ls`, não de um glob.
   for id in $(ls "$jobs" 2>/dev/null | sed -n 's/\.nome$//p'); do
+    play "$id"
     f="$jobs/$id.nome"
     st='"state":"working","pid":4200,"status":"busy"'
     if [ -e "$jobs/$id.parado" ]; then st='"state":"stopped"'
@@ -94,18 +120,16 @@ case "$*" in *--bg*)
     [ "$prev" = "--name" ] && name="$a"; [ "$prev" = "--resume" ] && resume="$a"; prev="$a"
   done
   said=$(printf '%s' "$a" | tr -d '"\\')
-  # A mensagem do trabalho, no transcript onde o Claude Code a guarda.
-  tell() {
-    folder="$(dirname "$0")/claude/projects/$(cat "$jobs/$1.pasta" | sed 's/[^A-Za-z0-9]/-/g')"
-    mkdir -p "$folder"
-    printf '{"type":"assistant","timestamp":"2026-12-15T12:00:00Z","sessionId":"%s-0000-4000-8000-000000000000","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$1" "$2" >> "$folder/$1-0000-4000-8000-000000000000.jsonl"
-  }
   if [ -n "$resume" ]; then
     id=${resume%%-*}
     rm -f "$jobs/$id.pergunta" "$jobs/$id.parado"
     echo "$now" > "$jobs/$id.inicio"
     echo $((now + 3000)) > "$jobs/$id.fim"
-    tell "$id" "Anotado: ${said%.}. Conferi só as pastas visíveis: README.md, src/ e docs/. Não mudei nada."
+    case "$(cat "$jobs/$id.nome")" in
+      *importação*) script "$id" "0|Passo 4: abrindo o PR, ficando com ${said%.}." \
+        "2800|Pronto: abri o acme/loja#91. A importação confere a chave antes de gravar, e o teste do lote com chave repetida passa.";;
+      *) script "$id" "0|Anotado: ${said%.}. Conferi só as pastas visíveis: README.md, src/ e docs/. Não mudei nada.";;
+    esac
     echo "backgrounded · $id · $(cat "$jobs/$id.nome")"
     exit 0
   fi
@@ -114,12 +138,26 @@ case "$*" in *--bg*)
   printf '%s' "$name" > "$jobs/$id.nome"
   printf '%s' "$PWD" > "$jobs/$id.pasta"
   echo "$now" > "$jobs/$id.inicio"
+  # Cada trabalho diz o plano e anda pelos passos (`script`), como o briefing pede.
   case "$name" in
     *contar*) echo $((now + 3000)) > "$jobs/$id.fim"
-      tell "$id" "Pronto: a raiz da loja tem 3 itens (README.md, src/ e docs/). Não mudei nada.";;
+      script "$id" "0|Plano:\n- Listar a raiz\n- Contar os itens\n\nListando a raiz da loja." \
+        "1500|Passo 2: contando os itens." \
+        "2900|Pronto: a raiz da loja tem 3 itens (README.md, src/ e docs/). Não mudei nada.";;
     *conferir*) echo $((now + 1500)) > "$jobs/$id.pergunta"
-      tell "$id" "Confiro também as pastas ocultas (.git e .claude) ou só as visíveis?";;
-    *) tell "$id" "Lendo a raiz da loja.";;
+      script "$id" "0|Plano:\n- Listar as pastas\n- Conferir as ocultas\n\nListando as pastas da raiz." \
+        "1400|Confiro também as pastas ocultas (.git e .claude) ou só as visíveis?\n- Só as visíveis\n- Incluir as ocultas";;
+    *importação*)
+      # Muda a loja de verdade (o painel mostra o diff) e para numa pergunta com opções.
+      printf 'fn conferir_chave() {}\n// confere a chave antes de gravar\n' >> src/importacao.rs
+      mkdir -p tests && printf '#[test]\nfn lote_com_chave_repetida() {}\n' > tests/importacao.rs
+      echo $((now + 7000)) > "$jobs/$id.pergunta"
+      script "$id" "0|Plano:\n- Achar onde a importação grava\n- Conferir a chave antes de gravar\n- Escrever o teste do lote\n- Abrir o PR\n\nProcurando onde a importação grava o pedido." \
+        "1800|Passo 2: mudando a importação para conferir a chave antes de gravar." \
+        "3600|Desvio: o teste do lote não roda sem o banco · uso o banco em memória dos testes" \
+        "5000|Passo 3: escrevendo o teste do lote com chave repetida." \
+        "6900|O lote de exemplo tem 2 pedidos com a mesma chave e valores diferentes. Fico com o primeiro ou com o último?\n- Ficar com o primeiro\n- Ficar com o último";;
+    *) script "$id" "0|Plano:\n- Ler a raiz\n- Listar os arquivos\n- Escrever a lista\n\nLendo a raiz da loja.";;
   esac
   echo "backgrounded · $id · $name"
   exit 0;;
@@ -136,17 +174,46 @@ case "$*" in *".settings.json"*)
     ( read -r ctl; case "$ctl" in *interrupt*)
       out '{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.1}'
       kill $$;; esac ) &
-    i=0
-    for t in Grep Read Read Grep Read; do
-      i=$((i+1))
-      case $i in
-        1) out '{"type":"assistant","message":{"id":"wn1","content":[{"type":"text","text":"Vou procurar onde a importação em lote grava o pedido."}]}}';;
-        3) out '{"type":"assistant","message":{"id":"wn3","content":[{"type":"text","text":"Achei a gravação. Agora vou comparar com o webhook, que confere a chave antes."}]}}';;
-      esac
-      out '{"type":"assistant","message":{"id":"w'$t'","content":[{"type":"tool_use","name":"'$t'","input":{}}]}}'
-      sleep 1
+    # A narração diz o plano e os passos; cada leitura, com o que leu, vira uma fonte.
+    note() { out '{"type":"assistant","message":{"id":"wn'$1'","content":[{"type":"text","text":"'"$2"'"}]}}'; }
+    tool() {
+      out '{"type":"assistant","message":{"id":"w'$1'","content":[{"type":"tool_use","name":"'$2'","input":'"$3"'}]}}'
+      sleep "${4:-1}"
       out '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
-    done
+    }
+    case "$line" in *LONGA*)
+      # A que roda por minutos (o dia cheio): o mesmo ritmo de um passo a cada poucos segundos.
+      note 1 'Plano:\n- Entender a pergunta\n- Ler as fontes\n- Conferir\n- Concluir\n\nComeço pelo histórico de hoje.'
+      i=0
+      while [ $i -lt 300 ]; do
+        i=$((i+1))
+        case $((i % 60)) in 20) note $i 'Passo 2: lendo as fontes do dia.';; 40) note $i 'Passo 3: conferindo os horários.';; esac
+        tool $i Read '{"file_path":"'"$loja"'/src/importacao.rs"}' 2
+      done
+      exit 0;;
+    esac
+    case "$line" in *rcb*)
+      # A que esbarra numa parede: diz onde, e termina sem conclusão.
+      note 1 'Plano:\n- Achar o merge\n- Ler o que ele levou\n- Conferir a rcb\n\nVou achar o merge da remoção.'
+      tool 1 Bash '{"command":"gh pr view 58 -R acme/loja --json state,title,mergedAt"}'
+      note 2 'Passo 2: lendo o que o merge levou.'
+      tool 2 Bash '{"command":"git -C '"$loja"' log --oneline -5"}'
+      note 3 'Desvio: o diff do merge não está no clone · leio os commits do PR'
+      tool 3 Bash '{"command":"gh api repos/acme/loja/commits/5e1f0c2a9b"}'
+      note 4 'Sem saída: o commit veio de acme/pagamentos, que o leme não lê.'
+      tool 4 Grep '{"pattern":"rcb"}'
+      out '{"type":"assistant","message":{"id":"wr","content":[{"type":"text","text":"## Resposta direta\n\nNão deu para concluir: o merge do acme/loja#58 trouxe um commit de acme/pagamentos, e o leme não lê esse repositório. Próximo passo: dar ao leme a pasta de acme/pagamentos ou perguntar a quem cuida dele.\n\n## O que encontrei\n\nO acme/loja#58 entrou em 09/12; o commit 5e1f0c2 que ele levou é de acme/pagamentos."}]}}'
+      out '{"type":"result","is_error":false,"total_cost_usd":0.12}'
+      exit 0;;
+    esac
+    note 1 'Plano:\n- Achar onde a importação grava\n- Comparar com o webhook\n- Conferir o PR da dedup\n\nVou procurar onde a importação em lote grava o pedido.'
+    tool 1 Grep '{"pattern":"grava"}'
+    tool 2 Read '{"file_path":"'"$loja"'/src/importacao.rs"}'
+    note 3 'Passo 2: achei a gravação. Agora vou comparar com o webhook, que confere a chave antes.'
+    tool 3 Read '{"file_path":"'"$loja"'/src/webhook.rs"}'
+    tool 4 Bash '{"command":"git -C '"$loja"' log --oneline -5"}'
+    note 5 'Passo 3: conferindo o PR da dedup.'
+    tool 5 Bash '{"command":"gh pr view 12 -R acme/loja --json state,title,mergedAt"}'
     out '{"type":"assistant","message":{"id":"wr","content":[{"type":"text","text":"## Resposta direta\n\nA importação em lote duplica porque grava o pedido antes de conferir a chave (src/importacao.rs:40-58). A dedup da acme/loja#12 só cobre o reenvio do webhook. Mover a conferência para antes da gravação resolve os dois caminhos.\n\n## O que encontrei\n\nO webhook confere a chave em src/webhook.rs:22 antes de gravar; a importação em lote grava primeiro e confere depois, em src/importacao.rs:40-58, então duas linhas com a mesma chave entram quando o arquivo repete um pedido."}]}}'
     out '{"type":"result","is_error":false,"total_cost_usd":0.38}'
     exit 0;;
@@ -154,6 +221,7 @@ case "$*" in *".settings.json"*)
   out '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
   case "$line" in
     *"leitor de cards"*) said="SIM card #42";;
+    *"resume para o painel"*acme/loja#91*) said="A importação confere a chave antes de gravar; o teste do lote com chave repetida passa, e o acme/loja#91 está aberto.";;
     *"resume para o painel"*Anotado*) said="Conferiu só as pastas visíveis da raiz (README.md, src/ e docs/), como pedido, sem mudar nada.";;
     *"resume para o painel"*) said="Contou 3 itens na raiz da loja (README.md, src/ e docs/), sem mudar nada.";;
     *) said="SIM";;
@@ -188,6 +256,11 @@ while read -r line; do
   case "$line" in *control_request*) out '{"type":"result","is_error":true,"total_cost_usd":'$(total)',"usage":{}}'; continue;; esac
   n=$((n+1))
   case "$line" in
+    *"/fundo"*rcb*)
+      step aprofundar
+      mcp aprofundar '{"pergunta":"Contexto: a remoção de 09/12 entrou pelo acme/loja#58. Pergunta: ela está na rcb?","titulo":"A remoção de 09/12 está na rcb?","repos":["acme/loja"]}'
+      say "Comecei a pesquisa; ela aparece aqui embaixo enquanto roda."
+      end 12;;
     *"/fundo"*)
       step aprofundar
       mcp aprofundar '{"pergunta":"Contexto: o lote de hoje gravou pedidos duplicados na tabela_pedidos. Pergunta: por que a importação em lote duplica pedido e o webhook não?","titulo":"Por que a importação em lote duplica pedido e o webhook não?","repos":["acme/loja"]}'
@@ -210,7 +283,7 @@ while read -r line; do
       step recall
       step ler_cards
       step propor_card
-      mcp propor_card '{"quadro":"acme-loja","texto":"Dedup na importação em lote\n\nConferir a chave antes de gravar na tabela_pedidos, com teste do lote de exemplo.","motivo":"os dois cards da dedup do webhook foram para acme-loja, e a correção é da mesma tabela; a alternativa era acme-dados, que recebe os de relatório"}'
+      mcp propor_card '{"quadro":"acme-loja","alternativa":"acme-dados","texto":"Dedup na importação em lote\n\nConferir a chave antes de gravar na tabela_pedidos, com teste do lote de exemplo.","motivo":"os dois cards da dedup do webhook foram para acme-loja, e a correção é da mesma tabela; a alternativa era acme-dados, que recebe os de relatório"}'
       say "Propus o card abaixo no quadro acme-loja; nada é criado sem a sua decisão."
       end 18;;
     *trabalho*)
@@ -230,6 +303,10 @@ while read -r line; do
           step comecar_trabalho
           mcp comecar_trabalho '{"repo":"acme/loja","nome":"conferir a raiz","briefing":"Confira as pastas da raiz da loja, sem mudar nada; se precisar de uma decisão, pergunte.","ordem":"começa um trabalho","motivo":"o operador pediu"}'
           say "Comecei a conferir a raiz da acme/loja; se ele precisar de você, a pergunta aparece no painel.";;
+        *importação*|*importacao*)
+          step comecar_trabalho
+          mcp comecar_trabalho '{"repo":"acme/loja","nome":"importação confere a chave","briefing":"Corrija a importação em lote para conferir a chave antes de gravar, com teste do lote com chave repetida, e abra o PR.","ordem":"começa um trabalho","motivo":"o operador pediu"}'
+          say "Comecei a corrigir a importação na acme/loja; o plano e o que ele muda aparecem aqui embaixo.";;
         *sugira*)
           step comecar_trabalho
           mcp comecar_trabalho '{"repo":"acme/loja","nome":"importação em lote","briefing":"Corrija a importação em lote para conferir a chave antes de gravar, com teste, e abra o PR.","ordem":"","motivo":"a importação em lote duplica pela mesma causa que o webhook duplicava"}'

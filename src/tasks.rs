@@ -128,6 +128,9 @@ pub struct Task {
     /// Os PRs do trabalho.
     #[serde(default)]
     pub prs: Vec<Pr>,
+    /// As opções que o trabalho que precisa de você listou, para responder com um clique.
+    #[serde(default)]
+    pub options: Vec<String>,
     /// Quanto custou, em dólares, quando se sabe.
     #[serde(default)]
     pub cost: Option<f64>,

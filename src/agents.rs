@@ -218,7 +218,7 @@ fn now_line(text: &str) -> Option<String> {
 /// O que o trabalho mudou na pasta dele: o `git diff --numstat` desde onde a branch saiu do remoto
 /// (ou, sem remoto, desde o último commit), com os arquivos novos ainda fora do git, os maiores
 /// primeiro e até o teto.
-pub fn changed(dir: &Path) -> Vec<tasks::Changed> {
+pub fn changed(dir: &Path) -> Option<Vec<tasks::Changed>> {
     let git = |args: &[&str]| {
         Command::new("git")
             .arg("-C")
@@ -235,9 +235,7 @@ pub fn changed(dir: &Path) -> Vec<tasks::Changed> {
         .iter()
         .find_map(|r| git(&["merge-base", "HEAD", r]))
         .unwrap_or_else(|| "HEAD".into());
-    let Some(diff) = git(&["diff", "--numstat", &base]) else {
-        return vec![];
-    };
+    let diff = git(&["diff", "--numstat", &base])?;
     let n = |x: &str| x.parse().unwrap_or(0);
     let mut files: Vec<tasks::Changed> = diff
         .lines()
@@ -267,7 +265,7 @@ pub fn changed(dir: &Path) -> Vec<tasks::Changed> {
     }
     files.sort_by_key(|f| std::cmp::Reverse(f.add + f.del));
     files.truncate(tasks::MAX_LIST);
-    files
+    Some(files)
 }
 
 /// Os PRs da branch do trabalho, pelo `gh`. Na branch principal (o trabalho ainda não saiu dela) ou
@@ -428,7 +426,9 @@ pub fn briefing(c: &Connection, args: &Value) -> Res<String> {
             \n## Quando precisar do operador\n\nO operador não vê esta sessão nem um terminal: ele \
             fala com você pelo leme. Se o trabalho depende de uma decisão que é dele, termine a sua \
             vez com a pergunta, curta, em português, numa mensagem só, sem a ferramenta de perguntas \
-            e sem esperar no meio de um passo. O leme mostra a pergunta a ele e traz a resposta como a \
+            e sem esperar no meio de um passo. Se há opções claras, liste-as depois da pergunta, uma \
+            por linha começando com «- », no máximo 4: o operador escolhe com um clique ou escreve \
+            outra coisa. O leme mostra a pergunta a ele e traz a resposta como a \
             próxima mensagem desta conversa; aí você continua de onde parou. Fora disso, não pergunte: \
             registre a premissa e siga.\n\nO que você escreve vai para o operador como está: fale do \
             trabalho (o que fez, o que entregou, o que falta), sem falar de sessão, worktree, \
@@ -658,6 +658,10 @@ pub fn follow(cfg: &Config, agents: &[Agent]) {
                     ASKS => (None, a.last.as_deref().map(question)),
                     _ => (a.last.as_deref().and_then(now_line), None),
                 };
+                t.options = match t.state.as_str() {
+                    ASKS => a.last.as_deref().map(options).unwrap_or_default(),
+                    _ => vec![],
+                };
             }),
             // Saiu da lista (removido da conta), depois do primeiro minuto.
             None if now - s.respondido.unwrap_or(s.task.started_at) > 60_000 => {
@@ -722,7 +726,9 @@ fn end(cfg: &Config, path: &Path, a: &Agent) -> Res<()> {
         tasks::finish(&mut s.task.plan, ready);
         // O que ele deixou: os arquivos e os PRs de agora.
         let dir = folder(cfg, &s);
-        s.task.files = changed(&dir);
+        if let Some(files) = changed(&dir) {
+            s.task.files = files;
+        }
         if let Some(prs) = prs_of(cfg, &s, &dir) {
             s.task.prs = prs;
         }
@@ -833,7 +839,12 @@ pub fn answer(cfg: &Config, path: &Path, text: &str) -> Res<()> {
 /// A pergunta de um trabalho que espera o operador, à vista no painel: o último parágrafo com «?»
 /// da mensagem (a pergunta vem no fim, depois do que ele já fez), ou o último parágrafo.
 fn question(text: &str) -> String {
-    let paras: Vec<&str> = text
+    let asked: String = text
+        .lines()
+        .filter(|l| !is_option(l))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let paras: Vec<&str> = asked
         .split("\n\n")
         .map(str::trim)
         .filter(|p| !p.is_empty())
@@ -846,6 +857,27 @@ fn question(text: &str) -> String {
         .copied()
         .unwrap_or_default();
     context::cut(q, 280)
+}
+
+fn is_option(line: &str) -> bool {
+    line.trim_start().starts_with("- ")
+}
+
+/// As opções que o trabalho listou depois da última pergunta (`- ` no começo da linha), até 4: a
+/// tela as mostra como botões, e o operador ainda pode escrever outra coisa.
+fn options(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let after = lines
+        .iter()
+        .rposition(|l| l.contains('?'))
+        .map_or(0, |i| i + 1);
+    lines[after..]
+        .iter()
+        .filter(|l| is_option(l))
+        .map(|l| context::cut(l.trim_start()[2..].trim().trim_end_matches('.'), 80))
+        .filter(|o| !o.is_empty())
+        .take(4)
+        .collect()
 }
 
 /// Os ids curtos (8 dígitos hexadecimais) que o CLI escreve ao começar ou retomar um trabalho.
@@ -915,7 +947,9 @@ pub fn refresh(cfg: &Config, last: &mut Last) -> Res<()> {
         let prs = prs.then(|| prs_of(cfg, &s, &dir)).flatten();
         let path = tasks::path(cfg, &s.task.id);
         update(&path, &s, |s| {
-            s.task.files = changed;
+            if let Some(files) = changed {
+                s.task.files = files;
+            }
             if let Some(prs) = prs {
                 s.task.prs = prs;
             }
@@ -960,6 +994,22 @@ mod tests {
             Some("o teste não roda · uso o do CI")
         );
         assert_eq!(now_line("Plano:\n- só o plano"), None);
+
+        // A pergunta com opções: a pergunta sem elas, e as opções para os botões.
+        let asked = "Rodei os testes.\n\nAtualizo a fixture do teste ou corrijo o cálculo do \
+                     prazo?\n- Atualizar a fixture\n- Corrigir o cálculo.";
+        assert_eq!(
+            question(asked),
+            "Atualizo a fixture do teste ou corrijo o cálculo do prazo?"
+        );
+        assert_eq!(
+            options(asked),
+            ["Atualizar a fixture", "Corrigir o cálculo"]
+        );
+        assert!(
+            options("Plano:\n- ler\n- mudar\n\nSigo assim?").is_empty(),
+            "a lista de antes da pergunta é o plano, não opções"
+        );
     }
 
     /// O plano se lê do transcript em pedaços: cada passada lê só o que cresceu, até a última
@@ -1040,10 +1090,11 @@ mod tests {
         std::fs::write(dir.join("src/a.rs"), "1\n2\n3\n").unwrap();
         git(&["add", "."]);
         git(&["commit", "-qm", "base"]);
-        assert!(changed(&dir).is_empty());
+        assert_eq!(changed(&dir), Some(vec![]));
         std::fs::write(dir.join("src/a.rs"), "1\nnovo\n3\n4\n").unwrap();
         std::fs::write(dir.join("src/b.rs"), "x\n").unwrap();
         let files: Vec<(String, u32, u32)> = changed(&dir)
+            .unwrap()
             .into_iter()
             .map(|f| (f.file, f.add, f.del))
             .collect();
@@ -1051,7 +1102,11 @@ mod tests {
             files,
             [("src/a.rs".into(), 2, 1), ("src/b.rs".into(), 1, 0)]
         );
-        assert!(changed(&cfg.data_dir.join("nada")).is_empty());
+        assert_eq!(
+            changed(&cfg.data_dir.join("nada")),
+            None,
+            "fora de um repositório, fica o que se sabia"
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

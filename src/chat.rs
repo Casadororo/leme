@@ -1441,65 +1441,76 @@ impl Chat<'_> {
 
     /// Os eventos gravados depois de `seen`, um `Out::Event` cada.
     fn new_events(&self, seen: &mut i64) -> Res<()> {
-        let tz = self.cfg.tz_hours;
-        let today = time::day_start(time::now_ms(), tz);
-        type Row = (i64, i64, Option<String>, String, String, String);
-        let rows: Vec<Row> = self
-            .c
-            .prepare_cached(
-                "SELECT id, at, ws, kind, coalesce(ref, ''), coalesce(payload, '') FROM event
-                 WHERE id > ?1 ORDER BY id",
-            )?
-            .query_map([*seen], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
-            })?
-            .collect::<Result<_, _>>()?;
-        for (id, at, ws, kind, reference, payload) in rows {
-            *seen = id;
-            let when = time::minute(at, tz);
-            let when = if at >= today { &when[11..] } else { &when };
-            // O evento que traz a própria linha (`linha` no payload) a mostra no lugar do tipo e da
-            // referência.
-            let p = serde_json::from_str::<Value>(&payload).unwrap_or_default();
-            let what = p["linha"]
-                .as_str()
-                .map(String::from)
-                .unwrap_or_else(|| format!("{kind} {reference}"));
-            let line = match &ws {
-                Some(w) => format!("{when} · {w} · {what}"),
-                None => format!("{when} · {what}"),
-            };
-            // O fim leva ao resultado; a pergunta, à conversa onde se responde.
-            let open = match kind.as_str() {
-                "tarefa" => Some(format!("/abrir {reference}")),
-                "pergunta" => p["tarefa"].as_str().map(|t| format!("/abrir {t}")),
-                _ => None,
-            };
-            let task = match kind.as_str() {
-                "tarefa" | "trabalho" | "pesquisa" => Some(reference.clone()),
-                "pergunta" => p["tarefa"].as_str().map(String::from),
-                _ => None,
-            };
-            self.out(Out::Event {
-                id,
-                at,
-                ws,
-                kind,
-                reference,
-                line,
-                open,
-                task,
-            });
+        for o in events_after(self.cfg, &self.c, *seen)? {
+            if let Out::Event { id, .. } = &o {
+                *seen = *id;
+            }
+            self.out(o);
         }
         Ok(())
     }
+}
+
+/// Os eventos depois de `seen`, como a conversa os mostra: a hora, a frente e a linha, o «abrir» e a
+/// tarefa de que falam. O demo os usa para montar uma conversa de antes.
+pub fn events_after(cfg: &Config, c: &Connection, seen: i64) -> Res<Vec<Out>> {
+    let tz = cfg.tz_hours;
+    let today = time::day_start(time::now_ms(), tz);
+    type Row = (i64, i64, Option<String>, String, String, String);
+    let rows: Vec<Row> = c
+        .prepare_cached(
+            "SELECT id, at, ws, kind, coalesce(ref, ''), coalesce(payload, '') FROM event
+             WHERE id > ?1 ORDER BY id",
+        )?
+        .query_map([seen], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut out = Vec::with_capacity(rows.len());
+    for (id, at, ws, kind, reference, payload) in rows {
+        let when = time::minute(at, tz);
+        let when = if at >= today { &when[11..] } else { &when };
+        // O evento que traz a própria linha (`linha` no payload) a mostra no lugar do tipo e da
+        // referência.
+        let p = serde_json::from_str::<Value>(&payload).unwrap_or_default();
+        let what = p["linha"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| format!("{kind} {reference}"));
+        let line = match &ws {
+            Some(w) => format!("{when} · {w} · {what}"),
+            None => format!("{when} · {what}"),
+        };
+        // O fim leva ao resultado; a pergunta, à conversa onde se responde.
+        let open = match kind.as_str() {
+            "tarefa" => Some(format!("/abrir {reference}")),
+            "pergunta" => p["tarefa"].as_str().map(|t| format!("/abrir {t}")),
+            _ => None,
+        };
+        let task = match kind.as_str() {
+            "tarefa" | "trabalho" | "pesquisa" => Some(reference.clone()),
+            "pergunta" => p["tarefa"].as_str().map(String::from),
+            _ => None,
+        };
+        out.push(Out::Event {
+            id,
+            at,
+            ws,
+            kind,
+            reference,
+            line,
+            open,
+            task,
+        });
+    }
+    Ok(out)
 }
 
 /// O caminho até a tela, que grava em `tela.jsonl` o que ela mostra: só acréscimo, 0600, uma linha

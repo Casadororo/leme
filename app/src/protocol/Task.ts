@@ -74,6 +74,10 @@ files: Array<Changed>,
  */
 prs: Array<Pr>, 
 /**
+ * As opções que o trabalho que precisa de você listou, para responder com um clique.
+ */
+options: Array<string>, 
+/**
  * Quanto custou, em dólares, quando se sabe.
  */
 cost: number | null, };
