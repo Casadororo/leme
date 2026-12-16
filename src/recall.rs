@@ -42,7 +42,8 @@ fn unaccent(c: char) -> char {
     }
 }
 
-pub fn fts_query(text: &str) -> Option<String> {
+/// As palavras que contam na pergunta, em minúsculas, sem repetir.
+fn terms(text: &str) -> Vec<String> {
     let mut terms: Vec<String> = Vec::new();
     for w in text.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
         let w = w.to_lowercase();
@@ -52,6 +53,11 @@ pub fn fts_query(text: &str) -> Option<String> {
             terms.push(w);
         }
     }
+    terms
+}
+
+pub fn fts_query(text: &str) -> Option<String> {
+    let terms = terms(text);
     (!terms.is_empty()).then(|| {
         terms
             .iter()
@@ -169,6 +175,93 @@ pub fn recall(
         add_seals(cfg, &mut hits);
     }
     Ok(hits)
+}
+
+/// Um fato que o operador mandou guardar (`guardar_na_memoria`) e a frente onde ele o disse.
+pub type Kept = (db::Fact, Option<String>);
+
+/// Os fatos válidos que o operador mandou guardar e que casam com a pergunta, os que casam com mais
+/// palavras primeiro, até `limit`. O `recall` os traz antes das rodadas: valem como fato conferido
+/// por ele. Uma palavra casa inteira ou pelo começo («consultas» e «consulta»), sem acento; com duas
+/// palavras ou mais na pergunta, o fato precisa de duas.
+/// ponytail: varre os fatos do operador a cada recall; um índice FTS se um dia forem milhares.
+pub fn kept(c: &Connection, text: &str, limit: usize) -> Res<Vec<Kept>> {
+    let bare = |s: &str| -> String { s.to_lowercase().chars().map(unaccent).collect() };
+    let want: Vec<String> = terms(text).iter().map(|t| bare(t)).collect();
+    if want.is_empty() {
+        return Ok(Vec::new());
+    }
+    let need = want.len().min(2);
+    let mut st = c.prepare_cached(
+        "SELECT id, kind, text, valid_from, recorded_at, origin, source_ref, source_hash, ws FROM fact
+         WHERE origin = 'operador' AND invalidated_by IS NULL AND (valid_to IS NULL OR valid_to > ?1)",
+    )?;
+    let mut found: Vec<(usize, Kept)> = Vec::new();
+    for row in st.query_map([time::now_ms()], |r| {
+        Ok((
+            db::Fact {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                text: r.get(2)?,
+                valid_from: r.get(3)?,
+                recorded_at: r.get(4)?,
+                origin: r.get(5)?,
+                source_ref: r.get(6)?,
+                source_hash: r.get(7)?,
+            },
+            r.get::<_, Option<String>>(8)?,
+        ))
+    })? {
+        let (f, ws) = row?;
+        let words: Vec<String> = bare(&f.text)
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|w| !w.is_empty())
+            .map(String::from)
+            .collect();
+        let hit = |t: &String| {
+            words.iter().any(|w| {
+                let (short, long) = if w.len() < t.len() { (w, t) } else { (t, w) };
+                w == t || (short.chars().count() >= 4 && long.starts_with(short.as_str()))
+            })
+        };
+        let n = want.iter().filter(|t| hit(t)).count();
+        if n >= need {
+            found.push((n, (f, ws)));
+        }
+    }
+    found.sort_by(|(a, (fa, _)), (b, (fb, _))| b.cmp(a).then(fb.valid_from.cmp(&fa.valid_from)));
+    Ok(found.into_iter().take(limit).map(|(_, k)| k).collect())
+}
+
+/// De onde veio um fato guardado, como o `recall` e o contexto o mostram: «operador · fonte: …», ou
+/// «operador, a partir de …» quando o turno que o guardou tinha texto de terceiros.
+pub fn kept_origin(f: &db::Fact) -> String {
+    match f.source_ref.as_deref() {
+        Some(s) if s.starts_with("a partir de ") => format!("operador, {s}"),
+        Some(s) => format!("operador · fonte: {s}"),
+        None => "operador".into(),
+    }
+}
+
+/// Os fatos guardados pelo operador, para o cérebro, antes das rodadas do `recall`.
+pub fn kept_text(cfg: &Config, kept: &[Kept]) -> String {
+    if kept.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("guardado pelo operador (vale como fato conferido por ele):\n");
+    for (f, ws) in kept {
+        out.push_str(&format!(
+            "- {} · {}{} · {}\n  {}\n",
+            time::date(f.valid_from, cfg.tz_hours),
+            f.kind,
+            ws.as_deref()
+                .map(|w| format!(" · frente {w}"))
+                .unwrap_or_default(),
+            kept_origin(f),
+            f.text.split_whitespace().collect::<Vec<_>>().join(" ")
+        ));
+    }
+    out
 }
 
 /// A entidade e as rodadas que a citam, ou as candidatas quando a chave é ambígua.

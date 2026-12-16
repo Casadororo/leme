@@ -508,6 +508,12 @@ const Entry = memo(function Entry({
       return null
     case 'note':
       return <p className={`note ${it.level}`}>{it.text}</p>
+    case 'kept':
+      return (
+        <p className="note kept" data-testid="guardado">
+          guardei na memória: {it.text}
+        </p>
+      )
   }
 })
 

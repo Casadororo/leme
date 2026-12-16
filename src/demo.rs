@@ -128,8 +128,8 @@ if [ "$1 $2" = "mcp list" ]; then
 fi
 case "$*" in *--bg*)
   # `claude --bg --name <nome> ... <prompt>`: o trabalho começa e passa a aparecer no `agents`. O
-  # «contar» termina em 3 s; o «conferir» para numa pergunta em 1,5 s. `--bg --resume <conversa>
-  # <resposta>`: a mesma sessão acorda com a resposta, com o mesmo id, e termina em 3 s.
+  # «contar» termina em 3 s; o «conferir» para numa pergunta em 1,5 s. `--bg --name <nome> --resume
+  # <conversa> <resposta>`: a mesma sessão acorda com a resposta, com o mesmo id, e termina em 3 s.
   mkdir -p "$jobs"
   prev=""; resume=""; for a in "$@"; do
     [ "$prev" = "--name" ] && name="$a"; [ "$prev" = "--resume" ] && resume="$a"; prev="$a"
@@ -324,6 +324,13 @@ while read -r line; do
       k=$(printf '%s' "$line" | grep -o '"type":"image"' | wc -l)
       say "Recebi $k imagem(ns) junto com a mensagem e olhei antes de responder."
       end 15;;
+    *"guarda na memória"*)
+      # O operador manda guardar o que o leme leu: o fato vai pela ferramenta, com as palavras dele.
+      step recall
+      step guardar_na_memoria
+      mcp guardar_na_memoria '{"texto":"A consulta de pedidos da loja lê a tabela_pedidos sem UNION e sem HAVING, com um nome de aba por consulta.","fonte":"'"$loja"'/CLAUDE.local.md","ordem":"guarda na memória o essencial"}'
+      say "Li as regras da loja: a consulta de pedidos não usa UNION nem HAVING, e cada consulta leva o nome da aba."
+      end 14;;
     *'"content":"pode'*)
       # O «pode» à oferta do turno anterior: o trabalho começa como pedido do operador.
       step comecar_trabalho

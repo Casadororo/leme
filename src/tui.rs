@@ -295,6 +295,9 @@ impl App {
                 v.extend(error.map(|e| (Kind::Warn, format!("erro: {e}"))));
                 v
             }
+            Out::Remembered { text, .. } => {
+                vec![(Kind::Dim, format!("guardei na memória: {text}"))]
+            }
             Out::Proposal { lines, .. } => lines.into_iter().map(|l| (Kind::Card, l)).collect(),
             Out::Decided { status, line, .. } => {
                 let kind = match status.as_str() {

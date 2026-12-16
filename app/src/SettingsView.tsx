@@ -14,7 +14,7 @@ import type { Tone } from './protocol/Tone'
 import { play, type Kind } from './sound'
 import './settings.css'
 
-const SECTIONS = ['Aparência', 'Conversa', 'Editor', 'Sons', 'Notificações', 'Agenda', 'Atalho', 'Sobre'] as const
+const SECTIONS = ['Aparência', 'Conversa', 'Leitura', 'Editor', 'Sons', 'Notificações', 'Agenda', 'Atalho', 'Sobre'] as const
 type Section = (typeof SECTIONS)[number]
 
 const THEMES: [Theme, string][] = [
@@ -98,6 +98,7 @@ export default function SettingsView({ s, app, change, close }: Props) {
             <Choose label="Modo de leitura" value={s.reading} list={READING.map(([r, n]) => [r, n])} pick={(reading) => change({ ...s, reading })} />
           </Row>
         )}
+        {at === 'Leitura' && <Folders s={s} change={change} />}
         {at === 'Editor' && <Editor s={s} app={app} change={change} />}
         {at === 'Sons' && <Sounds s={s} change={change} />}
         {at === 'Notificações' && <Notifying s={s} change={change} />}
@@ -194,6 +195,44 @@ function Editor({ s, app, change }: { s: Settings; app: AppInfo | null; change: 
         </Row>
       )}
     </>
+  )
+}
+
+/** As pastas que o leme lê além das dos repositórios: as que existem, uma ficha cada, e o campo que
+ * acrescenta outra (o caminho como se escreve no terminal, `~/notas`). Quem confere e limpa é o núcleo. */
+function Folders({ s, change }: { s: Settings; change: (s: Settings) => void }) {
+  const [typed, setTyped] = useState('')
+  const add = () => {
+    const f = typed.trim()
+    if (f) change({ ...s, folders: [...s.folders, f] })
+    setTyped('')
+  }
+  return (
+    <Row
+      name="Pastas que o leme lê"
+      says="Além das pastas dos repositórios, o leme lê estas para responder: o índice de cada uma vai com a conversa, e ele procura nelas antes de dizer que não sabe. Os arquivos de segredo (.env, chaves, credenciais) continuam fora, e a sua pasta pessoal inteira não entra."
+    >
+      <div className="langs folders">
+        <ul data-testid="pastas">
+          {s.folders.map((f) => (
+            <li key={f}>
+              <span>{f}</span>
+              <button className="ghost" aria-label={`Tirar ${f}`} onClick={() => change({ ...s, folders: s.folders.filter((x) => x !== f) })}>
+                <Icon n="x" size={12} />
+              </button>
+            </li>
+          ))}
+        </ul>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            add()
+          }}
+        >
+          <input type="text" aria-label="Acrescentar pasta" placeholder="~/notas" value={typed} onChange={(e) => setTyped(e.target.value)} />
+        </form>
+      </div>
+    </Row>
   )
 }
 
