@@ -1,4 +1,14 @@
-// Só o que a interface precisa: onde está o núcleo (a porta e o token). Nada de Node na página.
+// A ponte da tela com o processo principal, que é quem fala com o núcleo: só mandar e receber as
+// mensagens do protocolo. Nada de Node, nem nada que abra o núcleo por fora, na página.
 const { contextBridge, ipcRenderer } = require('electron')
 
-contextBridge.exposeInMainWorld('leme', { core: () => ipcRenderer.invoke('leme:core') })
+contextBridge.exposeInMainWorld('leme', {
+  send: (i) => ipcRenderer.send('leme:in', i),
+  // Recebe cada mensagem e pede a conversa desde o começo; devolve como parar de receber.
+  listen: (fn) => {
+    const on = (_e, m) => fn(m)
+    ipcRenderer.on('leme:out', on)
+    ipcRenderer.send('leme:hello')
+    return () => ipcRenderer.removeListener('leme:out', on)
+  },
+})

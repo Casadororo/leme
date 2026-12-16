@@ -10,17 +10,25 @@ de quem usa, não roda o app de verdade sem tela e nenhuma ferramenta do Chrome 
 ```
 app/                      Electron + interface (um pacote npm)
   main.cjs                processo principal: janela, sobe o núcleo, atualização
-  preload.cjs             expõe à interface só a porta e o token do núcleo
+  preload.cjs             expõe à interface só mandar e receber as mensagens do protocolo
   src/                    a interface (React + TS), servida pelo Vite
   src/protocol/           tipos gerados a partir do Rust (ts-rs): não edite à mão
   e2e/                    testes do app de verdade (Playwright pelo CDP)
 src/                      o núcleo (Rust), o mesmo binário `leme` da linha de comando
 ```
 
-- **O núcleo faz tudo; o app só mostra.** O processo principal sobe `leme serve --port 0 --token
-  <aleatório>`, lê a porta que o núcleo imprime e a entrega à interface pelo preload. A interface fala
-  com o núcleo por WebSocket em `127.0.0.1`, com o token. Nada de lógica de produto no `main.cjs` nem
-  na interface: o que a TUI (`leme chat`) e o MCP fazem, o app pede ao núcleo.
+- **O núcleo faz tudo; o app só mostra.** O processo principal sobe `leme serve` e fala com ele
+  pelos tubos, uma mensagem JSON por linha: o stdin leva cada `In`, o stdout traz cada `Out`. Ele é
+  o único ponto de contato com o núcleo e repassa as mensagens à interface pelo IPC do Electron; o
+  preload expõe só mandar e receber. Ao ligar ou recarregar, a interface pede a conversa de novo ao
+  processo principal, que guarda o que o núcleo mandou desde o último `/clear` e o painel. Nada de
+  lógica de produto no `main.cjs` nem na interface: o que a TUI (`leme chat`) e o MCP fazem, o app
+  pede ao núcleo.
+- **Nunca uma porta.** O núcleo não abre socket de rede (o teste `the_core_opens_no_port` confere) e
+  não recebe segredo pela linha de comando, que qualquer processo lê em `/proc/<pid>/cmdline`. O
+  stdout do núcleo é só do protocolo: aviso e erro vão para o stderr, e os testes de `tests/serve.rs`
+  falham com qualquer linha que não seja uma mensagem. Se um dia vários clientes precisarem do mesmo
+  núcleo, o caminho é um socket Unix numa pasta 0700 (`$XDG_RUNTIME_DIR`).
 - **Os tipos do protocolo nascem no Rust** (`#[derive(TS)]`, ts-rs) e são gerados em
   `app/src/protocol/` pelo `cargo test`. Mudou um tipo de um lado, quebra o build do outro. O CI
   confere que os arquivos gerados estão em dia (`git diff --exit-code app/src/protocol`).
@@ -44,13 +52,14 @@ Toda sessão roda o app sem tela. Uma janela aberta no display atrapalha quem es
 |:-|:-|:-|
 | `npm --prefix app run dev` | compila o núcleo, sobe o Vite e o Electron headless com o CDP na 9222 | ~0,5 s depois do build |
 | salvar um `.tsx` | o Vite troca o módulo na hora (HMR) | 24–36 ms |
-| mudar o núcleo e `cargo build` | o `main.cjs` vê o binário novo, reinicia só o núcleo, a interface reconecta | ~0,7 s |
+| mudar o núcleo e `cargo build` | o `main.cjs` vê o binário novo, reinicia só o núcleo, a interface recebe a conversa de novo | ~0,7 s |
 | `npm --prefix app run test:e2e` | Playwright no app de verdade, headless, com `leme serve --demo` | – |
 | `npm --prefix app run pictures` | os prints de cada tela, em PNG, na pasta de `LEME_PICTURES` | – |
 | `npm --prefix app run dist` | núcleo em release, `.deb` e AppImage em `app/release/` | ~1 min |
 
-- **Interface só com o Vite**, sem recompilar Rust. Para mexer só na tela, a interface também roda no
-  Chrome headless contra o núcleo (`leme serve`) ou o demo.
+- **Interface só com o Vite**, sem recompilar Rust: o `npm run dev` troca a tela na hora (HMR). A
+  interface fala com o núcleo só pela ponte do preload, então ela roda dentro do Electron; aberta
+  num navegador comum, fica em «ligando».
 - **Mudança no `main.cjs`** reinicia o Electron (~0,5 s). Mantenha o `main.cjs` pequeno.
 
 ## O que o `main.cjs` precisa ter (descoberto no protótipo)

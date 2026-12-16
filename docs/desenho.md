@@ -34,7 +34,7 @@ dono da conversa, da memória e das ações; o Claude Code pensa e executa.
 você ─ app desktop (Electron + React/TS; no terminal, a TUI do leme chat)
           │  trilho de texto: o chat, com a rota de cada mensagem
           │  trilho de trabalho: propostas, tarefas, eventos
-          ▼  WebSocket em 127.0.0.1, com token (leme serve)
+          ▼  stdin e stdout do núcleo, um JSON por linha (leme serve)
    núcleo leme (Rust)
      roteador (0 token) ─ pool de cérebros (1 claude -p quente por frente)
      livro-razão (SQLite + log JSONL só de acréscimo)
@@ -48,9 +48,13 @@ você ─ app desktop (Electron + React/TS; no terminal, a TUI do leme chat)
 
 A primeira interface foi uma REPL numa aba custom do deck (uma linha `leme: leme` em
 `~/.config/deck/tabs`). A partir da fase 3 a interface é um app desktop: Electron com a interface em
-React + TypeScript + Vite, que sobe o núcleo como processo filho (`leme serve`) e fala com ele por
-WebSocket local. O núcleo continua o mesmo binário da linha de comando, do MCP e da TUI do terminal
-(`leme chat`, em ratatui, que substituiu a REPL). Como
+React + TypeScript + Vite, que sobe o núcleo como processo filho (`leme serve`) e fala com ele pelos
+tubos do processo: o stdin leva o que a tela manda, o stdout traz o que o núcleo responde. Só o
+processo principal do app tem os tubos, e a tela fala com ele pelo IPC do Electron; não há porta
+nem token, então nenhum outro processo da máquina e nenhuma página do navegador conversa com o
+núcleo ou aprova uma ação no lugar do app (antes, um WebSocket em `127.0.0.1` com o token na linha de
+comando, legível em `/proc`). O núcleo continua o mesmo binário da linha de comando, do MCP e da TUI
+do terminal (`leme chat`, em ratatui, que substituiu a REPL). Como
 desenvolver o app está em `.claude/rules/app.md`. O trilho de trabalho acompanha os trabalhos que o
 leme começou pelo `claude agents --json --all`, que é do próprio CLI e documentado, sem mudança no
 deck; na tela, o operador vê só o leme (**Interface**, abaixo).

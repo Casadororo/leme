@@ -11,6 +11,19 @@ núcleo, com teste.
 - **Uma conta só:** o `CLAUDE_CONFIG_DIR` do `config.toml` vale para cérebros, trabalhadores e
   agentes. Nada de rodízio de contas.
 
+## O app fala com o núcleo só pelos tubos
+
+- O app sobe o núcleo (`leme serve`) e conversa com ele pelo stdin e pelo stdout, uma mensagem JSON
+  por linha. Não há porta nem token: só o processo que subiu o núcleo tem os tubos, então nenhum
+  outro processo da máquina e nenhuma página do navegador manda mensagem ao núcleo ou aprova uma ação
+  no lugar do operador.
+- Segredo nunca vai na linha de comando de um processo: `/proc/<pid>/cmdline` é legível por qualquer
+  usuário da máquina.
+- A interface não recebe nada que abra o núcleo por fora: o preload expõe só mandar e receber as
+  mensagens, e o processo principal aceita mensagem só da janela do leme.
+- Teste: o núcleo não tem socket de rede aberto, e nada que não seja protocolo sai no stdout dele
+  (`tests/serve.rs`).
+
 ## O cérebro não age
 
 - O cérebro roda com `--restricted --tools Read,Grep,Glob,Bash --strict-mcp-config --mcp-config
