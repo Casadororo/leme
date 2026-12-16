@@ -55,9 +55,9 @@ if [ "$1" = agents ]; then
   ago() { echo $((now - $1 * 60000)); }
   s() { printf '{"id":"%s","sessionId":"%s-0000-4000-8000-00000000000%s","kind":"%s","cwd":"%s","name":"%s","startedAt":%s%s},' "$1" "$1" "$2" "$3" "$4" "$5" "$(ago "$6")" "$7"; }
   out=""
-  for f in "$jobs"/*.nome; do
-    [ -e "$f" ] || continue
-    id=$(basename "$f" .nome)
+  # O script roda com `set -f`: a lista dos trabalhos vem do `ls`, não de um glob.
+  for id in $(ls "$jobs" 2>/dev/null | sed -n 's/\.nome$//p'); do
+    f="$jobs/$id.nome"
     st='"state":"working","pid":4200,"status":"busy"'
     if [ -e "$jobs/$id.parado" ]; then st='"state":"stopped"'
     elif [ -e "$jobs/$id.pergunta" ] && [ "$now" -ge "$(cat "$jobs/$id.pergunta")" ]; then st='"state":"blocked","pid":4200,"status":"idle"'
@@ -148,6 +148,7 @@ case "$*" in *".settings.json"*)
   out '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
   case "$line" in
     *"leitor de cards"*) said="SIM card #42";;
+    *"resume para o painel"*Anotado*) said="Conferiu só as pastas visíveis da raiz (README.md, src/ e docs/), como pedido, sem mudar nada.";;
     *"resume para o painel"*) said="Contou 3 itens na raiz da loja (README.md, src/ e docs/), sem mudar nada.";;
     *) said="SIM";;
   esac

@@ -50,7 +50,7 @@ export default function App() {
       <header className="top">
         <strong>leme</strong>
         <span className="front" data-testid="front">
-          {chat.front}
+          {chat.task ? chat.task.title : chat.front}
         </span>
         {chat.links.map((l) => (
           <button key={l.ws} className="chip" title={l.why} data-testid={`chip-${l.ws}`} onClick={() => send(`/frente ${l.ws}`)}>
@@ -80,7 +80,7 @@ export default function App() {
         </div>
       </div>
       <Composer busy={chat.busy} send={send} stop={stop} />
-      <Work tasks={chat.tasks} open={send} />
+      <Work tasks={chat.tasks} send={send} />
     </div>
   )
 }
@@ -120,10 +120,15 @@ function TaskCard({ task, back }: { task: Opened; back: () => void }) {
       </button>
       <h2>{task.title}</h2>
       <p className="where">
-        {task.kind} · {task.state} · {task.id}
+        {task.kind} · {task.state}
       </p>
       {task.question && task.question !== task.title && <p className="question">{task.question}</p>}
       <Markdown text={task.text} className="result" testId="resultado" />
+      {task.state === 'precisa de você' && (
+        <p className="asks" data-testid="responda">
+          Responda aqui embaixo: o leme leva a sua resposta e o trabalho continua.
+        </p>
+      )}
     </section>
   )
 }
