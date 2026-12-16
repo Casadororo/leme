@@ -610,6 +610,13 @@ case "$*" in *".settings.json"*)
     echo '{"type":"result","is_error":false,"total_cost_usd":0.05,"result":"Resposta inteira, com a mensagem."}'
     exit 0;;
   esac
+  case "$line" in *"numa ordem que o operador agendou"*)
+    # A pesquisa de uma ordem agendada: a primeira linha diz se há novidade (SUBIU, sim).
+    case "$line" in *SUBIU*) nov=sim; txt='A versão no ar é a 1.5.0: subiu.';; *) nov=não; txt='Ainda é a 1.4.2.';; esac
+    printf '%s\n' '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"Novidade: '"$nov"'\n\n## Resposta direta\n\n'"$txt"'"}]}}'
+    echo '{"type":"result","is_error":false,"total_cost_usd":0.04}'
+    exit 0;;
+  esac
   case "$line" in *RESPOSTA*)
     # A resposta da pesquisa no formato da persona; com WEB, ela leu a web.
     case "$line" in *WEB*) echo '{"type":"assistant","message":{"id":"w0","content":[{"type":"tool_use","name":"WebFetch"}]}}';; esac

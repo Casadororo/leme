@@ -374,9 +374,9 @@ pub fn ask(
 }
 
 /// O `ask` com o plano e as fontes de quem pesquisou, para a tarefa.
-type Asked = (String, Value, Vec<tasks::Step>, Vec<tasks::Source>);
+pub type Asked = (String, Value, Vec<tasks::Step>, Vec<tasks::Source>);
 
-fn ask_full(
+pub fn ask_full(
     cfg: &Config,
     question: &str,
     repos: &[&str],

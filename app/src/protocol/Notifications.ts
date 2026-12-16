@@ -18,6 +18,10 @@ card: boolean,
  */
 task: boolean, 
 /**
+ * A agenda chama: a hora de um lembrete, ou uma ordem agendada que achou novidade.
+ */
+agenda: boolean, 
+/**
  * Só com a janela fora de foco; com ela em foco, fica o som.
  */
 unfocused_only: boolean, };

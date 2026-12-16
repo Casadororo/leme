@@ -86,4 +86,8 @@ cost: number | null,
  * O que o operador disse à pesquisa ou ao trabalho enquanto ele rodava (`tell`), na ordem. Vem
  * do arquivo ao lado da tarefa (`told_path`), só na tela.
  */
-told: Array<Told>, };
+told: Array<Told>, 
+/**
+ * A ordem agendada que achou esta novidade (`agenda.rs`): o app a notifica como a agenda.
+ */
+agenda?: string | null, };

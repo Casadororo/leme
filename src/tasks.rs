@@ -138,6 +138,9 @@ pub struct Task {
     /// do arquivo ao lado da tarefa (`told_path`), só na tela.
     #[serde(default)]
     pub told: Vec<Told>,
+    /// A ordem agendada que achou esta novidade (`agenda.rs`): o app a notifica como a agenda.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agenda: Option<String>,
 }
 
 /// Uma mensagem do operador a uma tarefa que roda: fica na fila até a próxima pausa dele, quando o
@@ -782,6 +785,7 @@ pub fn record_end(cfg: &Config, c: &Connection, s: &Saved) -> Res<bool> {
     // A ação que deu certo diz o que foi conferido («card criado e conferido: …»).
     let line = match (&t.summary, t.state.as_str()) {
         (Some(s), "pronto") if ACTIONS.contains(&t.kind.as_str()) => s.clone(),
+        (_, "pronto") if t.agenda.is_some() => format!("a ordem «{}» achou novidade", t.title),
         _ => format!("{} {verb}: {}", t.kind, t.title),
     };
     let at = t.ended_at.unwrap_or_else(time::now_ms);
@@ -820,7 +824,7 @@ pub fn record_question(cfg: &Config, c: &Connection, s: &Saved) -> Res<bool> {
 /// Grava o evento se ainda não há um do mesmo tipo e referência, ainda que dois núcleos (o app e a
 /// TUI) o vejam ao mesmo tempo: a conferência e a gravação vão numa transação que pega a escrita no
 /// começo.
-fn once(
+pub(crate) fn once(
     cfg: &Config,
     c: &Connection,
     kind: &str,
