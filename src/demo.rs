@@ -185,6 +185,18 @@ case "$*" in *".settings.json"*)
   rule=$(grep -o "portao '[^']*'" "$settings" | cut -d"'" -f2)
   echo 1 > "${rule%.json}.usado"
   case "$*" in *--add-dir*)
+    case "$line" in *"numa ordem que o operador agendou"*)
+      # A pesquisa de uma ordem agendada: rápida, e a primeira linha diz se há novidade. O merge do
+      # acme/loja#91 é novidade; a versão no ar ainda não subiu.
+      case "$line" in
+        *91*) said='Novidade: sim\n\n## Resposta direta\n\nO acme/loja#91 foi mergeado às 14:02, e o CI da main ficou verde depois dele.';;
+        *) said='Novidade: não\n\n## Resposta direta\n\nAinda é a 1.4.2 no ar; a 1.5.0 está terminando o CI da main.';;
+      esac
+      sleep 1
+      out '{"type":"assistant","message":{"id":"wa","content":[{"type":"text","text":"'"$said"'"}]}}'
+      out '{"type":"result","is_error":false,"total_cost_usd":0.03}'
+      exit 0;;
+    esac
     # A pesquisa (o único trabalhador que lê pastas): alguns segundos, com a narração no andamento. O `/parar`
     # chega como o interrupt documentado: ela devolve o fim e para.
     ( read -r ctl; case "$ctl" in *interrupt*)
@@ -285,6 +297,40 @@ while read -r line; do
       mcp comecar_trabalho '{"repo":"acme/loja","nome":"importação em lote","briefing":"Corrija a importação em lote para conferir a chave antes de gravar, com teste, e abra o PR.","ordem":"pode","motivo":"o operador aceitou a oferta"}'
       say "Comecei a corrigir a importação em lote na acme/loja; ele aparece no painel."
       end 20;;
+    *"o que está agendado"*)
+      step agenda
+      n=$(said agenda '{}' | grep -o '[0-9]* orde[mn]s\? agendadas\?' | head -1)
+      say "Tem ${n:-nada agendado}: estão no painel, embaixo, com a próxima vez de cada uma."
+      end 8;;
+    *"cancela a do deploy"*)
+      step agenda
+      id=$(said agenda '{}' | grep -o 'deploy de hoje[^\\]*agenda:[a-z0-9]*' | grep -o 'agenda:[a-z0-9]*' | head -1)
+      step cancelar_agendada
+      mcp cancelar_agendada '{"id":"'"$id"'","ordem":"cancela a do deploy"}'
+      say "Cancelei a conferência do deploy de hoje."
+      end 8;;
+    *"me lembra"*)
+      # A agenda: o lembrete daqui a uma hora (o demo roda no fuso 0).
+      h=$(date -u -d '+1 hour' +%H:%M)
+      step agendar
+      mcp agendar '{"tipo":"lembrete","nome":"conferir a versão no ar","texto":"conferir a versão no ar","hora":"'"$h"'","ordem":"me lembra de conferir a versão no ar"}'
+      say "Combinado: às $h eu te lembro de conferir a versão no ar."
+      end 9;;
+    *"toda segunda"*)
+      step agendar
+      mcp agendar '{"tipo":"pesquisa","nome":"PRs parados","texto":"Os PRs do operador na acme/loja abertos há mais de 3 dias, com o CI e o review de cada um. É novidade haver algum.","dias":["seg"],"hora":"09:00","repos":["acme/loja"],"ordem":"toda segunda às 9h, os meus PRs abertos há mais de 3 dias"}'
+      say "Agendei: toda segunda às 9h eu confiro os seus PRs abertos há mais de 3 dias, e só aviso se houver algum."
+      end 9;;
+    *"de 15 em 15"*)
+      step agendar
+      mcp agendar '{"tipo":"pesquisa","nome":"deploy de hoje","texto":"A versão no ar da loja subiu da 1.4.2 para a 1.5.0? É novidade a 1.5.0 no ar.","cada_min":15,"ate_achar":true,"repos":["acme/loja"],"ordem":"de 15 em 15 minutos, confere a versão no ar e me chama quando subir"}'
+      say "Agendei: de 15 em 15 minutos eu confiro a versão no ar e te chamo quando a 1.5.0 subir. Acaba sozinho quando subir, ou no fim do dia."
+      end 9;;
+    *"foi mergeado"*)
+      step agendar
+      mcp agendar '{"tipo":"pesquisa","nome":"merge do #91","texto":"O acme/loja#91 foi mergeado? É novidade o merge.","cada_min":30,"ate_achar":true,"repos":["acme/loja"],"ordem":"confere se o acme/loja#91 foi mergeado"}'
+      say "Agendei: de 30 em 30 minutos eu confiro o acme/loja#91 e te chamo quando ele for mergeado."
+      end 9;;
     *"/fundo"*rcb*|*rcb*"/fundo"*)
       step aprofundar
       mcp aprofundar '{"pergunta":"Contexto: a remoção de 09/12 entrou pelo acme/loja#58. Pergunta: ela está na rcb?","titulo":"A remoção de 09/12 está na rcb?","repos":["acme/loja"]}'

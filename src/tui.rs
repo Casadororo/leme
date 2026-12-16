@@ -223,6 +223,7 @@ impl App {
             | Out::Queue { .. }
             | Out::Settings { .. }
             | Out::Memory { .. }
+            | Out::Agenda { .. }
             | Out::Image { .. } => return,
             Out::Clear => {
                 self.lines.clear();

@@ -216,7 +216,7 @@ export default function App() {
         </div>
         <Composer chat={chat} send={send} stop={stop} news={news} toEnd={toEnd} />
       </main>
-      <Work tasks={chat.tasks} send={send} answer={answer} closed={closed} toggle={panel} />
+      <Work tasks={chat.tasks} agenda={chat.agenda} send={send} answer={answer} closed={closed} toggle={panel} />
       {remember && <MemoryView m={memory} refs={remember.refs} ask={ask} invalid={invalid} card={card} close={() => setRemember(null)} />}
       {setting && chat.settings && <SettingsView s={chat.settings} app={app} change={change} close={() => setSetting(false)} />}
     </div>

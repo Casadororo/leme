@@ -3,12 +3,14 @@
 // só se ordena pelo que pede o operador e se decide quanto cabe: até 6 tarefas, uma lista; acima
 // disso, grupos com teto (o que precisa de você no topo, o que roda por frente, o que terminou, os
 // PRs do dia num resumo e o que parou fechado). Um clique abre o detalhe e o texto longo;
-// «responder», «abrir» e «parar» mandam ao núcleo a linha que ele deu. Recolhido (o botão do topo ou
-// Ctrl+B), vira uma faixa fina que ainda conta, em âmbar, o que precisa de você.
+// «responder», «abrir» e «parar» mandam ao núcleo a linha que ele deu. Embaixo, as ordens agendadas e
+// os lembretes, com quando rodam e o «cancelar». Recolhido (o botão do topo ou Ctrl+B), vira uma faixa
+// fina que ainda conta, em âmbar, o que precisa de você.
 import { Fragment, useState } from 'react'
 import { Icon } from './icons'
 import { ASKS, css, ended, prRank, rank, sub } from './pieces'
 import type { Pr } from './protocol/Pr'
+import type { Scheduled } from './protocol/Scheduled'
 import type { Task } from './protocol/Task'
 import './work.css'
 
@@ -22,9 +24,16 @@ function head(tasks: Task[]): string {
   return parts.length ? parts.join(' · ') : 'nada rodando'
 }
 
-type Props = { tasks: Record<string, Task>; send: (line: string) => void; answer: (id: string, text: string) => void; closed: boolean; toggle: () => void }
+type Props = {
+  tasks: Record<string, Task>
+  agenda: Scheduled[]
+  send: (line: string) => void
+  answer: (id: string, text: string) => void
+  closed: boolean
+  toggle: () => void
+}
 
-export default function Work({ tasks, send, answer, closed, toggle }: Props) {
+export default function Work({ tasks, agenda, send, answer, closed, toggle }: Props) {
   const [shown, setShown] = useState<string | null>(null)
   const [more, setMore] = useState<Record<string, boolean>>({})
   if (closed) {
@@ -72,6 +81,7 @@ export default function Work({ tasks, send, answer, closed, toggle }: Props) {
           {fold}
         </header>
         <ul>{list.map((t) => row(t, t.state === ASKS))}</ul>
+        <Agenda items={agenda} send={send} />
       </aside>
     )
   }
@@ -167,7 +177,49 @@ export default function Work({ tasks, send, answer, closed, toggle }: Props) {
           {all('stopped') && <ul>{stopped.map((t) => row(t))}</ul>}
         </section>
       )}
+      <Agenda items={agenda} send={send} />
     </aside>
+  )
+}
+
+/** Quantas ordens agendadas aparecem antes do «+N». */
+const SOME = 4
+
+/** As ordens agendadas e os lembretes, a próxima primeiro: o nome, quando roda, a próxima vez (ou
+ * «rodando agora») e a última, e o «cancelar», que manda ao núcleo a linha que ele deu. */
+function Agenda({ items, send }: { items: Scheduled[]; send: (line: string) => void }) {
+  const [all, setAll] = useState(false)
+  if (items.length === 0) return null
+  return (
+    <section className="pgroup agenda" data-testid="agendado">
+      <h4>
+        Agendado <span>{items.length}</span>
+      </h4>
+      <ul>
+        {(all ? items : items.slice(0, SOME)).map((s) => (
+          <li key={s.id} className="sched" data-testid={`agendada-${s.id}`}>
+            <p className="s-head">
+              <Icon n={s.kind === 'lembrete' ? 'relogio' : 'pesquisa'} size={13} />
+              <span className="title">{s.title}</span>
+              <button className="link" aria-label={`Cancelar ${s.title}`} onClick={() => send(s.cancel)}>
+                cancelar
+              </button>
+            </p>
+            <p className="where">{[s.when, s.ws].filter(Boolean).join(' · ')}</p>
+            {(s.running || s.next || s.last) && (
+              <p className="where">{s.running ? 'rodando agora' : [s.next, s.last && `última ${s.last}`].filter(Boolean).join(' · ')}</p>
+            )}
+          </li>
+        ))}
+        {items.length > SOME && (
+          <li>
+            <button className="link more" aria-expanded={all} onClick={() => setAll(!all)}>
+              {all ? 'mostrar menos' : `+${items.length - SOME}`}
+            </button>
+          </li>
+        )}
+      </ul>
+    </section>
   )
 }
 

@@ -37,8 +37,10 @@ let win = null
 const BACKLOG = 5000
 let backlog = []
 const tasks = new Map()
-// As configurações que o núcleo mandou por último (o núcleo é quem as guarda, em `app.toml`).
+// As configurações que o núcleo mandou por último (o núcleo é quem as guarda, em `app.toml`), e a
+// agenda (as ordens agendadas), que também é estado.
 let settings = null
+let agenda = null
 // O núcleo que sobe reenvia a conversa de antes e fecha com a linha de abertura (a nota `rule`): até
 // ela, nada é novo. A tela só toca som pelo que chega depois de `live` (`sound.ts`).
 let replaying = false
@@ -66,6 +68,7 @@ function fromCore(line) {
   }
   if (o.t === 'task') tasks.set(o.task.id, o)
   else if (o.t === 'taskgone') tasks.delete(o.id)
+  else if (o.t === 'agenda') agenda = o
   else if (o.t === 'settings') {
     settings = o
     apply(o.settings)
@@ -114,6 +117,7 @@ function startCore() {
     replaying = true
     backlog = []
     tasks.clear()
+    agenda = null
     toScreen({ t: 'fresh' })
   }
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
@@ -306,7 +310,7 @@ const fromWindow = (e) => e.sender === win?.webContents
 ipcMain.on('leme:hello', (e) => {
   if (!fromWindow(e) || !up) return
   toScreen({ t: 'fresh' })
-  for (const o of [settings, about, ...backlog, ...tasks.values()]) if (o) toScreen(o)
+  for (const o of [settings, about, ...backlog, ...tasks.values(), agenda]) if (o) toScreen(o)
   if (!replaying) toScreen({ t: 'live' })
 })
 ipcMain.on('leme:in', (e, i) => {

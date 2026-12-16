@@ -1,8 +1,9 @@
 // Os sons do leme, gerados na hora pelo Web Audio: nada de arquivo de som nem pacote novo
 // (.claude/rules/dependencias.md). Curtos (até ~0,7 s) e baixos: no volume máximo, um quarto da escala.
 // Quando tocam é a tela que decide, pelo que o núcleo já classificou (o fim do turno, o estado da
-// tarefa, o cartão que pede o Enter); nunca pela conversa de antes, que volta ao abrir ou recarregar.
-// A notificação do sistema (`notify.ts`) ouve os mesmos acontecimentos, um por um.
+// tarefa, o cartão que pede o Enter, o lembrete que chegou na hora); nunca pela conversa de antes, que
+// volta ao abrir ou recarregar. A notificação do sistema (`notify.ts`) ouve os mesmos acontecimentos,
+// um por um.
 import type { Proposal } from './chat'
 import { ASKS } from './pieces'
 import type { Out } from './protocol/Out'
@@ -60,8 +61,13 @@ export function play(tone: Tone, volume: number) {
 export type Kind = 'reply' | 'task' | 'asks'
 
 /** Um acontecimento que pede o operador ou que terminou: a pergunta de um trabalho, o cartão que
- * espera o Enter, a tarefa que terminou. */
-export type Happened = { k: 'question'; task: Task } | { k: 'card'; p: Proposal } | { k: 'task'; task: Task }
+ * espera o Enter, a tarefa que terminou, e a agenda que chama (a hora de um lembrete, a novidade de
+ * uma ordem agendada), com o que a notificação diz e onde o clique leva. */
+export type Happened =
+  | { k: 'question'; task: Task }
+  | { k: 'card'; p: Proposal }
+  | { k: 'task'; task: Task }
+  | { k: 'agenda'; id: string; title: string; text: string }
 
 /** O que pede mais o operador ganha: no mesmo instante, um som só. */
 const RANK: Record<Kind, number> = { reply: 0, task: 1, asks: 2 }
@@ -98,9 +104,13 @@ export function listener(settings: () => Settings | null, tell: (h: Happened) =>
       else if (o.t === 'proposal' && !cards.has(`${o.id} ${o.title}`)) {
         cards.add(`${o.id} ${o.title}`)
         if (o.needs_enter) ring('asks', { k: 'card', p: o })
-      } else if (o.t === 'task') {
+      } else if (o.t === 'event' && o.kind === 'lembrete') ring('asks', { k: 'agenda', id: o.reference, title: `Lembrete · ${o.line.replace(/^.*?lembrete: /, '')}`, text: '' })
+      else if (o.t === 'task') {
         const was = states.get(o.task.id)
         states.set(o.task.id, o.task.state)
+        // A novidade de uma ordem agendada nasce pronta, sem passar por «rodando».
+        if (was === undefined && o.task.agenda && o.task.state === 'pronto')
+          return ring('task', { k: 'agenda', id: o.task.id, title: `Novidade · ${o.task.title}`, text: o.task.summary ?? '' })
         if (was === undefined || was === o.task.state) return
         if (o.task.state === ASKS) ring('asks', { k: 'question', task: o.task })
         else if (DONE.includes(o.task.state) && ['pesquisa', 'trabalho'].includes(o.task.kind)) ring('task', { k: 'task', task: o.task })

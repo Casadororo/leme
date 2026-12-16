@@ -120,18 +120,18 @@ test('nunca pela conversa que volta ao recarregar ou quando o núcleo sobe de no
     await page.waitForTimeout(800)
     expect(notices(demo)).toHaveLength(0)
 
-    // As configurações: os três casos e «só com a janela fora de foco» ligados de começo.
+    // As configurações: os quatro casos e «só com a janela fora de foco» ligados de começo.
     await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
     const dialog = page.getByRole('dialog', { name: 'Configurações' })
     await dialog.getByRole('navigation').getByRole('button', { name: 'Notificações', exact: true }).click()
-    for (const name of ['Um trabalho pergunta algo', 'Um cartão espera o seu Enter', 'Uma tarefa terminou', 'Só com a janela fora de foco']) {
+    for (const name of ['Um trabalho pergunta algo', 'Um cartão espera o seu Enter', 'Uma tarefa terminou', 'A agenda chama você', 'Só com a janela fora de foco']) {
       await expect(dialog.getByRole('switch', { name })).toBeChecked()
     }
     await dialog.getByRole('switch', { name: 'Um cartão espera o seu Enter' }).uncheck()
     await dialog.getByRole('switch', { name: 'Só com a janela fora de foco' }).uncheck()
     await page.keyboard.press('Escape')
     const toml = path.join(demo, 'config', 'app.toml')
-    await expect.poll(() => (fs.existsSync(toml) ? fs.readFileSync(toml, 'utf8') : '')).toMatch(/\[notifications\]\nquestion = true\ncard = false\ntask = true\nunfocused_only = false/)
+    await expect.poll(() => (fs.existsSync(toml) ? fs.readFileSync(toml, 'utf8') : '')).toMatch(/\[notifications\]\nquestion = true\ncard = false\ntask = true\nagenda = true\nunfocused_only = false/)
 
     // Em foco, com «só fora de foco» desligada: a tarefa que terminou notifica; o cartão, desligado, não.
     await page.evaluate(() => {
