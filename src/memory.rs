@@ -821,6 +821,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// O que o operador mandou guardar (`guardar_na_memoria`, origem operador) também sai com «não
+    /// vale mais»: a busca de texto livre do cérebro deixa de trazê-lo e o turno não o conta; «vale
+    /// de novo» o devolve.
+    #[test]
+    fn a_kept_fact_leaves_the_free_text_search() {
+        let cfg = config("memoria-guardado");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        let f = db::Fact {
+            id: 7,
+            kind: "decisão".into(),
+            text: "A consulta genérica da loja não usa UNION.".into(),
+            valid_from: time::now_ms() - DAY_MS,
+            recorded_at: time::now_ms() - DAY_MS,
+            origin: "operador".into(),
+            source_ref: Some("mensagem".into()),
+            source_hash: None,
+        };
+        db::insert_fact(&c, &f, &[], &cfg.extractor).unwrap();
+        let ask = || {
+            actions::open_turn(&cfg, "bi", "a consulta genérica usa UNION?").unwrap();
+            let r = crate::mcp::handle(
+                &cfg,
+                &serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "recall", "arguments": {"texto": "consulta genérica UNION"}}}),
+            )
+            .unwrap();
+            (r.to_string(), of_turn(&actions::close_turn(&cfg).unwrap()))
+        };
+        let (text, got) = ask();
+        assert!(text.contains("não usa UNION"), "{text}");
+        assert_eq!(got, [memo("fato", "7")]);
+
+        assert!(invalid(&c, &cfg, &memo("fato", "7"), false).unwrap());
+        let (text, got) = ask();
+        assert!(!text.contains("não usa UNION"), "{text}");
+        assert!(got.is_empty());
+
+        assert!(invalid(&c, &cfg, &memo("fato", "7"), true).unwrap());
+        let (text, _) = ask();
+        assert!(text.contains("não usa UNION"), "{text}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// As lembranças vão para o turno aberto sem repetir e até o teto, e saem dele no fim.
     #[test]
     fn used_memory_goes_to_the_open_turn() {
