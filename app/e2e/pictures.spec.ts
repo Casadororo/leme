@@ -370,6 +370,7 @@ test('as configurações, uma seção por print', async () => {
       ['Conversa', 'configuracoes-conversa.png'],
       ['Editor', 'configuracoes-editor.png'],
       ['Sons', 'configuracoes-sons.png'],
+      ['Notificações', 'configuracoes-notificacoes.png'],
       ['Atalho', 'configuracoes-atalho.png'],
       ['Sobre', 'configuracoes-sobre.png'],
     ]) {

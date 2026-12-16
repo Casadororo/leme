@@ -4,8 +4,9 @@
 // O núcleo fala só pelos tubos dele, uma mensagem JSON por linha: o stdin leva o que a tela manda
 // (`In`) e o stdout traz o que ele responde (`Out`). Sem porta e sem token, só este processo fala com
 // ele; a tela fala com este processo pelo IPC do Electron (preload.cjs).
-const { app, BrowserWindow, Menu, globalShortcut, ipcMain, nativeTheme, session, shell } = require('electron')
+const { app, BrowserWindow, Menu, Notification, globalShortcut, ipcMain, nativeTheme, session, shell } = require('electron')
 const { execFile, spawn } = require('node:child_process')
+const { EventEmitter } = require('node:events')
 const fs = require('node:fs')
 const path = require('node:path')
 const readline = require('node:readline')
@@ -152,6 +153,33 @@ function openOutside(url) {
   else shell.openExternal(u.href)
 }
 
+// A notificação do sistema que a tela pede (`notify.ts`): uma à vista por grupo, que a seguinte do
+// grupo substitui («3 terminaram»), sem som do sistema (o som é o do leme, nas configurações). O
+// clique traz a janela para a frente e leva a tela ao alvo. Cada uma fica guardada até a próxima do
+// grupo: solta, o coletor de lixo a levaria, e o clique com ela. No demo nenhuma sai na área de
+// trabalho: o pedido vai para <demo>/notificacoes.txt, e um SIGUSR2 clica na última, para os testes.
+const notices = new Map()
+let lastNotice = null
+// Os servidores de notificação do Linux leem o texto como marcação (<b>, &amp;): o texto vai escapado.
+const plain = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+function notify(n) {
+  if (!['precisa', 'terminou'].includes(n?.group) || typeof n.title !== 'string' || typeof n.body !== 'string') return
+  if (!demo && !Notification.isSupported()) return
+  notices.get(n.group)?.close()
+  const note = demo
+    ? Object.assign(new EventEmitter(), { close() {} })
+    : new Notification({ title: n.title.slice(0, 200), body: plain(n.body.slice(0, 400)), silent: true })
+  note.on('click', () => {
+    show()
+    toScreen({ t: 'goto', to: n.to })
+  })
+  notices.set(n.group, note)
+  lastNotice = note
+  if (demo) fs.appendFileSync(path.join(demo, 'notificacoes.txt'), `${JSON.stringify(n)}\n`)
+  else note.show()
+}
+if (demo) process.on('SIGUSR2', () => lastNotice?.emit('click'))
+
 // O botão direito: na palavra errada, as sugestões do dicionário e «adicionar ao dicionário»; na
 // caixa de mensagem, desfazer, recortar, copiar, colar e selecionar tudo; num texto selecionado,
 // copiar. No demo, o menu não abre: o que ele teria vai para <demo>/menu.txt, para os testes.
@@ -283,6 +311,7 @@ ipcMain.on('leme:hello', (e) => {
 ipcMain.on('leme:in', (e, i) => {
   if (fromWindow(e) && up) core.stdin.write(`${JSON.stringify(i)}\n`)
 })
+ipcMain.on('leme:notify', (e, n) => fromWindow(e) && notify(n))
 // Nenhum menu nativo na janela. As teclas que vinham dele (o zoom, a tela cheia, recarregar e fechar)
 // a interface refaz (`main.tsx`): copiar, colar, desfazer e selecionar tudo o Chromium faz sozinho.
 Menu.setApplicationMenu(null)
