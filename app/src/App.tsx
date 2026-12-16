@@ -101,7 +101,7 @@ function Going({ chat }: { chat: Chat }) {
     <div key={ws} className="going">
       {(going.length > 1 || ws !== chat.turnWs) && <p className="going-ws">→ {ws}</p>}
       {chat.partial[ws] ? (
-        <Markdown text={chat.partial[ws]} className="text partial" testId="partial" />
+        <Paced text={chat.partial[ws]} className="text partial" testId="partial" />
       ) : (
         <p className="live" data-testid="live">
           {chat.live[ws]}…
@@ -109,6 +109,48 @@ function Going({ chat }: { chat: Chat }) {
       )}
     </div>
   ))
+}
+
+/** Quanto de cada resposta já apareceu, pelo começo dela: a resposta inteira, quando chega, continua a
+ * revelação do texto que crescia em vez de pular para o fim. Uma resposta curta (abaixo da chave) não
+ * entra: o que falta dela é pouco. */
+const revealed = new Map<string, number>()
+const KEY = 80
+const key = (text: string) => (text.length >= KEY ? text.slice(0, KEY) : null)
+
+/** O texto que chega mais rápido do que se lê (o cérebro escreve ~280 letras por segundo) aparece num
+ * ritmo de leitura: ~65 letras por segundo, e mais rápido quando fica para trás, nunca mais de 1,5 s
+ * atrás do que já chegou. */
+function Paced({ text, from = 0, className = 'text', testId }: { text: string; from?: number; className?: string; testId?: string }) {
+  const [shown, setShown] = useState(from)
+  const latest = useRef(text)
+  latest.current = text
+  // O relógio só anda enquanto falta texto, e um pedaço novo não o reinicia: o cérebro (e o demo)
+  // mandam pedaços mais depressa que o passo do relógio.
+  const behind = shown < text.length
+  useEffect(() => {
+    if (!behind) return
+    const t = setInterval(() => {
+      setShown((n) => {
+        const len = latest.current.length
+        return Math.min(len, n + Math.max(2, Math.ceil((len - n) / 50)))
+      })
+    }, 30)
+    return () => clearInterval(t)
+  }, [behind])
+  useEffect(() => {
+    const k = key(text)
+    if (k) revealed.set(k, shown)
+  }, [shown, text])
+  return <Markdown text={text.slice(0, shown)} className={className} testId={testId} />
+}
+
+/** Uma resposta inteira: continua de onde o texto que crescia parou, ou aparece de uma vez (a que veio
+ * do histórico, ou curta). */
+function Reply({ text }: { text: string }) {
+  const k = key(text)
+  const from = k ? revealed.get(k) : undefined
+  return from === undefined || from >= text.length ? <Markdown text={text} /> : <Paced text={text} from={from} />
 }
 
 /** O cartão da conversa de uma tarefa: a pergunta e o resultado inteiro, no tema de leitura das
@@ -152,7 +194,7 @@ function Row({
     case 'route':
       return <p className="route">{it.line}</p>
     case 'text':
-      return <Markdown text={it.text} />
+      return <Reply text={it.text} />
     case 'done':
       return <Done turn={it.turn} />
     case 'card':

@@ -18,7 +18,8 @@ test('o /fundo roda fora da conversa: a conversa segue, a pesquisa fica pronta c
     const task = page.locator('[data-testid^="tarefa-pesquisa:"]')
     await expect(task.locator('.title')).toHaveText('Por que a importação em lote duplica pedido e o webhook não?')
     await expect(task.locator('.state')).toHaveText('rodando')
-    await expect(task.locator('.progress')).toContainText('leitura')
+    // A linha ao vivo é a narração da pesquisa, sem nome de modelo.
+    await expect(task.locator('.progress')).toContainText(/Vou procurar|Agora vou comparar/)
     await expect(task.locator('.progress')).not.toContainText('haiku')
     await expect(task.getByRole('button', { name: 'parar' })).toBeVisible()
 

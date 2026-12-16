@@ -13,6 +13,7 @@ mod entities;
 mod eval;
 mod field;
 mod fronts;
+mod history;
 mod ingest;
 mod markdown;
 mod mcp;

@@ -62,7 +62,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "comecar_trabalho",
-            "description": "Começa um trabalho de várias etapas na pasta de um repositório, que roda sozinho fora da conversa: código e PR, uma investigação longa, um lote. O leme grava o briefing com o contexto da frente e as rotinas de trabalho, e o trabalho segue as regras do repositório. Quando o operador pediu neste turno, passe em ordem as palavras dele, literais: o trabalho começa na hora e aparece no painel. Quando a ideia é sua, deixe ordem vazia: vira um cartão e o operador decide com Enter. Se o trabalho precisar do operador, a pergunta aparece no painel e ele responde pela conversa da tarefa.",
+            "description": "Começa um trabalho de várias etapas na pasta de um repositório, que roda sozinho fora da conversa: código e PR, uma investigação longa, um lote. Nunca para ler ou pesquisar: isso você faz com as suas leituras (código, git, gh) ou com o aprofundar. O leme grava o briefing com o contexto da frente e as rotinas de trabalho, e o trabalho segue as regras do repositório. Quando o operador pediu neste turno, passe em ordem as palavras dele, literais: o trabalho começa na hora e aparece no painel. Quando a ideia é sua, deixe ordem vazia: vira um cartão e o operador decide com Enter. Se o trabalho precisar do operador, a pergunta aparece no painel e ele responde pela conversa da tarefa.",
             "inputSchema": {"type": "object", "properties": {
                 "repo": repos,
                 "nome": {"type": "string", "description": "nome curto do trabalho, como aparece no painel"},
@@ -88,7 +88,8 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             "name": "aprofundar",
             "description": "Passa a pergunta a uma pesquisa com um modelo mais forte e mais tempo, só de leitura e sem memória: ela lê o código e os docs das pastas dos repositórios (e a web, se web for true) e escreve a resposta com as fontes (arquivo:linha, URL). Roda fora da conversa, no painel do operador: a ferramenta volta na hora, e o resultado chega numa próxima mensagem desta frente, com o resumo. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
             "inputSchema": {"type": "object", "properties": {
-                "pergunta": {"type": "string", "description": "a pergunta completa, com o contexto que a memória e a conversa já trouxeram: a pesquisa não tem memória"},
+                "pergunta": {"type": "string", "description": "a pergunta completa, com o contexto que a memória e a conversa já trouxeram: a pesquisa não tem memória. Ela lê também o histórico (git) e os PRs, as issues e o CI no GitHub (gh), só leitura"},
+                "titulo": {"type": "string", "description": "o título que o operador vê no painel: curto (até 60 caracteres), de gente, o que a pesquisa quer saber, como «O aviso das settings que vencem é falso positivo?». Nunca o começo da pergunta"},
                 "repos": {"type": "array", "items": repos, "description": "os repositórios que a pergunta envolve; vazio, todos. A pasta do leme vai sempre."},
                 "web": {"type": "boolean", "default": false, "description": "true só quando a pergunta pede a web (documentação pública, versão, notícia)"}},
                 "required": ["pergunta"]},
@@ -155,7 +156,14 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 .flatten()
                 .filter_map(Value::as_str)
                 .collect();
-            research::start(cfg, question, &repos, args["web"] == true, &t)?;
+            research::start(
+                cfg,
+                question,
+                args["titulo"].as_str(),
+                &repos,
+                args["web"] == true,
+                &t,
+            )?;
             return Ok(
                 "A pesquisa começou e aparece no painel do operador; o resultado chega numa \
                        próxima mensagem desta frente. Diga que ela começou, sem o id, e responda o \
@@ -257,7 +265,9 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             if actions::needs_enter(actions::Tier::T1, t["contaminado"] == true, asked) {
                 return Ok(format!(
                     "Proposta {id} criada: o operador vê o cartão com o briefing e decide com Enter. \
-                     Não diga que o trabalho começou: diga que está esperando a decisão."
+                     Não diga que o trabalho começou. Agora escreva a resposta inteira ao operador (o \
+                     que você leu, com as fontes) e só na última frase diga que a proposta espera a \
+                     decisão dele."
                 ));
             }
             actions::decide(&c, cfg, id, "aprovada")?;

@@ -227,7 +227,7 @@ test('a pesquisa: rodando no painel enquanto a conversa segue, e pronta com o re
     await box.fill('/fundo por que a tabela_pedidos duplica no lote?')
     await box.press('Enter')
     const task = page.locator('[data-testid^="tarefa-pesquisa:"]')
-    await expect(task.locator('.progress')).toContainText('lendo')
+    await expect(task.locator('.progress')).toContainText('Agora vou comparar com o webhook')
     await box.fill('@fretes e a cotação dos correios?')
     await box.press('Enter')
     await expect(page.locator('.done')).toHaveCount(2)
