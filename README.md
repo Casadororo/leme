@@ -111,16 +111,48 @@ compara rankings.
 ## O vigia do `gh` (fase 2)
 
 ```sh
-leme vigiar                # uma passada: seus PRs mergeados viram fatos de correção
+leme vigiar                # uma passada: seus PRs mergeados viram fatos de correção, e o que
+                           # mudou nos seus PRs abertos vira uma linha da conversa
 leme entity pr:12          # os fatos válidos da entidade, com selo, acima das rodadas
 ```
 
-- Para cada repositório `dono/nome` do `repos.toml`, `leme vigiar` lista os seus PRs (`--author @me`)
-  mergeados desde a passada anterior (na primeira, nos últimos 14 dias). Cada PR novo vira, sem LLM,
+- Uma passada é uma busca só no GitHub (`gh api graphql`), por todos os repositórios `dono/nome` do
+  `repos.toml` de uma vez: os seus PRs abertos, os que pedem review a você e os seus mergeados.
+  Medido com 14 repositórios: antes eram 14 chamadas e ~8,3 s por passada; agora, 1 chamada,
+  ~3,3 s e 4 pontos da cota de 5 mil por hora do GitHub. Só o merge novo pede mais uma, o retrato.
+- Os seus PRs mergeados desde a passada anterior (na primeira, nos últimos 14 dias) entram assim.
+  Cada PR novo vira, sem LLM,
   um fato `correção` de origem `gh`, válido desde o merge e citando a URL e o commit de merge; as
   chaves dele (a PR e o que os padrões acham no título, no corpo e nos caminhos alterados, como
   módulos e tabelas); e um evento `merge` com o retrato da PR (título, corpo até 4 KB, arquivos,
   data e commit). Um PR que já é fato não se grava de novo.
+- **O que mudou nos PRs abertos** desde a passada anterior vira uma linha só na conversa, que não
+  pede nada: «2 PRs com CI vermelho · 1 review pedido», e o «ver» abre um PR por linha, com o título
+  e o que mudou (até 6, e «+N»). Conta o CI que ficou vermelho e o que voltou ao verde, o conflito
+  novo com a base e os reviews recebidos (aprovado, mudanças pedidas, comentado), nos seus PRs (os
+  que os trabalhos do leme abriram entre eles); e o review pedido a você, nos PRs de outras pessoas.
+  O CI rodando e o conflito que o GitHub ainda calcula mantêm o que se sabia, e a primeira passada
+  só grava o estado. A próxima mensagem de cada frente leva ao cérebro o que mudou desde a anterior,
+  com os nomes dos PRs e sem os títulos (o de um PR alheio é texto de terceiros).
+
+![A conversa logo depois de abrir: a linha «19:14 · 2 PRs com CI vermelho · 1 review pedido» com o «ver»](docs/prs.png)
+
+![O mesmo aviso aberto: acme/loja#31 e acme/loja#33 com CI vermelho, acme/loja#40 com review pedido](docs/prs-aberto.png)
+
+- **O resumo do dia:** na primeira abertura do dia, com o leme fechado desde um dia antes, a
+  primeira passada do vigia vira uma linha no topo da conversa, que diz o que mudou desde a última
+  sessão e não sugere nada: «desde ontem às 19:07: 2 PRs com CI vermelho · 1 review pedido · 2 PRs
+  mergeados». O «ver» abre o detalhe. A linha fica sozinha (não se junta aos avisos seguintes), toma
+  o lugar das linhas que ela resume, e o `/hoje` continua. O vigia roda antes do ingest e pede os
+  retratos dos merges até 6 de uma vez: medido com 30 merges desde ontem, a linha chegou 10 s depois
+  de abrir (eram 22 s com um retrato por vez). Cards que mudaram de coluna e menções no Slack ficam de
+  fora: cada leitura é uma chamada de modelo a cada abertura, que o leme não faz sem um pedido seu
+  (o leitor do Slack mediu US$ 0,012–0,02 e 24–45 s, em `docs/medidas.md`; o de cards, US$ 0,26 a
+  frio, e as ferramentas de leitura dele não dizem o que mudou de coluna).
+
+![A conversa ao abrir: a linha «desde ontem às 19:07: 2 PRs com CI vermelho · 1 review pedido · 2 PRs mergeados» com o «ver»](docs/resumo.png)
+
+![O mesmo resumo aberto: os dois PRs vermelhos, o review pedido e os dois merges, um por linha](docs/resumo-aberto.png)
 - Fatos e eventos vão para o mesmo log e voltam com `leme rebuild`, com os mesmos ids. Nada se apaga:
   um fato se invalida.
 
@@ -141,8 +173,9 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   memória e lê (Read, Grep, Glob) as pastas do `repos.toml` e a do próprio leme, com os arquivos de
   segredo negados; não escreve nem roda nada. Parado há 55 min, o cérebro morre, e a frente volta pelo `--resume` da mesma sessão.
 - A primeira mensagem de um cérebro leva o L1: a linha de índice das frentes, o cartão e os últimos 6
-  turnos da frente. Toda mensagem leva no fim o L3: a hora, os eventos desde o último turno e até 3
-  fatos das entidades citadas, com o selo da conferência.
+  turnos da frente. Toda mensagem leva no fim o L3: a hora, os eventos desde o último turno, o que
+  mudou nos PRs abertos desde a mensagem anterior da frente e até 3 fatos das entidades citadas, com
+  o selo da conferência.
 - `modelo: opus` numa linha do cartão troca o modelo da frente; o padrão é o `modelo` do
   `config.toml` (`sonnet`).
 - A cada 5 min, ao lado da conversa, rodam o `ingest` e o vigia do `gh`.
@@ -352,9 +385,9 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ![A imagem aberta grande sobre a tela escurecida: o print da tabela com as duas linhas repetidas](docs/imagem-aberta.png)
 
-### Configurações, sons, leitura, o atalho e o painel recolhido
+### Configurações, sons, notificações, leitura, o atalho e o painel recolhido
 
-![A tela de configurações sobre o app, na seção Sons: à esquerda, as seções Aparência, Conversa, Editor, Sons, Atalho e Sobre; à direita, uma linha por configuração, com o nome em negrito, a frase que explica e o controle no fim: o volume e, para «A resposta terminou», «Uma tarefa terminou» e «Precisa de você», o botão de ouvir, a lista com o som e a chave de ligar](docs/configuracoes-sons.png)
+![A tela de configurações sobre o app, na seção Sons: à esquerda, as seções Aparência, Conversa, Editor, Sons, Notificações, Atalho e Sobre; à direita, uma linha por configuração, com o nome em negrito, a frase que explica e o controle no fim: o volume e, para «A resposta terminou», «Uma tarefa terminou» e «Precisa de você», o botão de ouvir, a lista com o som e a chave de ligar](docs/configuracoes-sons.png)
 
 - **Configurações** pela engrenagem do topo ou Ctrl+, (Esc fecha), no desenho do Obsidian: as
   seções à esquerda e uma linha por configuração. Só aparece o que existe:
@@ -365,6 +398,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
     Google e o guarda no perfil do app; sem rede, a linha do idioma diz que o dicionário não baixou;
   - **Sons:** o volume e, para cada acontecimento, ligar ou desligar, escolher entre quatro sons
     (gota, sino, bolha, acorde) e ouvir;
+  - **Notificações:** a notificação do sistema para cada caso (um trabalho pergunta algo, um cartão
+    espera o seu Enter, uma tarefa terminou) e «só com a janela fora de foco», tudo ligado de começo;
   - **Atalho:** a tecla do sistema que abre o leme (abaixo) e, quando o leme não a ouve, como ligá-la
     pelo sistema;
   - **Sobre:** a versão e como está a atualização.
@@ -375,6 +410,14 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   ligados de começo; e quando uma tarefa termina, desligado de começo. Acontecimentos juntos tocam um
   som só, o que mais pede você. Nunca toca pela conversa que volta ao abrir, ao recarregar ou quando
   o núcleo sobe de novo.
+- **Notificação do sistema** só para o que precisa de você e o que terminou: a pergunta de um
+  trabalho, o cartão que espera o Enter e a tarefa que terminou. Sai com a janela fora de foco; com o
+  leme na frente, fica o som. Seguidas, elas se juntam numa só, como os avisos da conversa («2
+  precisam de você», «3 terminaram: 2 trabalhos e 1 pesquisa»), até você voltar à janela. O clique
+  traz o leme para a frente, na pergunta, no cartão ou na tarefa (a primeira do grupo). Como o som,
+  nunca sai pela conversa que volta ao abrir ou recarregar.
+
+![A seção Notificações das configurações: «Um trabalho pergunta algo», «Um cartão espera o seu Enter», «Uma tarefa terminou» e «Só com a janela fora de foco», cada uma com a frase que explica e a chave ligada](docs/configuracoes-notificacoes.png)
 - **Três modos de leitura:** *acompanhar quando estiver no fim* (o padrão) segue o fim só se você já
   estava nele; *acompanhar sempre* vai ao fim a cada coisa nova; *ficar no lugar* nunca anda
   sozinho. Fora do fim, o que chegou conta num botão «N novas ↓» acima da caixa, que leva até lá. O

@@ -3,6 +3,7 @@ import { empty, layout, step, type Chat, type Decided, type Event, type Item, ty
 import { connect, type AppInfo, type Core, type Link } from './core'
 import { Icon, KIND_ICON } from './icons'
 import { render } from './markdown'
+import { notifier, type Goto } from './notify'
 import { ASKS, Ask, Batch, Block, Diff, FOLD, Notice, Notices, PrList, Said, SourceTiles, Steps, css, ended, toldState, useTick } from './pieces'
 import type { Choice } from './protocol/Choice'
 import type { Opened } from './protocol/Opened'
@@ -32,8 +33,16 @@ export default function App() {
   // antiga, chegando depois de a tela já ter feito outra, desfaria a mais nova (e a seguinte partiria
   // dela): só a devolução da última vale.
   const unsaved = useRef(0)
+  // O alvo do clique numa notificação, até a conversa o mostrar.
+  const [want, setWant] = useState<Goto | null>(null)
   useEffect(() => {
-    const ear = listener(() => settings.current)
+    const ear = listener(
+      () => settings.current,
+      notifier(
+        () => settings.current,
+        (n) => core.current?.notify(n),
+      ),
+    )
     const c = connect({
       out: (o) => {
         if (o.t === 'image') return arrived(o.id, o.data)
@@ -55,6 +64,7 @@ export default function App() {
         document.querySelectorAll<HTMLDialogElement>('dialog[open]').forEach((d) => d.close())
         document.querySelector<HTMLTextAreaElement>('textarea[aria-label=mensagem]')?.focus()
       },
+      goto: setWant,
     })
     core.current = c
     asking((id) => c.send({ t: 'image', id }))
@@ -94,6 +104,24 @@ export default function App() {
   const rows = useMemo(() => layout(shown), [shown])
   // A pergunta que ainda espera é a última de cada tarefa.
   const lastAsk = useMemo(() => new Map(rows.flatMap((r) => (r.k === 'ask' && r.e.task ? [[r.e.task, r.e.id] as const] : []))), [rows])
+  // O clique numa notificação leva à pergunta, ao cartão ou ao bloco da tarefa na conversa. Com a
+  // conversa de outra tarefa aberta, volta antes à principal (como o «← conversa principal»), e o
+  // efeito procura de novo quando ela chegar (uma vez só: na principal, `/frente` lista as frentes);
+  // fora da conversa, a tarefa no painel.
+  const back = useRef(false)
+  useEffect(() => {
+    if (!want) return
+    const id = want.k === 'card' ? `proposta-${want.id}` : want.k === 'question' ? `pergunta-${lastAsk.get(want.id)}` : `bloco-${want.id}`
+    const el = document.querySelector(`.column [data-testid="${id}"]`) ?? (chat.task ? null : document.querySelector(`.work [data-testid="tarefa-${want.id}"]`))
+    if (!el && chat.task) {
+      if (!back.current) core.current?.send({ t: 'line', text: '/frente' })
+      back.current = true
+      return
+    }
+    back.current = false
+    el?.scrollIntoView({ block: 'center' })
+    setWant(null)
+  }, [want, lastAsk, chat.task])
   // O bloco que terminou vira uma linha depois de FOLD: um relógio só, para o próximo que dobra.
   const [, bump] = useState(0)
   const now = Date.now()
@@ -160,6 +188,8 @@ export default function App() {
                 }
                 case 'events':
                   return r.es.length === 1 ? <Notice key={i} e={r.es[0]} open={send} /> : <Notices key={i} list={r.es} tasks={chat.tasks} open={send} />
+                case 'day':
+                  return <Notice key={i} e={r.e} open={send} />
               }
             })}
             <Going chat={chat} />

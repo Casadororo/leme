@@ -15,6 +15,8 @@ const TURNS: i64 = 6;
 const FACTS: usize = 3;
 const FACT_MAX: usize = 300;
 const EVENTS: i64 = 5;
+/// As passadas do vigia com mudança nos PRs que a próxima mensagem da frente recebe.
+const PRS_SEEN: i64 = 3;
 
 /// Os primeiros `max` caracteres, cortados num limite de caractere, com `…` se cortou.
 pub fn cut(s: &str, max: usize) -> String {
@@ -55,15 +57,15 @@ pub fn l1(c: &Connection, fronts: &[Front], ws: &str, now: i64, tz: i64) -> Res<
     Ok(out)
 }
 
-/// L3: a hora, os eventos desde o último turno e até 3 fatos válidos das entidades exatas da
-/// mensagem, cada um com o selo da conferência.
+/// L3: a hora, os eventos desde o último turno (os dos PRs abertos vêm por `prs`) e até 3 fatos
+/// válidos das entidades exatas da mensagem, cada um com o selo da conferência.
 pub fn l3(c: &Connection, cfg: &Config, msg: &str, since: Option<i64>, now: i64) -> Res<String> {
     let tz = cfg.tz_hours;
     let mut out = format!("[leme · agora {}]", time::minute(now, tz));
     if let Some(since) = since {
         let mut st = c.prepare_cached(
-            "SELECT at, kind, coalesce(ref, '') FROM event WHERE at > ?1 AND kind != 'tarefa'
-             ORDER BY at LIMIT ?2",
+            "SELECT at, kind, coalesce(ref, '') FROM event
+             WHERE at > ?1 AND kind NOT IN ('tarefa', 'github') ORDER BY at LIMIT ?2",
         )?;
         for row in st.query_map(params![since, EVENTS], |r| {
             Ok((
@@ -162,11 +164,7 @@ pub fn task_l1(c: &Connection, s: &crate::tasks::Saved, tz: i64) -> Res<String> 
 /// pela ferramenta `tarefa`. Devolve também se alguma leu a web: o turno que recebe fica
 /// contaminado.
 pub fn results(c: &Connection, ws: &str, tz: i64) -> Res<(String, bool)> {
-    let after: i64 = c.query_row(
-        "SELECT coalesce(max(at), 0) FROM round WHERE ws = ?1 AND origin = 'leme'",
-        [ws],
-        |r| r.get(0),
-    )?;
+    let after = last_message(c, ws)?;
     let mut st = c.prepare_cached(
         "SELECT at, ref, coalesce(payload, '') FROM event
          WHERE kind = 'tarefa' AND ws = ?1 AND at > ?2 ORDER BY at",
@@ -195,6 +193,41 @@ pub fn results(c: &Connection, ws: &str, tz: i64) -> Res<(String, bool)> {
         }
     }
     Ok((out, web))
+}
+
+/// Quando foi a última mensagem do operador na frente `ws` (a última rodada do leme nela); zero se
+/// nunca houve.
+fn last_message(c: &Connection, ws: &str) -> Res<i64> {
+    Ok(c.query_row(
+        "SELECT coalesce(max(at), 0) FROM round WHERE ws = ?1 AND origin = 'leme'",
+        [ws],
+        |r| r.get(0),
+    )?)
+}
+
+/// O que o vigia viu nos PRs abertos desde a última mensagem da frente `ws`: as últimas `PRS_SEEN`
+/// passadas com mudança, cada uma com o que mudou e os nomes dos PRs (`watch::brain`). Também na
+/// primeira mensagem de um cérebro novo, que o L3 de eventos não alcança.
+pub fn prs(c: &Connection, ws: &str, tz: i64) -> Res<String> {
+    let after = last_message(c, ws)?;
+    let mut rows: Vec<(i64, String)> = c
+        .prepare_cached(
+            "SELECT at, coalesce(payload, '') FROM event WHERE kind = 'github' AND at > ?1
+             ORDER BY at DESC LIMIT ?2",
+        )?
+        .query_map(params![after, PRS_SEEN], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    rows.reverse();
+    let mut out = String::new();
+    for (at, payload) in rows {
+        let p = serde_json::from_str(&payload).unwrap_or_default();
+        out += &format!(
+            "\nPRs em {}: {}",
+            time::minute(at, tz),
+            crate::watch::brain(&p)
+        );
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -241,6 +274,37 @@ mod tests {
             "[leme · agora 2026-11-18 10:06]\nevento 2026-11-18 10:06: merge acme/loja#12\nfato (2026-11-18): A dedup entrou. · sem selo"
         );
         assert_eq!(cut("ação", 2), "aç…");
+
+        // Os PRs abertos: só as passadas depois da última mensagem da frente, sem título, e fora da
+        // lista de eventos do L3.
+        let github = |at: i64, pr: &str| {
+            let item = serde_json::json!({"pr": pr, "titulo": "Título de outra pessoa", "mudou": ["CI vermelho"]});
+            c.execute(
+                "INSERT INTO event(at, kind, ref, payload) VALUES(?1, 'github', ?2, ?3)",
+                params![
+                    at,
+                    pr,
+                    serde_json::json!({"linha": "1 PR com CI vermelho", "itens": [item]})
+                        .to_string()
+                ],
+            )
+            .unwrap();
+        };
+        github(now - 120_000, "acme/loja#7");
+        github(now - 1000, "acme/loja#8");
+        assert_eq!(
+            prs(&c, "pedidos", 0).unwrap(),
+            "\nPRs em 2026-11-18 10:06: CI vermelho: acme/loja#8"
+        );
+        assert!(
+            prs(&c, "nova", 0).unwrap().contains("acme/loja#7"),
+            "frente sem mensagem: as últimas passadas"
+        );
+        assert!(
+            !super::l3(&c, &cfg, "oi", Some(now - 60_000), now)
+                .unwrap()
+                .contains("github")
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

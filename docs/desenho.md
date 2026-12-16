@@ -98,6 +98,48 @@ chaves da PR, dos módulos, das tabelas (nomes do diff e do corpo que existem no
 (`valid_to = mergedAt`) quando a PR cita o chamado ou o card; sem esse elo, os dois ficam ligados
 como `possivelmente corrigido por`, e nada é invalidado por palpite.
 
+### O vigia do GitHub
+
+Uma passada (a cada 5 min, e `leme vigiar`) é uma chamada `gh api graphql` com três buscas: os PRs
+abertos do operador (`author:@me`), os abertos que pedem review a ele (`review-requested:@me`) e os
+mergeados dele desde a passada anterior, de páginas de 100 (só a primeira passada costuma passar de
+uma). Fica o que é dos repositórios do `repos.toml`. Os PRs dos trabalhos do leme entram pela
+primeira busca: o trabalho só roda num repositório do `repos.toml`, com o login do operador.
+
+Dos PRs abertos, a tabela `pr` guarda o CI (`vermelho` ou `verde`), o conflito, o review pedido e o
+último review de outra pessoa. Na transação da passada, o núcleo compara, grava o estado novo, tira os
+PRs que saíram e, se algo mudou, grava um evento `github` com a linha agrupada e um item por PR:
+
+| Mudança | Quando conta |
+|:-|:-|
+| CI vermelho | o CI de um PR do operador falhou, e não falhava na passada anterior |
+| com conflito | o GitHub diz conflito onde dizia que não havia |
+| mudanças pedidas, aprovado, comentado | um review de outra pessoa mais novo que o último visto |
+| review pedido | o PR passou a pedir review ao operador |
+| voltou ao verde | o CI que estava vermelho passou |
+
+O CI rodando e o conflito ainda em cálculo (o GitHub só calcula quando alguém pede, e a primeira
+leitura costuma vir assim) mantêm o que se sabia; do PR alheio, só o pedido de review conta. A
+primeira passada só grava. Nada vira ação nem proposta: a linha diz o que mudou, e o «ver» mostra os
+PRs. O cérebro recebe no L3 só os nomes e o que mudou, nunca o título (o de um PR alheio é texto de
+terceiros).
+
+**O resumo do dia.** A passada cuja anterior foi num dia antes e há mais de uma hora (o leme ficou
+fechado, ou a máquina dormiu) é a da abertura do dia. Na mesma transação, ela grava também um evento
+`resumo`: a linha «desde ontem às 19:07: …» com as mudanças dos PRs abertos e os merges que achou, um
+item por PR, e a lista dos eventos que cobre (`cobre`). A conversa mostra só o resumo, numa linha que
+não se junta às outras; os eventos cobertos ficam no banco, e o cérebro recebe os do vigia como
+sempre. A anterior é lida dentro da transação: dois núcleos abertos não resumem duas vezes. Sem
+mudança, não há linha. No `watcher`, o vigia roda antes do ingest, e os retratos dos merges novos vão
+até 6 ao mesmo tempo, para a linha chegar logo depois de abrir.
+
+Ficam fora do resumo os cards que mudaram de coluna e as menções no Slack. Os dois só se leem por um
+trabalhador com modelo e o conector da conta: o leitor do Slack mediu US$ 0,012–0,02 e 24–45 s por
+pedido (`docs/medidas.md`, seção 7); o de cards, US$ 0,26 a frio, e as ferramentas de leitura dele
+(um card, o estado de um quadro, os quadros, a caixa de entrada) não dizem o que mudou de coluna, então
+seria ler todos os quadros a cada abertura e guardar as colunas de antes. Com isso, a linha chegaria
+dezenas de segundos depois e o leme chamaria um modelo todo dia sem um pedido do operador.
+
 ### Conferir antes de afirmar
 
 Fato com mais de 24 h, ou cujo arquivo citado mudou, é conferido antes do turno: `gh pr view`
@@ -112,7 +154,7 @@ em produção; quando o repositório tem tags, o núcleo diz qual tag contém o 
 | L0 | base do Claude Code + persona + esquemas do MCP do leme; igual em todos os cérebros, em cache | ~6,5 mil tokens sem a persona (medido) |
 | L1 | linha de índice das frentes + cartão da frente + últimos 6 turnos; a primeira mensagem do processo | ≤ 4,3 mil |
 | L2 | os turnos, só acréscimo; gira aos 80–100 mil | – |
-| L3 | no fim: hora com minuto (nunca segundo), eventos desde o último turno, o resumo e o id de cada tarefa da frente que terminou desde a última mensagem dela, até 3 fatos com selo | ≤ 800 |
+| L3 | no fim: hora com minuto (nunca segundo), eventos desde o último turno, o resumo e o id de cada tarefa da frente que terminou desde a última mensagem dela, o que mudou nos PRs abertos desde ela (até 3 passadas do vigia, só os nomes), até 3 fatos com selo | ≤ 800 |
 
 Todos os cérebros sobem da mesma pasta sem git (`~/.local/share/leme/run/`), com as mesmas flags e
 `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1`, para o segundo processo ler o L0 do cache em vez de
@@ -330,7 +372,8 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   aprovada). O card da fase 4 entra por ele. O trabalho num repositório não: roda como uma sessão
   comum do CLI, com o modo de permissão da conta.
 
-Eventos: `gh` a cada 5 min (merge, review, CI); `claude agents --json --all` a cada 3 s enquanto há
+Eventos: `gh` a cada 5 min, numa busca GraphQL só (os merges, e o CI, o review e o conflito dos PRs
+abertos, em «O vigia do GitHub» abaixo); `claude agents --json --all` a cada 3 s enquanto há
 um trabalho do leme que não acabou (~50 ms por leitura, sem modelo); cards só sob demanda.
 
 ## Interface
@@ -356,7 +399,7 @@ que ele conferiu (no merge: o CI, as aprovações, o conflito) e os identificado
 os botões fazem o que as teclas da TUI fazem.
 
 **As configurações do app** (o tema, o modo de leitura, a verificação ortográfica e os idiomas, os
-sons e o painel recolhido) são um tipo do núcleo (`Settings` em `src/settings.rs`), guardado em
+sons, as notificações do sistema e o painel recolhido) são um tipo do núcleo (`Settings` em `src/settings.rs`), guardado em
 `~/.config/leme/app.toml`: o núcleo manda as atuais ao subir (`settings`) e grava cada troca que a
 tela pede (`In::Settings`), devolvendo o que gravou; o processo principal guarda a última para a tela
 que recarrega, como o painel, e aplica o que é da janela (o tema do Chromium e os idiomas do
@@ -364,6 +407,20 @@ dicionário). A TUI pode ler o mesmo arquivo. Os sons são da tela (Web Audio, s
 núcleo já classificou: o fim do turno, a tarefa que muda de estado à vista, o cartão que pede o
 Enter. A conversa que volta ao abrir não toca: o processo principal marca com `live` o fim dela (o
 fim do que guardou, para a tela que recarrega; a linha de abertura, para o núcleo que sobe).
+
+**A notificação do sistema** ouve os mesmos acontecimentos que os sons, um por um (`app/src/sound.ts`
+os conta a `app/src/notify.ts`): a pergunta de um trabalho, o cartão que espera o Enter e a tarefa
+(pesquisa ou trabalho) que terminou, cada um ligado ou não em `notifications`. Com
+`unfocused_only` (o padrão), só sai com a janela fora de foco. A tela junta o que acontece seguido em
+dois grupos, «precisa de você» (pergunta e cartão) e «terminou», até a janela voltar ao foco, guardando
+só a conta, os tipos, os três primeiros nomes e o primeiro, que é o alvo do clique; o que chega junto
+(300 ms) sai numa notificação só. Ela pede ao processo principal pela ponte (`leme:notify`), e ele
+mostra o `Notification` do Electron, sem som do sistema e com o texto escapado (os servidores do Linux
+leem marcação), uma à vista por grupo: a seguinte do grupo fecha a anterior. O clique traz a janela
+para a frente e manda à tela `goto`, que rola até a pergunta, o cartão ou o bloco da tarefa (com a
+conversa de uma tarefa aberta, volta antes à principal; sem o bloco, a tarefa no painel). No demo
+nenhuma sai na área de trabalho: o pedido vai para `<demo>/notificacoes.txt`, e um SIGUSR2 ao
+processo principal clica na última, para os testes.
 
 **O atalho do sistema** é do processo principal, não do núcleo, porque é da janela: com a janela fora
 de foco, Ctrl+Alt+Espaço a traz para a frente (`show` no `main.cjs`), e a tela, ao receber `show`,
@@ -507,6 +564,8 @@ a tela, não a memória), `/parar`.
          origin operador|gh|git|cards|sessão|pesquisa|inferido, source_ref, source_hash,
          verified_at, verify_status, strength_S)
     event(id, ws, at, kind, ref, payload)
+    pr(url, ci, conflict, asked, review)         o que o vigia sabia de cada PR aberto na passada
+                                                 anterior; o rebuild o mantém, como o cursor
     proposal(id, ws, kind, args, args_hash, rationale, evidence, preconditions,
              status pendente|aprovada|recusada|expirada|feita|falhou, decided_at, result)
   cards/<frente>.md              espelho legível e editável do cartão
@@ -532,8 +591,8 @@ a tela, não a memória), `/parar`.
   links.toml                     ligações entre frentes tiradas do código ([[ligacao]] frentes,
                                  porque); viram chips ao lado da frente atual
   persona.local.md               o que se soma à persona genérica
-  app.toml                       as configurações do app (tema, leitura, ortografia, sons, painel),
-                                 que o núcleo lê e grava; 0600
+  app.toml                       as configurações do app (tema, leitura, ortografia, sons,
+                                 notificações, painel), que o núcleo lê e grava; 0600
   proibidos.txt                  termos que o teste `fronteira` procura no repositório
 ```
 
