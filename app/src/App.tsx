@@ -63,7 +63,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', key)
   }, [panel])
   const send = useCallback((text: string) => {
-    jump.current = true
+    sent()
     core.current?.send({ t: 'line', text })
   }, [])
   const decide = useCallback((id: number, choice: Choice, text?: string) => core.current?.send({ t: 'decide', id, choice, text }), [])
@@ -88,7 +88,7 @@ export default function App() {
   // O que conta como uma «nova»: cada linha que se lê (a rota e a linha do fim do turno não) e cada
   // resposta sendo escrita.
   const said = rows.filter((r) => r.k !== 'item' || (r.it.k !== 'route' && r.it.k !== 'done')).length
-  const { talk, jump, scroll, news, toEnd } = useReading(reading, shown, said + Object.keys({ ...chat.live, ...chat.partial }).length, chat.partial, chat.live)
+  const { talk, sent, scroll, news, toEnd } = useReading(reading, shown, said + Object.keys({ ...chat.live, ...chat.partial }).length, chat.partial, chat.live)
 
   const tasks = Object.values(chat.tasks)
   const asks = tasks.filter((t) => t.state === ASKS).length
@@ -167,8 +167,12 @@ function useReading(mode: string, shown: Item[], count: number, partial: Record<
   // só rolar para cima deixa de seguir.
   const follow = useRef(true)
   const lastTop = useRef(0)
-  // O operador mandou uma mensagem: quando ela aparecer, a conversa vai ao fim, em qualquer modo.
-  const jump = useRef(false)
+  // O operador mandou uma mensagem: quando ela aparecer (uma mensagem dele a mais na conversa), a
+  // conversa vai ao fim, em qualquer modo.
+  const mine = shown.filter((it) => it.k === 'mine').length
+  const mines = useRef(mine)
+  mines.current = mine
+  const jump = useRef<number | null>(null)
   const seen = useRef(0)
   const counted = useRef(count)
   counted.current = count
@@ -182,11 +186,11 @@ function useReading(mode: string, shown: Item[], count: number, partial: Record<
     seen.current = counted.current
     setNews(0)
     // O que o navegador só desenha ao aparecer (content-visibility) cresce no caminho e afasta o fim:
-    // vai de novo, quadro a quadro, até chegar.
+    // vai de novo, quadro a quadro, até chegar, ou até o operador rolar para cima.
     let n = 0
     const go = () => {
       el.scrollTop = el.scrollHeight
-      if (!near(el) && n++ < 30) requestAnimationFrame(go)
+      requestAnimationFrame(() => follow.current && !near(el) && n++ < 30 && go())
     }
     go()
   }, [])
@@ -201,19 +205,25 @@ function useReading(mode: string, shown: Item[], count: number, partial: Record<
     grow.observe(el.firstElementChild)
     return () => grow.disconnect()
   }, [])
-  // Coisa nova: a linha que chegou, o pedaço de texto, o passo do pensamento.
+  // Coisa nova: a linha que chegou, o pedaço de texto, o passo do pensamento. Seguir o fim é do
+  // observador de tamanho, que roda depois de o navegador entregar a rolagem do operador: rolar aqui,
+  // na hora em que a mensagem chega, desfaria a rolagem para cima que ainda não virou evento.
   useLayoutEffect(() => {
     const el = talk.current
     if (!el) return
-    if (jump.current && shown.at(-1)?.k === 'mine') {
-      jump.current = false
+    if (jump.current !== null && mine > jump.current) {
+      jump.current = null
       return end()
     }
-    if (mode === 'sempre' || (follow.current && mode === 'no-fim')) return end()
+    if (mode === 'sempre') return end()
+    if (follow.current && mode === 'no-fim') {
+      seen.current = counted.current
+      return
+    }
     // Parado: o que chegou fica abaixo e entra no botão, se ficou fora da vista.
     if (!near(el)) setNews(Math.max(1, counted.current - seen.current))
     else seen.current = counted.current
-  }, [shown, partial, live, mode, end])
+  }, [shown, partial, live, mode, end, mine])
   const scroll = useCallback((e: UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget
     if (near(el)) {
@@ -223,7 +233,10 @@ function useReading(mode: string, shown: Item[], count: number, partial: Record<
     } else if (el.scrollTop < lastTop.current) follow.current = false
     lastTop.current = el.scrollTop
   }, [])
-  return { talk, jump, scroll, news, toEnd: end }
+  const sent = useCallback(() => {
+    jump.current = mines.current
+  }, [])
+  return { talk, sent, scroll, news, toEnd: end }
 }
 
 /** O pensamento do turno em andamento, por frente: «Pensando», o relógio e os últimos passos em
