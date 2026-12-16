@@ -266,7 +266,9 @@ test('a conversa da tarefa: o resultado inteiro no topo da coluna, e uma pergunt
     const box = page.getByLabel('mensagem')
     await box.fill('/fundo por que a tabela_pedidos duplica no lote?')
     await box.press('Enter')
-    await page.getByRole('button', { name: 'abrir a conversa da pesquisa' }).click({ timeout: 30_000 })
+    // Pronta: rodando, a conversa dela leva a mensagem à pesquisa, e não uma pergunta sobre o resultado.
+    await expect(page.locator('[data-testid^="bloco-pesquisa:"] .rc-kind')).toHaveText('Pesquisa pronta', { timeout: 30_000 })
+    await page.getByRole('button', { name: 'abrir a conversa da pesquisa' }).click()
     await box.fill('e o webhook, precisa mudar também?')
     await box.press('Enter')
     // A resposta inteira, e a coluna de volta ao topo: o resultado e a pergunta.
@@ -274,6 +276,36 @@ test('a conversa da tarefa: o resultado inteiro no topo da coluna, e uma pergunt
     await expect(page.getByRole('button', { name: /^Parar/ })).toHaveCount(0)
     await page.locator('.talk').evaluate((el) => (el.scrollTop = 0))
     await shot(page, 'conversa-da-tarefa.png')
+  } finally {
+    await close()
+  }
+})
+
+// Dizer ao trabalho que roda: pela conversa principal e pela da tarefa, as mensagens na fila acima da
+// caixa até a próxima pausa (o teste demorado do trabalho do demo), e depois lidas no bloco vivo.
+test('dizer ao trabalho que roda: a fila até a pausa, e lida no bloco', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('começa um trabalho nas settings')
+    await box.press('Enter')
+    const block = page.locator('[data-testid^="bloco-trabalho:"]')
+    await expect(block.locator('.now')).toHaveText('mudando o backend das settings e rodando os testes.', { timeout: 15_000 })
+    await box.fill('diz ao trabalho das settings: só o backend')
+    await box.press('Enter')
+    await expect(block.getByTestId('dito')).toBeVisible()
+    await block.getByRole('button', { name: 'abrir a conversa do trabalho' }).click()
+    await box.fill('a tela de configurações fica para outro PR')
+    await box.press('Enter')
+    await expect(page.getByTestId('dizer-fila').locator('.t-text')).toHaveCount(2)
+    await page.locator('.talk').evaluate((el) => (el.scrollTop = 0))
+    await page.screenshot({ path: path.join(dir!, 'dizer-na-fila.png') })
+    await expect(page.getByTestId('dizer-fila')).toHaveCount(0, { timeout: 20_000 })
+    await page.getByRole('button', { name: '← conversa principal' }).click()
+    await expect(block.getByTestId('dito')).toContainText('lida')
+    await block.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+    await page.screenshot({ path: path.join(dir!, 'dizer-lida.png') })
   } finally {
     await close()
   }

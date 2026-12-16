@@ -11,6 +11,7 @@ import type { Pr } from './protocol/Pr'
 import type { Source } from './protocol/Source'
 import type { Step } from './protocol/Step'
 import type { Task } from './protocol/Task'
+import type { Told } from './protocol/Told'
 
 /** A ordem dos estados, a mesma do núcleo (`tasks::STATES`): o que pede o operador primeiro. */
 export const ORDER = ['precisa de você', 'pronto', 'sem conclusão', 'rodando', 'falhou', 'parado']
@@ -351,6 +352,7 @@ export function Block({ t, open, stop, now }: { t: Task; open: (line: string) =>
       )}
       {t.state === 'rodando' && t.progress && <p className="now">{t.progress}</p>}
       {t.state === ASKS && <p className="now">parado numa pergunta · responda logo abaixo ↓</p>}
+      <Said told={t.told} over={!live} />
       {live && <Steps plan={t.plan} focus moving={t.state === 'rodando'} />}
       {!live && t.summary && <Summary text={t.summary} />}
       <Diff files={t.files} open={go} />
@@ -370,6 +372,31 @@ export function Block({ t, open, stop, now }: { t: Task; open: (line: string) =>
         <span className="meta">{meta(t)}</span>
       </footer>
     </section>
+  )
+}
+
+/** Em que pé está uma mensagem do operador à tarefa: a classe e o que a tela diz. Na fila, ela vai na
+ * próxima pausa; a tarefa que acabou antes não a leu. */
+export function toldState(m: Told, over: boolean): [string, string] {
+  if (m.read !== null) return ['lida', 'lida']
+  if (m.error) return ['erro', `não chegou: ${m.error}`]
+  if (over) return ['erro', 'não foi: a tarefa acabou antes']
+  return m.sent === null ? ['fila', 'vai na próxima pausa'] : ['fila', 'entregando']
+}
+
+/** O que o operador disse à tarefa, numa linha: a última mensagem, em que pé ela está e quantas mais.
+ * A fila inteira, que se edita, fica acima da caixa da conversa da tarefa. */
+export function Said({ told, over }: { told: Told[]; over: boolean }) {
+  const last = told.at(-1)
+  if (!last) return null
+  const [cls, say] = toldState(last, over)
+  return (
+    <p className={`said ${cls}`} data-testid="dito">
+      <Icon n="envio" size={12} />
+      <span className="s-text">você disse «{last.text}»</span>
+      <span className="s-state">· {say}</span>
+      {told.length > 1 && <span className="s-more">· +{told.length - 1}</span>}
+    </p>
   )
 }
 
