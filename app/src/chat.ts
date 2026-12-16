@@ -15,7 +15,8 @@ export type Turn = Of<'done'>
 export type Event = Of<'event'>
 
 export type Item =
-  | { k: 'mine'; text: string }
+  /** `images`: os ids das imagens da mensagem, que a tela pede ao núcleo para mostrar. */
+  | { k: 'mine'; text: string; images: string[] }
   | { k: 'route'; ws: string; why: string; line: string }
   | { k: 'text'; text: string }
   | { k: 'done'; turn: Turn }
@@ -123,7 +124,9 @@ export function step(c: Chat, o: Action): Chat {
     case 'clear':
       return { ...c, items: [], live: {}, partial: {} }
     case 'mine':
-      return add({ k: 'mine', text: o.text })
+      return add({ k: 'mine', text: o.text, images: o.images ?? [] })
+    case 'image':
+      return c // a imagem vai direto às miniaturas (`pictures.tsx`), não à conversa
     case 'route':
       return { ...add({ k: 'route', ws: o.ws, why: o.why, line: o.line }, o.ws), turnWs: o.ws }
     case 'text':

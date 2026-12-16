@@ -83,6 +83,26 @@ button.link.dim { color: var(--dim); }
 
 /* ---- a conversa ---- */
 .mine { align-self: flex-end; max-width: 78%; background: var(--mine); padding: 8px 14px; border-radius: 16px 16px 4px 16px; margin-top: 14px; white-space: pre-wrap; }
+.mine p { margin: 0; }
+.mine .thumbs { justify-content: flex-end; }
+.mine .thumbs + p { margin-top: 8px; }
+/* As imagens da mensagem: miniaturas na caixa e na conversa, e a imagem grande num diálogo. */
+.thumbs { display: flex; flex-wrap: wrap; gap: 8px; }
+.box .thumbs { padding: 2px 2px 8px; }
+/* A miniatura tem a altura fixa e a largura da imagem (até um teto): um print largo não perde as bordas. */
+.thumb { position: relative; display: inline-flex; height: 72px; min-width: 48px; padding: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+  background: var(--surface); flex: none; }
+.mine .thumb { height: 120px; min-width: 72px; }
+button.thumb { cursor: zoom-in; }
+.thumb img { height: 100%; width: auto; max-width: 200px; object-fit: cover; display: block; }
+.mine .thumb img { max-width: 320px; }
+.thumb.gone { width: auto; height: auto; padding: 4px 10px; font-size: 12.5px; color: var(--dim); }
+.thumb .drop { position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; padding: 0; border-radius: 999px; display: grid; place-items: center;
+  background: rgb(20 18 15 / 70%); border: 0; color: #fff; }
+.big { padding: 0; border: 0; background: transparent; max-width: 92vw; max-height: 92vh; overflow: visible; }
+.big::backdrop { background: rgb(20 18 15 / 78%); }
+.big img { display: block; max-width: 92vw; max-height: 92vh; object-fit: contain; border-radius: 8px; box-shadow: 0 8px 40px rgb(0 0 0 / 40%); }
+.tools .attach { padding: 4px 7px; color: var(--dim); }
 .route { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--dim); }
 .fdot { width: 7px; height: 7px; border-radius: 50%; background: var(--fc); display: inline-block; flex: none; }
 .going-ws { color: var(--dim); font-size: 12.5px; }

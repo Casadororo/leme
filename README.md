@@ -315,7 +315,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 ![O cartão de envio esperando a decisão: a linha do pensamento («leu 1 fio no Slack · lembrou 1 · propôs 1 mensagem»), o aviso de turno contaminado e o cartão «envio no Slack», marcado «T2 · visível a outras pessoas», com o destino, o porquê, o texto exato (os asteriscos incluídos), «detalhes» dobrado e os botões Enviar, Editar e Recusar com as teclas](docs/app-cartao.png)
 
 - Enter envia, Shift+Enter quebra a linha, Esc para o turno em andamento. O chat nunca trava.
-  Ctrl+, abre as configurações e Ctrl+B recolhe o painel.
+  Ctrl+, abre as configurações e Ctrl+B recolhe o painel. Ctrl+V cola uma imagem na mensagem.
 
 ![O app no meio de um turno: a pergunta, a rota e a resposta chegando no ritmo de leitura, com o botão Parar (Esc) na caixa de mensagem](docs/app-escrevendo.png)
 - Fechado e reaberto, o app volta com a conversa, como a TUI: o mesmo `tela.jsonl`, desde o último
@@ -329,6 +329,25 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   não apaga nem contamina o turno da TUI, e os cartões de cada um saem certos.
 
 ![O app reaberto: a conversa da execução anterior com as respostas e as linhas do pensamento, o aviso de turno contaminado e o cartão de envio expirado, sem botões («proposta 1 expirou: era de uma execução anterior, nada foi feito»); depois, a linha de abertura do núcleo](docs/app-reaberto.png)
+
+### Imagens na mensagem
+
+![A caixa de mensagem com duas miniaturas acima do texto, cada uma com o «×» para tirar: o print de uma tabela com duas linhas repetidas destacadas e um gráfico de barras; o botão de anexar imagem ao lado de «A fundo»](docs/imagens-na-caixa.png)
+
+- Uma imagem entra na mensagem colada (Ctrl+V), arrastada para a caixa ou pelo botão de anexar. Cada
+  uma aparece em miniatura acima do texto, com o «×» para tirar. Uma mensagem pode ter só imagem.
+- Na conversa, a mensagem mostra as miniaturas, nunca «[Imagem #1]». Um clique abre a imagem grande,
+  e o Esc fecha.
+- O cérebro recebe cada imagem junto com o texto e a enxerga como o Claude Code enxerga um print. A
+  tela reduz antes de mandar o que passa de 1568 px no lado maior, o que o modelo enxerga sem cortar.
+- As imagens ficam em `~/.local/share/leme/imagens/` (a pasta 0700, cada arquivo 0600). A conversa e
+  a memória guardam só a referência; a conversa que volta ao reabrir pede cada imagem de novo para
+  mostrar a miniatura.
+- Só com imagem, sem texto, a mensagem vai à frente em que você está, a do topo da tela.
+
+![A mensagem na conversa com as duas miniaturas acima do texto, a rota «→ pedidos · pedida com @» e a resposta](docs/imagens-na-conversa.png)
+
+![A imagem aberta grande sobre a tela escurecida: o print da tabela com as duas linhas repetidas](docs/imagem-aberta.png)
 
 ### Configurações, sons, leitura e o painel recolhido
 
