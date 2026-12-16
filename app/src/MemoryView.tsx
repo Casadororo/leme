@@ -50,7 +50,16 @@ export default function MemoryView({ m, refs, ask, invalid, card, close }: Props
   const ready = m !== null && m.turn === (at === TURN && !searching) && m.query === query.trim()
   const title = searching ? `Busca: «${query.trim()}»` : at
   return (
-    <dialog ref={dialog} className="settings memory" aria-label="Memória" data-testid="memoria" onClose={close}>
+    // O Esc e o X fecham pelo estado do app, e não pelo diálogo: fechado só no navegador, um Ctrl+M
+    // logo depois ainda acharia a tela aberta.
+    <dialog
+      ref={dialog}
+      className="settings memory"
+      aria-label="Memória"
+      data-testid="memoria"
+      onCancel={(e) => (e.preventDefault(), close())}
+      onClose={close}
+    >
       <nav>
         <p className="s-title">Memória</p>
         <input
@@ -76,7 +85,7 @@ export default function MemoryView({ m, refs, ask, invalid, card, close }: Props
       <section className="s-body" data-testid={`memoria-${searching ? 'busca' : at}`}>
         <header>
           <h2>{title}</h2>
-          <button className="ghost s-close" aria-label="Fechar" onClick={() => dialog.current?.close()}>
+          <button className="ghost s-close" aria-label="Fechar" onClick={close}>
             <Icon n="x" size={16} />
           </button>
         </header>

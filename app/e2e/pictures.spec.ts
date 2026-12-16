@@ -31,7 +31,8 @@ test('a resposta em markdown', async () => {
     const box = page.getByLabel('mensagem')
     await box.fill('a tabela_pedidos voltou a duplicar linha?')
     await box.press('Enter')
-    await page.locator('.done summary').click()
+    // Pelo ícone: o «lembrou 5» do começo da linha abre a memória, não os passos.
+    await page.locator('.done summary .ic').click()
     await expect(page.locator('.event')).toBeVisible()
     await box.fill('e o lote, entra quando?')
     await shot(page, 'app.png')
@@ -392,6 +393,49 @@ test('o atalho no Wayland', async () => {
     await dialog.getByRole('navigation').getByRole('button', { name: 'Atalho', exact: true }).click()
     await expect(dialog.getByTestId('atalho-como')).toBeVisible()
     await shot(page, 'configuracoes-atalho-wayland.png')
+  } finally {
+    await close()
+  }
+})
+
+// A tela de memória: aberta pelo «lembrou 5» da resposta (com um fato que acabou de deixar de valer),
+// depois as frentes com o cartão aberto, os fatos com o selo e o histórico, as entidades e a busca; e
+// a pergunta «o que você lembra sobre…» na conversa.
+test('a memória: o que pesou numa resposta, as frentes, os fatos, as entidades e a busca', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    const box = page.getByLabel('mensagem')
+    await box.fill('a tabela_pedidos voltou a duplicar linha?')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(1)
+    await page.getByTestId('lembrou').click()
+    const dialog = page.getByRole('dialog', { name: 'Memória' })
+    await expect(dialog.getByTestId('fato-1').locator('.seal.ok')).toBeVisible({ timeout: 20_000 })
+    await dialog.getByTestId('fato-2').getByRole('button', { name: 'Não vale mais' }).click()
+    await expect(dialog.getByTestId('fato-2')).toHaveClass(/gone/)
+    await shot(page, 'memoria-resposta.png')
+    const nav = dialog.getByRole('navigation')
+    await nav.getByRole('button', { name: 'Frentes', exact: true }).click()
+    await dialog.getByTestId('frente-pedidos').locator('summary').click()
+    await expect(dialog.getByTestId('frente-pedidos').locator('.m-card')).toBeVisible()
+    await shot(page, 'memoria-frentes.png')
+    await dialog.getByTestId('frente-pedidos').getByRole('button', { name: 'Editar o cartão' }).click()
+    await shot(page, 'memoria-cartao.png')
+    await nav.getByRole('button', { name: 'Fatos', exact: true }).click()
+    await expect(dialog.getByTestId('fato-4').locator('.seal.ok')).toBeVisible({ timeout: 20_000 })
+    await shot(page, 'memoria-fatos.png')
+    await nav.getByRole('button', { name: 'Entidades', exact: true }).click()
+    await expect(dialog.getByRole('button', { name: /^pr:acme\/fretes#215/ })).toBeVisible()
+    await shot(page, 'memoria-entidades.png')
+    await dialog.getByLabel('Buscar na memória').fill('pr:215')
+    await expect(dialog.getByTestId('trecho-demo-4')).toBeVisible()
+    await shot(page, 'memoria-busca.png')
+    // Com texto na busca, o Esc limpa a caixa primeiro: fecha pelo botão.
+    await dialog.getByRole('button', { name: 'Fechar' }).click()
+    await box.fill('o que você lembra sobre o 215?')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(2)
+    await shot(page, 'memoria-conversa.png')
   } finally {
     await close()
   }

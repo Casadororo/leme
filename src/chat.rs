@@ -1184,15 +1184,19 @@ impl<'a> Chat<'a> {
             ..TurnOut::default()
         });
         let cost = out.cost + steps.iter().filter_map(|s| s["cost"].as_f64()).sum::<f64>();
+        let memory = memory::of_turn(&turn);
         self.out(Out::Done {
             ws: ws.clone(),
             tools: out.said.iter().take(tasks::MAX_LIST).cloned().collect(),
-            line: fold(&out.tools, &steps, Some((out.secs, cost))),
-            work: fold(&out.tools, &steps, None),
+            line: recalled(
+                &fold(&out.tools, &steps, Some((out.secs, cost))),
+                memory.len(),
+            ),
+            work: recalled(&fold(&out.tools, &steps, None), memory.len()),
             secs: out.secs,
             cost,
             deep: steps.iter().map(Deep::of).collect(),
-            memory: memory::of_turn(&turn),
+            memory,
             interrupted: out.interrupted,
             contaminated,
             error: out.error.clone(),
@@ -2078,6 +2082,22 @@ pub fn fold(tools: &[String], steps: &[Value], done: Option<(f64, f64)>) -> Stri
     parts.join(" · ")
 }
 
+/// O «lembrou N» da linha do fim conta as lembranças que pesaram na resposta (o que ele abre na tela
+/// de memória), e não as consultas: uma busca que trouxe três coisas é «lembrou 3», e os fatos que o
+/// núcleo pôs no fim da mensagem contam mesmo sem consulta.
+fn recalled(line: &str, n: usize) -> String {
+    if n == 0 {
+        return line.to_string();
+    }
+    let rest = line
+        .split(" · ")
+        .filter(|p| !p.is_empty() && !p.starts_with("lembrou "));
+    std::iter::once(format!("lembrou {n}"))
+        .chain(rest.map(String::from))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 /// A linha dos passos com o trabalhador que está rodando no lugar da chamada que o pediu (a última),
 /// o tempo desde que ele começou e o que ele já fez, em palavras:
 /// `1 consulta à memória · leitura do Slack · 12 s · 3 leituras`. Sem chamada (a pesquisa no
@@ -2261,6 +2281,15 @@ pub mod tests {
             fold(&tools, &[], Some((8.44, 0.0312))),
             "lembrou 3 · 8,4 s · US$ 0,031"
         );
+        // O «lembrou N» do fim conta as lembranças da resposta, e entra sem consulta (os fatos do fim
+        // da mensagem); sem lembrança, a linha fica como está.
+        assert_eq!(recalled("lembrou 3 · 8,4 s", 5), "lembrou 5 · 8,4 s");
+        assert_eq!(
+            recalled("leu 1 arquivo · 2,0 s", 2),
+            "lembrou 2 · leu 1 arquivo · 2,0 s"
+        );
+        assert_eq!(recalled("", 1), "lembrou 1");
+        assert_eq!(recalled("lembrou 1 · 2,0 s", 0), "lembrou 1 · 2,0 s");
         let read = ["Read", "Grep", "Read", "mcp__leme__ler_slack", "Mistério"].map(String::from);
         assert_eq!(
             fold(&read, &[], None),

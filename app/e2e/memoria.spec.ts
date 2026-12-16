@@ -101,7 +101,7 @@ test('o «lembrou N» abre o que pesou na resposta, e o que não vale mais sai d
   try {
     await ask(page, 'a tabela_pedidos voltou a duplicar linha?', 1)
     const recalled = page.getByTestId('lembrou')
-    await expect(recalled).toHaveText('lembrou 3')
+    await expect(recalled).toHaveText('lembrou 5')
     // O clique abre a memória, e não os passos do pensamento.
     await recalled.click()
     await expect(page.locator('.done details')).not.toHaveAttribute('open')

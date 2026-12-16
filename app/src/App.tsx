@@ -466,11 +466,10 @@ export const Markdown = memo(function Markdown({ text, className = 'text', testI
 })
 
 /** O pensamento de um turno que acabou, fechado numa linha («o que fez · quanto levou · quanto
- * custou»), que abre com um clique nos passos em palavras de trabalho. O «lembrou N» abre na tela de
- * memória o que pesou na resposta; sem consulta à memória, os fatos do fim da mensagem contam. */
+ * custou»), que abre com um clique nos passos em palavras de trabalho. O «lembrou N», que o núcleo
+ * põe no começo da linha quando a resposta usou a memória, abre na tela de memória o que pesou nela. */
 function Think({ turn, recall }: { turn: Turn; recall: (refs: Memo[]) => void }) {
-  const parts = turn.line.split(' · ')
-  const at = parts.findIndex((p) => /^lembrou \d+$/.test(p))
+  const [first, ...rest] = turn.line.split(' · ')
   const line =
     turn.memory.length === 0 ? (
       turn.line
@@ -486,9 +485,9 @@ function Think({ turn, recall }: { turn: Turn; recall: (refs: Memo[]) => void })
             recall(turn.memory)
           }}
         >
-          {at >= 0 ? parts[at] : `lembrou ${turn.memory.length}`}
+          {first}
         </button>
-        {(at >= 0 ? parts.filter((_, i) => i !== at) : parts).map((p) => ` · ${p}`).join('')}
+        {rest.map((p) => ` · ${p}`).join('')}
       </>
     )
   return (
