@@ -134,6 +134,8 @@ test('o trabalho que o operador pediu, no painel, e o cartão do trabalho que o 
     await box.fill('sugira um trabalho para a importação em lote')
     await box.press('Enter')
     await expect(page.getByTestId('proposta-2').getByRole('button', { name: /^Subir/ })).toBeVisible()
+    // O bloco do trabalho com o passo de agora, que chega na primeira leitura do trabalho.
+    await expect(page.locator('[data-testid^="bloco-trabalho:"] li.agora')).toBeVisible({ timeout: 15_000 })
     await shot(page, 'trabalho.png')
   } finally {
     await close()

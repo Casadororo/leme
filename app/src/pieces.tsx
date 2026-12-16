@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Event } from './chat'
 import { Icon, KIND_ICON, SRC_ICON } from './icons'
+import { render } from './markdown'
 import type { Changed } from './protocol/Changed'
 import type { Pr } from './protocol/Pr'
 import type { Source } from './protocol/Source'
@@ -317,7 +318,7 @@ export function Block({ t, open, stop, now }: { t: Task; open: (line: string) =>
           <span className="time">{t.since}</span>
         </header>
         <h3>{t.title}</h3>
-        {t.summary && <p className="summary">{t.summary}</p>}
+        {t.summary && <Summary text={t.summary} />}
         {open && <Steps plan={t.plan.filter((s) => s.state === 'falhou')} />}
         <SourceTiles list={t.sources} open={go} />
         <footer>
@@ -351,7 +352,7 @@ export function Block({ t, open, stop, now }: { t: Task; open: (line: string) =>
       {t.state === 'rodando' && t.progress && <p className="now">{t.progress}</p>}
       {t.state === ASKS && <p className="now">parado numa pergunta · responda logo abaixo ↓</p>}
       {live && <Steps plan={t.plan} focus moving={t.state === 'rodando'} />}
-      {!live && t.summary && <p className="summary">{t.summary}</p>}
+      {!live && t.summary && <Summary text={t.summary} />}
       <Diff files={t.files} open={go} />
       <Sources list={t.sources} />
       <PrList prs={t.prs} open={go} />
@@ -373,6 +374,12 @@ export function Block({ t, open, stop, now }: { t: Task; open: (line: string) =>
 }
 
 /** O que a linha de uma tarefa diz depois do título: o passo de agora, a pergunta ou o resultado. */
+/** O resumo de uma tarefa vem do modelo em markdown (`docs/`, **negrito**): no tema de leitura, pelo
+ * mesmo `render` da resposta, que escapa o HTML. */
+function Summary({ text }: { text: string }) {
+  return <div className="summary md" dangerouslySetInnerHTML={{ __html: render(text) }} />
+}
+
 export const sub = (t: Task) => (t.state === 'rodando' ? (t.progress ?? 'rodando') : t.state === ASKS ? 'precisa de você' : (t.summary ?? t.state))
 
 /** Vários trabalhos que um pedido começou: um bloco só, uma linha por trabalho (até 4) e o resto no
