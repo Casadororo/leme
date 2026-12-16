@@ -98,6 +98,32 @@ chaves da PR, dos módulos, das tabelas (nomes do diff e do corpo que existem no
 (`valid_to = mergedAt`) quando a PR cita o chamado ou o card; sem esse elo, os dois ficam ligados
 como `possivelmente corrigido por`, e nada é invalidado por palpite.
 
+### O vigia do GitHub
+
+Uma passada (a cada 5 min, e `leme vigiar`) é uma chamada `gh api graphql` com três buscas: os PRs
+abertos do operador (`author:@me`), os abertos que pedem review a ele (`review-requested:@me`) e os
+mergeados dele desde a passada anterior, de páginas de 100 (só a primeira passada costuma passar de
+uma). Fica o que é dos repositórios do `repos.toml`. Os PRs dos trabalhos do leme entram pela
+primeira busca: o trabalho só roda num repositório do `repos.toml`, com o login do operador.
+
+Dos PRs abertos, a tabela `pr` guarda o CI (`vermelho` ou `verde`), o conflito, o review pedido e o
+último review de outra pessoa. Na transação da passada, o núcleo compara, grava o estado novo, tira os
+PRs que saíram e, se algo mudou, grava um evento `github` com a linha agrupada e um item por PR:
+
+| Mudança | Quando conta |
+|:-|:-|
+| CI vermelho | o CI de um PR do operador falhou, e não falhava na passada anterior |
+| com conflito | o GitHub diz conflito onde dizia que não havia |
+| mudanças pedidas, aprovado, comentado | um review de outra pessoa mais novo que o último visto |
+| review pedido | o PR passou a pedir review ao operador |
+| voltou ao verde | o CI que estava vermelho passou |
+
+O CI rodando e o conflito ainda em cálculo (o GitHub só calcula quando alguém pede, e a primeira
+leitura costuma vir assim) mantêm o que se sabia; do PR alheio, só o pedido de review conta. A
+primeira passada só grava. Nada vira ação nem proposta: a linha diz o que mudou, e o «ver» mostra os
+PRs. O cérebro recebe no L3 só os nomes e o que mudou, nunca o título (o de um PR alheio é texto de
+terceiros).
+
 ### Conferir antes de afirmar
 
 Fato com mais de 24 h, ou cujo arquivo citado mudou, é conferido antes do turno: `gh pr view`
@@ -112,7 +138,7 @@ em produção; quando o repositório tem tags, o núcleo diz qual tag contém o 
 | L0 | base do Claude Code + persona + esquemas do MCP do leme; igual em todos os cérebros, em cache | ~6,5 mil tokens sem a persona (medido) |
 | L1 | linha de índice das frentes + cartão da frente + últimos 6 turnos; a primeira mensagem do processo | ≤ 4,3 mil |
 | L2 | os turnos, só acréscimo; gira aos 80–100 mil | – |
-| L3 | no fim: hora com minuto (nunca segundo), eventos desde o último turno, o resumo e o id de cada tarefa da frente que terminou desde a última mensagem dela, até 3 fatos com selo | ≤ 800 |
+| L3 | no fim: hora com minuto (nunca segundo), eventos desde o último turno, o resumo e o id de cada tarefa da frente que terminou desde a última mensagem dela, o que mudou nos PRs abertos desde ela (até 3 passadas do vigia, só os nomes), até 3 fatos com selo | ≤ 800 |
 
 Todos os cérebros sobem da mesma pasta sem git (`~/.local/share/leme/run/`), com as mesmas flags e
 `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1`, para o segundo processo ler o L0 do cache em vez de
@@ -315,7 +341,8 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   aprovada). O card da fase 4 entra por ele. O trabalho num repositório não: roda como uma sessão
   comum do CLI, com o modo de permissão da conta.
 
-Eventos: `gh` a cada 5 min (merge, review, CI); `claude agents --json --all` a cada 3 s enquanto há
+Eventos: `gh` a cada 5 min, numa busca GraphQL só (os merges, e o CI, o review e o conflito dos PRs
+abertos, em «O vigia do GitHub» abaixo); `claude agents --json --all` a cada 3 s enquanto há
 um trabalho do leme que não acabou (~50 ms por leitura, sem modelo); cards só sob demanda.
 
 ## Interface
@@ -477,6 +504,8 @@ a tela, não a memória), `/parar`.
          origin operador|gh|git|cards|sessão|pesquisa|inferido, source_ref, source_hash,
          verified_at, verify_status, strength_S)
     event(id, ws, at, kind, ref, payload)
+    pr(url, ci, conflict, asked, review)         o que o vigia sabia de cada PR aberto na passada
+                                                 anterior; o rebuild o mantém, como o cursor
     proposal(id, ws, kind, args, args_hash, rationale, evidence, preconditions,
              status pendente|aprovada|recusada|expirada|feita|falhou, decided_at, result)
   cards/<frente>.md              espelho legível e editável do cartão

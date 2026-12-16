@@ -23,7 +23,9 @@ const LOCKED: &str = "database is locked";
 
 /// O schema de `docs/desenho.md`. Além dele: `round` guarda origem, sessão, pasta e a citação
 /// (`src`) e tem um índice FTS5 externo; `round_entity` liga rodada e entidade; `cursor` guarda
-/// até onde o ingest leu cada arquivo e, em `gh:dono/nome`, quando o vigia leu cada repositório.
+/// até onde o ingest leu cada arquivo e, em `gh:dono/nome`, quando o vigia leu cada repositório;
+/// `pr` guarda o que o vigia sabia de cada PR aberto na passada anterior (o CI, o conflito, o review
+/// pedido ao operador e o último review recebido), para avisar só o que mudou.
 /// `synchronous = NORMAL`: no WAL, o commit não espera o disco com a escrita presa, e o banco não
 /// se corrompe; numa queda de energia, as últimas gravações voltam do log, que é a verdade e vai ao
 /// disco antes.
@@ -65,6 +67,9 @@ CREATE TABLE IF NOT EXISTS proposal(
     CHECK(status IN ('pendente','aprovada','recusada','expirada','feita','falhou')),
   decided_at INTEGER, result TEXT);
 CREATE TABLE IF NOT EXISTS cursor(file TEXT PRIMARY KEY, offset INTEGER NOT NULL, line INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS pr(
+  url TEXT PRIMARY KEY, ci TEXT, conflict INTEGER, asked INTEGER NOT NULL,
+  review INTEGER NOT NULL);
 "#;
 
 /// Uma rodada: um prompt e a prosa que o seguiu, já redigidos.
@@ -437,7 +442,7 @@ pub fn read_log(log_dir: &Path, mut f: impl FnMut(Value) -> Res<()>) -> Res<()> 
 
 /// Monta um banco novo só a partir do log e troca o antigo por ele: as rodadas, com as entidades
 /// reextraídas, e os fatos e eventos, com os mesmos ids. Devolve quantas rodadas, fatos e eventos
-/// entraram. Os cursores do banco antigo são mantidos, se ele abrir; senão, o próximo ingest relê
+/// entraram. Os cursores e o estado dos PRs do banco antigo são mantidos, se ele abrir; senão, o próximo ingest relê
 /// tudo e descarta o que já está no log, e o vigia volta 14 dias e pula o que já é fato.
 pub fn rebuild(db_path: &Path, log_dir: &Path, x: &Extractor) -> Res<(usize, usize, usize)> {
     let tmp = db_path.with_extension("db.novo");
@@ -472,6 +477,7 @@ pub fn rebuild(db_path: &Path, log_dir: &Path, x: &Extractor) -> Res<(usize, usi
             .is_ok()
     {
         let _ = c.execute("INSERT OR IGNORE INTO cursor SELECT * FROM old.cursor", []);
+        let _ = c.execute("INSERT OR IGNORE INTO pr SELECT * FROM old.pr", []);
         c.execute("DETACH DATABASE old", [])?;
     }
     c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;")?;
