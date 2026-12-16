@@ -73,10 +73,14 @@ const TICK: Duration = Duration::from_secs(1);
 
 /// O que um turno mostra enquanto acontece.
 pub enum Event<'a> {
-    /// Um bloco de texto inteiro: substitui os pedaços (`Delta`) dele.
+    /// A resposta do turno, inteira, no fim: o texto depois da última ferramenta. Substitui os
+    /// pedaços (`Delta`).
     Text(&'a str),
     /// Um pedaço do texto enquanto o cérebro escreve (`--include-partial-messages`).
     Delta(&'a str),
+    /// O texto que veio antes de uma ferramenta («vou ler o card») é andamento, não resposta: a última
+    /// frase dele, para a linha do pensamento. Vem logo antes do `Tool`.
+    Said(&'a str),
     /// Uma ferramenta: o nome e a entrada.
     Tool(&'a str, &'a Value),
     /// Um segundo sem nada do cérebro.
@@ -85,10 +89,12 @@ pub enum Event<'a> {
 
 #[derive(Default, Debug)]
 pub struct TurnOut {
+    /// A resposta: só o texto depois da última ferramenta. O de antes é narração e fica em `said`.
     pub text: String,
     /// As ferramentas pela espécie de passo (`chat::key`), para contar.
     pub tools: Vec<String>,
-    /// Cada passo em palavras de trabalho (`chat::said`), na ordem.
+    /// Cada passo em palavras de trabalho (`chat::said`), na ordem, com a narração de antes de cada
+    /// ferramenta numa frase.
     pub said: Vec<String>,
     /// O custo deste turno: a diferença do `total` para o do turno anterior do mesmo processo.
     pub cost: f64,
@@ -266,8 +272,9 @@ impl Brain {
 
     /// Manda a mensagem e acompanha o turno até o `result`. `stop` (o Ctrl+C, o `/parar`) pede aos
     /// trabalhadores vivos que parem e manda ao cérebro o interrupt documentado, uma vez, sem matar
-    /// o processo. O texto chega aos pedaços (`Delta`) e depois inteiro (`Text`); interrompido no meio
-    /// de um bloco, o que já tinha chegado dele vale como o texto inteiro.
+    /// o processo. O texto chega aos pedaços (`Delta`); o que vem antes de uma ferramenta vira
+    /// narração (`Said`), e o que sobra depois da última é a resposta, que chega inteira no fim
+    /// (`Text`). Interrompido no meio de um bloco, o que já tinha chegado dele vale como o bloco.
     pub fn turn(
         &mut self,
         text: &str,
@@ -335,9 +342,15 @@ impl Brain {
                                     out.text.push_str("\n\n");
                                 }
                                 out.text.push_str(t);
-                                show(Event::Text(t));
                             }
                             Some("tool_use") => {
+                                // O que veio antes da ferramenta era andamento: sai da resposta.
+                                let before = std::mem::take(&mut out.text);
+                                let line = crate::worker::last_sentence(&before);
+                                if !line.is_empty() {
+                                    show(Event::Said(&line));
+                                    out.said.push(line);
+                                }
                                 let name = b["name"].as_str().unwrap_or("?");
                                 out.tools.push(crate::chat::key(name, &b["input"]));
                                 out.said.push(crate::chat::said(name, &b["input"]));
@@ -371,7 +384,9 @@ impl Brain {
                 out.text.push_str("\n\n");
             }
             out.text.push_str(&partial);
-            show(Event::Text(&partial));
+        }
+        if !out.text.is_empty() {
+            show(Event::Text(&out.text));
         }
         out.secs = t0.elapsed().as_secs_f64();
         self.turns += 1;
@@ -636,16 +651,18 @@ done
         match e {
             Event::Text(t) => t.to_string(),
             Event::Delta(t) => format!("~{t}"),
+            Event::Said(t) => format!("({t})"),
             Event::Tool(t, _) => format!("[{t}]"),
             Event::Tick => "tique".into(),
         }
     }
 
-    /// Palavra a palavra: os pedaços de texto chegam antes do bloco inteiro, antes e depois de uma
-    /// ferramenta, e os da entrada da ferramenta não aparecem. Interrompido no meio de um bloco, o que
-    /// já tinha chegado dele vira o texto do turno.
+    /// Palavra a palavra: os pedaços de texto chegam antes e depois de uma ferramenta, e os da entrada
+    /// da ferramenta não aparecem. O texto de antes da ferramenta é narração: vira um passo e não
+    /// entra na resposta guardada, que é só o de depois da última ferramenta. Interrompido no meio de
+    /// um bloco, o que já tinha chegado dele vira o texto do turno.
     #[test]
-    fn text_arrives_in_pieces_and_an_interrupt_keeps_them() {
+    fn the_narration_before_a_tool_is_not_the_reply() {
         let cfg = config("parciais");
         use_fake_claude();
         let c = crate::db::open(&cfg.db_path()).unwrap();
@@ -661,13 +678,14 @@ done
             [
                 "~Antes ",
                 "~da busca.",
-                "Antes da busca.",
+                "(Antes da busca)",
                 "[mcp__leme__recall]",
                 "~Depois.",
                 "Depois."
             ]
         );
-        assert_eq!(out.text, "Antes da busca.\n\nDepois.");
+        assert_eq!(out.text, "Depois.");
+        assert_eq!(out.said, ["Antes da busca", "consultou a memória"]);
 
         let mut seen = Vec::new();
         let out = pool.brains[i]

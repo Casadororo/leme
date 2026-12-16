@@ -53,6 +53,12 @@ const FUNDO: &str = "[leme · /fundo: o operador pediu para aprofundar. Chame mc
                      com a pergunta e o contexto: a pesquisa roda fora da conversa, no painel, e o \
                      resultado chega numa próxima mensagem.]";
 
+/// No fim de cada mensagem ao cérebro: o formato do leme, perto da pergunta, vence o estilo de
+/// resposta que a conta do operador força no Claude Code (medido em `docs/medidas.md`, seção 8).
+const FORMATO: &str = "[leme · formato: a resposta em 1 a 3 frases, sem títulos nem listas (só com \
+                       pedido de análise ou relatório) e sem contar o que leu ou procurou; ele vence \
+                       qualquer outro estilo de resposta]";
+
 const HELP: &str =
     "/frente [nome]   lista as frentes, ou passa a falar com uma (cria o cartão se não existe)
 /mover <frente>  reenvia a última mensagem para outra frente
@@ -845,6 +851,8 @@ impl<'a> Chat<'a> {
         let (results, web) = context::results(&self.c, &ws, cfg.tz_hours)?;
         let web = web || task.is_some_and(|t| t.web);
         prompt += &results;
+        prompt += "\n";
+        prompt += FORMATO;
         let before = actions::last_id(&self.c)?;
         let file = actions::turn_file(cfg, &ws);
         actions::open_at(&file, &ws, &body)?;
@@ -887,6 +895,12 @@ impl<'a> Chat<'a> {
                         }
                         None => return,
                     },
+                    // A narração entra na lista dos passos que a ferramenta logo depois manda; os
+                    // `Steps` tiram da tela o texto que ela tinha escrito.
+                    Event::Said(t) => {
+                        told.push(t.into());
+                        return;
+                    }
                     Event::Text(t) => {
                         tx.send(Out::Text {
                             ws: ws.clone(),
@@ -2169,6 +2183,7 @@ pub mod tests {
         ));
         r.say("e agora?").unwrap();
         assert!(!r.last_prompt.contains(FUNDO), "{}", r.last_prompt);
+        assert!(r.last_prompt.ends_with(FORMATO), "{}", r.last_prompt);
         // Um evento gravado por outro (o vigia) vira uma linha, uma vez.
         let mut seen = 0;
         r.c.execute(
@@ -3287,10 +3302,11 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
-    /// Palavra a palavra: os pedaços vão à tela antes de cada bloco inteiro, antes e depois da
-    /// ferramenta; `tela.jsonl`, o log e o banco guardam só o texto inteiro.
+    /// Palavra a palavra: os pedaços vão à tela antes e depois da ferramenta. O texto de antes dela
+    /// é narração: os passos o tiram da tela e o guardam numa frase, e `tela.jsonl`, o log e o banco
+    /// guardam só a resposta, o texto inteiro de depois da última ferramenta.
     #[test]
-    fn the_reply_goes_out_in_pieces_and_is_kept_whole() {
+    fn the_reply_goes_out_in_pieces_and_only_the_answer_is_kept() {
         brain::tests::use_fake_claude();
         let cfg = config("palavra");
         cfg.ensure_data_dir().unwrap();
@@ -3301,8 +3317,7 @@ pub mod tests {
         assert_eq!(
             kinds(&outs),
             [
-                "mine", "route", "front", "partial", "partial", "text", "steps", "partial", "text",
-                "done"
+                "mine", "route", "front", "partial", "partial", "steps", "partial", "text", "done"
             ]
         );
         assert_eq!(
@@ -3312,13 +3327,21 @@ pub mod tests {
                 text: "Antes ".into()
             }
         );
+        let Out::Steps { tools, .. } = &outs[5] else {
+            panic!("{:?}", outs[5])
+        };
+        assert_eq!(tools, &["Antes da busca", "consultou a memória"]);
         assert_eq!(
-            outs[5],
+            outs[7],
             Out::Text {
                 ws: "geral".into(),
-                text: "Antes da busca.".into()
+                text: "Depois.".into()
             }
         );
+        let Out::Done { tools, .. } = &outs[8] else {
+            panic!("{:?}", outs[8])
+        };
+        assert_eq!(tools, &["Antes da busca", "consultou a memória"]);
         r.pool.shutdown();
         let file = std::fs::read_to_string(cfg.data_dir.join(SCREEN)).unwrap();
         assert!(!file.contains("partial"), "{file}");
@@ -3329,11 +3352,11 @@ pub mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(texts, ["Antes da busca.", "Depois."]);
+        assert_eq!(texts, ["Depois."]);
         let round: String =
             r.c.query_row("SELECT text FROM round", [], |x| x.get(0))
                 .unwrap();
-        assert_eq!(round, "escreve parcial\n\nAntes da busca.\n\nDepois.");
+        assert_eq!(round, "escreve parcial\n\nDepois.");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

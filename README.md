@@ -378,7 +378,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 #### Começar um trabalho num repositório
 
-![O operador pede um trabalho na loja: o leme responde que começou e o bloco vivo do trabalho entra na conversa, «Trabalhando · listar a raiz», com o que ele está fazendo, o passo de agora («passo 1 de 3») e os que faltam numa linha; no painel, o mesmo trabalho rodando. Depois o leme sugere outro trabalho, e o cartão «trabalho num repositório», marcado «T1 · interno, desfaz fácil», mostra o repositório, o porquê e o briefing exato, esperando o Enter do botão Subir](docs/trabalho.png)
+![O operador pede um trabalho na loja: o leme responde que começou e o bloco vivo do trabalho entra na conversa, «Trabalhando · listar a raiz», com o que ele está fazendo, o passo de agora («passo 1 de 3») e os que faltam numa linha; no painel, o mesmo trabalho rodando. Depois o leme sugere outro trabalho numa frase, «Se for para corrigir já, abro um trabalho na acme/loja que confere a chave e abre o PR», sem cartão nem botão](docs/trabalho.png)
 
 - Peça na conversa («começa um trabalho na loja para corrigir a importação»): o cérebro escreve o
   briefing e o leme começa o trabalho na pasta do repositório (`repos.toml`), com o modelo e o
@@ -418,8 +418,11 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   6): entender, planejar e revisar no Haiku, implementar (o padrão) no Sonnet, todos com esforço
   alto. «Começa um trabalho no Opus» força outro; o `[tarefas.<tipo>]` do `config.toml` troca o
   padrão.
-- Quando a ideia é do leme, ou o turno leu texto de terceiros (Slack, web), vira um cartão com o
-  briefing exato: Enter (o botão «Subir») começa, `e` edita o briefing, `x` recusa.
+- Quando a ideia é do leme, ele a diz numa frase no fim da resposta («se for para corrigir já, abro
+  um trabalho na loja que…»), sem cartão. «pode», «manda» ou «sim» na mensagem seguinte começam o
+  trabalho como pedido seu; se você mudar de assunto, a oferta morre.
+- Quando o turno leu texto de terceiros (Slack, web), o trabalho pedido vira um cartão com o briefing
+  exato: Enter (o botão «Subir») começa, `e` edita o briefing, `x` recusa.
 - O briefing vai num arquivo em `~/.local/share/leme/agentes/`: o pedido, o cartão e os fatos da
   frente, e as regras da rotina «Delegar a um agente em background» de `diretrizes/`.
 - Se a pasta do repositório ainda não está liberada, nada começa e o leme diz o que fazer: abrir

@@ -64,17 +64,17 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "comecar_trabalho",
-            "description": "Começa um trabalho de várias etapas na pasta de um repositório, que roda sozinho fora da conversa: código e PR, uma investigação longa, um lote. Nunca para ler ou pesquisar: isso você faz com as suas leituras (código, git, gh) ou com o aprofundar. O leme grava o briefing com o contexto da frente e as rotinas de trabalho, e o trabalho segue as regras do repositório. Quando o operador pediu neste turno, passe em ordem as palavras dele, literais: o trabalho começa na hora e aparece no painel. Quando a ideia é sua, deixe ordem vazia: vira um cartão e o operador decide com Enter. Se o trabalho precisar do operador, a pergunta aparece no painel e ele responde pela conversa da tarefa.",
+            "description": "Começa um trabalho de várias etapas na pasta de um repositório, que roda sozinho fora da conversa: código e PR, uma investigação longa, um lote. Nunca para ler ou pesquisar: isso você faz com as suas leituras (código, git, gh) ou com o aprofundar. O leme grava o briefing com o contexto da frente e as rotinas de trabalho, e o trabalho segue as regras do repositório. Só quando o operador pediu: passe em ordem as palavras dele neste turno, literais, ou o «sim» dele («pode», «manda») à oferta que você fez no turno anterior; o trabalho começa na hora e aparece no painel. Ideia sua nunca chama esta ferramenta: vai numa frase no fim da resposta. Se o trabalho precisar do operador, a pergunta aparece no painel e ele responde pela conversa da tarefa.",
             "inputSchema": {"type": "object", "properties": {
                 "repo": repos,
                 "nome": {"type": "string", "description": "nome curto do trabalho, como aparece no painel"},
                 "briefing": {"type": "string", "description": "o que fazer: o pedido, o que entregar e em que formato, o que é proibido, o critério de parada. O trabalho não tem a memória nem a conversa: ponha aqui o que a memória e a conversa trouxeram."},
-                "ordem": {"type": "string", "description": "as palavras do operador, literais, que pediram o trabalho neste turno; vazio quando a ideia é sua"},
+                "ordem": {"type": "string", "description": "as palavras do operador, literais, que pediram o trabalho neste turno, ou o «sim» dele à sua oferta"},
                 "tipo": {"type": "string", "enum": ["entender", "planejar", "implementar", "revisar"], "description": "o tipo do trabalho, que escolhe o modelo e o esforço (padrão: implementar)"},
                 "modelo": {"type": "string", "description": "só quando o operador pediu outro modelo (opus, sonnet, haiku)"},
                 "esforco": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "só quando o operador pediu outro esforço"},
                 "motivo": {"type": "string"}},
-                "required": ["repo", "nome", "briefing", "motivo"]},
+                "required": ["repo", "nome", "briefing", "ordem", "motivo"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
         },
         {
@@ -254,23 +254,31 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             return tasks::stop(cfg, args["id"].as_str().ok_or("falta id")?);
         }
         "comecar_trabalho" => {
-            // T1: direto quando o operador pediu com as palavras dele e o turno está limpo; senão,
-            // cartão e Enter (`.claude/rules/seguranca.md`).
+            // T1: só quando o operador pediu, com as palavras dele neste turno ou com o «sim» à oferta
+            // do turno anterior; a ideia do leme nunca vira cartão. Direto com o turno limpo; com
+            // texto de terceiros no turno, cartão e Enter (`.claude/rules/seguranca.md`).
             let t = actions::require_turn(cfg)?;
-            let a = agents::launch_args(cfg, args, t["ws"].as_str().unwrap_or_default())?;
-            let rationale = args["motivo"].as_str().unwrap_or_default();
-            let asked = actions::asked(
+            let (said, quote) = (
                 t["pedido"].as_str().unwrap_or_default(),
                 args["ordem"].as_str().unwrap_or_default(),
             );
+            if !actions::asked(said, quote) && !actions::agreed(said, quote) {
+                return Err(
+                    "trabalho é do operador: passe em ordem as palavras dele, literais, que pediram o \
+                     trabalho neste turno (ou o «sim» dele à sua oferta). Sem elas, nada começa e \
+                     nada vira cartão: a ideia vai numa frase no fim da resposta."
+                        .into(),
+                );
+            }
+            let a = agents::launch_args(cfg, args, t["ws"].as_str().unwrap_or_default())?;
+            let rationale = args["motivo"].as_str().unwrap_or_default();
             let c = db::open(&cfg.db_path())?;
-            let id = actions::propose(&c, cfg, "trabalho", &a, rationale, asked)?;
-            if actions::needs_enter(actions::Tier::T1, t["contaminado"] == true, asked) {
+            let id = actions::propose(&c, cfg, "trabalho", &a, rationale, true)?;
+            if actions::needs_enter(actions::Tier::T1, t["contaminado"] == true, true) {
                 return Ok(format!(
-                    "Proposta {id} criada: o operador vê o cartão com o briefing e decide com Enter. \
-                     Não diga que o trabalho começou. Agora escreva a resposta inteira ao operador (o \
-                     que você leu, com as fontes) e só na última frase diga que a proposta espera a \
-                     decisão dele."
+                    "Proposta {id} criada: o turno leu texto de terceiros, então o operador confirma o \
+                     cartão com Enter. Não diga que o trabalho começou: responda em poucas frases e \
+                     diga, na última, que o trabalho espera o Enter dele."
                 ));
             }
             actions::decide(&c, cfg, id, "aprovada")?;
