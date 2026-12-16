@@ -29,6 +29,7 @@ mod slack;
 mod tasks;
 mod time;
 mod tui;
+mod verify;
 mod watch;
 mod worker;
 

@@ -52,6 +52,14 @@ s_dias = 14                # S do ranking de texto livre
 piso_recencia = 0.9        # o texto livre esfria até 90% do BM25, nunca abaixo
 fuso_horas = -3            # fuso das datas mostradas
 teto_fundo_usd = 1.0       # teto de custo por chamada do trabalhador de pesquisa (aprofundar)
+modelo_forte = "opus"      # o modelo e o esforço do resto de um turno difícil (pensar a fundo)
+esforco_forte = "high"
+
+[[verificar]]              # um comando de conferência (nenhum por padrão); veja «Pensar a fundo»
+nome = "validar_consulta"
+sobre = "valida o formato da consulta"
+comando = ["node", "~/notas/consulta/validar.mjs", "{arquivo}"]
+extensao = "sql"
 
 [tarefas.implementar]      # troca o modelo e o esforço de um tipo de tarefa (entender, planejar,
 modelo = "opus"            # implementar, revisar); sem esta seção, vale a tabela medida
@@ -272,6 +280,31 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   param.
 - O que veio da web deixa o turno contaminado.
 - `leme fundo <pergunta>` roda o trabalhador sozinho, em todas as pastas e sem web.
+
+### Pensar a fundo e conferir
+
+- Num pedido difícil, como uma consulta SQL que segue as regras de um repositório ou o erro que você
+  trouxe dela, o cérebro da frente pensa a fundo: o resto daquele turno roda no modelo forte
+  (`modelo_forte`, padrão Opus, com `esforco_forte`, padrão alto), na mesma conversa e sem reiniciar
+  nada. O turno seguinte começa no modelo de sempre, e o cérebro pensa a fundo de novo só se o fio
+  continua difícil. A resposta é do leme; na linha do pensamento aparece «pensou a fundo».
+- Para ele conferir o que escreveu antes de responder, liste no `config.toml` os comandos de
+  conferência que ele pode rodar (nenhum por padrão). O comando vai inteiro, em lista, sem shell; o
+  leme grava o texto num arquivo e põe o caminho no lugar de `{arquivo}`:
+
+  ```toml
+  [[verificar]]
+  nome = "consulta_leitura"
+  sobre = "roda a consulta no banco local, só leitura, com 30 s de teto"
+  comando = ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", "loja_dev", "-f", "{arquivo}"]
+  extensao = "sql"
+  prazo_s = 40               # padrão 30 s
+  ambiente = { PGOPTIONS = "-c default_transaction_read_only=on -c statement_timeout=30000" }
+  ```
+
+  Só os nomes da lista rodam, só num turno aberto por uma mensagem sua, e a saída volta redigida.
+  Quem garante que o comando só lê é você: um usuário do banco só de leitura, ou o
+  `default_transaction_read_only` como acima.
 
 ## O núcleo para o app (fase 3)
 

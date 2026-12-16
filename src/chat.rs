@@ -61,6 +61,13 @@ const FORMATO: &str = "[leme · formato: a resposta em 1 a 3 frases, sem título
                        pedido de análise ou relatório) e sem contar o que leu ou procurou; ele vence \
                        qualquer outro estilo de resposta]";
 
+/// Na mensagem seguinte a um turno que pensou a fundo (`brain::THINK`): o turno começa no modelo da
+/// frente, e o cérebro decide se o fio continua difícil.
+const THOUGHT: &str = "[leme · o turno anterior desta frente pensou a fundo. Se esta mensagem segue \
+                       o mesmo fio difícil (o erro do que você escreveu, um ajuste na mesma consulta \
+                       ou no mesmo código), chame mcp__leme__pensar_fundo antes de responder; se é \
+                       simples, responda sem ele]";
+
 const HELP: &str =
     "/frente [nome]   lista as frentes, ou passa a falar com uma (cria o cartão se não existe)
 /mover <frente>  reenvia a última mensagem para outra frente
@@ -419,6 +426,9 @@ struct Ended {
     now: i64,
     /// A última proposta antes do turno: as novas da frente viram cartões.
     before: i64,
+    /// O turno anterior da frente pensou a fundo: o modelo da frente escreve no cache dele o que o
+    /// modelo forte disse, e isso não é cache quebrado.
+    after_thought: bool,
 }
 
 /// O motor numa thread: cada entrada vira um `input`, uma por vez, e o turno de cada mensagem roda
@@ -978,6 +988,11 @@ impl<'a> Chat<'a> {
         }
         let web = web || task.is_some_and(|t| t.web);
         prompt += "\n";
+        let after_thought = self.pool.brains[i].thought;
+        if after_thought {
+            prompt += THOUGHT;
+            prompt += "\n";
+        }
         prompt += FORMATO;
         let before = actions::last_id(&self.c)?;
         let file = actions::turn_file(cfg, &ws);
@@ -1067,6 +1082,7 @@ impl<'a> Chat<'a> {
                 moved,
                 now,
                 before,
+                after_thought,
             });
         });
         Ok(())
@@ -1112,6 +1128,7 @@ impl<'a> Chat<'a> {
             moved,
             now,
             before,
+            after_thought,
         } = e;
         // O que o turno grava no banco vem depois do `done`, e uma gravação que falha vira nota sem
         // cortar o resto: a resposta já chegou, e os cartões do turno ainda aparecem.
@@ -1150,7 +1167,7 @@ impl<'a> Chat<'a> {
         let wrote = out.first["cache_creation_input_tokens"]
             .as_i64()
             .unwrap_or(0);
-        if turns >= 3 && wrote > CACHE_ALERT {
+        if turns >= 3 && wrote > CACHE_ALERT && !after_thought {
             self.note(
                 Level::Warn,
                 format!(
@@ -1881,6 +1898,7 @@ fn turn_record(at: i64, ws: &str, session: &str, model: &str, out: &TurnOut) -> 
         "total": out.total,
         "secs": out.secs, "tools": out.tools.len(), "interrupted": out.interrupted,
         "write": out.first["cache_creation_input_tokens"], "read": out.first["cache_read_input_tokens"],
+        "models": out.models, "forte": out.thought,
     })
 }
 
@@ -1935,6 +1953,8 @@ pub fn said(name: &str, input: &Value) -> String {
         "aprofundar" => "iniciou uma pesquisa".into(),
         "tarefa" => "leu o resultado de uma tarefa".into(),
         "parar_tarefa" => "parou uma tarefa".into(),
+        "pensar_fundo" => "pensou a fundo".into(),
+        "verificar" => format!("conferiu com{}", quoted("nome")),
         _ => "deu um passo".into(),
     }
 }
@@ -1966,6 +1986,8 @@ fn words(tool: &str) -> (&'static str, &'static str, &'static str) {
         "aprofundar" => ("iniciou", "pesquisa", "pesquisas"),
         "tarefa" => ("leu", "resultado", "resultados"),
         "parar_tarefa" => ("parou", "tarefa", "tarefas"),
+        "pensar_fundo" => ("pensou a fundo", "vez", "vezes"),
+        "verificar" => ("rodou", "conferência", "conferências"),
         _ => ("deu", "passo", "passos"),
     }
 }
@@ -3536,6 +3558,54 @@ pub mod tests {
     /// Palavra a palavra: os pedaços vão à tela antes e depois da ferramenta. O texto de antes dela
     /// é narração: os passos o tiram da tela e o guardam numa frase, e `tela.jsonl`, o log e o banco
     /// guardam só a resposta, o texto inteiro de depois da última ferramenta.
+    /// Pensar a fundo pela conversa: o passo aparece na linha do fim, o registro do turno guarda os
+    /// dois modelos, e só a mensagem seguinte da frente leva o aviso de que o turno anterior pensou a
+    /// fundo, sem o alerta de cache quebrado que a volta ao modelo da frente daria.
+    #[test]
+    fn a_deep_turn_shows_the_step_and_warns_the_next_message() {
+        brain::tests::use_fake_claude();
+        let cfg = config("pensa");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.say("DIFICIL: a consulta dos pedidos").unwrap();
+        let outs = unbusy(&rx);
+        let Some(Out::Done { line, tools, .. }) = outs.last() else {
+            panic!("{outs:?}")
+        };
+        assert!(line.starts_with("pensou a fundo 1 vez · "), "{line}");
+        assert_eq!(tools, &["pensou a fundo"]);
+        assert!(!r.last_prompt.contains(THOUGHT));
+        r.say("deu erro: não pode HAVING").unwrap();
+        unbusy(&rx);
+        assert!(r.last_prompt.contains(THOUGHT), "{}", r.last_prompt);
+        r.say("valeu").unwrap();
+        unbusy(&rx);
+        assert!(!r.last_prompt.contains(THOUGHT));
+        let mut turns: Vec<Value> = Vec::new();
+        for f in std::fs::read_dir(cfg.data_dir.join("log"))
+            .unwrap()
+            .flatten()
+        {
+            for l in std::fs::read_to_string(f.path())
+                .unwrap_or_default()
+                .lines()
+            {
+                if let Ok(v) = serde_json::from_str::<Value>(l)
+                    && v["t"] == "turn"
+                {
+                    turns.push(v);
+                }
+            }
+        }
+        turns.sort_by_key(|v| v["at"].as_i64());
+        let forte: Vec<&Value> = turns.iter().map(|v| &v["forte"]).collect();
+        assert_eq!(forte, [true, false, false]);
+        assert_eq!(turns[0]["models"], json!(["sonnet", "opus"]));
+        r.pool.shutdown();
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     #[test]
     fn the_reply_goes_out_in_pieces_and_only_the_answer_is_kept() {
         brain::tests::use_fake_claude();

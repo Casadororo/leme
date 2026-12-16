@@ -327,7 +327,7 @@ const GIT: &[Git] = &[
 ];
 
 /// Os nomes de arquivo de segredo que o cérebro e os trabalhadores não leem (`brain::SECRETS`).
-fn secret(word: &str) -> bool {
+pub(crate) fn secret(word: &str) -> bool {
     let w = word.to_lowercase();
     crate::brain::SECRETS
         .iter()

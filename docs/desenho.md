@@ -218,6 +218,29 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CL
   a vaga, não economiza cache: passada a hora, o próximo turno reescreve a conversa inteira de
   qualquer jeito.
 - Ctrl+C cancela os turnos pelo interrupt documentado, sem matar o processo.
+- **Pensar a fundo, no mesmo processo:** num pedido difícil (uma consulta ou um código com as regras
+  de um repositório, o erro que o operador trouxe, uma análise com várias partes), o cérebro chama
+  `pensar_fundo`. Ao ver a chamada no stream, o núcleo manda ao mesmo processo os pedidos de controle
+  `set_model` (o `modelo_forte`, padrão Opus) e `apply_flag_settings` com o `effortLevel`
+  (`esforco_forte`, padrão alto); a ferramenta, no `leme mcp`, só volta quando o turno ganha a marca
+  `forte` (o CLI aceitou), então a próxima chamada do mesmo turno já sai no modelo forte, com a
+  conversa inteira. No fim do turno, o processo volta ao modelo e ao esforço da frente, e a mensagem
+  seguinte leva a linha `chat::THOUGHT`: o cérebro decide se o fio continua difícil e pensa a fundo de
+  novo, ou responde no modelo de sempre. Medido no Claude Code 2.1.350: a troca leva milissegundos e
+  não sobe processo; o `effortLevel` se soma ao `--settings` (o portão e os segredos negados
+  continuam); o modelo novo escreve o cache dele uma vez, e a volta lê o cache que o modelo da frente
+  já tinha. O registro `turn` do log guarda os modelos que responderam (`models`) e `forte`. Na tela,
+  só o passo «pensou a fundo» na linha do pensamento: a resposta é do leme, sem falar de modelo.
+- **Conferir com os comandos do operador:** `[[verificar]]` no `config.toml` (nenhum por padrão)
+  lista comandos de conferência, cada um com nome, o comando inteiro em lista (sem shell), o
+  ambiente, a extensão do arquivo e o prazo. Com a lista, o cérebro ganha a ferramenta `verificar`
+  (`verify.rs`): manda o nome e o texto (a consulta), o `leme mcp` grava o texto num arquivo novo
+  0600 dentro de uma pasta 0700 da `run/`, troca `{arquivo}` no comando por ele, roda com o prazo e
+  devolve a saída redigida e com teto; a pasta some no fim. Nome fora da lista, texto que cita um
+  arquivo de segredo (`.env`, chave) e chamada fora de um turno do operador são recusados. A ferramenta
+  de comandos do cérebro continua só com o `git` e o `gh` de leitura: a consulta tem `;`, `<` e `>`, que
+  o portão do histórico recusa, e o cérebro não escreve arquivo. O que volta de um banco pode ser
+  texto de outras pessoas: o turno fica contaminado.
 - Modelo padrão Sonnet com esforço baixo; Opus escolhível por frente. Na fase 0, o Sonnet acertou 16
   de 20 perguntas reais e o Opus 12, pelo dobro do custo.
 - Medidor de cache: um salto em `cache_creation` acende o alerta «cache quebrou» (flags, MCP ou
