@@ -350,6 +350,19 @@ núcleo já classificou: o fim do turno, a tarefa que muda de estado à vista, o
 Enter. A conversa que volta ao abrir não toca: o processo principal marca com `live` o fim dela (o
 fim do que guardou, para a tela que recarrega; a linha de abertura, para o núcleo que sobe).
 
+**O atalho do sistema** é do processo principal, não do núcleo, porque é da janela: com a janela fora
+de foco, Ctrl+Alt+Espaço a traz para a frente (`show` no `main.cjs`), e a tela, ao receber `show`,
+fecha os diálogos abertos e põe o cursor na caixa de mensagem da frente atual. No X11 quem ouve a
+tecla é o `globalShortcut` do Electron. No Wayland o compositor não entrega o teclado a um programa
+fora de foco, e o portal `GlobalShortcuts` do xdg-desktop-portal não existe no GNOME 46: o processo
+não registra nada e a tela de configurações diz como ligar uma tecla do sistema ao comando
+`leme-app --mostrar` (o caminho do AppImage, quando é ele). Esse comando é uma segunda instância:
+o app pega a trava de instância única (`requestSingleInstanceLock`, pelo perfil do Chromium), e a
+segunda acorda a primeira (`second-instance`) e sai antes de subir núcleo ou janela. A trava vale no
+pacote e no demo; o `npm run dev` fica sem ela, porque divide o perfil com o leme instalado. No demo
+nada se registra na área de trabalho: o pedido se anota em `<demo>/atalho.txt`, e os testes conferem
+por ele e pela segunda instância de verdade.
+
 **As imagens da mensagem** (`src/images.rs`) chegam da tela em base64, no `In::Line`, já reduzidas
 pela tela (o lado maior até 1568 px). O núcleo confere pelos primeiros bytes que cada uma é PNG, JPEG,
 GIF ou WebP (o tipo que a tela diz não vale), recusa acima de 3,75 MB ou mais de 8, e grava cada uma
