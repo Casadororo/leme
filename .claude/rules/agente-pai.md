@@ -68,5 +68,8 @@ trabalho, revisa e faz o merge dos PRs, corta a release e instala. O trabalho em
   pela API de backup do SQLite:
   - nunca na pasta real;
   - nunca numa pasta nova vazia, porque o ingest inteiro pesa por minutos;
+  - antes de subir o núcleo, `DELETE FROM brain` na cópia. A cópia guarda a sessão do cérebro de cada
+    frente, e o `--resume` gravaria o turno da prova na conversa real do operador, em
+    `~/.claude/projects/`, e não numa pasta da prova;
   - no fim, a cópia e as conversas que a prova gerou em `~/.claude/projects/` são apagadas.
 - **Processo:** o pai para só os processos que ele mesmo abriu.
