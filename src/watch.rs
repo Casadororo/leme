@@ -199,6 +199,7 @@ mod tests {
         let repos = vec![("acme/loja".to_string(), PathBuf::from("/src/loja"))];
         let cfg = Config {
             claude_dir: root.join("claude"),
+            conf_dir: root.join("config"),
             data_dir: root.join("data"),
             rank: recall::Rank {
                 s_days: 14.0,

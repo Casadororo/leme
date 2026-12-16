@@ -249,11 +249,14 @@ pub fn all(cfg: &Config) -> Vec<Saved> {
     let Ok(rd) = std::fs::read_dir(dir(cfg)) else {
         return vec![];
     };
-    rd.flatten()
+    // Pelo nome, sempre na mesma ordem: a do `read_dir` muda de um sistema de arquivos para outro.
+    let mut paths: Vec<_> = rd
+        .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "json") && !is_aside(p))
-        .filter_map(|p| load(&p).ok())
-        .collect()
+        .collect();
+    paths.sort();
+    paths.iter().filter_map(|p| load(p).ok()).collect()
 }
 
 /// O andamento ao lado da tarefa (`<id>.andamento.json`) não é tarefa.

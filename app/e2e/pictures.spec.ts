@@ -355,3 +355,65 @@ test('o dia cheio', async () => {
     await close()
   }
 })
+
+test('as configurações, uma seção por print', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    const box = page.getByLabel('mensagem')
+    await box.fill('a tabela_pedidos voltou a duplicar linha?')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(1)
+    await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Configurações' })
+    for (const [name, file] of [
+      ['Aparência', 'configuracoes-aparencia.png'],
+      ['Conversa', 'configuracoes-conversa.png'],
+      ['Editor', 'configuracoes-editor.png'],
+      ['Sons', 'configuracoes-sons.png'],
+      ['Sobre', 'configuracoes-sobre.png'],
+    ]) {
+      await dialog.getByRole('navigation').getByRole('button', { name, exact: true }).click()
+      // O dicionário baixado: a linha do idioma sem aviso.
+      if (name === 'Editor') await expect(dialog.locator('.langs li.warn')).toHaveCount(0, { timeout: 30_000 })
+      await shot(page, file)
+    }
+  } finally {
+    await close()
+  }
+})
+
+test('o painel recolhido, contando o que precisa de você', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    const box = page.getByLabel('mensagem')
+    await box.fill('começa um trabalho na loja para conferir a raiz')
+    await box.press('Enter')
+    await expect(page.locator('.task.precisa-de-voce')).toHaveCount(1, { timeout: 20_000 })
+    await page.getByRole('button', { name: 'Recolher as tarefas (Ctrl+B)' }).click()
+    await expect(page.getByTestId('recolhidas-precisa')).toHaveText('1')
+    await shot(page, 'painel-recolhido.png')
+  } finally {
+    await close()
+  }
+})
+
+test('ficar no lugar: a resposta chega fora da vista, e o botão das novas', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Configurações' })
+    await dialog.getByRole('navigation').getByRole('button', { name: 'Conversa', exact: true }).click()
+    await dialog.getByLabel('Modo de leitura').selectOption('no-lugar')
+    await page.keyboard.press('Escape')
+    const box = page.getByLabel('mensagem')
+    for (const [i, line] of ['a tabela_pedidos voltou a duplicar linha?', 'e a importação em lote?', 'e o webhook?'].entries()) {
+      await box.fill(line)
+      await box.press('Enter')
+      await expect(page.locator('.done')).toHaveCount(i + 1, { timeout: 30_000 })
+    }
+    await expect(page.getByTestId('novas')).toBeVisible()
+    await shot(page, 'novas.png')
+  } finally {
+    await close()
+  }
+})

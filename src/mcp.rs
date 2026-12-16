@@ -382,6 +382,7 @@ mod tests {
     fn speaks_mcp() {
         let cfg = Config {
             claude_dir: "/nada".into(),
+            conf_dir: std::env::temp_dir().join(format!("leme-mcp-{}/config", std::process::id())),
             data_dir: std::env::temp_dir().join(format!("leme-mcp-{}", std::process::id())),
             rank: crate::recall::Rank {
                 s_days: 14.0,

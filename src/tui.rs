@@ -217,7 +217,11 @@ impl App {
             }
             // O painel é do app; na TUI, o `/tarefas`, e a pergunta de um trabalho chega como evento.
             // A TUI já diz a fila numa nota quando a mensagem entra nela.
-            Out::Quit | Out::Task { .. } | Out::TaskGone { .. } | Out::Queue { .. } => return,
+            Out::Quit
+            | Out::Task { .. }
+            | Out::TaskGone { .. }
+            | Out::Queue { .. }
+            | Out::Settings { .. } => return,
             Out::Clear => {
                 self.lines.clear();
                 self.partial.clear();

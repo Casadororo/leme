@@ -27,6 +27,8 @@ pub struct Config {
     pub claude_dir: PathBuf,
     /// `~/.local/share/leme`: log, banco e avaliação.
     pub data_dir: PathBuf,
+    /// `~/.config/leme`: a configuração, e as configurações do app (`settings.rs`).
+    pub conf_dir: PathBuf,
     /// Como o ranking de texto livre esfria (`s_dias` e `piso_recencia`).
     pub rank: Rank,
     /// Fuso das datas mostradas, em horas.
@@ -160,6 +162,7 @@ impl Config {
                 .and_then(|v| v.as_str())
                 .map_or(home.join(".claude"), |s| expand(s, &home)),
             data_dir,
+            conf_dir: conf.clone(),
             rank: Rank {
                 s_days: num("s_dias").unwrap_or(14.0),
                 floor: num("piso_recencia").unwrap_or(FLOOR),

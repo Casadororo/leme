@@ -23,6 +23,7 @@ mod redact;
 mod research;
 mod router;
 mod serve;
+mod settings;
 mod slack;
 mod tasks;
 mod time;

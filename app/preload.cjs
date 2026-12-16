@@ -1,6 +1,7 @@
 // A ponte da tela com o processo principal, que é quem fala com o núcleo: só mandar e receber as
-// mensagens do protocolo. Nada de Node, nem nada que abra o núcleo por fora, na página.
-const { contextBridge, ipcRenderer } = require('electron')
+// mensagens do protocolo, e o zoom da própria página (as teclas que eram do menu). Nada de Node, nem
+// nada que abra o núcleo por fora, na página.
+const { contextBridge, ipcRenderer, webFrame } = require('electron')
 
 contextBridge.exposeInMainWorld('leme', {
   send: (i) => ipcRenderer.send('leme:in', i),
@@ -11,4 +12,6 @@ contextBridge.exposeInMainWorld('leme', {
     ipcRenderer.send('leme:hello')
     return () => ipcRenderer.removeListener('leme:out', on)
   },
+  // Soma ao zoom da página; 0 volta ao tamanho normal.
+  zoom: (step) => webFrame.setZoomLevel(step ? webFrame.getZoomLevel() + Number(step) : 0),
 })

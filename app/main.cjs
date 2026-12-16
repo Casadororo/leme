@@ -4,7 +4,7 @@
 // O núcleo fala só pelos tubos dele, uma mensagem JSON por linha: o stdin leva o que a tela manda
 // (`In`) e o stdout traz o que ele responde (`Out`). Sem porta e sem token, só este processo fala com
 // ele; a tela fala com este processo pelo IPC do Electron (preload.cjs).
-const { app, BrowserWindow, ipcMain, shell } = require('electron')
+const { app, BrowserWindow, Menu, ipcMain, nativeTheme, session, shell } = require('electron')
 const { execFile, spawn } = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -32,6 +32,20 @@ let win = null
 const BACKLOG = 5000
 let backlog = []
 const tasks = new Map()
+// As configurações que o núcleo mandou por último (o núcleo é quem as guarda, em `app.toml`).
+let settings = null
+// O núcleo que sobe reenvia a conversa de antes e fecha com a linha de abertura (a nota `rule`): até
+// ela, nada é novo. A tela só toca som pelo que chega depois de `live` (`sound.ts`).
+let replaying = false
+// O que a tela de configurações mostra do app: a versão, a atualização e os idiomas da verificação
+// ortográfica, com o estado do dicionário de cada um.
+const about = {
+  t: 'app',
+  version: app.getVersion(),
+  update: app.isPackaged && !demo ? 'procura ao abrir e a cada 4 horas' : 'só no app instalado',
+  languages: [],
+  dictionaries: {},
+}
 
 function toScreen(m) {
   if (win && !win.isDestroyed()) win.webContents.send('leme:out', m)
@@ -46,11 +60,36 @@ function fromCore(line) {
   }
   if (o.t === 'task') tasks.set(o.task.id, o)
   else if (o.t === 'taskgone') tasks.delete(o.id)
-  else if (o.t !== 'partial') {
+  else if (o.t === 'settings') {
+    settings = o
+    apply(o.settings)
+  } else if (o.t !== 'partial') {
     if (o.t === 'clear') backlog = []
     if (backlog.push(o) > BACKLOG) backlog.shift()
   }
   toScreen(o)
+  if (replaying && o.t === 'note' && o.level === 'rule') {
+    replaying = false
+    toScreen({ t: 'live' })
+  }
+}
+
+// O tema e a verificação ortográfica, das configurações. O tema do sistema troca o
+// `prefers-color-scheme` da página, de onde o CSS tira as cores. Os dicionários (Hunspell) o Chromium
+// baixa do servidor do Google na primeira vez e guarda no perfil; sem rede, o idioma fica sem
+// marcação, e a tela de configurações diz isso.
+function apply(s) {
+  if (!app.isReady()) return
+  nativeTheme.themeSource = { claro: 'light', escuro: 'dark' }[s.theme] ?? 'system'
+  const ses = session.defaultSession
+  ses.setSpellCheckerEnabled(s.spellcheck)
+  const known = new Set(ses.availableSpellCheckerLanguages)
+  ses.setSpellCheckerLanguages(s.languages.filter((l) => known.has(l)))
+}
+
+function tell(changes) {
+  Object.assign(about, changes)
+  toScreen(about)
 }
 
 function startCore() {
@@ -65,6 +104,7 @@ function startCore() {
     // Um núcleo novo manda a conversa desde o começo: a tela esquece a anterior. Nenhuma linha dele
     // chega antes disto, porque o stdout só é lido no próximo giro do loop.
     up = true
+    replaying = true
     backlog = []
     tasks.clear()
     toScreen({ t: 'fresh' })
@@ -107,6 +147,39 @@ function openOutside(url) {
   else shell.openExternal(u.href)
 }
 
+// O botão direito: na palavra errada, as sugestões do dicionário e «adicionar ao dicionário»; na
+// caixa de mensagem, desfazer, recortar, copiar, colar e selecionar tudo; num texto selecionado,
+// copiar. No demo, o menu não abre: o que ele teria vai para <demo>/menu.txt, para os testes.
+function contextMenu(_e, p) {
+  const wc = win.webContents
+  const items = []
+  const sep = { type: 'separator' }
+  if (p.misspelledWord) {
+    for (const w of p.dictionarySuggestions.slice(0, 6)) items.push({ label: w, click: () => wc.replaceMisspelling(w) })
+    if (!p.dictionarySuggestions.length) items.push({ label: 'sem sugestões', enabled: false })
+    items.push({ label: 'Adicionar ao dicionário', click: () => wc.session.addWordToSpellCheckerDictionary(p.misspelledWord) }, sep)
+  }
+  const f = p.editFlags
+  if (p.isEditable) {
+    items.push(
+      { role: 'undo', label: 'Desfazer', enabled: f.canUndo },
+      { role: 'redo', label: 'Refazer', enabled: f.canRedo },
+      sep,
+      { role: 'cut', label: 'Recortar', enabled: f.canCut },
+      { role: 'copy', label: 'Copiar', enabled: f.canCopy },
+      { role: 'paste', label: 'Colar', enabled: f.canPaste },
+      sep,
+      { role: 'selectAll', label: 'Selecionar tudo' },
+    )
+  } else if (p.selectionText.trim()) items.push({ role: 'copy', label: 'Copiar' })
+  if (!items.length) return
+  if (demo) {
+    const line = { word: p.misspelledWord, items: items.map((i) => i.label ?? '—') }
+    return fs.appendFileSync(path.join(demo, 'menu.txt'), `${JSON.stringify(line)}\n`)
+  }
+  Menu.buildFromTemplate(items).popup({ window: win })
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1280,
@@ -121,6 +194,9 @@ function createWindow() {
     },
   })
   win.setContentSize(1280, 800) // headless, a janela nasce 1×1 e o Playwright vê tudo «hidden»
+  win.webContents.on('context-menu', contextMenu)
+  // O demo (os testes, os prints) não toca som na máquina de quem trabalha.
+  if (demo) win.webContents.setAudioMuted(true)
   // A janela nunca sai da interface: nem janela nova, nem navegação.
   win.webContents.setWindowOpenHandler(({ url }) => {
     openOutside(url)
@@ -142,12 +218,24 @@ function createWindow() {
 // A atualização lê o GitHub Release (.claude/rules/app.md). O repositório é privado: o token é o do
 // `gh auth token`, pedido a cada vez. Baixada, a versão nova entra quando o app fecha (o AppImage se
 // troca sozinho; o .deb pede a senha). Só no pacote, e nunca no demo.
+let updater = null
+const hhmm = () => new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
 function update() {
   execFile('gh', ['auth', 'token'], (err, out) => {
-    if (err) return console.error(`leme: sem atualização, o gh não deu o token: ${err.message}`)
+    if (err) {
+      tell({ update: 'sem atualização: o gh não deu o token (gh auth login)' })
+      return console.error(`leme: sem atualização, o gh não deu o token: ${err.message}`)
+    }
     process.env.GH_TOKEN = out.trim()
-    require('electron-updater')
-      .autoUpdater.checkForUpdatesAndNotify({ title: 'leme {version} baixado', body: 'Entra quando você fechar o leme.' })
+    if (!updater) {
+      updater = require('electron-updater').autoUpdater
+      updater.on('update-not-available', () => tell({ update: `em dia · procurou às ${hhmm()}` }))
+      updater.on('update-available', (i) => tell({ update: `baixando a ${i.version}…` }))
+      updater.on('update-downloaded', (i) => tell({ update: `a ${i.version} entra quando você fechar o leme` }))
+      updater.on('error', (e) => tell({ update: `a última procura falhou às ${hhmm()}: ${e.message}` }))
+    }
+    updater
+      .checkForUpdatesAndNotify({ title: 'leme {version} baixado', body: 'Entra quando você fechar o leme.' })
       .catch((e) => console.error(`leme: a atualização falhou: ${e.message}`))
   })
 }
@@ -157,14 +245,25 @@ const fromWindow = (e) => e.sender === win?.webContents
 ipcMain.on('leme:hello', (e) => {
   if (!fromWindow(e) || !up) return
   toScreen({ t: 'fresh' })
-  for (const o of [...backlog, ...tasks.values()]) toScreen(o)
+  for (const o of [settings, about, ...backlog, ...tasks.values()]) if (o) toScreen(o)
+  if (!replaying) toScreen({ t: 'live' })
 })
 ipcMain.on('leme:in', (e, i) => {
   if (fromWindow(e) && up) core.stdin.write(`${JSON.stringify(i)}\n`)
 })
+// Nenhum menu nativo na janela. As teclas que vinham dele (o zoom, a tela cheia, recarregar e fechar)
+// a interface refaz (`main.tsx`): copiar, colar, desfazer e selecionar tudo o Chromium faz sozinho.
+Menu.setApplicationMenu(null)
 startCore()
 if (!app.isPackaged) fs.watchFile(coreBin, { interval: 200 }, restartCore)
 app.whenReady().then(() => {
+  const ses = session.defaultSession
+  const dict = (state) => (_e, l) => tell({ dictionaries: { ...about.dictionaries, [l]: state } })
+  ses.on('spellcheck-dictionary-download-begin', dict('baixando'))
+  ses.on('spellcheck-dictionary-download-failure', dict('falhou'))
+  ses.on('spellcheck-dictionary-initialized', dict('pronto'))
+  about.languages = ses.availableSpellCheckerLanguages
+  if (settings) apply(settings.settings)
   createWindow()
   if (app.isPackaged && !demo) {
     update()

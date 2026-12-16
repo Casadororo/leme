@@ -3,13 +3,18 @@
 import type { In } from './protocol/In'
 import type { Out } from './protocol/Out'
 
+/** O que o processo principal mostra do app na tela de configurações: a versão, a atualização e os
+ * idiomas da verificação ortográfica, com o estado do dicionário de cada um. */
+export type AppInfo = { version: string; update: string; languages: string[]; dictionaries: Record<string, 'baixando' | 'falhou' | 'pronto'> }
+
 /** O que o processo principal manda: um `Out`, ou como está a ligação (`fresh`: o núcleo vai mandar a
- * conversa desde o começo; `down`: o núcleo caiu ou reinicia). */
-type Msg = Out | { t: 'fresh' } | { t: 'down' }
+ * conversa desde o começo; `live`: o que vem depois é novo, e não a conversa de antes; `down`: o
+ * núcleo caiu ou reinicia), ou o `AppInfo`. */
+type Msg = Out | { t: 'fresh' } | { t: 'live' } | { t: 'down' } | ({ t: 'app' } & AppInfo)
 
 declare global {
   interface Window {
-    leme?: { send(i: In): void; listen(fn: (m: Msg) => void): () => void }
+    leme?: { send(i: In): void; listen(fn: (m: Msg) => void): () => void; zoom(step: number): void }
   }
 }
 
@@ -19,7 +24,7 @@ export type Core = { send(i: In): void; close(): void }
 
 /** A cada ligação, o núcleo manda a conversa desde o começo: `fresh` avisa a tela para esquecer a
  * anterior antes de recebê-la de novo. Fora do Electron não há ponte, e a tela fica em «ligando». */
-export function connect(on: { out(o: Out): void; link(l: Link): void; fresh(): void }): Core {
+export function connect(on: { out(o: Out): void; link(l: Link): void; fresh(): void; live(): void; app(a: AppInfo): void }): Core {
   const bridge = window.leme
   if (!bridge) return { send() {}, close() {} }
   const close = bridge.listen((m) => {
@@ -27,6 +32,8 @@ export function connect(on: { out(o: Out): void; link(l: Link): void; fresh(): v
       on.fresh()
       on.link('ligado')
     } else if (m.t === 'down') on.link('religando')
+    else if (m.t === 'live') on.live()
+    else if (m.t === 'app') on.app(m)
     else on.out(m)
   })
   return { send: (i) => bridge.send(i), close }

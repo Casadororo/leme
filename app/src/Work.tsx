@@ -3,7 +3,8 @@
 // só se ordena pelo que pede o operador e se decide quanto cabe: até 6 tarefas, uma lista; acima
 // disso, grupos com teto (o que precisa de você no topo, o que roda por frente, o que terminou, os
 // PRs do dia num resumo e o que parou fechado). Um clique abre o detalhe e o texto longo;
-// «responder», «abrir» e «parar» mandam ao núcleo a linha que ele deu.
+// «responder», «abrir» e «parar» mandam ao núcleo a linha que ele deu. Recolhido (o botão do topo ou
+// Ctrl+B), vira uma faixa fina que ainda conta, em âmbar, o que precisa de você.
 import { Fragment, useState } from 'react'
 import { Icon } from './icons'
 import { ASKS, css, ended, prRank, rank, sub } from './pieces'
@@ -21,11 +22,32 @@ function head(tasks: Task[]): string {
   return parts.length ? parts.join(' · ') : 'nada rodando'
 }
 
-type Props = { tasks: Record<string, Task>; send: (line: string) => void; answer: (id: string, text: string) => void }
+type Props = { tasks: Record<string, Task>; send: (line: string) => void; answer: (id: string, text: string) => void; closed: boolean; toggle: () => void }
 
-export default function Work({ tasks, send, answer }: Props) {
+export default function Work({ tasks, send, answer, closed, toggle }: Props) {
   const [shown, setShown] = useState<string | null>(null)
   const [more, setMore] = useState<Record<string, boolean>>({})
+  if (closed) {
+    const asks = Object.values(tasks).filter((t) => t.state === ASKS).length
+    return (
+      <aside className="work strip" data-testid="tarefas-recolhidas">
+        <button aria-label="Abrir as tarefas (Ctrl+B)" title="Abrir as tarefas (Ctrl+B)" onClick={toggle}>
+          <Icon n="painel" size={16} />
+          {asks > 0 && (
+            <span className="att" data-testid="recolhidas-precisa" title={`${asks} ${asks === 1 ? 'precisa' : 'precisam'} de você`}>
+              {asks}
+            </span>
+          )}
+          <span className="strip-label">Tarefas</span>
+        </button>
+      </aside>
+    )
+  }
+  const fold = (
+    <button className="ghost fold" aria-label="Recolher as tarefas (Ctrl+B)" title="Recolher as tarefas (Ctrl+B)" onClick={toggle}>
+      <Icon n="painel" size={15} />
+    </button>
+  )
   const list = Object.values(tasks).sort((a, b) => rank(a) - rank(b) || b.started_at - a.started_at)
   const grouped = list.length > FEW
   const row = (t: Task, rich = false) => (
@@ -47,6 +69,7 @@ export default function Work({ tasks, send, answer }: Props) {
         <header>
           <strong>Tarefas</strong>
           <span data-testid="tarefas-conta">{head(list)}</span>
+          {fold}
         </header>
         <ul>{list.map((t) => row(t, t.state === ASKS))}</ul>
       </aside>
@@ -65,6 +88,7 @@ export default function Work({ tasks, send, answer }: Props) {
       <header>
         <strong>Tarefas</strong>
         <span data-testid="tarefas-conta">{head(list)}</span>
+        {fold}
       </header>
       {asks.length > 0 && (
         <section className="pgroup att" data-testid="grupo-precisa">

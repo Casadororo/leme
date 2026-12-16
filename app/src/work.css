@@ -54,3 +54,15 @@
 .pr-digest .pr-state { font-size: 12px; white-space: nowrap; }
 .work .prs { padding: 0 18px 4px; gap: 3px; }
 .work li > .link.more { padding: 2px 8px; }
+
+/* Recolhido: o botão do topo, e a faixa fina que conta, em âmbar, o que precisa de você. */
+.work > header .fold { padding: 3px 5px; margin: -3px -6px -3px 0; align-self: center; }
+.work > header span + .fold { margin-left: 4px; }
+.work.strip { overflow: hidden; }
+.work.strip > button { all: unset; cursor: pointer; box-sizing: border-box; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; gap: 10px;
+  padding: 14px 0; color: var(--dim); }
+.work.strip > button:hover { background: var(--surface2); color: var(--fg); }
+.work.strip > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.work.strip .att { min-width: 20px; height: 20px; padding: 0 5px; border-radius: 999px; display: grid; place-items: center; background: var(--warn); color: var(--bg);
+  font-size: 12px; font-weight: 700; box-shadow: 0 0 0 3px var(--warn-soft); }
+.work.strip .strip-label { writing-mode: vertical-rl; font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); }

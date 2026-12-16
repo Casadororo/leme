@@ -418,6 +418,7 @@ mod tests {
         std::fs::create_dir_all(root.join("claude/projects/-src-loja/s1/subagents")).unwrap();
         let cfg = Config {
             claude_dir: root.join("claude"),
+            conf_dir: root.join("config"),
             data_dir: root.join("data"),
             rank: crate::recall::Rank {
                 s_days: 14.0,
