@@ -1,4 +1,5 @@
 mod actions;
+mod agenda;
 mod agents;
 mod brain;
 mod cards;
@@ -164,6 +165,9 @@ fn run(args: &[String]) -> Res<()> {
             }
             if let Some(prs) = &st.prs {
                 println!("  PRs abertos: {prs}");
+            }
+            if let Some(day) = &st.day {
+                println!("  resumo do dia: {day}");
             }
             for f in &st.failed {
                 eprintln!("leme: não li {f}");

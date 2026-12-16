@@ -4,7 +4,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch, picture } from './app'
+import { demoDir, launch, order, picture } from './app'
 
 const dir = process.env.LEME_PICTURES
 
@@ -395,6 +395,7 @@ test('as configurações, uma seção por print', async () => {
       ['Editor', 'configuracoes-editor.png'],
       ['Sons', 'configuracoes-sons.png'],
       ['Notificações', 'configuracoes-notificacoes.png'],
+      ['Agenda', 'configuracoes-agenda.png'],
       ['Atalho', 'configuracoes-atalho.png'],
       ['Sobre', 'configuracoes-sobre.png'],
     ]) {
@@ -492,5 +493,68 @@ test('o vigia do GitHub: o que mudou nos PRs numa linha, e o detalhe aberto', as
     await shot(page, 'prs-aberto.png')
   } finally {
     await close()
+  }
+})
+
+test('o resumo do dia: a linha no topo, e o detalhe aberto', async () => {
+  const { page, close } = await launch({ scale: 2, env: { LEME_DEMO_RESUMO: '1' } })
+  try {
+    const box = page.getByLabel('mensagem')
+    const resumo = page.getByTestId('aviso-resumo')
+    await expect(resumo).toBeVisible()
+    await box.fill('o que quebrou no acme/loja#33?')
+    await shot(page, 'resumo.png')
+    await resumo.getByRole('button', { name: 'ver' }).click()
+    await expect(resumo.locator('.evlist li')).toHaveCount(5)
+    await shot(page, 'resumo-aberto.png')
+  } finally {
+    await close()
+  }
+})
+
+// A agenda: o lembrete, a ordem que se repete (quieta sem novidade), a de toda segunda e a que achou
+// novidade, que vira tarefa pronta, no painel e na conversa.
+test('a agenda: as ordens no painel e a novidade que virou tarefa', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    const box = page.getByLabel('mensagem')
+    let done = 0
+    for (const text of [
+      'me lembra de conferir a versão no ar daqui a uma hora',
+      'de 15 em 15 minutos, confere a versão no ar e me chama quando subir',
+      'toda segunda às 9h, os meus PRs abertos há mais de 3 dias',
+      'a cada 30 min, confere se o acme/loja#91 foi mergeado e me chama',
+    ]) {
+      await box.fill(text)
+      await box.press('Enter')
+      await expect(page.locator('.done')).toHaveCount(++done, { timeout: 30_000 })
+    }
+    await expect(page.locator('.task', { hasText: 'merge do #91' })).toContainText('pronto', { timeout: 20_000 })
+    await expect(page.getByTestId('agendado').locator('.sched', { hasText: 'deploy de hoje' })).toContainText('sem novidade', { timeout: 20_000 })
+    await shot(page, 'agenda.png')
+  } finally {
+    await close()
+  }
+})
+
+// O que passou com o leme fechado, ao abrir; o «o que está agendado?»; e o lembrete que chega na hora.
+test('a agenda na conversa: o que passou fechado, a pergunta e o lembrete na hora', async () => {
+  const demo = demoDir()
+  order(demo, { id: 'agenda:passou', kind: 'lembrete', title: 'revisar o PR do frete', next: Date.now() - 10 * 60_000 })
+  const { page, close } = await launch({ scale: 2, demo })
+  try {
+    const box = page.getByLabel('mensagem')
+    await box.fill('toda segunda às 9h, os meus PRs abertos há mais de 3 dias')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
+    await box.fill('o que está agendado?')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(2, { timeout: 30_000 })
+    order(demo, { id: 'agenda:agora', kind: 'lembrete', title: 'conferir a versão no ar', next: Date.now() + 1000 })
+    await expect(page.locator('.event.lembrete')).toBeVisible({ timeout: 10_000 })
+    await shot(page, 'agenda-conversa.png')
+  } finally {
+    await close()
+    fs.rmSync(demo, { recursive: true, force: true })
   }
 })

@@ -185,6 +185,8 @@ export default function App() {
                 }
                 case 'events':
                   return r.es.length === 1 ? <Notice key={i} e={r.es[0]} open={send} /> : <Notices key={i} list={r.es} tasks={chat.tasks} open={send} />
+                case 'day':
+                  return <Notice key={i} e={r.e} open={send} />
               }
             })}
             <Going chat={chat} />
@@ -192,7 +194,7 @@ export default function App() {
         </div>
         <Composer chat={chat} send={send} stop={stop} news={news} toEnd={toEnd} />
       </main>
-      <Work tasks={chat.tasks} send={send} answer={answer} closed={closed} toggle={panel} />
+      <Work tasks={chat.tasks} agenda={chat.agenda} send={send} answer={answer} closed={closed} toggle={panel} />
       {setting && chat.settings && <SettingsView s={chat.settings} app={app} change={change} close={() => setSetting(false)} />}
     </div>
   )

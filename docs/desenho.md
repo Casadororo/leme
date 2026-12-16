@@ -124,6 +124,22 @@ primeira passada só grava. Nada vira ação nem proposta: a linha diz o que mud
 PRs. O cérebro recebe no L3 só os nomes e o que mudou, nunca o título (o de um PR alheio é texto de
 terceiros).
 
+**O resumo do dia.** A passada cuja anterior foi num dia antes e há mais de uma hora (o leme ficou
+fechado, ou a máquina dormiu) é a da abertura do dia. Na mesma transação, ela grava também um evento
+`resumo`: a linha «desde ontem às 19:07: …» com as mudanças dos PRs abertos e os merges que achou, um
+item por PR, e a lista dos eventos que cobre (`cobre`). A conversa mostra só o resumo, numa linha que
+não se junta às outras; os eventos cobertos ficam no banco, e o cérebro recebe os do vigia como
+sempre. A anterior é lida dentro da transação: dois núcleos abertos não resumem duas vezes. Sem
+mudança, não há linha. No `watcher`, o vigia roda antes do ingest, e os retratos dos merges novos vão
+até 6 ao mesmo tempo, para a linha chegar logo depois de abrir.
+
+Ficam fora do resumo os cards que mudaram de coluna e as menções no Slack. Os dois só se leem por um
+trabalhador com modelo e o conector da conta: o leitor do Slack mediu US$ 0,012–0,02 e 24–45 s por
+pedido (`docs/medidas.md`, seção 7); o de cards, US$ 0,26 a frio, e as ferramentas de leitura dele
+(um card, o estado de um quadro, os quadros, a caixa de entrada) não dizem o que mudou de coluna, então
+seria ler todos os quadros a cada abertura e guardar as colunas de antes. Com isso, a linha chegaria
+dezenas de segundos depois e o leme chamaria um modelo todo dia sem um pedido do operador.
+
 ### Conferir antes de afirmar
 
 Fato com mais de 24 h, ou cujo arquivo citado mudou, é conferido antes do turno: `gh pr view`
@@ -398,7 +414,8 @@ que ele conferiu (no merge: o CI, as aprovações, o conflito) e os identificado
 os botões fazem o que as teclas da TUI fazem.
 
 **As configurações do app** (o tema, o modo de leitura, a verificação ortográfica e os idiomas, os
-sons, as notificações do sistema e o painel recolhido) são um tipo do núcleo (`Settings` em `src/settings.rs`), guardado em
+sons, as notificações do sistema, os tetos da agenda e o painel recolhido) são um tipo do núcleo
+(`Settings` em `src/settings.rs`), guardado em
 `~/.config/leme/app.toml`: o núcleo manda as atuais ao subir (`settings`) e grava cada troca que a
 tela pede (`In::Settings`), devolvendo o que gravou; o processo principal guarda a última para a tela
 que recarrega, como o painel, e aplica o que é da janela (o tema do Chromium e os idiomas do
@@ -408,10 +425,11 @@ Enter. A conversa que volta ao abrir não toca: o processo principal marca com `
 fim do que guardou, para a tela que recarrega; a linha de abertura, para o núcleo que sobe).
 
 **A notificação do sistema** ouve os mesmos acontecimentos que os sons, um por um (`app/src/sound.ts`
-os conta a `app/src/notify.ts`): a pergunta de um trabalho, o cartão que espera o Enter e a tarefa
-(pesquisa ou trabalho) que terminou, cada um ligado ou não em `notifications`. Com
+os conta a `app/src/notify.ts`): a pergunta de um trabalho, o cartão que espera o Enter, a tarefa
+(pesquisa ou trabalho) que terminou e a agenda que chama (o evento `lembrete`, e a tarefa que nasce
+pronta com `agenda`, a novidade de uma ordem agendada), cada um ligado ou não em `notifications`. Com
 `unfocused_only` (o padrão), só sai com a janela fora de foco. A tela junta o que acontece seguido em
-dois grupos, «precisa de você» (pergunta e cartão) e «terminou», até a janela voltar ao foco, guardando
+dois grupos, «precisa de você» (pergunta, cartão e agenda) e «terminou», até a janela voltar ao foco, guardando
 só a conta, os tipos, os três primeiros nomes e o primeiro, que é o alvo do clique; o que chega junto
 (300 ms) sai numa notificação só. Ela pede ao processo principal pela ponte (`leme:notify`), e ele
 mostra o `Notification` do Electron, sem som do sistema e com o texto escapado (os servidores do Linux
@@ -527,6 +545,42 @@ mensagem.
   fez, fechado; o plano inteiro; as fontes, os arquivos e os PRs, todos; e o resultado no tema de
   leitura das respostas. Na TUI, o cartão entra na conversa com o título.
 
+**A agenda (fase 5, `src/agenda.rs`):** uma ordem que o operador deu na conversa e que roda sozinha
+na hora marcada ou a cada intervalo. O cérebro a grava pela ferramenta `agendar`, com as palavras do
+operador em `ordem` (como o T1, o núcleo confere que estão na mensagem do turno); `agenda` lista e
+`cancelar_agendada` tira uma, com as palavras dele também.
+
+- **Em arquivo:** `agenda/<id>.json` (0600, trocado por renomeação), com o tipo (`lembrete` ou
+  `pesquisa`), o texto, a frente, quando (a hora e a data, os dias da semana ou o intervalo em
+  minutos), até quando (`ate`, `ate_achar`), a próxima vez, a última resposta e o gasto do dia. O
+  intervalo começa agora e, sem `ate`, acaba no fim do dia; o mínimo é de 5 min, e cabem 20 ativas.
+- **O agendador** é o mesmo laço que lê os eventos (a cada segundo, `Chat::agenda`). O lembrete
+  vencido grava o evento `lembrete` uma vez (`tasks::once`, com a vez no `ref`), que a tela mostra em
+  âmbar, com o som e a notificação do sistema de «precisa de você». A pesquisa vencida roda o trabalhador de pesquisa (o do
+  `aprofundar`, só leitura) numa thread, uma ordem de cada vez, com o teto da vez em
+  `--max-budget-usd` e o `.andamento.json` e o `.parar` da tarefa; o núcleo que cria
+  `agenda/<id>@<vez>.vez` primeiro (`create_new`) é o que roda, então o app e a TUI juntos não rodam
+  duas.
+- **Quieta sem novidade:** a pergunta pede que a primeira linha da resposta seja «Novidade: sim» ou
+  «Novidade: não», com a última resposta da ordem para comparar. Sem novidade, nada vai à conversa
+  nem ao painel das tarefas: só a linha da ordem na seção «Agendado» muda (a última vez, «sem
+  novidade»). Com novidade (ou sem a linha), vira uma tarefa `pesquisa` pronta, com `agenda` na
+  tarefa (o app a notifica no grupo «precisa de você»), e o evento `tarefa` diz «a ordem «…» achou
+  novidade». `ate_achar` acaba aí.
+- **Nunca aprova nada:** a ordem só lê ou lembra. Não roda trabalho num repositório, porque o CLI não
+  dá teto de custo por execução a um `claude --bg`; e não abre cartão, porque o «nada fora de um
+  pedido» vale: a novidade é uma tarefa, e o que fazer com ela é um turno do operador.
+- **Teto:** por vez e por dia, em `app.toml` (`[agenda]`, `per_run_usd` 0,30 e `per_day_usd` 3,00). A
+  vez roda com o menor entre o teto da vez e o que sobra do dia; no teto do dia, nenhuma roda até
+  amanhã, e o evento `agenda` avisa uma vez. Três vezes seguidas sem conclusão, a ordem para
+  (`parou`), com uma linha.
+- **Com o leme fechado, nada roda:** ao subir, o que venceu antes do núcleo (mais de 60 s antes) vira
+  uma nota só, logo abaixo da abertura («com o leme fechado: …»), e cada ordem passa à próxima vez
+  sem rodar as perdidas.
+- **Na tela:** o núcleo manda `agenda` (as ordens ativas, com quando, a próxima vez, a última e o
+  comando de cancelar) só quando muda; o processo principal guarda a última, como o painel. No app,
+  a seção «Agendado» fica no fim do painel; na TUI, `/agenda` e `/cancelar <id>`.
+
 **No terminal (`leme chat`, uma TUI em ratatui que cabe num celular por ssh, mosh ou tmux):** cada
 resposta vem depois da rota e aparece palavra por palavra enquanto o cérebro escreve; os passos de
 ferramenta de um turno dobram numa linha («lembrou 2 · conferiu 1 PR · 1,9 s»), e enquanto um
@@ -537,6 +591,7 @@ Code; Shift+Enter, Alt+Enter ou `\` + Enter quebram a linha, o que se cola não 
 andam no histórico, PageUp e PageDown rolam, e Ctrl+C interrompe os turnos (e para o trabalhador que
 estiver rodando). Com um turno rodando, Enter envia do mesmo jeito. Comandos: `/frente`, `/fundo <pergunta>` (aprofunda), `/tarefas [id]` (o painel, em linhas),
 `/abrir <id>` (a conversa de uma tarefa, onde também se responde), `/parar <id>` (para uma tarefa),
+`/agenda` (as ordens agendadas e os lembretes), `/cancelar <id>` (tira uma),
 `/por-que` (o que entrou no
 último prompt), `/esquecer` (invalida, nunca apaga), `/custo`, `/hoje` (sem token), `/clear` (limpa
 a tela, não a memória), `/parar`.
@@ -572,6 +627,8 @@ a tela, não a memória), `/parar`.
                                  rodada guardam só o id
   tarefas/<id>.json              as tarefas em segundo plano (a pesquisa), com o resultado; 0600;
                                  <id>.andamento.json e <id>.parar ao lado enquanto roda
+  agenda/<id>.json               as ordens agendadas e os lembretes; 0600; <id>@<vez>.vez, de quem
+                                 roda a vez, e o .andamento.json e o .parar da pesquisa que roda
   run/                           pasta sem git de onde sobem os cérebros; turno-<pid>-<frente>.json, o
                                  turno aberto de cada frente em cada núcleo, e
                                  turno-<pid>-<frente>.andamento.json, o trabalhador que roda nele
@@ -588,7 +645,8 @@ a tela, não a memória), `/parar`.
                                  porque); viram chips ao lado da frente atual
   persona.local.md               o que se soma à persona genérica
   app.toml                       as configurações do app (tema, leitura, ortografia, sons,
-                                 notificações, painel), que o núcleo lê e grava; 0600
+                                 notificações, os tetos da agenda, painel), que o núcleo lê e
+                                 grava; 0600
   proibidos.txt                  termos que o teste `fronteira` procura no repositório
 ```
 

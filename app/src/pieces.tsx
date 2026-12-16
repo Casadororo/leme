@@ -478,7 +478,7 @@ export function Notice({ e, open }: { e: Event; open: (line: string) => void }) 
   const [shown, setShown] = useState(false)
   const line = (
     <p className={`event ${e.kind}`}>
-      <Icon n={e.kind === 'tarefa' ? 'check' : e.kind === 'github' ? 'merge' : 'seta'} size={13} />
+      <Icon n={e.kind === 'tarefa' ? 'check' : e.kind === 'lembrete' ? 'relogio' : e.kind === 'github' || e.kind === 'resumo' ? 'merge' : 'seta'} size={13} />
       <span className="ev-line">{e.line}</span>
       {e.open && (
         <button className="link" onClick={() => open(e.open!)}>

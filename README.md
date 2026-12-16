@@ -138,6 +138,21 @@ leme entity pr:12          # os fatos válidos da entidade, com selo, acima das 
 ![A conversa logo depois de abrir: a linha «19:14 · 2 PRs com CI vermelho · 1 review pedido» com o «ver»](docs/prs.png)
 
 ![O mesmo aviso aberto: acme/loja#31 e acme/loja#33 com CI vermelho, acme/loja#40 com review pedido](docs/prs-aberto.png)
+
+- **O resumo do dia:** na primeira abertura do dia, com o leme fechado desde um dia antes, a
+  primeira passada do vigia vira uma linha no topo da conversa, que diz o que mudou desde a última
+  sessão e não sugere nada: «desde ontem às 19:07: 2 PRs com CI vermelho · 1 review pedido · 2 PRs
+  mergeados». O «ver» abre o detalhe. A linha fica sozinha (não se junta aos avisos seguintes), toma
+  o lugar das linhas que ela resume, e o `/hoje` continua. O vigia roda antes do ingest e pede os
+  retratos dos merges até 6 de uma vez: medido com 30 merges desde ontem, a linha chegou 10 s depois
+  de abrir (eram 22 s com um retrato por vez). Cards que mudaram de coluna e menções no Slack ficam de
+  fora: cada leitura é uma chamada de modelo a cada abertura, que o leme não faz sem um pedido seu
+  (o leitor do Slack mediu US$ 0,012–0,02 e 24–45 s, em `docs/medidas.md`; o de cards, US$ 0,26 a
+  frio, e as ferramentas de leitura dele não dizem o que mudou de coluna).
+
+![A conversa ao abrir: a linha «desde ontem às 19:07: 2 PRs com CI vermelho · 1 review pedido · 2 PRs mergeados» com o «ver»](docs/resumo.png)
+
+![O mesmo resumo aberto: os dois PRs vermelhos, o review pedido e os dois merges, um por linha](docs/resumo-aberto.png)
 - Fatos e eventos vão para o mesmo log e voltam com `leme rebuild`, com os mesmos ids. Nada se apaga:
   um fato se invalida.
 
@@ -168,7 +183,8 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   com custo, tempo e o cache do começo do turno. Do 3º turno de um cérebro em diante, um começo que
   escreve mais de 4 mil tokens acende «cache quebrou».
 - Comandos: `/frente [nome]`, `/mover <frente>`, `/fundo <pergunta>`, `/tarefas [id]`,
-  `/abrir <id>`, `/parar [id]`, `/por-que`, `/custo`, `/hoje`, `/clear`, `/sair`.
+  `/abrir <id>`, `/parar [id]`, `/agenda`, `/cancelar <id>`, `/por-que`, `/custo`, `/hoje`, `/clear`,
+  `/sair`.
 - **A resposta aparece palavra por palavra** enquanto o cérebro escreve (a primeira chega em ~1 s,
   `docs/medidas.md`), no lugar da linha dos passos, e o texto inteiro a substitui. No app, o texto
   aparece num ritmo de leitura (~65 letras por segundo, mais rápido quando fica para trás, nunca mais
@@ -270,7 +286,7 @@ leme serve --demo /tmp/leme-demo        # o mesmo, com dados e um claude sintét
   para o stderr. Cada mensagem é um JSON com o tipo em `t`: a tela manda `line` (uma linha, como na
   TUI), `decide` (aprovar, recusar ou editar um cartão pelo id) e `stop`; o núcleo manda a rota, os
   passos do turno, o texto, o fim do turno com tempo e custo, o cartão, a decisão, os eventos, as
-  notas e as tarefas do painel (`task`, nova ou mudada, e `taskgone`). Os tipos saem do Rust para
+  notas, as tarefas do painel (`task`, nova ou mudada, e `taskgone`) e as ordens agendadas (`agenda`). Os tipos saem do Rust para
   `app/src/protocol/` no `cargo test`.
 - **Sem porta e sem token.** Só o processo que subiu o núcleo tem os tubos dele: nenhum outro
   processo da máquina, de nenhum usuário, e nenhuma página aberta no navegador conversa com ele nem
@@ -370,7 +386,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ### Configurações, sons, notificações, leitura, o atalho e o painel recolhido
 
-![A tela de configurações sobre o app, na seção Sons: à esquerda, as seções Aparência, Conversa, Editor, Sons, Notificações, Atalho e Sobre; à direita, uma linha por configuração, com o nome em negrito, a frase que explica e o controle no fim: o volume e, para «A resposta terminou», «Uma tarefa terminou» e «Precisa de você», o botão de ouvir, a lista com o som e a chave de ligar](docs/configuracoes-sons.png)
+![A tela de configurações sobre o app, na seção Sons: à esquerda, as seções Aparência, Conversa, Editor, Sons, Notificações, Agenda, Atalho e Sobre; à direita, uma linha por configuração, com o nome em negrito, a frase que explica e o controle no fim: o volume e, para «A resposta terminou», «Uma tarefa terminou» e «Precisa de você», o botão de ouvir, a lista com o som e a chave de ligar](docs/configuracoes-sons.png)
 
 - **Configurações** pela engrenagem do topo ou Ctrl+, (Esc fecha), no desenho do Obsidian: as
   seções à esquerda e uma linha por configuração. Só aparece o que existe:
@@ -382,25 +398,29 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   - **Sons:** o volume e, para cada acontecimento, ligar ou desligar, escolher entre quatro sons
     (gota, sino, bolha, acorde) e ouvir;
   - **Notificações:** a notificação do sistema para cada caso (um trabalho pergunta algo, um cartão
-    espera o seu Enter, uma tarefa terminou) e «só com a janela fora de foco», tudo ligado de começo;
+    espera o seu Enter, uma tarefa terminou, a agenda chama você) e «só com a janela fora de foco»,
+    tudo ligado de começo;
+  - **Agenda:** os tetos de custo das ordens agendadas, por vez e por dia (a agenda, abaixo);
   - **Atalho:** a tecla do sistema que abre o leme (abaixo) e, quando o leme não a ouve, como ligá-la
     pelo sistema;
   - **Sobre:** a versão e como está a atualização.
 - Quem guarda é o núcleo, em `~/.config/leme/app.toml` (0600): o app pede cada troca pelo protocolo
   e mostra o que o núcleo devolve. O arquivo se edita à mão, e um campo que falta vale o padrão.
 - **Sons**, gerados na hora pelo Web Audio, sem arquivo de som, curtos e baixos: quando uma resposta
-  termina e quando algo precisa de você (a pergunta de um trabalho, o cartão que espera o Enter),
+  termina e quando algo precisa de você (a pergunta de um trabalho, o cartão que espera o Enter, a
+  hora de um lembrete),
   ligados de começo; e quando uma tarefa termina, desligado de começo. Acontecimentos juntos tocam um
   som só, o que mais pede você. Nunca toca pela conversa que volta ao abrir, ao recarregar ou quando
   o núcleo sobe de novo.
 - **Notificação do sistema** só para o que precisa de você e o que terminou: a pergunta de um
-  trabalho, o cartão que espera o Enter e a tarefa que terminou. Sai com a janela fora de foco; com o
+  trabalho, o cartão que espera o Enter, a tarefa que terminou e a agenda (a hora de um lembrete, a
+  novidade de uma ordem agendada). Sai com a janela fora de foco; com o
   leme na frente, fica o som. Seguidas, elas se juntam numa só, como os avisos da conversa («2
   precisam de você», «3 terminaram: 2 trabalhos e 1 pesquisa»), até você voltar à janela. O clique
   traz o leme para a frente, na pergunta, no cartão ou na tarefa (a primeira do grupo). Como o som,
   nunca sai pela conversa que volta ao abrir ou recarregar.
 
-![A seção Notificações das configurações: «Um trabalho pergunta algo», «Um cartão espera o seu Enter», «Uma tarefa terminou» e «Só com a janela fora de foco», cada uma com a frase que explica e a chave ligada](docs/configuracoes-notificacoes.png)
+![A seção Notificações das configurações: «Um trabalho pergunta algo», «Um cartão espera o seu Enter», «Uma tarefa terminou», «A agenda chama você» e «Só com a janela fora de foco», cada uma com a frase que explica e a chave ligada](docs/configuracoes-notificacoes.png)
 - **Três modos de leitura:** *acompanhar quando estiver no fim* (o padrão) segue o fim só se você já
   estava nele; *acompanhar sempre* vai ao fim a cada coisa nova; *ficar no lugar* nunca anda
   sozinho. Fora do fim, o que chegou conta num botão «N novas ↓» acima da caixa, que leva até lá. O
@@ -584,6 +604,40 @@ npm --prefix app run dev:window             # a janela de verdade, só quando vo
 - Em desenvolvimento, o núcleo vem de `target/debug/leme`: um `cargo build` novo o reinicia, e a
   interface recebe a conversa do núcleo novo; o Vite troca a interface na hora.
 - Com o `npm run dev` no ar, o MCP `leme-app` do `.mcp.json` enxerga a janela pela 9222.
+
+### A agenda: ordens que se repetem e lembretes (fase 5)
+
+![O app com quatro ordens dadas na conversa: «me lembra de conferir a versão no ar daqui a uma hora», «de 15 em 15 minutos, confere a versão no ar e me chama quando subir», «toda segunda às 9h, os meus PRs abertos há mais de 3 dias» e «a cada 30 min, confere se o acme/loja#91 foi mergeado e me chama», cada uma com a resposta curta do leme («Agendei: …») e a linha «agendou 1 ordem»; no fim, a linha «a ordem «merge do #91» achou novidade» com «abrir». À direita, a tarefa «merge do #91» pronta, com o resumo, e embaixo a seção «Agendado 3»: «deploy de hoje», a cada 15 min até achar ou 23:59, com a próxima vez e a última, sem novidade; o lembrete «conferir a versão no ar», hoje daqui a uma hora; e «PRs parados», toda segunda às 09:00, próxima seg 21/12; cada uma com «cancelar»](docs/agenda.png)
+
+- **Uma ordem dada na conversa** («durante o deploy de hoje, de 15 em 15 minutos, confere a versão no
+  ar e me chama quando subir»; «toda segunda às 9h, os meus PRs abertos há mais de 3 dias») fica
+  guardada e roda a pesquisa (o trabalhador só de leitura do aprofundar) na hora marcada ou a cada
+  intervalo. Sem novidade, fica quieta: nada na conversa nem nas tarefas, só «sem novidade» na linha
+  dela. Achou, vira uma tarefa pronta no painel, com a linha «a ordem «…» achou novidade» na conversa
+  e a notificação do sistema de «precisa de você».
+- **A ordem guardada nunca aprova nada:** ela só lê. O que sai para outras pessoas continua pedindo o
+  Enter (ou o nome digitado) num turno seu. Por isso uma ordem roda a pesquisa, e nunca um trabalho
+  num repositório: achou algo para corrigir, você pede o trabalho a partir da tarefa.
+- **Lembrete**, no mesmo agendador: «me lembra de conferir a versão no ar às 17:30». Na hora, uma linha
+  âmbar na conversa («lembrete: conferir a versão no ar»), o som e a notificação do sistema de
+  «precisa de você» (Configurações › Notificações, «A agenda chama você»).
+- **Ver e cancelar:** «o que está agendado?» e «cancela a do deploy» na conversa; no painel, a seção
+  «Agendado», embaixo das tarefas, com quando roda, a próxima vez, a última e «cancelar». Na TUI,
+  `/agenda` e `/cancelar <id>`.
+- **Acaba sozinha:** «até achar», «até as 18:00», «hoje». Uma ordem de intervalo sem fim dito acaba no
+  fim do dia. O intervalo mínimo é de 5 min, e cabem 20 ordens ativas. Três vezes seguidas sem
+  conclusão (o teto, a pesquisa que não concluiu, um erro), ela para e diz isso numa linha.
+- **Com o leme fechado, nada roda.** Ao abrir, uma linha só, logo abaixo da abertura, diz o que passou
+  («com o leme fechado: o lembrete «revisar o PR do frete» era hoje às 19:25»), e cada ordem segue da
+  próxima vez, sem rodar as que perdeu.
+- **Teto de custo** por vez (US$ 0,30) e por dia (US$ 3,00, todas as ordens somadas), em Configurações
+  › Agenda. A pesquisa de uma vez para no teto dela; no teto do dia, nenhuma roda até amanhã, e o
+  leme avisa uma vez.
+- Roda uma de cada vez, e com o app e a TUI abertos juntos, só um dos núcleos roda cada vez.
+
+![A conversa ao abrir: logo abaixo da linha de abertura, em laranja, «com o leme fechado: o lembrete «revisar o PR do frete» era hoje às 19:25»; depois, a ordem de toda segunda, a pergunta «o que está agendado?» e a resposta «Tem 1 ordem agendada: estão no painel, embaixo, com a próxima vez de cada uma»; no fim, a linha âmbar com o relógio «19:35 · lembrete: conferir a versão no ar». À direita, «Agendado 1» com «PRs parados»](docs/agenda-conversa.png)
+
+![A seção Agenda das configurações: «Teto por vez», US$ 0,30, e «Teto por dia», US$ 3,00, cada um com a frase que explica](docs/configuracoes-agenda.png)
 
 ### Instalar e atualizar
 
