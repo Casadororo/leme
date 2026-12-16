@@ -472,6 +472,22 @@ test('o vigia do GitHub: o que mudou nos PRs numa linha, e o detalhe aberto', as
   }
 })
 
+test('o resumo do dia: a linha no topo, e o detalhe aberto', async () => {
+  const { page, close } = await launch({ scale: 2, env: { LEME_DEMO_RESUMO: '1' } })
+  try {
+    const box = page.getByLabel('mensagem')
+    const resumo = page.getByTestId('aviso-resumo')
+    await expect(resumo).toBeVisible()
+    await box.fill('o que quebrou no acme/loja#33?')
+    await shot(page, 'resumo.png')
+    await resumo.getByRole('button', { name: 'ver' }).click()
+    await expect(resumo.locator('.evlist li')).toHaveCount(5)
+    await shot(page, 'resumo-aberto.png')
+  } finally {
+    await close()
+  }
+})
+
 // A agenda: o lembrete, a ordem que se repete (quieta sem novidade), a de toda segunda e a que achou
 // novidade, que vira tarefa pronta, no painel e na conversa.
 test('a agenda: as ordens no painel e a novidade que virou tarefa', async () => {

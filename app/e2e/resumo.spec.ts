@@ -1,0 +1,40 @@
+// O resumo do dia: na primeira abertura depois de o leme ficar fechado desde ontem, uma linha no topo
+// da conversa diz o que mudou nos PRs desde a última sessão e abre o detalhe com um clique. O núcleo
+// do demo (`LEME_DEMO_RESUMO`) roda o vigia de verdade com um gh de mentira: a passada anterior foi
+// ontem às 19:07, e desde então dois PRs ficaram vermelhos, um pediu review e dois entraram.
+import { expect, test } from '@playwright/test'
+import { layout, type Event, type Item } from '../src/chat'
+import { launch } from './app'
+
+test('o resumo fica sozinho na linha dele, sem se juntar aos avisos seguintes', () => {
+  const ev = (id: number, kind: string): Item => ({ k: 'event', e: { t: 'event', id, at: 0, ws: null, kind, reference: '', line: '', open: null, task: null, detail: [] } as Event })
+  const rows = layout([ev(1, 'resumo'), ev(2, 'merge'), ev(3, 'github')])
+  expect(rows.map((r) => r.k)).toEqual(['day', 'events'])
+})
+
+test('na abertura do dia, uma linha diz o que mudou desde ontem e abre o detalhe', async () => {
+  const { page, close } = await launch({ env: { LEME_DEMO_RESUMO: '1' } })
+  try {
+    const resumo = page.getByTestId('aviso-resumo')
+    await expect(resumo.locator('.ev-line')).toHaveText(
+      /^\d\d:\d\d · desde ontem às 19:07: 2 PRs com CI vermelho · 1 review pedido · 2 PRs mergeados$/,
+    )
+    // Os avisos que ele cobre (o dos PRs abertos e os dois merges) não aparecem de novo.
+    await expect(page.locator('.event')).toHaveCount(1)
+    await resumo.getByRole('button', { name: 'ver' }).click()
+    await expect(resumo.locator('.evlist li')).toHaveText([
+      'acme/loja#31 «Dedup da importação em lote» · CI vermelho',
+      'acme/loja#33 «Prazo de entrega por CEP» · CI vermelho',
+      'acme/loja#40 «Frete grátis por região» · review pedido',
+      'acme/loja#28 «Tira a rota antiga de cupons» · mergeado',
+      'acme/loja#29 «Log do lote por pedido» · mergeado',
+    ])
+    // O /hoje continua.
+    const box = page.getByLabel('mensagem')
+    await box.fill('/hoje')
+    await box.press('Enter')
+    await expect(page.locator('.note', { hasText: /^\s*eventos: .*resumo 1/ })).toHaveCount(1)
+  } finally {
+    await close()
+  }
+})

@@ -138,6 +138,21 @@ leme entity pr:12          # os fatos válidos da entidade, com selo, acima das 
 ![A conversa logo depois de abrir: a linha «19:14 · 2 PRs com CI vermelho · 1 review pedido» com o «ver»](docs/prs.png)
 
 ![O mesmo aviso aberto: acme/loja#31 e acme/loja#33 com CI vermelho, acme/loja#40 com review pedido](docs/prs-aberto.png)
+
+- **O resumo do dia:** na primeira abertura do dia, com o leme fechado desde um dia antes, a
+  primeira passada do vigia vira uma linha no topo da conversa, que diz o que mudou desde a última
+  sessão e não sugere nada: «desde ontem às 19:07: 2 PRs com CI vermelho · 1 review pedido · 2 PRs
+  mergeados». O «ver» abre o detalhe. A linha fica sozinha (não se junta aos avisos seguintes), toma
+  o lugar das linhas que ela resume, e o `/hoje` continua. O vigia roda antes do ingest e pede os
+  retratos dos merges até 6 de uma vez: medido com 30 merges desde ontem, a linha chegou 10 s depois
+  de abrir (eram 22 s com um retrato por vez). Cards que mudaram de coluna e menções no Slack ficam de
+  fora: cada leitura é uma chamada de modelo a cada abertura, que o leme não faz sem um pedido seu
+  (o leitor do Slack mediu US$ 0,012–0,02 e 24–45 s, em `docs/medidas.md`; o de cards, US$ 0,26 a
+  frio, e as ferramentas de leitura dele não dizem o que mudou de coluna).
+
+![A conversa ao abrir: a linha «desde ontem às 19:07: 2 PRs com CI vermelho · 1 review pedido · 2 PRs mergeados» com o «ver»](docs/resumo.png)
+
+![O mesmo resumo aberto: os dois PRs vermelhos, o review pedido e os dois merges, um por linha](docs/resumo-aberto.png)
 - Fatos e eventos vão para o mesmo log e voltam com `leme rebuild`, com os mesmos ids. Nada se apaga:
   um fato se invalida.
 
