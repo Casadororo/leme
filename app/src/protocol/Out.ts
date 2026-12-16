@@ -4,6 +4,7 @@ import type { Level } from "./Level";
 import type { Linked } from "./Linked";
 import type { Opened } from "./Opened";
 import type { Queued } from "./Queued";
+import type { Settings } from "./Settings";
 import type { Task } from "./Task";
 
 /**
@@ -52,4 +53,4 @@ links: Array<Linked>,
 /**
  * A conversa de uma tarefa (`/abrir`): o resultado é o cartão dela, e `/frente` volta.
  */
-task: Opened | null, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "clear" } | { "t": "quit" };
+task: Opened | null, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "settings", settings: Settings, } | { "t": "clear" } | { "t": "quit" };

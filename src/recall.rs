@@ -420,6 +420,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let cfg = Config {
             claude_dir: "/nada".into(),
+            conf_dir: dir.join("config"),
             data_dir: dir.clone(),
             rank: Rank {
                 s_days: 14.0,

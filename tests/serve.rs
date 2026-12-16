@@ -74,7 +74,10 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
     let dir = std::env::temp_dir().join(format!("leme-serve-demo-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut s = serve(&dir);
-    let hi = until(&mut s, "note").remove(0);
+    // As configurações do app vêm antes da conversa, e a linha de abertura fecha o que é de antes.
+    let mut hi = until(&mut s, "note");
+    assert_eq!(hi[0]["t"], "settings", "{hi:?}");
+    let hi = hi.pop().unwrap();
     assert!(
         hi["text"].as_str().unwrap().starts_with("leme · frentes:"),
         "{hi}"

@@ -13,6 +13,7 @@ use crate::config::Config;
 use crate::db::Log;
 use crate::fronts::{self, slug};
 use crate::router::{self, Route, Why};
+use crate::settings::{self, Settings};
 use crate::tasks::{self, Seen, Task};
 use crate::{
     Res, actions, cards, check, context, db, ingest, merge, redact, research, slack, time, watch,
@@ -226,6 +227,11 @@ pub enum Out {
     TaskGone {
         id: String,
     },
+    /// As configurações do app (`settings.rs`): ao subir e a cada troca. Estado, como a tarefa: não se
+    /// grava em `tela.jsonl`, e o app guarda a última para a tela que recarrega.
+    Settings {
+        settings: Settings,
+    },
     /// `/clear`: a tela esquece o que mostrou. Em `tela.jsonl`, é a marca de onde a conversa
     /// reaberta começa.
     Clear,
@@ -320,6 +326,8 @@ pub enum In {
     },
     /// A resposta do operador ao trabalho que precisa dele, dada no próprio bloco da conversa.
     Answer { id: String, text: String },
+    /// Troca as configurações do app: o núcleo grava e manda de volta (`Out::Settings`).
+    Settings { settings: Settings },
     /// Para os turnos em andamento (o mesmo que ligar `STOP`).
     Stop,
     /// Termina o motor: os cérebros morrem e sai `Out::Quit`.
@@ -391,8 +399,12 @@ struct Ended {
 pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
     cfg.ensure_data_dir()?;
     let mut chat = Chat::new(cfg, db::open(&cfg.db_path())?, tx);
-    // A conversa de antes volta à tela, e a linha de abertura vem depois dela; nenhuma das duas se
-    // grava de novo (a abertura viria repetida a cada vez que o leme abre).
+    // As configurações primeiro (o tema e o modo de leitura valem para o que vem). A conversa de antes
+    // volta à tela, e a linha de abertura vem depois dela; nenhuma das duas se grava de novo (a
+    // abertura viria repetida a cada vez que o leme abre). O que vem depois da abertura é novo.
+    chat.tx.show(Out::Settings {
+        settings: settings::load(&cfg.conf_dir),
+    });
     for o in saved(&cfg.data_dir.join(SCREEN), KEEP) {
         chat.tx.show(o);
     }
@@ -516,6 +528,11 @@ impl<'a> Chat<'a> {
             }
             In::Answer { id, text } => {
                 self.answer(&id, &text);
+                Ok(false)
+            }
+            In::Settings { settings } => {
+                let settings = settings::save(&self.cfg.conf_dir, settings)?;
+                self.out(Out::Settings { settings });
                 Ok(false)
             }
             In::Stop | In::Quit => Ok(false), // o `core` trata antes
@@ -1561,6 +1578,7 @@ impl Screen {
                 | Out::Front { .. }
                 | Out::Task { .. }
                 | Out::TaskGone { .. }
+                | Out::Settings { .. }
                 | Out::Quit
         );
         if let Some(mut f) = self.file.as_deref()
@@ -2610,35 +2628,36 @@ pub mod tests {
         assert_eq!(
             kinds(&again),
             [
-                "mine", "route", "text", "done", "done", "proposal", "decided", "note", "quit"
+                "settings", "mine", "route", "text", "done", "done", "proposal", "decided", "note",
+                "quit"
             ],
             "{again:#?}"
         );
         assert_eq!(
-            again[0],
+            again[1],
             Out::Mine {
                 text: "a tabela_pedidos duplicou? senha=[redigido]".into()
             }
         );
         assert!(matches!(
-            &again[4],
+            &again[5],
             Out::Done {
                 contaminated: true,
                 ..
             }
         ));
         assert!(
-            matches!(&again[5], Out::Proposal { id: p, lines, .. }
+            matches!(&again[6], Out::Proposal { id: p, lines, .. }
                 if *p == id && lines.contains(&"  │ oi".to_string())
                     && !lines.iter().any(|l| l.starts_with("Enter "))),
             "{:?}",
-            again[5]
+            again[6]
         );
         assert!(
-            matches!(&again[6], Out::Decided { id: p, status, .. } if *p == id && status == "expirada")
+            matches!(&again[7], Out::Decided { id: p, status, .. } if *p == id && status == "expirada")
         );
         assert!(
-            matches!(&again[7], Out::Note { text, .. } if text.starts_with("leme · ")),
+            matches!(&again[8], Out::Note { text, .. } if text.starts_with("leme · ")),
             "a abertura vem depois da conversa"
         );
 
@@ -2677,8 +2696,16 @@ pub mod tests {
             kinds(&cleared[cleared.len() - 3..]),
             ["mine", "clear", "quit"]
         );
-        assert_eq!(kinds(&run(&cfg, vec![])), ["note", "quit"], "nada volta");
-        assert_eq!(kinds(&run(&cfg, vec![])), ["note", "quit"], "nem de novo");
+        assert_eq!(
+            kinds(&run(&cfg, vec![])),
+            ["settings", "note", "quit"],
+            "nada volta"
+        );
+        assert_eq!(
+            kinds(&run(&cfg, vec![])),
+            ["settings", "note", "quit"],
+            "nem de novo"
+        );
         assert_eq!(std::fs::read(&month).unwrap(), before, "o log não muda");
         assert_eq!(rounds(&c), 1, "o banco não muda");
 
@@ -2687,10 +2714,10 @@ pub mod tests {
         let after = run(&cfg, vec![]);
         assert_eq!(
             kinds(&after),
-            ["mine", "route", "text", "done", "note", "quit"]
+            ["settings", "mine", "route", "text", "done", "note", "quit"]
         );
         assert_eq!(
-            after[0],
+            after[1],
             Out::Mine {
                 text: "e agora?".into()
             }

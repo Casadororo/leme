@@ -1,0 +1,216 @@
+//! As configurações do app (o tema, o modo de leitura da conversa, a verificação ortográfica, os sons
+//! e o painel recolhido), em
+//! `app.toml` na pasta da configuração (`~/.config/leme`). Quem lê e grava é o núcleo: o app mostra a
+//! tela de configurações e pede a troca (`In::Settings`), e a TUI pode ler o mesmo arquivo. Um campo
+//! que falta vale o padrão; um arquivo que não se lê também, com o aviso no stderr.
+
+use crate::Res;
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+pub const FILE: &str = "app.toml";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+#[serde(default)]
+pub struct Settings {
+    pub theme: Theme,
+    pub reading: Reading,
+    /// A verificação ortográfica da caixa de mensagem, e os idiomas dela (`pt-BR`, `en-US`…).
+    pub spellcheck: bool,
+    pub languages: Vec<String>,
+    pub sounds: Sounds,
+    /// O painel das tarefas recolhido numa faixa fina.
+    pub panel_closed: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            theme: Theme::default(),
+            reading: Reading::default(),
+            spellcheck: true,
+            languages: vec!["pt-BR".into(), "en-US".into()],
+            sounds: Sounds::default(),
+            panel_closed: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    Sistema,
+    Claro,
+    Escuro,
+}
+
+/// Como a conversa anda quando chega coisa nova (a resposta que cresce palavra por palavra conta).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+#[serde(rename_all = "kebab-case")]
+pub enum Reading {
+    /// Segue o fim só se o operador já estava nele.
+    #[default]
+    NoFim,
+    /// Vai sempre para o fim.
+    Sempre,
+    /// Nunca anda sozinha; um botão leva ao que chegou.
+    NoLugar,
+}
+
+/// Os sons de quando algo acontece: o volume, de 0 a 1, e um som para cada acontecimento.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+#[serde(default)]
+pub struct Sounds {
+    pub volume: f64,
+    /// A resposta do leme terminou.
+    pub reply: Sound,
+    /// Uma tarefa (pesquisa ou trabalho) terminou.
+    pub task: Sound,
+    /// Algo precisa do operador: a pergunta de um trabalho, o cartão que espera o Enter.
+    pub asks: Sound,
+}
+
+impl Default for Sounds {
+    fn default() -> Sounds {
+        Sounds {
+            volume: 0.6,
+            reply: Sound {
+                on: true,
+                tone: Tone::Gota,
+            },
+            task: Sound {
+                on: false,
+                tone: Tone::Sino,
+            },
+            asks: Sound {
+                on: true,
+                tone: Tone::Acorde,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+pub struct Sound {
+    pub on: bool,
+    pub tone: Tone,
+}
+
+/// Os sons, que o app gera na hora (Web Audio), sem arquivo de som.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+#[serde(rename_all = "lowercase")]
+pub enum Tone {
+    Gota,
+    Sino,
+    Bolha,
+    Acorde,
+}
+
+impl Settings {
+    /// O volume fora de 0 a 1 vira o mais perto dele; um idioma só uma vez, e só com cara de código
+    /// de idioma (quem confere se o dicionário existe é o app).
+    fn checked(mut self) -> Settings {
+        let v = self.sounds.volume;
+        self.sounds.volume = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            Sounds::default().volume
+        };
+        let mut seen = std::collections::HashSet::new();
+        self.languages.retain(|l| {
+            (2..=12).contains(&l.len())
+                && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                && seen.insert(l.clone())
+        });
+        self
+    }
+}
+
+/// As configurações de `dir`; o padrão se o arquivo não existe ou não se lê.
+pub fn load(dir: &Path) -> Settings {
+    let path = dir.join(FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(s) => toml::from_str::<Settings>(&s)
+            .map(Settings::checked)
+            .unwrap_or_else(|e| {
+                eprintln!(
+                    "leme: {}: {e}; valem as configurações padrão",
+                    path.display()
+                );
+                Settings::default()
+            }),
+        Err(_) => Settings::default(),
+    }
+}
+
+/// Grava as configurações (0600, por um arquivo ao lado e um `rename`, para nunca ficar pela metade) e
+/// devolve o que gravou.
+pub fn save(dir: &Path, s: Settings) -> Res<Settings> {
+    let s = s.checked();
+    std::fs::create_dir_all(dir)?;
+    let (path, tmp) = (dir.join(FILE), dir.join(format!("{FILE}.tmp")));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    f.write_all(toml::to_string(&s)?.as_bytes())?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_round_trip_and_fall_back_to_the_defaults() {
+        let dir = std::env::temp_dir().join(format!("leme-ajustes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Sem arquivo: o padrão, com «a resposta terminou» e «precisa de você» ligados.
+        let d = load(&dir);
+        assert_eq!(d, Settings::default());
+        assert!(d.sounds.reply.on && d.sounds.asks.on && !d.sounds.task.on);
+        assert!(d.spellcheck);
+        assert_eq!(d.languages, ["pt-BR", "en-US"]);
+        assert_eq!(d.reading, Reading::NoFim);
+
+        let mut s = d.clone();
+        s.theme = Theme::Escuro;
+        s.reading = Reading::NoLugar;
+        s.sounds.volume = 3.0;
+        s.sounds.task.tone = Tone::Bolha;
+        s.panel_closed = true;
+        s.languages = vec!["en-US".into(), "../x".into(), "en-US".into(), "es".into()];
+        let saved = save(&dir, s).unwrap();
+        assert_eq!(saved.sounds.volume, 1.0, "o volume fica entre 0 e 1");
+        assert_eq!(saved.languages, ["en-US", "es"]);
+        assert_eq!(load(&dir), saved);
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir.join(FILE))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        // Um campo que falta vale o padrão; um arquivo que não se lê, tudo padrão.
+        std::fs::write(dir.join(FILE), "reading = \"sempre\"\n").unwrap();
+        let partial = load(&dir);
+        assert_eq!(partial.reading, Reading::Sempre);
+        assert_eq!(partial.sounds, Sounds::default());
+        std::fs::write(dir.join(FILE), "reading = \"de lado\"\n").unwrap();
+        assert_eq!(load(&dir), Settings::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

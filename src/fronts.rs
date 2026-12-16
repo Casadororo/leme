@@ -297,6 +297,7 @@ pub mod tests {
             .unwrap();
         Config {
             claude_dir: "/nada".into(),
+            conf_dir: dir.join("config"),
             data_dir: dir,
             rank: Rank {
                 s_days: 14.0,
