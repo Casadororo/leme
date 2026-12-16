@@ -371,6 +371,7 @@ test('as configurações, uma seção por print', async () => {
       ['Conversa', 'configuracoes-conversa.png'],
       ['Editor', 'configuracoes-editor.png'],
       ['Sons', 'configuracoes-sons.png'],
+      ['Notificações', 'configuracoes-notificacoes.png'],
       ['Atalho', 'configuracoes-atalho.png'],
       ['Sobre', 'configuracoes-sobre.png'],
     ]) {
@@ -493,6 +494,38 @@ test('as imagens: na caixa, na conversa e aberta', async () => {
     await page.locator('.mine').getByTestId('miniatura').first().click()
     await expect(page.getByTestId('imagem-aberta')).toBeVisible()
     await shot(page, 'imagem-aberta.png')
+  } finally {
+    await close()
+  }
+})
+
+test('o vigia do GitHub: o que mudou nos PRs numa linha, e o detalhe aberto', async () => {
+  const { page, close } = await launch({ scale: 2, env: { LEME_DEMO_PRS: '1' } })
+  try {
+    const box = page.getByLabel('mensagem')
+    const aviso = page.getByTestId('aviso-github')
+    await expect(aviso).toBeVisible()
+    await box.fill('corrige o CI do acme/loja#31')
+    await shot(page, 'prs.png')
+    await aviso.getByRole('button', { name: 'ver' }).click()
+    await expect(aviso.locator('.evlist li')).toHaveCount(3)
+    await shot(page, 'prs-aberto.png')
+  } finally {
+    await close()
+  }
+})
+
+test('o resumo do dia: a linha no topo, e o detalhe aberto', async () => {
+  const { page, close } = await launch({ scale: 2, env: { LEME_DEMO_RESUMO: '1' } })
+  try {
+    const box = page.getByLabel('mensagem')
+    const resumo = page.getByTestId('aviso-resumo')
+    await expect(resumo).toBeVisible()
+    await box.fill('o que quebrou no acme/loja#33?')
+    await shot(page, 'resumo.png')
+    await resumo.getByRole('button', { name: 'ver' }).click()
+    await expect(resumo.locator('.evlist li')).toHaveCount(5)
+    await shot(page, 'resumo-aberto.png')
   } finally {
     await close()
   }

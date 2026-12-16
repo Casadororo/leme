@@ -51,7 +51,8 @@ const USAGE: &str = "uso:
   leme rebuild                      refaz o banco a partir do log
   leme recall <texto> [opções]      lembra por texto livre
   leme entity <tipo:valor> [opções] fatos e rodadas de uma entidade exata
-  leme vigiar                       uma passada do vigia do gh: seus PRs mergeados viram fatos
+  leme vigiar                       uma passada do vigia do gh: seus PRs mergeados viram fatos, e o
+                                    que mudou nos abertos (CI, review, conflito), um evento
   leme mcp                          a memória como servidor MCP (stdio), somente leitura
   leme eval                         recall@5 nas perguntas de ~/.local/share/leme/eval/
   leme frentes                      as frentes, dos cartões em ~/.local/share/leme/cards/
@@ -161,6 +162,12 @@ fn run(args: &[String]) -> Res<()> {
             }
             for t in &st.new {
                 println!("  {t}");
+            }
+            if let Some(prs) = &st.prs {
+                println!("  PRs abertos: {prs}");
+            }
+            if let Some(day) = &st.day {
+                println!("  resumo do dia: {day}");
             }
             for f in &st.failed {
                 eprintln!("leme: não li {f}");

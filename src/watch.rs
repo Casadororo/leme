@@ -1,110 +1,267 @@
-//! O vigia do `gh`: os PRs do operador que foram mergeados viram fatos `correção`, sem LLM
-//! (`docs/desenho.md`, «Corrigido pela PR X»). `leme vigiar` roda uma passada; o chat roda a mesma
-//! a cada 5 min.
+//! O vigia do `gh`, uma busca GraphQL por passada: `leme vigiar` roda uma, o chat roda a mesma a
+//! cada 5 min.
+//!
+//! - Os PRs do operador mergeados viram fatos `correção`, sem LLM (`docs/desenho.md`, «Corrigido pela
+//!   PR X»).
+//! - Nos PRs abertos dele (os que os trabalhos do leme abriram entre eles: o trabalho roda num
+//!   repositório do `repos.toml` com o login do operador) e nos que pedem review a ele, o que mudou
+//!   desde a passada anterior vira um evento `github`, uma linha agrupada só: o CI que ficou vermelho
+//!   ou voltou ao verde, o review pedido ou recebido, o conflito com a base. Nada vira ação.
+//! - Na primeira passada do dia depois de o leme ficar fechado (a anterior foi num dia antes e há
+//!   mais de `QUIET`), um evento `resumo` diz numa linha o que essa passada achou desde a anterior:
+//!   os merges e o que mudou nos PRs abertos. A conversa mostra só ele, no lugar dos eventos que ele
+//!   cobre (`cobre`); os eventos continuam no banco, e o cérebro os recebe como sempre.
 
 use crate::Res;
 use crate::config::Config;
 use crate::db::{self, Event, Fact, Log};
 use crate::redact::redact;
 use crate::time::{self, DAY_MS, now_ms};
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Na primeira passada de um repositório, olha tantos dias para trás.
 const FIRST_DAYS: i64 = 14;
 /// O corpo do PR guardado no retrato, em bytes.
 const MAX_BODY: usize = 4096;
+/// Os merges vêm em páginas de 100; só a primeira passada (14 dias) costuma passar de uma.
+const PAGES: usize = 5;
+/// Quando a última passada leu os PRs abertos; zero, a passada só grava o estado, sem avisar.
+pub(crate) const PRS: &str = "gh:prs";
+/// A passada que vem tanto tempo depois da anterior, e num outro dia, é a da abertura do dia.
+const QUIET: i64 = 60 * 60_000;
+/// Os retratos de merge pedidos ao mesmo tempo.
+const VIEWS: usize = 6;
+/// O «ver» mostra até tantos PRs, e um «+N».
+const DETAIL: usize = 6;
+/// O cérebro recebe até tantos nomes por mudança, e um «+N».
+const NAMES: usize = 8;
+
+/// A passada inteira numa chamada: os PRs abertos do operador, os que pedem review a ele e os
+/// merges dele desde `merged`. As páginas seguintes (`more`) só trazem os merges.
+const QUERY: &str =
+    "query($mine: String!, $asked: String!, $merged: String!, $after: String, $more: Boolean!) {
+  viewer @skip(if: $more) { login }
+  mine: search(query: $mine, type: ISSUE, first: 100) @skip(if: $more) { nodes { ...pr } }
+  asked: search(query: $asked, type: ISSUE, first: 100) @skip(if: $more) { nodes { ...pr } }
+  merged: search(query: $merged, type: ISSUE, first: 100, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest { number url mergedAt repository { nameWithOwner } } }
+  }
+}
+fragment pr on PullRequest {
+  number url title mergeable repository { nameWithOwner }
+  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+  latestReviews(first: 20) { nodes { author { login } state submittedAt } }
+}";
+const MINE: &str = "is:pr is:open author:@me archived:false";
+const ASKED: &str = "is:pr is:open review-requested:@me archived:false";
+
+/// O que pode mudar num PR, na ordem da linha: o que pede o operador primeiro. Cada uma com a
+/// palavra do «ver» e do cérebro, e a contagem no singular e no plural.
+const KINDS: [(&str, &str, &str); 8] = [
+    ("CI vermelho", "PR com CI vermelho", "PRs com CI vermelho"),
+    ("com conflito", "PR com conflito", "PRs com conflito"),
+    (
+        "mudanças pedidas",
+        "PR com mudanças pedidas",
+        "PRs com mudanças pedidas",
+    ),
+    ("review pedido", "review pedido", "reviews pedidos"),
+    ("aprovado", "PR aprovado", "PRs aprovados"),
+    ("comentado", "PR comentado", "PRs comentados"),
+    (
+        "voltou ao verde",
+        "PR voltou ao verde",
+        "PRs voltaram ao verde",
+    ),
+    // Só no resumo do dia.
+    ("mergeado", "PR mergeado", "PRs mergeados"),
+];
 
 pub struct Stats {
     pub repos: usize,
     /// O texto de cada fato novo.
     pub new: Vec<String>,
+    /// A linha do evento `github` desta passada, se algo mudou nos PRs abertos.
+    pub prs: Option<String>,
+    /// A linha do resumo do dia, na primeira passada depois de o leme ficar fechado.
+    pub day: Option<String>,
     pub failed: Vec<String>,
 }
 
-/// Uma passada: para cada repositório `dono/nome` do `repos.toml`, os PRs do operador mergeados
-/// desde a passada anterior (na primeira, nos últimos 14 dias) que ainda não são fato viram um fato
-/// `correção`, as chaves dele e um evento `merge` com o retrato do PR. `gh` roda o `gh` com os
-/// argumentos dados e devolve a saída, ou `None` se falhar; os testes passam um falso.
-pub fn pass(cfg: &Config, gh: impl Fn(&[&str]) -> Option<String>) -> Res<Stats> {
+/// Um PR aberto como a busca o trouxe.
+#[derive(Debug, Default)]
+struct Open {
+    url: String,
+    name: String,
+    title: String,
+    /// `vermelho` ou `verde`; rodando, sem CI ou num PR alheio, `None`.
+    ci: Option<&'static str>,
+    /// `None` enquanto o GitHub ainda calcula, e num PR alheio.
+    conflict: Option<bool>,
+    /// Pede review ao operador.
+    asked: bool,
+    /// Os reviews de outras pessoas num PR do operador: quando e o estado.
+    reviews: Vec<(i64, String)>,
+}
+
+/// O que a tabela `pr` guarda de cada PR entre uma passada e a outra.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Kept {
+    ci: Option<String>,
+    /// `None` enquanto não se soube: o GitHub calcula o conflito só quando alguém pede, e a primeira
+    /// leitura de um PR costuma vir «ainda calculando».
+    conflict: Option<bool>,
+    asked: bool,
+    /// O review mais novo de outra pessoa já visto, em ms.
+    review: i64,
+}
+
+/// Uma passada: uma busca GraphQL (`gh api graphql`), e nada mais se nenhum PR do operador foi
+/// mergeado. Para cada repositório `dono/nome` do `repos.toml`, os PRs do operador mergeados desde a
+/// passada anterior (na primeira, nos últimos 14 dias) que ainda não são fato viram um fato
+/// `correção`, as chaves dele e um evento `merge` com o retrato do PR (`gh pr view`, um por merge
+/// novo). Os PRs abertos dos mesmos repositórios viram, se algo mudou, um evento `github`. `gh` roda
+/// o `gh` com os argumentos dados e devolve a saída, ou `None` se falhar; os testes passam um falso.
+pub fn pass(cfg: &Config, gh: impl Fn(&[&str]) -> Option<String> + Sync) -> Res<Stats> {
     cfg.ensure_data_dir()?;
     let mut conn = db::open(&cfg.db_path())?;
     let now = now_ms();
+    let repos: Vec<&str> = cfg
+        .repos
+        .iter()
+        .map(|(r, _)| r.as_str())
+        .filter(|r| r.contains('/'))
+        .collect();
     let mut st = Stats {
-        repos: 0,
+        repos: repos.len(),
         new: Vec::new(),
+        prs: None,
+        day: None,
         failed: Vec::new(),
     };
-    // A rede fica fora da transação: primeiro os retratos, depois a gravação.
-    let mut found = Vec::new();
-    let mut read = Vec::new(); // os repositórios lidos sem erro: o cursor deles avança
-    for (repo, _) in cfg.repos.iter().filter(|(r, _)| r.contains('/')) {
-        st.repos += 1;
-        let key = format!("gh:{repo}");
-        // Um dia de folga sobre a passada anterior cobre fuso e relógio; o que já é fato se pula.
-        let since = match db::cursor(&conn, &key)?.0 {
+    if repos.is_empty() {
+        return Ok(st);
+    }
+    // Um dia de folga sobre a passada anterior cobre fuso e relógio; o que já é fato se pula. A busca
+    // parte do repositório mais atrasado.
+    let mut since = HashMap::new();
+    for r in &repos {
+        let from = match db::cursor(&conn, &format!("gh:{r}"))?.0 {
             0 => now - FIRST_DAYS * DAY_MS,
             last => last as i64 - DAY_MS,
         };
-        let search = format!("merged:>={}", time::date(since, 0));
-        let list = gh(&[
-            "pr",
-            "list",
-            "-R",
-            repo,
-            "--state",
-            "merged",
-            "--author",
-            "@me",
-            "--search",
-            &search,
-            "--json",
-            "number,url,mergedAt",
-            "--limit",
-            "50",
-        ]);
-        let Some(Value::Array(prs)) = list.and_then(|s| serde_json::from_str(&s).ok()) else {
-            st.failed.push(format!("{repo}: gh pr list falhou"));
-            continue;
-        };
-        let mut ok = true;
-        for pr in &prs {
-            let (Some(url), Some(n)) = (pr["url"].as_str(), pr["number"].as_i64()) else {
-                continue;
-            };
-            let merged = pr["mergedAt"].as_str().and_then(time::parse_iso_ms);
-            if merged.is_none_or(|m| m < since) || known(&conn, url)? {
-                continue;
-            }
-            let view = gh(&[
-                "pr",
-                "view",
-                &n.to_string(),
-                "-R",
-                repo,
-                "--json",
-                "number,url,title,body,files,mergedAt,mergeCommit",
-            ]);
-            match view
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .and_then(|v| snapshot(cfg, repo, &v, now))
-            {
-                Some(s) => found.push(s),
-                None => {
-                    st.failed.push(format!("{repo}#{n}: gh pr view falhou"));
-                    ok = false;
-                }
-            }
+        since.insert(*r, from);
+    }
+    let oldest = since.values().copied().min().unwrap_or(now);
+    let vars = [
+        format!("query={QUERY}"),
+        format!("mine={MINE}"),
+        format!("asked={ASKED}"),
+        format!(
+            "merged=is:pr is:merged author:@me merged:>={}",
+            time::date(oldest, 0)
+        ),
+    ];
+    // A rede fica fora da transação: primeiro a busca e os retratos, depois a gravação.
+    let (mut first, mut merged, mut after) = (Value::Null, Vec::new(), None::<String>);
+    for page in 0..PAGES {
+        let mut args = vec!["api", "graphql"];
+        for v in &vars {
+            args.extend(["-f", v.as_str()]);
         }
-        if ok {
-            read.push(key);
+        let more = format!("more={}", page > 0);
+        let cursor = after.as_ref().map(|a| format!("after={a}"));
+        args.extend(["-F", more.as_str()]);
+        if let Some(c) = &cursor {
+            args.extend(["-f", c.as_str()]);
+        }
+        let Some(v) = gh(&args).and_then(|s| serde_json::from_str::<Value>(&s).ok()) else {
+            st.failed.push("gh api graphql falhou".into());
+            return Ok(st);
+        };
+        let d = &v["data"]["merged"];
+        merged.extend(d["nodes"].as_array().into_iter().flatten().cloned());
+        after = d["pageInfo"]["endCursor"].as_str().map(String::from);
+        let next = d["pageInfo"]["hasNextPage"] == true && after.is_some();
+        if page == 0 {
+            first = v;
+        }
+        if !next {
+            break;
         }
     }
 
+    // Os merges novos, e o retrato de cada um, até `VIEWS` ao mesmo tempo: na abertura do dia são
+    // dezenas, e o resumo espera por eles.
+    let mut new = Vec::new();
+    for pr in &merged {
+        let (Some(url), Some(n), Some(repo)) = (
+            pr["url"].as_str(),
+            pr["number"].as_i64(),
+            pr["repository"]["nameWithOwner"].as_str(),
+        ) else {
+            continue;
+        };
+        let Some(&from) = since.get(repo) else {
+            continue;
+        };
+        let at = pr["mergedAt"].as_str().and_then(time::parse_iso_ms);
+        if at.is_none_or(|m| m < from) || known(&conn, url)? {
+            continue;
+        }
+        new.push((repo, n.to_string()));
+    }
+    let mut views = Vec::with_capacity(new.len());
+    for batch in new.chunks(VIEWS) {
+        let gh = &gh;
+        std::thread::scope(|s| {
+            let running: Vec<_> = batch
+                .iter()
+                .map(|(repo, n)| {
+                    s.spawn(move || {
+                        gh(&[
+                            "pr",
+                            "view",
+                            n,
+                            "-R",
+                            repo,
+                            "--json",
+                            "number,url,title,body,files,mergedAt,mergeCommit",
+                        ])
+                    })
+                })
+                .collect();
+            views.extend(running.into_iter().map(|h| h.join().ok().flatten()));
+        });
+    }
+    let mut found = Vec::new();
+    let mut broken = HashSet::new(); // os repositórios com um retrato que falhou: o cursor fica
+    for ((repo, n), view) in new.iter().zip(views) {
+        match view
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .and_then(|v| snapshot(cfg, repo, &v, now))
+        {
+            Some(s) => found.push(s),
+            None => {
+                st.failed.push(format!("{repo}#{n}: gh pr view falhou"));
+                broken.insert(repo.to_string());
+            }
+        }
+    }
+    let open = opened(&first["data"], &repos);
+
     // O log (a verdade) vai para o disco antes do banco. A transação pega a escrita logo, para duas
-    // passadas ao mesmo tempo não gravarem o mesmo PR duas vezes.
+    // passadas ao mesmo tempo não gravarem o mesmo PR, nem a mesma mudança, duas vezes.
     let mut log = Log::new(cfg.data_dir.join("log"));
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // A passada anterior, lida dentro da transação: dois núcleos abertos não resumem duas vezes.
+    let before = db::cursor(&tx, PRS)?.0 as i64;
+    let morning =
+        before > 0 && before < time::day_start(now, cfg.tz_hours) && now - before >= QUIET;
+    let (mut covered, mut merges) = (Vec::new(), Vec::new());
     for (mut fact, ents, mut event) in found {
         if known(&tx, fact.source_ref.as_deref().unwrap_or_default())? {
             continue;
@@ -116,13 +273,322 @@ pub fn pass(cfg: &Config, gh: impl Fn(&[&str]) -> Option<String>) -> Res<Stats> 
         log.append(fact.recorded_at, &fact.to_log(&ents))?;
         log.append(event.at, &event.to_log())?;
         st.new.push(fact.text);
+        covered.push(event.id);
+        let n = event.payload["number"].as_i64().unwrap_or_default();
+        let repo = event.ref_.split("/pull/").next().unwrap_or_default();
+        merges.push(json!({
+            "pr": format!("{}#{n}", repo.trim_start_matches("https://github.com/")),
+            "url": event.ref_, "titulo": event.payload["title"], "mudou": [KINDS[7].0],
+        }));
     }
-    for key in &read {
-        db::set_cursor(&tx, key, now as u64, 0)?;
+    for r in repos.iter().filter(|r| !broken.contains(**r)) {
+        db::set_cursor(&tx, &format!("gh:{r}"), now as u64, 0)?;
+    }
+    let mut items = Vec::new();
+    if let Some(mut event) = changed(&tx, &open, now)? {
+        event.id = db::next_id(&tx, "event")?;
+        db::insert_event(&tx, &event)?;
+        log.append(event.at, &event.to_log())?;
+        st.prs = event.payload["linha"].as_str().map(String::from);
+        covered.push(event.id);
+        items = event.payload["itens"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+    }
+    if morning && !covered.is_empty() {
+        items.extend(merges);
+        let linha = format!(
+            "desde {}: {}",
+            when(before, now, cfg.tz_hours),
+            line(&items)
+        );
+        let event = Event {
+            id: db::next_id(&tx, "event")?,
+            ws: None,
+            at: now,
+            kind: "resumo".into(),
+            ref_: String::new(),
+            payload: json!({"linha": linha, "desde": before, "itens": items, "cobre": covered}),
+        };
+        db::insert_event(&tx, &event)?;
+        log.append(event.at, &event.to_log())?;
+        st.day = Some(linha);
     }
     log.sync()?;
     tx.commit()?;
     Ok(st)
+}
+
+/// Os PRs abertos da busca, dos repositórios do `repos.toml`, pelo link; o que pede review ao
+/// operador e é dele vem uma vez só.
+fn opened(d: &Value, repos: &[&str]) -> BTreeMap<String, Open> {
+    let me = d["viewer"]["login"].as_str().unwrap_or_default();
+    let mut out = BTreeMap::new();
+    for (set, asked) in [("mine", false), ("asked", true)] {
+        for n in d[set]["nodes"].as_array().into_iter().flatten() {
+            let (Some(url), Some(num), Some(repo)) = (
+                n["url"].as_str(),
+                n["number"].as_i64(),
+                n["repository"]["nameWithOwner"].as_str(),
+            ) else {
+                continue;
+            };
+            if !repos.contains(&repo) {
+                continue;
+            }
+            // O CI e o conflito são do operador: do PR alheio que pede review a ele, só o pedido.
+            let own = !asked;
+            let rollup = &n["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"];
+            let reviews = if asked {
+                Vec::new()
+            } else {
+                n["latestReviews"]["nodes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|r| r["author"]["login"].as_str().is_some_and(|a| a != me))
+                    .filter_map(|r| {
+                        let at = time::parse_iso_ms(r["submittedAt"].as_str()?)?;
+                        Some((at, r["state"].as_str()?.to_string()))
+                    })
+                    .collect()
+            };
+            let pr = out.entry(url.to_string()).or_insert_with(|| Open {
+                url: url.into(),
+                name: format!("{repo}#{num}"),
+                title: redact(n["title"].as_str().unwrap_or_default()).into_owned(),
+                ci: match rollup.as_str() {
+                    Some("FAILURE" | "ERROR") if own => Some("vermelho"),
+                    Some("SUCCESS") if own => Some("verde"),
+                    _ => None,
+                },
+                conflict: match n["mergeable"].as_str() {
+                    Some("CONFLICTING") if own => Some(true),
+                    Some("MERGEABLE") if own => Some(false),
+                    _ => None,
+                },
+                ..Default::default()
+            });
+            pr.asked |= asked;
+            if !asked {
+                pr.reviews = reviews;
+            }
+        }
+    }
+    out
+}
+
+/// O que mudou num PR desde a passada anterior (`KINDS`), e o que se guarda para a próxima. O CI
+/// rodando e o conflito ainda em cálculo mantêm o que se sabia: só o vermelho novo, a volta ao verde,
+/// o conflito onde se sabia que não havia, o review pedido novo e os reviews mais novos que o último
+/// visto contam.
+fn diff(old: &Kept, pr: &Open) -> (Vec<&'static str>, Kept) {
+    let mut what = Vec::new();
+    match pr.ci {
+        Some("vermelho") if old.ci.as_deref() != Some("vermelho") => what.push(KINDS[0].0),
+        Some("verde") if old.ci.as_deref() == Some("vermelho") => what.push(KINDS[6].0),
+        _ => {}
+    }
+    let conflict = pr.conflict.or(old.conflict);
+    if conflict == Some(true) && old.conflict == Some(false) {
+        what.push(KINDS[1].0);
+    }
+    if pr.asked && !old.asked {
+        what.push(KINDS[3].0);
+    }
+    for (at, state) in &pr.reviews {
+        let kind = match state.as_str() {
+            "CHANGES_REQUESTED" => KINDS[2].0,
+            "APPROVED" => KINDS[4].0,
+            "COMMENTED" => KINDS[5].0,
+            _ => continue,
+        };
+        if *at > old.review && !what.contains(&kind) {
+            what.push(kind);
+        }
+    }
+    what.sort_by_key(|w| KINDS.iter().position(|k| k.0 == *w));
+    let kept = Kept {
+        ci: pr.ci.map(String::from).or_else(|| old.ci.clone()),
+        conflict,
+        asked: pr.asked,
+        review: pr.reviews.iter().map(|r| r.0).fold(old.review, i64::max),
+    };
+    (what, kept)
+}
+
+/// Dentro da transação da passada: compara os PRs abertos com a tabela `pr`, grava o estado novo,
+/// tira os PRs que saíram (mergeados, fechados, review dado) e devolve o evento `github` sem id, se
+/// algo mudou. Na primeira passada, só grava.
+fn changed(tx: &Connection, open: &BTreeMap<String, Open>, now: i64) -> Res<Option<Event>> {
+    let quiet = db::cursor(tx, PRS)?.0 == 0;
+    let mut items = Vec::new();
+    for pr in open.values() {
+        let old = tx
+            .prepare_cached("SELECT ci, conflict, asked, review FROM pr WHERE url = ?1")?
+            .query_row([&pr.url], |r| {
+                Ok(Kept {
+                    ci: r.get(0)?,
+                    conflict: r.get(1)?,
+                    asked: r.get(2)?,
+                    review: r.get(3)?,
+                })
+            })
+            .optional()?
+            .unwrap_or_default();
+        let (what, kept) = diff(&old, pr);
+        tx.prepare_cached(
+            "INSERT OR REPLACE INTO pr(url, ci, conflict, asked, review) VALUES(?1,?2,?3,?4,?5)",
+        )?
+        .execute(params![
+            pr.url,
+            kept.ci,
+            kept.conflict,
+            kept.asked,
+            kept.review
+        ])?;
+        if !quiet && !what.is_empty() {
+            items.push(json!({"pr": pr.name, "url": pr.url, "titulo": pr.title, "mudou": what}));
+        }
+    }
+    let gone: Vec<String> = tx
+        .prepare("SELECT url FROM pr")?
+        .query_map([], |r| r.get(0))?
+        .filter_map(Result::ok)
+        .filter(|u: &String| !open.contains_key(u))
+        .collect();
+    for u in gone {
+        tx.execute("DELETE FROM pr WHERE url = ?1", [u])?;
+    }
+    db::set_cursor(tx, PRS, now as u64, 0)?;
+    if items.is_empty() {
+        return Ok(None);
+    }
+    // O que pede o operador primeiro.
+    let rank = |i: &Value| {
+        KINDS
+            .iter()
+            .position(|k| i["mudou"][0] == k.0)
+            .unwrap_or(KINDS.len())
+    };
+    items.sort_by_key(rank);
+    let reference = items
+        .iter()
+        .filter_map(|i| i["pr"].as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let payload = json!({"linha": line(&items), "itens": items});
+    Ok(Some(Event {
+        id: 0,
+        ws: None,
+        at: now,
+        kind: "github".into(),
+        ref_: reference,
+        payload,
+    }))
+}
+
+/// «ontem às 19:07», ou «14/12 às 19:07» mais para trás.
+fn when(at: i64, now: i64, tz: i64) -> String {
+    let hhmm = &time::minute(at, tz)[11..];
+    if time::day_start(now, tz) - time::day_start(at, tz) <= DAY_MS {
+        return format!("ontem às {hhmm}");
+    }
+    let d = time::date(at, tz);
+    format!("{}/{} às {hhmm}", &d[8..10], &d[5..7])
+}
+
+/// Os PRs de cada mudança, na ordem de `KINDS`.
+fn by_kind(items: &[Value]) -> Vec<(usize, Vec<&str>)> {
+    (0..KINDS.len())
+        .map(|k| {
+            let names = items
+                .iter()
+                .filter(|i| {
+                    i["mudou"]
+                        .as_array()
+                        .is_some_and(|m| m.iter().any(|w| *w == KINDS[k].0))
+                })
+                .filter_map(|i| i["pr"].as_str())
+                .collect();
+            (k, names)
+        })
+        .filter(|(_, names): &(usize, Vec<&str>)| !names.is_empty())
+        .collect()
+}
+
+/// A linha agrupada: «2 PRs com CI vermelho · 1 review pedido».
+pub fn line(items: &[Value]) -> String {
+    by_kind(items)
+        .iter()
+        .map(|(k, names)| {
+            let (_, one, many) = KINDS[*k];
+            format!(
+                "{} {}",
+                names.len(),
+                if names.len() == 1 { one } else { many }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// O «ver» de um evento `github`: um PR por linha, com o título e o que mudou, até `DETAIL` e um
+/// «+N». Vazio nos outros eventos.
+pub fn detail(payload: &Value) -> Vec<String> {
+    let items = payload["itens"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut out: Vec<String> = items
+        .iter()
+        .take(DETAIL)
+        .map(|i| {
+            let what: Vec<&str> = i["mudou"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            format!(
+                "{} «{}» · {}",
+                i["pr"].as_str().unwrap_or_default(),
+                i["titulo"].as_str().unwrap_or_default(),
+                what.join(" · ")
+            )
+        })
+        .collect();
+    if items.len() > DETAIL {
+        out.push(format!("+{} PRs", items.len() - DETAIL));
+    }
+    out
+}
+
+/// O que o cérebro recebe de um evento `github`: o que mudou e os nomes dos PRs, sem os títulos (o
+/// de um PR alheio é texto de terceiros): «CI vermelho: acme/fretes#215, acme/fretes#217 · review
+/// pedido: acme/loja#230».
+pub fn brain(payload: &Value) -> String {
+    let items = payload["itens"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    by_kind(items)
+        .iter()
+        .map(|(k, names)| {
+            let mut s = names
+                .iter()
+                .take(NAMES)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(", ");
+            if names.len() > NAMES {
+                s += &format!(" e +{}", names.len() - NAMES);
+            }
+            format!("{}: {s}", KINDS[*k].0)
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// Se o PR já virou fato.
@@ -186,18 +652,17 @@ mod tests {
     use super::*;
     use crate::entities::Extractor;
     use crate::recall;
-    use std::cell::RefCell;
     use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
 
-    #[test]
-    fn a_merge_becomes_one_fact_with_keys_and_event_and_survives_rebuild() {
-        let root = std::env::temp_dir().join(format!("leme-watch-{}", std::process::id()));
+    fn config(name: &str) -> Config {
+        let root = std::env::temp_dir().join(format!("leme-watch-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let ents: toml::Table = "[[nomes]]\ntipo = \"tabela\"\nnomes = [\"tabela_pedidos\"]"
             .parse()
             .unwrap();
         let repos = vec![("acme/loja".to_string(), PathBuf::from("/src/loja"))];
-        let cfg = Config {
+        Config {
             claude_dir: root.join("claude"),
             conf_dir: root.join("config"),
             data_dir: root.join("data"),
@@ -217,7 +682,23 @@ mod tests {
                 .collect(),
             cards: Default::default(),
             links: Vec::new(),
-        };
+        }
+    }
+
+    /// A resposta do `gh api graphql`: os PRs abertos, os que pedem review e os merges.
+    fn answer(mine: Value, asked: Value, merged: Value, next: Option<&str>) -> String {
+        json!({"data": {
+            "viewer": {"login": "eu"},
+            "mine": {"nodes": mine},
+            "asked": {"nodes": asked},
+            "merged": {"pageInfo": {"hasNextPage": next.is_some(), "endCursor": next}, "nodes": merged},
+        }})
+        .to_string()
+    }
+
+    #[test]
+    fn a_merge_becomes_one_fact_with_keys_and_event_and_survives_rebuild() {
+        let cfg = config("merge");
         let now = now_ms();
         let noon = |ms: i64| format!("{}T12:00:00Z", time::date(ms, 0));
         let (fresh, old) = (noon(now - DAY_MS), noon(now - 30 * DAY_MS));
@@ -225,18 +706,27 @@ mod tests {
         let url = "https://github.com/acme/loja/pull/12";
         let sha = format!("abc1234{}", "0".repeat(33));
         let token = format!("gh{}_{}", "p", "z".repeat(36));
-        let calls = RefCell::new(Vec::new());
+        let calls = Mutex::new(Vec::new());
+        let node = |n: i64, at: &str, repo: &str| {
+            json!({"number": n, "url": format!("https://github.com/{repo}/pull/{n}"),
+                   "mergedAt": at, "repository": {"nameWithOwner": repo}})
+        };
         let gh = |a: &[&str]| -> Option<String> {
-            calls.borrow_mut().push(a.join(" "));
-            match a[1] {
-                "list" => Some(
-                    json!([
-                        {"number": 12, "url": url, "mergedAt": fresh},
-                        {"number": 3, "url": "https://github.com/acme/loja/pull/3", "mergedAt": old},
-                    ])
+            calls.lock().unwrap().push(a.join(" "));
+            match (a[0], a[1]) {
+                // Duas páginas de merges: a segunda só com os merges, a partir do cursor da primeira.
+                ("api", "graphql") if a.contains(&"more=false") => Some(answer(
+                    json!([]),
+                    json!([]),
+                    json!([node(12, &fresh, "acme/loja"), node(5, &fresh, "outro/repo")]),
+                    Some("c1"),
+                )),
+                ("api", "graphql") if a.contains(&"after=c1") => Some(
+                    json!({"data": {"merged": {"pageInfo": {"hasNextPage": false},
+                        "nodes": [node(3, &old, "acme/loja")]}}})
                     .to_string(),
                 ),
-                "view" if a[2] == "12" => Some(
+                ("pr", "view") if a[2] == "12" => Some(
                     json!({
                         "number": 12, "url": url,
                         "title": "Corrige a duplicação na tabela_pedidos",
@@ -250,7 +740,8 @@ mod tests {
             }
         };
 
-        // Primeira passada: só o PR dos últimos 14 dias vira fato, com chaves e evento.
+        // Primeira passada: só o PR dos últimos 14 dias, de um repositório do `repos.toml`, vira fato,
+        // com chaves e evento; a busca é uma (em duas páginas) e o retrato, um por merge novo.
         let st = pass(&cfg, gh).unwrap();
         assert!(st.failed.is_empty(), "{:?}", st.failed);
         let text = format!(
@@ -258,10 +749,15 @@ mod tests {
             time::date(merged, 0)
         );
         assert_eq!(st.new, std::slice::from_ref(&text));
-        assert!(calls.borrow()[0].contains(&format!(
-            "--search merged:>={}",
+        assert_eq!(st.prs, None);
+        let first = calls.lock().unwrap().clone();
+        assert_eq!(first.len(), 3, "{first:?}");
+        assert!(first[0].contains(&format!(
+            "merged=is:pr is:merged author:@me merged:>={}",
             time::date(now - FIRST_DAYS * DAY_MS, 0)
         )));
+        assert!(first[1].contains("more=true") && first[1].contains("after=c1"));
+        assert!(first[2].starts_with("pr view 12 -R acme/loja"));
         let c = db::open(&cfg.db_path()).unwrap();
         let facts = db::facts(&c, "tabela:tabela_pedidos", 5).unwrap();
         assert_eq!(facts.len(), 1);
@@ -319,14 +815,14 @@ mod tests {
         assert!(shown.contains("fatos:") && shown.contains(&text), "{shown}");
 
         // Segunda passada: nada novo, nenhum `gh pr view`, e a janela parte da passada anterior.
-        calls.borrow_mut().clear();
+        calls.lock().unwrap().clear();
         assert!(pass(&cfg, gh).unwrap().new.is_empty());
-        let second = calls.borrow().clone();
-        assert_eq!(second.len(), 1, "{second:?}");
-        assert!(second[0].contains(&format!(
-            "--search merged:>={}",
-            time::date(now - DAY_MS, 0)
-        )));
+        let second = calls.lock().unwrap().clone();
+        assert!(
+            second.iter().all(|c| c.starts_with("api graphql")),
+            "{second:?}"
+        );
+        assert!(second[0].contains(&format!("merged:>={}", time::date(now - DAY_MS, 0))));
 
         // O banco se refaz só a partir do log, com os mesmos ids, chaves, eventos e menções.
         let dump = |c: &Connection| -> Vec<String> {
@@ -360,6 +856,271 @@ mod tests {
         );
         assert_eq!(dump(&db::open(&cfg.db_path()).unwrap()), before);
         assert!(pass(&cfg, gh).unwrap().new.is_empty());
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(cfg.data_dir.parent().unwrap());
+    }
+
+    /// Um PR aberto na resposta da busca.
+    fn open(n: i64, ci: &str, mergeable: &str, reviews: Value) -> Value {
+        json!({"number": n, "url": format!("https://github.com/acme/loja/pull/{n}"),
+               "title": format!("PR {n}"), "mergeable": mergeable,
+               "repository": {"nameWithOwner": "acme/loja"},
+               "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": ci}}}]},
+               "latestReviews": {"nodes": reviews}})
+    }
+
+    #[test]
+    fn open_prs_tell_only_what_changed_in_one_line() {
+        let cfg = config("abertos");
+        let world = Mutex::new((json!([]), json!([])));
+        let calls = Mutex::new(0);
+        let gh = |a: &[&str]| -> Option<String> {
+            *calls.lock().unwrap() += 1;
+            let (mine, asked) = world.lock().unwrap().clone();
+            (a[0] == "api").then(|| answer(mine, asked, json!([]), None))
+        };
+        let set = |mine: Value, asked: Value| *world.lock().unwrap() = (mine, asked);
+        let token = format!("gh{}_{}", "p", "z".repeat(36));
+        let review = |who: &str, state: &str, day: u32| {
+            json!({"author": {"login": who}, "state": state,
+                   "submittedAt": format!("2026-12-{day:02}T10:00:00Z")})
+        };
+        let mut alien = open(9, "FAILURE", "MERGEABLE", json!([]));
+        alien["repository"]["nameWithOwner"] = "outro/repo".into();
+
+        // A primeira passada só grava o estado: o que já estava vermelho não vira aviso. O conflito
+        // do 22 o GitHub ainda calcula.
+        set(
+            json!([
+                open(20, "FAILURE", "MERGEABLE", json!([])),
+                open(22, "SUCCESS", "UNKNOWN", json!([])),
+                open(
+                    21,
+                    "SUCCESS",
+                    "MERGEABLE",
+                    json!([review("ana", "COMMENTED", 1)])
+                ),
+                alien,
+            ]),
+            json!([open(30, "SUCCESS", "MERGEABLE", json!([]))]),
+        );
+        let st = pass(&cfg, gh).unwrap();
+        assert!(st.failed.is_empty() && st.prs.is_none(), "{:?}", st.failed);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            1,
+            "uma busca por passada, nenhum outro gh"
+        );
+        let c = db::open(&cfg.db_path()).unwrap();
+        let rows = |c: &Connection| -> i64 {
+            c.query_row("SELECT count(*) FROM pr", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(rows(&c), 4, "o PR de fora do repos.toml fica de fora");
+        assert!(
+            pass(&cfg, gh).unwrap().prs.is_none(),
+            "nada mudou, nada se diz"
+        );
+
+        // O 20 volta ao verde; o 21 fica vermelho, com conflito e aprovado (o review do próprio
+        // operador não conta); o conflito do 22, que não se sabia, não é novidade; um review novo é
+        // pedido ao operador, com um token no título, e do PR alheio o CI e o conflito não contam.
+        let mut asked = open(31, "FAILURE", "CONFLICTING", json!([]));
+        asked["title"] = format!("Ajusta o lote {token}").into();
+        set(
+            json!([
+                open(
+                    20,
+                    "SUCCESS",
+                    "MERGEABLE",
+                    json!([review("eu", "COMMENTED", 9)])
+                ),
+                open(
+                    21,
+                    "FAILURE",
+                    "CONFLICTING",
+                    json!([review("ana", "APPROVED", 10)])
+                ),
+                open(22, "SUCCESS", "CONFLICTING", json!([])),
+            ]),
+            json!([open(30, "SUCCESS", "MERGEABLE", json!([])), asked]),
+        );
+        let st = pass(&cfg, gh).unwrap();
+        assert_eq!(
+            st.prs.as_deref(),
+            Some(
+                "1 PR com CI vermelho · 1 PR com conflito · 1 review pedido · 1 PR aprovado · 1 PR voltou ao verde"
+            )
+        );
+        let (kind, reference, payload): (String, String, String) = c
+            .query_row("SELECT kind, ref, payload FROM event", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(
+            (kind.as_str(), reference.as_str()),
+            ("github", "acme/loja#21 acme/loja#31 acme/loja#20")
+        );
+        let p: Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(
+            detail(&p),
+            [
+                "acme/loja#21 «PR 21» · CI vermelho · com conflito · aprovado",
+                "acme/loja#31 «Ajusta o lote [redigido]» · review pedido",
+                "acme/loja#20 «PR 20» · voltou ao verde",
+            ]
+        );
+        assert_eq!(
+            brain(&p),
+            "CI vermelho: acme/loja#21 · com conflito: acme/loja#21 · review pedido: acme/loja#31 · \
+             aprovado: acme/loja#21 · voltou ao verde: acme/loja#20"
+        );
+        assert!(
+            !std::fs::read_to_string(
+                cfg.data_dir
+                    .join(format!("log/{}.jsonl", &time::date(now_ms(), 0)[..7]))
+            )
+            .unwrap()
+            .contains(&token)
+        );
+
+        // O CI rodando de novo e o conflito em cálculo mantêm o que se sabia; o vermelho de novo
+        // não é novidade. O 30 saiu da lista (o review foi dado) e sai da tabela.
+        set(
+            json!([
+                open(20, "SUCCESS", "MERGEABLE", json!([])),
+                open(
+                    21,
+                    "PENDING",
+                    "UNKNOWN",
+                    json!([review("ana", "APPROVED", 10)])
+                ),
+            ]),
+            json!([open(31, "PENDING", "UNKNOWN", json!([]))]),
+        );
+        assert!(pass(&cfg, gh).unwrap().prs.is_none());
+        set(
+            json!([
+                open(20, "SUCCESS", "MERGEABLE", json!([])),
+                open(
+                    21,
+                    "FAILURE",
+                    "CONFLICTING",
+                    json!([review("ana", "CHANGES_REQUESTED", 11)])
+                ),
+            ]),
+            json!([open(31, "PENDING", "UNKNOWN", json!([]))]),
+        );
+        assert_eq!(
+            pass(&cfg, gh).unwrap().prs.as_deref(),
+            Some("1 PR com mudanças pedidas")
+        );
+        assert_eq!(rows(&c), 3);
+
+        // O gh que falha não grava nada e não avança nada.
+        let st = pass(&cfg, |_: &[&str]| None).unwrap();
+        assert_eq!(
+            (st.failed.as_slice(), st.prs),
+            (&["gh api graphql falhou".to_string()][..], None)
+        );
+        let _ = std::fs::remove_dir_all(cfg.data_dir.parent().unwrap());
+    }
+
+    /// A abertura do dia: a primeira passada depois de o leme ficar fechado desde ontem resume, numa
+    /// linha, os merges e o que mudou nos PRs, e a conversa mostra só ela.
+    #[test]
+    fn the_first_pass_of_the_day_sums_up_in_one_line() {
+        let cfg = config("dia");
+        let now = now_ms();
+        let at = time::minute(now - 3_600_000, 0).replace(' ', "T") + ":00Z";
+        let world = Mutex::new((
+            json!([open(20, "SUCCESS", "MERGEABLE", json!([]))]),
+            json!([]),
+        ));
+        let gh = |a: &[&str]| -> Option<String> {
+            let (mine, merged) = world.lock().unwrap().clone();
+            match a[0] {
+                "api" => Some(answer(mine, json!([]), merged, None)),
+                _ => Some(
+                    json!({"number": 12, "url": "https://github.com/acme/loja/pull/12",
+                           "title": "Lote", "body": "", "files": [], "mergedAt": at,
+                           "mergeCommit": {"oid": "abc1234"}})
+                    .to_string(),
+                ),
+            }
+        };
+        assert!(
+            pass(&cfg, gh).unwrap().day.is_none(),
+            "a primeira passada só grava"
+        );
+        // O leme fechou ontem às 19:00; hoje o 20 ficou vermelho e o 12 entrou.
+        let c = db::open(&cfg.db_path()).unwrap();
+        let yesterday = time::day_start(now, 0) - 5 * 3_600_000;
+        db::set_cursor(&c, PRS, yesterday as u64, 0).unwrap();
+        *world.lock().unwrap() = (
+            json!([open(20, "FAILURE", "MERGEABLE", json!([]))]),
+            json!([{"number": 12, "url": "https://github.com/acme/loja/pull/12", "mergedAt": at,
+                    "repository": {"nameWithOwner": "acme/loja"}}]),
+        );
+        let st = pass(&cfg, gh).unwrap();
+        let want = "desde ontem às 19:00: 1 PR com CI vermelho · 1 PR mergeado";
+        assert_eq!(st.day.as_deref(), Some(want));
+        assert_eq!(
+            (st.new.len(), st.prs.as_deref()),
+            (1, Some("1 PR com CI vermelho"))
+        );
+        // No banco, os três; na conversa, só o resumo, com o detalhe dos dois.
+        let kinds: Vec<String> = c
+            .prepare("SELECT kind FROM event ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(kinds, ["merge", "github", "resumo"]);
+        let shown = crate::chat::events_after(&cfg, &c, 0).unwrap();
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        let crate::chat::Out::Event {
+            kind, line, detail, ..
+        } = &shown[0]
+        else {
+            panic!("{shown:?}")
+        };
+        assert_eq!(kind, "resumo");
+        assert!(line.ends_with(&format!(" · {want}")), "{line}");
+        assert_eq!(
+            detail,
+            &[
+                "acme/loja#20 «PR 20» · CI vermelho",
+                "acme/loja#12 «Lote» · mergeado"
+            ]
+        );
+        // A passada seguinte, minutos depois, não resume de novo; mais para trás, a data.
+        *world.lock().unwrap() = (
+            json!([open(20, "SUCCESS", "MERGEABLE", json!([]))]),
+            json!([]),
+        );
+        let st = pass(&cfg, gh).unwrap();
+        assert_eq!(
+            (st.day, st.prs.as_deref()),
+            (None, Some("1 PR voltou ao verde"))
+        );
+        let old = time::day_start(now, 0) - 3 * DAY_MS + 9 * 3_600_000 + 5 * 60_000;
+        assert!(
+            when(old, now, 0).ends_with(" às 09:05") && !when(old, now, 0).starts_with("ontem")
+        );
+        let _ = std::fs::remove_dir_all(cfg.data_dir.parent().unwrap());
+    }
+
+    #[test]
+    fn the_detail_and_the_brain_have_a_ceiling() {
+        let items: Vec<Value> = (1..=12)
+            .map(|n| json!({"pr": format!("acme/loja#{n}"), "titulo": "t", "mudou": ["CI vermelho"]}))
+            .collect();
+        let p = json!({"itens": items});
+        assert_eq!(line(&items), "12 PRs com CI vermelho");
+        let d = detail(&p);
+        assert_eq!((d.len(), d[6].as_str()), (DETAIL + 1, "+6 PRs"));
+        assert!(brain(&p).ends_with("acme/loja#8 e +4"), "{}", brain(&p));
+        assert!(detail(&json!({"number": 12})).is_empty());
     }
 }

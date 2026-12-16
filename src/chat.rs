@@ -208,6 +208,9 @@ pub enum Out {
         /// vivo dela.
         #[serde(default)]
         task: Option<String>,
+        /// O que o «ver» abre, uma linha por item (os PRs que mudaram); vazio, não há «ver».
+        #[serde(default)]
+        detail: Vec<String>,
     },
     /// As mensagens que esperam o turno da frente delas, na ordem: a tela mostra a fila.
     Queue {
@@ -543,15 +546,16 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
     Ok(())
 }
 
-/// A cada 5 min, ao lado da conversa: o ingest (a memória acompanha as outras sessões) e o vigia do
-/// gh (os merges viram eventos). A primeira passada roda ao abrir; para quando `quit` liga.
+/// A cada 5 min, ao lado da conversa: o vigia do gh (os merges e o que mudou nos PRs abertos viram
+/// eventos; na abertura do dia, o resumo) e o ingest (a memória acompanha as outras sessões). A
+/// primeira passada roda ao abrir, o vigia antes, para o resumo chegar logo; para quando `quit` liga.
 pub fn watcher(cfg: &Config, quit: &AtomicBool) {
     let mut last: Option<Instant> = None;
     while !quit.load(Ordering::SeqCst) {
         if last.is_none_or(|t| t.elapsed() >= WATCH_EVERY) {
             last = Some(Instant::now());
-            let _ = ingest::ingest(cfg);
             let _ = watch::pass(cfg, |a| check::run("gh", a));
+            let _ = ingest::ingest(cfg);
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -1030,8 +1034,12 @@ impl<'a> Chat<'a> {
         prompt += &context::l3(&self.c, cfg, &body, since, now)?;
         // O que as tarefas em segundo plano da frente trouxeram desde a última mensagem dela.
         let (results, web) = context::results(&self.c, &ws, cfg.tz_hours)?;
-        let web = web || task.is_some_and(|t| t.web);
         prompt += &results;
+        // O que mudou nos PRs abertos desde a última mensagem dela; a conversa de uma tarefa não.
+        if task.is_none() {
+            prompt += &context::prs(&self.c, &ws, cfg.tz_hours)?;
+        }
+        let web = web || task.is_some_and(|t| t.web);
         prompt += "\n";
         prompt += FORMATO;
         let before = actions::last_id(&self.c)?;
@@ -1717,8 +1725,25 @@ pub fn events_after(cfg: &Config, c: &Connection, seen: i64) -> Res<Vec<Out>> {
             ))
         })?
         .collect::<Result<_, _>>()?;
+    // O resumo do dia mostra, numa linha, os eventos da mesma passada que ele cobre.
+    let covered: HashSet<i64> = rows
+        .iter()
+        .filter(|r| r.3 == "resumo")
+        .filter_map(|r| serde_json::from_str::<Value>(&r.5).ok())
+        .flat_map(|p| {
+            p["cobre"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_i64)
+                .collect::<Vec<_>>()
+        })
+        .collect();
     let mut out = Vec::with_capacity(rows.len());
     for (id, at, ws, kind, reference, payload) in rows {
+        if covered.contains(&id) {
+            continue;
+        }
         let when = time::minute(at, tz);
         let when = if at >= today { &when[11..] } else { &when };
         // O evento que traz a própria linha (`linha` no payload) a mostra no lugar do tipo e da
@@ -1752,6 +1777,7 @@ pub fn events_after(cfg: &Config, c: &Connection, seen: i64) -> Res<Vec<Out>> {
             line,
             open,
             task,
+            detail: watch::detail(&p),
         });
     }
     Ok(out)
@@ -3355,6 +3381,58 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// O que o vigia viu nos PRs abertos: uma linha na conversa, com o «ver», e a próxima mensagem
+    /// da frente leva o que mudou e os nomes, sem o título (de um PR alheio, texto de terceiros).
+    #[test]
+    fn what_changed_in_the_prs_reaches_the_screen_and_the_next_message_once() {
+        brain::tests::use_fake_claude();
+        let cfg = config("vigia-motor");
+        cfg.ensure_data_dir().unwrap();
+        std::fs::write(
+            fronts::cards_dir(&cfg).join("pedidos.md"),
+            "# pedidos\n\nA frente pedidos.\n",
+        )
+        .unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.say("@pedidos a tabela_pedidos duplicou?").unwrap();
+        let mut seen: i64 =
+            r.c.query_row("SELECT coalesce(max(id), 0) FROM event", [], |r| r.get(0))
+                .unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        let item =
+            json!({"pr": "acme/loja#21", "titulo": "Título alheio", "mudou": ["CI vermelho"]});
+        r.c.execute(
+            "INSERT INTO event(id, at, kind, ref, payload) VALUES(?1, ?2, 'github', 'acme/loja#21', ?3)",
+            params![
+                seen + 1,
+                time::now_ms(),
+                json!({"linha": "1 PR com CI vermelho", "itens": [item]}).to_string()
+            ],
+        )
+        .unwrap();
+        r.new_events(&mut seen).unwrap();
+        let event = unbusy(&rx).into_iter().find_map(|o| match o {
+            Out::Event { line, detail, .. } => Some((line, detail)),
+            _ => None,
+        });
+        let (line, detail) = event.expect("a linha dos PRs");
+        assert!(line.ends_with(" · 1 PR com CI vermelho"), "{line}");
+        assert_eq!(detail, ["acme/loja#21 «Título alheio» · CI vermelho"]);
+
+        r.say("e agora?").unwrap();
+        assert!(
+            r.last_prompt.contains(": CI vermelho: acme/loja#21")
+                && r.last_prompt.contains("PRs em "),
+            "{}",
+            r.last_prompt
+        );
+        assert!(!r.last_prompt.contains("Título alheio"));
+        r.say("e depois?").unwrap();
+        assert!(!r.last_prompt.contains("acme/loja#21"), "vai uma vez só");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// A conversa da tarefa: o «abrir» do evento manda `/abrir`, que mostra o cartão (a pergunta e o
     /// resultado) e marca a tarefa vista; a mensagem seguinte vai para ela sem o roteador, e o
     /// cérebro começa sabendo a pergunta e a resposta inteira (contaminado, porque ela leu a web);
@@ -3845,6 +3923,7 @@ pub mod tests {
             reference: "acme/loja#31".into(),
             line: "merge acme/loja#31".into(),
             open: None,
+            detail: Vec::new(),
         };
         for i in 0..5 {
             s.send(Out::Mine {

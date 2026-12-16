@@ -1,5 +1,6 @@
 // A ligação com o núcleo, pela ponte do preload: a tela manda cada `In` e recebe cada `Out` do
 // processo principal, que é quem fala com o núcleo pelos tubos dele. Nenhuma porta, nenhum token.
+import type { Goto, Notice } from './notify'
 import type { In } from './protocol/In'
 import type { Out } from './protocol/Out'
 
@@ -17,24 +18,25 @@ export type AppInfo = {
 
 /** O que o processo principal manda: um `Out`, ou como está a ligação (`fresh`: o núcleo vai mandar a
  * conversa desde o começo; `live`: o que vem depois é novo, e não a conversa de antes; `down`: o
- * núcleo caiu ou reinicia; `show`: o atalho trouxe a janela, o cursor vai à caixa), ou o `AppInfo`. */
-type Msg = Out | { t: 'fresh' } | { t: 'live' } | { t: 'down' } | { t: 'show' } | ({ t: 'app' } & AppInfo)
+ * núcleo caiu ou reinicia; `show`: o atalho trouxe a janela, o cursor vai à caixa), ou o `AppInfo`, ou o
+ * clique numa notificação (`goto`). */
+type Msg = Out | { t: 'fresh' } | { t: 'live' } | { t: 'down' } | { t: 'show' } | ({ t: 'app' } & AppInfo) | { t: 'goto'; to: Goto }
 
 declare global {
   interface Window {
-    leme?: { send(i: In): void; listen(fn: (m: Msg) => void): () => void; zoom(step: number): void }
+    leme?: { send(i: In): void; listen(fn: (m: Msg) => void): () => void; zoom(step: number): void; notify(n: Notice): void }
   }
 }
 
 export type Link = 'ligando' | 'ligado' | 'religando'
 
-export type Core = { send(i: In): void; close(): void }
+export type Core = { send(i: In): void; notify(n: Notice): void; close(): void }
 
 /** A cada ligação, o núcleo manda a conversa desde o começo: `fresh` avisa a tela para esquecer a
  * anterior antes de recebê-la de novo. Fora do Electron não há ponte, e a tela fica em «ligando». */
-export function connect(on: { out(o: Out): void; link(l: Link): void; fresh(): void; live(): void; app(a: AppInfo): void; show(): void }): Core {
+export function connect(on: { out(o: Out): void; link(l: Link): void; fresh(): void; live(): void; app(a: AppInfo): void; show(): void; goto(to: Goto): void }): Core {
   const bridge = window.leme
-  if (!bridge) return { send() {}, close() {} }
+  if (!bridge) return { send() {}, notify() {}, close() {} }
   const close = bridge.listen((m) => {
     if (m.t === 'fresh') {
       on.fresh()
@@ -43,7 +45,8 @@ export function connect(on: { out(o: Out): void; link(l: Link): void; fresh(): v
     else if (m.t === 'live') on.live()
     else if (m.t === 'app') on.app(m)
     else if (m.t === 'show') on.show()
+    else if (m.t === 'goto') on.goto(m.to)
     else on.out(m)
   })
-  return { send: (i) => bridge.send(i), close }
+  return { send: (i) => bridge.send(i), notify: (n) => bridge.notify(n), close }
 }
