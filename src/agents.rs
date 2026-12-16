@@ -583,6 +583,7 @@ fn summarize(cfg: &Config, path: &Path, title: &str, state: &str, text: Option<&
         cap_usd: 0.1,
         deadline: Duration::from_secs(60),
         task: Some(path),
+        connector: "",
     };
     match worker::run(cfg, &kind, &prompt, &json!({"ferramentas": []})) {
         Ok(o) if o.error.is_none() && !o.text.trim().is_empty() => context::cut(o.text.trim(), 280),

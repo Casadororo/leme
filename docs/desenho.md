@@ -288,6 +288,13 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   (`mcp__<servidor>__<ferramenta>`), a partir do `tools` do `init` das rodadas anteriores, em
   `run/ferramentas.json` (um conector de cards tem ~270): a primeira rodada com um conector sobe com
   todas as ferramentas dele, as seguintes só com as da regra. As listas ficam só nos dados.
+- **O pedido só vai com o conector conectado:** o `claude -p` com entrada em stream começa o primeiro
+  turno sem esperar os servidores MCP (em 16/12, o leitor de cards rodou sem o conector, que levou
+  ~2 s para subir, e respondeu que não tinha ferramenta). O `worker::run` pergunta o estado
+  (`mcp_status`, o pedido de controle do stream, como o interrupt) a cada 0,5 s e só manda o pedido
+  quando os servidores das ferramentas da regra estão `connected`; em 60 s sem isso, devolve «o
+  conector … não conectou a tempo» sem rodar turno. O `init` confere de novo: servidor fora do ar
+  nele, o trabalhador para antes da resposta, com o mesmo erro.
 - **Um caminho só para todos:** cada executor é um tipo de trabalhador do mesmo `worker::run` (o
   modelo, o esforço, o teto e o prazo) com uma regra do portão (as ferramentas, as pastas, a entrada
   aprovada). O card da fase 4 entra por ele. O trabalho num repositório não: roda como uma sessão

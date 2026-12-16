@@ -26,6 +26,11 @@ use std::time::{Duration, Instant};
 pub const BLOCKED: &str = "portão do leme:";
 /// Depois do interrupt, quanto o trabalhador tem para devolver o resultado antes de morrer.
 const GRACE: Duration = Duration::from_secs(10);
+/// Quanto o trabalhador com conector espera os servidores dele conectarem antes de mandar o pedido,
+/// e de quanto em quanto pergunta o estado (medido em 16/12: o de cards conecta em ~2 s).
+// ponytail: espera fixa; vira chave do config.toml se um conector precisar de mais.
+const CONNECT_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+const CONNECT_POLL: Duration = Duration::from_millis(500);
 
 /// Um tipo de trabalhador: o modelo, o esforço, o teto de custo de cada chamada e o prazo.
 pub struct Kind<'a> {
@@ -36,6 +41,9 @@ pub struct Kind<'a> {
     /// A tarefa em segundo plano que ele roda (`tarefas/<id>.json`): o andamento vai ao lado dela
     /// (`<id>.andamento.json`), e não ao do turno, que já fechou.
     pub task: Option<&'a Path>,
+    /// O conector, como o operador o chama, para o erro de quando ele não conecta («de cards», «do
+    /// Slack»). Vazio no trabalhador sem conector.
+    pub connector: &'a str,
 }
 
 #[derive(Default, Debug)]
@@ -290,9 +298,25 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
     };
     report(&[], "");
     let (mut child, mut stdin, rx) = start(cmd)?;
+    // Com conector, o pedido só vai com os servidores dele conectados: o `-p` com entrada em stream
+    // começa o primeiro turno sem esperá-los, e o modelo responderia sem as ferramentas. Até lá, ele
+    // pergunta o estado (`mcp_status`, o mesmo pedido de controle do interrupt), sem rodar turno.
+    let need = crate::connectors::servers_of(&tools);
     let msg = json!({"type": "user", "message": {"role": "user", "content": prompt}});
-    writeln!(stdin, "{msg}")?;
-    stdin.flush()?;
+    let mut sent = need.is_empty();
+    if sent {
+        writeln!(stdin, "{msg}")?;
+        stdin.flush()?;
+    }
+    // O servidor que falta e o estado dele, da última resposta.
+    let first = need.first().copied().unwrap_or_default().to_string();
+    let (mut polled, mut waiting) = (None::<Instant>, (first, "sem resposta".to_string()));
+    let offline = |(name, status): &(String, String)| {
+        format!(
+            "o conector {} não conectou a tempo ({name}: {status})",
+            kind.connector
+        )
+    };
     let t0 = Instant::now();
     let mut out = WorkerOut::default();
     // O texto desde a última ferramenta (a candidata a resposta final), a narração de antes e a
@@ -304,11 +328,28 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
     let task_stop = kind.task.map(|t| t.with_extension("parar"));
     loop {
         if asked.is_none() && (stop.exists() || task_stop.as_ref().is_some_and(|s| s.exists())) {
+            if !sent {
+                // Parado antes do pedido: não há turno para interromper.
+                out.stopped = true;
+                break;
+            }
             let ask = json!({"type": "control_request", "request_id": "leme-parar",
                 "request": {"subtype": "interrupt"}});
             let _ = writeln!(stdin, "{ask}").and_then(|()| stdin.flush());
             out.stopped = true;
             asked = Some(Instant::now());
+        }
+        if !sent {
+            if t0.elapsed() > CONNECT_WAIT {
+                out.error = Some(offline(&waiting));
+                break;
+            }
+            if polled.is_none_or(|t| t.elapsed() >= CONNECT_POLL) {
+                let ask = json!({"type": "control_request", "request_id": "leme-conectores",
+                    "request": {"subtype": "mcp_status"}});
+                let _ = writeln!(stdin, "{ask}").and_then(|()| stdin.flush());
+                polled = Some(Instant::now());
+            }
         }
         let v = match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(v) => v,
@@ -330,8 +371,27 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
             .cloned()
             .unwrap_or_default();
         match v["type"].as_str() {
-            // O `init` lista os servidores da conta, inclusive os negados: a lista fica em dia.
-            Some("system") if v["subtype"] == "init" => crate::connectors::add_from_init(cfg, &v),
+            Some("control_response") if !sent => {
+                let servers = &v["response"]["response"]["mcpServers"];
+                match crate::connectors::not_connected(servers, &need) {
+                    None => {
+                        // Se o processo morreu, o canal fecha e o erro sai abaixo.
+                        let _ = writeln!(stdin, "{msg}").and_then(|()| stdin.flush());
+                        sent = true;
+                    }
+                    Some(w) => waiting = w,
+                }
+            }
+            // O `init` lista os servidores da conta, inclusive os negados: a lista fica em dia. E,
+            // se um servidor do trabalhador não está conectado nele, o turno roda sem as
+            // ferramentas dele: para antes da resposta.
+            Some("system") if v["subtype"] == "init" => {
+                crate::connectors::add_from_init(cfg, &v);
+                if let Some(w) = crate::connectors::not_connected(&v["mcp_servers"], &need) {
+                    out.error = Some(offline(&w));
+                    break;
+                }
+            }
             Some("user") => {
                 for b in blocks.iter().filter(|b| b["type"] == "tool_result") {
                     out.results.push(match &b["content"] {

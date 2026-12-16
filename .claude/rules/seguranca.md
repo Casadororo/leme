@@ -47,8 +47,11 @@ núcleo, com teste.
 - **Só as ferramentas do trabalhador:** os dois sobem com os outros servidores MCP da conta negados
   no `--settings`, e, no Slack, com as ferramentas que não são as deles negadas pelo nome (o leitor
   nem vê o envio, a partir da segunda rodada); sem a lista dos servidores, o trabalhador espera por
-  ela e, sem o Slack nela, não sobe. Teto, parada e resposta vazia viram erro claro para o cérebro.
-  O mesmo vale para os trabalhadores de cards.
+  ela e, sem o Slack nela, não sobe. O pedido só vai ao modelo com o conector conectado (o núcleo
+  pergunta o estado ao Claude Code antes, e o `init` confere de novo); sem ele, o trabalhador
+  devolve «o conector … não conectou a tempo» e nunca a resposta do modelo sem as ferramentas.
+  Teto, parada e resposta vazia viram erro claro para o cérebro. O mesmo vale para os trabalhadores
+  de cards.
 
 ## Cards
 
