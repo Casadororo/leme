@@ -365,10 +365,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
         let _ = std::fs::remove_file(&file);
         return Err(refused(s("pasta"), said.trim()).into());
     }
-    let cli_id = said
-        .split(|c: char| !c.is_ascii_hexdigit())
-        .find(|w| w.len() == 8)
-        .map(String::from);
+    let cli_id = short_ids(&said).next().map(String::from);
     let line = format!("comecei «{}» no {}", s("nome"), s("repo"));
     let ws = Some(s("frente"))
         .filter(|w| !w.is_empty())
@@ -492,7 +489,7 @@ pub fn follow(cfg: &Config, agents: &[Agent]) {
                 // Rodando, o progresso é o que ele diz que está fazendo; parado na pergunta, o
                 // resumo é a pergunta.
                 (t.progress, t.summary) = match t.state.as_str() {
-                    ASKS => (None, a.last.as_deref().map(|l| context::cut(l.trim(), 280))),
+                    ASKS => (None, a.last.as_deref().map(question)),
                     _ => (line.map(|l| context::cut(l.trim(), 120)), None),
                 };
             }),
@@ -628,11 +625,22 @@ pub fn answer(cfg: &Config, path: &Path, text: &str) -> Res<()> {
     s.task.progress = Some("seguindo com a sua resposta".into());
     tasks::save(path, &s)?;
     let _ = cli(cfg, &dir).args(["stop", &cli_id]).output();
+    settle(cfg, &dir, &cli_id);
     let out = cli(cfg, &dir)
         .args(["--bg", "--resume", &conversa, text])
         .output();
     match out {
-        Ok(o) if o.status.success() => Ok(()),
+        Ok(o) if o.status.success() => {
+            // Se a conversa ainda rodava, o CLI a continua numa cópia, com outro id: o leme passa a
+            // seguir esse.
+            let said = String::from_utf8_lossy(&o.stdout) + String::from_utf8_lossy(&o.stderr);
+            if let Some(copy) = short_ids(&said).find(|w| *w != cli_id) {
+                let mut s = tasks::load(path)?;
+                s.cli = Some(copy.into());
+                tasks::save(path, &s)?;
+            }
+            Ok(())
+        }
         failed => {
             // Não retomou: a tarefa volta a esperar, e o operador sabe por quê.
             tasks::save(path, &before)?;
@@ -642,6 +650,54 @@ pub fn answer(cfg: &Config, path: &Path, text: &str) -> Res<()> {
             };
             Err(format!("a resposta não chegou a «{}»: {said}", s.task.title).into())
         }
+    }
+}
+
+/// A pergunta de um trabalho que espera o operador, à vista no painel: o último parágrafo com «?»
+/// da mensagem (a pergunta vem no fim, depois do que ele já fez), ou o último parágrafo.
+fn question(text: &str) -> String {
+    let paras: Vec<&str> = text
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    let q = paras
+        .iter()
+        .rev()
+        .find(|p| p.contains('?'))
+        .or(paras.last())
+        .copied()
+        .unwrap_or_default();
+    context::cut(q, 280)
+}
+
+/// Os ids curtos (8 dígitos hexadecimais) que o CLI escreve ao começar ou retomar um trabalho.
+fn short_ids(said: &str) -> impl Iterator<Item = &str> {
+    said.split(|c: char| !c.is_ascii_hexdigit())
+        .filter(|w| w.len() == 8)
+}
+
+/// Depois do `claude stop`, espera (até 10 s) o CLI dar o trabalho por parado: retomar uma conversa
+/// que ainda roda abre uma cópia dela, com outro id (medido no Claude Code 2.1.348, com o `--resume`
+/// logo depois do `stop`). Sem a lista, segue.
+fn settle(cfg: &Config, dir: &Path, id: &str) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < until {
+        let Ok(o) = cli(cfg, dir).args(["agents", "--json", "--all"]).output() else {
+            return;
+        };
+        let Ok(raw) = serde_json::from_slice::<Vec<Value>>(&o.stdout) else {
+            return;
+        };
+        let running = raw.iter().any(|v| {
+            v["id"] == id
+                && v.get("pid").is_some()
+                && !matches!(v["state"].as_str(), Some("stopped" | "done" | "failed"))
+        });
+        if !running {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(300));
     }
 }
 
@@ -883,10 +939,16 @@ mod tests {
         assert_eq!(s.task.progress.as_deref(), Some("Lendo a raiz."));
         assert_eq!(s.conversa.as_deref(), Some("s-fim"));
 
-        // A pergunta: «precisa de você», com ela à vista.
+        // A pergunta: «precisa de você», com ela à vista, sem o que ele contou antes dela.
         follow(
             &cfg,
-            &[agent(ASKS, 0, Some("Listo também as pastas ocultas?"))],
+            &[agent(
+                ASKS,
+                0,
+                Some(
+                    "Li o briefing. Ainda não listei nada.\n\nListo também as pastas ocultas?\n\n",
+                ),
+            )],
         );
         let s = tasks::load(&path).unwrap();
         assert_eq!(
@@ -906,6 +968,11 @@ mod tests {
         );
         let stopped = std::fs::read_to_string(repo.join("args-stop.txt")).unwrap();
         assert_eq!(stopped.trim(), "stop 1a2b3c4d");
+        assert_eq!(
+            s.cli.as_deref(),
+            Some("1a2b3c4d"),
+            "a mesma conversa, o mesmo id"
+        );
         assert!(
             answer(&cfg, &path, "de novo").is_err(),
             "não espera resposta"
@@ -964,6 +1031,18 @@ mod tests {
         assert_eq!(payload["linha"], "trabalho terminou: listar");
         let line: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(line["linha"], "comecei «listar» no acme/loja");
+
+        // A conversa ainda rodava e o CLI a continuou numa cópia: o leme segue o id da cópia.
+        let mut copy = tasks::load(&path).unwrap();
+        copy.task.id = "trabalho:copia".into();
+        copy.task.state = ASKS.into();
+        let copy_path = tasks::path(&cfg, "trabalho:copia");
+        tasks::save(&copy_path, &copy).unwrap();
+        answer(&cfg, &copy_path, "COPIA, só as visíveis.").unwrap();
+        assert_eq!(
+            tasks::load(&copy_path).unwrap().cli.as_deref(),
+            Some("9f8e7d6c")
+        );
 
         // Saiu da lista depois do primeiro minuto: parou.
         let mut gone = tasks::load(&path).unwrap();

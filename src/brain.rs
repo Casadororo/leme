@@ -468,8 +468,16 @@ if [ "$1" = stop ]; then
   echo "stopped $2"
   exit 0
 fi
+if [ "$1" = agents ]; then
+  echo '[]'
+  exit 0
+fi
 case "$*" in *--bg*)
   echo "$@" >> args-bg.txt
+  case "$*" in *--resume*COPIA*)
+    echo "note: session 1a2b3c4d is still running; continuing it in a copy, 9f8e7d6c"
+    exit 0;;
+  esac
   case "$*" in *recusa*)
     echo "Workspace not trusted. Run \`claude\` in $PWD once and accept the trust prompt, then retry." >&2
     exit 1;;
