@@ -7,7 +7,7 @@ import type { Opened } from './protocol/Opened'
 import Work from './Work'
 
 /** O botão de aprovar diz a ação que o Enter faz. */
-const VERB: Record<string, string> = { envio: 'Enviar', card: 'Criar', agente: 'Subir', merge: 'Mergear' }
+const VERB: Record<string, string> = { envio: 'Enviar', card: 'Criar', trabalho: 'Começar', merge: 'Mergear' }
 
 export default function App() {
   const [chat, dispatch] = useReducer(step, empty)

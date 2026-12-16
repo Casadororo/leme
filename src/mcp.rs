@@ -6,7 +6,7 @@ use crate::{Res, actions, agents, cards, db, merge, recall, research, slack, tas
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
-fn tools(cfg: &Config) -> Value {
+pub(crate) fn tools(cfg: &Config) -> Value {
     let ro = json!({"readOnlyHint": true, "openWorldHint": false});
     let mut repos = json!({"type": "string"});
     if !cfg.repos.is_empty() {
@@ -253,7 +253,7 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 args["ordem"].as_str().unwrap_or_default(),
             );
             let c = db::open(&cfg.db_path())?;
-            let id = actions::propose(&c, cfg, "agente", &a, rationale, asked)?;
+            let id = actions::propose(&c, cfg, "trabalho", &a, rationale, asked)?;
             if actions::needs_enter(actions::Tier::T1, t["contaminado"] == true, asked) {
                 return Ok(format!(
                     "Proposta {id} criada: o operador vê o cartão com o briefing e decide com Enter. \

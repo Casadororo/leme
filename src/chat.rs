@@ -256,7 +256,7 @@ pub struct Opened {
     pub kind: String,
     pub title: String,
     pub state: String,
-    /// A pergunta, ou o briefing do agente.
+    /// A pergunta, ou o pedido do trabalho.
     pub question: String,
     /// O resultado inteiro.
     pub text: String,
@@ -1265,7 +1265,7 @@ impl Chat<'_> {
             let done = db::open(&cfg.db_path()).and_then(|c| {
                 actions::execute(&c, &cfg, id, |p| match p.kind.as_str() {
                     "envio" => slack::send(&cfg, &p.args),
-                    "agente" => agents::launch(&cfg, &p.args),
+                    "trabalho" => agents::launch(&cfg, &p.args),
                     "card" => cards::create(&c, &cfg, p),
                     "merge" => merge::run(&cfg, &p.args),
                     k => Err(format!("o leme ainda não executa «{k}»").into()),
@@ -2190,6 +2190,85 @@ pub mod tests {
     }
 
     /// O protocolo, como o app o recebe e o manda.
+    /// Os termos do Claude Code por baixo que nada do que o operador lê pode trazer (as sessões, os
+    /// comandos do CLI, os nomes das ferramentas, «worktree», «background», «sessão» e «agente»): o
+    /// que acha em `text`.
+    pub fn harness(text: &str) -> Vec<String> {
+        let low = text.to_lowercase();
+        let mut found: Vec<String> = [
+            "claude code",
+            "claude attach",
+            "claude stop",
+            "claude rm",
+            "claude logs",
+            "claude agents",
+            "--resume",
+            "--bg",
+            "worktree",
+            "background",
+            "sessão",
+            "sessões",
+            "sessao",
+            "agente",
+        ]
+        .into_iter()
+        .filter(|t| low.contains(t))
+        .map(String::from)
+        .collect();
+        for w in ["Read", "Grep", "Glob"] {
+            if text.split(|c: char| !c.is_alphanumeric()).any(|x| x == w) {
+                found.push(w.into());
+            }
+        }
+        found
+    }
+
+    /// O operador vê só o leme: a persona e as descrições das ferramentas do cérebro (que o cérebro
+    /// repete nas respostas), a ajuda e os textos do app não falam do Claude Code por baixo.
+    #[test]
+    fn no_harness_words_where_the_operator_reads() {
+        let mut cfg = config("vocabulario");
+        cfg.cards.create = "mcp__cartoes__criar".into();
+        cfg.cards.read = "mcp__cartoes__ler".into();
+        let mut texts = vec![
+            ("persona".to_string(), brain::PERSONA.to_string()),
+            ("ajuda".into(), HELP.into()),
+        ];
+        let tools = crate::mcp::tools(&cfg);
+        for t in tools.as_array().unwrap() {
+            texts.push((format!("ferramenta {}", t["name"]), t.to_string()));
+        }
+        assert!(texts.iter().any(|(w, _)| w.contains("propor_card")));
+        let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("app/src");
+        for e in std::fs::read_dir(&app).unwrap().flatten() {
+            let p = e.path();
+            if !p.extension().is_some_and(|x| x == "ts" || x == "tsx") {
+                continue;
+            }
+            let code: Vec<String> = std::fs::read_to_string(&p)
+                .unwrap()
+                .lines()
+                .filter(|l| {
+                    let l = l.trim_start();
+                    !(l.starts_with("//") || l.starts_with("/*") || l.starts_with('*'))
+                })
+                .map(String::from)
+                .collect();
+            texts.push((p.display().to_string(), code.join("\n")));
+        }
+        assert!(texts.len() > 8, "{}", texts.len());
+        let bad: Vec<(&String, Vec<String>)> = texts
+            .iter()
+            .map(|(w, t)| (w, harness(t)))
+            .filter(|(_, f)| !f.is_empty())
+            .collect();
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(
+            harness("o agente da sessão d0c0 rodou Read no worktree; claude stop o para"),
+            ["claude stop", "worktree", "sessão", "agente", "Read"]
+        );
+    }
+
     #[test]
     fn the_protocol_is_json_tagged_by_t() {
         let o = Out::Busy { busy: true };

@@ -324,7 +324,7 @@ pub fn bg(
 }
 
 /// Começa o trabalho de um pedido conferido (`launch_args`): grava o briefing em
-/// `agentes/<quando>-<nome>.md` (0600), roda o `claude --bg`, grava o evento `agente` na frente e a
+/// `agentes/<quando>-<nome>.md` (0600), roda o `claude --bg`, grava o evento `trabalho` na frente e a
 /// tarefa `trabalho:<id>`, que o painel mostra e `watch` acompanha. Devolve a linha do resultado.
 pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
     let s = |k: &str| args[k].as_str().unwrap_or_default();
@@ -378,7 +378,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
         id: 0,
         ws: ws.clone(),
         at: now,
-        kind: "agente".into(),
+        kind: "trabalho".into(),
         ref_: id.clone(),
         payload: json!({"linha": line, "nome": s("nome"), "repo": s("repo"), "pasta": s("pasta"),
             "modelo": s("modelo"), "briefing": file, "cli": cli_id}),
@@ -954,7 +954,7 @@ mod tests {
         assert!(tasks::record_end(&cfg, &c, &s).unwrap());
         let (payload, line): (String, String) = c
             .query_row(
-                "SELECT e.payload, (SELECT payload FROM event WHERE kind = 'agente')
+                "SELECT e.payload, (SELECT payload FROM event WHERE kind = 'trabalho')
                  FROM event e WHERE e.kind = 'tarefa' AND e.ref = ?1",
                 [&s.task.id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
@@ -1044,7 +1044,7 @@ mod tests {
         );
         let (ws, payload): (String, String) = c
             .query_row(
-                "SELECT ws, payload FROM event WHERE kind = 'agente'",
+                "SELECT ws, payload FROM event WHERE kind = 'trabalho'",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )

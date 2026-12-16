@@ -25,7 +25,7 @@ pub enum Tier {
 /// O nível de cada tipo de proposta; um tipo desconhecido vale o mais alto.
 pub fn tier(kind: &str) -> Tier {
     match kind {
-        "agente" => Tier::T1,
+        "trabalho" => Tier::T1,
         "envio" | "card" => Tier::T2,
         _ => Tier::T3,
     }
@@ -365,7 +365,7 @@ pub fn execute(
 pub fn title(kind: &str) -> &str {
     match kind {
         "envio" => "envio no Slack",
-        "agente" => "trabalho num repositório",
+        "trabalho" => "trabalho num repositório",
         "card" => "card novo",
         "merge" => "merge de PR",
         k => k,
@@ -374,7 +374,7 @@ pub fn title(kind: &str) -> &str {
 
 /// O destino: o canal e, se for resposta, o fio; o nome e o repositório do trabalho.
 pub fn target(p: &Proposal) -> String {
-    if p.kind == "agente" {
+    if p.kind == "trabalho" {
         let s = |k: &str| p.args[k].as_str().unwrap_or("?");
         return format!("{} · {}", s("nome"), s("repo"));
     }
@@ -414,7 +414,7 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
     }
     out.push(if !needs_enter(t, p.contaminated, p.asked) {
         "roda direto".into()
-    } else if p.kind == "agente" {
+    } else if p.kind == "trabalho" {
         "Enter começa · x recusa · e edita".into()
     } else if let Some(name) = confirm(p) {
         format!("digite {name} e Enter para aprovar · x recusa")
@@ -505,7 +505,7 @@ mod tests {
                 && needs_enter(Tier::T1, false, false)
                 && needs_enter(Tier::T2, false, true)
         );
-        assert_eq!(tier("agente"), Tier::T1);
+        assert_eq!(tier("trabalho"), Tier::T1);
         assert_eq!(tier("desconhecida"), Tier::T3);
         let log = std::fs::read_to_string(cfg.data_dir.join("log/acoes.jsonl")).unwrap();
         let kinds: Vec<String> = log

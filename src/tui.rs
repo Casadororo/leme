@@ -187,8 +187,8 @@ impl App {
                         let mut v = vec![(
                             Kind::Dim,
                             format!(
-                                "── conversa da tarefa {} · {} · /frente volta a {}",
-                                t.id, t.state, t.back
+                                "── conversa da tarefa «{}» · {} · /frente volta a {}",
+                                t.title, t.state, t.back
                             ),
                         )];
                         if !t.question.is_empty() {
@@ -213,7 +213,7 @@ impl App {
                 self.partial.entry(ws).or_default().push_str(&text);
                 return;
             }
-            // O painel é do app; na TUI, o `/agentes`.
+            // O painel é do app; na TUI, o `/tarefas`, e a pergunta de um trabalho chega como evento.
             Out::Quit | Out::Task { .. } | Out::TaskGone { .. } => return,
             Out::Clear => {
                 self.lines.clear();
@@ -944,7 +944,7 @@ mod tests {
                 id: "pesquisa:a".into(),
                 kind: "pesquisa".into(),
                 title: "por que duplica?".into(),
-                state: "feito".into(),
+                state: "pronto".into(),
                 question: "por que duplica?".into(),
                 text: "Resposta direta\n\nO lote grava antes.".into(),
                 back: "pedidos".into(),
@@ -956,7 +956,7 @@ mod tests {
         assert_eq!(
             text,
             [
-                "── conversa da tarefa pesquisa:a · feito · /frente volta a pedidos",
+                "── conversa da tarefa «por que duplica?» · pronto · /frente volta a pedidos",
                 "pergunta: por que duplica?",
                 "Resposta direta",
                 "",
@@ -1312,7 +1312,7 @@ mod tests {
             },
             Out::Done {
                 ws: "pedidos".into(),
-                tools: vec!["recall".into(), "read".into(), "aprofundar".into()],
+                tools: vec!["consulta à memória".into(), "leitura".into(), "pesquisa".into()],
                 line: chat::fold(&tools, std::slice::from_ref(&step), Some((55.1, 0.444))),
                 secs: 55.1,
                 cost: 0.444,
