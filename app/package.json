@@ -2,6 +2,7 @@
   "name": "leme",
   "version": "0.1.0",
   "private": true,
+  "license": "FSL-1.1-MIT",
   "description": "O app desktop do leme: a janela, com o núcleo (leme serve) como processo filho",
   "type": "module",
   "main": "main.cjs",

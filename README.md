@@ -452,3 +452,13 @@ npm --prefix app run dist        # compila o núcleo em release e gera .deb e Ap
 LEME_APP=$PWD/app/release/linux-unpacked/leme-app \
   env -u DISPLAY -u WAYLAND_DISPLAY npm --prefix app run test:e2e    # os testes no app empacotado
 ```
+
+## Licença
+
+[FSL-1.1-MIT](LICENSE.md) (Functional Source License 1.1, com o MIT como licença futura), uma licença
+«fair source», não «open source» no sentido da OSI.
+
+- Qualquer pessoa ou empresa pode usar, modificar e redistribuir o leme de graça, inclusive no
+  trabalho.
+- Não pode vender o leme nem oferecer um produto ou serviço que concorra com ele.
+- Cada versão vira MIT dois anos depois de lançada.

@@ -2,6 +2,7 @@
 name = "leme"
 version = "0.1.0"
 edition = "2024"
+license = "FSL-1.1-MIT"
 
 [dependencies]
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
