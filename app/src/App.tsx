@@ -4,11 +4,12 @@ import { connect, type AppInfo, type Core, type Link } from './core'
 import { Icon, KIND_ICON } from './icons'
 import { render } from './markdown'
 import { notifier, type Goto } from './notify'
-import { ASKS, Ask, Batch, Block, Diff, FOLD, Notice, Notices, PrList, SourceTiles, Steps, css, useTick } from './pieces'
+import { ASKS, Ask, Batch, Block, Diff, FOLD, Notice, Notices, PrList, Said, SourceTiles, Steps, css, ended, toldState, useTick } from './pieces'
 import type { Choice } from './protocol/Choice'
 import type { Opened } from './protocol/Opened'
 import type { Settings } from './protocol/Settings'
 import type { Task } from './protocol/Task'
+import type { Told } from './protocol/Told'
 import SettingsView from './SettingsView'
 import { arrived, asking, pick, Thumb, type Picked } from './pictures'
 import type { Pasted } from './protocol/Pasted'
@@ -95,6 +96,8 @@ export default function App() {
   }, [])
   const decide = useCallback((id: number, choice: Choice, text?: string) => core.current?.send({ t: 'decide', id, choice, text }), [])
   const answer = useCallback((id: string, text: string) => core.current?.send({ t: 'answer', id, text }), [])
+  // Edita (com texto) ou tira (sem) a mensagem que a tarefa ainda não leu.
+  const retell = useCallback((id: string, n: number, text?: string) => core.current?.send({ t: 'told', id, n, text }), [])
   const stop = useCallback(() => core.current?.send({ t: 'stop' }), [])
   // Com uma tarefa aberta, a coluna mostra a conversa dela.
   const shown = chat.task ? (chat.sides[chat.task.id] ?? []) : chat.items
@@ -192,7 +195,7 @@ export default function App() {
             <Going chat={chat} />
           </div>
         </div>
-        <Composer chat={chat} send={send} stop={stop} news={news} toEnd={toEnd} />
+        <Composer chat={chat} send={send} stop={stop} news={news} toEnd={toEnd} retell={retell} />
       </main>
       <Work tasks={chat.tasks} agenda={chat.agenda} send={send} answer={answer} closed={closed} toggle={panel} />
       {setting && chat.settings && <SettingsView s={chat.settings} app={app} change={change} close={() => setSetting(false)} />}
@@ -412,7 +415,8 @@ function TaskCard({ task, live, back, answer }: { task: Opened; live?: Task; bac
           <PrList prs={live.prs} max={live.prs.length} />
         </>
       )}
-      <Markdown text={text} className="result" testId="resultado" />
+      {state === 'rodando' ? live?.progress && <p className="o-now">{live.progress}</p> : <Markdown text={text} className="result" testId="resultado" />}
+      {live && <Said told={live.told} over={ended(live)} />}
       {state === ASKS && (
         <>
           {live && live.options.length > 0 && (
@@ -648,7 +652,7 @@ function Card({ p, decided, edited, decide }: { p: Proposal; decided: Decided | 
  * espera na fila dela, que aparece acima da caixa); vazia, decide o cartão que espera, como na TUI.
  * Shift+Enter quebra a linha; Esc limpa o que se escreve ou, com a caixa vazia, para os turnos em
  * andamento. «A fundo» manda a mensagem como pesquisa (`/fundo`). */
-function Composer({ chat, send, stop, news, toEnd }: { chat: Chat; send: (t: string, images?: Pasted[]) => void; stop: () => void; news: number; toEnd: () => void }) {
+function Composer({ chat, send, stop, news, toEnd, retell }: { chat: Chat; send: (t: string, images?: Pasted[]) => void; stop: () => void; news: number; toEnd: () => void; retell: (id: string, n: number, text?: string) => void }) {
   const [text, setText] = useState('')
   const [deep, setDeep] = useState(false)
   const [pics, setPics] = useState<Picked[]>([])
@@ -687,6 +691,12 @@ function Composer({ chat, send, stop, news, toEnd }: { chat: Chat; send: (t: str
     }
   }
   const q = chat.queue
+  // Na conversa de uma pesquisa ou de um trabalho que roda, a caixa diz a ele, na próxima pausa; a
+  // fila do que ele ainda não leu fica acima dela.
+  const live = chat.task ? chat.tasks[chat.task.id] : undefined
+  const telling = live?.state === 'rodando' && (live.kind === 'pesquisa' || live.kind === 'trabalho')
+  const to = live?.kind === 'pesquisa' ? 'à pesquisa' : 'ao trabalho'
+  const hint = telling ? `Dizer ${to} · vai na próxima pausa` : live?.state === ASKS ? `Responder ${to}` : 'Mensagem para o leme'
   return (
     <footer className="composer">
       {news > 0 && (
@@ -700,6 +710,7 @@ function Composer({ chat, send, stop, news, toEnd }: { chat: Chat; send: (t: str
           {q.length} na fila de {[...new Set(q.map((x) => x.ws))].join(' e ')} · «{q[0].text}» sai quando a resposta de lá terminar
         </p>
       )}
+      {live && <ToldQueue t={live} retell={retell} />}
       <div className="box" onDragOver={(e) => e.preventDefault()} onDrop={drop}>
         {pics.length > 0 && (
           <div className="thumbs" data-testid="na-caixa">
@@ -713,7 +724,7 @@ function Composer({ chat, send, stop, news, toEnd }: { chat: Chat; send: (t: str
             ))}
           </div>
         )}
-        <textarea aria-label="mensagem" placeholder="Mensagem para o leme" value={text} rows={1} onChange={(e) => setText(e.target.value)} onKeyDown={key} onPaste={paste} autoFocus />
+        <textarea aria-label="mensagem" placeholder={hint} value={text} rows={1} onChange={(e) => setText(e.target.value)} onKeyDown={key} onPaste={paste} autoFocus />
         <div className="tools">
           <button className="ghost attach" aria-label="Anexar imagem" title="Anexar imagem (ou cole com Ctrl+V, ou arraste)" onClick={() => file.current?.click()}>
             <Icon n="imagem" size={15} />
@@ -730,9 +741,11 @@ function Composer({ chat, send, stop, news, toEnd }: { chat: Chat; send: (t: str
               e.target.value = ''
             }}
           />
-          <button className={`toggle ${deep ? 'on' : ''}`} aria-pressed={deep} onClick={() => setDeep(!deep)}>
-            <Icon n="fundo" size={13} />A fundo
-          </button>
+          {!telling && (
+            <button className={`toggle ${deep ? 'on' : ''}`} aria-pressed={deep} onClick={() => setDeep(!deep)}>
+              <Icon n="fundo" size={13} />A fundo
+            </button>
+          )}
           <span className="keys">Enter envia · Shift+Enter quebra a linha · o chat nunca trava</span>
           {chat.busy && (
             <button className="ghost" onClick={stop}>
@@ -745,5 +758,74 @@ function Composer({ chat, send, stop, news, toEnd }: { chat: Chat; send: (t: str
         </div>
       </div>
     </footer>
+  )
+}
+
+/** Até quantas mensagens à tarefa a fila mostra; o resto vira «+N». */
+const TOLD_SHOWN = 4
+
+/** O que o operador disse à tarefa e ela ainda não leu, acima da caixa: cada mensagem com o pé em que
+ * está e, enquanto não foi entregue, «editar» e «tirar». Lida, ela sai daqui e fica na linha «você
+ * disse» do bloco e do cartão. */
+function ToldQueue({ t, retell }: { t: Task; retell: (id: string, n: number, text?: string) => void }) {
+  const unread = t.told.filter((m) => m.read === null)
+  if (!unread.length) return null
+  const shown = unread.slice(-TOLD_SHOWN)
+  return (
+    <ul className="told" data-testid="dizer-fila">
+      {unread.length > shown.length && <li className="t-more">+{unread.length - shown.length} antes</li>}
+      {shown.map((m) => (
+        <ToldRow key={m.n} m={m} over={ended(t)} save={(text) => retell(t.id, m.n, text)} />
+      ))}
+    </ul>
+  )
+}
+
+function ToldRow({ m, over, save }: { m: Told; over: boolean; save: (text?: string) => void }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const [cls, say] = toldState(m, over)
+  const open = !over && (m.sent === null || m.error !== null)
+  if (draft !== null) {
+    const done = (keep: boolean) => {
+      if (keep && draft.trim()) save(draft)
+      setDraft(null)
+    }
+    return (
+      <li className="told-row editing">
+        <input
+          aria-label="editar a mensagem"
+          value={draft}
+          autoFocus
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') done(true)
+            else if (e.key === 'Escape') done(false)
+          }}
+        />
+        <button className="primary" onClick={() => done(true)}>
+          salvar
+        </button>
+        <button className="ghost" onClick={() => done(false)}>
+          cancelar
+        </button>
+      </li>
+    )
+  }
+  return (
+    <li className={`told-row ${cls}`} data-testid={`dito-${m.n}`}>
+      <Icon n="fila" size={13} />
+      <span className="t-text">{m.text}</span>
+      <span className="t-state">{say}</span>
+      {open && (
+        <>
+          <button className="link" onClick={() => setDraft(m.text)}>
+            editar
+          </button>
+          <button className="link dim" onClick={() => save()}>
+            tirar
+          </button>
+        </>
+      )}
+    </li>
   )
 }

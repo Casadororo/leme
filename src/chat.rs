@@ -77,7 +77,8 @@ const HELP: &str =
 /mover <frente>  reenvia a última mensagem para outra frente (a linha da rota oferece voltar)
 /fundo <pergunta> começa uma pesquisa, que roda no painel fora da conversa
 /parar [id]      para os turnos rodando e as pesquisas deste leme; com o id, só aquela tarefa
-/abrir <id>      abre a conversa de uma tarefa (o resultado, ou a pergunta a responder); /frente volta
+/abrir <id>      abre a conversa de uma tarefa (o resultado, a pergunta a responder, ou, rodando, o que
+                 dizer a ela na próxima pausa); /frente volta
 /tarefas [id]    as tarefas do leme, como no painel; com o id (ou parte do nome), o detalhe
 /agenda          as ordens agendadas e os lembretes; /cancelar <id> tira uma
 /por-que         o que entrou no último prompt
@@ -374,6 +375,15 @@ pub enum In {
     },
     /// A resposta do operador ao trabalho que precisa dele, dada no próprio bloco da conversa.
     Answer { id: String, text: String },
+    /// Edita (com `text`) ou tira (sem) a mensagem `n` que o operador deixou para a tarefa e que ela
+    /// ainda não leu (`tasks::retell`).
+    Told {
+        id: String,
+        n: u32,
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional))]
+        text: Option<String>,
+    },
     /// Troca as configurações do app: o núcleo grava e manda de volta (`Out::Settings`).
     Settings { settings: Settings },
     /// Para os turnos em andamento (o mesmo que ligar `STOP`).
@@ -631,6 +641,13 @@ impl<'a> Chat<'a> {
                 self.answer(&id, &text);
                 Ok(false)
             }
+            In::Told { id, n, text } => {
+                match tasks::retell(self.cfg, &id, n, text.as_deref()) {
+                    Ok(line) => self.note(Level::Dim, line),
+                    Err(e) => self.note(Level::Warn, e.to_string()),
+                }
+                Ok(false)
+            }
             In::Settings { settings } => {
                 let settings = settings::save(&self.cfg.conf_dir, settings)?;
                 self.out(Out::Settings { settings });
@@ -865,16 +882,29 @@ impl<'a> Chat<'a> {
         let moved = forced.is_some();
         // Na conversa de um trabalho que espera o operador, a mensagem é a resposta: vai a ele (com
         // imagem, não: o trabalho só recebe texto, e ela fica na conversa da tarefa).
-        if forced.is_none()
-            && images.is_empty()
-            && !text.trim_start().starts_with('@')
+        let opened = match (&forced, &self.opened) {
+            (None, Some(o)) if images.is_empty() && !text.trim_start().starts_with('@') => {
+                tasks::load(&tasks::path(cfg, &o.id)).ok()
+            }
+            _ => None,
+        };
+        if let Some(s) = &opened
+            && s.task.state == tasks::ASKS
             && let Some(o) = self.opened.as_mut()
-            && tasks::load(&tasks::path(cfg, &o.id)).is_ok_and(|s| s.task.state == tasks::ASKS)
         {
             o.state = "rodando".into();
             let id = o.id.clone();
             self.front(&id);
             self.answer(&id, text);
+            return Ok(());
+        }
+        // Na conversa de uma pesquisa ou de um trabalho que roda, a mensagem é para ele: entra na fila
+        // e vai na próxima pausa, sem cérebro.
+        if let Some(s) = opened.filter(|s| s.task.state == "rodando") {
+            match tasks::tell(cfg, &s.task.id, text) {
+                Ok(line) => self.note(Level::Dim, line),
+                Err(e) => self.note(Level::Warn, e.to_string()),
+            }
             return Ok(());
         }
         let (route, body) = match (forced, &self.opened) {
@@ -1422,11 +1452,17 @@ impl<'a> Chat<'a> {
                 continue;
             }
             t.since = fronts::ago(now - t.started_at);
-            if ended || t.state == tasks::ASKS {
+            // A pesquisa e o trabalho também se abrem rodando: a conversa deles leva o que o operador
+            // tem a dizer, na próxima pausa.
+            let talks = matches!(t.kind.as_str(), "pesquisa" | "trabalho");
+            if ended || t.state == tasks::ASKS || talks {
                 t.open = Some(format!("/abrir {}", t.id));
             }
-            if !ended && matches!(t.kind.as_str(), "pesquisa" | "trabalho") {
+            if !ended && talks {
                 t.stop = Some(format!("/parar {}", t.id));
+            }
+            if talks {
+                t.told = tasks::told(&path);
             }
             if t.state == "rodando"
                 && t.kind == "pesquisa"
@@ -1565,7 +1601,7 @@ impl Chat<'_> {
             self.note(Level::Text, format!("não há a tarefa «{id}»"));
             return Ok(());
         };
-        if s.task.state == "rodando" {
+        if s.task.state == "rodando" && !matches!(s.task.kind.as_str(), "pesquisa" | "trabalho") {
             self.note(
                 Level::Text,
                 format!(
@@ -1593,11 +1629,15 @@ impl Chat<'_> {
             title: t.title.clone(),
             state: t.state.clone(),
             question: s.pergunta.clone().or(briefing).unwrap_or_default(),
-            text: t
-                .text
-                .clone()
-                .or(t.summary.clone())
-                .unwrap_or_else(|| "(sem resultado)".into()),
+            // Rodando, ainda não há resultado: o cartão segue o painel.
+            text: match t.state.as_str() {
+                "rodando" => String::new(),
+                _ => t
+                    .text
+                    .clone()
+                    .or(t.summary.clone())
+                    .unwrap_or_else(|| "(sem resultado)".into()),
+            },
             back,
         });
         self.current = Some((id.to_string(), time::now_ms()));
@@ -2108,6 +2148,7 @@ pub fn said(name: &str, input: &Value) -> String {
         "aprofundar" => "iniciou uma pesquisa".into(),
         "tarefa" => "leu o resultado de uma tarefa".into(),
         "parar_tarefa" => "parou uma tarefa".into(),
+        "dizer_ao_trabalho" => "deixou uma mensagem para uma tarefa".into(),
         "pensar_fundo" => "pensou a fundo".into(),
         "verificar" => format!("conferiu com{}", quoted("nome")),
         "agendar" => format!("agendou{}", quoted("nome")),
@@ -2144,6 +2185,7 @@ fn words(tool: &str) -> (&'static str, &'static str, &'static str) {
         "aprofundar" => ("iniciou", "pesquisa", "pesquisas"),
         "tarefa" => ("leu", "resultado", "resultados"),
         "parar_tarefa" => ("parou", "tarefa", "tarefas"),
+        "dizer_ao_trabalho" => ("deixou", "mensagem", "mensagens"),
         "pensar_fundo" => ("pensou a fundo", "vez", "vezes"),
         "verificar" => ("rodou", "conferência", "conferências"),
         "agendar" => ("agendou", "ordem", "ordens"),
@@ -3428,7 +3470,8 @@ pub mod tests {
                 .state,
             "parado"
         );
-        // Rodando, a pesquisa tem «parar»; acabada, «abrir».
+        // Rodando, a pesquisa tem «parar» e «abrir» (a conversa dela leva o que dizer a ela);
+        // acabada, só «abrir».
         let task = |id: &str| {
             outs.iter()
                 .find_map(|o| match o {
@@ -3441,7 +3484,10 @@ pub mod tests {
             task("pesquisa:c").stop.as_deref(),
             Some("/parar pesquisa:c")
         );
-        assert_eq!(task("pesquisa:c").open, None);
+        assert_eq!(
+            task("pesquisa:c").open.as_deref(),
+            Some("/abrir pesquisa:c")
+        );
         assert_eq!(
             task("pesquisa:a").open.as_deref(),
             Some("/abrir pesquisa:a")
@@ -3796,6 +3842,129 @@ pub mod tests {
         assert!(
             said.contains(&"não há a tarefa «trabalho:nada»".to_string()),
             "{said:?}"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A pesquisa e o trabalho que rodam se abrem («abrir» no bloco vivo e no painel), e a conversa
+    /// deles é a caixa «dizer ao trabalho»: a mensagem entra na fila dele, sem cérebro, com a nota «vai
+    /// na próxima pausa»; o painel recebe a fila; editar e tirar chegam pelo `In::Told`, até ele ler.
+    /// O que pede outra frente com `@` sai da conversa, como sempre.
+    #[test]
+    fn a_running_task_opens_and_its_conversation_tells_it() {
+        brain::tests::use_fake_claude();
+        let cfg = config("dizer-conversa");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let mut job = tasks::tests::research("trabalho:s", "pedidos");
+        job.task.kind = "trabalho".into();
+        job.task.title = "settings".into();
+        job.task.started_at = time::now_ms();
+        job.pergunta = Some("Mude as settings.".into());
+        let path = tasks::path(&cfg, "trabalho:s");
+        tasks::save(&path, &job).unwrap();
+        let panel = |r: &mut Chat, rx: &std::sync::mpsc::Receiver<Out>| {
+            r.tasks().unwrap();
+            unbusy(rx).into_iter().rev().find_map(|o| match o {
+                Out::Task { task } if task.id == "trabalho:s" => Some(task),
+                _ => None,
+            })
+        };
+        let t = panel(&mut r, &rx).unwrap();
+        assert_eq!(
+            (t.state.as_str(), t.open.as_deref(), t.told.len()),
+            ("rodando", Some("/abrir trabalho:s"), 0)
+        );
+        r.say("/abrir trabalho:s").unwrap();
+        let opened = unbusy(&rx)
+            .into_iter()
+            .find_map(|o| match o {
+                Out::Front { task: Some(t), .. } => Some(t),
+                _ => None,
+            })
+            .expect("rodando, ela abre");
+        assert_eq!(
+            (opened.state.as_str(), opened.text.as_str()),
+            ("rodando", "")
+        );
+        let notes = |r: &mut Chat, rx: &std::sync::mpsc::Receiver<Out>, line: &str| {
+            r.say(line).unwrap();
+            unbusy(rx)
+                .into_iter()
+                .filter_map(|o| match o {
+                    Out::Note { text, .. } => Some(text),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            notes(&mut r, &rx, "só o backend, a tela fica para outro PR"),
+            ["vai na próxima pausa de «settings»"]
+        );
+        assert_eq!(r.last_prompt, "", "nenhum cérebro no meio");
+        notes(&mut r, &rx, "e roda o teste do lote");
+        let told = panel(&mut r, &rx).unwrap().told;
+        assert_eq!(
+            told.iter()
+                .map(|m| (m.n, m.text.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (1, "só o backend, a tela fica para outro PR"),
+                (2, "e roda o teste do lote")
+            ]
+        );
+        let input = |r: &mut Chat, rx: &std::sync::mpsc::Receiver<Out>, i: In| {
+            r.input(i).unwrap();
+            unbusy(rx)
+                .into_iter()
+                .filter_map(|o| match o {
+                    Out::Note { text, .. } => Some(text),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let edit = |n: u32, text: Option<&str>| In::Told {
+            id: "trabalho:s".into(),
+            n,
+            text: text.map(String::from),
+        };
+        assert_eq!(
+            input(&mut r, &rx, edit(1, Some("só o backend"))),
+            ["mensagem trocada: vai na próxima pausa"]
+        );
+        assert_eq!(
+            input(&mut r, &rx, edit(2, None)),
+            ["mensagem tirada: ela não vai"]
+        );
+        assert_eq!(
+            input(&mut r, &rx, edit(9, None)),
+            ["essa mensagem não existe mais"]
+        );
+        let told = panel(&mut r, &rx).unwrap().told;
+        assert_eq!(
+            told.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+            ["só o backend"]
+        );
+        // Lida, não se mexe mais.
+        tasks::take_told(&path, time::now_ms()).unwrap();
+        tasks::mark_told(&path, &[1], time::now_ms(), None).unwrap();
+        assert_eq!(
+            input(&mut r, &rx, edit(1, Some("outra coisa"))),
+            ["«settings» já recebeu essa mensagem"]
+        );
+        // Acabou: a conversa volta a ser a do resultado, com o cérebro dela.
+        let mut done = tasks::load(&path).unwrap();
+        done.task.state = "pronto".into();
+        tasks::save(&path, &done).unwrap();
+        assert!(
+            !notes(&mut r, &rx, "e agora?")
+                .iter()
+                .any(|n| n.contains("próxima pausa"))
+        );
+        assert!(
+            r.last_prompt.contains("e agora?"),
+            "foi ao cérebro da tarefa"
         );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }

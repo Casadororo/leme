@@ -58,11 +58,17 @@ out() { printf '%s\n' "$1"; }
 now=$(($(date +%s%N) / 1000000))
 jobs="$(dirname "$0")/bg"
 loja="$(dirname "$0")/loja"
-# A mensagem do trabalho, no transcript onde o Claude Code a guarda.
+# A mensagem do trabalho, no transcript onde o Claude Code a guarda. `TOOL:<id>` é uma ferramenta que
+# começa a rodar (um teste demorado) e `BACK:<id>`, a volta dela: entre as duas, não há pausa.
 tell() {
   folder="$(dirname "$0")/claude/projects/$(cat "$jobs/$1.pasta" | sed 's/[^A-Za-z0-9]/-/g')"
   mkdir -p "$folder"
-  printf '{"type":"assistant","timestamp":"2026-12-15T12:00:00Z","sessionId":"%s-0000-4000-8000-000000000000","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$1" "$2" >> "$folder/$1-0000-4000-8000-000000000000.jsonl"
+  conv="$folder/$1-0000-4000-8000-000000000000.jsonl"
+  case "$2" in
+    TOOL:*) printf '{"type":"assistant","sessionId":"%s","message":{"content":[{"type":"tool_use","id":"%s","name":"Bash","input":{"command":"cargo test"}}]}}\n' "$1" "${2#TOOL:}" >> "$conv";;
+    BACK:*) printf '{"type":"user","sessionId":"%s","message":{"content":[{"type":"tool_result","tool_use_id":"%s","content":"ok"}]}}\n' "$1" "${2#BACK:}" >> "$conv";;
+    *) printf '{"type":"assistant","timestamp":"2026-12-15T12:00:00Z","sessionId":"%s-0000-4000-8000-000000000000","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$1" "$2" >> "$conv";;
+  esac
 }
 # O roteiro de um trabalho: `script <id> "<ms>|<mensagem>"...` grava as mensagens com a hora, e cada
 # `claude agents` leva ao transcript as que já chegaram (`play`), como um trabalho que escreve aos
@@ -131,7 +137,12 @@ case "$*" in *--bg*)
     rm -f "$jobs/$id.pergunta" "$jobs/$id.parado"
     echo "$now" > "$jobs/$id.inicio"
     echo $((now + 3000)) > "$jobs/$id.fim"
+    # A mensagem que esperou a pausa (`tasks::told_prompt`): o que o operador disse é a primeira linha.
+    told=$(printf '%s' "$said" | head -1 | sed -n 's/^O operador diz, no meio do trabalho: //p')
     case "$(cat "$jobs/$id.nome")" in
+      *settings*) echo $((now + 3500)) > "$jobs/$id.fim"
+        script "$id" "0|Anotado: ${told%.}. Sigo só com o backend das settings; a tela de configurações fica para outro PR." \
+          "3000|Pronto: abri o acme/loja#93 só com o backend das settings, e os testes passam.";;
       *"confere a chave"*) script "$id" "0|Passo 4: abrindo o PR, ficando com ${said%.}." \
         "2800|Pronto: abri o acme/loja#91. A importação confere a chave antes de gravar, e o teste do lote com chave repetida passa.";;
       *) script "$id" "0|Anotado: ${said%.}. Conferi só as pastas visíveis: README.md, src/ e docs/. Não mudei nada.";;
@@ -150,6 +161,13 @@ case "$*" in *--bg*)
       script "$id" "0|Plano:\n- Listar a raiz\n- Contar os itens\n\nListando a raiz da loja." \
         "1500|Passo 2: contando os itens." \
         "2900|Pronto: a raiz da loja tem 3 itens (README.md, src/ e docs/). Não mudei nada.";;
+    *settings*) echo $((now + 60000)) > "$jobs/$id.fim"
+      # Roda um teste demorado do passo 2 ao 3: a mensagem do operador espera a volta dele.
+      script "$id" "0|Plano:\n- Ler as settings\n- Mudar o backend\n- Mudar a tela de configurações\n- Abrir o PR\n\nLendo as settings da loja." \
+        "1200|Passo 2: mudando o backend das settings e rodando os testes." \
+        "1500|TOOL:t1" \
+        "14000|BACK:t1" \
+        "14100|Os testes do backend passaram.";;
     *conferir*) echo $((now + 1500)) > "$jobs/$id.pergunta"
       script "$id" "0|Plano:\n- Listar as pastas\n- Conferir as ocultas\n\nListando as pastas da raiz." \
         "1400|Confiro também as pastas ocultas (.git e .claude) ou só as visíveis?\n- Só as visíveis\n- Incluir as ocultas";;
@@ -196,9 +214,18 @@ case "$*" in *".settings.json"*)
     esac
     # A pesquisa (o único trabalhador que lê pastas): alguns segundos, com a narração no andamento. O `/parar`
     # chega como o interrupt documentado: ela devolve o fim e para.
-    ( read -r ctl; case "$ctl" in *interrupt*)
-      out '{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.1}'
-      kill $$;; esac ) &
+    # O que o operador disse no meio chega como mensagem: o eco, com o uuid, diz que ela foi lida. O sh
+    # dá `/dev/null` de entrada ao que roda em segundo plano, e no dash nem o `<&0` muda isso: a
+    # entrada vai por outro descritor.
+    exec 3<&0
+    ( while read -r ctl; do case "$ctl" in
+      *interrupt*)
+        out '{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.1}'
+        kill $$;;
+      *'"type":"user"'*)
+        uuid=$(printf '%s' "$ctl" | grep -o '"uuid":"[^"]*"' | cut -d'"' -f4)
+        out '{"type":"user","isReplay":true,"uuid":"'"$uuid"'","message":{"role":"user","content":"dito"}}';;
+    esac; done ) <&3 &
     # A narração diz o plano e os passos; cada leitura, com o que leu, vira uma fonte.
     note() { out '{"type":"assistant","message":{"id":"wn'$1'","content":[{"type":"text","text":"'"$2"'"}]}}'; }
     tool() {
@@ -375,6 +402,17 @@ while read -r line; do
       end 18;;
     *trabalho*)
       case "$line" in
+        *"diz ao trabalho"*)
+          # Dizer pela conversa principal: o id vem da lista de tarefas, e o texto é o do operador.
+          step tarefa
+          id=$(said tarefa '{}' | grep -o 'trabalho:[a-z0-9]*' | head -1)
+          step dizer_ao_trabalho
+          mcp dizer_ao_trabalho '{"id":"'"$id"'","texto":"só o backend"}'
+          say "Deixei para o trabalho das settings: vai na próxima pausa dele.";;
+        *settings*)
+          step comecar_trabalho
+          mcp comecar_trabalho '{"repo":"acme/loja","nome":"settings: backend e tela","briefing":"Mude as settings da loja: o backend e a tela de configurações, com testes, e abra o PR.","ordem":"começa um trabalho","motivo":"o operador pediu"}'
+          say "Comecei as settings na acme/loja; o plano e o que ele muda aparecem aqui embaixo.";;
         *"para o trabalho"*)
           # Parar pela conversa: o id vem da lista de tarefas, e a ordem é a do operador.
           step tarefa
