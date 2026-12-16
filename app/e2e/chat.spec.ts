@@ -1,6 +1,30 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
+import { layout, type Event, type Item } from '../src/chat'
 import { demoDir, launch } from './app'
+
+// A ordem da conversa, no Node, sem o app: a tarefa que o cérebro começa no meio da resposta chega
+// antes do texto dela, e o bloco entra logo depois da resposta, não acima dela.
+test('o bloco de uma tarefa entra depois da resposta que a começou', () => {
+  const start = (ws: string, task: string): Item => ({
+    k: 'event',
+    e: { t: 'event', id: 1, at: 0, ws, kind: 'pesquisa', reference: task, line: '', open: null, task } as Event,
+  })
+  const done = (ws: string) => ({ k: 'done', turn: { t: 'done', ws } }) as unknown as Item
+  const kinds = (items: Item[]) => layout(items).map((r) => (r.k === 'item' ? r.it.k : r.k))
+  const turn: Item[] = [
+    { k: 'mine', text: '/fundo x' },
+    { k: 'route', ws: 'geral', why: '', line: '' },
+    start('geral', 'pesquisa:1'),
+    { k: 'text', text: 'Comecei a pesquisa.' },
+    done('geral'),
+  ]
+  expect(kinds(turn)).toEqual(['mine', 'route', 'text', 'done', 'start'])
+  // A tarefa de outra frente, ou fora de um turno, fica onde chegou.
+  expect(kinds([...turn.slice(0, 2), start('pedidos', 'pesquisa:2'), ...turn.slice(3)])).toEqual(['mine', 'route', 'start', 'text', 'done'])
+  // Um turno cortado (sem o fim) não prende o bloco: a rota seguinte da frente o solta antes dela.
+  expect(kinds([...turn.slice(0, 4), { k: 'route', ws: 'geral', why: '', line: '' }])).toEqual(['mine', 'route', 'text', 'start', 'route'])
+})
 
 async function say(page: Page, text: string) {
   const box = page.getByLabel('mensagem')
@@ -40,7 +64,7 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
     // O cartão: editar troca o texto e pede a decisão de novo; Enviar manda pelo enviador.
     await say(page, 'responde no fio do time que voltou por outro motivo')
     const card = page.getByTestId('proposta-1')
-    await expect(card.locator('.to')).toHaveText('para #loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»')
+    await expect(card.locator('.to')).toHaveText('#loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»')
     await expect(card.getByText('⚠ turno contaminado: entrou texto de terceiros neste turno')).toBeVisible()
     await expect(page.locator('.done .warn').last()).toHaveText('⚠ turno contaminado: entrou texto de terceiros')
     await card.getByRole('button', { name: /^Editar/ }).click()
@@ -209,8 +233,8 @@ test('o chat nunca trava: outra frente vai na hora, a mesma frente espera na fil
     const rows = await page.locator('.column > *').evaluateAll((els) => els.map((e) => `${e.className}|${e.textContent}`))
     const at = (want: string) => rows.findIndex((r) => r.startsWith(want))
     // A de fretes começou antes de qualquer turno acabar; a segunda de pedidos, só depois do primeiro.
-    expect(at('route|→ fretes · pedida com @')).toBeLessThan(at('done|'))
-    expect(at('route|→ pedidos · pedida com @')).toBeGreaterThan(at('done|'))
+    expect(at('route|→ fretes · pedida com @')).toBeLessThan(at('done think|'))
+    expect(at('route|→ pedidos · pedida com @')).toBeGreaterThan(at('done think|'))
     await expect(page.getByRole('button', { name: /^Parar/ })).toHaveCount(0)
   } finally {
     await close()

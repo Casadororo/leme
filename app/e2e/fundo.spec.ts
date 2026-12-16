@@ -33,13 +33,18 @@ test('o /fundo roda fora da conversa: a conversa segue, a pesquisa fica pronta c
     await expect(task.locator('.summary')).toHaveText(
       'A importação em lote duplica porque grava o pedido antes de conferir a chave (src/importacao.rs:40-58). A dedup da acme/loja#12 só cobre o reenvio do webhook.',
     )
-    const event = page.locator('.event').filter({ hasText: 'pesquisa terminou' })
-    await expect(event).toHaveText(/ · pedidos · pesquisa terminou: Por que a importação em lote duplica pedido e o webhook não\? · abrir$/)
+    // Na conversa, o bloco que começou com ela vira o cartão do resultado, no mesmo lugar, com as
+    // fontes em blocos; o fim não ganha outra linha.
+    const block = page.locator('[data-testid^="bloco-pesquisa:"]')
+    await expect(block.locator('.rc-kind')).toHaveText('Pesquisa pronta')
+    await expect(block.locator('h3')).toHaveText('Por que a importação em lote duplica pedido e o webhook não?')
+    await expect(block.locator('.src-tile').first()).toBeVisible()
+    await expect(page.locator('.event').filter({ hasText: 'pesquisa terminou' })).toHaveCount(0)
 
     // «abrir» leva à conversa da tarefa: o cartão com a pergunta e o resultado inteiro ocupa a coluna.
-    await event.getByRole('button', { name: 'abrir' }).click()
+    await block.getByRole('button', { name: 'abrir a conversa da pesquisa' }).click()
     const opened = page.getByTestId('tarefa-aberta')
-    await expect(opened.locator(':scope > h2')).toHaveText('Por que a importação em lote duplica pedido e o webhook não?')
+    await expect(opened.locator('header h2')).toHaveText('Por que a importação em lote duplica pedido e o webhook não?')
     // O resultado no tema de leitura: os títulos do markdown viram títulos, não «##».
     const result = opened.getByTestId('resultado')
     await expect(result).toContainText('O webhook confere a chave em src/webhook.rs:22')

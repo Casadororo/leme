@@ -36,7 +36,8 @@ const CARDS_TOML: &str = "criar = \"mcp__cartoes__criar_card\"\nler = \"mcp__car
 const ENTITIES: &str = "[[nomes]]\ntipo = \"tabela\"\nnomes = [\"tabela_pedidos\", \"tabela_fretes\"]\nestabilidade = 0.27\n";
 
 /// Um `gh` de mentira: o acme/loja#32 aberto, verde e aprovado até o merge, que o marca como
-/// mergeado; e o PR da branch da loja (`feat/importacao`), com o CI rodando.
+/// mergeado; e o PR da branch da loja (`feat/importacao`), com o CI rodando, só depois que o trabalho
+/// da importação mudou a loja (os outros trabalhos do demo rodam na mesma pasta e não abrem PR).
 const GH: &str = r#"#!/bin/sh
 case "$1 $2" in
   "pr view")
@@ -44,6 +45,7 @@ case "$1 $2" in
     printf '{"state":"%s","headRefOid":"5e1f0c2a9b","title":"Dedup na importação em lote","isDraft":false,"statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}],"reviewDecision":"APPROVED","latestReviews":[{"state":"APPROVED"}],"mergeable":"MERGEABLE","additions":46,"deletions":7,"changedFiles":3}\n' "$state";;
   "pr merge") touch "merged-$3";;
   "pr list")
+    grep -qs conferir_chave "$(dirname "$0")/loja/src/importacao.rs" || { echo '[]'; exit 0; }
     printf '[{"number":91,"title":"Importação confere a chave antes de gravar","state":"OPEN","statusCheckRollup":[{"status":"IN_PROGRESS"}],"latestReviews":[],"reviewRequests":[]}]\n';;
   *) exit 1;;
 esac
@@ -735,7 +737,7 @@ const ENDED: &[Ended] = &[
         "acme/fretes#205 mergeado.",
         100,
         &[
-            "acme/admin#34 Aviso de estoque baixo",
+            "acme/admin#36 Aviso de estoque baixo",
             "acme/fretes#205 Fuso do relatório diário",
         ],
     ),
@@ -1056,6 +1058,13 @@ mod tests {
             (14, 12, 1, 1)
         );
         assert_eq!(shown.iter().map(|t| t.prs.len()).sum::<usize>(), 30);
+        // Trinta PRs diferentes: a tela junta os PRs pelo nome.
+        let names: std::collections::HashSet<&str> = shown
+            .iter()
+            .flat_map(|t| &t.prs)
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(names.len(), 30);
         let red = shown
             .iter()
             .flat_map(|t| &t.prs)

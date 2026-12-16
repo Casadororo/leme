@@ -270,12 +270,23 @@ leme serve --demo /tmp/leme-demo        # o mesmo, com dados e um claude sintét
 Electron com a interface em React + TypeScript + Vite, e o núcleo como processo filho (`leme serve`).
 Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo roda sem janela.
 
-![O app com o núcleo do demo, no tema claro: a pergunta, a rota antes da resposta, a resposta em markdown na coluna de leitura (o parágrafo com negrito e itálico, os títulos em violeta, a tabela com bordas leves, a lista de tarefas, o caminho em código, o bloco de código com fundo sutil, a citação com a barra violeta e o link), os passos do turno abertos e a linha de um merge; à direita, o painel do trabalho](docs/app.png)
+![O app com o núcleo do demo, no tema claro: a resposta em markdown na coluna de leitura (o parágrafo com negrito e itálico, os títulos «Onde está» e «O que falta» em violeta, a tabela com bordas leves, a lista de tarefas, o caminho em código, o bloco de código, a citação com a barra violeta e o link), e a linha do pensamento do turno («lembrou 3 · 2,5 s · US$ 0,031») aberta, com os passos em palavras de trabalho; à direita, o painel das tarefas](docs/app.png)
 
-- O mesmo chat da TUI: a rota antes da resposta, a resposta palavra por palavra (o «pensando…» fica
-  até a primeira), os passos de cada turno dobrados numa linha que abre com um clique, a linha ao vivo
-  com o trabalhador que estiver rodando, os cartões de proposta com os botões (e as teclas da TUI: Enter na caixa vazia
-  envia, `x` recusa, `e` edita) e os eventos como linhas com a frente.
+- O mesmo chat da TUI, na direção «Fio» do desenho aprovado (papel quente, uma cor só): a rota antes
+  da resposta, a resposta palavra por palavra, e o pensamento do turno: enquanto roda, «Pensando» com
+  os segundos e os últimos passos em palavras de trabalho; quando acaba, uma linha («conferiu 4 PRs ·
+  subiu 4 trabalhos · 2,1 s · US$ 0,031») que abre com um clique. Os cartões de proposta têm os
+  botões e as teclas da TUI (Enter na caixa vazia envia, `x` recusa, `e` edita).
+- **A tarefa aparece onde começou.** A pesquisa e o trabalho viram um bloco vivo na conversa: o passo
+  de agora («passo 2 de 4»), quantos já foram e os que faltam numa linha, os arquivos que mudou, as
+  fontes que leu e os PRs. Quando acaba, o bloco mostra o fim: a pesquisa vira um cartão com o resumo
+  e as fontes em blocos (ou diz onde parou, quando termina sem conclusão), e o trabalho mostra o
+  resumo, os arquivos e o PR. Cinco minutos depois, vira uma linha.
+- **Precisa de você, na conversa:** a pergunta do trabalho vem logo abaixo do bloco dele, em âmbar,
+  com as opções que ele deu. Um clique responde ali mesmo, e o trabalho continua. O topo conta, em
+  âmbar, quantas tarefas precisam de você.
+- **A caixa de mensagem** tem o «A fundo» (manda a pergunta como pesquisa, o `/fundo`) e, acima, a
+  fila: a mensagem para uma frente que ainda responde espera ali, à vista, até a vez dela.
 - **A resposta em markdown, num tema de leitura** no estilo do Obsidian: uma coluna de ~70
   caracteres, entrelinha 1,6, a fonte sem serifa do sistema na prosa e a monoespaçada no código,
   títulos em tamanhos e pesos distintos, um violeta discreto nos links e títulos, código com fundo
@@ -291,15 +302,21 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 - **A conversa de uma tarefa** (o «abrir» do painel ou da linha da conversa) mostra o resultado
   inteiro no mesmo tema de leitura, com os títulos e as listas do resultado formatados.
 
-![A conversa da tarefa de uma pesquisa: o cartão com a pergunta, o estado e o resultado no tema de leitura, com os títulos «Resposta direta» e «O que encontrei» formatados; abaixo, a pergunta sobre o resultado e a resposta em markdown](docs/conversa-da-tarefa.png)
+![Uma pesquisa rodando na conversa: o bloco «Pesquisando» com a pergunta, a barra do progresso, o que ela está fazendo agora, «1 de 3 passos feitos», o passo de agora («passo 2 de 3»), o que falta numa linha e as fontes que já leu; no topo, «1 rodando»](docs/pesquisa-rodando.png)
 
-![O mesmo app no tema escuro: a resposta em markdown com os títulos e o link em violeta claro, o código com fundo um pouco mais claro que a página, e o painel do trabalho](docs/app-escuro.png)
+![A mesma pesquisa pronta: o bloco virou o cartão «Pesquisa pronta», com a pergunta, o resumo, as quatro fontes em blocos (dois arquivos, o histórico e um PR), o botão «abrir a conversa da pesquisa» e, no canto, o repositório, as fontes e o custo](docs/pesquisa-pronta.png)
 
-![O cartão de envio esperando a decisão, depois da resposta: o pedido de resposta no fio, a rota, a resposta curta, o aviso de turno contaminado e o cartão com o texto exato, os asteriscos incluídos, e os botões Enviar, Recusar e Editar](docs/app-cartao.png)
+![Uma pesquisa que termina sem conclusão: o cartão «Pesquisa sem conclusão» diz onde parou (o commit veio de um repositório que o leme não lê) e o próximo passo, os dois passos que falharam com o motivo, as três fontes que leu e o botão para abrir a conversa](docs/pesquisa-sem-conclusao.png)
 
-- Enter envia, Shift+Enter quebra a linha, Esc para o turno em andamento.
+![A conversa de uma pesquisa pronta, aberta pelo bloco: o tipo, a frente e o repositório, a pergunta como título, o estado «pronto» e o custo; o pedido que o leme fez à pesquisa, dobrado; os três passos feitos, as quatro fontes em blocos e o resultado no tema de leitura, com «Resposta direta» e «O que encontrei» formatados](docs/conversa-da-tarefa.png)
 
-![O app no meio de um turno: a pergunta, a rota e a resposta em markdown chegando, já com o parágrafo, o título e a tabela parada no meio de uma linha, sem quebrar o desenho, enquanto o cérebro ainda escreve, com o botão Parar ativo](docs/app-escrevendo.png)
+![O mesmo app no tema escuro: a resposta em markdown com os títulos e o link em violeta claro, o código com fundo um pouco mais claro que a página, a linha do pensamento aberta e o painel](docs/app-escuro.png)
+
+![O cartão de envio esperando a decisão: a linha do pensamento («leu 1 fio no Slack · lembrou 1 · propôs 1 mensagem»), o aviso de turno contaminado e o cartão «envio no Slack», marcado «T2 · visível a outras pessoas», com o destino, o porquê, o texto exato (os asteriscos incluídos), «detalhes» dobrado e os botões Enviar, Editar e Recusar com as teclas](docs/app-cartao.png)
+
+- Enter envia, Shift+Enter quebra a linha, Esc para o turno em andamento. O chat nunca trava.
+
+![O app no meio de um turno: a pergunta, a rota e a resposta chegando no ritmo de leitura, com o botão Parar (Esc) na caixa de mensagem](docs/app-escrevendo.png)
 - Fechado e reaberto, o app volta com a conversa, como a TUI: o mesmo `tela.jsonl`, desde o último
   `/clear`, com os cartões de antes expirados e sem botões.
 - **O app e a TUI abertos ao mesmo tempo** sobem um núcleo cada um, sobre os mesmos dados. Os dois
@@ -310,19 +327,37 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   tem o seu turno (`run/turno-<pid>.json`): uma pergunta feita no app enquanto a TUI responde outra
   não apaga nem contamina o turno da TUI, e os cartões de cada um saem certos.
 
-![O app reaberto: as duas perguntas da execução anterior com as rotas, as respostas e os passos, o merge, o aviso de turno contaminado e o cartão de envio expirado, sem botões, com «proposta 1 expirou: era de uma execução anterior, nada foi feito»; depois, a linha de abertura do núcleo](docs/app-reaberto.png)
+![O app reaberto: a conversa da execução anterior com as respostas e as linhas do pensamento, o aviso de turno contaminado e o cartão de envio expirado, sem botões («proposta 1 expirou: era de uma execução anterior, nada foi feito»); depois, a linha de abertura do núcleo](docs/app-reaberto.png)
+
+### O dia cheio: nada cresce sem teto
+
+![O demo num dia cheio: no topo da conversa, uma linha só para quatro avisos («4 terminaram: 3 trabalhos e 1 pesquisa», com os nomes e «ver»); o pedido «corrige o CI vermelho dos PRs de frete abertos hoje» virou um bloco «4 trabalhos», uma linha por trabalho e o que precisa de você primeiro; abaixo, a pergunta desse trabalho em âmbar, com as opções «Atualizar a fixture» e «Corrigir o cálculo» e a caixa para responder. No topo, «1 precisa de você» em âmbar; à direita, o painel em grupos: «Precisa de você» com a pergunta e as opções, e «Rodando 13» por frente, 2 de cada e «+3 em pedidos»](docs/dia-cheio.png)
+
+- **A conversa não enche.** Avisos seguidos viram uma linha («4 terminaram: 3 trabalhos e 1 pesquisa ·
+  ver»), um pedido que sobe vários trabalhos vira um bloco só (uma linha por trabalho, até 4, e o
+  resto no painel), e o fim de uma tarefa que já tem bloco não ganha outra linha.
+- **O bloco vivo tem teto:** um passo de agora, até 4 arquivos, 4 fontes e 3 PRs, e uma altura
+  máxima. O resto fica no «abrir», na conversa da tarefa, que mostra tudo.
+- **O painel em grupos**, quando passa de 6 tarefas: «Precisa de você» no topo, em âmbar, com a
+  pergunta e as opções; «Rodando», por frente quando passa de 5 (2 de cada e «+N em pedidos»);
+  «Terminado hoje» (3 e «+N»); «PRs de hoje», num resumo («16 mergeados · 7 em revisão · 3 abertos ·
+  4 com CI vermelho») e 4 linhas, o CI vermelho primeiro; e «Parou», fechado.
+- `LEME_DEMO_DIA=cheio` sobe o demo com esse dia (12 trabalhos, 2 pesquisas, 12 prontas, 30 PRs).
+
+![O mesmo dia com o painel rolado até o fim: «+2 em geral» e «+2 em fretes» fecham o «Rodando»; «Terminado hoje 12» mostra 3 e «+9»; «PRs de hoje 30» traz o resumo «16 mergeados · 7 em revisão · 3 abertos · 4 com CI vermelho», as 4 linhas de CI vermelho e «+26 PRs»; e «Parou 2» fica fechado](docs/dia-cheio-painel.png)
 
 ### O painel das tarefas (fase 4)
 
-![O app com o painel das tarefas à direita: o cabeçalho «2 rodando · 1 precisa de você»; no topo, o trabalho «conferir a raiz» que precisa de você, aberto, com a pergunta dele à vista e os botões responder e parar; depois a mensagem aprovada e o trabalho «contar os arquivos», prontos com o resumo e o botão abrir, e a pesquisa e o trabalho «listar a raiz» rodando, cada um com o que está fazendo e o botão parar](docs/painel.png)
+![O app com o painel das tarefas à direita: o cabeçalho «2 rodando · 1 precisa de você»; no topo, o trabalho «conferir a raiz» que precisa de você, aberto, com a pergunta, as opções «Só as visíveis» e «Incluir as ocultas» e os botões responder e parar; depois a mensagem enviada e o trabalho «contar os arquivos», prontos com o resumo e o botão abrir, e a pesquisa e o trabalho «listar a raiz» rodando, cada um com o que está fazendo. Na conversa, o bloco vivo da pesquisa: «Pesquisando», o passo de agora, os que faltam numa linha e a fonte que ela já leu](docs/painel.png)
 
 - À direita da conversa, o que o leme começou e roda fora dela, como tarefas: a **pesquisa** (o
   `/fundo`), o **trabalho** num repositório, e o **card**, a **mensagem** e o **merge** aprovados.
   Cada item diz o que está fazendo, se precisa de você e o que entregou. Nada mais entra: o que
   você abriu à mão no seu terminal fica no seu terminal.
-- Cinco estados: **precisa de você** (o trabalho parou numa pergunta), **pronto**, **rodando**,
-  **falhou** e **parado**. O que precisa de você vem primeiro, e o cabeçalho conta só o que está
-  rodando ou precisa de você.
+- Seis estados: **precisa de você** (o trabalho parou numa pergunta), **pronto**, **sem conclusão**
+  (a pesquisa que esbarrou numa parede e diz onde), **rodando**, **falhou** e **parado**. O que
+  precisa de você vem primeiro, com as opções para responder dali, e o cabeçalho conta só o que está
+  rodando ou precisa de você. Acima de 6 tarefas, o painel vira grupos (acima).
 - Um clique mostra a pasta, o modelo e o custo, e o texto longo: a resposta da pesquisa, a última
   mensagem do trabalho. **abrir** leva à conversa da tarefa; **parar** para a pesquisa ou o trabalho
   (a pesquisa devolve o que tinha).
@@ -343,33 +378,38 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 #### Começar um trabalho num repositório
 
-![O operador pede um trabalho na loja: o leme responde que começou, a linha «comecei «listar a raiz» no acme/loja» entra na conversa e o trabalho aparece rodando no painel, na frente geral; depois o leme sugere outro trabalho e o cartão «trabalho num repositório · T1» mostra o repositório e o briefing exato, esperando o Enter do botão Começar](docs/trabalho.png)
+![O operador pede um trabalho na loja: o leme responde que começou e o bloco vivo do trabalho entra na conversa, «Trabalhando · listar a raiz», com o que ele está fazendo, o passo de agora («passo 1 de 3») e os que faltam numa linha; no painel, o mesmo trabalho rodando. Depois o leme sugere outro trabalho, e o cartão «trabalho num repositório», marcado «T1 · interno, desfaz fácil», mostra o repositório, o porquê e o briefing exato, esperando o Enter do botão Subir](docs/trabalho.png)
 
 - Peça na conversa («começa um trabalho na loja para corrigir a importação»): o cérebro escreve o
   briefing e o leme começa o trabalho na pasta do repositório (`repos.toml`), com o modelo e o
   esforço do tipo da tarefa e o modo de permissão padrão da sua conta. Por baixo, é um `claude --bg`
   com o nome `leme · <nome>`, que segue o `CLAUDE.md` daquela pasta, inclusive o fluxo de worktree;
-  na tela, é «trabalho», na frente em que nasceu, com a linha «comecei «x» no dono/repo».
-- Quando ele termina, a tarefa fica «pronto» com um resumo de duas linhas, a conversa ganha a linha
-  «trabalho terminou: …», e o clique mostra a última mensagem dele inteira. O cérebro da frente
+  na tela, é «trabalho», na frente em que nasceu, com o bloco vivo dele na conversa.
+- Quando ele termina, a tarefa fica «pronto» com um resumo de duas linhas, o bloco dele na conversa
+  mostra o resumo, os arquivos e o PR, e o clique no painel mostra a última mensagem dele inteira. O cérebro da frente
   recebe o resumo na próxima mensagem. O resumo é de um Haiku sem ferramenta nenhuma, que só lê a
   última mensagem.
 - O leme acompanha os trabalhos que começou a cada 3 s, no app e na TUI, só enquanto há um que não
   acabou (~50 ms por leitura, nenhuma chamada ao modelo).
 
-![O trabalho «contar os arquivos» terminou: no painel ele está «pronto», com o resumo de duas linhas, e aberto mostra a pasta, o modelo e a última mensagem; na conversa, a linha «trabalho terminou: contar os arquivos»](docs/trabalho-pronto.png)
+![O trabalho «contar os arquivos» terminou: na conversa, o bloco dele virou «Pronto», com o resumo e «abrir a conversa do trabalho»; no painel, «pronto», aberto com a pasta, o modelo e a última mensagem](docs/trabalho-pronto.png)
 
-- **Quando o trabalho precisa de você**, ele termina a vez dele com a pergunta (o briefing pede
-  isso). A tarefa fica «precisa de você» com a pergunta à vista, a conversa ganha a linha
-  ««x» precisa de você: …», e **responder** abre a conversa da tarefa. O que você escreve ali vai ao
-  trabalho como resposta, sem passar pelo cérebro, e ele continua de onde parou; o painel volta a
-  «rodando» e, depois, «pronto». Você nunca abre um terminal para isso.
+- **Quando o trabalho precisa de você**, ele termina a vez dele com a pergunta e, se couber, até 4
+  opções (o briefing pede isso). A tarefa fica «precisa de você» com a pergunta à vista, e a
+  conversa a mostra em âmbar, logo abaixo do bloco, com as opções e uma caixa para responder com as
+  suas palavras. A resposta vai ao trabalho sem passar pelo cérebro, e ele continua de onde parou; o
+  painel volta a «rodando» e, depois, «pronto». **responder**, no painel, abre a conversa da tarefa,
+  onde a mensagem também vai como resposta. Você nunca abre um terminal para isso.
 
-![O trabalho «conferir a raiz» precisa de você: no painel, a pergunta «Confiro também as pastas ocultas (.git e .claude) ou só as visíveis?» com os botões responder e parar, e na conversa a mesma pergunta numa linha](docs/pergunta.png)
+![O trabalho «conferir a raiz» precisa de você: o bloco dele diz «parado numa pergunta · responda logo abaixo», e logo abaixo, em âmbar, vem a pergunta «Confiro também as pastas ocultas (.git e .claude) ou só as visíveis?» com as opções e uma caixa para responder com as suas palavras; no topo, «1 precisa de você» em âmbar, e no painel a mesma pergunta com as opções e os botões responder e parar](docs/pergunta.png)
 
-![A conversa da tarefa aberta pelo responder: o pedido, a pergunta do trabalho e o aviso «Responda aqui embaixo», com a resposta «Só as visíveis.» na caixa](docs/pergunta-aberta.png)
+![Um trabalho que muda a loja para numa pergunta: o bloco mostra «2 de 4 passos feitos», o passo de agora, o que falta, os dois arquivos que ele mudou com as linhas a mais e a menos e o PR; abaixo, em âmbar, a pergunta com as opções «Ficar com o primeiro» e «Ficar com o último»](docs/pergunta-na-conversa.png)
 
-![Depois da resposta: a nota «levei a sua resposta a «conferir a raiz»», e o trabalho pronto no painel com o resumo do que entregou](docs/pergunta-respondida.png)
+![O mesmo trabalho depois do clique em «Ficar com o primeiro»: a pergunta virou «Você respondeu», com «Ficar com o primeiro · o trabalho continuou», e o bloco virou «Pronto», com o resumo, os arquivos e o PR](docs/pergunta-respondida-na-conversa.png)
+
+![A conversa da tarefa aberta pelo responder: o tipo, a frente e o repositório, o estado «precisa de você», os passos, a pergunta do trabalho com as opções em botões e o aviso «Responda aqui embaixo», com a resposta «Só as visíveis.» na caixa](docs/pergunta-aberta.png)
+
+![Depois da resposta: a nota «levei a sua resposta a «conferir a raiz»: ele continua», os dois passos feitos, o que o trabalho entregou no lugar da pergunta e, no painel, a tarefa pronta com o resumo](docs/pergunta-respondida.png)
 
 - Por baixo, a resposta para a vez do trabalho que espera (`claude stop`) e o acorda com ela
   (`claude --bg --resume <conversa> <resposta>`), na mesma pasta, com o mesmo nome, modelo e
@@ -379,7 +419,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   alto. «Começa um trabalho no Opus» força outro; o `[tarefas.<tipo>]` do `config.toml` troca o
   padrão.
 - Quando a ideia é do leme, ou o turno leu texto de terceiros (Slack, web), vira um cartão com o
-  briefing exato: Enter começa, `e` edita o briefing, `x` recusa.
+  briefing exato: Enter (o botão «Subir») começa, `e` edita o briefing, `x` recusa.
 - O briefing vai num arquivo em `~/.local/share/leme/agentes/`: o pedido, o cartão e os fatos da
   frente, e as regras da rotina «Delegar a um agente em background» de `diretrizes/`.
 - Se a pasta do repositório ainda não está liberada, nada começa e o leme diz o que fazer: abrir
@@ -388,7 +428,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 #### Abrir um card
 
-![O operador pede um card para a dedup em lote e o cartão «card novo · T2» mostra o quadro que o leme escolheu na coluna de entrada, o texto exato com o título na primeira linha, o porquê com a alternativa e os botões Criar, Recusar, Editar e Trocar quadro](docs/card.png)
+![O operador pede um card para a dedup em lote e o cartão «card novo», marcado «T2 · visível a outras pessoas», mostra o quadro que o leme escolheu na coluna de entrada, o porquê, a outra opção que ele pesou, o texto exato com o título na primeira linha e os botões Criar, Editar, Trocar quadro e Recusar](docs/card.png)
 
 - Peça na conversa («abre um card para a dedup em lote»). O leme escolhe o quadro a cada pedido,
   sem lista fixa: olha os quadros que existem agora (o leitor de cards) e o que a memória diz de
@@ -412,7 +452,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 #### Mergear um PR (T3)
 
-![O cartão «merge de PR · T3» para o acme/loja#32 no head 5e1f0c2: o aviso «para aprovar, digite o nome do alvo», o campo com o nome digitado e o botão Mergear ligado](docs/merge.png)
+![O cartão «merge de PR», marcado «T3 · difícil de desfazer», para o acme/loja#32 no head 5e1f0c2: o que o leme conferiu (CI verde, 1 aprovação, sem conflito, 3 arquivos, +46 −7), o título do PR, o campo com o nome do alvo digitado, o botão Mergear e o aviso «Enter sozinho não aprova»](docs/merge.png)
 
 - Mande na conversa («mergeia o acme/loja#32»). Merge é difícil de desfazer: o leme só propõe com a
   sua ordem no turno, e o cartão só aprova com o nome do PR digitado, no campo do cartão ou na caixa

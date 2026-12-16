@@ -17,15 +17,18 @@ test('o trabalho que precisa de você: a pergunta no painel, a resposta pela con
     await expect(job.locator('.state')).toHaveText('precisa de você', { timeout: 20_000 })
     await expect(job.locator('.summary')).toHaveText('Confiro também as pastas ocultas (.git e .claude) ou só as visíveis?')
     await expect(page.getByTestId('tarefas-conta')).toHaveText('1 precisa de você')
-    await expect(page.locator('.event').filter({ hasText: 'precisa de você' })).toHaveText(
-      / · geral · «conferir a raiz» precisa de você: Confiro também as pastas ocultas \(\.git e \.claude\) ou só as visíveis\? · abrir$/,
-    )
+    // Na conversa, a pergunta em âmbar, com as opções que o trabalho deu.
+    const ask = page.locator('[data-testid^="pergunta-"]')
+    await expect(ask.locator('header b')).toHaveText('Precisa de você')
+    await expect(ask.locator('.q')).toHaveText('Confiro também as pastas ocultas (.git e .claude) ou só as visíveis?')
+    await expect(ask.getByRole('button')).toHaveText(['Só as visíveis', 'Incluir as ocultas'])
+    await expect(page.getByTestId('contador')).toHaveText('1 precisa de você')
 
     // «responder» abre a conversa da tarefa, com o pedido e a pergunta.
     await job.getByRole('button', { name: 'responder' }).click()
     const opened = page.getByTestId('tarefa-aberta')
-    await expect(opened.locator(':scope > h2')).toHaveText('conferir a raiz')
-    await expect(opened.locator('.where')).toHaveText('trabalho · precisa de você')
+    await expect(opened.locator('header h2')).toHaveText('conferir a raiz')
+    await expect(opened.locator('.state-pill')).toHaveText('precisa de você')
     await expect(opened.getByTestId('resultado')).toHaveText(/^Confiro também as pastas ocultas \(\.git e \.claude\) ou só as visíveis\?/)
     await expect(page.getByTestId('responda')).toBeVisible()
     await expect(page.getByTestId('front')).toHaveText('conferir a raiz')
@@ -38,12 +41,14 @@ test('o trabalho que precisa de você: a pergunta no painel, a resposta pela con
     await expect(job.locator('.state')).toHaveText('pronto', { timeout: 30_000 })
     await expect(job.locator('.summary')).toHaveText('Conferiu só as pastas visíveis da raiz (README.md, src/ e docs/), como pedido, sem mudar nada.')
     // A conversa aberta acompanha: o estado e a última mensagem do trabalho.
-    await expect(opened.locator('.where')).toHaveText('trabalho · pronto')
+    await expect(opened.locator('.state-pill')).toHaveText('pronto')
     await expect(opened.getByTestId('resultado')).toHaveText(/^Anotado: Só as visíveis\. Conferi só as pastas visíveis/)
     await expect(page.getByTestId('responda')).toHaveCount(0)
     // A linha do fim vai à conversa principal.
     await opened.getByRole('button', { name: '← conversa principal' }).click()
-    await expect(page.locator('.event').filter({ hasText: 'trabalho terminou' })).toHaveText(/ · geral · trabalho terminou: conferir a raiz · abrir$/)
+    // Na principal, a pergunta ficou respondida e o bloco do trabalho mostra o fim.
+    await expect(ask.locator('header b')).toHaveText('Você respondeu')
+    await expect(page.locator('[data-testid^="bloco-trabalho:"] .verb')).toHaveText('Pronto')
 
     // Nada na tela fala do programa por baixo nem mostra o id dele.
     const body = await page.locator('body').innerText()

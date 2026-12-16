@@ -1,0 +1,533 @@
+// As peças do trabalho que a conversa, o painel e a conversa de uma tarefa mostram: os passos, as
+// fontes, os arquivos, os PRs, o bloco vivo, o lote, a pergunta e os avisos juntos. Tudo vem pronto
+// do núcleo (o estado, o plano, as fontes); aqui só se decide quanto cabe na tela (o volume) e o
+// resto fica no «abrir».
+import { useEffect, useRef, useState } from 'react'
+import type { Event } from './chat'
+import { Icon, KIND_ICON, SRC_ICON } from './icons'
+import { render } from './markdown'
+import type { Changed } from './protocol/Changed'
+import type { Pr } from './protocol/Pr'
+import type { Source } from './protocol/Source'
+import type { Step } from './protocol/Step'
+import type { Task } from './protocol/Task'
+
+/** A ordem dos estados, a mesma do núcleo (`tasks::STATES`): o que pede o operador primeiro. */
+export const ORDER = ['precisa de você', 'pronto', 'sem conclusão', 'rodando', 'falhou', 'parado']
+export const ASKS = 'precisa de você'
+const ENDED = ['pronto', 'sem conclusão', 'falhou', 'parado']
+export const ended = (t: Task) => ENDED.includes(t.state)
+export const rank = (t: Task) => ORDER.indexOf(t.state)
+
+/** A classe de um estado, sem acento e sem espaço (`precisa de você` → `precisa-de-voce`). */
+export const css = (state: string) =>
+  state
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .replace(/ /g, '-')
+    .toLowerCase()
+
+const NAMES: Record<string, [string, string]> = {
+  trabalho: ['trabalho', 'trabalhos'],
+  pesquisa: ['pesquisa', 'pesquisas'],
+  card: ['card', 'cards'],
+  mensagem: ['mensagem', 'mensagens'],
+  merge: ['merge', 'merges'],
+  tarefa: ['tarefa', 'tarefas'],
+  fonte: ['fonte', 'fontes'],
+}
+/** `2 trabalhos`, `1 pesquisa`. */
+export const count = (n: number, kind: string) => `${n} ${(NAMES[kind] ?? [kind, kind])[n === 1 ? 0 : 1]}`
+/** `a, b e c`. */
+export const and = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} e ${xs.at(-1)}`)
+/** O tipo da tarefa pelo id (`trabalho:123`), quando ela já saiu do painel. */
+export const kindOf = (id: string) => id.split(':')[0]
+
+/** Conta por uma chave, na ordem em que aparecem. */
+function tally<T>(xs: T[], key: (x: T) => string): [string, number][] {
+  const m = new Map<string, number>()
+  for (const x of xs) m.set(key(x), (m.get(key(x)) ?? 0) + 1)
+  return [...m]
+}
+
+/** Uma animação só roda à vista: fora dela (rolou para longe, outra tarefa aberta) o elemento ganha
+ * `data-off` e o CSS a pausa. Um observador só para a tela inteira. */
+const sight =
+  typeof IntersectionObserver === 'undefined'
+    ? null
+    : new IntersectionObserver((es) => es.forEach((e) => e.target.toggleAttribute('data-off', !e.isIntersecting)))
+export function useSight<T extends Element>() {
+  const ref = useRef<T>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el || !sight) return
+    sight.observe(el)
+    return () => sight.unobserve(el)
+  }, [])
+  return ref
+}
+
+/** Desenha de novo a cada `ms` enquanto `on` e a janela está à vista; parado, nenhum relógio anda. */
+export function useTick(on: boolean, ms = 1000) {
+  const [, set] = useState(0)
+  useEffect(() => {
+    if (!on) return
+    let t: number | undefined
+    const start = () => {
+      if (!document.hidden && t === undefined) t = window.setInterval(() => set((n) => n + 1), ms)
+    }
+    const stop = () => {
+      clearInterval(t)
+      t = undefined
+    }
+    const seen = () => (document.hidden ? stop() : start())
+    start()
+    document.addEventListener('visibilitychange', seen)
+    return () => {
+      stop()
+      document.removeEventListener('visibilitychange', seen)
+    }
+  }, [on, ms])
+}
+
+/** A marca do passo; o de agora gira só com a tarefa rodando (parada numa pergunta, fica um ponto). */
+function Mark({ state, moving }: { state: string; moving?: boolean }) {
+  return (
+    <span className="mark" aria-hidden>
+      {state === 'feito' && <Icon n="check" size={11} />}
+      {state === 'agora' && (moving ? <i className="spin" /> : <i className="still" />)}
+      {state === 'falhou' && <Icon n="x" size={11} />}
+    </span>
+  )
+}
+
+function StepRow({ s, of, moving }: { s: Step; of?: string; moving?: boolean }) {
+  return (
+    <li className={css(s.state)}>
+      <Mark state={s.state} moving={moving} />
+      <span className="one">
+        {s.label}
+        {s.note && <em className="step-note"> · {s.note}</em>}
+        {of && <em className="step-of"> · {of}</em>}
+      </span>
+    </li>
+  )
+}
+
+/** O plano. No bloco vivo (`focus`), só o passo de agora, quantos já foram e uma linha com os que
+ * faltam; o que falhou fica à vista com o motivo. Inteiro na conversa da tarefa. */
+export function Steps({ plan, focus, moving }: { plan: Step[]; focus?: boolean; moving?: boolean }) {
+  if (plan.length === 0) return null
+  if (!focus)
+    return (
+      <ol className="steps compact" data-testid="passos">
+        {plan.map((s, i) => (
+          <StepRow key={i} s={s} moving={moving} />
+        ))}
+      </ol>
+    )
+  const done = plan.filter((s) => s.state === 'feito').length
+  const now = plan.findIndex((s) => s.state === 'agora')
+  const later = plan.filter((s) => s.state === 'depois')
+  return (
+    <ol className="steps focus" data-testid="passos">
+      {done > 0 && (
+        <li className="feito">
+          <Mark state="feito" />
+          <span className="one">{done === plan.length ? `${done} passos feitos` : `${done} de ${plan.length} passos feitos`}</span>
+        </li>
+      )}
+      {plan.map((s, i) => s.state === 'falhou' && <StepRow key={i} s={s} />)}
+      {now >= 0 && <StepRow s={plan[now]} of={`passo ${now + 1} de ${plan.length}`} moving={moving} />}
+      {later.length > 0 && (
+        <li className="depois">
+          <Mark state="depois" />
+          <span className="one">
+            {later.length} depois: {later.map((s) => s.label).join(' · ')}
+          </span>
+        </li>
+      )}
+    </ol>
+  )
+}
+
+/** As fontes que a tarefa leu, em pílulas: até `max`, e o resto conta no «+N fontes». */
+export function Sources({ list, max = 4 }: { list: Source[]; max?: number }) {
+  if (list.length === 0) return null
+  return (
+    <div className="sources" data-testid="fontes">
+      {list.slice(0, max).map((s) => (
+        <span key={s.label} className={`src ${s.kind}`} title={s.note ?? s.label}>
+          <Icon n={SRC_ICON[s.kind] ?? 'arquivo'} size={12} />
+          {s.label}
+        </span>
+      ))}
+      {list.length > max && <span className="src more">+{list.length - max} fontes</span>}
+    </div>
+  )
+}
+
+const SRC_NOTE: Record<string, string> = { arquivo: 'arquivo', pr: 'PR', issue: 'issue', historico: 'histórico', web: 'web' }
+
+/** As fontes do resultado em blocos, com o que cada uma é. */
+export function SourceTiles({ list, open }: { list: Source[]; open?: () => void }) {
+  if (list.length === 0) return null
+  return (
+    <>
+      <div className="src-grid" data-testid="fontes">
+        {list.slice(0, 4).map((s) => (
+          <div key={s.label} className="src-tile" title={s.label}>
+            <Icon n={SRC_ICON[s.kind] ?? 'arquivo'} size={14} />
+            <b>{s.label}</b>
+            <span>{s.note ?? SRC_NOTE[s.kind] ?? s.kind}</span>
+          </div>
+        ))}
+      </div>
+      {list.length > 4 && (
+        <button className="link more" onClick={open}>
+          +{list.length - 4} fontes · abrir
+        </button>
+      )}
+    </>
+  )
+}
+
+/** As barras de um arquivo: cinco quadrados, verdes e vermelhos na proporção do que entrou e saiu. */
+function Bars({ add, del }: { add: number; del: number }) {
+  const green = add + del ? Math.round((5 * add) / (add + del)) : 0
+  return (
+    <span className="bars" aria-hidden>
+      {[0, 1, 2, 3, 4].map((i) => (
+        <i key={i} className={i < green ? '' : 'd'} />
+      ))}
+    </span>
+  )
+}
+
+/** Os arquivos que o trabalho mudou, os maiores primeiro: até `max`, o resto no «abrir». */
+export function Diff({ files, max = 4, open }: { files: Changed[]; max?: number; open?: () => void }) {
+  if (files.length === 0) return null
+  const sorted = [...files].sort((a, b) => b.add + b.del - a.add - a.del)
+  const add = files.reduce((n, f) => n + f.add, 0)
+  const del = files.reduce((n, f) => n + f.del, 0)
+  return (
+    <div className="diff" data-testid="arquivos">
+      <p className="diff-head">
+        {files.length === 1 ? '1 arquivo' : `${files.length} arquivos`} · <span className="add">+{add}</span> <span className="del">−{del}</span>
+      </p>
+      <ul>
+        {sorted.slice(0, max).map((f) => (
+          <li key={f.file}>
+            <code>{f.file}</code>
+            <span className="add">+{f.add}</span>
+            <span className="del">−{f.del}</span>
+            <Bars add={f.add} del={f.del} />
+          </li>
+        ))}
+      </ul>
+      {files.length > max && (
+        <button className="link more" onClick={open}>
+          +{files.length - max} arquivos · abrir
+        </button>
+      )}
+    </div>
+  )
+}
+
+/** A ordem dos PRs: o que pede ação primeiro. */
+const PR_ORDER = ['CI vermelho', 'aberto', 'em revisão', 'mergeado', 'fechado']
+export const prRank = (p: Pr) => (PR_ORDER.indexOf(p.state) + PR_ORDER.length + 1) % (PR_ORDER.length + 1)
+
+/** Os PRs, uma linha cada com o estado: até `max`, o resto no «abrir». */
+export function PrList({ prs, max = 3, open, more = 'abrir' }: { prs: Pr[]; max?: number; open?: () => void; more?: string }) {
+  if (prs.length === 0) return null
+  const sorted = [...prs].sort((a, b) => prRank(a) - prRank(b))
+  return (
+    <ul className="prs" data-testid="prs">
+      {sorted.slice(0, max).map((p) => (
+        <li key={p.name} className="prrow">
+          <Icon n="merge" size={13} />
+          <b>{p.name}</b>
+          <span className="pr-title">{p.title}</span>
+          <span className={`pr-state ${css(p.state)}`}>{p.state}</span>
+        </li>
+      ))}
+      {prs.length > max && (
+        <li>
+          <button className="link more" onClick={open}>
+            +{prs.length - max} PRs · {more}
+          </button>
+        </li>
+      )}
+    </ul>
+  )
+}
+
+/** O verbo do bloco pelo estado. */
+function verb(t: Task) {
+  if (t.state === 'rodando') return t.kind === 'pesquisa' ? 'Pesquisando' : 'Trabalhando'
+  return { 'precisa de você': 'Precisa de você', pronto: 'Pronto', 'sem conclusão': 'Sem conclusão', falhou: 'Falhou', parado: 'Parou' }[t.state] ?? t.state
+}
+
+const the = (t: Task) => (t.kind === 'pesquisa' ? 'da pesquisa' : t.kind === 'trabalho' ? 'do trabalho' : 'da tarefa')
+
+/** O que custou e onde, no pé do bloco. */
+function meta(t: Task) {
+  const parts = [t.place, t.sources.length ? count(t.sources.length, 'fonte') : '']
+  if (t.cost !== null) parts.push(`US$ ${t.cost.toFixed(2).replace('.', ',')}`)
+  return parts.filter(Boolean).join(' · ')
+}
+
+/** Depois de quanto tempo um bloco terminado vira uma linha. */
+export const FOLD = 5 * 60_000
+
+/** O bloco de uma tarefa na conversa, no lugar em que ela começou: vivo enquanto roda (o passo de
+ * agora, os arquivos, as fontes, os PRs, com altura máxima), o resultado quando acaba (a pesquisa
+ * no cartão com as fontes em blocos) e, minutos depois, uma linha. */
+export function Block({ t, open, stop, now }: { t: Task; open: (line: string) => void; stop: (line: string) => void; now: number }) {
+  const ref = useSight<HTMLElement>()
+  const [unfolded, setUnfolded] = useState(false)
+  const live = !ended(t)
+  const go = () => t.open && open(t.open)
+  if (!live && !unfolded && t.ended_at !== null && now - t.ended_at > FOLD) {
+    return (
+      <p className={`folded ${css(t.state)}`} data-testid={`bloco-${t.id}`}>
+        <button className="f-row" onClick={() => setUnfolded(true)}>
+          <Icon n={t.state === 'pronto' ? 'check' : t.state === 'falhou' ? 'x' : 'alerta'} size={14} />
+          <span className="verb">{verb(t)}</span>
+          <span className="f-title">{t.title}</span>
+          {t.summary && <span className="f-sum">· {t.summary}</span>}
+        </button>
+        {t.open && (
+          <button className="link" onClick={go}>
+            abrir
+          </button>
+        )}
+      </p>
+    )
+  }
+  if (t.kind === 'pesquisa' && (t.state === 'pronto' || t.state === 'sem conclusão')) {
+    const open = t.state === 'sem conclusão'
+    return (
+      <section ref={ref} className={`result-card ${open ? 'inconclusivo' : ''}`} id={`blk-${t.id}`} data-testid={`bloco-${t.id}`}>
+        <header>
+          <span className="kind-ic">
+            <Icon n="pesquisa" size={14} />
+          </span>
+          <span className="rc-kind">{open ? 'Pesquisa sem conclusão' : 'Pesquisa pronta'}</span>
+          <span className="time">{t.since}</span>
+        </header>
+        <h3>{t.title}</h3>
+        {t.summary && <Summary text={t.summary} />}
+        {open && <Steps plan={t.plan.filter((s) => s.state === 'falhou')} />}
+        <SourceTiles list={t.sources} open={go} />
+        <footer>
+          {t.open && (
+            <button className="primary" onClick={go}>
+              abrir a conversa da pesquisa
+            </button>
+          )}
+          <span className="meta">{meta(t)}</span>
+        </footer>
+      </section>
+    )
+  }
+  const steps = t.plan.length
+  const done = t.plan.filter((s) => s.state === 'feito').length
+  return (
+    <section ref={ref} className={`block ${css(t.state)} ${live ? 'is-live' : ''}`} id={`blk-${t.id}`} data-testid={`bloco-${t.id}`}>
+      <header>
+        <span className="kind-ic">
+          <Icon n={KIND_ICON[t.kind] ?? 'trabalho'} size={16} />
+        </span>
+        <span className="verb">{verb(t)}</span>
+        <span className="title">{t.title}</span>
+        <span className="time">{t.since}</span>
+      </header>
+      {live && steps > 0 && (
+        <div className="bar-line">
+          <i style={{ width: `${Math.max(4, (100 * done) / steps)}%` }} />
+        </div>
+      )}
+      {t.state === 'rodando' && t.progress && <p className="now">{t.progress}</p>}
+      {t.state === ASKS && <p className="now">parado numa pergunta · responda logo abaixo ↓</p>}
+      {live && <Steps plan={t.plan} focus moving={t.state === 'rodando'} />}
+      {!live && t.summary && <Summary text={t.summary} />}
+      <Diff files={t.files} open={go} />
+      <Sources list={t.sources} />
+      <PrList prs={t.prs} open={go} />
+      <footer>
+        {t.open && (
+          <button className="link" onClick={go}>
+            abrir a conversa {the(t)}
+          </button>
+        )}
+        {live && t.stop && (
+          <button className="link dim" onClick={() => stop(t.stop!)}>
+            parar
+          </button>
+        )}
+        <span className="meta">{meta(t)}</span>
+      </footer>
+    </section>
+  )
+}
+
+/** O que a linha de uma tarefa diz depois do título: o passo de agora, a pergunta ou o resultado. */
+/** O resumo de uma tarefa vem do modelo em markdown (`docs/`, **negrito**): no tema de leitura, pelo
+ * mesmo `render` da resposta, que escapa o HTML. */
+function Summary({ text }: { text: string }) {
+  return <div className="summary md" dangerouslySetInnerHTML={{ __html: render(text) }} />
+}
+
+export const sub = (t: Task) => (t.state === 'rodando' ? (t.progress ?? 'rodando') : t.state === ASKS ? 'precisa de você' : (t.summary ?? t.state))
+
+/** Vários trabalhos que um pedido começou: um bloco só, uma linha por trabalho (até 4) e o resto no
+ * painel. */
+export function Batch({ list, open }: { list: (Task | Event)[]; open: (line: string) => void }) {
+  const ref = useSight<HTMLElement>()
+  const tasks = list.filter((x): x is Task => 'state' in x)
+  const kinds = new Set(list.map((x) => x.kind))
+  const kind = kinds.size === 1 ? [...kinds][0] : 'tarefa'
+  const rows = [...tasks].sort((a, b) => rank(a) - rank(b) || a.started_at - b.started_at)
+  const states = tally(rows, (t) => t.state).sort((a, b) => ORDER.indexOf(a[0]) - ORDER.indexOf(b[0]))
+  return (
+    <section ref={ref} className="block batch" data-testid="lote">
+      <header>
+        <span className="kind-ic">
+          <Icon n={KIND_ICON[kind] ?? 'trabalho'} size={16} />
+        </span>
+        <span className="verb">{count(list.length, kind)}</span>
+        <span className="b-tally">{states.map(([s, n]) => `${n} ${s}`).join(' · ')}</span>
+      </header>
+      <ul className="b-rows">
+        {rows.slice(0, 4).map((t) => (
+          <li key={t.id} className={css(t.state)}>
+            <span className="sdot" />
+            <b>{t.title}</b>
+            <span>{sub(t)}</span>
+            {t.open && (
+              <button className="link" onClick={() => open(t.open!)}>
+                abrir
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {list.length > 4 && <p className="b-more">+{list.length - 4} no painel</p>}
+    </section>
+  )
+}
+
+/** As respostas que o operador deu, pelo id do evento da pergunta: a pergunta respondida mostra o que
+ * foi dito. */
+const answered = new Map<number, string>()
+
+/** A pergunta de um trabalho, na conversa: a pergunta inteira, as opções que ele deu e a caixa para
+ * responder com as próprias palavras. Respondida (ou já não esperando), vira o registro do que se
+ * disse. */
+export function Ask({ e, t, open, answer }: { e: Event; t?: Task; open: boolean; answer: (id: string, text: string) => void }) {
+  const [text, setText] = useState('')
+  const [sent, setSent] = useState(answered.get(e.id))
+  const question = e.line.split('precisa de você: ').slice(1).join('precisa de você: ') || e.line
+  const reply = (s: string) => {
+    if (!t || !s.trim()) return
+    answered.set(e.id, s.trim())
+    setSent(s.trim())
+    answer(t.id, s.trim())
+  }
+  const waiting = open && !sent
+  return (
+    <section className={`ask ${waiting ? '' : 'answered'}`} data-testid={`pergunta-${e.id}`}>
+      <header>
+        <Icon n="alerta" size={14} />
+        <b>{waiting ? 'Precisa de você' : 'Você respondeu'}</b>
+        <span>
+          · {t?.kind ?? 'trabalho'} «{t?.title ?? e.reference}»{t?.place ? ` · ${t.place}` : ''}
+        </span>
+      </header>
+      <p className="q">{question}</p>
+      {waiting ? (
+        <div className="opts">
+          {(t?.options ?? []).map((o, i) => (
+            <button key={o} className={i === 0 ? 'primary' : ''} onClick={() => reply(o)}>
+              {o}
+            </button>
+          ))}
+          <input
+            aria-label="resposta"
+            placeholder="ou responda com as suas palavras"
+            value={text}
+            onChange={(x) => setText(x.target.value)}
+            onKeyDown={(x) => x.key === 'Enter' && reply(text)}
+          />
+        </div>
+      ) : (
+        <p className="a">
+          <Icon n="check" size={13} />
+          {sent ? `${sent} · ` : ''}o trabalho continuou
+        </p>
+      )}
+    </section>
+  )
+}
+
+/** Um aviso da conversa (o fim de uma tarefa que não tem bloco aqui, um merge), com o «abrir». */
+export function Notice({ e, open }: { e: Event; open: (line: string) => void }) {
+  return (
+    <p className={`event ${e.kind}`}>
+      <Icon n={e.kind === 'tarefa' ? 'check' : 'seta'} size={13} />
+      <span className="ev-line">{e.line}</span>
+      {e.open && (
+        <button className="link" onClick={() => open(e.open!)}>
+          abrir
+        </button>
+      )}
+    </p>
+  )
+}
+
+/** Avisos seguidos numa linha só («3 terminaram: 2 trabalhos e 1 pesquisa · ver»), que abre na lista. */
+export function Notices({ list, tasks, open }: { list: Event[]; tasks: Record<string, Task>; open: (line: string) => void }) {
+  const [shown, setShown] = useState(false)
+  const ends = list.every((e) => e.kind === 'tarefa')
+  const kinds = tally(list, (e) => (e.task ? (tasks[e.task]?.kind ?? kindOf(e.task)) : e.kind))
+  const head = ends ? `${list.length} terminaram: ${and(kinds.map(([k, n]) => count(n, k)))}` : `${list.length} avisos`
+  return (
+    <div className="evgroup" data-testid="avisos">
+      <p className="event">
+        <Icon n="check" size={13} />
+        <b>{head}</b>
+        <span className="evnames">{list.map((e) => (e.task && tasks[e.task]?.title) || '').filter(Boolean).join(' · ')}</span>
+        <button className="link" aria-expanded={shown} onClick={() => setShown(!shown)}>
+          {shown ? 'fechar' : 'ver'}
+        </button>
+      </p>
+      {shown && (
+        <ul className="evlist">
+          {list.map((e) => {
+            const t = e.task ? tasks[e.task] : undefined
+            return (
+              <li key={e.id}>
+                <Icon n={KIND_ICON[t?.kind ?? ''] ?? 'check'} size={13} />
+                {t ? (
+                  <>
+                    <b>{t.title}</b>
+                    <span>{t.summary ?? t.state}</span>
+                  </>
+                ) : (
+                  <span>{e.line}</span>
+                )}
+                {e.open && (
+                  <button className="link" onClick={() => open(e.open!)}>
+                    abrir
+                  </button>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </div>
+  )
+}
