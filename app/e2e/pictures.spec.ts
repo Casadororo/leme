@@ -57,6 +57,21 @@ test('o cartão esperando, depois da resposta', async () => {
   }
 })
 
+// O turno difícil: a consulta que o leme escreveu pensando a fundo, com o pensamento aberto.
+test('o turno difícil, com «pensou a fundo» no pensamento aberto', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    const box = page.getByLabel('mensagem')
+    await box.fill('me dá a consulta genérica dos pedidos repetidos por chave')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
+    await page.locator('.done summary').click()
+    await shot(page, 'pensar-fundo.png')
+  } finally {
+    await close()
+  }
+})
+
 test('a resposta sendo escrita, palavra por palavra, antes do fim do turno', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {

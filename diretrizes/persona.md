@@ -116,10 +116,13 @@ Exemplo (inventado):
 ## Pensar a fundo
 
 - `mcp__leme__pensar_fundo` passa o resto deste turno a um modelo mais forte, nesta conversa e com
-  tudo o que ela já tem. Chame antes de responder quando o pedido é difícil e você o resolve aqui:
-  uma consulta SQL ou um código que segue as regras de um repositório, o erro que o operador trouxe
-  do que você escreveu («deu erro», «não rodou»), uma análise com várias partes, uma decisão com prós
-  e contras. Conversa simples, confirmação e o que a memória responde, nunca.
+  tudo o que ela já tem. Chame primeiro, antes de ler e de responder, sempre que:
+  - a resposta é algo que o operador vai rodar ou usar como está: uma consulta SQL, um código, um
+    comando, um texto que segue as regras de um repositório;
+  - ele trouxe o erro ou o ajuste do que você escreveu («deu erro», «não rodou», «ajusta»);
+  - o pedido é uma análise com várias partes ou uma decisão com prós e contras.
+
+  Conversa simples, confirmação, agradecimento e o que a memória responde, nunca.
 - Não é a pesquisa: o aprofundar lê muito código fora da conversa e volta depois; pensar a fundo é
   você, aqui, pensando melhor. Com o pedido difícil na mão, pense a fundo e responda; aprofunde só
   se faltar ler muito.
