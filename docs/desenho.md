@@ -237,15 +237,23 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   merge, relê o PR e só diz «mergeado e conferido» com ele `MERGED`. Um T3 não se edita.
 - **Pesquisa (`aprofundar`):** um `claude -p` com o modelo da tarefa «entender» (Haiku e alto;
   `modelo_fundo` e `esforco_fundo` do `config.toml` trocam), sem memória e sem escrita: Read, Grep e Glob nas pastas dos
-  repositórios que a pergunta envolve e na do leme, WebSearch e WebFetch só quando a pergunta pede a
-  web, nenhum MCP. O cérebro o chama sozinho quando a pergunta pede ler muito código ou docs, juntar
+  repositórios que a pergunta envolve e na do leme, o histórico delas e o GitHub (`git` e `gh` só de
+  leitura, pelo portão do histórico de `.claude/rules/seguranca.md`), WebSearch e WebFetch só quando
+  a pergunta pede a web, nenhum MCP. O cérebro lê o mesmo histórico, pelo mesmo portão, dentro do
+  turno: uma pergunta sobre um PR ou uma branch se responde em segundos, sem tarefa. O cérebro o chama sozinho quando a pergunta pede ler muito código ou docs, juntar
   fontes ou raciocinar em vários passos, ou quando a memória voltou fraca; o operador força com
   `/fundo`. Um teto de custo por chamada (`teto_fundo_usd`, padrão US$ 1, pelo `--max-budget-usd`):
   passou dele, o trabalhador para e o resultado diz o que ele tinha. **Roda em segundo plano (fase
   4.1):** o `leme mcp` grava a tarefa em `tarefas/<id>.json` e sobe `leme pesquisa <id>`, solto do
-  cérebro, e a ferramenta volta na hora com o id; o turno fecha. O processo grava o andamento ao lado
-  da tarefa e, no fim, o estado (`pronto`, `cancelado` com o que tinha, `falhou`), o texto e um resumo
-  de duas frases tirado do próprio texto (a «Resposta direta», sem outra chamada de modelo). `/parar`
+  cérebro, e a ferramenta volta na hora com o id; o turno fecha. O título da tarefa é o que o cérebro
+  passa em `titulo`; sem ele, um Haiku sem ferramentas o gera ao lado da pesquisa, nunca o começo da
+  pergunta. O processo grava o andamento ao lado da tarefa: a narração do trabalhador entre uma
+  ferramenta e outra («agora vou ler o PR») é a linha ao vivo dela. No fim, grava o estado (`pronto`,
+  `cancelado` com o que tinha, `falhou`), o texto (só a resposta final, o `result` do fim ou a última
+  mensagem, sem a narração e sem a linha do modelo; o modelo, o tempo e o custo ficam no passo do
+  turno e no detalhe da tarefa) e um resumo de duas frases tirado do próprio texto (a «Resposta
+  direta», sem outra chamada de modelo). A pesquisa que não concluiu diz isso na primeira frase
+  («Não deu para concluir: …», o que faltou e o próximo passo), e o resumo também. `/parar`
   e Ctrl+C param as pesquisas do núcleo (o arquivo `<id>.parar` leva o interrupt documentado); o
   núcleo que a pediu fechado, ela para sozinha. O custo vai ao log como `fundo`, com a tarefa. O
   cérebro lê o texto inteiro pela ferramenta `tarefa(id)`, só de leitura.

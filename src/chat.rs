@@ -1004,7 +1004,11 @@ impl<'a> Chat<'a> {
                 t.open = Some(format!("/abrir {}", t.id));
             }
             if t.state == "rodando" {
-                t.progress = actions::progress_at(&path).map(|p| working(&[], &p, now));
+                // A narração da pesquisa («vou ler o histórico da branch») é a linha que muda.
+                t.progress = actions::progress_at(&path).map(|p| match p["nota"].as_str() {
+                    Some(note) => note.to_string(),
+                    None => working(&[], &p, now),
+                });
             }
             shown.push(t);
         }
@@ -2477,6 +2481,11 @@ pub mod tests {
         for s in [&a, &b, &c] {
             tasks::save(&tasks::path(&cfg, &s.task.id), s).unwrap();
         }
+        // A narração da que roda é a linha ao vivo dela.
+        let progress = json!({"model": "haiku", "since": now, "tools": ["Bash"],
+            "nota": "Agora vou ler o PR no GitHub"});
+        let aside = tasks::path(&cfg, "pesquisa:c").with_extension("andamento.json");
+        std::fs::write(aside, progress.to_string()).unwrap();
         r.tasks().unwrap();
         r.tasks().unwrap();
         r.new_events(&mut seen).unwrap();
@@ -2489,6 +2498,11 @@ pub mod tests {
             })
             .collect();
         assert_eq!(panel.len(), 3, "cada uma vai ao painel uma vez: {panel:?}");
+        let live = outs.iter().find_map(|o| match o {
+            Out::Task { task } if task.id == "pesquisa:c" => task.progress.clone(),
+            _ => None,
+        });
+        assert_eq!(live.as_deref(), Some("Agora vou ler o PR no GitHub"));
         assert!(panel.contains(&("pesquisa:b".into(), "cancelado".into())));
         assert_eq!(
             tasks::load(&tasks::path(&cfg, "pesquisa:b"))

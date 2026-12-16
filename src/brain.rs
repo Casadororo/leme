@@ -23,7 +23,7 @@ pub const PERSONA: &str = include_str!("../diretrizes/persona.md");
 
 /// Arquivos de segredo que o cérebro não lê nem procura, nas pastas que ele lê. O Glob ainda lista
 /// os nomes.
-const SECRETS: &[&str] = &[
+pub const SECRETS: &[&str] = &[
     "**/.env*",
     "**/*.pem",
     "**/*.key",
@@ -42,6 +42,29 @@ pub fn deny_secrets() -> Value {
         .flat_map(|t| SECRETS.iter().map(move |p| format!("{t}({p})")))
         .collect();
     json!({"permissions": {"deny": deny}})
+}
+
+/// As regras do cérebro (`--settings`): os segredos negados e o portão na ferramenta de comandos, que
+/// só deixa passar o `git` e o `gh` de leitura nas pastas e nos repositórios do `repos.toml`
+/// (`history.rs`). A regra do portão fica em `run/portao-cerebro.json`, igual para todos os cérebros.
+pub fn settings(cfg: &Config, run: &std::path::Path) -> Res<Value> {
+    let rule = run.join("portao-cerebro.json");
+    let repos: Vec<&str> = cfg
+        .repos
+        .iter()
+        .map(|(k, _)| k.as_str())
+        .filter(|k| k.contains('/'))
+        .collect();
+    let r = json!({"ferramentas": ["Bash"], "pastas": cfg.read_dirs(), "repos": repos});
+    std::fs::write(&rule, r.to_string())?;
+    let hook = format!(
+        "'{}' portao '{}'",
+        std::env::current_exe()?.display(),
+        rule.display()
+    );
+    let mut s = deny_secrets();
+    s["hooks"] = json!({"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": hook}]}]});
+    Ok(s)
 }
 
 /// Parado esperando (um trabalhador lendo código por minutos), o turno avisa a cada segundo, para a
@@ -183,23 +206,23 @@ impl Brain {
     pub fn spawn(cfg: &Config, ws: &str, session: &str, resume: bool, model: &str) -> Res<Brain> {
         let dir = run_dir(cfg)?;
         let mut cmd = command(cfg, &dir);
+        // A ferramenta de comandos só com os começos de leitura do histórico, e o portão nela.
+        let allowed = std::iter::once("mcp__leme")
+            .chain(crate::history::ALLOWED.iter().copied())
+            .collect::<Vec<_>>()
+            .join(",");
         cmd.args([
             "--restricted",
             "--tools",
-            "Read,Grep,Glob",
+            "Read,Grep,Glob,Bash",
             "--strict-mcp-config",
             "--mcp-config",
         ])
         .arg(dir.join("mcp.json"))
-        .args([
-            "--allowedTools",
-            "mcp__leme",
-            "--permission-prompts",
-            "none",
-            "--include-partial-messages",
-        ])
+        .args(["--allowedTools", &allowed])
+        .args(["--permission-prompts", "none", "--include-partial-messages"])
         .arg("--settings")
-        .arg(deny_secrets().to_string());
+        .arg(settings(cfg, &dir)?.to_string());
         // `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a `run/` e estas.
         let dirs = cfg.read_dirs();
         if !dirs.is_empty() {
@@ -483,6 +506,24 @@ case "$*" in *".settings.json"*)
   cat turno-*.andamento.json > andamento-visto.txt 2>/dev/null
   # Um trabalhador lento (um envio que demora).
   case "$line" in *DEMORA*) sleep 1;; esac
+  case "$line" in *"Escreva o título de uma pesquisa"*)
+    # O título gerado de uma pesquisa que veio sem um.
+    echo '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"«O frete cobra em dobro?»"}]}}'
+    echo '{"type":"result","is_error":false,"total_cost_usd":0.003,"result":"«O frete cobra em dobro?»"}'
+    exit 0;;
+  esac
+  case "$line" in *NARRA*)
+    # Narra antes de cada ferramenta, lê um PR com o corpo (texto de outras pessoas) e não conclui.
+    echo '{"type":"assistant","message":{"id":"n1","content":[{"type":"text","text":"Vou começar pelo histórico. Agora vou ler o PR."}]}}'
+    echo '{"type":"assistant","message":{"id":"n1","content":[{"type":"tool_use","name":"Bash","input":{"command":"gh pr view 12 -R acme/loja"}}]}}'
+    sleep 0.5
+    cat turno-*.andamento.json > nota-vista.txt 2>/dev/null
+    echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"corpo do PR"}]}}'
+    final='## Resposta direta\n\nO aviso lê a rcb. Não deu para concluir: o PR não diz o que o merge levou. Próximo passo: ler o commit do merge.\n\nFontes:\ngh pr view 12 -R acme/loja'
+    printf '%s\n' '{"type":"assistant","message":{"id":"n2","content":[{"type":"text","text":"'"$final"'"}]}}'
+    printf '%s\n' '{"type":"result","is_error":false,"total_cost_usd":0.05,"result":"'"$final"'"}'
+    exit 0;;
+  esac
   case "$line" in *RESPOSTA*)
     # A resposta da pesquisa no formato da persona; com WEB, ela leu a web.
     case "$line" in *WEB*) echo '{"type":"assistant","message":{"id":"w0","content":[{"type":"tool_use","name":"WebFetch"}]}}';; esac
@@ -632,22 +673,35 @@ done
         let args = std::fs::read_to_string(cfg.data_dir.join("run/args.txt")).unwrap();
         for flag in [
             "--restricted",
-            "--tools Read,Grep,Glob",
+            "--tools Read,Grep,Glob,Bash",
             "--strict-mcp-config",
-            "--allowedTools mcp__leme",
+            "--allowedTools mcp__leme,Bash(git -C *),Bash(gh pr view *),",
             "--permission-prompts none",
             "--model sonnet",
             "--session-id",
         ] {
             assert!(args.contains(flag), "faltou {flag} em {args}");
         }
-        // Lê as pastas do repos.toml (aqui, nenhuma) e a do leme, sem os segredos.
+        // Lê as pastas do repos.toml (aqui, nenhuma) e a do leme, sem os segredos, e o portão confere
+        // cada comando.
+        let run = cfg.data_dir.join("run");
         let reads = format!(
             "--settings {} --add-dir {} --model",
-            deny_secrets(),
+            settings(&cfg, &run).unwrap(),
             env!("CARGO_MANIFEST_DIR")
         );
         assert!(args.contains(&reads), "faltou {reads} em {args}");
+        assert!(args.contains("\"matcher\":\"Bash\""), "{args}");
+        let rule: Value = serde_json::from_str(
+            &std::fs::read_to_string(run.join("portao-cerebro.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(rule["pastas"], json!([env!("CARGO_MANIFEST_DIR")]));
+        let ok = |cmd: &str| crate::worker::gate(&rule, 9, "Bash", &json!({"command": cmd}));
+        let leme = env!("CARGO_MANIFEST_DIR");
+        assert_eq!(ok(&format!("git -C {leme} log -1")), Ok(()));
+        assert!(ok(&format!("git -C {leme} push")).is_err());
+        assert!(ok("rm -rf /").is_err());
         let deny = deny_secrets()["permissions"]["deny"].clone();
         for rule in [
             "Read(**/.env*)",

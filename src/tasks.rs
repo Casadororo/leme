@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 
 /// O painel mostra as tarefas terminadas há menos que isso.
 pub const SHOWN_MS: i64 = 24 * 60 * 60_000;
+/// Como a pesquisa diz que não concluiu (`research::prompt`).
+pub const INCONCLUSIVE: &str = "Não deu para concluir";
 /// Os estados de quem acabou.
 pub const ENDED: [&str; 4] = ["pronto", "feito", "falhou", "cancelado"];
 
@@ -190,7 +192,8 @@ pub fn new_id(kind: &str, now: i64) -> String {
 
 /// O resultado em até duas frases, sem outra chamada de modelo: as duas primeiras da «Resposta
 /// direta», se o texto tem uma; senão, as do primeiro parágrafo. Pula os avisos entre colchetes do
-/// começo e as marcas do markdown.
+/// começo e as marcas do markdown. Uma pesquisa que não concluiu começa pelo «Não deu para concluir»,
+/// ainda que ele não venha na primeira frase.
 pub fn summary(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let from = lines
@@ -213,6 +216,9 @@ pub fn summary(text: &str) -> String {
             para.push(' ');
         }
         para.push_str(&l.replace("**", ""));
+    }
+    if let Some(i) = para.find(INCONCLUSIVE) {
+        para.drain(..i);
     }
     let mut out = String::new();
     let mut ends = 0;
@@ -367,6 +373,14 @@ pub mod tests {
         assert_eq!(
             summary("[x]\n\nUsa a versão 1.2 do cliente. Nada mais.\n\nDetalhe."),
             "Usa a versão 1.2 do cliente. Nada mais."
+        );
+        // A que não concluiu diz isso no resumo, com o que faltou e o próximo passo, ainda que a
+        // frase venha depois de outra.
+        let open = "**Resposta direta**\nO bot lê a rcb. Não deu para concluir: o merge não está na \
+                    cópia local. Próximo passo: ler o PR no GitHub. Certeza média.";
+        assert_eq!(
+            summary(open),
+            "Não deu para concluir: o merge não está na cópia local. Próximo passo: ler o PR no GitHub."
         );
     }
 

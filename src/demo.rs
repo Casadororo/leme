@@ -146,7 +146,7 @@ while read -r line; do
   case "$line" in
     *"/fundo"*)
       step aprofundar
-      mcp aprofundar '{"pergunta":"Por que a importação em lote duplica pedido e o webhook não?","repos":["acme/loja"]}'
+      mcp aprofundar '{"pergunta":"Contexto: o lote de hoje gravou pedidos duplicados na tabela_pedidos. Pergunta: por que a importação em lote duplica pedido e o webhook não?","titulo":"Por que a importação em lote duplica pedido e o webhook não?","repos":["acme/loja"]}'
       say "Comecei a pesquisa em segundo plano; ela aparece no painel, e o resultado chega na próxima mensagem desta frente."
       end 12;;
     *fio*|*Slack*|*slack*)
