@@ -137,6 +137,7 @@ em produção; quando o repositório tem tags, o núcleo diz qual tag contém o 
 |:-|:-|:-|
 | L0 | base do Claude Code + persona + esquemas do MCP do leme; igual em todos os cérebros, em cache | ~6,5 mil tokens sem a persona (medido) |
 | L1 | linha de índice das frentes + cartão da frente + últimos 6 turnos; a primeira mensagem do processo | ≤ 4,3 mil |
+| troca | quando a conversa troca de frente, antes da primeira mensagem para lá: as 4 últimas trocas da frente de onde ela veio (a mensagem até 600 caracteres, a resposta até 1,4 mil), guardadas pelo motor (`context::carry`) | ≤ 2,1 mil |
 | L2 | os turnos, só acréscimo; gira aos 80–100 mil | – |
 | L3 | no fim: hora com minuto (nunca segundo), eventos desde o último turno, o resumo e o id de cada tarefa da frente que terminou desde a última mensagem dela, o que mudou nos PRs abertos desde ela (até 3 passadas do vigia, só os nomes), até 3 fatos com selo | ≤ 800 |
 
@@ -214,13 +215,42 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CL
 
 ## Roteador (0 token)
 
-Em ordem: `@frente` explícito → voto das entidades da mensagem, pesado pela estabilidade de cada
-tipo → a frente atual, se o último turno foi há menos de 30 min → margem de BM25 sobre os cartões →
-«geral». A rota aparece numa linha antes da resposta, e uma tecla move a mensagem. O cérebro pode
-devolver um marcador de rota errada, e o núcleo reenvia. Nenhum LLM em série no caminho.
+Em ordem: `@frente` explícito → a frente atual, se o último turno foi há menos de 30 min e a
+mensagem não abre outro assunto → voto das entidades da mensagem, pesado pela estabilidade de cada
+tipo → margem de BM25 sobre os cartões → «geral». A rota aparece numa linha antes da resposta, e
+`/mover` move a mensagem. O cérebro pode devolver um marcador de rota errada, e o núcleo reenvia.
+Nenhum LLM em série no caminho.
 
 Por quê: num histórico real, só 8,9% dos prompts traziam um identificador que um regex pega, mas 44%
 das sessões tinham algum e concentravam 65% dos prompts. O roteador precisa ser «grudento».
+
+**O fio vence a entidade.** Até 16/12 o voto das entidades vinha antes da frente atual, e a conversa
+se perdia assim: um SQL de relatório lento foi para a frente dos relatórios, dois seguimentos ficaram
+lá, e «leia as regras do CLAUDE.local.md da pasta <repositório>» foi para «geral» pelo repositório
+citado. O seguimento («gera os sqls da maneira correta então») ficou em «geral», cujo cérebro nunca
+tinha visto os SQLs, e ele perguntou o que cada SQL devia consultar. Cada frente tem o seu cérebro e o seu
+contexto, então trocar de frente no meio do fio é perder o que se falou; ficar numa frente «errada»
+custa pouco, porque todo cérebro tem as mesmas ferramentas e a memória. Por isso:
+
+- **Dentro da janela, só um sinal forte troca:** o `@frente`, ou uma abertura de assunto novo no
+  começo da mensagem («outro assunto», «assunto novo», «novo assunto», «mudando de assunto», «mudar de
+  assunto», «trocando de assunto», «nova demanda», «outra demanda»). Depois da abertura, o resto da
+  ordem decide (entidade, cartão, «geral»). Uma entidade citada no meio do fio não basta: ela entra
+  nas rodadas da frente atual e passa a votar nela. Um assunto novo sem abertura fica na frente atual;
+  o cérebro de lá, que vê a conversa, pode devolver `[rota: x]`.
+- **A janela é a mesma de antes, 30 min** desde a mensagem anterior. Nas 35 rodadas reais do leme até
+  16/12, 27 das 34 pausas foram menores que 30 min e só uma ficou entre 30 e 60.
+- **Quando a frente troca, o contexto vai junto:** a primeira mensagem para o cérebro da frente nova
+  leva as últimas trocas de onde a conversa veio (a linha «troca» do contexto de um cérebro). Vale
+  para o `@frente` com texto, para o `@frente` sozinho e o `/frente <nome>` (na mensagem seguinte),
+  para a abertura de assunto novo, para o `[rota: x]` do cérebro e para o `/mover`.
+- **A troca aparece e se desfaz:** quando o operador não a pediu (a abertura de assunto novo ou o
+  `[rota: x]`), a linha da rota leva `back` com a frente de onde a conversa saiu: o app destaca a
+  linha e mostra «voltar para <frente>», que manda `/mover <frente>`; a TUI escreve `saiu de <frente>:
+  /mover <frente> volta`. O `/mover` reenvia a última mensagem mandada (guardada no envio, não no fim
+  do turno, para o botão clicado com o turno rodando levar a mensagem certa).
+- **A fila não separa o fio:** a mensagem mandada com o turno da anterior rodando cai na mesma regra,
+  então vai para a mesma frente e espera na fila dela.
 
 ## Ações
 

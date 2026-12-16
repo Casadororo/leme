@@ -1,5 +1,6 @@
-//! O roteador, sem token: `@frente` → voto das entidades → a frente atual há menos de 30 min →
-//! margem de BM25 sobre os cartões → «geral» (`docs/desenho.md`).
+//! O roteador, sem token: `@frente` → a frente atual, se o último turno foi há menos de 30 min e a
+//! mensagem não abre outro assunto → voto das entidades → margem de BM25 sobre os cartões → «geral»
+//! (`docs/desenho.md`, «Roteador»).
 
 use crate::Res;
 use crate::config::Config;
@@ -7,7 +8,21 @@ use crate::fronts::{Front, GERAL, State, slug};
 use crate::recall::fts_query;
 use rusqlite::{Connection, params};
 
-const STICKY_MS: i64 = 30 * 60_000;
+/// A janela do fio: uma mensagem até 30 min depois do último turno continua a conversa.
+pub const STICKY_MS: i64 = 30 * 60_000;
+/// Dentro da janela, só estas aberturas, no começo da mensagem, dizem que o assunto é outro. Uma
+/// entidade no meio do fio não basta: «leia as regras da pasta acme/loja» depois de um SQL é o mesmo
+/// fio.
+const NEW_TOPIC: &[&str] = &[
+    "outro assunto",
+    "assunto novo",
+    "novo assunto",
+    "mudando de assunto",
+    "mudar de assunto",
+    "trocando de assunto",
+    "nova demanda",
+    "outra demanda",
+];
 /// No BM25 dos cartões, a primeira tem de valer tanto mais que a segunda.
 const MARGIN: f64 = 1.5;
 /// E valer algo sozinha: uma palavra que está em quase todos os cartões tem IDF quase zero, e só
@@ -94,7 +109,23 @@ pub fn route(
             return Ok((r, body.trim().to_string()));
         }
     }
-    // 2. Voto das entidades: cada chave da mensagem que a frente tem vale o peso dela vezes
+    // 2. A frente atual, se o último turno foi há pouco e a mensagem não abre outro assunto: o fio
+    //    da conversa vale mais que uma entidade citada nele, porque cada frente tem o seu cérebro e
+    //    trocar de frente é perder o que se falou.
+    if let Some((ws, at)) = current
+        && now - at < STICKY_MS
+        && !new_topic(text)
+        && fronts.iter().any(|f| f.id == ws)
+    {
+        return Ok((
+            Route {
+                ws: ws.into(),
+                why: Why::Sticky,
+            },
+            text.into(),
+        ));
+    }
+    // 3. Voto das entidades: cada chave da mensagem que a frente tem vale o peso dela vezes
     //    (0,5 + estabilidade do tipo); uma tabela pesa mais que uma PR.
     let ents = cfg.extractor.extract(text);
     if !ents.is_empty() {
@@ -135,19 +166,6 @@ pub fn route(
             ));
         }
     }
-    // 3. A frente atual, se o último turno foi há pouco.
-    if let Some((ws, at)) = current
-        && now - at < STICKY_MS
-        && fronts.iter().any(|f| f.id == ws)
-    {
-        return Ok((
-            Route {
-                ws: ws.into(),
-                why: Why::Sticky,
-            },
-            text.into(),
-        ));
-    }
     // 4. Margem de BM25 sobre os cartões.
     if let Some(q) = fts_query(text) {
         let top: Vec<(String, f64)> = c
@@ -179,28 +197,49 @@ pub fn route(
     ))
 }
 
+/// A mensagem começa dizendo que o assunto é outro.
+fn new_topic(text: &str) -> bool {
+    let t = text.trim_start().to_lowercase();
+    NEW_TOPIC.iter().any(|p| t.starts_with(p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fronts::{self, tests::config};
     use crate::time;
 
-    #[test]
-    fn routes_in_the_designed_order() {
-        let cfg = config("router");
+    /// Três frentes de exemplo e uma conexão: pedidos (a tabela_pedidos), fretes (os correios) e
+    /// loja (as regras da pasta acme/loja, um repositório).
+    fn setup(name: &str) -> (Config, Connection, Vec<Front>) {
+        let mut cfg = config(name);
+        let ents: toml::Table = "[[nomes]]\ntipo = \"tabela\"\nnomes = [\"tabela_pedidos\", \"tabela_fretes\"]\nestabilidade = 0.27\n[[nomes]]\ntipo = \"repo\"\nnomes = [\"acme/loja\"]"
+            .parse()
+            .unwrap();
+        cfg.extractor =
+            crate::entities::Extractor::new(&ents, &[], std::path::Path::new("/h")).unwrap();
         let dir = fronts::cards_dir(&cfg);
-        std::fs::write(
-            dir.join("pedidos.md"),
-            "# Pedidos\n\nA fila de pedidos duplica linhas na tabela_pedidos.\n",
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("fretes.md"),
-            "# Fretes\n\nCotação de frete pelos correios, tabela_fretes.\n",
-        )
-        .unwrap();
+        for (file, card) in [
+            (
+                "pedidos.md",
+                "# Pedidos\n\nA fila de pedidos duplica linhas na tabela_pedidos.\n",
+            ),
+            (
+                "fretes.md",
+                "# Fretes\n\nCotação de frete pelos correios, tabela_fretes.\n",
+            ),
+            ("loja.md", "# Loja\n\nAs regras da pasta acme/loja.\n"),
+        ] {
+            std::fs::write(dir.join(file), card).unwrap();
+        }
         let c = crate::db::open(&cfg.db_path()).unwrap();
         let fs = fronts::sync(&c, &cfg).unwrap();
+        (cfg, c, fs)
+    }
+
+    #[test]
+    fn routes_in_the_designed_order() {
+        let (cfg, c, fs) = setup("router");
         let now = time::now_ms();
         let r = |msg: &str, cur: Option<(&str, i64)>| route(&c, &cfg, &fs, msg, cur, now).unwrap();
 
@@ -209,18 +248,22 @@ mod tests {
             (rt.ws.as_str(), rt.why.clone(), body.as_str()),
             ("fretes", Why::Explicit, "e o prazo?")
         );
-        // A entidade vence a frente atual.
+        // Sem frente atual, a entidade decide.
+        let (rt, _) = r("de novo linha duplicada na tabela_pedidos?", None);
+        assert_eq!(rt.line(), "→ pedidos · por tabela:tabela_pedidos");
+        // Com um turno há pouco, a frente atual vence a entidade.
         let (rt, _) = r(
             "de novo linha duplicada na tabela_pedidos?",
             Some(("fretes", now - 60_000)),
         );
-        assert_eq!(rt.line(), "→ pedidos · por tabela:tabela_pedidos");
-        // Sem entidade, gruda na atual por 30 min.
-        assert_eq!(
-            r("continua", Some(("fretes", now - 60_000))).0.why,
-            Why::Sticky
+        assert_eq!((rt.ws.as_str(), rt.why), ("fretes", Why::Sticky));
+        // Depois da janela, a entidade decide de novo.
+        let (rt, _) = r(
+            "de novo linha duplicada na tabela_pedidos?",
+            Some(("fretes", now - 2 * STICKY_MS)),
         );
-        // Depois disso, o BM25 dos cartões decide se houver margem.
+        assert_eq!(rt.line(), "→ pedidos · por tabela:tabela_pedidos");
+        // Sem entidade e depois da janela, o BM25 dos cartões decide se houver margem.
         let (rt, _) = r(
             "a cotação dos correios atrasou",
             Some(("pedidos", now - 2 * STICKY_MS)),
@@ -241,6 +284,84 @@ mod tests {
             .for_each(|f| f.state = State::Arquivada);
         let (rt, _) = route(&c, &cfg, &fs, "a tabela_pedidos voltou", None, now).unwrap();
         assert_eq!(rt.line(), "→ pedidos · reaberta por tabela:tabela_pedidos");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A sequência de 16/12, em versão sintética: um SQL em pedidos, depois uma pasta de outro
+    /// repositório, um pedido para guardar na memória e «gera os sqls certo». Antes, a pasta levava a
+    /// conversa para loja, e o cérebro de lá não sabia de que SQL se tratava. Agora tudo fica em
+    /// pedidos, e o repositório citado entra nas rodadas de pedidos.
+    #[test]
+    fn a_follow_up_stays_in_the_thread() {
+        let (cfg, c, fs) = setup("fio");
+        let t0 = time::now_ms();
+        let mut cur: Option<(String, i64)> = None;
+        let mut got = Vec::new();
+        for (i, msg) in [
+            "o relatório da tabela_pedidos está lento: gera uma generic query",
+            "o primeiro sql não rodou, bateu no firewall",
+            "ainda dá erro",
+            "leia as regras da pasta acme/loja",
+            "e guarda na memória como rodar a generic query",
+            "gera os sqls certo então",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = t0 + i as i64 * 60_000;
+            let c_ = cur.as_ref().map(|(w, t)| (w.as_str(), *t));
+            let (rt, _) = route(&c, &cfg, &fs, msg, c_, at).unwrap();
+            got.push(rt.ws.clone());
+            cur = Some((rt.ws, at));
+        }
+        assert_eq!(got, ["pedidos"; 6]);
+        // Sozinha, a pasta vai para loja: é o fio que a segura em pedidos.
+        let (rt, _) = route(&c, &cfg, &fs, "leia as regras da pasta acme/loja", None, t0).unwrap();
+        assert_eq!(rt.line(), "→ loja · por repo:acme/loja");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O que troca de frente no meio do fio: o `@frente`, ou uma abertura de assunto novo no começo
+    /// da mensagem (depois dela, o resto da ordem decide). Um assunto novo sem abertura, logo depois
+    /// do turno, fica na frente atual: o cérebro de lá pode devolver `[rota: x]`, e o operador vê a
+    /// linha da rota.
+    #[test]
+    fn only_a_strong_signal_leaves_the_thread() {
+        let (cfg, c, fs) = setup("troca");
+        let now = time::now_ms();
+        let here = Some(("pedidos", now - 60_000));
+        let r = |msg: &str| route(&c, &cfg, &fs, msg, here, now).unwrap().0;
+
+        assert_eq!(r("@loja leia as regras").ws, "loja");
+        assert_eq!(
+            r("a cotação dos correios atrasou"),
+            Route {
+                ws: "pedidos".into(),
+                why: Why::Sticky
+            }
+        );
+        assert_eq!(
+            r("Outro assunto: a cotação dos correios atrasou"),
+            Route {
+                ws: "fretes".into(),
+                why: Why::Card
+            }
+        );
+        assert_eq!(
+            r("mudando de assunto, leia as regras da pasta acme/loja").line(),
+            "→ loja · por repo:acme/loja"
+        );
+        // A abertura só vale no começo; no meio, é o fio.
+        assert_eq!(
+            r("isso era de outro assunto, mas e a tabela_pedidos?").why,
+            Why::Sticky
+        );
+        // Abriu outro assunto sem nada que aponte uma frente: «geral».
+        assert_eq!(r("nova demanda: bom dia").ws, GERAL);
+        // Um assunto claramente novo depois de muito tempo troca, mesmo sem abertura.
+        let old = Some(("pedidos", now - 2 * STICKY_MS));
+        let (rt, _) = route(&c, &cfg, &fs, "leia as regras da pasta acme/loja", old, now).unwrap();
+        assert_eq!(rt.ws, "loja");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

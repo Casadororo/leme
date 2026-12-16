@@ -240,8 +240,13 @@ impl App {
                 };
                 vec![(Kind::Mine, format!("{text}{pics}").trim().to_string())]
             }
-            Out::Route { ws, line, .. } => {
+            Out::Route { ws, line, back, .. } => {
                 self.turn_ws = ws;
+                // A troca que o operador não pediu aparece com o caminho de volta.
+                let line = match back {
+                    Some(b) => format!("{line} · saiu de {b}: /mover {b} volta"),
+                    None => line,
+                };
                 vec![(Kind::Dim, line)]
             }
             // O «ver» do app, aqui à vista: uma linha recuada por item, já com teto.
@@ -1074,6 +1079,7 @@ mod tests {
                 ws: "pedidos".into(),
                 why: "continua".into(),
                 line: "→ pedidos · continua".into(),
+                back: None,
             },
             Out::Front {
                 ws: "pedidos".into(),
@@ -1372,6 +1378,7 @@ mod tests {
                 ws: "pedidos".into(),
                 why: "continua".into(),
                 line: "→ pedidos · continua".into(),
+                back: None,
             },
             Out::Text {
                 ws: "pedidos".into(),
@@ -1416,6 +1423,7 @@ mod tests {
             ws: ws.into(),
             why: why.into(),
             line: format!("→ {ws} · {why}"),
+            back: None,
         };
         for o in [
             Out::Mine {
@@ -1487,6 +1495,26 @@ mod tests {
         assert_eq!(app.live["fretes"], "entity 1");
     }
 
+    /// A troca de frente que o operador não pediu traz o caminho de volta na linha da rota.
+    #[test]
+    fn a_switch_the_operator_did_not_ask_says_how_to_go_back() {
+        let mut app = App::new(vec![]);
+        app.out(Out::Route {
+            ws: "fretes".into(),
+            why: "por tabela:tabela_fretes".into(),
+            line: "→ fretes · por tabela:tabela_fretes".into(),
+            back: Some("pedidos".into()),
+        });
+        assert_eq!(
+            app.lines.last().unwrap(),
+            &(
+                Kind::Dim,
+                "→ fretes · por tabela:tabela_fretes · saiu de pedidos: /mover pedidos volta"
+                    .into()
+            )
+        );
+    }
+
     /// `LEME_PICTURES=<pasta> cargo test pictures -- --ignored` grava a TUI em SVG com duas frentes
     /// rodando ao mesmo tempo.
     #[test]
@@ -1524,6 +1552,7 @@ mod tests {
                 ws: "pedidos".into(),
                 why: "por tabela:tabela_pedidos".into(),
                 line: "→ pedidos · por tabela:tabela_pedidos".into(),
+                back: None,
             },
             Out::Text {
                 ws: "pedidos".into(),

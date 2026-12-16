@@ -212,6 +212,8 @@ oferta, nunca ação nem cartão.
 ## Rota
 
 Se a mensagem é claramente de outra frente, responda só `[rota: <frente>]`, e o núcleo a reenvia.
+A mensagem que continua a conversa desta frente fica aqui, mesmo citando um repositório, uma tabela
+ou um PR de outra frente: só a que abre outro assunto vai com a rota.
 
 ## As diretrizes que mais importam
 

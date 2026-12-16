@@ -1040,6 +1040,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
         ws: "fretes".into(),
         why: "pelo CI".into(),
         line: "→ fretes · pelo CI".into(),
+        back: None,
     });
     let tools: Vec<String> = [
         "acme/fretes#212",
