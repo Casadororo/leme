@@ -31,6 +31,13 @@ núcleo, com teste.
   leme>` e `ENABLE_CLAUDEAI_MCP_SERVERS=false`: lê a memória, o código e os docs dessas pastas, o
   histórico delas e o GitHub (o portão do histórico, abaixo), e pede ações ao núcleo. Quem age são trabalhadores estreitos, cada um com só as ferramentas da sua ação. A única
   saída do cérebro para fora continua sendo a proposta (texto e destino exatos + Enter).
+- **Pensar a fundo** (`pensar_fundo`) só troca o modelo e o esforço do próprio processo, pelos
+  pedidos de controle do stream-json: as ferramentas, o portão e os segredos negados ficam os mesmos.
+- **Conferir** (`verificar`) roda só os comandos que o operador listou em `[[verificar]]` no
+  `config.toml` (nenhum por padrão), pelo nome, sem shell, com prazo, num turno aberto por ele. O
+  cérebro manda só o texto, que vai num arquivo; texto que cita arquivo de segredo não roda, a saída
+  volta redigida e o turno fica contaminado. A ferramenta de comandos continua só com o `git` e o `gh`
+  de leitura.
 - **Segredos:** uma regra de permissão do `--settings`, igual no cérebro e nos trabalhadores, nega o
   Read e o Grep em `.env*`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `*credentials*`,
   `*secret*`, `.kamal/secrets*` e `tmp/local_secret.txt`. A busca numa pasta inteira também pula

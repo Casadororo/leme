@@ -30,6 +30,7 @@ mod slack;
 mod tasks;
 mod time;
 mod tui;
+mod verify;
 mod watch;
 mod worker;
 
@@ -253,9 +254,11 @@ fn run(args: &[String]) -> Res<()> {
                 return Ok(());
             }
             // Sem mensagem: lê `ms<TAB>texto` por linha e roteia em sequência, com a frente atual
-            // grudando como na conversa, para conferir os cartões contra mensagens reais.
+            // grudando como na conversa, para conferir os cartões contra mensagens reais. Conta as
+            // trocas de frente no meio do fio (a mensagem anterior há menos da janela).
             let mut current: Option<(String, i64)> = None;
             let mut count: Vec<(String, usize)> = Vec::new();
+            let mut switched = 0;
             for line in std::io::stdin().lines() {
                 let line = line?;
                 let Some((at, msg)) = line.split_once('\t') else {
@@ -279,12 +282,16 @@ fn run(args: &[String]) -> Res<()> {
                         None => count.push((key, 1)),
                     }
                 }
+                if cur.is_some_and(|(w, t)| w != r.ws && at - t < router::STICKY_MS) {
+                    switched += 1;
+                }
                 current = Some((r.ws, at));
             }
             count.sort();
             for (k, n) in count {
                 println!("{k}: {n}");
             }
+            println!("trocas no meio do fio: {switched}");
         }
         "eval" => {
             let c = db::open_ro(&cfg.db_path())?;

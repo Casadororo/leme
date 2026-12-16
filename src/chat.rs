@@ -40,6 +40,9 @@ pub static STOP: AtomicBool = AtomicBool::new(false);
 /// Do 3º turno em diante, o começo do turno só escreve a última resposta e a mensagem nova (fase 0:
 /// ~20 tokens além delas). Bem mais que isso é o prefixo inteiro de novo.
 const CACHE_ALERT: i64 = 4_000;
+/// As trocas que o motor guarda para levar a uma frente nova (`context::carry` usa as da frente de
+/// onde a conversa veio).
+const RECENT: usize = 24;
 const WATCH_EVERY: Duration = Duration::from_secs(5 * 60);
 /// Parado, o motor olha o banco por eventos novos (os vigias gravam de outra thread).
 const EVENTS_EVERY: Duration = Duration::from_secs(1);
@@ -62,9 +65,16 @@ const FORMATO: &str = "[leme · formato: a resposta em 1 a 3 frases, sem título
                        pedido de análise ou relatório) e sem contar o que leu ou procurou; ele vence \
                        qualquer outro estilo de resposta]";
 
+/// Na mensagem seguinte a um turno que pensou a fundo (`brain::THINK`): o turno começa no modelo da
+/// frente, e o cérebro decide se o fio continua difícil.
+const THOUGHT: &str = "[leme · o turno anterior desta frente pensou a fundo. Se esta mensagem segue \
+                       o mesmo fio difícil (o erro do que você escreveu, um ajuste na mesma consulta \
+                       ou no mesmo código), chame mcp__leme__pensar_fundo antes de responder; se é \
+                       simples, responda sem ele]";
+
 const HELP: &str =
     "/frente [nome]   lista as frentes, ou passa a falar com uma (cria o cartão se não existe)
-/mover <frente>  reenvia a última mensagem para outra frente
+/mover <frente>  reenvia a última mensagem para outra frente (a linha da rota oferece voltar)
 /fundo <pergunta> começa uma pesquisa, que roda no painel fora da conversa
 /parar [id]      para os turnos rodando e as pesquisas deste leme; com o id, só aquela tarefa
 /abrir <id>      abre a conversa de uma tarefa (o resultado, ou a pergunta a responder); /frente volta
@@ -112,11 +122,14 @@ pub enum Out {
         #[serde(default)]
         images: Vec<String>,
     },
-    /// A frente da mensagem, antes da resposta.
+    /// A frente da mensagem, antes da resposta. `back` é a frente de onde a conversa saiu quando o
+    /// roteador (ou o cérebro) a trocou sozinho: a tela oferece «voltar para <back>» (`/mover`).
     Route {
         ws: String,
         why: String,
         line: String,
+        #[serde(default)]
+        back: Option<String>,
     },
     /// Os passos de ferramenta enquanto o turno anda; a próxima linha os substitui. Turnos de frentes
     /// diferentes andam ao mesmo tempo: o `ws` de `Steps`, `Text`, `Partial` e `Done` diz de qual turno
@@ -383,8 +396,14 @@ pub struct Chat<'a> {
     c: Connection,
     pool: Pool,
     current: Option<(String, i64)>,
-    /// A última mensagem e as imagens dela, para o `/mover`.
+    /// A última mensagem mandada e as imagens dela, para o `/mover`.
     last: Option<(String, Vec<String>)>,
+    /// As últimas trocas (frente, mensagem, resposta), para levar à frente nova quando a conversa
+    /// troca de frente (`context::carry`).
+    recent: VecDeque<(String, String, String)>,
+    /// Um `@frente` sem texto (ou `/frente`) trocou a frente: (para onde, de onde). A próxima
+    /// mensagem para lá leva as trocas de onde a conversa veio.
+    came: Option<(String, String)>,
     last_prompt: String,
     spent: f64,
     /// Propostas esperando a decisão; a próxima linha decide a primeira.
@@ -422,6 +441,8 @@ struct Waiting {
     deep: bool,
     /// Veio de `/mover` ou do marcador de rota: não se reenvia de novo.
     moved: bool,
+    /// A conversa trocou de frente com esta mensagem: a frente de onde ela veio.
+    from: Option<String>,
 }
 
 /// Um turno que terminou na thread dele: o cérebro volta ao pool e o resto acontece no motor
@@ -441,6 +462,9 @@ struct Ended {
     now: i64,
     /// A última proposta antes do turno: as novas da frente viram cartões.
     before: i64,
+    /// O turno anterior da frente pensou a fundo: o modelo da frente escreve no cache dele o que o
+    /// modelo forte disse, e isso não é cache quebrado.
+    after_thought: bool,
 }
 
 /// O motor numa thread: cada entrada vira um `input`, uma por vez, e o turno de cada mensagem roda
@@ -571,6 +595,8 @@ impl<'a> Chat<'a> {
             pool: Pool::default(),
             current: None,
             last: None,
+            recent: VecDeque::new(),
+            came: None,
             last_prompt: String::new(),
             spent: 0.0,
             pending: Vec::new(),
@@ -742,6 +768,10 @@ impl<'a> Chat<'a> {
                     self.note(Level::Dim, format!("cartão novo: {}", path.display()));
                 }
                 self.opened = None;
+                self.came = self
+                    .here(now)
+                    .filter(|h| *h != slug(arg))
+                    .map(|h| (slug(arg), h));
                 self.current = Some((slug(arg), now));
                 self.note(Level::Dim, format!("→ {} · escolhida", slug(arg)));
                 self.front(&slug(arg));
@@ -887,13 +917,22 @@ impl<'a> Chat<'a> {
             // Foi para outra frente: a conversa da tarefa fecha.
             self.opened = None;
         }
+        // A conversa troca de frente: a de um turno há pouco que não é a da mensagem, ou a de antes
+        // de um `@frente` sem texto.
+        let came = self.came.take();
+        let from = match self.here(now) {
+            Some(h) if h != route.ws => Some(h),
+            _ => came.filter(|(to, _)| *to == route.ws).map(|(_, f)| f),
+        };
         self.current = Some((route.ws.clone(), now));
         if body.is_empty() && images.is_empty() {
             // Só `@frente`: troca a frente atual.
-            self.route_line(&route);
+            self.came = from.map(|f| (route.ws.clone(), f));
+            self.route_line(&route, None);
             self.front(&route.ws);
             return Ok(());
         }
+        self.last = Some((body.clone(), images.clone()));
         let ws = route.ws.clone();
         let w = Waiting {
             route,
@@ -901,6 +940,7 @@ impl<'a> Chat<'a> {
             images,
             deep,
             moved,
+            from,
         };
         if self.running.contains_key(&ws) {
             let ahead = 1 + self.queue.iter().filter(|q| q.route.ws == ws).count();
@@ -964,11 +1004,21 @@ impl<'a> Chat<'a> {
         });
     }
 
-    fn route_line(&self, r: &Route) {
+    /// A frente do último turno, se ele foi há pouco (a janela do roteador).
+    fn here(&self, now: i64) -> Option<String> {
+        self.current
+            .as_ref()
+            .filter(|(_, at)| now - at < router::STICKY_MS)
+            .map(|(ws, _)| ws.clone())
+    }
+
+    /// A linha da rota; `back` é a frente de onde a conversa saiu, se o operador não pediu a troca.
+    fn route_line(&self, r: &Route, back: Option<&str>) {
         self.out(Out::Route {
             ws: r.ws.clone(),
             why: r.why_text(),
             line: r.line(),
+            back: back.map(str::to_string),
         });
     }
 
@@ -982,9 +1032,12 @@ impl<'a> Chat<'a> {
             images,
             deep,
             moved,
+            from,
         } = w;
         let now = time::now_ms();
-        self.route_line(&route);
+        // «voltar» só quando a troca não foi pedida: o roteador, ou o cérebro com `[rota: x]`.
+        let asked = matches!(route.why, Why::Explicit | Why::Moved | Why::Task);
+        self.route_line(&route, from.as_deref().filter(|_| !asked));
         // A frente da tela muda com a mensagem, não com a da fila que começa depois.
         if self.current.as_ref().is_some_and(|(c, _)| *c == route.ws) {
             self.front(&route.ws);
@@ -1014,6 +1067,16 @@ impl<'a> Chat<'a> {
             };
             prompt += "\n";
         }
+        // A conversa veio de outra frente: as últimas trocas de lá vão antes da mensagem.
+        if let Some(f) = &from {
+            let turns: Vec<(&str, &str)> = self
+                .recent
+                .iter()
+                .filter(|(w, _, _)| w == f)
+                .map(|(_, b, r)| (b.as_str(), r.as_str()))
+                .collect();
+            prompt += &context::carry(f, &turns);
+        }
         prompt += &body;
         prompt += "\n\n";
         if deep {
@@ -1034,6 +1097,11 @@ impl<'a> Chat<'a> {
         }
         let web = web || task.is_some_and(|t| t.web);
         prompt += "\n";
+        let after_thought = self.pool.brains[i].thought;
+        if after_thought {
+            prompt += THOUGHT;
+            prompt += "\n";
+        }
         prompt += FORMATO;
         let before = actions::last_id(&self.c)?;
         let file = actions::turn_file(cfg, &ws);
@@ -1123,6 +1191,7 @@ impl<'a> Chat<'a> {
                 moved,
                 now,
                 before,
+                after_thought,
             });
         });
         Ok(())
@@ -1168,6 +1237,7 @@ impl<'a> Chat<'a> {
             moved,
             now,
             before,
+            after_thought,
         } = e;
         // O que o turno grava no banco vem depois do `done`, e uma gravação que falha vira nota sem
         // cortar o resto: a resposta já chegou, e os cartões do turno ainda aparecem.
@@ -1216,7 +1286,7 @@ impl<'a> Chat<'a> {
         let wrote = out.first["cache_creation_input_tokens"]
             .as_i64()
             .unwrap_or(0);
-        if turns >= 3 && wrote > CACHE_ALERT {
+        if turns >= 3 && wrote > CACHE_ALERT && !after_thought {
             self.note(
                 Level::Warn,
                 format!(
@@ -1226,7 +1296,6 @@ impl<'a> Chat<'a> {
         }
         self.spent += cost;
         self.last_prompt = prompt;
-        self.last = Some((body.clone(), images.clone()));
 
         let reply = out.text.trim();
         let marker = reply
@@ -1239,6 +1308,14 @@ impl<'a> Chat<'a> {
             &turn_record(now, &ws, &session, &model, &out).to_string(),
         )?;
         if marker.is_none() && out.error.is_none() && !reply.is_empty() {
+            self.recent.push_back((
+                ws.clone(),
+                redact::redact(&body).into_owned(),
+                redact::redact(reply).into_owned(),
+            ));
+            if self.recent.len() > RECENT {
+                self.recent.pop_front();
+            }
             let r = db::Round {
                 id: format!("l{now}-{}", session.get(..8).unwrap_or(&session)),
                 at: now,
@@ -1997,6 +2074,7 @@ fn turn_record(at: i64, ws: &str, session: &str, model: &str, out: &TurnOut) -> 
         "total": out.total,
         "secs": out.secs, "tools": out.tools.len(), "interrupted": out.interrupted,
         "write": out.first["cache_creation_input_tokens"], "read": out.first["cache_read_input_tokens"],
+        "models": out.models, "forte": out.thought,
     })
 }
 
@@ -2052,6 +2130,8 @@ pub fn said(name: &str, input: &Value) -> String {
         "tarefa" => "leu o resultado de uma tarefa".into(),
         "parar_tarefa" => "parou uma tarefa".into(),
         "guardar_na_memoria" => "guardou na memória".into(),
+        "pensar_fundo" => "pensou a fundo".into(),
+        "verificar" => format!("conferiu com{}", quoted("nome")),
         "agendar" => format!("agendou{}", quoted("nome")),
         "agenda" => "leu a agenda".into(),
         "cancelar_agendada" => "cancelou uma ordem agendada".into(),
@@ -2087,6 +2167,8 @@ fn words(tool: &str) -> (&'static str, &'static str, &'static str) {
         "tarefa" => ("leu", "resultado", "resultados"),
         "parar_tarefa" => ("parou", "tarefa", "tarefas"),
         "guardar_na_memoria" => ("guardou", "fato", "fatos"),
+        "pensar_fundo" => ("pensou a fundo", "vez", "vezes"),
+        "verificar" => ("rodou", "conferência", "conferências"),
         "agendar" => ("agendou", "ordem", "ordens"),
         "agenda" => ("leu", "agenda", "agendas"),
         "cancelar_agendada" => ("cancelou", "ordem", "ordens"),
@@ -2395,7 +2477,8 @@ pub mod tests {
             Out::Route {
                 ws: "pedidos".into(),
                 why: "por tabela:tabela_pedidos".into(),
-                line: "→ pedidos · por tabela:tabela_pedidos".into()
+                line: "→ pedidos · por tabela:tabela_pedidos".into(),
+                back: None,
             }
         );
         assert_eq!(
@@ -3105,6 +3188,169 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// Pedidos (a tabela_pedidos) e loja (a pasta acme/loja, um repositório), com o repositório no
+    /// extrator.
+    fn thread_config(name: &str) -> Config {
+        let mut cfg = config(name);
+        let ents: toml::Table = "[[nomes]]\ntipo = \"tabela\"\nnomes = [\"tabela_pedidos\"]\nestabilidade = 0.27\n[[nomes]]\ntipo = \"repo\"\nnomes = [\"acme/loja\"]"
+            .parse()
+            .unwrap();
+        cfg.extractor =
+            crate::entities::Extractor::new(&ents, &[], std::path::Path::new("/h")).unwrap();
+        cfg.ensure_data_dir().unwrap();
+        for (name, card) in [
+            ("pedidos", "# Pedidos\n\nA tabela_pedidos duplica.\n"),
+            ("loja", "# Loja\n\nAs regras da pasta acme/loja.\n"),
+        ] {
+            std::fs::write(fronts::cards_dir(&cfg).join(format!("{name}.md")), card).unwrap();
+        }
+        cfg
+    }
+
+    /// As rotas que foram à tela: (frente, porquê, de onde saiu).
+    fn routes(outs: &[Out]) -> Vec<(String, String, Option<String>)> {
+        outs.iter()
+            .filter_map(|o| match o {
+                Out::Route { ws, why, back, .. } => Some((ws.clone(), why.clone(), back.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// O fio fica na frente: a pasta de outro repositório no meio da conversa não a tira de pedidos.
+    /// Quando a frente troca (`@loja`, ou uma abertura de assunto novo), a primeira mensagem para o
+    /// cérebro de lá leva as últimas trocas de onde a conversa veio. A troca que o operador não pediu
+    /// traz o «voltar», e o `/mover` dele leva a mensagem que trocou, mesmo com outra terminando
+    /// depois.
+    #[test]
+    fn the_thread_stays_and_a_switch_carries_it() {
+        brain::tests::use_fake_claude();
+        let cfg = thread_config("fio-chat");
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.say("o relatório da tabela_pedidos está lento: gera uma generic query")
+            .unwrap();
+        r.say("leia as regras da pasta acme/loja").unwrap();
+        r.say("gera os sqls certo então").unwrap();
+        assert!(
+            !r.last_prompt.contains("A conversa veio"),
+            "{}",
+            r.last_prompt
+        );
+        r.say("@loja e as regras de lá?").unwrap();
+        assert!(
+            r.last_prompt.starts_with("[leme · frente «loja»]"),
+            "{}",
+            r.last_prompt
+        );
+        let carried = r
+            .last_prompt
+            .split("## A conversa veio da frente «pedidos»")
+            .nth(1);
+        let carried = carried.unwrap_or_else(|| panic!("{}", r.last_prompt));
+        for want in [
+            "- operador: o relatório da tabela_pedidos está lento: gera uma generic query\n  leme: resposta 1",
+            "- operador: leia as regras da pasta acme/loja\n  leme: resposta 2",
+            "- operador: gera os sqls certo então\n  leme: resposta 3",
+        ] {
+            assert!(carried.contains(want), "{want}\n{carried}");
+        }
+        assert!(
+            carried.contains("gera os sqls certo então\n  leme: resposta 3\n\ne as regras de lá?"),
+            "o bloco vem antes da mensagem: {carried}"
+        );
+        // Uma abertura de assunto novo troca sozinha: a linha diz de onde saiu.
+        r.say("outro assunto: a tabela_pedidos duplicou").unwrap();
+        assert!(
+            r.last_prompt
+                .starts_with("## A conversa veio da frente «loja»\n"),
+            "o cérebro de pedidos já estava quente: só o bloco e a mensagem: {}",
+            r.last_prompt
+        );
+        r.say("/mover loja").unwrap();
+        assert!(
+            r.last_prompt
+                .contains("outro assunto: a tabela_pedidos duplicou\n\n[leme · agora "),
+            "{}",
+            r.last_prompt
+        );
+        let s = |x: &str| x.to_string();
+        assert_eq!(
+            routes(&unbusy(&rx)),
+            [
+                (s("pedidos"), s("por tabela:tabela_pedidos"), None),
+                (s("pedidos"), s("continua"), None),
+                (s("pedidos"), s("continua"), None),
+                (s("loja"), s("pedida com @"), None),
+                (
+                    s("pedidos"),
+                    s("por tabela:tabela_pedidos"),
+                    Some(s("loja"))
+                ),
+                (s("loja"), s("movida"), None),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Um `@frente` sem texto troca a frente; a mensagem seguinte, que fica lá, leva as trocas de
+    /// onde a conversa veio.
+    #[test]
+    fn a_bare_switch_carries_to_the_next_message() {
+        brain::tests::use_fake_claude();
+        let cfg = thread_config("fio-arroba");
+        let (tx, _rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.say("a tabela_pedidos duplicou?").unwrap();
+        r.say("@loja").unwrap();
+        r.say("e lá?").unwrap();
+        assert!(
+            r.last_prompt.contains(
+                "## A conversa veio da frente «pedidos»\nAs últimas trocas de lá; a mensagem abaixo pode continuar este assunto.\n- operador: a tabela_pedidos duplicou?\n  leme: resposta 1\n\ne lá?"
+            ),
+            "{}",
+            r.last_prompt
+        );
+        r.say("e depois?").unwrap();
+        assert!(r.last_prompt.starts_with("e depois?"), "{}", r.last_prompt);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A mensagem que segue a do operador com o turno ainda rodando vai para a mesma frente e espera
+    /// na fila dela, mesmo citando o repositório de outra frente: a fila não separa o fio.
+    #[test]
+    fn the_queue_keeps_the_thread() {
+        brain::tests::use_fake_claude();
+        let cfg = thread_config("fio-fila");
+        let outs = run(
+            &cfg,
+            vec![
+                line("devagar: a tabela_pedidos duplicou?"),
+                line("leia as regras da pasta acme/loja"),
+            ],
+        );
+        assert!(
+            outs.iter().any(
+                |o| matches!(o, Out::Note { text, .. } if text.starts_with("na fila de pedidos"))
+            ),
+            "{outs:#?}"
+        );
+        assert!(
+            routes(&outs).iter().all(|(ws, _, _)| ws == "pedidos"),
+            "{outs:#?}"
+        );
+        let c = db::open(&cfg.db_path()).unwrap();
+        let fronts: Vec<String> = c
+            .prepare("SELECT ws FROM round ORDER BY at")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(fronts, ["pedidos", "pedidos"]);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// Parar com um turno rodando e outro na fila da mesma frente: o que roda para, e o da fila não
     /// começa sozinho (a tela diz).
     #[test]
@@ -3660,6 +3906,54 @@ pub mod tests {
     /// Palavra a palavra: os pedaços vão à tela antes e depois da ferramenta. O texto de antes dela
     /// é narração: os passos o tiram da tela e o guardam numa frase, e `tela.jsonl`, o log e o banco
     /// guardam só a resposta, o texto inteiro de depois da última ferramenta.
+    /// Pensar a fundo pela conversa: o passo aparece na linha do fim, o registro do turno guarda os
+    /// dois modelos, e só a mensagem seguinte da frente leva o aviso de que o turno anterior pensou a
+    /// fundo, sem o alerta de cache quebrado que a volta ao modelo da frente daria.
+    #[test]
+    fn a_deep_turn_shows_the_step_and_warns_the_next_message() {
+        brain::tests::use_fake_claude();
+        let cfg = config("pensa");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.say("DIFICIL: a consulta dos pedidos").unwrap();
+        let outs = unbusy(&rx);
+        let Some(Out::Done { line, tools, .. }) = outs.last() else {
+            panic!("{outs:?}")
+        };
+        assert!(line.starts_with("pensou a fundo 1 vez · "), "{line}");
+        assert_eq!(tools, &["pensou a fundo"]);
+        assert!(!r.last_prompt.contains(THOUGHT));
+        r.say("deu erro: não pode HAVING").unwrap();
+        unbusy(&rx);
+        assert!(r.last_prompt.contains(THOUGHT), "{}", r.last_prompt);
+        r.say("valeu").unwrap();
+        unbusy(&rx);
+        assert!(!r.last_prompt.contains(THOUGHT));
+        let mut turns: Vec<Value> = Vec::new();
+        for f in std::fs::read_dir(cfg.data_dir.join("log"))
+            .unwrap()
+            .flatten()
+        {
+            for l in std::fs::read_to_string(f.path())
+                .unwrap_or_default()
+                .lines()
+            {
+                if let Ok(v) = serde_json::from_str::<Value>(l)
+                    && v["t"] == "turn"
+                {
+                    turns.push(v);
+                }
+            }
+        }
+        turns.sort_by_key(|v| v["at"].as_i64());
+        let forte: Vec<&Value> = turns.iter().map(|v| &v["forte"]).collect();
+        assert_eq!(forte, [true, false, false]);
+        assert_eq!(turns[0]["models"], json!(["sonnet", "opus"]));
+        r.pool.shutdown();
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     #[test]
     fn the_reply_goes_out_in_pieces_and_only_the_answer_is_kept() {
         brain::tests::use_fake_claude();

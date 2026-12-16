@@ -18,6 +18,11 @@ const TURNS: i64 = 6;
 const FACTS: usize = 3;
 const FACT_MAX: usize = 300;
 const EVENTS: i64 = 5;
+/// Na troca de frente: as 4 últimas trocas de onde a conversa veio, a mensagem e a resposta cortadas
+/// cada uma (~2 mil tokens no máximo).
+const CARRY: usize = 4;
+const CARRY_MSG: usize = 600;
+const CARRY_REPLY: usize = 1_400;
 /// As passadas do vigia com mudança nos PRs que a próxima mensagem da frente recebe.
 const PRS_SEEN: i64 = 3;
 
@@ -58,6 +63,27 @@ pub fn l1(c: &Connection, fronts: &[Front], ws: &str, now: i64, tz: i64) -> Res<
         }
     }
     Ok(out)
+}
+
+/// O bloco que vai antes da mensagem quando a conversa troca de frente: as últimas trocas da frente de
+/// onde ela veio (mensagem e resposta), cada parte cortada, para o cérebro da frente nova saber do
+/// que se fala («gera os sqls certo» depois de dois SQLs lá). `turns` vem da mais antiga para a mais
+/// nova; vazio, não há bloco.
+pub fn carry(from: &str, turns: &[(&str, &str)]) -> String {
+    if turns.is_empty() {
+        return String::new();
+    }
+    let mut out = format!(
+        "## A conversa veio da frente «{from}»\nAs últimas trocas de lá; a mensagem abaixo pode continuar este assunto.\n"
+    );
+    for (msg, reply) in &turns[turns.len().saturating_sub(CARRY)..] {
+        out += &format!(
+            "- operador: {}\n  leme: {}\n",
+            cut(msg.trim(), CARRY_MSG),
+            cut(reply.trim(), CARRY_REPLY)
+        );
+    }
+    out + "\n"
 }
 
 /// L3: a hora, os eventos desde o último turno (os dos PRs abertos vêm por `prs`) e até 3 fatos

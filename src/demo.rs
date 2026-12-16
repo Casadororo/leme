@@ -276,8 +276,14 @@ spent=0
 total() { printf '%d.%03d' $((spent / 1000)) $((spent % 1000)); }
 end() { spent=$((spent + $1)); out '{"type":"result","is_error":false,"total_cost_usd":'$(total)',"usage":{"output_tokens":90}}'; }
 mcp() { out '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"'$1'","arguments":'"$2"'}}' | "$LEME" mcp > /dev/null; }
+# A troca de modelo do turno difícil (`set_model`, `apply_flag_settings`): responde como o real.
+ctl() {
+  id=${1#*'"request_id":"'}; id=${id%%'"'*}
+  out '{"type":"control_response","response":{"subtype":"success","request_id":"'"$id"'","response":{}}}'
+}
 said() { out '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"'$1'","arguments":'"$2"'}}' | "$LEME" mcp; }
 while read -r line; do
+  case "$line" in *set_model*|*apply_flag_settings*) ctl "$line"; continue;; esac
   case "$line" in *control_request*) out '{"type":"result","is_error":true,"total_cost_usd":'$(total)',"usage":{}}'; continue;; esac
   # O cenário sai da mensagem do operador, não da linha de formato que o núcleo põe no fim.
   line=${line%%'[leme · formato'*}
@@ -358,6 +364,15 @@ while read -r line; do
       mcp propor_merge '{"pr":"acme/loja#32","ordem":"mergeia o acme/loja#32","motivo":"o operador mandou mergear; o CI está verde"}'
       say "Propus o merge do acme/loja#32 no head de agora; digite acme/loja#32 no cartão para aprovar."
       end 12;;
+    *"consulta genérica"*)
+      # O turno difícil: pensa a fundo (o núcleo pede o modelo forte, e o `pensar_fundo` de verdade
+      # espera a troca), lê o esquema e responde com a consulta, como o leme.
+      step pensar_fundo
+      read -r a; ctl "$a"; read -r b; ctl "$b"
+      mcp pensar_fundo '{"motivo":"a consulta segue as regras do repositório"}'
+      step recall
+      say "Aqui está a consulta genérica dos pedidos repetidos por chave no período, com o esquema e os parâmetros do painel:\n\n\`\`\`sql\n-- consulta genérica: pedidos repetidos por chave\nSELECT p.chave AS chave, COUNT(p.id) AS vezes\nFROM loja.tabela_pedidos p\nWHERE p.criado_em >= :inicio AND p.criado_em < :fim\nGROUP BY p.chave\nHAVING COUNT(p.id) > 1\n\`\`\`"
+      end 240;;
     *card*)
       step recall
       step ler_cards
@@ -1133,6 +1148,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
         ws: "fretes".into(),
         why: "pelo CI".into(),
         line: "→ fretes · pelo CI".into(),
+        back: None,
     });
     let tools: Vec<String> = [
         "acme/fretes#212",

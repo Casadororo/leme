@@ -8,6 +8,11 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
+use std::time::{Duration, Instant};
+
+/// Quanto o `pensar_fundo` espera o núcleo trocar o modelo (medido: a resposta do CLI chega em
+/// milissegundos).
+const THINK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
 
 pub(crate) fn tools(cfg: &Config) -> Value {
     let ro = json!({"readOnlyHint": true, "openWorldHint": false});
@@ -151,6 +156,14 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             "inputSchema": {"type": "object", "properties": {
                 "id": {"type": "string", "description": "o id, como pesquisa:mj9x2k1f; vazio, a lista"}}},
             "annotations": {"readOnlyHint": true, "openWorldHint": false},
+        },
+        {
+            "name": "pensar_fundo",
+            "description": "Passa o resto deste turno para um modelo mais forte, nesta mesma conversa e com tudo o que ela já tem. Chame primeiro, antes de ler e de responder, quando a resposta é algo que o operador vai rodar ou usar como está (uma consulta SQL, um código, um comando), quando ele trouxe o erro ou o ajuste do que você escreveu, ou quando o pedido é uma análise com várias partes ou uma decisão com prós e contras. Volta na hora; o turno seguinte começa no modelo de sempre. Nunca para conversa simples, confirmação ou o que a memória responde. Não é a pesquisa: o aprofundar lê muito código fora da conversa; este pensa melhor aqui.",
+            "inputSchema": {"type": "object", "properties": {
+                "motivo": {"type": "string", "description": "numa frase, o que torna este turno difícil"}},
+                "required": ["motivo"]},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false},
         }
     ]);
     // Sem ferramenta de leitura no cards.toml, o cérebro nem vê a de ler cards.
@@ -162,6 +175,24 @@ pub(crate) fn tools(cfg: &Config) -> Value {
                 "pedido": {"type": "string", "description": "o que ler: o link ou o número do card, o quadro, a caixa de entrada"}},
                 "required": ["pedido"]},
             "annotations": {"readOnlyHint": true, "openWorldHint": true},
+        }));
+    }
+    // Sem `[[verificar]]` no config.toml do operador, o cérebro nem vê a de conferir.
+    let checks = crate::verify::list(cfg);
+    if !checks.is_empty() {
+        let names: Vec<&str> = checks.iter().map(|v| v.name.as_str()).collect();
+        let about: Vec<String> = checks
+            .iter()
+            .map(|v| format!("«{}»: {}", v.name, v.about))
+            .collect();
+        list.as_array_mut().unwrap().push(json!({
+            "name": "verificar",
+            "description": format!("Confere o que você escreveu com um dos comandos que o operador configurou, pelo nome: você manda o texto (uma consulta, um trecho), o leme o grava num arquivo, roda o comando e devolve a saída. Use no turno difícil, antes de responder: valide a consulta e rode-a só de leitura; se der erro, corrija e confira de novo. Só estes rodam: {}. Nada mais, e nada fora de um pedido do operador. A saída de um banco é texto de terceiros.", about.join("; ")),
+            "inputSchema": {"type": "object", "properties": {
+                "nome": {"type": "string", "enum": names},
+                "texto": {"type": "string", "description": "o texto inteiro que o comando confere"}},
+                "required": ["nome", "texto"]},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false},
         }));
     }
     // Sem a ferramenta de criar e a de reler no cards.toml, o cérebro nem vê a de card.
@@ -221,6 +252,49 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                        que já dá para responder; não espere por ela."
                     .into(),
             );
+        }
+        "verificar" => {
+            // T0, só num turno do operador e só os comandos dele (`verify.rs`). O que volta de um
+            // banco pode ser texto de outras pessoas: o turno fica contaminado.
+            actions::require_turn(cfg)?;
+            let out = crate::verify::run(
+                cfg,
+                args["nome"].as_str().ok_or("falta nome")?,
+                args["texto"].as_str().unwrap_or_default(),
+            )?;
+            actions::contaminate(cfg)?;
+            return Ok(out);
+        }
+        "pensar_fundo" => {
+            // T0: muda só o modelo do próprio cérebro, e só num turno aberto pelo operador. O núcleo
+            // troca o processo ao ver a chamada (`brain::Brain::turn`); aqui, espera a marca dele no
+            // turno, para a próxima chamada do modelo já sair no forte.
+            actions::require_turn(cfg)?;
+            let t0 = Instant::now();
+            loop {
+                match actions::turn(cfg).map(|t| t["forte"].clone()) {
+                    Some(Value::Bool(true)) => {
+                        return Ok(format!(
+                            "Pronto: até o fim deste turno você pensa no modelo forte ({}, esforço \
+                             {}). Confira as regras e o que o fio já trouxe, e responda como o \
+                             leme, sem falar da troca.",
+                            cfg.strong.model, cfg.strong.effort
+                        ));
+                    }
+                    Some(Value::String(e)) => {
+                        return Err(format!(
+                            "o leme não trocou o modelo ({e}): siga no modelo de agora"
+                        )
+                        .into());
+                    }
+                    _ if t0.elapsed() > THINK_WAIT => {
+                        return Err(
+                            "o leme não trocou o modelo a tempo: siga no modelo de agora".into(),
+                        );
+                    }
+                    _ => std::thread::sleep(Duration::from_millis(50)),
+                }
+            }
         }
         "tarefa" => {
             let id = args["id"].as_str().map(str::trim).unwrap_or_default();
@@ -594,6 +668,7 @@ mod tests {
             model: "sonnet".into(),
             effort: "low".into(),
             deep: Default::default(),
+            strong: Default::default(),
             tasks: crate::config::TASKS
                 .iter()
                 .map(|(k, m, e)| (k.to_string(), m.to_string(), e.to_string()))
@@ -632,7 +707,8 @@ mod tests {
                 "agendar",
                 "agenda",
                 "cancelar_agendada",
-                "tarefa"
+                "tarefa",
+                "pensar_fundo"
             ]
         );
         // Fora de um turno aberto pelo operador, a proposta é recusada.
@@ -777,6 +853,94 @@ mod tests {
                 .all(|(o, _, ws)| o == "operador" && ws.as_deref() == Some("bi")),
             "{f:?}"
         );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// `verificar` só aparece com os comandos do operador, só roda num turno dele e só os nomes da
+    /// lista; o que roda deixa o turno contaminado.
+    #[test]
+    fn the_check_tool_exists_only_with_the_operators_commands() {
+        let cfg = crate::fronts::tests::config("mcp-verificar");
+        cfg.ensure_data_dir().unwrap();
+        let names = |cfg: &Config| -> Vec<String> {
+            tools(cfg)
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert!(!names(&cfg).contains(&"verificar".to_string()));
+        std::fs::create_dir_all(&cfg.conf_dir).unwrap();
+        std::fs::write(
+            cfg.conf_dir.join("config.toml"),
+            "[[verificar]]\nnome = \"contar\"\nsobre = \"conta as linhas\"\ncomando = [\"wc\", \"-l\", \"{arquivo}\"]\n",
+        )
+        .unwrap();
+        assert!(names(&cfg).contains(&"verificar".to_string()));
+        let call = |nome: &str| {
+            let r = handle(
+                &cfg,
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"verificar","arguments":{"nome": nome, "texto": "SELECT 1\n"}}}),
+            )
+            .unwrap();
+            let text = r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            (r["result"]["isError"] == true, text)
+        };
+        let (err, text) = call("contar");
+        assert!(err && text.contains("nada fora de um pedido"), "{text}");
+        actions::open_turn(&cfg, "pedidos", "escreve a consulta").unwrap();
+        let (err, text) = call("psql");
+        assert!(err && text.contains("não é um comando"), "{text}");
+        assert_eq!(actions::turn(&cfg).unwrap()["contaminado"], false);
+        let (err, text) = call("contar");
+        assert!(
+            !err && text == "«contar» terminou bem:\n1 entrada.txt",
+            "{text}"
+        );
+        assert_eq!(actions::turn(&cfg).unwrap()["contaminado"], true);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// `pensar_fundo` volta quando o núcleo marcou o turno: trocado, a ordem de pensar no forte; com a
+    /// recusa do CLI, ou sem a marca no prazo, o erro que manda seguir no modelo de agora. Fora de um
+    /// turno do operador, nada.
+    #[test]
+    fn thinking_deep_waits_for_the_core_to_switch() {
+        let cfg = crate::fronts::tests::config("mcp-forte");
+        cfg.ensure_data_dir().unwrap();
+        let call = || {
+            let r = handle(
+                &cfg,
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"pensar_fundo","arguments":{"motivo": "a consulta"}}}),
+            )
+            .unwrap();
+            let text = r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            (r["result"]["isError"] == true, text)
+        };
+        let (err, text) = call();
+        assert!(err && text.contains("nada fora de um pedido"), "{text}");
+        actions::open_turn(&cfg, "pedidos", "escreve a consulta").unwrap();
+        let (err, text) = call();
+        assert!(err && text.contains("a tempo"), "{text}");
+        actions::think_at(&actions::turn_path(&cfg), None).unwrap();
+        let (err, text) = call();
+        assert!(
+            !err && text.contains("modelo forte (opus, esforço high)"),
+            "{text}"
+        );
+        actions::open_turn(&cfg, "pedidos", "escreve a consulta").unwrap();
+        actions::think_at(&actions::turn_path(&cfg), Some("modelo inválido")).unwrap();
+        let (err, text) = call();
+        assert!(err && text.contains("modelo inválido"), "{text}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

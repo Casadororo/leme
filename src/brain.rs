@@ -21,6 +21,9 @@ const RESUME_MS: i64 = 60 * 60_000;
 
 pub const PERSONA: &str = include_str!("../diretrizes/persona.md");
 
+/// A ferramenta com que o cérebro pede o modelo forte para o resto do turno (`mcp.rs`).
+pub const THINK: &str = "mcp__leme__pensar_fundo";
+
 /// Arquivos de segredo que o cérebro não lê nem procura, nas pastas que ele lê. O Glob ainda lista
 /// os nomes.
 pub const SECRETS: &[&str] = &[
@@ -106,6 +109,10 @@ pub struct TurnOut {
     pub secs: f64,
     pub interrupted: bool,
     pub error: Option<String>,
+    /// Os modelos que responderam no turno, na ordem: dois quando ele pensou a fundo.
+    pub models: Vec<String>,
+    /// O cérebro chamou `pensar_fundo`, e o resto do turno rodou no modelo forte.
+    pub thought: bool,
 }
 
 pub struct Brain {
@@ -121,6 +128,14 @@ pub struct Brain {
     /// Os arquivos de regras que já foram a este processo, com a hora de mudança de cada um quando
     /// foram (`context::rules`): só vão de novo se mudarem.
     pub sent: std::collections::HashMap<std::path::PathBuf, std::time::SystemTime>,
+    /// O turno da frente neste núcleo (`actions::turn_file`), onde a troca de modelo fica marcada.
+    turn_file: std::path::PathBuf,
+    /// O esforço da frente, para onde o processo volta depois de um turno no modelo forte.
+    effort: String,
+    /// O modelo e o esforço do turno difícil (`config.toml`: `modelo_forte`, `esforco_forte`).
+    strong: crate::config::Strong,
+    /// O último turno pensou a fundo: a próxima mensagem leva o aviso (`chat::start`).
+    pub thought: bool,
     child: Child,
     stdin: ChildStdin,
     events: Receiver<Value>,
@@ -251,9 +266,10 @@ impl Brain {
             } else {
                 ["--session-id", session]
             })
-            .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
-            // O `leme mcp` que o cérebro sobe herda o ambiente e acha o turno da frente, neste núcleo.
-            .env("LEME_TURNO", crate::actions::turn_file(cfg, ws));
+            .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
+        // O `leme mcp` que o cérebro sobe herda o ambiente e acha o turno da frente, neste núcleo.
+        let turn_file = crate::actions::turn_file(cfg, ws);
+        cmd.env("LEME_TURNO", &turn_file);
         let (child, stdin, rx) = start(cmd)?;
         Ok(Brain {
             ws: ws.into(),
@@ -264,6 +280,10 @@ impl Brain {
             run: dir,
             dirs,
             sent: Default::default(),
+            turn_file,
+            effort: cfg.effort.clone(),
+            strong: cfg.strong.clone(),
+            thought: false,
             child,
             stdin,
             events: rx,
@@ -278,11 +298,34 @@ impl Brain {
         Ok(())
     }
 
+    /// Troca o modelo e o esforço do processo, sem parar nem perder a sessão: os pedidos de controle
+    /// `set_model` e `apply_flag_settings` do stream-json valem a partir da próxima chamada à API, no
+    /// meio do turno ou no seguinte. O esforço se soma ao `--settings`: o portão e os segredos negados
+    /// continuam (medido no Claude Code 2.1.350, no PR). Devolve os ids dos dois pedidos.
+    fn switch(&mut self, model: &str, effort: &str) -> Res<Vec<String>> {
+        let mut ids = Vec::new();
+        for request in [
+            json!({"subtype": "set_model", "model": model}),
+            json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}}),
+        ] {
+            self.asks += 1;
+            let id = format!("leme-{}", self.asks);
+            self.write(&json!({"type": "control_request", "request_id": id, "request": request}))?;
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
     /// Manda a mensagem e acompanha o turno até o `result`. `stop` (o Ctrl+C, o `/parar`) pede aos
     /// trabalhadores vivos que parem e manda ao cérebro o interrupt documentado, uma vez, sem matar
     /// o processo. O texto chega aos pedaços (`Delta`); o que vem antes de uma ferramenta vira
     /// narração (`Said`), e o que sobra depois da última é a resposta, que chega inteira no fim
     /// (`Text`). Interrompido no meio de um bloco, o que já tinha chegado dele vale como o bloco.
+    ///
+    /// Quando o cérebro chama `pensar_fundo` (`THINK`), o resto do turno roda no modelo forte
+    /// (`switch`): o pedido sai ao ver a chamada, e a ferramenta só volta depois que o CLI aceitou
+    /// (`actions::think_at`), então a próxima chamada do turno já é no modelo forte. No fim do turno, o
+    /// processo volta ao modelo e ao esforço da frente: o turno seguinte começa nele.
     pub fn turn(
         &mut self,
         text: &str,
@@ -308,6 +351,8 @@ impl Brain {
         // Os pedaços do bloco de texto que ainda não chegou inteiro.
         let mut partial = String::new();
         let mut tick = Instant::now();
+        // Os pedidos da troca para o modelo forte que o CLI ainda não respondeu, e a recusa, se houve.
+        let (mut want, mut refused) = (Vec::<String>::new(), None::<String>);
         loop {
             if stop.swap(false, Ordering::SeqCst) && !out.interrupted {
                 crate::worker::stop_all(&self.run);
@@ -344,8 +389,26 @@ impl Brain {
                         show(Event::Delta(t));
                     }
                 }
+                Some("control_response") => {
+                    let r = &v["response"];
+                    if let Some(i) = want.iter().position(|w| r["request_id"] == w.as_str()) {
+                        want.swap_remove(i);
+                        if r["subtype"] != "success" {
+                            refused = Some(r["error"].as_str().unwrap_or("recusou").to_string());
+                        }
+                        if want.is_empty() {
+                            // A ferramenta (`leme mcp`) espera esta marca para voltar ao modelo.
+                            let _ = crate::actions::think_at(&self.turn_file, refused.as_deref());
+                        }
+                    }
+                }
                 Some("assistant") => {
                     let m = &v["message"];
+                    if let Some(model) = m["model"].as_str()
+                        && !out.models.iter().any(|x| x == model)
+                    {
+                        out.models.push(model.to_string());
+                    }
                     let id = m["id"].as_str().unwrap_or_default();
                     if id != last_id {
                         last_id = id.to_string();
@@ -372,6 +435,11 @@ impl Brain {
                                     out.said.push(line);
                                 }
                                 let name = b["name"].as_str().unwrap_or("?");
+                                if name == THINK && !out.thought {
+                                    let strong = self.strong.clone();
+                                    want = self.switch(&strong.model, &strong.effort)?;
+                                    out.thought = true;
+                                }
                                 out.tools.push(crate::chat::key(name, &b["input"]));
                                 out.said.push(crate::chat::said(name, &b["input"]));
                                 show(Event::Tool(name, &b["input"]));
@@ -411,6 +479,13 @@ impl Brain {
         out.secs = t0.elapsed().as_secs_f64();
         self.turns += 1;
         self.last_turn = time::now_ms();
+        self.thought = out.thought;
+        if out.thought {
+            // De volta ao modelo da frente: as respostas chegam no próximo turno, que não as espera.
+            let (model, effort) = (self.model.clone(), self.effort.clone());
+            // Se o processo morreu, o próximo turno sobe outro, já no modelo da frente.
+            let _ = self.switch(&model, &effort);
+        }
         Ok(out)
     }
 
@@ -631,9 +706,18 @@ esac
 echo "$@" > args.txt
 echo '{"type":"system","subtype":"init"}'
 n=0
+prev=""; for a in "$@"; do [ "$prev" = "--model" ] && model="$a"; prev="$a"; done
+# A troca de modelo e de esforço (`set_model`, `apply_flag_settings`): anota e responde como o real.
+ctl() {
+  echo "$1" >> ctl.txt
+  id=${1#*'"request_id":"'}; id=${id%%'"'*}
+  case "$1" in *set_model*) model=${1#*'"model":"'}; model=${model%%'"'*};; esac
+  echo '{"type":"control_response","response":{"subtype":"success","request_id":"'"$id"'","response":{}}}'
+}
 # Como o de verdade, o `total_cost_usd` soma os turnos do processo: US$ 0,01 por mensagem.
 total() { printf '%d.%02d' $((n / 100)) $((n % 100)); }
 while read -r line; do
+  case "$line" in *set_model*|*apply_flag_settings*) ctl "$line"; continue;; esac
   case "$line" in *control_request*) echo '{"type":"result","is_error":true,"total_cost_usd":'$(total)',"usage":{}}'; continue;; esac
   n=$((n+1))
   delta() { echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$1"'"}}}'; }
@@ -646,6 +730,14 @@ while read -r line; do
       echo '{"type":"assistant","message":{"id":"p'$n'","usage":{},"content":[{"type":"tool_use","name":"mcp__leme__recall","input":{}}]}}'
       delta "Depois."
       echo '{"type":"assistant","message":{"id":"p'$n'b","usage":{},"content":[{"type":"text","text":"Depois."}]}}'
+      echo '{"type":"result","is_error":false,"total_cost_usd":'$(total)',"usage":{"output_tokens":5}}'
+      continue;;
+    *DIFICIL*)
+      # O turno difícil: a ferramenta, e o real lê os pedidos de controle enquanto ela roda.
+      echo '{"type":"assistant","message":{"id":"f'$n'","model":"'"$model"'","usage":{},"content":[{"type":"tool_use","name":"mcp__leme__pensar_fundo","input":{"motivo":"a consulta"}}]}}'
+      read -r a; ctl "$a"; read -r b; ctl "$b"
+      echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
+      echo '{"type":"assistant","message":{"id":"f'$n'b","model":"'"$model"'","usage":{},"content":[{"type":"text","text":"pensei no '"$model"'"}]}}'
       echo '{"type":"result","is_error":false,"total_cost_usd":'$(total)',"usage":{"output_tokens":5}}'
       continue;;
     *interrompe*)
@@ -789,6 +881,52 @@ done
         let a = args(&mut pool, i);
         assert!(a.contains(&format!("--add-dir {leme} --model")), "{a}");
         assert!(a.contains(&format!("--resume {session}")), "{a}");
+        pool.shutdown();
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O turno difícil: o cérebro chama `pensar_fundo`, o núcleo pede ao mesmo processo o modelo e o
+    /// esforço fortes na hora, o resto do turno responde no forte, e o turno fica marcado para a
+    /// ferramenta voltar. No fim, o processo volta ao modelo e ao esforço da frente, e o turno
+    /// seguinte, simples, começa e acaba nele, sem trocar nada.
+    #[test]
+    fn a_hard_turn_thinks_on_the_strong_model_and_the_next_starts_back() {
+        let cfg = config("forte");
+        use_fake_claude();
+        let c = crate::db::open(&cfg.db_path()).unwrap();
+        let mut pool = Pool::default();
+        let (i, _) = pool.get(&cfg, &c, "pedidos", "sonnet").unwrap();
+        let file = crate::actions::turn_file(&cfg, "pedidos");
+        crate::actions::open_at(&file, "pedidos", "DIFICIL: a consulta").unwrap();
+        let stop = AtomicBool::new(false);
+        let mut seen = Vec::new();
+        let out = pool.brains[i]
+            .turn("DIFICIL: a consulta", &[], &stop, |e| seen.push(event(e)))
+            .unwrap();
+        assert!(out.thought, "{out:?}");
+        assert_eq!(out.models, ["sonnet", "opus"]);
+        assert_eq!(out.text, "pensei no opus");
+        assert_eq!(out.said, ["pensou a fundo"]);
+        assert_eq!(seen, ["[mcp__leme__pensar_fundo]", "pensei no opus"]);
+        assert_eq!(crate::actions::close_at(&file).unwrap()["forte"], true);
+        assert!(pool.brains[i].thought);
+
+        let out = pool.brains[i].turn("oi", &[], &stop, |_| {}).unwrap();
+        assert!(!out.thought && !pool.brains[i].thought, "{out:?}");
+        let ctl = std::fs::read_to_string(cfg.data_dir.join("run/ctl.txt")).unwrap();
+        let asked: Vec<Value> = ctl
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap()["request"].clone())
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                json!({"subtype": "set_model", "model": "opus"}),
+                json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "high"}}),
+                json!({"subtype": "set_model", "model": "sonnet"}),
+                json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "low"}}),
+            ]
+        );
         pool.shutdown();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
