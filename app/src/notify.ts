@@ -20,12 +20,13 @@ const NAMES = 3
 const VERB: Record<string, string> = { pronto: 'Pronto', 'sem conclusão': 'Sem conclusão', falhou: 'Falhou' }
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
-const name = (h: Happened) => (h.k === 'card' ? h.p.title : h.task.title)
+const name = (h: Happened) => (h.k === 'card' ? h.p.title : h.k === 'agenda' ? h.title : h.task.title)
 
 /** O que uma notificação sozinha diz: o título e o texto. */
 function one(h: Happened): [string, string] {
   if (h.k === 'question') return [`Precisa de você · ${h.task.title}`, h.task.summary ?? 'quer saber como seguir']
   if (h.k === 'card') return [`Espera o seu Enter · ${h.p.title}`, h.p.text]
+  if (h.k === 'agenda') return [h.title, h.text]
   return [`${VERB[h.task.state] ?? h.task.state} · ${h.task.title}`, h.task.summary ?? '']
 }
 
@@ -54,7 +55,7 @@ export function notifier(settings: () => Settings | null, show: (n: Notice) => v
       if (!p) continue
       const [title, body] = say(g, p)
       const first = p.first
-      show({ group: g, title: clip(title, 120), body: clip(body, 240), to: { k: first.k, id: first.k === 'card' ? String(first.p.id) : first.task.id } })
+      show({ group: g, title: clip(title, 120), body: clip(body, 240), to: { k: first.k, id: first.k === 'card' ? String(first.p.id) : first.k === 'agenda' ? first.id : first.task.id } })
     }
     changed.clear()
   }
@@ -70,7 +71,7 @@ export function notifier(settings: () => Settings | null, show: (n: Notice) => v
     }
     const p = piles.get(g) ?? { first: h, n: 0, kinds: new Map<string, number>(), names: [] }
     p.n++
-    const kind = h.k === 'card' ? 'card' : h.task.kind
+    const kind = h.k === 'card' || h.k === 'agenda' ? h.k : h.task.kind
     p.kinds.set(kind, (p.kinds.get(kind) ?? 0) + 1)
     if (p.names.length < NAMES) p.names.push(name(h))
     piles.set(g, p)

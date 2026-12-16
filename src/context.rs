@@ -161,7 +161,7 @@ pub fn rules(
             || front.as_deref() == Some(key.as_str());
         if named && dir.is_dir() && !dirs.iter().any(|(_, d, _)| d == dir) {
             dirs.push((
-                format!("repositório {key}"),
+                format!("do repositório {key}"),
                 dir.clone(),
                 &["CLAUDE.md", "CLAUDE.local.md"],
             ));
@@ -169,7 +169,7 @@ pub fn rules(
     }
     for dir in cfg.extra_dirs() {
         dirs.push((
-            "pasta extra".into(),
+            "da pasta extra".into(),
             dir,
             &["CLAUDE.md", "CLAUDE.local.md", "index.md", "README.md"],
         ));
@@ -211,7 +211,7 @@ pub fn rules(
             && fresh(sent, &rdir, at)
         {
             part += &format!(
-                "\n### {}/ (leia o arquivo inteiro com o Read)\n",
+                "\n### {}/ (leia o arquivo inteiro quando o assunto pedir)\n",
                 rdir.display()
             );
             for p in files.iter().take(RULES_LISTED) {
@@ -232,13 +232,13 @@ pub fn rules(
             // Passou do teto: o que ficou fora volta no próximo turno que citar a pasta.
             sent.retain(|p, _| !p.starts_with(&dir));
             out += &format!(
-                "\n(as regras de {} não couberam: leia-as com o Read)\n",
+                "\n(as regras de {} não couberam: leia os arquivos)\n",
                 dir.display()
             );
             continue;
         }
         out += &format!(
-            "\n[leme · regras da {what} ({}), como o Claude Code as carrega: valem para o que você produzir sobre ela]{part}",
+            "\n[leme · regras {what} ({}): valem para o que você produzir sobre ela]{part}",
             dir.display()
         );
     }
@@ -412,11 +412,13 @@ mod tests {
         );
         let l = loja.display();
         for part in [
-            format!("[leme · regras da repositório acme/loja ({l}), como o Claude Code as carrega"),
+            format!(
+                "[leme · regras do repositório acme/loja ({l}): valem para o que você produzir sobre ela]"
+            ),
             format!("### {l}/CLAUDE.md\nRegras gerais da loja."),
             format!("### {l}/CLAUDE.local.md\n## Consulta genérica\nSem UNION. senha=[redigido]"),
             format!(
-                "### {l}/.claude/rules/ (leia o arquivo inteiro com o Read)\n- sql.md: SQL: sem HAVING\n"
+                "### {l}/.claude/rules/ (leia o arquivo inteiro quando o assunto pedir)\n- sql.md: SQL: sem HAVING\n"
             ),
             format!(
                 "### {}/index.md\nÍndice: consultas que funcionaram.",

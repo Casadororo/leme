@@ -1,5 +1,6 @@
 //! As configurações do app (o tema, o modo de leitura da conversa, a verificação ortográfica, as pastas
-//! que o leme lê além dos repositórios, os sons, as notificações do sistema e o painel recolhido), em
+//! que o leme lê além dos repositórios, os sons, as notificações do sistema, o painel recolhido e os
+//! tetos de custo da agenda), em
 //! `app.toml` na pasta da configuração (`~/.config/leme`). Quem lê e grava é o núcleo: o app mostra a
 //! tela de configurações e pede a troca (`In::Settings`), e a TUI pode ler o mesmo arquivo. Um campo
 //! que falta vale o padrão; um arquivo que não se lê também, com o aviso no stderr.
@@ -28,6 +29,8 @@ pub struct Settings {
     pub notifications: Notifications,
     /// O painel das tarefas recolhido numa faixa fina.
     pub panel_closed: bool,
+    /// Os tetos de custo das ordens agendadas (`agenda.rs`).
+    pub agenda: Agenda,
 }
 
 impl Default for Settings {
@@ -41,6 +44,27 @@ impl Default for Settings {
             sounds: Sounds::default(),
             notifications: Notifications::default(),
             panel_closed: false,
+            agenda: Agenda::default(),
+        }
+    }
+}
+
+/// Quanto as pesquisas das ordens agendadas podem gastar, em dólares: cada vez que uma roda, e
+/// todas somadas num dia. Passou do do dia, nenhuma roda mais até amanhã.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+#[serde(default)]
+pub struct Agenda {
+    pub per_run_usd: f64,
+    pub per_day_usd: f64,
+}
+
+impl Default for Agenda {
+    fn default() -> Agenda {
+        // ponytail: tetos fixos de partida; a medida da prova real (docs/medidas.md) diz se mudam.
+        Agenda {
+            per_run_usd: 0.3,
+            per_day_usd: 3.0,
         }
     }
 }
@@ -133,6 +157,8 @@ pub struct Notifications {
     pub card: bool,
     /// Uma tarefa (pesquisa ou trabalho) terminou.
     pub task: bool,
+    /// A agenda chama: a hora de um lembrete, ou uma ordem agendada que achou novidade.
+    pub agenda: bool,
     /// Só com a janela fora de foco; com ela em foco, fica o som.
     pub unfocused_only: bool,
 }
@@ -143,6 +169,7 @@ impl Default for Notifications {
             question: true,
             card: true,
             task: true,
+            agenda: true,
             unfocused_only: true,
         }
     }
@@ -158,6 +185,16 @@ impl Settings {
         } else {
             Sounds::default().volume
         };
+        let money = |v: f64, max: f64, default: f64| {
+            if v.is_finite() {
+                v.clamp(0.0, max)
+            } else {
+                default
+            }
+        };
+        let d = Agenda::default();
+        self.agenda.per_run_usd = money(self.agenda.per_run_usd, 5.0, d.per_run_usd);
+        self.agenda.per_day_usd = money(self.agenda.per_day_usd, 50.0, d.per_day_usd);
         let mut seen = std::collections::HashSet::new();
         self.languages.retain(|l| {
             (2..=12).contains(&l.len())
@@ -225,7 +262,7 @@ mod tests {
         assert!(d.sounds.reply.on && d.sounds.asks.on && !d.sounds.task.on);
         // As notificações: os três casos ligados, só com a janela fora de foco.
         let n = &d.notifications;
-        assert!(n.question && n.card && n.task && n.unfocused_only);
+        assert!(n.question && n.card && n.task && n.agenda && n.unfocused_only);
         assert!(d.spellcheck);
         assert_eq!(d.languages, ["pt-BR", "en-US"]);
         assert_eq!(d.reading, Reading::NoFim);
@@ -239,6 +276,8 @@ mod tests {
         s.panel_closed = true;
         s.notifications.card = false;
         s.notifications.unfocused_only = false;
+        s.agenda.per_run_usd = 99.0;
+        s.agenda.per_day_usd = -1.0;
         s.languages = vec!["en-US".into(), "../x".into(), "en-US".into(), "es".into()];
         s.folders = vec![
             " ~/notas/ ".into(),
@@ -254,6 +293,10 @@ mod tests {
         );
         assert_eq!(saved.sounds.volume, 1.0, "o volume fica entre 0 e 1");
         assert_eq!(saved.languages, ["en-US", "es"]);
+        assert_eq!(
+            (saved.agenda.per_run_usd, saved.agenda.per_day_usd),
+            (5.0, 0.0)
+        );
         assert_eq!(load(&dir), saved);
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(dir.join(FILE))

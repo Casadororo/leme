@@ -1,4 +1,5 @@
 mod actions;
+mod agenda;
 mod agents;
 mod brain;
 mod cards;

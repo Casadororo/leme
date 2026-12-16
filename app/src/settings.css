@@ -44,6 +44,9 @@
 .folders li span { font: 12px var(--mono); }
 .folders input[type='text'] { width: 220px; font: 12.5px var(--mono); color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
 
+/* Um valor em dólares (os tetos da agenda). */
+.settings .money { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); font-size: 13px; }
+.settings .money input { width: 72px; padding: 4px 8px; text-align: right; font: inherit; color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; }
 /* o atalho do sistema: as teclas, e o comando que se cola no sistema (um clique seleciona inteiro) */
 .s-value kbd { font: 12.5px var(--mono); opacity: 1; margin: 0 0 0 4px; padding: 2px 7px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; background: var(--surface); color: var(--fg); }
 .s-cmd { font: 12px var(--mono); background: var(--surface2); color: var(--code); padding: 0.1em 0.35em; border-radius: 4px; user-select: all; overflow-wrap: anywhere; }

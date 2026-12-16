@@ -46,6 +46,28 @@ pub fn date(ms: i64, tz_hours: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// O dia local de `ms` no fuso: dias desde 1970-01-01.
+pub fn local_day(ms: i64, tz_hours: i64) -> i64 {
+    (ms + tz_hours * 3_600_000).div_euclid(DAY_MS)
+}
+
+/// O instante do minuto `min` (desde a meia-noite) do dia local `day`.
+pub fn local_at(day: i64, min: i64, tz_hours: i64) -> i64 {
+    day * DAY_MS + min * 60_000 - tz_hours * 3_600_000
+}
+
+/// O dia da semana do dia local: 0 é domingo (1970-01-01 foi uma quinta).
+pub fn weekday(day: i64) -> usize {
+    (day + 4).rem_euclid(7) as usize
+}
+
+/// `AAAA-MM-DD` → o dia local.
+pub fn day_of(s: &str) -> Option<i64> {
+    let mut p = s.trim().splitn(3, '-').map(|x| x.parse::<i64>().ok());
+    let (y, m, d) = (p.next()??, p.next()??, p.next()??);
+    ((1..=12).contains(&m) && (1..=31).contains(&d)).then(|| days_from_civil(y, m, d))
+}
+
 // Algoritmos de Howard Hinnant (calendário gregoriano proléptico).
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };

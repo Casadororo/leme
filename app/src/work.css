@@ -66,3 +66,14 @@
 .work.strip .att { min-width: 20px; height: 20px; padding: 0 5px; border-radius: 999px; display: grid; place-items: center; background: var(--warn); color: var(--bg);
   font-size: 12px; font-weight: 700; box-shadow: 0 0 0 3px var(--warn-soft); }
 .work.strip .strip-label { writing-mode: vertical-rl; font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); }
+
+/* As ordens agendadas e os lembretes, embaixo: o nome com o «cancelar», quando roda e a próxima vez. */
+.agenda { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 6px; }
+.sched { padding: 5px 8px; border-radius: 8px; }
+.sched:hover { background: var(--surface2); }
+.sched .s-head { display: flex; align-items: center; gap: 7px; margin: 0; }
+.sched .s-head .ic { color: var(--dim); flex: none; }
+.sched .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
+.sched .link { font-size: 12px; color: var(--faint); padding: 0 2px; }
+.sched .link:hover { color: var(--fail); }
+.sched .where { margin: 1px 0 0 20px; color: var(--dim); font-size: 12.5px; overflow-wrap: anywhere; }
