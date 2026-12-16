@@ -448,6 +448,7 @@ test('as configurações, uma seção por print', async () => {
       ['Sons', 'configuracoes-sons.png'],
       ['Notificações', 'configuracoes-notificacoes.png'],
       ['Agenda', 'configuracoes-agenda.png'],
+      ['Análises', 'configuracoes-analises.png'],
       ['Atalho', 'configuracoes-atalho.png'],
       ['Sobre', 'configuracoes-sobre.png'],
     ]) {
@@ -605,6 +606,31 @@ test('a agenda na conversa: o que passou fechado, a pergunta e o lembrete na hor
     order(demo, { id: 'agenda:agora', kind: 'lembrete', title: 'conferir a versão no ar', next: Date.now() + 1000 })
     await expect(page.locator('.event.lembrete')).toBeVisible({ timeout: 10_000 })
     await shot(page, 'agenda-conversa.png')
+  } finally {
+    await close()
+    fs.rmSync(demo, { recursive: true, force: true })
+  }
+})
+
+// A análise na pasta: o passo na linha do pensamento aberto, a resposta do leme e as análises no
+// painel, uma parada para retomar e uma ativa.
+test('a análise na pasta: o passo, a resposta e o painel', async () => {
+  const demo = demoDir()
+  fs.mkdirSync(path.join(demo, 'config'), { recursive: true })
+  fs.writeFileSync(path.join(demo, 'config', 'app.toml'), '[sessions]\nmax_alive = 1\n')
+  const { page, close } = await launch({ scale: 2, demo })
+  try {
+    const box = page.getByLabel('mensagem')
+    await box.fill('investiga na loja por que o webhook repete')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
+    await box.fill('investiga na loja por que a importação em lote está lenta')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(2, { timeout: 30_000 })
+    const panel = page.getByTestId('analises')
+    await expect(panel.locator('.sched', { hasText: 'webhook repetido' })).toContainText('parada', { timeout: 15_000 })
+    await page.locator('.done summary').last().click()
+    await shot(page, 'analise.png')
   } finally {
     await close()
     fs.rmSync(demo, { recursive: true, force: true })

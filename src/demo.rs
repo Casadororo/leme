@@ -186,6 +186,33 @@ case "$*" in *--bg*)
   echo "backgrounded · $id · $name"
   exit 0;;
 esac
+case "$*" in *"--name leme"*)
+  # Uma análise na pasta de um repositório (`sessions.rs`): stream-json, uma resposta por mensagem,
+  # com um comando no meio, e o resumo quando o leme avisa que vai pausá-la. Como o de verdade, o
+  # `total_cost_usd` soma o processo. O interrupt documentado devolve o fim.
+  spent=0; k=0
+  while read -r line; do
+    k=$((k+1)); spent=$((spent + 120))
+    total=$(printf '%d.%03d' $((spent / 1000)) $((spent % 1000)))
+    case "$line" in
+      *control_request*)
+        out '{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":'$total'}'
+        continue;;
+      *"vai pausar"*)
+        out '{"type":"assistant","message":{"id":"r'$k'","content":[{"type":"text","text":"Resumo: li a importação em lote e rodei o teste dela na pasta; a conferência da chave faz uma consulta por pedido."}]}}'
+        out '{"type":"result","is_error":false,"total_cost_usd":'$total'}'
+        continue;;
+      *"o webhook repete"*) said='O webhook repete porque o reenvio chega antes da gravação terminar: a dedup confere a chave fora da transação. Rodei o teste do webhook na pasta da loja e ele passa.\n\nO que não foi verificado: o tempo de reenvio do provedor.';;
+      *) said='A importação em lote confere a chave pedido a pedido, uma consulta para cada um: no lote de exemplo, 500 consultas. Rodei o teste da importação na pasta da loja e ele passa.\n\nO que não foi verificado: o tempo com o banco de verdade.';;
+    esac
+    out '{"type":"assistant","message":{"id":"a'$k'","content":[{"type":"tool_use","id":"t'$k'","name":"Bash","input":{"command":"cargo test importacao"}}]}}'
+    sleep 1
+    out '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t'$k'","content":"ok"}]}}'
+    out '{"type":"assistant","message":{"id":"b'$k'","content":[{"type":"text","text":"'"$said"'"}]}}'
+    out '{"type":"result","is_error":false,"total_cost_usd":'$total'}'
+  done
+  exit 0;;
+esac
 case "$*" in *".settings.json"*)
   # Um trabalhador: faz o papel do hook que libera a chamada e devolve o que o leitor confere. O
   # trabalhador com conector pergunta antes o estado dele, e só manda o pedido com ele conectado.
@@ -384,6 +411,18 @@ while read -r line; do
       mcp propor_merge '{"pr":"acme/loja#32","ordem":"mergeia o acme/loja#32","motivo":"o operador mandou mergear; o CI está verde"}'
       say "Propus o merge do acme/loja#32 no head de agora; digite acme/loja#32 no cartão para aprovar."
       end 12;;
+    *"investiga na loja"*)
+      # A análise na pasta: o cérebro abre uma na loja, com as palavras do operador, espera a resposta
+      # dela e responde ele mesmo.
+      # A memória do demo fala do webhook: o caso sai das palavras do operador.
+      case "$line" in *"o webhook repete"*) subj="webhook repetido";; *) subj="importação lenta";; esac
+      out '{"type":"assistant","message":{"id":"m'$n'a","usage":{},"content":[{"type":"tool_use","name":"mcp__leme__abrir_analise","input":{"repositorio":"acme/loja"}}]}}'
+      mcp abrir_analise '{"repositorio":"acme/loja","assunto":"'"$subj"'","briefing":"Entender o caso na loja: leia o código e rode os testes, sem mudar nada.","ordem":"investiga na loja"}'
+      case "$subj" in
+        webhook*) say "O webhook repete porque a dedup confere a chave fora da transação: o reenvio chega antes da gravação terminar. O teste do webhook passa; não deu para medir o tempo de reenvio do provedor.";;
+        *) say "A importação está lenta porque confere a chave pedido a pedido: no lote de exemplo são 500 consultas. O teste da importação passa; não deu para medir com o banco de verdade.";;
+      esac
+      end 30;;
     *"consulta genérica"*)
       # O turno difícil: pensa a fundo (o núcleo pede o modelo forte, e o `pensar_fundo` de verdade
       # espera a troca), lê o esquema e responde com a consulta, como o leme.

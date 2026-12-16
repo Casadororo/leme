@@ -242,6 +242,41 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CL
   de comandos do cérebro continua só com o `git` e o `gh` de leitura: a consulta tem `;`, `<` e `>`, que
   o portão do histórico recusa, e o cérebro não escreve arquivo. O que volta de um banco pode ser
   texto de outras pessoas: o turno fica contaminado.
+- **A análise na pasta** (`sessions.rs`): um pedido de várias etapas dentro de um repositório do
+  `repos.toml` vai a uma sessão do Claude Code aberta na pasta dele, com o CLAUDE.md, as regras, as
+  skills, os plugins e os conectores de lá. O cérebro chama `abrir_analise` (repositório, assunto,
+  briefing e as palavras do operador) e segue o assunto com `seguir_analise`; a ferramenta espera a
+  resposta (até 12 min, dentro do `MCP_TOOL_TIMEOUT` de 15 min que o cérebro ganha) e a devolve ao
+  cérebro, que responde na voz do leme. Na linha do pensamento, só o passo «trabalhou numa análise no
+  <repositório> (tempo · custo)»; no `/custo`, as análises contam à parte (o registro `sessao` do log).
+  - **Por que stream-json num processo quente, e não `claude --bg`:** a conversa é de ida e volta,
+    e o `--bg` pediria parar e retomar a cada mensagem. Medido no Claude Code 2.1.350, numa pasta
+    não confiável e com o modo da conta (auto): o processo frio responde em 3,9 s, uma ida e volta
+    quente em 3,4 s, e o `--resume` de um processo parado lembra a conversa e lê o cache (1,1 s até
+    o `init`, 2,2 s até o resultado). O dono da conversa é um processo `leme sessao <id>` destacado
+    (grupo próprio), que sobe o `claude -p --input-format stream-json --output-format stream-json
+    --replay-user-messages` na pasta, com `--session-id` na primeira vez e `--resume` depois, o
+    modelo e o esforço fortes, o teto (`--max-budget-usd`, o que falta do teto da análise) e os
+    segredos negados no `--settings`. As permissões são as da conta e as da pasta; nenhuma flag que
+    as desliga.
+  - **O pedido e a resposta** passam por arquivos 0600 na pasta 0700 `sessoes/<id>/`
+    (`pedido-<n>.json`, `resposta-<n>.json`); o dono bate o coração no `vivo` a cada segundo. A
+    primeira mensagem leva as palavras do operador, o briefing do cérebro, o cartão da frente e como
+    trabalhar (analisar e testar localmente sem pedir; nada de PR, commit, push, mensagem, card ou
+    ambiente de cliente; terminar com o resultado e o que não foi verificado). O que o operador diz
+    enquanto ela trabalha vai pela mesma entrega do «dizer ao trabalho» (`tasks::Delivery`, a mesma
+    do trabalhador de pesquisa), na próxima pausa entre ferramentas.
+  - **O ciclo:** a tabela `session` (frente, repositório, conversa, assunto, estado, última
+    atividade, custo, idas e voltas) guarda cada uma. Parada `idle_min` (Configurações, padrão
+    15 min), o dono pede um resumo, grava-o como rodada da frente (a memória o acha depois) e para;
+    a conversa fica para o `--resume`. A mensagem do assunto, ou o «retomar» do painel, sobe o dono
+    de novo. O dono para também quando o núcleo do turno some (o app fechou), sem resumo, e a análise
+    fica para retomar. «encerrar» tira do painel e da linha do cérebro.
+  - **Os tetos:** por análise e por dia (o log do mês), com aviso a 80%, e `max_alive` abertas ao
+    mesmo tempo; para abrir mais uma, a parada há mais tempo para, e se todas trabalham a chamada é
+    recusada.
+  - **Segurança:** só num turno aberto pelo operador e com as palavras dele (`actions::asked`); a
+    resposta da análise contamina o turno, porque ela lê conectores e a web.
 - Modelo padrão Sonnet com esforço baixo; Opus escolhível por frente. Na fase 0, o Sonnet acertou 16
   de 20 perguntas reais e o Opus 12, pelo dobro do custo.
 - Medidor de cache: um salto em `cache_creation` acende o alerta «cache quebrou» (flags, MCP ou
