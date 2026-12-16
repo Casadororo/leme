@@ -416,3 +416,29 @@ organização.
 - O custo das cinco foi US$ 0,19 antes e US$ 0,22 depois. A primeira pergunta, que abre a sessão e lê
   o Slack, custou US$ 0,13 contra US$ 0,07; as outras quatro custaram menos.
 
+
+## 9. A agenda: quanto custa uma vez, e o lembrete na hora (fase 5)
+
+Em 16/12, o núcleo de verdade (`leme serve --sem-vigia`), com uma cópia do `leme.db` sem a tabela
+`brain`, numa pasta de dados à parte. Quatro pedidos na conversa, o núcleo fechado por 5 min e aberto
+de novo, e depois duas ordens vencidas gravadas à mão antes de abrir.
+
+| o que | tempo | custo |
+|:-|-:|-:|
+| o cérebro agenda o lembrete (primeiro turno da frente, a frio) | 22,0 s | US$ 0,109 |
+| o cérebro agenda uma ordem (frente quente) | 3,8–4,0 s | US$ 0,012–0,014 |
+| «o que está agendado?» | 2,2 s | US$ 0,008 |
+| uma vez da pesquisa de uma ordem, sem novidade | ~11 s | ~US$ 0,004 |
+| uma vez da pesquisa de uma ordem, com novidade (vira tarefa pronta) | ~10 s | US$ 0,0034 |
+| o lembrete marcado para as 16:34 | chegou às 16:34:00,9 | sem modelo |
+
+- A pesquisa de uma ordem roda no modelo e no esforço da tarefa «entender» (seção 6). Com os tetos
+  padrão (US$ 0,30 por vez e US$ 3,00 por dia), uma ordem de 5 em 5 minutos o dia inteiro gastaria
+  ~US$ 1,15, abaixo do teto do dia.
+- Sem novidade, nada foi à conversa nem ao painel: só a linha da ordem mudou («16:33 · sem
+  novidade»). Uma ordem achou o PR já mergeado na primeira vez; a outra vigiava um PR que foi
+  mergeado durante a prova, e achou quando o núcleo abriu de novo (a vez vencida 37 s antes de abrir
+  roda, dentro da folga de 60 s).
+- Com o núcleo fechado, um lembrete vencido 10 min antes e uma ordem de 5 em 5 minutos vencida 12 min
+  antes viraram uma linha só ao abrir («com o leme fechado: o lembrete «revisar o PR do frete» era
+  hoje às 16:41 · «CI da main» não rodou 3 vezes»); nenhuma rodou, e a ordem seguiu na próxima vez.

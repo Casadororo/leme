@@ -157,6 +157,9 @@ button.thumb { cursor: zoom-in; }
 .event { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--dim); min-width: 0; }
 .event > .ic { color: var(--ok); }
 .event b { color: var(--fg); font-weight: 550; flex: none; }
+/* O lembrete que chegou na hora: o âmbar do «precisa de você», numa linha só dele. */
+.event.lembrete { color: var(--warn); font-weight: 550; }
+.event.lembrete > .ic { color: var(--warn); }
 .ev-line { min-width: 0; }
 .note { font-size: 13px; color: var(--dim); white-space: pre-wrap; }
 .note.rule { display: flex; align-items: center; gap: 12px; color: var(--faint); font-size: 12px; margin: 14px 0 4px; white-space: normal; }
