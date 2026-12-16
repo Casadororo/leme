@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 
 pub struct Hit {
     pub n: i64,
+    /// O id da rodada, que não muda num `rebuild` (o `n` muda): é por ele que a tela marca o trecho.
+    pub id: String,
     pub at: i64,
     pub origin: String,
     pub project: String,
@@ -106,14 +108,18 @@ pub fn recall(
     };
     let ents = serde_json::to_string(&cfg.extractor.extract(text))?;
     // ponytail: a recência só reordena as `POOL` melhores pelo BM25 (o caminho rápido do FTS5).
-    // Com piso p > 0 é exato enquanto a 200ª tiver BM25 < p × o da 5ª; com p = 0, aproximado.
+    // Com piso p > 0 é exato enquanto a 200ª tiver BM25 < p × o da 5ª; com p = 0, aproximado. O
+    // trecho que o operador marcou «não vale mais» sai depois, das 200: só com quase todas marcadas
+    // a lista viria curta.
     const POOL: usize = 200;
     let mut st = c.prepare_cached(
         "SELECT t.n, t.b, r.at, r.origin, r.project, r.src,
-                t.n IN (SELECT round FROM round_entity WHERE entity IN (SELECT value FROM json_each(?3)))
+                t.n IN (SELECT round FROM round_entity WHERE entity IN (SELECT value FROM json_each(?3))),
+                r.id
          FROM (SELECT rowid AS n, bm25(round_fts) AS b FROM round_fts
                WHERE round_fts MATCH ?1 ORDER BY b LIMIT ?2) t
-         JOIN round r ON r.n = t.n",
+         JOIN round r ON r.n = t.n
+         WHERE NOT EXISTS (SELECT 1 FROM invalid i WHERE i.kind = 'trecho' AND i.id = r.id)",
     )?;
     let now = time::now_ms();
     let mut hits = st
@@ -122,6 +128,7 @@ pub fn recall(
             let cool = (-((now - at).max(0) as f64) / tau).exp();
             Ok(Hit {
                 n: r.get(0)?,
+                id: r.get(7)?,
                 at,
                 origin: r.get(3)?,
                 project: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
@@ -181,29 +188,13 @@ pub struct EntityInfo {
 /// Devolve a entidade (ou as candidatas, se ambígua), com os fatos válidos, e as rodadas mais
 /// recentes que a citam.
 pub fn entity(c: &Connection, cfg: &Config, key: &str, limit: usize, seals: bool) -> Res<Found> {
-    let (kind, val) = key
-        .split_once(':')
-        .ok_or("use tipo:valor, por exemplo tabela:pedidos")?;
-    let mut ids: Vec<String> = c
-        .prepare_cached("SELECT id FROM entity WHERE id = ?1")?
-        .query_map([key], |r| r.get(0))?
-        .collect::<Result<_, _>>()?;
-    if ids.is_empty() {
-        ids = c
-            .prepare_cached(
-                "SELECT id FROM entity WHERE kind = ?1
-                   AND substr(id, -length(?2) - 1) IN ('/' || ?2, '#' || ?2, ':' || ?2)
-                 ORDER BY uses DESC LIMIT 10",
-            )?
-            .query_map(params![kind, val], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-    }
-    if ids.len() != 1 {
-        return Ok(Err(ids));
-    }
+    let id = match resolve(c, key)? {
+        Ok(id) => id,
+        Err(ids) => return Ok(Err(ids)),
+    };
     let mut info = c.query_row(
         "SELECT id, first_seen, last_seen, uses, stability FROM entity WHERE id = ?1",
-        [&ids[0]],
+        [&id],
         |r| {
             Ok(EntityInfo {
                 id: r.get(0)?,
@@ -249,14 +240,17 @@ pub fn entity(c: &Connection, cfg: &Config, key: &str, limit: usize, seals: bool
         .unwrap_or("")
         .to_string();
     let mut st = c.prepare_cached(
-        "SELECT r.n, r.at, r.origin, r.project, r.src, r.text FROM round_entity re JOIN round r ON r.n = re.round
-         WHERE re.entity = ?1 ORDER BY r.at DESC LIMIT ?2",
+        "SELECT r.n, r.at, r.origin, r.project, r.src, r.text, r.id FROM round_entity re JOIN round r ON r.n = re.round
+         WHERE re.entity = ?1
+           AND NOT EXISTS (SELECT 1 FROM invalid i WHERE i.kind = 'trecho' AND i.id = r.id)
+         ORDER BY r.at DESC LIMIT ?2",
     )?;
     let mut hits = st
         .query_map(params![info.id, limit as i64], |r| {
             let text: String = r.get(5)?;
             Ok(Hit {
                 n: r.get(0)?,
+                id: r.get(6)?,
                 at: r.get(1)?,
                 origin: r.get(2)?,
                 project: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
@@ -275,6 +269,32 @@ pub fn entity(c: &Connection, cfg: &Config, key: &str, limit: usize, seals: bool
         h.seals = check::seals(&[info.id.as_str()], &h.project, h.at, cfg.tz_hours);
     }
     Ok(Ok((info, hits)))
+}
+
+/// A entidade de uma chave: a exata `tipo:valor`, ou a única do tipo que termina em `valor`; senão,
+/// as candidatas (nenhuma, se não há).
+pub fn resolve(c: &Connection, key: &str) -> Res<Result<String, Vec<String>>> {
+    let (kind, val) = key
+        .split_once(':')
+        .ok_or("use tipo:valor, por exemplo tabela:pedidos")?;
+    let mut ids: Vec<String> = c
+        .prepare_cached("SELECT id FROM entity WHERE id = ?1")?
+        .query_map([key], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    if ids.is_empty() {
+        ids = c
+            .prepare_cached(
+                "SELECT id FROM entity WHERE kind = ?1
+                   AND substr(id, -length(?2) - 1) IN ('/' || ?2, '#' || ?2, ':' || ?2)
+                 ORDER BY uses DESC LIMIT 10",
+            )?
+            .query_map(params![kind, val], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+    }
+    Ok(match ids.len() {
+        1 => Ok(ids.remove(0)),
+        _ => Err(ids),
+    })
 }
 
 /// Um trecho de `text` em volta da primeira menção de `needle`, com no máximo `width` caracteres.
@@ -354,7 +374,13 @@ pub fn entity_text(cfg: &Config, found: &Found) -> String {
             if !e.facts.is_empty() {
                 facts.push_str("fatos:\n");
                 for (f, seal) in &e.facts {
-                    facts.push_str(&format!("  {} · {} · {}\n", f.kind, f.origin, f.text));
+                    facts.push_str(&format!(
+                        "  {} · {} · {} · {}\n",
+                        time::date(f.valid_from, cfg.tz_hours),
+                        f.kind,
+                        f.origin,
+                        f.text
+                    ));
                     if let Some(s) = seal {
                         facts.push_str(&format!("    conferido: {s}\n"));
                     }

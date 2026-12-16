@@ -76,21 +76,7 @@ pub fn l3(c: &Connection, cfg: &Config, msg: &str, since: Option<i64>, now: i64)
             out += &format!("\nevento {}: {kind} {rf}", time::minute(at, tz));
         }
     }
-    let ents = cfg.extractor.extract(msg);
-    if ents.is_empty() {
-        return Ok(out);
-    }
-    let mut facts: Vec<db::Fact> = Vec::new();
-    for e in &ents {
-        for f in db::facts(c, e, FACTS)? {
-            if !facts.iter().any(|x| x.id == f.id) {
-                facts.push(f);
-            }
-        }
-    }
-    facts.sort_by_key(|f| std::cmp::Reverse((f.valid_from, f.id)));
-    facts.truncate(FACTS);
-    for f in facts {
+    for f in facts(c, cfg, msg)? {
         // O selo é o do PR citado, como em `leme entity`.
         let src = f.source_ref.as_deref().unwrap_or_default();
         let pr = cfg
@@ -108,6 +94,21 @@ pub fn l3(c: &Connection, cfg: &Config, msg: &str, since: Option<i64>, now: i64)
         );
     }
     Ok(out)
+}
+
+/// Os fatos que vão no L3: até 3 fatos válidos das entidades exatas da mensagem, os mais recentes.
+pub fn facts(c: &Connection, cfg: &Config, msg: &str) -> Res<Vec<db::Fact>> {
+    let mut facts: Vec<db::Fact> = Vec::new();
+    for e in &cfg.extractor.extract(msg) {
+        for f in db::facts(c, e, FACTS)? {
+            if !facts.iter().any(|x| x.id == f.id) {
+                facts.push(f);
+            }
+        }
+    }
+    facts.sort_by_key(|f| std::cmp::Reverse((f.valid_from, f.id)));
+    facts.truncate(FACTS);
+    Ok(facts)
 }
 
 /// O L1 da conversa de uma tarefa (`/abrir`): a pergunta (ou o briefing) e o resultado inteiro, que

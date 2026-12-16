@@ -222,6 +222,7 @@ impl App {
             | Out::TaskGone { .. }
             | Out::Queue { .. }
             | Out::Settings { .. }
+            | Out::Memory { .. }
             | Out::Image { .. } => return,
             Out::Clear => {
                 self.lines.clear();
@@ -1067,6 +1068,7 @@ mod tests {
                 secs: 11.2,
                 cost: 0.042,
                 deep: vec![],
+                memory: vec![],
                 interrupted: false,
                 contaminated: true,
                 error: None,
@@ -1355,6 +1357,7 @@ mod tests {
                 secs: 55.1,
                 cost: 0.444,
                 deep: vec![],
+                memory: vec![],
                 interrupted: false,
                 contaminated: false,
                 error: None,
@@ -1507,6 +1510,7 @@ mod tests {
                 secs: 2.4,
                 cost: 0.031,
                 deep: vec![],
+                memory: vec![],
                 interrupted: false,
                 contaminated: false,
                 error: None,

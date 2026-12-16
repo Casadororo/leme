@@ -42,7 +42,10 @@ const GH: &str = r#"#!/bin/sh
 case "$1 $2" in
   "pr view")
     state=OPEN; [ -f "merged-$3" ] && state=MERGED
-    printf '{"state":"%s","headRefOid":"5e1f0c2a9b","title":"Dedup na importação em lote","isDraft":false,"statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}],"reviewDecision":"APPROVED","latestReviews":[{"state":"APPROVED"}],"mergeable":"MERGEABLE","additions":46,"deletions":7,"changedFiles":3}\n' "$state";;
+    # Os PRs que a memória do demo cita, mergeados (o selo da conferência).
+    merged=null
+    case "$3" in 12) state=MERGED; merged='"2026-11-18T14:00:00Z"';; 215) state=MERGED; merged='"2026-12-10T16:30:00Z"';; esac
+    printf '{"state":"%s","mergedAt":'"$merged"',"headRefOid":"5e1f0c2a9b","title":"Dedup na importação em lote","isDraft":false,"statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}],"reviewDecision":"APPROVED","latestReviews":[{"state":"APPROVED"}],"mergeable":"MERGEABLE","additions":46,"deletions":7,"changedFiles":3}\n' "$state";;
   "pr merge") touch "merged-$3";;
   "pr list")
     grep -qs conferir_chave "$(dirname "$0")/loja/src/importacao.rs" || { echo '[]'; exit 0; }
@@ -305,6 +308,13 @@ while read -r line; do
       mcp propor_merge '{"pr":"acme/loja#32","ordem":"mergeia o acme/loja#32","motivo":"o operador mandou mergear; o CI está verde"}'
       say "Propus o merge do acme/loja#32 no head de agora; digite acme/loja#32 no cartão para aprovar."
       end 12;;
+    *lembra*)
+      # «O que você lembra sobre…»: a memória de verdade (o turno guarda o que ela trouxe) e os fatos
+      # com o selo, um por linha.
+      step entity
+      mcp entity '{"entidade":"pr:215"}'
+      say "Do acme/fretes#215 eu lembro:\n\n- **10/12** · mergeado ✓ · «Tabela de CEP de dezembro» (acme/fretes#215)\n- **15/12** · o CI ficou vermelho depois do merge da main, no teste de prazo (sem selo: veio do CI)"
+      end 14;;
     *card*)
       step recall
       step ler_cards
@@ -344,7 +354,9 @@ while read -r line; do
       end 20;;
     *)
       step entity
+      mcp entity '{"entidade":"tabela:tabela_pedidos"}'
       step recall
+      mcp recall '{"texto":"pedidos duplicados importação em lote"}'
       step recall
       say "Voltou, mas **não pelo mesmo motivo**: a dedup da acme/loja#12 trata o reenvio do webhook, e o caso de hoje é a *importação em lote*.\n\n### Onde está\n\n| PR | o quê | estado |\n|:-|:-|:-|\n| acme/loja#12 | dedup do webhook | mergeado ✓ |\n| acme/loja#31 | dedup da importação | aberto |\n\n### O que falta\n\n- [x] o webhook confere a chave desde 18/11\n- [ ] a importação grava antes de conferir (\`src/importacao.rs:40-58\`)\n\n\`\`\`rust\nif existe(&chave)? { return Ok(()); }\n\`\`\`\n\n> A correção é conferir a chave na mesma transação do lote.\n\nMais no [desenho da importação](https://example.com/loja/importacao)."
       end 31;;
@@ -458,9 +470,156 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
+/// Os fatos do demo: o id, o tipo, o texto, há quantos dias, a origem, a fonte e as chaves.
+type Seed = (
+    i64,
+    &'static str,
+    &'static str,
+    i64,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+);
+
+const FACTS: &[Seed] = &[
+    (
+        1,
+        "correção",
+        "PR acme/loja#12 «Dedup do webhook» mergeada em 18/11 (5e1f0c2)",
+        28,
+        "gh",
+        "https://github.com/acme/loja/pull/12",
+        &["pr:acme/loja#12", "tabela:tabela_pedidos"],
+    ),
+    (
+        2,
+        "decisão",
+        "A confirmação do pedido sai pela fila de e-mails no lote antigo, de 500 por vez.",
+        62,
+        "operador",
+        "history.jsonl:4120",
+        &["tabela:tabela_pedidos"],
+    ),
+    (
+        3,
+        "causa",
+        "A importação em lote grava o pedido antes de conferir a chave.",
+        6,
+        "sessão",
+        "projects/loja/a1.jsonl:40-58",
+        &["tabela:tabela_pedidos"],
+    ),
+    (
+        4,
+        "correção",
+        "PR acme/fretes#215 «Tabela de CEP de dezembro» mergeada em 10/12 (9a1c3e7)",
+        6,
+        "gh",
+        "https://github.com/acme/fretes/pull/215",
+        &["pr:acme/fretes#215", "tabela:tabela_fretes"],
+    ),
+    (
+        5,
+        "estado",
+        "O CI do acme/fretes#215 ficou vermelho depois do merge da main, no teste de prazo.",
+        1,
+        "gh",
+        "https://github.com/acme/fretes/actions/runs/7281",
+        &["pr:acme/fretes#215"],
+    ),
+    (
+        6,
+        "estado",
+        "A cotação de frete lê a tabela_fretes de novembro.",
+        40,
+        "sessão",
+        "projects/fretes/b2.jsonl:12",
+        &["tabela:tabela_fretes"],
+    ),
+];
+
+/// Os trechos do demo: o id, há quantos dias, a origem, a pasta e o texto.
+const ROUNDS: &[(&str, i64, &str, &str, &str)] = &[
+    (
+        "demo-1",
+        6,
+        "sessão",
+        "/src/loja",
+        "O lote de hoje gravou pedidos duplicados na tabela_pedidos: a importação em lote grava antes de conferir a chave.",
+    ),
+    (
+        "demo-2",
+        28,
+        "operador",
+        "/src/loja",
+        "a dedup da https://github.com/acme/loja/pull/12 entrou? o webhook ainda duplica pedido?",
+    ),
+    (
+        "demo-3",
+        62,
+        "sessão",
+        "/src/loja",
+        "A confirmação do pedido vai pela fila de e-mails, no lote antigo de 500 por vez; o lote novo fica para depois.",
+    ),
+    (
+        "demo-4",
+        6,
+        "sessão",
+        "/src/fretes",
+        "A tabela de CEP de dezembro entrou pela https://github.com/acme/fretes/pull/215; o teste de prazo quebrou depois do merge da main.",
+    ),
+];
+
+/// A memória do demo: fatos (um que já não vale, no histórico), trechos e as chaves deles, para a
+/// tela de memória e o «lembrou N». Os ids são fixos: o demo reaberto não repete nada.
+fn memory(cfg: &Config) -> Res<()> {
+    let c = db::open(&cfg.db_path())?;
+    let now = time::now_ms();
+    let ago = |d: i64| now - d * time::DAY_MS;
+    let tx = db::write(&c)?;
+    for (id, kind, text, days, origin, src, keys) in FACTS {
+        let f = db::Fact {
+            id: *id,
+            kind: (*kind).into(),
+            text: (*text).into(),
+            valid_from: ago(*days),
+            recorded_at: ago(*days),
+            origin: (*origin).into(),
+            source_ref: Some((*src).into()),
+            source_hash: None,
+        };
+        let keys: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
+        db::insert_fact(&tx, &f, &keys, &cfg.extractor)?;
+    }
+    for (id, days, origin, project, text) in ROUNDS {
+        let r = db::Round {
+            id: (*id).into(),
+            at: ago(*days),
+            ws: String::new(),
+            origin,
+            session: "demo".into(),
+            project: (*project).into(),
+            src: format!("projects/demo/{id}.jsonl:1"),
+            text: (*text).into(),
+        };
+        db::insert(&tx, &r, &cfg.extractor.extract(text), &cfg.extractor)?;
+    }
+    let marked = tx
+        .prepare("SELECT 1 FROM invalid WHERE kind = 'fato' AND id = '6'")?
+        .exists([])?;
+    if !marked {
+        db::invalidate(&tx, "fato", "6", ago(3), false)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// Um merge que chega logo depois de abrir, para a linha de evento aparecer; uma vez por pasta, como
 /// um merge de verdade, para o demo reaberto não ver o mesmo merge de novo.
 pub fn events_later(cfg: &Config) {
+    if let Err(e) = memory(cfg) {
+        eprintln!("leme serve: a memória do demo falhou: {e}");
+    }
     if std::env::var("LEME_DEMO_DIA").as_deref() == Ok("cheio")
         && let Some(demo) = std::env::var_os("LEME_CLAUDE")
             .map(std::path::PathBuf::from)
@@ -1012,6 +1171,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
         secs: 2.1,
         cost: 0.031,
         deep: vec![],
+        memory: vec![],
         interrupted: false,
         contaminated: false,
         error: None,

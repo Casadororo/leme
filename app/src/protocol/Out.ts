@@ -2,6 +2,8 @@
 import type { Deep } from "./Deep";
 import type { Level } from "./Level";
 import type { Linked } from "./Linked";
+import type { Memo } from "./Memo";
+import type { Memory } from "./Memory";
 import type { Opened } from "./Opened";
 import type { Queued } from "./Queued";
 import type { Settings } from "./Settings";
@@ -20,7 +22,12 @@ tools: Array<string>, line: string,
 /**
  * Os passos contados, sem o tempo e o custo: «lembrou 2 · conferiu 1 PR · leu 1 arquivo».
  */
-work: string, secs: number, cost: number, deep: Array<Deep>, interrupted: boolean, contaminated: boolean, error: string | null, } | { "t": "proposal", id: number, kind: string, title: string, tier: string, to: string, text: string, rationale: string, contaminated: boolean, needs_enter: boolean, lines: Array<string>, 
+work: string, secs: number, cost: number, deep: Array<Deep>, 
+/**
+ * As lembranças que pesaram na resposta (o que a memória trouxe ao cérebro e os fatos do fim
+ * da mensagem): o «lembrou N» as abre na tela de memória.
+ */
+memory: Array<Memo>, interrupted: boolean, contaminated: boolean, error: string | null, } | { "t": "proposal", id: number, kind: string, title: string, tier: string, to: string, text: string, rationale: string, contaminated: boolean, needs_enter: boolean, lines: Array<string>, 
 /**
  * T3: o nome que o operador digita para aprovar.
  */
@@ -53,4 +60,4 @@ links: Array<Linked>,
 /**
  * A conversa de uma tarefa (`/abrir`): o resultado é o cartão dela, e `/frente` volta.
  */
-task: Opened | null, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "settings", settings: Settings, } | { "t": "image", id: string, data: string, } | { "t": "clear" } | { "t": "quit" };
+task: Opened | null, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "settings", settings: Settings, } | { "t": "image", id: string, data: string, } | { "t": "clear" } | { "t": "quit" } | { "t": "memory", memory: Memory, };

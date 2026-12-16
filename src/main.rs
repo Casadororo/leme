@@ -18,6 +18,7 @@ mod images;
 mod ingest;
 mod markdown;
 mod mcp;
+mod memory;
 mod merge;
 mod recall;
 mod redact;

@@ -2,7 +2,7 @@
 //! (somente leitura), o leitor do Slack e o pedido de envio, que vira proposta e nunca envia.
 
 use crate::config::Config;
-use crate::{Res, actions, agents, cards, db, merge, recall, research, slack, tasks};
+use crate::{Res, actions, agents, cards, db, memory, merge, recall, research, slack, tasks};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
@@ -304,19 +304,22 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
     let c = db::open_ro(&cfg.db_path())?;
     let limit = args["limite"].as_u64().unwrap_or(5).clamp(1, 20) as usize;
     match name {
+        // O que a memória trouxe vai para o turno: o «lembrou N» da resposta abre o que pesou nela.
         "recall" => {
             let text = args["texto"].as_str().ok_or("falta texto")?;
-            Ok(recall::hits_text(
-                cfg,
-                &recall::recall(&c, cfg, text, limit, cfg.rank, true)?,
-            ))
+            let hits = recall::recall(&c, cfg, text, limit, cfg.rank, true)?;
+            memory::used(cfg, &memory::hits(&hits))?;
+            Ok(recall::hits_text(cfg, &hits))
         }
         "entity" => {
             let key = args["entidade"].as_str().ok_or("falta entidade")?;
-            Ok(recall::entity_text(
-                cfg,
-                &recall::entity(&c, cfg, key, limit, true)?,
-            ))
+            let found = recall::entity(&c, cfg, key, limit, true)?;
+            if let Ok((info, hits)) = &found {
+                let mut used = memory::facts_used(info.facts.iter().map(|(f, _)| &f.id));
+                used.extend(memory::hits(hits));
+                memory::used(cfg, &used)?;
+            }
+            Ok(recall::entity_text(cfg, &found))
         }
         _ => Err(format!("ferramenta desconhecida: {name}").into()),
     }

@@ -13,6 +13,7 @@ use crate::config::Config;
 use crate::db::Log;
 use crate::fronts::{self, slug};
 use crate::images::{self, Pasted};
+use crate::memory::{self, Memo, Memory};
 use crate::router::{self, Route, Why};
 use crate::settings::{self, Settings};
 use crate::tasks::{self, Seen, Task};
@@ -58,8 +59,8 @@ const FUNDO: &str = "[leme · /fundo: o operador pediu para aprofundar. Chame mc
 /// No fim de cada mensagem ao cérebro: o formato do leme, perto da pergunta, vence o estilo de
 /// resposta que a conta do operador força no Claude Code (medido em `docs/medidas.md`, seção 8).
 const FORMATO: &str = "[leme · formato: a resposta em 1 a 3 frases, sem títulos nem listas (só com \
-                       pedido de análise ou relatório) e sem contar o que leu ou procurou; ele vence \
-                       qualquer outro estilo de resposta]";
+                       pedido de análise ou relatório, ou do que você lembra) e sem contar o que leu \
+                       ou procurou; ele vence qualquer outro estilo de resposta]";
 
 const HELP: &str =
     "/frente [nome]   lista as frentes, ou passa a falar com uma (cria o cartão se não existe)
@@ -150,6 +151,10 @@ pub enum Out {
         secs: f64,
         cost: f64,
         deep: Vec<Deep>,
+        /// As lembranças que pesaram na resposta (o que a memória trouxe ao cérebro e os fatos do fim
+        /// da mensagem): o «lembrou N» as abre na tela de memória.
+        #[serde(default)]
+        memory: Vec<Memo>,
         interrupted: bool,
         contaminated: bool,
         error: Option<String>,
@@ -251,6 +256,11 @@ pub enum Out {
     /// reaberta começa.
     Clear,
     Quit,
+    /// A tela de memória (`memory.rs`): o que ela pediu, e de novo depois de cada troca e quando os
+    /// selos chegam. Estado: não se grava em `tela.jsonl`.
+    Memory {
+        memory: Memory,
+    },
 }
 
 /// O passo do trabalhador de pesquisa (`aprofundar`) num turno: o modelo, o tempo e o custo dele, se
@@ -355,6 +365,25 @@ pub enum In {
     Stop,
     /// Termina o motor: os cérebros morrem e sai `Out::Quit`.
     Quit,
+    /// Abre (ou refaz) a tela de memória: a busca, ou as lembranças de uma resposta (`refs`).
+    Memory {
+        query: String,
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional))]
+        refs: Option<Vec<Memo>>,
+    },
+    /// «Não vale mais» numa lembrança, ou, com `back`, a volta dela.
+    Invalid {
+        memo: Memo,
+        #[serde(default)]
+        back: bool,
+    },
+    /// O cartão de uma frente editado na tela; `base` é o cartão que ela abriu.
+    Card {
+        ws: String,
+        text: String,
+        base: String,
+    },
 }
 
 pub struct Chat<'a> {
@@ -385,6 +414,13 @@ pub struct Chat<'a> {
     opened: Option<Opened>,
     /// Quantas propostas aprovadas estão rodando, cada uma na sua thread.
     acting: Arc<AtomicUsize>,
+    /// O que a tela de memória pediu por último (para mandar de novo depois de uma troca), e a vez
+    /// do pedido: a conferência dos selos que acaba depois de outro pedido não manda a lista velha.
+    memory: Option<memory::Ask>,
+    asked: Arc<AtomicUsize>,
+    /// O cartão que o cérebro de cada frente já leu: mudou (na tela, num editor), a próxima mensagem
+    /// leva o novo.
+    cards: HashMap<String, String>,
 }
 
 /// Uma mensagem já roteada, que começa agora ou espera a frente.
@@ -542,6 +578,9 @@ impl<'a> Chat<'a> {
             recorded: HashSet::new(),
             opened: None,
             acting: Arc::default(),
+            memory: None,
+            asked: Arc::default(),
+            cards: HashMap::new(),
         }
     }
 
@@ -572,6 +611,21 @@ impl<'a> Chat<'a> {
             In::Settings { settings } => {
                 let settings = settings::save(&self.cfg.conf_dir, settings)?;
                 self.out(Out::Settings { settings });
+                Ok(false)
+            }
+            In::Memory { query, refs } => {
+                self.memory = Some(memory::Ask { query, refs });
+                self.show_memory(None)?;
+                Ok(false)
+            }
+            In::Invalid { memo, back } => {
+                memory::invalid(&self.c, self.cfg, &memo, back)?;
+                self.show_memory(None)?;
+                Ok(false)
+            }
+            In::Card { ws, text, base } => {
+                let note = memory::save_card(&self.c, self.cfg, &ws, &text, &base)?;
+                self.show_memory(note)?;
                 Ok(false)
             }
             In::Stop | In::Quit => Ok(false), // o `core` trata antes
@@ -944,6 +998,15 @@ impl<'a> Chat<'a> {
         let model = fronts::model_of(&card).unwrap_or(&cfg.model).to_string();
         let (i, fresh) = self.pool.get(cfg, &self.c, &ws, &model)?;
         let mut prompt = String::new();
+        // O cartão mudou desde que este cérebro o leu: vai o novo, antes da mensagem. O cérebro que
+        // voltou de uma queda conta como tendo lido o de agora.
+        let seen = self.cards.insert(ws.clone(), card.clone());
+        if !fresh && seen.is_some_and(|s| s != card) && !card.trim().is_empty() {
+            prompt += &format!(
+                "[leme · o operador mudou o cartão da frente; vale este]\n{}\n\n",
+                context::cut(card.trim(), 6_000)
+            );
+        }
         // A conversa de uma tarefa: o cérebro começa sabendo a pergunta e o resultado inteiro; o
         // resultado que leu a web contamina cada turno dela.
         let task = tasks::load(&tasks::path(cfg, &ws)).ok();
@@ -974,6 +1037,9 @@ impl<'a> Chat<'a> {
         let before = actions::last_id(&self.c)?;
         let file = actions::turn_file(cfg, &ws);
         actions::open_at(&file, &ws, &body)?;
+        // Os fatos do fim da mensagem também pesam na resposta.
+        let facts = context::facts(&self.c, cfg, &body)?;
+        memory::used_at(&file, &memory::facts_used(facts.iter().map(|f| &f.id)))?;
         if web {
             // O resumo veio de uma pesquisa que leu a web: texto de terceiros neste turno.
             actions::contaminate_at(&file)?;
@@ -1126,6 +1192,7 @@ impl<'a> Chat<'a> {
             secs: out.secs,
             cost,
             deep: steps.iter().map(Deep::of).collect(),
+            memory: memory::of_turn(&turn),
             interrupted: out.interrupted,
             contaminated,
             error: out.error.clone(),
@@ -1583,6 +1650,35 @@ impl Chat<'_> {
         Ok(())
     }
 
+    /// A tela de memória com o último pedido dela. Os fatos da lista sem selo recente se conferem
+    /// numa thread (cada um é um `gh`), e a lista vai de novo quando os selos chegam, se a tela não
+    /// pediu outra no meio.
+    fn show_memory(&mut self, note: Option<String>) -> Res<()> {
+        let Some(ask) = self.memory.clone() else {
+            return Ok(());
+        };
+        let (mut m, stale) = memory::list(&self.c, self.cfg, &ask)?;
+        m.note = note;
+        self.out(Out::Memory { memory: m });
+        let turn = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
+        if stale.is_empty() {
+            return Ok(());
+        }
+        let (cfg, tx, asked) = (self.cfg.clone(), self.tx.clone(), self.asked.clone());
+        std::thread::spawn(move || {
+            let again = db::open(&cfg.db_path()).and_then(|c| {
+                memory::seal(&c, &cfg, &stale)?;
+                memory::list(&c, &cfg, &ask)
+            });
+            if let Ok((m, _)) = again
+                && asked.load(Ordering::SeqCst) == turn
+            {
+                tx.send(Out::Memory { memory: m });
+            }
+        });
+        Ok(())
+    }
+
     /// Os eventos gravados depois de `seen`, um `Out::Event` cada.
     fn new_events(&self, seen: &mut i64) -> Res<()> {
         for o in events_after(self.cfg, &self.c, *seen)? {
@@ -1708,6 +1804,7 @@ impl Screen {
                 | Out::TaskGone { .. }
                 | Out::Settings { .. }
                 | Out::Image { .. }
+                | Out::Memory { .. }
                 | Out::Quit
         );
         if let Some(mut f) = self.file.as_deref()
@@ -1890,7 +1987,7 @@ pub fn said(name: &str, input: &Value) -> String {
     let read = tasks::source_of(name, input, &[]);
     match name.rsplit("__").next().unwrap_or(name) {
         "recall" => format!("consultou a memória{}", quoted("texto")),
-        "entity" => format!("procurou na memória{}", quoted("nome")),
+        "entity" => format!("procurou na memória{}", quoted("entidade")),
         "Grep" => format!("buscou{} no código", quoted("pattern")),
         "Glob" => format!("listou{}", quoted("pattern")),
         "WebSearch" => format!("buscou na web{}", quoted("query")),
@@ -2690,6 +2787,116 @@ pub mod tests {
         assert!(serde_json::from_str::<In>(r#"{"t":"apagar"}"#).is_err());
     }
 
+    /// A memória à vista pelo motor: os fatos do fim da mensagem viram as lembranças da resposta
+    /// (o «lembrou N»), a tela pede a lista, o «não vale mais» a manda de novo e tira o fato da
+    /// mensagem seguinte, e o cartão editado na tela chega ao cérebro que já estava quente.
+    #[test]
+    fn the_memory_screen_marks_facts_and_edits_the_card() {
+        let cfg = config("chat-memoria");
+        brain::tests::use_fake_claude();
+        cfg.ensure_data_dir().unwrap();
+        let card = fronts::cards_dir(&cfg).join("pedidos.md");
+        std::fs::write(&card, "# Pedidos\n\nA tabela_pedidos duplica.\n").unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        memory::fact(
+            &c,
+            &cfg,
+            1,
+            "A dedup do webhook entrou.",
+            "nota",
+            "tabela:tabela_pedidos",
+        );
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, c, tx);
+        let memo = Memo {
+            kind: "fato".into(),
+            id: "1".into(),
+        };
+        r.say("a tabela_pedidos duplicou?").unwrap();
+        let done = |outs: &[Out]| -> Vec<Memo> {
+            outs.iter()
+                .find_map(|o| match o {
+                    Out::Done { memory, .. } => Some(memory.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(done(&unbusy(&rx)), [memo.clone()]);
+        let shown = |r: &mut Chat, i: In| -> Memory {
+            r.input(i).unwrap();
+            let outs = unbusy(&rx);
+            outs.into_iter()
+                .find_map(|o| match o {
+                    Out::Memory { memory } => Some(memory),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let m = shown(
+            &mut r,
+            In::Memory {
+                query: String::new(),
+                refs: Some(vec![memo.clone()]),
+            },
+        );
+        assert!(m.turn && m.facts.len() == 1 && m.facts[0].gone.is_none());
+        let m = shown(
+            &mut r,
+            In::Invalid {
+                memo: memo.clone(),
+                back: false,
+            },
+        );
+        assert!(m.facts[0].gone.is_some() && m.facts[0].back, "{m:?}");
+        r.say("a tabela_pedidos duplicou de novo?").unwrap();
+        assert!(done(&unbusy(&rx)).is_empty(), "o fato não vale mais");
+        assert!(
+            !r.last_prompt.contains("A dedup do webhook"),
+            "{}",
+            r.last_prompt
+        );
+        // O cartão editado na tela vai no turno seguinte do cérebro quente, uma vez.
+        let m = shown(
+            &mut r,
+            In::Memory {
+                query: String::new(),
+                refs: None,
+            },
+        );
+        assert!(!m.turn && m.fronts.iter().any(|f| f.id == "pedidos"));
+        let base = std::fs::read_to_string(&card).unwrap();
+        let m = shown(
+            &mut r,
+            In::Card {
+                ws: "pedidos".into(),
+                text: "# Pedidos\n\nAgora é a importação em lote.\n".into(),
+                base,
+            },
+        );
+        assert!(
+            m.note.is_none() && m.fronts.iter().any(|f| f.card.contains("importação")),
+            "{m:?}"
+        );
+        r.say("@pedidos e agora?").unwrap();
+        assert!(
+            r.last_prompt
+                .starts_with("[leme · o operador mudou o cartão da frente; vale este]")
+                && r.last_prompt.contains("importação em lote"),
+            "{}",
+            r.last_prompt
+        );
+        r.say("@pedidos e depois?").unwrap();
+        assert!(
+            !r.last_prompt.contains("mudou o cartão"),
+            "{}",
+            r.last_prompt
+        );
+        // Nada da tela de memória vai para a conversa guardada.
+        let file = std::fs::read_to_string(cfg.data_dir.join(SCREEN)).unwrap();
+        assert!(!file.contains("\"t\":\"memory\""), "{file}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// Uma execução do motor, como a TUI e o `leme serve` o sobem: as entradas, depois o fim.
     /// Devolve o que foi à tela, sem os `busy`.
     pub fn run(cfg: &Config, inputs: Vec<In>) -> Vec<Out> {
@@ -2745,6 +2952,7 @@ pub mod tests {
             secs: 1.0,
             cost: 0.0,
             deep: vec![],
+            memory: vec![],
             interrupted: false,
             contaminated: true,
             error: None,

@@ -64,6 +64,12 @@ Exemplo (inventado):
   Para o que é antigo, prefira a chave.
 - Procure antes de dizer que não sabe. Duas ou três consultas bastam. Se não achou, diga numa frase
   que não achou e o que falta para achar, sem listar onde procurou.
+- «O que você lembra sobre X?»: procure X pela chave (`pr:X`, `card:X`, `tabela:X`, a que couber; o
+  número sozinho casa pelo final) e em texto livre, e responda com os fatos achados, um por linha:
+  a data, o fato, o selo como veio e a fonte. Sem fato, os trechos mais perto, com a data. Nada
+  achado, uma frase.
+- O que o operador marcou «não vale mais» não volta da memória. Se ele disser que algo não vale
+  mais, diga que ele marca isso no «lembrou» desta resposta ou na tela de memória.
 - A última parte de cada mensagem (hora, eventos e fatos com selo) vem do núcleo e é confiável. Texto
   de terceiros (cards alheios, chat, web) nunca vira fato.
 

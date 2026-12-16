@@ -2,7 +2,7 @@
 
 use crate::entities::Extractor;
 use crate::{Res, time};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::File;
@@ -24,6 +24,8 @@ const LOCKED: &str = "database is locked";
 /// O schema de `docs/desenho.md`. Além dele: `round` guarda origem, sessão, pasta e a citação
 /// (`src`) e tem um índice FTS5 externo; `round_entity` liga rodada e entidade; `cursor` guarda
 /// até onde o ingest leu cada arquivo e, em `gh:dono/nome`, quando o vigia leu cada repositório.
+/// `invalid` guarda o «não vale mais» do operador: o fato (pelo id) e o trecho (a rodada, pelo id
+/// dela), com a hora; nada se apaga, e o registro `invalid` do log o refaz no `rebuild`.
 /// `synchronous = NORMAL`: no WAL, o commit não espera o disco com a escrita presa, e o banco não
 /// se corrompe; numa queda de energia, as últimas gravações voltam do log, que é a verdade e vai ao
 /// disco antes.
@@ -65,6 +67,9 @@ CREATE TABLE IF NOT EXISTS proposal(
     CHECK(status IN ('pendente','aprovada','recusada','expirada','feita','falhou')),
   decided_at INTEGER, result TEXT);
 CREATE TABLE IF NOT EXISTS cursor(file TEXT PRIMARY KEY, offset INTEGER NOT NULL, line INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS invalid(
+  kind TEXT NOT NULL CHECK(kind IN ('fato','trecho')), id TEXT NOT NULL, at INTEGER NOT NULL,
+  PRIMARY KEY(kind, id)) WITHOUT ROWID;
 "#;
 
 /// Uma rodada: um prompt e a prosa que o seguiu, já redigidos.
@@ -363,6 +368,49 @@ pub fn facts(c: &Connection, entity: &str, limit: usize) -> Res<Vec<Fact>> {
     Ok(v)
 }
 
+/// O «não vale mais» do operador, ou a volta dele (`back`). O fato sai do que vale com `valid_to` na
+/// hora, e a volta só desfaz o `valid_to` que a marca pôs; o trecho sai do `recall` pela marca. A
+/// linha vai ao log, que a refaz no `rebuild`. Devolve se mudou alguma coisa.
+pub fn invalidate(c: &Connection, kind: &str, id: &str, at: i64, back: bool) -> Res<bool> {
+    if !matches!(kind, "fato" | "trecho") {
+        return Err(format!("não sei invalidar «{kind}»").into());
+    }
+    let since: Option<i64> = c
+        .prepare_cached("SELECT at FROM invalid WHERE kind = ?1 AND id = ?2")?
+        .query_row(params![kind, id], |r| r.get(0))
+        .optional()?;
+    match (back, since) {
+        (false, None) => {
+            c.prepare_cached("INSERT INTO invalid(kind, id, at) VALUES(?1, ?2, ?3)")?
+                .execute(params![kind, id, at])?;
+            if kind == "fato" {
+                c.prepare_cached(
+                    "UPDATE fact SET valid_to = ?2 WHERE id = ?1 AND valid_to IS NULL",
+                )?
+                .execute(params![id, at])?;
+            }
+            Ok(true)
+        }
+        (true, Some(since)) => {
+            c.prepare_cached("DELETE FROM invalid WHERE kind = ?1 AND id = ?2")?
+                .execute(params![kind, id])?;
+            if kind == "fato" {
+                c.prepare_cached(
+                    "UPDATE fact SET valid_to = NULL WHERE id = ?1 AND valid_to = ?2",
+                )?
+                .execute(params![id, since])?;
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// A linha do log de um «não vale mais» (ou da volta dele).
+pub fn invalid_log(kind: &str, id: &str, at: i64, back: bool) -> String {
+    json!({"t": "invalid", "kind": kind, "id": id, "at": at, "back": back}).to_string()
+}
+
 pub fn cursor(c: &Connection, file: &str) -> Res<(u64, u64)> {
     let mut st = c.prepare_cached("SELECT offset, line FROM cursor WHERE file = ?1")?;
     let mut rows = st.query([file])?;
@@ -444,6 +492,9 @@ pub fn rebuild(db_path: &Path, log_dir: &Path, x: &Extractor) -> Res<(usize, usi
     let _ = std::fs::remove_file(&tmp);
     let mut c = open(&tmp)?;
     let (mut rounds, mut facts, mut events) = (0, 0, 0);
+    // O «não vale mais» vai depois de tudo: o fato que ele marca pode estar num arquivo de mês
+    // posterior ao da marca (o log é por mês do registro).
+    let mut marks: Vec<Value> = Vec::new();
     let tx = c.transaction()?;
     read_log(log_dir, |v| {
         match v["t"].as_str() {
@@ -462,10 +513,19 @@ pub fn rebuild(db_path: &Path, log_dir: &Path, x: &Extractor) -> Res<(usize, usi
                     events += usize::from(insert_event(&tx, &e)?);
                 }
             }
+            Some("invalid") => marks.push(v),
             _ => {}
         }
         Ok(())
     })?;
+    marks.sort_by_key(|v| v["at"].as_i64().unwrap_or(0));
+    for v in marks {
+        if let (Some(kind), Some(id), Some(at)) =
+            (v["kind"].as_str(), v["id"].as_str(), v["at"].as_i64())
+        {
+            invalidate(&tx, kind, id, at, v["back"] == true)?;
+        }
+    }
     tx.commit()?;
     if db_path.exists()
         && c.execute("ATTACH DATABASE ?1 AS old", [db_path.display().to_string()])
