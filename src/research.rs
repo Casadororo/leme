@@ -728,4 +728,69 @@ mod tests {
         assert_eq!(s.task.state, "parado");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
+
+    /// O que o operador diz à pesquisa que roda: espera na fila (editável) até uma ferramenta rodar,
+    /// vai ao CLI nesse instante e fica lida quando ele a devolve; a pesquisa segue e termina com ela.
+    /// Se o turno acaba antes, a pesquisa não termina ali: o CLI abre outro turno para a mensagem, e o
+    /// resultado é a resposta nova, inteira.
+    #[test]
+    fn what_the_operator_says_reaches_the_research_at_the_next_pause() {
+        let (cfg, _) = setup("pesquisa-dizer");
+        cfg.ensure_data_dir().unwrap();
+        let start = |id: &str, question: &str| {
+            let mut s = tasks::tests::research(id, "pedidos");
+            s.pergunta = Some(question.into());
+            s.nucleo = Some(std::process::id());
+            let path = tasks::path(&cfg, id);
+            tasks::save(&path, &s).unwrap();
+            // Na fila antes de começar: só sai quando uma ferramenta roda.
+            tasks::tell(&cfg, id, "só o backend, a tela fica para outro PR").unwrap();
+            assert_eq!(
+                tasks::retell(&cfg, id, 1, Some("só o backend")).unwrap(),
+                "mensagem trocada: vai na próxima pausa"
+            );
+            run_task(&cfg, id).unwrap();
+            (tasks::load(&path).unwrap(), tasks::told(&path))
+        };
+        let (s, told) = start("pesquisa:d", "DIZER: por que duplica?");
+        assert_eq!(s.task.state, "pronto");
+        assert_eq!(
+            s.task.text.as_deref(),
+            Some("Só o backend, como pedido: a importação grava antes de conferir.")
+        );
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].text, "só o backend");
+        assert!(told[0].sent.is_some() && told[0].read.is_some() && told[0].error.is_none());
+        let run = cfg.data_dir.join("run");
+        let said = std::fs::read_to_string(run.join("dito.txt")).unwrap();
+        let msg: Value = serde_json::from_str(said.lines().next().unwrap()).unwrap();
+        assert_eq!(msg["type"], "user");
+        assert!(
+            msg["message"]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("O operador diz, no meio do trabalho: só o backend\n\n"),
+            "{msg}"
+        );
+        let args = std::fs::read_to_string(run.join("args-worker.txt")).unwrap();
+        assert!(args.contains("--replay-user-messages"), "{args}");
+        // Lida, ela não se edita nem se tira mais.
+        let err = tasks::retell(&cfg, "pesquisa:d", 1, None).unwrap_err();
+        assert!(err.to_string().contains("já recebeu"), "{err}");
+
+        // O turno acabou antes de uma ferramenta: a mensagem abre outro, e o resultado é o novo.
+        let (s, told) = start("pesquisa:e", "DEPOIS: por que duplica?");
+        assert_eq!(s.task.state, "pronto");
+        assert_eq!(
+            s.task.text.as_deref(),
+            Some("Resposta inteira, com a mensagem.")
+        );
+        assert_eq!(
+            s.task.cost,
+            Some(0.05),
+            "o custo do processo, com os dois turnos"
+        );
+        assert!(told[0].read.is_some());
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
 }

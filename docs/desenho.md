@@ -372,6 +372,21 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   mesmo id curto, nome, modelo e esforço (medido no Claude Code 2.1.348: o `--resume` de uma conversa
   ainda viva começaria uma cópia, por isso o `stop` antes). O vigia ignora as linhas da lista
   anteriores à resposta. Se o CLI recusa, a tarefa volta como estava e o operador lê o erro.
+- **Dizer a uma tarefa que roda (fase 5):** a mensagem do operador na conversa de uma pesquisa ou de
+  um trabalho que roda (`tasks::tell`), ou a ferramenta `dizer_ao_trabalho` do cérebro, só com as
+  palavras do operador no turno (`actions::asked`), entra numa fila ao lado da tarefa,
+  `tarefas/<id>.dizer.json`, com trava (`<id>.dizer.lock`) porque quem roda reescreve a tarefa
+  inteira. Até 20 mensagens de até 2000 caracteres, redigidas; editar ou tirar (`In::Told`) só vale
+  até ela sair. Na pausa, as que esperam saem juntas num texto só («O operador diz, no meio do
+  trabalho: …»), marcadas `sent`, e viram `read` quando chegam. A pesquisa, que roda em stream-json,
+  recebe a mensagem como `user` no stdin, com um uuid: o CLI a põe na fila e a entrega depois da
+  ferramenta que roda, e o eco (`--replay-user-messages`, `isReplay` com o mesmo uuid) é a prova de
+  leitura; se o turno acaba antes, o leme segura o fim e ela responde num turno novo. O trabalho
+  (`claude --bg`) não tem entrada documentada para outro processo (medido no Claude Code 2.1.349):
+  o vigia (`agents::deliver`, a cada 1 s) lê o fim do transcript, e sem `tool_use` sem
+  `tool_result` (fora dos subagentes) é a pausa; então roda o mesmo `claude stop` e `--bg --resume`
+  da resposta, com a mensagem. Parado numa pergunta, a mensagem conta como a resposta. Se o CLI
+  recusa, o erro fica na mensagem e editar a põe de volta.
 - **Parar:** `/parar <id>` (o botão «parar» do painel) e a ferramenta `parar_tarefa` do cérebro,
   só com as palavras do operador no turno. A pesquisa recebe `<id>.parar` e devolve o que tinha; o
   trabalho, `claude stop` e o estado `parado`. Card, mensagem e merge aprovados não se param no meio.
@@ -536,7 +551,9 @@ mostra o fim (a pesquisa vira o cartão do resultado, com as fontes em blocos; a
 onde parou), e o evento do fim não ganha outra linha. Cinco minutos depois, o bloco terminado vira
 uma linha que abre com um clique. A pergunta de um trabalho vem logo abaixo do bloco, em âmbar, com
 as opções que ele deu e uma caixa para responder com as próprias palavras; o clique manda
-`In::Answer` e o trabalho continua, sem abrir nada.
+`In::Answer` e o trabalho continua, sem abrir nada. Enquanto a tarefa roda, o «abrir» do bloco leva à
+conversa dela, onde a caixa vira «Dizer ao trabalho» e as mensagens que esperam a pausa ficam acima
+dela, com editar e tirar; o bloco e a conversa dizem «você disse «…» · lida» quando a última chegou.
 
 **A conversa não enche:** o que aparece é o que o leme junta, nunca o fluxo cru. Começos seguidos
 (um pedido que sobe vários trabalhos) viram um bloco só, com uma linha por trabalho (até 4) e o
@@ -689,7 +706,8 @@ a tela, não a memória), `/parar`.
   imagens/<id>                   as imagens das mensagens (0700, cada uma 0600); a conversa e a
                                  rodada guardam só o id
   tarefas/<id>.json              as tarefas em segundo plano (a pesquisa), com o resultado; 0600;
-                                 <id>.andamento.json e <id>.parar ao lado enquanto roda
+                                 <id>.andamento.json e <id>.parar ao lado enquanto roda;
+                                 <id>.dizer.json, o que o operador disse a ela (0600)
   agenda/<id>.json               as ordens agendadas e os lembretes; 0600; <id>@<vez>.vez, de quem
                                  roda a vez, e o .andamento.json e o .parar da pesquisa que roda
   run/                           pasta sem git de onde sobem os cérebros; turno-<pid>-<frente>.json, o

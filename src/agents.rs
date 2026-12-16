@@ -793,20 +793,34 @@ fn folder(cfg: &Config, s: &Saved) -> PathBuf {
 /// com o mesmo id e as mesmas opções, e a resposta como a próxima mensagem. A hora da resposta vai
 /// antes, no arquivo: o que o CLI listar de antes dela não vale.
 pub fn answer(cfg: &Config, path: &Path, text: &str) -> Res<()> {
+    resume(cfg, path, text, true)
+}
+
+/// Retoma o trabalho com o texto do operador: a resposta à pergunta (`answering`) ou a mensagem que
+/// esperou a pausa dele (`deliver`). Os dois param a conversa e a acordam com o texto, do mesmo jeito.
+fn resume(cfg: &Config, path: &Path, text: &str, answering: bool) -> Res<()> {
     let mut s = tasks::load(path)?;
-    if s.task.state != ASKS {
+    let (what, mine, ok) = match answering {
+        true => ("a resposta", "a sua resposta", s.task.state == ASKS),
+        false => (
+            "a mensagem",
+            "a sua mensagem",
+            [ASKS, "rodando"].contains(&s.task.state.as_str()),
+        ),
+    };
+    if !ok {
         return Err(format!("«{}» não está esperando resposta", s.task.title).into());
     }
     let (Some(cli_id), Some(conversa)) = (s.cli.clone(), s.conversa.clone()) else {
-        return Err(format!("não sei levar a resposta a «{}»", s.task.title).into());
+        return Err(format!("não sei levar {what} a «{}»", s.task.title).into());
     };
     let dir = folder(cfg, &s);
     let before = s.clone();
     s.respondido = Some(time::now_ms());
-    s.respostas += 1;
+    s.respostas += u32::from(answering);
     s.task.state = "rodando".into();
     s.task.summary = None;
-    s.task.progress = Some("seguindo com a sua resposta".into());
+    s.task.progress = Some(format!("seguindo com {mine}"));
     tasks::save(path, &s)?;
     let _ = cli(cfg, &dir).args(["stop", &cli_id]).output();
     settle(cfg, &dir, &cli_id);
@@ -832,7 +846,7 @@ pub fn answer(cfg: &Config, path: &Path, text: &str) -> Res<()> {
                 Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
                 Err(e) => e.to_string(),
             };
-            Err(format!("a resposta não chegou a «{}»: {said}", s.task.title).into())
+            Err(format!("{what} não chegou a «{}»: {said}", s.task.title).into())
         }
     }
 }
@@ -930,6 +944,84 @@ pub fn stop(cfg: &Config, path: &Path) -> Res<String> {
     Ok(format!("parei «{}»", s.task.title))
 }
 
+/// O trabalho está numa pausa: toda ferramenta que ele pediu no fim da conversa já voltou. Então ou
+/// ele pensa no próximo passo, ou acabou a vez dele; nada pela metade se perde ao pará-lo. Com uma
+/// ferramenta rodando (um teste, uma edição), não.
+fn paused(transcript: &Path) -> bool {
+    let Ok(len) = std::fs::metadata(transcript).map(|m| m.len()) else {
+        return false;
+    };
+    let Ok(mut f) = std::fs::File::open(transcript) else {
+        return false;
+    };
+    let mut buf = Vec::new();
+    if f.seek(SeekFrom::Start(len.saturating_sub(TAIL))).is_err()
+        || f.read_to_end(&mut buf).is_err()
+    {
+        return false;
+    }
+    let (mut asked, mut back) = (HashSet::new(), HashSet::new());
+    for v in buf
+        .split(|b| *b == b'\n')
+        .filter_map(|l| serde_json::from_slice::<Value>(l).ok())
+        .filter(|v| v["isSidechain"] != true)
+    {
+        for b in v["message"]["content"].as_array().into_iter().flatten() {
+            match (v["type"].as_str(), b["type"].as_str()) {
+                (Some("assistant"), Some("tool_use")) => asked.insert(b["id"].to_string()),
+                (Some("user"), Some("tool_result")) => back.insert(b["tool_use_id"].to_string()),
+                _ => false,
+            };
+        }
+    }
+    asked.is_subset(&back)
+}
+
+/// Leva a cada trabalho as mensagens que o operador deixou na fila dele (`tasks::tell`), na próxima
+/// pausa: parado numa pergunta, ou entre uma ferramenta e outra (`paused`). O caminho é o da resposta
+/// (`resume`), porque o CLI não tem como pôr uma mensagem numa sessão que roda; ela fica lida quando
+/// o trabalho acorda com ela. Até lá, o operador a edita ou a tira.
+pub fn deliver(cfg: &Config) {
+    let Ok(rd) = std::fs::read_dir(tasks::dir(cfg)) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(id) = name.strip_suffix(".dizer.json") else {
+            continue;
+        };
+        let path = tasks::path(cfg, id);
+        if !id.starts_with("trabalho:") || !tasks::told(&path).iter().any(|m| m.sent.is_none()) {
+            continue;
+        }
+        let Ok(s) = tasks::load(&path) else {
+            continue;
+        };
+        let asks = s.task.state == ASKS;
+        let pause = asks
+            || (s.task.state == "rodando"
+                && s.conversa.as_deref().is_some_and(|c| {
+                    transcript(&cfg.claude_dir, s.pasta.as_deref().unwrap_or_default(), c)
+                        .is_some_and(|t| paused(&t))
+                }));
+        if !pause {
+            continue;
+        }
+        let list = match tasks::take_told(&path, time::now_ms()) {
+            Ok(l) if !l.is_empty() => l,
+            _ => continue,
+        };
+        let ns: Vec<u32> = list.iter().map(|m| m.n).collect();
+        // Parado numa pergunta, a mensagem é a resposta: conta como uma, para a pergunta seguinte
+        // aparecer de novo.
+        let done = resume(cfg, &path, &tasks::told_prompt(&list), asks);
+        let error = done.err().map(|e| e.to_string());
+        if let Err(e) = tasks::mark_told(&path, &ns, time::now_ms(), error.as_deref()) {
+            eprintln!("leme: não marquei as mensagens de {id}: {e}");
+        }
+    }
+}
+
 /// Uma passada: relê a lista do CLI e acompanha os trabalhos que ainda não acabaram; sem nenhum,
 /// nem lê.
 pub fn refresh(cfg: &Config, last: &mut Last) -> Res<()> {
@@ -959,15 +1051,20 @@ pub fn refresh(cfg: &Config, last: &mut Last) -> Res<()> {
     Ok(())
 }
 
-/// Enquanto `quit` não liga, acompanha os trabalhos que o leme começou (`refresh`) a cada `EVERY`.
-/// Roda numa thread do núcleo, no app e na TUI.
+/// Enquanto `quit` não liga, acompanha os trabalhos que o leme começou (`refresh`) a cada `EVERY`, e
+/// procura a pausa dos que têm mensagem na fila (`deliver`) a cada segundo: a pausa entre uma
+/// ferramenta e outra dura poucos segundos. Roda numa thread do núcleo, no app e na TUI.
 pub fn watch(cfg: &Config, quit: &AtomicBool) {
     let mut last = Last::default();
-    let mut at: Option<Instant> = None;
+    let (mut at, mut told): (Option<Instant>, Option<Instant>) = (None, None);
     while !quit.load(Ordering::SeqCst) {
         if at.is_none_or(|t| t.elapsed() >= EVERY) {
             at = Some(Instant::now());
             let _ = refresh(cfg, &mut last);
+        }
+        if told.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            told = Some(Instant::now());
+            deliver(cfg);
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -1430,6 +1527,144 @@ mod tests {
             (back.task.state.as_str(), back.task.summary.as_deref()),
             ("parado", Some("parou a seu pedido"))
         );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O que o operador diz ao trabalho espera a pausa dele: com uma ferramenta rodando no fim da
+    /// conversa (duas em paralelo contam as duas), fica na fila e se edita; quando ela volta, o leme
+    /// para o trabalho e o retoma com a mensagem, na mesma conversa, uma vez só, e ela fica lida.
+    /// Parado numa pergunta já é pausa, e a mensagem conta como resposta. A que não chegou fica com o
+    /// motivo, e editá-la a põe de volta na fila.
+    #[test]
+    fn a_message_waits_for_the_jobs_pause() {
+        crate::brain::tests::use_fake_claude();
+        let mut cfg = config("trabalho-dizer");
+        let repo = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(&repo).unwrap();
+        cfg.repos = vec![("acme/loja".into(), repo.clone())];
+        cfg.claude_dir = cfg.data_dir.join("claude");
+        cfg.ensure_data_dir().unwrap();
+        let path = tasks::path(&cfg, "trabalho:z");
+        let job = Saved {
+            task: Task {
+                id: "trabalho:z".into(),
+                kind: "trabalho".into(),
+                title: "settings".into(),
+                state: "rodando".into(),
+                started_at: time::now_ms(),
+                ..Task::default()
+            },
+            cli: Some("1a2b3c4d".into()),
+            conversa: Some("s-z".into()),
+            pasta: Some(repo.display().to_string()),
+            repos: vec!["acme/loja".into()],
+            ..Saved::default()
+        };
+        tasks::save(&path, &job).unwrap();
+        let slug: String = repo
+            .display()
+            .to_string()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let folder = cfg.claude_dir.join("projects").join(slug);
+        std::fs::create_dir_all(&folder).unwrap();
+        let conv = folder.join("s-z.jsonl");
+        let add = |v: Value| {
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&conv)
+                .unwrap();
+            writeln!(f, "{v}").unwrap();
+        };
+        let use_ = |id: &str| json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": "cargo test"}}]}});
+        let back = |id: &str| json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": "ok"}]}});
+        add(
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Passo 2: mudando o backend."}]}}),
+        );
+        add(use_("t1"));
+        add(use_("t2"));
+        add(
+            json!({"type": "assistant", "isSidechain": true, "message": {"content": [{"type": "tool_use", "id": "s1"}]}}),
+        );
+        assert!(!paused(&conv), "duas ferramentas rodando");
+
+        let said = tasks::tell(&cfg, "trabalho:z", "só o backend").unwrap();
+        assert_eq!(said, "vai na próxima pausa de «settings»");
+        deliver(&cfg);
+        assert!(
+            !repo.join("args-bg.txt").exists(),
+            "não parou o trabalho no meio do teste"
+        );
+        tasks::retell(
+            &cfg,
+            "trabalho:z",
+            1,
+            Some("só o backend, a tela fica para outro PR"),
+        )
+        .unwrap();
+        add(back("t1"));
+        deliver(&cfg);
+        assert!(
+            !repo.join("args-bg.txt").exists(),
+            "uma das duas ainda roda"
+        );
+        add(back("t2"));
+        assert!(paused(&conv));
+        deliver(&cfg);
+        deliver(&cfg);
+        let bg = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+        assert_eq!(bg.matches("--bg --resume").count(), 1, "uma vez só: {bg}");
+        assert!(
+            bg.starts_with(
+                "--bg --resume s-z O operador diz, no meio do trabalho: só o backend, a tela fica \
+                 para outro PR"
+            ),
+            "{bg}"
+        );
+        let stop = std::fs::read_to_string(repo.join("args-stop.txt")).unwrap();
+        assert_eq!(stop.trim(), "stop 1a2b3c4d");
+        let told = tasks::told(&path);
+        assert!(
+            told[0].read.is_some() && told[0].error.is_none(),
+            "{told:?}"
+        );
+        let s = tasks::load(&path).unwrap();
+        assert_eq!(
+            s.task.progress.as_deref(),
+            Some("seguindo com a sua mensagem")
+        );
+        assert_eq!((s.respostas, s.respondido.is_some()), (0, true));
+
+        // Parado numa pergunta, com uma ferramenta pendurada no fim: é pausa, e vale como resposta.
+        add(use_("t3"));
+        tasks::tell(&cfg, "trabalho:z", "e o teste do lote também").unwrap();
+        let mut asks = tasks::load(&path).unwrap();
+        asks.task.state = ASKS.into();
+        tasks::save(&path, &asks).unwrap();
+        deliver(&cfg);
+        let s = tasks::load(&path).unwrap();
+        assert_eq!((s.task.state.as_str(), s.respostas), ("rodando", 1));
+        assert!(tasks::told(&path)[1].read.is_some());
+
+        // Não chegou: fica com o motivo, e a tarefa como estava; editada, volta à fila.
+        add(back("t3"));
+        tasks::tell(&cfg, "trabalho:z", "recusa isso").unwrap();
+        deliver(&cfg);
+        let failed = &tasks::told(&path)[2];
+        assert!(
+            failed.read.is_none()
+                && failed
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.starts_with("a mensagem não chegou a «settings»")),
+            "{failed:?}"
+        );
+        assert_eq!(tasks::load(&path).unwrap().task.state, "rodando");
+        tasks::retell(&cfg, "trabalho:z", 3, Some("tenta de novo")).unwrap();
+        let again = &tasks::told(&path)[2];
+        assert_eq!((again.sent, again.error.as_deref()), (None, None));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
