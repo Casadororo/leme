@@ -42,7 +42,11 @@ pub struct Route {
 impl Route {
     /// A linha que aparece antes da resposta.
     pub fn line(&self) -> String {
-        format!("→ {} · {}", self.ws, self.why_text())
+        // A frente de uma tarefa tem o id dela por nome: a linha diz só que é a conversa da tarefa.
+        match self.why {
+            Why::Task => format!("→ {}", self.why_text()),
+            _ => format!("→ {} · {}", self.ws, self.why_text()),
+        }
     }
 
     /// Por que a mensagem foi para essa frente, em palavras.

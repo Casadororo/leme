@@ -52,7 +52,8 @@ test('a resposta sendo escrita, palavra por palavra, antes do fim do turno', asy
     const box = page.getByLabel('mensagem')
     await box.fill('a tabela_pedidos voltou a duplicar linha?')
     await box.press('Enter')
-    await expect(page.getByTestId('partial')).toHaveText(/mergeado/)
+    // No ritmo de leitura, o texto aparece aos poucos: o print sai no começo da resposta.
+    await expect(page.getByTestId('partial')).toHaveText(/acme\/loja#12/)
     await page.screenshot({ path: path.join(dir!, 'app-escrevendo.png') })
   } finally {
     await close()
@@ -79,16 +80,32 @@ test('duas frentes ao mesmo tempo, e uma mensagem na fila da que está rodando',
   }
 })
 
-test('o painel das sessões, com a que pede atenção aberta, no claro e no escuro', async () => {
+test('o painel das tarefas do leme, com a que precisa de você aberta, no claro e no escuro', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
     const box = page.getByLabel('mensagem')
-    await box.fill('a tabela_pedidos voltou a duplicar linha?')
+    const lines = [
+      'começa um trabalho na loja para contar os arquivos da raiz',
+      'começa um trabalho na loja para conferir a raiz',
+      'começa um trabalho na loja para listar os arquivos da raiz',
+      'responde no fio do time que a duplicação voltou por outro motivo',
+    ]
+    for (const [i, line] of lines.entries()) {
+      await box.fill(line)
+      await box.press('Enter')
+      await expect(page.locator('.done')).toHaveCount(i + 1)
+    }
+    await page.getByTestId('proposta-4').getByRole('button', { name: /^Enviar/ }).click()
+    const asks = page.locator('.task.precisa-de-voce')
+    await expect(asks).toHaveCount(1, { timeout: 20_000 })
+    await expect(page.locator('.task.pronto')).toHaveCount(2, { timeout: 30_000 })
+    // A pesquisa por último, para sair rodando no print.
+    await box.fill('/fundo por que a tabela_pedidos duplica no lote?')
     await box.press('Enter')
-    await expect(page.locator('.done')).toBeVisible()
-    const blocked = page.getByTestId('tarefa-sessao:d0c0a001-0000-4000-8000-000000000001')
-    await blocked.getByRole('button').click()
-    await expect(blocked.locator('blockquote')).toBeVisible()
+    await expect(page.locator('[data-testid^="tarefa-pesquisa:"] .progress')).toContainText(/Vou procurar|Agora vou comparar/)
+    await asks.locator('.title').click()
+    await expect(asks.locator('blockquote')).toBeVisible()
     await page.screenshot({ path: path.join(dir!, 'painel.png') })
     await page.emulateMedia({ colorScheme: 'dark' })
     await page.screenshot({ path: path.join(dir!, 'painel-escuro.png') })
@@ -97,19 +114,41 @@ test('o painel das sessões, com a que pede atenção aberta, no claro e no escu
   }
 })
 
-test('o agente que o operador pediu, no painel, e o cartão do agente que o leme sugere', async () => {
+test('o trabalho que o operador pediu, no painel, e o cartão do trabalho que o leme sugere', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {
-    // Antes de ligar ao núcleo, o Enter não leva a mensagem a lugar nenhum.
     await expect(page.getByTestId('link')).toHaveText('ligado')
     const box = page.getByLabel('mensagem')
-    await box.fill('sobe um agente na loja para listar os arquivos da raiz')
+    await box.fill('começa um trabalho na loja para listar os arquivos da raiz')
     await box.press('Enter')
-    await expect(page.getByTestId('tarefa-agente:d0c0b001')).toBeVisible()
-    await box.fill('sugira um agente para a importação em lote')
+    await expect(page.locator('[data-testid^="tarefa-trabalho:"]')).toBeVisible()
+    await box.fill('sugira um trabalho para a importação em lote')
     await box.press('Enter')
-    await expect(page.getByTestId('proposta-2').getByRole('button', { name: /^Subir/ })).toBeVisible()
-    await page.screenshot({ path: path.join(dir!, 'agente.png') })
+    await expect(page.getByTestId('proposta-2').getByRole('button', { name: /^Começar/ })).toBeVisible()
+    await page.screenshot({ path: path.join(dir!, 'trabalho.png') })
+  } finally {
+    await close()
+  }
+})
+
+test('o trabalho que precisa de você: a pergunta no painel e na conversa, e a conversa da tarefa respondida', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('começa um trabalho na loja para conferir a raiz')
+    await box.press('Enter')
+    const job = page.locator('[data-testid^="tarefa-trabalho:"]')
+    await expect(job.locator('.state')).toHaveText('precisa de você', { timeout: 20_000 })
+    await expect(page.locator('.event').filter({ hasText: 'precisa de você' })).toBeVisible()
+    await page.screenshot({ path: path.join(dir!, 'pergunta.png') })
+    await job.getByRole('button', { name: 'responder' }).click()
+    await expect(page.getByTestId('responda')).toBeVisible()
+    await box.fill('Só as visíveis.')
+    await page.screenshot({ path: path.join(dir!, 'pergunta-aberta.png') })
+    await box.press('Enter')
+    await expect(job.locator('.state')).toHaveText('pronto', { timeout: 30_000 })
+    await page.screenshot({ path: path.join(dir!, 'pergunta-respondida.png') })
   } finally {
     await close()
   }
@@ -163,25 +202,25 @@ test('os chips de ligação no topo: a frente pedidos e a fretes, ligada a ela',
   }
 })
 
-test('o agente que terminou: pronto no painel com o resumo, aberto com a última mensagem', async () => {
+test('o trabalho que terminou: pronto no painel com o resumo, aberto com a última mensagem', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
     const box = page.getByLabel('mensagem')
-    await box.fill('sobe um agente na loja para contar os arquivos da raiz')
+    await box.fill('começa um trabalho na loja para contar os arquivos da raiz')
     await box.press('Enter')
-    const agent = page.getByTestId('tarefa-agente:d0c0b001')
-    await expect(agent.locator('.state')).toHaveText('pronto', { timeout: 15_000 })
-    await expect(page.locator('.event').filter({ hasText: 'agente terminou' })).toBeVisible()
-    await agent.locator('.title').click()
-    await expect(agent.locator('blockquote')).toBeVisible()
-    await page.screenshot({ path: path.join(dir!, 'agente-pronto.png') })
+    const job = page.locator('[data-testid^="tarefa-trabalho:"]')
+    await expect(job.locator('.state')).toHaveText('pronto', { timeout: 30_000 })
+    await expect(page.locator('.event').filter({ hasText: 'trabalho terminou' })).toBeVisible()
+    await job.locator('.title').click()
+    await expect(job.locator('blockquote')).toBeVisible()
+    await page.screenshot({ path: path.join(dir!, 'trabalho-pronto.png') })
   } finally {
     await close()
   }
 })
 
-test('a pesquisa em segundo plano: rodando no painel enquanto a conversa segue, e pronta com o resumo', async () => {
+test('a pesquisa: rodando no painel enquanto a conversa segue, e pronta com o resumo', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
@@ -189,7 +228,7 @@ test('a pesquisa em segundo plano: rodando no painel enquanto a conversa segue, 
     await box.fill('/fundo por que a tabela_pedidos duplica no lote?')
     await box.press('Enter')
     const task = page.locator('[data-testid^="tarefa-pesquisa:"]')
-    await expect(task.locator('.progress')).toContainText('Agora vou comparar com o webhook')
+    await expect(task.locator('.progress')).toContainText(/Vou procurar|Agora vou comparar/)
     await box.fill('@fretes e a cotação dos correios?')
     await box.press('Enter')
     await expect(page.locator('.done')).toHaveCount(2)

@@ -124,5 +124,6 @@ button:disabled { opacity: 0.5; cursor: default; }
 .opened > h2 { font-size: 17px; margin: 4px 0 0; }
 .opened > .where { color: var(--dim); font-size: 13px; margin: 0; }
 .opened > .question { margin: 0; font-style: italic; white-space: pre-wrap; }
+.opened > .asks { margin: 4px 0 0; color: var(--warn); font-weight: 600; }
 /* O resultado no tema de leitura das respostas (.md), separado do cabeçalho do cartão. */
 .opened > .result { margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--line); }

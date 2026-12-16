@@ -8,10 +8,8 @@
 //! crates dele (`.claude/rules/dependencias.md`).
 
 use crate::Res;
-use crate::agents;
 use crate::chat::{self, In, Out, STOP};
 use crate::config::Config;
-use crate::tasks::Seen;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{IsTerminal, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -31,7 +29,7 @@ struct Hub {
     clients: Vec<(u64, TcpStream)>,
     backlog: VecDeque<String>,
     /// As tarefas do painel, a última mensagem de cada id: estado ao vivo, fora da conversa e do
-    /// backlog.
+    /// backlog. Só as que o leme começou (o motor as manda).
     tasks: BTreeMap<String, String>,
 }
 
@@ -71,8 +69,8 @@ impl Hub {
     }
 }
 
-/// Sobe o motor, o vigia (`watch`) e o servidor; devolve a porta. As threads ficam rodando, e
-/// `done` recebe um sinal quando o motor termina.
+/// Sobe o motor, o vigia do gh e do ingest (`watch`) e o servidor; devolve a porta. As threads
+/// ficam rodando, e `done` recebe um sinal quando o motor termina.
 pub fn start(
     cfg: &'static Config,
     port: u16,
@@ -91,37 +89,11 @@ pub fn start(
             eprintln!("leme serve: o motor parou: {e}");
         }
     });
-    // As sessões do Claude Code, para o painel: relidas a cada poucos segundos, sem modelo. Os
-    // agentes que o leme subiu vão pela tarefa deles (`follow`), que o motor manda ao painel.
-    let h = hub.clone();
-    std::thread::spawn(move || {
-        let mut seen = Seen::default();
-        agents::watch(cfg, &QUIT, |now| {
-            let now = match now {
-                Ok(a) => {
-                    let ours = agents::follow(cfg, &a);
-                    a.iter()
-                        .filter(|a| !ours.contains(&a.id))
-                        .map(agents::task)
-                        .collect()
-                }
-                Err(e) => vec![agents::error_task(&e)],
-            };
-            let (changed, gone) = seen.diff(now);
-            let mut h = h.lock().unwrap_or_else(|e| e.into_inner());
-            for id in gone {
-                h.task(&Out::TaskGone { id });
-            }
-            for task in changed {
-                h.task(&Out::Task { task });
-            }
-        })
-    });
     let h = hub.clone();
     std::thread::spawn(move || {
         for o in out_rx {
             let quit = o == Out::Quit;
-            // As tarefas em segundo plano do motor vão ao painel, como as sessões.
+            // As tarefas do motor vão ao painel, fora da conversa.
             if matches!(o, Out::Task { .. } | Out::TaskGone { .. }) {
                 h.lock().unwrap_or_else(|e| e.into_inner()).task(&o);
                 continue;

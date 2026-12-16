@@ -7,19 +7,21 @@ async function say(page: Page, text: string) {
   await box.press('Enter')
 }
 
-test('o /fundo roda em segundo plano: a conversa segue, a pesquisa fica pronta com o resumo, e «abrir» leva à conversa dela', async () => {
+test('o /fundo roda fora da conversa: a conversa segue, a pesquisa fica pronta com o resumo, e «abrir» leva à conversa dela', async () => {
   const { page, close } = await launch()
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await say(page, '/fundo por que a tabela_pedidos duplica no lote?')
     // O turno fecha na hora: o cérebro diz que a pesquisa começou.
     await expect(page.locator('.done')).toHaveCount(1)
-    await expect(page.locator('.text').last()).toContainText('Comecei a pesquisa em segundo plano')
+    await expect(page.locator('.text').last()).toContainText('Comecei a pesquisa; ela aparece no painel')
     const task = page.locator('[data-testid^="tarefa-pesquisa:"]')
     await expect(task.locator('.title')).toHaveText('Por que a importação em lote duplica pedido e o webhook não?')
     await expect(task.locator('.state')).toHaveText('rodando')
-    // A linha ao vivo é a narração da pesquisa.
+    // A linha ao vivo é a narração da pesquisa, sem nome de modelo.
     await expect(task.locator('.progress')).toContainText(/Vou procurar|Agora vou comparar/)
+    await expect(task.locator('.progress')).not.toContainText('haiku')
+    await expect(task.getByRole('button', { name: 'parar' })).toBeVisible()
 
     // Com a pesquisa rodando, outra frente conversa.
     await say(page, '@fretes e a cotação dos correios?')
@@ -43,12 +45,12 @@ test('o /fundo roda em segundo plano: a conversa segue, a pesquisa fica pronta c
     await expect(result).toContainText('O webhook confere a chave em src/webhook.rs:22')
     await expect(result.locator('h2')).toHaveText(['Resposta direta', 'O que encontrei'])
     await expect(result).not.toContainText('##')
-    await expect(page.getByTestId('front')).toHaveText(/^pesquisa:/)
+    await expect(page.getByTestId('front')).toHaveText('Por que a importação em lote duplica pedido e o webhook não?')
     await expect(page.locator('.mine')).toHaveCount(0)
-    await expect(task.locator('.state')).toHaveText('feito')
+    await expect(task.locator('.state')).toHaveText('pronto')
     // A pergunta sobre o resultado fica na conversa da tarefa.
     await say(page, 'e o webhook, precisa mudar também?')
-    await expect(page.locator('.route').last()).toHaveText(/^→ pesquisa:\w+ · conversa da tarefa$/)
+    await expect(page.locator('.route').last()).toHaveText('→ conversa da tarefa')
     await expect(page.locator('.mine')).toHaveText(['e o webhook, precisa mudar também?'])
     await expect(page.locator('.done')).toHaveCount(1)
 
@@ -60,6 +62,13 @@ test('o /fundo roda em segundo plano: a conversa segue, a pesquisa fica pronta c
     await expect(page.locator('.mine')).toHaveCount(3)
     await expect(page.locator('.mine').last()).toHaveText(/^\/abrir pesquisa:\w+$/)
     await expect(page.locator('.note').last()).toHaveText('→ fretes · de volta à conversa principal')
+
+    // Outra pesquisa, parada pelo botão: ela devolve o que tinha.
+    await say(page, '/fundo e o webhook, duplica também?')
+    const second = page.locator('[data-testid^="tarefa-pesquisa:"]').filter({ has: page.getByRole('button', { name: 'parar' }) })
+    await second.getByRole('button', { name: 'parar' }).click()
+    await expect(page.locator('.note').filter({ hasText: /^pedi para a pesquisa «.*» parar: ela devolve o que tinha$/ })).toBeVisible()
+    await expect(page.locator('[data-testid^="tarefa-pesquisa:"] .state')).toHaveText(['pronto', 'parado'], { timeout: 15_000 })
   } finally {
     await close()
   }

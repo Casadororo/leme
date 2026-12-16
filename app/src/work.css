@@ -1,5 +1,5 @@
-/* O painel do trabalho, à direita da conversa: a coluna da conversa fica como está. Cada item é uma
-   tarefa (uma sessão do Claude Code, um agente, a pesquisa, o card). */
+/* O painel das tarefas, à direita da conversa: a coluna da conversa fica como está. Cada item é uma
+   tarefa que o leme começou (a pesquisa, o trabalho num repositório, o card, a mensagem, o merge). */
 .app:has(> .work) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 320px;
@@ -22,22 +22,23 @@
 .task .progress { font-style: italic; }
 /* O resultado à vista sem abrir: até duas linhas. */
 .task .summary { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.task .open { margin: 4px 0 0 16px; padding: 2px 10px; font-size: 13px; }
+.task .actions { margin: 4px 0 0 16px; display: flex; gap: 6px; }
+.task .actions button { padding: 2px 10px; font-size: 13px; }
+/* A pergunta de quem precisa do operador fica inteira, à vista. */
+.task .summary.question { display: block; color: var(--fg); }
 .task .detail { margin: 6px 0 2px 16px; display: flex; flex-direction: column; gap: 4px; color: var(--dim); overflow-wrap: anywhere; }
 .task .detail blockquote { margin: 2px 0 0; padding: 4px 8px; border-left: 2px solid var(--line); color: var(--fg); white-space: pre-wrap; }
 
 /* O ponto do estado: o que pede o operador em destaque, o que acabou apagado. */
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--line); }
 .rodando .dot { background: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
-.atencao .dot { background: var(--warn); }
-.atencao .state { color: var(--warn); font-weight: 600; }
-.esperando .dot { background: transparent; border: 2px solid var(--accent); width: 6px; height: 6px; }
+.precisa-de-voce .dot { background: var(--warn); }
+.precisa-de-voce .state { color: var(--warn); font-weight: 600; }
 .pronto .dot { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 30%, transparent); }
 .pronto .state { color: var(--ok); font-weight: 600; }
-.feito .dot { background: var(--ok); }
 .falhou .dot { background: var(--fail); }
 .falhou .state { color: var(--fail); }
-.cancelado, .inativo { opacity: 0.7; }
+.parado { opacity: 0.7; }
 @keyframes pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .rodando .dot { animation: none; } }
 

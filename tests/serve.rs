@@ -153,7 +153,7 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
         ]
     );
     assert_eq!(turn[1]["ws"], "pedidos");
-    assert_eq!(turn[5]["line"], "entity 1 · recall 2");
+    assert_eq!(turn[5]["line"], "3 consultas à memória");
     assert_eq!(turn[7]["contaminated"], false);
     assert_eq!(turn[7]["ws"], "pedidos");
 
@@ -169,44 +169,12 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
     assert_eq!(card["needs_enter"], true);
     let id = card["id"].as_i64().unwrap();
 
-    // Uma tela que liga agora recebe a conversa até aqui, com os textos inteiros e sem os pedaços, e
-    // logo depois as tarefas do painel como
-    // estão (as sessões do Claude Code que o `claude` do demo lista), uma vez cada, pela ordem do id.
+    // Uma tela que liga agora recebe a conversa até aqui, com os textos inteiros e sem os pedaços.
     let (mut late, _) = connect(port, TOKEN);
     let replay = until(&mut late, "proposal");
     assert_eq!(replay.last().unwrap()["id"], id);
     assert!(replay.iter().any(|v| v["t"] == "text"));
     assert!(!replay.iter().any(|v| v["t"] == "partial"), "{replay:?}");
-    let tasks: Vec<Value> = (0..8)
-        .map(|_| until(&mut late, "task").pop().unwrap()["task"].clone())
-        .collect();
-    let states: Vec<&str> = tasks.iter().map(|t| t["state"].as_str().unwrap()).collect();
-    assert_eq!(
-        states,
-        [
-            "atenção",
-            "rodando",
-            "rodando",
-            "esperando",
-            "feito",
-            "falhou",
-            "cancelado",
-            "inativo"
-        ]
-    );
-    assert_eq!(
-        tasks[0]["id"],
-        "sessao:d0c0a001-0000-4000-8000-000000000001"
-    );
-    assert_eq!(tasks[0]["kind"], "sessão");
-    assert!(
-        tasks[0]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("Achei duas causas"),
-        "{}",
-        tasks[0]
-    );
 
     send(
         &mut s,
@@ -219,7 +187,38 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
         decided["line"],
         "✓ enviado e conferido no fio 1765800000.000100 do canal C0LOJA42"
     );
-    assert_eq!(until(&mut late, "decided").last().unwrap()["id"], id);
+    // A mensagem aprovada roda ao lado como tarefa do painel, e o fim vira uma linha na conversa. O
+    // painel não recebe mais nada: o `claude` do demo lista sessões do operador em todos os estados,
+    // e nenhuma foi o leme que começou.
+    let mut seen: Vec<Value> = Vec::new();
+    loop {
+        let v = recv(&mut late);
+        let end = v["t"] == "event"
+            && v["line"]
+                .as_str()
+                .is_some_and(|l| l.contains("enviado e conferido"));
+        seen.push(v);
+        if end {
+            break;
+        }
+    }
+    assert!(seen.iter().any(|v| v["t"] == "decided" && v["id"] == id));
+    let tasks: Vec<&Value> = seen
+        .iter()
+        .filter(|v| v["t"] == "task")
+        .map(|v| &v["task"])
+        .collect();
+    assert!(
+        !tasks.is_empty() && tasks.iter().all(|t| t["kind"] == "mensagem"),
+        "o painel só recebe o que o leme começou: {tasks:?}"
+    );
+    let last = tasks.last().unwrap();
+    assert_eq!(last["state"], "pronto", "{last}");
+    assert_eq!(
+        last["summary"],
+        "enviado e conferido no fio 1765800000.000100 do canal C0LOJA42"
+    );
+    assert_eq!(last["ws"], "pedidos");
 
     drop(child.stdin.take());
     until(&mut s, "quit");
@@ -310,7 +309,7 @@ fn two_fronts_at_once_keep_their_own_turns() {
 /// O `/fundo` não prende o chat: a ferramenta volta na hora com o id e o turno fecha; a pesquisa
 /// roda em segundo plano como tarefa do painel, com o andamento, enquanto outra frente conversa; no
 /// fim ela fica `pronto` com o resumo, e a linha «terminou» chega na conversa. Fechado o núcleo no
-/// meio de outra pesquisa, ela volta `cancelado` ao reabrir.
+/// meio de outra pesquisa, ela volta `parado` ao reabrir.
 #[test]
 fn the_deep_research_runs_in_the_background() {
     let dir = std::env::temp_dir().join(format!("leme-serve-fundo-{}", std::process::id()));
@@ -410,7 +409,7 @@ fn the_deep_research_runs_in_the_background() {
             break v["task"]["state"].clone();
         }
     };
-    assert_eq!(state, "cancelado");
+    assert_eq!(state, "parado");
     drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
     let _ = std::fs::remove_dir_all(&dir);

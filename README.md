@@ -149,8 +149,8 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 - Cada turno vai para o log: a rodada (mensagem e resposta, redigidas, com a frente) e um registro
   com custo, tempo e o cache do começo do turno. Do 3º turno de um cérebro em diante, um começo que
   escreve mais de 4 mil tokens acende «cache quebrou».
-- Comandos: `/frente [nome]`, `/mover <frente>`, `/fundo <pergunta>`, `/agentes [id]`, `/por-que`,
-  `/custo`, `/hoje`, `/clear`, `/parar`, `/sair`.
+- Comandos: `/frente [nome]`, `/mover <frente>`, `/fundo <pergunta>`, `/tarefas [id]`,
+  `/abrir <id>`, `/parar [id]`, `/por-que`, `/custo`, `/hoje`, `/clear`, `/sair`.
 - **A resposta aparece palavra por palavra** enquanto o cérebro escreve (a primeira chega em ~1 s,
   `docs/medidas.md`), no lugar da linha dos passos, e o texto inteiro a substitui. No app, o texto
   aparece num ritmo de leitura (~65 letras por segundo, mais rápido quando fica para trás, nunca mais
@@ -159,8 +159,9 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   vai para o log, o banco e `tela.jsonl`. Interrompido no meio, o que já tinha chegado fica como a
   resposta do turno.
 - **Um trabalhador demorado não deixa a tela parada:** enquanto ele roda, a linha dos passos mostra o
-  modelo, os segundos, contando, e as ferramentas que ele já pediu
-  (`aprofundar · opus · 45 s · read 12 · grep 4`). Essa linha não se guarda.
+  que ele está fazendo e o que já fez, em palavras, com os segundos contando
+  (`lendo · 45 s · 12 leituras · 4 buscas no código`), sem nome de ferramenta nem de modelo. Essa
+  linha não se guarda.
 - **A conversa continua na tela ao reabrir.** O que a tela mostra vai para `tela.jsonl` (só
   acréscimo, 0600, redigido), e ao abrir o leme mostra de novo tudo desde o último `/clear`, até as
   últimas 200 mensagens suas e o que veio depois de cada uma. Os passos ao vivo não se guardam: fica
@@ -228,12 +229,14 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   que a pergunta envolve e a do leme, e a web só quando o cérebro pede, e devolve a resposta com as
   fontes (`arquivo:linha`, URL), que o cérebro usa para responder.
 - `/fundo <pergunta>` força: a mensagem vai ao cérebro com a ordem de aprofundar.
-- O passo dobra na linha do turno com o modelo, o tempo e o custo dele, e o custo do fim da linha é
-  o do turno inteiro (`recall 1 · aprofundei (opus · 48 s · US$ 0,41) · 55,1 s · US$ 0,444`). O
-  passo vai ao log à parte do turno, o `/custo` mostra quanto o aprofundar gastou, e o app recebe
-  o passo também como dado (`deep` no fim do turno).
-- Cada chamada tem um teto de custo (`teto_fundo_usd`, padrão US$ 1). Ao passar dele, o trabalhador
-  para e o cérebro diz o que ele já tinha. `/parar` e Ctrl+C também o param.
+- A pesquisa roda fora da conversa, como tarefa do painel (acima), e o passo dobra na linha do
+  turno com o tempo e o custo dela; o custo do fim da linha é o do turno inteiro
+  (`1 consulta à memória · pesquisei (48 s · US$ 0,41) · 55,1 s · US$ 0,444`). O modelo fica no
+  detalhe da tarefa. O passo vai ao log à parte do turno, o `/custo` mostra quanto as pesquisas
+  gastaram, e o app recebe o passo também como dado (`deep` no fim do turno).
+- Cada chamada tem um teto de custo (`teto_fundo_usd`, padrão US$ 1). Ao passar dele, a pesquisa
+  para e o cérebro diz o que ela já tinha. O botão «parar» do painel, `/parar` e Ctrl+C também a
+  param.
 - O que veio da web deixa o turno contaminado.
 - `leme fundo <pergunta>` roda o trabalhador sozinho, em todas as pastas e sem web.
 
@@ -308,24 +311,26 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ![O app reaberto: as duas perguntas da execução anterior com as rotas, as respostas e os passos, o merge, o aviso de turno contaminado e o cartão de envio expirado, sem botões, com «proposta 1 expirou: era de uma execução anterior, nada foi feito»; depois, a linha de abertura do núcleo](docs/app-reaberto.png)
 
-### O painel do trabalho (fase 4)
+### O painel das tarefas (fase 4)
 
-![O app com o painel do trabalho à direita: o cabeçalho «2 rodando · 1 atenção», a sessão que pede atenção aberta com a pasta, o tempo, o estado do CLI e a última mensagem do Claude, e as outras sessões nos estados rodando, esperando, falhou, feito, cancelado e inativo](docs/painel.png)
+![O app com o painel das tarefas à direita: o cabeçalho «2 rodando · 1 precisa de você»; no topo, o trabalho «conferir a raiz» que precisa de você, aberto, com a pergunta dele à vista e os botões responder e parar; depois a mensagem aprovada e o trabalho «contar os arquivos», prontos com o resumo e o botão abrir, e a pesquisa e o trabalho «listar a raiz» rodando, cada um com o que está fazendo e o botão parar](docs/painel.png)
 
-- À direita da conversa, o trabalho que corre fora dela, como tarefas. Por ora, as sessões do
-  Claude Code da conta: as interativas e as de background, como o `claude agents --json --all` as
-  lista. O núcleo relê a lista a cada 3 s enquanto o app está aberto (~50 ms por leitura, nenhuma
-  chamada ao modelo) e manda à tela só o que mudou.
-- Cada sessão aparece num estado do desenho: **atenção** (pede você: `blocked`, ou um prompt de
-  permissão aberto), **rodando**, **esperando** (entre os passos de um trabalho que ela toca
-  sozinha), **falhou**, **feito**, **cancelado** (`claude stop`) e **inativo** (o terminal parado no
-  prompt). O que pede você vem primeiro, e o cabeçalho conta só o que está rodando ou pede atenção.
-- Um clique mostra o nome, a pasta, há quanto tempo começou, o estado como o CLI o deu, o id (o que
-  `claude attach`, `logs`, `stop` e `rm` aceitam) e a última mensagem do Claude, lida do fim do
-  transcript e redigida.
-- Os cérebros e os trabalhadores do próprio leme (as sessões que sobem da `run/` dele) ficam de fora.
-- Na TUI, `/agentes` mostra a mesma lista, e `/agentes <id ou parte do nome>`, o detalhe de uma.
-  `leme agentes` faz o mesmo na linha de comando.
+- À direita da conversa, o que o leme começou e roda fora dela, como tarefas: a **pesquisa** (o
+  `/fundo`), o **trabalho** num repositório, e o **card**, a **mensagem** e o **merge** aprovados.
+  Cada item diz o que está fazendo, se precisa de você e o que entregou. Nada mais entra: o que
+  você abriu à mão no seu terminal fica no seu terminal.
+- Cinco estados: **precisa de você** (o trabalho parou numa pergunta), **pronto**, **rodando**,
+  **falhou** e **parado**. O que precisa de você vem primeiro, e o cabeçalho conta só o que está
+  rodando ou precisa de você.
+- Um clique mostra a pasta, o modelo e o custo, e o texto longo: a resposta da pesquisa, a última
+  mensagem do trabalho. **abrir** leva à conversa da tarefa; **parar** para a pesquisa ou o trabalho
+  (a pesquisa devolve o que tinha).
+- Na TUI, `/tarefas` mostra a mesma lista, e `/tarefas <id ou parte do nome>`, o detalhe de uma;
+  `leme tarefas` faz o mesmo na linha de comando. `/parar <id>` para uma.
+- Pela conversa também: «para a pesquisa do lote» faz o cérebro achar a tarefa e pará-la, com as
+  suas palavras.
+
+![O mesmo painel no tema escuro](docs/painel-escuro.png)
 
 #### Chips de ligação entre frentes
 
@@ -335,31 +340,50 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   porquê aparece ao passar o mouse, e o clique passa a falar com aquela frente (`/frente <nome>`).
   Na TUI, a linha de estado mostra `pedidos ↔ fretes`.
 
-#### Subir um agente
+#### Começar um trabalho num repositório
 
-![O operador pede um agente na loja: o leme responde que subiu, a linha de evento «subiu o agente «listar a raiz» em acme/loja (sonnet, d0c0b001)» entra na conversa e o agente aparece rodando no painel, na frente geral; depois o leme sugere outro agente e o cartão «agente em background · T1» mostra o repositório, o modelo e o briefing exato, esperando o Enter](docs/agente.png)
+![O operador pede um trabalho na loja: o leme responde que começou, a linha «comecei «listar a raiz» no acme/loja» entra na conversa e o trabalho aparece rodando no painel, na frente geral; depois o leme sugere outro trabalho e o cartão «trabalho num repositório · T1» mostra o repositório e o briefing exato, esperando o Enter do botão Começar](docs/trabalho.png)
 
-- Peça na conversa («sobe um agente na loja para corrigir a importação»): o cérebro escreve o
-  briefing e o leme sobe um `claude --bg` na pasta do repositório (`repos.toml`), com o nome
-  `leme · <nome>`, o modelo e o esforço do tipo da tarefa e o modo de permissão padrão da sua conta. O agente
-  segue o `CLAUDE.md` daquela pasta, inclusive o fluxo de worktree, e aparece no painel como
-  «agente», na frente em que nasceu; a linha de evento traz o id, e `claude stop <id>` o para.
+- Peça na conversa («começa um trabalho na loja para corrigir a importação»): o cérebro escreve o
+  briefing e o leme começa o trabalho na pasta do repositório (`repos.toml`), com o modelo e o
+  esforço do tipo da tarefa e o modo de permissão padrão da sua conta. Por baixo, é um `claude --bg`
+  com o nome `leme · <nome>`, que segue o `CLAUDE.md` daquela pasta, inclusive o fluxo de worktree;
+  na tela, é «trabalho», na frente em que nasceu, com a linha «comecei «x» no dono/repo».
 - Quando ele termina, a tarefa fica «pronto» com um resumo de duas linhas, a conversa ganha a linha
-  «agente terminou: …», e o clique mostra a última mensagem dele inteira. O cérebro da frente recebe
-  o resumo na próxima mensagem. O resumo é de um Haiku sem ferramenta nenhuma, que só lê a última
-  mensagem; o leme vê o fim com o app aberto, ou com `leme agentes`.
+  «trabalho terminou: …», e o clique mostra a última mensagem dele inteira. O cérebro da frente
+  recebe o resumo na próxima mensagem. O resumo é de um Haiku sem ferramenta nenhuma, que só lê a
+  última mensagem.
+- O leme acompanha os trabalhos que começou a cada 3 s, no app e na TUI, só enquanto há um que não
+  acabou (~50 ms por leitura, nenhuma chamada ao modelo).
 
-![O agente «contar os arquivos» terminou: no painel ele está «pronto», com o resumo de duas linhas, e aberto mostra a pasta, o id e a última mensagem; na conversa, a linha «agente terminou: leme · contar os arquivos»](docs/agente-pronto.png)
+![O trabalho «contar os arquivos» terminou: no painel ele está «pronto», com o resumo de duas linhas, e aberto mostra a pasta, o modelo e a última mensagem; na conversa, a linha «trabalho terminou: contar os arquivos»](docs/trabalho-pronto.png)
+
+- **Quando o trabalho precisa de você**, ele termina a vez dele com a pergunta (o briefing pede
+  isso). A tarefa fica «precisa de você» com a pergunta à vista, a conversa ganha a linha
+  ««x» precisa de você: …», e **responder** abre a conversa da tarefa. O que você escreve ali vai ao
+  trabalho como resposta, sem passar pelo cérebro, e ele continua de onde parou; o painel volta a
+  «rodando» e, depois, «pronto». Você nunca abre um terminal para isso.
+
+![O trabalho «conferir a raiz» precisa de você: no painel, a pergunta «Confiro também as pastas ocultas (.git e .claude) ou só as visíveis?» com os botões responder e parar, e na conversa a mesma pergunta numa linha](docs/pergunta.png)
+
+![A conversa da tarefa aberta pelo responder: o pedido, a pergunta do trabalho e o aviso «Responda aqui embaixo», com a resposta «Só as visíveis.» na caixa](docs/pergunta-aberta.png)
+
+![Depois da resposta: a nota «levei a sua resposta a «conferir a raiz»», e o trabalho pronto no painel com o resumo do que entregou](docs/pergunta-respondida.png)
+
+- Por baixo, a resposta para a vez do trabalho que espera (`claude stop`) e o acorda com ela
+  (`claude --bg --resume <conversa> <resposta>`), na mesma pasta, com o mesmo nome, modelo e
+  esforço.
 - O tipo da tarefa escolhe o modelo e o esforço, pela medição da fase 4 (`docs/medidas.md`, seção
   6): entender, planejar e revisar no Haiku, implementar (o padrão) no Sonnet, todos com esforço
-  alto. «Sobe um agente no Opus» força outro; o `[tarefas.<tipo>]` do `config.toml` troca o padrão.
+  alto. «Começa um trabalho no Opus» força outro; o `[tarefas.<tipo>]` do `config.toml` troca o
+  padrão.
 - Quando a ideia é do leme, ou o turno leu texto de terceiros (Slack, web), vira um cartão com o
-  briefing exato: Enter sobe, `e` edita o briefing, `x` recusa.
+  briefing exato: Enter começa, `e` edita o briefing, `x` recusa.
 - O briefing vai num arquivo em `~/.local/share/leme/agentes/`: o pedido, o cartão e os fatos da
   frente, e as regras da rotina «Delegar a um agente em background» de `diretrizes/`.
-- Se o Claude Code ainda não confia na pasta do repositório, nada sobe e o leme diz o que fazer:
-  abrir `claude` nela uma vez e aceitar a pergunta de confiança.
-- `leme agente <repo> <pedido>` sobe um agente pela linha de comando.
+- Se a pasta do repositório ainda não está liberada, nada começa e o leme diz o que fazer: abrir
+  `claude` nela uma vez e aceitar a pergunta de confiança.
+- `leme trabalho <repo> <pedido>` começa um trabalho pela linha de comando.
 
 #### Abrir um card
 

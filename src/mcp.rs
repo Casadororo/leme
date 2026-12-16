@@ -6,7 +6,7 @@ use crate::{Res, actions, agents, cards, db, merge, recall, research, slack, tas
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
-fn tools(cfg: &Config) -> Value {
+pub(crate) fn tools(cfg: &Config) -> Value {
     let ro = json!({"readOnlyHint": true, "openWorldHint": false});
     let mut repos = json!({"type": "string"});
     if !cfg.repos.is_empty() {
@@ -15,7 +15,7 @@ fn tools(cfg: &Config) -> Value {
     let mut list = json!([
         {
             "name": "recall",
-            "description": "Busca em texto livre na memória do operador (prompts e prosa das sessões do Claude Code, já redigidos). Devolve trechos com data, repositório, citação e selos de conferência (gh, git). O ranking esfria com o tempo; para coisas antigas, prefira entity.",
+            "description": "Busca em texto livre na memória do operador (o que ele pediu e o que foi respondido no trabalho dele, já redigido). Devolve trechos com data, repositório, citação e selos de conferência (gh, git). O ranking esfria com o tempo; para coisas antigas, prefira entity.",
             "inputSchema": {"type": "object", "properties": {
                 "texto": {"type": "string", "description": "o que lembrar, em palavras do assunto"},
                 "limite": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5}},
@@ -61,14 +61,14 @@ fn tools(cfg: &Config) -> Value {
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true},
         },
         {
-            "name": "subir_agente",
-            "description": "Sobe um agente do Claude Code em background (claude --bg) na pasta de um repositório, para trabalho de várias etapas que muda coisas: código e PR, um lote. Nunca para ler ou pesquisar: isso você faz com as suas leituras (código, git, gh) ou com o aprofundar. O leme grava o briefing em arquivo, com o contexto da frente e as rotinas de trabalho, e o agente segue o CLAUDE.md do repositório, inclusive o fluxo de worktree. Quando o operador pediu neste turno, passe em ordem as palavras dele, literais: o agente sobe na hora e aparece no painel. Quando a ideia é sua, deixe ordem vazia: vira um cartão e o operador decide com Enter. Diga o id que voltar; o operador para o agente com claude stop <id>.",
+            "name": "comecar_trabalho",
+            "description": "Começa um trabalho de várias etapas na pasta de um repositório, que roda sozinho fora da conversa: código e PR, uma investigação longa, um lote. Nunca para ler ou pesquisar: isso você faz com as suas leituras (código, git, gh) ou com o aprofundar. O leme grava o briefing com o contexto da frente e as rotinas de trabalho, e o trabalho segue as regras do repositório. Quando o operador pediu neste turno, passe em ordem as palavras dele, literais: o trabalho começa na hora e aparece no painel. Quando a ideia é sua, deixe ordem vazia: vira um cartão e o operador decide com Enter. Se o trabalho precisar do operador, a pergunta aparece no painel e ele responde pela conversa da tarefa.",
             "inputSchema": {"type": "object", "properties": {
                 "repo": repos,
-                "nome": {"type": "string", "description": "nome curto da tarefa, como aparece no painel"},
-                "briefing": {"type": "string", "description": "o que fazer: o pedido, o que entregar e em que formato, o que é proibido, o critério de parada. O agente não tem a memória nem a conversa: ponha aqui o que a memória e a conversa trouxeram."},
-                "ordem": {"type": "string", "description": "as palavras do operador, literais, que pediram o agente neste turno; vazio quando a ideia é sua"},
-                "tipo": {"type": "string", "enum": ["entender", "planejar", "implementar", "revisar"], "description": "o tipo da tarefa, que escolhe o modelo e o esforço (padrão: implementar)"},
+                "nome": {"type": "string", "description": "nome curto do trabalho, como aparece no painel"},
+                "briefing": {"type": "string", "description": "o que fazer: o pedido, o que entregar e em que formato, o que é proibido, o critério de parada. O trabalho não tem a memória nem a conversa: ponha aqui o que a memória e a conversa trouxeram."},
+                "ordem": {"type": "string", "description": "as palavras do operador, literais, que pediram o trabalho neste turno; vazio quando a ideia é sua"},
+                "tipo": {"type": "string", "enum": ["entender", "planejar", "implementar", "revisar"], "description": "o tipo do trabalho, que escolhe o modelo e o esforço (padrão: implementar)"},
                 "modelo": {"type": "string", "description": "só quando o operador pediu outro modelo (opus, sonnet, haiku)"},
                 "esforco": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "só quando o operador pediu outro esforço"},
                 "motivo": {"type": "string"}},
@@ -76,10 +76,19 @@ fn tools(cfg: &Config) -> Value {
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
         },
         {
-            "name": "aprofundar",
-            "description": "Passa a pergunta a um trabalhador com um modelo mais forte e mais tempo, só de leitura e sem memória: ele lê o código e os docs das pastas dos repositórios (e a web, se web for true) e escreve a resposta com as fontes (arquivo:linha, URL). Roda em segundo plano: a ferramenta volta na hora com o id da tarefa, e o resultado chega numa próxima mensagem desta frente, com o resumo e o id. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
+            "name": "parar_tarefa",
+            "description": "Para uma tarefa do leme que está rodando: uma pesquisa (ela devolve o que tinha) ou um trabalho num repositório. Só quando o operador mandou parar neste turno, com as palavras dele literais em ordem. Ache o id com tarefa, sem id.",
             "inputSchema": {"type": "object", "properties": {
-                "pergunta": {"type": "string", "description": "a pergunta completa, com o contexto que a memória e a conversa já trouxeram: ele não tem memória. Ele lê também o histórico (git) e os PRs, as issues e o CI no GitHub (gh), só leitura"},
+                "id": {"type": "string", "description": "o id da tarefa, como a lista de tarefa o mostra"},
+                "ordem": {"type": "string", "description": "as palavras do operador, literais, que mandaram parar"}},
+                "required": ["id", "ordem"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
+        },
+        {
+            "name": "aprofundar",
+            "description": "Passa a pergunta a uma pesquisa com um modelo mais forte e mais tempo, só de leitura e sem memória: ela lê o código e os docs das pastas dos repositórios (e a web, se web for true) e escreve a resposta com as fontes (arquivo:linha, URL). Roda fora da conversa, no painel do operador: a ferramenta volta na hora, e o resultado chega numa próxima mensagem desta frente, com o resumo. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
+            "inputSchema": {"type": "object", "properties": {
+                "pergunta": {"type": "string", "description": "a pergunta completa, com o contexto que a memória e a conversa já trouxeram: a pesquisa não tem memória. Ela lê também o histórico (git) e os PRs, as issues e o CI no GitHub (gh), só leitura"},
                 "titulo": {"type": "string", "description": "o título que o operador vê no painel: curto (até 60 caracteres), de gente, o que a pesquisa quer saber, como «O aviso das settings que vencem é falso positivo?». Nunca o começo da pergunta"},
                 "repos": {"type": "array", "items": repos, "description": "os repositórios que a pergunta envolve; vazio, todos. A pasta do leme vai sempre."},
                 "web": {"type": "boolean", "default": false, "description": "true só quando a pergunta pede a web (documentação pública, versão, notícia)"}},
@@ -88,10 +97,9 @@ fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "tarefa",
-            "description": "O resultado inteiro de uma tarefa em segundo plano (a pesquisa do aprofundar), pelo id que a mensagem trouxe: o estado, a pergunta e o texto com as fontes. Só leitura.",
+            "description": "O resultado inteiro de uma tarefa do leme (a pesquisa, o trabalho, o card, a mensagem, o merge), pelo id que a mensagem trouxe: o estado, a pergunta e o texto com as fontes. Sem id, a lista das tarefas que rodam e das que acabaram hoje, com o id de cada uma. Só leitura. O id é para as ferramentas: não o diga ao operador, que vê as tarefas no painel.",
             "inputSchema": {"type": "object", "properties": {
-                "id": {"type": "string", "description": "o id, como pesquisa:mj9x2k1f"}},
-                "required": ["id"]},
+                "id": {"type": "string", "description": "o id, como pesquisa:mj9x2k1f; vazio, a lista"}}},
             "annotations": {"readOnlyHint": true, "openWorldHint": false},
         }
     ]);
@@ -148,7 +156,7 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 .flatten()
                 .filter_map(Value::as_str)
                 .collect();
-            let id = research::start(
+            research::start(
                 cfg,
                 question,
                 args["titulo"].as_str(),
@@ -156,14 +164,18 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 args["web"] == true,
                 &t,
             )?;
-            return Ok(format!(
-                "tarefa {id} começou: a pesquisa roda em segundo plano e o resultado chega numa \
-                 próxima mensagem desta frente. Diga ao operador que ela começou, com o id, e responda \
-                 o que já dá para responder; não espere por ela."
-            ));
+            return Ok(
+                "A pesquisa começou e aparece no painel do operador; o resultado chega numa \
+                       próxima mensagem desta frente. Diga que ela começou, sem o id, e responda o \
+                       que já dá para responder; não espere por ela."
+                    .into(),
+            );
         }
         "tarefa" => {
-            let id = args["id"].as_str().ok_or("falta id")?;
+            let id = args["id"].as_str().map(str::trim).unwrap_or_default();
+            if id.is_empty() {
+                return Ok(tasks::lines(cfg, "", crate::time::now_ms()).join("\n"));
+            }
             // Só o nome de uma tarefa da pasta, nunca um caminho.
             if id.contains(['/', '.']) {
                 return Err(format!("id inválido: {id}").into());
@@ -223,7 +235,22 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                  Enter. Não diga que o card foi criado: diga que está esperando a decisão."
             ));
         }
-        "subir_agente" => {
+        "parar_tarefa" => {
+            // Parar é do operador: só com a ordem dele neste turno, nunca ideia do leme.
+            let t = actions::require_turn(cfg)?;
+            if !actions::asked(
+                t["pedido"].as_str().unwrap_or_default(),
+                args["ordem"].as_str().unwrap_or_default(),
+            ) {
+                return Err(
+                    "parar é do operador: passe em ordem as palavras dele, literais, que \
+                            mandaram parar; sem elas, não pare."
+                        .into(),
+                );
+            }
+            return tasks::stop(cfg, args["id"].as_str().ok_or("falta id")?);
+        }
+        "comecar_trabalho" => {
             // T1: direto quando o operador pediu com as palavras dele e o turno está limpo; senão,
             // cartão e Enter (`.claude/rules/seguranca.md`).
             let t = actions::require_turn(cfg)?;
@@ -234,7 +261,7 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 args["ordem"].as_str().unwrap_or_default(),
             );
             let c = db::open(&cfg.db_path())?;
-            let id = actions::propose(&c, cfg, "agente", &a, rationale, asked)?;
+            let id = actions::propose(&c, cfg, "trabalho", &a, rationale, asked)?;
             if actions::needs_enter(actions::Tier::T1, t["contaminado"] == true, asked) {
                 return Ok(format!(
                     "Proposta {id} criada: o operador vê o cartão com o briefing e decide com Enter. \
@@ -385,7 +412,8 @@ mod tests {
                 "ler_slack",
                 "propor_envio",
                 "propor_merge",
-                "subir_agente",
+                "comecar_trabalho",
+                "parar_tarefa",
                 "aprofundar",
                 "tarefa"
             ]
@@ -411,7 +439,8 @@ mod tests {
     }
 
     /// `tarefa(id)`: o texto inteiro da tarefa, só leitura; o de uma pesquisa que leu a web
-    /// contamina o turno que o lê; um id é nome de tarefa, nunca caminho.
+    /// contamina o turno que o lê; um id é nome de tarefa, nunca caminho; sem id, a lista. Parar uma
+    /// tarefa só com a ordem do operador.
     #[test]
     fn the_task_tool_returns_the_whole_text() {
         let cfg = crate::fronts::tests::config("mcp-tarefa");
@@ -446,6 +475,49 @@ mod tests {
         assert!(err && text.contains("id inválido"), "{text}");
         let (err, text) = call("pesquisa:nada");
         assert!(err && text.contains("não há tarefa"), "{text}");
+        let mut b = tasks::tests::research("pesquisa:b", "pedidos");
+        b.task.title = "e o lote?".into();
+        b.task.started_at = crate::time::now_ms() - 5 * 60_000;
+        tasks::save(&tasks::path(&cfg, "pesquisa:b"), &b).unwrap();
+        let (_, text) = call("");
+        assert!(text.starts_with("tarefas do leme · 1 rodando\n"), "{text}");
+        assert!(
+            text.contains("\nrodando · e o lote? · loja · há 5 min · pesquisa:b"),
+            "{text}"
+        );
+
+        let stop = |ordem: &str| {
+            let r = handle(
+                &cfg,
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"parar_tarefa","arguments":{"id": "pesquisa:b", "ordem": ordem}}}),
+            )
+            .unwrap();
+            let text = r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            (r["result"]["isError"] == true, text)
+        };
+        actions::open_turn(&cfg, "pedidos", "para a pesquisa do lote").unwrap();
+        let (err, text) = stop("");
+        assert!(err && text.contains("parar é do operador"), "{text}");
+        assert!(
+            !tasks::path(&cfg, "pesquisa:b")
+                .with_extension("parar")
+                .exists()
+        );
+        let (err, text) = stop("para a pesquisa do lote");
+        assert!(!err, "{text}");
+        assert_eq!(
+            text,
+            "pedi para a pesquisa «e o lote?» parar: ela devolve o que tinha"
+        );
+        assert!(
+            tasks::path(&cfg, "pesquisa:b")
+                .with_extension("parar")
+                .exists()
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }
