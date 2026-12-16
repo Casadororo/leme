@@ -130,7 +130,7 @@ case "$*" in *--bg*)
     echo "$now" > "$jobs/$id.inicio"
     echo $((now + 3000)) > "$jobs/$id.fim"
     case "$(cat "$jobs/$id.nome")" in
-      *importação*) script "$id" "0|Passo 4: abrindo o PR, ficando com ${said%.}." \
+      *"confere a chave"*) script "$id" "0|Passo 4: abrindo o PR, ficando com ${said%.}." \
         "2800|Pronto: abri o acme/loja#91. A importação confere a chave antes de gravar, e o teste do lote com chave repetida passa.";;
       *) script "$id" "0|Anotado: ${said%.}. Conferi só as pastas visíveis: README.md, src/ e docs/. Não mudei nada.";;
     esac
@@ -151,7 +151,7 @@ case "$*" in *--bg*)
     *conferir*) echo $((now + 1500)) > "$jobs/$id.pergunta"
       script "$id" "0|Plano:\n- Listar as pastas\n- Conferir as ocultas\n\nListando as pastas da raiz." \
         "1400|Confiro também as pastas ocultas (.git e .claude) ou só as visíveis?\n- Só as visíveis\n- Incluir as ocultas";;
-    *importação*)
+    *"confere a chave"*)
       # Muda a loja de verdade (o painel mostra o diff) e para numa pergunta com opções.
       printf 'fn conferir_chave() {}\n// confere a chave antes de gravar\n' >> src/importacao.rs
       mkdir -p tests && printf '#[test]\nfn lote_com_chave_repetida() {}\n' > tests/importacao.rs
@@ -267,7 +267,7 @@ while read -r line; do
   case "$line" in *control_request*) out '{"type":"result","is_error":true,"total_cost_usd":'$(total)',"usage":{}}'; continue;; esac
   n=$((n+1))
   case "$line" in
-    *"/fundo"*rcb*)
+    *"/fundo"*rcb*|*rcb*"/fundo"*)
       step aprofundar
       mcp aprofundar '{"pergunta":"Contexto: a remoção de 09/12 entrou pelo acme/loja#58. Pergunta: ela está na rcb?","titulo":"A remoção de 09/12 está na rcb?","repos":["acme/loja"]}'
       say "Comecei a pesquisa; ela aparece aqui embaixo enquanto roda."
@@ -314,14 +314,14 @@ while read -r line; do
           step comecar_trabalho
           mcp comecar_trabalho '{"repo":"acme/loja","nome":"conferir a raiz","briefing":"Confira as pastas da raiz da loja, sem mudar nada; se precisar de uma decisão, pergunte.","ordem":"começa um trabalho","motivo":"o operador pediu"}'
           say "Comecei a conferir a raiz da acme/loja; se ele precisar de você, a pergunta aparece no painel.";;
-        *importação*|*importacao*)
-          step comecar_trabalho
-          mcp comecar_trabalho '{"repo":"acme/loja","nome":"importação confere a chave","briefing":"Corrija a importação em lote para conferir a chave antes de gravar, com teste do lote com chave repetida, e abra o PR.","ordem":"começa um trabalho","motivo":"o operador pediu"}'
-          say "Comecei a corrigir a importação na acme/loja; o plano e o que ele muda aparecem aqui embaixo.";;
         *sugira*)
           step comecar_trabalho
           mcp comecar_trabalho '{"repo":"acme/loja","nome":"importação em lote","briefing":"Corrija a importação em lote para conferir a chave antes de gravar, com teste, e abra o PR.","ordem":"","motivo":"a importação em lote duplica pela mesma causa que o webhook duplicava"}'
           say "Sugiro um trabalho para corrigir a importação em lote; o cartão abaixo espera a sua decisão.";;
+        *importação*|*importacao*)
+          step comecar_trabalho
+          mcp comecar_trabalho '{"repo":"acme/loja","nome":"importação confere a chave","briefing":"Corrija a importação em lote para conferir a chave antes de gravar, com teste do lote com chave repetida, e abra o PR.","ordem":"começa um trabalho","motivo":"o operador pediu"}'
+          say "Comecei a corrigir a importação na acme/loja; o plano e o que ele muda aparecem aqui embaixo.";;
         *)
           step comecar_trabalho
           mcp comecar_trabalho '{"repo":"acme/loja","nome":"listar a raiz","briefing":"Liste os arquivos da raiz da loja, sem mudar nada.","ordem":"começa um trabalho","motivo":"o operador pediu"}'
@@ -363,7 +363,10 @@ pub fn setup(dir: &Path) -> Res<()> {
     std::fs::write(conf.join("links.toml"), LINKS)?;
     // Um repositório de mentira, para o agente subir numa pasta do `repos.toml`: um git de verdade,
     // numa branch de trabalho, para o painel mostrar o que o trabalho muda e o PR da branch.
-    loja(&dir.join("loja"))?;
+    // Dois núcleos abrindo a mesma pasta disputam o `git init`: sem a loja, o demo segue.
+    if let Err(e) = loja(&dir.join("loja")) {
+        eprintln!("leme: {e}");
+    }
     std::fs::write(
         conf.join("repos.toml"),
         format!("\"acme/loja\" = {}\n", toml_str(&dir.join("loja"))),

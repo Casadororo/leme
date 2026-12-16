@@ -56,7 +56,7 @@ kbd { font: 12px var(--mono); color: var(--dim); margin-left: 4px; }
 .column > * { content-visibility: auto; contain-intrinsic-size: auto 24px; }
 
 .mine { align-self: flex-end; max-width: 80%; background: var(--mine); padding: 8px 14px; border-radius: 14px; white-space: pre-wrap; margin-top: 18px; }
-.route, .done, .live, .note.dim, .event { color: var(--dim); font-size: 13px; }
+.route, .done, .live, .note.dim, .note.rule, .event { color: var(--dim); font-size: 13px; }
 .done summary { cursor: pointer; list-style: none; }
 .done summary::before { content: '▸ '; }
 .done details[open] summary::before { content: '▾ '; }

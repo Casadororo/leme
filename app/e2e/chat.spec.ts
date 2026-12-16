@@ -33,7 +33,7 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
     await expect(steps).toHaveText(/^lembrou 3 · \d+,\d s · US\$ 0,031$/)
     await expect(page.locator('.done ol').last()).toBeHidden()
     await steps.click()
-    await expect(page.locator('.done ol').last().locator('li')).toHaveText(['consultou a memória', 'consultou a memória', 'consultou a memória'])
+    await expect(page.locator('.done ol').last().locator('li')).toHaveText(['procurou na memória', 'consultou a memória', 'consultou a memória'])
 
     await expect(page.locator('.event').last()).toHaveText(/ · pedidos · merge acme\/loja#31$/)
 
@@ -113,7 +113,7 @@ test('fechar e reabrir: a conversa volta com o cartão expirado; o /clear limpa 
     try {
       const { page } = app
       await expect(page.getByText(/^leme · frentes: /)).toBeVisible()
-      await expect(page.locator('.mine, .route, .text, .done, .card, .note:not(.dim)')).toHaveCount(0)
+      await expect(page.locator('.mine, .route, .text, .done, .card, .note:not(.dim):not(.rule)')).toHaveCount(0)
     } finally {
       await app.close()
     }
