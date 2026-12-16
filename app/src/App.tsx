@@ -56,6 +56,12 @@ export default function App() {
       },
       live: ear.live,
       app: setApp,
+      // O atalho do sistema trouxe a janela: fecha o que está aberto por cima (as configurações, a
+      // imagem) e põe o cursor na caixa de mensagem, na frente em que se está.
+      show: () => {
+        document.querySelectorAll<HTMLDialogElement>('dialog[open]').forEach((d) => d.close())
+        document.querySelector<HTMLTextAreaElement>('textarea[aria-label=mensagem]')?.focus()
+      },
     })
     core.current = c
     asking((id) => c.send({ t: 'image', id }))
