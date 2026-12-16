@@ -329,6 +329,16 @@ pessoas; T3 difícil de desfazer), o destino pelo nome, o porquê, a outra opç�
 que ele conferiu (no merge: o CI, as aprovações, o conflito) e os identificadores só no «detalhes»;
 os botões fazem o que as teclas da TUI fazem.
 
+**As configurações do app** (o tema, o modo de leitura, a verificação ortográfica e os idiomas, os
+sons e o painel recolhido) são um tipo do núcleo (`Settings` em `src/settings.rs`), guardado em
+`~/.config/leme/app.toml`: o núcleo manda as atuais ao subir (`settings`) e grava cada troca que a
+tela pede (`In::Settings`), devolvendo o que gravou; o processo principal guarda a última para a tela
+que recarrega, como o painel, e aplica o que é da janela (o tema do Chromium e os idiomas do
+dicionário). A TUI pode ler o mesmo arquivo. Os sons são da tela (Web Audio, sem arquivo), pelo que o
+núcleo já classificou: o fim do turno, a tarefa que muda de estado à vista, o cartão que pede o
+Enter. A conversa que volta ao abrir não toca: o processo principal marca com `live` o fim dela (o
+fim do que guardou, para a tela que recarrega; a linha de abertura, para o núcleo que sobe).
+
 **A tarefa na conversa:** o começo de uma tarefa (o evento `pesquisa` ou `trabalho`) vira, no mesmo
 lugar, o **bloco vivo** dela, desenhado com os campos que o núcleo manda no `Task`: o passo de agora
 («passo 2 de 4») com quantos já foram e uma linha com os que faltam, o que falhou com o motivo, os
@@ -465,6 +475,8 @@ a tela, não a memória), `/parar`.
   links.toml                     ligações entre frentes tiradas do código ([[ligacao]] frentes,
                                  porque); viram chips ao lado da frente atual
   persona.local.md               o que se soma à persona genérica
+  app.toml                       as configurações do app (tema, leitura, ortografia, sons, painel),
+                                 que o núcleo lê e grava; 0600
   proibidos.txt                  termos que o teste `fronteira` procura no repositório
 ```
 
