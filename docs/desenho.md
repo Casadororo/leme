@@ -328,10 +328,12 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
 - **A resposta a um trabalho que precisa do operador:** a mensagem na conversa da tarefa vai ao
   trabalho, sem cérebro. O núcleo grava antes, na tarefa, `rodando`, a hora da resposta
   (`respondido`) e mais uma resposta (`respostas`), e então roda `claude stop <id curto>` e `claude
-  --bg --resume <conversa> <resposta>` na pasta do trabalho: o CLI acorda a mesma conversa, com o
-  mesmo id curto, nome, modelo e esforço (medido no Claude Code 2.1.348: o `--resume` de uma conversa
-  ainda viva começaria uma cópia, por isso o `stop` antes). O vigia ignora as linhas da lista
-  anteriores à resposta. Se o CLI recusa, a tarefa volta como estava e o operador lê o erro.
+  --bg --name "leme · <nome>" --resume <conversa> <resposta>` na pasta do trabalho: o CLI acorda a
+  mesma conversa, com o mesmo modelo e esforço (medido no Claude Code 2.1.348: o `--resume` de uma
+  conversa ainda viva começaria uma cópia, por isso o `stop` antes). No 2.1.350 ele pode continuar
+  numa cópia com outro id curto, que o leme passa a seguir, e com um nome dado por ele; por isso o
+  `--name` vai de novo, e o trabalho fica com o «leme · …» na lista do `claude agents`. O vigia
+  ignora as linhas da lista anteriores à resposta. Se o CLI recusa, a tarefa volta como estava e o operador lê o erro.
 - **Dizer a uma tarefa que roda (fase 5):** a mensagem do operador na conversa de uma pesquisa ou de
   um trabalho que roda (`tasks::tell`), ou a ferramenta `dizer_ao_trabalho` do cérebro, só com as
   palavras do operador no turno (`actions::asked`), entra numa fila ao lado da tarefa,
