@@ -320,7 +320,7 @@ fn the_first_ingest_never_locks_the_chat_the_brains_or_the_watcher() {
     // O operador: uma mensagem em cada frente, que vira cartão, e cada cartão aprovado ou recusado.
     let lines = [
         "@pedidos responde no fio do time",
-        "@fretes sugira um agente para a cotação",
+        "@fretes sugira um trabalho para a cotação",
         "@geral abre um card da dedup",
     ];
     let mut problems = Vec::new();
