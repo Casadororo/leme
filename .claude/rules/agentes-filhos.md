@@ -13,7 +13,8 @@ Cada filho é uma sessão em background que o agente pai abriu com um briefing
   premissas no PR. Pergunta ao pai, numa mensagem para a sessão «leme», só o que nenhuma premissa
   razoável resolve.
 - **Prova de verdade,** headless, com os dados à parte que o briefing pede, e depois limpa o que a
-  prova gerou.
+  prova gerou. Com uma cópia do `leme.db`, apaga a tabela `brain` da cópia antes
+  (`.claude/rules/agente-pai.md`, «A máquina»).
 - **Máquina leve:** `nice -n 19`, `-j 2`, `--workers=1` e um Chrome por vez.
 - **Com os outros filhos,** combina por mensagem quando mexem perto. Não muda arquivo que o briefing
   deu a outro.
