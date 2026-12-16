@@ -2850,7 +2850,7 @@ pub mod tests {
                 })
                 .unwrap()
         };
-        assert_eq!(done(&unbusy(&rx)), [memo.clone()]);
+        assert_eq!(done(&unbusy(&rx)), std::slice::from_ref(&memo));
         let shown = |r: &mut Chat, i: In| -> Memory {
             r.input(i).unwrap();
             let outs = unbusy(&rx);
