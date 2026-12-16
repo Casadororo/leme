@@ -315,15 +315,44 @@ operador). Um cartão de uma execução anterior volta expirado e sem teclas, po
 na execução em que a proposta nasceu. O `/clear` só limpa a tela: o log, o banco e as sessões dos
 cérebros ficam como estão.
 
-**No app (fase 3):** à esquerda o chat, à direita as tarefas. Cada resposta vem depois da rota e
-aparece palavra por palavra (o «pensando…» fica até a primeira), já em markdown num tema de leitura,
-no app e na TUI: nada do modelo vira HTML ativo (HTML cru escapado, imagem como texto, link só http,
-https e mailto, aberto fora da janela), e o cartão de proposta mostra o texto exato, sem formatar. Os
-passos de ferramenta de um turno dobram numa linha que abre com um clique, em palavras de trabalho
-(«lembrou 3 · leu 2 arquivos · conferiu 1 PR»), e cada passo aberto diz o que leu («leu
-src/importacao.rs», «conferiu acme/loja#12»); enquanto um trabalhador roda, a linha ao vivo mostra o que ele faz, os
-segundos e o que já fez, sem nome de ferramenta nem de modelo. Propostas são cartões com os botões
-e as teclas da TUI; eventos são linhas com a frente.
+**No app (fase 3):** à esquerda o chat, à direita as tarefas, na direção «Fio» do desenho aprovado
+(papel quente, uma cor só) com duas peças da «Doca»: o cartão do resultado com as fontes em blocos e
+o âmbar do «precisa de você». Cada resposta vem depois da rota e aparece palavra por palavra, já em
+markdown num tema de leitura, no app e na TUI: nada do modelo vira HTML ativo (HTML cru escapado,
+imagem como texto, link só http, https e mailto, aberto fora da janela), e o cartão de proposta
+mostra o texto exato, sem formatar. Enquanto o cérebro pensa, a linha «Pensando» mostra os segundos
+e os últimos passos em palavras de trabalho; quando o turno acaba, ela fecha numa linha («lembrou 3 ·
+leu 2 arquivos · conferiu 1 PR · 2,1 s · US$ 0,03») que abre com um clique, e cada passo aberto diz
+o que leu («leu src/importacao.rs», «conferiu acme/loja#12»), sem nome de ferramenta nem de modelo.
+Propostas são cartões com o nível dito por extenso (T1 interno, desfaz fácil; T2 visível a outras
+pessoas; T3 difícil de desfazer), o destino pelo nome, o porquê, a outra opção que o leme pesou, o
+que ele conferiu (no merge: o CI, as aprovações, o conflito) e os identificadores só no «detalhes»;
+os botões fazem o que as teclas da TUI fazem.
+
+**A tarefa na conversa:** o começo de uma tarefa (o evento `pesquisa` ou `trabalho`) vira, no mesmo
+lugar, o **bloco vivo** dela, desenhado com os campos que o núcleo manda no `Task`: o passo de agora
+(«passo 2 de 4») com quantos já foram e uma linha com os que faltam, o que falhou com o motivo, os
+arquivos que o trabalho mudou, as fontes que a pesquisa leu e os PRs. Quando ela acaba, o bloco
+mostra o fim (a pesquisa vira o cartão do resultado, com as fontes em blocos; a sem conclusão diz
+onde parou), e o evento do fim não ganha outra linha. Cinco minutos depois, o bloco terminado vira
+uma linha que abre com um clique. A pergunta de um trabalho vem logo abaixo do bloco, em âmbar, com
+as opções que ele deu e uma caixa para responder com as próprias palavras; o clique manda
+`In::Answer` e o trabalho continua, sem abrir nada.
+
+**A conversa não enche:** o que aparece é o que o leme junta, nunca o fluxo cru. Começos seguidos
+(um pedido que sobe vários trabalhos) viram um bloco só, com uma linha por trabalho (até 4) e o
+resto no painel; avisos seguidos viram uma linha («4 terminaram: 3 trabalhos e 1 pesquisa · ver»).
+No bloco vivo: até 4 arquivos, até 4 fontes, até 3 PRs, um passo de agora e altura máxima; o resto
+fica no «abrir». O painel, até 6 tarefas, é uma lista; acima disso, grupos: «Precisa de você» no
+topo, em âmbar e com a pergunta e as opções; «Rodando», por frente quando passa de 5 (2 de cada e
+«+N em X»); «Terminado hoje» (3 e «+N»); «PRs de hoje», num resumo («16 mergeados · 7 em revisão ·
+3 abertos · 4 com CI vermelho») e 4 linhas com o CI vermelho primeiro; e «Parou», fechado. O topo
+conta, em âmbar, quantas tarefas precisam de você.
+
+**Leve parado:** com nada acontecendo, a tela não anima nem relê nada: o relógio do «Pensando» só
+anda durante um turno, o bloco que dobra tem um único temporizador para o próximo, e as animações
+(o giro do passo de agora, o brilho da linha ao vivo) param fora da vista (`IntersectionObserver`),
+com a janela escondida e com o movimento reduzido do sistema.
 
 **O operador vê só o leme.** Nada na tela, na TUI, na linha de comando ou nas respostas do cérebro
 mostra o Claude Code por baixo: as sessões da conta, um id de sessão, os estados do CLI, os
@@ -351,9 +380,9 @@ rodando ou precisa do operador.
 | parado | o operador parou, o teto cortou, ou o leme fechou no meio | `state: stopped`, ou saiu da lista |
 
 **Tarefas (fase 4.1):** o chat nunca trava. Tudo o que demora é uma tarefa no painel da direita,
-com o progresso ao vivo. O retorno não cai na conversa: o cartão da tarefa vira «pronto» com um
-resumo, o chat ganha uma linha de evento com «abrir», e «abrir» leva à conversa daquela tarefa,
-onde ficam as perguntas sobre o resultado. O cérebro da frente recebe o resultado no L3 da próxima
+com o progresso ao vivo. O retorno não cai na conversa como texto: a tarefa vira «pronto» com um
+resumo no painel e no bloco dela na conversa, e «abrir» leva à conversa daquela tarefa, onde ficam
+as perguntas sobre o resultado. O cérebro da frente recebe o resultado no L3 da próxima
 mensagem.
 
 - **A tarefa em arquivo:** o que roda fora da conversa grava `tarefas/<id>.json` (os campos da
@@ -376,8 +405,9 @@ mensagem.
   o trabalho em «precisa de você», a mensagem vai a ele como resposta (acima), sem cérebro. Enquanto
   ela está aberta, a mensagem sem `@` vai para ela; `@frente` ou `/frente <nome>` saem dela, e
   `/frente` sozinho (ou «← conversa principal») volta à frente de antes. No app, a conversa dela
-  ocupa a coluna do chat, com o cartão no topo (que segue o estado do painel) e o resultado no tema
-  de leitura das respostas; na TUI, o cartão entra na conversa com o título.
+  ocupa a coluna do chat, com o cartão no topo (que segue o estado do painel): o pedido que o leme
+  fez, fechado; o plano inteiro; as fontes, os arquivos e os PRs, todos; e o resultado no tema de
+  leitura das respostas. Na TUI, o cartão entra na conversa com o título.
 
 **No terminal (`leme chat`, uma TUI em ratatui que cabe num celular por ssh, mosh ou tmux):** cada
 resposta vem depois da rota e aparece palavra por palavra enquanto o cérebro escreve; os passos de
