@@ -18,6 +18,8 @@ compilada no binário é revisável no diff.
   é SQLite embutido (`rusqlite` com `bundled`). O `chrome-devtools-mcp` do `.mcp.json` é ferramenta de
   desenvolvimento, com versão fixada, e não vai no pacote.
 - **O leme só chama três programas:** `git`, `gh` e `claude`, todos já instalados por quem o usa. O
-  app sobe só o próprio núcleo (`leme`), que vai dentro do pacote.
+  app sobe só o próprio núcleo (`leme`), que vai dentro do pacote. A exceção são os comandos de
+  conferência que o próprio operador lista no `config.toml` (`[[verificar]]`): o leme não traz
+  nenhum.
 - **No CI, só actions da própria GitHub** (`actions/checkout`). O Rust vem do `rustup` e o Node do
   que o runner já tem.
