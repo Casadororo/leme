@@ -13,7 +13,7 @@ import type { Tone } from './protocol/Tone'
 import { play, type Kind } from './sound'
 import './settings.css'
 
-const SECTIONS = ['Aparência', 'Conversa', 'Editor', 'Sons', 'Sobre'] as const
+const SECTIONS = ['Aparência', 'Conversa', 'Editor', 'Sons', 'Agenda', 'Sobre'] as const
 type Section = (typeof SECTIONS)[number]
 
 const THEMES: [Theme, string][] = [
@@ -38,7 +38,7 @@ const TONES: [Tone, string][] = [
 const SOUNDS: [Kind, string, string][] = [
   ['reply', 'A resposta terminou', 'Quando o leme acaba de responder.'],
   ['task', 'Uma tarefa terminou', 'Quando uma pesquisa ou um trabalho termina, pronto ou não.'],
-  ['asks', 'Precisa de você', 'Quando um trabalho pergunta algo ou um cartão espera o seu Enter.'],
+  ['asks', 'Precisa de você', 'Quando um trabalho pergunta algo, um cartão espera o seu Enter ou chega a hora de um lembrete.'],
 ]
 
 const DICT: Record<string, string> = {
@@ -92,6 +92,7 @@ export default function SettingsView({ s, app, change, close }: Props) {
         )}
         {at === 'Editor' && <Editor s={s} app={app} change={change} />}
         {at === 'Sons' && <Sounds s={s} change={change} />}
+        {at === 'Agenda' && <Agenda s={s} change={change} />}
         {at === 'Sobre' && (
           <>
             <Row name="Versão" says="A versão do leme instalada.">
@@ -183,6 +184,45 @@ function Editor({ s, app, change }: { s: Settings; app: AppInfo | null; change: 
         </Row>
       )}
     </>
+  )
+}
+
+/** Os tetos de custo das ordens agendadas, em dólares: o de cada vez que uma roda e o do dia, todas
+ * somadas. O valor vai ao núcleo quando se sai do campo ou com Enter, e a tela mostra o que ele
+ * guardou (entre 0 e 5 por vez, 0 e 50 por dia). */
+function Agenda({ s, change }: { s: Settings; change: (s: Settings) => void }) {
+  return (
+    <>
+      <Row name="Teto por vez" says="Quanto a pesquisa de uma ordem agendada pode gastar cada vez que roda. Passou, ela para com o que tinha.">
+        <Money label="Teto por vez" value={s.agenda.per_run_usd} set={(per_run_usd) => change({ ...s, agenda: { ...s.agenda, per_run_usd } })} />
+      </Row>
+      <Row name="Teto por dia" says="Quanto todas as ordens agendadas podem gastar num dia. Passou, nenhuma roda até amanhã, e o leme avisa uma vez.">
+        <Money label="Teto por dia" value={s.agenda.per_day_usd} set={(per_day_usd) => change({ ...s, agenda: { ...s.agenda, per_day_usd } })} />
+      </Row>
+    </>
+  )
+}
+
+function Money({ label, value, set }: { label: string; value: number; set: (v: number) => void }) {
+  const [text, setText] = useState(String(value))
+  useEffect(() => setText(String(value)), [value])
+  const commit = () => {
+    const v = Number(text.replace(',', '.'))
+    if (Number.isFinite(v) && v !== value) set(v)
+    else setText(String(value))
+  }
+  return (
+    <label className="money">
+      US$
+      <input
+        aria-label={label}
+        inputMode="decimal"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => e.key === 'Enter' && commit()}
+      />
+    </label>
   )
 }
 

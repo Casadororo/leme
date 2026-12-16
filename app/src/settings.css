@@ -41,3 +41,7 @@
 .langs li small { color: var(--warn); font-size: 12px; }
 .langs li.warn { border-color: color-mix(in srgb, var(--warn) 40%, var(--line)); }
 .langs li button { padding: 3px; border-radius: 50%; }
+
+/* Um valor em dólares (os tetos da agenda). */
+.settings .money { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); font-size: 13px; }
+.settings .money input { width: 72px; padding: 4px 8px; text-align: right; font: inherit; color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; }

@@ -158,7 +158,7 @@ export default function App() {
         </div>
         <Composer chat={chat} send={send} stop={stop} news={news} toEnd={toEnd} />
       </main>
-      <Work tasks={chat.tasks} send={send} answer={answer} closed={closed} toggle={panel} />
+      <Work tasks={chat.tasks} agenda={chat.agenda} send={send} answer={answer} closed={closed} toggle={panel} />
       {setting && chat.settings && <SettingsView s={chat.settings} app={app} change={change} close={() => setSetting(false)} />}
     </div>
   )

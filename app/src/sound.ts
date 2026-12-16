@@ -1,7 +1,8 @@
 // Os sons do leme, gerados na hora pelo Web Audio: nada de arquivo de som nem pacote novo
 // (.claude/rules/dependencias.md). Curtos (até ~0,7 s) e baixos: no volume máximo, um quarto da escala.
 // Quando tocam é a tela que decide, pelo que o núcleo já classificou (o fim do turno, o estado da
-// tarefa, o cartão que pede o Enter); nunca pela conversa de antes, que volta ao abrir ou recarregar.
+// tarefa, o cartão que pede o Enter, o lembrete que chegou na hora); nunca pela conversa de antes, que
+// volta ao abrir ou recarregar.
 import { ASKS } from './pieces'
 import type { Out } from './protocol/Out'
 import type { Settings } from './protocol/Settings'
@@ -89,7 +90,11 @@ export function listener(settings: () => Settings | null) {
       else if (o.t === 'proposal' && !cards.has(`${o.id} ${o.title}`)) {
         cards.add(`${o.id} ${o.title}`)
         if (o.needs_enter) ring('asks')
-      } else if (o.t === 'task') {
+      } else if (o.t === 'event' && o.kind === 'lembrete') ring('asks')
+      // A novidade de uma ordem agendada chega pronta, sem passar por «rodando»: o fim dela toca pela
+      // linha da conversa (o fim de uma tarefa à vista chega junto e toca um som só).
+      else if (o.t === 'event' && o.kind === 'tarefa' && /^(pesquisa|trabalho):/.test(o.task ?? '')) ring('task')
+      else if (o.t === 'task') {
         const was = states.get(o.task.id)
         states.set(o.task.id, o.task.state)
         if (was === undefined || was === o.task.state) return

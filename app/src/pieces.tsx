@@ -476,7 +476,7 @@ export function Ask({ e, t, open, answer }: { e: Event; t?: Task; open: boolean;
 export function Notice({ e, open }: { e: Event; open: (line: string) => void }) {
   return (
     <p className={`event ${e.kind}`}>
-      <Icon n={e.kind === 'tarefa' ? 'check' : 'seta'} size={13} />
+      <Icon n={e.kind === 'tarefa' ? 'check' : e.kind === 'lembrete' ? 'relogio' : 'seta'} size={13} />
       <span className="ev-line">{e.line}</span>
       {e.open && (
         <button className="link" onClick={() => open(e.open!)}>
