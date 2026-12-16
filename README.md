@@ -152,7 +152,10 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 - Comandos: `/frente [nome]`, `/mover <frente>`, `/fundo <pergunta>`, `/agentes [id]`, `/por-que`,
   `/custo`, `/hoje`, `/clear`, `/parar`, `/sair`.
 - **A resposta aparece palavra por palavra** enquanto o cérebro escreve (a primeira chega em ~1 s,
-  `docs/medidas.md`), no lugar da linha dos passos, e o texto inteiro a substitui. Só o texto inteiro
+  `docs/medidas.md`), no lugar da linha dos passos, e o texto inteiro a substitui. No app, o texto
+  aparece num ritmo de leitura (~65 letras por segundo, mais rápido quando fica para trás, nunca mais
+  de 1,5 s atrás do que chegou), e o texto inteiro continua a revelação de onde ela parou: o cérebro
+  escreve ~280 letras por segundo, e sem o ritmo a resposta parecia vir de uma vez. Só o texto inteiro
   vai para o log, o banco e `tela.jsonl`. Interrompido no meio, o que já tinha chegado fica como a
   resposta do turno.
 - **Um trabalhador demorado não deixa a tela parada:** enquanto ele roda, a linha dos passos mostra o
