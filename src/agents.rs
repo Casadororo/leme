@@ -1433,11 +1433,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
-    /// O cérebro pede um trabalho: com as palavras do operador e o turno limpo, começa na hora (T1),
-    /// com o briefing em arquivo e o evento na frente; ideia do leme ou turno contaminado viram
-    /// cartão; a pasta que o CLI não libera volta com o que fazer.
+    /// O cérebro pede um trabalho: com as palavras do operador (ou o «pode» dele à oferta do turno
+    /// anterior) e o turno limpo, começa na hora (T1), com o briefing em arquivo e o evento na frente;
+    /// a ideia do leme é recusada sem cartão; o turno contaminado vira cartão; a pasta que o CLI não
+    /// libera volta com o que fazer.
     #[test]
-    fn comecar_trabalho_runs_when_asked_and_proposes_otherwise() {
+    fn comecar_trabalho_runs_when_asked_and_never_on_its_own() {
         crate::brain::tests::use_fake_claude();
         let mut cfg = config("bg-subir");
         let repo = cfg.data_dir.join("loja");
@@ -1514,15 +1515,20 @@ mod tests {
             "um item das diretrizes sumiu"
         );
 
-        // A ideia é do leme: cartão, com o Enter.
-        let (_, text) = call(ask("importação", ""));
-        assert!(text.starts_with("Proposta 2 criada"), "{text}");
-        let p = crate::actions::get(&c, 2).unwrap();
-        assert_eq!((p.status.as_str(), p.asked), ("pendente", false));
+        // A ideia é do leme: nada começa e nada vira cartão; ela vai numa frase da resposta.
+        let (err, text) = call(ask("importação", ""));
+        assert!(err && text.contains("trabalho é do operador"), "{text}");
+        assert!(crate::actions::get(&c, 2).is_err(), "não vira cartão");
+        // O «pode» do operador à oferta, no turno seguinte, começa como pedido dele.
+        crate::actions::open_turn(&cfg, "pedidos", "Pode!").unwrap();
+        let (err, text) = call(ask("importação", "pode"));
+        assert!(!err, "{text}");
         assert_eq!(
-            crate::actions::card_lines(&p).last().unwrap(),
-            "Enter começa · x recusa · e edita"
+            text,
+            "comecei «importação» no acme/loja; ele aparece no painel"
         );
+        let p = crate::actions::get(&c, 2).unwrap();
+        assert_eq!((p.status.as_str(), p.asked), ("feita", true));
         assert_eq!(crate::actions::target(&p), "importação · acme/loja");
         // O tipo da tarefa escolhe o modelo e o esforço (`config::TASKS`); o operador força outro.
         let pick = |extra: Value| {
@@ -1547,9 +1553,16 @@ mod tests {
         );
 
         // Turno contaminado: mesmo pedido pelo operador, cartão.
+        crate::actions::open_turn(&cfg, "pedidos", "Começa um trabalho na loja de novo").unwrap();
         crate::actions::contaminate(&cfg).unwrap();
         let (_, text) = call(ask("listar de novo", "começa um trabalho na loja"));
         assert!(text.starts_with("Proposta 3 criada"), "{text}");
+        assert_eq!(
+            crate::actions::card_lines(&crate::actions::get(&c, 3).unwrap())
+                .last()
+                .unwrap(),
+            "Enter começa · x recusa · e edita"
+        );
 
         // A pasta que o CLI não libera: a mensagem diz o que fazer, e o briefing não fica.
         crate::actions::open_turn(&cfg, "pedidos", "começa um trabalho na loja: recusa").unwrap();
@@ -1565,10 +1578,11 @@ mod tests {
         let briefs = std::fs::read_dir(cfg.data_dir.join("agentes"))
             .unwrap()
             .count();
-        assert_eq!(briefs, 1, "só o briefing do trabalho que começou");
+        assert_eq!(briefs, 2, "só o briefing dos trabalhos que começaram");
         assert_eq!(crate::actions::get(&c, 4).unwrap().status, "falhou");
-        let (err, text) =
-            call(json!({"repo": "outra", "nome": "x", "briefing": "y", "motivo": "z"}));
+        let (err, text) = call(
+            json!({"repo": "outra", "nome": "x", "briefing": "y", "ordem": "começa um trabalho na loja", "motivo": "z"}),
+        );
         assert!(err && text.contains("acme/loja"), "{text}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }

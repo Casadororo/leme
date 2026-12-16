@@ -267,8 +267,16 @@ mcp() { out '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"'$1
 said() { out '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"'$1'","arguments":'"$2"'}}' | "$LEME" mcp; }
 while read -r line; do
   case "$line" in *control_request*) out '{"type":"result","is_error":true,"total_cost_usd":'$(total)',"usage":{}}'; continue;; esac
+  # O cenário sai da mensagem do operador, não da linha de formato que o núcleo põe no fim.
+  line=${line%%'[leme · formato'*}
   n=$((n+1))
   case "$line" in
+    *'"content":"pode'*)
+      # O «pode» à oferta do turno anterior: o trabalho começa como pedido do operador.
+      step comecar_trabalho
+      mcp comecar_trabalho '{"repo":"acme/loja","nome":"importação em lote","briefing":"Corrija a importação em lote para conferir a chave antes de gravar, com teste, e abra o PR.","ordem":"pode","motivo":"o operador aceitou a oferta"}'
+      say "Comecei a corrigir a importação em lote na acme/loja; ele aparece no painel."
+      end 20;;
     *"/fundo"*rcb*|*rcb*"/fundo"*)
       step aprofundar
       mcp aprofundar '{"pergunta":"Contexto: a remoção de 09/12 entrou pelo acme/loja#58. Pergunta: ela está na rcb?","titulo":"A remoção de 09/12 está na rcb?","repos":["acme/loja"]}'
@@ -317,9 +325,8 @@ while read -r line; do
           mcp comecar_trabalho '{"repo":"acme/loja","nome":"conferir a raiz","briefing":"Confira as pastas da raiz da loja, sem mudar nada; se precisar de uma decisão, pergunte.","ordem":"começa um trabalho","motivo":"o operador pediu"}'
           say "Comecei a conferir a raiz da acme/loja; se ele precisar de você, a pergunta aparece no painel.";;
         *sugira*)
-          step comecar_trabalho
-          mcp comecar_trabalho '{"repo":"acme/loja","nome":"importação em lote","briefing":"Corrija a importação em lote para conferir a chave antes de gravar, com teste, e abra o PR.","ordem":"","motivo":"a importação em lote duplica pela mesma causa que o webhook duplicava"}'
-          say "Sugiro um trabalho para corrigir a importação em lote; o cartão abaixo espera a sua decisão.";;
+          # A ideia é do leme: uma frase de oferta, sem cartão; o «pode» do operador a começa.
+          say "A importação em lote grava antes de conferir a chave, a mesma causa do webhook. Se for para corrigir já, abro um trabalho na acme/loja que confere a chave e abre o PR.";;
         *importação*|*importacao*)
           step comecar_trabalho
           mcp comecar_trabalho '{"repo":"acme/loja","nome":"importação confere a chave","briefing":"Corrija a importação em lote para conferir a chave antes de gravar, com teste do lote com chave repetida, e abra o PR.","ordem":"começa um trabalho","motivo":"o operador pediu"}'

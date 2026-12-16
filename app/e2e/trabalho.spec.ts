@@ -9,7 +9,7 @@ async function say(page: Page, text: string) {
 
 const jobs = (page: Page) => page.locator('[data-testid^="tarefa-trabalho:"]')
 
-test('começar um trabalho: direto quando o operador pede, cartão quando a ideia é do leme', async () => {
+test('começar um trabalho: direto quando o operador pede; a ideia do leme é uma frase, e o «pode» a começa', async () => {
   const { page, close } = await launch()
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
@@ -25,18 +25,18 @@ test('começar um trabalho: direto quando o operador pede, cartão quando a idei
     await expect(job.locator('.where')).toHaveText('trabalho · loja · geral · agora')
     await expect(page.getByTestId('tarefas-conta')).toHaveText('1 rodando')
 
-    // A ideia é do leme: o cartão traz o briefing exato e só começa com a aprovação.
+    // A ideia é do leme: uma frase de oferta no fim da resposta, sem cartão e sem botão.
     await say(page, 'sugira um trabalho para a importação em lote')
-    const card = page.getByTestId('proposta-2')
-    await expect(card.locator('header strong')).toHaveText('trabalho num repositório')
-    await expect(card.locator('.tier')).toHaveText('T1 · interno, desfaz fácil')
-    await expect(card.locator('.to')).toHaveText('importação em lote · acme/loja')
-    await expect(card.locator('blockquote')).toHaveText('Corrija a importação em lote para conferir a chave antes de gravar, com teste, e abra o PR.')
+    const reply = page.locator('.column > .text:not(.partial):not(.note)').last()
+    await expect(reply).toHaveText(/Se for para corrigir já, abro um trabalho na acme\/loja/)
+    await expect(page.locator('[data-testid^="proposta-"]')).toHaveCount(0)
     await expect(jobs(page)).toHaveCount(1)
-    await card.getByRole('button', { name: /^Subir/ }).click()
-    await expect(card.getByTestId('decisao')).toHaveText('✓ comecei «importação em lote» no acme/loja; ele aparece no painel')
+    // O «pode» do operador começa o trabalho como pedido dele, sem cartão.
+    await say(page, 'pode')
+    await expect(page.locator('[data-testid^="bloco-trabalho:"] .title').filter({ hasText: 'importação em lote' })).toBeVisible()
     await expect(jobs(page)).toHaveCount(2)
     await expect(page.getByTestId('tarefas-conta')).toHaveText('2 rodando')
+    await expect(page.locator('[data-testid^="proposta-"]')).toHaveCount(0)
   } finally {
     await close()
   }
