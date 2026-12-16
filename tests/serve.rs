@@ -3,56 +3,14 @@
 //! passos, a resposta palavra por palavra, o cartão, a aprovação que envia, o evento, e o fim quando o
 //! stdin fecha. E dois núcleos juntos sobre a mesma pasta (o app e a TUI), cada um com o seu turno.
 
+mod ws;
+
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader};
 use std::net::TcpStream;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
-
-fn connect(port: u16, token: &str) -> (TcpStream, String) {
-    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    write!(
-        s,
-        "GET /?token={token} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
-    )
-    .unwrap();
-    let mut head = Vec::new();
-    let mut b = [0u8; 1];
-    while !head.ends_with(b"\r\n\r\n") && s.read(&mut b).unwrap() == 1 {
-        head.push(b[0]);
-    }
-    (s, String::from_utf8(head).unwrap())
-}
-
-fn send(s: &mut TcpStream, v: Value) {
-    let data = v.to_string().into_bytes();
-    assert!(data.len() < 126);
-    let mask = [1u8, 2, 3, 4];
-    let mut f = vec![0x81, 0x80 | data.len() as u8];
-    f.extend(mask);
-    f.extend(data.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
-    s.write_all(&f).unwrap();
-}
-
-fn recv(s: &mut TcpStream) -> Value {
-    let mut h = [0u8; 2];
-    s.read_exact(&mut h).unwrap();
-    assert_eq!(h[0], 0x81, "um quadro de texto inteiro");
-    let len = match h[1] {
-        126 => {
-            let mut b = [0u8; 2];
-            s.read_exact(&mut b).unwrap();
-            u16::from_be_bytes(b) as usize
-        }
-        n => n as usize,
-    };
-    let mut data = vec![0u8; len];
-    s.read_exact(&mut data).unwrap();
-    serde_json::from_slice(&data).unwrap()
-}
+use ws::{TOKEN, connect, recv, send};
 
 /// Lê até a mensagem do tipo `t` e devolve todas, sem os `busy` e sem as tarefas do painel, que
 /// chegam a qualquer momento (a não ser que seja delas a pedida).

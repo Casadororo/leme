@@ -15,9 +15,13 @@ use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 /// Linhas maiores que isto são saída de ferramenta ou anexo, nunca prosa.
 const MAX_LINE: usize = 120_000;
+/// Quanto um lote do ingest segura a escrita, no máximo (mais uma rodada); o tempo, não a contagem,
+/// porque uma rodada com centenas de chaves pesa como dezenas das comuns.
+const BATCH: Duration = Duration::from_millis(100);
 /// A última rodada de um transcript só se fecha quando ele está parado há esse tempo.
 const IDLE_MS: i64 = 30 * 60_000;
 /// Mensagens de usuário que são saída de comando ou texto de terceiros, não prompt.
@@ -63,7 +67,7 @@ impl Ctx<'_> {
 
 pub fn ingest(cfg: &Config) -> Res<Stats> {
     cfg.ensure_data_dir()?;
-    let mut conn = db::open(&cfg.db_path())?;
+    let conn = db::open(&cfg.db_path())?;
     let ctx = Ctx {
         x: &cfg.extractor,
         skip: cfg.data_dir.to_string_lossy().into_owned(),
@@ -131,8 +135,13 @@ pub fn ingest(cfg: &Config) -> Res<Stats> {
             .push(history(&hist, cur, &sessions, &ctx).map_err(|e| format!("history.jsonl: {e}"))?);
     }
 
-    let mut log = db::Log::new(cfg.data_dir.join("log"));
-    let tx = conn.transaction()?;
+    // Em lotes de `BATCH`, cada um numa transação que pega a escrita no começo: o primeiro ingest de
+    // um histórico inteiro (dezenas de MB) numa transação só prendia o banco por mais que a espera,
+    // e a aprovação ou o fim de um turno ao lado davam «database is locked». O cursor de um arquivo
+    // vai no lote da última rodada dele; um lote que cai no meio só se repete (o id da rodada não
+    // entra duas vezes).
+    let new_log = || db::Log::new(cfg.data_dir.join("log"));
+    let (mut log, mut tx, mut since) = (new_log(), db::write(&conn)?, Instant::now());
     let mut new_rounds = 0;
     for p in &parsed {
         for (r, ents) in &p.rounds {
@@ -140,10 +149,18 @@ pub fn ingest(cfg: &Config) -> Res<Stats> {
                 log.append(r.at, &r.to_log())?;
                 new_rounds += 1;
             }
+            if since.elapsed() >= BATCH {
+                log.sync()?; // o log (a verdade) vai para o disco antes do índice
+                tx.commit()?;
+                // ponytail: uma pausa curta deixa quem espera (o POLL de 5 ms do `db`) gravar entre
+                // dois lotes; uma fila justa só com outro tipo de trava no banco.
+                std::thread::sleep(Duration::from_millis(20));
+                (log, tx, since) = (new_log(), db::write(&conn)?, Instant::now());
+            }
         }
         db::set_cursor(&tx, &p.rel, p.offset, p.line)?;
     }
-    log.sync()?; // o log (a verdade) vai para o disco antes do índice
+    log.sync()?;
     tx.commit()?;
     Ok(Stats {
         files: jobs.len(),
