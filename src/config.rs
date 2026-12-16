@@ -40,6 +40,8 @@ pub struct Config {
     pub effort: String,
     /// O trabalhador de pesquisa (`aprofundar`).
     pub deep: Deep,
+    /// O modelo e o esforço do turno difícil (`pensar_fundo`).
+    pub strong: Strong,
     /// O modelo e o esforço de cada tipo de tarefa (`TASKS`, trocados por `[tarefas.<tipo>]`).
     pub tasks: Vec<(String, String, String)>,
     /// O conector de cards da conta (`cards.toml`).
@@ -75,6 +77,24 @@ pub struct Deep {
     pub model: String,
     pub effort: String,
     pub cap_usd: f64,
+}
+
+/// O modelo e o esforço que o cérebro usa no resto de um turno difícil, quando chama
+/// `pensar_fundo` (`modelo_forte`, `esforco_forte`): a troca é no mesmo processo, na mesma sessão
+/// (`brain::Brain::turn`), e o turno seguinte volta ao modelo da frente.
+#[derive(Clone)]
+pub struct Strong {
+    pub model: String,
+    pub effort: String,
+}
+
+impl Default for Strong {
+    fn default() -> Strong {
+        Strong {
+            model: "opus".into(),
+            effort: "high".into(),
+        }
+    }
 }
 
 impl Default for Deep {
@@ -178,6 +198,13 @@ impl Config {
                     model: text("modelo_fundo", &d.model),
                     effort: text("esforco_fundo", &d.effort),
                     cap_usd: num("teto_fundo_usd").unwrap_or(d.cap_usd),
+                }
+            },
+            strong: {
+                let s = Strong::default();
+                Strong {
+                    model: text("modelo_forte", &s.model),
+                    effort: text("esforco_forte", &s.effort),
                 }
             },
             tasks: tasks(&main),

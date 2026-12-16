@@ -58,6 +58,21 @@ test('o cartão esperando, depois da resposta', async () => {
   }
 })
 
+// O turno difícil: a consulta que o leme escreveu pensando a fundo, com o pensamento aberto.
+test('o turno difícil, com «pensou a fundo» no pensamento aberto', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    const box = page.getByLabel('mensagem')
+    await box.fill('me dá a consulta genérica dos pedidos repetidos por chave')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
+    await page.locator('.done summary').click()
+    await shot(page, 'pensar-fundo.png')
+  } finally {
+    await close()
+  }
+})
+
 test('a resposta sendo escrita, palavra por palavra, antes do fim do turno', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {
@@ -87,6 +102,30 @@ test('duas frentes ao mesmo tempo, e uma mensagem na fila da que está rodando',
     await expect(page.getByTestId('partial')).toHaveCount(2)
     await box.fill('e o prazo de entrega?')
     await page.screenshot({ path: path.join(dir!, 'app-duas-frentes.png') })
+  } finally {
+    await close()
+  }
+})
+
+// O fio fica na frente: a tabela de outra frente no meio da conversa não a tira de lá. Depois, a
+// conversa troca de frente sem o operador pedir (uma abertura de assunto novo): a linha da rota se
+// destaca e oferece voltar para a frente de onde saiu.
+test('o seguimento fica na frente, e a troca que o operador não pediu, com o voltar', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    const box = page.getByLabel('mensagem')
+    await box.fill('a tabela_pedidos voltou a duplicar linha?')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(1)
+    await box.fill('e a tabela_fretes, também duplica?')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(2)
+    await shot(page, 'rota-fica.png')
+    await box.fill('outro assunto: a cotação da tabela_fretes atrasou')
+    await box.press('Enter')
+    await expect(page.getByTestId('voltar')).toBeVisible()
+    await expect(page.locator('.done')).toHaveCount(3)
+    await shot(page, 'rota-trocou.png')
   } finally {
     await close()
   }

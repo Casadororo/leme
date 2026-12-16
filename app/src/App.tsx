@@ -193,7 +193,7 @@ export default function App() {
             {rows.map((r, i) => {
               switch (r.k) {
                 case 'item':
-                  return <Entry key={i} it={r.it} decide={decide} recall={recall} />
+                  return <Entry key={i} it={r.it} decide={decide} send={send} recall={recall} />
                 case 'start': {
                   const ts = r.es.map((e) => (e.task && chat.tasks[e.task]) || e)
                   if (ts.length > 1) return <Batch key={i} list={ts} open={send} />
@@ -457,7 +457,17 @@ function TaskCard({ task, live, back, answer }: { task: Opened; live?: Task; bac
 }
 
 /** Um item da conversa como veio do núcleo, desenhado de novo só quando ele muda. */
-const Entry = memo(function Entry({ it, decide, recall }: { it: Item; decide: (id: number, c: Choice, text?: string) => void; recall: (refs: Memo[]) => void }) {
+const Entry = memo(function Entry({
+  it,
+  decide,
+  send,
+  recall,
+}: {
+  it: Item
+  decide: (id: number, c: Choice, text?: string) => void
+  send: (text: string) => void
+  recall: (refs: Memo[]) => void
+}) {
   switch (it.k) {
     case 'mine':
       return (
@@ -473,8 +483,16 @@ const Entry = memo(function Entry({ it, decide, recall }: { it: Item; decide: (i
         </div>
       )
     case 'route':
-      return (
-<p className="route">{it.line}</p>
+      // A conversa trocou de frente sem o operador pedir: a linha se destaca e oferece voltar.
+      return it.back ? (
+        <p className="route switched">
+          {it.line}
+          <button className="chip" data-testid="voltar" onClick={() => send(`/mover ${it.back}`)}>
+            voltar para {it.back}
+          </button>
+        </p>
+      ) : (
+        <p className="route">{it.line}</p>
       )
     case 'text':
       return <Reply text={it.text} />

@@ -173,6 +173,17 @@ pub fn contaminate_at(path: &Path) -> Res<()> {
     Ok(())
 }
 
+/// O núcleo trocou o processo do cérebro para o modelo forte (`brain::Brain::turn`): o turno do
+/// arquivo `path` ganha `forte` (`true`, ou o motivo da recusa do CLI), que a ferramenta
+/// `pensar_fundo` espera para voltar ao modelo.
+pub fn think_at(path: &Path, refused: Option<&str>) -> Res<()> {
+    if let Some(mut t) = read_at(path) {
+        t["forte"] = refused.map_or(json!(true), |e| json!(e));
+        std::fs::write(path, t.to_string())?;
+    }
+    Ok(())
+}
+
 /// O passo de um trabalhador no turno (`aprofundar`): vai para o turno aberto, que a conversa lê ao
 /// fechar, e para o log do mês, à parte do registro do turno.
 pub fn record_step(cfg: &Config, step: &Value) -> Res<()> {

@@ -18,7 +18,8 @@ export type Event = Of<'event'>
 export type Item =
   /** `images`: os ids das imagens da mensagem, que a tela pede ao núcleo para mostrar. */
   | { k: 'mine'; text: string; images: string[] }
-  | { k: 'route'; ws: string; why: string; line: string }
+  /** `back`: a frente de onde a conversa saiu sem o operador pedir; a linha oferece voltar. */
+  | { k: 'route'; ws: string; why: string; line: string; back?: string | null }
   | { k: 'text'; text: string }
   | { k: 'done'; turn: Turn }
   /** `edited`: o operador editou o texto e ele voltou do núcleo; pede o Enter de novo. */
@@ -135,7 +136,7 @@ export function step(c: Chat, o: Action): Chat {
     case 'memory':
       return c // a lista da tela de memória fica com ela (`MemoryView.tsx`), fora da conversa
     case 'route':
-      return { ...add({ k: 'route', ws: o.ws, why: o.why, line: o.line }, o.ws), turnWs: o.ws }
+      return { ...add({ k: 'route', ws: o.ws, why: o.why, line: o.line, back: o.back ?? null }, o.ws), turnWs: o.ws }
     case 'text':
       return answer(o.ws, { k: 'text', text: o.text })
     case 'done':

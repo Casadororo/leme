@@ -15,7 +15,7 @@ import type { Task } from "./Task";
  * lê de volta ao reabrir: um campo novo leva `#[serde(default)]`, para as linhas antigas continuarem
  * lidas (a que não se lê fica fora da tela).
  */
-export type Out = { "t": "mine", text: string, images: Array<string>, } | { "t": "route", ws: string, why: string, line: string, } | { "t": "steps", ws: string, tools: Array<string>, line: string, } | { "t": "text", ws: string, text: string, } | { "t": "partial", ws: string, text: string, } | { "t": "done", ws: string, 
+export type Out = { "t": "mine", text: string, images: Array<string>, } | { "t": "route", ws: string, why: string, line: string, back: string | null, } | { "t": "steps", ws: string, tools: Array<string>, line: string, } | { "t": "text", ws: string, text: string, } | { "t": "partial", ws: string, text: string, } | { "t": "done", ws: string, 
 /**
  * Cada passo em palavras de trabalho (`said`), até `tasks::MAX_LIST`.
  */

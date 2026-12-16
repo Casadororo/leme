@@ -240,3 +240,29 @@ test('o chat nunca trava: outra frente vai na hora, a mesma frente espera na fil
     await close()
   }
 })
+
+test('o fio fica na frente; a troca que o operador não pediu se destaca e se desfaz', async () => {
+  const { page, close } = await launch()
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await say(page, 'a tabela_pedidos voltou a duplicar?')
+    await expect(page.locator('.done')).toHaveCount(1)
+    // A tabela de fretes no meio do fio não tira a conversa de pedidos.
+    await say(page, 'e a tabela_fretes, também duplica?')
+    await expect(page.locator('.route').last()).toHaveText('→ pedidos · continua')
+    await expect(page.locator('.done')).toHaveCount(2)
+    await expect(page.getByTestId('voltar')).toHaveCount(0)
+    // Uma abertura de assunto novo troca sozinha: a linha diz e oferece voltar.
+    await say(page, 'outro assunto: a cotação da tabela_fretes atrasou')
+    const switched = page.locator('.route.switched')
+    await expect(switched).toHaveText('→ fretes · por tabela:tabela_fretesvoltar para pedidos')
+    await expect(page.getByTestId('front')).toHaveText('fretes')
+    await expect(page.locator('.done')).toHaveCount(3)
+    await page.getByTestId('voltar').click()
+    await expect(page.locator('.route').last()).toHaveText('→ pedidos · movida')
+    await expect(page.getByTestId('front')).toHaveText('pedidos')
+    await expect(page.locator('.done')).toHaveCount(4)
+  } finally {
+    await close()
+  }
+})

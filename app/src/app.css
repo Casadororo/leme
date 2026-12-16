@@ -104,6 +104,8 @@ button.thumb { cursor: zoom-in; }
 .big img { display: block; max-width: 92vw; max-height: 92vh; object-fit: contain; border-radius: 8px; box-shadow: 0 8px 40px rgb(0 0 0 / 40%); }
 .tools .attach { padding: 4px 7px; color: var(--dim); }
 .route { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--dim); }
+.route.switched { color: var(--warn); font-weight: 600; }
+.route.switched .chip { font-weight: 400; color: var(--fg); border-style: solid; cursor: pointer; }
 .fdot { width: 7px; height: 7px; border-radius: 50%; background: var(--fc); display: inline-block; flex: none; }
 .going-ws { color: var(--dim); font-size: 12.5px; }
 
