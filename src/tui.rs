@@ -222,6 +222,7 @@ impl App {
             | Out::TaskGone { .. }
             | Out::Queue { .. }
             | Out::Settings { .. }
+            | Out::Agenda { .. }
             | Out::Image { .. } => return,
             Out::Clear => {
                 self.lines.clear();

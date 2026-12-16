@@ -175,6 +175,9 @@ pub struct Saved {
     pub respostas: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub respondido: Option<i64>,
+    /// A ordem agendada que achou esta novidade (`agenda.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agenda: Option<String>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -573,6 +576,7 @@ pub fn record_end(cfg: &Config, c: &Connection, s: &Saved) -> Res<bool> {
     // A ação que deu certo diz o que foi conferido («card criado e conferido: …»).
     let line = match (&t.summary, t.state.as_str()) {
         (Some(s), "pronto") if ACTIONS.contains(&t.kind.as_str()) => s.clone(),
+        (_, "pronto") if s.agenda.is_some() => format!("a ordem «{}» achou novidade", t.title),
         _ => format!("{} {verb}: {}", t.kind, t.title),
     };
     let at = t.ended_at.unwrap_or_else(time::now_ms);
@@ -611,7 +615,7 @@ pub fn record_question(cfg: &Config, c: &Connection, s: &Saved) -> Res<bool> {
 /// Grava o evento se ainda não há um do mesmo tipo e referência, ainda que dois núcleos (o app e a
 /// TUI) o vejam ao mesmo tempo: a conferência e a gravação vão numa transação que pega a escrita no
 /// começo.
-fn once(
+pub(crate) fn once(
     cfg: &Config,
     c: &Connection,
     kind: &str,

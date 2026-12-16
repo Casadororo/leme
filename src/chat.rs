@@ -7,6 +7,7 @@
 //! O que vai para a tela também vai para `tela.jsonl` (`Screen`), e ao subir o motor reenvia a
 //! conversa desde o último `/clear` (`saved`): fechar e reabrir o leme não apaga a tela.
 
+use crate::agenda::{self, Scheduled};
 use crate::agents;
 use crate::brain::{self, Brain, Event, Pool, TurnOut};
 use crate::config::Config;
@@ -68,6 +69,7 @@ const HELP: &str =
 /parar [id]      para os turnos rodando e as pesquisas deste leme; com o id, só aquela tarefa
 /abrir <id>      abre a conversa de uma tarefa (o resultado, ou a pergunta a responder); /frente volta
 /tarefas [id]    as tarefas do leme, como no painel; com o id (ou parte do nome), o detalhe
+/agenda          as ordens agendadas e os lembretes; /cancelar <id> tira uma
 /por-que         o que entrou no último prompt
 /custo           quanto custou hoje e nesta conversa
 /hoje            o que aconteceu hoje, por frente
@@ -241,6 +243,11 @@ pub enum Out {
     Settings {
         settings: Settings,
     },
+    /// As ordens agendadas e os lembretes ativos (`agenda.rs`), a lista inteira a cada mudança.
+    /// Estado, como a tarefa: não se grava em `tela.jsonl`, e o app guarda a última.
+    Agenda {
+        items: Vec<Scheduled>,
+    },
     /// Uma imagem que a tela pediu (`In::Image`), como endereço `data:`; vazio se não há mais. Não se
     /// grava em `tela.jsonl`: a conversa guarda só o id.
     Image {
@@ -385,6 +392,11 @@ pub struct Chat<'a> {
     opened: Option<Opened>,
     /// Quantas propostas aprovadas estão rodando, cada uma na sua thread.
     acting: Arc<AtomicUsize>,
+    /// A agenda que o painel já recebeu, a pesquisa de uma ordem rodando (uma por vez, numa thread)
+    /// e quando este núcleo subiu: o que venceu antes passou com o leme fechado.
+    agenda: Vec<Scheduled>,
+    agenda_run: Option<(String, Receiver<agenda::Ran>)>,
+    since: i64,
 }
 
 /// Uma mensagem já roteada, que começa agora ou espera a frente.
@@ -465,8 +477,16 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
             }
             if quitting {
                 // Sair espera também o envio aprovado que está no meio: cortá-lo deixaria a proposta
-                // sem o resultado gravado.
-                if chat.running.is_empty() && chat.acting.load(Ordering::SeqCst) == 0 {
+                // sem o resultado gravado. A pesquisa de uma ordem recebe o pedido de parar e grava o
+                // que tinha.
+                if let Some((id, _)) = &chat.agenda_run {
+                    agenda::stop(cfg, id);
+                    let _ = chat.agenda_done();
+                }
+                if chat.running.is_empty()
+                    && chat.acting.load(Ordering::SeqCst) == 0
+                    && chat.agenda_run.is_none()
+                {
                     break;
                 }
                 std::thread::sleep(TICK);
@@ -488,6 +508,9 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
                         }
                         if let Err(e) = chat.tasks() {
                             chat.note(Level::Warn, format!("erro nas tarefas: {e}"));
+                        }
+                        if let Err(e) = chat.agenda() {
+                            chat.note(Level::Warn, format!("erro na agenda: {e}"));
                         }
                         if let Err(e) = chat.new_events(&mut seen) {
                             chat.note(Level::Warn, format!("erro nos eventos: {e}"));
@@ -542,6 +565,9 @@ impl<'a> Chat<'a> {
             recorded: HashSet::new(),
             opened: None,
             acting: Arc::default(),
+            agenda: Vec::new(),
+            agenda_run: None,
+            since: time::now_ms(),
         }
     }
 
@@ -753,6 +779,19 @@ impl<'a> Chat<'a> {
                     self.note(if i == 0 { Level::Dim } else { Level::Text }, l);
                 }
             }
+            "/agenda" => {
+                for (i, l) in agenda::lines(self.cfg, now).into_iter().enumerate() {
+                    self.note(if i == 0 { Level::Dim } else { Level::Text }, l);
+                }
+            }
+            // O botão «cancelar» do painel, ou digitado.
+            "/cancelar" => match agenda::cancel(self.cfg, arg) {
+                Ok(line) => {
+                    self.note(Level::Dim, line);
+                    self.agenda()?;
+                }
+                Err(e) => self.note(Level::Warn, e.to_string()),
+            },
             "/custo" => {
                 for l in cost_lines(&turns_today(self.cfg, now)?, self.spent) {
                     self.note(Level::Text, l);
@@ -1239,6 +1278,10 @@ impl<'a> Chat<'a> {
                 tasks += usize::from(std::fs::write(stop, "").is_ok());
             }
         }
+        if let Some((id, _)) = &self.agenda_run {
+            agenda::stop(self.cfg, id);
+            tasks += 1;
+        }
         let n = self.queue.len();
         self.queue.clear();
         if n > 0 {
@@ -1317,6 +1360,51 @@ impl<'a> Chat<'a> {
             self.out(Out::TaskGone { id });
         }
         Ok(())
+    }
+
+    /// A agenda, a cada segundo (`agenda::tick`): o fim da pesquisa de uma ordem, a linha do que
+    /// passou com o leme fechado, o lembrete que venceu, a pesquisa que começa (numa thread, uma por
+    /// vez) e o painel, só quando muda.
+    pub(crate) fn agenda(&mut self) -> Res<()> {
+        let (cfg, now) = (self.cfg, time::now_ms());
+        self.agenda_done()?;
+        let t = agenda::tick(cfg, &self.c, now, self.since, self.agenda_run.is_some())?;
+        if let Some(line) = t.missed {
+            self.note(Level::Warn, line);
+        }
+        if let Some(o) = t.start {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (cfg, set) = (cfg.clone(), settings::load(&self.cfg.conf_dir));
+            self.agenda_run = Some((o.id.clone(), rx));
+            std::thread::spawn(move || {
+                let _ = tx.send(agenda::run(&cfg, &o, &set));
+            });
+        }
+        let running = self.agenda_run.as_ref().map(|(id, _)| id.as_str());
+        let items = agenda::panel(cfg, now, running);
+        if items != self.agenda {
+            self.agenda = items.clone();
+            self.out(Out::Agenda { items });
+        }
+        Ok(())
+    }
+
+    /// A pesquisa da ordem que terminou: grava o resultado (`agenda::finish`).
+    fn agenda_done(&mut self) -> Res<()> {
+        let Some((_, rx)) = &self.agenda_run else {
+            return Ok(());
+        };
+        match rx.try_recv() {
+            Ok(r) => {
+                self.agenda_run = None;
+                agenda::finish(self.cfg, &self.c, r)
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.agenda_run = None;
+                Ok(())
+            }
+            Err(_) => Ok(()),
+        }
     }
 
     /// Espera os turnos rodando terminarem, e os da fila que eles soltarem.
@@ -1707,6 +1795,7 @@ impl Screen {
                 | Out::Task { .. }
                 | Out::TaskGone { .. }
                 | Out::Settings { .. }
+                | Out::Agenda { .. }
                 | Out::Image { .. }
                 | Out::Quit
         );
@@ -1909,6 +1998,9 @@ pub fn said(name: &str, input: &Value) -> String {
         "aprofundar" => "iniciou uma pesquisa".into(),
         "tarefa" => "leu o resultado de uma tarefa".into(),
         "parar_tarefa" => "parou uma tarefa".into(),
+        "agendar" => format!("agendou{}", quoted("nome")),
+        "agenda" => "leu a agenda".into(),
+        "cancelar_agendada" => "cancelou uma ordem agendada".into(),
         _ => "deu um passo".into(),
     }
 }
@@ -1940,6 +2032,9 @@ fn words(tool: &str) -> (&'static str, &'static str, &'static str) {
         "aprofundar" => ("iniciou", "pesquisa", "pesquisas"),
         "tarefa" => ("leu", "resultado", "resultados"),
         "parar_tarefa" => ("parou", "tarefa", "tarefas"),
+        "agendar" => ("agendou", "ordem", "ordens"),
+        "agenda" => ("leu", "agenda", "agendas"),
+        "cancelar_agendada" => ("cancelou", "ordem", "ordens"),
         _ => ("deu", "passo", "passos"),
     }
 }
@@ -3591,6 +3686,225 @@ pub mod tests {
     /// O limite corta as mensagens mais antigas; o que é estado da execução não se grava; um evento
     /// que dois núcleos gravaram aparece uma vez; e a linha cortada por uma queda no meio da escrita
     /// (até no meio de um caractere) fica de fora sem levar junto a primeira da próxima execução.
+    /// A agenda no motor: o cérebro agenda só com as palavras do operador; a primeira vez roda
+    /// agora, escondida, e sem novidade nada aparece além do painel da agenda; com novidade, vira uma
+    /// tarefa pronta com a linha «achou novidade», e a ordem «até achar» acaba. O lembrete que vence
+    /// vira uma linha; `/agenda` lista, `/cancelar` tira; o que passou com o leme fechado vira uma
+    /// linha ao abrir.
+    #[test]
+    fn the_agenda_runs_quiet_reminds_and_turns_news_into_a_task() {
+        brain::tests::use_fake_claude();
+        let mut cfg = config("agenda-motor");
+        cfg.ensure_data_dir().unwrap();
+        let repo = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(&repo).unwrap();
+        cfg.repos = vec![("acme/loja".into(), repo)];
+        let said = "de 15 em 15 minutos confere a versão no ar e me chama quando subir";
+        actions::open_turn(&cfg, "deploy", said).unwrap();
+        let call = |args: Value| {
+            crate::mcp::handle(
+                &cfg,
+                &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "agendar", "arguments": args}}),
+            )
+            .unwrap()["result"]
+                .clone()
+        };
+        let order = json!({"tipo": "pesquisa", "nome": "deploy de hoje", "repos": ["acme/loja"],
+            "texto": "a versão no ar subiu da 1.4.2?", "cada_min": 15, "ate_achar": true,
+            "ordem": "confere a versão no ar e me chama quando subir"});
+        let r = call(order.clone());
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.starts_with(
+                "Agendado: pesquisa «deploy de hoje», a cada 15 min até achar ou 23:59"
+            ),
+            "{text}"
+        );
+        let mut idea = order.clone();
+        idea["ordem"] = "agenda uma conferência".into();
+        assert_eq!(
+            call(idea)["isError"],
+            true,
+            "sem as palavras do operador, nada se agenda"
+        );
+        actions::close_turn(&cfg);
+        let id = agenda::all(&cfg)[0].id.clone();
+        assert_eq!(
+            agenda::load(&cfg, &id).unwrap().ws.as_deref(),
+            Some("deploy")
+        );
+
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let mut seen = 0;
+        let wait = |r: &mut Chat, seen: &mut i64| {
+            r.agenda().unwrap();
+            assert!(r.agenda_run.is_some(), "a vez da ordem começa a pesquisa");
+            while r.agenda_run.is_some() {
+                std::thread::sleep(Duration::from_millis(20));
+                r.agenda().unwrap();
+            }
+            r.tasks().unwrap();
+            r.new_events(seen).unwrap();
+        };
+        wait(&mut r, &mut seen);
+        let outs = unbusy(&rx);
+        let shown = |outs: &[Out]| {
+            outs.iter()
+                .rev()
+                .find_map(|o| match o {
+                    Out::Agenda { items } => Some(items.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let items = shown(&outs);
+        assert_eq!(items.len(), 1);
+        assert!(!items[0].running);
+        assert!(
+            items[0].last.as_deref().unwrap().ends_with("sem novidade"),
+            "{items:?}"
+        );
+        assert!(items[0].next.starts_with("próxima às"), "{items:?}");
+        assert!(
+            outs.iter()
+                .any(|o| matches!(o, Out::Agenda { items } if items[0].running))
+        );
+        assert!(
+            !outs
+                .iter()
+                .any(|o| matches!(o, Out::Task { .. } | Out::Event { .. } | Out::Note { .. })),
+            "sem novidade, quieta: {outs:?}"
+        );
+        let args = std::fs::read_to_string(cfg.data_dir.join("run/args-worker.txt")).unwrap();
+        assert!(
+            args.contains("--max-budget-usd 0.3"),
+            "o teto por execução: {args}"
+        );
+
+        // Da vez seguinte, achou: a tarefa pronta, a linha, e a ordem «até achar» acaba.
+        let mut o = agenda::load(&cfg, &id).unwrap();
+        o.text += " SUBIU";
+        o.next = Some(time::now_ms());
+        agenda::save(&cfg, &o).unwrap();
+        wait(&mut r, &mut seen);
+        let outs = unbusy(&rx);
+        let task = outs
+            .iter()
+            .find_map(|o| match o {
+                Out::Task { task } => Some(task.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            (task.state.as_str(), task.title.as_str()),
+            ("pronto", "deploy de hoje")
+        );
+        assert_eq!(task.ws.as_deref(), Some("deploy"));
+        assert!(
+            task.summary.as_deref().unwrap().contains("1.5.0"),
+            "{task:?}"
+        );
+        assert!(!task.text.as_deref().unwrap().contains("Novidade:"));
+        assert!(
+            outs.iter()
+                .any(|o| matches!(o, Out::Event { kind, line, .. }
+            if kind == "tarefa" && line.contains("a ordem «deploy de hoje» achou novidade"))),
+            "{outs:?}"
+        );
+        assert!(shown(&outs).is_empty());
+        assert_eq!(agenda::load(&cfg, &id).unwrap().state, "acabou");
+
+        // O lembrete que vence agora: uma linha na conversa, uma vez.
+        let now = time::now_ms();
+        let hour = time::minute(now + 120_000, 0)[11..].to_string();
+        let rem = agenda::create(
+            &cfg,
+            &json!({"tipo": "lembrete", "texto": "conferir a versão no ar",
+            "hora": hour}),
+            None,
+            now,
+        )
+        .unwrap();
+        let mut o = agenda::load(&cfg, &rem.id).unwrap();
+        o.next = Some(now);
+        agenda::save(&cfg, &o).unwrap();
+        r.agenda().unwrap();
+        r.agenda().unwrap();
+        r.new_events(&mut seen).unwrap();
+        let reminded: Vec<String> = unbusy(&rx)
+            .into_iter()
+            .filter_map(|o| match o {
+                Out::Event { kind, line, .. } if kind == "lembrete" => Some(line),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reminded.len(), 1);
+        assert!(
+            reminded[0].ends_with("lembrete: conferir a versão no ar"),
+            "{reminded:?}"
+        );
+
+        // `/agenda` lista e `/cancelar` tira do painel.
+        let o = agenda::create(
+            &cfg,
+            &json!({"texto": "os PRs abertos há mais de 3 dias", "nome": "PRs parados",
+            "dias": ["seg"], "hora": "09:00"}),
+            None,
+            now,
+        )
+        .unwrap();
+        r.agenda().unwrap();
+        assert_eq!(shown(&unbusy(&rx))[0].title, "PRs parados");
+        r.say("/agenda").unwrap();
+        let notes: Vec<String> = unbusy(&rx)
+            .into_iter()
+            .filter_map(|o| match o {
+                Out::Note { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notes[0], "1 ordem agendada");
+        assert!(
+            notes[1].starts_with("pesquisa «PRs parados» · toda segunda às 09:00"),
+            "{notes:?}"
+        );
+        r.say(&format!("/cancelar {}", o.id)).unwrap();
+        let outs = unbusy(&rx);
+        assert!(
+            outs.iter()
+                .any(|x| matches!(x, Out::Note { text, .. } if text == "cancelei «PRs parados»"))
+        );
+        assert!(shown(&outs).is_empty());
+
+        // Com o leme fechado, nada roda: o núcleo que sobe depois diz o que passou.
+        let o = agenda::create(
+            &cfg,
+            &json!({"tipo": "lembrete", "texto": "revisar o PR", "hora": hour}),
+            None,
+            now,
+        )
+        .unwrap();
+        let mut o = agenda::load(&cfg, &o.id).unwrap();
+        o.next = Some(now - 120_000);
+        agenda::save(&cfg, &o).unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.agenda().unwrap();
+        let line = unbusy(&rx).into_iter().find_map(|o| match o {
+            Out::Note {
+                level: Level::Warn,
+                text,
+            } => Some(text),
+            _ => None,
+        });
+        assert!(
+            line.unwrap()
+                .starts_with("com o leme fechado: o lembrete «revisar o PR» era hoje às")
+        );
+    }
+
     #[test]
     fn saved_keeps_the_last_turns_and_skips_a_cut_line() {
         let dir = std::env::temp_dir().join(format!("leme-tela-cortada-{}", std::process::id()));

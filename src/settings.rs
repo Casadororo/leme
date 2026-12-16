@@ -1,5 +1,5 @@
-//! As configurações do app (o tema, o modo de leitura da conversa, a verificação ortográfica, os sons
-//! e o painel recolhido), em
+//! As configurações do app (o tema, o modo de leitura da conversa, a verificação ortográfica, os sons,
+//! o painel recolhido e os tetos de custo da agenda), em
 //! `app.toml` na pasta da configuração (`~/.config/leme`). Quem lê e grava é o núcleo: o app mostra a
 //! tela de configurações e pede a troca (`In::Settings`), e a TUI pode ler o mesmo arquivo. Um campo
 //! que falta vale o padrão; um arquivo que não se lê também, com o aviso no stderr.
@@ -24,6 +24,8 @@ pub struct Settings {
     pub sounds: Sounds,
     /// O painel das tarefas recolhido numa faixa fina.
     pub panel_closed: bool,
+    /// Os tetos de custo das ordens agendadas (`agenda.rs`).
+    pub agenda: Agenda,
 }
 
 impl Default for Settings {
@@ -35,6 +37,27 @@ impl Default for Settings {
             languages: vec!["pt-BR".into(), "en-US".into()],
             sounds: Sounds::default(),
             panel_closed: false,
+            agenda: Agenda::default(),
+        }
+    }
+}
+
+/// Quanto as pesquisas das ordens agendadas podem gastar, em dólares: cada vez que uma roda, e
+/// todas somadas num dia. Passou do do dia, nenhuma roda mais até amanhã.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+#[serde(default)]
+pub struct Agenda {
+    pub per_run_usd: f64,
+    pub per_day_usd: f64,
+}
+
+impl Default for Agenda {
+    fn default() -> Agenda {
+        // ponytail: tetos fixos de partida; a medida da prova real (docs/medidas.md) diz se mudam.
+        Agenda {
+            per_run_usd: 0.3,
+            per_day_usd: 3.0,
         }
     }
 }
@@ -125,6 +148,16 @@ impl Settings {
         } else {
             Sounds::default().volume
         };
+        let money = |v: f64, max: f64, default: f64| {
+            if v.is_finite() {
+                v.clamp(0.0, max)
+            } else {
+                default
+            }
+        };
+        let d = Agenda::default();
+        self.agenda.per_run_usd = money(self.agenda.per_run_usd, 5.0, d.per_run_usd);
+        self.agenda.per_day_usd = money(self.agenda.per_day_usd, 50.0, d.per_day_usd);
         let mut seen = std::collections::HashSet::new();
         self.languages.retain(|l| {
             (2..=12).contains(&l.len())
@@ -192,10 +225,16 @@ mod tests {
         s.sounds.volume = 3.0;
         s.sounds.task.tone = Tone::Bolha;
         s.panel_closed = true;
+        s.agenda.per_run_usd = 99.0;
+        s.agenda.per_day_usd = -1.0;
         s.languages = vec!["en-US".into(), "../x".into(), "en-US".into(), "es".into()];
         let saved = save(&dir, s).unwrap();
         assert_eq!(saved.sounds.volume, 1.0, "o volume fica entre 0 e 1");
         assert_eq!(saved.languages, ["en-US", "es"]);
+        assert_eq!(
+            (saved.agenda.per_run_usd, saved.agenda.per_day_usd),
+            (5.0, 0.0)
+        );
         assert_eq!(load(&dir), saved);
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(dir.join(FILE))
