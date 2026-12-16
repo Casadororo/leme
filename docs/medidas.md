@@ -1,6 +1,7 @@
 # Medidas
 
-As medidas da fase 0 (seções 1 a 5) e a de modelo e esforço por tarefa da fase 4 (seção 6).
+As medidas da fase 0 (seções 1 a 5), a de modelo e esforço por tarefa da fase 4 (seção 6), a dos
+trabalhadores com conector (seção 7) e a do formato das respostas do cérebro (seção 8).
 
 ## Medidas da fase 0
 
@@ -353,3 +354,65 @@ descartável, Sonnet, três mensagens curtas na mesma frente):
 O log de antes não foi reescrito, porque ele é só de acréscimo. Um registro `turn` sem o campo
 `total` traz em `cost` o total do processo; o `/custo` só lê os registros do dia, então o número de
 hoje mistura os dois até o fim do dia em que a versão nova entrou.
+
+## 8. O formato do cérebro contra o estilo de resposta forçado
+
+Medido em 16/12/2026, no Claude Code 2.1.348, com a conta padrão.
+
+A conta do operador liga, pelas configurações gerenciadas da organização, um plugin cujo estilo de
+resposta vem com `force-for-plugin: true`. Ele chega ao cérebro como instrução de estilo na conversa
+(o anexo `output_style_instructions`), e os hooks do mesmo plugin somam ~3,1 mil caracteres de
+contexto que também descrevem aquele formato. As respostas saíam com os títulos dele e centenas de
+palavras.
+
+### As sondas
+
+Um `claude -p` com as flags do cérebro (`--restricted`, as quatro ferramentas, o MCP do leme, o
+`--settings` com a negação de segredos e o portão), Sonnet com esforço baixo, sessão nova a cada
+sonda e a mesma pergunta de problema, sem ferramenta a chamar («meu teste de integração passa local
+e falha no CI com timeout, o que costuma ser?»). O anexo e o tamanho do prompt vêm do transcript da
+sessão.
+
+| variante | estilo forçado entra | ferramentas do leme | prompt de sistema | tokens de entrada | custo | palavras | títulos |
+|:-|:-:|-:|-:|-:|-:|-:|:-:|
+| a de antes (`--append-system-prompt`, persona antiga) | sim | 11 | 18,1 mil caracteres | 20.065 | US$ 0,023 | 371 | sim |
+| + `"outputStyle": "default"` no `--settings` | sim | 11 | 18,1 mil | 20.067 | US$ 0,024 | 421 | sim |
+| `--system-prompt` no lugar do `--append-system-prompt` | sim | 11 | 13,0 mil | 18.440 | US$ 0,080 | 260 | sim |
+| `--safe-mode` | não | 0 (o MCP do leme não sobe) | 18,1 mil | 14.479 | US$ 0,066 | 354 | sim |
+| persona nova | sim | 11 | 19,6 mil | 20.716 | US$ 0,050 | 286 | não |
+| persona nova + a linha de formato no fim da mensagem | sim | 11 | 19,6 mil | 20.815 | US$ 0,018 | 122 | não |
+
+- **O `outputStyle` do `--settings` não tira o estilo:** o forçado pelo plugin vence.
+- **O `--system-prompt` também não:** o estilo não vai no prompt de sistema, vai na conversa. Ele
+  encolhe o prompt em ~5 mil caracteres, mas perde o prefixo em cache que todas as sessões da conta
+  dividem, e a primeira chamada de cada sessão nova custou 3,5 vezes mais.
+- **O `--safe-mode` tira o estilo e o MCP do leme junto,** e os hooks do plugin gerenciado continuam
+  (a resposta saiu com os títulos do mesmo formato, que os hooks descrevem). Não serve.
+- **A persona dizer que o formato dela vence tira os títulos.** A linha de formato que o núcleo põe
+  no fim de cada mensagem (`chat::FORMATO`), perto da pergunta, encurta a resposta pela metade. Numa
+  segunda pergunta, que passa pela memória sem achar nada, foram 140 palavras só com a persona e 90
+  com a linha.
+
+### A avaliação com o cérebro de verdade
+
+`leme serve --sem-vigia` numa pasta de dados à parte, com uma cópia do `leme.db` sem a tabela
+`brain`, e as cinco perguntas reais do operador sobre um aviso de settings, em sequência, na mesma
+frente: o binário da `main` antes, o deste PR depois, cada um com a sua cópia. A pesquisa que um
+turno começasse era parada no fim dele. As perguntas e as respostas não estão aqui porque são da
+organização.
+
+| pergunta | palavras antes | depois | títulos antes / depois | narração antes / depois | cartão de ação antes / depois | fatos |
+|:-|-:|-:|:-:|:-:|:-:|:-|
+| 1, quais são as minhas (simples) | 231 | 59 | sim / não | não / não | 0 / 0 | iguais |
+| 2, o que aconteceu (explicação) | 279 | 84 | sim / não | sim / não | 0 / 0 | iguais |
+| 3, resumo do porquê (explicação) | 195 | 76 | sim / não | sim / não | 0 / 0 | iguais |
+| 4, tem card? (simples) | 202 | 39 | sim / não | sim / não | 0 / 0 | iguais |
+| 5, onde está o card (simples) | 184 | 77 | sim / não | não / não | 0 / 0 | iguais, e um a mais |
+| **mediana** | **202** | **76** | | | | |
+| **mediana das simples** | **202** | **59** | | | | |
+
+- Narração é um bloco de texto antes de uma ferramenta na conversa, ou a resposta contando o caminho
+  («li o card agora», «vou conferir»). Depois, cada turno deixa um bloco só na conversa.
+- O custo das cinco foi US$ 0,19 antes e US$ 0,22 depois. A primeira pergunta, que abre a sessão e lê
+  o Slack, custou US$ 0,13 contra US$ 0,07; as outras quatro custaram menos.
+

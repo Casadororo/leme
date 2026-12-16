@@ -51,6 +51,29 @@ pub fn asked(message: &str, quote: &str) -> bool {
     quote.chars().count() >= 8 && norm(message).contains(&quote)
 }
 
+/// As palavras de um «sim» do operador: a mensagem que só tem estas (até 4) aceita a oferta que o
+/// leme fez no turno anterior.
+const YES: &[&str] = &[
+    "sim", "pode", "manda", "vai", "faz", "faça", "faca", "ok", "beleza", "bora", "ser", "ver",
+    "fazer", "mandar", "isso", "lá", "la", "fechado", "claro", "por", "favor", "s",
+];
+
+/// O operador aceitou a oferta do leme: a mensagem dele, inteira, é um «sim» («pode», «manda», «sim,
+/// pode»), e o cérebro a cita em `ordem`. Vale só para começar um trabalho (T1): o que atinge outras
+/// pessoas continua com o Enter e o nome digitado.
+pub fn agreed(message: &str, quote: &str) -> bool {
+    let words = |s: &str| -> Vec<String> {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let said = words(message);
+    (1..=4).contains(&said.len())
+        && said.iter().all(|w| YES.contains(&w.as_str()))
+        && words(quote) == said
+}
+
 /// O arquivo do turno aberto, como o `leme mcp` o acha: o núcleo põe o caminho em `LEME_TURNO` no
 /// ambiente do cérebro (`turn_file`), e o `leme mcp` que o cérebro sobe o herda (o Claude Code passa
 /// o ambiente aos servidores MCP). Sem a variável, um por processo. Um `leme mcp` de fora (o de uma
@@ -510,6 +533,12 @@ mod tests {
         );
         assert_eq!(tier("trabalho"), Tier::T1);
         assert_eq!(tier("desconhecida"), Tier::T3);
+        // O «sim» à oferta do turno anterior: a mensagem inteira, citada; nada além dele.
+        assert!(agreed("pode", "pode") && agreed("Sim, pode!", "sim pode"));
+        assert!(agreed("manda ver", "manda ver"));
+        assert!(!agreed("pode", "") && !agreed("não pode", "pode"));
+        assert!(!agreed("pode tirar o card da fila", "pode"));
+        assert!(!agreed("sim", "pode") && !asked("pode", "pode"));
         let log = std::fs::read_to_string(cfg.data_dir.join("log/acoes.jsonl")).unwrap();
         let kinds: Vec<String> = log
             .lines()

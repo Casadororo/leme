@@ -101,7 +101,8 @@ export function step(c: Chat, o: Action): Chat {
     case 'settings':
       return { ...c, settings: o.settings }
     case 'steps':
-      return { ...c, live: { ...c.live, [o.ws]: { line: o.line, tools: o.tools, since: c.live[o.ws]?.since ?? Date.now() } } }
+      // Uma ferramenta: o texto que estava sendo escrito era narração e sai da tela; ela fica nos passos.
+      return { ...c, partial: without(c.partial, o.ws), live: { ...c.live, [o.ws]: { line: o.line, tools: o.tools, since: c.live[o.ws]?.since ?? Date.now() } } }
     case 'front':
       return { ...c, front: o.ws, links: o.links, task: o.task ?? null }
     case 'busy':

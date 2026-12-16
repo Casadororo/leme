@@ -123,7 +123,7 @@ test('o painel das tarefas do leme, com a que precisa de você aberta, no claro 
   }
 })
 
-test('o trabalho que o operador pediu, no painel, e o cartão do trabalho que o leme sugere', async () => {
+test('o trabalho que o operador pediu, no painel, e o que o leme sugere numa frase', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
@@ -133,7 +133,7 @@ test('o trabalho que o operador pediu, no painel, e o cartão do trabalho que o 
     await expect(page.locator('[data-testid^="tarefa-trabalho:"]')).toBeVisible()
     await box.fill('sugira um trabalho para a importação em lote')
     await box.press('Enter')
-    await expect(page.getByTestId('proposta-2').getByRole('button', { name: /^Subir/ })).toBeVisible()
+    await expect(page.locator('.column > .text:not(.partial):not(.note)').last()).toHaveText(/Se for para corrigir já/)
     // O bloco do trabalho com o passo de agora, que chega na primeira leitura do trabalho.
     await expect(page.locator('[data-testid^="bloco-trabalho:"] li.agora')).toBeVisible({ timeout: 15_000 })
     await shot(page, 'trabalho.png')

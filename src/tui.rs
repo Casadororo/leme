@@ -173,7 +173,9 @@ impl App {
     /// O que o núcleo manda vira linhas; a linha dos passos de uma frente some com o texto dela.
     pub fn out(&mut self, o: Out) {
         let lines: Vec<(Kind, String)> = match o {
+            // Uma ferramenta: o texto que estava sendo escrito era narração e sai da tela.
             Out::Steps { ws, line, .. } => {
+                self.partial.remove(&ws);
                 self.live.insert(ws, line);
                 return;
             }
@@ -1210,6 +1212,19 @@ mod tests {
             1,
             "{rows:#?}"
         );
+        // O texto que vem antes de uma ferramenta era narração: sai da tela com os passos dela.
+        app.out(Out::Partial {
+            ws: String::new(),
+            text: "Vou ler o card.".into(),
+        });
+        app.out(Out::Steps {
+            ws: String::new(),
+            tools: vec![],
+            line: "leu os cards".into(),
+        });
+        let rows = text(&screen(&mut app, 40, 8));
+        assert!(!rows.iter().any(|r| r.contains("Vou ler")), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("leu os cards")), "{rows:#?}");
         app.out(Out::Partial {
             ws: String::new(),
             text: "sobrou".into(),

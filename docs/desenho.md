@@ -134,11 +134,19 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CL
 ```
 
 - **Palavra a palavra:** com `--include-partial-messages`, o texto chega aos pedaços
-  (`text_delta`) antes do bloco inteiro. O núcleo manda cada pedaço à tela (`Out::Partial`), e o
-  bloco inteiro (`Out::Text`) o substitui; os pedaços da entrada de uma ferramenta
-  (`input_json_delta`) não aparecem. O log, o banco e `tela.jsonl` guardam só o texto inteiro, e o
-  hub do `leme serve` não guarda os pedaços para quem liga depois. Interrompido no meio de um bloco,
-  o que já tinha chegado vira o texto do turno. A flag não muda custo nem cache
+  (`text_delta`) antes do bloco inteiro. O núcleo manda cada pedaço à tela (`Out::Partial`); os
+  pedaços da entrada de uma ferramenta (`input_json_delta`) não aparecem. O texto que vem antes de
+  uma ferramenta («vou ler o card») é narração: a ferramenta seguinte o tira da tela (`Out::Steps`)
+  e a última frase dele vira um passo do pensamento. A resposta é só o texto depois da última
+  ferramenta, e chega inteira no fim do turno (`Out::Text`), substituindo os pedaços. O log, o banco
+  e `tela.jsonl` guardam só a resposta, e o hub do `leme serve` não guarda os pedaços para quem liga
+  depois. Interrompido no meio de um bloco, o que já tinha chegado vira o texto do turno.
+- **O formato do leme:** a persona diz como responder (uma a três frases, sem títulos sem pedido de
+  análise, sem contar o caminho) e que esse formato vence qualquer outro. A conta do operador pode
+  forçar um estilo de resposta no Claude Code (um plugin ligado pelas configurações gerenciadas da
+  organização); nem o `outputStyle` do `--settings`, nem o `--system-prompt` o tiram, e o
+  `--safe-mode` o tira junto com o MCP do leme (`docs/medidas.md`, seção 8). Por isso o núcleo
+  fecha cada mensagem ao cérebro com uma linha de formato (`chat::FORMATO`), perto da pergunta. A flag não muda custo nem cache
   (`docs/medidas.md`, seção 5): a primeira palavra chega em ~1 s em vez de no fim da resposta.
 - **O chat nunca trava (fase 4.1):** cada turno roda numa thread do núcleo, com o cérebro da frente
   fora do pool enquanto roda; o motor segue recebendo mensagens. Uma mensagem para outra frente
@@ -203,9 +211,12 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   terminar a vez com a pergunta, curta, numa mensagem só. O modelo e o esforço vêm do tipo da tarefa
   (`tipo`: entender, planejar, implementar, revisar; padrão implementar), pela tabela medida na fase
   4 (`config::TASKS`, `docs/medidas.md`, seção 6) com o `[tarefas.<tipo>]` do `config.toml` por
-  cima, ou do que o operador pediu. É T1: começa direto quando o operador pediu com as palavras dele
-  no turno (o cérebro as cita em `ordem` e o núcleo confere na mensagem guardada no turno) e o turno
-  está limpo; senão vira cartão com o briefing e o Enter. O evento `trabalho` («comecei «x» no
+  cima, ou do que o operador pediu. É T1 e só começa pedido pelo operador: o cérebro cita em `ordem`
+  as palavras dele no turno, ou o «sim» dele («pode», «manda», a mensagem inteira) à oferta do turno
+  anterior, e o núcleo confere na mensagem guardada no turno (`actions::asked`, `actions::agreed`).
+  Sem isso, a ferramenta recusa e nada vira cartão: a ideia do leme é uma frase de oferta no fim da
+  resposta. Pedido e com o turno limpo, começa direto; com texto de terceiros no turno, vira cartão
+  com o briefing e o Enter. O evento `trabalho` («comecei «x» no
   dono/repo», a frente) vai ao livro e à conversa, e o trabalho vira a tarefa
   `tarefas/trabalho:<id>.json`, com o id curto do CLI (`cli`), a conversa (`conversa`, o
   `sessionId`) e a pasta guardados só no arquivo. O vigia (`agents::watch`, uma thread do núcleo, no
