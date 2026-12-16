@@ -45,6 +45,9 @@ Toda sessão roda o app sem tela. Uma janela aberta no display atrapalha quem es
   `--no-sandbox` o Ubuntu 24.04 aborta o Electron fora de pacote (`chrome-sandbox`).
 - Chrome: `--headless=new`.
 - Janela de verdade só quando o operador pedir (`npm --prefix app run dev:window`).
+- Nenhum atalho do sistema registrado em teste: no demo, o `main.cjs` só anota o pedido em
+  `<demo>/atalho.txt`, e o `--mostrar` se testa com a segunda instância de verdade (`again` em
+  `e2e/app.ts`).
 
 ## O ciclo de desenvolvimento
 

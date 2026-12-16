@@ -64,6 +64,45 @@ export function demoDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'leme-e2e-'))
 }
 
+/** O ambiente do app de teste: sem tela, com a pasta de demo e o que o teste somar. */
+function appEnv(demo: string, more: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...more, LEME_DEMO: demo }
+  delete env.DISPLAY
+  delete env.WAYLAND_DISPLAY
+  delete env.VITE_DEV_URL
+  return env
+}
+
+/** Sobe o Electron de desenvolvimento, ou o empacotado de LEME_APP (app/release/linux-unpacked/leme-app,
+ * ou o AppImage), sempre sem tela e mudo. */
+function start(env: NodeJS.ProcessEnv, more: string[]): ChildProcess {
+  // Mudo: os sons do leme (Web Audio) tocariam na caixa de som de quem está na máquina. Os testes
+  // conferem que o som foi tocado espiando o Web Audio, nunca ouvindo.
+  const flags = ['--mute-audio', '--no-sandbox', '--ozone-platform=headless', '--disable-gpu', ...more]
+  if (!flags.includes('--mute-audio')) throw new Error('o app de teste sobe sempre mudo (--mute-audio)')
+  const packaged = process.env.LEME_APP
+  return packaged
+    ? spawn(packaged, flags, { env, stdio: ['ignore', 'inherit', 'inherit'] })
+    : spawn(electron as unknown as string, [here, ...flags], { env, stdio: ['ignore', 'inherit', 'inherit'] })
+}
+
+/** Abre o app outra vez sobre a pasta de demo de um que está aberto, como o atalho do sistema no
+ * Wayland (`leme-app --mostrar`): ele acorda o aberto e sai sem subir núcleo nem janela. Devolve o
+ * código de saída, ou `null` se em 15 s ele não saiu (e aí morre aqui). */
+export function again(demo: string, env: Record<string, string> = {}): Promise<number | null> {
+  const app = start(appEnv(demo, env), ['--mostrar'])
+  return new Promise((resolve) => {
+    const t = setTimeout(() => {
+      app.kill('SIGKILL')
+      resolve(null)
+    }, 15_000)
+    app.once('exit', (code) => {
+      clearTimeout(t)
+      resolve(code)
+    })
+  })
+}
+
 /** `env` soma variáveis ao núcleo (`LEME_DEMO_DIA=cheio`); `LEME_SCHEME=dark` abre toda janela no tema
  * escuro, para os prints de cada tela nos dois temas. `click()` clica na última notificação pedida: no
  * demo nenhuma sai na área de trabalho, o processo principal anota o pedido em notificacoes.txt e clica
@@ -77,20 +116,9 @@ export async function launch(opts: { scale?: number; demo?: string; env?: Record
   const demo = opts.demo ?? demoDir()
   demos.add(demo)
   const cdp = await freePort()
-  const env: NodeJS.ProcessEnv = { ...process.env, ...opts.env, LEME_DEMO: demo }
-  delete env.DISPLAY
-  delete env.WAYLAND_DISPLAY
-  delete env.VITE_DEV_URL
-  // Mudo: os sons do leme (Web Audio) tocariam na caixa de som de quem está na máquina. Os testes
-  // conferem que o som foi tocado espiando o Web Audio, nunca ouvindo.
-  const flags = ['--mute-audio', '--no-sandbox', '--ozone-platform=headless', '--disable-gpu', `--remote-debugging-port=${cdp}`]
+  const flags = [`--remote-debugging-port=${cdp}`]
   if (opts.scale) flags.push(`--force-device-scale-factor=${opts.scale}`)
-  if (!flags.includes('--mute-audio')) throw new Error('o app de teste sobe sempre mudo (--mute-audio)')
-  // LEME_APP=<executável> testa o app empacotado (app/release/linux-unpacked/leme-app, ou o AppImage).
-  const packaged = process.env.LEME_APP
-  const app = packaged
-    ? spawn(packaged, flags, { env, stdio: ['ignore', 'inherit', 'inherit'] })
-    : spawn(electron as unknown as string, [here, ...flags], { env, stdio: ['ignore', 'inherit', 'inherit'] })
+  const app = start(appEnv(demo, opts.env), flags)
   open.set(app, demo)
   const t0 = Date.now()
   for (;;) {

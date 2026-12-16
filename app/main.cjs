@@ -4,7 +4,7 @@
 // O núcleo fala só pelos tubos dele, uma mensagem JSON por linha: o stdin leva o que a tela manda
 // (`In`) e o stdout traz o que ele responde (`Out`). Sem porta e sem token, só este processo fala com
 // ele; a tela fala com este processo pelo IPC do Electron (preload.cjs).
-const { app, BrowserWindow, Menu, Notification, ipcMain, nativeTheme, session, shell } = require('electron')
+const { app, BrowserWindow, Menu, Notification, globalShortcut, ipcMain, nativeTheme, session, shell } = require('electron')
 const { execFile, spawn } = require('node:child_process')
 const { EventEmitter } = require('node:events')
 const fs = require('node:fs')
@@ -16,6 +16,10 @@ const demo = process.env.LEME_DEMO
 // O perfil do Chromium (cache, cookies) iria para ~/.config/leme, que é a configuração do leme, pelo
 // nome do pacote. Fica em ~/.config/leme-app, e no demo dentro da pasta dele.
 app.setPath('userData', demo ? path.join(demo, 'electron') : path.join(app.getPath('appData'), 'leme-app'))
+// Um leme só por perfil: abrir de novo (`leme-app --mostrar`, o atalho do sistema no Wayland) acorda o
+// que está aberto (`second-instance`) e sai antes de subir outro núcleo. Fora do pacote e do demo não,
+// porque o `npm run dev` divide o perfil com o leme instalado e traria a janela de quem trabalha.
+if ((app.isPackaged || demo) && !app.requestSingleInstanceLock()) process.exit(0)
 // O núcleo não herda o token que a atualização põe no ambiente.
 const coreEnv = { ...process.env }
 const coreBin = app.isPackaged
@@ -46,6 +50,7 @@ const about = {
   update: app.isPackaged && !demo ? 'procura ao abrir e a cada 4 horas' : 'só no app instalado',
   languages: [],
   dictionaries: {},
+  shortcut: null,
 }
 
 function toScreen(m) {
@@ -148,14 +153,6 @@ function openOutside(url) {
   else shell.openExternal(u.href)
 }
 
-// Traz a janela para a frente (o clique numa notificação).
-function show() {
-  if (!win || win.isDestroyed()) return
-  if (win.isMinimized()) win.restore()
-  win.show()
-  win.focus()
-}
-
 // A notificação do sistema que a tela pede (`notify.ts`): uma à vista por grupo, que a seguinte do
 // grupo substitui («3 terminaram»), sem som do sistema (o som é o do leme, nas configurações). O
 // clique traz a janela para a frente e leva a tela ao alvo. Cada uma fica guardada até a próxima do
@@ -251,6 +248,33 @@ function createWindow() {
   }
 }
 
+// Traz a janela para a frente, e a tela põe o cursor na caixa de mensagem (`show` em App.tsx).
+function show() {
+  if (!win || win.isDestroyed()) return
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+  toScreen({ t: 'show' })
+}
+
+// O atalho do sistema que traz o leme. No X11, o globalShortcut do Electron ouve a tecla com a janela
+// fora de foco. No Wayland, não: o sistema não deixa um programa ouvir o teclado, e o portal
+// GlobalShortcuts não existe no GNOME 46; quem liga a tecla é o próprio sistema, a um atalho que roda
+// `leme-app --mostrar`, e a configuração diz como. No demo nada se registra na área de trabalho: o
+// pedido se anota em <demo>/atalho.txt, para os testes. Fora do pacote também não, como a atualização.
+const KEYS = 'Control+Alt+Space'
+function shortcut() {
+  const exe = demo || !app.isPackaged ? 'leme-app' : (process.env.APPIMAGE ?? process.execPath)
+  let state
+  if (process.env.XDG_SESSION_TYPE === 'wayland') state = 'wayland'
+  else if (demo) {
+    fs.appendFileSync(path.join(demo, 'atalho.txt'), `${KEYS}\n`)
+    state = 'ligado'
+  } else if (!app.isPackaged) state = 'dev'
+  else state = globalShortcut.register(KEYS, show) ? 'ligado' : 'ocupado'
+  about.shortcut = { keys: 'Ctrl+Alt+Espaço', state, command: `${/\s/.test(exe) ? `'${exe}'` : exe} --mostrar` }
+}
+
 // A atualização lê o GitHub Release (.claude/rules/app.md). O repositório é privado: o token é o do
 // `gh auth token`, pedido a cada vez. Baixada, a versão nova entra quando o app fecha (o AppImage se
 // troca sozinho; o .deb pede a senha). Só no pacote, e nunca no demo.
@@ -301,7 +325,9 @@ app.whenReady().then(() => {
   ses.on('spellcheck-dictionary-initialized', dict('pronto'))
   about.languages = ses.availableSpellCheckerLanguages
   if (settings) apply(settings.settings)
+  shortcut()
   createWindow()
+  app.on('second-instance', show)
   if (app.isPackaged && !demo) {
     update()
     setInterval(update, 4 * 3600_000)

@@ -4,14 +4,23 @@ import type { Goto, Notice } from './notify'
 import type { In } from './protocol/In'
 import type { Out } from './protocol/Out'
 
-/** O que o processo principal mostra do app na tela de configurações: a versão, a atualização e os
- * idiomas da verificação ortográfica, com o estado do dicionário de cada um. */
-export type AppInfo = { version: string; update: string; languages: string[]; dictionaries: Record<string, 'baixando' | 'falhou' | 'pronto'> }
+/** O que o processo principal mostra do app na tela de configurações: a versão, a atualização, os
+ * idiomas da verificação ortográfica, com o estado do dicionário de cada um, e o atalho do sistema que
+ * traz o leme (`ligado`; `wayland` ou `ocupado`, e o sistema liga uma tecla a `command`; `dev`, fora do
+ * pacote). */
+export type AppInfo = {
+  version: string
+  update: string
+  languages: string[]
+  dictionaries: Record<string, 'baixando' | 'falhou' | 'pronto'>
+  shortcut: { keys: string; state: 'ligado' | 'wayland' | 'ocupado' | 'dev'; command: string } | null
+}
 
 /** O que o processo principal manda: um `Out`, ou como está a ligação (`fresh`: o núcleo vai mandar a
  * conversa desde o começo; `live`: o que vem depois é novo, e não a conversa de antes; `down`: o
- * núcleo caiu ou reinicia), ou o `AppInfo`, ou o clique numa notificação (`goto`). */
-type Msg = Out | { t: 'fresh' } | { t: 'live' } | { t: 'down' } | ({ t: 'app' } & AppInfo) | { t: 'goto'; to: Goto }
+ * núcleo caiu ou reinicia; `show`: o atalho trouxe a janela, o cursor vai à caixa), ou o `AppInfo`, ou o
+ * clique numa notificação (`goto`). */
+type Msg = Out | { t: 'fresh' } | { t: 'live' } | { t: 'down' } | { t: 'show' } | ({ t: 'app' } & AppInfo) | { t: 'goto'; to: Goto }
 
 declare global {
   interface Window {
@@ -25,7 +34,7 @@ export type Core = { send(i: In): void; notify(n: Notice): void; close(): void }
 
 /** A cada ligação, o núcleo manda a conversa desde o começo: `fresh` avisa a tela para esquecer a
  * anterior antes de recebê-la de novo. Fora do Electron não há ponte, e a tela fica em «ligando». */
-export function connect(on: { out(o: Out): void; link(l: Link): void; fresh(): void; live(): void; app(a: AppInfo): void; goto(to: Goto): void }): Core {
+export function connect(on: { out(o: Out): void; link(l: Link): void; fresh(): void; live(): void; app(a: AppInfo): void; show(): void; goto(to: Goto): void }): Core {
   const bridge = window.leme
   if (!bridge) return { send() {}, notify() {}, close() {} }
   const close = bridge.listen((m) => {
@@ -35,6 +44,7 @@ export function connect(on: { out(o: Out): void; link(l: Link): void; fresh(): v
     } else if (m.t === 'down') on.link('religando')
     else if (m.t === 'live') on.live()
     else if (m.t === 'app') on.app(m)
+    else if (m.t === 'show') on.show()
     else if (m.t === 'goto') on.goto(m.to)
     else on.out(m)
   })
