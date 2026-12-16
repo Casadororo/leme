@@ -245,6 +245,8 @@ pub enum Choice {
     Approve,
     Refuse,
     Edit,
+    /// Troca o quadro de um card (`text` é o quadro novo).
+    Board,
 }
 
 /// A tarefa aberta numa conversa própria (`/abrir`): o cartão dela, e a frente para onde se volta.
@@ -490,6 +492,11 @@ impl<'a> Chat<'a> {
                 "" => return self.decide(id, Choice::Approve, None).map(|_| false),
                 "x" => return self.decide(id, Choice::Refuse, None).map(|_| false),
                 "e" => return self.decide(id, Choice::Edit, None).map(|_| false),
+                // `q <quadro>` troca o quadro de um card.
+                board if board.starts_with("q ") && actions::get(&self.c, id)?.kind == "card" => {
+                    let board = board[2..].trim().to_string();
+                    return self.decide(id, Choice::Board, Some(board)).map(|_| false);
+                }
                 // T3: o nome do alvo digitado é o Enter dele.
                 typed if actions::confirm(&actions::get(&self.c, id)?) == Some(typed.trim()) => {
                     return self
@@ -1191,6 +1198,12 @@ impl Chat<'_> {
                 self.editing = Some(id);
                 self.note(Level::Text, "texto novo, numa linha:");
             }
+            (Choice::Board, board) => {
+                match cards::swap(&self.c, self.cfg, id, board.as_deref().unwrap_or_default()) {
+                    Ok(()) => self.show(id)?,
+                    Err(e) => self.note(Level::Warn, e.to_string()),
+                }
+            }
         }
         Ok(())
     }
@@ -1207,7 +1220,7 @@ impl Chat<'_> {
                 actions::execute(&c, &cfg, id, |p| match p.kind.as_str() {
                     "envio" => slack::send(&cfg, &p.args),
                     "agente" => agents::launch(&cfg, &p.args),
-                    "card" => cards::create(&cfg, &p.args),
+                    "card" => cards::create(&c, &cfg, p),
                     "merge" => merge::run(&cfg, &p.args),
                     k => Err(format!("o leme ainda não executa «{k}»").into()),
                 })
@@ -2043,6 +2056,52 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// O cartão de um card troca de quadro antes do Enter: `q <quadro>` na caixa (a TUI e o app) ou
+    /// `board` pelo id (o botão do app). O cartão volta com o destino novo e pede o Enter de novo; um
+    /// nome que não é slug vira aviso e não troca; o escritor recebe o último quadro.
+    #[test]
+    fn a_card_changes_board_before_the_enter() {
+        brain::tests::use_fake_claude();
+        let cfg = cards::tests::with_connector("cartao-quadro");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let p = cards::tests::proposed(
+            &cfg,
+            &r.c,
+            json!({"quadro": "acme-loja", "texto": "Dedup em lote", "motivo": "a dedup foi para acme-loja"}),
+        );
+        r.pending = vec![p.id];
+        r.say("q acme-fretes").unwrap();
+        assert_eq!(r.pending, [p.id], "trocou, pede o Enter de novo");
+        let shown: Vec<Out> = rx.try_iter().collect();
+        assert!(
+            matches!(shown.last(), Some(Out::Proposal { to, needs_enter: true, .. }) if to == "acme-fretes · coluna de entrada"),
+            "{shown:?}"
+        );
+        let board = |text: &str| In::Decide {
+            id: p.id,
+            choice: Choice::Board,
+            text: Some(text.into()),
+        };
+        r.input(board("acme-dados")).unwrap();
+        r.input(board("quadro de dados")).unwrap();
+        let shown: Vec<Out> = rx.try_iter().collect();
+        assert!(
+            matches!(shown.last(), Some(Out::Note { level: Level::Warn, text }) if text.contains("não é o slug")),
+            "{shown:?}"
+        );
+        r.say("").unwrap();
+        r.settle().unwrap();
+        assert_eq!(actions::get(&r.c, p.id).unwrap().status, "feita");
+        let entrada = slack::tests::rules(&cfg)
+            .into_iter()
+            .find_map(|r| r.get("entrada").cloned())
+            .unwrap();
+        assert_eq!(entrada["board"], "acme-dados");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// O protocolo, como o app o recebe e o manda.
     /// O `/agentes`: a lista com o cabeçalho do painel; com o id ou parte do nome, o detalhe que o
     /// clique mostra; sem o CLI, o erro.
@@ -2102,6 +2161,17 @@ pub mod tests {
                 id: 3,
                 choice: Choice::Edit,
                 text: None
+            }
+        );
+        let i: In =
+            serde_json::from_str(r#"{"t":"decide","id":3,"choice":"board","text":"acme-loja"}"#)
+                .unwrap();
+        assert_eq!(
+            i,
+            In::Decide {
+                id: 3,
+                choice: Choice::Board,
+                text: Some("acme-loja".into())
             }
         );
         let i: In = serde_json::from_str(r#"{"t":"line","text":"oi"}"#).unwrap();

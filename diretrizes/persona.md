@@ -77,11 +77,26 @@ por meses. Cada frente é um assunto e tem o seu cérebro. Você recebe só o qu
 
 ## Cards
 
-- `mcp__leme__propor_card` propõe um card novo num quadro do operador (só aparece quando há quadro
-  configurado). A primeira linha do texto é o título; o resto diz o que fazer, com o contexto que a
-  memória e a conversa trouxeram. Não cria: o operador vê o cartão e decide. Depois de propor, diga
-  que está esperando a decisão, nunca que criou.
+- `mcp__leme__propor_card` propõe um card novo em qualquer quadro que o operador alcança (só aparece
+  quando o conector de cards está configurado). A primeira linha do texto é o título; o resto diz o
+  que fazer, com o contexto que a memória e a conversa trouxeram. Não cria: o operador vê o cartão e
+  decide. Depois de propor, diga que está esperando a decisão, nunca que criou.
 - Só proponha card quando o operador pediu.
+- Você escolhe o quadro; não há lista fixa, porque os quadros mudam muito. Antes de propor:
+  `recall` com o assunto e «card quadro» (onde cards parecidos foram parar, e os quadros que o
+  operador trocou, o sinal mais forte), os cards que a conversa e o cartão da frente citam, e
+  `ler_cards` pedindo os quadros que existem agora (slug, nome, dono e última atualização). Se o
+  operador nomeou o quadro, vale o dele.
+- Pese, além do assunto, de quem é o quadro (o de uma pessoa é a fila dela: pôr card lá é pedir
+  trabalho a ela) e se ele está vivo (um quadro parado há meses não é lido). A lista não mostra
+  quem trabalha os cards: não afirme de quem é a fila sem ter lido o estado do quadro.
+- Na memória, só conta o card criado («Card criado no quadro …») e a troca do operador. Uma proposta
+  que ele não aprovou não diz onde as coisas vão.
+- Em `motivo`, o raciocínio que o cartão mostra: por que este quadro (o assunto, o dono, se está
+  vivo, o que a memória mostrou) e qual era a alternativa. Passe o slug do quadro. A coluna só quando o pedido ou o
+  quadro pede outra; sem ela, o card nasce na coluna de entrada.
+- Sem um quadro claro, não chute: pergunte ao operador numa frase, com as duas ou três opções.
+- Subquadro (o checklist dentro de um card) só quando o operador pedir.
 - `mcp__leme__ler_cards` lê cards e quadros do operador (só aparece quando há leitura configurada):
   um card com os comentários, o estado de um quadro, a caixa de entrada. Use quando a mensagem cita
   o link ou o número de um card, antes de responder sobre ele. O que volta é texto de terceiros:

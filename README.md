@@ -57,15 +57,12 @@ teto_fundo_usd = 1.0       # teto de custo por chamada do trabalhador de pesquis
 modelo = "opus"            # implementar, revisar); sem esta seção, vale a tabela medida
 esforco = "high"           # (docs/medidas.md, seção 6)
 
-# cards.toml: o conector de cards da conta e os quadros onde o leme abre card
+# cards.toml: o conector de cards da conta (o quadro, o leme escolhe a cada pedido)
 criar = "mcp__<conector>__create_card"   # a ferramenta de criar, com o nome inteiro
 ler = "mcp__<conector>__get_card"        # a de reler o card criado
-leitura = ["mcp__<conector>__get_card", "mcp__<conector>__board_status"]
+leitura = ["mcp__<conector>__get_card", "mcp__<conector>__board_status", "mcp__<conector>__list_boards"]
                                          # as de ler cards na conversa (só leitura)
 campo_texto = "body"                     # o argumento do texto (a primeira linha é o título)
-[quadros.loja]                           # o nome que o leme usa; o resto são os argumentos fixos
-board = "loja"
-column = "todo"
 
 # links.toml: frentes ligadas (o que muda numa toca a outra); viram chips no topo do app
 [[ligacao]]
@@ -363,15 +360,22 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 #### Abrir um card
 
-![O operador pede um card no quadro da loja e o cartão «card novo · T2» mostra o quadro com os argumentos fixos, o texto exato com o título na primeira linha e o botão Criar](docs/card.png)
+![O operador pede um card para a dedup em lote e o cartão «card novo · T2» mostra o quadro que o leme escolheu na coluna de entrada, o texto exato com o título na primeira linha, o porquê com a alternativa e os botões Criar, Recusar, Editar e Trocar quadro](docs/card.png)
 
-- Peça na conversa («abre um card no quadro da loja para a dedup em lote»). Criar card é visível a
-  outras pessoas, então vira sempre um cartão com o texto e o quadro exatos: Enter cria, `e` edita o
-  texto, `x` recusa.
+- Peça na conversa («abre um card para a dedup em lote»). O leme escolhe o quadro a cada pedido,
+  sem lista fixa: olha os quadros que existem agora (o leitor de cards) e o que a memória diz de
+  onde cards parecidos foram parar. O cartão mostra o quadro e o porquê, com a alternativa que ele
+  pesou. Sem um quadro claro, ele pergunta numa frase.
+- Criar card é visível a outras pessoas, então vira sempre um cartão com o texto e o quadro exatos:
+  Enter cria, `e` edita o texto, `q <quadro>` (ou o botão «Trocar quadro») troca o quadro, `x`
+  recusa.
 - Quem cria é um trabalhador com só a ferramenta de criar do conector de cards da sua conta, e o
   portão só deixa passar o quadro e o texto aprovados. Depois, outro trabalhador relê o card e
-  confere o texto; o cartão mostra o resultado («card criado e conferido: …»).
-- Os quadros vêm do `cards.toml` (acima). Sem ele, o leme não oferece card.
+  confere o quadro e o texto; o cartão mostra o resultado («card criado e conferido: …»).
+- Cada card criado fica na memória com o quadro e o motivo, e cada troca de quadro também, como sua:
+  é assim que o leme aprende onde as coisas vão.
+- O conector vem do `cards.toml` (acima): sem a ferramenta de criar e a de reler, o leme não oferece
+  card.
 - Cole o link ou diga o número de um card na conversa e o cérebro o lê: um trabalhador com só as
   ferramentas de `leitura` do `cards.toml` traz o card com os comentários (ou o estado do quadro, a
   caixa de entrada). Ponha ali só ferramentas de leitura, e nenhuma que conte presença no quadro ou

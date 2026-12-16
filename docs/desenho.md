@@ -211,12 +211,20 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   vira `cancelado`. Se o Claude Code não
   confia na pasta (`Workspace not trusted`), nada sobe e o leme diz ao operador para abrir `claude`
   nela uma vez. Clonar é outra ação.
-- **Card:** T2, sempre cartão com o texto e o quadro exatos e o Enter. Dois `claude -p` Haiku pelo
-  `worker::run`, como no Slack: o escritor só com a ferramenta de criar do conector de cards da
-  conta, e o portão só deixa passar o quadro e o texto aprovados, uma vez; o leitor só com a de ler,
-  que relê o card criado e confere o texto. O conector, as ferramentas, o argumento do texto e os
-  argumentos fixos de cada quadro ficam no `cards.toml` privado; sem quadro, o cérebro não vê a
-  ferramenta `propor_card`. **Ler cards** é T0: `ler_cards` sobe um terceiro Haiku só com as
+- **Card:** T2, sempre cartão com o texto e o quadro exatos e o Enter. Não há mapa de quadros: o
+  cérebro escolhe o quadro a cada pedido, pelos quadros que existem agora (`ler_cards`) e pela
+  memória (`recall`: onde cards parecidos foram parar e os quadros que o operador trocou), e o
+  `motivo` da proposta é o raciocínio que o cartão mostra (por que este quadro, e qual era a
+  alternativa). Sem um quadro claro, ele pergunta numa frase. A coluna só vai quando ele pede uma;
+  sem ela, o card nasce na coluna de entrada do quadro. O operador troca o quadro no cartão antes do
+  Enter (`q <quadro>`, ou o botão «Trocar quadro» no app): a proposta continua pendente, sem a
+  coluna, e pede o Enter de novo. Dois `claude -p` Haiku pelo `worker::run`, como no Slack: o
+  escritor só com a ferramenta de criar do conector de cards da conta, e o portão só deixa passar o
+  quadro e o texto aprovados, uma vez; o leitor só com a de ler, que relê o card criado e confere o
+  quadro e o texto. O card criado (o quadro, o título e o motivo) e a troca de quadro (como do
+  operador) viram rodadas da memória, no log e no banco, que o `recall` acha depois. O `cards.toml`
+  privado diz só o conector: as ferramentas e o argumento do texto; sem a de criar e a de reler, o
+  cérebro não vê `propor_card`. **Ler cards** é T0: `ler_cards` sobe um terceiro Haiku só com as
   ferramentas de leitura do `cards.toml` (`leitura`), sem entrada fixa; o texto volta marcado como
   de terceiros e o turno fica contaminado. Sem `leitura`, vale a de reler (`ler`); sem nenhuma, o
   cérebro não vê `ler_cards`. O teto do leitor é US$ 0,50: o conector de cards tem centenas de

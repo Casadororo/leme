@@ -197,9 +197,12 @@ function Done({ turn }: { turn: Turn }) {
 }
 
 /** O cartão da proposta: o destino e o texto exatos, e a decisão. Os botões fazem o mesmo que Enter,
- * `x` e `e` na caixa de mensagem. */
+ * `x`, `e` e, num card, `q <quadro>` na caixa de mensagem. */
 function Card({ p, decided, decide }: { p: Proposal; decided: Decided | null; decide: (id: number, c: Choice, text?: string) => void }) {
   const [draft, setDraft] = useState<string | null>(null)
+  // Card: o quadro novo que o operador digita antes do Enter.
+  const [board, setBoard] = useState<string | null>(null)
+  const saveBoard = () => board?.trim() && (decide(p.id, 'board', board.trim()), setBoard(null))
   // T3: o nome do alvo digitado; o botão só liga quando ele bate (o núcleo confere de novo).
   const [typed, setTyped] = useState('')
   const named = !p.confirm || typed.trim() === p.confirm
@@ -228,7 +231,23 @@ function Card({ p, decided, decide }: { p: Proposal; decided: Decided | null; de
             <button onClick={() => setDraft(null)}>Cancelar</button>
           </>
         )}
-        {open && draft === null && p.needs_enter && (
+        {open && board !== null && (
+          <>
+            <input
+              aria-label="quadro novo"
+              placeholder="slug do quadro"
+              autoFocus
+              value={board}
+              onChange={(e) => setBoard(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && saveBoard()}
+            />
+            <button className="primary" onClick={saveBoard}>
+              Trocar
+            </button>
+            <button onClick={() => setBoard(null)}>Cancelar</button>
+          </>
+        )}
+        {open && draft === null && board === null && p.needs_enter && (
           <>
             {p.confirm && (
               <input
@@ -248,6 +267,11 @@ function Card({ p, decided, decide }: { p: Proposal; decided: Decided | null; de
             {!p.confirm && (
               <button onClick={() => setDraft(p.text)}>
                 Editar <kbd>e</kbd>
+              </button>
+            )}
+            {p.kind === 'card' && (
+              <button onClick={() => setBoard('')}>
+                Trocar quadro <kbd>q</kbd>
               </button>
             )}
           </>
