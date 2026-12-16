@@ -156,6 +156,26 @@ deveria cair no meio da conversa.
 - **O cérebro da frente fica sabendo sozinho** (entregue): o resultado entra no L3 da próxima
   mensagem, como os eventos de merge e CI.
 
+## Fase 5 · O leme que avisa · em andamento
+
+Tirada do comparativo do leme com outros assistentes (16/12): o leme já está à frente em aprovação,
+memória e foco; o que falta é avisar sem o operador perguntar. Cada item é um agente em paralelo; o
+resumo do dia espera o vigia.
+
+1. **Notificação do sistema** só para «precisa de você», o cartão que espera o Enter e a tarefa que
+   terminou, com a janela fora de foco, agrupada e levando à pergunta no clique.
+2. **O vigia do GitHub além do merge:** o CI, os reviews pedidos e recebidos e o conflito dos PRs do
+   operador e dos que o leme abriu, só o que mudou, numa linha agrupada. Nada vira ação.
+3. **O resumo do dia** na primeira abertura: o que mudou desde a última sessão, sem sugerir nada.
+4. **Tarefas agendadas e por evento**, quietas sem novidade, e lembretes, no mesmo agendador. A ordem
+   salva nunca aprova nada.
+5. **Dizer algo a um trabalho rodando**, entregue na próxima pausa, sem pará-lo.
+6. **A memória visível e corrigível** numa tela própria: os cartões das frentes, os fatos com o selo,
+   «não vale mais» que invalida sem apagar, e o «lembrou N» que abre os fatos usados.
+7. **Um atalho do sistema** que traz o leme com o cursor na caixa.
+
+Portão: uso diário com os avisos ligados, sem o operador abrir o GitHub para saber do CI dos PRs dele.
+
 ## Fora do plano
 
 O polo Gemini (até haver como testar), e-mail, várias contas.
