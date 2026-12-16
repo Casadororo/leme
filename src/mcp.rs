@@ -62,7 +62,7 @@ fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "subir_agente",
-            "description": "Sobe um agente do Claude Code em background (claude --bg) na pasta de um repositório, para trabalho de várias etapas: código e PR, uma investigação longa, um lote. O leme grava o briefing em arquivo, com o contexto da frente e as rotinas de trabalho, e o agente segue o CLAUDE.md do repositório, inclusive o fluxo de worktree. Quando o operador pediu neste turno, passe em ordem as palavras dele, literais: o agente sobe na hora e aparece no painel. Quando a ideia é sua, deixe ordem vazia: vira um cartão e o operador decide com Enter. Diga o id que voltar; o operador para o agente com claude stop <id>.",
+            "description": "Sobe um agente do Claude Code em background (claude --bg) na pasta de um repositório, para trabalho de várias etapas que muda coisas: código e PR, um lote. Nunca para ler ou pesquisar: isso você faz com as suas leituras (código, git, gh) ou com o aprofundar. O leme grava o briefing em arquivo, com o contexto da frente e as rotinas de trabalho, e o agente segue o CLAUDE.md do repositório, inclusive o fluxo de worktree. Quando o operador pediu neste turno, passe em ordem as palavras dele, literais: o agente sobe na hora e aparece no painel. Quando a ideia é sua, deixe ordem vazia: vira um cartão e o operador decide com Enter. Diga o id que voltar; o operador para o agente com claude stop <id>.",
             "inputSchema": {"type": "object", "properties": {
                 "repo": repos,
                 "nome": {"type": "string", "description": "nome curto da tarefa, como aparece no painel"},
@@ -79,7 +79,8 @@ fn tools(cfg: &Config) -> Value {
             "name": "aprofundar",
             "description": "Passa a pergunta a um trabalhador com um modelo mais forte e mais tempo, só de leitura e sem memória: ele lê o código e os docs das pastas dos repositórios (e a web, se web for true) e escreve a resposta com as fontes (arquivo:linha, URL). Roda em segundo plano: a ferramenta volta na hora com o id da tarefa, e o resultado chega numa próxima mensagem desta frente, com o resumo e o id. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
             "inputSchema": {"type": "object", "properties": {
-                "pergunta": {"type": "string", "description": "a pergunta completa, com o contexto que a memória e a conversa já trouxeram: ele não tem memória"},
+                "pergunta": {"type": "string", "description": "a pergunta completa, com o contexto que a memória e a conversa já trouxeram: ele não tem memória. Ele lê também o histórico (git) e os PRs, as issues e o CI no GitHub (gh), só leitura"},
+                "titulo": {"type": "string", "description": "o título que o operador vê no painel: curto (até 60 caracteres), de gente, o que a pesquisa quer saber, como «O aviso das settings que vencem é falso positivo?». Nunca o começo da pergunta"},
                 "repos": {"type": "array", "items": repos, "description": "os repositórios que a pergunta envolve; vazio, todos. A pasta do leme vai sempre."},
                 "web": {"type": "boolean", "default": false, "description": "true só quando a pergunta pede a web (documentação pública, versão, notícia)"}},
                 "required": ["pergunta"]},
@@ -147,7 +148,14 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 .flatten()
                 .filter_map(Value::as_str)
                 .collect();
-            let id = research::start(cfg, question, &repos, args["web"] == true, &t)?;
+            let id = research::start(
+                cfg,
+                question,
+                args["titulo"].as_str(),
+                &repos,
+                args["web"] == true,
+                &t,
+            )?;
             return Ok(format!(
                 "tarefa {id} começou: a pesquisa roda em segundo plano e o resultado chega numa \
                  próxima mensagem desta frente. Diga ao operador que ela começou, com o id, e responda \
@@ -230,7 +238,9 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             if actions::needs_enter(actions::Tier::T1, t["contaminado"] == true, asked) {
                 return Ok(format!(
                     "Proposta {id} criada: o operador vê o cartão com o briefing e decide com Enter. \
-                     Não diga que o agente subiu: diga que está esperando a decisão."
+                     Não diga que o trabalho começou. Agora escreva a resposta inteira ao operador (o \
+                     que você leu, com as fontes) e só na última frase diga que a proposta espera a \
+                     decisão dele."
                 ));
             }
             actions::decide(&c, cfg, id, "aprovada")?;

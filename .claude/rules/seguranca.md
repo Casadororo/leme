@@ -13,10 +13,10 @@ núcleo, com teste.
 
 ## O cérebro não age
 
-- O cérebro roda com `--restricted --tools Read,Grep,Glob --strict-mcp-config --mcp-config <leme>
-  --allowedTools mcp__leme --add-dir <as pastas do repos.toml e a do leme>` e
-  `ENABLE_CLAUDEAI_MCP_SERVERS=false`: lê a memória, o código e os docs dessas pastas, e pede ações
-  ao núcleo. Quem age são trabalhadores estreitos, cada um com só as ferramentas da sua ação. A única
+- O cérebro roda com `--restricted --tools Read,Grep,Glob,Bash --strict-mcp-config --mcp-config
+  <leme> --allowedTools mcp__leme,<os começos do histórico> --add-dir <as pastas do repos.toml e a do
+  leme>` e `ENABLE_CLAUDEAI_MCP_SERVERS=false`: lê a memória, o código e os docs dessas pastas, o
+  histórico delas e o GitHub (o portão do histórico, abaixo), e pede ações ao núcleo. Quem age são trabalhadores estreitos, cada um com só as ferramentas da sua ação. A única
   saída do cérebro para fora continua sendo a proposta (texto e destino exatos + Enter).
 - **Segredos:** uma regra de permissão do `--settings`, igual no cérebro e nos trabalhadores, nega o
   Read e o Grep em `.env*`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `*credentials*`,
@@ -65,13 +65,44 @@ núcleo, com teste.
   entrada), sem as que contam como presença no quadro ou assumem card. O que ele traz é texto de
   terceiros: não vira fato, e o turno fica contaminado.
 
+## Histórico: `git` e `gh` só de leitura
+
+O cérebro e a pesquisa leem o histórico e o GitHub pela ferramenta de comandos (`Bash`). Ela vem com
+`--allowedTools` só nos começos de leitura (`Bash(git -C *)`, `Bash(gh pr view *)`, …) e com o
+portão num hook `PreToolUse` (`leme portao`, `src/history.rs`), que confere cada comando antes de
+rodar e recusa, com o motivo de volta ao modelo:
+
+- **Encadeamento, substituição e redirecionamento** em qualquer lugar do comando, nem entre aspas:
+  `;`, `&` (e `&&`), `|` (e `||`), `$` (e `$(`, `${…}`), crase, `>`, `<` e quebra de linha.
+- **O que o shell expandiria** fora de aspas: glob, chave, parêntese, barra invertida e `~` no começo
+  de uma palavra ou depois de `=` e `:`. Assim as palavras que o portão confere são as que o programa
+  recebe.
+- **git:** só `git -C <uma pasta da regra> <subcomando>`, com `log`, `show`, `diff`, `branch`, `tag`,
+  `rev-parse`, `merge-base`, `ls-tree`, `cat-file` e `ls-remote`, e para cada um uma lista fechada
+  de opções pelo nome inteiro (o git aceita abreviação: `--out` seria o `--output`, que escreve
+  arquivo). Nenhuma opção global (`-c`, `--git-dir`), nenhum `--no-index`, `--ext-diff` ou
+  `--upload-pack`; nenhum argumento absoluto, com `..` ou com nome de arquivo de segredo; `branch` e
+  `tag` só listam; `ls-remote` só pelo nome do remoto. Nada de `fetch`, `checkout`, `reset` nem
+  `push`: o estado remoto vem do `gh`.
+- **gh:** só `pr view|list|diff|checks`, `run list|view` e `issue view` com `-R <um repositório da
+  regra>`, sem `--web` e sem `--hostname`; e `api` só em `repos/<um repositório da regra>/…`, só GET,
+  sem `-f`, `-F`, `--raw-field` nem `--input`, com cabeçalho só `Accept`.
+- **As pastas e os repositórios da regra:** os do `repos.toml` para o cérebro; os da pergunta e o do
+  leme para a pesquisa.
+- **Texto de terceiros:** o `git` é conteúdo do repositório. No `gh`, o que traz texto livre de
+  outras pessoas (corpo, comentário e review de PR e de issue, log de CI, e o que o portão não
+  conhece) contamina o turno (`LEME_TURNO`), e a pesquisa que o leu marca o resultado; o estado
+  (`--json` com campos de estado, diff, checks, runs, commits, compare, conteúdo de arquivo) não.
+
 ## Pesquisa (`aprofundar`)
 
 - Um trabalhador só de leitura e sem memória: Read, Grep e Glob nas pastas da pergunta e na do leme,
-  e WebSearch e WebFetch só quando o cérebro pede a web. Nada de escrita, de memória, de Slack ou de
-  MCP (`--strict-mcp-config`). O portão libera só essas ferramentas e só caminho dentro das pastas.
+  o histórico delas e o GitHub pelo portão acima, e WebSearch e WebFetch só quando o cérebro pede a
+  web. Nada de escrita, de memória, de Slack ou de MCP (`--strict-mcp-config`). O portão libera só
+  essas ferramentas e só caminho dentro das pastas.
 - Um teto de custo por chamada (`--max-budget-usd`) e um prazo; `/parar` e Ctrl+C o param.
-- Usou a web, o turno fica contaminado.
+- Usou a web ou leu texto de outras pessoas no GitHub, o turno que recebe o resultado fica
+  contaminado.
 
 ## Memória
 

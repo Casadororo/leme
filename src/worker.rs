@@ -4,7 +4,12 @@
 //! a regra não permite. A regra diz tudo do trabalhador: as ferramentas (as embutidas, como Read, e as
 //! dos conectores, `mcp__…`), as pastas que ele lê e, se houver, a entrada aprovada. Um trabalhador
 //! com conector sobe só com os servidores das suas ferramentas: os outros da conta vão negados no
-//! `--settings` (`connectors.rs`).
+//! `--settings` (`connectors.rs`). A ferramenta de comandos (`Bash`) só roda o `git` e o `gh` de
+//! leitura que o portão confere (`history.rs`).
+//!
+//! O que o trabalhador entrega é a resposta final: o `result` do fim, ou a última mensagem. O que ele
+//! escreve entre uma ferramenta e outra («vou ler o histórico») é narração: vira a linha ao vivo do
+//! andamento, nunca o resultado.
 
 use crate::Res;
 use crate::brain::{command, deny_secrets, run_dir, start};
@@ -35,6 +40,7 @@ pub struct Kind<'a> {
 
 #[derive(Default, Debug)]
 pub struct WorkerOut {
+    /// A resposta final; parado no meio, a narração que ele tinha até ali.
     pub text: String,
     /// O texto de cada resultado de ferramenta, na ordem.
     pub results: Vec<String>,
@@ -49,10 +55,12 @@ pub struct WorkerOut {
     pub capped: bool,
     /// O operador o parou (`/parar`, Ctrl+C).
     pub stopped: bool,
+    /// Leu texto livre de outras pessoas no GitHub (`history::third_party`).
+    pub third_party: bool,
 }
 
 /// Fica dentro de uma das pastas: absoluto, sem `..` e com uma delas como prefixo.
-fn inside(path: &str, dirs: &[Value]) -> bool {
+pub fn inside(path: &str, dirs: &[Value]) -> bool {
     let p = Path::new(path);
     p.is_absolute()
         && !p.components().any(|c| c == Component::ParentDir)
@@ -71,6 +79,9 @@ pub fn gate(rule: &Value, used: u64, tool: &str, input: &Value) -> Result<(), St
         .unwrap_or_default();
     if !tools.iter().any(|t| t == tool) {
         return Err(format!("{BLOCKED} {tool} não é deste trabalhador"));
+    }
+    if tool == "Bash" {
+        return crate::history::check(input["command"].as_str().unwrap_or_default(), rule);
     }
     if let Some(dirs) = rule["pastas"].as_array() {
         // O caminho que a ferramenta lê: o arquivo do Read, a pasta do Grep e do Glob e o padrão do
@@ -131,6 +142,15 @@ pub fn gate_main(rule_path: &Path) -> i32 {
     let decision = gate(&rule, used, tool, &call["tool_input"]);
     if decision.is_ok() {
         let _ = std::fs::write(&used_path, (used + 1).to_string());
+        // Texto de outras pessoas no GitHub contamina o turno que roda (o do cérebro, ou o de quem
+        // chamou o trabalhador); a pesquisa solta não tem turno e marca o resultado.
+        let cmd = call["tool_input"]["command"].as_str().unwrap_or_default();
+        if tool == "Bash"
+            && crate::history::third_party(cmd)
+            && let Some(turn) = std::env::var_os("LEME_TURNO")
+        {
+            let _ = crate::actions::contaminate_at(Path::new(&turn));
+        }
     }
     if let Ok(mut log) = std::fs::OpenOptions::new()
         .create(true)
@@ -192,6 +212,14 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
             .collect()
     };
     let tools = list("ferramentas");
+    // A ferramenta de comandos só com os começos de leitura do histórico, ainda que o portão falhe.
+    let allowed: Vec<&str> = tools
+        .iter()
+        .flat_map(|t| match *t {
+            "Bash" => crate::history::ALLOWED.to_vec(),
+            t => vec![t],
+        })
+        .collect();
     let builtin: Vec<&str> = tools
         .iter()
         .copied()
@@ -222,7 +250,7 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
         "--permission-prompts",
         "none",
     ])
-    .args(["--allowedTools", &tools.join(",")])
+    .args(["--allowedTools", &allowed.join(",")])
     .arg("--settings")
     .arg(&settings_path);
     // `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a `run/` e estas.
@@ -249,20 +277,27 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
         |t| t.with_extension("andamento.json"),
     );
     let since = time::now_ms();
-    let report = |tools: &[String]| {
+    // `nota`: a última frase da narração, a linha que muda enquanto ele roda.
+    let report = |tools: &[String], note: &str| {
         let tmp = progress.with_extension("novo");
-        let v = json!({"model": kind.model, "since": since, "tools": tools});
+        let mut v = json!({"model": kind.model, "since": since, "tools": tools});
+        if !note.is_empty() {
+            v["nota"] = note.into();
+        }
         if std::fs::write(&tmp, v.to_string()).is_ok() {
             let _ = std::fs::rename(&tmp, &progress);
         }
     };
-    report(&[]);
+    report(&[], "");
     let (mut child, mut stdin, rx) = start(cmd)?;
     let msg = json!({"type": "user", "message": {"role": "user", "content": prompt}});
     writeln!(stdin, "{msg}")?;
     stdin.flush()?;
     let t0 = Instant::now();
     let mut out = WorkerOut::default();
+    // O texto desde a última ferramenta (a candidata a resposta final), a narração de antes e a
+    // última frase dela.
+    let (mut last, mut said, mut note) = (String::new(), Vec::<String>::new(), String::new());
     let mut asked: Option<Instant> = None;
     // A tarefa em segundo plano também para pelo arquivo dela: o núcleo que a subiu pede, ou ele
     // fechou (`research::run_task`).
@@ -308,18 +343,31 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
             Some("assistant") => {
                 for b in &blocks {
                     if let Some(t) = b["text"].as_str() {
-                        if !out.text.is_empty() {
-                            out.text.push_str("\n\n");
+                        if !last.is_empty() {
+                            last.push_str("\n\n");
                         }
-                        out.text.push_str(t);
+                        last.push_str(t);
                     } else if b["type"] == "tool_use" {
-                        out.tools.push(b["name"].as_str().unwrap_or("?").into());
-                        report(&out.tools);
+                        let name = b["name"].as_str().unwrap_or("?");
+                        out.tools.push(name.into());
+                        let cmd = b["input"]["command"].as_str().unwrap_or_default();
+                        out.third_party |= name == "Bash" && crate::history::third_party(cmd);
+                        // O que veio antes de uma ferramenta era narração.
+                        if !last.trim().is_empty() {
+                            note = last_sentence(&last);
+                            said.push(std::mem::take(&mut last));
+                        }
+                        report(&out.tools, &note);
                     }
                 }
             }
             Some("result") => {
                 out.cost = v["total_cost_usd"].as_f64().unwrap_or(0.0);
+                if v["is_error"] != true
+                    && let Some(r) = v["result"].as_str().filter(|r| !r.trim().is_empty())
+                {
+                    last = r.to_string();
+                }
                 if v["subtype"] == "error_max_budget_usd" {
                     out.capped = true;
                 } else if v["is_error"] == true && !out.stopped {
@@ -331,6 +379,13 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
             _ => {}
         }
     }
+    // A resposta é a última mensagem; sem ela (parado logo depois de uma ferramenta), o que ele
+    // tinha narrado até ali.
+    out.text = if last.trim().is_empty() {
+        said.join("\n\n")
+    } else {
+        last
+    };
     out.secs = t0.elapsed().as_secs_f64();
     drop(stdin);
     let _ = child.kill();
@@ -343,6 +398,21 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(0);
     Ok(out)
+}
+
+/// A última frase de um trecho de narração, numa linha e sem o ponto: «Agora vou atrás do histórico
+/// da branch».
+pub fn last_sentence(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = flat.trim_end_matches(['.', '!', '?', ':', ' ']);
+    let start = flat
+        .char_indices()
+        .filter(|&(i, c)| matches!(c, '.' | '!' | '?') && flat[i + 1..].starts_with(' '))
+        .map(|(i, _)| i + 2)
+        .next_back()
+        .unwrap_or(0);
+    let s = flat[start..].replace("**", "").replace('`', "");
+    crate::context::cut(s.trim(), 140)
 }
 
 #[cfg(test)]
