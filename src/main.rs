@@ -14,6 +14,7 @@ mod eval;
 mod field;
 mod fronts;
 mod history;
+mod images;
 mod ingest;
 mod markdown;
 mod mcp;

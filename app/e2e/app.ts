@@ -134,3 +134,54 @@ export async function launch(opts: { scale?: number; demo?: string; env?: Record
     }
   }
 }
+
+/** Um «print» sintético de 2400×1500 (uma tabela com uma linha repetida, ou um gráfico de barras),
+ * desenhado na página e posto na caixa de mensagem como o operador o poria: colado (Ctrl+V) ou solto
+ * nela. O lado maior passa de 1568, então ele tem de chegar ao núcleo reduzido. */
+export async function picture(page: Page, how: 'paste' | 'drop', kind: 'tabela' | 'barras' = 'tabela') {
+  await page.evaluate(
+    async ([how, kind]) => {
+      const c = new OffscreenCanvas(2400, 1500)
+      const g = c.getContext('2d')!
+      g.fillStyle = '#fbfaf7'
+      g.fillRect(0, 0, 2400, 1500)
+      g.font = '600 64px sans-serif'
+      g.fillStyle = '#2b2a27'
+      if (kind === 'tabela') {
+        g.fillText('tabela_pedidos', 140, 170)
+        const rows = [
+          ['id', 'pedido', 'chave', 'gravado em'],
+          ['4812', 'PED-1209', 'a91f', '09:14:02'],
+          ['4813', 'PED-1209', 'a91f', '09:14:02'],
+          ['4814', 'PED-1210', 'c33d', '09:15:40'],
+        ]
+        rows.forEach((r, i) => {
+          const y = 300 + i * 220
+          if (i === 1 || i === 2) {
+            g.fillStyle = '#fcf1e1'
+            g.fillRect(120, y - 140, 2160, 200)
+          }
+          g.fillStyle = i === 0 ? '#6a4fd6' : '#2b2a27'
+          g.font = `${i === 0 ? 700 : 400} 72px sans-serif`
+          r.forEach((cell, j) => g.fillText(cell, 160 + j * 540, y))
+        })
+      } else {
+        g.fillText('duplicadas por hora', 140, 170)
+        ;[2, 3, 1, 9, 14, 4].forEach((v, i) => {
+          g.fillStyle = v > 8 ? '#a85b00' : '#6a4fd6'
+          g.fillRect(220 + i * 340, 1300 - v * 70, 200, v * 70)
+        })
+      }
+      const file = new File([await c.convertToBlob({ type: 'image/png' })], `${kind}.png`, { type: 'image/png' })
+      const dt = new DataTransfer()
+      dt.items.add(file)
+      if (how === 'paste') {
+        const box = document.querySelector('textarea[aria-label=mensagem]')!
+        box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+      } else {
+        document.querySelector('.box')!.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }))
+      }
+    },
+    [how, kind] as const,
+  )
+}

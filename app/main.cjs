@@ -63,7 +63,7 @@ function fromCore(line) {
   else if (o.t === 'settings') {
     settings = o
     apply(o.settings)
-  } else if (o.t !== 'partial') {
+  } else if (o.t !== 'partial' && o.t !== 'image') {
     if (o.t === 'clear') backlog = []
     if (backlog.push(o) > BACKLOG) backlog.shift()
   }

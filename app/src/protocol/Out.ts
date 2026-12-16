@@ -12,7 +12,7 @@ import type { Task } from "./Task";
  * lê de volta ao reabrir: um campo novo leva `#[serde(default)]`, para as linhas antigas continuarem
  * lidas (a que não se lê fica fora da tela).
  */
-export type Out = { "t": "mine", text: string, } | { "t": "route", ws: string, why: string, line: string, } | { "t": "steps", ws: string, tools: Array<string>, line: string, } | { "t": "text", ws: string, text: string, } | { "t": "partial", ws: string, text: string, } | { "t": "done", ws: string, 
+export type Out = { "t": "mine", text: string, images: Array<string>, } | { "t": "route", ws: string, why: string, line: string, } | { "t": "steps", ws: string, tools: Array<string>, line: string, } | { "t": "text", ws: string, text: string, } | { "t": "partial", ws: string, text: string, } | { "t": "done", ws: string, 
 /**
  * Cada passo em palavras de trabalho (`said`), até `tasks::MAX_LIST`.
  */
@@ -53,4 +53,4 @@ links: Array<Linked>,
 /**
  * A conversa de uma tarefa (`/abrir`): o resultado é o cartão dela, e `/frente` volta.
  */
-task: Opened | null, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "settings", settings: Settings, } | { "t": "clear" } | { "t": "quit" };
+task: Opened | null, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "settings", settings: Settings, } | { "t": "image", id: string, data: string, } | { "t": "clear" } | { "t": "quit" };

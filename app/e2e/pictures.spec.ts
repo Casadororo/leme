@@ -4,7 +4,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch } from './app'
+import { demoDir, launch, picture } from './app'
 
 const dir = process.env.LEME_PICTURES
 
@@ -413,6 +413,27 @@ test('ficar no lugar: a resposta chega fora da vista, e o botão das novas', asy
     }
     await expect(page.getByTestId('novas')).toBeVisible()
     await shot(page, 'novas.png')
+  } finally {
+    await close()
+  }
+})
+
+test('as imagens: na caixa, na conversa e aberta', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    const box = page.getByLabel('mensagem')
+    await picture(page, 'paste', 'tabela')
+    await picture(page, 'drop', 'barras')
+    await expect(page.getByTestId('na-caixa').locator('img')).toHaveCount(2)
+    await box.fill('@pedidos as duas linhas repetidas são do mesmo lote?')
+    await shot(page, 'imagens-na-caixa.png')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
+    await expect(page.locator('.mine img')).toHaveCount(2)
+    await shot(page, 'imagens-na-conversa.png')
+    await page.locator('.mine').getByTestId('miniatura').first().click()
+    await expect(page.getByTestId('imagem-aberta')).toBeVisible()
+    await shot(page, 'imagem-aberta.png')
   } finally {
     await close()
   }

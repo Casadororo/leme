@@ -358,3 +358,68 @@ fn the_deep_research_runs_in_the_background() {
     close(s);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Uma mensagem com imagem, como o app a manda: a imagem fica na pasta de dados (0700, o arquivo
+/// 0600), a tela e `tela.jsonl` guardam só o id, o cérebro recebe o bloco de imagem (o `claude` do
+/// demo conta quantos), e a tela pede a imagem de volta pelo id. A mensagem só com imagem vai à
+/// frente em que o operador está; o que não é imagem e o id que é caminho são recusados.
+#[test]
+fn a_message_with_an_image_reaches_the_brain_and_the_screen_keeps_only_the_id() {
+    use std::os::unix::fs::PermissionsExt;
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let dir = std::env::temp_dir().join(format!("leme-serve-imagem-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut c = serve(&dir);
+    until(&mut c, "note");
+    let pic = json!([{"media_type": "image/png", "data": PNG}]);
+    c.send(json!({"t": "line", "text": "@pedidos o que tem nesta imagem?", "images": pic}));
+    let turn = until(&mut c, "done");
+    let mine = turn.iter().find(|v| v["t"] == "mine").unwrap();
+    let id = mine["images"][0].as_str().unwrap().to_string();
+    assert!(id.ends_with(".png"), "{mine}");
+    let route = turn.iter().find(|v| v["t"] == "route").unwrap();
+    assert_eq!(route["ws"], "pedidos");
+    assert!(said(&turn).contains("Recebi 1 imagem"), "{turn:?}");
+
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let pics = dir.join("data/imagens");
+    assert_eq!(mode(&pics), 0o700);
+    assert_eq!(mode(&pics.join(&id)), 0o600);
+    let saved = std::fs::read_to_string(dir.join("data/tela.jsonl")).unwrap();
+    assert!(saved.contains(&id) && !saved.contains("iVBOR"), "{saved}");
+
+    c.send(json!({"t": "image", "id": id}));
+    let got = until(&mut c, "image").pop().unwrap();
+    assert_eq!(got["data"], format!("data:image/png;base64,{PNG}"));
+    c.send(json!({"t": "image", "id": "../leme.db"}));
+    assert_eq!(until(&mut c, "image").pop().unwrap()["data"], "");
+
+    // Só imagem: a frente em que o operador está.
+    c.send(json!({"t": "line", "text": "", "images": pic}));
+    let turn = until(&mut c, "done");
+    let route = turn.iter().find(|v| v["t"] == "route").unwrap();
+    assert_eq!(route["ws"], "pedidos", "{turn:?}");
+    assert!(said(&turn).contains("Recebi 1 imagem"), "{turn:?}");
+
+    // Texto disfarçado de PNG não entra, e nada chega ao cérebro.
+    let fake = json!([{"media_type": "image/png", "data": "IyEvYmluL3NoCg=="}]);
+    c.send(json!({"t": "line", "text": "olha", "images": fake}));
+    let warn = until(&mut c, "note").pop().unwrap();
+    assert!(
+        warn["text"]
+            .as_str()
+            .unwrap()
+            .contains("só PNG, JPEG, GIF ou WebP"),
+        "{warn}"
+    );
+    close(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// O texto das respostas de um turno.
+fn said(turn: &[Value]) -> String {
+    turn.iter()
+        .filter(|v| v["t"] == "text")
+        .filter_map(|v| v["text"].as_str())
+        .collect()
+}

@@ -13,7 +13,7 @@ test('o bloco de uma tarefa entra depois da resposta que a começou', () => {
   const done = (ws: string) => ({ k: 'done', turn: { t: 'done', ws } }) as unknown as Item
   const kinds = (items: Item[]) => layout(items).map((r) => (r.k === 'item' ? r.it.k : r.k))
   const turn: Item[] = [
-    { k: 'mine', text: '/fundo x' },
+    { k: 'mine', text: '/fundo x', images: [] },
     { k: 'route', ws: 'geral', why: '', line: '' },
     start('geral', 'pesquisa:1'),
     { k: 'text', text: 'Comecei a pesquisa.' },

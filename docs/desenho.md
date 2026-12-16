@@ -350,6 +350,19 @@ núcleo já classificou: o fim do turno, a tarefa que muda de estado à vista, o
 Enter. A conversa que volta ao abrir não toca: o processo principal marca com `live` o fim dela (o
 fim do que guardou, para a tela que recarrega; a linha de abertura, para o núcleo que sobe).
 
+**As imagens da mensagem** (`src/images.rs`) chegam da tela em base64, no `In::Line`, já reduzidas
+pela tela (o lado maior até 1568 px). O núcleo confere pelos primeiros bytes que cada uma é PNG, JPEG,
+GIF ou WebP (o tipo que a tela diz não vale), recusa acima de 3,75 MB ou mais de 8, e grava cada uma
+em `imagens/<id>` na pasta de dados. Daí em diante só o id anda: o `Out::Mine` e `tela.jsonl` levam
+os ids, a rodada da memória leva `[imagem <id>]` depois do texto, e a tela pede cada imagem pelo id
+(`In::Image`, que devolve um endereço `data:` em `Out::Image`, fora de `tela.jsonl`). O id nunca é
+caminho: letras, números, `-` e `.`, sem começar por ponto. O cérebro recebe as imagens como blocos
+`image` em base64 no conteúdo da mensagem do stream-json, antes do texto; o turno é o de sempre. A
+mensagem só com imagem não tem texto para o roteador ler e vai à frente atual (a do topo da tela),
+ou ao roteador quando não há frente atual. A mensagem com imagem não responde ao trabalho que
+pergunta (o trabalho só recebe texto) e não edita o cartão que espera o texto novo; dos comandos, só o
+`/fundo` a leva.
+
 **A tarefa na conversa:** o começo de uma tarefa (o evento `pesquisa` ou `trabalho`) vira, no mesmo
 lugar, o **bloco vivo** dela, desenhado com os campos que o núcleo manda no `Task`: o passo de agora
 («passo 2 de 4») com quantos já foram e uma linha com os que faltam, o que falhou com o motivo, os
@@ -469,6 +482,8 @@ a tela, não a memória), `/parar`.
   cards/<frente>.md              espelho legível e editável do cartão
   tela.jsonl                     o que a tela mostrou (os Out do motor) e as marcas do /clear; só
                                  acréscimo, 0600, redigido; volta à tela ao reabrir
+  imagens/<id>                   as imagens das mensagens (0700, cada uma 0600); a conversa e a
+                                 rodada guardam só o id
   tarefas/<id>.json              as tarefas em segundo plano (a pesquisa), com o resultado; 0600;
                                  <id>.andamento.json e <id>.parar ao lado enquanto roda
   run/                           pasta sem git de onde sobem os cérebros; turno-<pid>-<frente>.json, o

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent, type UIEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type UIEvent } from 'react'
 import { empty, layout, step, type Chat, type Decided, type Event, type Item, type Proposal, type Turn } from './chat'
 import { connect, type AppInfo, type Core, type Link } from './core'
 import { Icon, KIND_ICON } from './icons'
@@ -9,6 +9,8 @@ import type { Opened } from './protocol/Opened'
 import type { Settings } from './protocol/Settings'
 import type { Task } from './protocol/Task'
 import SettingsView from './SettingsView'
+import { arrived, asking, pick, Thumb, type Picked } from './pictures'
+import type { Pasted } from './protocol/Pasted'
 import { listener } from './sound'
 import Work from './Work'
 
@@ -25,15 +27,22 @@ export default function App() {
   const core = useRef<Core | null>(null)
   const settings = useRef<Settings | null>(null)
   settings.current = chat.settings
+  // Trocas mandadas que o núcleo ainda não devolveu. Ele devolve na ordem; a devolução de uma troca
+  // antiga, chegando depois de a tela já ter feito outra, desfaria a mais nova (e a seguinte partiria
+  // dela): só a devolução da última vale.
+  const unsaved = useRef(0)
   useEffect(() => {
     const ear = listener(() => settings.current)
     const c = connect({
       out: (o) => {
+        if (o.t === 'image') return arrived(o.id, o.data)
+        if (o.t === 'settings' && unsaved.current > 0 && --unsaved.current > 0) return
         ear.hear(o)
         dispatch(o)
       },
       link: setLink,
       fresh: () => {
+        unsaved.current = 0
         ear.fresh()
         dispatch({ t: 'fresh' })
       },
@@ -41,11 +50,13 @@ export default function App() {
       app: setApp,
     })
     core.current = c
+    asking((id) => c.send({ t: 'image', id }))
     return c.close
   }, [])
   // Cada troca vai ao núcleo, que grava e devolve; a tela já mostra a nova.
   const change = useCallback((s: Settings) => {
     dispatch({ t: 'settings', settings: s })
+    unsaved.current++
     core.current?.send({ t: 'settings', settings: s })
   }, [])
   const closed = chat.settings?.panel_closed ?? false
@@ -62,9 +73,9 @@ export default function App() {
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
   }, [panel])
-  const send = useCallback((text: string) => {
+  const send = useCallback((text: string, images: Pasted[] = []) => {
     sent()
-    core.current?.send({ t: 'line', text })
+    core.current?.send(images.length ? { t: 'line', text, images } : { t: 'line', text })
   }, [])
   const decide = useCallback((id: number, choice: Choice, text?: string) => core.current?.send({ t: 'decide', id, choice, text }), [])
   const answer = useCallback((id: string, text: string) => core.current?.send({ t: 'answer', id, text }), [])
@@ -390,7 +401,18 @@ function TaskCard({ task, live, back, answer }: { task: Opened; live?: Task; bac
 const Entry = memo(function Entry({ it, decide }: { it: Item; decide: (id: number, c: Choice, text?: string) => void }) {
   switch (it.k) {
     case 'mine':
-      return <p className="mine">{it.text}</p>
+      return (
+        <div className="mine">
+          {it.images.length > 0 && (
+            <div className="thumbs">
+              {it.images.map((id, i) => (
+                <Thumb key={id} id={id} n={i + 1} />
+              ))}
+            </div>
+          )}
+          {it.text && <p>{it.text}</p>}
+        </div>
+      )
     case 'route':
       return (
 <p className="route">{it.line}</p>
@@ -582,13 +604,34 @@ function Card({ p, decided, edited, decide }: { p: Proposal; decided: Decided | 
  * espera na fila dela, que aparece acima da caixa); vazia, decide o cartão que espera, como na TUI.
  * Shift+Enter quebra a linha; Esc limpa o que se escreve ou, com a caixa vazia, para os turnos em
  * andamento. «A fundo» manda a mensagem como pesquisa (`/fundo`). */
-function Composer({ chat, send, stop, news, toEnd }: { chat: Chat; send: (t: string) => void; stop: () => void; news: number; toEnd: () => void }) {
+function Composer({ chat, send, stop, news, toEnd }: { chat: Chat; send: (t: string, images?: Pasted[]) => void; stop: () => void; news: number; toEnd: () => void }) {
   const [text, setText] = useState('')
   const [deep, setDeep] = useState(false)
+  const [pics, setPics] = useState<Picked[]>([])
+  const file = useRef<HTMLInputElement>(null)
   const go = () => {
-    send(deep && text.trim() && !text.startsWith('/') ? `/fundo ${text}` : text)
+    // Enter na caixa vazia também vai: é o Enter que aprova o cartão que espera.
+    send(deep && !text.startsWith('/') ? `/fundo ${text}`.trimEnd() : text, pics.map(({ media_type, data }) => ({ media_type, data })))
     setText('')
+    setPics([])
     setDeep(false)
+  }
+  // Ctrl+V, arrastar e soltar, ou o botão: cada imagem entra reduzida, na ordem em que veio.
+  const add = async (files: ArrayLike<File>) => {
+    const got = (await Promise.all(Array.from(files).map(pick))).filter((p): p is Picked => p !== null)
+    if (got.length) setPics((ps) => [...ps, ...got].slice(0, 8))
+  }
+  const paste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'))
+    if (!files.length) return
+    e.preventDefault()
+    void add(files)
+  }
+  const drop = (e: DragEvent<HTMLDivElement>) => {
+    const files = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith('image/'))
+    if (!files.length) return
+    e.preventDefault()
+    void add(files)
   }
   const key = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
@@ -613,9 +656,36 @@ function Composer({ chat, send, stop, news, toEnd }: { chat: Chat; send: (t: str
           {q.length} na fila de {[...new Set(q.map((x) => x.ws))].join(' e ')} · «{q[0].text}» sai quando a resposta de lá terminar
         </p>
       )}
-      <div className="box">
-        <textarea aria-label="mensagem" placeholder="Mensagem para o leme" value={text} rows={1} onChange={(e) => setText(e.target.value)} onKeyDown={key} autoFocus />
+      <div className="box" onDragOver={(e) => e.preventDefault()} onDrop={drop}>
+        {pics.length > 0 && (
+          <div className="thumbs" data-testid="na-caixa">
+            {pics.map((p, i) => (
+              <span key={p.url.slice(-40) + i} className="thumb">
+                <img src={p.url} alt="" />
+                <button className="drop" aria-label={`Tirar a imagem ${i + 1}`} onClick={() => setPics((ps) => ps.filter((_, j) => j !== i))}>
+                  <Icon n="x" size={11} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <textarea aria-label="mensagem" placeholder="Mensagem para o leme" value={text} rows={1} onChange={(e) => setText(e.target.value)} onKeyDown={key} onPaste={paste} autoFocus />
         <div className="tools">
+          <button className="ghost attach" aria-label="Anexar imagem" title="Anexar imagem (ou cole com Ctrl+V, ou arraste)" onClick={() => file.current?.click()}>
+            <Icon n="imagem" size={15} />
+          </button>
+          <input
+            ref={file}
+            type="file"
+            accept="image/png,image/jpeg,image/gif,image/webp"
+            multiple
+            hidden
+            data-testid="anexar"
+            onChange={(e) => {
+              void add(e.target.files ?? [])
+              e.target.value = ''
+            }}
+          />
           <button className={`toggle ${deep ? 'on' : ''}`} aria-pressed={deep} onClick={() => setDeep(!deep)}>
             <Icon n="fundo" size={13} />A fundo
           </button>
@@ -625,7 +695,7 @@ function Composer({ chat, send, stop, news, toEnd }: { chat: Chat; send: (t: str
               Parar <kbd>Esc</kbd>
             </button>
           )}
-          <button className="primary send" aria-label="Enviar" onClick={go} disabled={!text.trim()}>
+          <button className="primary send" aria-label="Enviar" onClick={go} disabled={!text.trim() && !pics.length}>
             <Icon n="envio" size={15} />
           </button>
         </div>

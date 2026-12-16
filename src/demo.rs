@@ -271,6 +271,11 @@ while read -r line; do
   line=${line%%'[leme · formato'*}
   n=$((n+1))
   case "$line" in
+    *'"type":"image"'*)
+      # A imagem vem antes do texto, em base64: as letras dela não podem cair nos casos de baixo.
+      k=$(printf '%s' "$line" | grep -o '"type":"image"' | wc -l)
+      say "Recebi $k imagem(ns) junto com a mensagem e olhei antes de responder."
+      end 15;;
     *'"content":"pode'*)
       # O «pode» à oferta do turno anterior: o trabalho começa como pedido do operador.
       step comecar_trabalho
@@ -982,6 +987,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
         .collect();
     screen.push(Out::Mine {
         text: "corrige o CI vermelho dos PRs de frete abertos hoje".into(),
+        images: vec![],
     });
     screen.push(Out::Route {
         ws: "fretes".into(),
