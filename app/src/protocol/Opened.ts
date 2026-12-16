@@ -5,7 +5,7 @@
  */
 export type Opened = { id: string, kind: string, title: string, state: string, 
 /**
- * A pergunta, ou o briefing do agente.
+ * A pergunta, ou o pedido do trabalho.
  */
 question: string, 
 /**

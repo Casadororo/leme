@@ -4,10 +4,11 @@ import { connect, type Core, type Link } from './core'
 import { render } from './markdown'
 import type { Choice } from './protocol/Choice'
 import type { Opened } from './protocol/Opened'
+import type { Task } from './protocol/Task'
 import Work from './Work'
 
 /** O botão de aprovar diz a ação que o Enter faz. */
-const VERB: Record<string, string> = { envio: 'Enviar', card: 'Criar', agente: 'Subir', merge: 'Mergear' }
+const VERB: Record<string, string> = { envio: 'Enviar', card: 'Criar', trabalho: 'Começar', merge: 'Mergear' }
 
 export default function App() {
   const [chat, dispatch] = useReducer(step, empty)
@@ -50,7 +51,7 @@ export default function App() {
       <header className="top">
         <strong>leme</strong>
         <span className="front" data-testid="front">
-          {chat.front}
+          {chat.task ? chat.task.title : chat.front}
         </span>
         {chat.links.map((l) => (
           <button key={l.ws} className="chip" title={l.why} data-testid={`chip-${l.ws}`} onClick={() => send(`/frente ${l.ws}`)}>
@@ -74,13 +75,13 @@ export default function App() {
         }}
       >
         <div className="column">
-          {chat.task && <TaskCard task={chat.task} back={() => send('/frente')} />}
+          {chat.task && <TaskCard task={chat.task} live={chat.tasks[chat.task.id]} back={() => send('/frente')} />}
           {rows}
           <Going chat={chat} />
         </div>
       </div>
       <Composer busy={chat.busy} send={send} stop={stop} />
-      <Work tasks={chat.tasks} open={send} />
+      <Work tasks={chat.tasks} send={send} />
     </div>
   )
 }
@@ -153,8 +154,11 @@ function Reply({ text }: { text: string }) {
 }
 
 /** O cartão da conversa de uma tarefa: a pergunta e o resultado inteiro, no tema de leitura das
- * respostas, e a volta. */
-function TaskCard({ task, back }: { task: Opened; back: () => void }) {
+ * respostas, e a volta. O estado e o texto seguem o painel: o trabalho respondido volta a rodar e
+ * termina com a conversa aberta. */
+function TaskCard({ task, live, back }: { task: Opened; live?: Task; back: () => void }) {
+  const state = live?.state ?? task.state
+  const text = live?.text ?? task.text
   return (
     <section className="opened" data-testid="tarefa-aberta">
       <button className="back" onClick={back}>
@@ -162,10 +166,15 @@ function TaskCard({ task, back }: { task: Opened; back: () => void }) {
       </button>
       <h2>{task.title}</h2>
       <p className="where">
-        {task.kind} · {task.state} · {task.id}
+        {task.kind} · {state}
       </p>
       {task.question && task.question !== task.title && <p className="question">{task.question}</p>}
-      <Markdown text={task.text} className="result" testId="resultado" />
+      <Markdown text={text} className="result" testId="resultado" />
+      {state === 'precisa de você' && (
+        <p className="asks" data-testid="responda">
+          Responda aqui embaixo: o leme leva a sua resposta e o trabalho continua.
+        </p>
+      )}
     </section>
   )
 }

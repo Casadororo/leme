@@ -30,10 +30,10 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
 
     // Os passos dobram numa linha que abre com um clique.
     const steps = page.locator('.done summary').last()
-    await expect(steps).toHaveText(/^entity 1 · recall 2 · \d+,\d s · US\$ 0,031$/)
+    await expect(steps).toHaveText(/^3 consultas à memória · \d+,\d s · US\$ 0,031$/)
     await expect(page.locator('.done ol').last()).toBeHidden()
     await steps.click()
-    await expect(page.locator('.done ol').last().locator('li')).toHaveText(['entity', 'recall', 'recall'])
+    await expect(page.locator('.done ol').last().locator('li')).toHaveText(['consulta à memória', 'consulta à memória', 'consulta à memória'])
 
     await expect(page.locator('.event').last()).toHaveText(/ · pedidos · merge acme\/loja#31$/)
 

@@ -486,8 +486,21 @@ if [ "$1 $2" = "mcp list" ]; then
   printf 'Checking MCP server health…\n\nclaude.ai Slack: https://mcp.example/slack - ✔ Connected\nclaude.ai Notas (2): https://mcp.example/notas - ! Needs authentication\ncartoes: https://mcp.example/cartoes - ✔ Connected\nferramentas-locais: npx ferramentas - ✔ Connected\n'
   exit 0
 fi
+if [ "$1" = stop ]; then
+  echo "$@" >> args-stop.txt
+  echo "stopped $2"
+  exit 0
+fi
+if [ "$1" = agents ]; then
+  echo '[]'
+  exit 0
+fi
 case "$*" in *--bg*)
   echo "$@" >> args-bg.txt
+  case "$*" in *--resume*COPIA*)
+    echo "note: session 1a2b3c4d is still running; continuing it in a copy, 9f8e7d6c"
+    exit 0;;
+  esac
   case "$*" in *recusa*)
     echo "Workspace not trusted. Run \`claude\` in $PWD once and accept the trust prompt, then retry." >&2
     exit 1;;

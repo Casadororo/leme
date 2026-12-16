@@ -37,13 +37,13 @@ pub type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 const USAGE: &str = "uso:
   leme chat [--demo <pasta>]        a conversa no terminal, um cérebro quente por frente
-  leme serve [--port N] [--token T] [--demo <pasta>]
+  leme serve [--port N] [--token T] [--demo <pasta>] [--sem-vigia]
                                     o chat num WebSocket em 127.0.0.1, para o app; imprime a porta
   leme slack <pedido>               o leitor do Slack (só lê), como o cérebro o chama
   leme cards <pedido>               o leitor de cards (só lê), como o cérebro o chama
   leme fundo <pergunta>             o trabalhador de pesquisa (só lê), como o cérebro o chama
-  leme agentes                      as sessões do Claude Code, como o painel do app as mostra
-  leme agente <repo> <pedido>       sobe um agente do Claude Code na pasta do repositório (claude --bg)
+  leme tarefas [id]                 as tarefas do leme, como o painel do app as mostra
+  leme trabalho <repo> <pedido>     começa um trabalho na pasta do repositório; o painel o mostra
   leme ingest                       lê o histórico e os transcripts novos da conta configurada
   leme rebuild                      refaz o banco a partir do log
   leme recall <texto> [opções]      lembra por texto livre
@@ -183,9 +183,9 @@ fn run(args: &[String]) -> Res<()> {
             }
         }
         "mcp" => mcp::serve(&cfg)?,
-        "agente" => {
+        "trabalho" => {
             // A ordem do operador, digitada: T1 direto, como no chat quando ele pede.
-            let (repo, ask) = o.words.split_first().ok_or("agente <repo> <pedido>")?;
+            let (repo, ask) = o.words.split_first().ok_or("trabalho <repo> <pedido>")?;
             let ask = ask.join(" ");
             let name: String = ask.split_whitespace().take(6).collect::<Vec<_>>().join(" ");
             let args = serde_json::json!({"repo": repo, "nome": name, "briefing": ask});
@@ -193,13 +193,12 @@ fn run(args: &[String]) -> Res<()> {
             let args = agents::launch_args(&cfg, &args, "geral")?;
             println!("{}", agents::launch(&cfg, &args)?);
         }
-        "agentes" => {
-            let list = agents::list(&cfg, &mut agents::Last::default())?;
-            // O agente do leme que terminou ganha o resultado aqui também, sem o app aberto.
-            agents::follow(&cfg, &list);
-            println!("{}", agents::head(&list));
-            for a in &list {
-                println!("{}", agents::line(a));
+        "tarefas" => {
+            // O trabalho que terminou ganha o resultado aqui também, sem o app aberto.
+            let _ = agents::refresh(&cfg, &mut agents::Last::default());
+            let pick = o.words.join(" ");
+            for l in tasks::lines(&cfg, &pick, time::now_ms()) {
+                println!("{l}");
             }
         }
         "slack" => println!("{}", slack::read(&cfg, &o.words.join(" "))?),
@@ -284,8 +283,10 @@ fn run(args: &[String]) -> Res<()> {
 }
 
 /// `leme serve`: o demo monta a pasta e aponta o leme para ela antes de ler a configuração.
+/// `--sem-vigia` sobe sem o ingest e o vigia do `gh`: para um núcleo com dados à parte
+/// (`LEME_DATA`), numa prova real, que senão leria todos os transcripts da conta de novo.
 fn serve_cmd(args: &[String]) -> Res<()> {
-    let (mut port, mut token, mut demo) = (0u16, None, None);
+    let (mut port, mut token, mut demo, mut watch) = (0u16, None, None, true);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || {
@@ -297,6 +298,7 @@ fn serve_cmd(args: &[String]) -> Res<()> {
             "--port" => port = val()?.parse()?,
             "--token" => token = Some(val()?),
             "--demo" => demo = Some(std::path::PathBuf::from(val()?)),
+            "--sem-vigia" => watch = false,
             other => return Err(format!("serve: não conheço {other}\n{USAGE}").into()),
         }
     }
@@ -309,7 +311,7 @@ fn serve_cmd(args: &[String]) -> Res<()> {
         cfg.ensure_data_dir()?;
         demo::events_later(&cfg);
     }
-    serve::run(cfg, port, token, demo.is_none())
+    serve::run(cfg, port, token, watch && demo.is_none())
 }
 
 /// `leme chat [--demo <pasta>]`: o demo é o mesmo do `leme serve`, para ver e testar a TUI sem

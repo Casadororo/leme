@@ -5,11 +5,11 @@
  */
 export type Task = { 
 /**
- * Único entre os tipos: `sessao:<id da sessão>`, …
+ * Único entre os tipos: `pesquisa:mj9x2k1f`, `trabalho:mj9x2k1g`, `card:…`
  */
 id: string, 
 /**
- * `sessão`, `agente`, `pesquisa` ou `card`.
+ * `pesquisa`, `trabalho`, `card`, `mensagem` ou `merge`.
  */
 kind: string, title: string, 
 /**
@@ -37,7 +37,7 @@ progress: string | null,
  */
 summary: string | null, 
 /**
- * O que o clique mostra antes do texto: a pasta, o estado como veio da fonte, o id.
+ * O que o clique mostra antes do texto: a pasta, o modelo, o custo.
  */
 detail: Array<string>, 
 /**
@@ -45,6 +45,11 @@ detail: Array<string>,
  */
 text: string | null, 
 /**
- * A linha que «abrir» manda ao núcleo, como se o operador a digitasse; sem ela, não há «abrir».
+ * A linha que «abrir» (ou «responder») manda ao núcleo, como se o operador a digitasse; sem
+ * ela, não há o botão.
  */
-open: string | null, };
+open: string | null, 
+/**
+ * A linha que «parar» manda ao núcleo; sem ela, não há o botão.
+ */
+stop: string | null, };

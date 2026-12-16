@@ -117,7 +117,7 @@ pub fn task_l1(c: &Connection, s: &crate::tasks::Saved, tz: i64) -> Res<String> 
     let mut out = format!(
         "[leme · conversa da tarefa «{}» · {} {}]\nO operador abriu o resultado para perguntar sobre ele. \
          Responda a partir dele; o que ele não traz, diga que não traz.\n",
-        t.id, t.kind, t.state
+        t.title, t.kind, t.state
     );
     if let Some(ws) = &t.ws {
         out += &format!("A frente de onde ela veio: {ws}.\n");
@@ -183,8 +183,10 @@ pub fn results(c: &Connection, ws: &str, tz: i64) -> Res<(String, bool)> {
         let p: serde_json::Value = serde_json::from_str(&payload).unwrap_or_default();
         let estado = p["estado"].as_str().unwrap_or("pronto");
         let resumo = p["resumo"].as_str().unwrap_or("(sem resumo)");
+        // O id é para a ferramenta: a resposta fala da tarefa pelo que ela é.
+        let line = p["linha"].as_str().unwrap_or("tarefa");
         out += &format!(
-            "\ntarefa {id} ({estado} às {}): {resumo} · o texto inteiro: mcp__leme__tarefa",
+            "\n{line} ({estado} às {}): {resumo} · o texto inteiro: mcp__leme__tarefa com o id {id}",
             &time::minute(at, tz)[11..]
         );
         if p["web"] == true {
