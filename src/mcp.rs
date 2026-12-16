@@ -45,6 +45,8 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             "inputSchema": {"type": "object", "properties": {
                 "canal": {"type": "string", "description": "id do canal ou da pessoa (C…, D…, G…, U…)"},
                 "fio": {"type": "string", "description": "ts da mensagem-mãe, se for resposta num fio"},
+                "canal_nome": {"type": "string", "description": "o nome do canal como o operador o conhece (#loja-suporte) ou o da pessoa, como o Slack mostrou na leitura; o cartão mostra este nome, e o id fica no detalhe"},
+                "fio_inicio": {"type": "string", "description": "as primeiras palavras da mensagem-mãe do fio, como o Slack mostrou, para o operador reconhecer o fio"},
                 "texto": {"type": "string", "description": "o texto exato, pronto para enviar"},
                 "motivo": {"type": "string"}},
                 "required": ["canal", "texto", "motivo"]},
@@ -123,7 +125,8 @@ pub(crate) fn tools(cfg: &Config) -> Value {
                 "quadro": {"type": "string", "description": "o slug do quadro, como o leitor de cards o devolve"},
                 "coluna": {"type": "string", "description": "só quando o pedido ou o quadro pede outra; sem ela, o card nasce na coluna de entrada do quadro"},
                 "texto": {"type": "string", "description": "o texto exato do card: a primeira linha é o título"},
-                "motivo": {"type": "string", "description": "o raciocínio que o cartão mostra: por que este quadro (o assunto, o dono, se está vivo, o que a memória mostrou) e qual era a alternativa"}},
+                "motivo": {"type": "string", "description": "o raciocínio que o cartão mostra: por que este quadro (o assunto, o dono, se está vivo, o que a memória mostrou) e qual era a alternativa"},
+                "alternativa": {"type": "string", "description": "o slug do outro quadro que serviria, se houver: o cartão o oferece para trocar com um clique"}},
                 "required": ["quadro", "texto", "motivo"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": true},
         }));

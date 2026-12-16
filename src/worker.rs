@@ -14,7 +14,7 @@
 use crate::Res;
 use crate::brain::{command, deny_secrets, run_dir, start};
 use crate::config::Config;
-use crate::time;
+use crate::{tasks, time};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Component, Path};
@@ -57,6 +57,10 @@ pub struct WorkerOut {
     pub stopped: bool,
     /// Leu texto livre de outras pessoas no GitHub (`history::third_party`).
     pub third_party: bool,
+    /// O plano que ele disse, com o passo de agora e os desvios (`tasks::narrate`).
+    pub plan: Vec<tasks::Step>,
+    /// O que ele leu, na ordem (`tasks::source_of`).
+    pub sources: Vec<tasks::Source>,
 }
 
 /// Fica dentro de uma das pastas: absoluto, sem `..` e com uma delas como prefixo.
@@ -277,10 +281,12 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
         |t| t.with_extension("andamento.json"),
     );
     let since = time::now_ms();
-    // `nota`: a última frase da narração, a linha que muda enquanto ele roda.
-    let report = |tools: &[String], note: &str| {
+    // `nota`: a última frase da narração, a linha que muda enquanto ele roda; `plano` e `fontes`,
+    // o bloco vivo da tarefa.
+    let report = |out: &WorkerOut, note: &str| {
         let tmp = progress.with_extension("novo");
-        let mut v = json!({"model": kind.model, "since": since, "tools": tools});
+        let mut v = json!({"model": kind.model, "since": since, "tools": out.tools,
+            "plano": out.plan, "fontes": out.sources});
         if !note.is_empty() {
             v["nota"] = note.into();
         }
@@ -288,13 +294,14 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
             let _ = std::fs::rename(&tmp, &progress);
         }
     };
-    report(&[], "");
+    let read_dirs: Vec<std::path::PathBuf> = dirs.iter().map(Into::into).collect();
+    let mut out = WorkerOut::default();
+    report(&out, "");
     let (mut child, mut stdin, rx) = start(cmd)?;
     let msg = json!({"type": "user", "message": {"role": "user", "content": prompt}});
     writeln!(stdin, "{msg}")?;
     stdin.flush()?;
     let t0 = Instant::now();
-    let mut out = WorkerOut::default();
     // O texto desde a última ferramenta (a candidata a resposta final), a narração de antes e a
     // última frase dela.
     let (mut last, mut said, mut note) = (String::new(), Vec::<String>::new(), String::new());
@@ -352,12 +359,18 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
                         out.tools.push(name.into());
                         let cmd = b["input"]["command"].as_str().unwrap_or_default();
                         out.third_party |= name == "Bash" && crate::history::third_party(cmd);
-                        // O que veio antes de uma ferramenta era narração.
+                        // O que veio antes de uma ferramenta era narração: muda o plano e a linha.
                         if !last.trim().is_empty() {
-                            note = last_sentence(&last);
+                            let said_now = tasks::narrate(&mut out.plan, &last);
+                            if !said_now.is_empty() {
+                                note = said_now;
+                            }
                             said.push(std::mem::take(&mut last));
                         }
-                        report(&out.tools, &note);
+                        if let Some(s) = tasks::source_of(name, &b["input"], &read_dirs) {
+                            tasks::add_source(&mut out.sources, s);
+                        }
+                        report(&out, &note);
                     }
                 }
             }

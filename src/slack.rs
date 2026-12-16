@@ -84,6 +84,36 @@ pub fn approved(args: &Value) -> Res<Value> {
     Ok(input)
 }
 
+/// O destino como o operador o lê: o nome do canal e o começo da mensagem do fio, que o cérebro leu
+/// no mesmo turno (`canal_nome`, `fio_inicio`); sem eles, o id do canal e o do fio. Os ids ficam no
+/// detalhe do cartão (`detail`).
+pub fn place(args: &Value) -> String {
+    let s = |k: &str| args[k].as_str().map(str::trim).filter(|v| !v.is_empty());
+    let canal = match (s("canal_nome"), s("canal")) {
+        (Some(n), _) if n.starts_with(['#', '@']) => n.to_string(),
+        (Some(n), _) => format!("#{n}"),
+        (None, c) => c.unwrap_or("?").to_string(),
+    };
+    match (s("fio"), s("fio_inicio")) {
+        (Some(_), Some(start)) => format!("{canal} · no fio «{}»", crate::context::cut(start, 48)),
+        (Some(_), None) if s("canal_nome").is_some() => format!("{canal} · num fio"),
+        (Some(fio), None) => format!("{canal} · no fio {fio}"),
+        (None, _) => canal,
+    }
+}
+
+/// Os identificadores do destino, para o detalhe do cartão, quando o nome os tirou da linha.
+pub fn ids(args: &Value) -> Option<String> {
+    args["canal_nome"]
+        .as_str()
+        .filter(|n| !n.trim().is_empty())?;
+    let canal = args["canal"].as_str().unwrap_or("?");
+    Some(match args["fio"].as_str().filter(|f| !f.is_empty()) {
+        Some(fio) => format!("canal {canal} · fio {fio}"),
+        None => format!("canal {canal}"),
+    })
+}
+
 /// T2, depois do Enter: o enviador manda uma vez, e o portão só deixa passar a chamada com a
 /// entrada aprovada; depois o leitor confere no destino. Devolve o que foi conferido.
 pub fn send(cfg: &Config, args: &Value) -> Res<String> {
@@ -121,7 +151,9 @@ pub fn send(cfg: &Config, args: &Value) -> Res<String> {
             input["message"]
         ),
     );
-    // A mensagem já saiu: a conferência que falha não vira «falhou».
+    // A mensagem já saiu: a conferência que falha não vira «falhou». A linha da tela diz o destino
+    // pelo nome; os ids ficaram só na conferência.
+    let place = format!("em {}", self::place(args));
     Ok(match check {
         Ok(c) if c.trim_start().starts_with("SIM") => format!("enviado e conferido {place}"),
         Ok(_) => format!("enviado {place}, mas a conferência não achou a mensagem"),
@@ -151,6 +183,30 @@ pub mod tests {
             .collect()
     }
 
+    /// O destino se lê pelo nome do canal e pelo começo do fio; os ids ficam só no detalhe.
+    #[test]
+    fn the_destination_reads_by_name() {
+        let named = json!({"canal": "C0LOJA42", "fio": "1765800000.000100",
+            "canal_nome": "loja-suporte", "fio_inicio": "Alguém viu pedido duplicado de novo hoje?"});
+        assert_eq!(
+            place(&named),
+            "#loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»"
+        );
+        assert_eq!(
+            ids(&named).as_deref(),
+            Some("canal C0LOJA42 · fio 1765800000.000100")
+        );
+        let person = json!({"canal": "D1", "canal_nome": "@ana"});
+        assert_eq!(place(&person), "@ana");
+        assert_eq!(ids(&person).as_deref(), Some("canal D1"));
+        let no_start = json!({"canal": "C1", "fio": "1.2", "canal_nome": "#geral"});
+        assert_eq!(place(&no_start), "#geral · num fio");
+        // Sem o nome, o id: é o que se tem.
+        let bare = json!({"canal": "C1", "fio": "1.2"});
+        assert_eq!(place(&bare), "C1 · no fio 1.2");
+        assert_eq!(ids(&bare), None, "a linha já mostra os ids");
+    }
+
     /// Com o `claude` falso (que faz o papel do hook liberando a chamada): o enviador sobe só com o
     /// envio liberado e a regra com a entrada aprovada; o leitor, só com as leituras.
     #[test]
@@ -160,7 +216,7 @@ pub mod tests {
         let args = json!({"canal": "C1", "texto": "o texto aprovado", "fio": "1.2"});
         assert_eq!(
             send(&cfg, &args).unwrap(),
-            "enviado e conferido no fio 1.2 do canal C1"
+            "enviado e conferido em C1 · no fio 1.2"
         );
         let calls = std::fs::read_to_string(cfg.data_dir.join("run/args-worker.txt")).unwrap();
         let calls: Vec<&str> = calls.lines().collect();

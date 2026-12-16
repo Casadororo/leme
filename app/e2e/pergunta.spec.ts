@@ -32,7 +32,7 @@ test('o trabalho que precisa de você: a pergunta no painel, a resposta pela con
 
     // A resposta vai ao trabalho, sem cérebro no meio: ele volta a rodar e termina.
     await say(page, 'Só as visíveis.')
-    await expect(page.locator('.note').last()).toHaveText('levei a sua resposta a «conferir a raiz»: ele continua, e o painel mostra')
+    await expect(page.locator('.note').last()).toHaveText('levei a sua resposta a «conferir a raiz»: ele continua')
     await expect(page.locator('.done')).toHaveCount(0)
     await expect(job.locator('.state')).toHaveText('rodando')
     await expect(job.locator('.state')).toHaveText('pronto', { timeout: 30_000 })

@@ -45,10 +45,120 @@ fn view(cfg: &Config, repo: &str, n: u64) -> Res<Value> {
             "--repo",
             repo,
             "--json",
-            "state,headRefOid,title,isDraft",
+            "state,headRefOid,title,isDraft,statusCheckRollup,reviewDecision,latestReviews,mergeable,additions,deletions,changedFiles",
         ],
     )?;
     Ok(serde_json::from_str(&out)?)
+}
+
+/// O CI do PR pelo `statusCheckRollup`: `vermelho` se algum falhou, `rodando` se algum não acabou,
+/// `verde` com todos bem e `sem` sem nenhum.
+fn ci(v: &Value) -> &'static str {
+    let runs = v["statusCheckRollup"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let red = [
+        "FAILURE",
+        "ERROR",
+        "CANCELLED",
+        "TIMED_OUT",
+        "ACTION_REQUIRED",
+    ];
+    fn state(r: &Value) -> &str {
+        r["conclusion"]
+            .as_str()
+            .or(r["state"].as_str())
+            .unwrap_or("")
+    }
+    if runs.is_empty() {
+        "sem"
+    } else if runs.iter().any(|r| red.contains(&state(r))) {
+        "vermelho"
+    } else if runs.iter().any(|r| {
+        matches!(
+            r["status"].as_str(),
+            Some("IN_PROGRESS" | "QUEUED" | "PENDING")
+        ) || state(r) == "PENDING"
+    }) {
+        "rodando"
+    } else {
+        "verde"
+    }
+}
+
+/// O que o cartão do merge mostra que o leme conferiu: o CI, as aprovações, o conflito e o tamanho.
+fn checks(v: &Value) -> Vec<String> {
+    let approved = v["latestReviews"]
+        .as_array()
+        .map_or(0, |r| r.iter().filter(|x| x["state"] == "APPROVED").count());
+    let mut out = vec![
+        match ci(v) {
+            "sem" => "sem CI".to_string(),
+            c => format!("CI {c}"),
+        },
+        match (v["reviewDecision"].as_str(), approved) {
+            (Some("CHANGES_REQUESTED"), _) => "mudanças pedidas".into(),
+            (_, 0) => "sem aprovação".into(),
+            (_, 1) => "1 aprovação".into(),
+            (_, n) => format!("{n} aprovações"),
+        },
+    ];
+    match v["mergeable"].as_str() {
+        Some("MERGEABLE") => out.push("sem conflito".into()),
+        Some("CONFLICTING") => out.push("com conflito".into()),
+        _ => {}
+    }
+    if let Some(n) = v["changedFiles"].as_u64() {
+        out.push(format!(
+            "{n} arquivo{} · +{} −{}",
+            if n == 1 { "" } else { "s" },
+            v["additions"].as_u64().unwrap_or(0),
+            v["deletions"].as_u64().unwrap_or(0)
+        ));
+    }
+    out
+}
+
+/// O estado de um PR como o painel o mostra: `mergeado`, `fechado`, `CI vermelho`, `em revisão`
+/// (alguém revisou ou foi chamado a revisar) ou `aberto`.
+pub fn state(v: &Value) -> &'static str {
+    let any = |k: &str| v[k].as_array().is_some_and(|a| !a.is_empty());
+    match v["state"].as_str() {
+        Some("MERGED") => "mergeado",
+        Some("CLOSED") => "fechado",
+        _ if ci(v) == "vermelho" => "CI vermelho",
+        _ if any("latestReviews") || any("reviewRequests") => "em revisão",
+        _ => "aberto",
+    }
+}
+
+/// Os PRs de uma branch (a do trabalho), com o estado de cada um.
+pub fn of_branch(cfg: &Config, repo: &str, branch: &str) -> Res<Vec<crate::tasks::Pr>> {
+    let out = gh(
+        cfg,
+        &[
+            "pr",
+            "list",
+            "--repo",
+            repo,
+            "--head",
+            branch,
+            "--state",
+            "all",
+            "--json",
+            "number,title,state,statusCheckRollup,latestReviews,reviewRequests",
+        ],
+    )?;
+    let list: Vec<Value> = serde_json::from_str(&out)?;
+    Ok(list
+        .iter()
+        .map(|v| crate::tasks::Pr {
+            name: format!("{repo}#{}", v["number"]),
+            title: v["title"].as_str().unwrap_or_default().into(),
+            state: state(v).into(),
+        })
+        .collect())
 }
 
 /// A proposta de um merge: o PR aberto, o head que o operador vai ver e o nome que ele digita
@@ -65,7 +175,7 @@ pub fn proposal(cfg: &Config, pr: &str) -> Res<Value> {
     let sha = v["headRefOid"].as_str().ok_or("o gh não deu o head")?;
     Ok(
         json!({"alvo": format!("{repo}#{n}"), "repo": repo, "numero": n, "sha": sha,
-        "texto": v["title"]}),
+        "texto": v["title"], "checks": checks(&v)}),
     )
 }
 
@@ -146,6 +256,42 @@ esac
             // SAFETY: só os testes leem LEME_GH, e o valor é o mesmo para todos.
             unsafe { std::env::set_var("LEME_GH", path) };
         });
+    }
+
+    /// O cartão do merge diz o que o leme conferiu, e o painel o estado de cada PR, pelo que o `gh`
+    /// devolve.
+    #[test]
+    fn reads_the_checks_and_the_state_of_a_pr() {
+        let green = json!({"state": "OPEN", "mergeable": "MERGEABLE", "changedFiles": 3,
+            "additions": 46, "deletions": 7,
+            "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"},
+                                  {"state": "SUCCESS"}],
+            "latestReviews": [{"state": "APPROVED"}, {"state": "COMMENTED"}]});
+        assert_eq!(
+            checks(&green),
+            [
+                "CI verde",
+                "1 aprovação",
+                "sem conflito",
+                "3 arquivos · +46 −7"
+            ]
+        );
+        assert_eq!(state(&green), "em revisão");
+        let red = json!({"state": "OPEN", "mergeable": "CONFLICTING",
+            "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "FAILURE"},
+                                  {"status": "IN_PROGRESS"}],
+            "reviewDecision": "CHANGES_REQUESTED"});
+        assert_eq!(
+            checks(&red),
+            ["CI vermelho", "mudanças pedidas", "com conflito"]
+        );
+        assert_eq!(state(&red), "CI vermelho");
+        let running = json!({"statusCheckRollup": [{"status": "QUEUED"}]});
+        assert_eq!(checks(&running)[0], "CI rodando");
+        assert_eq!(state(&json!({"state": "OPEN"})), "aberto");
+        assert_eq!(checks(&json!({}))[..2], ["sem CI", "sem aprovação"]);
+        assert_eq!(state(&json!({"state": "MERGED"})), "mergeado");
+        assert_eq!(state(&json!({"state": "CLOSED"})), "fechado");
     }
 
     #[test]

@@ -3,6 +3,7 @@ import type { Deep } from "./Deep";
 import type { Level } from "./Level";
 import type { Linked } from "./Linked";
 import type { Opened } from "./Opened";
+import type { Queued } from "./Queued";
 import type { Task } from "./Task";
 
 /**
@@ -10,15 +11,40 @@ import type { Task } from "./Task";
  * lê de volta ao reabrir: um campo novo leva `#[serde(default)]`, para as linhas antigas continuarem
  * lidas (a que não se lê fica fora da tela).
  */
-export type Out = { "t": "mine", text: string, } | { "t": "route", ws: string, why: string, line: string, } | { "t": "steps", ws: string, tools: Array<string>, line: string, } | { "t": "text", ws: string, text: string, } | { "t": "partial", ws: string, text: string, } | { "t": "done", ws: string, tools: Array<string>, line: string, secs: number, cost: number, deep: Array<Deep>, interrupted: boolean, contaminated: boolean, error: string | null, } | { "t": "proposal", id: number, kind: string, title: string, tier: string, to: string, text: string, rationale: string, contaminated: boolean, needs_enter: boolean, lines: Array<string>, 
+export type Out = { "t": "mine", text: string, } | { "t": "route", ws: string, why: string, line: string, } | { "t": "steps", ws: string, tools: Array<string>, line: string, } | { "t": "text", ws: string, text: string, } | { "t": "partial", ws: string, text: string, } | { "t": "done", ws: string, 
+/**
+ * Cada passo em palavras de trabalho (`said`), até `tasks::MAX_LIST`.
+ */
+tools: Array<string>, line: string, 
+/**
+ * Os passos contados, sem o tempo e o custo: «lembrou 2 · conferiu 1 PR · leu 1 arquivo».
+ */
+work: string, secs: number, cost: number, deep: Array<Deep>, interrupted: boolean, contaminated: boolean, error: string | null, } | { "t": "proposal", id: number, kind: string, title: string, tier: string, to: string, text: string, rationale: string, contaminated: boolean, needs_enter: boolean, lines: Array<string>, 
 /**
  * T3: o nome que o operador digita para aprovar.
  */
-confirm: string | null, } | { "t": "decided", id: number, status: string, line: string, } | { "t": "event", id: number, at: number, ws: string | null, kind: string, reference: string, line: string, 
+confirm: string | null, 
+/**
+ * Card: o outro quadro que serviria, para trocar com um clique.
+ */
+alt: string | null, 
+/**
+ * Merge: o que o leme conferiu no PR («CI verde», «1 aprovação», «sem conflito»).
+ */
+checks: Array<string>, 
+/**
+ * Os identificadores do destino (o canal e o fio), que o cartão só mostra se pedirem.
+ */
+detail: string | null, } | { "t": "decided", id: number, status: string, line: string, } | { "t": "event", id: number, at: number, ws: string | null, kind: string, reference: string, line: string, 
 /**
  * A linha que «abrir» manda ao núcleo (o fim de uma tarefa); sem ela, não há «abrir».
  */
-open: string | null, } | { "t": "note", level: Level, text: string, } | { "t": "front", ws: string, 
+open: string | null, 
+/**
+ * A tarefa de que o evento fala (o começo, a pergunta, o fim): a conversa põe ali o bloco
+ * vivo dela.
+ */
+task: string | null, } | { "t": "queue", items: Array<Queued>, } | { "t": "note", level: Level, text: string, } | { "t": "front", ws: string, 
 /**
  * As frentes ligadas a ela no `links.toml`, para os chips.
  */

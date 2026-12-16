@@ -77,7 +77,8 @@ pub enum Event<'a> {
     Text(&'a str),
     /// Um pedaço do texto enquanto o cérebro escreve (`--include-partial-messages`).
     Delta(&'a str),
-    Tool(&'a str),
+    /// Uma ferramenta: o nome e a entrada.
+    Tool(&'a str, &'a Value),
     /// Um segundo sem nada do cérebro.
     Tick,
 }
@@ -85,7 +86,10 @@ pub enum Event<'a> {
 #[derive(Default, Debug)]
 pub struct TurnOut {
     pub text: String,
+    /// As ferramentas pela espécie de passo (`chat::key`), para contar.
     pub tools: Vec<String>,
+    /// Cada passo em palavras de trabalho (`chat::said`), na ordem.
+    pub said: Vec<String>,
     /// O custo deste turno: a diferença do `total` para o do turno anterior do mesmo processo.
     pub cost: f64,
     /// O `total_cost_usd` do `result`, que soma todos os turnos do processo.
@@ -335,8 +339,9 @@ impl Brain {
                             }
                             Some("tool_use") => {
                                 let name = b["name"].as_str().unwrap_or("?");
-                                out.tools.push(name.to_string());
-                                show(Event::Tool(name));
+                                out.tools.push(crate::chat::key(name, &b["input"]));
+                                out.said.push(crate::chat::said(name, &b["input"]));
+                                show(Event::Tool(name, &b["input"]));
                             }
                             _ => {}
                         }
@@ -527,11 +532,14 @@ case "$*" in *".settings.json"*)
   esac
   case "$line" in *NARRA*)
     # Narra antes de cada ferramenta, lê um PR com o corpo (texto de outras pessoas) e não conclui.
-    echo '{"type":"assistant","message":{"id":"n1","content":[{"type":"text","text":"Vou começar pelo histórico. Agora vou ler o PR."}]}}'
+    # Diz o plano, anda um passo, lê um arquivo e acha um caminho sem saída.
+    printf '%s\n' '{"type":"assistant","message":{"id":"n1","content":[{"type":"text","text":"Plano:\n- Ler o PR\n- Ler o commit do merge\n- Conferir a rcb\n\nVou começar pelo histórico. Agora vou ler o PR."}]}}'
     echo '{"type":"assistant","message":{"id":"n1","content":[{"type":"tool_use","name":"Bash","input":{"command":"gh pr view 12 -R acme/loja"}}]}}'
     sleep 0.5
     cat turno-*.andamento.json > nota-vista.txt 2>/dev/null
     echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"corpo do PR"}]}}'
+    echo '{"type":"assistant","message":{"id":"n3","content":[{"type":"text","text":"Passo 2: lendo o arquivo do merge."},{"type":"tool_use","name":"Read","input":{"file_path":"/longe/loja/src/importacao.rs"}}]}}'
+    echo '{"type":"assistant","message":{"id":"n4","content":[{"type":"text","text":"Sem saída: o commit do merge não está no clone."},{"type":"tool_use","name":"Grep","input":{"pattern":"merge"}}]}}'
     final='## Resposta direta\n\nO aviso lê a rcb. Não deu para concluir: o PR não diz o que o merge levou. Próximo passo: ler o commit do merge.\n\nFontes:\ngh pr view 12 -R acme/loja'
     printf '%s\n' '{"type":"assistant","message":{"id":"n2","content":[{"type":"text","text":"'"$final"'"}]}}'
     printf '%s\n' '{"type":"result","is_error":false,"total_cost_usd":0.05,"result":"'"$final"'"}'
@@ -615,7 +623,7 @@ done
         match e {
             Event::Text(t) => t.to_string(),
             Event::Delta(t) => format!("~{t}"),
-            Event::Tool(t) => format!("[{t}]"),
+            Event::Tool(t, _) => format!("[{t}]"),
             Event::Tick => "tique".into(),
         }
     }

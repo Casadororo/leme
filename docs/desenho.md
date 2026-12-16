@@ -308,8 +308,9 @@ cérebros ficam como estão.
 aparece palavra por palavra (o «pensando…» fica até a primeira), já em markdown num tema de leitura,
 no app e na TUI: nada do modelo vira HTML ativo (HTML cru escapado, imagem como texto, link só http,
 https e mailto, aberto fora da janela), e o cartão de proposta mostra o texto exato, sem formatar. Os
-passos de ferramenta de um turno dobram numa linha que abre com um clique, em palavras («3 consultas
-à memória · 2 leituras»); enquanto um trabalhador roda, a linha ao vivo mostra o que ele faz, os
+passos de ferramenta de um turno dobram numa linha que abre com um clique, em palavras de trabalho
+(«lembrou 3 · leu 2 arquivos · conferiu 1 PR»), e cada passo aberto diz o que leu («leu
+src/importacao.rs», «conferiu acme/loja#12»); enquanto um trabalhador roda, a linha ao vivo mostra o que ele faz, os
 segundos e o que já fez, sem nome de ferramenta nem de modelo. Propostas são cartões com os botões
 e as teclas da TUI; eventos são linhas com a frente.
 
@@ -369,9 +370,9 @@ mensagem.
 
 **No terminal (`leme chat`, uma TUI em ratatui que cabe num celular por ssh, mosh ou tmux):** cada
 resposta vem depois da rota e aparece palavra por palavra enquanto o cérebro escreve; os passos de
-ferramenta de um turno dobram numa linha («2 consultas à memória · conferi #123 ✓ · 1,9 s»), e
-enquanto um trabalhador roda a mesma linha mostra o que ele faz, os segundos e o que já fez («lendo ·
-45 s · 12 leituras · 4 buscas no código»); propostas são cartões numerados (Enter, `x`, `e`); eventos são linhas com
+ferramenta de um turno dobram numa linha («lembrou 2 · conferiu 1 PR · 1,9 s»), e enquanto um
+trabalhador roda a mesma linha mostra o que ele faz, os segundos e o que já fez («iniciou 1 pesquisa ·
+45 s · leu 12 arquivos · buscou 4 vezes no código»); propostas são cartões numerados (Enter, `x`, `e`); eventos são linhas com
 a frente. Uma linha de estado mostra a frente atual. A mensagem se edita como no prompt do Claude
 Code; Shift+Enter, Alt+Enter ou `\` + Enter quebram a linha, o que se cola não envia, ↑ ↓ e Ctrl+R
 andam no histórico, PageUp e PageDown rolam, e Ctrl+C interrompe os turnos (e para o trabalhador que

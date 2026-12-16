@@ -121,9 +121,17 @@ fn prompt(question: &str, dirs: &[PathBuf], repos: &[String], web: bool) -> Stri
     format!(
         "Você é a pesquisa do leme: só lê, não tem a memória do operador e não escreve nada. Responda \
          à pergunta lendo o código e os docs destas pastas (Read, Grep, Glob):\n{list}\n{}\n{web}\n\n\
-         Entre um passo e outro, diga numa frase curta o que vai fazer agora, sem nome de ferramenta \
-         nem de modelo: é a linha de andamento que o operador vê. Só a sua última mensagem chega ao \
-         operador, como a resposta: escreva-a inteira, sem contar o caminho que fez.\n\n\
+         O operador acompanha o andamento pelo que você escreve entre uma leitura e outra, sem nome \
+         de ferramenta nem de modelo:\n\
+         - antes da primeira leitura, o plano: uma linha «Plano:» e de 3 a 5 passos curtos, de gente, \
+         um por linha começando com «- » (como «- Ler o histórico da release»);\n\
+         - a cada passo novo, uma linha «Passo N: <o que vai fazer agora, numa frase>»;\n\
+         - se um caminho falhar e você seguir por outro (o clone local é raso, então o GitHub), uma \
+         linha «Desvio: <o que falhou> · <o que faz agora>», e siga sem perguntar;\n\
+         - se um passo não tiver saída depois de tentar os caminhos que você tem (não há acesso ao \
+         repositório), uma linha «Sem saída: <o que falta>», e feche com o que achou.\n\
+         Só a sua última mensagem chega ao operador, como a resposta: escreva-a inteira, sem contar o \
+         caminho que fez e sem essas linhas.\n\n\
          A resposta, em português:\n\
          **Resposta direta**: a conclusão em até três frases, com o grau de certeza. Se não deu para \
          concluir, a primeira frase começa com «Não deu para concluir:» e diz o que faltou, e a \
@@ -233,6 +241,13 @@ pub fn start(
         ..Saved::default()
     };
     tasks::save(&path, &s)?;
+    // O começo vai à conversa da frente: é ali que o bloco vivo da pesquisa aparece.
+    tasks::record_start(
+        cfg,
+        &crate::db::open(&cfg.db_path())?,
+        &s,
+        "comecei a pesquisa",
+    )?;
     // O processo grava o pid dele na tarefa ao começar; quem sobe não grava mais nada nela, para não
     // pisar no resultado de uma pesquisa que acaba logo.
     let spawned = Command::new(std::env::current_exe()?)
@@ -294,21 +309,28 @@ pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
             Some(t)
         })
     });
-    let done = ask(cfg, &question, &repos, s.web, Some(&path));
+    let done = ask_full(cfg, &question, &repos, s.web, Some(&path));
     if let Some(t) = naming.and_then(|h| h.join().ok().flatten()) {
         s.task.title = t;
     }
     let t = &mut s.task;
     t.ended_at = Some(time::now_ms());
     match done {
-        Ok((text, mut step)) => {
+        Ok((text, mut step, mut plan, sources)) => {
+            let summary = tasks::summary(&text);
             t.state = if step["stopped"] == true {
                 "parado"
+            } else if summary.starts_with(tasks::INCONCLUSIVE) {
+                tasks::OPEN
             } else {
                 "pronto"
             }
             .into();
-            t.summary = Some(tasks::summary(&text));
+            tasks::finish(&mut plan, t.state == "pronto");
+            t.plan = plan;
+            t.sources = sources;
+            t.cost = step["cost"].as_f64();
+            t.summary = Some(summary);
             t.text = Some(text);
             t.detail.push(format!(
                 "{} · custou US$ {} em {} s",
@@ -347,6 +369,19 @@ pub fn ask(
     web: bool,
     task: Option<&Path>,
 ) -> Res<(String, Value)> {
+    ask_full(cfg, question, repos, web, task).map(|(text, step, ..)| (text, step))
+}
+
+/// O `ask` com o plano e as fontes de quem pesquisou, para a tarefa.
+type Asked = (String, Value, Vec<tasks::Step>, Vec<tasks::Source>);
+
+fn ask_full(
+    cfg: &Config,
+    question: &str,
+    repos: &[&str],
+    web: bool,
+    task: Option<&Path>,
+) -> Res<Asked> {
     let dirs = dirs(cfg, repos)?;
     if dirs.is_empty() {
         return Err("nenhuma pasta para ler: confira o repos.toml".into());
@@ -403,7 +438,7 @@ pub fn ask(
     } else {
         &out.text
     };
-    Ok((text, step))
+    Ok((text, step, out.plan, out.sources))
 }
 
 #[cfg(test)]
@@ -642,6 +677,33 @@ mod tests {
             log.contains("\"tarefa\":\"pesquisa:a\""),
             "o custo vai ao log"
         );
+        assert_eq!(s.task.cost, Some(0.21));
+
+        // A que diz o plano, anda e não conclui: termina «sem conclusão», com o plano honesto e o
+        // que leu, na ordem.
+        let s = run("pesquisa:n", "NARRA: o merge chegou na rcb?", me);
+        assert_eq!(s.task.state, tasks::OPEN);
+        let plan: Vec<(&str, &str)> = s
+            .task
+            .plan
+            .iter()
+            .map(|p| (p.label.as_str(), p.state.as_str()))
+            .collect();
+        assert_eq!(
+            plan,
+            [
+                ("Ler o PR", "feito"),
+                ("Ler o commit do merge", "falhou"),
+                ("Conferir a rcb", "falhou")
+            ],
+            "o sem saída passou ao seguinte, e a pesquisa parou nele"
+        );
+        assert_eq!(
+            s.task.plan[1].note.as_deref(),
+            Some("o commit do merge não está no clone.")
+        );
+        let sources: Vec<&str> = s.task.sources.iter().map(|x| x.label.as_str()).collect();
+        assert_eq!(sources, ["acme/loja#12", "src/importacao.rs"]);
 
         // `/parar`: o arquivo da tarefa a para, e ela fica com o que tinha.
         let stop = tasks::path(&cfg, "pesquisa:b").with_extension("parar");

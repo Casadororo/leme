@@ -389,11 +389,14 @@ pub fn target(p: &Proposal) -> String {
             &sha[..sha.len().min(7)]
         );
     }
-    let canal = p.args["canal"].as_str().unwrap_or("?");
-    match p.args["fio"].as_str().filter(|f| !f.is_empty()) {
-        Some(fio) => format!("{canal} · no fio {fio}"),
-        None => canal.to_string(),
-    }
+    crate::slack::place(&p.args)
+}
+
+/// O que o cartão só mostra se pedirem: os ids do canal e do fio que o nome tirou da linha.
+pub fn detail(p: &Proposal) -> Option<String> {
+    (p.kind == "envio")
+        .then(|| crate::slack::ids(&p.args))
+        .flatten()
 }
 
 /// O cartão da proposta, como a REPL mostra.

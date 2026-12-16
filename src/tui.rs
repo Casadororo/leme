@@ -214,7 +214,8 @@ impl App {
                 return;
             }
             // O painel é do app; na TUI, o `/tarefas`, e a pergunta de um trabalho chega como evento.
-            Out::Quit | Out::Task { .. } | Out::TaskGone { .. } => return,
+            // A TUI já diz a fila numa nota quando a mensagem entra nela.
+            Out::Quit | Out::Task { .. } | Out::TaskGone { .. } | Out::Queue { .. } => return,
             Out::Clear => {
                 self.lines.clear();
                 self.partial.clear();
@@ -277,7 +278,7 @@ impl App {
             Out::Note { level, text } => {
                 let kind = match level {
                     Level::Text => Kind::Text,
-                    Level::Dim => Kind::Dim,
+                    Level::Dim | Level::Rule => Kind::Dim,
                     Level::Warn => Kind::Warn,
                 };
                 vec![(kind, text)]
@@ -919,6 +920,7 @@ mod tests {
         press(&mut app, KeyCode::PageUp);
         assert_eq!(app.top, Some(32));
         app.out(Out::Event {
+            task: None,
             id: 1,
             at: 0,
             ws: Some("pedidos".into()),
@@ -965,6 +967,7 @@ mod tests {
         );
         assert_eq!(app.front, "pesquisa:a");
         app.out(Out::Event {
+            task: None,
             id: 2,
             at: 0,
             ws: Some("pedidos".into()),
@@ -1042,6 +1045,7 @@ mod tests {
                 text: "Li o fio: perguntaram se era o mesmo erro da semana passada. Propus a resposta abaixo; nada sai sem o seu Enter.".into(),
             },
             Out::Done {
+                work: String::new(),
                 ws: "pedidos".into(),
                 tools,
                 line: "ler_slack 1 · entity 1 · propor_envio 1 · 11,2 s · US$ 0,042".into(),
@@ -1053,6 +1057,9 @@ mod tests {
                 error: None,
             },
             Out::Proposal {
+                alt: None,
+                checks: vec![],
+                detail: None,
                 id: 1,
                 kind: "envio".into(),
                 title: "envio no Slack".into(),
@@ -1311,6 +1318,7 @@ mod tests {
                 text: "A importação grava antes de conferir a chave: o lote abre uma transação por arquivo e só checa o número do pedido no commit (src/importacao.rs:40-58). O webhook confere a chave antes de gravar desde a acme/loja#12 (src/webhook.rs:22).".into(),
             },
             Out::Done {
+                work: String::new(),
                 ws: "pedidos".into(),
                 tools: vec!["consulta à memória".into(), "leitura".into(), "pesquisa".into()],
                 line: chat::fold(&tools, std::slice::from_ref(&step), Some((55.1, 0.444))),
@@ -1457,6 +1465,7 @@ mod tests {
                 text: "Voltou, mas **não pelo mesmo motivo**: a dedup da acme/loja#12 trata o reenvio do webhook, e o caso de hoje é a *importação em lote*.\n\n### Onde está\n\n| PR | o quê | estado |\n|:-|:-|:-|\n| acme/loja#12 | dedup do webhook | mergeado ✓ |\n| acme/loja#31 | dedup da importação | aberto |\n\n### O que falta\n\n- [x] o webhook confere a chave desde 18/11\n- [ ] a importação grava antes de conferir (`src/importacao.rs:40-58`)\n\n```rust\nif existe(&chave)? { return Ok(()); }\n```\n\n> A correção é conferir a chave na mesma transação do lote.\n\nMais no [desenho da importação](https://example.com/loja/importacao).".into(),
             },
             Out::Done {
+                work: String::new(),
                 ws: "pedidos".into(),
                 tools: vec!["entity".into(), "recall".into(), "recall".into()],
                 line: "entity 1 · recall 2 · 2,4 s · US$ 0,031".into(),

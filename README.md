@@ -160,7 +160,7 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   resposta do turno.
 - **Um trabalhador demorado não deixa a tela parada:** enquanto ele roda, a linha dos passos mostra o
   que ele está fazendo e o que já fez, em palavras, com os segundos contando
-  (`lendo · 45 s · 12 leituras · 4 buscas no código`), sem nome de ferramenta nem de modelo. Essa
+  (`lendo · 45 s · leu 12 arquivos · buscou 4 vezes no código`), sem nome de ferramenta nem de modelo. Essa
   linha não se guarda.
 - **A conversa continua na tela ao reabrir.** O que a tela mostra vai para `tela.jsonl` (só
   acréscimo, 0600, redigido), e ao abrir o leme mostra de novo tudo desde o último `/clear`, até as
@@ -231,7 +231,7 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 - `/fundo <pergunta>` força: a mensagem vai ao cérebro com a ordem de aprofundar.
 - A pesquisa roda fora da conversa, como tarefa do painel (acima), e o passo dobra na linha do
   turno com o tempo e o custo dela; o custo do fim da linha é o do turno inteiro
-  (`1 consulta à memória · pesquisei (48 s · US$ 0,41) · 55,1 s · US$ 0,444`). O modelo fica no
+  (`lembrou 1 · pesquisei (48 s · US$ 0,41) · 55,1 s · US$ 0,444`). O modelo fica no
   detalhe da tarefa. O passo vai ao log à parte do turno, o `/custo` mostra quanto as pesquisas
   gastaram, e o app recebe o passo também como dado (`deep` no fim do turno).
 - Cada chamada tem um teto de custo (`teto_fundo_usd`, padrão US$ 1). Ao passar dele, a pesquisa
