@@ -1,23 +1,21 @@
-//! `leme serve --demo` de ponta a ponta, como o app o usa: o binário sobe, imprime a porta, recusa o
-//! token errado e conversa por WebSocket com o núcleo de verdade e o `claude` do demo: a rota, os
-//! passos, a resposta palavra por palavra, o cartão, a aprovação que envia, o evento, e o fim quando o
-//! stdin fecha. E dois núcleos juntos sobre a mesma pasta (o app e a TUI), cada um com o seu turno.
+//! `leme serve --demo` de ponta a ponta, como o app o usa: pelos tubos do processo, com o núcleo de
+//! verdade e o `claude` do demo: a rota, os passos, a resposta palavra por palavra, o cartão, a
+//! aprovação que envia, o evento, e o fim quando o stdin fecha. Nenhuma porta aberta, e nada no stdout
+//! que não seja do protocolo (`tubos`). E dois núcleos juntos sobre a mesma pasta (o app e a TUI),
+//! cada um com o seu turno.
 
-mod ws;
+mod tubos;
 
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader};
-use std::net::TcpStream;
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use ws::{TOKEN, connect, recv, send};
+use tubos::{Core, demo};
 
 /// Lê até a mensagem do tipo `t` e devolve todas, sem os `busy` e sem as tarefas do painel, que
 /// chegam a qualquer momento (a não ser que seja delas a pedida).
-fn until(s: &mut TcpStream, t: &str) -> Vec<Value> {
+fn until(c: &mut Core, t: &str) -> Vec<Value> {
     let mut got = Vec::new();
     loop {
-        let v = recv(s);
+        let v = c.recv();
         if v["t"] == t {
             got.push(v);
             return got;
@@ -32,50 +30,57 @@ fn kinds(vs: &[Value]) -> Vec<&str> {
     vs.iter().map(|v| v["t"].as_str().unwrap()).collect()
 }
 
-/// `leme serve --demo <dir>` com o token fixo; devolve o processo e a porta.
-fn serve(dir: &std::path::Path) -> (std::process::Child, u16) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_leme"))
-        .args(["serve", "--port", "0", "--token", TOKEN, "--demo"])
-        .arg(dir)
-        .env_remove("LEME_CLAUDE")
-        .env_remove("LEME_TURNO")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut first = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut first)
-        .unwrap();
-    let hello: Value = serde_json::from_str(&first).unwrap();
-    assert!(hello.get("token").is_none(), "o token veio de fora");
-    (child, hello["port"].as_u64().unwrap() as u16)
+fn serve(dir: &std::path::Path) -> Core {
+    Core::start(demo(dir))
+}
+
+/// Fecha o stdin, como o app que fecha: o núcleo manda o `quit` e sai bem.
+fn close(c: Core) {
+    let (rest, status) = c.close();
+    assert_eq!(
+        rest.last().map(|v| &v["t"]),
+        Some(&json!("quit")),
+        "{rest:?}"
+    );
+    assert!(status.success());
+}
+
+/// Os sockets de rede (TCP e UDP, IPv4 e IPv6) que o processo tem abertos, pelo inode.
+fn inet_sockets(pid: u32) -> Vec<String> {
+    let mine: Vec<String> = std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .unwrap()
+        .filter_map(|e| std::fs::read_link(e.ok()?.path()).ok())
+        .filter_map(|l| {
+            let inode = l.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?;
+            Some(inode.to_string())
+        })
+        .collect();
+    ["tcp", "tcp6", "udp", "udp6"]
+        .iter()
+        .flat_map(|f| {
+            let table = std::fs::read_to_string(format!("/proc/{pid}/net/{f}")).unwrap_or_default();
+            table
+                .lines()
+                .skip(1)
+                .filter_map(|l| l.split_whitespace().nth(9).map(String::from))
+                .collect::<Vec<_>>()
+        })
+        .filter(|inode| mine.contains(inode))
+        .collect()
 }
 
 #[test]
 fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
     let dir = std::env::temp_dir().join(format!("leme-serve-demo-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let (mut child, port) = serve(&dir);
-
-    let (_, head) = connect(port, "errado");
-    assert!(head.starts_with("HTTP/1.1 401"), "{head}");
-
-    let (mut s, head) = connect(port, TOKEN);
-    assert!(
-        head.starts_with("HTTP/1.1 101") && head.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="),
-        "{head}"
-    );
+    let mut s = serve(&dir);
     let hi = until(&mut s, "note").remove(0);
     assert!(
         hi["text"].as_str().unwrap().starts_with("leme · frentes:"),
         "{hi}"
     );
 
-    send(
-        &mut s,
-        json!({"t": "line", "text": "a tabela_pedidos voltou a duplicar?"}),
-    );
+    s.send(json!({"t": "line", "text": "a tabela_pedidos voltou a duplicar?"}));
     let turn = until(&mut s, "done");
     // Palavra por palavra antes do texto inteiro, que diz o mesmo.
     let first_piece = turn.iter().position(|v| v["t"] == "partial").unwrap();
@@ -115,47 +120,24 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
     assert_eq!(turn[7]["contaminated"], false);
     assert_eq!(turn[7]["ws"], "pedidos");
 
-    send(
-        &mut s,
-        json!({"t": "line", "text": "responde no fio do time que voltou por outro motivo"}),
-    );
+    s.send(json!({"t": "line", "text": "responde no fio do time que voltou por outro motivo"}));
     let turn = until(&mut s, "proposal");
     let done = turn.iter().find(|v| v["t"] == "done").unwrap();
     assert_eq!(done["contaminated"], true, "leu o Slack");
     let card = turn.last().unwrap();
     // O destino pelo nome do canal e pelo começo do fio; os ids só no detalhe.
-    assert_eq!(
-        card["to"],
-        "#loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»"
-    );
+    assert_eq!(card["to"], "#loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»");
     assert_eq!(card["detail"], "canal C0LOJA42 · fio 1765800000.000100");
     assert_eq!(card["needs_enter"], true);
     let id = card["id"].as_i64().unwrap();
 
-    // Uma tela que liga agora recebe a conversa até aqui, com os textos inteiros e sem os pedaços.
-    let (mut late, _) = connect(port, TOKEN);
-    let replay = until(&mut late, "proposal");
-    assert_eq!(replay.last().unwrap()["id"], id);
-    assert!(replay.iter().any(|v| v["t"] == "text"));
-    assert!(!replay.iter().any(|v| v["t"] == "partial"), "{replay:?}");
-
-    send(
-        &mut s,
-        json!({"t": "decide", "id": id, "choice": "approve"}),
-    );
-    let decided = until(&mut s, "decided");
-    let decided = decided.last().unwrap();
-    assert_eq!(decided["status"], "feita", "{decided}");
-    assert_eq!(
-        decided["line"],
-        "✓ enviado e conferido em #loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»"
-    );
+    s.send(json!({"t": "decide", "id": id, "choice": "approve"}));
     // A mensagem aprovada roda ao lado como tarefa do painel, e o fim vira uma linha na conversa. O
     // painel não recebe mais nada: o `claude` do demo lista sessões do operador em todos os estados,
     // e nenhuma foi o leme que começou.
     let mut seen: Vec<Value> = Vec::new();
     loop {
-        let v = recv(&mut late);
+        let v = s.recv();
         let end = v["t"] == "event"
             && v["line"]
                 .as_str()
@@ -165,7 +147,15 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
             break;
         }
     }
-    assert!(seen.iter().any(|v| v["t"] == "decided" && v["id"] == id));
+    let decided = seen
+        .iter()
+        .find(|v| v["t"] == "decided" && v["id"] == id)
+        .unwrap();
+    assert_eq!(decided["status"], "feita", "{decided}");
+    assert_eq!(
+        decided["line"],
+        "✓ enviado e conferido em #loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»"
+    );
     let tasks: Vec<&Value> = seen
         .iter()
         .filter(|v| v["t"] == "task")
@@ -183,9 +173,28 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
     );
     assert_eq!(last["ws"], "pedidos");
 
-    drop(child.stdin.take());
-    until(&mut s, "quit");
-    assert!(child.wait().unwrap().success());
+    close(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// O núcleo não abre porta: o app fala com ele só pelos tubos. Depois de um turno inteiro (o motor,
+/// o cérebro e o vigia do demo no ar), o processo não tem socket de rede nenhum, e `--port` e
+/// `--token` não existem mais.
+#[test]
+fn the_core_opens_no_port() {
+    let dir = std::env::temp_dir().join(format!("leme-serve-porta-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut s = serve(&dir);
+    s.send(json!({"t": "line", "text": "a tabela_pedidos voltou a duplicar?"}));
+    until(&mut s, "done");
+    assert_eq!(inet_sockets(s.child.id()), Vec::<String>::new());
+    close(s);
+    for flag in ["--port", "--token"] {
+        let out = demo(&dir).args([flag, "0"]).output().unwrap();
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(&format!("não conheço {flag}")), "{err}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -197,29 +206,19 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
 fn two_cores_at_once_keep_their_own_turns() {
     let dir = std::env::temp_dir().join(format!("leme-serve-dois-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let (mut a, pa) = serve(&dir);
-    let (mut b, pb) = serve(&dir);
-    let (mut sa, _) = connect(pa, TOKEN);
-    let (mut sb, _) = connect(pb, TOKEN);
-    send(
-        &mut sb,
-        json!({"t": "line", "text": "responde no fio do time B"}),
-    );
+    let mut a = serve(&dir);
+    let mut b = serve(&dir);
+    b.send(json!({"t": "line", "text": "responde no fio do time B"}));
     std::thread::sleep(Duration::from_millis(300));
-    send(
-        &mut sa,
-        json!({"t": "line", "text": "responde no fio do time A"}),
-    );
-    for s in [&mut sa, &mut sb] {
-        let turn = until(s, "proposal");
+    a.send(json!({"t": "line", "text": "responde no fio do time A"}));
+    for c in [&mut a, &mut b] {
+        let turn = until(c, "proposal");
         let done = turn.iter().find(|v| v["t"] == "done").unwrap();
         assert_eq!(done["contaminated"], true, "{turn:?}");
         assert_eq!(turn.last().unwrap()["needs_enter"], true);
     }
-    for c in [&mut a, &mut b] {
-        drop(c.stdin.take());
-        assert!(c.wait().unwrap().success());
-    }
+    close(a);
+    close(b);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -230,21 +229,14 @@ fn two_cores_at_once_keep_their_own_turns() {
 fn two_fronts_at_once_keep_their_own_turns() {
     let dir = std::env::temp_dir().join(format!("leme-serve-frentes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let (mut child, port) = serve(&dir);
-    let (mut s, _) = connect(port, TOKEN);
-    send(
-        &mut s,
-        json!({"t": "line", "text": "@pedidos responde no fio do time"}),
-    );
-    send(
-        &mut s,
-        json!({"t": "line", "text": "@fretes responde no fio do time"}),
-    );
+    let mut s = serve(&dir);
+    s.send(json!({"t": "line", "text": "@pedidos responde no fio do time"}));
+    s.send(json!({"t": "line", "text": "@fretes responde no fio do time"}));
     let mut got: Vec<Value> = Vec::new();
     while got.iter().filter(|v| v["t"] == "done").count() < 2
         || !got.iter().any(|v| v["t"] == "proposal")
     {
-        got.push(recv(&mut s));
+        got.push(s.recv());
     }
     let done: Vec<&Value> = got.iter().filter(|v| v["t"] == "done").collect();
     let mut fronts: Vec<&str> = done.iter().map(|d| d["ws"].as_str().unwrap()).collect();
@@ -257,15 +249,11 @@ fn two_fronts_at_once_keep_their_own_turns() {
     assert!(second_route < at("done"), "{got:?}");
     // Um cartão por vez: decidido o primeiro, vem o da outra frente.
     let first = got.iter().find(|v| v["t"] == "proposal").unwrap().clone();
-    send(
-        &mut s,
-        json!({"t": "decide", "id": first["id"], "choice": "refuse"}),
-    );
+    s.send(json!({"t": "decide", "id": first["id"], "choice": "refuse"}));
     let second = until(&mut s, "proposal").pop().unwrap();
     assert_ne!(first["id"], second["id"]);
     assert_eq!(second["needs_enter"], true);
-    drop(child.stdin.take());
-    assert!(child.wait().unwrap().success());
+    close(s);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -277,13 +265,9 @@ fn two_fronts_at_once_keep_their_own_turns() {
 fn the_deep_research_runs_in_the_background() {
     let dir = std::env::temp_dir().join(format!("leme-serve-fundo-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let (mut child, port) = serve(&dir);
-    let (mut s, _) = connect(port, TOKEN);
+    let mut s = serve(&dir);
     let t0 = Instant::now();
-    send(
-        &mut s,
-        json!({"t": "line", "text": "/fundo por que a tabela_pedidos duplica no lote?"}),
-    );
+    s.send(json!({"t": "line", "text": "/fundo por que a tabela_pedidos duplica no lote?"}));
     let turn = until(&mut s, "done");
     let answered = t0.elapsed();
     assert!(
@@ -298,13 +282,10 @@ fn the_deep_research_runs_in_the_background() {
             .starts_with("Comecei a pesquisa")
     );
     // Com a pesquisa rodando, outra frente conversa.
-    send(
-        &mut s,
-        json!({"t": "line", "text": "@fretes e a cotação dos correios?"}),
-    );
+    s.send(json!({"t": "line", "text": "@fretes e a cotação dos correios?"}));
     let mut got: Vec<Value> = Vec::new();
     loop {
-        let v = recv(&mut s);
+        let v = s.recv();
         let ready = v["t"] == "task" && v["task"]["state"] == "pronto";
         got.push(v);
         if ready {
@@ -351,29 +332,23 @@ fn the_deep_research_runs_in_the_background() {
     );
 
     // Outra pesquisa, e o núcleo fecha no meio dela.
-    send(
-        &mut s,
-        json!({"t": "line", "text": "/fundo e o webhook, duplica também?"}),
-    );
+    s.send(json!({"t": "line", "text": "/fundo e o webhook, duplica também?"}));
     until(&mut s, "done");
     let id = loop {
-        let v = recv(&mut s);
+        let v = s.recv();
         if v["t"] == "task" && v["task"]["kind"] == "pesquisa" && v["task"]["state"] == "rodando" {
             break v["task"]["id"].as_str().unwrap().to_string();
         }
     };
-    drop(child.stdin.take());
-    assert!(child.wait().unwrap().success());
-    let (mut child, port) = serve(&dir);
-    let (mut s, _) = connect(port, TOKEN);
+    close(s);
+    let mut s = serve(&dir);
     let state = loop {
-        let v = recv(&mut s);
+        let v = s.recv();
         if v["t"] == "task" && v["task"]["id"] == id.as_str() && v["task"]["state"] != "rodando" {
             break v["task"]["state"].clone();
         }
     };
     assert_eq!(state, "parado");
-    drop(child.stdin.take());
-    assert!(child.wait().unwrap().success());
+    close(s);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -60,6 +60,8 @@ TypeScript + Vite, e o núcleo Rust como processo filho.
 
 - `leme serve`: WebSocket em `127.0.0.1` com porta livre e token, com as mesmas operações da REPL
   (mandar mensagem, rota, turnos, propostas, eventos), e `--demo <pasta>` com dados sintéticos.
+  Depois, o WebSocket deu lugar ao stdin e ao stdout do núcleo, sem porta nem token
+  (`docs/desenho.md`, Arquitetura).
 - Tipos do protocolo gerados do Rust com ts-rs em `app/src/protocol/`.
 - `app/`: a janela e o chat (rota antes da resposta, passos do turno dobrados numa linha, cartões de
   proposta, linhas de evento), com o ciclo de desenvolvimento headless da regra.

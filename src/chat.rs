@@ -217,9 +217,8 @@ pub enum Out {
     Busy {
         busy: bool,
     },
-    /// Uma tarefa do painel da direita (`tasks.rs`), nova ou mudada. Estado ao vivo: o `leme serve`
-    /// a manda direto às telas, guarda a última de cada id para quem liga depois e nunca a grava em
-    /// `tela.jsonl`.
+    /// Uma tarefa do painel da direita (`tasks.rs`), nova ou mudada. Estado ao vivo: nunca se grava em
+    /// `tela.jsonl`, e o app guarda a última de cada id para a tela que recarrega.
     Task {
         task: Task,
     },

@@ -6,7 +6,7 @@
 //! fechava, a aprovação não acontecia, a proposta do cérebro e o vigia falhavam. Aqui ninguém vê o
 //! banco ocupado, todo turno fecha, toda decisão chega e o ingest grava o histórico inteiro.
 
-mod ws;
+mod tubos;
 
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -15,10 +15,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
-use ws::{TOKEN, connect, send, try_recv};
+use tubos::{Core, demo};
 
 /// Rodadas do histórico, cada uma com `KEYS` pares de chaves (um PR e um arquivo): o banco sai com
 /// ~70 MB, o tamanho do real, e na main o ingest delas numa transação só prendia a escrita ~8 s
@@ -156,7 +155,7 @@ fn brain(
 
 /// A tela: tudo o que o núcleo mandou, e os cartões ainda não decididos, na ordem em que vieram.
 struct Screen {
-    rx: Receiver<Value>,
+    core: Core,
     all: Vec<Value>,
     cards: VecDeque<Value>,
 }
@@ -166,7 +165,7 @@ impl Screen {
     fn until(&mut self, wait: Duration, want: impl Fn(&Value) -> bool) -> Option<Value> {
         let end = Instant::now() + wait;
         while let Some(left) = end.checked_duration_since(Instant::now()) {
-            let v = self.rx.recv_timeout(left).ok()?;
+            let v = self.core.rx.recv_timeout(left).ok()?;
             self.all.push(v.clone());
             if v["t"] == "proposal" {
                 self.cards.push_back(v.clone());
@@ -199,46 +198,19 @@ fn the_first_ingest_never_locks_the_chat_the_brains_or_the_watcher() {
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let seen: Seen = Arc::default();
 
-    // O núcleo, como o app o sobe (com o `claude` do demo), e a tela no WebSocket.
-    let mut serve = Command::new(env!("CARGO_BIN_EXE_leme"))
-        .args(["serve", "--port", "0", "--token", TOKEN, "--demo"])
-        .arg(&dir)
-        .env_remove("LEME_CLAUDE")
-        .env_remove("LEME_TURNO")
-        .env("PATH", &path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut first = String::new();
-    BufReader::new(serve.stdout.take().unwrap())
-        .read_line(&mut first)
-        .unwrap();
-    let port = serde_json::from_str::<Value>(&first).unwrap()["port"]
-        .as_u64()
-        .unwrap() as u16;
-    let stderr = BufReader::new(serve.stderr.take().unwrap());
+    // O núcleo, como o app o sobe (com o `claude` do demo), e a tela nos tubos dele.
+    let mut serve = demo(&dir);
+    serve.env("PATH", &path).stderr(Stdio::piped());
+    let mut core = Core::start(serve);
+    let stderr = BufReader::new(core.child.stderr.take().unwrap());
     let s2 = seen.clone();
     std::thread::spawn(move || {
         for l in stderr.lines().map_while(Result::ok) {
             locked(&s2, "leme serve", &l);
         }
     });
-    let (mut s, _) = connect(port, TOKEN);
-    let mut r = s.try_clone().unwrap();
-    r.set_read_timeout(None).unwrap();
-    let (tx, rx) = channel();
-    // O núcleo fecha o WebSocket ao sair, e a thread acaba.
-    std::thread::spawn(move || {
-        while let Ok(v) = try_recv(&mut r) {
-            if tx.send(v).is_err() {
-                break;
-            }
-        }
-    });
     let mut screen = Screen {
-        rx,
+        core,
         all: Vec::new(),
         cards: VecDeque::new(),
     };
@@ -327,7 +299,7 @@ fn the_first_ingest_never_locks_the_chat_the_brains_or_the_watcher() {
     let (mut turns, mut approved, mut refused) = (0, 0, 0);
     while !ingest.is_finished() || turns == 0 {
         for l in lines {
-            send(&mut s, json!({"t": "line", "text": l}));
+            screen.core.send(json!({"t": "line", "text": l}));
         }
         let mut ended = 0;
         while ended < lines.len() {
@@ -345,10 +317,9 @@ fn the_first_ingest_never_locks_the_chat_the_brains_or_the_watcher() {
         while let Some(card) = screen.card(Duration::from_secs(2)) {
             let approve = (approved + refused) % 2 == 0;
             let choice = if approve { "approve" } else { "refuse" };
-            send(
-                &mut s,
-                json!({"t": "decide", "id": card["id"], "choice": choice}),
-            );
+            screen
+                .core
+                .send(json!({"t": "decide", "id": card["id"], "choice": choice}));
             let id = card["id"].clone();
             match screen.until(Duration::from_secs(40), |v| {
                 v["t"] == "decided" && v["id"] == id
@@ -366,11 +337,10 @@ fn the_first_ingest_never_locks_the_chat_the_brains_or_the_watcher() {
     let brains: Vec<(usize, Vec<String>)> = brains.into_iter().map(|b| b.join().unwrap()).collect();
     let passes = watcher.join().unwrap();
     let worst = probe.join().unwrap();
-    drop(serve.stdin.take());
-    screen.until(Duration::from_secs(20), |v| v["t"] == "quit");
-    let _ = serve.wait();
+    let Screen { core, mut all, .. } = screen;
+    all.extend(core.close().0);
 
-    for v in &screen.all {
+    for v in &all {
         locked(&seen, &format!("chat {}", v["t"]), &v.to_string());
     }
     let said = String::from_utf8_lossy(&ingest.stdout).to_string();
