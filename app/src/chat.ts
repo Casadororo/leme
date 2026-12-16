@@ -5,6 +5,7 @@ import type { Opened } from './protocol/Opened'
 import type { Linked } from './protocol/Linked'
 import type { Out } from './protocol/Out'
 import type { Queued } from './protocol/Queued'
+import type { Settings } from './protocol/Settings'
 import type { Task } from './protocol/Task'
 
 type Of<T extends Out['t']> = Extract<Out, { t: T }>
@@ -50,9 +51,11 @@ export type Chat = {
   sides: Record<string, Item[]>
   /** As mensagens que esperam o turno da frente delas, na ordem. */
   queue: Queued[]
+  /** As configurações do app, como o núcleo as guardou; antes da primeira, nenhuma. */
+  settings: Settings | null
 }
 
-export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {}, queue: [] }
+export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {}, queue: [], settings: null }
 
 /** O registro sem a frente. */
 function without<T>(r: Record<string, T>, ws: string): Record<string, T> {
@@ -94,7 +97,9 @@ export function step(c: Chat, o: Action): Chat {
   const put = (i: number, it: Item): Chat => ({ ...c, items: c.items.map((x, j) => (j === i ? it : x)) })
   switch (o.t) {
     case 'fresh':
-      return empty
+      return { ...empty, settings: c.settings }
+    case 'settings':
+      return { ...c, settings: o.settings }
     case 'steps':
       return { ...c, live: { ...c.live, [o.ws]: { line: o.line, tools: o.tools, since: c.live[o.ws]?.since ?? Date.now() } } }
     case 'front':

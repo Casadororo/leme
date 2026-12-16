@@ -1,12 +1,15 @@
-import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent, type UIEvent } from 'react'
 import { empty, layout, step, type Chat, type Decided, type Event, type Item, type Proposal, type Turn } from './chat'
-import { connect, type Core, type Link } from './core'
+import { connect, type AppInfo, type Core, type Link } from './core'
 import { Icon, KIND_ICON } from './icons'
 import { render } from './markdown'
 import { ASKS, Ask, Batch, Block, Diff, FOLD, Notice, Notices, PrList, SourceTiles, Steps, css, useTick } from './pieces'
 import type { Choice } from './protocol/Choice'
 import type { Opened } from './protocol/Opened'
+import type { Settings } from './protocol/Settings'
 import type { Task } from './protocol/Task'
+import SettingsView from './SettingsView'
+import { listener } from './sound'
 import Work from './Work'
 
 /** O botão de aprovar diz a ação que o Enter faz. */
@@ -17,19 +20,50 @@ const TIER: Record<string, string> = { T1: 'interno, desfaz fácil', T2: 'visív
 export default function App() {
   const [chat, dispatch] = useReducer(step, empty)
   const [link, setLink] = useState<Link>('ligando')
+  const [app, setApp] = useState<AppInfo | null>(null)
+  const [setting, setSetting] = useState(false)
   const core = useRef<Core | null>(null)
+  const settings = useRef<Settings | null>(null)
+  settings.current = chat.settings
   useEffect(() => {
-    const c = connect({ out: dispatch, link: setLink, fresh: () => dispatch({ t: 'fresh' }) })
+    const ear = listener(() => settings.current)
+    const c = connect({
+      out: (o) => {
+        ear.hear(o)
+        dispatch(o)
+      },
+      link: setLink,
+      fresh: () => {
+        ear.fresh()
+        dispatch({ t: 'fresh' })
+      },
+      live: ear.live,
+      app: setApp,
+    })
     core.current = c
     return c.close
   }, [])
-  // Quem está no fim da conversa continua no fim quando chega mais; quem rolou para cima fica onde
-  // está, até mandar uma mensagem (aí quer ver a resposta).
-  const talk = useRef<HTMLDivElement>(null)
-  const atEnd = useRef(true)
-  const lastTop = useRef(0)
+  // Cada troca vai ao núcleo, que grava e devolve; a tela já mostra a nova.
+  const change = useCallback((s: Settings) => {
+    dispatch({ t: 'settings', settings: s })
+    core.current?.send({ t: 'settings', settings: s })
+  }, [])
+  const closed = chat.settings?.panel_closed ?? false
+  const panel = useCallback(() => settings.current && change({ ...settings.current, panel_closed: !settings.current.panel_closed }), [change])
+  // Ctrl+, abre as configurações; Ctrl+B recolhe ou abre o painel das tarefas.
+  useEffect(() => {
+    const key = (e: globalThis.KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return
+      if (e.key === ',') setSetting(true)
+      else if (e.key.toLowerCase() === 'b') panel()
+      else return
+      e.preventDefault()
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [panel])
   const send = useCallback((text: string) => {
-    atEnd.current = true
+    jump.current = true
     core.current?.send({ t: 'line', text })
   }, [])
   const decide = useCallback((id: number, choice: Choice, text?: string) => core.current?.send({ t: 'decide', id, choice, text }), [])
@@ -50,22 +84,17 @@ export default function App() {
     const t = setTimeout(() => bump((n) => n + 1), next + 100)
     return () => clearTimeout(t)
   }, [next])
-  // Pelo tamanho, e não pela mensagem: um cartão ou os passos abertos crescem depois de chegar.
-  useEffect(() => {
-    const el = talk.current
-    if (!el?.firstElementChild) return
-    const grow = new ResizeObserver(() => {
-      if (atEnd.current) el.scrollTop = el.scrollHeight
-    })
-    grow.observe(el.firstElementChild)
-    return () => grow.disconnect()
-  }, [])
+  const reading = chat.settings?.reading ?? 'no-fim'
+  // O que conta como uma «nova»: cada linha que se lê (a rota e a linha do fim do turno não) e cada
+  // resposta sendo escrita.
+  const said = rows.filter((r) => r.k !== 'item' || (r.it.k !== 'route' && r.it.k !== 'done')).length
+  const { talk, jump, scroll, news, toEnd } = useReading(reading, shown, said + Object.keys({ ...chat.live, ...chat.partial }).length, chat.partial, chat.live)
 
   const tasks = Object.values(chat.tasks)
   const asks = tasks.filter((t) => t.state === ASKS).length
   const running = tasks.filter((t) => t.state === 'rodando').length
   return (
-    <div className="app">
+    <div className={`app ${closed ? 'closed' : ''}`}>
       <header className="top">
         <span className="brand">
           <Icon n="leme" size={17} />
@@ -86,20 +115,12 @@ export default function App() {
         <span className={`link ${link}`} data-testid="link">
           {link}
         </span>
+        <button className="ghost gear" aria-label="Configurações (Ctrl+,)" title="Configurações (Ctrl+,)" onClick={() => setSetting(true)} disabled={!chat.settings}>
+          <Icon n="engrenagem" size={17} />
+        </button>
       </header>
       <main className="main">
-        <div
-          className="talk"
-          ref={talk}
-          onScroll={(e) => {
-            // Só rolar para cima deixa de seguir o fim. Um bloco alto que o navegador só desenha ao
-            // aparecer (content-visibility) cresce depois da rolagem e a afasta do fim sem ser o operador.
-            const el = e.currentTarget
-            if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) atEnd.current = true
-            else if (el.scrollTop < lastTop.current) atEnd.current = false
-            lastTop.current = el.scrollTop
-          }}
-        >
+        <div className="talk" ref={talk} onScroll={scroll}>
           <div className="column">
             {chat.task && <TaskCard task={chat.task} live={chat.tasks[chat.task.id]} back={() => send('/frente')} answer={answer} />}
             {rows.map((r, i) => {
@@ -124,11 +145,85 @@ export default function App() {
             <Going chat={chat} />
           </div>
         </div>
-        <Composer chat={chat} send={send} stop={stop} />
+        <Composer chat={chat} send={send} stop={stop} news={news} toEnd={toEnd} />
       </main>
-      <Work tasks={chat.tasks} send={send} answer={answer} />
+      <Work tasks={chat.tasks} send={send} answer={answer} closed={closed} toggle={panel} />
+      {setting && chat.settings && <SettingsView s={chat.settings} app={app} change={change} close={() => setSetting(false)} />}
     </div>
   )
+}
+
+const near = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight < 40
+
+/** Os três modos de leitura (`Reading`): `no-fim` segue o fim só se o operador estava nele; `sempre`
+ * vai ao fim a cada coisa nova; `no-lugar` nunca anda sozinho. Fora do fim, o que chegou conta no
+ * botão «N novas ↓». O texto que chega palavra por palavra é coisa nova, e a mensagem do próprio
+ * operador sempre leva ao fim. `count` é quanto há na conversa (as linhas e o que está sendo escrito):
+ * o que passa do que o operador viu no fim são as novas. */
+function useReading(mode: string, shown: Item[], count: number, partial: Record<string, string>, live: Record<string, unknown>) {
+  const talk = useRef<HTMLDivElement>(null)
+  // Segue o fim: o operador está nele e não rolou para cima. Um bloco alto que o navegador só desenha
+  // ao aparecer (content-visibility) cresce depois da rolagem e a afasta do fim sem ser o operador:
+  // só rolar para cima deixa de seguir.
+  const follow = useRef(true)
+  const lastTop = useRef(0)
+  // O operador mandou uma mensagem: quando ela aparecer, a conversa vai ao fim, em qualquer modo.
+  const jump = useRef(false)
+  const seen = useRef(0)
+  const counted = useRef(count)
+  counted.current = count
+  const modeRef = useRef(mode)
+  modeRef.current = mode
+  const [news, setNews] = useState(0)
+  const end = useCallback(() => {
+    const el = talk.current
+    if (!el) return
+    follow.current = true
+    seen.current = counted.current
+    setNews(0)
+    // O que o navegador só desenha ao aparecer (content-visibility) cresce no caminho e afasta o fim:
+    // vai de novo, quadro a quadro, até chegar.
+    let n = 0
+    const go = () => {
+      el.scrollTop = el.scrollHeight
+      if (!near(el) && n++ < 30) requestAnimationFrame(go)
+    }
+    go()
+  }, [])
+  // Pelo tamanho, e não pela mensagem: um cartão ou os passos abertos crescem depois de chegar, e o
+  // texto aparece aos poucos (`Paced`).
+  useEffect(() => {
+    const el = talk.current
+    if (!el?.firstElementChild) return
+    const grow = new ResizeObserver(() => {
+      if (follow.current && modeRef.current !== 'no-lugar') el.scrollTop = el.scrollHeight
+    })
+    grow.observe(el.firstElementChild)
+    return () => grow.disconnect()
+  }, [])
+  // Coisa nova: a linha que chegou, o pedaço de texto, o passo do pensamento.
+  useLayoutEffect(() => {
+    const el = talk.current
+    if (!el) return
+    if (jump.current && shown.at(-1)?.k === 'mine') {
+      jump.current = false
+      return end()
+    }
+    if (mode === 'sempre' || (follow.current && mode === 'no-fim')) return end()
+    // Parado: o que chegou fica abaixo e entra no botão, se ficou fora da vista.
+    if (!near(el)) setNews(Math.max(1, counted.current - seen.current))
+    else seen.current = counted.current
+  }, [shown, partial, live, mode, end])
+  const scroll = useCallback((e: UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget
+    if (near(el)) {
+      follow.current = true
+      seen.current = counted.current
+      setNews(0)
+    } else if (el.scrollTop < lastTop.current) follow.current = false
+    lastTop.current = el.scrollTop
+  }, [])
+  return { talk, jump, scroll, news, toEnd: end }
 }
 
 /** O pensamento do turno em andamento, por frente: «Pensando», o relógio e os últimos passos em
@@ -474,7 +569,7 @@ function Card({ p, decided, edited, decide }: { p: Proposal; decided: Decided | 
  * espera na fila dela, que aparece acima da caixa); vazia, decide o cartão que espera, como na TUI.
  * Shift+Enter quebra a linha; Esc limpa o que se escreve ou, com a caixa vazia, para os turnos em
  * andamento. «A fundo» manda a mensagem como pesquisa (`/fundo`). */
-function Composer({ chat, send, stop }: { chat: Chat; send: (t: string) => void; stop: () => void }) {
+function Composer({ chat, send, stop, news, toEnd }: { chat: Chat; send: (t: string) => void; stop: () => void; news: number; toEnd: () => void }) {
   const [text, setText] = useState('')
   const [deep, setDeep] = useState(false)
   const go = () => {
@@ -494,6 +589,11 @@ function Composer({ chat, send, stop }: { chat: Chat; send: (t: string) => void;
   const q = chat.queue
   return (
     <footer className="composer">
+      {news > 0 && (
+        <button className="news" data-testid="novas" onClick={toEnd}>
+          {news} {news === 1 ? 'nova' : 'novas'} ↓
+        </button>
+      )}
       {q.length > 0 && (
         <p className="queue" data-testid="fila">
           <Icon n="fila" size={13} />

@@ -1,0 +1,229 @@
+// A tela de configurações, no desenho do Obsidian: as seções à esquerda e, à direita, uma linha por
+// configuração, com o nome em negrito, uma frase que explica e o controle à direita. Só aparece o que
+// existe. Quem guarda é o núcleo (`app.toml`): cada troca vai a ele inteira, e a tela mostra o que ele
+// devolve. Abre pela engrenagem do topo ou Ctrl+, e fecha com Esc.
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import type { AppInfo } from './core'
+import { Icon } from './icons'
+import type { Reading } from './protocol/Reading'
+import type { Settings } from './protocol/Settings'
+import type { Sound } from './protocol/Sound'
+import type { Theme } from './protocol/Theme'
+import type { Tone } from './protocol/Tone'
+import { play, type Kind } from './sound'
+import './settings.css'
+
+const SECTIONS = ['Aparência', 'Conversa', 'Editor', 'Sons', 'Sobre'] as const
+type Section = (typeof SECTIONS)[number]
+
+const THEMES: [Theme, string][] = [
+  ['sistema', 'Do sistema'],
+  ['claro', 'Claro'],
+  ['escuro', 'Escuro'],
+]
+
+const READING: [Reading, string, string][] = [
+  ['no-fim', 'Acompanhar quando estiver no fim', 'Segue o fim só se você já estava nele. Fora do fim, a conversa fica parada e um botão leva ao que chegou.'],
+  ['sempre', 'Acompanhar sempre', 'A conversa vai sempre para o fim quando chega coisa nova, inclusive o texto que chega palavra por palavra.'],
+  ['no-lugar', 'Ficar no lugar', 'A conversa nunca anda sozinha: o que chega aparece abaixo, e um botão «novas ↓» leva até lá.'],
+]
+
+const TONES: [Tone, string][] = [
+  ['gota', 'Gota'],
+  ['sino', 'Sino'],
+  ['bolha', 'Bolha'],
+  ['acorde', 'Acorde'],
+]
+
+const SOUNDS: [Kind, string, string][] = [
+  ['reply', 'A resposta terminou', 'Quando o leme acaba de responder.'],
+  ['task', 'Uma tarefa terminou', 'Quando uma pesquisa ou um trabalho termina, pronto ou não.'],
+  ['asks', 'Precisa de você', 'Quando um trabalho pergunta algo ou um cartão espera o seu Enter.'],
+]
+
+const DICT: Record<string, string> = {
+  baixando: 'baixando o dicionário…',
+  falhou: 'o dicionário não baixou (sem rede?): sem marcação até baixar',
+}
+
+const names = new Intl.DisplayNames(['pt-BR'], { type: 'language' })
+const named = (code: string) => {
+  try {
+    return names.of(code) ?? code
+  } catch {
+    return code
+  }
+}
+
+type Props = { s: Settings; app: AppInfo | null; change: (s: Settings) => void; close: () => void }
+
+export default function SettingsView({ s, app, change, close }: Props) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [at, setAt] = useState<Section>('Aparência')
+  useEffect(() => {
+    dialog.current?.showModal()
+  }, [])
+  return (
+    <dialog ref={dialog} className="settings" aria-label="Configurações" data-testid="configuracoes" onClose={close}>
+      <nav>
+        <p className="s-title">Configurações</p>
+        {SECTIONS.map((x) => (
+          <button key={x} aria-current={x === at ? 'page' : undefined} onClick={() => setAt(x)}>
+            {x}
+          </button>
+        ))}
+      </nav>
+      <section className="s-body" data-testid={`secao-${at}`}>
+        <header>
+          <h2>{at}</h2>
+          <button className="ghost s-close" aria-label="Fechar" onClick={() => dialog.current?.close()}>
+            <Icon n="x" size={16} />
+          </button>
+        </header>
+        {at === 'Aparência' && (
+          <Row name="Tema" says="Claro, escuro ou o do sistema, que acompanha o sistema quando ele troca.">
+            <Choose label="Tema" value={s.theme} list={THEMES} pick={(theme) => change({ ...s, theme })} />
+          </Row>
+        )}
+        {at === 'Conversa' && (
+          <Row name="Modo de leitura" says={READING.find(([r]) => r === s.reading)?.[2] ?? ''}>
+            <Choose label="Modo de leitura" value={s.reading} list={READING.map(([r, n]) => [r, n])} pick={(reading) => change({ ...s, reading })} />
+          </Row>
+        )}
+        {at === 'Editor' && <Editor s={s} app={app} change={change} />}
+        {at === 'Sons' && <Sounds s={s} change={change} />}
+        {at === 'Sobre' && (
+          <>
+            <Row name="Versão" says="A versão do leme instalada.">
+              <span className="s-value" data-testid="versao">
+                {app ? `leme ${app.version}` : '…'}
+              </span>
+            </Row>
+            <Row name="Atualização" says="O leme procura a versão nova no GitHub ao abrir e a cada 4 horas, e a instala quando você fechar.">
+              <span className="s-value" data-testid="atualizacao">
+                {app?.update ?? '…'}
+              </span>
+            </Row>
+          </>
+        )}
+      </section>
+    </dialog>
+  )
+}
+
+function Row({ name, says, children }: { name: string; says: ReactNode; children: ReactNode }) {
+  return (
+    <div className="setting">
+      <div className="s-info">
+        <b>{name}</b>
+        <p>{says}</p>
+      </div>
+      <div className="s-ctl">{children}</div>
+    </div>
+  )
+}
+
+function Choose<T extends string>({ label, value, list, pick }: { label: string; value: T; list: [T, string][]; pick: (v: T) => void }) {
+  return (
+    <select aria-label={label} value={value} onChange={(e) => pick(e.target.value as T)}>
+      {list.map(([v, n]) => (
+        <option key={v} value={v}>
+          {n}
+        </option>
+      ))}
+    </select>
+  )
+}
+
+function Switch({ label, on, flip }: { label: string; on: boolean; flip: (on: boolean) => void }) {
+  return <input type="checkbox" role="switch" className="switch" aria-label={label} checked={on} onChange={(e) => flip(e.target.checked)} />
+}
+
+/** A verificação ortográfica e os idiomas dela: os escolhidos em fichas, com o estado do dicionário
+ * de cada um, e a lista dos que o Chromium tem para acrescentar. */
+function Editor({ s, app, change }: { s: Settings; app: AppInfo | null; change: (s: Settings) => void }) {
+  const rest = (app?.languages ?? []).filter((l) => !s.languages.includes(l))
+  return (
+    <>
+      <Row name="Verificação ortográfica" says="Marca as palavras erradas na caixa de mensagem; o botão direito traz as sugestões.">
+        <Switch label="Verificação ortográfica" on={s.spellcheck} flip={(spellcheck) => change({ ...s, spellcheck })} />
+      </Row>
+      {s.spellcheck && (
+        <Row
+          name="Idiomas"
+          says="Os dicionários da verificação. Na primeira vez, cada um vem do servidor do Google e fica guardado no leme."
+        >
+          <div className="langs">
+            <ul data-testid="idiomas">
+              {s.languages.map((l) => {
+                const state = app && !app.languages.includes(l) ? 'indisponível' : DICT[app?.dictionaries[l] ?? '']
+                return (
+                  <li key={l} className={state ? 'warn' : ''}>
+                    <span>{named(l)}</span>
+                    {state && <small>{state}</small>}
+                    <button className="ghost" aria-label={`Tirar ${named(l)}`} onClick={() => change({ ...s, languages: s.languages.filter((x) => x !== l) })}>
+                      <Icon n="x" size={12} />
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+            <select aria-label="Acrescentar idioma" value="" onChange={(e) => e.target.value && change({ ...s, languages: [...s.languages, e.target.value] })}>
+              <option value="">Acrescentar idioma…</option>
+              {rest
+                .map((l) => [l, named(l)])
+                .sort((a, b) => a[1].localeCompare(b[1], 'pt-BR'))
+                .map(([l, n]) => (
+                  <option key={l} value={l}>
+                    {n}
+                  </option>
+                ))}
+            </select>
+          </div>
+        </Row>
+      )}
+    </>
+  )
+}
+
+/** O volume e um som para cada acontecimento: ligar ou desligar, escolher e ouvir. O volume vai ao
+ * núcleo quando se solta a barra (e não a cada passo do arrasto), e toca o som da resposta para ouvir
+ * como ficou; enquanto a seção está aberta, a barra é dela. */
+function Sounds({ s, change }: { s: Settings; change: (s: Settings) => void }) {
+  const [volume, setVolume] = useState(s.sounds.volume)
+  const set = (k: Kind, sound: Sound) => change({ ...s, sounds: { ...s.sounds, [k]: sound } })
+  const commit = () => {
+    if (volume === s.sounds.volume) return
+    change({ ...s, sounds: { ...s.sounds, volume } })
+    play(s.sounds.reply.tone, volume)
+  }
+  return (
+    <>
+      <Row name="Volume" says="O volume de todos os sons do leme.">
+        <input
+          type="range"
+          aria-label="Volume"
+          min={0}
+          max={1}
+          step={0.05}
+          value={volume}
+          onChange={(e) => setVolume(Number(e.target.value))}
+          onPointerUp={commit}
+          onKeyUp={commit}
+        />
+      </Row>
+      {SOUNDS.map(([k, name, says]) => {
+        const sound = s.sounds[k]
+        return (
+          <Row key={k} name={name} says={says}>
+            <button className="ghost s-play" aria-label={`Ouvir ${name.toLowerCase()}`} onClick={() => play(sound.tone, s.sounds.volume)}>
+              <Icon n="tocar" size={13} />
+            </button>
+            <Choose label={`Som de ${name.toLowerCase()}`} value={sound.tone} list={TONES} pick={(tone) => set(k, { ...sound, tone })} />
+            <Switch label={name} on={sound.on} flip={(on) => set(k, { ...sound, on })} />
+          </Row>
+        )
+      })}
+    </>
+  )
+}

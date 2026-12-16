@@ -15,7 +15,8 @@ const flags = ['--no-sandbox', '--remote-debugging-port=9222']
 if (!window) {
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
-  flags.push('--ozone-platform=headless', '--disable-gpu')
+  // Sem janela, também sem som: ninguém o ouviria de propósito.
+  flags.push('--ozone-platform=headless', '--disable-gpu', '--mute-audio')
 }
 const vite = spawn(`${here}node_modules/.bin/vite`, [], { cwd: here, stdio: 'inherit' })
 const electron = spawn(`${here}node_modules/.bin/electron`, ['.', ...flags], { cwd: here, env, stdio: 'inherit' })
