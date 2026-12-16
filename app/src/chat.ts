@@ -159,8 +159,8 @@ export function step(c: Chat, o: Action): Chat {
 export const START = ['trabalho', 'pesquisa']
 
 /** Uma linha da conversa: um item como veio, ou os eventos que a tela junta (o bloco de uma tarefa,
- * o lote de várias, a pergunta, os avisos seguidos). */
-export type Row = { k: 'item'; it: Item } | { k: 'start'; es: Event[] } | { k: 'ask'; e: Event } | { k: 'events'; es: Event[] }
+ * o lote de várias, a pergunta, os avisos seguidos), ou o resumo do dia, que fica sozinho. */
+export type Row = { k: 'item'; it: Item } | { k: 'start'; es: Event[] } | { k: 'ask'; e: Event } | { k: 'events'; es: Event[] } | { k: 'day'; e: Event }
 
 /** O que a conversa mostra dos eventos: o começo de uma tarefa vira o bloco dela (e o fim dela some,
  * porque o bloco já o mostra), começos seguidos viram um lote, avisos seguidos viram uma linha só. */
@@ -170,6 +170,7 @@ export function layout(items: Item[]): Row[] {
   const add = (e: Event) => {
     const last = rows.at(-1)
     if (e.kind === 'pergunta') rows.push({ k: 'ask', e })
+    else if (e.kind === 'resumo') rows.push({ k: 'day', e })
     else {
       const k = START.includes(e.kind) && e.task ? 'start' : 'events'
       if (last?.k === k) last.es.push(e)

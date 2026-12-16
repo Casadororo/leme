@@ -124,6 +124,22 @@ primeira passada só grava. Nada vira ação nem proposta: a linha diz o que mud
 PRs. O cérebro recebe no L3 só os nomes e o que mudou, nunca o título (o de um PR alheio é texto de
 terceiros).
 
+**O resumo do dia.** A passada cuja anterior foi num dia antes e há mais de uma hora (o leme ficou
+fechado, ou a máquina dormiu) é a da abertura do dia. Na mesma transação, ela grava também um evento
+`resumo`: a linha «desde ontem às 19:07: …» com as mudanças dos PRs abertos e os merges que achou, um
+item por PR, e a lista dos eventos que cobre (`cobre`). A conversa mostra só o resumo, numa linha que
+não se junta às outras; os eventos cobertos ficam no banco, e o cérebro recebe os do vigia como
+sempre. A anterior é lida dentro da transação: dois núcleos abertos não resumem duas vezes. Sem
+mudança, não há linha. No `watcher`, o vigia roda antes do ingest, e os retratos dos merges novos vão
+até 6 ao mesmo tempo, para a linha chegar logo depois de abrir.
+
+Ficam fora do resumo os cards que mudaram de coluna e as menções no Slack. Os dois só se leem por um
+trabalhador com modelo e o conector da conta: o leitor do Slack mediu US$ 0,012–0,02 e 24–45 s por
+pedido (`docs/medidas.md`, seção 7); o de cards, US$ 0,26 a frio, e as ferramentas de leitura dele
+(um card, o estado de um quadro, os quadros, a caixa de entrada) não dizem o que mudou de coluna, então
+seria ler todos os quadros a cada abertura e guardar as colunas de antes. Com isso, a linha chegaria
+dezenas de segundos depois e o leme chamaria um modelo todo dia sem um pedido do operador.
+
 ### Conferir antes de afirmar
 
 Fato com mais de 24 h, ou cujo arquivo citado mudou, é conferido antes do turno: `gh pr view`

@@ -469,3 +469,19 @@ test('o vigia do GitHub: o que mudou nos PRs numa linha, e o detalhe aberto', as
     await close()
   }
 })
+
+test('o resumo do dia: a linha no topo, e o detalhe aberto', async () => {
+  const { page, close } = await launch({ scale: 2, env: { LEME_DEMO_RESUMO: '1' } })
+  try {
+    const box = page.getByLabel('mensagem')
+    const resumo = page.getByTestId('aviso-resumo')
+    await expect(resumo).toBeVisible()
+    await box.fill('o que quebrou no acme/loja#33?')
+    await shot(page, 'resumo.png')
+    await resumo.getByRole('button', { name: 'ver' }).click()
+    await expect(resumo.locator('.evlist li')).toHaveCount(5)
+    await shot(page, 'resumo-aberto.png')
+  } finally {
+    await close()
+  }
+})
