@@ -509,8 +509,21 @@ case "$*" in *--bg*)
   exit 0;;
 esac
 case "$*" in *".settings.json"*)
-  read -r line
-  echo '{"type":"system","subtype":"init","mcp_servers":[{"name":"claude.ai Slack","status":"connected"},{"name":"claude.ai Novo","status":"needs-auth"}],"tools":["mcp__claude_ai_Slack__slack_send_message","mcp__claude_ai_Slack__slack_read_thread"]}'
+  # Responde o estado dos conectores até chegar o pedido. Com `conector-pendente` na pasta, eles
+  # nunca conectam; com `init-pendente`, conectam e o `init` diz que não.
+  st=connected; [ -e conector-pendente ] && st=pending
+  servers='{"name":"claude.ai Slack","status":"'$st'"},{"name":"cartoes","status":"'$st'"}'
+  while read -r line; do
+    case "$line" in *mcp_status*)
+      echo x >> mcp-status.txt
+      echo '{"type":"control_response","response":{"subtype":"success","request_id":"leme-conectores","response":{"mcpServers":['"$servers"']}}}'
+      continue;;
+    esac
+    break
+  done
+  [ -n "$line" ] || exit 0
+  [ -e init-pendente ] && servers='{"name":"claude.ai Slack","status":"pending"},{"name":"cartoes","status":"pending"}'
+  echo '{"type":"system","subtype":"init","mcp_servers":['"$servers"',{"name":"claude.ai Novo","status":"needs-auth"}],"tools":["mcp__claude_ai_Slack__slack_send_message","mcp__claude_ai_Slack__slack_read_thread"]}'
   echo "$@" >> args-worker.txt
   prev=""; for a in "$@"; do [ "$prev" = "--settings" ] && settings="$a"; prev="$a"; done
   rule=$(grep -o "portao '[^']*'" "$settings" | cut -d"'" -f2)

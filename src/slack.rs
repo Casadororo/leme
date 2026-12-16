@@ -14,6 +14,7 @@ const KIND: Kind = Kind {
     cap_usd: 0.25,
     deadline: Duration::from_secs(180),
     task: None,
+    connector: "do Slack",
 };
 /// O nome do conector do Slack da conta no Claude Code (`mcp__<nome>__<ferramenta>`).
 // ponytail: fixo; vira chave do config.toml quando aparecer uma conta com outro nome.

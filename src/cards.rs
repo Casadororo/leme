@@ -19,6 +19,7 @@ const KIND: Kind = Kind {
     cap_usd: 0.25,
     deadline: Duration::from_secs(180),
     task: None,
+    connector: "de cards",
 };
 
 /// O leitor do cérebro: o mesmo Haiku, com um teto maior. O conector de cards traz centenas de
@@ -381,6 +382,42 @@ pub mod tests {
         cfg.cards.read.clear();
         assert!(reading(&cfg).is_empty() && read(&cfg, "x").is_err());
         assert!(!tools(&cfg).contains(&"ler_cards".to_string()));
+    }
+
+    /// O conector de cards que não conecta: o leitor pergunta o estado de novo até o prazo e devolve
+    /// ao cérebro o erro claro, sem mandar o pedido, e nunca a resposta do modelo sem ferramentas. Se
+    /// ele conecta e o `init` diz que caiu, o leitor para antes da resposta, com o mesmo erro.
+    #[test]
+    fn the_reader_never_runs_without_the_connector() {
+        use_fake_claude();
+        let mut cfg = with_connector("cards-sem-conector");
+        cfg.cards.reading = vec!["mcp__cartoes__list_boards".into()];
+        let run = crate::brain::run_dir(&cfg).unwrap();
+        std::fs::write(run.join("conector-pendente"), "").unwrap();
+        let t0 = std::time::Instant::now();
+        let e = read(&cfg, "os quadros").unwrap_err().to_string();
+        assert_eq!(
+            e,
+            "o conector de cards não conectou a tempo (cartoes: pending)"
+        );
+        let asked = std::fs::read_to_string(run.join("mcp-status.txt")).unwrap();
+        assert!(asked.lines().count() >= 3, "perguntou de novo: {asked}");
+        assert!(t0.elapsed() >= Duration::from_secs(2), "esperou o prazo");
+        assert!(
+            !run.join("args-worker.txt").exists(),
+            "o pedido não foi ao modelo"
+        );
+
+        std::fs::remove_file(run.join("conector-pendente")).unwrap();
+        std::fs::write(run.join("init-pendente"), "").unwrap();
+        let e = read(&cfg, "os quadros").unwrap_err().to_string();
+        assert_eq!(
+            e,
+            "o conector de cards não conectou a tempo (cartoes: pending)"
+        );
+        std::fs::remove_file(run.join("init-pendente")).unwrap();
+        assert!(read(&cfg, "os quadros").unwrap().starts_with(THIRD_PARTY));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
     /// O escritor sobe só com a ferramenta de criar e a regra com a entrada aprovada (o quadro que

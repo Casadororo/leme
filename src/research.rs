@@ -152,6 +152,7 @@ pub fn title(cfg: &Config, question: &str) -> Option<String> {
         cap_usd: 0.05,
         deadline: Duration::from_secs(60),
         task: None,
+        connector: "",
     };
     let out = worker::run(cfg, &kind, &prompt, &json!({"ferramentas": []})).ok()?;
     let t = out.text.lines().find(|l| !l.trim().is_empty())?;
@@ -358,6 +359,7 @@ pub fn ask(
         cap_usd: cfg.deep.cap_usd,
         deadline: DEADLINE,
         task,
+        connector: "",
     };
     let out = worker::run(
         cfg,
