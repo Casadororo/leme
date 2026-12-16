@@ -166,8 +166,8 @@ case "$*" in *--bg*)
       script "$id" "0|Plano:\n- Ler as settings\n- Mudar o backend\n- Mudar a tela de configurações\n- Abrir o PR\n\nLendo as settings da loja." \
         "1200|Passo 2: mudando o backend das settings e rodando os testes." \
         "1500|TOOL:t1" \
-        "9000|BACK:t1" \
-        "9100|Os testes do backend passaram.";;
+        "14000|BACK:t1" \
+        "14100|Os testes do backend passaram.";;
     *conferir*) echo $((now + 1500)) > "$jobs/$id.pergunta"
       script "$id" "0|Plano:\n- Listar as pastas\n- Conferir as ocultas\n\nListando as pastas da raiz." \
         "1400|Confiro também as pastas ocultas (.git e .claude) ou só as visíveis?\n- Só as visíveis\n- Incluir as ocultas";;

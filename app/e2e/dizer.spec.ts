@@ -12,9 +12,9 @@ test('dizer ao trabalho que roda: pela conversa principal e pela da tarefa, na f
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await say(page, 'começa um trabalho nas settings')
-    // O trabalho do demo roda um teste demorado do passo 2 ao 3 (de 1,5 s a 9 s): não há pausa nesse meio.
+    // O trabalho do demo roda um teste demorado do passo 2 ao 3 (de 1,5 s a 14 s): não há pausa nesse meio.
     const block = page.locator('[data-testid^="bloco-trabalho:"]')
-    await expect(block.locator('.now')).toHaveText('mudando o backend das settings e rodando os testes.', { timeout: 15_000 })
+    await expect(block.locator('.now')).toHaveText('mudando o backend das settings e rodando os testes.', { timeout: 25_000 })
 
     // Pela conversa principal: o leme deixa as palavras do operador na fila do trabalho.
     await say(page, 'diz ao trabalho das settings: só o backend')
@@ -47,12 +47,12 @@ test('dizer ao trabalho que roda: pela conversa principal e pela da tarefa, na f
     )
 
     // Na pausa (o teste voltou), as duas vão juntas: saem da fila e ficam lidas; o trabalho segue com elas.
-    await expect(queue).toHaveCount(0, { timeout: 20_000 })
+    await expect(queue).toHaveCount(0, { timeout: 30_000 })
     await expect(opened.getByTestId('dito')).toHaveText('você disse «a tela de configurações fica para outro PR»· lida· +1')
     await expect(opened.locator('.o-now')).toHaveText(/^(seguindo com a sua mensagem|Anotado: só o backend\. Sigo só com o backend das settings; a tela de configurações fica para outro PR\.)$/)
     await opened.getByRole('button', { name: '← conversa principal' }).click()
     await expect(block.getByTestId('dito')).toHaveText('você disse «a tela de configurações fica para outro PR»· lida· +1')
-    await expect(block.locator('.verb')).toHaveText('Pronto', { timeout: 20_000 })
+    await expect(block.locator('.verb')).toHaveText('Pronto', { timeout: 30_000 })
 
     // Nada na tela fala do programa por baixo nem mostra o id dele.
     const body = await page.locator('body').innerText()

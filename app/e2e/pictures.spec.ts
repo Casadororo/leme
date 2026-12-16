@@ -291,7 +291,7 @@ test('dizer ao trabalho que roda: a fila até a pausa, e lida no bloco', async (
     await box.fill('começa um trabalho nas settings')
     await box.press('Enter')
     const block = page.locator('[data-testid^="bloco-trabalho:"]')
-    await expect(block.locator('.now')).toHaveText('mudando o backend das settings e rodando os testes.', { timeout: 15_000 })
+    await expect(block.locator('.now')).toHaveText('mudando o backend das settings e rodando os testes.', { timeout: 25_000 })
     await box.fill('diz ao trabalho das settings: só o backend')
     await box.press('Enter')
     await expect(block.getByTestId('dito')).toBeVisible()
@@ -301,10 +301,15 @@ test('dizer ao trabalho que roda: a fila até a pausa, e lida no bloco', async (
     await expect(page.getByTestId('dizer-fila').locator('.t-text')).toHaveCount(2)
     await page.locator('.talk').evaluate((el) => (el.scrollTop = 0))
     await page.screenshot({ path: path.join(dir!, 'dizer-na-fila.png') })
-    await expect(page.getByTestId('dizer-fila')).toHaveCount(0, { timeout: 20_000 })
+    await expect(page.getByTestId('dizer-fila')).toHaveCount(0, { timeout: 30_000 })
     await page.getByRole('button', { name: '← conversa principal' }).click()
     await expect(block.getByTestId('dito')).toContainText('lida')
+    // A volta à conversa principal chega como uma linha, e a conversa rola até ela: o bloco se
+    // centraliza depois.
+    await expect(page.getByText('de volta à conversa principal')).toBeVisible()
+    await page.waitForTimeout(400)
     await block.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+    await page.waitForTimeout(400)
     await page.screenshot({ path: path.join(dir!, 'dizer-lida.png') })
   } finally {
     await close()
