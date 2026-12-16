@@ -369,9 +369,9 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ![A imagem aberta grande sobre a tela escurecida: o print da tabela com as duas linhas repetidas](docs/imagem-aberta.png)
 
-### Configurações, sons, leitura, o atalho e o painel recolhido
+### Configurações, sons, notificações, leitura, o atalho e o painel recolhido
 
-![A tela de configurações sobre o app, na seção Sons: à esquerda, as seções Aparência, Conversa, Editor, Sons, Agenda, Atalho e Sobre; à direita, uma linha por configuração, com o nome em negrito, a frase que explica e o controle no fim: o volume e, para «A resposta terminou», «Uma tarefa terminou» e «Precisa de você», o botão de ouvir, a lista com o som e a chave de ligar](docs/configuracoes-sons.png)
+![A tela de configurações sobre o app, na seção Sons: à esquerda, as seções Aparência, Conversa, Editor, Sons, Notificações, Agenda, Atalho e Sobre; à direita, uma linha por configuração, com o nome em negrito, a frase que explica e o controle no fim: o volume e, para «A resposta terminou», «Uma tarefa terminou» e «Precisa de você», o botão de ouvir, a lista com o som e a chave de ligar](docs/configuracoes-sons.png)
 
 - **Configurações** pela engrenagem do topo ou Ctrl+, (Esc fecha), no desenho do Obsidian: as
   seções à esquerda e uma linha por configuração. Só aparece o que existe:
@@ -382,6 +382,9 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
     Google e o guarda no perfil do app; sem rede, a linha do idioma diz que o dicionário não baixou;
   - **Sons:** o volume e, para cada acontecimento, ligar ou desligar, escolher entre quatro sons
     (gota, sino, bolha, acorde) e ouvir;
+  - **Notificações:** a notificação do sistema para cada caso (um trabalho pergunta algo, um cartão
+    espera o seu Enter, uma tarefa terminou, a agenda chama você) e «só com a janela fora de foco»,
+    tudo ligado de começo;
   - **Agenda:** os tetos de custo das ordens agendadas, por vez e por dia (a agenda, abaixo);
   - **Atalho:** a tecla do sistema que abre o leme (abaixo) e, quando o leme não a ouve, como ligá-la
     pelo sistema;
@@ -394,6 +397,15 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   ligados de começo; e quando uma tarefa termina, desligado de começo. Acontecimentos juntos tocam um
   som só, o que mais pede você. Nunca toca pela conversa que volta ao abrir, ao recarregar ou quando
   o núcleo sobe de novo.
+- **Notificação do sistema** só para o que precisa de você e o que terminou: a pergunta de um
+  trabalho, o cartão que espera o Enter, a tarefa que terminou e a agenda (a hora de um lembrete, a
+  novidade de uma ordem agendada). Sai com a janela fora de foco; com o
+  leme na frente, fica o som. Seguidas, elas se juntam numa só, como os avisos da conversa («2
+  precisam de você», «3 terminaram: 2 trabalhos e 1 pesquisa»), até você voltar à janela. O clique
+  traz o leme para a frente, na pergunta, no cartão ou na tarefa (a primeira do grupo). Como o som,
+  nunca sai pela conversa que volta ao abrir ou recarregar.
+
+![A seção Notificações das configurações: «Um trabalho pergunta algo», «Um cartão espera o seu Enter», «Uma tarefa terminou», «A agenda chama você» e «Só com a janela fora de foco», cada uma com a frase que explica e a chave ligada](docs/configuracoes-notificacoes.png)
 - **Três modos de leitura:** *acompanhar quando estiver no fim* (o padrão) segue o fim só se você já
   estava nele; *acompanhar sempre* vai ao fim a cada coisa nova; *ficar no lugar* nunca anda
   sozinho. Fora do fim, o que chegou conta num botão «N novas ↓» acima da caixa, que leva até lá. O
@@ -586,12 +598,14 @@ npm --prefix app run dev:window             # a janela de verdade, só quando vo
   ar e me chama quando subir»; «toda segunda às 9h, os meus PRs abertos há mais de 3 dias») fica
   guardada e roda a pesquisa (o trabalhador só de leitura do aprofundar) na hora marcada ou a cada
   intervalo. Sem novidade, fica quieta: nada na conversa nem nas tarefas, só «sem novidade» na linha
-  dela. Achou, vira uma tarefa pronta no painel, com a linha «a ordem «…» achou novidade» na conversa.
+  dela. Achou, vira uma tarefa pronta no painel, com a linha «a ordem «…» achou novidade» na conversa
+  e a notificação do sistema de «precisa de você».
 - **A ordem guardada nunca aprova nada:** ela só lê. O que sai para outras pessoas continua pedindo o
   Enter (ou o nome digitado) num turno seu. Por isso uma ordem roda a pesquisa, e nunca um trabalho
   num repositório: achou algo para corrigir, você pede o trabalho a partir da tarefa.
 - **Lembrete**, no mesmo agendador: «me lembra de conferir a versão no ar às 17:30». Na hora, uma linha
-  âmbar na conversa («lembrete: conferir a versão no ar») e o som de «precisa de você».
+  âmbar na conversa («lembrete: conferir a versão no ar»), o som e a notificação do sistema de
+  «precisa de você» (Configurações › Notificações, «A agenda chama você»).
 - **Ver e cancelar:** «o que está agendado?» e «cancela a do deploy» na conversa; no painel, a seção
   «Agendado», embaixo das tarefas, com quando roda, a próxima vez, a última e «cancelar». Na TUI,
   `/agenda` e `/cancelar <id>`.

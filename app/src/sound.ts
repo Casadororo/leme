@@ -2,10 +2,13 @@
 // (.claude/rules/dependencias.md). Curtos (até ~0,7 s) e baixos: no volume máximo, um quarto da escala.
 // Quando tocam é a tela que decide, pelo que o núcleo já classificou (o fim do turno, o estado da
 // tarefa, o cartão que pede o Enter, o lembrete que chegou na hora); nunca pela conversa de antes, que
-// volta ao abrir ou recarregar.
+// volta ao abrir ou recarregar. A notificação do sistema (`notify.ts`) ouve os mesmos acontecimentos,
+// um por um.
+import type { Proposal } from './chat'
 import { ASKS } from './pieces'
 import type { Out } from './protocol/Out'
 import type { Settings } from './protocol/Settings'
+import type { Task } from './protocol/Task'
 import type { Tone } from './protocol/Tone'
 
 /** Cada nota: a frequência do começo e a do fim (Hz), quando começa e quanto dura (s), a forma da onda
@@ -57,21 +60,32 @@ export function play(tone: Tone, volume: number) {
 
 export type Kind = 'reply' | 'task' | 'asks'
 
+/** Um acontecimento que pede o operador ou que terminou: a pergunta de um trabalho, o cartão que
+ * espera o Enter, a tarefa que terminou, e a agenda que chama (a hora de um lembrete, a novidade de
+ * uma ordem agendada), com o que a notificação diz e onde o clique leva. */
+export type Happened =
+  | { k: 'question'; task: Task }
+  | { k: 'card'; p: Proposal }
+  | { k: 'task'; task: Task }
+  | { k: 'agenda'; id: string; title: string; text: string }
+
 /** O que pede mais o operador ganha: no mesmo instante, um som só. */
 const RANK: Record<Kind, number> = { reply: 0, task: 1, asks: 2 }
 const DONE = ['pronto', 'sem conclusão', 'falhou']
 
-/** Ouve o que o núcleo manda e toca o som de cada acontecimento, segundo as configurações. Até
- * `live()` (o fim da conversa de antes) nada toca, mas o estado das tarefas e os cartões vistos já
- * contam: uma tarefa toca quando muda de estado à vista, e um cartão editado não toca de novo. */
-export function listener(settings: () => Settings | null) {
+/** Ouve o que o núcleo manda e toca o som de cada acontecimento, segundo as configurações, e conta a
+ * `tell` cada um que pede o operador ou terminou. Até `live()` (o fim da conversa de antes) nada toca
+ * nem se conta, mas o estado das tarefas e os cartões vistos já contam: uma tarefa toca quando muda de
+ * estado à vista, e um cartão editado não toca de novo. */
+export function listener(settings: () => Settings | null, tell: (h: Happened) => void = () => {}) {
   let quiet = true
   const states = new Map<string, string>()
   const cards = new Set<string>()
   let next: Kind | null = null
   let timer = 0
-  const ring = (k: Kind) => {
+  const ring = (k: Kind, h?: Happened) => {
     if (quiet) return
+    if (h) tell(h)
     if (!next || RANK[k] > RANK[next]) next = k
     // O fim do turno e o cartão que ele trouxe chegam juntos: espera um instante e toca o mais forte.
     timer ||= window.setTimeout(() => {
@@ -89,17 +103,17 @@ export function listener(settings: () => Settings | null) {
       if (o.t === 'done' && !o.interrupted) ring('reply')
       else if (o.t === 'proposal' && !cards.has(`${o.id} ${o.title}`)) {
         cards.add(`${o.id} ${o.title}`)
-        if (o.needs_enter) ring('asks')
-      } else if (o.t === 'event' && o.kind === 'lembrete') ring('asks')
-      // A novidade de uma ordem agendada chega pronta, sem passar por «rodando»: o fim dela toca pela
-      // linha da conversa (o fim de uma tarefa à vista chega junto e toca um som só).
-      else if (o.t === 'event' && o.kind === 'tarefa' && /^(pesquisa|trabalho):/.test(o.task ?? '')) ring('task')
+        if (o.needs_enter) ring('asks', { k: 'card', p: o })
+      } else if (o.t === 'event' && o.kind === 'lembrete') ring('asks', { k: 'agenda', id: o.reference, title: `Lembrete · ${o.line.replace(/^.*?lembrete: /, '')}`, text: '' })
       else if (o.t === 'task') {
         const was = states.get(o.task.id)
         states.set(o.task.id, o.task.state)
+        // A novidade de uma ordem agendada nasce pronta, sem passar por «rodando».
+        if (was === undefined && o.task.agenda && o.task.state === 'pronto')
+          return ring('task', { k: 'agenda', id: o.task.id, title: `Novidade · ${o.task.title}`, text: o.task.summary ?? '' })
         if (was === undefined || was === o.task.state) return
-        if (o.task.state === ASKS) ring('asks')
-        else if (DONE.includes(o.task.state) && ['pesquisa', 'trabalho'].includes(o.task.kind)) ring('task')
+        if (o.task.state === ASKS) ring('asks', { k: 'question', task: o.task })
+        else if (DONE.includes(o.task.state) && ['pesquisa', 'trabalho'].includes(o.task.kind)) ring('task', { k: 'task', task: o.task })
       }
     },
   }

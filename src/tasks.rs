@@ -134,6 +134,9 @@ pub struct Task {
     /// Quanto custou, em dólares, quando se sabe.
     #[serde(default)]
     pub cost: Option<f64>,
+    /// A ordem agendada que achou esta novidade (`agenda.rs`): o app a notifica como a agenda.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agenda: Option<String>,
 }
 
 /// Uma tarefa como fica no arquivo: o `Task` com os campos no topo, e o que é de quem a roda.
@@ -175,9 +178,6 @@ pub struct Saved {
     pub respostas: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub respondido: Option<i64>,
-    /// A ordem agendada que achou esta novidade (`agenda.rs`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agenda: Option<String>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -576,7 +576,7 @@ pub fn record_end(cfg: &Config, c: &Connection, s: &Saved) -> Res<bool> {
     // A ação que deu certo diz o que foi conferido («card criado e conferido: …»).
     let line = match (&t.summary, t.state.as_str()) {
         (Some(s), "pronto") if ACTIONS.contains(&t.kind.as_str()) => s.clone(),
-        (_, "pronto") if s.agenda.is_some() => format!("a ordem «{}» achou novidade", t.title),
+        (_, "pronto") if t.agenda.is_some() => format!("a ordem «{}» achou novidade", t.title),
         _ => format!("{} {verb}: {}", t.kind, t.title),
     };
     let at = t.ended_at.unwrap_or_else(time::now_ms);

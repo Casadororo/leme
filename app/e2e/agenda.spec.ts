@@ -1,7 +1,8 @@
 // A agenda no app de verdade, com o núcleo do demo: a ordem dada na conversa aparece no painel, a
 // primeira vez fica quieta sem novidade, a novidade vira uma tarefa pronta, o lembrete chega na hora
 // com o som de «precisa de você», o que passou com o leme fechado vira uma linha ao abrir, e os tetos
-// de custo se mudam nas configurações. O som se confere espiando o Web Audio, nunca ouvindo.
+// de custo se mudam nas configurações. O som se confere espiando o Web Audio, nunca ouvindo, e a
+// notificação do sistema pelo que o processo principal do demo anota em notificacoes.txt.
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -12,6 +13,20 @@ async function ask(page: Page, text: string, done: number) {
   await box.fill(text)
   await box.press('Enter')
   await expect(page.locator('.done')).toHaveCount(done, { timeout: 30_000 })
+}
+
+/** As notificações que a tela pediu ao processo principal, na ordem. */
+function notices(demo: string): { group: string; title: string; body: string; to: { k: string; id: string } }[] {
+  const f = path.join(demo, 'notificacoes.txt')
+  return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []
+}
+
+/** A janela sai de foco (true) ou volta a ele (false): sem tela, a página finge o que o sistema faria. */
+async function away(page: Page, on: boolean) {
+  await page.evaluate((on) => {
+    document.hasFocus = () => !on
+    window.dispatchEvent(new Event(on ? 'blur' : 'focus'))
+  }, on)
 }
 
 /** Conta cada nota tocada pelo Web Audio, desde o carregamento da página. */
@@ -48,7 +63,7 @@ test('a ordem dada na conversa: no painel, quieta sem novidade, listada e cancel
   }
 })
 
-test('a novidade vira tarefa pronta, e o lembrete chega na hora com o som de «precisa de você»', async () => {
+test('a novidade vira tarefa pronta, e o lembrete chega na hora, com o som e a notificação de «precisa de você»', async () => {
   const demo = demoDir()
   const { page, close } = await launch({ demo })
   try {
@@ -58,6 +73,7 @@ test('a novidade vira tarefa pronta, e o lembrete chega na hora com o som de «p
     const tones = () => page.evaluate(() => (window as unknown as { tones: number }).tones)
     // O merge que o demo grava ao subir vem antes: os avisos seguidos viram uma linha só.
     await expect(page.locator('.event', { hasText: 'merge acme/loja#31' })).toBeVisible()
+    await away(page, true)
 
     await ask(page, 'a cada 30 min, confere se o acme/loja#91 foi mergeado e me chama', 1)
     const task = page.locator('.task', { hasText: 'merge do #91' })
@@ -66,6 +82,15 @@ test('a novidade vira tarefa pronta, e o lembrete chega na hora com o som de «p
     await expect(page.locator('.event', { hasText: 'a ordem «merge do #91» achou novidade' })).toBeVisible()
     // «Até achar»: achou, acabou.
     await expect(page.getByTestId('agendado')).toBeHidden()
+    // Fora de foco, a novidade notifica no grupo de «precisa de você», e o clique leva à tarefa.
+    await expect.poll(() => notices(demo).length).toBe(1)
+    const [news] = notices(demo)
+    expect(news).toMatchObject({ group: 'precisa', title: 'Novidade · merge do #91', to: { k: 'agenda' } })
+    expect(news.body).toContain('foi mergeado às 14:02')
+    expect(news.to.id).toMatch(/^pesquisa:/)
+    // De volta à janela, o que se juntou foi visto: o lembrete abre uma notificação nova.
+    await away(page, false)
+    await away(page, true)
 
     await page.waitForTimeout(500)
     const before = await tones()
@@ -74,6 +99,9 @@ test('a novidade vira tarefa pronta, e o lembrete chega na hora com o som de «p
     await expect(line).toContainText('lembrete: conferir a versão no ar', { timeout: 10_000 })
     await expect(line).toHaveCount(1)
     await expect.poll(tones).toBeGreaterThan(before)
+    await expect.poll(() => notices(demo).length).toBe(2)
+    expect(notices(demo)[1]).toMatchObject({ group: 'precisa', title: 'Lembrete · conferir a versão no ar', body: '', to: { k: 'agenda' } })
+    expect(notices(demo)[1].to.id).toMatch(/^agenda:e2e@/)
   } finally {
     await close()
     fs.rmSync(demo, { recursive: true, force: true })

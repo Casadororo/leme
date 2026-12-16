@@ -910,12 +910,12 @@ fn found_task(
                     step["secs"].as_f64().unwrap_or(0.0).round()
                 ),
             ],
+            agenda: Some(o.id.clone()),
             ..Task::default()
         },
         pergunta: Some(o.text.clone()),
         repos: o.repos.clone(),
         web: step["web"] == true || step["terceiros"] == true,
-        agenda: Some(o.id.clone()),
         ..Saved::default()
     };
     tasks::save(&tasks::path(cfg, &id), &s)
