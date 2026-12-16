@@ -52,7 +52,8 @@ env -u DISPLAY -u WAYLAND_DISPLAY npm --prefix <wt>/app run test:e2e
 - O PR se abre com `gh pr create`. O corpo diz o que muda para quem usa, por quê e como testar; uma
   tela que mudou vai em PNG (`.claude/rules/prints.md`). Se o código mudar depois, título e corpo
   são atualizados.
-- **Ninguém faz merge além do dono do repositório.** O PR fica pronto, com o CI verde, e espera.
+- **Só faz merge o dono do repositório, ou o agente pai que ele autorizou**
+  (`.claude/rules/agente-pai.md`). O PR fica pronto, com o CI verde, e espera.
 - Commits em conventional commits, em inglês. Texto para pessoas (PR, docs, mensagens do leme) em
   português.
 - Teste só quando prova comportamento, e o caso tem de aparecer executado no log. Mudança no ranking
@@ -84,3 +85,5 @@ outros passos, cai no portão de aprovação e trava a sessão.
 | `.claude/rules/seguranca.md` | o CLI oficial sem modificar, os níveis de ação no código, o Slack |
 | `.claude/rules/prints.md` | tela se mostra em PNG real |
 | `.claude/rules/app.md` | o app desktop: Electron + React/TS, núcleo Rust como processo filho, tudo headless, testes e release |
+| `.claude/rules/agente-pai.md` | a sessão que observa: abre um filho por trabalho, revisa, faz o merge, entrega |
+| `.claude/rules/agentes-filhos.md` | os filhos: um briefing, um worktree, um PR parado no CI verde, sem perguntar |
