@@ -112,6 +112,15 @@ fn card(args: &Value) -> Res<Value> {
         out["coluna"] = col.into();
     }
     out["destino"] = target(&out).into();
+    // O outro quadro que serviria: o cartão o oferece num clique. Só para mostrar: o escritor
+    // recebe o quadro aprovado (`approved`).
+    if let Some(alt) = args["alternativa"]
+        .as_str()
+        .map(str::trim)
+        .filter(|a| !a.is_empty() && !a.contains(char::is_whitespace) && *a != board)
+    {
+        out["alternativa"] = alt.into();
+    }
     Ok(out)
 }
 
@@ -199,7 +208,9 @@ pub fn swap(c: &Connection, cfg: &Config, id: i64, board: &str) -> Res<()> {
         return Err(format!("a proposta {id} não é um card esperando a decisão").into());
     }
     let from = p.args["quadro"].as_str().unwrap_or("?").to_string();
-    let args = card(&json!({"quadro": board, "texto": p.args["texto"]}))?;
+    // O quadro de antes vira a alternativa: o operador volta a ele com um clique.
+    let args =
+        card(&json!({"quadro": board, "texto": p.args["texto"], "alternativa": p.args["quadro"]}))?;
     let to = args["quadro"].as_str().unwrap_or_default().to_string();
     if to == from {
         return Ok(());
@@ -591,7 +602,8 @@ pub mod tests {
         assert_eq!(
             q.args,
             json!({"quadro": "acme-fretes", "texto": "Dedup em lote\n\nx",
-                "destino": "acme-fretes · coluna de entrada"})
+                "destino": "acme-fretes · coluna de entrada", "alternativa": "acme-loja"}),
+            "o quadro de antes fica como a alternativa, a um clique"
         );
         assert_eq!(q.args_hash, actions::hash(&q.args));
         let log = std::fs::read_to_string(cfg.data_dir.join("log/acoes.jsonl")).unwrap();

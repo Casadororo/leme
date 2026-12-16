@@ -83,6 +83,8 @@ pub enum Level {
     /// Rota, passos, avisos do núcleo.
     Dim,
     Warn,
+    /// A abertura do leme: na tela, uma linha que separa a conversa de antes da de agora.
+    Rule,
 }
 
 /// O que o motor manda para a tela, na ordem em que acontece. Também é o que `tela.jsonl` guarda e
@@ -129,8 +131,12 @@ pub enum Out {
     Done {
         #[serde(default)]
         ws: String,
+        /// Cada passo em palavras de trabalho (`said`), até `tasks::MAX_LIST`.
         tools: Vec<String>,
         line: String,
+        /// Os passos contados, sem o tempo e o custo: «lembrou 2 · conferiu 1 PR · leu 1 arquivo».
+        #[serde(default)]
+        work: String,
         secs: f64,
         cost: f64,
         deep: Vec<Deep>,
@@ -153,6 +159,15 @@ pub enum Out {
         lines: Vec<String>,
         /// T3: o nome que o operador digita para aprovar.
         confirm: Option<String>,
+        /// Card: o outro quadro que serviria, para trocar com um clique.
+        #[serde(default)]
+        alt: Option<String>,
+        /// Merge: o que o leme conferiu no PR («CI verde», «1 aprovação», «sem conflito»).
+        #[serde(default)]
+        checks: Vec<String>,
+        /// Os identificadores do destino (o canal e o fio), que o cartão só mostra se pedirem.
+        #[serde(default)]
+        detail: Option<String>,
     },
     /// Como a proposta terminou: `feita`, `falhou`, `recusada` ou `expirada`.
     Decided {
@@ -174,6 +189,14 @@ pub enum Out {
         /// A linha que «abrir» manda ao núcleo (o fim de uma tarefa); sem ela, não há «abrir».
         #[serde(default)]
         open: Option<String>,
+        /// A tarefa de que o evento fala (o começo, a pergunta, o fim): a conversa põe ali o bloco
+        /// vivo dela.
+        #[serde(default)]
+        task: Option<String>,
+    },
+    /// As mensagens que esperam o turno da frente delas, na ordem: a tela mostra a fila.
+    Queue {
+        items: Vec<Queued>,
     },
     /// Comandos, avisos e erros do núcleo.
     Note {
@@ -263,6 +286,14 @@ pub struct Opened {
     pub back: String,
 }
 
+/// Uma mensagem na fila da frente dela.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = PROTOCOL))]
+pub struct Queued {
+    pub ws: String,
+    pub text: String,
+}
+
 /// Uma frente ligada à atual (`links.toml`): o chip que leva a ela, e o porquê.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = PROTOCOL))]
@@ -287,6 +318,8 @@ pub enum In {
         #[cfg_attr(test, ts(optional))]
         text: Option<String>,
     },
+    /// A resposta do operador ao trabalho que precisa dele, dada no próprio bloco da conversa.
+    Answer { id: String, text: String },
     /// Para os turnos em andamento (o mesmo que ligar `STOP`).
     Stop,
     /// Termina o motor: os cérebros morrem e sai `Out::Quit`.
@@ -365,7 +398,7 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
     }
     let fronts = fronts::sync(&chat.c, cfg)?;
     chat.tx.show(Out::Note {
-        level: Level::Dim,
+        level: Level::Rule,
         text: format!(
             "leme · {} · /ajuda",
             fronts::index_line(&fronts, time::now_ms())
@@ -479,6 +512,10 @@ impl<'a> Chat<'a> {
             In::Line { text } => self.handle(text.trim_end()),
             In::Decide { id, choice, text } => {
                 self.decide(id, choice, text)?;
+                Ok(false)
+            }
+            In::Answer { id, text } => {
+                self.answer(&id, &text);
                 Ok(false)
             }
             In::Stop | In::Quit => Ok(false), // o `core` trata antes
@@ -650,21 +687,9 @@ impl<'a> Chat<'a> {
             && tasks::load(&tasks::path(cfg, &o.id)).is_ok_and(|s| s.task.state == tasks::ASKS)
         {
             o.state = "rodando".into();
-            let (id, title) = (o.id.clone(), o.title.clone());
+            let id = o.id.clone();
             self.front(&id);
-            let (cfg, tx, text) = (cfg.clone(), self.tx.clone(), text.to_string());
-            std::thread::spawn(move || {
-                let (level, line) = match agents::answer(&cfg, &tasks::path(&cfg, &id), &text) {
-                    Ok(()) => (
-                        Level::Dim,
-                        format!(
-                            "levei a sua resposta a «{title}»: ele continua, e o painel mostra"
-                        ),
-                    ),
-                    Err(e) => (Level::Warn, e.to_string()),
-                };
-                tx.send(Out::Note { level, text: line });
-            });
+            self.answer(&id, text);
             return Ok(());
         }
         let (route, body) = match (forced, &self.opened) {
@@ -704,6 +729,7 @@ impl<'a> Chat<'a> {
         if self.running.contains_key(&ws) {
             let ahead = 1 + self.queue.iter().filter(|q| q.route.ws == ws).count();
             self.queue.push_back(w);
+            self.queued();
             self.front(&ws);
             self.note(
                 Level::Dim,
@@ -719,6 +745,43 @@ impl<'a> Chat<'a> {
             return Ok(());
         }
         self.start(w)
+    }
+
+    /// Leva a resposta do operador ao trabalho que espera por ele, numa thread (o CLI leva uns
+    /// segundos); a nota diz se chegou.
+    fn answer(&self, id: &str, text: &str) {
+        // O id vem da tela: nada de caminho, antes de ler qualquer arquivo.
+        let path = tasks::path(self.cfg, id);
+        let found = (!id.contains(['/', '.', '\\'])).then(|| tasks::load(&path).ok());
+        let Some(Some(s)) = found else {
+            return self.note(Level::Warn, format!("não há a tarefa «{id}»"));
+        };
+        let title = s.task.title;
+        let (cfg, tx, text) = (self.cfg.clone(), self.tx.clone(), text.to_string());
+        std::thread::spawn(move || {
+            let (level, line) = match agents::answer(&cfg, &path, &text) {
+                Ok(()) => (
+                    Level::Dim,
+                    format!("levei a sua resposta a «{title}»: ele continua"),
+                ),
+                Err(e) => (Level::Warn, e.to_string()),
+            };
+            tx.send(Out::Note { level, text: line });
+        });
+    }
+
+    /// A fila mudou: a tela mostra a de agora.
+    fn queued(&self) {
+        self.out(Out::Queue {
+            items: self
+                .queue
+                .iter()
+                .map(|w| Queued {
+                    ws: w.route.ws.clone(),
+                    text: w.body.clone(),
+                })
+                .collect(),
+        });
     }
 
     fn route_line(&self, r: &Route) {
@@ -798,17 +861,30 @@ impl<'a> Chat<'a> {
         }
         let (tx, ended) = (self.tx.clone(), self.ended.0.clone());
         std::thread::spawn(move || {
-            let mut seen: Vec<String> = Vec::new();
+            let (mut seen, mut told) = (Vec::<String>::new(), Vec::<String>::new());
             let mut shown = String::new();
+            let mut lines: Vec<String> = Vec::new();
             let out = b.turn(&prompt, &stop, |e| {
                 let line = match e {
-                    Event::Tool(name) => {
-                        seen.push(name.to_string());
+                    Event::Tool(name, input) => {
+                        seen.push(key(name, input));
+                        told.push(said(name, input));
+                        lines = recent(&told);
                         fold(&seen, &[], None)
                     }
-                    // Parado esperando: o trabalhador que está rodando, com o tempo e as ferramentas.
+                    // Parado esperando: o trabalhador que está rodando, com o tempo e as ferramentas,
+                    // no lugar da linha do passo que o pediu.
                     Event::Tick => match actions::progress_at(&file) {
-                        Some(p) => working(&seen, &p, time::now_ms()),
+                        Some(p) => {
+                            let now = working(&seen, &p, time::now_ms());
+                            lines = recent(&told);
+                            if let (Some(last), Some((_, tail))) =
+                                (lines.last_mut(), now.split_once(" · "))
+                            {
+                                *last = format!("{last} · {tail}");
+                            }
+                            now
+                        }
                         None => return,
                     },
                     Event::Text(t) => {
@@ -830,7 +906,7 @@ impl<'a> Chat<'a> {
                     shown.clone_from(&line);
                     tx.send(Out::Steps {
                         ws: ws.clone(),
-                        tools: seen.iter().map(|t| short(t)).collect(),
+                        tools: lines.clone(),
                         line,
                     });
                 }
@@ -864,6 +940,9 @@ impl<'a> Chat<'a> {
             .iter()
             .position(|w| w.route.ws == ws)
             .and_then(|i| self.queue.remove(i));
+        if next.is_some() {
+            self.queued();
+        }
         if let Some(w) = next
             && let Err(e) = self.start(w)
         {
@@ -905,8 +984,9 @@ impl<'a> Chat<'a> {
         let cost = out.cost + steps.iter().filter_map(|s| s["cost"].as_f64()).sum::<f64>();
         self.out(Out::Done {
             ws: ws.clone(),
-            tools: out.tools.iter().map(|t| short(t)).collect(),
+            tools: out.said.iter().take(tasks::MAX_LIST).cloned().collect(),
             line: fold(&out.tools, &steps, Some((out.secs, cost))),
+            work: fold(&out.tools, &steps, None),
             secs: out.secs,
             cost,
             deep: steps.iter().map(Deep::of).collect(),
@@ -1017,6 +1097,9 @@ impl<'a> Chat<'a> {
         let n = self.queue.len();
         self.queue.clear();
         if n > 0 {
+            self.queued();
+        }
+        if n > 0 {
             let what = match n {
                 1 => "1 mensagem da fila não foi".to_string(),
                 n => format!("{n} mensagens da fila não foram"),
@@ -1033,7 +1116,7 @@ impl<'a> Chat<'a> {
     /// resultado no L3; o trabalho que parou esperando o operador grava uma vez por pergunta o evento
     /// `pergunta`; o painel recebe só o que mudou, com as terminadas há menos de 24 h, os botões
     /// «abrir» (ou «responder») e «parar», e o andamento da pesquisa.
-    fn tasks(&mut self) -> Res<()> {
+    pub(crate) fn tasks(&mut self) -> Res<()> {
         let (cfg, now) = (self.cfg, time::now_ms());
         let mut shown = Vec::new();
         for mut s in tasks::all(cfg) {
@@ -1066,12 +1149,18 @@ impl<'a> Chat<'a> {
             if !ended && matches!(t.kind.as_str(), "pesquisa" | "trabalho") {
                 t.stop = Some(format!("/parar {}", t.id));
             }
-            if t.state == "rodando" && t.kind == "pesquisa" {
-                // A narração da pesquisa («vou ler o histórico da branch») é a linha que muda.
-                t.progress = actions::progress_at(&path).map(|p| match p["nota"].as_str() {
+            if t.state == "rodando"
+                && t.kind == "pesquisa"
+                && let Some(p) = actions::progress_at(&path)
+            {
+                // A narração da pesquisa («vou ler o histórico da branch») é a linha que muda; o
+                // plano e as fontes, o bloco vivo.
+                t.progress = Some(match p["nota"].as_str() {
                     Some(note) => note.to_string(),
                     None => working(&[], &p, now),
                 });
+                t.plan = serde_json::from_value(p["plano"].clone()).unwrap_or_default();
+                t.sources = serde_json::from_value(p["fontes"].clone()).unwrap_or_default();
             }
             shown.push(t);
         }
@@ -1230,6 +1319,9 @@ impl Chat<'_> {
             needs_enter: actions::needs_enter(t, p.contaminated, p.asked),
             lines: actions::card_lines(&p),
             confirm: actions::confirm(&p).map(String::from),
+            alt: p.args["alternativa"].as_str().map(String::from),
+            checks: serde_json::from_value(p.args["checks"].clone()).unwrap_or_default(),
+            detail: actions::detail(&p),
         });
         Ok(())
     }
@@ -1348,59 +1440,76 @@ impl Chat<'_> {
 
     /// Os eventos gravados depois de `seen`, um `Out::Event` cada.
     fn new_events(&self, seen: &mut i64) -> Res<()> {
-        let tz = self.cfg.tz_hours;
-        let today = time::day_start(time::now_ms(), tz);
-        type Row = (i64, i64, Option<String>, String, String, String);
-        let rows: Vec<Row> = self
-            .c
-            .prepare_cached(
-                "SELECT id, at, ws, kind, coalesce(ref, ''), coalesce(payload, '') FROM event
-                 WHERE id > ?1 ORDER BY id",
-            )?
-            .query_map([*seen], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
-            })?
-            .collect::<Result<_, _>>()?;
-        for (id, at, ws, kind, reference, payload) in rows {
-            *seen = id;
-            let when = time::minute(at, tz);
-            let when = if at >= today { &when[11..] } else { &when };
-            // O evento que traz a própria linha (`linha` no payload) a mostra no lugar do tipo e da
-            // referência.
-            let p = serde_json::from_str::<Value>(&payload).unwrap_or_default();
-            let what = p["linha"]
-                .as_str()
-                .map(String::from)
-                .unwrap_or_else(|| format!("{kind} {reference}"));
-            let line = match &ws {
-                Some(w) => format!("{when} · {w} · {what}"),
-                None => format!("{when} · {what}"),
-            };
-            // O fim leva ao resultado; a pergunta, à conversa onde se responde.
-            let open = match kind.as_str() {
-                "tarefa" => Some(format!("/abrir {reference}")),
-                "pergunta" => p["tarefa"].as_str().map(|t| format!("/abrir {t}")),
-                _ => None,
-            };
-            self.out(Out::Event {
-                id,
-                at,
-                ws,
-                kind,
-                reference,
-                line,
-                open,
-            });
+        for o in events_after(self.cfg, &self.c, *seen)? {
+            if let Out::Event { id, .. } = &o {
+                *seen = *id;
+            }
+            self.out(o);
         }
         Ok(())
     }
+}
+
+/// Os eventos depois de `seen`, como a conversa os mostra: a hora, a frente e a linha, o «abrir» e a
+/// tarefa de que falam. O demo os usa para montar uma conversa de antes.
+pub fn events_after(cfg: &Config, c: &Connection, seen: i64) -> Res<Vec<Out>> {
+    let tz = cfg.tz_hours;
+    let today = time::day_start(time::now_ms(), tz);
+    type Row = (i64, i64, Option<String>, String, String, String);
+    let rows: Vec<Row> = c
+        .prepare_cached(
+            "SELECT id, at, ws, kind, coalesce(ref, ''), coalesce(payload, '') FROM event
+             WHERE id > ?1 ORDER BY id",
+        )?
+        .query_map([seen], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut out = Vec::with_capacity(rows.len());
+    for (id, at, ws, kind, reference, payload) in rows {
+        let when = time::minute(at, tz);
+        let when = if at >= today { &when[11..] } else { &when };
+        // O evento que traz a própria linha (`linha` no payload) a mostra no lugar do tipo e da
+        // referência.
+        let p = serde_json::from_str::<Value>(&payload).unwrap_or_default();
+        let what = p["linha"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| format!("{kind} {reference}"));
+        let line = match &ws {
+            Some(w) => format!("{when} · {w} · {what}"),
+            None => format!("{when} · {what}"),
+        };
+        // O fim leva ao resultado; a pergunta, à conversa onde se responde.
+        let open = match kind.as_str() {
+            "tarefa" => Some(format!("/abrir {reference}")),
+            "pergunta" => p["tarefa"].as_str().map(|t| format!("/abrir {t}")),
+            _ => None,
+        };
+        let task = match kind.as_str() {
+            "tarefa" | "trabalho" | "pesquisa" => Some(reference.clone()),
+            "pergunta" => p["tarefa"].as_str().map(String::from),
+            _ => None,
+        };
+        out.push(Out::Event {
+            id,
+            at,
+            ws,
+            kind,
+            reference,
+            line,
+            open,
+            task,
+        });
+    }
+    Ok(out)
 }
 
 /// O caminho até a tela, que grava em `tela.jsonl` o que ela mostra: só acréscimo, 0600, uma linha
@@ -1448,6 +1557,7 @@ impl Screen {
             Out::Steps { .. }
                 | Out::Partial { .. }
                 | Out::Busy { .. }
+                | Out::Queue { .. }
                 | Out::Front { .. }
                 | Out::Task { .. }
                 | Out::TaskGone { .. }
@@ -1609,43 +1719,98 @@ fn comma(x: f64, decimals: usize) -> String {
     format!("{x:.decimals$}").replace('.', ",")
 }
 
-/// O passo como a tela o mostra: o que ele fez, em palavras, nunca o nome da ferramenta; o singular
-/// e o plural.
-fn words(tool: &str) -> (&'static str, &'static str) {
-    match tool.rsplit("__").next().unwrap_or(tool) {
-        "recall" | "entity" => ("consulta à memória", "consultas à memória"),
-        "Read" => ("leitura", "leituras"),
-        "Grep" => ("busca no código", "buscas no código"),
-        "Glob" => ("lista de arquivos", "listas de arquivos"),
-        "WebSearch" => ("busca na web", "buscas na web"),
-        "WebFetch" => ("página da web", "páginas da web"),
-        "ler_slack" => ("leitura do Slack", "leituras do Slack"),
-        "ler_cards" => ("leitura de card", "leituras de card"),
-        "propor_envio" => ("mensagem proposta", "mensagens propostas"),
-        "propor_card" => ("card proposto", "cards propostos"),
-        "propor_merge" => ("merge proposto", "merges propostos"),
-        "comecar_trabalho" => ("trabalho começado", "trabalhos começados"),
-        "aprofundar" => ("pesquisa", "pesquisas"),
-        "tarefa" => ("resultado lido", "resultados lidos"),
-        "parar_tarefa" => ("tarefa parada", "tarefas paradas"),
-        _ => ("passo", "passos"),
+/// A espécie de um passo, para contar: o nome da ferramenta, e a de comandos pelo que ela lê (um PR,
+/// uma issue, o histórico).
+pub fn key(name: &str, input: &Value) -> String {
+    if name != "Bash" {
+        return name.into();
+    }
+    match tasks::source_of(name, input, &[]).map(|s| s.kind) {
+        Some(k) if k == "pr" || k == "issue" => format!("Bash:{k}"),
+        _ => "Bash:git".into(),
     }
 }
 
-/// Um passo, em palavras.
-fn short(tool: &str) -> String {
-    words(tool).0.into()
+/// Um passo em palavras de trabalho, nunca o nome da ferramenta: «consultou a memória», «leu
+/// src/importacao.rs», «conferiu acme/loja#12».
+pub fn said(name: &str, input: &Value) -> String {
+    let quoted = |k: &str| {
+        input[k]
+            .as_str()
+            .map(|q| format!(" «{}»", context::cut(q.trim(), 40)))
+            .unwrap_or_default()
+    };
+    let read = tasks::source_of(name, input, &[]);
+    match name.rsplit("__").next().unwrap_or(name) {
+        "recall" => format!("consultou a memória{}", quoted("texto")),
+        "entity" => format!("procurou na memória{}", quoted("nome")),
+        "Grep" => format!("buscou{} no código", quoted("pattern")),
+        "Glob" => format!("listou{}", quoted("pattern")),
+        "WebSearch" => format!("buscou na web{}", quoted("query")),
+        "Read" | "WebFetch" | "Bash" => match read {
+            Some(s) if s.kind == "pr" || s.kind == "issue" => format!("conferiu {}", s.label),
+            Some(s) if s.label == "histórico" => "leu o histórico".into(),
+            Some(s) => format!("leu {}", s.label),
+            None => "leu o histórico".into(),
+        },
+        "ler_slack" => "leu o Slack".into(),
+        "ler_cards" => "leu os cards".into(),
+        "propor_envio" => "propôs uma mensagem".into(),
+        "propor_card" => "propôs um card".into(),
+        "propor_merge" => "propôs um merge".into(),
+        "comecar_trabalho" => "subiu um trabalho".into(),
+        "aprofundar" => "iniciou uma pesquisa".into(),
+        "tarefa" => "leu o resultado de uma tarefa".into(),
+        "parar_tarefa" => "parou uma tarefa".into(),
+        _ => "deu um passo".into(),
+    }
 }
 
-/// Os passos de um turno numa linha, em palavras: `1 consulta à memória · 2 leituras · 8,4 s ·
+/// Os últimos passos do turno, para o pensamento ao vivo: a tela mostra poucos, e a lista que vai a
+/// cada passo não cresce com o turno.
+fn recent(said: &[String]) -> Vec<String> {
+    said[said.len().saturating_sub(8)..].to_vec()
+}
+
+/// O passo como a linha do fim o conta: o verbo, e o singular e o plural do que ele fez.
+fn words(tool: &str) -> (&'static str, &'static str, &'static str) {
+    match tool.rsplit("__").next().unwrap_or(tool) {
+        "recall" | "entity" => ("lembrou", "", ""),
+        "Read" => ("leu", "arquivo", "arquivos"),
+        "Grep" => ("buscou", "vez no código", "vezes no código"),
+        "Glob" => ("listou", "pasta", "pastas"),
+        "Bash:pr" => ("conferiu", "PR", "PRs"),
+        "Bash:issue" => ("leu", "issue", "issues"),
+        "Bash" | "Bash:git" => ("leu", "trecho do histórico", "trechos do histórico"),
+        "WebSearch" => ("buscou", "vez na web", "vezes na web"),
+        "WebFetch" => ("leu", "página da web", "páginas da web"),
+        "ler_slack" => ("leu", "fio no Slack", "fios no Slack"),
+        "ler_cards" => ("leu", "card", "cards"),
+        "propor_envio" => ("propôs", "mensagem", "mensagens"),
+        "propor_card" => ("propôs", "card", "cards"),
+        "propor_merge" => ("propôs", "merge", "merges"),
+        "comecar_trabalho" => ("subiu", "trabalho", "trabalhos"),
+        "aprofundar" => ("iniciou", "pesquisa", "pesquisas"),
+        "tarefa" => ("leu", "resultado", "resultados"),
+        "parar_tarefa" => ("parou", "tarefa", "tarefas"),
+        _ => ("deu", "passo", "passos"),
+    }
+}
+
+/// O passo que está rodando, como a linha ao vivo o diz: «leu 1 fio no Slack».
+fn short(tool: &str) -> String {
+    fold(&[tool.to_string()], &[], None)
+}
+
+/// Os passos de um turno numa linha, em palavras de trabalho: `lembrou 2 · leu 1 arquivo · 8,4 s ·
 /// US$ 0,031`. O passo de um trabalhador (`steps`) toma o lugar da chamada que o pediu, com o tempo e
 /// o custo dele, e o custo do fim é o do turno inteiro:
-/// `1 consulta à memória · pesquisei (48 s · US$ 0,41) · 55,1 s · US$ 0,444`.
+/// `lembrou 1 · pesquisei (48 s · US$ 0,41) · 55,1 s · US$ 0,444`.
 pub fn fold(tools: &[String], steps: &[Value], done: Option<(f64, f64)>) -> String {
-    let mut counts: Vec<((&str, &str), usize)> = Vec::new();
+    let mut counts: Vec<((&str, &str, &str), usize)> = Vec::new();
     for t in tools {
         let w = words(t);
-        if w.0 == "pesquisa" && !steps.is_empty() {
+        if w.1 == "pesquisa" && !steps.is_empty() {
             continue;
         }
         match counts.iter_mut().find(|(n, _)| *n == w) {
@@ -1655,7 +1820,11 @@ pub fn fold(tools: &[String], steps: &[Value], done: Option<(f64, f64)>) -> Stri
     }
     let mut parts: Vec<String> = counts
         .into_iter()
-        .map(|((one, many), k)| format!("{k} {}", if k == 1 { one } else { many }))
+        .map(|((verb, one, many), k)| {
+            format!("{verb} {k} {}", if k == 1 { one } else { many })
+                .trim()
+                .to_string()
+        })
         .collect();
     parts.extend(steps.iter().map(research::label));
     if let Some((secs, cost)) = done {
@@ -1846,12 +2015,31 @@ pub mod tests {
         .map(String::from);
         assert_eq!(
             fold(&tools, &[], Some((8.44, 0.0312))),
-            "3 consultas à memória · 8,4 s · US$ 0,031"
+            "lembrou 3 · 8,4 s · US$ 0,031"
         );
         let read = ["Read", "Grep", "Read", "mcp__leme__ler_slack", "Mistério"].map(String::from);
         assert_eq!(
             fold(&read, &[], None),
-            "2 leituras · 1 busca no código · 1 leitura do Slack · 1 passo"
+            "leu 2 arquivos · buscou 1 vez no código · leu 1 fio no Slack · deu 1 passo"
+        );
+        // O comando conta pelo que leu: o PR é um PR, o resto é histórico.
+        let pr = json!({"command": "gh pr view 12 -R acme/loja --json state"});
+        let log = json!({"command": "git -C /src/loja log --oneline -5"});
+        let file = json!({"file_path": "/src/loja/src/importacao.rs"});
+        let cmds = [key("Bash", &pr), key("Bash", &log), key("Bash", &pr)];
+        assert_eq!(
+            fold(&cmds, &[], None),
+            "conferiu 2 PRs · leu 1 trecho do histórico"
+        );
+        assert_eq!(said("Bash", &pr), "conferiu acme/loja#12");
+        assert_eq!(said("Read", &file), "leu src/importacao.rs");
+        assert_eq!(
+            said("mcp__leme__recall", &json!({"texto": "importação em lote"})),
+            "consultou a memória «importação em lote»"
+        );
+        assert_eq!(
+            said("Bash", &json!({"command": "ls; rm x"})),
+            "leu o histórico"
         );
         let deep = [
             "mcp__leme__recall".to_string(),
@@ -1861,7 +2049,7 @@ pub mod tests {
             json!({"t": "fundo", "model": "opus", "secs": 47.6, "cost": 0.4123, "capped": true});
         assert_eq!(
             fold(&deep, std::slice::from_ref(&step), Some((55.1, 0.444))),
-            "1 consulta à memória · pesquisei (48 s · US$ 0,41 · parou no teto) · 55,1 s · US$ 0,444"
+            "lembrou 1 · pesquisei (48 s · US$ 0,41 · parou no teto) · 55,1 s · US$ 0,444"
         );
         let d = Deep::of(&step);
         assert!(d.model == "opus" && d.capped && !d.stopped && (d.cost - 0.4123).abs() < 1e-9);
@@ -1917,12 +2105,12 @@ pub mod tests {
             outs[3],
             Out::Steps {
                 ws: "pedidos".into(),
-                tools: vec!["consulta à memória".into()],
-                line: "1 consulta à memória".into()
+                tools: vec!["consultou a memória".into()],
+                line: "lembrou 1".into()
             }
         );
         assert!(
-            matches!(&outs[5], Out::Done { line, contaminated: false, error: None, .. } if line.starts_with("1 consulta à memória · ")),
+            matches!(&outs[5], Out::Done { line, contaminated: false, error: None, .. } if line.starts_with("lembrou 1 · ")),
             "{:?}",
             outs[5]
         );
@@ -2393,6 +2581,7 @@ pub mod tests {
         .unwrap();
         actions::close_turn(&cfg);
         r.out(Out::Done {
+            work: String::new(),
             ws: "pedidos".into(),
             tools: vec!["ler_slack".into()],
             line: "ler_slack 1".into(),
@@ -2548,6 +2737,24 @@ pub mod tests {
         let queued =
             at(&|o| matches!(o, Out::Note { text, .. } if text.starts_with("na fila de pedidos")));
         assert!(queued < fretes[0] && queued < pedidos[0], "{outs:#?}");
+        // A tela recebe a fila inteira quando ela muda: entra uma, e ela sai quando começa.
+        let queues: Vec<(usize, Vec<Queued>)> = outs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, o)| match o {
+                Out::Queue { items } => Some((i, items.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(queues.len(), 2, "{queues:?}");
+        assert_eq!(
+            queues[0].1,
+            [Queued {
+                ws: "pedidos".into(),
+                text: "e depois?".into()
+            }]
+        );
+        assert!(queues[1].1.is_empty() && pedidos[0] < queues[1].0);
         // A da fila começa (a rota dela sai) só depois do fim do primeiro turno de pedidos.
         let routes: Vec<usize> = outs
             .iter()
@@ -2605,6 +2812,10 @@ pub mod tests {
         ));
         assert!(outs.iter().any(|o| matches!(o, Out::Note { text, .. }
             if text == "1 mensagem da fila não foi: mande de novo se ainda quiser")));
+        assert!(
+            matches!(outs.iter().rev().find(|o| matches!(o, Out::Queue { .. })), Some(Out::Queue { items }) if items.is_empty()),
+            "parar esvazia a fila da tela"
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -2887,7 +3098,16 @@ pub mod tests {
         let events: Vec<_> = outs
             .iter()
             .filter_map(|o| match o {
-                Out::Event { line, open, .. } => Some((line.clone(), open.clone())),
+                Out::Event {
+                    line, open, task, ..
+                } => {
+                    assert_eq!(
+                        task.as_deref(),
+                        Some("trabalho:a"),
+                        "o bloco vivo é o da tarefa"
+                    );
+                    Some((line.clone(), open.clone()))
+                }
                 _ => None,
             })
             .collect();
@@ -2935,15 +3155,42 @@ pub mod tests {
             }
             assert!(Instant::now() < deadline, "a resposta não voltou");
         };
-        assert_eq!(
-            note,
-            "levei a sua resposta a «listar a raiz»: ele continua, e o painel mostra"
-        );
+        assert_eq!(note, "levei a sua resposta a «listar a raiz»: ele continua");
         assert_eq!(r.last_prompt, "", "nenhum cérebro no meio");
         let back = tasks::load(&path).unwrap();
         assert_eq!((back.task.state.as_str(), back.respostas), ("rodando", 1));
         let resumed = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
         assert_eq!(resumed.trim(), "--bg --resume s-a Só as visíveis.");
+
+        // A resposta dada no próprio bloco da conversa, sem abrir a tarefa: o mesmo caminho.
+        let mut again = tasks::load(&path).unwrap();
+        again.task.state = tasks::ASKS.into();
+        tasks::save(&path, &again).unwrap();
+        r.input(In::Answer {
+            id: "trabalho:a".into(),
+            text: "Pode incluir as ocultas.".into(),
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let note = loop {
+            if let Ok(Out::Note { text, .. }) = rx.recv_timeout(Duration::from_millis(50)) {
+                break text;
+            }
+            assert!(Instant::now() < deadline, "a resposta do bloco não voltou");
+        };
+        assert_eq!(note, "levei a sua resposta a «listar a raiz»: ele continua");
+        assert_eq!(tasks::load(&path).unwrap().respostas, 2);
+        r.input(In::Answer {
+            id: "../fora".into(),
+            text: "x".into(),
+        })
+        .unwrap();
+        assert!(
+            unbusy(&rx).iter().any(
+                |o| matches!(o, Out::Note { level: Level::Warn, text } if text == "não há a tarefa «../fora»")
+            ),
+            "um id que não é de tarefa não sai da pasta"
+        );
 
         // O botão «parar».
         let said = list(&mut r, &rx, "/parar trabalho:a");
@@ -3102,7 +3349,7 @@ pub mod tests {
         ];
         assert_eq!(
             working(&seen, &p, 46_500),
-            "1 consulta à memória · leitura do Slack · 45 s · 2 leituras · 1 busca no código"
+            "lembrou 1 · leu 1 fio no Slack · 45 s · leu 2 arquivos · buscou 1 vez no código"
         );
         assert_eq!(
             working(&[], &json!({"model": "haiku", "since": 0}), 0),
@@ -3123,10 +3370,12 @@ pub mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(lines[0], "1 pesquisa");
+        assert_eq!(lines[0], "iniciou 1 pesquisa");
         assert!(
-            lines[1..].iter().any(|l| l.starts_with("pesquisa · ")
-                && l.ends_with(" s · 2 leituras · 1 busca no código")),
+            lines[1..]
+                .iter()
+                .any(|l| l.starts_with("iniciou 1 pesquisa · ")
+                    && l.ends_with(" s · leu 2 arquivos · buscou 1 vez no código")),
             "{lines:?}"
         );
         assert!(
@@ -3175,6 +3424,7 @@ pub mod tests {
         let (tx, _rx) = channel();
         let s = Screen::open(&path, tx.clone());
         let event = Out::Event {
+            task: None,
             id: 9,
             at: 0,
             ws: None,

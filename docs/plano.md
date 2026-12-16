@@ -144,7 +144,7 @@ deveria cair no meio da conversa.
   frente, a mensagem vai direto; para a mesma frente, entra na fila dela.
 - **Tudo o que passa de uns 10 s vira uma tarefa no painel da direita**: o aprofundar, o trabalho
   na pasta certa, e o card, a mensagem e o merge aprovados. Um tipo de item só, com os estados do
-  painel e o progresso ao vivo («lendo · 45 s · 12 leituras»). Entregue para o aprofundar e o
+  painel e o progresso ao vivo («lendo · 45 s · leu 12 arquivos»). Entregue para o aprofundar e o
   trabalho (#35) e para as ações aprovadas (#42).
   - O cérebro dispara a tarefa, responde na hora que começou, e o turno fecha (entregue para o
     aprofundar e o trabalho).

@@ -116,7 +116,7 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
         ]
     );
     assert_eq!(turn[1]["ws"], "pedidos");
-    assert_eq!(turn[5]["line"], "3 consultas à memória");
+    assert_eq!(turn[5]["line"], "lembrou 3");
     assert_eq!(turn[7]["contaminated"], false);
     assert_eq!(turn[7]["ws"], "pedidos");
 
@@ -125,7 +125,12 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
     let done = turn.iter().find(|v| v["t"] == "done").unwrap();
     assert_eq!(done["contaminated"], true, "leu o Slack");
     let card = turn.last().unwrap();
-    assert_eq!(card["to"], "C0LOJA42 · no fio 1765800000.000100");
+    // O destino pelo nome do canal e pelo começo do fio; os ids só no detalhe.
+    assert_eq!(
+        card["to"],
+        "#loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»"
+    );
+    assert_eq!(card["detail"], "canal C0LOJA42 · fio 1765800000.000100");
     assert_eq!(card["needs_enter"], true);
     let id = card["id"].as_i64().unwrap();
 
@@ -152,7 +157,7 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
     assert_eq!(decided["status"], "feita", "{decided}");
     assert_eq!(
         decided["line"],
-        "✓ enviado e conferido no fio 1765800000.000100 do canal C0LOJA42"
+        "✓ enviado e conferido em #loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»"
     );
     let tasks: Vec<&Value> = seen
         .iter()
@@ -167,7 +172,7 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
     assert_eq!(last["state"], "pronto", "{last}");
     assert_eq!(
         last["summary"],
-        "enviado e conferido no fio 1765800000.000100 do canal C0LOJA42"
+        "enviado e conferido em #loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»"
     );
     assert_eq!(last["ws"], "pedidos");
 

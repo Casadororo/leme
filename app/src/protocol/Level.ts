@@ -3,4 +3,4 @@
 /**
  * O peso de uma nota, para a tela escolher o estilo.
  */
-export type Level = "text" | "dim" | "warn";
+export type Level = "text" | "dim" | "warn" | "rule";

@@ -26,13 +26,13 @@ test('o trabalho que precisa de você: a pergunta no painel, a resposta pela con
     const opened = page.getByTestId('tarefa-aberta')
     await expect(opened.locator(':scope > h2')).toHaveText('conferir a raiz')
     await expect(opened.locator('.where')).toHaveText('trabalho · precisa de você')
-    await expect(opened.getByTestId('resultado')).toHaveText('Confiro também as pastas ocultas (.git e .claude) ou só as visíveis?')
+    await expect(opened.getByTestId('resultado')).toHaveText(/^Confiro também as pastas ocultas \(\.git e \.claude\) ou só as visíveis\?/)
     await expect(page.getByTestId('responda')).toBeVisible()
     await expect(page.getByTestId('front')).toHaveText('conferir a raiz')
 
     // A resposta vai ao trabalho, sem cérebro no meio: ele volta a rodar e termina.
     await say(page, 'Só as visíveis.')
-    await expect(page.locator('.note').last()).toHaveText('levei a sua resposta a «conferir a raiz»: ele continua, e o painel mostra')
+    await expect(page.locator('.note').last()).toHaveText('levei a sua resposta a «conferir a raiz»: ele continua')
     await expect(page.locator('.done')).toHaveCount(0)
     await expect(job.locator('.state')).toHaveText('rodando')
     await expect(job.locator('.state')).toHaveText('pronto', { timeout: 30_000 })

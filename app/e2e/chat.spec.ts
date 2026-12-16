@@ -30,17 +30,17 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
 
     // Os passos dobram numa linha que abre com um clique.
     const steps = page.locator('.done summary').last()
-    await expect(steps).toHaveText(/^3 consultas à memória · \d+,\d s · US\$ 0,031$/)
+    await expect(steps).toHaveText(/^lembrou 3 · \d+,\d s · US\$ 0,031$/)
     await expect(page.locator('.done ol').last()).toBeHidden()
     await steps.click()
-    await expect(page.locator('.done ol').last().locator('li')).toHaveText(['consulta à memória', 'consulta à memória', 'consulta à memória'])
+    await expect(page.locator('.done ol').last().locator('li')).toHaveText(['procurou na memória', 'consultou a memória', 'consultou a memória'])
 
     await expect(page.locator('.event').last()).toHaveText(/ · pedidos · merge acme\/loja#31$/)
 
     // O cartão: editar troca o texto e pede a decisão de novo; Enviar manda pelo enviador.
     await say(page, 'responde no fio do time que voltou por outro motivo')
     const card = page.getByTestId('proposta-1')
-    await expect(card.locator('.to')).toHaveText('para C0LOJA42 · no fio 1765800000.000100')
+    await expect(card.locator('.to')).toHaveText('para #loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»')
     await expect(card.getByText('⚠ turno contaminado: entrou texto de terceiros neste turno')).toBeVisible()
     await expect(page.locator('.done .warn').last()).toHaveText('⚠ turno contaminado: entrou texto de terceiros')
     await card.getByRole('button', { name: /^Editar/ }).click()
@@ -48,7 +48,7 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
     await card.getByRole('button', { name: 'Salvar' }).click()
     await expect(card.locator('blockquote')).toHaveText('Voltou pela importação em lote; correção no acme/loja#31.')
     await card.getByRole('button', { name: /^Enviar/ }).click()
-    await expect(card.getByTestId('decisao')).toHaveText('✓ enviado e conferido no fio 1765800000.000100 do canal C0LOJA42')
+    await expect(card.getByTestId('decisao')).toHaveText('✓ enviado e conferido em #loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»')
     await expect(card.getByRole('button')).toHaveCount(0)
 
     // As teclas da TUI valem aqui: `x` recusa o cartão que espera; outra mensagem o faria expirar.
@@ -113,7 +113,7 @@ test('fechar e reabrir: a conversa volta com o cartão expirado; o /clear limpa 
     try {
       const { page } = app
       await expect(page.getByText(/^leme · frentes: /)).toBeVisible()
-      await expect(page.locator('.mine, .route, .text, .done, .card, .note:not(.dim)')).toHaveCount(0)
+      await expect(page.locator('.mine, .route, .text, .done, .card, .note:not(.dim):not(.rule)')).toHaveCount(0)
     } finally {
       await app.close()
     }

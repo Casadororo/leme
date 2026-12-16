@@ -23,14 +23,60 @@ use std::path::{Path, PathBuf};
 pub const SHOWN_MS: i64 = 24 * 60 * 60_000;
 /// Como a pesquisa diz que não concluiu (`research::prompt`).
 pub const INCONCLUSIVE: &str = "Não deu para concluir";
+/// A pesquisa que esbarrou numa parede de verdade (um repositório sem acesso): não é «falhou».
+pub const OPEN: &str = "sem conclusão";
 /// Os estados de quem acabou.
-pub const ENDED: [&str; 3] = ["pronto", "falhou", "parado"];
+pub const ENDED: [&str; 4] = ["pronto", OPEN, "falhou", "parado"];
 /// O trabalho parou esperando o operador: uma pergunta, uma decisão ou um pedido de permissão.
 pub const ASKS: &str = "precisa de você";
 
 /// Os estados do painel, na ordem em que aparecem: o que pede o operador primeiro. São os que mudam
 /// o que ele faz: responder, abrir o resultado, esperar, ver o erro, ou nada.
-pub const STATES: [&str; 5] = [ASKS, "pronto", "rodando", "falhou", "parado"];
+pub const STATES: [&str; 6] = [ASKS, "pronto", OPEN, "rodando", "falhou", "parado"];
+
+/// Os tetos das listas de uma tarefa: o plano, as fontes, os arquivos e os PRs. A tela mostra menos
+/// (e um «+N»); o arquivo da tarefa nunca cresce sem limite.
+pub const MAX_STEPS: usize = 8;
+pub const MAX_LIST: usize = 40;
+
+/// Um passo do plano de quem roda: o que ele disse que ia fazer, e em que pé está (`feito`, `agora`,
+/// `depois` ou `falhou`), com o desvio ou o motivo da parede.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+pub struct Step {
+    pub label: String,
+    pub state: String,
+    pub note: Option<String>,
+}
+
+/// Uma fonte que a pesquisa leu, como chip: o rótulo (`acme/loja#41`, `src/frete/prazo.rb`), o tipo
+/// (`pr`, `arquivo`, `historico`, `web`, `issue`) e o que ela é.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+pub struct Source {
+    pub label: String,
+    pub kind: String,
+    pub note: Option<String>,
+}
+
+/// Um arquivo que o trabalho mudou, com as linhas acrescentadas e tiradas.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+pub struct Changed {
+    pub file: String,
+    pub add: u32,
+    pub del: u32,
+}
+
+/// Um PR do trabalho: o nome (`acme/loja#52`), o título e o estado (`aberto`, `em revisão`,
+/// `CI vermelho`, `mergeado` ou `fechado`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+pub struct Pr {
+    pub name: String,
+    pub title: String,
+    pub state: String,
+}
 
 /// As ações aprovadas que rodam ao lado da conversa, cada uma como tarefa.
 pub const ACTIONS: [&str; 3] = ["card", "mensagem", "merge"];
@@ -70,6 +116,24 @@ pub struct Task {
     /// A linha que «parar» manda ao núcleo; sem ela, não há o botão.
     #[serde(default)]
     pub stop: Option<String>,
+    /// O plano de quem roda, como ele o disse, com o passo de agora e os desvios.
+    #[serde(default)]
+    pub plan: Vec<Step>,
+    /// O que a pesquisa leu, na ordem.
+    #[serde(default)]
+    pub sources: Vec<Source>,
+    /// O que o trabalho mudou na pasta dele, os maiores primeiro.
+    #[serde(default)]
+    pub files: Vec<Changed>,
+    /// Os PRs do trabalho.
+    #[serde(default)]
+    pub prs: Vec<Pr>,
+    /// As opções que o trabalho que precisa de você listou, para responder com um clique.
+    #[serde(default)]
+    pub options: Vec<String>,
+    /// Quanto custou, em dólares, quando se sabe.
+    #[serde(default)]
+    pub cost: Option<f64>,
 }
 
 /// Uma tarefa como fica no arquivo: o `Task` com os campos no topo, e o que é de quem a roda.
@@ -275,6 +339,224 @@ pub fn summary(text: &str) -> String {
     crate::context::cut(out.trim(), 280)
 }
 
+/// O que quem roda escreve entre um passo e outro muda o plano: «Plano:» seguido dos passos em
+/// linhas «- …» (só o primeiro vale: um plano não recomeça no meio), «Passo N: …» marca o passo de
+/// agora e os de antes como feitos, «Desvio: …» anota no passo de agora o caminho que mudou, e «Sem
+/// saída: …» marca a parede nele e passa ao seguinte. Devolve a última frase do que sobra, sem as
+/// marcas: a linha ao vivo.
+pub fn narrate(plan: &mut Vec<Step>, text: &str) -> String {
+    let mut said: Vec<String> = Vec::new();
+    let mut listing = false;
+    let now = |plan: &Vec<Step>| plan.iter().position(|s| s.state == "agora");
+    for raw in text.lines() {
+        let l = raw.replace("**", "");
+        let l = l.trim().trim_start_matches('#').trim();
+        let low = l.to_lowercase();
+        if listing {
+            if let Some(item) = l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")) {
+                if plan.len() < MAX_STEPS {
+                    let state = if plan.is_empty() { "agora" } else { "depois" };
+                    plan.push(Step {
+                        label: crate::context::cut(item.trim().trim_end_matches('.'), 80),
+                        state: state.into(),
+                        note: None,
+                    });
+                }
+                continue;
+            }
+            listing = false;
+        }
+        let rest = |n: usize| l[n..].trim_start_matches([':', ' ', '—', '-']).trim();
+        if low.starts_with("plano") && plan.is_empty() {
+            listing = true;
+        } else if low.starts_with("passo ")
+            && let Some((n, tail)) = l[6..].split_once(':')
+            && let Ok(n) = n.trim().parse::<usize>()
+        {
+            for (i, s) in plan.iter_mut().enumerate() {
+                if s.state != "falhou" {
+                    s.state = match (i + 1).cmp(&n) {
+                        std::cmp::Ordering::Less => "feito",
+                        std::cmp::Ordering::Equal => "agora",
+                        std::cmp::Ordering::Greater => "depois",
+                    }
+                    .into();
+                }
+            }
+            said.push(tail.trim().into());
+        } else if low.starts_with("desvio") {
+            let why = rest(6);
+            if let Some(i) = now(plan) {
+                plan[i].note = Some(crate::context::cut(why, 120));
+            }
+            said.push(why.into());
+        } else if low.starts_with("sem saída") {
+            let why = rest("sem saída".len());
+            if let Some(i) = now(plan) {
+                plan[i].state = "falhou".into();
+                plan[i].note = Some(crate::context::cut(why, 120));
+                if let Some(next) = plan.get_mut(i + 1) {
+                    next.state = "agora".into();
+                }
+            }
+            said.push(why.into());
+        } else if !l.is_empty() {
+            said.push(l.into());
+        }
+    }
+    crate::worker::last_sentence(&said.join(" "))
+}
+
+/// O plano de quem terminou. Pronto, o que não falhou ficou feito; sem conclusão, parado ou com
+/// falha, o passo onde parou fica falho e os de depois ficam como estavam: nada fica «agora».
+pub fn finish(plan: &mut [Step], ready: bool) {
+    for s in plan.iter_mut() {
+        match s.state.as_str() {
+            "falhou" => {}
+            "agora" if !ready => s.state = "falhou".into(),
+            _ if ready => s.state = "feito".into(),
+            _ => {}
+        }
+    }
+}
+
+/// A fonte que uma leitura trouxe, como chip: o arquivo, o PR, o trecho do histórico ou a página. A
+/// busca (Grep, Glob) não é fonte: ela acha onde ler. `dirs` são as pastas de quem leu, para o
+/// arquivo aparecer pelo caminho dentro do repositório.
+pub fn source_of(tool: &str, input: &serde_json::Value, dirs: &[PathBuf]) -> Option<Source> {
+    let src = |label: String, kind: &str, note: Option<String>| Source {
+        label: crate::context::cut(&label, 60),
+        kind: kind.into(),
+        note,
+    };
+    // Fora das pastas conhecidas, as duas últimas partes do caminho: nunca o caminho da máquina.
+    let inside = |p: &str| {
+        dirs.iter()
+            .find_map(|d| Path::new(p).strip_prefix(d).ok())
+            .map_or_else(
+                || {
+                    let parts: Vec<&str> = p.rsplit('/').take(2).collect();
+                    parts.into_iter().rev().collect::<Vec<_>>().join("/")
+                },
+                |r| r.display().to_string(),
+            )
+    };
+    match tool {
+        "Read" => Some(src(inside(input["file_path"].as_str()?), "arquivo", None)),
+        "WebFetch" => {
+            let url = input["url"].as_str()?;
+            let host = url.split("://").nth(1)?.split('/').next()?;
+            Some(src(host.into(), "web", Some(url.into())))
+        }
+        "WebSearch" => Some(src(
+            format!("busca: {}", input["query"].as_str()?),
+            "web",
+            None,
+        )),
+        "Bash" => {
+            let w = crate::history::words(input["command"].as_str()?).ok()?;
+            let arg = |flag: &str| {
+                w.iter()
+                    .position(|x| x == flag)
+                    .and_then(|i| w.get(i + 1))
+                    .cloned()
+            };
+            let plain: Vec<&str> = w.iter().skip(2).map(String::as_str).collect();
+            match (w.first()?.as_str(), w.get(1).map(String::as_str)) {
+                ("gh", Some("pr" | "issue")) => {
+                    let repo = arg("-R").or(arg("--repo"))?;
+                    let sub = w.get(2)?.as_str();
+                    let n = w.get(3).filter(|x| x.parse::<u64>().is_ok());
+                    let kind = if w[1] == "issue" { "issue" } else { "pr" };
+                    Some(match (sub, n) {
+                        (_, Some(n)) => src(
+                            format!("{repo}#{n}"),
+                            kind,
+                            match sub {
+                                "diff" => Some("o diff".into()),
+                                "checks" => Some("o CI".into()),
+                                _ => None,
+                            },
+                        ),
+                        _ => src(format!("PRs de {repo}"), "historico", None),
+                    })
+                }
+                ("gh", Some("run")) => Some(src(
+                    format!("CI de {}", arg("-R").or(arg("--repo"))?),
+                    "historico",
+                    None,
+                )),
+                ("gh", Some("api")) => {
+                    let path = plain.iter().find(|x| x.starts_with("repos/"))?;
+                    let parts: Vec<&str> = path.split('/').collect();
+                    let repo = format!("{}/{}", parts.get(1)?, parts.get(2)?);
+                    let what = parts.get(3).copied().unwrap_or_default();
+                    let tail = parts.get(4..).unwrap_or_default().join("/");
+                    let tail = tail.split('?').next().unwrap_or_default().to_string();
+                    Some(match what {
+                        "contents" => src(tail, "arquivo", Some(format!("no GitHub, {repo}"))),
+                        "compare" => src(tail, "historico", Some(format!("comparação em {repo}"))),
+                        "commits" => src(
+                            format!("commit {}", tail.chars().take(7).collect::<String>()),
+                            "historico",
+                            Some(repo),
+                        ),
+                        _ => src(repo, "historico", None),
+                    })
+                }
+                ("git", Some("-C")) => {
+                    let dir = w.get(2)?;
+                    let repo = Path::new(dir)
+                        .file_name()
+                        .map_or(String::new(), |n| n.to_string_lossy().into_owned());
+                    let sub = w.get(3)?.as_str();
+                    let refs: Vec<&str> = w
+                        .iter()
+                        .skip(4)
+                        .map(String::as_str)
+                        .filter(|x| !x.starts_with('-'))
+                        .collect();
+                    match sub {
+                        "log" => Some(src(
+                            refs.first().map_or("histórico".into(), |r| r.to_string()),
+                            "historico",
+                            Some(format!("histórico de {repo}")),
+                        )),
+                        "show" => {
+                            let r = refs.first()?;
+                            Some(match r.split_once(':') {
+                                Some((rev, file)) => {
+                                    src(file.into(), "arquivo", Some(format!("na versão {rev}")))
+                                }
+                                None => src(
+                                    format!("commit {}", &r[..r.len().min(7)]),
+                                    "historico",
+                                    Some(repo),
+                                ),
+                            })
+                        }
+                        "diff" | "merge-base" => Some(src(
+                            refs.join(" "),
+                            "historico",
+                            Some(format!("comparação em {repo}")),
+                        )),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Acrescenta a fonte, sem repetir o rótulo e até o teto.
+pub fn add_source(list: &mut Vec<Source>, s: Source) {
+    if list.len() < MAX_LIST && !list.iter().any(|x| x.label == s.label) {
+        list.push(s);
+    }
+}
+
 /// Grava o evento `tarefa` de uma tarefa que acabou, uma vez só (`once`). O evento leva a linha da
 /// conversa, o resumo e se usou a web; o log é a verdade.
 pub fn record_end(cfg: &Config, c: &Connection, s: &Saved) -> Res<bool> {
@@ -282,6 +564,7 @@ pub fn record_end(cfg: &Config, c: &Connection, s: &Saved) -> Res<bool> {
     let verb = match t.state.as_str() {
         "falhou" => "falhou",
         "parado" => "parou",
+        OPEN => "terminou sem conclusão",
         _ => "terminou",
     };
     // A ação que deu certo diz o que foi conferido («card criado e conferido: …»).
@@ -292,6 +575,14 @@ pub fn record_end(cfg: &Config, c: &Connection, s: &Saved) -> Res<bool> {
     let at = t.ended_at.unwrap_or_else(time::now_ms);
     let payload = json!({"linha": line, "estado": t.state, "resumo": t.summary, "web": s.web});
     once(cfg, c, "tarefa", &t.id, t.ws.clone(), at, payload)
+}
+
+/// Grava o evento do começo de uma tarefa (o tipo dela, `pesquisa`), uma vez: a conversa põe o
+/// bloco vivo dela nesse lugar.
+pub fn record_start(cfg: &Config, c: &Connection, s: &Saved, verb: &str) -> Res<bool> {
+    let t = &s.task;
+    let payload = json!({"linha": format!("{verb} «{}»", t.title)});
+    once(cfg, c, &t.kind, &t.id, t.ws.clone(), t.started_at, payload)
 }
 
 /// Grava o evento `pergunta` do trabalho que parou esperando o operador, uma vez por pergunta (a
@@ -582,6 +873,148 @@ pub mod tests {
 
     /// A tarefa fica inteira no arquivo (0600, segredo redigido); o andamento ao lado não é tarefa;
     /// o fim vira um evento só, ainda que lido duas vezes.
+    /// O plano nasce da linha «Plano:», o passo de agora anda com «Passo N:», o desvio fica no passo
+    /// de agora e o «Sem saída» o marca falho e passa ao seguinte; a linha ao vivo é o resto.
+    #[test]
+    fn the_plan_follows_the_narration() {
+        let mut plan = Vec::new();
+        let now = narrate(
+            &mut plan,
+            "**Plano:**\n- Ler a importação em lote\n- Conferir o PR acme/loja#58\n- Ver o log de \
+             ontem\n\nComeço pela importação.",
+        );
+        assert_eq!(now, "Começo pela importação");
+        let states = |p: &[Step]| p.iter().map(|s| s.state.clone()).collect::<Vec<_>>();
+        assert_eq!(states(&plan), ["agora", "depois", "depois"]);
+        assert_eq!(plan[0].label, "Ler a importação em lote");
+
+        // Um segundo «Plano:» não troca o que o operador já viu.
+        narrate(&mut plan, "Plano:\n- outra coisa");
+        assert_eq!(plan.len(), 3);
+
+        let now = narrate(&mut plan, "Passo 2: abrindo o acme/loja#58.");
+        assert_eq!(now, "abrindo o acme/loja#58");
+        assert_eq!(states(&plan), ["feito", "agora", "depois"]);
+        narrate(&mut plan, "Desvio: o diff não abriu · leio os commits");
+        assert_eq!(
+            plan[1].note.as_deref(),
+            Some("o diff não abriu · leio os commits")
+        );
+        narrate(&mut plan, "Sem saída: o PR foi apagado");
+        assert_eq!(states(&plan), ["feito", "falhou", "agora"]);
+
+        let mut open = plan.clone();
+        finish(&mut plan, true);
+        assert_eq!(
+            states(&plan),
+            ["feito", "falhou", "feito"],
+            "o falho fica falho"
+        );
+        open.push(Step {
+            label: "conferir".into(),
+            state: "depois".into(),
+            note: None,
+        });
+        finish(&mut open, false);
+        assert_eq!(
+            states(&open),
+            ["feito", "falhou", "falhou", "depois"],
+            "sem conclusão: onde parou falha, o resto não foi feito"
+        );
+        let mut long = Vec::new();
+        let items: String = (0..20).map(|i| format!("- passo {i}\n")).collect();
+        narrate(&mut long, &format!("Plano:\n{items}"));
+        assert_eq!(long.len(), MAX_STEPS, "o plano tem teto");
+    }
+
+    /// Cada leitura vira uma fonte com o nome que o operador reconhece; a busca não é fonte, e a
+    /// lista não repete nem cresce sem fim.
+    #[test]
+    fn sources_come_from_what_was_read() {
+        let dirs = [PathBuf::from("/src/loja")];
+        let of = |tool: &str, input: serde_json::Value| {
+            source_of(tool, &input, &dirs).map(|s| (s.label, s.kind))
+        };
+        let pair = |l: &str, k: &str| Some((l.to_string(), k.to_string()));
+        assert_eq!(
+            of(
+                "Read",
+                serde_json::json!({"file_path": "/src/loja/src/importacao.rs"})
+            ),
+            pair("src/importacao.rs", "arquivo")
+        );
+        assert_eq!(
+            of(
+                "Read",
+                serde_json::json!({"file_path": "/home/x/outra/docs/a.md"})
+            ),
+            pair("docs/a.md", "arquivo"),
+            "fora das pastas, nunca o caminho da máquina"
+        );
+        let bash = |c: &str| of("Bash", serde_json::json!({"command": c}));
+        assert_eq!(
+            bash("gh pr view 58 -R acme/loja --json state"),
+            pair("acme/loja#58", "pr")
+        );
+        assert_eq!(
+            bash("gh pr diff 58 -R acme/loja"),
+            pair("acme/loja#58", "pr")
+        );
+        assert_eq!(
+            bash("gh run list -R acme/loja"),
+            pair("CI de acme/loja", "historico")
+        );
+        assert_eq!(
+            bash("gh api repos/acme/loja/contents/src/frete.rs"),
+            pair("src/frete.rs", "arquivo")
+        );
+        assert_eq!(
+            bash("git -C /src/loja show HEAD~1:src/frete.rs"),
+            pair("src/frete.rs", "arquivo")
+        );
+        assert_eq!(
+            bash("git -C /src/loja log --oneline -5"),
+            pair("histórico", "historico")
+        );
+        assert_eq!(
+            bash("ls; rm -rf x"),
+            None,
+            "o que o portão recusaria não é fonte"
+        );
+        assert_eq!(of("Grep", serde_json::json!({"pattern": "frete"})), None);
+        assert_eq!(
+            of(
+                "WebFetch",
+                serde_json::json!({"url": "https://docs.exemplo.dev/frete"})
+            ),
+            pair("docs.exemplo.dev", "web")
+        );
+
+        let mut list = Vec::new();
+        for i in 0..(MAX_LIST + 5) {
+            add_source(
+                &mut list,
+                source_of(
+                    "Read",
+                    &serde_json::json!({"file_path": format!("/src/loja/f{i}.rs")}),
+                    &dirs,
+                )
+                .unwrap(),
+            );
+            add_source(
+                &mut list,
+                source_of(
+                    "Read",
+                    &serde_json::json!({"file_path": "/src/loja/f0.rs"}),
+                    &dirs,
+                )
+                .unwrap(),
+            );
+        }
+        assert_eq!(list.len(), MAX_LIST);
+        assert_eq!(list.iter().filter(|s| s.label == "f0.rs").count(), 1);
+    }
+
     #[test]
     fn saved_tasks_load_back_and_end_once() {
         use std::os::unix::fs::PermissionsExt;

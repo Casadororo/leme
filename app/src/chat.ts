@@ -4,6 +4,7 @@ import type { Level } from './protocol/Level'
 import type { Opened } from './protocol/Opened'
 import type { Linked } from './protocol/Linked'
 import type { Out } from './protocol/Out'
+import type { Queued } from './protocol/Queued'
 import type { Task } from './protocol/Task'
 
 type Of<T extends Out['t']> = Extract<Out, { t: T }>
@@ -41,9 +42,11 @@ export type Chat = {
   task: Opened | null
   /** A conversa de cada tarefa aberta, pelo id; a principal fica em `items`. */
   sides: Record<string, Item[]>
+  /** As mensagens que esperam o turno da frente delas, na ordem. */
+  queue: Queued[]
 }
 
-export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {} }
+export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {}, queue: [] }
 
 /** O registro sem a frente. */
 function without(r: Record<string, string>, ws: string): Record<string, string> {
@@ -103,6 +106,8 @@ export function step(c: Chat, o: Action): Chat {
     }
     case 'quit':
       return c
+    case 'queue':
+      return { ...c, queue: o.items }
     case 'clear':
       return { ...c, items: [], live: {}, partial: {} }
     case 'mine':

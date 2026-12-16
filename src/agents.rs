@@ -50,6 +50,8 @@ pub struct Agent {
     pub started_at: i64,
     /// A última mensagem na sessão, redigida.
     pub last: Option<String>,
+    /// O plano que o trabalho disse nas mensagens dele (`tasks::narrate`).
+    pub plan: Vec<tasks::Step>,
 }
 
 /// O estado do painel a partir do `state` e do `status` do CLI. Esperar o operador (`blocked`, ou um
@@ -88,46 +90,202 @@ fn parse(cfg: &Config, raw: &[Value], last: &mut Last, ours: &HashSet<String>) -
             let s = |k: &str| v[k].as_str();
             let (id, cwd) = (s("id")?, s("cwd")?);
             let session = s("sessionId").unwrap_or_default();
+            let (said, plan) = match ours.contains(id) {
+                true => last.get(&cfg.claude_dir, cwd, session),
+                false => (None, vec![]),
+            };
             Some(Agent {
                 id: id.into(),
                 session: session.into(),
                 cwd: cwd.into(),
                 state: state(s("state"), s("status")).into(),
                 started_at: v["startedAt"].as_i64().unwrap_or(0),
-                last: ours
-                    .contains(id)
-                    .then(|| last.get(&cfg.claude_dir, cwd, session))
-                    .flatten(),
+                last: said,
+                plan,
             })
         })
         .collect()
 }
 
-/// A última mensagem de cada sessão, relida só quando o transcript cresce.
+/// A última mensagem de cada sessão e o plano que ela disse até ali, relidos só quando o
+/// transcript cresce: o plano lê só o pedaço novo. E quando os arquivos e os PRs de cada trabalho
+/// foram lidos pela última vez.
 #[derive(Default)]
 pub struct Last {
     seen: HashMap<String, (PathBuf, u64, Option<String>)>,
+    plans: HashMap<String, (u64, Vec<tasks::Step>)>,
+    work: HashMap<String, (Instant, u32)>,
 }
 
 impl Last {
-    fn get(&mut self, claude_dir: &Path, cwd: &str, session: &str) -> Option<String> {
+    fn get(
+        &mut self,
+        claude_dir: &Path,
+        cwd: &str,
+        session: &str,
+    ) -> (Option<String>, Vec<tasks::Step>) {
         if session.is_empty() {
-            return None;
+            return (None, vec![]);
         }
-        let path = match self.seen.get(session) {
-            Some((p, ..)) => p.clone(),
-            None => transcript(claude_dir, cwd, session)?,
+        let Some(path) = self
+            .seen
+            .get(session)
+            .map(|(p, ..)| p.clone())
+            .or_else(|| transcript(claude_dir, cwd, session))
+        else {
+            return (None, vec![]);
         };
-        let len = std::fs::metadata(&path).ok()?.len();
+        let Ok(len) = std::fs::metadata(&path).map(|m| m.len()) else {
+            return (None, vec![]);
+        };
+        let plan = self.plan(session, &path, len);
         if let Some((_, l, text)) = self.seen.get(session)
             && *l == len
         {
-            return text.clone();
+            return (text.clone(), plan);
         }
         let text = last_reply(&path, len, LAST_CHARS);
         self.seen.insert(session.into(), (path, len, text.clone()));
-        text
+        (text, plan)
     }
+
+    /// O plano, com o que o transcript trouxe desde a leitura anterior (até a última linha inteira).
+    fn plan(&mut self, session: &str, path: &Path, len: u64) -> Vec<tasks::Step> {
+        let (from, plan) = self.plans.entry(session.into()).or_default();
+        if len > *from
+            && let Ok(mut f) = std::fs::File::open(path)
+            && f.seek(SeekFrom::Start(*from)).is_ok()
+        {
+            let mut buf = Vec::new();
+            if f.take(len - *from).read_to_end(&mut buf).is_ok()
+                && let Some(end) = buf.iter().rposition(|b| *b == b'\n')
+            {
+                for line in buf[..end].split(|b| *b == b'\n') {
+                    if let Some(p) = ingest::prose(line)
+                        && matches!(p.kind, ingest::Kind::Reply)
+                    {
+                        tasks::narrate(plan, &p.text);
+                    }
+                }
+                *from += end as u64 + 1;
+            }
+        }
+        plan.clone()
+    }
+
+    /// Os arquivos de um trabalho se releem a cada 20 s, e os PRs a cada minuto: devolve se é a vez
+    /// de cada um.
+    fn due(&mut self, id: &str) -> (bool, bool) {
+        let (at, n) = self
+            .work
+            .entry(id.into())
+            .or_insert((Instant::now() - Duration::from_secs(60), 0));
+        if at.elapsed() < Duration::from_secs(20) {
+            return (false, false);
+        }
+        *at = Instant::now();
+        *n += 1;
+        (true, *n % 3 == 1)
+    }
+}
+
+/// A linha ao vivo de um trabalho: a primeira frase da mensagem dele que não é o plano, sem as
+/// marcas de passo e de desvio.
+fn now_line(text: &str) -> Option<String> {
+    text.lines()
+        .map(|l| l.replace("**", "").trim().to_string())
+        .filter(|l| {
+            let low = l.to_lowercase();
+            !l.is_empty()
+                && !low.starts_with("plano")
+                && !l.starts_with("- ")
+                && !l.starts_with("* ")
+        })
+        .map(|l| {
+            let low = l.to_lowercase();
+            let marked = ["passo ", "desvio", "sem saída"]
+                .iter()
+                .any(|m| low.starts_with(m));
+            match l.split_once(':') {
+                Some((_, tail)) if marked => tail.trim().to_string(),
+                _ => l,
+            }
+        })
+        .find(|l| !l.is_empty())
+        .map(|l| context::cut(&l, 120))
+}
+
+/// O que o trabalho mudou na pasta dele: o `git diff --numstat` desde onde a branch saiu do remoto
+/// (ou, sem remoto, desde o último commit), com os arquivos novos ainda fora do git, os maiores
+/// primeiro e até o teto.
+pub fn changed(dir: &Path) -> Option<Vec<tasks::Changed>> {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    let base = ["origin/HEAD", "origin/main", "origin/master"]
+        .iter()
+        .find_map(|r| git(&["merge-base", "HEAD", r]))
+        .unwrap_or_else(|| "HEAD".into());
+    let diff = git(&["diff", "--numstat", &base])?;
+    let n = |x: &str| x.parse().unwrap_or(0);
+    let mut files: Vec<tasks::Changed> = diff
+        .lines()
+        .filter_map(|l| {
+            let mut p = l.splitn(3, '\t');
+            let (add, del, file) = (p.next()?, p.next()?, p.next()?);
+            Some(tasks::Changed {
+                file: file.into(),
+                add: n(add),
+                del: n(del),
+            })
+        })
+        .collect();
+    for file in git(&["ls-files", "--others", "--exclude-standard"])
+        .unwrap_or_default()
+        .lines()
+        .take(tasks::MAX_LIST)
+    {
+        let add = std::fs::read(dir.join(file)).map_or(0, |b| {
+            b.iter().take(1 << 20).filter(|c| **c == b'\n').count() as u32
+        });
+        files.push(tasks::Changed {
+            file: file.into(),
+            add,
+            del: 0,
+        });
+    }
+    files.sort_by_key(|f| std::cmp::Reverse(f.add + f.del));
+    files.truncate(tasks::MAX_LIST);
+    Some(files)
+}
+
+/// Os PRs da branch do trabalho, pelo `gh`. Na branch principal (o trabalho ainda não saiu dela) ou
+/// sem repositório, nada: `None` deixa os que já se sabia.
+fn prs_of(cfg: &Config, s: &Saved, dir: &Path) -> Option<Vec<tasks::Pr>> {
+    let repo = s.repos.first()?;
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || ["HEAD", "main", "master", ""].contains(&branch.as_str()) {
+        return None;
+    }
+    let mut prs = crate::merge::of_branch(cfg, repo, &branch).ok()?;
+    prs.truncate(tasks::MAX_LIST);
+    Some(prs)
 }
 
 /// O transcript da sessão: `projects/<pasta com tudo que não é letra ou número trocado por ->/<id>.jsonl`;
@@ -256,6 +414,11 @@ pub fn briefing(c: &Connection, args: &Value) -> Res<String> {
     }
     out += "\n## Como trabalhar\n\nDas diretrizes do leme, rotina «Delegar a um agente em background»:\n\n";
     out += &rules();
+    out += "\nO operador acompanha pelo que você escreve entre um passo e outro. Antes de começar, \
+            escreva o plano: uma linha «Plano:» e de 3 a 6 passos curtos, de gente, um por linha \
+            começando com «- ». A cada passo novo, comece a mensagem com «Passo N:» e diga numa \
+            frase o que faz agora. Se um caminho falhar e você seguir por outro, escreva «Desvio: \
+            <o que falhou> · <o que faz agora>».\n";
     out += "\nO que fica visível a outras pessoas ou é difícil de desfazer (merge, deploy, mensagem, \
             comentário, mover ou arquivar card, apagar) só com a ordem explícita no pedido acima. Ao \
             terminar, escreva o resultado concreto (o PR, o commit, a saída do teste) e o que ficou \
@@ -263,7 +426,9 @@ pub fn briefing(c: &Connection, args: &Value) -> Res<String> {
             \n## Quando precisar do operador\n\nO operador não vê esta sessão nem um terminal: ele \
             fala com você pelo leme. Se o trabalho depende de uma decisão que é dele, termine a sua \
             vez com a pergunta, curta, em português, numa mensagem só, sem a ferramenta de perguntas \
-            e sem esperar no meio de um passo. O leme mostra a pergunta a ele e traz a resposta como a \
+            e sem esperar no meio de um passo. Se há opções claras, liste-as depois da pergunta, uma \
+            por linha começando com «- », no máximo 4: o operador escolhe com um clique ou escreve \
+            outra coisa. O leme mostra a pergunta a ele e traz a resposta como a \
             próxima mensagem desta conversa; aí você continua de onde parou. Fora disso, não pergunte: \
             registre a premissa e siga.\n\nO que você escreve vai para o operador como está: fale do \
             trabalho (o que fez, o que entregou, o que falta), sem falar de sessão, worktree, \
@@ -484,15 +649,18 @@ pub fn follow(cfg: &Config, agents: &[Agent]) {
                 let t = &mut s.task;
                 t.state = a.state.clone();
                 t.text = a.last.clone();
-                let line = a
-                    .last
-                    .as_deref()
-                    .and_then(|l| l.lines().find(|l| !l.trim().is_empty()));
+                if !a.plan.is_empty() {
+                    t.plan = a.plan.clone();
+                }
                 // Rodando, o progresso é o que ele diz que está fazendo; parado na pergunta, o
                 // resumo é a pergunta.
                 (t.progress, t.summary) = match t.state.as_str() {
                     ASKS => (None, a.last.as_deref().map(question)),
-                    _ => (line.map(|l| context::cut(l.trim(), 120)), None),
+                    _ => (a.last.as_deref().and_then(now_line), None),
+                };
+                t.options = match t.state.as_str() {
+                    ASKS => a.last.as_deref().map(options).unwrap_or_default(),
+                    _ => vec![],
                 };
             }),
             // Saiu da lista (removido da conta), depois do primeiro minuto.
@@ -551,6 +719,19 @@ fn end(cfg: &Config, path: &Path, a: &Agent) -> Res<()> {
         s.task.ended_at = Some(time::now_ms());
         s.task.progress = None;
         s.task.text = text;
+        if !a.plan.is_empty() {
+            s.task.plan = a.plan.clone();
+        }
+        let ready = s.task.state == "pronto";
+        tasks::finish(&mut s.task.plan, ready);
+        // O que ele deixou: os arquivos e os PRs de agora.
+        let dir = folder(cfg, &s);
+        if let Some(files) = changed(&dir) {
+            s.task.files = files;
+        }
+        if let Some(prs) = prs_of(cfg, &s, &dir) {
+            s.task.prs = prs;
+        }
         s.web = true;
         tasks::save(path, &s)
     })();
@@ -659,7 +840,12 @@ pub fn answer(cfg: &Config, path: &Path, text: &str) -> Res<()> {
 /// A pergunta de um trabalho que espera o operador, à vista no painel: o último parágrafo com «?»
 /// da mensagem (a pergunta vem no fim, depois do que ele já fez), ou o último parágrafo.
 fn question(text: &str) -> String {
-    let paras: Vec<&str> = text
+    let asked: String = text
+        .lines()
+        .filter(|l| !is_option(l))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let paras: Vec<&str> = asked
         .split("\n\n")
         .map(str::trim)
         .filter(|p| !p.is_empty())
@@ -672,6 +858,27 @@ fn question(text: &str) -> String {
         .copied()
         .unwrap_or_default();
     context::cut(q, 280)
+}
+
+fn is_option(line: &str) -> bool {
+    line.trim_start().starts_with("- ")
+}
+
+/// As opções que o trabalho listou depois da última pergunta (`- ` no começo da linha), até 4: a
+/// tela as mostra como botões, e o operador ainda pode escrever outra coisa.
+fn options(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let after = lines
+        .iter()
+        .rposition(|l| l.contains('?'))
+        .map_or(0, |i| i + 1);
+    lines[after..]
+        .iter()
+        .filter(|l| is_option(l))
+        .map(|l| context::cut(l.trim_start()[2..].trim().trim_end_matches('.'), 80))
+        .filter(|o| !o.is_empty())
+        .take(4)
+        .collect()
 }
 
 /// Os ids curtos (8 dígitos hexadecimais) que o CLI escreve ao começar ou retomar um trabalho.
@@ -730,6 +937,25 @@ pub fn refresh(cfg: &Config, last: &mut Last) -> Res<()> {
     if !ours.is_empty() {
         follow(cfg, &list(cfg, last, &ours)?);
     }
+    // O que cada trabalho que roda já mudou, e os PRs dele, de tempos em tempos.
+    for s in open_jobs(cfg) {
+        let (files, prs) = last.due(&s.task.id);
+        if !files {
+            continue;
+        }
+        let dir = folder(cfg, &s);
+        let changed = changed(&dir);
+        let prs = prs.then(|| prs_of(cfg, &s, &dir)).flatten();
+        let path = tasks::path(cfg, &s.task.id);
+        update(&path, &s, |s| {
+            if let Some(files) = changed {
+                s.task.files = files;
+            }
+            if let Some(prs) = prs {
+                s.task.prs = prs;
+            }
+        })?;
+    }
     Ok(())
 }
 
@@ -752,6 +978,138 @@ mod tests {
     use super::*;
     use crate::fronts::tests::config;
     use serde_json::json;
+
+    /// A linha ao vivo de um trabalho pula o plano e tira as marcas de passo e de desvio.
+    #[test]
+    fn the_live_line_skips_the_plan_and_the_marks() {
+        assert_eq!(
+            now_line("Plano:\n- ler\n- mudar\n\nComeço lendo a importação.").as_deref(),
+            Some("Começo lendo a importação.")
+        );
+        assert_eq!(
+            now_line("**Passo 2:** mudando o webhook.").as_deref(),
+            Some("mudando o webhook.")
+        );
+        assert_eq!(
+            now_line("Desvio: o teste não roda · uso o do CI").as_deref(),
+            Some("o teste não roda · uso o do CI")
+        );
+        assert_eq!(now_line("Plano:\n- só o plano"), None);
+
+        // A pergunta com opções: a pergunta sem elas, e as opções para os botões.
+        let asked = "Rodei os testes.\n\nAtualizo a fixture do teste ou corrijo o cálculo do \
+                     prazo?\n- Atualizar a fixture\n- Corrigir o cálculo.";
+        assert_eq!(
+            question(asked),
+            "Atualizo a fixture do teste ou corrijo o cálculo do prazo?"
+        );
+        assert_eq!(
+            options(asked),
+            ["Atualizar a fixture", "Corrigir o cálculo"]
+        );
+        assert!(
+            options("Plano:\n- ler\n- mudar\n\nSigo assim?").is_empty(),
+            "a lista de antes da pergunta é o plano, não opções"
+        );
+    }
+
+    /// O plano se lê do transcript em pedaços: cada passada lê só o que cresceu, até a última
+    /// linha inteira.
+    #[test]
+    fn the_plan_reads_only_what_the_transcript_grew() {
+        let cfg = config("plano-trabalho");
+        cfg.ensure_data_dir().unwrap();
+        let path = cfg.data_dir.join("s.jsonl");
+        let line = |text: &str| {
+            json!({"type": "assistant", "uuid": "u", "sessionId": "s", "cwd": "/src/loja",
+                "timestamp": "2026-12-16T10:00:00.000Z",
+                "message": {"content": [{"type": "text", "text": text}]}})
+            .to_string()
+                + "\n"
+        };
+        let mut last = Last::default();
+        let write = |s: &str| {
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .unwrap();
+            f.write_all(s.as_bytes()).unwrap();
+            std::fs::metadata(&path).unwrap().len()
+        };
+        let len = write(&line(
+            "Plano:\n- Ler a importação\n- Mudar a chave\n- Rodar os testes",
+        ));
+        let states = |p: &[tasks::Step]| p.iter().map(|s| s.state.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            states(&last.plan("s", &path, len)),
+            ["agora", "depois", "depois"]
+        );
+        // Meia linha ainda não conta; quando ela fecha, conta uma vez só.
+        let next = line("Passo 2: mudando a chave.");
+        let (head, tail) = next.split_at(20);
+        let len = write(head);
+        assert_eq!(states(&last.plan("s", &path, len))[1], "depois");
+        let len = write(tail);
+        assert_eq!(
+            states(&last.plan("s", &path, len)),
+            ["feito", "agora", "depois"]
+        );
+        assert_eq!(
+            states(&last.plan("s", &path, len)),
+            ["feito", "agora", "depois"]
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O que o trabalho mudou é o diff da pasta dele, com os arquivos novos, os maiores primeiro.
+    #[test]
+    fn changed_files_come_from_the_folder_diff() {
+        let cfg = config("arquivos-trabalho");
+        let dir = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let git = |args: &[&str]| {
+            let ok = Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.join("src/a.rs"), "1\n2\n3\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        assert_eq!(changed(&dir), Some(vec![]));
+        std::fs::write(dir.join("src/a.rs"), "1\nnovo\n3\n4\n").unwrap();
+        std::fs::write(dir.join("src/b.rs"), "x\n").unwrap();
+        let files: Vec<(String, u32, u32)> = changed(&dir)
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.file, f.add, f.del))
+            .collect();
+        assert_eq!(
+            files,
+            [("src/a.rs".into(), 2, 1), ("src/b.rs".into(), 1, 0)]
+        );
+        assert_eq!(
+            changed(&cfg.data_dir.join("nada")),
+            None,
+            "fora de um repositório, fica o que se sabia"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
 
     /// Cada combinação que o CLI dá vira um estado do painel; esperar o operador vem antes.
     #[test]
@@ -932,6 +1290,7 @@ mod tests {
             state: state.into(),
             started_at: at,
             last: last.map(String::from),
+            plan: vec![],
         };
         // Rodando: o progresso é o que ele diz que está fazendo.
         follow(
