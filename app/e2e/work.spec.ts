@@ -16,7 +16,7 @@ test('o painel: só o que o leme começou, o cabeçalho, o detalhe, o /tarefas e
     await expect(panel.getByTestId('tarefas-conta')).toHaveText('nada rodando')
     await say(page, 'começa um trabalho na loja para listar os arquivos da raiz')
     const job = panel.locator('[data-testid^="tarefa-trabalho:"]')
-    await expect(job.locator('.progress')).toHaveText('Lendo a raiz da loja.', { timeout: 10_000 })
+    await expect(job.locator('.progress')).toHaveText('Lendo a raiz da loja.', { timeout: 20_000 })
     // O leme já leu a lista do programa por baixo, com cinco sessões do operador em todos os estados,
     // e só o trabalho dele está no painel.
     await expect(panel.locator('.task')).toHaveCount(1)

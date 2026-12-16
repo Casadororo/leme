@@ -72,41 +72,44 @@ TypeScript + Vite, e o núcleo Rust como processo filho.
 
 ## Fase 4 · Trilho de trabalho no app (5–7 dias) · entregue (#19, #21, #25, #26, #28, #30, #32, #35 e #36)
 
-O painel da direita: ordens internas executadas direto e canceláveis (agente na pasta certa, card;
-a pesquisa já foi entregue, adiantada); cartões para as ideias do leme; T3 com o nome digitado; as
-rotinas de `diretrizes/` como briefing dos executores; as sessões do Claude Code com os estados rodando, atenção, esperando,
-feito, falhou, cancelado e inativo (pelo `claude agents --json --all`, do próprio CLI); resumo da
-sessão terminada; chips de ligação entre frentes a partir do `links.toml`.
+O painel da direita: ordens internas executadas direto e canceláveis (o trabalho na pasta certa,
+card; a pesquisa já foi entregue, adiantada); cartões para as ideias do leme; T3 com o nome
+digitado; as rotinas de `diretrizes/` como briefing dos executores; só as tarefas que o leme
+começou, nos estados precisa de você, pronto, rodando, falhou e parado (o trabalho acompanhado pelo
+`claude agents --json --all`, do próprio CLI); resumo do trabalho terminado; chips de ligação entre
+frentes a partir do `links.toml`.
 
 - **Entregue:**
-  - as sessões do Claude Code no painel da direita, e o `/agentes` na TUI;
-  - subir um agente (`claude --bg`) na pasta do `repos.toml`, direto quando o operador pede e com
-    cartão quando a ideia é do leme, com o briefing em arquivo e a tarefa «agente» no painel;
+  - o painel só com o que o leme começou, em palavras do trabalho, e o `/tarefas` na TUI (#39; as
+    sessões do Claude Code da conta saíram do painel, e nada na tela fala do Claude Code por baixo);
+  - começar um trabalho (`claude --bg`) na pasta do `repos.toml`, direto quando o operador pede e
+    com cartão quando a ideia é do leme, com o briefing em arquivo e a tarefa «trabalho» no painel;
+  - o trabalho que precisa do operador: «precisa de você» com a pergunta no painel, a resposta pela
+    conversa da tarefa (`claude stop` e `claude --bg --resume` por baixo) e o trabalho continua;
+    «parar» no painel e pela conversa (#39);
   - abrir card (T2): cartão com o texto e o quadro exatos, o escritor com só a ferramenta de criar
     e o portão, e o leitor que relê o card; o conector no `cards.toml` privado e o quadro escolhido
     pelo cérebro a cada pedido, com o raciocínio no cartão e a troca de quadro antes do Enter;
   - T3 com o nome digitado, com o merge de PR (`gh pr merge` no head que o cartão mostrou) como a
     primeira ação T3;
   - chips de ligação entre frentes, do `links.toml`, ao lado da frente atual;
-  - o resumo da sessão terminada: o agente vira tarefa em `tarefas/`, fica «pronto» com o resumo de
-    um Haiku e a linha «agente terminou» na conversa, e o resumo vai ao L3 da frente;
+  - o resumo do trabalho terminado: ele fica «pronto» em `tarefas/` com o resumo de um Haiku e a
+    linha «trabalho terminou» na conversa, e o resumo vai ao L3 da frente;
   - ler cards (T0), pedido do operador no uso real: o cérebro lê o card que a mensagem cita, por um
     trabalhador só com as ferramentas de leitura do `cards.toml`.
 - **Em aberto:**
   - nenhum card foi criado de verdade, só no demo: a criação está ligada, e o primeiro card real
     espera o Enter do operador;
-  - o card aprovado não vira tarefa no painel: roda numa thread (não trava a conversa, #34) e o
-    resultado volta no próprio cartão, mas a fase 4.1 o pedia como tarefa, como o aprofundar e o
-    agente;
   - o filtro de conectores (#29) entrou: falta medir na main a segunda leitura de card (a primeira
     grava a lista de ferramentas do conector) e baixar o teto do leitor de cards (hoje US$ 0,50);
-  - medir uma tarefa longa de agente (um PR de horas) antes de passar implementar ao Haiku;
-  - o fim do agente só é visto com o app aberto ou pelo `leme agentes`: a TUI sozinha não vigia as
-    sessões;
+  - medir um trabalho longo (um PR de horas) antes de passar implementar ao Haiku;
+  - a pergunta de um trabalho depende de o CLI marcar a sessão `blocked` ao fim da vez dele (medido
+    no Claude Code 2.1.348); um pedido de permissão no meio da vez, no modo da conta, ainda não foi
+    provado no real;
   - nenhum merge de PR real pelo leme ainda: o caminho T3 foi provado com um `gh` de mentira.
 
 **Modelo e esforço por tarefa.** O leme escolhe o modelo e o esforço de cada trabalhador e de cada
-agente que sobe pelo tipo de tarefa, nunca pelo padrão da conta. Hoje o operador gasta muito mais
+trabalho que começa pelo tipo de tarefa, nunca pelo padrão da conta. Hoje o operador gasta muito mais
 token do que precisa porque tudo roda no modelo mais caro, inclusive ler e entender, e o Claude não
 desce de modelo sozinho nem nos workflows.
 
@@ -123,9 +126,9 @@ desce de modelo sozinho nem nos workflows.
 - A tabela que sair vira o padrão do leme. O operador força outro modelo no pedido.
 - **Medido em 15/12** (`docs/medidas.md`, seção 6): 42 execuções, US$ 6,54. Os três modelos
   acertaram tudo, e o Haiku custou 5% do Opus. Padrão: entender, planejar e revisar no Haiku,
-  implementar no Sonnet, todos com esforço alto. Falta medir uma tarefa longa de agente (um PR de
-  horas) antes de descer implementar ao Haiku.
-- Vale também para os workflows que o leme montar: cada agente com o modelo e o esforço da sua etapa.
+  implementar no Sonnet, todos com esforço alto. Falta medir um trabalho longo (um PR de horas)
+  antes de descer implementar ao Haiku.
+- Vale também para os workflows que o leme montar: cada etapa com o modelo e o esforço dela.
 
 **Portão:** 4 semanas de uso diário antes de o leme substituir o deck.
 
@@ -137,13 +140,13 @@ deveria cair no meio da conversa.
 
 - **O chat nunca trava** (entregue). A caixa de mensagem envia com um turno rodando: para outra
   frente, a mensagem vai direto; para a mesma frente, entra na fila dela.
-- **Tudo o que passa de uns 10 s vira uma tarefa no painel da direita**: o aprofundar, o agente na
-  pasta certa, o card. Um tipo de item só, com os estados do painel e o progresso ao vivo
-  («aprofundar · opus · 45 s · read 12»). Entregue para o aprofundar e o agente (#35); o card não
-  (fase 4, «Em aberto»).
+- **Tudo o que passa de uns 10 s vira uma tarefa no painel da direita**: o aprofundar, o trabalho
+  na pasta certa, e o card, a mensagem e o merge aprovados. Um tipo de item só, com os estados do
+  painel e o progresso ao vivo («lendo · 45 s · 12 leituras»). Entregue para o aprofundar e o
+  trabalho (#35) e para as ações aprovadas (#39).
   - O cérebro dispara a tarefa, responde na hora que começou, e o turno fecha (entregue para o
-    aprofundar e o agente).
-- **O retorno não cai na conversa** (entregue para o aprofundar e o agente).
+    aprofundar e o trabalho).
+- **O retorno não cai na conversa** (entregue para todos).
   - O cartão da tarefa vira «pronto», com um resumo de duas linhas.
   - No chat entra só uma linha de evento, «… terminou · abrir».
 - **«Abrir» leva à conversa da tarefa** (entregue): o resultado inteiro, e as perguntas sobre ele

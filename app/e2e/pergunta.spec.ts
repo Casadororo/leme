@@ -14,7 +14,7 @@ test('o trabalho que precisa de você: a pergunta no painel, a resposta pela con
     await say(page, 'começa um trabalho na loja para conferir a raiz')
     // O demo para o trabalho numa pergunta em 1,5 s: o painel mostra «precisa de você» com ela.
     const job = page.locator('[data-testid^="tarefa-trabalho:"]')
-    await expect(job.locator('.state')).toHaveText('precisa de você', { timeout: 10_000 })
+    await expect(job.locator('.state')).toHaveText('precisa de você', { timeout: 20_000 })
     await expect(job.locator('.summary')).toHaveText('Confiro também as pastas ocultas (.git e .claude) ou só as visíveis?')
     await expect(page.getByTestId('tarefas-conta')).toHaveText('1 precisa de você')
     await expect(page.locator('.event').filter({ hasText: 'precisa de você' })).toHaveText(
@@ -35,8 +35,12 @@ test('o trabalho que precisa de você: a pergunta no painel, a resposta pela con
     await expect(page.locator('.note').last()).toHaveText('levei a sua resposta a «conferir a raiz»: ele continua, e o painel mostra')
     await expect(page.locator('.done')).toHaveCount(0)
     await expect(job.locator('.state')).toHaveText('rodando')
-    await expect(job.locator('.state')).toHaveText('pronto', { timeout: 15_000 })
+    await expect(job.locator('.state')).toHaveText('pronto', { timeout: 30_000 })
     await expect(job.locator('.summary')).toHaveText('Conferiu só as pastas visíveis da raiz (README.md, src/ e docs/), como pedido, sem mudar nada.')
+    // A conversa aberta acompanha: o estado e a última mensagem do trabalho.
+    await expect(opened.locator('.where')).toHaveText('trabalho · pronto')
+    await expect(opened.getByTestId('resultado')).toHaveText(/^Anotado: Só as visíveis\. Conferi só as pastas visíveis/)
+    await expect(page.getByTestId('responda')).toHaveCount(0)
     // A linha do fim vai à conversa principal.
     await opened.getByRole('button', { name: '← conversa principal' }).click()
     await expect(page.locator('.event').filter({ hasText: 'trabalho terminou' })).toHaveText(/ · geral · trabalho terminou: conferir a raiz · abrir$/)

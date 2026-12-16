@@ -105,7 +105,7 @@ case "$*" in *--bg*)
     rm -f "$jobs/$id.pergunta" "$jobs/$id.parado"
     echo "$now" > "$jobs/$id.inicio"
     echo $((now + 3000)) > "$jobs/$id.fim"
-    tell "$id" "Anotado: $said. Conferi só as pastas visíveis: README.md, src/ e docs/. Não mudei nada."
+    tell "$id" "Anotado: ${said%.}. Conferi só as pastas visíveis: README.md, src/ e docs/. Não mudei nada."
     echo "backgrounded · $id · $(cat "$jobs/$id.nome")"
     exit 0
   fi

@@ -13,11 +13,11 @@ dono da conversa, da memória e das ações; o Claude Code pensa e executa.
 ## Princípios
 
 1. **Resolvedor.** Dentro de um pedido, o leme não para para perguntar como fazer. Ele descobre
-   (memória, código, pesquisa, um agente) e faz. Volta ao operador em três casos: tentou e não
+   (memória, código, pesquisa, um trabalho num repositório) e faz. Volta ao operador em três casos: tentou e não
    conseguiu (dizendo o que tentou e onde parou), a decisão é de produto ou de quem vê o quê, ou o
    próximo passo é T2 ou T3. Hoje o cérebro descobre pela memória, lendo ele mesmo o código e os docs
-   das pastas do `repos.toml`, aprofundando no trabalhador de pesquisa e subindo um agente na pasta
-   de um repositório.
+   das pastas do `repos.toml`, aprofundando no trabalhador de pesquisa e começando um trabalho na
+   pasta de um repositório.
 2. **Não inventa trabalho.** Proposta só nasce de um pedido, ou como melhoria ou outra abordagem
    achada no meio dele. Parado, o leme não sugere nada. Eventos (CI, merge, sessão terminou)
    aparecem como linhas de estado, sem pedir nada.
@@ -33,7 +33,7 @@ dono da conversa, da memória e das ações; o Claude Code pensa e executa.
 ```
 você ─ app desktop (Electron + React/TS; no terminal, a TUI do leme chat)
           │  trilho de texto: o chat, com a rota de cada mensagem
-          │  trilho de trabalho: propostas, agentes, cards, eventos
+          │  trilho de trabalho: propostas, tarefas, eventos
           ▼  WebSocket em 127.0.0.1, com token (leme serve)
    núcleo leme (Rust)
      roteador (0 token) ─ pool de cérebros (1 claude -p quente por frente)
@@ -51,8 +51,9 @@ A primeira interface foi uma REPL numa aba custom do deck (uma linha `leme: leme
 React + TypeScript + Vite, que sobe o núcleo como processo filho (`leme serve`) e fala com ele por
 WebSocket local. O núcleo continua o mesmo binário da linha de comando, do MCP e da TUI do terminal
 (`leme chat`, em ratatui, que substituiu a REPL). Como
-desenvolver o app está em `.claude/rules/app.md`. O trilho de trabalho vê as sessões do Claude Code
-pelo `claude agents --json --all`, que é do próprio CLI e documentado, sem mudança no deck.
+desenvolver o app está em `.claude/rules/app.md`. O trilho de trabalho acompanha os trabalhos que o
+leme começou pelo `claude agents --json --all`, que é do próprio CLI e documentado, sem mudança no
+deck; na tela, o operador vê só o leme (**Interface**, abaixo).
 
 ## Memória
 
@@ -144,8 +145,9 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CL
   param todos os turnos rodando e descartam a fila (a tela diz quantas mensagens não foram): parar
   não começa outro turno sozinho, nem ao sair.
 - **A ação aprovada também roda ao lado:** o Enter num cartão (o envio no Slack, o card, o merge, o
-  agente) executa numa thread própria, com a sua conexão ao banco; o motor segue, e o fim chega como
-  `decided`. Sair espera a ação que está no meio, para a proposta não ficar sem o resultado.
+  trabalho) executa numa thread própria, com a sua conexão ao banco; o motor segue, e o fim chega como
+  `decided`. O envio, o card e o merge viram tarefa do painel enquanto rodam («mensagem», «card»,
+  «merge»), com o fim numa linha da conversa. Sair espera a ação que está no meio, para a proposta não ficar sem o resultado.
 - **O turno de cada frente, em cada núcleo:** o núcleo abre o turno num arquivo só da frente
   (`run/turno-<pid>-<frente>.json`) e põe o caminho em `LEME_TURNO` no ambiente do cérebro daquela
   frente; o `leme mcp` que o cérebro sobe o herda. Dois turnos ao mesmo tempo (de frentes diferentes,
@@ -187,30 +189,42 @@ das sessões tinham algum e concentravam 65% dos prompts. O roteador precisa ser
 Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack estão em
 `.claude/rules/seguranca.md`. Os executores:
 
-- **Agente:** `claude --bg --name "leme · <nome>" --model <m> [--effort <e>] <prompt>` na pasta do
-  `repos.toml`, e só essas flags: o modo de permissão é o padrão da conta, e o agente segue o
-  `CLAUDE.md` e as regras daquela pasta, inclusive o fluxo de worktree. O ambiente do Claude Code em
-  que o leme roda não passa (as variáveis `CLAUDE*`, fora o `CLAUDE_CONFIG_DIR` da conta): o agente
-  sobe como uma sessão comum. O prompt só manda ler o briefing, um arquivo 0600 em
-  `agentes/<quando>-<nome>.md` com o pedido, o cartão e os fatos válidos da frente, os itens da
-  rotina «Delegar a um agente em background» (`diretrizes/`) e a regra de T2 e T3 só com ordem
-  explícita. O modelo e o esforço vêm do tipo da tarefa (`tipo`: entender, planejar,
-  implementar, revisar; padrão implementar), pela tabela medida na fase 4 (`config::TASKS`,
-  `docs/medidas.md`, seção 6) com o `[tarefas.<tipo>]` do `config.toml` por cima, ou do que o
-  operador pediu. É T1: sobe direto quando o operador pediu com as palavras dele no turno
-  (o cérebro as cita em `ordem` e o núcleo confere na mensagem guardada no turno) e o turno está
-  limpo; senão vira cartão com o briefing e o Enter. O evento `agente` (o id, a frente) vai ao livro
-  e à conversa, e o agente vira a tarefa `tarefas/agente:<id>.json` (sem pid: quem diz o estado é o
-  CLI), que o painel mostra no lugar da sessão dele. O vigia das sessões (`agents::follow`, no
-  `leme serve` e no `leme agentes`) copia para ela o estado e a última mensagem e, quando a sessão
-  acaba, grava o resultado: a última mensagem como texto e um resumo de duas linhas de um Haiku com
-  esforço baixo e nenhuma ferramenta (`--tools ""`), que só lê a mensagem no prompt; terminou bem, a
-  tarefa fica `pronto`. Um arquivo `<id>.fim` criado só uma vez garante um resumo só com o app e a
-  TUI abertos. O resultado vai como texto de terceiros (o agente pode ter lido a web, o Slack ou um
-  card), então o turno que o recebe no L3 fica contaminado. A sessão que sai da lista (`claude rm`)
-  vira `cancelado`. Se o Claude Code não
-  confia na pasta (`Workspace not trusted`), nada sobe e o leme diz ao operador para abrir `claude`
-  nela uma vez. Clonar é outra ação.
+- **Trabalho num repositório:** `claude --bg --name "leme · <nome>" --model <m> [--effort <e>]
+  <prompt>` na pasta do `repos.toml`, e só essas flags: o modo de permissão é o padrão da conta, e o
+  trabalho segue o `CLAUDE.md` e as regras daquela pasta, inclusive o fluxo de worktree. O ambiente
+  do Claude Code em que o leme roda não passa (as variáveis `CLAUDE*`, fora o `CLAUDE_CONFIG_DIR` da
+  conta). O prompt só manda ler o briefing, um arquivo 0600 em `agentes/<quando>-<nome>.md` com o
+  pedido, o cartão e os fatos válidos da frente, os itens da rotina «Delegar a um agente em
+  background» (`diretrizes/`), a regra de T2 e T3 só com ordem explícita e como pedir uma decisão:
+  terminar a vez com a pergunta, curta, numa mensagem só. O modelo e o esforço vêm do tipo da tarefa
+  (`tipo`: entender, planejar, implementar, revisar; padrão implementar), pela tabela medida na fase
+  4 (`config::TASKS`, `docs/medidas.md`, seção 6) com o `[tarefas.<tipo>]` do `config.toml` por
+  cima, ou do que o operador pediu. É T1: começa direto quando o operador pediu com as palavras dele
+  no turno (o cérebro as cita em `ordem` e o núcleo confere na mensagem guardada no turno) e o turno
+  está limpo; senão vira cartão com o briefing e o Enter. O evento `trabalho` («comecei «x» no
+  dono/repo», a frente) vai ao livro e à conversa, e o trabalho vira a tarefa
+  `tarefas/trabalho:<id>.json`, com o id curto do CLI (`cli`), a conversa (`conversa`, o
+  `sessionId`) e a pasta guardados só no arquivo. O vigia (`agents::watch`, uma thread do núcleo, no
+  app e na TUI; `agents::refresh` no `leme tarefas`) relê a lista do CLI a cada 3 s só enquanto há
+  um trabalho que não acabou, acha os do leme pelo id curto e copia para a tarefa o estado, a linha
+  ao vivo e, quando ele para numa pergunta, a pergunta. Quando acaba, grava o resultado: a última
+  mensagem como texto e um resumo de duas linhas de um Haiku com esforço baixo e nenhuma ferramenta
+  (`--tools ""`), que só lê a mensagem no prompt. Um arquivo `<id>.fim` criado só uma vez garante um
+  resumo só com o app e a TUI abertos. O resultado vai como texto de terceiros (o trabalho pode ter
+  lido a web, o Slack ou um card), então o turno que o recebe no L3 fica contaminado. O trabalho que
+  sai da lista (`claude rm`) vira `parado`. Se o Claude Code não confia na pasta (`Workspace not
+  trusted`), nada começa e o leme diz ao operador para abrir `claude` nela uma vez. Clonar é outra
+  ação.
+- **A resposta a um trabalho que precisa do operador:** a mensagem na conversa da tarefa vai ao
+  trabalho, sem cérebro. O núcleo grava antes, na tarefa, `rodando`, a hora da resposta
+  (`respondido`) e mais uma resposta (`respostas`), e então roda `claude stop <id curto>` e `claude
+  --bg --resume <conversa> <resposta>` na pasta do trabalho: o CLI acorda a mesma conversa, com o
+  mesmo id curto, nome, modelo e esforço (medido no Claude Code 2.1.348: o `--resume` de uma conversa
+  ainda viva começaria uma cópia, por isso o `stop` antes). O vigia ignora as linhas da lista
+  anteriores à resposta. Se o CLI recusa, a tarefa volta como estava e o operador lê o erro.
+- **Parar:** `/parar <id>` (o botão «parar» do painel) e a ferramenta `parar_tarefa` do cérebro,
+  só com as palavras do operador no turno. A pesquisa recebe `<id>.parar` e devolve o que tinha; o
+  trabalho, `claude stop` e o estado `parado`. Card, mensagem e merge aprovados não se param no meio.
 - **Card:** T2, sempre cartão com o texto e o quadro exatos e o Enter. Não há mapa de quadros: o
   cérebro escolhe o quadro a cada pedido, pelos quadros que existem agora (`ler_cards`) e pela
   memória (`recall`: onde cards parecidos foram parar e os quadros que o operador trocou), e o
@@ -243,8 +257,8 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   `/fundo`. Um teto de custo por chamada (`teto_fundo_usd`, padrão US$ 1, pelo `--max-budget-usd`):
   passou dele, o trabalhador para e o resultado diz o que ele tinha. **Roda em segundo plano (fase
   4.1):** o `leme mcp` grava a tarefa em `tarefas/<id>.json` e sobe `leme pesquisa <id>`, solto do
-  cérebro, e a ferramenta volta na hora com o id; o turno fecha. O processo grava o andamento ao lado
-  da tarefa e, no fim, o estado (`pronto`, `cancelado` com o que tinha, `falhou`), o texto e um resumo
+  cérebro, e a ferramenta volta na hora; o turno fecha. O processo grava o andamento ao lado
+  da tarefa e, no fim, o estado (`pronto`, `parado` com o que tinha, `falhou`), o texto e um resumo
   de duas frases tirado do próprio texto (a «Resposta direta», sem outra chamada de modelo). `/parar`
   e Ctrl+C param as pesquisas do núcleo (o arquivo `<id>.parar` leva o interrupt documentado); o
   núcleo que a pediu fechado, ela para sozinha. O custo vai ao log como `fundo`, com a tarefa. O
@@ -268,11 +282,11 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   todas as ferramentas dele, as seguintes só com as da regra. As listas ficam só nos dados.
 - **Um caminho só para todos:** cada executor é um tipo de trabalhador do mesmo `worker::run` (o
   modelo, o esforço, o teto e o prazo) com uma regra do portão (as ferramentas, as pastas, a entrada
-  aprovada). O card da fase 4 entra por ele. O agente não: é uma sessão do Claude Code como as do
-  operador, com o modo de permissão da conta.
+  aprovada). O card da fase 4 entra por ele. O trabalho num repositório não: roda como uma sessão
+  comum do CLI, com o modo de permissão da conta.
 
-Eventos: `gh` a cada 5 min (merge, review, CI); `claude agents --json --all` a cada 3 s enquanto o
-app está aberto (~50 ms por leitura, sem modelo); cards só sob demanda.
+Eventos: `gh` a cada 5 min (merge, review, CI); `claude agents --json --all` a cada 3 s enquanto há
+um trabalho do leme que não acabou (~50 ms por leitura, sem modelo); cards só sob demanda.
 
 ## Interface
 
@@ -282,72 +296,80 @@ operador). Um cartão de uma execução anterior volta expirado e sem teclas, po
 na execução em que a proposta nasceu. O `/clear` só limpa a tela: o log, o banco e as sessões dos
 cérebros ficam como estão.
 
-**No app (fase 3):** à esquerda o chat, à direita o trabalho. Cada resposta vem depois da rota e
+**No app (fase 3):** à esquerda o chat, à direita as tarefas. Cada resposta vem depois da rota e
 aparece palavra por palavra (o «pensando…» fica até a primeira), já em markdown num tema de leitura,
 no app e na TUI: nada do modelo vira HTML ativo (HTML cru escapado, imagem como texto, link só http,
 https e mailto, aberto fora da janela), e o cartão de proposta mostra o texto exato, sem formatar. Os
-passos de ferramenta de um turno dobram numa linha que abre com um clique; enquanto um trabalhador roda, a linha ao vivo mostra
-o modelo, os segundos e as ferramentas dele. Propostas são cartões com
-os botões e as teclas da TUI; eventos são linhas com a frente. O painel da direita (fase 4) lista
-**tarefas**, um tipo de item só para tudo o que trabalha fora da conversa (`Task` em `src/tasks.rs`:
-o tipo, o título, a frente, o estado, onde, desde quando, a linha ao vivo, o resumo, o detalhe, o
-texto longo e o «abrir»). Cada fonte manda só o que mudou (`task` para a nova ou mudada, `taskgone`
-para a que saiu), e o `leme serve` guarda o painel atual para a tela que liga depois, fora da
-conversa e de `tela.jsonl`. Os estados são os sete do desenho e `pronto` (terminou com um resultado
-ainda não aberto, a partir da fase 4.1); o cabeçalho conta só o que está rodando ou pede atenção.
+passos de ferramenta de um turno dobram numa linha que abre com um clique, em palavras («3 consultas
+à memória · 2 leituras»); enquanto um trabalhador roda, a linha ao vivo mostra o que ele faz, os
+segundos e o que já fez, sem nome de ferramenta nem de modelo. Propostas são cartões com os botões
+e as teclas da TUI; eventos são linhas com a frente.
 
-Hoje a fonte são as sessões do Claude Code: um clique numa delas mostra a pasta, o tempo, o estado
-como o CLI deu e a última mensagem do Claude, lida do fim do transcript. Os estados vêm do
-`claude agents --json --all`:
+**O operador vê só o leme.** Nada na tela, na TUI, na linha de comando ou nas respostas do cérebro
+mostra o Claude Code por baixo: as sessões da conta, um id de sessão, os estados do CLI, os
+comandos dele, nomes de ferramenta, «worktree», «background» ou «sessão». Fala-se do trabalho do
+leme nas palavras do trabalho: pesquisa, trabalho num repositório, card, mensagem, merge. O teste
+`no_harness_words_where_the_operator_reads` confere a persona, as descrições das ferramentas do
+cérebro, a ajuda e os textos do app; os testes do app conferem a tela. O modelo e o custo ficam no
+`/custo` e no detalhe de cada tarefa.
 
-| Estado | O que o CLI dá |
-|:-|:-|
-| atenção | `state: blocked`, ou o processo com `status: waiting` (um prompt aberto) |
-| rodando | o processo com `status: busy` |
-| esperando | `state: working` com o processo `idle`: entre os passos de um trabalho que a sessão toca sozinha |
-| feito | `state: done` |
-| falhou | `state: failed` |
-| cancelado | `state: stopped` (`claude stop`) |
-| inativo | a sessão interativa parada no prompt, ou uma em background sem processo e sem terminar |
+O painel da direita (fase 4) lista **tarefas**, um tipo de item só para o que o leme começou e roda
+fora da conversa (`Task` em `src/tasks.rs`: o tipo, o título, a frente, o estado, onde, desde
+quando, a linha ao vivo, o resumo, o detalhe, o texto longo, o «abrir» e o «parar»): a pesquisa, o
+trabalho num repositório, e o card, a mensagem e o merge aprovados, que rodam ao lado depois do
+Enter. Nada mais: as sessões que o operador abriu à mão não entram. Cada núcleo manda só o que mudou
+(`task` para a nova ou mudada, `taskgone` para a que saiu), e o `leme serve` guarda o painel atual
+para a tela que liga depois, fora da conversa e de `tela.jsonl`. O cabeçalho conta só o que está
+rodando ou precisa do operador.
 
-As sessões que sobem da `run/` do leme (os cérebros e os trabalhadores) ficam fora: são do leme, não
-do operador. O leme ainda não põe propostas e eventos no painel; eles continuam na conversa.
+| Estado | Quando | Do trabalho, o que o CLI dá |
+|:-|:-|:-|
+| precisa de você | o trabalho parou numa pergunta | `state: blocked`, ou o processo com `status: waiting` |
+| pronto | terminou com um resultado | `state: done` |
+| rodando | está trabalhando | o processo `busy`, ou `working` entre os passos |
+| falhou | terminou com erro | `state: failed` |
+| parado | o operador parou, o teto cortou, ou o leme fechou no meio | `state: stopped`, ou saiu da lista |
 
-**Tarefas (fase 4.1):** o chat nunca trava. Tudo o que demora (o aprofundar, um agente, um card) é
-uma tarefa no painel da direita, um tipo de item só, com o progresso ao vivo. O retorno não cai na
-conversa: o cartão da tarefa vira «pronto» com um resumo, o chat ganha uma linha de evento com
-«abrir», e «abrir» leva à conversa daquela tarefa, onde ficam as perguntas sobre o resultado. O
-cérebro da frente recebe o resultado no L3 da próxima mensagem.
+**Tarefas (fase 4.1):** o chat nunca trava. Tudo o que demora é uma tarefa no painel da direita,
+com o progresso ao vivo. O retorno não cai na conversa: o cartão da tarefa vira «pronto» com um
+resumo, o chat ganha uma linha de evento com «abrir», e «abrir» leva à conversa daquela tarefa,
+onde ficam as perguntas sobre o resultado. O cérebro da frente recebe o resultado no L3 da próxima
+mensagem.
 
-- **A tarefa em arquivo:** o que roda em segundo plano grava `tarefas/<id>.json` (os campos da
-  tarefa do painel e os de quem roda: a pergunta, a web, o pid e o núcleo), inteiro e trocado por
-  renomeação. Cada núcleo lê a pasta a cada segundo e manda ao painel o que mudou, com as
-  terminadas nas últimas 24 h. A que diz rodar e cujo processo sumiu vira `cancelado` (o app fechou
-  no meio).
+- **A tarefa em arquivo:** o que roda fora da conversa grava `tarefas/<id>.json` (os campos da
+  tarefa do painel e os de quem roda: a pergunta, a web, o pid, o núcleo e, no trabalho, o id curto
+  do CLI, a conversa, a pasta e as respostas), inteiro e trocado por renomeação. Cada núcleo lê a
+  pasta a cada segundo e manda ao painel o que mudou, com as terminadas nas últimas 24 h. A que diz
+  rodar e cujo processo sumiu (a pesquisa, ou o card, a mensagem e o merge do núcleo que fechou)
+  vira `parado`. Os arquivos de antes desta versão carregam com os nomes novos.
 - **O fim, uma vez:** o núcleo que vê uma tarefa terminada grava o evento `tarefa` (a linha da
   conversa, o resumo, se leu a web) numa transação que pega a escrita no começo, então o app e a
-  TUI abertos juntos não gravam dois. O fim nunca dispara ação sozinho.
-- **No L3:** a próxima mensagem da frente leva o resumo e o id de cada tarefa dela terminada desde
-  a última rodada da frente, nunca o texto inteiro. Uma que leu a web contamina o turno que a recebe.
-- **A conversa da tarefa:** «abrir» (no painel e na linha do evento) manda `/abrir <id>`. Ela é uma
-  frente efêmera, com o id da tarefa por nome: não tem cartão, não entra no roteador, e o cartão dela
-  é o resultado. O cérebro dela começa sabendo a pergunta (ou o briefing do agente) e o resultado
-  inteiro, e cada turno dela fica contaminado se o resultado leu a web. Enquanto ela está aberta, a
-  mensagem sem `@` vai para ela; `@frente` ou `/frente <nome>` saem dela, e `/frente` sozinho (ou «←
-  conversa principal») volta à frente de antes. Abrir uma tarefa «pronto» a marca «feito». No app, a
-  conversa dela ocupa a coluna do chat, com o cartão no topo e o resultado no tema de leitura das
-  respostas; na TUI, o cartão entra na conversa e a
-  linha de estado mostra o id.
+  TUI abertos juntos não gravam dois. A pergunta de um trabalho grava o evento `pergunta` uma vez
+  por resposta, com «abrir». O fim nunca dispara ação sozinho.
+- **No L3:** a próxima mensagem da frente leva a linha e o resumo de cada tarefa dela terminada
+  desde a última rodada da frente, com o id para `mcp__leme__tarefa`, nunca o texto inteiro. Uma que
+  leu a web contamina o turno que a recebe.
+- **A conversa da tarefa:** «abrir» e «responder» (no painel e na linha do evento) mandam `/abrir
+  <id>`. Ela é uma frente efêmera, com o id da tarefa por nome: não tem cartão, não entra no
+  roteador, e o cartão dela é o resultado. O cérebro dela começa sabendo a pergunta (ou o pedido do
+  trabalho) e o resultado inteiro, e cada turno dela fica contaminado se o resultado leu a web. Com
+  o trabalho em «precisa de você», a mensagem vai a ele como resposta (acima), sem cérebro. Enquanto
+  ela está aberta, a mensagem sem `@` vai para ela; `@frente` ou `/frente <nome>` saem dela, e
+  `/frente` sozinho (ou «← conversa principal») volta à frente de antes. No app, a conversa dela
+  ocupa a coluna do chat, com o cartão no topo (que segue o estado do painel) e o resultado no tema
+  de leitura das respostas; na TUI, o cartão entra na conversa com o título.
 
 **No terminal (`leme chat`, uma TUI em ratatui que cabe num celular por ssh, mosh ou tmux):** cada
 resposta vem depois da rota e aparece palavra por palavra enquanto o cérebro escreve; os passos de
-ferramenta de um turno dobram numa linha («recall 2 · conferi #123 ✓ · 1,9 s»), e enquanto um
-trabalhador roda a mesma linha mostra o modelo, os segundos e as ferramentas dele («aprofundar · opus ·
-45 s · read 12 · grep 4»); propostas são cartões numerados (Enter, `x`, `e`); eventos são linhas com
+ferramenta de um turno dobram numa linha («2 consultas à memória · conferi #123 ✓ · 1,9 s»), e
+enquanto um trabalhador roda a mesma linha mostra o que ele faz, os segundos e o que já fez («lendo ·
+45 s · 12 leituras · 4 buscas no código»); propostas são cartões numerados (Enter, `x`, `e`); eventos são linhas com
 a frente. Uma linha de estado mostra a frente atual. A mensagem se edita como no prompt do Claude
 Code; Shift+Enter, Alt+Enter ou `\` + Enter quebram a linha, o que se cola não envia, ↑ ↓ e Ctrl+R
 andam no histórico, PageUp e PageDown rolam, e Ctrl+C interrompe os turnos (e para o trabalhador que
-estiver rodando). Com um turno rodando, Enter envia do mesmo jeito. Comandos: `/frente`, `/fundo <pergunta>` (aprofunda), `/por-que` (o que entrou no
+estiver rodando). Com um turno rodando, Enter envia do mesmo jeito. Comandos: `/frente`, `/fundo <pergunta>` (aprofunda), `/tarefas [id]` (o painel, em linhas),
+`/abrir <id>` (a conversa de uma tarefa, onde também se responde), `/parar <id>` (para uma tarefa),
+`/por-que` (o que entrou no
 último prompt), `/esquecer` (invalida, nunca apaga), `/custo`, `/hoje` (sem token), `/clear` (limpa
 a tela, não a memória), `/parar`.
 

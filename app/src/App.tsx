@@ -4,6 +4,7 @@ import { connect, type Core, type Link } from './core'
 import { render } from './markdown'
 import type { Choice } from './protocol/Choice'
 import type { Opened } from './protocol/Opened'
+import type { Task } from './protocol/Task'
 import Work from './Work'
 
 /** O botão de aprovar diz a ação que o Enter faz. */
@@ -74,7 +75,7 @@ export default function App() {
         }}
       >
         <div className="column">
-          {chat.task && <TaskCard task={chat.task} back={() => send('/frente')} />}
+          {chat.task && <TaskCard task={chat.task} live={chat.tasks[chat.task.id]} back={() => send('/frente')} />}
           {rows}
           <Going chat={chat} />
         </div>
@@ -111,8 +112,11 @@ function Going({ chat }: { chat: Chat }) {
 }
 
 /** O cartão da conversa de uma tarefa: a pergunta e o resultado inteiro, no tema de leitura das
- * respostas, e a volta. */
-function TaskCard({ task, back }: { task: Opened; back: () => void }) {
+ * respostas, e a volta. O estado e o texto seguem o painel: o trabalho respondido volta a rodar e
+ * termina com a conversa aberta. */
+function TaskCard({ task, live, back }: { task: Opened; live?: Task; back: () => void }) {
+  const state = live?.state ?? task.state
+  const text = live?.text ?? task.text
   return (
     <section className="opened" data-testid="tarefa-aberta">
       <button className="back" onClick={back}>
@@ -120,11 +124,11 @@ function TaskCard({ task, back }: { task: Opened; back: () => void }) {
       </button>
       <h2>{task.title}</h2>
       <p className="where">
-        {task.kind} · {task.state}
+        {task.kind} · {state}
       </p>
       {task.question && task.question !== task.title && <p className="question">{task.question}</p>}
-      <Markdown text={task.text} className="result" testId="resultado" />
-      {task.state === 'precisa de você' && (
+      <Markdown text={text} className="result" testId="resultado" />
+      {state === 'precisa de você' && (
         <p className="asks" data-testid="responda">
           Responda aqui embaixo: o leme leva a sua resposta e o trabalho continua.
         </p>

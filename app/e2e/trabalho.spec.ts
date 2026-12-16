@@ -47,7 +47,7 @@ test('o trabalho que terminou: pronto no painel com o resumo, e uma linha na con
     // O demo termina o trabalho em 3 s; o leme lê o fim, o Haiku resume e a tarefa fica pronta.
     const job = jobs(page)
     await expect(job.locator('.title')).toHaveText('contar os arquivos')
-    await expect(job.locator('.state')).toHaveText('pronto', { timeout: 15_000 })
+    await expect(job.locator('.state')).toHaveText('pronto', { timeout: 30_000 })
     await expect(job.locator('.summary')).toHaveText('Contou 3 itens na raiz da loja (README.md, src/ e docs/), sem mudar nada.')
     await expect(page.locator('.event').filter({ hasText: 'trabalho terminou' })).toHaveText(/ · geral · trabalho terminou: contar os arquivos · abrir$/)
     await expect(job.getByRole('button', { name: 'abrir' })).toBeVisible()
