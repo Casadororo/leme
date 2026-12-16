@@ -357,7 +357,9 @@ fn the_deep_research_runs_in_the_background() {
         .collect();
     assert!(
         tasks.iter().any(|t| t["state"] == "rodando"
-            && t["progress"].as_str().is_some_and(|p| p.contains("haiku"))),
+            && t["progress"].as_str().is_some_and(
+                |p| p.starts_with("Vou procurar") || p.starts_with("Agora vou comparar")
+            )),
         "o andamento não apareceu: {tasks:?}"
     );
     let fretes = got

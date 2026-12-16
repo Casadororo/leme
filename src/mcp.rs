@@ -238,7 +238,9 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             if actions::needs_enter(actions::Tier::T1, t["contaminado"] == true, asked) {
                 return Ok(format!(
                     "Proposta {id} criada: o operador vê o cartão com o briefing e decide com Enter. \
-                     Não diga que o agente subiu: diga que está esperando a decisão."
+                     Não diga que o trabalho começou. Agora escreva a resposta inteira ao operador (o \
+                     que você leu, com as fontes) e só na última frase diga que a proposta espera a \
+                     decisão dele."
                 ));
             }
             actions::decide(&c, cfg, id, "aprovada")?;

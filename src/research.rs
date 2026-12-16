@@ -86,7 +86,8 @@ pub fn history_help(dirs: &[PathBuf], repos: &[String]) -> String {
     let mut s = format!(
         "O histórico, só leitura, pela ferramenta de comandos (Bash): um comando por vez, sem \
          encadear nem redirecionar (nada de ;, &, |, $, crase, > ou <, nem entre aspas). Ponha entre \
-         aspas simples o argumento que tem espaço, *, ?, {{ ou }}.\n\
+         aspas simples o argumento que tem espaço, *, ?, {{ ou }}. Saída longa vai para um arquivo \
+         que você não lê: peça só o que precisa (--stat, --name-only, -n 20, --json com os campos).\n\
          - git -C <pasta> log|show|diff|branch|tag|rev-parse|merge-base|ls-tree|cat-file|ls-remote, \
          como `git -C {dir} log --oneline -20 origin/main`. A cópia local pode estar velha e não há \
          fetch: o estado do remoto vem do gh.\n"
@@ -99,7 +100,8 @@ pub fn history_help(dirs: &[PathBuf], repos: &[String]) -> String {
              - gh api 'repos/<dono/repo>/…', só GET: `gh api 'repos/{repo}/compare/<branch>...<sha>' \
              --jq .status` diz se o commit já está na branch (behind ou identical: está); `gh api \
              'repos/{repo}/contents/<caminho>?ref=<branch>' -H 'Accept: application/vnd.github.raw'` \
-             lê o arquivo como ele está hoje na branch do remoto.\n",
+             lê o arquivo como ele está hoje na branch do remoto. Uma consulta com mais de um \
+             parâmetro (&) não passa: use um só.\n",
             repos.join(", ")
         );
     }
@@ -264,6 +266,8 @@ pub fn start(
 /// ao ser parada (`cancelado`) ou o erro (`falhou`). Para quando aparece `<id>.parar` (o `/parar`,
 /// Ctrl+C) ou quando o núcleo que a pediu fecha.
 pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
+    // O custo vai ao log no fim: sem a pasta, o resultado se perderia.
+    cfg.ensure_data_dir()?;
     let path = tasks::path(cfg, id);
     let mut s = tasks::load(&path)?;
     s.pid = Some(std::process::id());

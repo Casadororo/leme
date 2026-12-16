@@ -95,12 +95,18 @@ case "$*" in *".settings.json"*)
   rule=$(grep -o "portao '[^']*'" "$settings" | cut -d"'" -f2)
   echo 1 > "${rule%.json}.usado"
   case "$*" in *--add-dir*)
-    # A pesquisa (o único trabalhador que lê pastas): alguns segundos, com as ferramentas no andamento. O `/parar`
+    # A pesquisa (o único trabalhador que lê pastas): alguns segundos, com a narração no andamento. O `/parar`
     # chega como o interrupt documentado: ela devolve o fim e para.
     ( read -r ctl; case "$ctl" in *interrupt*)
       out '{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.1}'
       kill $$;; esac ) &
+    i=0
     for t in Grep Read Read Grep Read; do
+      i=$((i+1))
+      case $i in
+        1) out '{"type":"assistant","message":{"id":"wn1","content":[{"type":"text","text":"Vou procurar onde a importação em lote grava o pedido."}]}}';;
+        3) out '{"type":"assistant","message":{"id":"wn3","content":[{"type":"text","text":"Achei a gravação. Agora vou comparar com o webhook, que confere a chave antes."}]}}';;
+      esac
       out '{"type":"assistant","message":{"id":"w'$t'","content":[{"type":"tool_use","name":"'$t'","input":{}}]}}'
       sleep 1
       out '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
