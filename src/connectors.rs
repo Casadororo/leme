@@ -9,6 +9,10 @@
 //! pode ter centenas (medido: ~270 num de cards). Os nomes inteiros vêm do `tools` do `init` das
 //! rodadas anteriores, em `run/ferramentas.json`; na primeira rodada com um conector, ele sobe com
 //! todas as ferramentas dele, e a lista fica para as próximas.
+//!
+//! Estar na lista não é estar conectado: o `claude -p` com entrada em stream começa o primeiro turno
+//! sem esperar os servidores (em 16/12, o leitor de cards rodou sem o conector, que levou ~2 s para
+//! subir). O `worker::run` só manda o pedido com os servidores dele conectados (`not_connected`).
 
 use crate::Res;
 use crate::config::Config;
@@ -38,6 +42,28 @@ fn load(data_dir: &Path, file: &str) -> Option<Vec<String>> {
 /// O servidor de uma ferramenta de conector: `mcp__<servidor>__<ferramenta>` → `<servidor>`.
 fn server_of(tool: &str) -> Option<&str> {
     tool.strip_prefix("mcp__")?.split("__").next()
+}
+
+/// Os servidores das ferramentas de conector, sem repetir.
+pub fn servers_of<'a>(tools: &[&'a str]) -> Vec<&'a str> {
+    let mut out: Vec<&str> = tools.iter().filter_map(|t| server_of(t)).collect();
+    out.dedup();
+    out
+}
+
+/// O primeiro servidor pedido que não está conectado numa lista de estados (`[{name, status}]`, a do
+/// `init` e a do `mcp_status`): o nome como o Claude Code o dá e o estado (`pending`, `failed`,
+/// `needs-auth`, `disabled`; `ausente` se não está na lista).
+pub fn not_connected(list: &Value, need: &[&str]) -> Option<(String, String)> {
+    let list = list.as_array().map(Vec::as_slice).unwrap_or_default();
+    need.iter().find_map(|n| {
+        let s = list
+            .iter()
+            .find(|s| s["name"].as_str().is_some_and(|name| normalize(name) == *n));
+        let status = s.and_then(|s| s["status"].as_str()).unwrap_or("ausente");
+        let name = s.and_then(|s| s["name"].as_str()).unwrap_or(n);
+        (status != "connected").then(|| (name.to_string(), status.to_string()))
+    })
 }
 
 /// O nome do servidor como ele aparece nas ferramentas (`mcp__<nome>__…`): o que não é letra,
@@ -184,7 +210,7 @@ pub fn add_from_init(cfg: &Config, init: &Value) {
 /// `claude mcp list`; se o servidor ainda faltar, o trabalhador não sobe, porque subir sem filtro
 /// carrega todos os conectores da conta.
 pub fn deny_for(cfg: &Config, tools: &[&str]) -> Res<Vec<String>> {
-    let need: Vec<&str> = tools.iter().filter_map(|t| server_of(t)).collect();
+    let need = servers_of(tools);
     let missing = |names: &[String]| {
         need.iter()
             .find(|n| !names.iter().any(|s| normalize(s) == **n))

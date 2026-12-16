@@ -167,8 +167,15 @@ case "$*" in *--bg*)
   exit 0;;
 esac
 case "$*" in *".settings.json"*)
-  # Um trabalhador: faz o papel do hook que libera a chamada e devolve o que o leitor confere.
-  read -r line
+  # Um trabalhador: faz o papel do hook que libera a chamada e devolve o que o leitor confere. O
+  # trabalhador com conector pergunta antes o estado dele, e só manda o pedido com ele conectado.
+  while read -r line; do
+    case "$line" in *mcp_status*)
+      out '{"type":"control_response","response":{"subtype":"success","request_id":"leme-conectores","response":{"mcpServers":[{"name":"cartoes","status":"connected"},{"name":"claude.ai Slack","status":"connected"}]}}}'
+      continue;;
+    esac
+    break
+  done
   prev=""; for a in "$@"; do [ "$prev" = "--settings" ] && settings="$a"; prev="$a"; done
   rule=$(grep -o "portao '[^']*'" "$settings" | cut -d"'" -f2)
   echo 1 > "${rule%.json}.usado"
