@@ -5,6 +5,9 @@ use crate::config::Config;
 use crate::fronts::{Front, index_line};
 use crate::{Res, check, db, time};
 use rusqlite::{Connection, params};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// ~2 mil tokens de cartão; ~2 mil nos 6 últimos turnos: o L1 fica abaixo de 4,3 mil.
 const CARD_MAX: usize = 6_000;
@@ -100,9 +103,13 @@ pub fn l3(c: &Connection, cfg: &Config, msg: &str, since: Option<i64>, now: i64)
             .extract(src)
             .into_iter()
             .find(|e| e.starts_with("pr:"));
-        let seal = pr
-            .and_then(|pr| check::seals(&[pr.as_str()], "", 0, tz).pop())
-            .map_or("sem selo".to_string(), |(_, s)| s);
+        // O que o operador mandou guardar vale pela palavra dele.
+        let seal = match f.origin.as_str() {
+            "operador" => crate::recall::kept_origin(&f),
+            _ => pr
+                .and_then(|pr| check::seals(&[pr.as_str()], "", 0, tz).pop())
+                .map_or("sem selo".to_string(), |(_, s)| s),
+        };
         out += &format!(
             "\nfato ({}): {} · {seal}",
             time::date(f.valid_from, tz),
@@ -110,6 +117,137 @@ pub fn l3(c: &Connection, cfg: &Config, msg: &str, since: Option<i64>, now: i64)
         );
     }
     Ok(out)
+}
+
+/// O teto de um arquivo de regras, e o de todas as regras de um turno (~2 mil e ~6 mil tokens).
+const RULE_MAX: usize = 8_000;
+const RULES_MAX: usize = 24_000;
+/// Quantos arquivos de `.claude/rules/` a lista mostra.
+const RULES_LISTED: usize = 40;
+
+/// As regras dos repositórios que a mensagem ou a frente citam, como o Claude Code as carrega da
+/// pasta dele: o `CLAUDE.md` e o `CLAUDE.local.md` inteiros (com teto) e a lista de `.claude/rules/`
+/// com a primeira linha de cada arquivo, que o cérebro lê inteiro com o Read quando o assunto pede.
+/// O cérebro sobe na `run/` e nunca as veria. Das pastas extras das configurações vai o índice
+/// (`CLAUDE.md`, `CLAUDE.local.md`, `index.md` ou o `README.md`). Cada arquivo vai a um processo de
+/// cérebro uma vez e de novo só quando muda (`sent`, pela hora de mudança). Um repositório é citado
+/// pela entidade `repo:`, pelo nome curto como palavra da mensagem, ou é o de mais peso da frente.
+pub fn rules(
+    c: &Connection,
+    cfg: &Config,
+    ws: &str,
+    msg: &str,
+    sent: &mut HashMap<PathBuf, SystemTime>,
+) -> String {
+    let lower = msg.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '-' || ch == '_'))
+        .collect();
+    let ents = cfg.extractor.extract(msg);
+    let front: Option<String> = c
+        .query_row(
+            "SELECT substr(entity, 6) FROM ws_entity WHERE ws = ?1 AND entity LIKE 'repo:%'
+             ORDER BY weight DESC LIMIT 1",
+            [ws],
+            |r| r.get(0),
+        )
+        .ok();
+    let mut dirs: Vec<(String, PathBuf, &[&str])> = Vec::new();
+    for (key, dir) in &cfg.repos {
+        let short = key.rsplit('/').next().unwrap_or(key).to_lowercase();
+        let named = ents.contains(&format!("repo:{key}"))
+            || lower.contains(&key.to_lowercase())
+            || words.contains(&short.as_str())
+            || front.as_deref() == Some(key.as_str());
+        if named && dir.is_dir() && !dirs.iter().any(|(_, d, _)| d == dir) {
+            dirs.push((
+                format!("repositório {key}"),
+                dir.clone(),
+                &["CLAUDE.md", "CLAUDE.local.md"],
+            ));
+        }
+    }
+    for dir in cfg.extra_dirs() {
+        dirs.push((
+            "pasta extra".into(),
+            dir,
+            &["CLAUDE.md", "CLAUDE.local.md", "index.md", "README.md"],
+        ));
+    }
+    let mut out = String::new();
+    for (what, dir, names) in dirs {
+        let mut part = String::new();
+        let mut indexed = false;
+        for name in names {
+            // Das pastas extras, o README só quando não há outro índice.
+            if *name == "README.md" && indexed {
+                continue;
+            }
+            let p = dir.join(name);
+            let (Ok(text), Ok(at)) = (
+                std::fs::read_to_string(&p),
+                std::fs::metadata(&p).and_then(|m| m.modified()),
+            ) else {
+                continue;
+            };
+            indexed = true;
+            if fresh(sent, &p, at) && !text.trim().is_empty() {
+                part += &format!("\n### {}\n{}\n", p.display(), cut(text.trim(), RULE_MAX));
+            }
+        }
+        let rdir = dir.join(".claude/rules");
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&rdir)
+            .map(|rd| rd.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        files.retain(|p| p.extension().is_some_and(|e| e == "md"));
+        files.sort();
+        // A lista vale como um arquivo só: muda quando a pasta ou um arquivo dela muda.
+        let at = files
+            .iter()
+            .chain([&rdir])
+            .filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+            .max();
+        if let Some(at) = at.filter(|_| !files.is_empty())
+            && fresh(sent, &rdir, at)
+        {
+            part += &format!(
+                "\n### {}/ (leia o arquivo inteiro com o Read)\n",
+                rdir.display()
+            );
+            for p in files.iter().take(RULES_LISTED) {
+                let first = std::fs::read_to_string(p).unwrap_or_default();
+                let first = first
+                    .lines()
+                    .map(|l| l.trim().trim_start_matches('#').trim())
+                    .find(|l| !l.is_empty())
+                    .unwrap_or_default();
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                part += &format!("- {name}: {}\n", cut(first, 160));
+            }
+        }
+        if part.is_empty() {
+            continue;
+        }
+        if out.chars().count() + part.chars().count() > RULES_MAX {
+            // Passou do teto: o que ficou fora volta no próximo turno que citar a pasta.
+            sent.retain(|p, _| !p.starts_with(&dir));
+            out += &format!(
+                "\n(as regras de {} não couberam: leia-as com o Read)\n",
+                dir.display()
+            );
+            continue;
+        }
+        out += &format!(
+            "\n[leme · regras da {what} ({}), como o Claude Code as carrega: valem para o que você produzir sobre ela]{part}",
+            dir.display()
+        );
+    }
+    crate::redact::redact(&out).into_owned()
+}
+
+/// O arquivo não foi a este cérebro, ou mudou desde então; anota que vai agora.
+fn fresh(sent: &mut HashMap<PathBuf, SystemTime>, p: &Path, at: SystemTime) -> bool {
+    sent.insert(p.to_path_buf(), at).is_none_or(|was| was != at)
 }
 
 /// O L1 da conversa de uma tarefa (`/abrir`): a pergunta (ou o briefing) e o resultado inteiro, que
@@ -234,6 +372,97 @@ pub fn prs(c: &Connection, ws: &str, tz: i64) -> Res<String> {
 mod tests {
     use super::*;
     use crate::fronts::{self, tests::config};
+
+    /// As regras do repositório que a mensagem cita (pelo nome curto) ou que é o da frente: o
+    /// CLAUDE.md, o CLAUDE.local.md e a lista de `.claude/rules/` com a primeira linha, uma vez por
+    /// cérebro e de novo só o arquivo que mudou; o índice das pastas extras; os segredos redigidos.
+    #[test]
+    fn rules_go_once_and_again_when_they_change() {
+        let mut cfg = config("regras");
+        let loja = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(loja.join(".claude/rules")).unwrap();
+        std::fs::write(loja.join("CLAUDE.md"), "Regras gerais da loja.").unwrap();
+        let local = loja.join("CLAUDE.local.md");
+        std::fs::write(&local, "## Consulta genérica\nSem UNION. senha=abc123").unwrap();
+        std::fs::write(
+            loja.join(".claude/rules/sql.md"),
+            "\n# SQL: sem HAVING\nresto",
+        )
+        .unwrap();
+        std::fs::write(loja.join(".claude/rules/nota.txt"), "não é regra").unwrap();
+        cfg.repos = vec![("acme/loja".into(), loja.clone())];
+        let notas = cfg.data_dir.join("notas");
+        std::fs::create_dir_all(&notas).unwrap();
+        std::fs::write(notas.join("index.md"), "Índice: consultas que funcionaram.").unwrap();
+        std::fs::write(notas.join("README.md"), "não vai: já há índice").unwrap();
+        let s = crate::settings::Settings {
+            folders: vec![notas.display().to_string()],
+            ..Default::default()
+        };
+        crate::settings::save(&cfg.conf_dir, s).unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+
+        let mut sent = HashMap::new();
+        let out = rules(
+            &c,
+            &cfg,
+            "bi",
+            "gera uma consulta genérica da loja",
+            &mut sent,
+        );
+        let l = loja.display();
+        for part in [
+            format!("[leme · regras da repositório acme/loja ({l}), como o Claude Code as carrega"),
+            format!("### {l}/CLAUDE.md\nRegras gerais da loja."),
+            format!("### {l}/CLAUDE.local.md\n## Consulta genérica\nSem UNION. senha=[redigido]"),
+            format!(
+                "### {l}/.claude/rules/ (leia o arquivo inteiro com o Read)\n- sql.md: SQL: sem HAVING\n"
+            ),
+            format!(
+                "### {}/index.md\nÍndice: consultas que funcionaram.",
+                notas.display()
+            ),
+        ] {
+            assert!(out.contains(&part), "faltou {part} em {out}");
+        }
+        assert!(
+            !out.contains("nota.txt") && !out.contains("README"),
+            "{out}"
+        );
+        // Já foi a este cérebro: nada de novo.
+        assert_eq!(
+            rules(&c, &cfg, "bi", "e a consulta da loja?", &mut sent),
+            ""
+        );
+        // Mudou um arquivo: só ele volta.
+        std::fs::write(&local, "## Consulta genérica\nSem UNION, sem HAVING.").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&local)
+            .unwrap()
+            .set_modified(SystemTime::now() + std::time::Duration::from_secs(5))
+            .unwrap();
+        let out = rules(&c, &cfg, "bi", "e a consulta da loja?", &mut sent);
+        assert!(
+            out.contains("Sem UNION, sem HAVING.") && !out.contains("CLAUDE.md\n"),
+            "{out}"
+        );
+        // Outro cérebro, mensagem sem a loja: só o índice da pasta extra.
+        let out = rules(&c, &cfg, "bi", "e o frete?", &mut HashMap::new());
+        assert!(
+            out.contains("index.md") && !out.contains("acme/loja"),
+            "{out}"
+        );
+        // A frente cujo repositório é a loja leva as regras dela sem a mensagem citar.
+        c.execute(
+            "INSERT INTO ws_entity(ws, entity, weight) VALUES('pedidos', 'repo:acme/loja', 1.0)",
+            [],
+        )
+        .unwrap();
+        let out = rules(&c, &cfg, "pedidos", "e agora?", &mut HashMap::new());
+        assert!(out.contains("CLAUDE.local.md"), "{out}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
 
     #[test]
     fn l1_and_l3_carry_card_turns_events_and_facts() {

@@ -368,6 +368,7 @@ test('as configurações, uma seção por print', async () => {
     for (const [name, file] of [
       ['Aparência', 'configuracoes-aparencia.png'],
       ['Conversa', 'configuracoes-conversa.png'],
+      ['Leitura', 'configuracoes-leitura.png'],
       ['Editor', 'configuracoes-editor.png'],
       ['Sons', 'configuracoes-sons.png'],
       ['Notificações', 'configuracoes-notificacoes.png'],
@@ -375,10 +376,30 @@ test('as configurações, uma seção por print', async () => {
       ['Sobre', 'configuracoes-sobre.png'],
     ]) {
       await dialog.getByRole('navigation').getByRole('button', { name, exact: true }).click()
+      // Duas pastas que o leme lê além dos repositórios.
+      if (name === 'Leitura')
+        for (const f of ['~/notas', '~/base-de-conhecimento']) {
+          await dialog.getByLabel('Acrescentar pasta').fill(f)
+          await dialog.getByLabel('Acrescentar pasta').press('Enter')
+          await expect(dialog.getByTestId('pastas').getByText(f, { exact: true })).toBeVisible()
+        }
       // O dicionário baixado: a linha do idioma sem aviso.
       if (name === 'Editor') await expect(dialog.locator('.langs li.warn')).toHaveCount(0, { timeout: 30_000 })
       await shot(page, file)
     }
+  } finally {
+    await close()
+  }
+})
+
+test('o que o operador mandou guardar: a linha «guardei na memória» depois da resposta', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    const box = page.getByLabel('mensagem')
+    await box.fill('lê as regras da loja e guarda na memória o essencial da consulta de pedidos')
+    await box.press('Enter')
+    await expect(page.getByTestId('guardado')).toBeVisible({ timeout: 30_000 })
+    await shot(page, 'memoria-guardada.png')
   } finally {
     await close()
   }

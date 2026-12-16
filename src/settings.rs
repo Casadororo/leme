@@ -1,5 +1,5 @@
-//! As configurações do app (o tema, o modo de leitura da conversa, a verificação ortográfica, os sons,
-//! as notificações do sistema e o painel recolhido), em
+//! As configurações do app (o tema, o modo de leitura da conversa, a verificação ortográfica, as pastas
+//! que o leme lê além dos repositórios, os sons, as notificações do sistema e o painel recolhido), em
 //! `app.toml` na pasta da configuração (`~/.config/leme`). Quem lê e grava é o núcleo: o app mostra a
 //! tela de configurações e pede a troca (`In::Settings`), e a TUI pode ler o mesmo arquivo. Um campo
 //! que falta vale o padrão; um arquivo que não se lê também, com o aviso no stderr.
@@ -21,6 +21,9 @@ pub struct Settings {
     /// A verificação ortográfica da caixa de mensagem, e os idiomas dela (`pt-BR`, `en-US`…).
     pub spellcheck: bool,
     pub languages: Vec<String>,
+    /// As pastas que o cérebro lê além das do `repos.toml` (`config::read_dirs`), como o operador as
+    /// escreveu (`~/notas`). Os segredos continuam negados nelas.
+    pub folders: Vec<String>,
     pub sounds: Sounds,
     pub notifications: Notifications,
     /// O painel das tarefas recolhido numa faixa fina.
@@ -34,6 +37,7 @@ impl Default for Settings {
             reading: Reading::default(),
             spellcheck: true,
             languages: vec!["pt-BR".into(), "en-US".into()],
+            folders: Vec::new(),
             sounds: Sounds::default(),
             notifications: Notifications::default(),
             panel_closed: false,
@@ -160,6 +164,14 @@ impl Settings {
                 && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
                 && seen.insert(l.clone())
         });
+        // Uma pasta uma vez, sem espaço nas pontas; a que não existe fica, e o leme só não a lê.
+        let mut seen = std::collections::HashSet::new();
+        self.folders = self
+            .folders
+            .iter()
+            .map(|f| f.trim().trim_end_matches('/').to_string())
+            .filter(|f| !f.is_empty() && seen.insert(f.clone()))
+            .collect();
         self
     }
 }
@@ -217,6 +229,7 @@ mod tests {
         assert!(d.spellcheck);
         assert_eq!(d.languages, ["pt-BR", "en-US"]);
         assert_eq!(d.reading, Reading::NoFim);
+        assert!(d.folders.is_empty());
 
         let mut s = d.clone();
         s.theme = Theme::Escuro;
@@ -227,7 +240,18 @@ mod tests {
         s.notifications.card = false;
         s.notifications.unfocused_only = false;
         s.languages = vec!["en-US".into(), "../x".into(), "en-US".into(), "es".into()];
+        s.folders = vec![
+            " ~/notas/ ".into(),
+            "~/notas".into(),
+            "".into(),
+            "/srv/kb".into(),
+        ];
         let saved = save(&dir, s).unwrap();
+        assert_eq!(
+            saved.folders,
+            ["~/notas", "/srv/kb"],
+            "uma pasta uma vez, sem a barra do fim"
+        );
         assert_eq!(saved.sounds.volume, 1.0, "o volume fica entre 0 e 1");
         assert_eq!(saved.languages, ["en-US", "es"]);
         assert_eq!(load(&dir), saved);

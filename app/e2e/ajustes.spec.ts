@@ -101,7 +101,7 @@ test('as configurações: abrir pela engrenagem e por Ctrl+,, mudar cada uma, e 
       await page.locator('body').press('Control+Comma')
       const dialog = page.getByRole('dialog', { name: 'Configurações' })
       await expect(dialog).toBeVisible()
-      await expect(dialog.getByRole('navigation').getByRole('button')).toHaveText(['Aparência', 'Conversa', 'Editor', 'Sons', 'Notificações', 'Atalho', 'Sobre'])
+      await expect(dialog.getByRole('navigation').getByRole('button')).toHaveText(['Aparência', 'Conversa', 'Leitura', 'Editor', 'Sons', 'Notificações', 'Atalho', 'Sobre'])
       await page.keyboard.press('Escape')
       await expect(dialog).toBeHidden()
 
@@ -115,6 +115,18 @@ test('as configurações: abrir pela engrenagem e por Ctrl+,, mudar cada uma, e 
       await expect(talk.getByLabel('Modo de leitura')).toHaveValue('no-fim')
       await talk.getByLabel('Modo de leitura').selectOption('no-lugar')
       await expect(talk.getByText(/nunca anda sozinha/)).toBeVisible()
+      // Leitura: as pastas que o leme lê além dos repositórios; vazia de começo, uma ficha por pasta.
+      const reading = await section(page, 'Leitura')
+      const folders = reading.getByTestId('pastas').locator('li > span')
+      await expect(folders).toHaveCount(0)
+      for (const f of ['~/notas', ' /srv/base/ ', '~/notas']) {
+        await reading.getByLabel('Acrescentar pasta').fill(f)
+        await reading.getByLabel('Acrescentar pasta').press('Enter')
+      }
+      await expect(folders).toHaveText(['~/notas', '/srv/base'])
+      await expect(reading.getByLabel('Acrescentar pasta')).toHaveValue('')
+      await reading.getByRole('button', { name: 'Tirar /srv/base' }).click()
+      await expect(folders).toHaveText(['~/notas'])
       // Editor: a verificação ortográfica e os idiomas, pt-BR e en-US de começo.
       const editor = await section(page, 'Editor')
       await expect(editor.getByTestId('idiomas').locator('li > span')).toHaveText(['português (Brasil)', 'inglês (Estados Unidos)'])
@@ -141,7 +153,7 @@ test('as configurações: abrir pela engrenagem e por Ctrl+,, mudar cada uma, e 
       // O núcleo gravou cada uma.
       await expect.poll(() => saved(demo)).toContain('volume = 0.5\n')
       const toml = saved(demo)
-      for (const line of ['theme = "escuro"', 'reading = "no-lugar"', 'spellcheck = false', 'languages = ["pt-BR", "es"]', 'tone = "bolha"']) {
+      for (const line of ['theme = "escuro"', 'reading = "no-lugar"', 'spellcheck = false', 'languages = ["pt-BR", "es"]', 'folders = ["~/notas"]', 'tone = "bolha"']) {
         expect(toml).toContain(line)
       }
       expect(toml).toMatch(/\[sounds\.task\]\non = true/)
@@ -155,6 +167,7 @@ test('as configurações: abrir pela engrenagem e por Ctrl+,, mudar cada uma, e 
       const page = again.page
       await expect.poll(() => page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)).toBe(true)
       await expect((await section(page, 'Conversa')).getByLabel('Modo de leitura')).toHaveValue('no-lugar')
+      await expect((await section(page, 'Leitura')).getByTestId('pastas').locator('li > span')).toHaveText(['~/notas'])
       await expect((await section(page, 'Editor')).getByRole('switch', { name: 'Verificação ortográfica' })).not.toBeChecked()
       const sounds = await section(page, 'Sons')
       await expect(sounds.getByRole('switch', { name: 'Uma tarefa terminou' })).toBeChecked()

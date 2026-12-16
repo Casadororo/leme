@@ -41,6 +41,8 @@
 .langs li small { color: var(--warn); font-size: 12px; }
 .langs li.warn { border-color: color-mix(in srgb, var(--warn) 40%, var(--line)); }
 .langs li button { padding: 3px; border-radius: 50%; }
+.folders li span { font: 12px var(--mono); }
+.folders input[type='text'] { width: 220px; font: 12.5px var(--mono); color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
 
 /* o atalho do sistema: as teclas, e o comando que se cola no sistema (um clique seleciona inteiro) */
 .s-value kbd { font: 12.5px var(--mono); opacity: 1; margin: 0 0 0 4px; padding: 2px 7px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; background: var(--surface); color: var(--fg); }

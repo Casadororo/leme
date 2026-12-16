@@ -24,6 +24,8 @@ export type Item =
   | { k: 'card'; p: Proposal; decided: Decided | null; edited: boolean }
   | { k: 'event'; e: Event }
   | { k: 'note'; level: Level; text: string }
+  /** O que o operador mandou guardar na memória, pelo id do fato. */
+  | { k: 'kept'; id: number; text: string }
 
 /** O pensamento de um turno em andamento: a linha contada, os últimos passos em palavras e desde
  * quando (o relógio do «Pensando»). */
@@ -137,6 +139,8 @@ export function step(c: Chat, o: Action): Chat {
       return { ...c, items: [...c.items, { k: 'event', e: o }] }
     case 'note':
       return add({ k: 'note', level: o.level, text: o.text })
+    case 'remembered':
+      return add({ k: 'kept', id: o.id, text: o.text }, o.ws)
     case 'proposal': {
       // Editada, a proposta volta com o mesmo id: o cartão que espera muda no lugar e pede a decisão
       // de novo. Um decidido (ou expirado) com o mesmo id fica como está.

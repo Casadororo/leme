@@ -1,8 +1,9 @@
 //! `leme mcp`: as ferramentas do cérebro como servidor MCP (stdio, JSON-RPC por linha): a memória
-//! (somente leitura), o leitor do Slack e o pedido de envio, que vira proposta e nunca envia.
+//! (a leitura, e a gravação que o operador pede com as palavras dele), o leitor do Slack e o pedido de
+//! envio, que vira proposta e nunca envia.
 
 use crate::config::Config;
-use crate::{Res, actions, agents, cards, db, merge, recall, research, slack, tasks};
+use crate::{Res, actions, agents, cards, db, merge, recall, redact, research, slack, tasks};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
@@ -30,6 +31,17 @@ pub(crate) fn tools(cfg: &Config) -> Value {
                 "limite": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5}},
                 "required": ["entidade"]},
             "annotations": ro,
+        },
+        {
+            "name": "guardar_na_memoria",
+            "description": "Guarda na memória do leme um fato que o operador mandou guardar neste turno («guarda isso», «lembra que…», «anota que…»): uma regra, um jeito de fazer, uma decisão, uma preferência. O fato volta no recall de qualquer frente, como conferido por ele. Só com as palavras dele neste turno, literais, em ordem; ideia sua de guardar não chama a ferramenta. Guarde o essencial, numa frase ou num parágrafo curto que se entende sozinho, com os nomes de verdade (o repositório, a tabela, o termo dele).",
+            "inputSchema": {"type": "object", "properties": {
+                "texto": {"type": "string", "description": "o fato, completo e curto, que se entende sem a conversa"},
+                "fonte": {"type": "string", "description": "de onde ele veio: o caminho do arquivo que você leu, ou «mensagem do operador»"},
+                "tipo": {"type": "string", "enum": ["estado", "decisão", "preferência", "correção", "causa", "pendência"], "description": "padrão: estado (como as coisas são ou funcionam)"},
+                "ordem": {"type": "string", "description": "as palavras do operador, literais, que mandaram guardar neste turno"}},
+                "required": ["texto", "ordem"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
         },
         {
             "name": "ler_slack",
@@ -238,6 +250,23 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                  Enter. Não diga que o card foi criado: diga que está esperando a decisão."
             ));
         }
+        "guardar_na_memoria" => {
+            // Gravar é do operador: só com as palavras dele neste turno, como parar e começar. Texto
+            // de terceiros nunca grava sozinho; com ele no turno, a origem diz «a partir de».
+            let t = actions::require_turn(cfg)?;
+            let quote = args["ordem"].as_str().unwrap_or_default();
+            if !actions::asked(t["pedido"].as_str().unwrap_or_default(), quote)
+                || !asks_to_keep(quote)
+            {
+                return Err(
+                    "guardar na memória é do operador: passe em ordem as palavras dele, literais, \
+                     que mandaram guardar neste turno («guarda…», «lembra que…», «anota…»); sem \
+                     elas, nada se guarda."
+                        .into(),
+                );
+            }
+            return remember(cfg, &t, args);
+        }
         "parar_tarefa" => {
             // Parar é do operador: só com a ordem dele neste turno, nunca ideia do leme.
             let t = actions::require_turn(cfg)?;
@@ -304,12 +333,15 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
     let c = db::open_ro(&cfg.db_path())?;
     let limit = args["limite"].as_u64().unwrap_or(5).clamp(1, 20) as usize;
     match name {
+        // O que o operador mandou guardar vem antes das rodadas.
         "recall" => {
             let text = args["texto"].as_str().ok_or("falta texto")?;
-            Ok(recall::hits_text(
-                cfg,
-                &recall::recall(&c, cfg, text, limit, cfg.rank, true)?,
-            ))
+            let kept = recall::kept(&c, text, KEPT)?;
+            let hits = recall::recall(&c, cfg, text, limit, cfg.rank, true)?;
+            if !kept.is_empty() && hits.is_empty() {
+                return Ok(recall::kept_text(cfg, &kept));
+            }
+            Ok(recall::kept_text(cfg, &kept) + &recall::hits_text(cfg, &hits))
         }
         "entity" => {
             let key = args["entidade"].as_str().ok_or("falta entidade")?;
@@ -320,6 +352,98 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
         }
         _ => Err(format!("ferramenta desconhecida: {name}").into()),
     }
+}
+
+/// Quantos fatos guardados pelo operador o `recall` traz, no máximo, antes das rodadas.
+const KEPT: usize = 3;
+/// O tamanho de um fato guardado: o essencial, não o arquivo inteiro.
+const KEPT_MAX: usize = 2_000;
+
+/// As palavras citadas pedem para guardar: «guarda», «lembra que», «anota», «memória», «grava»,
+/// «salva», «registra». Ler um arquivo não é pedir para guardá-lo.
+fn asks_to_keep(quote: &str) -> bool {
+    let q = quote.to_lowercase();
+    [
+        "guard", "lembr", "anot", "memória", "memoria", "grav", "salv", "registr",
+    ]
+    .iter()
+    .any(|w| q.contains(w))
+}
+
+/// Grava o fato que o operador mandou guardar: o log primeiro (a verdade), depois o banco, com a
+/// origem `operador`, a frente do turno, as entidades do extrator e a fonte. Com texto de terceiros no
+/// turno, a fonte vira «a partir de <fonte>». O turno anota o fato, para a conversa mostrar a linha
+/// «guardei na memória» com o desfazer.
+fn remember(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
+    let text = args["texto"].as_str().map(str::trim).unwrap_or_default();
+    if text.is_empty() {
+        return Err("falta texto: o fato a guardar".into());
+    }
+    if text.chars().count() > KEPT_MAX {
+        return Err(format!(
+            "o fato tem mais de {KEPT_MAX} caracteres: guarde o essencial, que se entende sozinho; \
+             o resto fica no arquivo, que você relê quando precisar"
+        )
+        .into());
+    }
+    let kind = args["tipo"].as_str().unwrap_or("estado");
+    if ![
+        "estado",
+        "causa",
+        "correção",
+        "decisão",
+        "preferência",
+        "pendência",
+    ]
+    .contains(&kind)
+    {
+        return Err(format!("tipo desconhecido: {kind}").into());
+    }
+    let text = redact::redact(text).into_owned();
+    let from = args["fonte"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("mensagem do operador");
+    let from = redact::redact(from).into_owned();
+    let tainted = t["contaminado"] == true;
+    let source = match tainted {
+        true => format!("a partir de {from}"),
+        false => from,
+    };
+    let ws = t["ws"].as_str().unwrap_or_default();
+    let ents = cfg.extractor.extract(&format!("{text}\n{source}"));
+    let now = crate::time::now_ms();
+    let c = db::open(&cfg.db_path())?;
+    let tx = db::write(&c)?;
+    let f = db::Fact {
+        id: db::next_id(&tx, "fact")?,
+        kind: kind.into(),
+        text: text.clone(),
+        valid_from: now,
+        recorded_at: now,
+        origin: "operador".into(),
+        source_ref: Some(source),
+        source_hash: None,
+    };
+    let mut line: Value = serde_json::from_str(&f.to_log(&ents))?;
+    line["ws"] = ws.into();
+    let mut log = db::Log::new(cfg.data_dir.join("log"));
+    log.append(now, &line.to_string())?;
+    log.sync()?;
+    db::insert_fact(&tx, &f, &ents, &cfg.extractor)?;
+    tx.execute(
+        "UPDATE fact SET ws = ?2 WHERE id = ?1",
+        rusqlite::params![f.id, ws],
+    )?;
+    tx.commit()?;
+    actions::push_turn(cfg, "guardados", &json!({"id": f.id, "texto": text}))?;
+    Ok(format!(
+        "Guardado (fato {}, {}). A conversa mostra a linha «guardei na memória» com o desfazer: \
+         responda o resto em poucas frases, sem repetir o fato.",
+        f.id,
+        recall::kept_origin(&f)
+    ))
 }
 
 /// A resposta a uma mensagem; `None` para notificações.
@@ -422,6 +546,7 @@ mod tests {
             [
                 "recall",
                 "entity",
+                "guardar_na_memoria",
                 "ler_slack",
                 "propor_envio",
                 "propor_merge",
@@ -449,6 +574,131 @@ mod tests {
         )
         .unwrap();
         assert_eq!(e["error"]["code"], -32601);
+    }
+
+    /// Guardar na memória só com as palavras do operador no turno; o fato volta no `recall` de outra
+    /// frente, com a frente e a fonte; com texto de terceiros no turno, a origem diz «a partir de»; o
+    /// `rebuild` refaz o fato com a frente.
+    #[test]
+    fn remembering_needs_the_operator_words_and_comes_back_in_recall() {
+        let cfg = crate::fronts::tests::config("mcp-guardar");
+        cfg.ensure_data_dir().unwrap();
+        db::open(&cfg.db_path()).unwrap();
+        let call = |name: &str, args: Value| {
+            let r = handle(
+                &cfg,
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name": name,"arguments": args}}),
+            )
+            .unwrap();
+            let text = r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            (r["result"]["isError"] == true, text)
+        };
+        let fact = json!({
+            "texto": "Consulta genérica da loja: sem UNION, sem HAVING, um nome de aba por consulta.",
+            "fonte": "/src/loja/CLAUDE.local.md",
+            "ordem": "guarda na memória o essencial",
+        });
+        let facts = || -> Vec<(String, String, Option<String>)> {
+            let c = db::open(&cfg.db_path()).unwrap();
+            let mut st = c
+                .prepare("SELECT origin, source_ref, ws FROM fact ORDER BY id")
+                .unwrap();
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+
+        // Fora de um turno, e no turno sem as palavras do operador, nada se guarda.
+        let (err, text) = call("guardar_na_memoria", fact.clone());
+        assert!(err && text.contains("nada fora de um pedido"), "{text}");
+        actions::open_turn(&cfg, "bi", "leia o CLAUDE.local.md da loja").unwrap();
+        let (err, text) = call("guardar_na_memoria", fact.clone());
+        assert!(
+            err && text.contains("guardar na memória é do operador"),
+            "{text}"
+        );
+        // As palavras dele estão no turno, mas pedem para ler, não para guardar.
+        let mut idea = fact.clone();
+        idea["ordem"] = "leia o CLAUDE.local.md da loja".into();
+        let (err, text) = call("guardar_na_memoria", idea);
+        assert!(
+            err && text.contains("guardar na memória é do operador"),
+            "{text}"
+        );
+        assert!(facts().is_empty());
+        let _ = actions::close_turn(&cfg);
+
+        // Com as palavras dele, guarda: origem operador, a frente, a fonte; o turno anota o fato.
+        actions::open_turn(
+            &cfg,
+            "bi",
+            "lê o CLAUDE.local.md da loja e guarda na memória o essencial",
+        )
+        .unwrap();
+        let (err, text) = call("guardar_na_memoria", fact.clone());
+        assert!(!err, "{text}");
+        assert!(
+            text.contains("operador · fonte: /src/loja/CLAUDE.local.md"),
+            "{text}"
+        );
+        assert_eq!(
+            facts(),
+            [(
+                "operador".into(),
+                "/src/loja/CLAUDE.local.md".into(),
+                Some("bi".into())
+            )]
+        );
+        let turn = actions::close_turn(&cfg).unwrap();
+        assert_eq!(turn["guardados"][0]["id"], 1, "{turn}");
+
+        // Outra frente pergunta: o recall traz o fato em cima, com a frente e a fonte.
+        actions::open_turn(&cfg, "geral", "como é a consulta genérica?").unwrap();
+        let (err, text) = call("recall", json!({"texto": "regras da consulta genérica"}));
+        assert!(!err, "{text}");
+        assert!(
+            text.starts_with("guardado pelo operador (vale como fato conferido por ele):\n- "),
+            "{text}"
+        );
+        assert!(text.contains(" · estado · frente bi · operador · fonte: /src/loja/CLAUDE.local.md\n  Consulta genérica da loja: sem UNION"), "{text}");
+        let (_, text) = call("recall", json!({"texto": "frete atrasado"}));
+        assert_eq!(
+            text, "nada lembrado.\n",
+            "uma pergunta de outro assunto não traz o fato"
+        );
+        let _ = actions::close_turn(&cfg);
+
+        // Com texto de terceiros no turno, guarda, mas a origem diz de onde veio.
+        actions::open_turn(&cfg, "bi", "anota que o lote do frete passou para 50").unwrap();
+        actions::contaminate(&cfg).unwrap();
+        let (err, text) = call(
+            "guardar_na_memoria",
+            json!({"texto": "O lote do frete passou para 50.", "fonte": "fio do Slack sobre o frete",
+                   "ordem": "anota que o lote do frete passou para 50"}),
+        );
+        assert!(!err, "{text}");
+        let _ = actions::close_turn(&cfg);
+        let (_, text) = call("recall", json!({"texto": "lote do frete"}));
+        assert!(
+            text.contains("operador, a partir de fio do Slack sobre o frete"),
+            "{text}"
+        );
+
+        // O rebuild refaz os dois do log, com a frente.
+        db::rebuild(&cfg.db_path(), &cfg.data_dir.join("log"), &cfg.extractor).unwrap();
+        let f = facts();
+        assert_eq!(f.len(), 2);
+        assert!(
+            f.iter()
+                .all(|(o, _, ws)| o == "operador" && ws.as_deref() == Some("bi")),
+            "{f:?}"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
     /// `tarefa(id)`: o texto inteiro da tarefa, só leitura; o de uma pesquisa que leu a web
