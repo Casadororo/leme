@@ -245,10 +245,19 @@ impl App {
                 self.turn_ws = ws;
                 vec![(Kind::Dim, line)]
             }
-            Out::Event { line, open, .. } => match open {
-                Some(open) => vec![(Kind::Dim, format!("{line} · {open}"))],
-                None => vec![(Kind::Dim, line)],
-            },
+            // O «ver» do app, aqui à vista: uma linha recuada por item, já com teto.
+            Out::Event {
+                line, open, detail, ..
+            } => {
+                let line = match open {
+                    Some(open) => format!("{line} · {open}"),
+                    None => line,
+                };
+                std::iter::once(line)
+                    .chain(detail.into_iter().map(|d| format!("  {d}")))
+                    .map(|l| (Kind::Dim, l))
+                    .collect()
+            }
             Out::Text { ws, text } => {
                 self.partial.remove(&ws);
                 self.live.remove(&ws);
@@ -943,6 +952,7 @@ mod tests {
             reference: "acme/loja#31".into(),
             line: "14:02 · pedidos · merge acme/loja#31".into(),
             open: None,
+            detail: Vec::new(),
         });
         assert_eq!(app.top, Some(32), "rolada, a tela não anda com o que chega");
         press(&mut app, KeyCode::PageDown);
@@ -990,10 +1000,30 @@ mod tests {
             reference: "pesquisa:a".into(),
             line: "14:02 · pedidos · pesquisa terminou: por que duplica?".into(),
             open: Some("/abrir pesquisa:a".into()),
+            detail: Vec::new(),
         });
         assert_eq!(
             app.lines.last().unwrap().1,
             "14:02 · pedidos · pesquisa terminou: por que duplica? · /abrir pesquisa:a"
+        );
+        app.out(Out::Event {
+            task: None,
+            id: 3,
+            at: 0,
+            ws: None,
+            kind: "github".into(),
+            reference: "acme/loja#21".into(),
+            line: "14:05 · 1 PR com CI vermelho".into(),
+            open: None,
+            detail: vec!["acme/loja#21 «Lote» · CI vermelho".into()],
+        });
+        let n = app.lines.len();
+        assert_eq!(
+            (app.lines[n - 2].1.as_str(), app.lines[n - 1].1.as_str()),
+            (
+                "14:05 · 1 PR com CI vermelho",
+                "  acme/loja#21 «Lote» · CI vermelho"
+            )
         );
     }
 

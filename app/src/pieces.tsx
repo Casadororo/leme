@@ -472,18 +472,40 @@ export function Ask({ e, t, open, answer }: { e: Event; t?: Task; open: boolean;
   )
 }
 
-/** Um aviso da conversa (o fim de uma tarefa que não tem bloco aqui, um merge), com o «abrir». */
+/** Um aviso da conversa (o fim de uma tarefa que não tem bloco aqui, um merge, o que mudou nos PRs),
+ * com o «abrir», ou o «ver» que mostra o detalhe (um PR por linha). */
 export function Notice({ e, open }: { e: Event; open: (line: string) => void }) {
-  return (
+  const [shown, setShown] = useState(false)
+  const line = (
     <p className={`event ${e.kind}`}>
-      <Icon n={e.kind === 'tarefa' ? 'check' : e.kind === 'lembrete' ? 'relogio' : 'seta'} size={13} />
+      <Icon n={e.kind === 'tarefa' ? 'check' : e.kind === 'lembrete' ? 'relogio' : e.kind === 'github' ? 'merge' : 'seta'} size={13} />
       <span className="ev-line">{e.line}</span>
       {e.open && (
         <button className="link" onClick={() => open(e.open!)}>
           abrir
         </button>
       )}
+      {e.detail.length > 0 && (
+        <button className="link" aria-expanded={shown} onClick={() => setShown(!shown)}>
+          {shown ? 'fechar' : 'ver'}
+        </button>
+      )}
     </p>
+  )
+  if (!e.detail.length) return line
+  return (
+    <div className="evgroup" data-testid={`aviso-${e.kind}`}>
+      {line}
+      {shown && (
+        <ul className="evlist">
+          {e.detail.map((d) => (
+            <li key={d}>
+              <span>{d}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   )
 }
 
@@ -507,7 +529,7 @@ export function Notices({ list, tasks, open }: { list: Event[]; tasks: Record<st
         <ul className="evlist">
           {list.map((e) => {
             const t = e.task ? tasks[e.task] : undefined
-            return (
+            const item = (
               <li key={e.id}>
                 <Icon n={KIND_ICON[t?.kind ?? ''] ?? 'check'} size={13} />
                 {t ? (
@@ -525,6 +547,15 @@ export function Notices({ list, tasks, open }: { list: Event[]; tasks: Record<st
                 )}
               </li>
             )
+            // O detalhe de um aviso (os PRs que mudaram) vem logo abaixo dele, recuado.
+            return [
+              item,
+              ...e.detail.map((d) => (
+                <li key={`${e.id}:${d}`} className="sub">
+                  <span>{d}</span>
+                </li>
+              )),
+            ]
           })}
         </ul>
       )}

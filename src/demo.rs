@@ -505,7 +505,8 @@ fn sh_quote(s: &str) -> String {
 }
 
 /// Um merge que chega logo depois de abrir, para a linha de evento aparecer; uma vez por pasta, como
-/// um merge de verdade, para o demo reaberto não ver o mesmo merge de novo.
+/// um merge de verdade, para o demo reaberto não ver o mesmo merge de novo. Com `LEME_DEMO_PRS`, no
+/// lugar do merge, o que mudou nos PRs abertos (`prs_later`).
 pub fn events_later(cfg: &Config) {
     if std::env::var("LEME_DEMO_DIA").as_deref() == Ok("cheio")
         && let Some(demo) = std::env::var_os("LEME_CLAUDE")
@@ -516,8 +517,15 @@ pub fn events_later(cfg: &Config) {
         eprintln!("leme serve: o dia cheio do demo falhou: {e}");
     }
     let db = cfg.db_path();
+    let prs = std::env::var_os("LEME_DEMO_PRS").map(|_| cfg.clone());
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(1500));
+        if let Some(cfg) = prs {
+            if let Err(e) = prs_later(&cfg) {
+                eprintln!("leme serve: os PRs do demo falharam: {e}");
+            }
+            return;
+        }
         let add = || -> Res<()> {
             let c = db::open(&db)?;
             let tx = db::write(&c)?;
@@ -534,6 +542,45 @@ pub fn events_later(cfg: &Config) {
             eprintln!("leme serve: o evento do demo falhou: {e}");
         }
     });
+}
+
+/// O vigia de verdade, em duas passadas, com um `gh` de mentira: a primeira grava o estado dos PRs
+/// abertos, a segunda vê dois CIs vermelhos e um review pedido, e a conversa ganha a linha deles.
+/// Uma vez por pasta.
+fn prs_later(cfg: &Config) -> Res<()> {
+    let seen: i64 = db::open(&cfg.db_path())?.query_row(
+        "SELECT count(*) FROM event WHERE kind = 'github'",
+        [],
+        |r| r.get(0),
+    )?;
+    if seen > 0 {
+        return Ok(());
+    }
+    let pr = |n: i64, title: &str, ci: &str| {
+        json!({"number": n, "url": format!("https://github.com/acme/loja/pull/{n}"), "title": title,
+               "mergeable": "MERGEABLE", "repository": {"nameWithOwner": "acme/loja"},
+               "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": ci}}}]},
+               "latestReviews": {"nodes": []}})
+    };
+    let world = |mine: serde_json::Value, asked: serde_json::Value| {
+        json!({"data": {"viewer": {"login": "eu"}, "mine": {"nodes": mine}, "asked": {"nodes": asked},
+               "merged": {"pageInfo": {"hasNextPage": false}, "nodes": []}}})
+        .to_string()
+    };
+    let (lote, cep) = ("Dedup da importação em lote", "Prazo de entrega por CEP");
+    for answer in [
+        world(
+            json!([pr(31, lote, "SUCCESS"), pr(33, cep, "PENDING")]),
+            json!([]),
+        ),
+        world(
+            json!([pr(31, lote, "FAILURE"), pr(33, cep, "FAILURE")]),
+            json!([pr(40, "Frete grátis por região", "SUCCESS")]),
+        ),
+    ] {
+        crate::watch::pass(cfg, |_| Some(answer.clone()))?;
+    }
+    Ok(())
 }
 
 /// Um trabalho do dia cheio: o id no CLI, a frente, o repositório, o título, o que ele faz agora, o

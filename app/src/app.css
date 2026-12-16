@@ -272,6 +272,7 @@ button.thumb { cursor: zoom-in; }
 .evlist li .ic { color: var(--fc); flex: none; }
 .evlist li b { color: var(--fg); font-weight: 550; flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .evlist li span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.evlist li.sub { padding-left: 20px; color: var(--faint); }
 
 /* o cartão do resultado (peça da «Doca»): a borda em degradê e as fontes em blocos */
 .result-card { border-radius: 18px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; border: 1px solid transparent;
