@@ -455,6 +455,10 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
             fronts::index_line(&fronts, time::now_ms())
         ),
     });
+    // O que passou com o leme fechado vem logo abaixo da abertura, antes de qualquer mensagem.
+    if let Err(e) = chat.agenda() {
+        chat.note(Level::Warn, format!("erro na agenda: {e}"));
+    }
     let mut seen: i64 = chat
         .c
         .query_row("SELECT coalesce(max(id), 0) FROM event", [], |r| r.get(0))?;

@@ -101,7 +101,7 @@ test('os tetos de custo da agenda nas configurações vão ao app.toml', async (
     const dialog = page.getByRole('dialog', { name: 'Configurações' })
     await dialog.getByRole('navigation').getByRole('button', { name: 'Agenda', exact: true }).click()
     const run = dialog.getByLabel('Teto por vez')
-    await expect(run).toHaveValue('0.3')
+    await expect(run).toHaveValue('0,30')
     await run.fill('0,5')
     await run.press('Enter')
     const day = dialog.getByLabel('Teto por dia')
@@ -111,7 +111,7 @@ test('os tetos de custo da agenda nas configurações vão ao app.toml', async (
     await expect.poll(saved).toContain('per_run_usd = 0.5')
     // O núcleo guarda até 50 por dia, e a tela mostra o que ele guardou.
     await expect.poll(saved).toContain('per_day_usd = 50.0')
-    await expect(day).toHaveValue('50')
+    await expect(day).toHaveValue('50,00')
   } finally {
     await close()
     fs.rmSync(demo, { recursive: true, force: true })

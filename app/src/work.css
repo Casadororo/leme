@@ -76,4 +76,4 @@
 .sched .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
 .sched .link { font-size: 12px; color: var(--faint); padding: 0 2px; }
 .sched .link:hover { color: var(--fail); }
-.sched .where { margin: 1px 0 0 20px; color: var(--dim); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sched .where { margin: 1px 0 0 20px; color: var(--dim); font-size: 12.5px; overflow-wrap: anywhere; }

@@ -204,13 +204,16 @@ function Agenda({ s, change }: { s: Settings; change: (s: Settings) => void }) {
   )
 }
 
+/** Dólares como se escrevem aqui: «0,30». */
+const usd = (v: number) => v.toFixed(2).replace('.', ',')
+
 function Money({ label, value, set }: { label: string; value: number; set: (v: number) => void }) {
-  const [text, setText] = useState(String(value))
-  useEffect(() => setText(String(value)), [value])
+  const [text, setText] = useState(usd(value))
+  useEffect(() => setText(usd(value)), [value])
   const commit = () => {
     const v = Number(text.replace(',', '.'))
     if (Number.isFinite(v) && v !== value) set(v)
-    else setText(String(value))
+    else setText(usd(value))
   }
   return (
     <label className="money">
