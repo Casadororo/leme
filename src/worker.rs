@@ -342,29 +342,14 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
     // ferramenta rodar; aí vão ao CLI, que as entrega ao modelo assim que ela volta (a próxima pausa).
     // `open`: as ferramentas pedidas que ainda não voltaram; `told`: o que foi e ainda não voltou
     // lido; `over`: o turno acabou com mensagem por ler, e o CLI abre outro para ela.
-    let (mut open, mut told, mut over) =
-        (0usize, Vec::<(String, Vec<u32>)>::new(), None::<Instant>);
-    let mut polled_told: Option<Instant> = None;
+    let (mut open, mut told, mut over) = (0usize, tasks::Delivery::default(), None::<Instant>);
     loop {
         if let Some(task) = kind.task
             && sent
             && asked.is_none()
             && (open > 0 || over.is_some())
-            && polled_told.is_none_or(|t| t.elapsed() >= Duration::from_millis(300))
         {
-            polled_told = Some(Instant::now());
-            let list = tasks::take_told(task, time::now_ms()).unwrap_or_default();
-            if !list.is_empty() {
-                let uuid = format!(
-                    "{:08x}-0000-4000-8000-{:012x}",
-                    std::process::id(),
-                    time::now_ms()
-                );
-                let msg = json!({"type": "user", "uuid": uuid,
-                    "message": {"role": "user", "content": tasks::told_prompt(&list)}});
-                let _ = writeln!(stdin, "{msg}").and_then(|()| stdin.flush());
-                told.push((uuid, list.iter().map(|m| m.n).collect()));
-            }
+            told.send(task, &mut stdin);
         }
         if asked.is_none() && (stop.exists() || task_stop.as_ref().is_some_and(|s| s.exists())) {
             if !sent {
@@ -435,16 +420,13 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
             }
             // A mensagem do operador, de volta: o modelo a leu agora.
             Some("user") if v["isReplay"] == true => {
-                if let (Some(task), Some(i)) = (
-                    kind.task,
-                    told.iter().position(|(u, _)| v["uuid"] == u.as_str()),
-                ) {
-                    let (_, ns) = told.remove(i);
-                    let _ = tasks::mark_told(task, &ns, time::now_ms(), None);
+                if let Some(task) = kind.task
+                    && told.echoed(task, &v)
                     // Leu depois do fim do turno: o que vem agora é a resposta nova, inteira.
-                    if over.take().is_some() && !last.trim().is_empty() {
-                        said.push(std::mem::take(&mut last));
-                    }
+                    && over.take().is_some()
+                    && !last.trim().is_empty()
+                {
+                    said.push(std::mem::take(&mut last));
                 }
             }
             Some("user") => {
@@ -504,9 +486,9 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
                 let waiting = kind
                     .task
                     .is_some_and(|t| tasks::told(t).iter().any(|m| m.sent.is_none()));
-                if v["is_error"] != true && asked.is_none() && (!told.is_empty() || waiting) {
+                if v["is_error"] != true && asked.is_none() && (told.pending() || waiting) {
                     over = Some(Instant::now());
-                    polled_told = None;
+                    told.poll_now();
                     continue;
                 }
                 break;

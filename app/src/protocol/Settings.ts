@@ -2,6 +2,7 @@
 import type { Agenda } from "./Agenda";
 import type { Notifications } from "./Notifications";
 import type { Reading } from "./Reading";
+import type { SessionLimits } from "./SessionLimits";
 import type { Sounds } from "./Sounds";
 import type { Theme } from "./Theme";
 
@@ -17,4 +18,8 @@ panel_closed: boolean,
 /**
  * Os tetos de custo das ordens agendadas (`agenda.rs`).
  */
-agenda: Agenda, };
+agenda: Agenda, 
+/**
+ * O tempo parado, os tetos de custo e quantas sessões ficam vivas (`sessions.rs`).
+ */
+sessions: SessionLimits, };

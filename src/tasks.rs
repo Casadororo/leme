@@ -391,9 +391,23 @@ pub fn tell(cfg: &Config, id: &str, text: &str) -> Res<String> {
     if t.state != "rodando" {
         return Err(format!("«{}» já acabou: {}", t.title, t.state).into());
     }
-    with_told(&path, |list| {
+    queue_told(&path, text, &t.title)?;
+    Ok(format!("vai na próxima pausa de «{}»", t.title))
+}
+
+/// Põe a mensagem na fila de `task` (a de uma tarefa, ou a de uma sessão na pasta), redigida, até
+/// `MAX_TOLD`. Quem a entrega é a `Delivery` de quem roda.
+pub fn queue_told(task: &Path, text: &str, title: &str) -> Res<()> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("mensagem vazia".into());
+    }
+    if text.chars().count() > TOLD_CHARS {
+        return Err(format!("a mensagem passa de {TOLD_CHARS} caracteres").into());
+    }
+    with_told(task, |list| {
         if list.len() >= MAX_TOLD {
-            return Err(format!("«{}» já tem {MAX_TOLD} mensagens suas", t.title).into());
+            return Err(format!("«{title}» já tem {MAX_TOLD} mensagens suas").into());
         }
         list.push(Told {
             n: list.iter().map(|m| m.n).max().unwrap_or(0) + 1,
@@ -402,8 +416,7 @@ pub fn tell(cfg: &Config, id: &str, text: &str) -> Res<String> {
             ..Told::default()
         });
         Ok(())
-    })?;
-    Ok(format!("vai na próxima pausa de «{}»", t.title))
+    })
 }
 
 /// Edita (com `text`) ou tira (sem) uma mensagem que a tarefa ainda não leu. A que não chegou volta à
@@ -466,6 +479,65 @@ pub fn mark_told(task: &Path, ns: &[u32], now: i64, error: Option<&str>) -> Res<
         }
         Ok(())
     })
+}
+
+/// A entrega no meio de um turno em stream-json, a uma pesquisa (`worker::run`) ou a uma sessão na
+/// pasta (`sessions.rs`): na pausa, o que espera na fila vai ao stdin com um uuid, e o eco dele
+/// (`--replay-user-messages`) prova que o modelo leu. Quando mandar (a pausa, o turno que acabou com
+/// mensagem por ler) é de quem roda.
+#[derive(Default)]
+pub struct Delivery {
+    /// O uuid de cada mensagem mandada e os números da fila que ela leva.
+    sent: Vec<(String, Vec<u32>)>,
+    polled: Option<std::time::Instant>,
+}
+
+impl Delivery {
+    /// Manda o que espera na fila de `task`, perguntando a ela no máximo a cada 300 ms. Devolve se
+    /// mandou.
+    pub fn send(&mut self, task: &Path, stdin: &mut impl Write) -> bool {
+        if self
+            .polled
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300))
+        {
+            return false;
+        }
+        self.polled = Some(std::time::Instant::now());
+        let list = take_told(task, time::now_ms()).unwrap_or_default();
+        if list.is_empty() {
+            return false;
+        }
+        let uuid = format!(
+            "{:08x}-0000-4000-8000-{:012x}",
+            std::process::id(),
+            time::now_ms()
+        );
+        let msg = json!({"type": "user", "uuid": uuid,
+            "message": {"role": "user", "content": told_prompt(&list)}});
+        let _ = writeln!(stdin, "{msg}").and_then(|()| stdin.flush());
+        self.sent.push((uuid, list.iter().map(|m| m.n).collect()));
+        true
+    }
+
+    /// O eco `v` (um `user` com `isReplay`) é de uma mensagem mandada: ela fica lida. Devolve se era.
+    pub fn echoed(&mut self, task: &Path, v: &serde_json::Value) -> bool {
+        let Some(i) = self.sent.iter().position(|(u, _)| v["uuid"] == u.as_str()) else {
+            return false;
+        };
+        let (_, ns) = self.sent.remove(i);
+        let _ = mark_told(task, &ns, time::now_ms(), None);
+        true
+    }
+
+    /// Mandou, e o eco ainda não voltou.
+    pub fn pending(&self) -> bool {
+        !self.sent.is_empty()
+    }
+
+    /// A próxima `send` pergunta à fila na hora.
+    pub fn poll_now(&mut self) {
+        self.polled = None;
+    }
 }
 
 /// O texto que leva as mensagens a quem roda: o que o operador disse, como ele disse.

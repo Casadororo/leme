@@ -260,7 +260,10 @@ impl Brain {
             } else {
                 ["--session-id", session]
             })
-            .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
+            .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
+            // A análise na pasta (`sessions.rs`) responde dentro da chamada da ferramenta, em até
+            // 12 min: o prazo do CLI por chamada fica acima disso.
+            .env("MCP_TOOL_TIMEOUT", "900000");
         // O `leme mcp` que o cérebro sobe herda o ambiente e acha o turno da frente, neste núcleo.
         let turn_file = crate::actions::turn_file(cfg, ws);
         cmd.env("LEME_TURNO", &turn_file);
@@ -737,9 +740,19 @@ case "$*" in *"--name leme"*)
       continue;;
     esac
     echo '{"type":"assistant","message":{"id":"a'$k'","model":"claude-opus-5-5","content":[{"type":"tool_use","name":"Bash","input":{"command":"python3 validar.py"}}]}}'
-    case "$line" in *DEVAGAR*) sleep 30;; esac
+    said="respondi na pasta $PWD"
+    case "$line" in *DEVAGAR*)
+      # Com a ferramenta rodando, espera a mensagem do meio e a devolve como o eco do
+      # `--replay-user-messages`, com o mesmo uuid.
+      read -r told
+      printf '%s\n' "$told" >> sessao-msgs.txt
+      u=${told#*'"uuid":"'}; u=${u%%'"'*}
+      echo '{"type":"user","isReplay":true,"uuid":"'"$u"'","message":{"role":"user","content":"x"}}'
+      m=${told#*'no meio do trabalho: '}; m=${m%%'\n'*}
+      said="li no meio: $m";;
+    esac
     echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
-    echo '{"type":"assistant","message":{"id":"b'$k'","model":"claude-opus-5-5","content":[{"type":"text","text":"respondi na pasta '"$PWD"'"}]}}'
+    echo '{"type":"assistant","message":{"id":"b'$k'","model":"claude-opus-5-5","content":[{"type":"text","text":"'"$said"'"}]}}'
     echo '{"type":"result","is_error":false,"total_cost_usd":0.'$k'0}'
   done
   exit 0;;
