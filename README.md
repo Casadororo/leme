@@ -370,7 +370,9 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   `<pasta>/links-abertos.txt`, sem abrir nada.
 - **O cartão de proposta mostra o texto exato**, sem formatar, porque é o que vai ser enviado.
 - **A conversa de uma tarefa** (o «abrir» do painel ou da linha da conversa) mostra o resultado
-  inteiro no mesmo tema de leitura, com os títulos e as listas do resultado formatados.
+  inteiro no mesmo tema de leitura, com os títulos e as listas do resultado formatados. Enquanto a
+  pesquisa ou o trabalho roda, a caixa dela leva o que você escreve a ele (abaixo, «Dizer ao trabalho
+  que roda»).
 
 ![Uma pesquisa rodando na conversa: o bloco «Pesquisando» com a pergunta, a barra do progresso, o que ela está fazendo agora, «1 de 3 passos feitos», o passo de agora («passo 2 de 3»), o que falta numa linha e as fontes que já leu; no topo, «1 rodando»](docs/pesquisa-rodando.png)
 
@@ -626,6 +628,33 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 - Se a pasta do repositório ainda não está liberada, nada começa e o leme diz o que fazer: abrir
   `claude` nela uma vez e aceitar a pergunta de confiança.
 - `leme trabalho <repo> <pedido>` começa um trabalho pela linha de comando.
+
+#### Dizer ao trabalho que roda (fase 5)
+
+![A conversa do trabalho «settings: backend e tela», que roda: o plano com o passo de agora («Mudar o backend»), a linha ao vivo e «você disse «a tela de configurações fica para outro PR» · vai na próxima pausa · +1»; acima da caixa «Dizer ao trabalho · vai na próxima pausa», a fila com as duas mensagens que esperam a pausa, «só o backend» e «a tela de configurações fica para outro PR», cada uma com editar e tirar](docs/dizer-na-fila.png)
+
+- Enquanto uma pesquisa ou um trabalho roda, a conversa dele (o «abrir» do painel, ou «abrir a
+  conversa do trabalho» no bloco vivo) vira a caixa «Dizer ao trabalho»: o que você escreve ali vai a
+  ele na próxima pausa, e a resposta é «vai na próxima pausa de «x»». Pela conversa principal também:
+  «diz ao trabalho das settings: só o backend» faz o cérebro achar a tarefa e deixar a mensagem com
+  as suas palavras; uma ideia dele não vai.
+- Até a pausa, a mensagem espera numa fila acima da caixa, com **editar** e **tirar**. Lida, ela sai
+  da fila, e o bloco vivo e a conversa da tarefa dizem «você disse «…» · lida», com «+N» quando foram
+  várias.
+- **A pausa da pesquisa** é o fim da ferramenta que está rodando: a mensagem entra na mesma conversa
+  e ela segue com isso. Se a pesquisa já tinha terminado, ela escreve o resultado de novo, com a
+  mensagem.
+- **A pausa do trabalho** é a mesma, mas o Claude Code não deixa outro programa escrever numa conversa
+  em background que roda. O leme espera o trabalho ficar sem ferramenta aberta, para a vez dele e o
+  acorda com a mensagem, como na resposta a uma pergunta. Se ele parou numa pergunta, a mensagem vai
+  como a resposta.
+- Várias mensagens na fila vão juntas, numa só. Se o CLI recusa, a fila mostra o erro, e editar a
+  põe de volta; a tarefa que acabou antes da pausa marca «não foi: a tarefa acabou antes».
+- Até 20 mensagens por tarefa, de até 2000 caracteres cada.
+- Na TUI, `/abrir <id>` de uma tarefa que roda leva a mensagem do mesmo jeito; editar e tirar só no
+  app.
+
+![A conversa principal depois da pausa: o bloco vivo do trabalho diz «seguindo com a sua mensagem» e «você disse «a tela de configurações fica para outro PR» · lida · +1»; abaixo, o pedido «diz ao trabalho das settings: só o backend» e a resposta do leme, «Deixei para o trabalho das settings: vai na próxima pausa dele», com «deixou 1 mensagem» na linha do turno](docs/dizer-lida.png)
 
 #### Abrir um card
 

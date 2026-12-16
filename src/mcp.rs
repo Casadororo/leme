@@ -94,6 +94,15 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
         },
         {
+            "name": "dizer_ao_trabalho",
+            "description": "Deixa uma mensagem do operador para uma tarefa do leme que está rodando (uma pesquisa ou um trabalho num repositório): ela entra na fila e vai na próxima pausa dele, sem parar nem perder o que ele já fez, e o operador a edita ou a tira até ela ser lida. Só com as palavras do operador neste turno, literais, em texto: «diz ao trabalho das settings: só o backend» leva «só o backend». Nunca para dizer algo seu. Ache o id com tarefa, sem id.",
+            "inputSchema": {"type": "object", "properties": {
+                "id": {"type": "string", "description": "o id da tarefa, como a lista de tarefa o mostra"},
+                "texto": {"type": "string", "description": "o que o operador mandou dizer, com as palavras dele, literais"}},
+                "required": ["id", "texto"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
+        },
+        {
             "name": "aprofundar",
             "description": "Passa a pergunta a uma pesquisa com um modelo mais forte e mais tempo, só de leitura e sem memória: ela lê o código e os docs das pastas dos repositórios (e a web, se web for true) e escreve a resposta com as fontes (arquivo:linha, URL). Roda fora da conversa, no painel do operador: a ferramenta volta na hora, e o resultado chega numa próxima mensagem desta frente, com o resumo. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
             "inputSchema": {"type": "object", "properties": {
@@ -403,6 +412,22 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             }
             return tasks::stop(cfg, args["id"].as_str().ok_or("falta id")?);
         }
+        "dizer_ao_trabalho" => {
+            // O que vai à tarefa é do operador: as palavras dele neste turno, nunca as do leme.
+            let t = actions::require_turn(cfg)?;
+            let text = args["texto"].as_str().unwrap_or_default();
+            if !actions::asked(t["pedido"].as_str().unwrap_or_default(), text) {
+                return Err(
+                    "o que vai à tarefa é do operador: passe em texto as palavras dele, literais, \
+                     que mandaram dizer; sem elas, nada vai."
+                        .into(),
+                );
+            }
+            let line = tasks::tell(cfg, args["id"].as_str().ok_or("falta id")?, text)?;
+            return Ok(format!(
+                "{line}. Diga isso numa frase, sem prometer o que a tarefa vai fazer com a mensagem."
+            ));
+        }
         "comecar_trabalho" => {
             // T1: só quando o operador pediu, com as palavras dele neste turno ou com o «sim» à oferta
             // do turno anterior; a ideia do leme nunca vira cartão. Direto com o turno limpo; com
@@ -581,6 +606,7 @@ mod tests {
                 "propor_merge",
                 "comecar_trabalho",
                 "parar_tarefa",
+                "dizer_ao_trabalho",
                 "aprofundar",
                 "agendar",
                 "agenda",
@@ -777,6 +803,34 @@ mod tests {
                 .with_extension("parar")
                 .exists()
         );
+
+        // «diz à pesquisa do lote: …» pela conversa principal: só as palavras do operador, literais,
+        // entram na fila dela.
+        let tell = |texto: &str| {
+            let r = handle(
+                &cfg,
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"dizer_ao_trabalho","arguments":{"id": "pesquisa:b", "texto": texto}}}),
+            )
+            .unwrap();
+            let text = r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            (r["result"]["isError"] == true, text)
+        };
+        actions::open_turn(&cfg, "pedidos", "diz à pesquisa do lote: olha só o backend").unwrap();
+        let (err, text) = tell("olhe também o frontend");
+        assert!(err && text.contains("é do operador"), "{text}");
+        let path = tasks::path(&cfg, "pesquisa:b");
+        assert!(tasks::told(&path).is_empty(), "a ideia do leme não vai");
+        let (err, text) = tell("olha só o backend");
+        assert!(!err, "{text}");
+        assert!(
+            text.starts_with("vai na próxima pausa de «e o lote?»"),
+            "{text}"
+        );
+        assert_eq!(tasks::told(&path)[0].text, "olha só o backend");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }
