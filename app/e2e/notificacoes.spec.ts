@@ -130,7 +130,8 @@ test('nunca pela conversa que volta ao recarregar ou quando o núcleo sobe de no
     await dialog.getByRole('switch', { name: 'Um cartão espera o seu Enter' }).uncheck()
     await dialog.getByRole('switch', { name: 'Só com a janela fora de foco' }).uncheck()
     await page.keyboard.press('Escape')
-    await expect.poll(() => fs.readFileSync(path.join(demo, 'config', 'app.toml'), 'utf8')).toMatch(/\[notifications\]\nquestion = true\ncard = false\ntask = true\nunfocused_only = false/)
+    const toml = path.join(demo, 'config', 'app.toml')
+    await expect.poll(() => (fs.existsSync(toml) ? fs.readFileSync(toml, 'utf8') : '')).toMatch(/\[notifications\]\nquestion = true\ncard = false\ntask = true\nunfocused_only = false/)
 
     // Em foco, com «só fora de foco» desligada: a tarefa que terminou notifica; o cartão, desligado, não.
     await page.evaluate(() => {
