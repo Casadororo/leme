@@ -27,10 +27,12 @@ export function demoDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'leme-e2e-'))
 }
 
-export async function launch(opts: { scale?: number; demo?: string } = {}): Promise<{ page: Page; close(): Promise<void> }> {
+/** `env` soma variáveis ao núcleo (`LEME_DEMO_DIA=cheio`); `LEME_SCHEME=dark` abre toda janela no tema
+ * escuro, para os prints de cada tela nos dois temas. */
+export async function launch(opts: { scale?: number; demo?: string; env?: Record<string, string> } = {}): Promise<{ page: Page; close(): Promise<void> }> {
   const demo = opts.demo ?? demoDir()
   const cdp = await freePort()
-  const env: NodeJS.ProcessEnv = { ...process.env, LEME_DEMO: demo }
+  const env: NodeJS.ProcessEnv = { ...process.env, ...opts.env, LEME_DEMO: demo }
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
   delete env.VITE_DEV_URL
@@ -50,6 +52,8 @@ export async function launch(opts: { scale?: number; demo?: string } = {}): Prom
         if (page) {
           // Antes de ligar ao núcleo, a interface descarta o que se digita: o teste espera o «ligado».
           await page.getByTestId('link').getByText('ligado', { exact: true }).waitFor({ timeout: 30_000 })
+          const scheme = process.env.LEME_SCHEME
+          if (scheme === 'dark' || scheme === 'light') await page.emulateMedia({ colorScheme: scheme })
           return {
             page,
             async close() {

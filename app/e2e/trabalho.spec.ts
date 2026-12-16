@@ -16,7 +16,9 @@ test('começar um trabalho: direto quando o operador pede, cartão quando a idei
     // O operador pede: o trabalho começa na hora, a linha chega na conversa e ele entra no painel com
     // a frente, sem nome de programa nem id.
     await say(page, 'começa um trabalho na loja para listar os arquivos da raiz')
-    await expect(page.locator('.event').filter({ hasText: 'comecei' })).toHaveText(/ · geral · comecei «listar a raiz» no acme\/loja$/)
+    const block = page.locator('[data-testid^="bloco-trabalho:"]')
+    await expect(block.locator('.title')).toHaveText('listar a raiz')
+    await expect(block.locator('.verb')).toHaveText('Trabalhando')
     const job = jobs(page)
     await expect(job.locator('.title')).toHaveText('listar a raiz')
     await expect(job.locator('.state')).toHaveText('rodando')
@@ -26,11 +28,12 @@ test('começar um trabalho: direto quando o operador pede, cartão quando a idei
     // A ideia é do leme: o cartão traz o briefing exato e só começa com a aprovação.
     await say(page, 'sugira um trabalho para a importação em lote')
     const card = page.getByTestId('proposta-2')
-    await expect(card.locator('header')).toHaveText('trabalho num repositório · T1 · proposta 2')
-    await expect(card.locator('.to')).toHaveText('para importação em lote · acme/loja')
+    await expect(card.locator('header strong')).toHaveText('trabalho num repositório')
+    await expect(card.locator('.tier')).toHaveText('T1 · interno, desfaz fácil')
+    await expect(card.locator('.to')).toHaveText('importação em lote · acme/loja')
     await expect(card.locator('blockquote')).toHaveText('Corrija a importação em lote para conferir a chave antes de gravar, com teste, e abra o PR.')
     await expect(jobs(page)).toHaveCount(1)
-    await card.getByRole('button', { name: /^Começar/ }).click()
+    await card.getByRole('button', { name: /^Subir/ }).click()
     await expect(card.getByTestId('decisao')).toHaveText('✓ comecei «importação em lote» no acme/loja; ele aparece no painel')
     await expect(jobs(page)).toHaveCount(2)
     await expect(page.getByTestId('tarefas-conta')).toHaveText('2 rodando')
@@ -49,7 +52,11 @@ test('o trabalho que terminou: pronto no painel com o resumo, e uma linha na con
     await expect(job.locator('.title')).toHaveText('contar os arquivos')
     await expect(job.locator('.state')).toHaveText('pronto', { timeout: 30_000 })
     await expect(job.locator('.summary')).toHaveText('Contou 3 itens na raiz da loja (README.md, src/ e docs/), sem mudar nada.')
-    await expect(page.locator('.event').filter({ hasText: 'trabalho terminou' })).toHaveText(/ · geral · trabalho terminou: contar os arquivos · abrir$/)
+    // Na conversa, o bloco que começou com ele mostra o fim e o resumo, sem outra linha.
+    const block = page.locator('[data-testid^="bloco-trabalho:"]')
+    await expect(block.locator('.verb')).toHaveText('Pronto')
+    await expect(block.locator('.summary')).toHaveText('Contou 3 itens na raiz da loja (README.md, src/ e docs/), sem mudar nada.')
+    await expect(page.locator('.event').filter({ hasText: 'trabalho terminou' })).toHaveCount(0)
     await expect(job.getByRole('button', { name: 'abrir' })).toBeVisible()
     await expect(job.getByRole('button', { name: 'parar' })).toHaveCount(0)
     // O clique mostra o modelo no detalhe e a última mensagem inteira.

@@ -40,7 +40,7 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
     // O cartão: editar troca o texto e pede a decisão de novo; Enviar manda pelo enviador.
     await say(page, 'responde no fio do time que voltou por outro motivo')
     const card = page.getByTestId('proposta-1')
-    await expect(card.locator('.to')).toHaveText('para #loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»')
+    await expect(card.locator('.to')).toHaveText('#loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»')
     await expect(card.getByText('⚠ turno contaminado: entrou texto de terceiros neste turno')).toBeVisible()
     await expect(page.locator('.done .warn').last()).toHaveText('⚠ turno contaminado: entrou texto de terceiros')
     await card.getByRole('button', { name: /^Editar/ }).click()
@@ -209,8 +209,8 @@ test('o chat nunca trava: outra frente vai na hora, a mesma frente espera na fil
     const rows = await page.locator('.column > *').evaluateAll((els) => els.map((e) => `${e.className}|${e.textContent}`))
     const at = (want: string) => rows.findIndex((r) => r.startsWith(want))
     // A de fretes começou antes de qualquer turno acabar; a segunda de pedidos, só depois do primeiro.
-    expect(at('route|→ fretes · pedida com @')).toBeLessThan(at('done|'))
-    expect(at('route|→ pedidos · pedida com @')).toBeGreaterThan(at('done|'))
+    expect(at('route|→ fretes · pedida com @')).toBeLessThan(at('done think|'))
+    expect(at('route|→ pedidos · pedida com @')).toBeGreaterThan(at('done think|'))
     await expect(page.getByRole('button', { name: /^Parar/ })).toHaveCount(0)
   } finally {
     await close()

@@ -11,21 +11,27 @@ type Of<T extends Out['t']> = Extract<Out, { t: T }>
 export type Proposal = Of<'proposal'>
 export type Decided = Of<'decided'>
 export type Turn = Of<'done'>
+export type Event = Of<'event'>
 
 export type Item =
   | { k: 'mine'; text: string }
-  | { k: 'route'; line: string }
+  | { k: 'route'; ws: string; why: string; line: string }
   | { k: 'text'; text: string }
   | { k: 'done'; turn: Turn }
-  | { k: 'card'; p: Proposal; decided: Decided | null }
-  | { k: 'event'; line: string; open: string | null }
+  /** `edited`: o operador editou o texto e ele voltou do núcleo; pede o Enter de novo. */
+  | { k: 'card'; p: Proposal; decided: Decided | null; edited: boolean }
+  | { k: 'event'; e: Event }
   | { k: 'note'; level: Level; text: string }
+
+/** O pensamento de um turno em andamento: a linha contada, os últimos passos em palavras e desde
+ * quando (o relógio do «Pensando»). */
+export type Live = { line: string; tools: string[]; since: number }
 
 export type Chat = {
   items: Item[]
   /** Os passos de cada turno em andamento, pela frente: frentes diferentes rodam juntas. A próxima
    * linha da frente os substitui, e o texto dela os esconde. */
-  live: Record<string, string>
+  live: Record<string, Live>
   /** O texto que o cérebro de cada frente está escrevendo, até o bloco chegar inteiro (`text`) ou o
    * turno acabar. */
   partial: Record<string, string>
@@ -49,7 +55,7 @@ export type Chat = {
 export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {}, queue: [] }
 
 /** O registro sem a frente. */
-function without(r: Record<string, string>, ws: string): Record<string, string> {
+function without<T>(r: Record<string, T>, ws: string): Record<string, T> {
   if (!(ws in r)) return r
   const copy = { ...r }
   delete copy[ws]
@@ -73,7 +79,7 @@ export function step(c: Chat, o: Action): Chat {
   // frente, o nome desta vem antes.
   const answer = (ws: string, it: Item): Chat => {
     if (side(ws)) return { ...add(it, ws), live: without(c.live, ws), partial: without(c.partial, ws) }
-    const items = ws && ws !== c.turnWs ? [...c.items, { k: 'route', line: `→ ${ws}` } as Item, it] : [...c.items, it]
+    const items = ws && ws !== c.turnWs ? [...c.items, { k: 'route', ws, why: '', line: `→ ${ws}` } as Item, it] : [...c.items, it]
     return { ...c, items, turnWs: ws || c.turnWs, live: without(c.live, ws), partial: without(c.partial, ws) }
   }
   // O último cartão com o id: depois de um `leme rebuild` os ids recomeçam, e um cartão novo não pode
@@ -90,7 +96,7 @@ export function step(c: Chat, o: Action): Chat {
     case 'fresh':
       return empty
     case 'steps':
-      return { ...c, live: { ...c.live, [o.ws]: o.line } }
+      return { ...c, live: { ...c.live, [o.ws]: { line: o.line, tools: o.tools, since: c.live[o.ws]?.since ?? Date.now() } } }
     case 'front':
       return { ...c, front: o.ws, links: o.links, task: o.task ?? null }
     case 'busy':
@@ -113,13 +119,13 @@ export function step(c: Chat, o: Action): Chat {
     case 'mine':
       return add({ k: 'mine', text: o.text })
     case 'route':
-      return { ...add({ k: 'route', line: o.line }, o.ws), turnWs: o.ws }
+      return { ...add({ k: 'route', ws: o.ws, why: o.why, line: o.line }, o.ws), turnWs: o.ws }
     case 'text':
       return answer(o.ws, { k: 'text', text: o.text })
     case 'done':
       return answer(o.ws, { k: 'done', turn: o })
     case 'event':
-      return { ...c, items: [...c.items, { k: 'event', line: o.line, open: o.open ?? null }] }
+      return { ...c, items: [...c.items, { k: 'event', e: o }] }
     case 'note':
       return add({ k: 'note', level: o.level, text: o.text })
     case 'proposal': {
@@ -127,7 +133,9 @@ export function step(c: Chat, o: Action): Chat {
       // de novo. Um decidido (ou expirado) com o mesmo id fica como está.
       const i = card(o.id)
       const it = c.items[i]
-      return it?.k === 'card' && it.decided === null ? put(i, { k: 'card', p: o, decided: null }) : add({ k: 'card', p: o, decided: null })
+      return it?.k === 'card' && it.decided === null
+        ? put(i, { k: 'card', p: o, decided: null, edited: it.edited || it.p.text !== o.text })
+        : add({ k: 'card', p: o, decided: null, edited: false })
     }
     case 'decided': {
       const i = card(o.id)

@@ -1,0 +1,100 @@
+// O volume: nada cresce sem teto. No dia cheio (12 trabalhos, 2 pesquisas, 12 prontas, 30 PRs), a
+// conversa junta o que veio seguido e o painel agrupa, com o que precisa de você no topo; o bloco
+// vivo tem um passo de agora e altura máxima.
+import { expect, test } from '@playwright/test'
+import { launch } from './app'
+
+test('o dia cheio legível: avisos juntos, um lote, a pergunta, e o painel em grupos com «+N»', async () => {
+  const { page, close } = await launch({ env: { LEME_DEMO_DIA: 'cheio' } })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    // A conversa: os 4 fins de antes numa linha, os 4 trabalhos do pedido num bloco, a pergunta.
+    await expect(page.getByTestId('avisos').locator('.event b')).toHaveText('4 terminaram: 3 trabalhos e 1 pesquisa')
+    await page.getByTestId('avisos').getByRole('button', { name: 'ver' }).click()
+    await expect(page.getByTestId('avisos').locator('.evlist li')).toHaveCount(4)
+    const batch = page.getByTestId('lote')
+    await expect(batch.locator('.verb')).toHaveText('4 trabalhos')
+    await expect(batch.locator('.b-rows li')).toHaveCount(4)
+    await expect(batch.locator('.b-rows li').first()).toHaveClass(/precisa-de-voce/)
+    await expect(page.locator('[data-testid^="pergunta-"]')).toHaveCount(1)
+    // Nenhuma linha de começo ou de fim solta: o que aparece é o que o leme juntou.
+    await expect(page.locator('.column > .event')).toHaveCount(0)
+    await expect(page.getByTestId('contador')).toHaveText('1 precisa de você')
+
+    const panel = page.getByTestId('tarefas')
+    await expect(panel.getByTestId('tarefas-conta')).toHaveText('13 rodando · 1 precisa de você')
+    // Precisa de você no topo, rica: a pergunta inteira e as opções.
+    const asks = panel.getByTestId('grupo-precisa')
+    await expect(asks.locator('.task')).toHaveCount(1)
+    await expect(asks.locator('.opts button')).toHaveCount(2)
+    // Rodando, por frente: 2 de cada e o resto no «+N em X».
+    const running = panel.getByTestId('grupo-rodando')
+    await expect(running.locator('h5')).toHaveCount(3)
+    await expect(running.locator('.task')).toHaveCount(6)
+    await running.getByRole('button', { name: '+3 em pedidos' }).click()
+    await expect(running.locator('.task')).toHaveCount(9)
+    // Terminado: 3 e o resto no «+N».
+    const done = panel.getByTestId('grupo-terminado')
+    await expect(done.locator('.task')).toHaveCount(3)
+    await expect(done.getByRole('button', { name: /^\+\d+$/ })).toBeVisible()
+    // Os PRs do dia num resumo, o CI vermelho primeiro, 4 e o resto no «+N PRs».
+    const prs = panel.getByTestId('grupo-prs')
+    await expect(prs.getByTestId('prs-resumo')).toHaveText('16 mergeados · 7 em revisão · 3 abertos · 4 com CI vermelho')
+    await expect(prs.locator('.prrow')).toHaveCount(4)
+    await expect(prs.locator('.prrow .pr-state')).toHaveText(['CI vermelho', 'CI vermelho', 'CI vermelho', 'CI vermelho'])
+    await expect(prs.getByRole('button', { name: '+26 PRs' })).toBeVisible()
+    // O que parou fica fechado.
+    const stopped = panel.getByTestId('grupo-parou')
+    await expect(stopped.locator('.task')).toHaveCount(0)
+    await stopped.getByRole('button', { name: /^Parou/ }).click()
+    await expect(stopped.locator('.task')).toHaveCount(2)
+  } finally {
+    await close()
+  }
+})
+
+test('o bloco vivo tem teto: um passo de agora, a linha do que falta e altura máxima', async () => {
+  const { page, close } = await launch()
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('começa um trabalho na loja para corrigir a importação')
+    await box.press('Enter')
+    const block = page.locator('[data-testid^="bloco-trabalho:"]')
+    await expect(block.locator('.diff')).toContainText('src/importacao.rs', { timeout: 30_000 })
+    await expect(block.locator('.steps li.depois')).toHaveText(/^\d depois: /)
+    await expect(block.locator('.steps li.agora')).toHaveCount(1)
+    expect(await block.locator('.steps li').count()).toBeLessThanOrEqual(4)
+    const height = (await block.boundingBox())!.height
+    expect(height).toBeLessThanOrEqual(340)
+  } finally {
+    await close()
+  }
+})
+
+test('a animação só anda à vista: para com a janela escondida e com o movimento reduzido', async () => {
+  const { page, close } = await launch()
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('começa um trabalho na loja para listar os arquivos da raiz')
+    await box.press('Enter')
+    // O único giro da tela é o do passo de agora, no bloco vivo à vista.
+    const spin = page.locator('[data-testid^="bloco-trabalho:"] .steps .spin')
+    await expect(spin).toBeVisible({ timeout: 30_000 })
+    await expect(page.locator('.spin')).toHaveCount(1)
+    await expect(page.locator('[data-testid^="bloco-trabalho:"]')).not.toHaveAttribute('data-off')
+    const state = () => spin.evaluate((el) => getComputedStyle(el).animationPlayState)
+    expect(await state()).toBe('running')
+    // A janela escondida (o que o `visibilitychange` marca) pausa tudo.
+    await page.evaluate(() => document.documentElement.toggleAttribute('data-hidden', true))
+    expect(await state()).toBe('paused')
+    await page.evaluate(() => document.documentElement.toggleAttribute('data-hidden', false))
+    expect(await state()).toBe('running')
+    // Com o movimento reduzido do sistema, nada anima.
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    expect(await spin.evaluate((el) => getComputedStyle(el).animationName)).toBe('none')
+  } finally {
+    await close()
+  }
+})

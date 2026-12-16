@@ -1,14 +1,48 @@
-import { memo, useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } from 'react'
-import { empty, step, type Chat, type Decided, type Item, type Proposal, type Turn } from './chat'
+import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } from 'react'
+import { empty, step, type Chat, type Decided, type Event, type Item, type Proposal, type Turn } from './chat'
 import { connect, type Core, type Link } from './core'
+import { Icon, KIND_ICON } from './icons'
 import { render } from './markdown'
+import { ASKS, Ask, Batch, Block, Diff, FOLD, Notice, Notices, PrList, SourceTiles, Steps, css, useTick } from './pieces'
 import type { Choice } from './protocol/Choice'
 import type { Opened } from './protocol/Opened'
 import type { Task } from './protocol/Task'
 import Work from './Work'
 
 /** O botão de aprovar diz a ação que o Enter faz. */
-const VERB: Record<string, string> = { envio: 'Enviar', card: 'Criar', trabalho: 'Começar', merge: 'Mergear' }
+const VERB: Record<string, string> = { envio: 'Enviar', card: 'Criar', trabalho: 'Subir', merge: 'Mergear' }
+/** O que cada nível quer dizer para quem aprova. */
+const TIER: Record<string, string> = { T1: 'interno, desfaz fácil', T2: 'visível a outras pessoas', T3: 'difícil de desfazer' }
+
+/** O evento do começo de uma tarefa: a conversa põe o bloco dela nesse lugar. */
+const START = ['trabalho', 'pesquisa']
+
+/** Uma linha da conversa: um item como veio, ou os eventos que a tela junta (o bloco de uma tarefa,
+ * o lote de várias, a pergunta, os avisos seguidos). */
+type Row = { k: 'item'; it: Item } | { k: 'start'; es: Event[] } | { k: 'ask'; e: Event } | { k: 'events'; es: Event[] }
+
+/** O que a conversa mostra dos eventos: o começo de uma tarefa vira o bloco dela (e o fim dela some,
+ * porque o bloco já o mostra), começos seguidos viram um lote, avisos seguidos viram uma linha só. */
+function layout(items: Item[]): Row[] {
+  const started = new Set(items.flatMap((it) => (it.k === 'event' && START.includes(it.e.kind) && it.e.task ? [it.e.task] : [])))
+  const rows: Row[] = []
+  for (const it of items) {
+    if (it.k !== 'event') {
+      rows.push({ k: 'item', it })
+      continue
+    }
+    const e = it.e
+    if (e.kind === 'tarefa' && e.task && started.has(e.task)) continue
+    const last = rows.at(-1)
+    if (e.kind === 'pergunta') rows.push({ k: 'ask', e })
+    else {
+      const k = START.includes(e.kind) && e.task ? 'start' : 'events'
+      if (last?.k === k) last.es.push(e)
+      else rows.push({ k, es: [e] })
+    }
+  }
+  return rows
+}
 
 export default function App() {
   const [chat, dispatch] = useReducer(step, empty)
@@ -24,17 +58,28 @@ export default function App() {
   const talk = useRef<HTMLDivElement>(null)
   const atEnd = useRef(true)
   const lastTop = useRef(0)
-  const send = (text: string) => {
+  const send = useCallback((text: string) => {
     atEnd.current = true
     core.current?.send({ t: 'line', text })
-  }
-  const decide = (id: number, choice: Choice, text?: string) => core.current?.send({ t: 'decide', id, choice, text })
-  const stop = () => core.current?.send({ t: 'stop' })
-  // Enquanto o cérebro escreve, a tela muda dezenas de vezes por segundo: a lista só se refaz quando
-  // ela muda.
+  }, [])
+  const decide = useCallback((id: number, choice: Choice, text?: string) => core.current?.send({ t: 'decide', id, choice, text }), [])
+  const answer = useCallback((id: string, text: string) => core.current?.send({ t: 'answer', id, text }), [])
+  const stop = useCallback(() => core.current?.send({ t: 'stop' }), [])
   // Com uma tarefa aberta, a coluna mostra a conversa dela.
   const shown = chat.task ? (chat.sides[chat.task.id] ?? []) : chat.items
-  const rows = useMemo(() => shown.map((it, i) => <Row key={i} it={it} decide={decide} send={send} />), [shown])
+  const rows = useMemo(() => layout(shown), [shown])
+  // A pergunta que ainda espera é a última de cada tarefa.
+  const lastAsk = useMemo(() => new Map(rows.flatMap((r) => (r.k === 'ask' && r.e.task ? [[r.e.task, r.e.id] as const] : []))), [rows])
+  // O bloco que terminou vira uma linha depois de FOLD: um relógio só, para o próximo que dobra.
+  const [, bump] = useState(0)
+  const now = Date.now()
+  const blocks = rows.flatMap((r) => (r.k === 'start' && r.es.length === 1 && r.es[0].task ? [chat.tasks[r.es[0].task]] : []))
+  const next = Math.min(...blocks.flatMap((t) => (t?.ended_at && now - t.ended_at <= FOLD ? [t.ended_at + FOLD - now] : [])))
+  useEffect(() => {
+    if (!Number.isFinite(next)) return
+    const t = setTimeout(() => bump((n) => n + 1), next + 100)
+    return () => clearTimeout(t)
+  }, [next])
   // Pelo tamanho, e não pela mensagem: um cartão ou os passos abertos crescem depois de chegar.
   useEffect(() => {
     const el = talk.current
@@ -46,10 +91,16 @@ export default function App() {
     return () => grow.disconnect()
   }, [])
 
+  const tasks = Object.values(chat.tasks)
+  const asks = tasks.filter((t) => t.state === ASKS).length
+  const running = tasks.filter((t) => t.state === 'rodando').length
   return (
     <div className="app">
       <header className="top">
-        <strong>leme</strong>
+        <span className="brand">
+          <Icon n="leme" size={17} />
+          leme
+        </span>
         <span className="front" data-testid="front">
           {chat.task ? chat.task.title : chat.front}
         </span>
@@ -58,57 +109,100 @@ export default function App() {
             ↔ {l.ws}
           </button>
         ))}
+        <span className={`work-count ${asks ? 'has-att' : ''}`} data-testid="contador">
+          {(asks || running) > 0 && <i className="dot" />}
+          {asks ? `${asks} ${asks === 1 ? 'precisa' : 'precisam'} de você` : running ? `${running} rodando` : 'nada rodando'}
+        </span>
         <span className={`link ${link}`} data-testid="link">
           {link}
         </span>
       </header>
-      <div
-        className="talk"
-        ref={talk}
-        onScroll={(e) => {
-          // Só rolar para cima deixa de seguir o fim. Um bloco alto que o navegador só desenha ao
-          // aparecer (content-visibility) cresce depois da rolagem e a afasta do fim sem ser o operador.
-          const el = e.currentTarget
-          if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) atEnd.current = true
-          else if (el.scrollTop < lastTop.current) atEnd.current = false
-          lastTop.current = el.scrollTop
-        }}
-      >
-        <div className="column">
-          {chat.task && <TaskCard task={chat.task} live={chat.tasks[chat.task.id]} back={() => send('/frente')} />}
-          {rows}
-          <Going chat={chat} />
+      <main className="main">
+        <div
+          className="talk"
+          ref={talk}
+          onScroll={(e) => {
+            // Só rolar para cima deixa de seguir o fim. Um bloco alto que o navegador só desenha ao
+            // aparecer (content-visibility) cresce depois da rolagem e a afasta do fim sem ser o operador.
+            const el = e.currentTarget
+            if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) atEnd.current = true
+            else if (el.scrollTop < lastTop.current) atEnd.current = false
+            lastTop.current = el.scrollTop
+          }}
+        >
+          <div className="column">
+            {chat.task && <TaskCard task={chat.task} live={chat.tasks[chat.task.id]} back={() => send('/frente')} answer={answer} />}
+            {rows.map((r, i) => {
+              switch (r.k) {
+                case 'item':
+                  return <Entry key={i} it={r.it} decide={decide} />
+                case 'start': {
+                  const ts = r.es.map((e) => (e.task && chat.tasks[e.task]) || e)
+                  if (ts.length > 1) return <Batch key={i} list={ts} open={send} />
+                  const t = ts[0]
+                  if (!('state' in t)) return <Notice key={i} e={t} open={send} />
+                  return <Block key={i} t={t} open={send} stop={send} now={now} />
+                }
+                case 'ask': {
+                  const t = r.e.task ? chat.tasks[r.e.task] : undefined
+                  return <Ask key={i} e={r.e} t={t} open={t?.state === ASKS && lastAsk.get(t.id) === r.e.id} answer={answer} />
+                }
+                case 'events':
+                  return r.es.length === 1 ? <Notice key={i} e={r.es[0]} open={send} /> : <Notices key={i} list={r.es} tasks={chat.tasks} open={send} />
+              }
+            })}
+            <Going chat={chat} />
+          </div>
         </div>
-      </div>
-      <Composer busy={chat.busy} send={send} stop={stop} />
-      <Work tasks={chat.tasks} send={send} />
+        <Composer chat={chat} send={send} stop={stop} />
+      </main>
+      <Work tasks={chat.tasks} send={send} answer={answer} />
     </div>
   )
 }
 
-/** O que está rodando agora, por frente: o texto sendo escrito ou, antes dele, os passos. Com mais de
- * uma frente (ou uma que não é a do último turno mostrado), o nome dela vem antes. */
+/** O pensamento do turno em andamento, por frente: «Pensando», o relógio e os últimos passos em
+ * palavras de trabalho; quando o texto começa, ele toma o lugar. Com mais de uma frente (ou uma que
+ * não é a do último turno mostrado), o nome dela vem antes. */
 function Going({ chat }: { chat: Chat }) {
   const going = [...new Set([...Object.keys(chat.partial), ...Object.keys(chat.live)])].sort()
+  useTick(Object.keys(chat.live).length > 0)
   if (going.length === 0) {
     return chat.busy ? (
-      <p className="live" data-testid="live">
-        pensando…
-      </p>
+      <div className="think live" data-testid="live">
+        <p className="think-head">
+          <Icon n="pensar" size={14} />
+          Pensando…
+        </p>
+      </div>
     ) : null
   }
-  return going.map((ws) => (
-    <div key={ws} className="going">
-      {(going.length > 1 || ws !== chat.turnWs) && <p className="going-ws">→ {ws}</p>}
-      {chat.partial[ws] ? (
-        <Paced text={chat.partial[ws]} className="text partial" testId="partial" />
-      ) : (
-        <p className="live" data-testid="live">
-          {chat.live[ws]}…
-        </p>
-      )}
-    </div>
-  ))
+  return going.map((ws) => {
+    const live = chat.live[ws]
+    return (
+      <div key={ws} className="going">
+        {(going.length > 1 || ws !== chat.turnWs) && <p className="going-ws">→ {ws}</p>}
+        {chat.partial[ws] || !live ? (
+          <Paced text={chat.partial[ws] ?? ''} className="text partial" testId="partial" />
+        ) : (
+          <div className="think live" data-testid="live">
+            <p className="think-head">
+              <Icon n="pensar" size={14} />
+              Pensando
+              <span className="think-time">{Math.round((Date.now() - live.since) / 1000)} s</span>
+            </p>
+            <ol>
+              {(live.tools.length ? live.tools.slice(-4) : [live.line]).map((t, i, all) => (
+                <li key={i} className={i === all.length - 1 ? 'last' : ''}>
+                  {t}
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
+      </div>
+    )
+  })
 }
 
 /** Quanto de cada resposta já apareceu, pelo começo dela: a resposta inteira, quando chega, continua a
@@ -153,10 +247,12 @@ function Reply({ text }: { text: string }) {
   return from === undefined || from >= text.length ? <Markdown text={text} /> : <Paced text={text} from={from} />
 }
 
-/** O cartão da conversa de uma tarefa: a pergunta e o resultado inteiro, no tema de leitura das
- * respostas, e a volta. O estado e o texto seguem o painel: o trabalho respondido volta a rodar e
- * termina com a conversa aberta. */
-function TaskCard({ task, live, back }: { task: Opened; live?: Task; back: () => void }) {
+const the = (kind: string) => (kind === 'pesquisa' ? 'à pesquisa' : kind === 'trabalho' ? 'ao trabalho' : 'à tarefa')
+
+/** A conversa de uma tarefa: o que ela é, o pedido que o leme fez (fechado), o plano inteiro, as
+ * fontes, os arquivos, os PRs e o resultado no tema de leitura. O estado e o texto seguem o painel: o
+ * trabalho respondido volta a rodar e termina com a conversa aberta. */
+function TaskCard({ task, live, back, answer }: { task: Opened; live?: Task; back: () => void; answer: (id: string, text: string) => void }) {
   const state = live?.state ?? task.state
   const text = live?.text ?? task.text
   return (
@@ -164,59 +260,75 @@ function TaskCard({ task, live, back }: { task: Opened; live?: Task; back: () =>
       <button className="back" onClick={back}>
         ← conversa principal
       </button>
-      <h2>{task.title}</h2>
-      <p className="where">
-        {task.kind} · {state}
-      </p>
-      {task.question && task.question !== task.title && <p className="question">{task.question}</p>}
+      <header>
+        <span className="kind-ic">
+          <Icon n={KIND_ICON[task.kind] ?? 'trabalho'} size={18} />
+        </span>
+        <div>
+          <p className="o-kind">{[task.kind, live?.ws, live?.place].filter(Boolean).join(' · ')}</p>
+          <h2>{task.title}</h2>
+          <p className="o-meta">
+            <span className={`state-pill ${css(state)}`}>{state}</span>
+            {live && [live.since, live.cost !== null ? `US$ ${live.cost.toFixed(2).replace('.', ',')}` : ''].filter(Boolean).join(' · ')}
+          </p>
+        </div>
+      </header>
+      {task.question && task.question !== task.title && (
+        <details className="brief">
+          <summary>o que o leme pediu {the(task.kind)}</summary>
+          <p className="question">{task.question}</p>
+        </details>
+      )}
+      {live && (
+        <>
+          <Steps plan={live.plan} />
+          <SourceTiles list={live.sources} />
+          <Diff files={live.files} max={live.files.length} />
+          <PrList prs={live.prs} max={live.prs.length} />
+        </>
+      )}
       <Markdown text={text} className="result" testId="resultado" />
-      {state === 'precisa de você' && (
-        <p className="asks" data-testid="responda">
-          Responda aqui embaixo: o leme leva a sua resposta e o trabalho continua.
-        </p>
+      {state === ASKS && (
+        <>
+          {live && live.options.length > 0 && (
+            <p className="opts">
+              {live.options.map((o, i) => (
+                <button key={o} className={i === 0 ? 'primary' : ''} onClick={() => answer(live.id, o)}>
+                  {o}
+                </button>
+              ))}
+            </p>
+          )}
+          <p className="asks" data-testid="responda">
+            Responda aqui embaixo: o leme leva a sua resposta e o trabalho continua.
+          </p>
+        </>
       )}
     </section>
   )
 }
 
-function Row({
-  it,
-  decide,
-  send,
-}: {
-  it: Item
-  decide: (id: number, c: Choice, text?: string) => void
-  send: (text: string) => void
-}) {
+/** Um item da conversa como veio do núcleo, desenhado de novo só quando ele muda. */
+const Entry = memo(function Entry({ it, decide }: { it: Item; decide: (id: number, c: Choice, text?: string) => void }) {
   switch (it.k) {
     case 'mine':
       return <p className="mine">{it.text}</p>
     case 'route':
-      return <p className="route">{it.line}</p>
+      return (
+<p className="route">{it.line}</p>
+      )
     case 'text':
       return <Reply text={it.text} />
     case 'done':
-      return <Done turn={it.turn} />
+      return <Think turn={it.turn} />
     case 'card':
-      return <Card p={it.p} decided={it.decided} decide={decide} />
+      return <Card p={it.p} decided={it.decided} edited={it.edited} decide={decide} />
     case 'event':
-      return (
-        <p className="event">
-          {it.line}
-          {it.open && (
-            <>
-              {' · '}
-              <button className="open" onClick={() => send(it.open!)}>
-                abrir
-              </button>
-            </>
-          )}
-        </p>
-      )
+      return null
     case 'note':
       return <p className={`note ${it.level}`}>{it.text}</p>
   }
-}
+})
 
 /** A resposta do cérebro em markdown, no tema de leitura (`markdown.ts`), desenhada de novo só quando
  * o texto muda. */
@@ -224,13 +336,17 @@ export const Markdown = memo(function Markdown({ text, className = 'text', testI
   return <div className={`${className} md`} data-testid={testId} dangerouslySetInnerHTML={{ __html: render(text) }} />
 })
 
-/** Os passos de um turno dobrados numa linha, que abre com um clique. */
-function Done({ turn }: { turn: Turn }) {
+/** O pensamento de um turno que acabou, fechado numa linha («o que fez · quanto levou · quanto
+ * custou»), que abre com um clique nos passos em palavras de trabalho. */
+function Think({ turn }: { turn: Turn }) {
   return (
-    <div className="done">
+    <div className="done think">
       {turn.tools.length > 0 ? (
         <details>
-          <summary>{turn.line}</summary>
+          <summary>
+            <Icon n="pensar" size={13} />
+            {turn.line}
+          </summary>
           <ol>
             {turn.tools.map((t, i) => (
               <li key={i}>{t}</li>
@@ -238,18 +354,25 @@ function Done({ turn }: { turn: Turn }) {
           </ol>
         </details>
       ) : (
-        <p>{turn.line}</p>
+        <p className="think-head">
+          <Icon n="pensar" size={13} />
+          {turn.line}
+        </p>
       )}
       {turn.interrupted && <p>(interrompido)</p>}
-      {turn.contaminated && <p className="warn">⚠ turno contaminado: entrou texto de terceiros</p>}
+      {turn.contaminated && <p className="warn taint">⚠ turno contaminado: entrou texto de terceiros</p>}
       {turn.error && <p className="warn">erro: {turn.error}</p>}
     </div>
   )
 }
 
-/** O cartão da proposta: o destino e o texto exatos, e a decisão. Os botões fazem o mesmo que Enter,
- * `x`, `e` e, num card, `q <quadro>` na caixa de mensagem. */
-function Card({ p, decided, decide }: { p: Proposal; decided: Decided | null; decide: (id: number, c: Choice, text?: string) => void }) {
+/** Um aviso ruim de um PR (o resto é o que está em ordem). */
+const bad = (check: string) => /vermelho|mudanças pedidas|com conflito|sem aprovação/.test(check)
+
+/** O cartão da proposta: o destino e o texto exatos, o nível, o porquê, a alternativa, o que foi
+ * conferido e a decisão. Os botões fazem o mesmo que Enter, `x`, `e` e, num card, `q <quadro>` na
+ * caixa de mensagem. */
+function Card({ p, decided, edited, decide }: { p: Proposal; decided: Decided | null; edited: boolean; decide: (id: number, c: Choice, text?: string) => void }) {
   const [draft, setDraft] = useState<string | null>(null)
   // Card: o quadro novo que o operador digita antes do Enter.
   const [board, setBoard] = useState<string | null>(null)
@@ -260,20 +383,60 @@ function Card({ p, decided, decide }: { p: Proposal; decided: Decided | null; de
   const approve = () => named && decide(p.id, 'approve', p.confirm ? typed.trim() : undefined)
   const open = decided === null
   return (
-    <article className={`card ${decided?.status ?? 'pendente'}`} data-testid={`proposta-${p.id}`}>
+    <article className={`proposal ${p.tier.toLowerCase()} ${decided?.status ?? 'pendente'}`} data-testid={`proposta-${p.id}`}>
       <header>
-        <strong>{p.title}</strong> · {p.tier} · proposta {p.id}
+        <span className="kind-ic">
+          <Icon n={KIND_ICON[p.kind] ?? 'envio'} size={14} />
+        </span>
+        <strong>{p.title}</strong>
+        <span className="tier">
+          {p.tier} · {TIER[p.tier] ?? ''}
+        </span>
       </header>
-      <p className="to">para {p.to}</p>
-      {draft === null ? (
-        <blockquote>{p.text}</blockquote>
-      ) : (
-        <textarea aria-label="texto da proposta" value={draft} rows={2} onChange={(e) => setDraft(e.target.value)} />
+      <dl>
+        <dt>para</dt>
+        <dd className="to">{p.to}</dd>
+        {p.rationale && (
+          <>
+            <dt>por quê</dt>
+            <dd className="why">{p.rationale}</dd>
+          </>
+        )}
+        {p.alt && (
+          <>
+            <dt>outra opção</dt>
+            <dd className="alt">{p.alt}</dd>
+          </>
+        )}
+      </dl>
+      {p.checks.length > 0 && (
+        <ul className="checks">
+          {p.checks.map((c) => (
+            <li key={c} className={bad(c) ? 'bad' : ''}>
+              <Icon n={bad(c) ? 'alerta' : 'check'} size={13} />
+              {c}
+            </li>
+          ))}
+        </ul>
       )}
-      {p.rationale && <p className="why">por quê: {p.rationale}</p>}
+      {draft === null ? (
+        <blockquote className="exact">{p.text}</blockquote>
+      ) : (
+        <textarea className="exact" aria-label="texto da proposta" value={draft} rows={2} onChange={(e) => setDraft(e.target.value)} />
+      )}
+      {p.detail && (
+        <details className="ids">
+          <summary>detalhes</summary>
+          <p>{p.detail}</p>
+        </details>
+      )}
       {p.contaminated && <p className="warn">⚠ turno contaminado: entrou texto de terceiros neste turno</p>}
       <footer>
-        {!open && <span data-testid="decisao">{decided.line}</span>}
+        {!open && (
+          <span className={`result ${decided.status}`} data-testid="decisao">
+            {decided.line}
+          </span>
+        )}
         {open && draft !== null && (
           <>
             <button className="primary" onClick={() => (decide(p.id, 'edit', draft), setDraft(null))}>
@@ -285,6 +448,7 @@ function Card({ p, decided, decide }: { p: Proposal; decided: Decided | null; de
         {open && board !== null && (
           <>
             <input
+              className="confirm"
               aria-label="quadro novo"
               placeholder="slug do quadro"
               autoFocus
@@ -302,6 +466,7 @@ function Card({ p, decided, decide }: { p: Proposal; decided: Decided | null; de
           <>
             {p.confirm && (
               <input
+                className="confirm"
                 aria-label="nome do alvo"
                 placeholder={`digite ${p.confirm}`}
                 value={typed}
@@ -311,9 +476,6 @@ function Card({ p, decided, decide }: { p: Proposal; decided: Decided | null; de
             )}
             <button className="primary" disabled={!named} onClick={approve}>
               {VERB[p.kind] ?? 'Aprovar'} <kbd>Enter</kbd>
-            </button>
-            <button onClick={() => decide(p.id, 'refuse')}>
-              Recusar <kbd>x</kbd>
             </button>
             {!p.confirm && (
               <button onClick={() => setDraft(p.text)}>
@@ -325,48 +487,66 @@ function Card({ p, decided, decide }: { p: Proposal; decided: Decided | null; de
                 Trocar quadro <kbd>q</kbd>
               </button>
             )}
+            <button className="ghost" onClick={() => decide(p.id, 'refuse')}>
+              Recusar <kbd>x</kbd>
+            </button>
+            {edited && <span className="edited">editado · pede o Enter de novo</span>}
+            {p.confirm && <span className="hint">Enter sozinho não aprova</span>}
           </>
         )}
-        {open && !p.needs_enter && <span>roda direto</span>}
+        {open && !p.needs_enter && <span className="hint">roda direto</span>}
       </footer>
     </article>
   )
 }
 
 /** A mensagem: Enter envia, com ou sem turno rodando (para outra frente vai direto; para a mesma,
- * espera na fila dela); vazia, decide o cartão que espera, como na TUI. Shift+Enter quebra a linha;
- * Esc limpa o que se escreve ou, com a caixa vazia, para os turnos em andamento. */
-function Composer({ busy, send, stop }: { busy: boolean; send: (t: string) => void; stop: () => void }) {
+ * espera na fila dela, que aparece acima da caixa); vazia, decide o cartão que espera, como na TUI.
+ * Shift+Enter quebra a linha; Esc limpa o que se escreve ou, com a caixa vazia, para os turnos em
+ * andamento. «A fundo» manda a mensagem como pesquisa (`/fundo`). */
+function Composer({ chat, send, stop }: { chat: Chat; send: (t: string) => void; stop: () => void }) {
   const [text, setText] = useState('')
+  const [deep, setDeep] = useState(false)
+  const go = () => {
+    send(deep && text.trim() && !text.startsWith('/') ? `/fundo ${text}` : text)
+    setText('')
+    setDeep(false)
+  }
   const key = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
       e.preventDefault()
-      send(text)
-      setText('')
+      go()
     } else if (e.key === 'Escape') {
-      if (busy && !text) stop()
+      if (chat.busy && !text) stop()
       else setText('')
     }
   }
+  const q = chat.queue
   return (
     <footer className="composer">
-      <textarea
-        aria-label="mensagem"
-        placeholder="Mensagem para o leme · Enter envia · Shift+Enter quebra a linha"
-        value={text}
-        rows={1}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={key}
-        autoFocus
-      />
-      {busy && (
-        <button onClick={stop}>
-          Parar <kbd>Esc</kbd>
-        </button>
+      {q.length > 0 && (
+        <p className="queue" data-testid="fila">
+          <Icon n="fila" size={13} />
+          {q.length} na fila de {[...new Set(q.map((x) => x.ws))].join(' e ')} · «{q[0].text}» sai quando a resposta de lá terminar
+        </p>
       )}
-      <button className="primary" onClick={() => (send(text), setText(''))} disabled={!text.trim()}>
-        Enviar
-      </button>
+      <div className="box">
+        <textarea aria-label="mensagem" placeholder="Mensagem para o leme" value={text} rows={1} onChange={(e) => setText(e.target.value)} onKeyDown={key} autoFocus />
+        <div className="tools">
+          <button className={`toggle ${deep ? 'on' : ''}`} aria-pressed={deep} onClick={() => setDeep(!deep)}>
+            <Icon n="fundo" size={13} />A fundo
+          </button>
+          <span className="keys">Enter envia · Shift+Enter quebra a linha · o chat nunca trava</span>
+          {chat.busy && (
+            <button className="ghost" onClick={stop}>
+              Parar <kbd>Esc</kbd>
+            </button>
+          )}
+          <button className="primary send" aria-label="Enviar" onClick={go} disabled={!text.trim()}>
+            <Icon n="envio" size={15} />
+          </button>
+        </div>
+      </div>
     </footer>
   )
 }

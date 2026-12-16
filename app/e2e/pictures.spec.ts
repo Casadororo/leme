@@ -1,6 +1,7 @@
 // `LEME_PICTURES=<pasta> npm --prefix app run pictures`: um PNG por tela do app de verdade, headless,
-// com o núcleo do demo e escala 2 (.claude/rules/prints.md). Sem LEME_PICTURES, não roda.
-import { expect, test } from '@playwright/test'
+// com o núcleo do demo e escala 2 (.claude/rules/prints.md). Sem LEME_PICTURES, não roda. Com
+// `LEME_SCHEME=dark`, as mesmas telas no tema escuro (o nome do arquivo é o mesmo: gere noutra pasta).
+import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
 import { demoDir, launch } from './app'
@@ -9,25 +10,35 @@ const dir = process.env.LEME_PICTURES
 
 test.skip(!dir, 'LEME_PICTURES sem valor')
 
-// A resposta em markdown no tema de leitura, clara e escura: a pergunta, a rota, a resposta, os passos
-// abertos e o merge.
-for (const scheme of ['light', 'dark'] as const) {
-  test(`a resposta em markdown, tema ${scheme === 'light' ? 'claro' : 'escuro'}`, async () => {
-    const { page, close } = await launch({ scale: 2 })
-    try {
-      await page.emulateMedia({ colorScheme: scheme })
-      const box = page.getByLabel('mensagem')
-      await box.fill('a tabela_pedidos voltou a duplicar linha?')
-      await box.press('Enter')
-      await page.locator('.done summary').click()
-      await expect(page.locator('.event')).toBeVisible()
-      await box.fill('e o lote, entra quando?')
-      await page.screenshot({ path: path.join(dir!, scheme === 'light' ? 'app.png' : 'app-escuro.png') })
-    } finally {
-      await close()
-    }
-  })
+/** O print depois que a conversa parou de crescer: a resposta aparece no ritmo de leitura, e o print
+ * no meio dela sairia cortado. */
+async function shot(page: Page, name: string) {
+  let last = ''
+  for (let i = 0; i < 40; i++) {
+    const now = await page.locator('.app').innerText()
+    if (now === last) break
+    last = now
+    await page.waitForTimeout(400)
+  }
+  await page.screenshot({ path: path.join(dir!, name) })
 }
+
+// A resposta em markdown no tema de leitura: a pergunta, a rota, a resposta, o pensamento aberto e o
+// merge.
+test('a resposta em markdown', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    const box = page.getByLabel('mensagem')
+    await box.fill('a tabela_pedidos voltou a duplicar linha?')
+    await box.press('Enter')
+    await page.locator('.done summary').click()
+    await expect(page.locator('.event')).toBeVisible()
+    await box.fill('e o lote, entra quando?')
+    await shot(page, 'app.png')
+  } finally {
+    await close()
+  }
+})
 
 test('o cartão esperando, depois da resposta', async () => {
   const { page, close } = await launch({ scale: 2 })
@@ -40,7 +51,7 @@ test('o cartão esperando, depois da resposta', async () => {
     await box.press('Enter')
     await expect(page.getByTestId('proposta-1').getByRole('button', { name: /^Enviar/ })).toBeVisible()
     await box.fill('e manda também no canal geral?')
-    await page.screenshot({ path: path.join(dir!, 'app-cartao.png') })
+    await shot(page, 'app-cartao.png')
   } finally {
     await close()
   }
@@ -106,9 +117,7 @@ test('o painel das tarefas do leme, com a que precisa de você aberta, no claro 
     await expect(page.locator('[data-testid^="tarefa-pesquisa:"] .progress')).toContainText(/Vou procurar|Agora vou comparar/)
     await asks.locator('.title').click()
     await expect(asks.locator('blockquote')).toBeVisible()
-    await page.screenshot({ path: path.join(dir!, 'painel.png') })
-    await page.emulateMedia({ colorScheme: 'dark' })
-    await page.screenshot({ path: path.join(dir!, 'painel-escuro.png') })
+    await shot(page, 'painel.png')
   } finally {
     await close()
   }
@@ -124,8 +133,8 @@ test('o trabalho que o operador pediu, no painel, e o cartão do trabalho que o 
     await expect(page.locator('[data-testid^="tarefa-trabalho:"]')).toBeVisible()
     await box.fill('sugira um trabalho para a importação em lote')
     await box.press('Enter')
-    await expect(page.getByTestId('proposta-2').getByRole('button', { name: /^Começar/ })).toBeVisible()
-    await page.screenshot({ path: path.join(dir!, 'trabalho.png') })
+    await expect(page.getByTestId('proposta-2').getByRole('button', { name: /^Subir/ })).toBeVisible()
+    await shot(page, 'trabalho.png')
   } finally {
     await close()
   }
@@ -140,15 +149,15 @@ test('o trabalho que precisa de você: a pergunta no painel e na conversa, e a c
     await box.press('Enter')
     const job = page.locator('[data-testid^="tarefa-trabalho:"]')
     await expect(job.locator('.state')).toHaveText('precisa de você', { timeout: 20_000 })
-    await expect(page.locator('.event').filter({ hasText: 'precisa de você' })).toBeVisible()
-    await page.screenshot({ path: path.join(dir!, 'pergunta.png') })
+    await expect(page.locator('[data-testid^="pergunta-"] .q')).toBeVisible()
+    await shot(page, 'pergunta.png')
     await job.getByRole('button', { name: 'responder' }).click()
     await expect(page.getByTestId('responda')).toBeVisible()
     await box.fill('Só as visíveis.')
-    await page.screenshot({ path: path.join(dir!, 'pergunta-aberta.png') })
+    await shot(page, 'pergunta-aberta.png')
     await box.press('Enter')
     await expect(job.locator('.state')).toHaveText('pronto', { timeout: 30_000 })
-    await page.screenshot({ path: path.join(dir!, 'pergunta-respondida.png') })
+    await shot(page, 'pergunta-respondida.png')
   } finally {
     await close()
   }
@@ -162,7 +171,7 @@ test('o cartão de um card novo, com o texto, o quadro que o leme escolheu e o p
     await box.fill('abre um card no quadro da loja para a dedup em lote')
     await box.press('Enter')
     await expect(page.getByTestId('proposta-1').getByRole('button', { name: /^Criar/ })).toBeVisible()
-    await page.screenshot({ path: path.join(dir!, 'card.png') })
+    await shot(page, 'card.png')
   } finally {
     await close()
   }
@@ -181,7 +190,7 @@ test('o cartão T3 do merge: o Enter sozinho avisa, e o nome digitado liga o bot
     await expect(page.locator('.note.warn').last()).toBeVisible()
     await card.getByLabel('nome do alvo').fill('acme/loja#32')
     await expect(card.getByRole('button', { name: /^Mergear/ })).toBeEnabled()
-    await page.screenshot({ path: path.join(dir!, 'merge.png') })
+    await shot(page, 'merge.png')
   } finally {
     await close()
   }
@@ -211,10 +220,10 @@ test('o trabalho que terminou: pronto no painel com o resumo, aberto com a últi
     await box.press('Enter')
     const job = page.locator('[data-testid^="tarefa-trabalho:"]')
     await expect(job.locator('.state')).toHaveText('pronto', { timeout: 30_000 })
-    await expect(page.locator('.event').filter({ hasText: 'trabalho terminou' })).toBeVisible()
+    await expect(page.locator('[data-testid^="bloco-trabalho:"] .verb')).toHaveText('Pronto')
     await job.locator('.title').click()
     await expect(job.locator('blockquote')).toBeVisible()
-    await page.screenshot({ path: path.join(dir!, 'trabalho-pronto.png') })
+    await shot(page, 'trabalho-pronto.png')
   } finally {
     await close()
   }
@@ -233,38 +242,72 @@ test('a pesquisa: rodando no painel enquanto a conversa segue, e pronta com o re
     await box.press('Enter')
     await expect(page.locator('.done')).toHaveCount(2)
     await expect(task.locator('.state')).toHaveText('rodando')
+    const block = page.locator('[data-testid^="bloco-pesquisa:"]')
+    await expect(block.locator('.src').first()).toBeVisible()
+    await block.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+    // Na hora: esperar o texto parar deixaria a pesquisa terminar antes do print.
     await page.screenshot({ path: path.join(dir!, 'pesquisa-rodando.png') })
-    await expect(page.locator('.event').filter({ hasText: 'pesquisa terminou' })).toBeVisible()
-    await page.screenshot({ path: path.join(dir!, 'pesquisa-pronta.png') })
+    await expect(block.locator('.rc-kind')).toHaveText('Pesquisa pronta', { timeout: 30_000 })
+    await block.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+    await shot(page, 'pesquisa-pronta.png')
   } finally {
     await close()
   }
 })
 
-// A conversa da tarefa, com o resultado no tema de leitura das respostas, clara e escura.
-for (const scheme of ['light', 'dark'] as const) {
-  test(`a conversa da tarefa: o resultado inteiro no topo da coluna, e uma pergunta sobre ele, tema ${scheme === 'light' ? 'claro' : 'escuro'}`, async () => {
-    const { page, close } = await launch({ scale: 2 })
-    try {
-      await page.emulateMedia({ colorScheme: scheme })
-      await expect(page.getByTestId('link')).toHaveText('ligado')
-      const box = page.getByLabel('mensagem')
-      await box.fill('/fundo por que a tabela_pedidos duplica no lote?')
-      await box.press('Enter')
-      const event = page.locator('.event').filter({ hasText: 'pesquisa terminou' })
-      await event.getByRole('button', { name: 'abrir' }).click()
-      await box.fill('e o webhook, precisa mudar também?')
-      await box.press('Enter')
-      // A resposta inteira, e a coluna de volta ao topo: o resultado e a pergunta, iguais nos dois temas.
-      await expect(page.locator('.column > .md')).toHaveCount(1)
-      await expect(page.getByRole('button', { name: /^Parar/ })).toHaveCount(0)
-      await page.locator('.talk').evaluate((el) => (el.scrollTop = 0))
-      await page.screenshot({ path: path.join(dir!, scheme === 'light' ? 'conversa-da-tarefa.png' : 'conversa-da-tarefa-escura.png') })
-    } finally {
-      await close()
-    }
-  })
-}
+// A conversa da tarefa, com o pedido do leme fechado, o plano, as fontes e o resultado no tema de
+// leitura das respostas.
+test('a conversa da tarefa: o resultado inteiro no topo da coluna, e uma pergunta sobre ele', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('/fundo por que a tabela_pedidos duplica no lote?')
+    await box.press('Enter')
+    await page.getByRole('button', { name: 'abrir a conversa da pesquisa' }).click({ timeout: 30_000 })
+    await box.fill('e o webhook, precisa mudar também?')
+    await box.press('Enter')
+    // A resposta inteira, e a coluna de volta ao topo: o resultado e a pergunta.
+    await expect(page.locator('.column > .md')).toHaveCount(1)
+    await expect(page.getByRole('button', { name: /^Parar/ })).toHaveCount(0)
+    await page.locator('.talk').evaluate((el) => (el.scrollTop = 0))
+    await shot(page, 'conversa-da-tarefa.png')
+  } finally {
+    await close()
+  }
+})
+
+test('a pesquisa sem conclusão: o cartão diz onde parou', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('/fundo a remoção de 09/12 está na rcb?')
+    await box.press('Enter')
+    await expect(page.locator('[data-testid^="bloco-pesquisa:"] .rc-kind')).toHaveText('Pesquisa sem conclusão', { timeout: 30_000 })
+    await shot(page, 'pesquisa-sem-conclusao.png')
+  } finally {
+    await close()
+  }
+})
+
+test('o trabalho que precisa de você, respondido na conversa: a pergunta com as opções, e o fim com o PR', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('começa um trabalho na loja para corrigir a importação')
+    await box.press('Enter')
+    const ask = page.locator('[data-testid^="pergunta-"]')
+    await expect(ask.getByRole('button', { name: 'Ficar com o primeiro' })).toBeVisible({ timeout: 30_000 })
+    await shot(page, 'pergunta-na-conversa.png')
+    await ask.getByRole('button', { name: 'Ficar com o primeiro' }).click()
+    await expect(page.locator('[data-testid^="bloco-trabalho:"] .verb')).toHaveText('Pronto', { timeout: 30_000 })
+    await shot(page, 'pergunta-respondida-na-conversa.png')
+  } finally {
+    await close()
+  }
+})
 
 test('o app reaberto: a conversa anterior volta, com o cartão expirado', async () => {
   const demo = demoDir()
@@ -285,11 +328,28 @@ test('o app reaberto: a conversa anterior volta, com o cartão expirado', async 
     try {
       await expect(page.getByTestId('proposta-1').getByTestId('decisao')).toHaveText(/expirou/)
       await expect(page.locator('.event')).toHaveCount(1)
-      await page.screenshot({ path: path.join(dir!, 'app-reaberto.png') })
+      await shot(page, 'app-reaberto.png')
     } finally {
       await close()
     }
   } finally {
     fs.rmSync(demo, { recursive: true, force: true })
+  }
+})
+
+// O dia cheio: 12 trabalhos, 2 pesquisas, 12 prontas, 30 PRs e a conversa de antes. Espera só textos
+// que a tela de antes e a nova mostram, para o mesmo caso dar o antes e o depois.
+test('o dia cheio', async () => {
+  const { page, close } = await launch({ scale: 2, env: { LEME_DEMO_DIA: 'cheio' } })
+  try {
+    await expect(page.getByText(/^Subi 4 trabalhos/)).toBeVisible()
+    await expect(page.getByText(/Atualizo a fixture do teste/).first()).toBeVisible({ timeout: 20_000 })
+    await page.getByLabel('mensagem').fill('o frete grátis acima de R$ 300 já vale no app?')
+    await shot(page, 'dia-cheio.png')
+    // O painel rolado até os PRs do dia (na tela de antes, o fim da lista).
+    await page.locator('[data-testid="tarefas"] li').last().scrollIntoViewIfNeeded()
+    await shot(page, 'dia-cheio-painel.png')
+  } finally {
+    await close()
   }
 })
