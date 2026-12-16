@@ -47,24 +47,35 @@ const CLAUDE: &str = r###"#!/bin/sh
 # O claude do demo do leme: respostas prontas, no formato stream-json do real.
 set -f
 out() { printf '%s\n' "$1"; }
+now=$(($(date +%s%N) / 1000000))
+jobs="$(dirname "$0")/bg"
 if [ "$1" = agents ]; then
-  # `claude agents --json --all`: uma sessão em cada estado do painel.
-  now=$(($(date +%s) * 1000))
+  # `claude agents --json --all`: as sessões do operador, uma em cada estado do CLI, que o leme não
+  # mostra, e os trabalhos que o leme começou pelo `--bg` abaixo, cada um no estado da hora.
   ago() { echo $((now - $1 * 60000)); }
-  s() { printf '{"id":"%s","sessionId":"%s-0000-4000-8000-00000000000%s","kind":"%s","cwd":"%s","name":"%s","startedAt":%s%s}' "$1" "$1" "$2" "$3" "$4" "$5" "$(ago "$6")" "$7"; }
-  # Os agentes que o leme subiu pelo `--bg` abaixo vêm antes; o que conta arquivos termina em 3 s.
-  bg=$(awk -v now="$now" '/contar/ { match($0, /"startedAt":[0-9]+/); at = substr($0, RSTART + 12, RLENGTH - 12)
-    if (now - at >= 3000) sub(/"state":"working","pid":[0-9]+,"status":"busy"/, "\"state\":\"done\"") }
-    { printf "%s,", $0 }' "$(dirname "$0")/bg.jsonl" 2>/dev/null)
-  printf '[%s%s,%s,%s,%s,%s,%s,%s,%s]\n' "$bg" \
-    "$(s d0c0a001 1 background /src/loja 'dedup da importação em lote' 25 ',"state":"blocked","pid":4101,"status":"idle"')" \
-    "$(s d0c0a002 2 background /src/loja/.claude/worktrees/lote 'testes da importação' 12 ',"state":"working","pid":4102,"status":"busy"')" \
-    "$(s d0c0a003 3 interactive /src/loja-admin 'revisão do acme/loja#31' 40 ',"pid":4103,"status":"busy"')" \
-    "$(s d0c0a004 4 background /src/loja 'vigia do CI' 95 ',"state":"working","pid":4104,"status":"idle"')" \
-    "$(s d0c0a005 5 background /src/fretes 'cotação dos correios' 180 ',"state":"done"')" \
-    "$(s d0c0a006 6 background /src/loja 'testes do checkout' 300 ',"state":"failed"')" \
-    "$(s d0c0a007 7 background /src/fretes 'refatorar a busca' 1500 ',"state":"stopped"')" \
-    "$(s d0c0a008 8 interactive /src/loja 'terminal da loja' 2900 ',"pid":4108,"status":"idle"')"
+  s() { printf '{"id":"%s","sessionId":"%s-0000-4000-8000-00000000000%s","kind":"%s","cwd":"%s","name":"%s","startedAt":%s%s},' "$1" "$1" "$2" "$3" "$4" "$5" "$(ago "$6")" "$7"; }
+  out=""
+  for f in "$jobs"/*.nome; do
+    [ -e "$f" ] || continue
+    id=$(basename "$f" .nome)
+    st='"state":"working","pid":4200,"status":"busy"'
+    if [ -e "$jobs/$id.parado" ]; then st='"state":"stopped"'
+    elif [ -e "$jobs/$id.pergunta" ] && [ "$now" -ge "$(cat "$jobs/$id.pergunta")" ]; then st='"state":"blocked","pid":4200,"status":"idle"'
+    elif [ -e "$jobs/$id.fim" ] && [ "$now" -ge "$(cat "$jobs/$id.fim")" ]; then st='"state":"done"'
+    fi
+    out="$out$(printf '{"id":"%s","sessionId":"%s-0000-4000-8000-000000000000","kind":"background","cwd":"%s","name":"%s","startedAt":%s,%s},' "$id" "$id" "$(cat "$jobs/$id.pasta")" "$(cat "$f")" "$(cat "$jobs/$id.inicio")" "$st")"
+  done
+  out="$out$(s d0c0a001 1 background /src/loja 'dedup da importação em lote' 25 ',"state":"blocked","pid":4101,"status":"idle"')"
+  out="$out$(s d0c0a002 2 background /src/loja/.claude/worktrees/lote 'testes da importação' 12 ',"state":"working","pid":4102,"status":"busy"')"
+  out="$out$(s d0c0a003 3 interactive /src/loja-admin 'revisão do acme/loja#31' 40 ',"pid":4103,"status":"busy"')"
+  out="$out$(s d0c0a005 5 background /src/fretes 'cotação dos correios' 180 ',"state":"done"')"
+  out="$out$(s d0c0a006 6 background /src/loja 'testes do checkout' 300 ',"state":"failed"')"
+  printf '[%s]\n' "${out%,}"
+  exit 0
+fi
+if [ "$1" = stop ]; then
+  touch "$jobs/$2.parado"
+  echo "stopped $2"
   exit 0
 fi
 if [ "$1 $2" = "mcp list" ]; then
@@ -75,17 +86,42 @@ if [ "$1 $2" = "mcp list" ]; then
   exit 0
 fi
 case "$*" in *--bg*)
-  # `claude --bg --name <nome> ... <prompt>`: devolve o id e o agente passa a aparecer no `agents`.
-  bg="$(dirname "$0")/bg.jsonl"
-  n=$(($(cat "$bg" 2>/dev/null | wc -l) + 1))
-  prev=""; for a in "$@"; do [ "$prev" = "--name" ] && name="$a"; prev="$a"; done
-  printf '{"id":"d0c0b00%s","sessionId":"d0c0b00%s-0000-4000-8000-00000000b00%s","kind":"background","cwd":"%s","name":"%s","startedAt":%s,"state":"working","pid":%s,"status":"busy"}\n' "$n" "$n" "$n" "$PWD" "$name" "$(($(date +%s) * 1000))" "$$" >> "$bg"
-  # A última mensagem do agente, no transcript onde o Claude Code a guarda.
-  session="d0c0b00$n-0000-4000-8000-00000000b00$n"
-  folder="$(dirname "$0")/claude/projects/$(printf '%s' "$PWD" | sed 's/[^A-Za-z0-9]/-/g')"
-  mkdir -p "$folder"
-  printf '{"type":"assistant","timestamp":"2026-12-15T12:00:00Z","sessionId":"%s","message":{"content":[{"type":"text","text":"Pronto: a raiz da loja tem 3 itens (README.md, src/ e docs/). Não mudei nada."}]}}\n' "$session" > "$folder/$session.jsonl"
-  echo "Background session d0c0b00$n started"
+  # `claude --bg --name <nome> ... <prompt>`: o trabalho começa e passa a aparecer no `agents`. O
+  # «contar» termina em 3 s; o «conferir» para numa pergunta em 1,5 s. `--bg --resume <conversa>
+  # <resposta>`: a mesma sessão acorda com a resposta, com o mesmo id, e termina em 3 s.
+  mkdir -p "$jobs"
+  prev=""; resume=""; for a in "$@"; do
+    [ "$prev" = "--name" ] && name="$a"; [ "$prev" = "--resume" ] && resume="$a"; prev="$a"
+  done
+  said=$(printf '%s' "$a" | tr -d '"\\')
+  # A mensagem do trabalho, no transcript onde o Claude Code a guarda.
+  tell() {
+    folder="$(dirname "$0")/claude/projects/$(cat "$jobs/$1.pasta" | sed 's/[^A-Za-z0-9]/-/g')"
+    mkdir -p "$folder"
+    printf '{"type":"assistant","timestamp":"2026-12-15T12:00:00Z","sessionId":"%s-0000-4000-8000-000000000000","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$1" "$2" >> "$folder/$1-0000-4000-8000-000000000000.jsonl"
+  }
+  if [ -n "$resume" ]; then
+    id=${resume%%-*}
+    rm -f "$jobs/$id.pergunta" "$jobs/$id.parado"
+    echo "$now" > "$jobs/$id.inicio"
+    echo $((now + 3000)) > "$jobs/$id.fim"
+    tell "$id" "Anotado: $said. Conferi só as pastas visíveis: README.md, src/ e docs/. Não mudei nada."
+    echo "backgrounded · $id · $(cat "$jobs/$id.nome")"
+    exit 0
+  fi
+  n=$(($(ls "$jobs" | grep -c '\.nome$') + 1))
+  id="d0c0b00$n"
+  printf '%s' "$name" > "$jobs/$id.nome"
+  printf '%s' "$PWD" > "$jobs/$id.pasta"
+  echo "$now" > "$jobs/$id.inicio"
+  case "$name" in
+    *contar*) echo $((now + 3000)) > "$jobs/$id.fim"
+      tell "$id" "Pronto: a raiz da loja tem 3 itens (README.md, src/ e docs/). Não mudei nada.";;
+    *conferir*) echo $((now + 1500)) > "$jobs/$id.pergunta"
+      tell "$id" "Confiro também as pastas ocultas (.git e .claude) ou só as visíveis?";;
+    *) tell "$id" "Lendo a raiz da loja.";;
+  esac
+  echo "backgrounded · $id · $name"
   exit 0;;
 esac
 case "$*" in *".settings.json"*)
@@ -127,7 +163,7 @@ step() {
 }
 # A resposta palavra por palavra (`--include-partial-messages`), depois o bloco inteiro. Uns 50
 # pedaços por segundo, perto do ritmo do real: a resposta em markdown tem ~80 palavras, e o turno não
-# pode demorar mais que a pesquisa em segundo plano dos testes.
+# pode demorar mais que a pesquisa dos testes.
 say() {
   for w in $1; do
     out '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$w"' "}}}'
@@ -140,6 +176,7 @@ spent=0
 total() { printf '%d.%03d' $((spent / 1000)) $((spent % 1000)); }
 end() { spent=$((spent + $1)); out '{"type":"result","is_error":false,"total_cost_usd":'$(total)',"usage":{"output_tokens":90}}'; }
 mcp() { out '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"'$1'","arguments":'"$2"'}}' | "$LEME" mcp > /dev/null; }
+said() { out '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"'$1'","arguments":'"$2"'}}' | "$LEME" mcp; }
 while read -r line; do
   case "$line" in *control_request*) out '{"type":"result","is_error":true,"total_cost_usd":'$(total)',"usage":{}}'; continue;; esac
   n=$((n+1))
@@ -147,7 +184,7 @@ while read -r line; do
     *"/fundo"*)
       step aprofundar
       mcp aprofundar '{"pergunta":"Por que a importação em lote duplica pedido e o webhook não?","repos":["acme/loja"]}'
-      say "Comecei a pesquisa em segundo plano; ela aparece no painel, e o resultado chega na próxima mensagem desta frente."
+      say "Comecei a pesquisa; ela aparece no painel, e o resultado chega na próxima mensagem desta frente."
       end 12;;
     *fio*|*Slack*|*slack*)
       step ler_slack
@@ -169,18 +206,31 @@ while read -r line; do
       mcp propor_card '{"quadro":"acme-loja","texto":"Dedup na importação em lote\n\nConferir a chave antes de gravar na tabela_pedidos, com teste do lote de exemplo.","motivo":"os dois cards da dedup do webhook foram para acme-loja, e a correção é da mesma tabela; a alternativa era acme-dados, que recebe os de relatório"}'
       say "Propus o card abaixo no quadro acme-loja; nada é criado sem a sua decisão."
       end 18;;
-    *agente*)
-      step subir_agente
+    *trabalho*)
       case "$line" in
+        *"para o trabalho"*)
+          # Parar pela conversa: o id vem da lista de tarefas, e a ordem é a do operador.
+          step tarefa
+          id=$(said tarefa '{}' | grep -o 'trabalho:[a-z0-9]*' | head -1)
+          step parar_tarefa
+          mcp parar_tarefa '{"id":"'"$id"'","ordem":"para o trabalho"}'
+          say "Parei o trabalho de listar a raiz; ele fica parado no painel.";;
         *contar*)
-          mcp subir_agente '{"repo":"acme/loja","nome":"contar os arquivos","briefing":"Conte os arquivos da raiz da loja, sem mudar nada.","ordem":"sobe um agente","motivo":"o operador pediu"}'
-          say "Subi o agente na acme/loja; o resultado chega no painel quando ele terminar.";;
+          step comecar_trabalho
+          mcp comecar_trabalho '{"repo":"acme/loja","nome":"contar os arquivos","briefing":"Conte os arquivos da raiz da loja, sem mudar nada.","ordem":"começa um trabalho","motivo":"o operador pediu"}'
+          say "Comecei a contar os arquivos na acme/loja; o resultado chega no painel quando terminar.";;
+        *conferir*)
+          step comecar_trabalho
+          mcp comecar_trabalho '{"repo":"acme/loja","nome":"conferir a raiz","briefing":"Confira as pastas da raiz da loja, sem mudar nada; se precisar de uma decisão, pergunte.","ordem":"começa um trabalho","motivo":"o operador pediu"}'
+          say "Comecei a conferir a raiz da acme/loja; se ele precisar de você, a pergunta aparece no painel.";;
         *sugira*)
-          mcp subir_agente '{"repo":"acme/loja","nome":"importação em lote","briefing":"Corrija a importação em lote para conferir a chave antes de gravar, com teste, e abra o PR.","ordem":"","motivo":"a importação em lote duplica pela mesma causa que o webhook duplicava"}'
-          say "Sugiro um agente para corrigir a importação em lote; o cartão abaixo espera a sua decisão.";;
+          step comecar_trabalho
+          mcp comecar_trabalho '{"repo":"acme/loja","nome":"importação em lote","briefing":"Corrija a importação em lote para conferir a chave antes de gravar, com teste, e abra o PR.","ordem":"","motivo":"a importação em lote duplica pela mesma causa que o webhook duplicava"}'
+          say "Sugiro um trabalho para corrigir a importação em lote; o cartão abaixo espera a sua decisão.";;
         *)
-          mcp subir_agente '{"repo":"acme/loja","nome":"listar a raiz","briefing":"Liste os arquivos da raiz da loja, sem mudar nada.","ordem":"sobe um agente","motivo":"o operador pediu"}'
-          say "Subi o agente na acme/loja; ele aparece no painel, e claude stop o para.";;
+          step comecar_trabalho
+          mcp comecar_trabalho '{"repo":"acme/loja","nome":"listar a raiz","briefing":"Liste os arquivos da raiz da loja, sem mudar nada.","ordem":"começa um trabalho","motivo":"o operador pediu"}'
+          say "Comecei a listar a raiz da acme/loja; ele aparece no painel.";;
       esac
       end 20;;
     *)
@@ -192,25 +242,6 @@ while read -r line; do
   esac
 done
 "###;
-
-/// O fim da conversa de algumas sessões do demo, para a última mensagem do painel.
-const LAST: &[(&str, &str, &str)] = &[
-    (
-        "-src-loja",
-        "d0c0a001",
-        "Achei duas causas para a duplicação. Sigo pela importação em lote, que é a mais simples, ou pelo webhook? Preciso da sua escolha antes de mexer na tabela_pedidos.",
-    ),
-    (
-        "-src-loja",
-        "d0c0a002",
-        "Rodando os testes da importação em lote: 42 de 57 passaram até agora, nenhum falhou.",
-    ),
-    (
-        "-src-fretes",
-        "d0c0a005",
-        "Pronto: a cotação usa a tabela_fretes e o PR acme/fretes#7 está com o CI verde.",
-    ),
-];
 
 fn toml_str(p: &Path) -> String {
     serde_json::Value::from(p.to_string_lossy()).to_string()
@@ -243,14 +274,6 @@ pub fn setup(dir: &Path) -> Res<()> {
     )?;
     for (name, card) in CARDS {
         std::fs::write(data.join("cards").join(format!("{name}.md")), card)?;
-    }
-    for (project, id, text) in LAST {
-        let session = format!("{id}-0000-4000-8000-00000000000{}", &id[7..]);
-        let line = serde_json::json!({"type": "assistant", "timestamp": "2026-12-15T12:00:00Z",
-            "sessionId": session, "message": {"content": [{"type": "text", "text": text}]}});
-        let folder = dir.join("claude/projects").join(project);
-        std::fs::create_dir_all(&folder)?;
-        std::fs::write(folder.join(format!("{session}.jsonl")), format!("{line}\n"))?;
     }
     let exe = std::env::current_exe()?;
     let claude = dir.join("claude.sh");

@@ -86,11 +86,11 @@ fn comma(x: f64, decimals: usize) -> String {
     format!("{x:.decimals$}").replace('.', ",")
 }
 
-/// O passo como a conversa o mostra: `aprofundei (opus · 48 s · US$ 0,41)`.
+/// O passo como a conversa o mostra: `pesquisei (48 s · US$ 0,41)`. O modelo fica no detalhe da
+/// tarefa e no `/custo`.
 pub fn label(step: &Value) -> String {
     let mut s = format!(
-        "aprofundei ({} · {} s · US$ {}",
-        step["model"].as_str().unwrap_or("?"),
+        "pesquisei ({} s · US$ {}",
         comma(step["secs"].as_f64().unwrap_or(0.0), 0),
         comma(step["cost"].as_f64().unwrap_or(0.0), 2)
     );
@@ -125,20 +125,19 @@ pub fn start(cfg: &Config, question: &str, repos: &[&str], web: bool, turn: &Val
                 repos.join(", ")
             },
             started_at: now,
-            ended_at: None,
-            since: String::new(),
-            progress: None,
-            summary: None,
-            detail: vec![format!("pesquisa em segundo plano · {id}")],
-            text: None,
-            open: None,
+            detail: vec![format!(
+                "modelo {} · esforço {} · até US$ {}",
+                cfg.deep.model,
+                cfg.deep.effort,
+                comma(cfg.deep.cap_usd, 2)
+            )],
+            ..Task::default()
         },
         pergunta: Some(question.into()),
-        briefing: None,
         repos: repos.iter().map(|r| r.to_string()).collect(),
         web,
-        pid: None,
         nucleo: turn["nucleo"].as_u64().map(|n| n as u32),
+        ..Saved::default()
     };
     tasks::save(&path, &s)?;
     // O processo grava o pid dele na tarefa ao começar; quem sobe não grava mais nada nela, para não
@@ -169,7 +168,7 @@ pub fn start(cfg: &Config, question: &str, repos: &[&str], web: bool, turn: &Val
 }
 
 /// `leme pesquisa <id>`: roda a pesquisa da tarefa e grava nela o resultado (`pronto`), o que tinha
-/// ao ser parada (`cancelado`) ou o erro (`falhou`). Para quando aparece `<id>.parar` (o `/parar`,
+/// ao ser parada (`parado`) ou o erro (`falhou`). Para quando aparece `<id>.parar` (o `/parar`,
 /// Ctrl+C) ou quando o núcleo que a pediu fecha.
 pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
     let path = tasks::path(cfg, id);
@@ -194,11 +193,16 @@ pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
     match done {
         Ok((text, mut step)) => {
             t.state = if step["stopped"] == true {
-                "cancelado"
+                "parado"
             } else {
                 "pronto"
             }
             .into();
+            t.detail.push(format!(
+                "custou US$ {} em {} s",
+                comma(step["cost"].as_f64().unwrap_or(0.0), 2),
+                comma(step["secs"].as_f64().unwrap_or(0.0), 0)
+            ));
             t.summary = Some(tasks::summary(&text));
             t.text = Some(text);
             s.web = step["web"] == true;
@@ -300,7 +304,7 @@ mod tests {
         let (cfg, repo) = setup("pesquisa");
         let leme = env!("CARGO_MANIFEST_DIR");
         let (text, step) = ask(&cfg, "como a loja cobra o frete?", &["loja"], false, None).unwrap();
-        assert!(text.starts_with("[aprofundei (haiku · "), "{text}");
+        assert!(text.starts_with("[pesquisei ("), "{text}");
         assert!(text.ends_with("SIM https://x/p1"), "{text}");
         assert_eq!(
             (step["t"].as_str(), step["web"].as_bool()),
@@ -402,7 +406,7 @@ mod tests {
     }
 
     /// A pesquisa em segundo plano: grava o pid ao começar e, no fim, o resultado com o resumo, a
-    /// web que leu e o custo no log; parada pelo arquivo dela, fica `cancelado` com o que tinha; o
+    /// web que leu e o custo no log; parada pelo arquivo dela, fica `parado` com o que tinha; o
     /// núcleo que a pediu fechado, também.
     #[test]
     fn the_background_research_ends_ready_or_cancelled() {
@@ -453,7 +457,7 @@ mod tests {
         });
         let s = run("pesquisa:b", "DEVAGAR: leia tudo", me);
         stopper.join().unwrap();
-        assert_eq!(s.task.state, "cancelado");
+        assert_eq!(s.task.state, "parado");
         assert!(s.task.text.as_deref().unwrap().ends_with("achei metade"));
         assert!(
             !tasks::path(&cfg, "pesquisa:b")
@@ -463,7 +467,7 @@ mod tests {
 
         // O núcleo que a pediu fechou: ela para sozinha.
         let s = run("pesquisa:c", "DEVAGAR: leia tudo", Some(u32::MAX));
-        assert_eq!(s.task.state, "cancelado");
+        assert_eq!(s.task.state, "parado");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

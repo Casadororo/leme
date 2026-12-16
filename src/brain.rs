@@ -463,6 +463,11 @@ if [ "$1 $2" = "mcp list" ]; then
   printf 'Checking MCP server health…\n\nclaude.ai Slack: https://mcp.example/slack - ✔ Connected\nclaude.ai Notas (2): https://mcp.example/notas - ! Needs authentication\ncartoes: https://mcp.example/cartoes - ✔ Connected\nferramentas-locais: npx ferramentas - ✔ Connected\n'
   exit 0
 fi
+if [ "$1" = stop ]; then
+  echo "$@" >> args-stop.txt
+  echo "stopped $2"
+  exit 0
+fi
 case "$*" in *--bg*)
   echo "$@" >> args-bg.txt
   case "$*" in *recusa*)

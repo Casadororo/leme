@@ -7,7 +7,7 @@
 //! O que vai para a tela também vai para `tela.jsonl` (`Screen`), e ao subir o motor reenvia a
 //! conversa desde o último `/clear` (`saved`): fechar e reabrir o leme não apaga a tela.
 
-use crate::agents::{self, Agent};
+use crate::agents;
 use crate::brain::{self, Brain, Event, Pool, TurnOut};
 use crate::config::Config;
 use crate::db::Log;
@@ -57,14 +57,13 @@ const HELP: &str =
     "/frente [nome]   lista as frentes, ou passa a falar com uma (cria o cartão se não existe)
 /mover <frente>  reenvia a última mensagem para outra frente
 /fundo <pergunta> manda a pergunta ao trabalhador de pesquisa, em segundo plano
-/parar           para os turnos rodando e as pesquisas em segundo plano
-/abrir <id>      abre a conversa de uma tarefa, com o resultado inteiro; /frente volta
-/agentes [id]    as sessões do Claude Code; com o id (ou parte do nome), a pasta e a última mensagem
+/parar [id]      para os turnos rodando e as pesquisas deste leme; com o id, só aquela tarefa
+/abrir <id>      abre a conversa de uma tarefa (o resultado, ou a pergunta a responder); /frente volta
+/tarefas [id]    as tarefas do leme, como no painel; com o id (ou parte do nome), o detalhe
 /por-que         o que entrou no último prompt
 /custo           quanto custou hoje e nesta conversa
 /hoje            o que aconteceu hoje, por frente
 /clear           limpa a tela; a memória e os cérebros continuam lembrando da conversa
-/parar           interrompe o turno e o trabalhador que estiver rodando (como Ctrl+C)
 /sair            sai (como Ctrl+D com a linha vazia)
 teclas: Shift+Enter, Alt+Enter ou \\ e Enter quebram a linha · ↑↓ histórico · Ctrl+R busca
         PgUp/PgDn rolam · Ctrl+C interrompe; parado, pede para sair · Esc cancela";
@@ -376,50 +375,57 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
         .query_row("SELECT coalesce(max(id), 0) FROM event", [], |r| r.get(0))?;
     let (mut retired, mut looked) = (Instant::now(), Instant::now());
     let mut quitting = false;
-    loop {
-        while let Ok(e) = chat.ended.1.try_recv() {
-            if let Err(e) = chat.finish(e) {
-                chat.note(Level::Warn, format!("erro: {e}"));
-            }
-        }
-        // A tela liga o `STOP` direto (o Ctrl+C da TUI, o botão do app).
-        if STOP.swap(false, Ordering::SeqCst) {
-            chat.stop();
-        }
-        if quitting {
-            // Sair espera também o envio aprovado que está no meio: cortá-lo deixaria a proposta
-            // sem o resultado gravado.
-            if chat.running.is_empty() && chat.acting.load(Ordering::SeqCst) == 0 {
-                break;
-            }
-            std::thread::sleep(TICK);
-            continue;
-        }
-        match rx.recv_timeout(TICK) {
-            Ok(In::Stop) => chat.stop(),
-            Ok(In::Quit) | Err(RecvTimeoutError::Disconnected) => quitting = true,
-            Ok(input) => match chat.input(input) {
-                Ok(true) => quitting = true,
-                Ok(false) => {}
-                Err(e) => chat.note(Level::Warn, format!("erro: {e}")),
-            },
-            Err(RecvTimeoutError::Timeout) => {
-                if looked.elapsed() >= EVENTS_EVERY {
-                    looked = Instant::now();
-                    if let Err(e) = chat.tasks() {
-                        chat.note(Level::Warn, format!("erro nas tarefas: {e}"));
-                    }
-                    if let Err(e) = chat.new_events(&mut seen) {
-                        chat.note(Level::Warn, format!("erro nos eventos: {e}"));
-                    }
-                }
-                if retired.elapsed() > Duration::from_secs(60) {
-                    retired = Instant::now();
-                    chat.pool.retire_idle(time::now_ms());
+    // Os trabalhos que o leme começou: o estado deles pelo CLI, numa thread ao lado do motor (o fim
+    // chama um modelo para o resumo e não pode prender a conversa), no app e na TUI.
+    let quit = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| agents::watch(cfg, &quit));
+        loop {
+            while let Ok(e) = chat.ended.1.try_recv() {
+                if let Err(e) = chat.finish(e) {
+                    chat.note(Level::Warn, format!("erro: {e}"));
                 }
             }
+            // A tela liga o `STOP` direto (o Ctrl+C da TUI, o botão do app).
+            if STOP.swap(false, Ordering::SeqCst) {
+                chat.stop();
+            }
+            if quitting {
+                // Sair espera também o envio aprovado que está no meio: cortá-lo deixaria a proposta
+                // sem o resultado gravado.
+                if chat.running.is_empty() && chat.acting.load(Ordering::SeqCst) == 0 {
+                    break;
+                }
+                std::thread::sleep(TICK);
+                continue;
+            }
+            match rx.recv_timeout(TICK) {
+                Ok(In::Stop) => chat.stop(),
+                Ok(In::Quit) | Err(RecvTimeoutError::Disconnected) => quitting = true,
+                Ok(input) => match chat.input(input) {
+                    Ok(true) => quitting = true,
+                    Ok(false) => {}
+                    Err(e) => chat.note(Level::Warn, format!("erro: {e}")),
+                },
+                Err(RecvTimeoutError::Timeout) => {
+                    if looked.elapsed() >= EVENTS_EVERY {
+                        looked = Instant::now();
+                        if let Err(e) = chat.tasks() {
+                            chat.note(Level::Warn, format!("erro nas tarefas: {e}"));
+                        }
+                        if let Err(e) = chat.new_events(&mut seen) {
+                            chat.note(Level::Warn, format!("erro nos eventos: {e}"));
+                        }
+                    }
+                    if retired.elapsed() > Duration::from_secs(60) {
+                        retired = Instant::now();
+                        chat.pool.retire_idle(time::now_ms());
+                    }
+                }
+            }
         }
-    }
+        quit.store(true, Ordering::SeqCst);
+    });
     chat.pool.shutdown();
     chat.out(Out::Quit);
     Ok(())
@@ -596,11 +602,15 @@ impl<'a> Chat<'a> {
                 self.note(Level::Text, "diga a pergunta: /fundo <pergunta>")
             }
             "/fundo" => self.send(arg, None, true)?,
-            "/parar" => self.stop(),
-            "/agentes" => {
-                let list = agents::list(self.cfg, &mut agents::Last::default());
-                for (level, l) in agents_lines(list, arg) {
-                    self.note(level, l);
+            "/parar" if arg.is_empty() => self.stop(),
+            // Uma tarefa só: o botão «parar» do painel, ou digitado.
+            "/parar" => match tasks::stop(self.cfg, arg) {
+                Ok(line) => self.note(Level::Dim, line),
+                Err(e) => self.note(Level::Warn, e.to_string()),
+            },
+            "/tarefas" => {
+                for (i, l) in tasks::lines(self.cfg, arg, now).into_iter().enumerate() {
+                    self.note(if i == 0 { Level::Dim } else { Level::Text }, l);
                 }
             }
             "/custo" => {
@@ -628,6 +638,30 @@ impl<'a> Chat<'a> {
         let cfg = self.cfg;
         let now = time::now_ms();
         let moved = forced.is_some();
+        // Na conversa de um trabalho que espera o operador, a mensagem é a resposta: vai a ele.
+        if forced.is_none()
+            && !text.trim_start().starts_with('@')
+            && let Some(o) = self.opened.as_mut()
+            && tasks::load(&tasks::path(cfg, &o.id)).is_ok_and(|s| s.task.state == tasks::ASKS)
+        {
+            o.state = "rodando".into();
+            let (id, title) = (o.id.clone(), o.title.clone());
+            self.front(&id);
+            let (cfg, tx, text) = (cfg.clone(), self.tx.clone(), text.to_string());
+            std::thread::spawn(move || {
+                let (level, line) = match agents::answer(&cfg, &tasks::path(&cfg, &id), &text) {
+                    Ok(()) => (
+                        Level::Dim,
+                        format!(
+                            "levei a sua resposta a «{title}»: ele continua, e o painel mostra"
+                        ),
+                    ),
+                    Err(e) => (Level::Warn, e.to_string()),
+                };
+                tx.send(Out::Note { level, text: line });
+            });
+            return Ok(());
+        }
         let (route, body) = match (forced, &self.opened) {
             (Some(r), _) => (r, text.to_string()),
             // Na conversa de uma tarefa, o que não pede outra frente com `@` fica nela.
@@ -764,7 +798,7 @@ impl<'a> Chat<'a> {
             let out = b.turn(&prompt, &stop, |e| {
                 let line = match e {
                     Event::Tool(name) => {
-                        seen.push(short(name));
+                        seen.push(name.to_string());
                         fold(&seen, &[], None)
                     }
                     // Parado esperando: o trabalhador que está rodando, com o tempo e as ferramentas.
@@ -791,7 +825,7 @@ impl<'a> Chat<'a> {
                     shown.clone_from(&line);
                     tx.send(Out::Steps {
                         ws: ws.clone(),
-                        tools: seen.clone(),
+                        tools: seen.iter().map(|t| short(t)).collect(),
                         line,
                     });
                 }
@@ -874,8 +908,8 @@ impl<'a> Chat<'a> {
             contaminated,
             error: out.error.clone(),
         });
-        if deep && !out.tools.iter().any(|t| short(t) == "aprofundar") {
-            self.note(Level::Warn, "⚠ /fundo: o cérebro não chamou o aprofundar");
+        if deep && !out.tools.iter().any(|t| t.ends_with("aprofundar")) {
+            self.note(Level::Warn, "⚠ /fundo: o cérebro não começou a pesquisa");
         }
         let wrote = out.first["cache_creation_input_tokens"]
             .as_i64()
@@ -975,35 +1009,45 @@ impl<'a> Chat<'a> {
         }
     }
 
-    /// As tarefas em segundo plano (`tarefas/`), a cada segundo: a que dizia rodar e cujo processo
-    /// sumiu vira `cancelado`; a que acabou grava uma vez o evento `tarefa`, de onde vêm a linha da
-    /// conversa e o resultado no L3; o painel recebe só o que mudou, com as terminadas há menos de
-    /// 24 h.
+    /// As tarefas do leme (`tarefas/`), a cada segundo: a que dizia rodar e cujo processo sumiu vira
+    /// `parado`; a que acabou grava uma vez o evento `tarefa`, de onde vêm a linha da conversa e o
+    /// resultado no L3; o trabalho que parou esperando o operador grava uma vez por pergunta o evento
+    /// `pergunta`; o painel recebe só o que mudou, com as terminadas há menos de 24 h, os botões
+    /// «abrir» (ou «responder») e «parar», e o andamento da pesquisa.
     fn tasks(&mut self) -> Res<()> {
         let (cfg, now) = (self.cfg, time::now_ms());
         let mut shown = Vec::new();
         for mut s in tasks::all(cfg) {
             let path = tasks::path(cfg, &s.task.id);
             if s.task.state == "rodando" && !tasks::running(&s, now) {
-                s.task.state = "cancelado".into();
+                s.task.state = "parado".into();
                 s.task.ended_at = Some(now);
+                s.task.progress = None;
                 s.task.summary = Some("parou sem terminar: o leme fechou antes".into());
                 tasks::save(&path, &s)?;
             }
-            if tasks::ENDED.contains(&s.task.state.as_str()) && !self.recorded.contains(&s.task.id)
-            {
+            let ended = tasks::ENDED.contains(&s.task.state.as_str());
+            if ended && !self.recorded.contains(&s.task.id) {
                 tasks::record_end(cfg, &self.c, &s)?;
                 self.recorded.insert(s.task.id.clone());
+            }
+            let asked = format!("{}#{}", s.task.id, s.respostas);
+            if s.task.state == tasks::ASKS && !self.recorded.contains(&asked) {
+                tasks::record_question(cfg, &self.c, &s)?;
+                self.recorded.insert(asked);
             }
             let mut t = s.task;
             if t.ended_at.is_some_and(|e| now - e > tasks::SHOWN_MS) {
                 continue;
             }
             t.since = fronts::ago(now - t.started_at);
-            if t.kind == "pesquisa" && tasks::ENDED.contains(&t.state.as_str()) {
+            if ended || t.state == tasks::ASKS {
                 t.open = Some(format!("/abrir {}", t.id));
             }
-            if t.state == "rodando" {
+            if !ended && matches!(t.kind.as_str(), "pesquisa" | "trabalho") {
+                t.stop = Some(format!("/parar {}", t.id));
+            }
+            if t.state == "rodando" && t.kind == "pesquisa" {
                 t.progress = actions::progress_at(&path).map(|p| working(&[], &p, now));
             }
             shown.push(t);
@@ -1061,28 +1105,28 @@ impl Chat<'_> {
         });
     }
 
-    /// `/abrir <id>` (o que «abrir» manda): a conversa da tarefa, numa frente só dela que não entra
-    /// no roteador; o resultado é o cartão. A tarefa «pronto» vira «feito»: o operador a viu.
+    /// `/abrir <id>` (o que «abrir» e «responder» mandam): a conversa da tarefa, numa frente só dela
+    /// que não entra no roteador; o resultado é o cartão. Com o trabalho esperando o operador, o
+    /// cartão é a pergunta, e a próxima mensagem vai a ele como resposta (`send`).
     fn open_task(&mut self, id: &str) -> Res<()> {
         if id.is_empty() || id.contains(['/', '.']) {
             self.note(Level::Text, "diga a tarefa: /abrir <id>");
             return Ok(());
         }
         let path = tasks::path(self.cfg, id);
-        let Ok(mut s) = tasks::load(&path) else {
+        let Ok(s) = tasks::load(&path) else {
             self.note(Level::Text, format!("não há a tarefa «{id}»"));
             return Ok(());
         };
         if s.task.state == "rodando" {
             self.note(
                 Level::Text,
-                format!("«{id}» ainda está rodando: abra quando ela terminar"),
+                format!(
+                    "«{}» ainda está rodando: abra quando ela terminar",
+                    s.task.title
+                ),
             );
             return Ok(());
-        }
-        if s.task.state == "pronto" {
-            s.task.state = "feito".into();
-            tasks::save(&path, &s)?;
         }
         let briefing = s
             .briefing
@@ -1209,10 +1253,12 @@ impl Chat<'_> {
     }
 
     /// Executa uma aprovada numa thread: o envio e o card sobem um trabalhador, o merge chama o
-    /// `gh`, e a conversa não para por eles. As pré-condições são conferidas de novo em
-    /// `actions::execute`; o fim chega como `Decided`.
+    /// `gh`, e a conversa não para por eles. O envio, o card e o merge são tarefas do painel enquanto
+    /// rodam, com o resultado no fim (o trabalho tem a tarefa dele). As pré-condições são conferidas
+    /// de novo em `actions::execute`; o fim chega como `Decided`.
     fn run(&mut self, id: i64) -> Res<()> {
         let cfg = self.cfg.clone();
+        let task = action_task(&cfg, &actions::get(&self.c, id)?)?;
         let (tx, acting) = (self.tx.clone(), self.acting.clone());
         acting.fetch_add(1, Ordering::SeqCst);
         std::thread::spawn(move || {
@@ -1225,6 +1271,20 @@ impl Chat<'_> {
                     k => Err(format!("o leme ainda não executa «{k}»").into()),
                 })
             });
+            if let Some(path) = &task {
+                let end = |s: &mut tasks::Saved| {
+                    let t = &mut s.task;
+                    t.ended_at = Some(time::now_ms());
+                    (t.state, t.summary) = match &done {
+                        Ok(r) => ("pronto".into(), Some(r.clone())),
+                        Err(e) => ("falhou".into(), Some(e.to_string())),
+                    };
+                };
+                if let Ok(mut s) = tasks::load(path) {
+                    end(&mut s);
+                    let _ = tasks::save(path, &s);
+                }
+            }
             let (status, line) = match done {
                 Ok(r) => ("feita", format!("✓ {r}")),
                 Err(e) => ("falhou", format!("✗ proposta {id} falhou: {e}")),
@@ -1267,15 +1327,21 @@ impl Chat<'_> {
             let when = if at >= today { &when[11..] } else { &when };
             // O evento que traz a própria linha (`linha` no payload) a mostra no lugar do tipo e da
             // referência.
-            let what = serde_json::from_str::<Value>(&payload)
-                .ok()
-                .and_then(|p| p["linha"].as_str().map(String::from))
+            let p = serde_json::from_str::<Value>(&payload).unwrap_or_default();
+            let what = p["linha"]
+                .as_str()
+                .map(String::from)
                 .unwrap_or_else(|| format!("{kind} {reference}"));
             let line = match &ws {
                 Some(w) => format!("{when} · {w} · {what}"),
                 None => format!("{when} · {what}"),
             };
-            let open = (kind == "tarefa").then(|| format!("/abrir {reference}"));
+            // O fim leva ao resultado; a pergunta, à conversa onde se responde.
+            let open = match kind.as_str() {
+                "tarefa" => Some(format!("/abrir {reference}")),
+                "pergunta" => p["tarefa"].as_str().map(|t| format!("/abrir {t}")),
+                _ => None,
+            };
             self.out(Out::Event {
                 id,
                 at,
@@ -1442,44 +1508,39 @@ pub fn saved(path: &Path, keep: usize) -> Vec<Out> {
     shown
 }
 
-/// O `/agentes`: a lista, com o cabeçalho do painel; com `pick` (o id, ou parte do nome), o que o
-/// clique no painel mostra de uma sessão.
-fn agents_lines(list: Res<Vec<Agent>>, pick: &str) -> Vec<(Level, String)> {
-    let list = match list {
-        Ok(l) => l,
-        Err(e) => return vec![(Level::Warn, format!("não li as sessões: {e}"))],
+/// A tarefa de uma ação aprovada que roda ao lado (o envio, o card, o merge), gravada antes de ela
+/// começar: o painel a mostra rodando, viva enquanto o núcleo que a roda estiver. O trabalho não
+/// precisa: ele grava a dele ao começar.
+fn action_task(cfg: &Config, p: &actions::Proposal) -> Res<Option<std::path::PathBuf>> {
+    let kind = match p.kind.as_str() {
+        "envio" => "mensagem",
+        "card" | "merge" => p.kind.as_str(),
+        _ => return Ok(None),
     };
-    if pick.is_empty() {
-        let mut out = vec![(
-            Level::Dim,
-            format!("sessões do Claude Code · {}", agents::head(&list)),
-        )];
-        out.extend(list.iter().map(|a| (Level::Text, agents::line(a))));
-        return out;
-    }
-    let Some(a) = list
-        .iter()
-        .find(|a| a.id == pick)
-        .or_else(|| list.iter().find(|a| a.name.contains(pick)))
-    else {
-        return vec![(
-            Level::Text,
-            format!("nenhuma sessão «{pick}»; /agentes lista"),
-        )];
+    let now = time::now_ms();
+    let first = p.args["texto"].as_str().unwrap_or_default().lines().next();
+    let title = match kind {
+        "merge" => p.args["alvo"].as_str().unwrap_or("?").to_string(),
+        _ => context::cut(first.unwrap_or("?").trim(), 80),
     };
-    let mut out = vec![
-        (Level::Text, format!("{} · {}", a.name, a.state)),
-        (Level::Dim, format!("pasta: {}", a.cwd)),
-        (
-            Level::Dim,
-            format!("começou {} · {} · {} · {}", a.since, a.kind, a.raw, a.id),
-        ),
-    ];
-    out.push(match &a.last {
-        Some(l) => (Level::Text, l.clone()),
-        None => (Level::Dim, "(sem mensagem do Claude ainda)".into()),
-    });
-    out
+    let s = tasks::Saved {
+        task: Task {
+            id: tasks::new_id(kind, now),
+            kind: kind.into(),
+            title,
+            ws: Some(p.ws.clone()),
+            state: "rodando".into(),
+            place: actions::target(p),
+            started_at: now,
+            detail: vec![format!("proposta {} · {}", p.id, actions::title(&p.kind))],
+            ..Task::default()
+        },
+        nucleo: Some(std::process::id()),
+        ..tasks::Saved::default()
+    };
+    let path = tasks::path(cfg, &s.task.id);
+    tasks::save(&path, &s)?;
+    Ok(Some(path))
 }
 
 /// O registro `turn` do log. `cost` é o custo deste turno e `total` o do processo do cérebro até
@@ -1501,30 +1562,53 @@ fn comma(x: f64, decimals: usize) -> String {
     format!("{x:.decimals$}").replace('.', ",")
 }
 
-/// `mcp__leme__recall` → `recall`.
-fn short(tool: &str) -> String {
-    tool.rsplit("__").next().unwrap_or(tool).to_lowercase()
+/// O passo como a tela o mostra: o que ele fez, em palavras, nunca o nome da ferramenta; o singular
+/// e o plural.
+fn words(tool: &str) -> (&'static str, &'static str) {
+    match tool.rsplit("__").next().unwrap_or(tool) {
+        "recall" | "entity" => ("consulta à memória", "consultas à memória"),
+        "Read" => ("leitura", "leituras"),
+        "Grep" => ("busca no código", "buscas no código"),
+        "Glob" => ("lista de arquivos", "listas de arquivos"),
+        "WebSearch" => ("busca na web", "buscas na web"),
+        "WebFetch" => ("página da web", "páginas da web"),
+        "ler_slack" => ("leitura do Slack", "leituras do Slack"),
+        "ler_cards" => ("leitura de card", "leituras de card"),
+        "propor_envio" => ("mensagem proposta", "mensagens propostas"),
+        "propor_card" => ("card proposto", "cards propostos"),
+        "propor_merge" => ("merge proposto", "merges propostos"),
+        "comecar_trabalho" => ("trabalho começado", "trabalhos começados"),
+        "aprofundar" => ("pesquisa", "pesquisas"),
+        "tarefa" => ("resultado lido", "resultados lidos"),
+        "parar_tarefa" => ("tarefa parada", "tarefas paradas"),
+        _ => ("passo", "passos"),
+    }
 }
 
-/// Os passos de ferramenta de um turno numa linha: `entity 1 · recall 2 · 8,4 s · US$ 0,031`. O
-/// passo de um trabalhador (`steps`) toma o lugar da chamada que o pediu, com o modelo, o tempo e o
-/// custo dele, e o custo do fim é o do turno inteiro:
-/// `recall 1 · aprofundei (opus · 48 s · US$ 0,41) · 55,1 s · US$ 0,444`.
+/// Um passo, em palavras.
+fn short(tool: &str) -> String {
+    words(tool).0.into()
+}
+
+/// Os passos de um turno numa linha, em palavras: `1 consulta à memória · 2 leituras · 8,4 s ·
+/// US$ 0,031`. O passo de um trabalhador (`steps`) toma o lugar da chamada que o pediu, com o tempo e
+/// o custo dele, e o custo do fim é o do turno inteiro:
+/// `1 consulta à memória · pesquisei (48 s · US$ 0,41) · 55,1 s · US$ 0,444`.
 pub fn fold(tools: &[String], steps: &[Value], done: Option<(f64, f64)>) -> String {
-    let mut counts: Vec<(String, usize)> = Vec::new();
+    let mut counts: Vec<((&str, &str), usize)> = Vec::new();
     for t in tools {
-        let name = short(t);
-        if name == "aprofundar" && !steps.is_empty() {
+        let w = words(t);
+        if w.0 == "pesquisa" && !steps.is_empty() {
             continue;
         }
-        match counts.iter_mut().find(|(n, _)| *n == name) {
+        match counts.iter_mut().find(|(n, _)| *n == w) {
             Some((_, k)) => *k += 1,
-            None => counts.push((name, 1)),
+            None => counts.push((w, 1)),
         }
     }
     let mut parts: Vec<String> = counts
         .into_iter()
-        .map(|(n, k)| format!("{n} {k}"))
+        .map(|((one, many), k)| format!("{k} {}", if k == 1 { one } else { many }))
         .collect();
     parts.extend(steps.iter().map(research::label));
     if let Some((secs, cost)) = done {
@@ -1535,12 +1619,13 @@ pub fn fold(tools: &[String], steps: &[Value], done: Option<(f64, f64)>) -> Stri
 }
 
 /// A linha dos passos com o trabalhador que está rodando no lugar da chamada que o pediu (a última),
-/// o modelo, o tempo desde que ele começou e as ferramentas dele:
-/// `recall 1 · aprofundar · opus · 45 s · read 12 · grep 4`.
+/// o tempo desde que ele começou e o que ele já fez, em palavras:
+/// `1 consulta à memória · leitura do Slack · 12 s · 3 leituras`. Sem chamada (a pesquisa no
+/// painel): `lendo · 45 s · 12 leituras · 4 buscas no código`.
 pub fn working(seen: &[String], progress: &Value, now: i64) -> String {
     let (current, before) = seen
         .split_last()
-        .map_or(("trabalhador", seen), |(c, b)| (c.as_str(), b));
+        .map_or(("lendo".to_string(), seen), |(c, b)| (short(c), b));
     let secs = (now - progress["since"].as_i64().unwrap_or(now)).max(0) / 1000;
     let tools: Vec<String> = progress["tools"]
         .as_array()
@@ -1550,10 +1635,7 @@ pub fn working(seen: &[String], progress: &Value, now: i64) -> String {
         .collect();
     let mut parts = vec![
         fold(before, &[], None),
-        format!(
-            "{current} · {} · {secs} s",
-            progress["model"].as_str().unwrap_or("?")
-        ),
+        format!("{current} · {secs} s"),
         fold(&tools, &[], None),
     ];
     parts.retain(|p| !p.is_empty());
@@ -1622,9 +1704,9 @@ pub fn cost_lines(records: &[Value], spent: f64) -> Vec<String> {
     );
     if deep_n > 0 {
         out.push(format!(
-            "  dos quais aprofundar: US$ {} · {}",
+            "  dos quais em pesquisas: US$ {} · {}",
             comma(deep, 3),
-            plural(deep_n, "chamada")
+            plural(deep_n, "pesquisa")
         ));
     }
     out
@@ -1717,7 +1799,12 @@ pub mod tests {
         .map(String::from);
         assert_eq!(
             fold(&tools, &[], Some((8.44, 0.0312))),
-            "entity 1 · recall 2 · 8,4 s · US$ 0,031"
+            "3 consultas à memória · 8,4 s · US$ 0,031"
+        );
+        let read = ["Read", "Grep", "Read", "mcp__leme__ler_slack", "Mistério"].map(String::from);
+        assert_eq!(
+            fold(&read, &[], None),
+            "2 leituras · 1 busca no código · 1 leitura do Slack · 1 passo"
         );
         let deep = [
             "mcp__leme__recall".to_string(),
@@ -1727,7 +1814,7 @@ pub mod tests {
             json!({"t": "fundo", "model": "opus", "secs": 47.6, "cost": 0.4123, "capped": true});
         assert_eq!(
             fold(&deep, std::slice::from_ref(&step), Some((55.1, 0.444))),
-            "recall 1 · aprofundei (opus · 48 s · US$ 0,41 · parou no teto) · 55,1 s · US$ 0,444"
+            "1 consulta à memória · pesquisei (48 s · US$ 0,41 · parou no teto) · 55,1 s · US$ 0,444"
         );
         let d = Deep::of(&step);
         assert!(d.model == "opus" && d.capped && !d.stopped && (d.cost - 0.4123).abs() < 1e-9);
@@ -1744,7 +1831,7 @@ pub mod tests {
                 "hoje: US$ 0,460 em 3 turnos",
                 "  pedidos: US$ 0,450 · 2 turnos",
                 "  geral: US$ 0,010 · 1 turno",
-                "  dos quais aprofundar: US$ 0,400 · 1 chamada"
+                "  dos quais em pesquisas: US$ 0,400 · 1 pesquisa"
             ]
         );
     }
@@ -1783,12 +1870,12 @@ pub mod tests {
             outs[3],
             Out::Steps {
                 ws: "pedidos".into(),
-                tools: vec!["recall".into()],
-                line: "recall 1".into()
+                tools: vec!["consulta à memória".into()],
+                line: "1 consulta à memória".into()
             }
         );
         assert!(
-            matches!(&outs[5], Out::Done { line, contaminated: false, error: None, .. } if line.starts_with("recall 1 · ")),
+            matches!(&outs[5], Out::Done { line, contaminated: false, error: None, .. } if line.starts_with("1 consulta à memória · ")),
             "{:?}",
             outs[5]
         );
@@ -1843,7 +1930,7 @@ pub mod tests {
             r.last_prompt
         );
         assert!(rx.try_iter().any(
-            |o| matches!(&o, Out::Note { text, .. } if text.contains("não chamou o aprofundar"))
+            |o| matches!(&o, Out::Note { text, .. } if text.contains("não começou a pesquisa"))
         ));
         r.say("e agora?").unwrap();
         assert!(!r.last_prompt.contains(FUNDO), "{}", r.last_prompt);
@@ -2103,50 +2190,6 @@ pub mod tests {
     }
 
     /// O protocolo, como o app o recebe e o manda.
-    /// O `/agentes`: a lista com o cabeçalho do painel; com o id ou parte do nome, o detalhe que o
-    /// clique mostra; sem o CLI, o erro.
-    #[test]
-    fn agentes_lists_and_details_the_sessions() {
-        let a = Agent {
-            id: "d0c0a001".into(),
-            session: "s".into(),
-            name: "dedup da importação".into(),
-            cwd: "/src/loja".into(),
-            place: "loja".into(),
-            kind: "background".into(),
-            state: "atenção".into(),
-            raw: "blocked".into(),
-            started_at: 0,
-            since: "há 25 min".into(),
-            last: Some("Sigo pelo lote ou pelo webhook?".into()),
-            leme: false,
-            ws: None,
-        };
-        let text = |v: Vec<(Level, String)>| v.into_iter().map(|(_, t)| t).collect::<Vec<_>>();
-        assert_eq!(
-            text(agents_lines(Ok(vec![a.clone()]), "")),
-            [
-                "sessões do Claude Code · 1 atenção",
-                "atenção · dedup da importação · loja · há 25 min · d0c0a001"
-            ]
-        );
-        let detail = [
-            "dedup da importação · atenção",
-            "pasta: /src/loja",
-            "começou há 25 min · background · blocked · d0c0a001",
-            "Sigo pelo lote ou pelo webhook?",
-        ];
-        assert_eq!(text(agents_lines(Ok(vec![a.clone()]), "d0c0a001")), detail);
-        assert_eq!(text(agents_lines(Ok(vec![a]), "dedup")), detail);
-        assert_eq!(
-            text(agents_lines(Ok(vec![]), "x")),
-            ["nenhuma sessão «x»; /agentes lista"]
-        );
-        let err = agents_lines(Err("sem claude".into()), "");
-        assert_eq!(err[0].0, Level::Warn);
-        assert_eq!(err[0].1, "não li as sessões: sem claude");
-    }
-
     #[test]
     fn the_protocol_is_json_tagged_by_t() {
         let o = Out::Busy { busy: true };
@@ -2489,14 +2532,33 @@ pub mod tests {
             })
             .collect();
         assert_eq!(panel.len(), 3, "cada uma vai ao painel uma vez: {panel:?}");
-        assert!(panel.contains(&("pesquisa:b".into(), "cancelado".into())));
+        assert!(panel.contains(&("pesquisa:b".into(), "parado".into())));
         assert_eq!(
             tasks::load(&tasks::path(&cfg, "pesquisa:b"))
                 .unwrap()
                 .task
                 .state,
-            "cancelado"
+            "parado"
         );
+        // Rodando, a pesquisa tem «parar»; acabada, «abrir».
+        let task = |id: &str| {
+            outs.iter()
+                .find_map(|o| match o {
+                    Out::Task { task } if task.id == id => Some(task.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            task("pesquisa:c").stop.as_deref(),
+            Some("/parar pesquisa:c")
+        );
+        assert_eq!(task("pesquisa:c").open, None);
+        assert_eq!(
+            task("pesquisa:a").open.as_deref(),
+            Some("/abrir pesquisa:a")
+        );
+        assert_eq!(task("pesquisa:a").stop, None);
         let lines: Vec<&str> = outs
             .iter()
             .filter_map(|o| match o {
@@ -2511,7 +2573,9 @@ pub mod tests {
         // A próxima mensagem de pedidos leva o resumo e o id, e sai contaminada pela web.
         r.say("e agora?").unwrap();
         assert!(
-            r.last_prompt.contains("tarefa pesquisa:a (pronto às ")
+            r.last_prompt
+                .contains("pesquisa terminou: por que duplica? (pronto às ")
+                && r.last_prompt.contains("com o id pesquisa:a")
                 && r.last_prompt
                     .contains("A importação grava antes de conferir.")
                 && r.last_prompt.contains("leu a web"),
@@ -2591,18 +2655,11 @@ pub mod tests {
         assert_eq!(opened.back, "pedidos");
         assert_eq!(opened.question, "por que duplica?");
         assert!(opened.text.ends_with("O LOTE GRAVA ANTES DE CONFERIR."));
-        assert_eq!(
-            tasks::load(&tasks::path(&cfg, "pesquisa:a"))
-                .unwrap()
-                .task
-                .state,
-            "feito"
-        );
 
         r.say("e o webhook, também?").unwrap();
         assert!(
             r.last_prompt
-                .starts_with("[leme · conversa da tarefa «pesquisa:a» · pesquisa feito]"),
+                .starts_with("[leme · conversa da tarefa «por que duplica?» · pesquisa pronto]"),
             "{}",
             r.last_prompt
         );
@@ -2644,6 +2701,129 @@ pub mod tests {
 
     /// Aprovar não prende a conversa: o envio roda na thread dele, e a mensagem seguinte começa
     /// antes de ele terminar. Com a execução no motor, a rota só saía depois do envio.
+    /// O trabalho que para esperando o operador: o painel o mostra «precisa de você» com a pergunta e
+    /// o botão de responder, a conversa ganha uma linha só, e a mensagem na conversa da tarefa vai ao
+    /// trabalho como resposta (pelo CLI), sem cérebro no meio; o `/tarefas` e o `/parar <id>` (o
+    /// botão «parar») o mostram e o param.
+    #[test]
+    fn a_job_question_is_answered_in_its_conversation() {
+        brain::tests::use_fake_claude();
+        let cfg = config("pergunta");
+        cfg.ensure_data_dir().unwrap();
+        let repo = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(&repo).unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let mut seen = 0;
+        let mut job = tasks::tests::research("trabalho:a", "pedidos");
+        job.task.kind = "trabalho".into();
+        job.task.title = "listar a raiz".into();
+        job.task.state = tasks::ASKS.into();
+        job.task.started_at = time::now_ms() - 60_000;
+        job.task.summary = Some("Listo também as pastas ocultas?".into());
+        job.task.text = job.task.summary.clone();
+        job.pergunta = Some("Liste a raiz.".into());
+        job.cli = Some("1a2b3c4d".into());
+        job.conversa = Some("s-a".into());
+        job.pasta = Some(repo.display().to_string());
+        let path = tasks::path(&cfg, "trabalho:a");
+        tasks::save(&path, &job).unwrap();
+        r.tasks().unwrap();
+        r.tasks().unwrap();
+        r.new_events(&mut seen).unwrap();
+        let outs = unbusy(&rx);
+        let t = outs
+            .iter()
+            .find_map(|o| match o {
+                Out::Task { task } => Some(task.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            (t.state.as_str(), t.summary.as_deref(), t.open.as_deref()),
+            (
+                tasks::ASKS,
+                Some("Listo também as pastas ocultas?"),
+                Some("/abrir trabalho:a")
+            )
+        );
+        assert_eq!(t.stop.as_deref(), Some("/parar trabalho:a"));
+        let events: Vec<_> = outs
+            .iter()
+            .filter_map(|o| match o {
+                Out::Event { line, open, .. } => Some((line.clone(), open.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(events.len(), 1, "uma linha por pergunta: {events:?}");
+        assert!(events[0].0.ends_with(
+            " · pedidos · «listar a raiz» precisa de você: Listo também as pastas ocultas?"
+        ));
+        assert_eq!(events[0].1.as_deref(), Some("/abrir trabalho:a"));
+        let list = |r: &mut Chat, rx: &std::sync::mpsc::Receiver<Out>, line: &str| {
+            r.say(line).unwrap();
+            unbusy(rx)
+                .into_iter()
+                .filter_map(|o| match o {
+                    Out::Note { text, .. } => Some(text),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            list(&mut r, &rx, "/tarefas")[..2],
+            [
+                "tarefas do leme · 1 precisa de você",
+                "precisa de você · listar a raiz · loja · há 1 min · trabalho:a"
+            ]
+        );
+
+        // A resposta, na conversa da tarefa: vai ao trabalho, que volta a rodar.
+        r.say("/abrir trabalho:a").unwrap();
+        let opened = unbusy(&rx)
+            .into_iter()
+            .find_map(|o| match o {
+                Out::Front { task: Some(t), .. } => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            (opened.question.as_str(), opened.text.as_str()),
+            ("Liste a raiz.", "Listo também as pastas ocultas?")
+        );
+        r.say("Só as visíveis.").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let note = loop {
+            if let Ok(Out::Note { text, .. }) = rx.recv_timeout(Duration::from_millis(50)) {
+                break text;
+            }
+            assert!(Instant::now() < deadline, "a resposta não voltou");
+        };
+        assert_eq!(
+            note,
+            "levei a sua resposta a «listar a raiz»: ele continua, e o painel mostra"
+        );
+        assert_eq!(r.last_prompt, "", "nenhum cérebro no meio");
+        let back = tasks::load(&path).unwrap();
+        assert_eq!((back.task.state.as_str(), back.respostas), ("rodando", 1));
+        let resumed = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+        assert_eq!(resumed.trim(), "--bg --resume s-a Só as visíveis.");
+
+        // O botão «parar».
+        let said = list(&mut r, &rx, "/parar trabalho:a");
+        assert!(
+            said.contains(&"parei «listar a raiz»".to_string()),
+            "{said:?}"
+        );
+        assert_eq!(tasks::load(&path).unwrap().task.state, "parado");
+        let said = list(&mut r, &rx, "/parar trabalho:nada");
+        assert!(
+            said.contains(&"não há a tarefa «trabalho:nada»".to_string()),
+            "{said:?}"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     #[test]
     fn an_approved_action_runs_beside_the_chat() {
         brain::tests::use_fake_claude();
@@ -2724,19 +2904,22 @@ pub mod tests {
     }
 
     /// Um trabalhador demorado não deixa a tela parada: a cada segundo, a linha dos passos traz o
-    /// modelo dele, o tempo e as ferramentas que ele já pediu, pelo arquivo de andamento do turno
+    /// tempo dele e o que ele já fez, em palavras, pelo arquivo de andamento do turno
     /// deste núcleo (o `claude` falso o grava onde o `leme mcp` gravaria, por `LEME_TURNO`).
     #[test]
     fn a_long_worker_shows_its_progress_in_the_steps_line() {
         let p = json!({"model": "opus", "since": 1_000, "tools": ["Read", "Read", "Grep"]});
-        let seen = ["recall".to_string(), "aprofundar".into()];
+        let seen = [
+            "mcp__leme__recall".to_string(),
+            "mcp__leme__ler_slack".into(),
+        ];
         assert_eq!(
             working(&seen, &p, 46_500),
-            "recall 1 · aprofundar · opus · 45 s · read 2 · grep 1"
+            "1 consulta à memória · leitura do Slack · 45 s · 2 leituras · 1 busca no código"
         );
         assert_eq!(
             working(&[], &json!({"model": "haiku", "since": 0}), 0),
-            "trabalhador · haiku · 0 s"
+            "lendo · 0 s"
         );
 
         brain::tests::use_fake_claude();
@@ -2753,12 +2936,10 @@ pub mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(lines[0], "aprofundar 1");
+        assert_eq!(lines[0], "1 pesquisa");
         assert!(
-            lines[1..]
-                .iter()
-                .any(|l| l.starts_with("aprofundar · opus · ")
-                    && l.ends_with(" s · read 2 · grep 1")),
+            lines[1..].iter().any(|l| l.starts_with("pesquisa · ")
+                && l.ends_with(" s · 2 leituras · 1 busca no código")),
             "{lines:?}"
         );
         assert!(

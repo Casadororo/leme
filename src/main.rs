@@ -41,8 +41,8 @@ const USAGE: &str = "uso:
   leme slack <pedido>               o leitor do Slack (só lê), como o cérebro o chama
   leme cards <pedido>               o leitor de cards (só lê), como o cérebro o chama
   leme fundo <pergunta>             o trabalhador de pesquisa (só lê), como o cérebro o chama
-  leme agentes                      as sessões do Claude Code, como o painel do app as mostra
-  leme agente <repo> <pedido>       sobe um agente do Claude Code na pasta do repositório (claude --bg)
+  leme tarefas [id]                 as tarefas do leme, como o painel do app as mostra
+  leme trabalho <repo> <pedido>     começa um trabalho na pasta do repositório; o painel o mostra
   leme ingest                       lê o histórico e os transcripts novos da conta configurada
   leme rebuild                      refaz o banco a partir do log
   leme recall <texto> [opções]      lembra por texto livre
@@ -182,9 +182,9 @@ fn run(args: &[String]) -> Res<()> {
             }
         }
         "mcp" => mcp::serve(&cfg)?,
-        "agente" => {
+        "trabalho" => {
             // A ordem do operador, digitada: T1 direto, como no chat quando ele pede.
-            let (repo, ask) = o.words.split_first().ok_or("agente <repo> <pedido>")?;
+            let (repo, ask) = o.words.split_first().ok_or("trabalho <repo> <pedido>")?;
             let ask = ask.join(" ");
             let name: String = ask.split_whitespace().take(6).collect::<Vec<_>>().join(" ");
             let args = serde_json::json!({"repo": repo, "nome": name, "briefing": ask});
@@ -192,13 +192,12 @@ fn run(args: &[String]) -> Res<()> {
             let args = agents::launch_args(&cfg, &args, "geral")?;
             println!("{}", agents::launch(&cfg, &args)?);
         }
-        "agentes" => {
-            let list = agents::list(&cfg, &mut agents::Last::default())?;
-            // O agente do leme que terminou ganha o resultado aqui também, sem o app aberto.
-            agents::follow(&cfg, &list);
-            println!("{}", agents::head(&list));
-            for a in &list {
-                println!("{}", agents::line(a));
+        "tarefas" => {
+            // O trabalho que terminou ganha o resultado aqui também, sem o app aberto.
+            let _ = agents::refresh(&cfg, &mut agents::Last::default());
+            let pick = o.words.join(" ");
+            for l in tasks::lines(&cfg, &pick, time::now_ms()) {
+                println!("{l}");
             }
         }
         "slack" => println!("{}", slack::read(&cfg, &o.words.join(" "))?),
