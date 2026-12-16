@@ -316,6 +316,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 - Enter envia, Shift+Enter quebra a linha, Esc para o turno em andamento. O chat nunca trava.
   Ctrl+, abre as configurações e Ctrl+B recolhe o painel. Ctrl+V cola uma imagem na mensagem.
+  Ctrl+Alt+Espaço traz o leme de qualquer programa (abaixo).
 
 ![O app no meio de um turno: a pergunta, a rota e a resposta chegando no ritmo de leitura, com o botão Parar (Esc) na caixa de mensagem](docs/app-escrevendo.png)
 - Fechado e reaberto, o app volta com a conversa, como a TUI: o mesmo `tela.jsonl`, desde o último
@@ -349,9 +350,9 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ![A imagem aberta grande sobre a tela escurecida: o print da tabela com as duas linhas repetidas](docs/imagem-aberta.png)
 
-### Configurações, sons, leitura e o painel recolhido
+### Configurações, sons, leitura, o atalho e o painel recolhido
 
-![A tela de configurações sobre o app, na seção Sons: à esquerda, as seções Aparência, Conversa, Editor, Sons e Sobre; à direita, uma linha por configuração, com o nome em negrito, a frase que explica e o controle no fim: o volume e, para «A resposta terminou», «Uma tarefa terminou» e «Precisa de você», o botão de ouvir, a lista com o som e a chave de ligar](docs/configuracoes-sons.png)
+![A tela de configurações sobre o app, na seção Sons: à esquerda, as seções Aparência, Conversa, Editor, Sons, Atalho e Sobre; à direita, uma linha por configuração, com o nome em negrito, a frase que explica e o controle no fim: o volume e, para «A resposta terminou», «Uma tarefa terminou» e «Precisa de você», o botão de ouvir, a lista com o som e a chave de ligar](docs/configuracoes-sons.png)
 
 - **Configurações** pela engrenagem do topo ou Ctrl+, (Esc fecha), no desenho do Obsidian: as
   seções à esquerda e uma linha por configuração. Só aparece o que existe:
@@ -362,6 +363,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
     Google e o guarda no perfil do app; sem rede, a linha do idioma diz que o dicionário não baixou;
   - **Sons:** o volume e, para cada acontecimento, ligar ou desligar, escolher entre quatro sons
     (gota, sino, bolha, acorde) e ouvir;
+  - **Atalho:** a tecla do sistema que abre o leme (abaixo) e, quando o leme não a ouve, como ligá-la
+    pelo sistema;
   - **Sobre:** a versão e como está a atualização.
 - Quem guarda é o núcleo, em `~/.config/leme/app.toml` (0600): o app pede cada troca pelo protocolo
   e mostra o que o núcleo devolve. O arquivo se edita à mão, e um campo que falta vale o padrão.
@@ -374,6 +377,20 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   estava nele; *acompanhar sempre* vai ao fim a cada coisa nova; *ficar no lugar* nunca anda
   sozinho. Fora do fim, o que chegou conta num botão «N novas ↓» acima da caixa, que leva até lá. O
   texto que chega palavra por palavra conta como coisa nova, e a sua mensagem sempre leva ao fim.
+
+- **Ctrl+Alt+Espaço abre o leme** de qualquer programa: a janela vem para a frente, com o cursor na
+  caixa de mensagem, na frente em que você estava; as configurações ou a imagem aberta fecham, e o
+  que você escrevia fica. No X11 o leme registra a tecla sozinho. No Wayland o sistema não deixa um
+  programa ouvir o teclado, e quem liga a tecla é o próprio sistema: em Configurações › Teclado ›
+  Atalhos personalizados, crie um atalho com o comando `leme-app --mostrar` (no AppImage, o caminho
+  dele com `--mostrar`; a configuração mostra o comando certo). O mesmo vale se outro programa já usa
+  Ctrl+Alt+Espaço.
+- **Um leme aberto por vez:** abrir de novo (pelo menu, pelo terminal ou pelo `--mostrar`) traz o que
+  já está aberto, sem subir outro núcleo.
+
+![A seção Atalho das configurações: «Abrir o leme», a frase que explica e as teclas Ctrl, Alt e Espaço](docs/configuracoes-atalho.png)
+
+![A mesma seção no Wayland, no tema escuro: em vez das teclas, «pelo sistema», e a frase que diz para ligar a tecla que quiser a «leme-app --mostrar» nas configurações do sistema, em Teclado › Atalhos personalizados](docs/configuracoes-atalho-wayland-escuro.png)
 
 ![Ficar no lugar: a resposta chega abaixo da vista e a conversa não anda; acima da caixa de mensagem, o botão «2 novas ↓»](docs/novas.png)
 

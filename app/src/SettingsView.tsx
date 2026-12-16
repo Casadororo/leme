@@ -13,7 +13,7 @@ import type { Tone } from './protocol/Tone'
 import { play, type Kind } from './sound'
 import './settings.css'
 
-const SECTIONS = ['Aparência', 'Conversa', 'Editor', 'Sons', 'Sobre'] as const
+const SECTIONS = ['Aparência', 'Conversa', 'Editor', 'Sons', 'Atalho', 'Sobre'] as const
 type Section = (typeof SECTIONS)[number]
 
 const THEMES: [Theme, string][] = [
@@ -92,6 +92,7 @@ export default function SettingsView({ s, app, change, close }: Props) {
         )}
         {at === 'Editor' && <Editor s={s} app={app} change={change} />}
         {at === 'Sons' && <Sounds s={s} change={change} />}
+        {at === 'Atalho' && <Shortcut app={app} />}
         {at === 'Sobre' && (
           <>
             <Row name="Versão" says="A versão do leme instalada.">
@@ -183,6 +184,33 @@ function Editor({ s, app, change }: { s: Settings; app: AppInfo | null; change: 
         </Row>
       )}
     </>
+  )
+}
+
+/** O atalho do sistema que traz o leme para a frente. Quando o leme não ouve a tecla (no Wayland, ou
+ * outro programa já a usa), uma frase diz como ligá-la pelo sistema ao comando que acorda o leme. */
+function Shortcut({ app }: { app: AppInfo | null }) {
+  const k = app?.shortcut
+  const how = k && (
+    <>
+      ligue a tecla que quiser a <code className="s-cmd">{k.command}</code> nas configurações do sistema, em Teclado › Atalhos personalizados.
+    </>
+  )
+  const why = { wayland: <>No Wayland o sistema não deixa o leme ouvir o teclado: {how}</>, ocupado: <>Outro programa já usa {k?.keys}: {how}</> }
+  return (
+    <Row
+      name="Abrir o leme"
+      says={
+        <>
+          Traz a janela do leme para a frente, de qualquer programa, com o cursor na caixa de mensagem.
+          {k && (k.state === 'wayland' || k.state === 'ocupado') && <span data-testid="atalho-como"> {why[k.state]}</span>}
+        </>
+      }
+    >
+      <span className="s-value" data-testid="atalho">
+        {!k ? '…' : k.state === 'ligado' ? k.keys.split('+').map((x) => <kbd key={x}>{x}</kbd>) : k.state === 'dev' ? 'só no app instalado' : 'pelo sistema'}
+      </span>
+    </Row>
   )
 }
 
