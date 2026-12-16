@@ -12,6 +12,7 @@ use crate::brain::{self, Brain, Event, Pool, TurnOut};
 use crate::config::Config;
 use crate::db::Log;
 use crate::fronts::{self, slug};
+use crate::images::{self, Pasted};
 use crate::router::{self, Route, Why};
 use crate::settings::{self, Settings};
 use crate::tasks::{self, Seen, Task};
@@ -101,9 +102,11 @@ pub enum Level {
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = PROTOCOL))]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum Out {
-    /// A linha do operador, como ele a mandou.
+    /// A linha do operador, como ele a mandou, e as imagens dela pelo id (`images.rs`).
     Mine {
         text: String,
+        #[serde(default)]
+        images: Vec<String>,
     },
     /// A frente da mensagem, antes da resposta.
     Route {
@@ -238,6 +241,12 @@ pub enum Out {
     Settings {
         settings: Settings,
     },
+    /// Uma imagem que a tela pediu (`In::Image`), como endereço `data:`; vazio se não há mais. Não se
+    /// grava em `tela.jsonl`: a conversa guarda só o id.
+    Image {
+        id: String,
+        data: String,
+    },
     /// `/clear`: a tela esquece o que mostrou. Em `tela.jsonl`, é a marca de onde a conversa
     /// reaberta começa.
     Clear,
@@ -320,7 +329,15 @@ pub struct Linked {
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum In {
     /// Uma linha, como na REPL: mensagem, comando, ou a decisão do cartão pendente (Enter, `x`, `e`).
-    Line { text: String },
+    /// Com imagens, é sempre uma mensagem (ou um `/fundo`), nunca a decisão de um cartão.
+    Line {
+        text: String,
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional))]
+        images: Option<Vec<Pasted>>,
+    },
+    /// Pede uma imagem da conversa pelo id, para mostrar.
+    Image { id: String },
     /// A decisão de um cartão pelo id. `edit` com `text` troca o texto; sem, a próxima linha troca.
     Decide {
         #[cfg_attr(test, ts(type = "number"))]
@@ -346,7 +363,8 @@ pub struct Chat<'a> {
     c: Connection,
     pool: Pool,
     current: Option<(String, i64)>,
-    last: Option<String>,
+    /// A última mensagem e as imagens dela, para o `/mover`.
+    last: Option<(String, Vec<String>)>,
     last_prompt: String,
     spent: f64,
     /// Propostas esperando a decisão; a próxima linha decide a primeira.
@@ -373,6 +391,8 @@ pub struct Chat<'a> {
 struct Waiting {
     route: Route,
     body: String,
+    /// As imagens da mensagem, pelo id (`images.rs`).
+    images: Vec<String>,
     /// Vai com a ordem de aprofundar (`/fundo`).
     deep: bool,
     /// Veio de `/mover` ou do marcador de rota: não se reenvia de novo.
@@ -388,6 +408,7 @@ struct Ended {
     turn: Value,
     ws: String,
     body: String,
+    images: Vec<String>,
     prompt: String,
     model: String,
     deep: bool,
@@ -527,7 +548,19 @@ impl<'a> Chat<'a> {
     /// Devolve `true` para sair.
     pub fn input(&mut self, input: In) -> Res<bool> {
         match input {
-            In::Line { text } => self.handle(text.trim_end()),
+            In::Line {
+                text,
+                images: Some(pics),
+            } if !pics.is_empty() => {
+                self.pictures(text.trim_end(), &pics)?;
+                Ok(false)
+            }
+            In::Line { text, .. } => self.handle(text.trim_end()),
+            In::Image { id } => {
+                let data = images::data_url(self.cfg, &id).unwrap_or_default();
+                self.out(Out::Image { id, data });
+                Ok(false)
+            }
             In::Decide { id, choice, text } => {
                 self.decide(id, choice, text)?;
                 Ok(false)
@@ -545,10 +578,60 @@ impl<'a> Chat<'a> {
         }
     }
 
+    /// Uma mensagem com imagens: grava cada uma e manda o texto com os ids, como qualquer mensagem (o
+    /// cartão que esperava expira). Dos comandos, só o `/fundo` leva imagem. Só com imagem, sem texto,
+    /// a mensagem vai à frente em que o operador está (`send`).
+    fn pictures(&mut self, line: &str, pics: &[Pasted]) -> Res<()> {
+        let (text, deep) = match line.strip_prefix("/fundo") {
+            Some(rest) if rest.is_empty() || rest.starts_with(' ') => (rest.trim(), true),
+            _ if line.starts_with('/') => {
+                self.note(Level::Warn, "só uma mensagem ou o /fundo levam imagem");
+                return Ok(());
+            }
+            _ => (line, false),
+        };
+        if self.editing.is_some() {
+            self.note(
+                Level::Warn,
+                "o cartão espera o texto novo: a imagem não entra nele",
+            );
+            return Ok(());
+        }
+        let ids = match images::save(self.cfg, pics, time::now_ms()) {
+            Ok(ids) => ids,
+            Err(e) => {
+                self.note(Level::Warn, format!("a mensagem não foi: {e}"));
+                return Ok(());
+            }
+        };
+        self.out(Out::Mine {
+            text: line.into(),
+            images: ids.clone(),
+        });
+        self.expire()?;
+        self.send(text, None, deep, ids)
+    }
+
+    /// Uma mensagem nova: o cartão que esperava a decisão expira.
+    fn expire(&mut self) -> Res<()> {
+        for id in std::mem::take(&mut self.pending) {
+            actions::decide(&self.c, self.cfg, id, "expirada")?;
+            self.decided(
+                id,
+                "expirada",
+                format!("proposta {id} expirou: nada foi feito"),
+            );
+        }
+        Ok(())
+    }
+
     /// Uma linha, como a REPL a recebe. Devolve `true` para sair.
     pub fn handle(&mut self, line: &str) -> Res<bool> {
         if !line.is_empty() {
-            self.out(Out::Mine { text: line.into() });
+            self.out(Out::Mine {
+                text: line.into(),
+                images: vec![],
+            });
         }
         if let Some(id) = self.editing.take() {
             match line {
@@ -574,23 +657,14 @@ impl<'a> Chat<'a> {
                         .decide(id, Choice::Approve, Some(typed.into()))
                         .map(|_| false);
                 }
-                _ => {
-                    for id in std::mem::take(&mut self.pending) {
-                        actions::decide(&self.c, self.cfg, id, "expirada")?;
-                        self.decided(
-                            id,
-                            "expirada",
-                            format!("proposta {id} expirou: nada foi feito"),
-                        );
-                    }
-                }
+                _ => self.expire()?,
             }
         }
         if line.is_empty() {
             return Ok(false);
         }
         if !line.starts_with('/') {
-            self.send(line, None, false)?;
+            self.send(line, None, false, vec![])?;
             return Ok(false);
         }
         let (cmd, arg) = line
@@ -631,7 +705,7 @@ impl<'a> Chat<'a> {
             "/mover" => match (self.last.clone(), arg.is_empty()) {
                 (_, true) => self.note(Level::Text, "diga a frente: /mover <frente>"),
                 (None, _) => self.note(Level::Text, "nada para mover ainda"),
-                (Some(msg), _) => {
+                (Some((msg, pics)), _) => {
                     let ws = slug(arg);
                     if !fronts::sync(&self.c, self.cfg)?.iter().any(|f| f.id == ws) {
                         self.note(
@@ -646,6 +720,7 @@ impl<'a> Chat<'a> {
                                 why: Why::Moved,
                             }),
                             false,
+                            pics,
                         )?;
                     }
                 }
@@ -666,7 +741,7 @@ impl<'a> Chat<'a> {
             "/fundo" if arg.is_empty() => {
                 self.note(Level::Text, "diga a pergunta: /fundo <pergunta>")
             }
-            "/fundo" => self.send(arg, None, true)?,
+            "/fundo" => self.send(arg, None, true, vec![])?,
             "/parar" if arg.is_empty() => self.stop(),
             // Uma tarefa só: o botão «parar» do painel, ou digitado.
             "/parar" => match tasks::stop(self.cfg, arg) {
@@ -699,12 +774,20 @@ impl<'a> Chat<'a> {
 
     /// Roteia (ou usa a rota dada) e começa o turno; se a frente já tem um rodando, a mensagem espera
     /// na fila dela. O turno roda numa thread (`start`), e o motor segue recebendo mensagens.
-    fn send(&mut self, text: &str, forced: Option<Route>, deep: bool) -> Res<()> {
+    fn send(
+        &mut self,
+        text: &str,
+        forced: Option<Route>,
+        deep: bool,
+        images: Vec<String>,
+    ) -> Res<()> {
         let cfg = self.cfg;
         let now = time::now_ms();
         let moved = forced.is_some();
-        // Na conversa de um trabalho que espera o operador, a mensagem é a resposta: vai a ele.
+        // Na conversa de um trabalho que espera o operador, a mensagem é a resposta: vai a ele (com
+        // imagem, não: o trabalho só recebe texto, e ela fica na conversa da tarefa).
         if forced.is_none()
+            && images.is_empty()
             && !text.trim_start().starts_with('@')
             && let Some(o) = self.opened.as_mut()
             && tasks::load(&tasks::path(cfg, &o.id)).is_ok_and(|s| s.task.state == tasks::ASKS)
@@ -725,6 +808,18 @@ impl<'a> Chat<'a> {
                 },
                 text.to_string(),
             ),
+            // Só imagem: o roteador lê o texto e não tem o que ler; vai à frente em que o operador
+            // está, a do topo da tela.
+            (None, _) if text.trim().is_empty() && self.current.is_some() => {
+                let (ws, _) = self.current.clone().unwrap_or_default();
+                (
+                    Route {
+                        ws,
+                        why: Why::Sticky,
+                    },
+                    String::new(),
+                )
+            }
             (None, _) => {
                 let fronts = fronts::sync(&self.c, cfg)?;
                 let cur = self.current.as_ref().map(|(w, t)| (w.as_str(), *t));
@@ -736,7 +831,7 @@ impl<'a> Chat<'a> {
             self.opened = None;
         }
         self.current = Some((route.ws.clone(), now));
-        if body.is_empty() {
+        if body.is_empty() && images.is_empty() {
             // Só `@frente`: troca a frente atual.
             self.route_line(&route);
             self.front(&route.ws);
@@ -746,6 +841,7 @@ impl<'a> Chat<'a> {
         let w = Waiting {
             route,
             body,
+            images,
             deep,
             moved,
         };
@@ -801,7 +897,11 @@ impl<'a> Chat<'a> {
                 .iter()
                 .map(|w| Queued {
                     ws: w.route.ws.clone(),
-                    text: w.body.clone(),
+                    text: match (w.body.is_empty(), w.images.len()) {
+                        (true, 1) => "uma imagem".into(),
+                        (true, n) => format!("{n} imagens"),
+                        _ => w.body.clone(),
+                    },
                 })
                 .collect(),
         });
@@ -822,6 +922,7 @@ impl<'a> Chat<'a> {
         let Waiting {
             route,
             body,
+            images,
             deep,
             moved,
         } = w;
@@ -878,6 +979,8 @@ impl<'a> Chat<'a> {
             actions::contaminate_at(&file)?;
         }
 
+        // As imagens vão ao cérebro como blocos do stream-json, junto com o texto.
+        let pics = images::blocks(cfg, &images)?;
         let mut b = self.pool.brains.swap_remove(i);
         let stop = Arc::new(AtomicBool::new(false));
         self.running.insert(ws.clone(), stop.clone());
@@ -889,7 +992,7 @@ impl<'a> Chat<'a> {
             let (mut seen, mut told) = (Vec::<String>::new(), Vec::<String>::new());
             let mut shown = String::new();
             let mut lines: Vec<String> = Vec::new();
-            let out = b.turn(&prompt, &stop, |e| {
+            let out = b.turn(&prompt, &pics, &stop, |e| {
                 let line = match e {
                     Event::Tool(name, input) => {
                         seen.push(key(name, input));
@@ -949,6 +1052,7 @@ impl<'a> Chat<'a> {
                 turn,
                 ws,
                 body,
+                images,
                 prompt,
                 model,
                 deep,
@@ -993,6 +1097,7 @@ impl<'a> Chat<'a> {
             turn,
             ws,
             body,
+            images,
             prompt,
             model,
             deep,
@@ -1047,7 +1152,7 @@ impl<'a> Chat<'a> {
         }
         self.spent += cost;
         self.last_prompt = prompt;
-        self.last = Some(body.clone());
+        self.last = Some((body.clone(), images.clone()));
 
         let reply = out.text.trim();
         let marker = reply
@@ -1068,7 +1173,15 @@ impl<'a> Chat<'a> {
                 session: session.clone(),
                 project: "leme".into(),
                 src: format!("leme/{ws}#{turns}"),
-                text: redact::redact(&format!("{body}\n\n{reply}")).into_owned(),
+                // A rodada guarda a referência à imagem, nunca o binário.
+                text: redact::redact(&format!(
+                    "{body}{}\n\n{reply}",
+                    match images.is_empty() {
+                        true => String::new(),
+                        false => format!("\n{}", images::mention(&images)),
+                    }
+                ))
+                .into_owned(),
             };
             log.append(r.at, &r.to_log())?;
             log.sync()?;
@@ -1103,6 +1216,7 @@ impl<'a> Chat<'a> {
                     why: Why::Brain,
                 }),
                 deep,
+                images,
             );
         }
         Ok(())
@@ -1593,6 +1707,7 @@ impl Screen {
                 | Out::Task { .. }
                 | Out::TaskGone { .. }
                 | Out::Settings { .. }
+                | Out::Image { .. }
                 | Out::Quit
         );
         if let Some(mut f) = self.file.as_deref()
@@ -2565,7 +2680,13 @@ pub mod tests {
             }
         );
         let i: In = serde_json::from_str(r#"{"t":"line","text":"oi"}"#).unwrap();
-        assert_eq!(i, In::Line { text: "oi".into() });
+        assert_eq!(
+            i,
+            In::Line {
+                text: "oi".into(),
+                images: None
+            }
+        );
         assert!(serde_json::from_str::<In>(r#"{"t":"apagar"}"#).is_err());
     }
 
@@ -2585,7 +2706,10 @@ pub mod tests {
     }
 
     pub fn line(text: &str) -> In {
-        In::Line { text: text.into() }
+        In::Line {
+            text: text.into(),
+            images: None,
+        }
     }
 
     /// Fechar e reabrir: a conversa volta (redigida), com o aviso de turno contaminado e o cartão
@@ -2651,7 +2775,8 @@ pub mod tests {
         assert_eq!(
             again[1],
             Out::Mine {
-                text: "a tabela_pedidos duplicou? senha=[redigido]".into()
+                text: "a tabela_pedidos duplicou? senha=[redigido]".into(),
+                images: vec![]
             }
         );
         assert!(matches!(
@@ -2734,7 +2859,8 @@ pub mod tests {
         assert_eq!(
             after[1],
             Out::Mine {
-                text: "e agora?".into()
+                text: "e agora?".into(),
+                images: vec![]
             }
         );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
@@ -3454,7 +3580,7 @@ pub mod tests {
         let mine: Vec<String> = saved(&cfg.data_dir.join(SCREEN), KEEP)
             .into_iter()
             .filter_map(|o| match o {
-                Out::Mine { text } => Some(text),
+                Out::Mine { text, .. } => Some(text),
                 _ => None,
             })
             .collect();
@@ -3486,6 +3612,7 @@ pub mod tests {
         for i in 0..5 {
             s.send(Out::Mine {
                 text: format!("m{i}"),
+                images: vec![],
             });
             s.send(Out::Busy { busy: true });
             s.send(Out::Steps {
@@ -3508,12 +3635,15 @@ pub mod tests {
         f.write_all(&"{\"t\":\"text\",\"text\":\"não".as_bytes()[..22])
             .unwrap();
         drop(f);
-        Screen::open(&path, tx).send(Out::Mine { text: "m5".into() });
+        Screen::open(&path, tx).send(Out::Mine {
+            text: "m5".into(),
+            images: vec![],
+        });
 
         let texts: Vec<String> = saved(&path, 3)
             .into_iter()
             .map(|o| match o {
-                Out::Mine { text } | Out::Text { text, .. } => text,
+                Out::Mine { text, .. } | Out::Text { text, .. } => text,
                 Out::Event { reference, .. } => reference,
                 o => panic!("{o:?}"),
             })

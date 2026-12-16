@@ -278,11 +278,23 @@ impl Brain {
     pub fn turn(
         &mut self,
         text: &str,
+        images: &[Value],
         stop: &AtomicBool,
         mut show: impl FnMut(Event),
     ) -> Res<TurnOut> {
         let t0 = Instant::now();
-        self.write(&json!({"type": "user", "message": {"role": "user", "content": text}}))?;
+        // Com imagens, o conteúdo vira a lista de blocos: as imagens primeiro, e o texto depois delas.
+        let content = match images {
+            [] => json!(text),
+            _ => Value::Array(
+                images
+                    .iter()
+                    .cloned()
+                    .chain([json!({"type": "text", "text": text})])
+                    .collect(),
+            ),
+        };
+        self.write(&json!({"type": "user", "message": {"role": "user", "content": content}}))?;
         let mut out = TurnOut::default();
         let mut last_id = String::new();
         // Os pedaços do bloco de texto que ainda não chegou inteiro.
@@ -671,7 +683,7 @@ done
         let stop = AtomicBool::new(false);
         let mut seen = Vec::new();
         let out = pool.brains[i]
-            .turn("escreve parcial", &stop, |e| seen.push(event(e)))
+            .turn("escreve parcial", &[], &stop, |e| seen.push(event(e)))
             .unwrap();
         assert_eq!(
             seen,
@@ -689,7 +701,7 @@ done
 
         let mut seen = Vec::new();
         let out = pool.brains[i]
-            .turn("interrompe no meio", &stop, |e| {
+            .turn("interrompe no meio", &[], &stop, |e| {
                 if matches!(e, Event::Delta(_)) {
                     stop.store(true, Ordering::SeqCst);
                 }
@@ -716,7 +728,7 @@ done
         let stop = AtomicBool::new(false);
         let mut seen = Vec::new();
         let out = pool.brains[i]
-            .turn("oi", &stop, |e| seen.push(event(e)))
+            .turn("oi", &[], &stop, |e| seen.push(event(e)))
             .unwrap();
         assert_eq!(out.text, "resposta 1");
         assert_eq!(seen, ["[mcp__leme__recall]", "resposta 1"]);
@@ -770,7 +782,7 @@ done
         let alive = cfg.data_dir.join("run/portao-1.vivo");
         std::fs::write(&alive, "").unwrap();
         stop.store(true, Ordering::SeqCst);
-        let out = pool.brains[i].turn("de novo", &stop, |_| {}).unwrap();
+        let out = pool.brains[i].turn("de novo", &[], &stop, |_| {}).unwrap();
         assert!(out.interrupted);
         // O `result` soma os turnos do processo (US$ 0,02 aqui): o turno custa a diferença.
         let paid = |out: &TurnOut, total: f64| {
@@ -788,8 +800,14 @@ done
         let (i, fresh) = pool.get(&cfg, &c, "pedidos", "sonnet").unwrap();
         assert!(!fresh && pool.brains[i].session == session);
         // O processo novo do `--resume` recomeça a soma do zero, e a diferença segue certa.
-        paid(&pool.brains[i].turn("voltei", &stop, |_| {}).unwrap(), 0.01);
-        paid(&pool.brains[i].turn("e mais", &stop, |_| {}).unwrap(), 0.02);
+        paid(
+            &pool.brains[i].turn("voltei", &[], &stop, |_| {}).unwrap(),
+            0.01,
+        );
+        paid(
+            &pool.brains[i].turn("e mais", &[], &stop, |_| {}).unwrap(),
+            0.02,
+        );
         let args = std::fs::read_to_string(cfg.data_dir.join("run/args.txt")).unwrap();
         assert!(args.contains(&format!("--resume {session}")), "{args}");
         pool.shutdown();

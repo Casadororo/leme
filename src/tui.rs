@@ -221,7 +221,8 @@ impl App {
             | Out::Task { .. }
             | Out::TaskGone { .. }
             | Out::Queue { .. }
-            | Out::Settings { .. } => return,
+            | Out::Settings { .. }
+            | Out::Image { .. } => return,
             Out::Clear => {
                 self.lines.clear();
                 self.partial.clear();
@@ -229,9 +230,15 @@ impl App {
                 self.top = None;
                 return;
             }
-            Out::Mine { text } => {
+            Out::Mine { text, images } => {
                 self.top = None;
-                vec![(Kind::Mine, text)]
+                // A TUI não desenha imagem: diz quantas foram.
+                let pics = match images.len() {
+                    0 => String::new(),
+                    1 => " [1 imagem]".into(),
+                    n => format!(" [{n} imagens]"),
+                };
+                vec![(Kind::Mine, format!("{text}{pics}").trim().to_string())]
             }
             Out::Route { ws, line, .. } => {
                 self.turn_ws = ws;
@@ -728,7 +735,7 @@ fn screen(cfg: &Config, history: Vec<String>, lines: Sender<In>, outs: Receiver<
                         if !text.is_empty() {
                             save_history(cfg, &text);
                         }
-                        if lines.send(In::Line { text }).is_err() {
+                        if lines.send(In::Line { text, images: None }).is_err() {
                             return Ok(());
                         }
                     }
@@ -792,6 +799,7 @@ mod tests {
         assert!(app.lines.is_empty(), "o eco vem do núcleo");
         app.out(Out::Mine {
             text: "um\ndois".into(),
+            images: vec![],
         });
         assert_eq!(app.lines.last().unwrap().0, Kind::Mine);
         // A linha vazia vai vazia (decide o cartão), com ou sem turno rodando; só espaços não vai. Com
@@ -1030,6 +1038,7 @@ mod tests {
         for o in [
             Out::Mine {
                 text: "responde no fio do time que a duplicação voltou por outro motivo".into(),
+                images: vec![]
             },
             Out::Route {
                 ws: "pedidos".into(),
@@ -1177,6 +1186,7 @@ mod tests {
         let mut app = App::new(vec![]);
         app.out(Out::Mine {
             text: "e a fila?".into(),
+            images: vec![],
         });
         app.out(Out::Busy { busy: true });
         app.out(Out::Steps {
@@ -1326,6 +1336,7 @@ mod tests {
             },
             Out::Mine {
                 text: "/fundo por que a importação em lote duplica pedido e o webhook não?".into(),
+                images: vec![]
             },
             Out::Route {
                 ws: "pedidos".into(),
@@ -1350,6 +1361,7 @@ mod tests {
             },
             Out::Mine {
                 text: "/custo".into(),
+                images: vec![]
             },
         ];
         outs.extend(
@@ -1378,15 +1390,18 @@ mod tests {
         for o in [
             Out::Mine {
                 text: "a tabela_pedidos voltou a duplicar linha?".into(),
+                images: vec![],
             },
             route("pedidos", "por tabela:tabela_pedidos"),
             Out::Busy { busy: true },
             Out::Mine {
                 text: "@fretes a cotação já usa a tabela_fretes?".into(),
+                images: vec![],
             },
             route("fretes", "pedida com @"),
             Out::Mine {
                 text: "@pedidos e a importação em lote?".into(),
+                images: vec![],
             },
             Out::Front {
                 ws: "pedidos".into(),
@@ -1473,6 +1488,7 @@ mod tests {
             },
             Out::Mine {
                 text: "a tabela_pedidos voltou a duplicar linha?".into(),
+                images: vec![]
             },
             Out::Route {
                 ws: "pedidos".into(),
