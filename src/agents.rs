@@ -265,7 +265,9 @@ pub fn briefing(c: &Connection, args: &Value) -> Res<String> {
             vez com a pergunta, curta, em português, numa mensagem só, sem a ferramenta de perguntas \
             e sem esperar no meio de um passo. O leme mostra a pergunta a ele e traz a resposta como a \
             próxima mensagem desta conversa; aí você continua de onde parou. Fora disso, não pergunte: \
-            registre a premissa e siga.\n";
+            registre a premissa e siga.\n\nO que você escreve vai para o operador como está: fale do \
+            trabalho (o que fez, o que entregou, o que falta), sem falar de sessão, worktree, \
+            background nem do nome das ferramentas que usou.\n";
     Ok(redact::redact(&out).into_owned())
 }
 
@@ -1142,6 +1144,7 @@ mod tests {
             "- **D11 Fechar a tarefa sem sobras, depois do deploy.**",
             "## Quando precisar do operador",
             "termine a sua vez com a pergunta",
+            "sem falar de sessão, worktree",
         ] {
             assert!(brief.contains(part), "faltou «{part}» em\n{brief}");
         }
