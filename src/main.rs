@@ -37,8 +37,8 @@ pub type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 const USAGE: &str = "uso:
   leme chat [--demo <pasta>]        a conversa no terminal, um cérebro quente por frente
-  leme serve [--port N] [--token T] [--demo <pasta>] [--sem-vigia]
-                                    o chat num WebSocket em 127.0.0.1, para o app; imprime a porta
+  leme serve [--demo <pasta>] [--sem-vigia]
+                                    o chat para o app pelo stdin e pelo stdout, um JSON por linha
   leme slack <pedido>               o leitor do Slack (só lê), como o cérebro o chama
   leme cards <pedido>               o leitor de cards (só lê), como o cérebro o chama
   leme fundo <pergunta>             o trabalhador de pesquisa (só lê), como o cérebro o chama
@@ -286,7 +286,7 @@ fn run(args: &[String]) -> Res<()> {
 /// `--sem-vigia` sobe sem o ingest e o vigia do `gh`: para um núcleo com dados à parte
 /// (`LEME_DATA`), numa prova real, que senão leria todos os transcripts da conta de novo.
 fn serve_cmd(args: &[String]) -> Res<()> {
-    let (mut port, mut token, mut demo, mut watch) = (0u16, None, None, true);
+    let (mut demo, mut watch) = (None, true);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || {
@@ -295,8 +295,6 @@ fn serve_cmd(args: &[String]) -> Res<()> {
                 .ok_or_else(|| format!("{a} pede um valor"))
         };
         match a.as_str() {
-            "--port" => port = val()?.parse()?,
-            "--token" => token = Some(val()?),
             "--demo" => demo = Some(std::path::PathBuf::from(val()?)),
             "--sem-vigia" => watch = false,
             other => return Err(format!("serve: não conheço {other}\n{USAGE}").into()),
@@ -311,7 +309,7 @@ fn serve_cmd(args: &[String]) -> Res<()> {
         cfg.ensure_data_dir()?;
         demo::events_later(&cfg);
     }
-    serve::run(cfg, port, token, watch && demo.is_none())
+    serve::run(cfg, watch && demo.is_none())
 }
 
 /// `leme chat [--demo <pasta>]`: o demo é o mesmo do `leme serve`, para ver e testar a TUI sem

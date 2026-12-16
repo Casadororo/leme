@@ -243,21 +243,22 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 ## O núcleo para o app (fase 3)
 
 ```sh
-leme serve --port 0 --token <segredo>   # imprime {"port": N} e serve até o stdin fechar
+leme serve                              # lê do stdin e escreve no stdout, um JSON por linha
 leme serve --demo /tmp/leme-demo        # o mesmo, com dados e um claude sintéticos
 ```
 
-- O chat da TUI, sem a tela: o mesmo motor (`src/chat.rs`) num WebSocket em `127.0.0.1`, na porta
-  livre que o sistema der. Quem conecta manda o token em `ws://127.0.0.1:N/?token=<segredo>`; sem
-  ele, `401`. Cada mensagem é um JSON com o tipo em `t`: a tela manda `line` (uma linha, como na
+- O chat da TUI, sem a tela: o mesmo motor (`src/chat.rs`) pelos tubos do processo. Cada linha do
+  stdin é uma mensagem da tela, e cada mensagem do núcleo sai numa linha do stdout; aviso e erro vão
+  para o stderr. Cada mensagem é um JSON com o tipo em `t`: a tela manda `line` (uma linha, como na
   TUI), `decide` (aprovar, recusar ou editar um cartão pelo id) e `stop`; o núcleo manda a rota, os
   passos do turno, o texto, o fim do turno com tempo e custo, o cartão, a decisão, os eventos, as
   notas e as tarefas do painel (`task`, nova ou mudada, e `taskgone`). Os tipos saem do Rust para
   `app/src/protocol/` no `cargo test`.
-- Uma tela que conecta depois recebe a conversa até ali (desde o último `/clear`, começando pela que o
-  núcleo trouxe de `tela.jsonl` ao subir) e, depois dela, o painel como está; todas as telas ligadas
-  recebem tudo. O `/clear` chega como `clear` e não mexe no painel.
-- Com o stdin num pipe, o fim dele termina o núcleo e os cérebros: o app que o subiu morreu.
+- **Sem porta e sem token.** Só o processo que subiu o núcleo tem os tubos dele: nenhum outro
+  processo da máquina, de nenhum usuário, e nenhuma página aberta no navegador conversa com ele nem
+  aprova uma ação no lugar do app. Até a versão com WebSocket, o token ia na linha de comando do
+  núcleo, que qualquer processo lê em `/proc/<pid>/cmdline`, e quem tinha o token entrava pela porta.
+- O fim do stdin termina o núcleo e os cérebros: o app que o subiu fechou ou morreu.
 - `--demo <pasta>` monta na pasta a configuração, duas frentes e um `claude` de mentira, que responde
   sempre o mesmo pelo caminho de verdade (a rota, o MCP do leme, a resposta em markdown com título,
   tabela, lista de tarefas, código, citação e link, o turno contaminado, o cartão e o enviador com o
@@ -428,10 +429,14 @@ env -u DISPLAY -u WAYLAND_DISPLAY npm --prefix app run test:e2e
 npm --prefix app run dev:window             # a janela de verdade, só quando você quiser vê-la
 ```
 
-- O processo principal sobe o núcleo com uma porta livre e um token aleatório e entrega os dois à
-  interface pelo preload; a interface fala com ele por WebSocket em `127.0.0.1`.
-- Em desenvolvimento, o núcleo vem de `target/debug/leme`: um `cargo build` novo o reinicia na mesma
-  porta (medido: ~0,6 s até a interface religar), e o Vite troca a interface na hora.
+- O processo principal sobe o núcleo (`leme serve`) e é o único que fala com ele, pelos tubos. A
+  interface manda e recebe as mensagens do protocolo pela ponte do preload (o IPC do Electron), e
+  nada mais: ela não sabe onde está o núcleo nem tem como abri-lo por fora.
+- O processo principal guarda o que a interface precisa para se refazer: a conversa desde o último
+  `/clear` (começando pela que o núcleo trouxe de `tela.jsonl` ao subir), sem os pedaços de texto, e
+  o painel como está. A interface que recarrega pede isso de novo e recebe, depois, o que vier.
+- Em desenvolvimento, o núcleo vem de `target/debug/leme`: um `cargo build` novo o reinicia, e a
+  interface recebe a conversa do núcleo novo; o Vite troca a interface na hora.
 - Com o `npm run dev` no ar, o MCP `leme-app` do `.mcp.json` enxerga a janela pela 9222.
 
 ### Instalar e atualizar
