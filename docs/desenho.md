@@ -341,7 +341,7 @@ que ele conferiu (no merge: o CI, as aprovações, o conflito) e os identificado
 os botões fazem o que as teclas da TUI fazem.
 
 **As configurações do app** (o tema, o modo de leitura, a verificação ortográfica e os idiomas, os
-sons e o painel recolhido) são um tipo do núcleo (`Settings` em `src/settings.rs`), guardado em
+sons, as notificações do sistema e o painel recolhido) são um tipo do núcleo (`Settings` em `src/settings.rs`), guardado em
 `~/.config/leme/app.toml`: o núcleo manda as atuais ao subir (`settings`) e grava cada troca que a
 tela pede (`In::Settings`), devolvendo o que gravou; o processo principal guarda a última para a tela
 que recarrega, como o painel, e aplica o que é da janela (o tema do Chromium e os idiomas do
@@ -349,6 +349,20 @@ dicionário). A TUI pode ler o mesmo arquivo. Os sons são da tela (Web Audio, s
 núcleo já classificou: o fim do turno, a tarefa que muda de estado à vista, o cartão que pede o
 Enter. A conversa que volta ao abrir não toca: o processo principal marca com `live` o fim dela (o
 fim do que guardou, para a tela que recarrega; a linha de abertura, para o núcleo que sobe).
+
+**A notificação do sistema** ouve os mesmos acontecimentos que os sons, um por um (`app/src/sound.ts`
+os conta a `app/src/notify.ts`): a pergunta de um trabalho, o cartão que espera o Enter e a tarefa
+(pesquisa ou trabalho) que terminou, cada um ligado ou não em `notifications`. Com
+`unfocused_only` (o padrão), só sai com a janela fora de foco. A tela junta o que acontece seguido em
+dois grupos, «precisa de você» (pergunta e cartão) e «terminou», até a janela voltar ao foco, guardando
+só a conta, os tipos, os três primeiros nomes e o primeiro, que é o alvo do clique; o que chega junto
+(300 ms) sai numa notificação só. Ela pede ao processo principal pela ponte (`leme:notify`), e ele
+mostra o `Notification` do Electron, sem som do sistema e com o texto escapado (os servidores do Linux
+leem marcação), uma à vista por grupo: a seguinte do grupo fecha a anterior. O clique traz a janela
+para a frente e manda à tela `goto`, que rola até a pergunta, o cartão ou o bloco da tarefa (com a
+conversa de uma tarefa aberta, volta antes à principal; sem o bloco, a tarefa no painel). No demo
+nenhuma sai na área de trabalho: o pedido vai para `<demo>/notificacoes.txt`, e um SIGUSR2 ao
+processo principal clica na última, para os testes.
 
 **As imagens da mensagem** (`src/images.rs`) chegam da tela em base64, no `In::Line`, já reduzidas
 pela tela (o lado maior até 1568 px). O núcleo confere pelos primeiros bytes que cada uma é PNG, JPEG,
@@ -501,8 +515,8 @@ a tela, não a memória), `/parar`.
   links.toml                     ligações entre frentes tiradas do código ([[ligacao]] frentes,
                                  porque); viram chips ao lado da frente atual
   persona.local.md               o que se soma à persona genérica
-  app.toml                       as configurações do app (tema, leitura, ortografia, sons, painel),
-                                 que o núcleo lê e grava; 0600
+  app.toml                       as configurações do app (tema, leitura, ortografia, sons,
+                                 notificações, painel), que o núcleo lê e grava; 0600
   proibidos.txt                  termos que o teste `fronteira` procura no repositório
 ```
 

@@ -349,9 +349,9 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ![A imagem aberta grande sobre a tela escurecida: o print da tabela com as duas linhas repetidas](docs/imagem-aberta.png)
 
-### Configurações, sons, leitura e o painel recolhido
+### Configurações, sons, notificações, leitura e o painel recolhido
 
-![A tela de configurações sobre o app, na seção Sons: à esquerda, as seções Aparência, Conversa, Editor, Sons e Sobre; à direita, uma linha por configuração, com o nome em negrito, a frase que explica e o controle no fim: o volume e, para «A resposta terminou», «Uma tarefa terminou» e «Precisa de você», o botão de ouvir, a lista com o som e a chave de ligar](docs/configuracoes-sons.png)
+![A tela de configurações sobre o app, na seção Sons: à esquerda, as seções Aparência, Conversa, Editor, Sons, Notificações e Sobre; à direita, uma linha por configuração, com o nome em negrito, a frase que explica e o controle no fim: o volume e, para «A resposta terminou», «Uma tarefa terminou» e «Precisa de você», o botão de ouvir, a lista com o som e a chave de ligar](docs/configuracoes-sons.png)
 
 - **Configurações** pela engrenagem do topo ou Ctrl+, (Esc fecha), no desenho do Obsidian: as
   seções à esquerda e uma linha por configuração. Só aparece o que existe:
@@ -362,6 +362,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
     Google e o guarda no perfil do app; sem rede, a linha do idioma diz que o dicionário não baixou;
   - **Sons:** o volume e, para cada acontecimento, ligar ou desligar, escolher entre quatro sons
     (gota, sino, bolha, acorde) e ouvir;
+  - **Notificações:** a notificação do sistema para cada caso (um trabalho pergunta algo, um cartão
+    espera o seu Enter, uma tarefa terminou) e «só com a janela fora de foco», tudo ligado de começo;
   - **Sobre:** a versão e como está a atualização.
 - Quem guarda é o núcleo, em `~/.config/leme/app.toml` (0600): o app pede cada troca pelo protocolo
   e mostra o que o núcleo devolve. O arquivo se edita à mão, e um campo que falta vale o padrão.
@@ -370,6 +372,14 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   ligados de começo; e quando uma tarefa termina, desligado de começo. Acontecimentos juntos tocam um
   som só, o que mais pede você. Nunca toca pela conversa que volta ao abrir, ao recarregar ou quando
   o núcleo sobe de novo.
+- **Notificação do sistema** só para o que precisa de você e o que terminou: a pergunta de um
+  trabalho, o cartão que espera o Enter e a tarefa que terminou. Sai com a janela fora de foco; com o
+  leme na frente, fica o som. Seguidas, elas se juntam numa só, como os avisos da conversa («2
+  precisam de você», «3 terminaram: 2 trabalhos e 1 pesquisa»), até você voltar à janela. O clique
+  traz o leme para a frente, na pergunta, no cartão ou na tarefa (a primeira do grupo). Como o som,
+  nunca sai pela conversa que volta ao abrir ou recarregar.
+
+![A seção Notificações das configurações: «Um trabalho pergunta algo», «Um cartão espera o seu Enter», «Uma tarefa terminou» e «Só com a janela fora de foco», cada uma com a frase que explica e a chave ligada](docs/configuracoes-notificacoes.png)
 - **Três modos de leitura:** *acompanhar quando estiver no fim* (o padrão) segue o fim só se você já
   estava nele; *acompanhar sempre* vai ao fim a cada coisa nova; *ficar no lugar* nunca anda
   sozinho. Fora do fim, o que chegou conta num botão «N novas ↓» acima da caixa, que leva até lá. O

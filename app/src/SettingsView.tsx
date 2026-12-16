@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { AppInfo } from './core'
 import { Icon } from './icons'
+import type { Notifications } from './protocol/Notifications'
 import type { Reading } from './protocol/Reading'
 import type { Settings } from './protocol/Settings'
 import type { Sound } from './protocol/Sound'
@@ -13,7 +14,7 @@ import type { Tone } from './protocol/Tone'
 import { play, type Kind } from './sound'
 import './settings.css'
 
-const SECTIONS = ['Aparência', 'Conversa', 'Editor', 'Sons', 'Sobre'] as const
+const SECTIONS = ['Aparência', 'Conversa', 'Editor', 'Sons', 'Notificações', 'Sobre'] as const
 type Section = (typeof SECTIONS)[number]
 
 const THEMES: [Theme, string][] = [
@@ -39,6 +40,12 @@ const SOUNDS: [Kind, string, string][] = [
   ['reply', 'A resposta terminou', 'Quando o leme acaba de responder.'],
   ['task', 'Uma tarefa terminou', 'Quando uma pesquisa ou um trabalho termina, pronto ou não.'],
   ['asks', 'Precisa de você', 'Quando um trabalho pergunta algo ou um cartão espera o seu Enter.'],
+]
+
+const NOTICES: [Exclude<keyof Notifications, 'unfocused_only'>, string, string][] = [
+  ['question', 'Um trabalho pergunta algo', 'Quando um trabalho para numa pergunta e espera a sua resposta.'],
+  ['card', 'Um cartão espera o seu Enter', 'Quando o leme prepara algo que sai para outras pessoas e só vai com a sua aprovação.'],
+  ['task', 'Uma tarefa terminou', 'Quando uma pesquisa ou um trabalho termina, pronto ou não.'],
 ]
 
 const DICT: Record<string, string> = {
@@ -92,6 +99,7 @@ export default function SettingsView({ s, app, change, close }: Props) {
         )}
         {at === 'Editor' && <Editor s={s} app={app} change={change} />}
         {at === 'Sons' && <Sounds s={s} change={change} />}
+        {at === 'Notificações' && <Notifying s={s} change={change} />}
         {at === 'Sobre' && (
           <>
             <Row name="Versão" says="A versão do leme instalada.">
@@ -182,6 +190,28 @@ function Editor({ s, app, change }: { s: Settings; app: AppInfo | null; change: 
           </div>
         </Row>
       )}
+    </>
+  )
+}
+
+/** A notificação do sistema de cada acontecimento, e se ela sai só com a janela fora de foco. Seguidas,
+ * elas se juntam numa só («3 terminaram»), e o clique leva ao que aconteceu. */
+function Notifying({ s, change }: { s: Settings; change: (s: Settings) => void }) {
+  const n = s.notifications
+  const set = (k: keyof Notifications, on: boolean) => change({ ...s, notifications: { ...n, [k]: on } })
+  return (
+    <>
+      {NOTICES.map(([k, name, says]) => (
+        <Row key={k} name={name} says={says}>
+          <Switch label={name} on={n[k]} flip={(on) => set(k, on)} />
+        </Row>
+      ))}
+      <Row
+        name="Só com a janela fora de foco"
+        says="Com o leme na frente, fica só o som. Desligada, a notificação sai também com ele na frente. Seguidas, elas se juntam numa só, e o clique leva ao que aconteceu."
+      >
+        <Switch label="Só com a janela fora de foco" on={n.unfocused_only} flip={(on) => set('unfocused_only', on)} />
+      </Row>
     </>
   )
 }

@@ -1,5 +1,5 @@
-//! As configurações do app (o tema, o modo de leitura da conversa, a verificação ortográfica, os sons
-//! e o painel recolhido), em
+//! As configurações do app (o tema, o modo de leitura da conversa, a verificação ortográfica, os sons,
+//! as notificações do sistema e o painel recolhido), em
 //! `app.toml` na pasta da configuração (`~/.config/leme`). Quem lê e grava é o núcleo: o app mostra a
 //! tela de configurações e pede a troca (`In::Settings`), e a TUI pode ler o mesmo arquivo. Um campo
 //! que falta vale o padrão; um arquivo que não se lê também, com o aviso no stderr.
@@ -22,6 +22,7 @@ pub struct Settings {
     pub spellcheck: bool,
     pub languages: Vec<String>,
     pub sounds: Sounds,
+    pub notifications: Notifications,
     /// O painel das tarefas recolhido numa faixa fina.
     pub panel_closed: bool,
 }
@@ -34,6 +35,7 @@ impl Default for Settings {
             spellcheck: true,
             languages: vec!["pt-BR".into(), "en-US".into()],
             sounds: Sounds::default(),
+            notifications: Notifications::default(),
             panel_closed: false,
         }
     }
@@ -115,6 +117,33 @@ pub enum Tone {
     Acorde,
 }
 
+/// A notificação do sistema de cada acontecimento que precisa do operador ou terminou. Quem decide
+/// quando sai é o app, pelo que o núcleo já classificou, como os sons.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+#[serde(default)]
+pub struct Notifications {
+    /// Um trabalho parou numa pergunta.
+    pub question: bool,
+    /// Um cartão espera o Enter.
+    pub card: bool,
+    /// Uma tarefa (pesquisa ou trabalho) terminou.
+    pub task: bool,
+    /// Só com a janela fora de foco; com ela em foco, fica o som.
+    pub unfocused_only: bool,
+}
+
+impl Default for Notifications {
+    fn default() -> Notifications {
+        Notifications {
+            question: true,
+            card: true,
+            task: true,
+            unfocused_only: true,
+        }
+    }
+}
+
 impl Settings {
     /// O volume fora de 0 a 1 vira o mais perto dele; um idioma só uma vez, e só com cara de código
     /// de idioma (quem confere se o dicionário existe é o app).
@@ -182,6 +211,9 @@ mod tests {
         let d = load(&dir);
         assert_eq!(d, Settings::default());
         assert!(d.sounds.reply.on && d.sounds.asks.on && !d.sounds.task.on);
+        // As notificações: os três casos ligados, só com a janela fora de foco.
+        let n = &d.notifications;
+        assert!(n.question && n.card && n.task && n.unfocused_only);
         assert!(d.spellcheck);
         assert_eq!(d.languages, ["pt-BR", "en-US"]);
         assert_eq!(d.reading, Reading::NoFim);
@@ -192,6 +224,8 @@ mod tests {
         s.sounds.volume = 3.0;
         s.sounds.task.tone = Tone::Bolha;
         s.panel_closed = true;
+        s.notifications.card = false;
+        s.notifications.unfocused_only = false;
         s.languages = vec!["en-US".into(), "../x".into(), "en-US".into(), "es".into()];
         let saved = save(&dir, s).unwrap();
         assert_eq!(saved.sounds.volume, 1.0, "o volume fica entre 0 e 1");
@@ -209,6 +243,11 @@ mod tests {
         let partial = load(&dir);
         assert_eq!(partial.reading, Reading::Sempre);
         assert_eq!(partial.sounds, Sounds::default());
+        assert_eq!(partial.notifications, Notifications::default());
+        // Uma notificação desligada à mão vale; as outras ficam no padrão.
+        std::fs::write(dir.join(FILE), "[notifications]\ntask = false\n").unwrap();
+        let one = load(&dir).notifications;
+        assert!(!one.task && one.question && one.card && one.unfocused_only);
         std::fs::write(dir.join(FILE), "reading = \"de lado\"\n").unwrap();
         assert_eq!(load(&dir), Settings::default());
         std::fs::remove_dir_all(&dir).unwrap();

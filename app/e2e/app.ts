@@ -65,8 +65,10 @@ export function demoDir(): string {
 }
 
 /** `env` soma variáveis ao núcleo (`LEME_DEMO_DIA=cheio`); `LEME_SCHEME=dark` abre toda janela no tema
- * escuro, para os prints de cada tela nos dois temas. */
-export async function launch(opts: { scale?: number; demo?: string; env?: Record<string, string> } = {}): Promise<{ page: Page; close(): Promise<void> }> {
+ * escuro, para os prints de cada tela nos dois temas. `click()` clica na última notificação pedida: no
+ * demo nenhuma sai na área de trabalho, o processo principal anota o pedido em notificacoes.txt e clica
+ * na última com um SIGUSR2 (`main.cjs`). */
+export async function launch(opts: { scale?: number; demo?: string; env?: Record<string, string> } = {}): Promise<{ page: Page; click(): void; close(): Promise<void> }> {
   for (const [app, demo] of open) {
     app.kill('SIGKILL')
     kill(demo)
@@ -105,6 +107,7 @@ export async function launch(opts: { scale?: number; demo?: string; env?: Record
           await page.emulateMedia({ colorScheme: scheme === 'dark' || scheme === 'light' ? scheme : null })
           return {
             page,
+            click: () => app.kill('SIGUSR2'),
             async close() {
               await browser.close()
               if (app.exitCode === null && app.signalCode === null) {
