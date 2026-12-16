@@ -3,10 +3,11 @@
 //! O cartão é a fonte; `ws`, `ws_entity` e `ws_fts` são derivados dele e das rodadas da frente, e
 //! se recalculam a cada `sync`. Nada aqui chama modelo.
 
-use crate::Res;
 use crate::config::Config;
 use crate::time::{self, DAY_MS};
+use crate::{Res, db};
 use rusqlite::{Connection, params};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub const GERAL: &str = "geral";
@@ -175,9 +176,28 @@ pub fn sync(c: &Connection, cfg: &Config) -> Res<Vec<Front>> {
         cards.push((GERAL.into(), String::new(), now));
     }
     cards.sort();
+    // Varrer as rodadas leva segundos num banco grande: fica fora da transação, que só apaga e
+    // regrava. Uma varredura para todas as frentes, não uma por frente.
+    let last_turn: HashMap<String, i64> = c
+        .prepare("SELECT ws, max(at) FROM round WHERE ws IS NOT NULL GROUP BY ws")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut from_rounds: HashMap<String, Vec<(String, f64)>> = HashMap::new();
+    let mut st = c.prepare(
+        "SELECT r.ws, re.entity, min(0.5 * count(*), 2.0) FROM round r
+         JOIN round_entity re ON re.round = r.n
+         WHERE r.ws IS NOT NULL AND r.at > ?1 GROUP BY r.ws, re.entity",
+    )?;
+    for row in st.query_map([now - ARCHIVE_DAYS * DAY_MS], |r| {
+        Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?))
+    })? {
+        let (ws, e, w) = row?;
+        from_rounds.entry(ws).or_default().push((e, w));
+    }
+    drop(st);
     // Apaga e refaz numa transação que pega a escrita no começo: dois núcleos (o app e a TUI) que
     // sincronizam juntos esperam um pelo outro, em vez de intercalar e bater na chave única.
-    let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
+    let tx = db::write(c)?;
     let c: &Connection = &tx;
     c.execute_batch(
         "CREATE VIRTUAL TABLE IF NOT EXISTS ws_fts USING fts5(id UNINDEXED, card,
@@ -186,11 +206,7 @@ pub fn sync(c: &Connection, cfg: &Config) -> Res<Vec<Front>> {
     )?;
     let mut fronts = Vec::new();
     for (id, card, mtime) in cards {
-        let last_turn: Option<i64> =
-            c.query_row("SELECT max(at) FROM round WHERE ws = ?1", [&id], |r| {
-                r.get(0)
-            })?;
-        let last_active = last_turn.unwrap_or(mtime);
+        let last_active = last_turn.get(&id).copied().unwrap_or(mtime);
         let state = if id == GERAL {
             State::Ativa
         } else {
@@ -216,13 +232,13 @@ pub fn sync(c: &Connection, cfg: &Config) -> Res<Vec<Front>> {
                 params![id, e],
             )?;
         }
-        c.execute(
-            "INSERT INTO ws_entity(ws, entity, weight)
-             SELECT ?1, re.entity, min(0.5 * count(*), 2.0) FROM round r JOIN round_entity re ON re.round = r.n
-             WHERE r.ws = ?1 AND r.at > ?2 GROUP BY re.entity
-             ON CONFLICT(ws, entity) DO UPDATE SET weight = weight + excluded.weight",
-            params![id, now - ARCHIVE_DAYS * DAY_MS],
-        )?;
+        for (e, w) in from_rounds.get(&id).into_iter().flatten() {
+            c.execute(
+                "INSERT INTO ws_entity(ws, entity, weight) VALUES(?1, ?2, ?3)
+                 ON CONFLICT(ws, entity) DO UPDATE SET weight = weight + excluded.weight",
+                params![id, e, w],
+            )?;
+        }
         fronts.push(Front {
             id,
             name,

@@ -327,7 +327,8 @@ pub fn handle(cfg: &Config, msg: &Value) -> Option<Value> {
             match call(cfg, p["name"].as_str().unwrap_or_default(), &p["arguments"]) {
                 Ok(text) => json!({"content": [{"type": "text", "text": text}]}),
                 Err(e) => {
-                    json!({"content": [{"type": "text", "text": format!("erro: {e}")}], "isError": true})
+                    let text = db::say(&format!("erro: {e}"));
+                    json!({"content": [{"type": "text", "text": text}], "isError": true})
                 }
             }
         }

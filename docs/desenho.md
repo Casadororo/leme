@@ -426,6 +426,16 @@ a tela, não a memória), `/parar`.
   proibidos.txt                  termos que o teste `fronteira` procura no repositório
 ```
 
+**Quem grava no `leme.db`, e como.** O núcleo (a conversa, o vigia com o ingest, as ações aprovadas),
+o `leme mcp` de cada cérebro e os comandos de linha abrem o mesmo banco, sempre por `db::open` ou
+`db::open_ro`: WAL, `synchronous = NORMAL` e uma espera de até 10 s pelo banco ocupado, tentando de
+5 em 5 ms. Toda transação de escrita pega a escrita no começo (`db::write`) e não segura nada lento:
+o ingest grava em lotes de até 100 ms, e o que varre o banco, a rede e o modelo ficam fora dela. Uma
+aprovação que ainda dá com o banco ocupado fica guardada e vai sozinha, o fim de um turno chega à
+tela antes das gravações dele, e a tela nunca mostra o erro cru do SQLite. O teste `banco` põe tudo
+isso sob carga: o primeiro ingest de um histórico de ~70 MB com a conversa, três cérebros e o vigia
+gravando ao lado.
+
 ## Custo esperado
 
 ~US$ 0,015 por mensagem com a frente quente no Sonnet (US$ 0,03 no Opus), ~US$ 0,03 numa frente

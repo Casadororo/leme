@@ -183,7 +183,9 @@ fn remember(
     let mut log = db::Log::new(cfg.data_dir.join("log"));
     log.append(at, &r.to_log())?;
     log.sync()?;
-    db::insert(c, &r, &cfg.extractor.extract(&r.text), &cfg.extractor)?;
+    let tx = db::write(c)?;
+    db::insert(&tx, &r, &cfg.extractor.extract(&r.text), &cfg.extractor)?;
+    tx.commit()?;
     Ok(())
 }
 

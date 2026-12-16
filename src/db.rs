@@ -9,12 +9,27 @@ use std::fs::File;
 use std::io::{BufRead, BufWriter, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Quanto uma conexão espera o banco ocupado por outra antes de desistir. Nenhuma transação do leme
+/// segura a escrita perto disso: o ingest grava em lotes, e o que é lento (rede, modelo, varrer o
+/// banco) fica fora delas.
+const WAIT: Duration = Duration::from_secs(10);
+/// De quanto em quanto quem espera tenta de novo. A espera padrão do SQLite dorme até 100 ms entre
+/// as tentativas e perde a vez para quem grava em sequência (o ingest em lotes); 5 ms não perde.
+const POLL: Duration = Duration::from_millis(5);
+/// A mensagem do SQLite para o banco ocupado além da espera; nunca vai crua para a tela.
+const LOCKED: &str = "database is locked";
 
 /// O schema de `docs/desenho.md`. Além dele: `round` guarda origem, sessão, pasta e a citação
 /// (`src`) e tem um índice FTS5 externo; `round_entity` liga rodada e entidade; `cursor` guarda
 /// até onde o ingest leu cada arquivo e, em `gh:dono/nome`, quando o vigia leu cada repositório.
+/// `synchronous = NORMAL`: no WAL, o commit não espera o disco com a escrita presa, e o banco não
+/// se corrompe; numa queda de energia, as últimas gravações voltam do log, que é a verdade e vai ao
+/// disco antes.
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
 CREATE TABLE IF NOT EXISTS round(
   n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, ws TEXT, at INTEGER NOT NULL,
   origin TEXT NOT NULL, session TEXT, project TEXT, src TEXT NOT NULL, text TEXT NOT NULL);
@@ -184,8 +199,9 @@ impl Event {
     }
 }
 
+/// Toda conexão ao banco nasce aqui (ou em `open_ro`), com a espera do leme e o modo WAL.
 pub fn open(path: &Path) -> Res<Connection> {
-    let c = Connection::open(path)?;
+    let c = waiting(Connection::open(path)?)?;
     c.execute_batch(SCHEMA)?;
     Ok(c)
 }
@@ -194,10 +210,33 @@ pub fn open_ro(path: &Path) -> Res<Connection> {
     if !path.exists() {
         return Err(format!("{} não existe: rode `leme ingest`", path.display()).into());
     }
-    Ok(Connection::open_with_flags(
+    waiting(Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?)
+}
+
+/// O banco ocupado por outra conexão: tenta de novo a cada `POLL`, até `WAIT`.
+fn waiting(mut c: Connection) -> Res<Connection> {
+    let tries = (WAIT.as_millis() / POLL.as_millis()) as i32;
+    c.busy_handler(Some(move |n: i32| {
+        std::thread::sleep(POLL);
+        n < tries
+    }))?;
+    Ok(c)
+}
+
+/// O erro é o banco ocupado além da espera: quem pode, tenta de novo.
+pub fn busy(e: &dyn std::fmt::Display) -> bool {
+    e.to_string().contains(LOCKED)
+}
+
+/// Um texto para a tela: o banco ocupado vira uma frase, nunca o erro cru do SQLite.
+pub fn say(text: &str) -> String {
+    text.replace(
+        LOCKED,
+        "o banco do leme ficou ocupado por outra gravação além da espera; nada se perdeu",
+    )
 }
 
 /// Grava a rodada e as entidades dela; devolve `false` se o id já estava.

@@ -305,6 +305,8 @@ pub struct Chat<'a> {
     spent: f64,
     /// Propostas esperando a decisão; a próxima linha decide a primeira.
     pending: Vec<i64>,
+    /// As aprovações que deram com o banco ocupado, com o nome digitado: vão de novo sozinhas.
+    retry: Vec<(i64, Option<String>)>,
     editing: Option<i64>,
     /// Os turnos rodando, um por frente, cada um com o seu pedido de parar.
     running: HashMap<String, Arc<AtomicBool>>,
@@ -410,6 +412,9 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
                 Err(RecvTimeoutError::Timeout) => {
                     if looked.elapsed() >= EVENTS_EVERY {
                         looked = Instant::now();
+                        if let Err(e) = chat.retry() {
+                            chat.note(Level::Warn, format!("erro: {e}"));
+                        }
                         if let Err(e) = chat.tasks() {
                             chat.note(Level::Warn, format!("erro nas tarefas: {e}"));
                         }
@@ -457,6 +462,7 @@ impl<'a> Chat<'a> {
             last_prompt: String::new(),
             spent: 0.0,
             pending: Vec::new(),
+            retry: Vec::new(),
             editing: None,
             running: HashMap::new(),
             queue: VecDeque::new(),
@@ -885,10 +891,11 @@ impl<'a> Chat<'a> {
             now,
             before,
         } = e;
+        // O que o turno grava no banco vem depois do `done`, e uma gravação que falha vira nota sem
+        // cortar o resto: a resposta já chegou, e os cartões do turno ainda aparecem.
         let saved = brain::save(&self.c, &b);
         let (session, turns) = (b.session.clone(), b.turns);
         self.pool.brains.push(b);
-        saved?;
         let contaminated = turn["contaminado"] == true;
         // Os passos dos trabalhadores (o `aprofundar`): entram na linha e no custo do turno.
         let steps = turn["passos"].as_array().cloned().unwrap_or_default();
@@ -908,6 +915,12 @@ impl<'a> Chat<'a> {
             contaminated,
             error: out.error.clone(),
         });
+        if let Err(e) = saved {
+            self.note(
+                Level::Warn,
+                format!("a sessão de {ws} não foi guardada: {e}"),
+            );
+        }
         if deep && !out.tools.iter().any(|t| t.ends_with("aprofundar")) {
             self.note(Level::Warn, "⚠ /fundo: o cérebro não começou a pesquisa");
         }
@@ -949,7 +962,14 @@ impl<'a> Chat<'a> {
             };
             log.append(r.at, &r.to_log())?;
             log.sync()?;
-            db::insert(&self.c, &r, &cfg.extractor.extract(&r.text), &cfg.extractor)?;
+            let indexed = db::write(&self.c).and_then(|tx| {
+                db::insert(&tx, &r, &cfg.extractor.extract(&r.text), &cfg.extractor)?;
+                Ok(tx.commit()?)
+            });
+            if let Err(e) = indexed {
+                // Está no log (a verdade); o `leme rebuild` a põe no banco.
+                self.note(Level::Warn, format!("o turno não entrou na memória: {e}"));
+            }
         } else {
             log.sync()?;
         }
@@ -1085,11 +1105,22 @@ impl Chat<'_> {
         let _ = self.tx.send(o);
     }
 
+    /// Uma nota na tela; um erro de banco ocupado vira frase, nunca o texto cru do SQLite.
     fn note(&self, level: Level, text: impl Into<String>) {
         self.out(Out::Note {
             level,
-            text: text.into(),
+            text: db::say(&text.into()),
         });
+    }
+
+    /// As aprovações guardadas com o banco ocupado vão de novo; a que deixou de esperar decisão
+    /// (recusada, expirada) sai da lista.
+    fn retry(&mut self) -> Res<()> {
+        self.retry.retain(|r| self.pending.contains(&r.0));
+        for (id, typed) in self.retry.clone() {
+            self.decide(id, Choice::Approve, typed)?;
+        }
+        Ok(())
     }
 
     /// A frente atual, com as ligadas a ela.
@@ -1223,11 +1254,24 @@ impl Chat<'_> {
         };
         match (choice, text.filter(|t| !t.trim().is_empty())) {
             (Choice::Approve, typed) => {
-                // Um T3 sem o nome digitado continua esperando, com o aviso do que digitar.
+                // Um T3 sem o nome digitado continua esperando, com o aviso do que digitar. Com o
+                // banco ocupado além da espera, o Enter fica guardado e vai de novo sozinho.
                 if let Err(e) = actions::approve(&self.c, self.cfg, id, typed.as_deref()) {
-                    self.note(Level::Warn, e.to_string());
+                    if !db::busy(&e) {
+                        self.note(Level::Warn, e.to_string());
+                    } else if !self.retry.iter().any(|r| r.0 == id) {
+                        self.retry.push((id, typed));
+                        self.note(
+                            Level::Dim,
+                            format!(
+                                "o banco está ocupado: a aprovação da proposta {id} ficou guardada \
+                                 e vai sozinha assim que ele liberar"
+                            ),
+                        );
+                    }
                     return Ok(());
                 }
+                self.retry.retain(|r| r.0 != id);
                 self.pending.remove(pos);
                 self.run(id)?;
                 self.show_pending()?;
@@ -1291,7 +1335,7 @@ impl Chat<'_> {
             }
             let (status, line) = match done {
                 Ok(r) => ("feita", format!("✓ {r}")),
-                Err(e) => ("falhou", format!("✗ proposta {id} falhou: {e}")),
+                Err(e) => ("falhou", db::say(&format!("✗ proposta {id} falhou: {e}"))),
             };
             tx.send(Out::Decided {
                 id,
@@ -2943,6 +2987,57 @@ pub mod tests {
         let decided = at(&|o| matches!(o, Out::Decided { status, .. } if status == "feita"));
         assert!(route < decided, "a conversa esperou o envio: {outs:#?}");
         assert_eq!(actions::get(&r.c, id).unwrap().status, "feita");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O banco preso por outra conexão além da espera na hora do Enter: a nota diz isso numa frase,
+    /// sem o erro cru do SQLite, a proposta continua esperando, e a aprovação vai sozinha quando o
+    /// banco libera. Leva a espera inteira (10 s).
+    #[test]
+    fn an_approval_with_the_database_busy_is_kept_and_goes_by_itself() {
+        brain::tests::use_fake_claude();
+        let cfg = config("aprovacao-ocupada");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        actions::open_turn(&cfg, "geral", "avisa o time").unwrap();
+        let args = json!({"canal": "C1", "texto": "a importação voltou"});
+        let id = actions::propose(&r.c, &cfg, "envio", &args, "avisar", true).unwrap();
+        actions::close_turn(&cfg);
+        r.pending = vec![id];
+        let other = db::open(&cfg.db_path()).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        r.input(In::Decide {
+            id,
+            choice: Choice::Approve,
+            text: None,
+        })
+        .unwrap();
+        assert_eq!(actions::get(&r.c, id).unwrap().status, "pendente");
+        other.execute_batch("COMMIT").unwrap();
+        r.retry().unwrap();
+        r.settle().unwrap();
+        let outs = unbusy(&rx);
+        let notes: Vec<&str> = outs
+            .iter()
+            .filter_map(|o| match o {
+                Out::Note { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].contains("ficou guardada") && !notes[0].contains("locked"),
+            "{}",
+            notes[0]
+        );
+        assert!(
+            outs.iter()
+                .any(|o| matches!(o, Out::Decided { status, .. } if status == "feita")),
+            "{outs:#?}"
+        );
+        assert_eq!(actions::get(&r.c, id).unwrap().status, "feita");
+        assert!(r.retry.is_empty());
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
