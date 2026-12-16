@@ -25,6 +25,7 @@ mod redact;
 mod research;
 mod router;
 mod serve;
+mod sessions;
 mod settings;
 mod slack;
 mod tasks;
@@ -120,6 +121,14 @@ fn run(args: &[String]) -> Res<()> {
         // A pesquisa em segundo plano que o `aprofundar` sobe (`research::start`).
         let id = rest.first().ok_or("pesquisa <id>")?;
         return research::run_task(&Config::load()?, id);
+    }
+    if cmd == "sessao" {
+        // O dono de uma sessão na pasta de um repositório (`sessions.rs`), que o `abrir_sessao`, o
+        // `falar_sessao` e o «retomar» do painel sobem; o segundo argumento é o núcleo que o leva
+        // junto quando fecha.
+        let id = rest.first().ok_or("sessao <id> [núcleo]")?;
+        let core = rest.get(1).and_then(|p| p.parse().ok());
+        return sessions::run(&Config::load()?, id, core);
     }
     if cmd == "chat" {
         return chat_cmd(rest);

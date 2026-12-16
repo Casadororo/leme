@@ -1,5 +1,6 @@
 //! As configurações do app (o tema, o modo de leitura da conversa, a verificação ortográfica, os sons,
-//! as notificações do sistema, o painel recolhido e os tetos de custo da agenda), em
+//! as notificações do sistema, o painel recolhido, os tetos de custo da agenda e os limites das
+//! sessões nas pastas dos repositórios), em
 //! `app.toml` na pasta da configuração (`~/.config/leme`). Quem lê e grava é o núcleo: o app mostra a
 //! tela de configurações e pede a troca (`In::Settings`), e a TUI pode ler o mesmo arquivo. Um campo
 //! que falta vale o padrão; um arquivo que não se lê também, com o aviso no stderr.
@@ -27,6 +28,8 @@ pub struct Settings {
     pub panel_closed: bool,
     /// Os tetos de custo das ordens agendadas (`agenda.rs`).
     pub agenda: Agenda,
+    /// O tempo parado, os tetos de custo e quantas sessões ficam vivas (`sessions.rs`).
+    pub sessions: SessionLimits,
 }
 
 impl Default for Settings {
@@ -40,6 +43,7 @@ impl Default for Settings {
             notifications: Notifications::default(),
             panel_closed: false,
             agenda: Agenda::default(),
+            sessions: SessionLimits::default(),
         }
     }
 }
@@ -60,6 +64,32 @@ impl Default for Agenda {
         Agenda {
             per_run_usd: 0.3,
             per_day_usd: 3.0,
+        }
+    }
+}
+
+/// As sessões que o leme abre na pasta de um repositório (`sessions.rs`): parada há `idle_min`
+/// minutos, a sessão para e fica para retomar; uma sessão não passa de `per_session_usd`, todas
+/// somadas não passam de `per_day_usd` num dia, e no máximo `max_alive` ficam vivas ao mesmo tempo.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+#[serde(default)]
+pub struct SessionLimits {
+    pub idle_min: u32,
+    pub per_session_usd: f64,
+    pub per_day_usd: f64,
+    pub max_alive: u32,
+}
+
+impl Default for SessionLimits {
+    fn default() -> SessionLimits {
+        // ponytail: tetos de partida pela sessão de referência (três mensagens, ~US$ 4 no Opus); a
+        // prova real do PR diz se mudam.
+        SessionLimits {
+            idle_min: 15,
+            per_session_usd: 10.0,
+            per_day_usd: 30.0,
+            max_alive: 3,
         }
     }
 }
@@ -190,6 +220,12 @@ impl Settings {
         let d = Agenda::default();
         self.agenda.per_run_usd = money(self.agenda.per_run_usd, 5.0, d.per_run_usd);
         self.agenda.per_day_usd = money(self.agenda.per_day_usd, 50.0, d.per_day_usd);
+        let d = SessionLimits::default();
+        let l = &mut self.sessions;
+        l.per_session_usd = money(l.per_session_usd, 100.0, d.per_session_usd);
+        l.per_day_usd = money(l.per_day_usd, 300.0, d.per_day_usd);
+        l.idle_min = l.idle_min.clamp(1, 240);
+        l.max_alive = l.max_alive.clamp(1, 10);
         let mut seen = std::collections::HashSet::new();
         self.languages.retain(|l| {
             (2..=12).contains(&l.len())
@@ -264,6 +300,12 @@ mod tests {
         s.notifications.unfocused_only = false;
         s.agenda.per_run_usd = 99.0;
         s.agenda.per_day_usd = -1.0;
+        s.sessions = SessionLimits {
+            idle_min: 0,
+            per_session_usd: f64::NAN,
+            per_day_usd: 1000.0,
+            max_alive: 50,
+        };
         s.languages = vec!["en-US".into(), "../x".into(), "en-US".into(), "es".into()];
         let saved = save(&dir, s).unwrap();
         assert_eq!(saved.sounds.volume, 1.0, "o volume fica entre 0 e 1");
@@ -271,6 +313,17 @@ mod tests {
         assert_eq!(
             (saved.agenda.per_run_usd, saved.agenda.per_day_usd),
             (5.0, 0.0)
+        );
+        // As sessões: o tempo parado e o máximo de vivas ficam nos limites, e o teto sem número
+        // volta ao padrão.
+        assert_eq!(
+            saved.sessions,
+            SessionLimits {
+                idle_min: 1,
+                per_session_usd: 10.0,
+                per_day_usd: 300.0,
+                max_alive: 10
+            }
         );
         assert_eq!(load(&dir), saved);
         use std::os::unix::fs::PermissionsExt;

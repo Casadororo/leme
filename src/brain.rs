@@ -693,6 +693,32 @@ case "$*" in *".settings.json"*)
   echo '{"type":"result","is_error":false,"total_cost_usd":0.001}'
   exit 0;;
 esac
+case "$*" in *"--name leme"*)
+  # A sessão na pasta (`sessions.rs`): anota com que flags subiu e cada mensagem, roda uma
+  # ferramenta e responde de onde está. O custo soma no processo, como no real.
+  echo "$@" >> sessao-args.txt
+  echo '{"type":"system","subtype":"init"}'
+  k=0
+  while read -r line; do
+    k=$((k + 1))
+    case "$line" in *control_request*)
+      echo '{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.'$k'0}'
+      continue;;
+    esac
+    printf '%s\n' "$line" >> sessao-msgs.txt
+    case "$line" in *"vai pausar"*)
+      echo '{"type":"assistant","message":{"id":"r'$k'","model":"claude-opus-5-5","content":[{"type":"text","text":"Resumo: a consulta dos relatórios lentos ficou pronta e validada."}]}}'
+      echo '{"type":"result","is_error":false,"total_cost_usd":0.'$k'0}'
+      continue;;
+    esac
+    echo '{"type":"assistant","message":{"id":"a'$k'","model":"claude-opus-5-5","content":[{"type":"tool_use","name":"Bash","input":{"command":"python3 validar.py"}}]}}'
+    case "$line" in *DEVAGAR*) sleep 30;; esac
+    echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
+    echo '{"type":"assistant","message":{"id":"b'$k'","model":"claude-opus-5-5","content":[{"type":"text","text":"respondi na pasta '"$PWD"'"}]}}'
+    echo '{"type":"result","is_error":false,"total_cost_usd":0.'$k'0}'
+  done
+  exit 0;;
+esac
 echo "$@" > args.txt
 echo '{"type":"system","subtype":"init"}'
 n=0
