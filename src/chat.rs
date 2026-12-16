@@ -510,16 +510,16 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
     Ok(())
 }
 
-/// A cada 5 min, ao lado da conversa: o ingest (a memória acompanha as outras sessões) e o vigia do
-/// gh (os merges e o que mudou nos PRs abertos viram eventos). A primeira passada roda ao abrir; para
-/// quando `quit` liga.
+/// A cada 5 min, ao lado da conversa: o vigia do gh (os merges e o que mudou nos PRs abertos viram
+/// eventos; na abertura do dia, o resumo) e o ingest (a memória acompanha as outras sessões). A
+/// primeira passada roda ao abrir, o vigia antes, para o resumo chegar logo; para quando `quit` liga.
 pub fn watcher(cfg: &Config, quit: &AtomicBool) {
     let mut last: Option<Instant> = None;
     while !quit.load(Ordering::SeqCst) {
         if last.is_none_or(|t| t.elapsed() >= WATCH_EVERY) {
             last = Some(Instant::now());
-            let _ = ingest::ingest(cfg);
             let _ = watch::pass(cfg, |a| check::run("gh", a));
+            let _ = ingest::ingest(cfg);
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -1625,8 +1625,25 @@ pub fn events_after(cfg: &Config, c: &Connection, seen: i64) -> Res<Vec<Out>> {
             ))
         })?
         .collect::<Result<_, _>>()?;
+    // O resumo do dia mostra, numa linha, os eventos da mesma passada que ele cobre.
+    let covered: HashSet<i64> = rows
+        .iter()
+        .filter(|r| r.3 == "resumo")
+        .filter_map(|r| serde_json::from_str::<Value>(&r.5).ok())
+        .flat_map(|p| {
+            p["cobre"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_i64)
+                .collect::<Vec<_>>()
+        })
+        .collect();
     let mut out = Vec::with_capacity(rows.len());
     for (id, at, ws, kind, reference, payload) in rows {
+        if covered.contains(&id) {
+            continue;
+        }
         let when = time::minute(at, tz);
         let when = if at >= today { &when[11..] } else { &when };
         // O evento que traz a própria linha (`linha` no payload) a mostra no lugar do tipo e da
