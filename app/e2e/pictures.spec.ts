@@ -91,6 +91,30 @@ test('duas frentes ao mesmo tempo, e uma mensagem na fila da que está rodando',
   }
 })
 
+// O fio fica na frente: a tabela de outra frente no meio da conversa não a tira de lá. Depois, a
+// conversa troca de frente sem o operador pedir (uma abertura de assunto novo): a linha da rota se
+// destaca e oferece voltar para a frente de onde saiu.
+test('o seguimento fica na frente, e a troca que o operador não pediu, com o voltar', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    const box = page.getByLabel('mensagem')
+    await box.fill('a tabela_pedidos voltou a duplicar linha?')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(1)
+    await box.fill('e a tabela_fretes, também duplica?')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(2)
+    await shot(page, 'rota-fica.png')
+    await box.fill('outro assunto: a cotação da tabela_fretes atrasou')
+    await box.press('Enter')
+    await expect(page.getByTestId('voltar')).toBeVisible()
+    await expect(page.locator('.done')).toHaveCount(3)
+    await shot(page, 'rota-trocou.png')
+  } finally {
+    await close()
+  }
+})
+
 test('o painel das tarefas do leme, com a que precisa de você aberta, no claro e no escuro', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {
