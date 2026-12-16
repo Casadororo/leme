@@ -125,8 +125,8 @@ if [ "$1 $2" = "mcp list" ]; then
 fi
 case "$*" in *--bg*)
   # `claude --bg --name <nome> ... <prompt>`: o trabalho começa e passa a aparecer no `agents`. O
-  # «contar» termina em 3 s; o «conferir» para numa pergunta em 1,5 s. `--bg --resume <conversa>
-  # <resposta>`: a mesma sessão acorda com a resposta, com o mesmo id, e termina em 3 s.
+  # «contar» termina em 3 s; o «conferir» para numa pergunta em 1,5 s. `--bg --name <nome> --resume
+  # <conversa> <resposta>`: a mesma sessão acorda com a resposta, com o mesmo id, e termina em 3 s.
   mkdir -p "$jobs"
   prev=""; resume=""; for a in "$@"; do
     [ "$prev" = "--name" ] && name="$a"; [ "$prev" = "--resume" ] && resume="$a"; prev="$a"

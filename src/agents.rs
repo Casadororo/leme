@@ -824,8 +824,11 @@ fn resume(cfg: &Config, path: &Path, text: &str, answering: bool) -> Res<()> {
     tasks::save(path, &s)?;
     let _ = cli(cfg, &dir).args(["stop", &cli_id]).output();
     settle(cfg, &dir, &cli_id);
+    // O nome de novo: a cópia que o CLI abre (abaixo) ganharia um nome dado por ele, e o trabalho
+    // sairia do «leme · …» na lista do `claude agents` (medido no Claude Code 2.1.350).
+    let name = format!("{PREFIX}{}", s.task.title);
     let out = cli(cfg, &dir)
-        .args(["--bg", "--resume", &conversa, text])
+        .args(["--bg", "--name", &name, "--resume", &conversa, text])
         .output();
     match out {
         Ok(o) if o.status.success() => {
@@ -1420,10 +1423,18 @@ mod tests {
         answer(&cfg, &path, "Não, só as visíveis.").unwrap();
         let s = tasks::load(&path).unwrap();
         assert_eq!((s.task.state.as_str(), s.respostas), ("rodando", 1));
+        // Com o mesmo nome do começo: a cópia que o CLI abre não sai do «leme · …».
         let resumed = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+        assert!(
+            resumed
+                .lines()
+                .next()
+                .unwrap()
+                .starts_with("--bg --name leme · listar ")
+        );
         assert_eq!(
             resumed.lines().last(),
-            Some("--bg --resume s-fim Não, só as visíveis.")
+            Some("--bg --name leme · listar --resume s-fim Não, só as visíveis.")
         );
         let stopped = std::fs::read_to_string(repo.join("args-stop.txt")).unwrap();
         assert_eq!(stopped.trim(), "stop 1a2b3c4d");
@@ -1615,10 +1626,10 @@ mod tests {
         deliver(&cfg);
         deliver(&cfg);
         let bg = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
-        assert_eq!(bg.matches("--bg --resume").count(), 1, "uma vez só: {bg}");
+        assert_eq!(bg.matches("--resume").count(), 1, "uma vez só: {bg}");
         assert!(
             bg.starts_with(
-                "--bg --resume s-z O operador diz, no meio do trabalho: só o backend, a tela fica \
+                "--bg --name leme · settings --resume s-z O operador diz, no meio do trabalho: só o backend, a tela fica \
                  para outro PR"
             ),
             "{bg}"

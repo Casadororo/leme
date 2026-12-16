@@ -3799,7 +3799,10 @@ pub mod tests {
         let back = tasks::load(&path).unwrap();
         assert_eq!((back.task.state.as_str(), back.respostas), ("rodando", 1));
         let resumed = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
-        assert_eq!(resumed.trim(), "--bg --resume s-a Só as visíveis.");
+        assert_eq!(
+            resumed.trim(),
+            "--bg --name leme · listar a raiz --resume s-a Só as visíveis."
+        );
 
         // A resposta dada no próprio bloco da conversa, sem abrir a tarefa: o mesmo caminho.
         let mut again = tasks::load(&path).unwrap();

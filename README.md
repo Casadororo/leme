@@ -572,8 +572,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 ![Depois da resposta: a nota «levei a sua resposta a «conferir a raiz»: ele continua», os dois passos feitos, o que o trabalho entregou no lugar da pergunta e, no painel, a tarefa pronta com o resumo](docs/pergunta-respondida.png)
 
 - Por baixo, a resposta para a vez do trabalho que espera (`claude stop`) e o acorda com ela
-  (`claude --bg --resume <conversa> <resposta>`), na mesma pasta, com o mesmo nome, modelo e
-  esforço.
+  (`claude --bg --name "leme · <nome>" --resume <conversa> <resposta>`), na mesma pasta, com o
+  mesmo nome, modelo e esforço.
 - O tipo da tarefa escolhe o modelo e o esforço, pela medição da fase 4 (`docs/medidas.md`, seção
   6): entender, planejar e revisar no Haiku, implementar (o padrão) no Sonnet, todos com esforço
   alto. «Começa um trabalho no Opus» força outro; o `[tarefas.<tipo>]` do `config.toml` troca o
