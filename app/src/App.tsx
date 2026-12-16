@@ -27,16 +27,22 @@ export default function App() {
   const core = useRef<Core | null>(null)
   const settings = useRef<Settings | null>(null)
   settings.current = chat.settings
+  // Trocas mandadas que o núcleo ainda não devolveu. Ele devolve na ordem; a devolução de uma troca
+  // antiga, chegando depois de a tela já ter feito outra, desfaria a mais nova (e a seguinte partiria
+  // dela): só a devolução da última vale.
+  const unsaved = useRef(0)
   useEffect(() => {
     const ear = listener(() => settings.current)
     const c = connect({
       out: (o) => {
         if (o.t === 'image') return arrived(o.id, o.data)
+        if (o.t === 'settings' && unsaved.current > 0 && --unsaved.current > 0) return
         ear.hear(o)
         dispatch(o)
       },
       link: setLink,
       fresh: () => {
+        unsaved.current = 0
         ear.fresh()
         dispatch({ t: 'fresh' })
       },
@@ -50,6 +56,7 @@ export default function App() {
   // Cada troca vai ao núcleo, que grava e devolve; a tela já mostra a nova.
   const change = useCallback((s: Settings) => {
     dispatch({ t: 'settings', settings: s })
+    unsaved.current++
     core.current?.send({ t: 'settings', settings: s })
   }, [])
   const closed = chat.settings?.panel_closed ?? false
