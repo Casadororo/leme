@@ -1116,7 +1116,7 @@ impl<'a> Chat<'a> {
     /// resultado no L3; o trabalho que parou esperando o operador grava uma vez por pergunta o evento
     /// `pergunta`; o painel recebe só o que mudou, com as terminadas há menos de 24 h, os botões
     /// «abrir» (ou «responder») e «parar», e o andamento da pesquisa.
-    fn tasks(&mut self) -> Res<()> {
+    pub(crate) fn tasks(&mut self) -> Res<()> {
         let (cfg, now) = (self.cfg, time::now_ms());
         let mut shown = Vec::new();
         for mut s in tasks::all(cfg) {

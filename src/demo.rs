@@ -10,10 +10,14 @@
 //! sobe este mesmo `claude` e é liberado pelo portão.
 
 use crate::Res;
+use crate::chat::Out;
 use crate::config::Config;
-use crate::{db, time};
+use crate::{db, tasks, time};
+use serde_json::json;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 
 const CARDS: &[(&str, &str)] = &[
@@ -350,8 +354,9 @@ pub fn setup(dir: &Path) -> Res<()> {
     // Um conector de cards de mentira e um quadro, para o cartão de card.
     std::fs::write(conf.join("cards.toml"), CARDS_TOML)?;
     std::fs::write(conf.join("links.toml"), LINKS)?;
-    // Um repositório de mentira, para o agente subir numa pasta do `repos.toml`.
-    std::fs::create_dir_all(dir.join("loja"))?;
+    // Um repositório de mentira, para o agente subir numa pasta do `repos.toml`: um git de verdade,
+    // numa branch de trabalho, para o painel mostrar o que o trabalho muda e o PR da branch.
+    loja(&dir.join("loja"))?;
     std::fs::write(
         conf.join("repos.toml"),
         format!("\"acme/loja\" = {}\n", toml_str(&dir.join("loja"))),
@@ -381,6 +386,50 @@ pub fn setup(dir: &Path) -> Res<()> {
     Ok(())
 }
 
+/// A loja do demo: três arquivos num commit, na branch `feat/importacao`. Uma vez por pasta.
+fn loja(dir: &Path) -> Res<()> {
+    if dir.join(".git").exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir.join("src"))?;
+    std::fs::create_dir_all(dir.join("docs"))?;
+    std::fs::write(dir.join("README.md"), "# loja\n")?;
+    std::fs::write(
+        dir.join("src/importacao.rs"),
+        "fn importar(lote: &[Pedido]) {\n    for p in lote {\n        gravar(p);\n        conferir(p);\n    }\n}\n",
+    )?;
+    std::fs::write(
+        dir.join("src/webhook.rs"),
+        "fn receber(p: Pedido) {\n    if existe(&p.chave) { return; }\n    gravar(&p);\n}\n",
+    )?;
+    for args in [
+        &["init", "-q", "-b", "feat/importacao"][..],
+        &["add", "."],
+        &["commit", "-qm", "loja"],
+    ] {
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=demo",
+                "-c",
+                "user.email=demo@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()?
+            .status
+            .success();
+        if !ok {
+            return Err(format!("o git da loja do demo falhou em {args:?}").into());
+        }
+    }
+    Ok(())
+}
+
 fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
@@ -388,6 +437,14 @@ fn sh_quote(s: &str) -> String {
 /// Um merge que chega logo depois de abrir, para a linha de evento aparecer; uma vez por pasta, como
 /// um merge de verdade, para o demo reaberto não ver o mesmo merge de novo.
 pub fn events_later(cfg: &Config) {
+    if std::env::var("LEME_DEMO_DIA").as_deref() == Ok("cheio")
+        && let Some(demo) = std::env::var_os("LEME_CLAUDE")
+            .map(std::path::PathBuf::from)
+            .and_then(|c| c.parent().map(Path::to_path_buf))
+        && let Err(e) = full_day(cfg, &demo, true)
+    {
+        eprintln!("leme serve: o dia cheio do demo falhou: {e}");
+    }
     let db = cfg.db_path();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(1500));
@@ -407,4 +464,616 @@ pub fn events_later(cfg: &Config) {
             eprintln!("leme serve: o evento do demo falhou: {e}");
         }
     });
+}
+
+/// Um trabalho do dia cheio: o id no CLI, a frente, o repositório, o título, o que ele faz agora, o
+/// passo do plano em que está, os PRs dele (número, título, estado) e os arquivos que mudou.
+type Job = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    usize,
+    &'static [(&'static str, &'static str, &'static str)],
+    &'static [(&'static str, u32, u32)],
+);
+
+const PLAN: &str = "Plano:\n- Entender o problema\n- Corrigir\n- Testar\n- Abrir o PR";
+
+const RUNNING: &[Job] = &[
+    (
+        "c0ffee01",
+        "fretes",
+        "acme/fretes",
+        "CI vermelho no acme/fretes#212",
+        "Leio o log do teste que falhou.",
+        1,
+        &[(
+            "acme/fretes#212",
+            "Prazo por região no checkout",
+            "CI vermelho",
+        )],
+        &[("spec/prazo_spec.rb", 4, 2)],
+    ),
+    (
+        "c0ffee02",
+        "fretes",
+        "acme/fretes",
+        "CI vermelho no acme/fretes#214",
+        "Corrijo o arredondamento do prazo.",
+        2,
+        &[(
+            "acme/fretes#214",
+            "Arredondar o prazo para dias úteis",
+            "CI vermelho",
+        )],
+        &[("app/prazo.rb", 9, 3)],
+    ),
+    (
+        "c0ffee03",
+        "fretes",
+        "acme/fretes",
+        "CI vermelho no acme/fretes#215",
+        "Rodo o teste de prazo de novo.",
+        1,
+        &[(
+            "acme/fretes#215",
+            "Tabela de CEP de dezembro",
+            "CI vermelho",
+        )],
+        &[],
+    ),
+    (
+        "c0ffee04",
+        "fretes",
+        "acme/fretes",
+        "CI vermelho no acme/fretes#217",
+        "Rodo a suíte inteira.",
+        3,
+        &[("acme/fretes#217", "Frete grátis por região", "CI vermelho")],
+        &[("spec/fixtures/frete.yml", 12, 12)],
+    ),
+    (
+        "c0ffee05",
+        "pedidos",
+        "acme/loja",
+        "Importação em lote sem pedido duplicado",
+        "Escrevo o teste do lote com chave repetida.",
+        2,
+        &[("acme/loja#91", "Importação confere a chave", "aberto")],
+        &[("src/importacao.rs", 18, 6), ("tests/importacao.rs", 42, 0)],
+    ),
+    (
+        "c0ffee06",
+        "pedidos",
+        "acme/loja",
+        "Revisão do acme/loja#88",
+        "Leio o diff: 9 arquivos.",
+        0,
+        &[("acme/loja#88", "Carrinho guarda o CEP", "em revisão")],
+        &[],
+    ),
+    (
+        "c0ffee07",
+        "pedidos",
+        "acme/admin",
+        "Filtro de pedidos por status no admin",
+        "Ajusto a consulta do filtro.",
+        2,
+        &[("acme/admin#35", "Filtro por status", "aberto")],
+        &[("app/filtros.rb", 21, 4), ("app/views/pedidos.erb", 6, 1)],
+    ),
+    (
+        "c0ffee08",
+        "pedidos",
+        "acme/loja",
+        "Cupom com validade no fuso certo",
+        "Rodo os testes do cupom.",
+        3,
+        &[(
+            "acme/loja#89",
+            "Pedido dividido mantém a nota",
+            "em revisão",
+        )],
+        &[("src/cupom.rs", 7, 2)],
+    ),
+    (
+        "c0ffee09",
+        "geral",
+        "acme/loja",
+        "Subir o Ruby para 3.4",
+        "Corrijo 3 avisos de depreciação.",
+        1,
+        &[("acme/loja#92", "Ruby 3.4", "aberto")],
+        &[
+            ("Gemfile.lock", 64, 58),
+            (".ruby-version", 1, 1),
+            ("Gemfile", 2, 2),
+            ("app/busca.rb", 6, 6),
+            ("app/frete.rb", 3, 3),
+            ("config/puma.rb", 2, 1),
+            ("Dockerfile", 1, 1),
+        ],
+    ),
+    (
+        "c0ffee0a",
+        "geral",
+        "acme/admin",
+        "Logs da importação sem dado pessoal",
+        "Procuro onde o log grava o e-mail.",
+        0,
+        &[("acme/admin#34", "Busca por CPF mascarado", "em revisão")],
+        &[],
+    ),
+    (
+        "c0ffee0b",
+        "fretes",
+        "acme/fretes",
+        "Cache da cotação por CEP",
+        "Meço a cotação antes do cache.",
+        2,
+        &[
+            ("acme/fretes#216", "Log da cotação com o CEP", "em revisão"),
+            ("acme/fretes#213", "Timeout da transportadora", "em revisão"),
+        ],
+        &[("app/cotacao.rb", 30, 5)],
+    ),
+    (
+        "c0ffee0c",
+        "geral",
+        "acme/loja",
+        "Revisão do acme/loja#90",
+        "Escrevo a revisão.",
+        3,
+        &[
+            ("acme/loja#90", "Mensagem de erro do cupom", "em revisão"),
+            ("acme/loja#87", "Imagem do produto em WebP", "em revisão"),
+        ],
+        &[],
+    ),
+];
+
+/// O trabalho que para numa pergunta, com as opções.
+const ASKING: (&str, &str) = (
+    "c0ffee03",
+    "O teste de prazo falha porque a tabela de CEP de dezembro mudou. Atualizo a fixture do teste ou corrijo o cálculo do prazo?\n- Atualizar a fixture\n- Corrigir o cálculo",
+);
+
+/// As tarefas que terminaram hoje: o id, o tipo, a frente, o título, o resumo, há quantos minutos e
+/// os PRs mergeados.
+type Ended = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    i64,
+    &'static [&'static str],
+);
+
+const ENDED: &[Ended] = &[
+    (
+        "trabalho:d1",
+        "trabalho",
+        "pedidos",
+        "Paginação da lista de pedidos",
+        "acme/loja#84 mergeado; os testes passaram.",
+        200,
+        &[
+            "acme/loja#60 Paginação da lista de pedidos",
+            "acme/loja#63 Dependências da loja",
+            "acme/loja#66 Teste do checkout estável",
+        ],
+    ),
+    (
+        "trabalho:d2",
+        "trabalho",
+        "fretes",
+        "Reajuste das tabelas de frete de dezembro",
+        "acme/fretes#209 mergeado e no ar desde 14:10.",
+        180,
+        &[
+            "acme/fretes#190 Remover a cotação antiga",
+            "acme/fretes#193 Prazo por região",
+            "acme/fretes#196 Índice da tabela de CEP",
+        ],
+    ),
+    (
+        "trabalho:d3",
+        "trabalho",
+        "geral",
+        "Remover a cotação antiga",
+        "acme/loja#41 mergeado; nada mais chama a rota.",
+        160,
+        &[
+            "acme/admin#22 Exportar pedidos em CSV",
+            "acme/admin#25 Reajuste de dezembro",
+            "acme/admin#28 Texto do e-mail de envio",
+        ],
+    ),
+    (
+        "trabalho:d4",
+        "trabalho",
+        "pedidos",
+        "Exportar pedidos em CSV",
+        "acme/admin#33 mergeado.",
+        140,
+        &[
+            "acme/fretes#199 Rota antiga do relatório",
+            "acme/loja#69 Validade do cupom no admin",
+            "acme/admin#31 Cache do catálogo",
+        ],
+    ),
+    (
+        "trabalho:d5",
+        "trabalho",
+        "geral",
+        "Atualizar as dependências da loja",
+        "acme/loja#86 mergeado; 14 pacotes.",
+        120,
+        &[
+            "acme/fretes#202 Botão de reenviar nota",
+            "acme/loja#72 Ordem dos fretes na tela",
+        ],
+    ),
+    (
+        "trabalho:d6",
+        "trabalho",
+        "fretes",
+        "Prazo de entrega por região",
+        "acme/fretes#205 mergeado.",
+        100,
+        &[
+            "acme/admin#34 Aviso de estoque baixo",
+            "acme/fretes#205 Fuso do relatório diário",
+        ],
+    ),
+    (
+        "pesquisa:q3",
+        "pesquisa",
+        "fretes",
+        "Por que a cotação passa de 3 s?",
+        "A consulta de CEP não usa índice; o cache resolve (trabalho rodando).",
+        90,
+        &[],
+    ),
+    (
+        "pesquisa:q4",
+        "pesquisa",
+        "geral",
+        "A fila de e-mails atrasou hoje?",
+        "Não: o maior atraso foi de 40 s, às 09:12.",
+        80,
+        &[],
+    ),
+    (
+        "pesquisa:q5",
+        "pesquisa",
+        "pedidos",
+        "Quem ainda usa a rota antiga de pedidos?",
+        "Só o relatório semanal; o acme/admin#31 troca.",
+        70,
+        &[],
+    ),
+    (
+        "card:k1",
+        "card",
+        "fretes",
+        "Card: cotação lenta acima de 3 s",
+        "card criado e conferido: Fretes › Backlog",
+        60,
+        &[],
+    ),
+    (
+        "card:k2",
+        "card",
+        "pedidos",
+        "Card: nota fiscal some no pedido dividido",
+        "card criado e conferido: Pedidos › Backlog",
+        50,
+        &[],
+    ),
+    (
+        "mensagem:s1",
+        "mensagem",
+        "pedidos",
+        "Mensagem no #pedidos-ops",
+        "enviado e conferido em #pedidos-ops",
+        40,
+        &[],
+    ),
+];
+
+/// O dia cheio (`LEME_DEMO_DIA=cheio`): 12 trabalhos rodando (um pede você), 2 pesquisas rodando, 12
+/// tarefas terminadas hoje, uma que falhou e uma parada, 30 PRs, e a conversa de antes: 4 fins e o
+/// pedido que subiu 4 trabalhos. Tudo pelos caminhos de verdade: os arquivos das tarefas, o `claude
+/// agents` do demo com os transcripts, os eventos do banco e a `tela.jsonl`. Uma vez por pasta;
+/// `spawn` sobe as duas pesquisas como processos (`leme pesquisa`), que param com o núcleo.
+pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
+    let marker = cfg.data_dir.join("dia-cheio");
+    if marker.exists() {
+        return Ok(());
+    }
+    let (bg, now) = (demo.join("bg"), time::now_ms());
+    std::fs::create_dir_all(&bg)?;
+    std::fs::create_dir_all(tasks::dir(cfg))?;
+    let today = time::day_start(now, cfg.tz_hours);
+    let ago = |mins: i64| (now - mins * 60_000).max(today + 60_000);
+    let c = db::open(&cfg.db_path())?;
+    let pr = |name: &str, title: &str, state: &str| tasks::Pr {
+        name: name.into(),
+        title: title.into(),
+        state: state.into(),
+    };
+
+    for (id, kind, ws, title, summary, mins, prs) in ENDED {
+        let mut s = tasks::Saved::default();
+        let t = &mut s.task;
+        (t.id, t.kind, t.title, t.ws) = (
+            id.to_string(),
+            kind.to_string(),
+            title.to_string(),
+            Some(ws.to_string()),
+        );
+        t.state = "pronto".into();
+        t.place = "acme/loja".into();
+        t.started_at = ago(mins + 12);
+        t.ended_at = Some(ago(*mins));
+        t.summary = Some(summary.to_string());
+        t.text = Some(format!("## Resposta direta\n\n{summary}"));
+        t.cost = Some(0.05);
+        t.prs = prs
+            .iter()
+            .filter_map(|p| p.split_once(' '))
+            .map(|(n, title)| pr(n, title, "mergeado"))
+            .collect();
+        if *kind == "pesquisa" {
+            for (label, kind) in [
+                ("src/cotacao.rb", "arquivo"),
+                ("acme/fretes#209", "pr"),
+                ("histórico", "historico"),
+            ] {
+                t.sources.push(tasks::Source {
+                    label: label.into(),
+                    kind: kind.into(),
+                    note: None,
+                });
+            }
+        }
+        tasks::save(&tasks::path(cfg, id), &s)?;
+        tasks::record_end(cfg, &c, &s)?;
+    }
+    for (id, state, title, summary) in [
+        (
+            "trabalho:f1",
+            "falhou",
+            "Testes de carga do checkout",
+            "O ambiente de carga não respondeu; parou sem mexer em nada.",
+        ),
+        (
+            "trabalho:x1",
+            "parado",
+            "Refatorar a busca",
+            "parou a seu pedido",
+        ),
+    ] {
+        let mut s = tasks::Saved::default();
+        let t = &mut s.task;
+        (t.id, t.kind, t.title, t.state) =
+            (id.into(), "trabalho".into(), title.into(), state.into());
+        (t.ws, t.place) = (Some("geral".into()), "acme/loja".into());
+        (t.started_at, t.ended_at) = (ago(300), Some(ago(290)));
+        t.summary = Some(summary.into());
+        tasks::save(&tasks::path(cfg, id), &s)?;
+        tasks::record_end(cfg, &c, &s)?;
+    }
+
+    for (i, (cli, ws, repo, title, doing, step, prs, files)) in RUNNING.iter().enumerate() {
+        let pasta = demo.join("repos").join(repo).display().to_string();
+        let started = ago(25 + 4 * i as i64);
+        std::fs::write(bg.join(format!("{cli}.nome")), title)?;
+        std::fs::write(bg.join(format!("{cli}.pasta")), &pasta)?;
+        std::fs::write(bg.join(format!("{cli}.inicio")), started.to_string())?;
+        // O que ele disse: o plano e o passo de agora (ou a pergunta), no transcript do CLI.
+        let session = format!("{cli}-0000-4000-8000-000000000000");
+        let slug: String = pasta
+            .chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+            .collect();
+        let folder = demo.join("claude/projects").join(slug);
+        std::fs::create_dir_all(&folder)?;
+        let mut said = vec![format!("{PLAN}\n\n{doing}")];
+        if *step > 0 {
+            said.push(format!("Passo {}: {doing}", step + 1));
+        }
+        if *cli == ASKING.0 {
+            said.push(ASKING.1.into());
+            std::fs::write(bg.join(format!("{cli}.pergunta")), now.to_string())?;
+        }
+        let lines: String = said
+            .iter()
+            .map(|text| {
+                json!({"type": "assistant", "timestamp": "2026-12-16T12:00:00Z", "sessionId": session,
+                    "message": {"content": [{"type": "text", "text": text}]}})
+                .to_string()
+                    + "\n"
+            })
+            .collect();
+        std::fs::write(folder.join(format!("{session}.jsonl")), lines)?;
+        let mut s = tasks::Saved::default();
+        let t = &mut s.task;
+        t.id = format!("trabalho:w{:02}", i + 1);
+        (t.kind, t.title, t.ws) = ("trabalho".into(), title.to_string(), Some(ws.to_string()));
+        (t.state, t.place, t.started_at) = ("rodando".into(), repo.to_string(), started);
+        t.progress = Some(doing.to_string());
+        t.prs = prs.iter().map(|(n, title, st)| pr(n, title, st)).collect();
+        t.files = files
+            .iter()
+            .map(|(f, add, del)| tasks::Changed {
+                file: f.to_string(),
+                add: *add,
+                del: *del,
+            })
+            .collect();
+        (s.cli, s.conversa, s.pasta) = (Some(cli.to_string()), Some(session), Some(pasta));
+        s.repos = vec![repo.to_string()];
+        s.pergunta = Some(title.to_string());
+        tasks::save(&tasks::path(cfg, &s.task.id), &s)?;
+        tasks::record_start(cfg, &c, &s, "comecei")?;
+    }
+
+    // As duas pesquisas rodando: processos de verdade, com o `claude` do demo lendo por minutos.
+    for (ws, title) in [
+        ("geral", "O pico de erro 500 das 11h veio do deploy?"),
+        ("pedidos", "Quantos pedidos ficaram sem nota ontem?"),
+    ] {
+        if spawn {
+            let turn = json!({"ws": ws, "nucleo": std::process::id()});
+            crate::research::start(
+                cfg,
+                &format!("LONGA: {title}"),
+                Some(title),
+                &["acme/loja"],
+                false,
+                &turn,
+            )?;
+        } else {
+            let mut s = tasks::Saved::default();
+            let t = &mut s.task;
+            t.id = tasks::new_id("pesquisa", now + i64::from(ws == "geral"));
+            (t.kind, t.title, t.ws) = ("pesquisa".into(), title.into(), Some(ws.into()));
+            (t.state, t.place, t.started_at) = ("rodando".into(), "acme/loja".into(), now);
+            tasks::save(&tasks::path(cfg, &s.task.id), &s)?;
+        }
+    }
+
+    // A conversa de antes: 4 fins, o pedido que subiu 4 trabalhos e os começos deles, como a tela os
+    // gravou.
+    let events = crate::chat::events_after(cfg, &c, 0)?;
+    let event = |reference: &str| {
+        events
+            .iter()
+            .find(|o| matches!(o, Out::Event { reference: r, .. } if r == reference))
+            .cloned()
+    };
+    let mut screen: Vec<Out> = ["trabalho:d1", "trabalho:d3", "pesquisa:q4", "trabalho:d5"]
+        .iter()
+        .filter_map(|r| event(r))
+        .collect();
+    screen.push(Out::Mine {
+        text: "corrige o CI vermelho dos PRs de frete abertos hoje".into(),
+    });
+    screen.push(Out::Route {
+        ws: "fretes".into(),
+        why: "pelo CI".into(),
+        line: "→ fretes · pelo CI".into(),
+    });
+    let tools: Vec<String> = [
+        "acme/fretes#212",
+        "acme/fretes#214",
+        "acme/fretes#215",
+        "acme/fretes#217",
+    ]
+    .iter()
+    .map(|p| format!("conferiu {p}"))
+    .chain(std::iter::repeat_n("subiu um trabalho".to_string(), 4))
+    .collect();
+    screen.push(Out::Done {
+        ws: "fretes".into(),
+        tools,
+        line: "conferiu 4 PRs · subiu 4 trabalhos · 2,1 s · US$ 0,031".into(),
+        work: "conferiu 4 PRs · subiu 4 trabalhos".into(),
+        secs: 2.1,
+        cost: 0.031,
+        deep: vec![],
+        interrupted: false,
+        contaminated: false,
+        error: None,
+    });
+    screen.push(Out::Text {
+        ws: "fretes".into(),
+        text: "Subi 4 trabalhos, um por PR com CI vermelho. Daqui eu só aviso o que terminar ou precisar de você; o resto fica no painel.".into(),
+    });
+    screen.extend((1..=4).filter_map(|i| event(&format!("trabalho:w{i:02}"))));
+    let lines: String = screen
+        .iter()
+        .map(|o| serde_json::to_string(o).map(|l| l + "\n"))
+        .collect::<Result<_, _>>()?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(cfg.data_dir.join(crate::chat::SCREEN))?;
+    f.write_all(lines.as_bytes())?;
+    std::fs::write(marker, "")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::Chat;
+    use crate::fronts::tests::config;
+
+    /// O dia cheio chega ao painel como o uso de verdade o deixaria: 14 rodando, 12 prontas, uma que
+    /// falhou e uma parada, 30 PRs; e a conversa de antes volta da `tela.jsonl`. Montar de novo não
+    /// repete nada.
+    #[test]
+    fn the_full_day_reaches_the_panel_and_the_conversation() {
+        let cfg = config("dia-cheio");
+        cfg.ensure_data_dir().unwrap();
+        let demo = cfg.data_dir.join("demo");
+        full_day(&cfg, &demo, false).unwrap();
+        full_day(&cfg, &demo, false).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.tasks().unwrap();
+        let shown: Vec<tasks::Task> = rx
+            .try_iter()
+            .filter_map(|o| match o {
+                Out::Task { task } => Some(task),
+                _ => None,
+            })
+            .collect();
+        let count = |state: &str| shown.iter().filter(|t| t.state == state).count();
+        assert_eq!(
+            (
+                count("rodando"),
+                count("pronto"),
+                count("falhou"),
+                count("parado")
+            ),
+            (14, 12, 1, 1)
+        );
+        assert_eq!(shown.iter().map(|t| t.prs.len()).sum::<usize>(), 30);
+        let red = shown
+            .iter()
+            .flat_map(|t| &t.prs)
+            .filter(|p| p.state == "CI vermelho")
+            .count();
+        assert_eq!(red, 4);
+        let screen = crate::chat::saved(&cfg.data_dir.join(crate::chat::SCREEN), 50);
+        let kinds: Vec<&str> = screen
+            .iter()
+            .map(|o| match o {
+                Out::Event { kind, .. } => kind.as_str(),
+                Out::Mine { .. } => "mine",
+                Out::Route { .. } => "route",
+                Out::Done { .. } => "done",
+                Out::Text { .. } => "text",
+                _ => "outro",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "tarefa", "tarefa", "tarefa", "tarefa", "mine", "route", "done", "text",
+                "trabalho", "trabalho", "trabalho", "trabalho"
+            ]
+        );
+        // Os trabalhos dizem o que fazem pelo `claude agents`, com o transcript de cada um.
+        let asking = std::fs::read_to_string(demo.join("bg/c0ffee03.pergunta")).unwrap();
+        assert!(asking.parse::<i64>().is_ok());
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
 }

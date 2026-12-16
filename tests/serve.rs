@@ -126,7 +126,10 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
     assert_eq!(done["contaminated"], true, "leu o Slack");
     let card = turn.last().unwrap();
     // O destino pelo nome do canal e pelo começo do fio; os ids só no detalhe.
-    assert_eq!(card["to"], "#loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»");
+    assert_eq!(
+        card["to"],
+        "#loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»"
+    );
     assert_eq!(card["detail"], "canal C0LOJA42 · fio 1765800000.000100");
     assert_eq!(card["needs_enter"], true);
     let id = card["id"].as_i64().unwrap();
