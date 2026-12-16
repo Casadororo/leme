@@ -80,4 +80,8 @@ options: Array<string>,
 /**
  * Quanto custou, em dólares, quando se sabe.
  */
-cost: number | null, };
+cost: number | null, 
+/**
+ * A ordem agendada que achou esta novidade (`agenda.rs`): o app a notifica como a agenda.
+ */
+agenda?: string | null, };

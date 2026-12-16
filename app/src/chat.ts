@@ -5,6 +5,7 @@ import type { Opened } from './protocol/Opened'
 import type { Linked } from './protocol/Linked'
 import type { Out } from './protocol/Out'
 import type { Queued } from './protocol/Queued'
+import type { Scheduled } from './protocol/Scheduled'
 import type { Settings } from './protocol/Settings'
 import type { Task } from './protocol/Task'
 
@@ -54,9 +55,11 @@ export type Chat = {
   queue: Queued[]
   /** As configurações do app, como o núcleo as guardou; antes da primeira, nenhuma. */
   settings: Settings | null
+  /** As ordens agendadas e os lembretes ativos, a próxima primeiro. */
+  agenda: Scheduled[]
 }
 
-export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {}, queue: [], settings: null }
+export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {}, queue: [], settings: null, agenda: [] }
 
 /** O registro sem a frente. */
 function without<T>(r: Record<string, T>, ws: string): Record<string, T> {
@@ -101,6 +104,8 @@ export function step(c: Chat, o: Action): Chat {
       return { ...empty, settings: c.settings }
     case 'settings':
       return { ...c, settings: o.settings }
+    case 'agenda':
+      return { ...c, agenda: o.items }
     case 'steps':
       // Uma ferramenta: o texto que estava sendo escrito era narração e sai da tela; ela fica nos passos.
       return { ...c, partial: without(c.partial, o.ws), live: { ...c.live, [o.ws]: { line: o.line, tools: o.tools, since: c.live[o.ws]?.since ?? Date.now() } } }
@@ -173,7 +178,9 @@ export function layout(items: Item[]): Row[] {
     else if (e.kind === 'resumo') rows.push({ k: 'day', e })
     else {
       const k = START.includes(e.kind) && e.task ? 'start' : 'events'
-      if (last?.k === k) last.es.push(e)
+      // O lembrete fica numa linha só dele, nunca no meio dos avisos seguidos.
+      const alone = (x: Event) => x.kind === 'lembrete'
+      if (last?.k === k && !alone(e) && !last.es.some(alone)) last.es.push(e)
       else rows.push({ k, es: [e] })
     }
   }

@@ -2,7 +2,7 @@
 //! (somente leitura), o leitor do Slack e o pedido de envio, que vira proposta e nunca envia.
 
 use crate::config::Config;
-use crate::{Res, actions, agents, cards, db, merge, recall, research, slack, tasks};
+use crate::{Res, actions, agenda, agents, cards, db, merge, recall, research, slack, tasks};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::time::{Duration, Instant};
@@ -101,6 +101,40 @@ pub(crate) fn tools(cfg: &Config) -> Value {
                 "web": {"type": "boolean", "default": false, "description": "true só quando a pergunta pede a web (documentação pública, versão, notícia)"}},
                 "required": ["pergunta"]},
             "annotations": {"readOnlyHint": true, "openWorldHint": true},
+        },
+        {
+            "name": "agendar",
+            "description": "Agenda uma ordem do operador, guardada nesta frente: um lembrete (na hora, uma linha na conversa com o som de «precisa de você») ou uma pesquisa que se repete ou roda numa hora (a mesma do aprofundar, só de leitura, com teto de custo): sem novidade ela fica quieta, e com novidade vira uma tarefa pronta no painel. A ordem salva não aprova nada: na hora ela só lê ou lembra, e o que sair para outras pessoas continua pedindo o Enter. Só quando o operador pediu: passe em ordem as palavras dele neste turno, literais. Converta o que ele disse para os campos: «às 17:30» é hora 17:30; «amanhã às 9h», data e hora; «toda segunda às 9h», dias [seg] e hora 09:00; «de 15 em 15 minutos», cada_min 15 (começa agora); «até o fim do deploy» ou «me chama quando subir», ate_achar true; «hoje», ate 23:59. Na resposta, diga numa frase o que ficou agendado e quando, sem o id.",
+            "inputSchema": {"type": "object", "properties": {
+                "tipo": {"type": "string", "enum": ["lembrete", "pesquisa"]},
+                "nome": {"type": "string", "description": "nome curto, como o painel mostra e o operador chama («deploy de hoje», «PRs parados»)"},
+                "texto": {"type": "string", "description": "o lembrete, ou o que a pesquisa confere e o que conta como novidade, com o contexto que a memória e a conversa trouxeram: a pesquisa não tem memória"},
+                "hora": {"type": "string", "description": "HH:MM no fuso do operador"},
+                "data": {"type": "string", "description": "AAAA-MM-DD, quando não é hoje"},
+                "dias": {"type": "array", "items": {"type": "string", "enum": ["dom", "seg", "ter", "qua", "qui", "sex", "sab", "todos"]}, "description": "os dias da semana em que se repete, à hora"},
+                "cada_min": {"type": "integer", "minimum": agenda::MIN_EVERY, "description": "o intervalo em minutos; sem «até», acaba no fim do dia"},
+                "ate": {"type": "string", "description": "HH:MM ou AAAA-MM-DD HH:MM: acaba sozinha nessa hora"},
+                "ate_achar": {"type": "boolean", "description": "acaba sozinha na primeira novidade"},
+                "repos": {"type": "array", "items": repos, "description": "os repositórios que a pesquisa lê; vazio, todos"},
+                "web": {"type": "boolean", "default": false, "description": "true só quando a pesquisa precisa da web (a versão numa página pública)"},
+                "ordem": {"type": "string", "description": "as palavras do operador, literais, que pediram a ordem neste turno"}},
+                "required": ["tipo", "nome", "texto", "ordem"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
+        },
+        {
+            "name": "agenda",
+            "description": "As ordens agendadas e os lembretes ativos, com quando rodam, a última vez e o id de cada um. Só leitura. Use para «o que está agendado?» e para achar o id antes de cancelar; não diga o id ao operador.",
+            "inputSchema": {"type": "object", "properties": {}},
+            "annotations": ro,
+        },
+        {
+            "name": "cancelar_agendada",
+            "description": "Cancela uma ordem agendada ou um lembrete. Só quando o operador mandou cancelar neste turno, com as palavras dele literais em ordem. Ache o id com agenda.",
+            "inputSchema": {"type": "object", "properties": {
+                "id": {"type": "string", "description": "o id, como a agenda o mostra"},
+                "ordem": {"type": "string", "description": "as palavras do operador, literais, que mandaram cancelar"}},
+                "required": ["id", "ordem"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
         },
         {
             "name": "tarefa",
@@ -312,6 +346,46 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                  Enter. Não diga que o card foi criado: diga que está esperando a decisão."
             ));
         }
+        "agendar" => {
+            // A ordem é do operador: só com as palavras dele neste turno. Agendar não sai para outras
+            // pessoas nem muda nada fora do leme (na hora, só lê ou lembra), então é direto.
+            let t = actions::require_turn(cfg)?;
+            if !actions::asked(
+                t["pedido"].as_str().unwrap_or_default(),
+                args["ordem"].as_str().unwrap_or_default(),
+            ) {
+                return Err(
+                    "agendar é do operador: passe em ordem as palavras dele, literais, que pediram \
+                     a ordem neste turno; sem elas, nada se agenda."
+                        .into(),
+                );
+            }
+            let now = crate::time::now_ms();
+            let ws = t["ws"].as_str().filter(|w| !w.is_empty()).map(String::from);
+            let o = agenda::create(cfg, args, ws, now)?;
+            return Ok(format!(
+                "Agendado: {} «{}», {}. Aparece no painel; diga numa frase o que ficou agendado e \
+                 quando, sem o id.",
+                o.kind,
+                o.title,
+                agenda::when(&o, now, cfg.tz_hours)
+            ));
+        }
+        "agenda" => return Ok(agenda::lines(cfg, crate::time::now_ms()).join("\n")),
+        "cancelar_agendada" => {
+            let t = actions::require_turn(cfg)?;
+            if !actions::asked(
+                t["pedido"].as_str().unwrap_or_default(),
+                args["ordem"].as_str().unwrap_or_default(),
+            ) {
+                return Err(
+                    "cancelar é do operador: passe em ordem as palavras dele, literais, que \
+                     mandaram cancelar; sem elas, nada se cancela."
+                        .into(),
+                );
+            }
+            return agenda::cancel(cfg, args["id"].as_str().ok_or("falta id")?);
+        }
         "parar_tarefa" => {
             // Parar é do operador: só com a ordem dele neste turno, nunca ideia do leme.
             let t = actions::require_turn(cfg)?;
@@ -503,6 +577,9 @@ mod tests {
                 "comecar_trabalho",
                 "parar_tarefa",
                 "aprofundar",
+                "agendar",
+                "agenda",
+                "cancelar_agendada",
                 "tarefa",
                 "pensar_fundo"
             ]
