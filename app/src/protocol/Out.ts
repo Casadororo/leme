@@ -50,7 +50,7 @@ task: string | null,
 /**
  * O que o «ver» abre, uma linha por item (os PRs que mudaram); vazio, não há «ver».
  */
-detail: Array<string>, } | { "t": "queue", items: Array<Queued>, } | { "t": "note", level: Level, text: string, } | { "t": "front", ws: string, 
+detail: Array<string>, } | { "t": "remembered", ws: string, id: number, text: string, } | { "t": "queue", items: Array<Queued>, } | { "t": "note", level: Level, text: string, } | { "t": "front", ws: string, 
 /**
  * As frentes ligadas a ela no `links.toml`, para os chips.
  */

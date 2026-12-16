@@ -176,11 +176,14 @@ fn run(args: &[String]) -> Res<()> {
         }
         "recall" => {
             let c = db::open_ro(&cfg.db_path())?;
-            let hits = recall::recall(&c, &cfg, &o.words.join(" "), o.n, rank, o.check)?;
+            let text = o.words.join(" ");
+            let hits = recall::recall(&c, &cfg, &text, o.n, rank, o.check)?;
             if o.json {
                 println!("{}", recall::hits_json(&cfg, &hits));
             } else {
-                print!("{}", recall::hits_text(&cfg, &hits));
+                // O que o operador mandou guardar vem antes, como no `recall` do cérebro.
+                let kept = recall::kept_text(&cfg, &recall::kept(&c, &text, 3)?);
+                print!("{kept}{}", recall::hits_text(&cfg, &hits));
             }
         }
         "entity" => {

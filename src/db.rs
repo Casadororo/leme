@@ -460,6 +460,10 @@ pub fn rebuild(db_path: &Path, log_dir: &Path, x: &Extractor) -> Res<(usize, usi
             Some("fact") => {
                 if let Some((f, ents)) = Fact::from_log(&v) {
                     facts += usize::from(insert_fact(&tx, &f, &ents, x)?);
+                    // A frente do fato que o operador mandou guardar (`guardar_na_memoria`).
+                    if let Some(ws) = v["ws"].as_str() {
+                        tx.execute("UPDATE fact SET ws = ?2 WHERE id = ?1", params![f.id, ws])?;
+                    }
                 }
             }
             Some("event") => {
