@@ -29,7 +29,12 @@ trabalho, revisa e faz o merge dos PRs, corta a release e instala. O trabalho em
 2. **A sessão:** `claude --bg --name "leme: <assunto>" "Leia o briefing em <caminho> e faça o que ele
    pede…"`, aberta de uma pasta confiável e com caminhos absolutos. Nunca com uma flag que desliga
    as permissões.
-3. **Dois filhos nos mesmos arquivos:** um espera o outro, ou o briefing diz o que cada um toca.
+3. **Um pedido com várias partes independentes vira vários filhos em paralelo,** um por parte, e não
+   um filho com todas. Dividir pelo que cada parte entrega (o menu, as configurações, as imagens),
+   não por camada. O medo de conflito num arquivo central (`app/src/App.tsx`) não junta as partes:
+   cada briefing diz o que o filho toca e com quem ele combina, e quem entra depois traz a `main`
+   com merge.
+4. **Dois filhos nos mesmos arquivos:** um espera o outro, ou o briefing diz o que cada um toca.
 
 ## Acompanhar
 
