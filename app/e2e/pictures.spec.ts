@@ -389,7 +389,7 @@ test('o dia cheio', async () => {
 })
 
 test('as configurações, uma seção por print', async () => {
-  const { page, close } = await launch({ scale: 2 })
+  const { page, close } = await launch({ scale: 2, env: { XDG_SESSION_TYPE: 'x11' } })
   try {
     const box = page.getByLabel('mensagem')
     await box.fill('a tabela_pedidos voltou a duplicar linha?')
@@ -402,6 +402,7 @@ test('as configurações, uma seção por print', async () => {
       ['Conversa', 'configuracoes-conversa.png'],
       ['Editor', 'configuracoes-editor.png'],
       ['Sons', 'configuracoes-sons.png'],
+      ['Atalho', 'configuracoes-atalho.png'],
       ['Sobre', 'configuracoes-sobre.png'],
     ]) {
       await dialog.getByRole('navigation').getByRole('button', { name, exact: true }).click()
@@ -409,6 +410,20 @@ test('as configurações, uma seção por print', async () => {
       if (name === 'Editor') await expect(dialog.locator('.langs li.warn')).toHaveCount(0, { timeout: 30_000 })
       await shot(page, file)
     }
+  } finally {
+    await close()
+  }
+})
+
+// No Wayland, o leme não ouve o teclado: a configuração diz como ligar a tecla pelo sistema.
+test('o atalho no Wayland', async () => {
+  const { page, close } = await launch({ scale: 2, env: { XDG_SESSION_TYPE: 'wayland' } })
+  try {
+    await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Configurações' })
+    await dialog.getByRole('navigation').getByRole('button', { name: 'Atalho', exact: true }).click()
+    await expect(dialog.getByTestId('atalho-como')).toBeVisible()
+    await shot(page, 'configuracoes-atalho-wayland.png')
   } finally {
     await close()
   }
