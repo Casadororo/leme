@@ -150,7 +150,8 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   com custo, tempo e o cache do começo do turno. Do 3º turno de um cérebro em diante, um começo que
   escreve mais de 4 mil tokens acende «cache quebrou».
 - Comandos: `/frente [nome]`, `/mover <frente>`, `/fundo <pergunta>`, `/tarefas [id]`,
-  `/abrir <id>`, `/parar [id]`, `/por-que`, `/custo`, `/hoje`, `/clear`, `/sair`.
+  `/abrir <id>`, `/parar [id]`, `/agenda`, `/cancelar <id>`, `/por-que`, `/custo`, `/hoje`, `/clear`,
+  `/sair`.
 - **A resposta aparece palavra por palavra** enquanto o cérebro escreve (a primeira chega em ~1 s,
   `docs/medidas.md`), no lugar da linha dos passos, e o texto inteiro a substitui. No app, o texto
   aparece num ritmo de leitura (~65 letras por segundo, mais rápido quando fica para trás, nunca mais
@@ -252,7 +253,7 @@ leme serve --demo /tmp/leme-demo        # o mesmo, com dados e um claude sintét
   para o stderr. Cada mensagem é um JSON com o tipo em `t`: a tela manda `line` (uma linha, como na
   TUI), `decide` (aprovar, recusar ou editar um cartão pelo id) e `stop`; o núcleo manda a rota, os
   passos do turno, o texto, o fim do turno com tempo e custo, o cartão, a decisão, os eventos, as
-  notas e as tarefas do painel (`task`, nova ou mudada, e `taskgone`). Os tipos saem do Rust para
+  notas, as tarefas do painel (`task`, nova ou mudada, e `taskgone`) e as ordens agendadas (`agenda`). Os tipos saem do Rust para
   `app/src/protocol/` no `cargo test`.
 - **Sem porta e sem token.** Só o processo que subiu o núcleo tem os tubos dele: nenhum outro
   processo da máquina, de nenhum usuário, e nenhuma página aberta no navegador conversa com ele nem
@@ -352,7 +353,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ### Configurações, sons, leitura, o atalho e o painel recolhido
 
-![A tela de configurações sobre o app, na seção Sons: à esquerda, as seções Aparência, Conversa, Editor, Sons, Atalho e Sobre; à direita, uma linha por configuração, com o nome em negrito, a frase que explica e o controle no fim: o volume e, para «A resposta terminou», «Uma tarefa terminou» e «Precisa de você», o botão de ouvir, a lista com o som e a chave de ligar](docs/configuracoes-sons.png)
+![A tela de configurações sobre o app, na seção Sons: à esquerda, as seções Aparência, Conversa, Editor, Sons, Agenda, Atalho e Sobre; à direita, uma linha por configuração, com o nome em negrito, a frase que explica e o controle no fim: o volume e, para «A resposta terminou», «Uma tarefa terminou» e «Precisa de você», o botão de ouvir, a lista com o som e a chave de ligar](docs/configuracoes-sons.png)
 
 - **Configurações** pela engrenagem do topo ou Ctrl+, (Esc fecha), no desenho do Obsidian: as
   seções à esquerda e uma linha por configuração. Só aparece o que existe:
@@ -363,13 +364,15 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
     Google e o guarda no perfil do app; sem rede, a linha do idioma diz que o dicionário não baixou;
   - **Sons:** o volume e, para cada acontecimento, ligar ou desligar, escolher entre quatro sons
     (gota, sino, bolha, acorde) e ouvir;
+  - **Agenda:** os tetos de custo das ordens agendadas, por vez e por dia (a agenda, abaixo);
   - **Atalho:** a tecla do sistema que abre o leme (abaixo) e, quando o leme não a ouve, como ligá-la
     pelo sistema;
   - **Sobre:** a versão e como está a atualização.
 - Quem guarda é o núcleo, em `~/.config/leme/app.toml` (0600): o app pede cada troca pelo protocolo
   e mostra o que o núcleo devolve. O arquivo se edita à mão, e um campo que falta vale o padrão.
 - **Sons**, gerados na hora pelo Web Audio, sem arquivo de som, curtos e baixos: quando uma resposta
-  termina e quando algo precisa de você (a pergunta de um trabalho, o cartão que espera o Enter),
+  termina e quando algo precisa de você (a pergunta de um trabalho, o cartão que espera o Enter, a
+  hora de um lembrete),
   ligados de começo; e quando uma tarefa termina, desligado de começo. Acontecimentos juntos tocam um
   som só, o que mais pede você. Nunca toca pela conversa que volta ao abrir, ao recarregar ou quando
   o núcleo sobe de novo.
@@ -556,6 +559,38 @@ npm --prefix app run dev:window             # a janela de verdade, só quando vo
 - Em desenvolvimento, o núcleo vem de `target/debug/leme`: um `cargo build` novo o reinicia, e a
   interface recebe a conversa do núcleo novo; o Vite troca a interface na hora.
 - Com o `npm run dev` no ar, o MCP `leme-app` do `.mcp.json` enxerga a janela pela 9222.
+
+### A agenda: ordens que se repetem e lembretes (fase 5)
+
+![O app com quatro ordens dadas na conversa: «me lembra de conferir a versão no ar daqui a uma hora», «de 15 em 15 minutos, confere a versão no ar e me chama quando subir», «toda segunda às 9h, os meus PRs abertos há mais de 3 dias» e «a cada 30 min, confere se o acme/loja#91 foi mergeado e me chama», cada uma com a resposta curta do leme («Agendei: …») e a linha «agendou 1 ordem»; no fim, a linha «a ordem «merge do #91» achou novidade» com «abrir». À direita, a tarefa «merge do #91» pronta, com o resumo, e embaixo a seção «Agendado 3»: «deploy de hoje», a cada 15 min até achar ou 23:59, com a próxima vez e a última, sem novidade; o lembrete «conferir a versão no ar», hoje daqui a uma hora; e «PRs parados», toda segunda às 09:00, próxima seg 21/12; cada uma com «cancelar»](docs/agenda.png)
+
+- **Uma ordem dada na conversa** («durante o deploy de hoje, de 15 em 15 minutos, confere a versão no
+  ar e me chama quando subir»; «toda segunda às 9h, os meus PRs abertos há mais de 3 dias») fica
+  guardada e roda a pesquisa (o trabalhador só de leitura do aprofundar) na hora marcada ou a cada
+  intervalo. Sem novidade, fica quieta: nada na conversa nem nas tarefas, só «sem novidade» na linha
+  dela. Achou, vira uma tarefa pronta no painel, com a linha «a ordem «…» achou novidade» na conversa.
+- **A ordem guardada nunca aprova nada:** ela só lê. O que sai para outras pessoas continua pedindo o
+  Enter (ou o nome digitado) num turno seu. Por isso uma ordem roda a pesquisa, e nunca um trabalho
+  num repositório: achou algo para corrigir, você pede o trabalho a partir da tarefa.
+- **Lembrete**, no mesmo agendador: «me lembra de conferir a versão no ar às 17:30». Na hora, uma linha
+  âmbar na conversa («lembrete: conferir a versão no ar») e o som de «precisa de você».
+- **Ver e cancelar:** «o que está agendado?» e «cancela a do deploy» na conversa; no painel, a seção
+  «Agendado», embaixo das tarefas, com quando roda, a próxima vez, a última e «cancelar». Na TUI,
+  `/agenda` e `/cancelar <id>`.
+- **Acaba sozinha:** «até achar», «até as 18:00», «hoje». Uma ordem de intervalo sem fim dito acaba no
+  fim do dia. O intervalo mínimo é de 5 min, e cabem 20 ordens ativas. Três vezes seguidas sem
+  conclusão (o teto, a pesquisa que não concluiu, um erro), ela para e diz isso numa linha.
+- **Com o leme fechado, nada roda.** Ao abrir, uma linha só, logo abaixo da abertura, diz o que passou
+  («com o leme fechado: o lembrete «revisar o PR do frete» era hoje às 19:25»), e cada ordem segue da
+  próxima vez, sem rodar as que perdeu.
+- **Teto de custo** por vez (US$ 0,30) e por dia (US$ 3,00, todas as ordens somadas), em Configurações
+  › Agenda. A pesquisa de uma vez para no teto dela; no teto do dia, nenhuma roda até amanhã, e o
+  leme avisa uma vez.
+- Roda uma de cada vez, e com o app e a TUI abertos juntos, só um dos núcleos roda cada vez.
+
+![A conversa ao abrir: logo abaixo da linha de abertura, em laranja, «com o leme fechado: o lembrete «revisar o PR do frete» era hoje às 19:25»; depois, a ordem de toda segunda, a pergunta «o que está agendado?» e a resposta «Tem 1 ordem agendada: estão no painel, embaixo, com a próxima vez de cada uma»; no fim, a linha âmbar com o relógio «19:35 · lembrete: conferir a versão no ar». À direita, «Agendado 1» com «PRs parados»](docs/agenda-conversa.png)
+
+![A seção Agenda das configurações: «Teto por vez», US$ 0,30, e «Teto por dia», US$ 3,00, cada um com a frase que explica](docs/configuracoes-agenda.png)
 
 ### Instalar e atualizar
 
