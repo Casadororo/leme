@@ -127,6 +127,8 @@ export function step(c: Chat, o: Action): Chat {
       return add({ k: 'mine', text: o.text, images: o.images ?? [] })
     case 'image':
       return c // a imagem vai direto às miniaturas (`pictures.tsx`), não à conversa
+    case 'memory':
+      return c // a lista da tela de memória fica com ela (`MemoryView.tsx`), fora da conversa
     case 'route':
       return { ...add({ k: 'route', ws: o.ws, why: o.why, line: o.line }, o.ws), turnWs: o.ws }
     case 'text':
