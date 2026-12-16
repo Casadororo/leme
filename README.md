@@ -27,6 +27,10 @@ leme eval                  # recall@5 nas suas perguntas (abaixo)
   última rodada de uma sessão só entra quando ela fica 30 min parada.
 - Tudo vai para `~/.local/share/leme/` (0700): o log `log/AAAA-MM.jsonl` é a verdade, e o banco
   `leme.db` se refaz a partir dele com `leme rebuild`.
+- **O que você manda guardar** na conversa («guarda isso», «lembra que…», «anota que…») vira um fato
+  com a origem «operador», a frente e a fonte (o arquivo que o leme leu, ou a sua mensagem), e o
+  `recall` o traz antes das rodadas, em qualquer frente. Só com as suas palavras no turno: ideia do
+  leme e texto de terceiros nunca gravam sozinhos.
 - `recall` busca em texto livre (BM25 que esfria com o tempo, `docs/desenho.md`); `entity` busca por
   chave exata, sem recência, e casa pelo final (`pr:12`, `arquivo:pedido.rb`). Os dois conferem as
   PRs, os commits e os arquivos citados com `gh` e `git` (`--sem-conferir` desliga) e aceitam `--json`
@@ -170,8 +174,19 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   30 min, o BM25 dos cartões, «geral»), e a rota aparece numa linha antes da resposta.
 - Cada frente tem o seu `claude -p` quente, com as flags de `docs/desenho.md` e a persona de
   [`diretrizes/persona.md`](diretrizes/persona.md), no máximo 5 ao mesmo tempo. Ele consulta a
-  memória e lê (Read, Grep, Glob) as pastas do `repos.toml` e a do próprio leme, com os arquivos de
-  segredo negados; não escreve nem roda nada. Parado há 55 min, o cérebro morre, e a frente volta pelo `--resume` da mesma sessão.
+  memória e lê (Read, Grep, Glob) as pastas do `repos.toml`, a do próprio leme e as pastas de
+  Configurações › Leitura, com os arquivos de segredo negados em todas; não escreve nem roda nada.
+  Parado há 55 min, o cérebro morre, e a frente volta pelo `--resume` da mesma sessão.
+- **As regras do repositório vão junto.** Quando a mensagem ou a frente cita um repositório do
+  `repos.toml`, a mensagem leva o `CLAUDE.md`, o `CLAUDE.local.md` e a lista de `.claude/rules/` dele,
+  como o Claude Code faria aberto naquela pasta, e o índice das pastas extras; cada arquivo vai uma
+  vez por cérebro, e de novo só quando muda. Antes de escrever um SQL, um comando ou um formato sobre
+  um termo seu, o leme procura a fonte (a memória, as regras, as pastas) e diz qual usou; sem fonte,
+  diz que não conhece o processo, em vez de inventar.
+- **Guardar na memória:** «guarda na memória o essencial» depois de ler um arquivo grava o fato, e a
+  conversa mostra «guardei na memória: …» depois da resposta.
+
+  ![A conversa com o pedido de ler as regras da loja e guardar o essencial: a resposta curta, o pensamento com «guardou 1 fato» e, embaixo, a linha «guardei na memória: A consulta de pedidos da loja lê a tabela_pedidos sem UNION e sem HAVING, com um nome de aba por consulta.»](docs/memoria-guardada.png)
 - A primeira mensagem de um cérebro leva o L1: a linha de índice das frentes, o cartão e os últimos 6
   turnos da frente. Toda mensagem leva no fim o L3: a hora, os eventos desde o último turno, o que
   mudou nos PRs abertos desde a mensagem anterior da frente e até 3 fatos das entidades citadas, com
@@ -386,12 +401,18 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ### Configurações, sons, notificações, leitura, o atalho e o painel recolhido
 
-![A tela de configurações sobre o app, na seção Sons: à esquerda, as seções Aparência, Conversa, Editor, Sons, Notificações, Agenda, Atalho e Sobre; à direita, uma linha por configuração, com o nome em negrito, a frase que explica e o controle no fim: o volume e, para «A resposta terminou», «Uma tarefa terminou» e «Precisa de você», o botão de ouvir, a lista com o som e a chave de ligar](docs/configuracoes-sons.png)
+![A tela de configurações sobre o app, na seção Sons: à esquerda, as seções Aparência, Conversa, Leitura, Editor, Sons, Notificações, Agenda, Atalho e Sobre; à direita, uma linha por configuração, com o nome em negrito, a frase que explica e o controle no fim: o volume e, para «A resposta terminou», «Uma tarefa terminou» e «Precisa de você», o botão de ouvir, a lista com o som e a chave de ligar](docs/configuracoes-sons.png)
 
 - **Configurações** pela engrenagem do topo ou Ctrl+, (Esc fecha), no desenho do Obsidian: as
   seções à esquerda e uma linha por configuração. Só aparece o que existe:
   - **Aparência:** o tema, claro, escuro ou o do sistema;
   - **Conversa:** o modo de leitura (abaixo);
+  - **Leitura:** as pastas que o leme lê além das dos repositórios, uma ficha por pasta, e o campo
+    que acrescenta outra (`~/notas`). O índice de cada uma vai com a conversa, e o leme procura nelas
+    antes de dizer que não sabe; os arquivos de segredo continuam negados, e a sua pasta pessoal
+    inteira não entra;
+
+    ![A seção Leitura das configurações: «Pastas que o leme lê», a frase que explica, as fichas ~/notas e ~/base-de-conhecimento e o campo para acrescentar outra](docs/configuracoes-leitura.png)
   - **Editor:** a verificação ortográfica da caixa de mensagem, ligada, e os idiomas dela, português
     do Brasil e inglês de começo. Na primeira vez, o Chromium baixa cada dicionário do servidor do
     Google e o guarda no perfil do app; sem rede, a linha do idioma diz que o dicionário não baixou;
