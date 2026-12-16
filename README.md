@@ -284,6 +284,8 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 
 ### Pensar a fundo e conferir
 
+![O turno difícil: a consulta respondida pelo leme, com «pensou a fundo» no pensamento aberto](docs/pensar-fundo.png)
+
 - Num pedido difícil, como uma consulta SQL que segue as regras de um repositório ou o erro que você
   trouxe dela, o cérebro da frente pensa a fundo: o resto daquele turno roda no modelo forte
   (`modelo_forte`, padrão Opus, com `esforco_forte`, padrão alto), na mesma conversa e sem reiniciar
