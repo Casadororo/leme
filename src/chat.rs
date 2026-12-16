@@ -103,6 +103,8 @@ pub enum Level {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = PROTOCOL))]
 #[serde(tag = "t", rename_all = "lowercase")]
+// Um `Out` vive o tempo de ir à tela ou ao arquivo: o `Task` grande no meio não pesa em lugar nenhum.
+#[allow(clippy::large_enum_variant)]
 pub enum Out {
     /// A linha do operador, como ele a mandou, e as imagens dela pelo id (`images.rs`).
     Mine {
