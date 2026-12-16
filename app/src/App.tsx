@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } from 'react'
-import { empty, step, type Chat, type Decided, type Event, type Item, type Proposal, type Turn } from './chat'
+import { empty, layout, step, type Chat, type Decided, type Event, type Item, type Proposal, type Turn } from './chat'
 import { connect, type Core, type Link } from './core'
 import { Icon, KIND_ICON } from './icons'
 import { render } from './markdown'
@@ -13,36 +13,6 @@ import Work from './Work'
 const VERB: Record<string, string> = { envio: 'Enviar', card: 'Criar', trabalho: 'Subir', merge: 'Mergear' }
 /** O que cada nível quer dizer para quem aprova. */
 const TIER: Record<string, string> = { T1: 'interno, desfaz fácil', T2: 'visível a outras pessoas', T3: 'difícil de desfazer' }
-
-/** O evento do começo de uma tarefa: a conversa põe o bloco dela nesse lugar. */
-const START = ['trabalho', 'pesquisa']
-
-/** Uma linha da conversa: um item como veio, ou os eventos que a tela junta (o bloco de uma tarefa,
- * o lote de várias, a pergunta, os avisos seguidos). */
-type Row = { k: 'item'; it: Item } | { k: 'start'; es: Event[] } | { k: 'ask'; e: Event } | { k: 'events'; es: Event[] }
-
-/** O que a conversa mostra dos eventos: o começo de uma tarefa vira o bloco dela (e o fim dela some,
- * porque o bloco já o mostra), começos seguidos viram um lote, avisos seguidos viram uma linha só. */
-function layout(items: Item[]): Row[] {
-  const started = new Set(items.flatMap((it) => (it.k === 'event' && START.includes(it.e.kind) && it.e.task ? [it.e.task] : [])))
-  const rows: Row[] = []
-  for (const it of items) {
-    if (it.k !== 'event') {
-      rows.push({ k: 'item', it })
-      continue
-    }
-    const e = it.e
-    if (e.kind === 'tarefa' && e.task && started.has(e.task)) continue
-    const last = rows.at(-1)
-    if (e.kind === 'pergunta') rows.push({ k: 'ask', e })
-    else {
-      const k = START.includes(e.kind) && e.task ? 'start' : 'events'
-      if (last?.k === k) last.es.push(e)
-      else rows.push({ k, es: [e] })
-    }
-  }
-  return rows
-}
 
 export default function App() {
   const [chat, dispatch] = useReducer(step, empty)

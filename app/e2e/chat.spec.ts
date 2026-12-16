@@ -1,6 +1,30 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
+import { layout, type Event, type Item } from '../src/chat'
 import { demoDir, launch } from './app'
+
+// A ordem da conversa, no Node, sem o app: a tarefa que o cérebro começa no meio da resposta chega
+// antes do texto dela, e o bloco entra logo depois da resposta, não acima dela.
+test('o bloco de uma tarefa entra depois da resposta que a começou', () => {
+  const start = (ws: string, task: string): Item => ({
+    k: 'event',
+    e: { t: 'event', id: 1, at: 0, ws, kind: 'pesquisa', reference: task, line: '', open: null, task } as Event,
+  })
+  const done = (ws: string) => ({ k: 'done', turn: { t: 'done', ws } }) as unknown as Item
+  const kinds = (items: Item[]) => layout(items).map((r) => (r.k === 'item' ? r.it.k : r.k))
+  const turn: Item[] = [
+    { k: 'mine', text: '/fundo x' },
+    { k: 'route', ws: 'geral', why: '', line: '' },
+    start('geral', 'pesquisa:1'),
+    { k: 'text', text: 'Comecei a pesquisa.' },
+    done('geral'),
+  ]
+  expect(kinds(turn)).toEqual(['mine', 'route', 'text', 'done', 'start'])
+  // A tarefa de outra frente, ou fora de um turno, fica onde chegou.
+  expect(kinds([...turn.slice(0, 2), start('pedidos', 'pesquisa:2'), ...turn.slice(3)])).toEqual(['mine', 'route', 'start', 'text', 'done'])
+  // Um turno cortado (sem o fim) não prende o bloco: a rota seguinte da frente o solta antes dela.
+  expect(kinds([...turn.slice(0, 4), { k: 'route', ws: 'geral', why: '', line: '' }])).toEqual(['mine', 'route', 'text', 'start', 'route'])
+})
 
 async function say(page: Page, text: string) {
   const box = page.getByLabel('mensagem')
