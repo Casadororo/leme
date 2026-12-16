@@ -585,6 +585,31 @@ case "$*" in *".settings.json"*)
     printf '%s\n' '{"type":"result","is_error":false,"total_cost_usd":0.05,"result":"'"$final"'"}'
     exit 0;;
   esac
+  case "$line" in *DIZER*|*DEPOIS*)
+    # A mensagem do operador no meio (`--replay-user-messages`): com DIZER, ela chega enquanto a
+    # ferramenta roda e entra logo depois dela; com DEPOIS, o turno acaba antes e o CLI abre outro
+    # para ela. O eco, com o uuid do leme, diz que ela foi lida.
+    heard() {
+      read -r told
+      printf '%s\n' "$told" >> dito.txt
+      uuid=$(printf '%s' "$told" | grep -o '"uuid":"[^"]*"' | cut -d'"' -f4)
+      echo '{"type":"user","isReplay":true,"uuid":"'"$uuid"'","message":{"role":"user","content":"dito"}}'
+    }
+    case "$line" in *DIZER*)
+      echo '{"type":"assistant","message":{"id":"d1","content":[{"type":"text","text":"Lendo a importação."},{"type":"tool_use","id":"t1","name":"Grep","input":{"pattern":"grava"}}]}}'
+      heard
+      echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}'
+      echo '{"type":"assistant","message":{"id":"d2","content":[{"type":"text","text":"Só o backend, como pedido: a importação grava antes de conferir."}]}}'
+      echo '{"type":"result","is_error":false,"total_cost_usd":0.04}'
+      exit 0;;
+    esac
+    echo '{"type":"assistant","message":{"id":"d1","content":[{"type":"text","text":"Primeira resposta, sem a mensagem."}]}}'
+    echo '{"type":"result","is_error":false,"total_cost_usd":0.02,"result":"Primeira resposta, sem a mensagem."}'
+    heard
+    echo '{"type":"assistant","message":{"id":"d2","content":[{"type":"text","text":"Resposta inteira, com a mensagem."}]}}'
+    echo '{"type":"result","is_error":false,"total_cost_usd":0.05,"result":"Resposta inteira, com a mensagem."}'
+    exit 0;;
+  esac
   case "$line" in *RESPOSTA*)
     # A resposta da pesquisa no formato da persona; com WEB, ela leu a web.
     case "$line" in *WEB*) echo '{"type":"assistant","message":{"id":"w0","content":[{"type":"tool_use","name":"WebFetch"}]}}';; esac

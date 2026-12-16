@@ -6,4 +6,4 @@ import type { Settings } from "./Settings";
 /**
  * O que a tela manda para o motor.
  */
-export type In = { "t": "line", text: string, images?: Array<Pasted>, } | { "t": "image", id: string, } | { "t": "decide", id: number, choice: Choice, text?: string, } | { "t": "answer", id: string, text: string, } | { "t": "settings", settings: Settings, } | { "t": "stop" } | { "t": "quit" };
+export type In = { "t": "line", text: string, images?: Array<Pasted>, } | { "t": "image", id: string, } | { "t": "decide", id: number, choice: Choice, text?: string, } | { "t": "answer", id: string, text: string, } | { "t": "told", id: string, n: number, text?: string, } | { "t": "settings", settings: Settings, } | { "t": "stop" } | { "t": "quit" };

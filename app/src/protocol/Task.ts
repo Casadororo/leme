@@ -3,6 +3,7 @@ import type { Changed } from "./Changed";
 import type { Pr } from "./Pr";
 import type { Source } from "./Source";
 import type { Step } from "./Step";
+import type { Told } from "./Told";
 
 /**
  * Um item do painel.
@@ -80,4 +81,9 @@ options: Array<string>,
 /**
  * Quanto custou, em dólares, quando se sabe.
  */
-cost: number | null, };
+cost: number | null, 
+/**
+ * O que o operador disse à pesquisa ou ao trabalho enquanto ele rodava (`tell`), na ordem. Vem
+ * do arquivo ao lado da tarefa (`told_path`), só na tela.
+ */
+told: Array<Told>, };

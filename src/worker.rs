@@ -271,6 +271,11 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
     }
     cmd.args(["--model", kind.model, "--effort", kind.effort])
         .args(["--max-budget-usd", &kind.cap_usd.to_string()]);
+    if kind.task.is_some() {
+        // A tarefa recebe as mensagens do operador no meio (`tasks::tell`): o CLI devolve cada uma
+        // quando a lê, e é aí que ela fica lida.
+        cmd.arg("--replay-user-messages");
+    }
     if uses_connector {
         // O trabalhador precisa de um conector da conta (o Slack); o cérebro que o pediu não tem. Os
         // outros servidores vão negados no `--settings`.
@@ -333,7 +338,34 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
     // A tarefa em segundo plano também para pelo arquivo dela: o núcleo que a subiu pede, ou ele
     // fechou (`research::run_task`).
     let task_stop = kind.task.map(|t| t.with_extension("parar"));
+    // As mensagens do operador (`tasks::tell`): ficam na fila dele, onde ele as edita, até uma
+    // ferramenta rodar; aí vão ao CLI, que as entrega ao modelo assim que ela volta (a próxima pausa).
+    // `open`: as ferramentas pedidas que ainda não voltaram; `told`: o que foi e ainda não voltou
+    // lido; `over`: o turno acabou com mensagem por ler, e o CLI abre outro para ela.
+    let (mut open, mut told, mut over) =
+        (0usize, Vec::<(String, Vec<u32>)>::new(), None::<Instant>);
+    let mut polled_told: Option<Instant> = None;
     loop {
+        if let Some(task) = kind.task
+            && sent
+            && asked.is_none()
+            && (open > 0 || over.is_some())
+            && polled_told.is_none_or(|t| t.elapsed() >= Duration::from_millis(300))
+        {
+            polled_told = Some(Instant::now());
+            let list = tasks::take_told(task, time::now_ms()).unwrap_or_default();
+            if !list.is_empty() {
+                let uuid = format!(
+                    "{:08x}-0000-4000-8000-{:012x}",
+                    std::process::id(),
+                    time::now_ms()
+                );
+                let msg = json!({"type": "user", "uuid": uuid,
+                    "message": {"role": "user", "content": tasks::told_prompt(&list)}});
+                let _ = writeln!(stdin, "{msg}").and_then(|()| stdin.flush());
+                told.push((uuid, list.iter().map(|m| m.n).collect()));
+            }
+        }
         if asked.is_none() && (stop.exists() || task_stop.as_ref().is_some_and(|s| s.exists())) {
             if !sent {
                 // Parado antes do pedido: não há turno para interromper.
@@ -361,6 +393,8 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
         let v = match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(v) => v,
             Err(RecvTimeoutError::Timeout) if asked.is_some_and(|t| t.elapsed() > GRACE) => break,
+            // O turno acabou e a mensagem não abriu outro: o que ele tinha é o resultado.
+            Err(RecvTimeoutError::Timeout) if over.is_some_and(|t| t.elapsed() > GRACE) => break,
             Err(RecvTimeoutError::Timeout) if t0.elapsed() < kind.deadline => continue,
             Err(RecvTimeoutError::Timeout) => {
                 out.error = Some("o trabalhador passou do prazo".into());
@@ -399,7 +433,23 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
                     break;
                 }
             }
+            // A mensagem do operador, de volta: o modelo a leu agora.
+            Some("user") if v["isReplay"] == true => {
+                if let (Some(task), Some(i)) = (
+                    kind.task,
+                    told.iter().position(|(u, _)| v["uuid"] == u.as_str()),
+                ) {
+                    let (_, ns) = told.remove(i);
+                    let _ = tasks::mark_told(task, &ns, time::now_ms(), None);
+                    // Leu depois do fim do turno: o que vem agora é a resposta nova, inteira.
+                    if over.take().is_some() && !last.trim().is_empty() {
+                        said.push(std::mem::take(&mut last));
+                    }
+                }
+            }
             Some("user") => {
+                open = open
+                    .saturating_sub(blocks.iter().filter(|b| b["type"] == "tool_result").count());
                 for b in blocks.iter().filter(|b| b["type"] == "tool_result") {
                     out.results.push(match &b["content"] {
                         Value::String(s) => s.clone(),
@@ -415,6 +465,7 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
                         }
                         last.push_str(t);
                     } else if b["type"] == "tool_use" {
+                        open += 1;
                         let name = b["name"].as_str().unwrap_or("?");
                         out.tools.push(name.into());
                         let cmd = b["input"]["command"].as_str().unwrap_or_default();
@@ -446,6 +497,17 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
                 } else if v["is_error"] == true && !out.stopped {
                     let why = v["result"].as_str().or(v["errors"][0].as_str());
                     out.error = Some(why.unwrap_or("erro no trabalhador").into());
+                }
+                // Com mensagem do operador por ler (entregue, ou ainda na fila), o CLI abre outro
+                // turno para ela: segue até ele acabar.
+                open = 0;
+                let waiting = kind
+                    .task
+                    .is_some_and(|t| tasks::told(t).iter().any(|m| m.sent.is_none()));
+                if v["is_error"] != true && asked.is_none() && (!told.is_empty() || waiting) {
+                    over = Some(Instant::now());
+                    polled_told = None;
+                    continue;
                 }
                 break;
             }

@@ -134,6 +134,27 @@ pub struct Task {
     /// Quanto custou, em dólares, quando se sabe.
     #[serde(default)]
     pub cost: Option<f64>,
+    /// O que o operador disse à pesquisa ou ao trabalho enquanto ele rodava (`tell`), na ordem. Vem
+    /// do arquivo ao lado da tarefa (`told_path`), só na tela.
+    #[serde(default)]
+    pub told: Vec<Told>,
+}
+
+/// Uma mensagem do operador a uma tarefa que roda: fica na fila até a próxima pausa dele, quando o
+/// leme a entrega (`sent`); `read`, quando ele a leu. Na fila, edita-se e tira-se (`retell`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+pub struct Told {
+    pub n: u32,
+    pub text: String,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub at: i64,
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub sent: Option<i64>,
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub read: Option<i64>,
+    /// Não chegou: o motivo. Editar a põe de volta na fila.
+    pub error: Option<String>,
 }
 
 /// Uma tarefa como fica no arquivo: o `Task` com os campos no topo, e o que é de quem a roda.
@@ -259,11 +280,199 @@ pub fn all(cfg: &Config) -> Vec<Saved> {
     paths.iter().filter_map(|p| load(p).ok()).collect()
 }
 
-/// O andamento ao lado da tarefa (`<id>.andamento.json`) não é tarefa.
+/// O andamento e as mensagens ao lado da tarefa (`<id>.andamento.json`, `<id>.dizer.json`) não são
+/// tarefa.
 fn is_aside(p: &Path) -> bool {
     p.file_stem()
         .and_then(|s| Path::new(s).extension())
-        .is_some_and(|e| e == "andamento")
+        .is_some_and(|e| e == "andamento" || e == "dizer")
+}
+
+/// Quantas mensagens uma tarefa guarda, e o tamanho de cada uma.
+pub const MAX_TOLD: usize = 20;
+pub const TOLD_CHARS: usize = 2_000;
+
+/// As mensagens do operador a uma tarefa, ao lado dela: `tarefas/<id>.dizer.json`. Fora do arquivo da
+/// tarefa porque quem a roda grava o arquivo inteiro e apagaria uma mensagem que chegou no meio.
+pub fn told_path(task: &Path) -> PathBuf {
+    task.with_extension("dizer.json")
+}
+
+/// As mensagens de uma tarefa; sem o arquivo, nenhuma.
+pub fn told(task: &Path) -> Vec<Told> {
+    std::fs::read_to_string(told_path(task))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// Muda as mensagens com a trava do arquivo (`<id>.dizer.lock`): o núcleo do app, o da TUI, o MCP do
+/// cérebro e quem roda a tarefa escrevem nelas, e um não pode apagar o que o outro gravou. Uma trava de
+/// mais de 10 s é de um processo que morreu no meio.
+fn with_told<T>(task: &Path, f: impl FnOnce(&mut Vec<Told>) -> Res<T>) -> Res<T> {
+    let lock = task.with_extension("dizer.lock");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&lock)
+        {
+            Ok(_) => break,
+            Err(_) if std::time::Instant::now() < until => {
+                let old = std::fs::metadata(&lock)
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 10));
+                if old {
+                    let _ = std::fs::remove_file(&lock);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(_) => return Err("as mensagens da tarefa estão ocupadas; tente de novo".into()),
+        }
+    }
+    let done = (|| {
+        let mut list = told(task);
+        let out = f(&mut list)?;
+        let path = told_path(task);
+        let tmp = path.with_extension("novo");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?
+            .write_all(serde_json::to_string(&list)?.as_bytes())?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(out)
+    })();
+    let _ = std::fs::remove_file(&lock);
+    done
+}
+
+/// A tarefa de um id que veio de fora (a tela, o cérebro): nada de caminho.
+fn by_id(cfg: &Config, id: &str) -> Res<(PathBuf, Saved)> {
+    let missing = || format!("não há a tarefa «{id}»");
+    if id.is_empty() || id.contains(['/', '.', '\\']) {
+        return Err(missing().into());
+    }
+    let path = path(cfg, id);
+    let s = load(&path).map_err(|_| missing())?;
+    Ok((path, s))
+}
+
+/// Diz algo a uma pesquisa ou a um trabalho que roda: a mensagem entra na fila dele e vai na próxima
+/// pausa (`worker::run`, `agents::deliver`), sem parar o que ele já fez. O trabalho que espera o
+/// operador já está numa pausa: a mensagem vai na hora, como resposta.
+pub fn tell(cfg: &Config, id: &str, text: &str) -> Res<String> {
+    let (path, s) = by_id(cfg, id)?;
+    let t = &s.task;
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("mensagem vazia".into());
+    }
+    if text.chars().count() > TOLD_CHARS {
+        return Err(format!("a mensagem passa de {TOLD_CHARS} caracteres").into());
+    }
+    if !matches!(t.kind.as_str(), "pesquisa" | "trabalho") {
+        return Err(format!("«{}» não recebe mensagem", t.title).into());
+    }
+    if t.state == ASKS {
+        crate::agents::answer(cfg, &path, text)?;
+        return Ok(format!(
+            "levei a sua mensagem a «{}»: ele continua",
+            t.title
+        ));
+    }
+    if t.state != "rodando" {
+        return Err(format!("«{}» já acabou: {}", t.title, t.state).into());
+    }
+    with_told(&path, |list| {
+        if list.len() >= MAX_TOLD {
+            return Err(format!("«{}» já tem {MAX_TOLD} mensagens suas", t.title).into());
+        }
+        list.push(Told {
+            n: list.iter().map(|m| m.n).max().unwrap_or(0) + 1,
+            text: redact::redact(text).into_owned(),
+            at: time::now_ms(),
+            ..Told::default()
+        });
+        Ok(())
+    })?;
+    Ok(format!("vai na próxima pausa de «{}»", t.title))
+}
+
+/// Edita (com `text`) ou tira (sem) uma mensagem que a tarefa ainda não leu. A que não chegou volta à
+/// fila ao ser editada.
+pub fn retell(cfg: &Config, id: &str, n: u32, text: Option<&str>) -> Res<String> {
+    let (path, s) = by_id(cfg, id)?;
+    let text = text.map(str::trim).filter(|t| !t.is_empty());
+    if text.is_some_and(|t| t.chars().count() > TOLD_CHARS) {
+        return Err(format!("a mensagem passa de {TOLD_CHARS} caracteres").into());
+    }
+    with_told(&path, |list| {
+        let i = list
+            .iter()
+            .position(|m| m.n == n)
+            .ok_or("essa mensagem não existe mais")?;
+        if list[i].sent.is_some() && list[i].error.is_none() {
+            return Err(format!("«{}» já recebeu essa mensagem", s.task.title).into());
+        }
+        Ok(match text {
+            Some(t) => {
+                let m = &mut list[i];
+                m.text = redact::redact(t).into_owned();
+                (m.sent, m.error) = (None, None);
+                "mensagem trocada: vai na próxima pausa".to_string()
+            }
+            None => {
+                list.remove(i);
+                "mensagem tirada: ela não vai".to_string()
+            }
+        })
+    })
+}
+
+/// Tira da fila as mensagens que ainda não foram, marcando a hora: quem as entrega é um só, ainda que o
+/// app e a TUI vejam a mesma pausa. Sem nenhuma na fila, nem trava.
+pub fn take_told(task: &Path, now: i64) -> Res<Vec<Told>> {
+    if !told(task).iter().any(|m| m.sent.is_none()) {
+        return Ok(vec![]);
+    }
+    with_told(task, |list| {
+        Ok(list
+            .iter_mut()
+            .filter(|m| m.sent.is_none())
+            .map(|m| {
+                m.sent = Some(now);
+                m.clone()
+            })
+            .collect())
+    })
+}
+
+/// Marca as mensagens `ns` como lidas (`error` vazio) ou como as que não chegaram.
+pub fn mark_told(task: &Path, ns: &[u32], now: i64, error: Option<&str>) -> Res<()> {
+    with_told(task, |list| {
+        for m in list.iter_mut().filter(|m| ns.contains(&m.n)) {
+            match error {
+                None => m.read = Some(now),
+                Some(e) => m.error = Some(e.into()),
+            }
+        }
+        Ok(())
+    })
+}
+
+/// O texto que leva as mensagens a quem roda: o que o operador disse, como ele disse.
+pub fn told_prompt(list: &[Told]) -> String {
+    let said: Vec<&str> = list.iter().map(|m| m.text.as_str()).collect();
+    format!(
+        "O operador diz, no meio do trabalho: {}\n\n(Siga com isso de onde parou, sem refazer o que \
+         já está feito. Se você já tinha terminado, escreva o resultado inteiro de novo, com isso.)",
+        said.join("\n\n")
+    )
 }
 
 /// O processo `pid` está vivo (não zumbi) e tem `word` na linha de comando: o id da tarefa, para um
