@@ -80,13 +80,13 @@ começou, nos estados precisa de você, pronto, rodando, falhou e parado (o trab
 frentes a partir do `links.toml`.
 
 - **Entregue:**
-  - o painel só com o que o leme começou, em palavras do trabalho, e o `/tarefas` na TUI (#39; as
+  - o painel só com o que o leme começou, em palavras do trabalho, e o `/tarefas` na TUI (#41; as
     sessões do Claude Code da conta saíram do painel, e nada na tela fala do Claude Code por baixo);
   - começar um trabalho (`claude --bg`) na pasta do `repos.toml`, direto quando o operador pede e
     com cartão quando a ideia é do leme, com o briefing em arquivo e a tarefa «trabalho» no painel;
   - o trabalho que precisa do operador: «precisa de você» com a pergunta no painel, a resposta pela
     conversa da tarefa (`claude stop` e `claude --bg --resume` por baixo) e o trabalho continua;
-    «parar» no painel e pela conversa (#39);
+    «parar» no painel e pela conversa (#41);
   - abrir card (T2): cartão com o texto e o quadro exatos, o escritor com só a ferramenta de criar
     e o portão, e o leitor que relê o card; o conector no `cards.toml` privado e o quadro escolhido
     pelo cérebro a cada pedido, com o raciocínio no cartão e a troca de quadro antes do Enter;
@@ -143,7 +143,7 @@ deveria cair no meio da conversa.
 - **Tudo o que passa de uns 10 s vira uma tarefa no painel da direita**: o aprofundar, o trabalho
   na pasta certa, e o card, a mensagem e o merge aprovados. Um tipo de item só, com os estados do
   painel e o progresso ao vivo («lendo · 45 s · 12 leituras»). Entregue para o aprofundar e o
-  trabalho (#35) e para as ações aprovadas (#39).
+  trabalho (#35) e para as ações aprovadas (#41).
   - O cérebro dispara a tarefa, responde na hora que começou, e o turno fecha (entregue para o
     aprofundar e o trabalho).
 - **O retorno não cai na conversa** (entregue para todos).

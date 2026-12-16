@@ -27,7 +27,7 @@ núcleo, com teste.
   | Nível | Exemplos | Como roda |
   |:-|:-|:-|
   | T0 descobrir | memória, conferência, ler código e docs, ler Slack, ler cards, aprofundar (o trabalhador de pesquisa, só dentro de um turno aberto pelo operador) | direto |
-  | T1 interno e reversível | subir agente | direto dentro de um pedido do operador (as palavras dele no turno), cancelável; cartão + Enter quando a ideia é do leme |
+  | T1 interno e reversível | começar um trabalho num repositório | direto dentro de um pedido do operador (as palavras dele no turno), cancelável; cartão + Enter quando a ideia é do leme |
   | T2 visível a outras pessoas | mensagem no Slack, abrir card, comentário em PR ou card | cartão com o texto e o destino exatos + Enter; editou, pede de novo |
   | T3 difícil de desfazer | merge, deploy, mover, arquivar ou decidir card, apagar | ordem explícita + o nome do alvo digitado (o núcleo recusa a aprovação sem ele, venha de onde vier) |
 

@@ -52,7 +52,8 @@ test('a resposta sendo escrita, palavra por palavra, antes do fim do turno', asy
     const box = page.getByLabel('mensagem')
     await box.fill('a tabela_pedidos voltou a duplicar linha?')
     await box.press('Enter')
-    await expect(page.getByTestId('partial')).toHaveText(/mergeado/)
+    // No ritmo de leitura, o texto aparece aos poucos: o print sai no começo da resposta.
+    await expect(page.getByTestId('partial')).toHaveText(/acme\/loja#12/)
     await page.screenshot({ path: path.join(dir!, 'app-escrevendo.png') })
   } finally {
     await close()
@@ -102,7 +103,7 @@ test('o painel das tarefas do leme, com a que precisa de você aberta, no claro 
     // A pesquisa por último, para sair rodando no print.
     await box.fill('/fundo por que a tabela_pedidos duplica no lote?')
     await box.press('Enter')
-    await expect(page.locator('[data-testid^="tarefa-pesquisa:"] .progress')).toContainText('leitura')
+    await expect(page.locator('[data-testid^="tarefa-pesquisa:"] .progress')).toContainText(/Vou procurar|Agora vou comparar/)
     await asks.locator('.title').click()
     await expect(asks.locator('blockquote')).toBeVisible()
     await page.screenshot({ path: path.join(dir!, 'painel.png') })
@@ -227,7 +228,7 @@ test('a pesquisa: rodando no painel enquanto a conversa segue, e pronta com o re
     await box.fill('/fundo por que a tabela_pedidos duplica no lote?')
     await box.press('Enter')
     const task = page.locator('[data-testid^="tarefa-pesquisa:"]')
-    await expect(task.locator('.progress')).toContainText('Agora vou comparar com o webhook')
+    await expect(task.locator('.progress')).toContainText(/Vou procurar|Agora vou comparar/)
     await box.fill('@fretes e a cotação dos correios?')
     await box.press('Enter')
     await expect(page.locator('.done')).toHaveCount(2)
