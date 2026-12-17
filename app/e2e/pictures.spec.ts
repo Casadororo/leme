@@ -194,6 +194,42 @@ test('os temas de cor, no claro e no escuro', async () => {
   }
 })
 
+// A Doca (`doca-<tema>-<claro|escuro>.png`): o dia cheio com um cartão esperando, cada tema de cor no
+// claro e no escuro, e a gaveta aberta. A disposição se escolhe pelo app.toml do demo.
+test('a Doca, nos três temas de cor, no claro e no escuro, e a gaveta', async () => {
+  const demo = demoDir()
+  fs.mkdirSync(path.join(demo, 'config'), { recursive: true })
+  fs.writeFileSync(path.join(demo, 'config', 'app.toml'), 'layout = "doca"\n')
+  const { page, close } = await launch({ demo, scale: 2, env: { LEME_DEMO_DIA: 'cheio' } })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await expect(page.locator('[data-testid^="ladrilho-"]')).toHaveCount(4)
+    const box = page.getByLabel('mensagem')
+    await box.fill('responde no fio do time que a duplicação voltou por outro motivo')
+    await box.press('Enter')
+    await expect(page.locator('[data-testid^="proposta-"]').getByRole('button', { name: /^Enviar/ })).toBeVisible()
+    for (const [id, name] of [['papel', 'Papel'], ['grafite', 'Grafite'], ['petroleo', 'Petróleo']]) {
+      await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
+      await page.getByRole('dialog', { name: 'Configurações' }).getByRole('radio', { name }).click()
+      await expect(page.locator('html')).toHaveAttribute('data-palette', id)
+      await page.keyboard.press('Escape')
+      for (const scheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: scheme })
+        await shot(page, `doca-${id}-${scheme === 'light' ? 'claro' : 'escuro'}.png`)
+      }
+    }
+    await page.getByTestId('doca-tudo').click()
+    await expect(page.getByTestId('tarefas')).toBeVisible()
+    await shot(page, 'doca-gaveta.png')
+    await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Configurações' })
+    await dialog.getByRole('radio', { name: 'Doca' }).scrollIntoViewIfNeeded()
+    await page.screenshot({ path: path.join(dir!, 'doca-aparencia.png') })
+  } finally {
+    await close()
+  }
+})
+
 test('o trabalho que o operador pediu, no painel, e o que o leme sugere numa frase', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {

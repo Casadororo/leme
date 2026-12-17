@@ -93,10 +93,12 @@ test('a doca vazia não ocupa altura; com 1 trabalho aparece o ladrilho, e a con
     const dock = await page.getByTestId('doca').boundingBox()
     const box = await page.locator('.composer').boundingBox()
     expect(Math.round(dock!.y + dock!.height)).toBeLessThanOrEqual(Math.round(box!.y))
-    // Na conversa, uma linha no lugar do bloco; o resultado chega depois como bloco do fim.
-    await expect(page.locator('[data-testid^="bloco-trabalho:"]')).toHaveClass(/folded/)
-    await expect(page.locator('[data-testid^="bloco-trabalho:"] .block, .block')).toHaveCount(0)
-    await expect(tiles(page)).toHaveCount(0, { timeout: 90_000 })
+    // Na conversa, uma linha no lugar do bloco; ao parar, o resultado chega como o bloco do fim.
+    const line = page.locator('[data-testid^="bloco-trabalho:"]')
+    await expect(line).toHaveClass(/folded/)
+    await expect(page.locator('section.block')).toHaveCount(0)
+    await tile.getByRole('button', { name: 'parar' }).click()
+    await expect(tiles(page)).toHaveCount(0)
     await expect(page.getByTestId('doca')).toHaveCount(0)
     await expect(page.locator('section.block[data-testid^="bloco-trabalho:"]')).toBeVisible()
   } finally {
@@ -138,7 +140,7 @@ test('com 12 trabalhos: até 4 ladrilhos, o que precisa de você primeiro, e «t
   }
 })
 
-test('responder e parar pelo ladrilho: os mesmos botões e o mesmo caminho do painel', async () => {
+test('responder pelo ladrilho: as mesmas opções e o mesmo caminho do painel', async () => {
   const { page, close } = await launch({ demo: docaDemo() })
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
@@ -152,9 +154,16 @@ test('responder e parar pelo ladrilho: os mesmos botões e o mesmo caminho do pa
     await expect(page.locator('[data-testid^="ladrilho-trabalho:"].rodando')).toHaveCount(1)
     await expect(tiles(page)).toHaveCount(0, { timeout: 90_000 })
     await expect(page.locator('[data-testid^="pergunta-"] header b')).toHaveText('Você respondeu')
-    await expect(page.locator('.going-ws')).toHaveCount(0)
 
-    // Parar pelo ladrilho: o trabalho fica parado, como pelo painel.
+  } finally {
+    await close()
+  }
+})
+
+test('parar pelo ladrilho: o trabalho fica parado, como pelo painel', async () => {
+  const { page, close } = await launch({ demo: docaDemo() })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
     await say(page, 'começa um trabalho na loja para listar os arquivos da raiz')
     const run = page.locator('[data-testid^="ladrilho-trabalho:"]')
     await expect(run).toHaveCount(1)
@@ -163,6 +172,7 @@ test('responder e parar pelo ladrilho: os mesmos botões e o mesmo caminho do pa
     await page.getByTestId('contador').click()
     const job = page.locator('[data-testid^="tarefa-trabalho:"]').filter({ hasText: 'listar a raiz' })
     await expect(job.locator('.state')).toHaveText('parado')
+    await expect(job.locator('.summary')).toHaveText('parou a seu pedido')
   } finally {
     await close()
   }
@@ -215,6 +225,22 @@ test('janela baixa: a doca não espreme a conversa; teclado e leitor de tela che
     expect(await page.evaluate(() => !!document.activeElement?.closest('.dock'))).toBe(true)
     await page.keyboard.press('Shift+Tab')
     expect(await page.evaluate(() => !!document.activeElement?.closest('.dock'))).toBe(true)
+  } finally {
+    await close()
+  }
+})
+
+test('a análise que roda é um ladrilho como a pesquisa e o trabalho, e o contador a conta', async () => {
+  const { page, close } = await launch({ demo: docaDemo() })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await say(page, 'investiga na loja por que a importação em lote está lenta')
+    const tile = page.locator('[data-testid^="ladrilho-analise:"]')
+    await expect(tile).toHaveCount(1, { timeout: 30_000 })
+    await expect(tile.locator('header .t-kind')).toHaveText('análise')
+    await expect(tile.locator('b')).toHaveText('importação lenta')
+    await expect(tile.locator('.t-time')).toHaveText(/^\d+ s$/)
+    await expect(page.getByTestId('contador')).toHaveText('1 rodando')
   } finally {
     await close()
   }

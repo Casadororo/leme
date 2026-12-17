@@ -76,7 +76,9 @@ function Tile({ t, now, send, answer }: { t: Task; now: number; send: (line: str
           </div>
           {t.plan.length > 0 && <Ring p={done / t.plan.length} />}
         </div>
-        <TaskButtons t={t} send={send} answer={answer} />
+        <div className="t-btns">
+          <TaskButtons t={t} send={send} answer={answer} />
+        </div>
       </article>
     </li>
   )
