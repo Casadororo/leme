@@ -219,6 +219,44 @@ test('o cartão de um card novo, com o texto, o quadro que o leme escolheu e o p
   }
 })
 
+// O cartão de ação em cada pé: recolhido, aberto, criando (o botão girando, os outros desligados) e
+// criado, com o link e a conferência que segue atrás.
+test('o cartão de ação: recolhido, aberto, criando e criado com o link', async () => {
+  const { page, close } = await launch({ scale: 2, env: { LEME_DEMO_LENTO_ANTES: '30', LEME_DEMO_LENTO_LEITOR: '30' } })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('abre um card no quadro da loja para a dedup em lote')
+    await box.press('Enter')
+    const card = page.getByTestId('proposta-1')
+    await expect(card.getByRole('button', { name: /^Criar/ })).toBeVisible()
+    await shot(page, 'cartao-recolhido.png')
+    await card.getByTestId('ver-tudo').click()
+    await shot(page, 'cartao-aberto.png')
+    await card.getByTestId('ver-tudo').click()
+    await card.getByRole('button', { name: /^Criar/ }).click()
+    await expect(card.getByTestId('cancelar')).toBeVisible()
+    await shot(page, 'cartao-criando.png')
+  } finally {
+    await close()
+  }
+  const done = await launch({ scale: 2, env: { LEME_DEMO_LENTO_LEITOR: '30' } })
+  try {
+    const { page } = done
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('abre um card no quadro da loja para a dedup em lote')
+    await box.press('Enter')
+    const card = page.getByTestId('proposta-1')
+    await card.getByRole('button', { name: /^Criar/ }).click()
+    await expect(card.getByTestId('decisao')).toHaveText('Criado')
+    await expect(card.getByTestId('conferencia')).toHaveText('conferindo…')
+    await shot(page, 'cartao-criado.png')
+  } finally {
+    await done.close()
+  }
+})
+
 test('o cartão T3 do merge: o Enter sozinho avisa, e o nome digitado liga o botão', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {
