@@ -108,8 +108,17 @@ test('as configurações: abrir pela engrenagem e por Ctrl+,, mudar cada uma, e 
       // Aparência: o tema troca o da janela.
       const dark = () => page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)
       expect(await dark()).toBe(false)
-      await (await section(page, 'Aparência')).getByLabel('Tema').selectOption('escuro')
+      await (await section(page, 'Aparência')).getByLabel('Claro ou escuro').selectOption('escuro')
       await expect.poll(dark).toBe(true)
+      // As cores: três temas com amostra, o Papel de começo, e a troca é na hora.
+      const looks = await section(page, 'Aparência')
+      await expect(looks.getByRole('radio')).toHaveText(['Papel', 'Grafite', 'Petróleo'])
+      await expect(looks.getByRole('radio', { name: 'Papel' })).toBeChecked()
+      const bg = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor)
+      const papel = await bg()
+      await looks.getByRole('radio', { name: 'Grafite' }).click()
+      await expect(page.locator('html')).toHaveAttribute('data-palette', 'grafite')
+      await expect.poll(bg).not.toBe(papel)
       // Conversa: o modo de leitura, com a frase do modo escolhido.
       const talk = await section(page, 'Conversa')
       await expect(talk.getByLabel('Modo de leitura')).toHaveValue('no-fim')
@@ -153,7 +162,7 @@ test('as configurações: abrir pela engrenagem e por Ctrl+,, mudar cada uma, e 
       // O núcleo gravou cada uma.
       await expect.poll(() => saved(demo)).toContain('volume = 0.5\n')
       const toml = saved(demo)
-      for (const line of ['theme = "escuro"', 'reading = "no-lugar"', 'spellcheck = false', 'languages = ["pt-BR", "es"]', 'folders = ["~/notas"]', 'tone = "bolha"']) {
+      for (const line of ['theme = "escuro"', 'palette = "grafite"', 'reading = "no-lugar"', 'spellcheck = false', 'languages = ["pt-BR", "es"]', 'folders = ["~/notas"]', 'tone = "bolha"']) {
         expect(toml).toContain(line)
       }
       expect(toml).toMatch(/\[sounds\.task\]\non = true/)
@@ -166,6 +175,8 @@ test('as configurações: abrir pela engrenagem e por Ctrl+,, mudar cada uma, e 
     try {
       const page = again.page
       await expect.poll(() => page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)).toBe(true)
+      await expect(page.locator('html')).toHaveAttribute('data-palette', 'grafite')
+      await expect((await section(page, 'Aparência')).getByRole('radio', { name: 'Grafite' })).toBeChecked()
       await expect((await section(page, 'Conversa')).getByLabel('Modo de leitura')).toHaveValue('no-lugar')
       await expect((await section(page, 'Leitura')).getByTestId('pastas').locator('li > span')).toHaveText(['~/notas'])
       await expect((await section(page, 'Editor')).getByRole('switch', { name: 'Verificação ortográfica' })).not.toBeChecked()
@@ -368,5 +379,40 @@ test('os três modos de leitura, com uma resposta longa chegando fora do fim', a
     await expect.poll(gap).toBeLessThan(40)
   } finally {
     await close()
+  }
+})
+
+test('a janela abre já nas cores da última vez, antes das configurações chegarem', async () => {
+  const demo = demoDir()
+  const first = await launch({ demo })
+  try {
+    const looks = await section(first.page, 'Aparência')
+    await looks.getByRole('radio', { name: 'Petróleo' }).click()
+    await looks.getByLabel('Claro ou escuro').selectOption('escuro')
+    // O processo principal guarda o tema e a cor de fundo que a tela mostrou, para a janela nascer nela.
+    const cache = path.join(demo, 'electron', 'aparencia.json')
+    await expect.poll(() => fs.existsSync(cache) && fs.readFileSync(cache, 'utf8')).toContain('rgb(15, 27, 30)')
+    expect(JSON.parse(fs.readFileSync(cache, 'utf8'))).toEqual({ theme: 'escuro', palette: 'petroleo', bg: 'rgb(15, 27, 30)' })
+  } finally {
+    await first.close()
+  }
+
+  const again = await launch({ demo })
+  try {
+    // O quadro antes da primeira pintura da página recarregada: as configurações voltam do processo
+    // principal depois dele, então só o que a tela guardou da última vez o pode ter colorido.
+    await again.page.addInitScript(() => {
+      requestAnimationFrame(() => {
+        ;(window as unknown as { first: unknown }).first = {
+          palette: document.documentElement.dataset.palette,
+          bg: getComputedStyle(document.body).backgroundColor,
+          dark: matchMedia('(prefers-color-scheme: dark)').matches,
+        }
+      })
+    })
+    await again.page.reload()
+    await expect.poll(() => again.page.evaluate(() => (window as unknown as { first?: unknown }).first)).toEqual({ palette: 'petroleo', bg: 'rgb(15, 27, 30)', dark: true })
+  } finally {
+    await again.close()
   }
 })

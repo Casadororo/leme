@@ -51,7 +51,7 @@ a.m-src:hover { text-decoration: underline; }
 .m-front .m-act { align-self: flex-start; }
 .m-edit { display: flex; flex-direction: column; gap: 8px; }
 .m-edit textarea { width: 100%; box-sizing: border-box; resize: vertical; font-family: var(--mono); font-size: 12.5px; line-height: 1.5; padding: 10px 12px;
-  border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+  border: 1px solid var(--edge); border-radius: 8px; background: var(--surface); }
 .m-edit textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .m-edit-bar { display: flex; justify-content: flex-end; gap: 8px; }
 
