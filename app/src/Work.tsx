@@ -33,8 +33,8 @@ type Props = {
   send: (line: string) => void
   answer: (id: string, text: string) => void
   closed: boolean
-  /** Recolhe ou abre o painel; nulo até as configurações chegarem do núcleo, que guarda o estado. */
-  toggle: (() => void) | null
+  /** Sem valor até as configurações chegarem do núcleo: antes delas, recolher não teria o que gravar. */
+  toggle?: () => void
 }
 
 export default function Work({ tasks, agenda, analyses, send, answer, closed, toggle }: Props) {
@@ -44,7 +44,7 @@ export default function Work({ tasks, agenda, analyses, send, answer, closed, to
     const asks = Object.values(tasks).filter((t) => t.state === ASKS).length
     return (
       <aside className="work strip" data-testid="tarefas-recolhidas">
-        <button aria-label="Abrir as tarefas (Ctrl+B)" title="Abrir as tarefas (Ctrl+B)" onClick={toggle ?? undefined} disabled={!toggle}>
+        <button aria-label="Abrir as tarefas (Ctrl+B)" title="Abrir as tarefas (Ctrl+B)" onClick={toggle}>
           <Icon n="painel" size={16} />
           {asks > 0 && (
             <span className="att" data-testid="recolhidas-precisa" title={`${asks} ${asks === 1 ? 'precisa' : 'precisam'} de você`}>
@@ -57,7 +57,7 @@ export default function Work({ tasks, agenda, analyses, send, answer, closed, to
     )
   }
   const fold = (
-    <button className="ghost fold" aria-label="Recolher as tarefas (Ctrl+B)" title="Recolher as tarefas (Ctrl+B)" onClick={toggle ?? undefined} disabled={!toggle}>
+    <button className="ghost fold" aria-label="Recolher as tarefas (Ctrl+B)" title="Recolher as tarefas (Ctrl+B)" onClick={toggle} disabled={!toggle}>
       <Icon n="painel" size={15} />
     </button>
   )
