@@ -104,9 +104,10 @@ function apply(s) {
 const looked = () => path.join(app.getPath('userData'), 'aparencia.json')
 let look = {}
 function remember(s) {
-  if (look.theme !== s.theme || look.palette !== s.palette) {
+  if (look.theme !== s.theme || look.palette !== s.palette || look.layout !== s.layout) {
     look.theme = s.theme
     look.palette = s.palette
+    look.layout = s.layout
     write()
   }
   clearTimeout(remember.t)
@@ -267,11 +268,17 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      additionalArguments: [`--leme-palette=${look.palette ?? ''}`], // o preload a entrega à página (`index.html`)
+      // a última aparência, que o preload entrega à página antes da primeira pintura (`aparencia.js`)
+      additionalArguments: [`--leme-palette=${look.palette ?? ''}`, `--leme-layout=${look.layout ?? ''}`],
       backgroundThrottling: false, // headless, os timers ficam lentos (HMR de 30 ms vira 400 ms)
     },
   })
-  win.once('ready-to-show', () => win.show())
+  // A janela só aparece depois da primeira pintura, já nas cores de quem usa. Uma página que não carrega
+  // ou nunca pinta não pode deixar o operador sem janela: aparece assim mesmo em 3 s ou se a carga falha.
+  const appear = () => win && !win.isDestroyed() && !win.isVisible() && win.show()
+  win.once('ready-to-show', appear)
+  win.webContents.on('did-fail-load', appear)
+  setTimeout(appear, 3000)
   win.webContents.once('did-finish-load', () => settings && remember(settings.settings))
   win.setContentSize(1280, 800) // headless, a janela nasce 1×1 e o Playwright vê tudo «hidden»
   win.webContents.on('context-menu', contextMenu)

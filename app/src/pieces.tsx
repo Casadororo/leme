@@ -264,6 +264,55 @@ export function PrList({ prs, max = 3, open, more = 'abrir' }: { prs: Pr[]; max?
   )
 }
 
+/** As opções para responder e o «responder/abrir» e «parar» de uma tarefa: os mesmos no painel, na gaveta
+ * e no ladrilho da doca, e só mandam ao núcleo a linha que ele deu. `opts` mostra as opções de quem
+ * precisa do operador; `actions`, os dois botões. */
+export function TaskButtons({ t, send, answer, opts = true, actions = true }: { t: Task; send: (line: string) => void; answer: (id: string, text: string) => void; opts?: boolean; actions?: boolean }) {
+  const asks = t.state === ASKS
+  return (
+    <>
+      {opts && asks && t.options.length > 0 && (
+        <p className="opts">
+          {t.options.map((o, i) => (
+            <button key={o} className={i === 0 ? 'primary' : ''} onClick={() => answer(t.id, o)}>
+              {o}
+            </button>
+          ))}
+        </p>
+      )}
+      {actions && (t.open || t.stop) && (
+        <p className="actions">
+          {t.open && (
+            <button className="open" onClick={() => send(t.open!)}>
+              {asks ? 'responder' : 'abrir'}
+            </button>
+          )}
+          {t.stop && (
+            <button className="stop" onClick={() => send(t.stop!)}>
+              parar
+            </button>
+          )}
+        </p>
+      )}
+    </>
+  )
+}
+
+/** O anel de progresso (parado, só o arco do que já foi feito), com o número dentro. */
+export function Ring({ p, size = 38 }: { p: number; size?: number }) {
+  const r = (size - 4) / 2
+  const c = 2 * Math.PI * r
+  return (
+    <span className="ring" style={{ width: size, height: size }} role="img" aria-label={`${Math.round(p * 100)}%`}>
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden>
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" strokeWidth="3" className="ring-track" />
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" strokeWidth="3" strokeLinecap="round" className="ring-arc" strokeDasharray={`${c * p} ${c}`} transform={`rotate(-90 ${size / 2} ${size / 2})`} />
+      </svg>
+      <span>{Math.round(p * 100)}</span>
+    </span>
+  )
+}
+
 /** O verbo do bloco pelo estado. */
 function verb(t: Task) {
   if (t.state === 'rodando') return t.kind === 'pesquisa' ? 'Pesquisando' : 'Trabalhando'
@@ -285,11 +334,24 @@ export const FOLD = 5 * 60_000
 /** O bloco de uma tarefa na conversa, no lugar em que ela começou: vivo enquanto roda (o passo de
  * agora, os arquivos, as fontes, os PRs, com altura máxima), o resultado quando acaba (a pesquisa
  * no cartão com as fontes em blocos) e, minutos depois, uma linha. */
-export function Block({ t, open, stop, now }: { t: Task; open: (line: string) => void; stop: (line: string) => void; now: number }) {
+export function Block({ t, open, stop, now, line }: { t: Task; open: (line: string) => void; stop: (line: string) => void; now: number; line?: boolean }) {
   const ref = useSight<HTMLElement>()
   const [unfolded, setUnfolded] = useState(false)
   const live = !ended(t)
   const go = () => t.open && open(t.open)
+  // Na Doca (`line`), o trabalho que roda vive no ladrilho: na conversa fica uma linha, e o resultado chega depois como cartão.
+  if (live && line) {
+    return (
+      <p className={`folded live ${css(t.state)}`} data-testid={`bloco-${t.id}`}>
+        <button className="f-row" onClick={go} disabled={!t.open}>
+          <Icon n={KIND_ICON[t.kind] ?? 'trabalho'} size={14} />
+          <span className="verb">{verb(t)}</span>
+          <span className="f-title">{t.title}</span>
+          <span className="f-sum">· {t.state === ASKS ? 'espera a sua resposta' : (t.progress ?? 'rodando')}</span>
+        </button>
+      </p>
+    )
+  }
   if (!live && !unfolded && t.ended_at !== null && now - t.ended_at > FOLD) {
     return (
       <p className={`folded ${css(t.state)}`} data-testid={`bloco-${t.id}`}>

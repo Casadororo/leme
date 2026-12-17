@@ -1,0 +1,62 @@
+/* A disposição «Doca» (`data-layout='doca'` no <html>), ao lado do «Fio». Só arruma as peças de outro jeito:
+ * a conversa em coluna inteira, o trabalho que roda em ladrilhos logo acima da caixa de mensagem, o painel
+ * das tarefas numa gaveta (o contador do topo e Ctrl+B a abrem) e um arredondado maior. As cores são as do
+ * tema (`themes.css`), sem degradê, vidro nem aurora; nada gira nem pulsa: o ladrilho que precisa do
+ * operador se destaca pela cor, parado (cada animação contínua à vista custa ~4% de um núcleo, `app.css`). */
+
+[data-layout='doca'] .app { grid-template-columns: minmax(0, 1fr); }
+[data-layout='doca'] .app.with-drawer { grid-template-columns: minmax(0, 1fr) 400px; }
+[data-layout='doca'] .top { border-bottom-color: transparent; }
+button.work-count { cursor: pointer; }
+button.work-count:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+[data-layout='doca'] .work-count[aria-expanded='true'] { background: var(--accent-soft); border-color: var(--accent); color: var(--fg); }
+
+/* o arredondado da Doca: a caixa de mensagem e os cartões */
+[data-layout='doca'] .box { border-radius: 20px; }
+[data-layout='doca'] .send { border-radius: 12px; }
+[data-layout='doca'] :is(.result-card, .proposal, .ask, .block) { border-radius: 18px; }
+
+/* a conversa: o trabalho que roda é uma linha, o resultado chega como cartão */
+.folded.live .ic { color: var(--accent); }
+.folded.live.precisa-de-voce .ic { color: var(--warn); }
+.folded.live .f-sum { font-style: italic; }
+.folded .f-row:disabled { cursor: default; }
+
+/* a doca */
+.dock { flex: none; padding-top: 4px; }
+.dock-row { list-style: none; margin: 0 auto; max-width: var(--col); padding: 6px 28px 8px; display: flex; gap: 10px; overflow: auto; max-height: min(200px, 34vh); scrollbar-width: thin; }
+.tile { flex: none; width: 272px; display: flex; }
+.tile > article { --tc: var(--accent); flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; box-shadow: var(--shadow); }
+.tile.precisa-de-voce > article { --tc: var(--warn); border-color: var(--warn); background: var(--warn-soft); }
+.tile > article > header { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.06em; color: var(--tc); }
+.tile .t-time { margin-left: auto; font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; letter-spacing: 0; text-transform: none; color: var(--dim); }
+.t-body { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.t-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.t-text b { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t-step { font-size: 12.5px; line-height: 1.3; color: var(--dim); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.tile.precisa-de-voce .t-step { color: var(--fg); -webkit-line-clamp: 3; }
+.tile :is(.opts, .actions) { margin: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.tile :is(.opts, .actions) button { padding: 2px 10px; font-size: 12.5px; }
+.ring { position: relative; flex: none; display: inline-grid; place-items: center; }
+.ring svg { grid-area: 1 / 1; }
+.ring span { grid-area: 1 / 1; font: 600 10.5px var(--mono); }
+.ring-track { stroke: var(--line); }
+.ring-arc { stroke: var(--tc, var(--accent)); }
+.dock-end { flex: none; display: flex; }
+.dock-all { flex-direction: column; justify-content: center; align-self: stretch; min-width: 108px; border-style: dashed; background: transparent; color: var(--dim); border-radius: 16px; }
+.dock-all span { font: 600 12px var(--mono); }
+/* janela baixa: a doca encolhe para uma linha por ladrilho, e só o que precisa de você fica inteiro */
+@media (max-height: 620px) {
+  .tile > article { padding: 6px 10px; gap: 3px; }
+  .tile:not(.precisa-de-voce) :is(.t-step, .actions, .ring) { display: none; }
+  .dock-row { padding-block: 3px 4px; max-height: 22vh; }
+  .tile.precisa-de-voce .t-step { -webkit-line-clamp: 1; }
+}
+
+/* a gaveta: o mesmo painel das tarefas, ao lado da conversa; numa janela estreita, por cima dela */
+.work.drawer { grid-column: 2; grid-row: 2; margin: 4px 14px 14px 0; border: 1px solid var(--line); border-radius: 20px; background: var(--surface); box-shadow: var(--shadow); }
+.work.drawer > header { background: var(--surface); border-radius: 20px 20px 0 0; }
+@media (max-width: 900px) {
+  [data-layout='doca'] .app.with-drawer { grid-template-columns: minmax(0, 1fr); }
+  .work.drawer { position: fixed; z-index: 5; top: 56px; right: 0; bottom: 0; width: min(400px, 92vw); margin: 0; border-radius: 20px 0 0 20px; box-shadow: var(--shadow-pop); }
+}

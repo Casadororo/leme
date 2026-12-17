@@ -20,6 +20,9 @@ pub struct Settings {
     pub theme: Theme,
     /// As cores: o conjunto de valores das variáveis de `app/src/themes.css` (vale no claro e no escuro).
     pub palette: Palette,
+    /// A disposição da tela: o Fio (o painel das tarefas à direita) ou a Doca (as tarefas em ladrilhos acima da
+    /// caixa de mensagem e o painel numa gaveta). As cores valem nos dois.
+    pub layout: Layout,
     pub reading: Reading,
     /// A verificação ortográfica da caixa de mensagem, e os idiomas dela (`pt-BR`, `en-US`…).
     pub spellcheck: bool,
@@ -42,6 +45,7 @@ impl Default for Settings {
         Settings {
             theme: Theme::default(),
             palette: Palette::default(),
+            layout: Layout::default(),
             reading: Reading::default(),
             spellcheck: true,
             languages: vec!["pt-BR".into(), "en-US".into()],
@@ -109,6 +113,18 @@ pub enum Theme {
     Sistema,
     Claro,
     Escuro,
+}
+
+/// A disposição da tela (`app/src/doca.css` guarda a da Doca). Independe do tema de cor.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+#[serde(rename_all = "lowercase")]
+pub enum Layout {
+    /// A conversa e, à direita, o painel das tarefas.
+    #[default]
+    Fio,
+    /// A conversa inteira, as tarefas que rodam em ladrilhos acima da caixa de mensagem e o painel numa gaveta.
+    Doca,
 }
 
 /// Os temas de cor. Um novo é uma linha aqui, outra em `app/src/themes.ts` e um bloco em `themes.css`.
@@ -360,7 +376,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(FILE), "theme = \"escuro\"\n").unwrap();
         let s = load(&dir);
-        assert_eq!((s.theme, s.palette), (Theme::Escuro, Palette::Papel));
+        assert_eq!((s.theme, s.palette, s.layout), (Theme::Escuro, Palette::Papel, Layout::Fio));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -409,12 +425,13 @@ mod tests {
         assert!(d.spellcheck);
         assert_eq!(d.languages, ["pt-BR", "en-US"]);
         assert_eq!(d.reading, Reading::NoFim);
-        assert_eq!(d.palette, Palette::Papel);
+        assert_eq!((d.palette, d.layout), (Palette::Papel, Layout::Fio));
         assert!(d.folders.is_empty());
 
         let mut s = d.clone();
         s.theme = Theme::Escuro;
         s.palette = Palette::Petroleo;
+        s.layout = Layout::Doca;
         s.reading = Reading::NoLugar;
         s.sounds.volume = 3.0;
         s.sounds.task.tone = Tone::Bolha;

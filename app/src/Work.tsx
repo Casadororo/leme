@@ -9,7 +9,7 @@
 // fina que ainda conta, em âmbar, o que precisa de você.
 import { Fragment, useState } from 'react'
 import { Icon } from './icons'
-import { ASKS, css, ended, prRank, rank, sub } from './pieces'
+import { ASKS, TaskButtons, css, ended, prRank, rank, sub } from './pieces'
 import type { Pr } from './protocol/Pr'
 import type { Scheduled } from './protocol/Scheduled'
 import type { SessionRow } from './protocol/SessionRow'
@@ -33,11 +33,13 @@ type Props = {
   send: (line: string) => void
   answer: (id: string, text: string) => void
   closed: boolean
+  /** Na Doca o painel é uma gaveta: o mesmo conteúdo, e o botão do cabeçalho a fecha. */
+  drawer?: boolean
   /** Sem valor até as configurações chegarem do núcleo: antes delas, recolher não teria o que gravar. */
   toggle?: () => void
 }
 
-export default function Work({ tasks, agenda, analyses, send, answer, closed, toggle }: Props) {
+export default function Work({ tasks, agenda, analyses, send, answer, closed, drawer, toggle }: Props) {
   const [shown, setShown] = useState<string | null>(null)
   const [more, setMore] = useState<Record<string, boolean>>({})
   if (closed) {
@@ -57,8 +59,8 @@ export default function Work({ tasks, agenda, analyses, send, answer, closed, to
     )
   }
   const fold = (
-    <button className="ghost fold" aria-label="Recolher as tarefas (Ctrl+B)" title="Recolher as tarefas (Ctrl+B)" onClick={toggle} disabled={!toggle}>
-      <Icon n="painel" size={15} />
+    <button className="ghost fold" aria-label={drawer ? 'Fechar a gaveta (Ctrl+B)' : 'Recolher as tarefas (Ctrl+B)'} title={drawer ? 'Fechar a gaveta (Ctrl+B)' : 'Recolher as tarefas (Ctrl+B)'} onClick={toggle} disabled={!toggle}>
+      <Icon n={drawer ? 'x' : 'painel'} size={15} />
     </button>
   )
   const list = Object.values(tasks).sort((a, b) => rank(a) - rank(b) || b.started_at - a.started_at)
@@ -78,7 +80,7 @@ export default function Work({ tasks, agenda, analyses, send, answer, closed, to
     )
   if (!grouped) {
     return (
-      <aside className="work" data-testid="tarefas">
+      <aside className={`work ${drawer ? 'drawer' : ''}`} data-testid="tarefas">
         <header>
           <strong>Tarefas</strong>
           <span data-testid="tarefas-conta">{head(list)}</span>
@@ -99,7 +101,7 @@ export default function Work({ tasks, agenda, analyses, send, answer, closed, to
   const fronts = [...new Set(running.map((t) => t.ws ?? 'geral'))]
   const prs = [...new Map(list.flatMap((t) => t.prs).map((p) => [p.name, p])).values()]
   return (
-    <aside className="work grouped" data-testid="tarefas">
+    <aside className={`work grouped ${drawer ? 'drawer' : ''}`} data-testid="tarefas">
       <header>
         <strong>Tarefas</strong>
         <span data-testid="tarefas-conta">{head(list)}</span>
@@ -311,29 +313,7 @@ function Row({ t, on, toggle, rich, grouped, send, answer }: RowProps) {
       {t.progress && !ended(t) && !asks && <p className="progress">{t.progress}</p>}
       {t.summary && <p className={asks ? 'summary question' : 'summary'}>{t.summary}</p>}
       {!t.summary && ended(t) && <p className="summary">{sub(t)}</p>}
-      {rich && asks && t.options.length > 0 && (
-        <p className="opts">
-          {t.options.map((o, i) => (
-            <button key={o} className={i === 0 ? 'primary' : ''} onClick={() => answer(t.id, o)}>
-              {o}
-            </button>
-          ))}
-        </p>
-      )}
-      {(t.open || t.stop) && full && (
-        <p className="actions">
-          {t.open && (
-            <button className="open" onClick={() => send(t.open!)}>
-              {asks ? 'responder' : 'abrir'}
-            </button>
-          )}
-          {t.stop && (
-            <button className="stop" onClick={() => send(t.stop!)}>
-              parar
-            </button>
-          )}
-        </p>
-      )}
+      <TaskButtons t={t} send={send} answer={answer} opts={rich} actions={full} />
       {on && (
         <div className="detail">
           {t.detail.map((d, i) => (

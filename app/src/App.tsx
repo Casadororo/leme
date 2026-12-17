@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type UIEvent } from 'react'
 import { empty, layout, step, type Chat, type Decided, type Event, type Item, type Proposal, type Turn } from './chat'
 import { connect, type AppInfo, type Core, type Link } from './core'
+import Dock from './Dock'
 import { Icon, KIND_ICON } from './icons'
 import { render } from './markdown'
 import { notifier, type Goto } from './notify'
@@ -94,6 +95,14 @@ export default function App() {
   }, [remember, ask])
   const invalid = useCallback((memo: Memo, back: boolean) => core.current?.send({ t: 'invalid', memo, back }), [])
   const card = useCallback((ws: string, text: string, base: string) => core.current?.send({ t: 'card', ws, text, base }), [])
+  // A disposição: o Fio (o painel à direita) ou a Doca (ladrilhos acima da caixa e o painel numa gaveta). Até as
+  // configurações chegarem vale a última (`aparencia.js` a pôs no <html> antes da primeira pintura).
+  const arranjo = chat.settings?.layout ?? (document.documentElement.dataset.layout === 'doca' ? 'doca' : 'fio')
+  useEffect(() => {
+    if (chat.settings) document.documentElement.dataset.layout = chat.settings.layout
+  }, [chat.settings])
+  const doca = arranjo === 'doca'
+  const [drawer, setDrawer] = useState(false)
   const closed = chat.settings?.panel_closed ?? false
   // As cores: o tema vai no <html>, de onde `themes.css` tira as variáveis. Até as configurações chegarem
   // vale o último que o processo principal guardou (`index.html` o põe antes da primeira pintura), e não o Papel.
@@ -102,10 +111,11 @@ export default function App() {
     if (!palette) return
     document.documentElement.dataset.palette = palette
   }, [palette])
-  const panel = useCallback(() => settings.current && change({ ...settings.current, panel_closed: !settings.current.panel_closed }), [change])
+  const panel = useCallback(() => (doca ? setDrawer((d) => !d) : settings.current && change({ ...settings.current, panel_closed: !settings.current.panel_closed })), [change, doca])
   // Ctrl+, abre as configurações; Ctrl+B recolhe ou abre o painel das tarefas; Ctrl+M abre a memória.
   useEffect(() => {
     const key = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape' && drawer && !document.querySelector('dialog[open]')) return setDrawer(false)
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return
       if (e.key === ',') setSetting(true)
       else if (e.key.toLowerCase() === 'b') panel()
@@ -115,7 +125,7 @@ export default function App() {
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [panel, recall])
+  }, [panel, recall, drawer])
   const send = useCallback((text: string, images: Pasted[] = []) => {
     sent()
     core.current?.send(images.length ? { t: 'line', text, images } : { t: 'line', text })
@@ -168,7 +178,7 @@ export default function App() {
   const asks = tasks.filter((t) => t.state === ASKS).length
   const running = tasks.filter((t) => t.state === 'rodando').length
   return (
-    <div className={`app ${closed ? 'closed' : ''}`}>
+    <div className={`app ${closed && !doca ? 'closed' : ''} ${doca ? 'doca' : ''} ${doca && drawer ? 'with-drawer' : ''}`}>
       <header className="top">
         <span className="brand">
           <Icon n="leme" size={17} />
@@ -182,10 +192,24 @@ export default function App() {
             ↔ {l.ws}
           </button>
         ))}
-        <span className={`work-count ${asks ? 'has-att' : ''}`} data-testid="contador">
-          {(asks || running) > 0 && <i className="dot" />}
-          {asks ? `${asks} ${asks === 1 ? 'precisa' : 'precisam'} de você` : running ? `${running} rodando` : 'nada rodando'}
-        </span>
+        {(() => {
+          const count = (
+            <>
+              {(asks || running) > 0 && <i className="dot" />}
+              {asks ? `${asks} ${asks === 1 ? 'precisa' : 'precisam'} de você` : running ? `${running} rodando` : 'nada rodando'}
+            </>
+          )
+          const cls = `work-count ${asks ? 'has-att' : ''}`
+          return doca ? (
+            <button className={cls} data-testid="contador" aria-expanded={drawer} aria-label={`${drawer ? 'Fechar' : 'Abrir'} o painel das tarefas (Ctrl+B)`} onClick={() => setDrawer(!drawer)}>
+              {count}
+            </button>
+          ) : (
+            <span className={cls} data-testid="contador">
+              {count}
+            </span>
+          )
+        })()}
         <span className={`link ${link}`} data-testid="link">
           {link}
         </span>
@@ -209,7 +233,7 @@ export default function App() {
                   if (ts.length > 1) return <Batch key={i} list={ts} open={send} />
                   const t = ts[0]
                   if (!('state' in t)) return <Notice key={i} e={t} open={send} />
-                  return <Block key={i} t={t} open={send} stop={send} now={now} />
+                  return <Block key={i} t={t} open={send} stop={send} now={now} line={doca} />
                 }
                 case 'ask': {
                   const t = r.e.task ? chat.tasks[r.e.task] : undefined
@@ -224,9 +248,12 @@ export default function App() {
             <Going chat={chat} />
           </div>
         </div>
+        {doca && <Dock tasks={chat.tasks} send={send} answer={answer} all={() => setDrawer(true)} />}
         <Composer chat={chat} send={send} stop={stop} news={news} toEnd={toEnd} retell={retell} />
       </main>
-      <Work tasks={chat.tasks} agenda={chat.agenda} analyses={chat.analyses} send={send} answer={answer} closed={closed} toggle={chat.settings ? panel : undefined} />
+      {(!doca || drawer) && (
+        <Work tasks={chat.tasks} agenda={chat.agenda} analyses={chat.analyses} send={send} answer={answer} closed={closed && !doca} drawer={doca} toggle={doca ? () => setDrawer(false) : chat.settings ? panel : undefined} />
+      )}
       {remember && <MemoryView m={memory} refs={remember.refs} ask={ask} invalid={invalid} card={card} close={() => setRemember(null)} />}
       {setting && chat.settings && <SettingsView s={chat.settings} app={app} change={change} close={() => setSetting(false)} />}
     </div>
