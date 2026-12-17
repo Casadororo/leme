@@ -156,7 +156,7 @@ deveria cair no meio da conversa.
 - **O cérebro da frente fica sabendo sozinho** (entregue): o resultado entra no L3 da próxima
   mensagem, como os eventos de merge e CI.
 
-## Fase 5 · O leme que avisa · em andamento
+## Fase 5 · O leme que avisa · entregue (#55, #57 a #62 e #69)
 
 Tirada do comparativo do leme com outros assistentes (16/12): o leme já está à frente em aprovação,
 memória e foco; o que falta é avisar sem o operador perguntar. Cada item é um agente em paralelo; o
@@ -173,6 +173,10 @@ resumo do dia espera o vigia.
 6. **A memória visível e corrigível** numa tela própria: os cartões das frentes, os fatos com o selo,
    «não vale mais» que invalida sem apagar, e o «lembrou N» que abre os fatos usados.
 7. **Um atalho do sistema** que traz o leme com o cursor na caixa.
+
+Fora da lista, pedidos no uso: pensar a fundo na própria conversa (#63), o fio que não se perde (#64),
+a análise conduzida numa pasta (#67) e com caixa viva (#76), mapear antes de propor um card (#70) e os
+temas de cor (#73).
 
 Portão: uso diário com os avisos ligados, sem o operador abrir o GitHub para saber do CI dos PRs dele.
 
