@@ -20,6 +20,13 @@ function docaDemo(): string {
   return demo
 }
 
+/** Ligado e já na Doca: as configurações chegam um pouco depois do «ligado», e sob carga um Ctrl+B antes delas cai no Fio. */
+async function ready(page: Page) {
+  await expect(page.getByTestId('link')).toHaveText('ligado')
+  await expect(page.locator('html')).toHaveAttribute('data-layout', 'doca')
+  await expect(page.getByTestId('contador')).toHaveAttribute('aria-expanded', 'false')
+}
+
 const tiles = (page: Page) => page.locator('[data-testid^="ladrilho-"]')
 const layout = (page: Page) => page.evaluate(() => document.documentElement.dataset.layout)
 
@@ -74,7 +81,7 @@ test('as três escolhas, juntas: disposição, cores e claro ou escuro; trocam n
 test('a doca vazia não ocupa altura; com 1 trabalho aparece o ladrilho, e a conversa fica com uma linha', async () => {
   const { page, close } = await launch({ demo: docaDemo() })
   try {
-    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await ready(page)
     expect(await layout(page)).toBe('doca')
     await expect(page.getByTestId('doca')).toHaveCount(0)
     const talk = await page.locator('.talk').boundingBox()
@@ -110,7 +117,7 @@ test('com 12 trabalhos: até 4 ladrilhos, o que precisa de você primeiro, e «t
   const demo = docaDemo()
   const { page, close } = await launch({ demo, env: { LEME_DEMO_DIA: 'cheio' } })
   try {
-    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await ready(page)
     await expect(tiles(page)).toHaveCount(4)
     await expect(tiles(page).first()).toHaveClass(/precisa-de-voce/)
     await expect(tiles(page).first().locator('header .t-kind')).toHaveText('precisa de você')
@@ -143,7 +150,7 @@ test('com 12 trabalhos: até 4 ladrilhos, o que precisa de você primeiro, e «t
 test('responder pelo ladrilho: as mesmas opções e o mesmo caminho do painel', async () => {
   const { page, close } = await launch({ demo: docaDemo() })
   try {
-    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await ready(page)
     await say(page, 'começa um trabalho na loja para conferir a raiz')
     const ask = page.locator('[data-testid^="ladrilho-trabalho:"].precisa-de-voce')
     await expect(ask).toHaveCount(1, { timeout: 20_000 })
@@ -166,7 +173,7 @@ test('responder pelo ladrilho: as mesmas opções e o mesmo caminho do painel', 
 test('parar pelo ladrilho: o trabalho fica parado, como pelo painel', async () => {
   const { page, close } = await launch({ demo: docaDemo() })
   try {
-    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await ready(page)
     await say(page, 'começa um trabalho na loja para listar os arquivos da raiz')
     const run = page.locator('[data-testid^="ladrilho-trabalho:"]')
     await expect(run).toHaveCount(1)
@@ -184,7 +191,7 @@ test('parar pelo ladrilho: o trabalho fica parado, como pelo painel', async () =
 test('trocar de layout no meio de um trabalho não perde o que se digita nem o que roda', async () => {
   const { page, close } = await launch({ demo: docaDemo() })
   try {
-    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await ready(page)
     await say(page, 'começa um trabalho na loja para listar os arquivos da raiz')
     await expect(tiles(page)).toHaveCount(1)
     await page.getByLabel('mensagem').fill('um rascunho que ainda não mandei')
@@ -210,7 +217,7 @@ test('trocar de layout no meio de um trabalho não perde o que se digita nem o q
 test('janela baixa: a doca não espreme a conversa; teclado e leitor de tela chegam aos ladrilhos', async () => {
   const { page, close } = await launch({ demo: docaDemo(), env: { LEME_DEMO_DIA: 'cheio' } })
   try {
-    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await ready(page)
     await expect(tiles(page)).toHaveCount(4)
     await page.setViewportSize({ width: 1100, height: 480 })
     // A conversa mantém bem mais de 40% da janela, e a doca no máximo um terço (com a linha de espera, se vier).
@@ -234,7 +241,7 @@ test('janela baixa: a doca não espreme a conversa; teclado e leitor de tela che
 test('a análise que roda é um ladrilho como a pesquisa e o trabalho, e o contador a conta', async () => {
   const { page, close } = await launch({ demo: docaDemo() })
   try {
-    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await ready(page)
     await say(page, 'investiga na loja por que a importação em lote está lenta')
     const tile = page.locator('[data-testid^="ladrilho-analise:"]')
     await expect(tile).toHaveCount(1, { timeout: 30_000 })
@@ -250,7 +257,7 @@ test('a análise que roda é um ladrilho como a pesquisa e o trabalho, e o conta
 test('na Doca, a linha «PRs travadas» fica com os ladrilhos, logo acima da caixa de mensagem', async () => {
   const { page, close } = await launch({ demo: docaDemo(), env: { LEME_DEMO_PRS: 'zera' } })
   try {
-    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await ready(page)
     const line = page.getByTestId('esperam')
     await expect(line.locator('.ev-line')).toHaveText('2 PRs suas travadas · 1 review pedido')
     const l = await line.boundingBox()
@@ -265,7 +272,7 @@ test('na Doca, a linha «PRs travadas» fica com os ladrilhos, logo acima da cai
 test('um Esc, uma coisa: com a gaveta aberta ele só a fecha, e o rascunho fica', async () => {
   const { page, close } = await launch({ demo: docaDemo(), env: { LEME_DEMO_DIA: 'cheio' } })
   try {
-    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await ready(page)
     const box = page.getByLabel('mensagem')
     await box.fill('um rascunho')
     await box.press('Control+b')
@@ -285,7 +292,7 @@ test('um Esc, uma coisa: com a gaveta aberta ele só a fecha, e o rascunho fica'
 test('o foco da gaveta: vai para ela ao abrir, volta ao contador ou à caixa ao fechar, e na janela estreita o Tab não sai', async () => {
   const { page, close } = await launch({ demo: docaDemo(), env: { LEME_DEMO_DIA: 'cheio' } })
   try {
-    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await ready(page)
     const inDrawer = () => page.evaluate(() => !!document.activeElement?.closest('[data-testid="tarefas"]'))
     await page.getByTestId('contador').click()
     await expect(page.getByTestId('tarefas')).toBeFocused()
@@ -316,7 +323,7 @@ test('o foco da gaveta: vai para ela ao abrir, volta ao contador ou à caixa ao 
 test('o contador diz quantos precisam de você a quem usa leitor de tela, e avisa com calma', async () => {
   const { page, close } = await launch({ demo: docaDemo(), env: { LEME_DEMO_DIA: 'cheio' } })
   try {
-    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await ready(page)
     await expect(page.getByRole('button', { name: /^1 precisa de você · abrir o painel das tarefas/ })).toBeVisible()
     const note = page.getByTestId('aviso-contador')
     await expect(note).toHaveAttribute('role', 'status')
@@ -329,7 +336,7 @@ test('o contador diz quantos precisam de você a quem usa leitor de tela, e avis
 test('o tamanho dos ladrilhos: uns 100 px, na largura da conversa, sem barra, e o anel diz «%»', async () => {
   const { page, close } = await launch({ demo: docaDemo(), env: { LEME_DEMO_DIA: 'cheio' } })
   try {
-    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await ready(page)
     await expect(tiles(page)).toHaveCount(4)
     const dock = await page.getByTestId('doca').boundingBox()
     const column = await page.locator('.composer').boundingBox()
@@ -358,7 +365,7 @@ test('com 3 e com 6 perguntas entre 12 trabalhos: as que pedem você ficam à vi
   for (const [n, hidden] of [[3, 0], [6, 2]] as const) {
     const { page, close } = await launch({ demo: docaDemo(), env: { LEME_DEMO_DIA: 'cheio', LEME_DEMO_PEDEM: String(n) } })
     try {
-      await expect(page.getByTestId('link')).toHaveText('ligado')
+      await ready(page)
       await expect(page.getByTestId('contador')).toHaveText(`${n} precisam de você`)
       await expect(page.locator('[data-testid^="ladrilho-"].precisa-de-voce')).toHaveCount(Math.min(n, 4))
       // A fileira começa no começo: o primeiro ladrilho está inteiro dentro da conversa.
@@ -383,7 +390,7 @@ test('com 3 e com 6 perguntas entre 12 trabalhos: as que pedem você ficam à vi
 test('na Doca o lote de trabalhos é uma linha na conversa, sem repetir os ladrilhos', async () => {
   const { page, close } = await launch({ demo: docaDemo(), env: { LEME_DEMO_DIA: 'cheio' } })
   try {
-    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await ready(page)
     const batch = page.getByTestId('lote')
     await expect(batch).toHaveClass(/folded/)
     await expect(batch).toContainText('4 trabalhos')
