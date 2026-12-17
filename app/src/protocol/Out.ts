@@ -10,6 +10,7 @@ import type { Scheduled } from "./Scheduled";
 import type { SessionRow } from "./SessionRow";
 import type { Settings } from "./Settings";
 import type { Task } from "./Task";
+import type { Waiting } from "./Waiting";
 
 /**
  * O que o motor manda para a tela, na ordem em que acontece. Também é o que `tela.jsonl` guarda e
@@ -66,4 +67,4 @@ links: Array<Linked>,
 /**
  * A conversa de uma tarefa (`/abrir`): o resultado é o cartão dela, e `/frente` volta.
  */
-task: Opened | null, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "settings", settings: Settings, } | { "t": "agenda", items: Array<Scheduled>, } | { "t": "sessions", items: Array<SessionRow>, } | { "t": "image", id: string, data: string, } | { "t": "clear" } | { "t": "quit" } | { "t": "memory", memory: Memory, };
+task: Opened | null, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "settings", settings: Settings, } | { "t": "agenda", items: Array<Scheduled>, } | { "t": "sessions", items: Array<SessionRow>, } | { "t": "waiting", items: Array<Waiting>, } | { "t": "image", id: string, data: string, } | { "t": "clear" } | { "t": "quit" } | { "t": "memory", memory: Memory, };

@@ -7,9 +7,9 @@ import { launch } from './app'
 test('o turno difícil mostra «pensou a fundo» e a resposta é do leme', async () => {
   const { page, close } = await launch()
   try {
-    // O demo grava o merge do acme/loja#31 1,5 s depois de subir. Chegando no meio dos dois turnos, ele
+    // O demo grava o resumo do acme/loja#31 1,5 s depois de subir. Chegando no meio dos dois turnos, ele
     // entra no pedido do «valeu», e a resposta vira outra: o teste espera ele chegar antes de começar.
-    await expect(page.getByText('merge acme/loja#31')).toBeVisible()
+    await expect(page.getByText('1 PR mergeado (acme/loja#31)')).toBeVisible()
     const box = page.getByLabel('mensagem')
     await box.fill('me dá a consulta genérica dos pedidos repetidos por chave')
     await box.press('Enter')

@@ -490,10 +490,12 @@ test('o dia cheio', async () => {
   try {
     await expect(page.getByText(/^Subi 4 trabalhos/)).toBeVisible()
     await expect(page.getByText(/Atualizo a fixture do teste/).first()).toBeVisible({ timeout: 20_000 })
+    // O vigia chega logo depois de abrir: a linha dos PRs que esperam o operador entra na tela.
+    await expect(page.getByTestId('esperam').locator('.ev-line')).toHaveText('2 PRs suas travadas · 30 reviews pedidos')
     await page.getByLabel('mensagem').fill('o frete grátis acima de R$ 300 já vale no app?')
     await shot(page, 'dia-cheio.png')
-    // O painel rolado até os PRs do dia (na tela de antes, o fim da lista).
-    await page.locator('[data-testid="tarefas"] li').last().scrollIntoViewIfNeeded()
+    // O painel rolado até a seção «Esperam você», no fim das tarefas.
+    await page.getByTestId('grupo-esperam').scrollIntoViewIfNeeded()
     await shot(page, 'dia-cheio-painel.png')
   } finally {
     await close()
@@ -665,17 +667,32 @@ test('as imagens: na caixa, na conversa e aberta', async () => {
   }
 })
 
-test('o vigia do GitHub: o que mudou nos PRs numa linha, e o detalhe aberto', async () => {
+test('os PRs que esperam você: a linha da conversa, a lista aberta e o painel', async () => {
   const { page, close } = await launch({ scale: 2, env: { LEME_DEMO_PRS: '1' } })
   try {
     const box = page.getByLabel('mensagem')
-    const aviso = page.getByTestId('aviso-github')
-    await expect(aviso).toBeVisible()
+    const linha = page.getByTestId('esperam')
+    await expect(linha).toBeVisible()
+    await expect(page.getByTestId('grupo-esperam')).toBeVisible()
     await box.fill('corrige o CI do acme/loja#31')
-    await shot(page, 'prs.png')
-    await aviso.getByRole('button', { name: 'ver' }).click()
-    await expect(aviso.locator('.evlist li')).toHaveCount(3)
-    await shot(page, 'prs-aberto.png')
+    await shot(page, 'esperam.png')
+    await linha.getByRole('button', { name: 'ver' }).click()
+    await expect(page.getByTestId('esperam-lista').locator('li')).toHaveCount(3)
+    await shot(page, 'esperam-aberto.png')
+  } finally {
+    await close()
+  }
+})
+
+test('os PRs que esperam você, 2 deles seus e 30 reviews pedidos', async () => {
+  const { page, close } = await launch({ scale: 2, env: { LEME_DEMO_PRS: 'muitos' } })
+  try {
+    const linha = page.getByTestId('esperam')
+    await expect(linha).toBeVisible()
+    await expect(page.getByTestId('grupo-esperam')).toBeVisible()
+    await linha.getByRole('button', { name: 'ver' }).click()
+    await expect(page.getByTestId('esperam-lista').locator('li')).toHaveCount(32)
+    await shot(page, 'esperam-muitos.png')
   } finally {
     await close()
   }

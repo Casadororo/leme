@@ -1,19 +1,20 @@
 // O painel da direita: as tarefas que o leme começou, um tipo de item só (a pesquisa, o trabalho num
 // repositório, e o card, a mensagem e o merge aprovados). O núcleo decide o estado de cada uma; aqui
 // só se ordena pelo que pede o operador e se decide quanto cabe: até 6 tarefas, uma lista; acima
-// disso, grupos com teto (o que precisa de você no topo, o que roda por frente, o que terminou, os
-// PRs do dia num resumo e o que parou fechado). Um clique abre o detalhe e o texto longo;
+// disso, grupos com teto (o que precisa de você no topo, o que roda por frente, o que terminou e o que
+// parou fechado). Um clique abre o detalhe e o texto longo;
 // «responder», «abrir» e «parar» mandam ao núcleo a linha que ele deu. Embaixo, as ordens agendadas e
 // os lembretes, com quando rodam e o «cancelar», e as análises nas pastas dos repositórios, com
 // «retomar» e «encerrar». Recolhido (o botão do topo ou Ctrl+B), vira uma faixa
 // fina que ainda conta, em âmbar, o que precisa de você.
-import { Fragment, useState } from 'react'
+import { useState } from 'react'
 import { Icon } from './icons'
-import { ASKS, TaskButtons, css, ended, prRank, rank, sub } from './pieces'
-import type { Pr } from './protocol/Pr'
+import { ASKS, TaskButtons, css, ended, rank, sub } from './pieces'
 import type { Scheduled } from './protocol/Scheduled'
 import type { SessionRow } from './protocol/SessionRow'
 import type { Task } from './protocol/Task'
+import type { Waiting } from './protocol/Waiting'
+import { WaitPanel } from './Waiting'
 import './work.css'
 
 /** Até quantas tarefas o painel é uma lista só. */
@@ -30,6 +31,7 @@ type Props = {
   tasks: Record<string, Task>
   agenda: Scheduled[]
   analyses: SessionRow[]
+  waiting: Waiting[]
   send: (line: string) => void
   answer: (id: string, text: string) => void
   closed: boolean
@@ -39,7 +41,7 @@ type Props = {
   toggle?: () => void
 }
 
-export default function Work({ tasks, agenda, analyses, send, answer, closed, drawer, toggle }: Props) {
+export default function Work({ tasks, agenda, analyses, waiting, send, answer, closed, drawer, toggle }: Props) {
   const [shown, setShown] = useState<string | null>(null)
   const [more, setMore] = useState<Record<string, boolean>>({})
   if (closed) {
@@ -90,6 +92,7 @@ export default function Work({ tasks, agenda, analyses, send, answer, closed, dr
           {fold}
         </header>
         <ul>{list.map((t) => row(t, t.state === ASKS))}</ul>
+        <WaitPanel items={waiting} />
         <Analyses items={analyses} send={send} />
         <Agenda items={agenda} send={send} />
       </aside>
@@ -102,7 +105,6 @@ export default function Work({ tasks, agenda, analyses, send, answer, closed, dr
   const today = new Date().setHours(0, 0, 0, 0)
   // Com mais de 5 rodando, por frente: 2 de cada e o resto no «+N em X».
   const fronts = [...new Set(running.map((t) => t.ws ?? 'geral'))]
-  const prs = [...new Map(list.flatMap((t) => t.prs).map((p) => [p.name, p])).values()]
   return (
     <aside className={`work grouped ${drawer ? 'drawer' : ''}`} data-testid="tarefas">
       <header>
@@ -156,28 +158,6 @@ export default function Work({ tasks, agenda, analyses, send, answer, closed, dr
           </ul>
         </section>
       )}
-      {prs.length > 0 && (
-        <section className="pgroup" data-testid="grupo-prs">
-          <h4>
-            PRs de hoje <span>{prs.length}</span>
-          </h4>
-          <Digest prs={prs} />
-          <ul className="prs">
-            {[...prs]
-              .sort((a, b) => prRank(a) - prRank(b))
-              .slice(0, all('prs') ? prs.length : 4)
-              .map((p) => (
-                <li key={p.name} className="prrow">
-                  <Icon n="merge" size={13} />
-                  <b>{p.name}</b>
-                  <span className="pr-title">{p.title}</span>
-                  <span className={`pr-state ${css(p.state)}`}>{p.state}</span>
-                </li>
-              ))}
-            {plus('prs', prs.length - 4, `+${prs.length - 4} PRs`)}
-          </ul>
-        </section>
-      )}
       {stopped.length > 0 && (
         <section className="pgroup" data-testid="grupo-parou">
           <button className="pg-fold" aria-expanded={all('stopped')} onClick={() => open('stopped')}>
@@ -187,6 +167,7 @@ export default function Work({ tasks, agenda, analyses, send, answer, closed, dr
           {all('stopped') && <ul>{stopped.map((t) => row(t))}</ul>}
         </section>
       )}
+      <WaitPanel items={waiting} />
       <Analyses items={analyses} send={send} />
       <Agenda items={agenda} send={send} />
     </aside>
@@ -267,33 +248,6 @@ function Agenda({ items, send }: { items: Scheduled[]; send: (line: string) => v
         )}
       </ul>
     </section>
-  )
-}
-
-/** Como se diz cada estado de PR no resumo, com o número. */
-const SAID: [string, string, string][] = [
-  ['mergeado', 'mergeado', 'mergeados'],
-  ['em revisão', 'em revisão', 'em revisão'],
-  ['aberto', 'aberto', 'abertos'],
-  ['CI vermelho', 'com CI vermelho', 'com CI vermelho'],
-  ['fechado', 'fechado', 'fechados'],
-]
-
-/** O resumo dos PRs do dia: «16 mergeados · 7 em revisão · 3 abertos · 4 com CI vermelho». */
-function Digest({ prs }: { prs: Pr[] }) {
-  const parts = SAID.flatMap(([state, one, many]) => {
-    const n = prs.filter((p) => p.state === state).length
-    return n ? [{ state, text: `${n} ${n === 1 ? one : many}` }] : []
-  })
-  return (
-    <p className="pr-digest" data-testid="prs-resumo">
-      {parts.map((p, i) => (
-        <Fragment key={p.state}>
-          {i > 0 && ' · '}
-          <span className={`pr-state ${css(p.state)}`}>{p.text}</span>
-        </Fragment>
-      ))}
-    </p>
   )
 }
 
