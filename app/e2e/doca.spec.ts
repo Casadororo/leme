@@ -95,7 +95,7 @@ test('a doca vazia não ocupa altura; com 1 trabalho aparece o ladrilho, e a con
     await expect(tile.locator('header .t-kind')).toHaveText('trabalho')
     await expect(tile.locator('b')).toHaveText('listar a raiz')
     await expect(tile.locator('.t-time')).toHaveText(/^\d+ s$/)
-    await expect(tile.getByRole('button', { name: 'parar' })).toBeVisible()
+    await expect(tile.getByRole('button', { name: /^parar (o trabalho|a pesquisa|a análise)$/ })).toBeVisible()
     // O ladrilho fica logo acima da caixa de mensagem.
     const dock = await page.getByTestId('doca').boundingBox()
     const box = await page.locator('.composer').boundingBox()
@@ -104,7 +104,7 @@ test('a doca vazia não ocupa altura; com 1 trabalho aparece o ladrilho, e a con
     const line = page.locator('[data-testid^="bloco-trabalho:"]')
     await expect(line).toHaveClass(/folded/)
     await expect(page.locator('section.block')).toHaveCount(0)
-    await tile.getByRole('button', { name: 'parar' }).click()
+    await tile.getByRole('button', { name: /^parar (o trabalho|a pesquisa|a análise)$/ }).click()
     await expect(tiles(page)).toHaveCount(0)
     await expect(page.getByTestId('doca')).toHaveCount(0)
     await expect(page.locator('section.block[data-testid^="bloco-trabalho:"]')).toBeVisible()
@@ -158,7 +158,7 @@ test('responder pelo ladrilho: as mesmas opções e o mesmo caminho do painel', 
     await expect(ask.locator('.opts button')).toHaveText(['Só as visíveis', 'Incluir as ocultas'])
     // O ladrilho inteiro abre a tarefa (o título é o botão), então não há «abrir» nem «responder»; «parar» é um ícone com nome.
     await expect(ask.getByRole('button', { name: /^(abrir|responder)$/ })).toHaveCount(0)
-    await expect(ask.getByRole('button', { name: 'parar' })).toBeVisible()
+    await expect(ask.getByRole('button', { name: /^parar (o trabalho|a pesquisa|a análise)$/ })).toBeVisible()
     await ask.getByRole('button', { name: 'Só as visíveis' }).click()
     // A resposta foi ao trabalho: o ladrilho volta a rodar e termina.
     await expect(page.locator('[data-testid^="ladrilho-trabalho:"].rodando')).toHaveCount(1)
@@ -177,7 +177,7 @@ test('parar pelo ladrilho: o trabalho fica parado, como pelo painel', async () =
     await say(page, 'começa um trabalho na loja para listar os arquivos da raiz')
     const run = page.locator('[data-testid^="ladrilho-trabalho:"]')
     await expect(run).toHaveCount(1)
-    await run.getByRole('button', { name: 'parar' }).click()
+    await run.getByRole('button', { name: /^parar (o trabalho|a pesquisa|a análise)$/ }).click()
     await expect(run).toHaveCount(0)
     await page.getByTestId('contador').click()
     const job = page.locator('[data-testid^="tarefa-trabalho:"]').filter({ hasText: 'listar a raiz' })

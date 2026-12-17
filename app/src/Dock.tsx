@@ -85,6 +85,7 @@ function Tile({ t, now, send, answer }: { t: Task; now: number; send: (line: str
   const asks = t.state === ASKS
   const done = t.plan.filter((s) => s.state === 'feito').length
   const step = asks ? (t.summary ?? 'precisa de você') : (t.progress ?? 'rodando')
+  const stopLabel = `parar ${{ pesquisa: 'a pesquisa', analise: 'a análise', trabalho: 'o trabalho' }[t.kind] ?? 'a tarefa'}`
   const label = `${KIND[t.kind] ?? t.kind}: ${t.title}${asks ? ', precisa de você' : ''}`
   return (
     <li className={`tile ${css(t.state)}`} data-testid={`ladrilho-${t.id}`}>
@@ -94,8 +95,8 @@ function Tile({ t, now, send, answer }: { t: Task; now: number; send: (line: str
           <span className="t-kind">{asks ? 'precisa de você' : (KIND[t.kind] ?? t.kind)}</span>
           <time className="t-time">{elapsed(t.started_at, now)}</time>
           {t.stop && (
-            <button className="t-stop" aria-label="parar" title="parar" onClick={() => send(t.stop!)}>
-              <Icon n="x" size={12} />
+            <button className="t-stop" aria-label={stopLabel} title={stopLabel} onClick={() => send(t.stop!)}>
+              <Icon n="parar" size={11} />
             </button>
           )}
         </header>

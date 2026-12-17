@@ -264,9 +264,8 @@ export default function App() {
             <Going chat={chat} />
           </div>
         </div>
-        {doca && <WaitLine items={chat.waiting} />}
+        <WaitLine items={chat.waiting} />
         {doca && <Dock tasks={chat.tasks} send={send} answer={answer} all={() => setDrawer(true)} drawer={drawer} />}
-        {!doca && <WaitLine items={chat.waiting} />}
         <Composer chat={chat} send={send} stop={stop} news={news} toEnd={toEnd} retell={retell} drawer={doca && drawer} />
       </main>
       {(!doca || drawer) && (
