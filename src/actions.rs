@@ -122,6 +122,7 @@ pub fn open_at(path: &Path, ws: &str, message: &str) -> Res<()> {
         std::fs::create_dir_all(dir)?;
     }
     let _ = std::fs::remove_file(path.with_extension("andamento.json"));
+    let _ = std::fs::remove_file(path.with_extension(READS));
     let t = json!({"ws": ws, "at": time::now_ms(), "contaminado": false, "pedido": message,
         "nucleo": std::process::id()});
     std::fs::write(path, t.to_string())?;
@@ -155,7 +156,31 @@ pub fn close_at(path: &Path) -> Option<Value> {
     let t = read_at(path);
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(path.with_extension("andamento.json"));
+    let _ = std::fs::remove_file(path.with_extension(READS));
     t
+}
+
+/// Ao lado do turno, as leituras do cérebro nele (uma linha por ferramenta). Fica num arquivo à
+/// parte, só de acréscimo, porque o núcleo grava enquanto o `leme mcp` pode estar gravando o turno.
+const READS: &str = "leituras";
+
+/// O cérebro pediu uma ferramenta de leitura do código (Read, Grep, Glob, Bash): o núcleo anota no
+/// turno do arquivo `turn` (`turn_file`), para o `propor_card` saber se ele olhou antes.
+pub fn note_read(turn: &Path, tool: &str) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(turn.with_extension(READS))
+    {
+        let _ = writeln!(f, "{tool}");
+    }
+}
+
+/// Quantas leituras de código o cérebro fez no turno aberto.
+pub fn reads(cfg: &Config) -> usize {
+    std::fs::read_to_string(turn_path(cfg).with_extension(READS))
+        .map(|s| s.lines().count())
+        .unwrap_or(0)
 }
 
 /// Entrou texto de terceiros no turno.
@@ -196,12 +221,18 @@ pub fn record_step(cfg: &Config, step: &Value) -> Res<()> {
 /// Acrescenta `v` à lista `key` do turno aberto (os `passos`, os `guardados`), que a conversa lê ao
 /// fechar o turno. Sem turno aberto, nada.
 pub fn push_turn(cfg: &Config, key: &str, v: &Value) -> Res<()> {
-    if let Some(mut t) = turn(cfg) {
+    push_at(&turn_path(cfg), key, v)
+}
+
+/// O mesmo, no turno do arquivo `path` (`turn_file`): o núcleo põe nele as imagens do operador antes
+/// de mandar a mensagem ao cérebro.
+pub fn push_at(path: &Path, key: &str, v: &Value) -> Res<()> {
+    if let Some(mut t) = read_at(path) {
         match t[key].as_array_mut() {
             Some(a) => a.push(v.clone()),
             None => t[key] = json!([v]),
         }
-        std::fs::write(turn_path(cfg), t.to_string())?;
+        std::fs::write(path, t.to_string())?;
     }
     Ok(())
 }

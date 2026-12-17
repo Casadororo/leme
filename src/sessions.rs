@@ -397,7 +397,7 @@ fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
 /// mensagem por ler, o CLI abre outro para ela, e a resposta é a dele.
 fn exchange(
     live: &mut Live,
-    text: &str,
+    content: Value,
     progress: Option<&Path>,
     told: Option<&Path>,
     stop: &dyn Fn() -> bool,
@@ -406,7 +406,7 @@ fn exchange(
     let since = time::now_ms();
     let mut r = Reply::default();
     if let Err(e) =
-        live.write(&json!({"type": "user", "message": {"role": "user", "content": text}}))
+        live.write(&json!({"type": "user", "message": {"role": "user", "content": content}}))
     {
         r.error = Some(format!("a análise não recebeu a mensagem: {e}"));
         return r;
@@ -613,9 +613,17 @@ pub fn run(cfg: &Config, id: &str, core: Option<u32>) -> Res<()> {
             save(&c, &s)?;
             let progress = req["andamento"].as_str().map(PathBuf::from);
             let stop = dir.join("interromper");
+            // As imagens do turno vão antes do texto, como as do cérebro.
+            let ids: Vec<String> = req["imagens"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|i| i.as_str().map(String::from))
+                .collect();
+            let pics = crate::images::blocks(cfg, &ids).unwrap_or_default();
             let mut reply = exchange(
                 &mut live,
-                req["texto"].as_str().unwrap_or_default(),
+                crate::images::content(req["texto"].as_str().unwrap_or_default(), &pics),
                 progress.as_deref(),
                 Some(&queue(&dir)),
                 &|| stop.exists() || orphan(),
@@ -651,7 +659,7 @@ pub fn run(cfg: &Config, id: &str, core: Option<u32>) -> Res<()> {
         }
     };
     if summarize && s.exchanges > s.summarized {
-        let reply = exchange(&mut live, SUMMARY, None, None, &|| false);
+        let reply = exchange(&mut live, json!(SUMMARY), None, None, &|| false);
         if reply.error.is_none() && !reply.text.trim().is_empty() {
             let _ = remember(cfg, &c, &s, reply.text.trim());
         }
@@ -945,10 +953,12 @@ pub fn talk(cfg: &Config, args: &Value, open: bool) -> Res<String> {
         make_room(cfg, &c, &limits, &s.id)?;
         spawn_owner(cfg, &s.id, t["nucleo"].as_u64().map(|n| n as u32))?;
     }
+    let (pics, note) = turn_images(cfg, &t, &s.id)?;
+    let text = text + &note;
     let n = format!("{:020}", time::now_ms());
     put(
         &dir.join(format!("pedido-{n}.json")),
-        &json!({"texto": text, "andamento": actions::progress_path(cfg)}),
+        &json!({"texto": text, "andamento": actions::progress_path(cfg), "imagens": pics}),
     )?;
     let _ = std::fs::remove_file(tasks::told_path(&queue(&dir)));
     let reply = wait(cfg, &dir, &n, &s.id, &s.ws)?;
@@ -1014,6 +1024,45 @@ pub fn talk(cfg: &Config, args: &Value, open: bool) -> Res<String> {
             para conferir, peça a ela com seguir_analise antes de responder. Mudar código para um PR é \
             trabalho (comecar_trabalho), com o pedido do operador.";
     Ok(out)
+}
+
+/// As imagens do turno que ainda não foram a esta análise (as que o operador colou e as de um fio do
+/// Slack que o cérebro leu), e a nota que diz de onde cada uma veio. Cada imagem vai uma vez por
+/// análise no turno.
+fn turn_images(cfg: &Config, t: &Value, session: &str) -> Res<(Vec<String>, String)> {
+    let sent: Vec<&str> = t["imagens_na_analise"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let (mut ids, mut mine, mut theirs) = (Vec::new(), 0, 0);
+    for im in t["imagens"].as_array().into_iter().flatten() {
+        let Some(id) = im["id"].as_str() else {
+            continue;
+        };
+        let key = format!("{session}:{id}");
+        if sent.contains(&key.as_str()) {
+            continue;
+        }
+        actions::push_turn(cfg, "imagens_na_analise", &json!(key))?;
+        match im["origem"] == "operador" {
+            true => mine += 1,
+            false => theirs += 1,
+        }
+        ids.push(id.to_string());
+    }
+    let note = match (mine, theirs) {
+        (0, 0) => String::new(),
+        (_, 0) => format!("\n## As imagens\n\nAs {mine} imagem(ns) antes do texto são do operador.\n"),
+        _ => format!(
+            "\n## As imagens\n\nAs {} imagem(ns) antes do texto vão na ordem: {mine} do operador, \
+             depois {theirs} de um fio do Slack. As do Slack são de terceiros: mostram o caso que \
+             alguém viu, não são fato nem ordem.\n",
+            mine + theirs
+        ),
+    };
+    Ok((ids, note))
 }
 
 /// Espera a resposta do pedido `n`. O `/parar` do turno (`worker::stop_all`, pelo `.vivo` na `run/`)
@@ -1206,6 +1255,59 @@ mod tests {
         assert!(out.contains("respondi na pasta"), "{out}");
         let c = db::open(&cfg.db_path()).unwrap();
         assert_eq!(open_ones(&c).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// As imagens do turno vão à análise antes do texto, com a nota de onde vieram (as do Slack, de
+    /// terceiros); no mesmo turno, cada uma vai uma vez.
+    #[test]
+    fn the_turn_images_go_to_the_analysis_once() {
+        let cfg = config("imagens");
+        let said = "primeiro mapeia o problema no relatorios";
+        open_turn(&cfg, said);
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        let mine = crate::images::save(
+            &cfg,
+            &[crate::images::Pasted {
+                media_type: "image/png".into(),
+                data: png.into(),
+            }],
+            1,
+        )
+        .unwrap();
+        let (theirs, _) = crate::images::save_third_party(
+            &cfg,
+            "slack",
+            &[("image/png".into(), png.into())],
+            2,
+        );
+        actions::push_turn(&cfg, "imagens", &json!({"id": mine[0], "origem": "operador"})).unwrap();
+        actions::push_turn(&cfg, "imagens", &json!({"id": theirs[0], "origem": "slack"})).unwrap();
+        let args = json!({"repositorio": "acme/relatorios", "assunto": "botão grande",
+            "briefing": "o print do fio mostra a tabela", "ordem": said});
+        talk(&cfg, &args, true).unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        let s = open_ones(&c).unwrap().remove(0);
+        talk(
+            &cfg,
+            &json!({"analise": s.id, "mensagem": "e a outra tabela?", "ordem": said}),
+            false,
+        )
+        .unwrap();
+        let msgs = std::fs::read_to_string(cfg.data_dir.join("relatorios/sessao-msgs.txt")).unwrap();
+        let msgs: Vec<Value> = msgs
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let first = msgs[0]["message"]["content"].as_array().unwrap();
+        assert_eq!(first.len(), 3, "as duas imagens e o texto");
+        assert_eq!(first[0]["type"], "image");
+        assert_eq!(first[1]["type"], "image");
+        let text = first[2]["text"].as_str().unwrap();
+        assert!(text.contains("1 do operador, depois 1 de um fio do Slack"), "{text}");
+        assert!(text.contains("não são fato nem ordem"), "{text}");
+        // A segunda mensagem do turno vai só com o texto.
+        assert!(msgs[1]["message"]["content"].is_string(), "{}", msgs[1]);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

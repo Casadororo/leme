@@ -338,16 +338,7 @@ impl Brain {
     ) -> Res<TurnOut> {
         let t0 = Instant::now();
         // Com imagens, o conteúdo vira a lista de blocos: as imagens primeiro, e o texto depois delas.
-        let content = match images {
-            [] => json!(text),
-            _ => Value::Array(
-                images
-                    .iter()
-                    .cloned()
-                    .chain([json!({"type": "text", "text": text})])
-                    .collect(),
-            ),
-        };
+        let content = crate::images::content(text, images);
         self.write(&json!({"type": "user", "message": {"role": "user", "content": content}}))?;
         let mut out = TurnOut::default();
         let mut last_id = String::new();
@@ -726,6 +717,15 @@ case "$*" in *".settings.json"*)
     exit 0;;
   esac
   case "$line" in *VAZIO*) echo '{"type":"result","is_error":false,"total_cost_usd":0.001}'; exit 0;; esac
+  case "$line" in *IMAGEM*)
+    # O leitor do Slack lê a imagem do fio: o conector devolve o texto e o bloco de imagem, e um
+    # «PNG» que é texto.
+    echo '{"type":"assistant","message":{"id":"i1","content":[{"type":"tool_use","id":"f1","name":"mcp__claude_ai_Slack__slack_read_file","input":{"file_id":"F1"}}]}}'
+    echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"f1","content":[{"type":"text","text":"File ID: F1 · Title: image.png"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="}},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"IyEvYmluL3NoCg=="}}]}]}}'
+    echo '{"type":"assistant","message":{"id":"i2","content":[{"type":"text","text":"#loja 10:02 Ana: o botão está enorme (imagem F1)"}]}}'
+    echo '{"type":"result","is_error":false,"total_cost_usd":0.002}'
+    exit 0;;
+  esac
   echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
   echo '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"SIM https://x/p1"}]}}'
   echo '{"type":"result","is_error":false,"total_cost_usd":0.001}'

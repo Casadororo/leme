@@ -224,7 +224,7 @@ fn run(args: &[String]) -> Res<()> {
                 println!("{l}");
             }
         }
-        "slack" => println!("{}", slack::read(&cfg, &o.words.join(" "))?),
+        "slack" => println!("{}", slack::read(&cfg, &o.words.join(" "))?.0),
         "cards" => println!("{}", cards::read(&cfg, &o.words.join(" "))?),
         "fundo" => println!(
             "{}",

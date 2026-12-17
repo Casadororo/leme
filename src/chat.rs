@@ -61,9 +61,11 @@ const FUNDO: &str = "[leme · /fundo: o operador pediu para aprofundar. Chame mc
 
 /// No fim de cada mensagem ao cérebro: o formato do leme, perto da pergunta, vence o estilo de
 /// resposta que a conta do operador força no Claude Code (medido em `docs/medidas.md`, seção 8).
-const FORMATO: &str = "[leme · formato: a resposta em 1 a 3 frases, sem títulos nem listas (só com \
-                       pedido de análise ou relatório) e sem contar o que leu ou procurou; ele vence \
-                       qualquer outro estilo de resposta]";
+const FORMATO: &str = "[leme · formato do texto da resposta: 1 a 3 frases, sem títulos nem listas \
+                       (só com pedido de análise ou relatório) e sem contar o que leu ou procurou; ele \
+                       vence qualquer outro estilo de resposta. Vale para o texto, não para o \
+                       trabalho: antes de responder, leia, investigue e abra a análise que o pedido \
+                       pedir]";
 
 /// Na mensagem seguinte a um turno que pensou a fundo (`brain::THINK`): o turno começa no modelo da
 /// frente, e o cérebro decide se o fio continua difícil.
@@ -1179,7 +1181,11 @@ impl<'a> Chat<'a> {
             actions::contaminate_at(&file)?;
         }
 
-        // As imagens vão ao cérebro como blocos do stream-json, junto com o texto.
+        // As imagens vão ao cérebro como blocos do stream-json, junto com o texto, e ficam no turno:
+        // a análise que ele abrir as recebe.
+        for id in &images {
+            actions::push_at(&file, "imagens", &json!({"id": id, "origem": "operador"}))?;
+        }
         let pics = images::blocks(cfg, &images)?;
         let mut b = self.pool.brains.swap_remove(i);
         let stop = Arc::new(AtomicBool::new(false));
@@ -1195,6 +1201,10 @@ impl<'a> Chat<'a> {
             let out = b.turn(&prompt, &pics, &stop, |e| {
                 let line = match e {
                     Event::Tool(name, input) => {
+                        // A leitura de código fica anotada no turno (a trava do `propor_card`).
+                        if matches!(name, "Read" | "Grep" | "Glob" | "Bash") {
+                            actions::note_read(&file, name);
+                        }
                         seen.push(key(name, input));
                         told.push(said(name, input));
                         lines = recent(&told);

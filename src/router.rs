@@ -1,6 +1,8 @@
 //! O roteador, sem token: `@frente` → a frente atual, se o último turno foi há menos de 30 min e a
 //! mensagem não abre outro assunto → voto das entidades → margem de BM25 sobre os cartões → «geral»
-//! (`docs/desenho.md`, «Roteador»).
+//! (`docs/desenho.md`, «Roteador»). No BM25, o link não conta (é entidade, não assunto), e uma
+//! palavra só em comum com o cartão não basta: em 17/12, o «cria» de «cria um card» casou com «a
+//! ponte que cria cards» de um cartão e levou o pedido a uma frente de outro produto.
 
 use crate::Res;
 use crate::config::Config;
@@ -28,6 +30,14 @@ const MARGIN: f64 = 1.5;
 /// E valer algo sozinha: uma palavra que está em quase todos os cartões tem IDF quase zero, e só
 /// o tamanho do cartão a desempataria.
 const MIN_SCORE: f64 = 0.5;
+/// E casar com o cartão em pelo menos tantas palavras diferentes: uma só costuma ser o verbo do
+/// pedido («cria», «lê»), e não o assunto.
+const MIN_TERMS: usize = 2;
+/// O voto mínimo da frente que as entidades escolhem: a entidade do cartão (peso 1) ou repetida nas
+/// rodadas. Uma menção de passagem a uma entidade instável (um canal do chat, com estabilidade 0,22,
+/// numa rodada só: 0,5 × 0,72) não basta: o canal é o lugar da conversa, não o assunto, e o turno
+/// que foi para a frente errada não ensina o canal a ela.
+const MIN_VOTE: f64 = 0.5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Why {
@@ -150,6 +160,7 @@ pub fn route(
         }
         votes.sort_by(|a, b| b.1.total_cmp(&a.1));
         if let Some(top) = votes.first()
+            && top.1 >= MIN_VOTE
             && votes.get(1).is_none_or(|second| second.1 < top.1)
             && let Some(f) = fronts.iter().find(|f| f.id == top.0)
         {
@@ -166,8 +177,13 @@ pub fn route(
             ));
         }
     }
-    // 4. Margem de BM25 sobre os cartões.
-    if let Some(q) = fts_query(text) {
+    // 4. Margem de BM25 sobre os cartões, sem os links.
+    let words: String = text
+        .split_whitespace()
+        .filter(|w| !w.contains("://"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if let Some(q) = fts_query(&words) {
         let top: Vec<(String, f64)> = c
             .prepare_cached(
                 "SELECT id, bm25(ws_fts) FROM ws_fts WHERE ws_fts MATCH ?1 ORDER BY 2 LIMIT 2",
@@ -178,6 +194,7 @@ pub fn route(
             && *s >= MIN_SCORE
             && top.get(1).is_none_or(|(_, s2)| *s >= MARGIN * s2.max(0.0))
             && ws != GERAL
+            && shared_terms(c, ws, &words)? >= MIN_TERMS
         {
             return Ok((
                 Route {
@@ -195,6 +212,17 @@ pub fn route(
         },
         text.into(),
     ))
+}
+
+/// Quantas palavras diferentes da mensagem o cartão da frente tem.
+fn shared_terms(c: &Connection, ws: &str, text: &str) -> Res<usize> {
+    let mut st =
+        c.prepare_cached("SELECT count(*) FROM ws_fts WHERE ws_fts MATCH ?1 AND id = ?2")?;
+    let mut n = 0;
+    for t in crate::recall::terms(text) {
+        n += usize::from(st.query_row(params![format!("\"{t}\""), ws], |r| r.get::<_, i64>(0))? > 0);
+    }
+    Ok(n)
 }
 
 /// A mensagem começa dizendo que o assunto é outro.
@@ -318,6 +346,58 @@ mod tests {
         // Sozinha, a pasta vai para loja: é o fio que a segura em pedidos.
         let (rt, _) = route(&c, &cfg, &fs, "leia as regras da pasta acme/loja", None, t0).unwrap();
         assert_eq!(rt.line(), "→ loja · por repo:acme/loja");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O caso de 17/12, em versão sintética: um link de um fio e «cria um card no mapear…». O «cria»
+    /// é a única palavra em comum com um cartão («a ponte que cria cards»); antes, ela sozinha levava
+    /// o pedido àquela frente, com o cartão e o repositório dela no contexto. Agora vai a «geral». Os
+    /// pedaços do link também não contam.
+    #[test]
+    fn a_lone_word_or_a_link_does_not_pick_a_front() {
+        let (cfg, c, _) = setup("palavra");
+        std::fs::write(
+            fronts::cards_dir(&cfg).join("dados.md"),
+            "# Dados\n\nO roadmap e a ponte que cria cards no produto de cards.\n",
+        )
+        .unwrap();
+        let fs = fronts::sync(&c, &cfg).unwrap();
+        let now = time::now_ms();
+        let r = |msg: &str| route(&c, &cfg, &fs, msg, None, now).unwrap().0;
+        assert_eq!(
+            r("leia https://acme.slack.com/archives/C0LOJA42/p1765800000000100\ncria um card no \
+               mapear para resolver esse problema, primeiro mapeia o problema"),
+            Route {
+                ws: GERAL.into(),
+                why: Why::General
+            }
+        );
+        assert_eq!(r("olha https://acme.example/correios/cotacao").ws, GERAL);
+        // O turno que foi parar em dados deixou lá o canal do link, numa rodada (peso 0,5): o canal
+        // é o lugar, e uma menção dele não leva o próximo link do mesmo canal para dados. Repetido
+        // (duas rodadas) ou no cartão, ele vota.
+        let place = "canal:C0LOJA42";
+        c.execute(
+            "INSERT INTO ws_entity(ws, entity, weight) VALUES('dados', ?1, 0.5)",
+            [place],
+        )
+        .unwrap();
+        let mut cfg = cfg.clone();
+        let ents: toml::Table = "[[padrao]]\ntipo = \"canal\"\nregex = 'https://acme.slack.com/archives/(C[A-Z0-9]+)'\ncanonico = '${1}'\nestabilidade = 0.22"
+            .parse()
+            .unwrap();
+        cfg.extractor =
+            crate::entities::Extractor::new(&ents, &[], std::path::Path::new("/h")).unwrap();
+        let link = "leia https://acme.slack.com/archives/C0LOJA42/p1765800000000200 e cria um card";
+        let (rt, _) = route(&c, &cfg, &fs, link, None, now).unwrap();
+        assert_eq!(rt.ws, GERAL);
+        c.execute("UPDATE ws_entity SET weight = 1.0 WHERE entity = ?1", [place])
+            .unwrap();
+        let (rt, _) = route(&c, &cfg, &fs, link, None, now).unwrap();
+        assert_eq!(rt.line(), "→ dados · por canal:C0LOJA42");
+        // Duas palavras do assunto ainda bastam.
+        assert_eq!(r("o roadmap da ponte atrasou").ws, "dados");
+        assert_eq!(r("a cotação dos correios atrasou").ws, "fretes");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
