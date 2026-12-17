@@ -20,7 +20,7 @@ test('na abertura do dia, uma linha diz o que mudou desde ontem e abre o detalhe
       /^\d\d:\d\d · desde ontem às 19:07: 2 PRs com CI vermelho · 1 review pedido · 2 PRs mergeados$/,
     )
     // Os avisos que ele cobre (o dos PRs abertos e os dois merges) não aparecem de novo.
-    await expect(page.locator('.event')).toHaveCount(1)
+    await expect(page.locator('.column .event')).toHaveCount(1)
     await resumo.getByRole('button', { name: 'ver' }).click()
     await expect(resumo.locator('.evlist li')).toHaveText([
       'acme/loja#31 «Dedup da importação em lote» · CI vermelho',

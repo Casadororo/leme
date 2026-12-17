@@ -71,8 +71,8 @@ test('a novidade vira tarefa pronta, e o lembrete chega na hora, com o som e a n
     await page.reload()
     await expect(page.getByTestId('link')).toHaveText('ligado')
     const tones = () => page.evaluate(() => (window as unknown as { tones: number }).tones)
-    // O merge que o demo grava ao subir vem antes: os avisos seguidos viram uma linha só.
-    await expect(page.locator('.event', { hasText: 'merge acme/loja#31' })).toBeVisible()
+    // O resumo que o demo grava ao subir vem antes: os avisos seguidos viram uma linha só.
+    await expect(page.locator('.event', { hasText: '1 PR mergeado (acme/loja#31)' })).toBeVisible()
     await away(page, true)
 
     await ask(page, 'a cada 30 min, confere se o acme/loja#91 foi mergeado e me chama', 1)

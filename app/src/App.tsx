@@ -18,6 +18,7 @@ import { arrived, asking, pick, Thumb, type Picked } from './pictures'
 import type { Pasted } from './protocol/Pasted'
 import { listener } from './sound'
 import Work from './Work'
+import { WaitLine } from './Waiting'
 
 /** O botão de aprovar diz a ação que o Enter faz. */
 const VERB: Record<string, string> = { envio: 'Enviar', card: 'Criar', trabalho: 'Subir', merge: 'Mergear' }
@@ -224,9 +225,10 @@ export default function App() {
             <Going chat={chat} />
           </div>
         </div>
+        <WaitLine items={chat.waiting} />
         <Composer chat={chat} send={send} stop={stop} news={news} toEnd={toEnd} retell={retell} />
       </main>
-      <Work tasks={chat.tasks} agenda={chat.agenda} analyses={chat.analyses} send={send} answer={answer} closed={closed} toggle={chat.settings ? panel : undefined} />
+      <Work tasks={chat.tasks} agenda={chat.agenda} analyses={chat.analyses} waiting={chat.waiting} send={send} answer={answer} closed={closed} toggle={chat.settings ? panel : undefined} />
       {remember && <MemoryView m={memory} refs={remember.refs} ask={ask} invalid={invalid} card={card} close={() => setRemember(null)} />}
       {setting && chat.settings && <SettingsView s={chat.settings} app={app} change={change} close={() => setSetting(false)} />}
     </div>
