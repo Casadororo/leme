@@ -759,7 +759,7 @@ fn memory(cfg: &Config) -> Res<()> {
     Ok(())
 }
 
-/// Um aviso que chega logo depois de abrir, para a linha de evento aparecer; uma vez por pasta, como
+/// O resumo de um merge que chega logo depois de abrir, para a linha de evento aparecer; uma vez por pasta, como
 /// um merge de verdade, para o demo reaberto não ver o mesmo merge de novo. Com `LEME_DEMO_PRS`, no
 /// lugar do merge, o que mudou nos PRs abertos (`prs_later`); com `LEME_DEMO_RESUMO`, o resumo do dia
 /// de quem abre o leme fechado desde ontem.
@@ -777,7 +777,9 @@ pub fn events_later(cfg: &Config) {
     }
     let db = cfg.db_path();
     let day = std::env::var_os("LEME_DEMO_RESUMO").is_some();
-    let prs = (day || std::env::var_os("LEME_DEMO_PRS").is_some()).then(|| cfg.clone());
+    // No dia cheio, o painel também tem o que espera o operador: 2 PRs dele e 30 reviews pedidos.
+    let full = std::env::var("LEME_DEMO_DIA").as_deref() == Ok("cheio");
+    let prs = (day || full || std::env::var_os("LEME_DEMO_PRS").is_some()).then(|| cfg.clone());
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(1500));
         if let Some(cfg) = prs {
@@ -791,9 +793,14 @@ pub fn events_later(cfg: &Config) {
             let tx = db::write(&c)?;
             let id = db::next_id(&tx, "event")?;
             tx.execute(
-                "INSERT INTO event(id, ws, at, kind, ref) SELECT ?1, 'pedidos', ?2, 'aviso', 'acme/loja#31'
+                "INSERT INTO event(id, at, kind, ref, payload) SELECT ?1, ?2, 'resumo', 'acme/loja#31', ?3
                  WHERE NOT EXISTS (SELECT 1 FROM event WHERE ref = 'acme/loja#31')",
-                rusqlite::params![id, time::now_ms()],
+                rusqlite::params![
+                    id,
+                    time::now_ms(),
+                    json!({"linha": "desde ontem às 19:07: 1 PR mergeado (acme/loja#31)", "itens": [], "cobre": []})
+                        .to_string()
+                ],
             )?;
             tx.commit()?;
             Ok(())
@@ -869,9 +876,28 @@ fn prs_later(cfg: &Config, day: bool) -> Res<()> {
         let yesterday = time::day_start(now, cfg.tz_hours) - time::DAY_MS + (19 * 60 + 7) * 60_000;
         db::set_cursor(&c, crate::watch::PRS, yesterday as u64, 0)?;
     }
+    // Com `LEME_DEMO_PRS=muitos` (e no dia cheio), 30 reviews pedidos em vez de 1, o mais novo primeiro.
+    let many = std::env::var("LEME_DEMO_PRS").as_deref() == Ok("muitos")
+        || std::env::var("LEME_DEMO_DIA").as_deref() == Ok("cheio");
+    let asked = if many {
+        let reviews: Vec<serde_json::Value> = (0..30)
+            .map(|i| {
+                let mut p = pr(
+                    100 + i,
+                    &format!("Ajuste {} das entregas", i + 1),
+                    "SUCCESS",
+                );
+                p["updatedAt"] = format!("2026-12-{:02}T10:00:00Z", 30 - i).into();
+                p
+            })
+            .collect();
+        json!(reviews)
+    } else {
+        json!([pr(40, "Frete grátis por região", "SUCCESS")])
+    };
     let news = world(
         json!([pr(31, lote, "FAILURE"), pr(33, cep, "FAILURE")]),
-        json!([pr(40, "Frete grátis por região", "SUCCESS")]),
+        asked,
         &nodes,
     );
     crate::watch::pass(cfg, |a| match a[0] {

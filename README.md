@@ -143,18 +143,24 @@ leme entity pr:12          # os fatos válidos da entidade, com selo, acima das 
   causa?». Entra: CI vermelho, conflito ou mudanças pedidas num PR seu, review pedido a você, e PR
   seu aprovado com CI verde, pronto para o merge. Cada um diz o que fazer («CI vermelho: ver o que
   quebrou», «esperando o seu review», «pronto para o merge») e conta uma vez só, pelo que mais trava.
-  Na conversa é uma linha só, entre o texto e a caixa de mensagem, que muda no lugar: «3 PRs esperam
-  você · ver», e o «ver» abre a lista (título, repositório, o que fazer e o link). Resolvido, o PR
-  sai; sem nenhum, a linha some. No painel, a seção «Esperam você» traz os mesmos, até 4 e «+N», e
-  não aparece sem nenhum. O que o vigia viu (e o merge) deixa de ser linha na conversa, mas continua
-  indo para a memória e para o resumo do dia, e a próxima mensagem de cada frente leva ao cérebro o
-  que mudou, com os nomes dos PRs e sem os títulos (o de um PR alheio é texto de terceiros). O CI
-  rodando e o conflito que o GitHub ainda calcula mantêm o que se sabia, e a primeira passada só
-  grava o estado.
+  Rascunho seu não entra (o review pedido a você, mesmo num rascunho, entra); mudança pedida que você
+  já respondeu com um commit mais novo sai (espera quem revisa); e o conflito que o GitHub volta a
+  calcular, ou o CI que recomeça, não tiram o PR da lista até a leitura dizer que passou.
+  Na conversa é uma linha só, entre o texto e a caixa de mensagem, que muda no lugar e separa o que é
+  seu do que é pedido a você: «2 PRs suas travadas · 30 reviews pedidos · ver» (o que for zero não
+  aparece; um PR pronto para o merge se conta à parte: «1 pronta para o merge»). O «ver» abre a lista:
+  seus PRs primeiro, cada um com o motivo, e depois os reviews, o pedido mais novo primeiro. No painel, a
+  seção «Esperam você» mostra seus PRs (até 4 e «+N») e os reviews numa linha só, «30 reviews pedidos ·
+  ver», que abre ao clicar; sem nenhum, a seção não aparece. O que o vigia viu (e o merge) deixa de ser
+  linha na conversa, mas continua indo para a memória e para o resumo do dia, e a próxima mensagem de
+  cada frente leva ao cérebro o que mudou, com os nomes dos PRs e sem os títulos (o de um PR alheio é
+  texto de terceiros). A primeira passada só grava o estado.
 
-![A conversa com a linha «3 PRs esperam você · ver» acima da caixa de mensagem, e a seção «Esperam você» no painel](docs/esperam.png)
+![A conversa com a linha «2 PRs suas travadas · 1 review pedido · ver» acima da caixa de mensagem, e a seção «Esperam você» no painel](docs/esperam.png)
 
-![A lista aberta: o título, o que fazer e o repositório de cada PR](docs/esperam-aberto.png)
+![A lista aberta: o título, o que fazer e o repositório de cada PR, os seus primeiro](docs/esperam-aberto.png)
+
+![Com 2 PRs seus e 30 reviews pedidos: a linha separa os dois e a lista abre com os seus primeiro](docs/esperam-muitos.png)
 
 - **O resumo do dia:** na primeira abertura do dia, com o leme fechado desde um dia antes, a
   primeira passada do vigia vira uma linha no topo da conversa, que diz o que mudou desde a última

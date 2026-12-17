@@ -615,6 +615,20 @@ test('os PRs que esperam você: a linha da conversa, a lista aberta e o painel',
   }
 })
 
+test('os PRs que esperam você, 2 deles seus e 30 reviews pedidos', async () => {
+  const { page, close } = await launch({ scale: 2, env: { LEME_DEMO_PRS: 'muitos' } })
+  try {
+    const linha = page.getByTestId('esperam')
+    await expect(linha).toBeVisible()
+    await expect(page.getByTestId('grupo-esperam')).toBeVisible()
+    await linha.getByRole('button', { name: 'ver' }).click()
+    await expect(page.getByTestId('esperam-lista').locator('li')).toHaveCount(32)
+    await shot(page, 'esperam-muitos.png')
+  } finally {
+    await close()
+  }
+})
+
 test('o resumo do dia: a linha no topo, e o detalhe aberto', async () => {
   const { page, close } = await launch({ scale: 2, env: { LEME_DEMO_RESUMO: '1' } })
   try {

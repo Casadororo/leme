@@ -3010,7 +3010,7 @@ pub mod tests {
         // Um evento gravado por outro (o vigia) vira uma linha, uma vez.
         let mut seen = 0;
         r.c.execute(
-            "INSERT INTO event(id, at, ws, kind, ref) VALUES(7, ?1, 'pedidos', 'aviso', 'acme/loja#12')",
+            "INSERT INTO event(id, at, ws, kind, ref) VALUES(7, ?1, 'pedidos', 'resumo', 'acme/loja#12')",
             [time::now_ms()],
         )
         .unwrap();
@@ -3020,7 +3020,7 @@ pub mod tests {
         let events: Vec<Out> = rx.try_iter().collect();
         assert_eq!(events.len(), 1);
         assert!(
-            matches!(&events[0], Out::Event { id: 7, line, .. } if line.ends_with(" · pedidos · aviso acme/loja#12")),
+            matches!(&events[0], Out::Event { id: 7, line, .. } if line.ends_with(" · pedidos · resumo acme/loja#12")),
             "{:?}",
             events[0]
         );
@@ -5049,9 +5049,9 @@ pub mod tests {
             id: 9,
             at: 0,
             ws: None,
-            kind: "aviso".into(),
+            kind: "resumo".into(),
             reference: "acme/loja#31".into(),
-            line: "aviso acme/loja#31".into(),
+            line: "resumo acme/loja#31".into(),
             open: None,
             detail: Vec::new(),
         };

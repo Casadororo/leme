@@ -11,4 +11,9 @@ name: string, title: string,
 /**
  * O que fazer, em palavras.
  */
-what: string, url: string, };
+what: string, url: string, 
+/**
+ * `travada` (um PR seu parado por CI, conflito ou review), `pronta` (um PR seu pronto para o
+ * merge) ou `review` (o pedido é de outra pessoa).
+ */
+kind: string, };

@@ -127,11 +127,18 @@ terceiros).
 **O que espera o operador.** Na mesma transação, a tabela `waiting` é refeita com os PRs parados por
 causa dele, cada um uma vez, pelo primeiro motivo que vale: CI vermelho, conflito, mudanças pedidas
 (PR dele), review pedido a ele, e PR dele aprovado com CI verde («pronto para o merge»). Tudo vem da
-mesma busca, sem consulta a mais por PR; o aprovado com CI vermelho conta pelo CI. O `Out::Waiting`
-leva a lista inteira à tela a cada mudança (título só para a tela): a conversa mostra uma linha
-«N PRs esperam você · ver», e o painel, «Esperam você» com até 4 e «+N». O merge também não é linha
-da conversa (continua na memória e no resumo), e as linhas antigas do vigia em `tela.jsonl` não
-voltam ao reabrir. Se a busca falha, a lista fica como estava.
+mesma busca, sem consulta a mais por PR; o aprovado com CI vermelho conta pelo CI. Duas regras
+mantêm a lista estável e honesta: o motivo sai do que se sabia (`kept`, o estado guardado), e não só
+da leitura de agora, então o conflito que o GitHub volta a calcular e o CI que recomeça mantêm o PR na
+lista até a leitura dizer que passou; e o rascunho do operador fica de fora (o review pedido a ele
+conta mesmo num rascunho), e a mudança pedida só espera o operador até ele subir um commit mais novo
+que o review. Cada item é `travada`, `pronta` ou `review` (o pedido é de outra pessoa), e a ordem é a
+do núcleo: os PRs dele (travados, depois prontos) e os reviews, o pedido mais novo primeiro (a última
+mudança do PR). O `Out::Waiting` leva a lista inteira à tela a cada mudança (título só para a tela): a
+conversa mostra uma linha («2 PRs suas travadas · 30 reviews pedidos · ver»), e o painel, «Esperam você»
+com os PRs dele (até 4 e «+N») e os reviews numa linha que abre. O merge também não é linha da
+conversa (continua na memória e no resumo), e as linhas antigas do vigia em `tela.jsonl` não voltam ao
+reabrir. Se a busca falha, a lista fica como estava.
 
 **O resumo do dia.** A passada cuja anterior foi num dia antes e há mais de uma hora (o leme ficou
 fechado, ou a máquina dormiu) é a da abertura do dia. Na mesma transação, ela grava também um evento

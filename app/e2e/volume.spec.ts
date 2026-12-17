@@ -37,8 +37,11 @@ test('o dia cheio legível: avisos juntos, um lote, a pergunta, e o painel em gr
     const done = panel.getByTestId('grupo-terminado')
     await expect(done.locator('.task')).toHaveCount(3)
     await expect(done.getByRole('button', { name: /^\+\d+$/ })).toBeVisible()
-    // «Esperam você» vem do vigia, não das tarefas: sem PR parado por causa do operador, a seção não aparece.
-    await expect(panel.getByTestId('grupo-esperam')).toHaveCount(0)
+    // «Esperam você» vem do vigia, não das tarefas: 2 PRs dele e os 30 reviews pedidos numa linha só.
+    const esperam = panel.getByTestId('grupo-esperam')
+    await expect(esperam.locator('li:not(.w-asked)')).toHaveCount(2)
+    await expect(esperam.getByTestId('esperam-reviews')).toContainText('30 reviews pedidos')
+    await expect(page.getByTestId('esperam').locator('.ev-line')).toHaveText('2 PRs suas travadas · 30 reviews pedidos')
     // O que parou fica fechado.
     const stopped = panel.getByTestId('grupo-parou')
     await expect(stopped.locator('.task')).toHaveCount(0)
