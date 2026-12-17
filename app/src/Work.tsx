@@ -33,7 +33,8 @@ type Props = {
   send: (line: string) => void
   answer: (id: string, text: string) => void
   closed: boolean
-  toggle: () => void
+  /** Sem valor até as configurações chegarem do núcleo: antes delas, recolher não teria o que gravar. */
+  toggle?: () => void
 }
 
 export default function Work({ tasks, agenda, analyses, send, answer, closed, toggle }: Props) {
@@ -56,7 +57,7 @@ export default function Work({ tasks, agenda, analyses, send, answer, closed, to
     )
   }
   const fold = (
-    <button className="ghost fold" aria-label="Recolher as tarefas (Ctrl+B)" title="Recolher as tarefas (Ctrl+B)" onClick={toggle}>
+    <button className="ghost fold" aria-label="Recolher as tarefas (Ctrl+B)" title="Recolher as tarefas (Ctrl+B)" onClick={toggle} disabled={!toggle}>
       <Icon n="painel" size={15} />
     </button>
   )
