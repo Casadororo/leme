@@ -193,9 +193,10 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   um termo seu, o leme procura a fonte (a memória, as regras, as pastas) e diz qual usou; sem fonte,
   diz que não conhece o processo, em vez de inventar.
 - **Guardar na memória:** «guarda na memória o essencial» depois de ler um arquivo grava o fato, e a
-  conversa mostra «guardei na memória: …» depois da resposta.
+  conversa mostra «guardei na memória: …» depois da resposta. O «desfazer» da linha marca o fato
+  como «não vale mais», como a tela de memória, e risca o texto.
 
-  ![A conversa com o pedido de ler as regras da loja e guardar o essencial: a resposta curta, o pensamento com «guardou 1 fato» e, embaixo, a linha «guardei na memória: A consulta de pedidos da loja lê a tabela_pedidos sem UNION e sem HAVING, com um nome de aba por consulta.»](docs/memoria-guardada.png)
+  ![A conversa com o pedido de ler as regras da loja e guardar o essencial: a resposta curta, o pensamento com «guardou 1 fato» e, embaixo, a linha «guardei na memória: A consulta de pedidos da loja lê a tabela_pedidos sem UNION e sem HAVING, com um nome de aba por consulta.», com o «desfazer» no fim](docs/memoria-guardada.png)
 - A primeira mensagem de um cérebro leva o L1: a linha de índice das frentes, o cartão e os últimos 6
   turnos da frente. Toda mensagem leva no fim o L3: a hora, os eventos desde o último turno, o que
   mudou nos PRs abertos desde a mensagem anterior da frente e até 3 fatos das entidades citadas, com
