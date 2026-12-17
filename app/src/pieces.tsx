@@ -389,12 +389,14 @@ const dollars = (c: number) => `US$ ${c.toFixed(2).replace('.', ',')}`
 /** A análise que acabou, numa linha: «análise no loja · 57 s · US$ 1,06». */
 function AnalysisDone({ t }: { t: Task }) {
   const secs = Math.round(((t.ended_at ?? t.started_at) - t.started_at) / 1000)
-  const parts = [t.state === 'parado' ? 'parada' : t.state === 'falhou' ? 'falhou' : '', clock(secs), t.cost !== null ? dollars(t.cost) : ''].filter(Boolean)
+  // Por que acabou, em palavras: o limite que parou o pedido, ou «parada» (o operador) e «falhou».
+  const why = t.summary ?? (t.state === 'parado' ? 'parada' : t.state === 'falhou' ? 'falhou' : '')
+  const parts = [why, clock(secs), t.cost !== null ? dollars(t.cost) : ''].filter(Boolean)
   return (
-    <p className={`folded analysis ${css(t.state)}`} data-testid={`bloco-${t.id}`} title={t.title}>
+    <p className={`folded analysis ${css(t.state)}`} data-testid={`bloco-${t.id}`}>
       <span className="f-row">
         <Icon n={t.state === 'falhou' ? 'x' : t.state === 'pronto' ? 'check' : 'alerta'} size={14} />
-        <span className="f-sum">{`análise no ${t.place} · ${parts.join(' · ')}`}</span>
+        <span className="f-sum">{`análise «${t.title}» no ${t.place} · ${parts.join(' · ')}`}</span>
       </span>
     </p>
   )

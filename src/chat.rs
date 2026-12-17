@@ -2494,10 +2494,14 @@ pub fn fold(tools: &[String], steps: &[Value], done: Option<(f64, f64)>) -> Stri
                 .to_string()
         })
         .collect();
-    parts.extend(steps.iter().map(|s| match s["t"].as_str() {
-        Some("sessao") => crate::sessions::label(s),
-        _ => research::label(s),
-    }));
+    // A análise na pasta tem a linha recolhida dela na conversa (assunto, tempo e custo): o fim do
+    // turno não a repete.
+    parts.extend(
+        steps
+            .iter()
+            .filter(|s| s["t"] != "sessao")
+            .map(research::label),
+    );
     if let Some((secs, cost)) = done {
         parts.push(format!("{} s", comma(secs, 1)));
         parts.push(format!("US$ {}", comma(cost, 3)));
@@ -2840,8 +2844,9 @@ pub mod tests {
                 "  dos quais em pesquisas: US$ 0,400 · 1 pesquisa"
             ]
         );
-        // A análise na pasta: o passo dela toma o lugar da chamada, com o tempo e o custo, e não
-        // vira bloco de pesquisa; no `/custo`, ela conta à parte, sem contar como turno.
+        // A análise na pasta: o passo dela toma o lugar da chamada e não vira bloco de pesquisa; a linha
+        // do fim não a repete (a caixa dela na conversa já diz o assunto, o tempo e o custo); no
+        // `/custo`, ela conta à parte, sem contar como turno.
         let asked = [
             "mcp__leme__recall".to_string(),
             key(
@@ -2852,7 +2857,7 @@ pub mod tests {
         let step = json!({"t": "sessao", "repo": "relatorios", "secs": 190.0, "cost": 0.853});
         assert_eq!(
             fold(&asked, std::slice::from_ref(&step), Some((201.0, 0.9))),
-            "lembrou 1 · trabalhou numa análise no relatorios (3 min · US$ 0,85) · 201,0 s · US$ 0,900"
+            "lembrou 1 · 201,0 s · US$ 0,900"
         );
         assert_eq!(
             fold(&asked, &[], None),

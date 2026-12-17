@@ -562,6 +562,11 @@ pub fn alive(pid: u32, word: &str) -> bool {
 /// estado pelo CLI.
 pub fn running(s: &Saved, now: i64) -> bool {
     match (s.pid, s.nucleo) {
+        // A caixa da análise vive com quem espera a resposta (o `leme mcp` do turno) e com o núcleo que
+        // a pediu: se um dos dois morre, ninguém a fecha.
+        (Some(pid), core) if s.task.kind == "analise" => {
+            alive(pid, "leme") && core.is_none_or(|c| alive(c, "leme"))
+        }
         (Some(pid), _) => alive(pid, &s.task.id),
         _ if s.task.kind == "pesquisa" => now - s.task.started_at < 30_000,
         (None, Some(core))
@@ -1404,6 +1409,25 @@ pub mod tests {
         assert!(!running(&r, now + 31_000));
         r.pid = Some(std::process::id());
         assert!(!running(&r, now), "o pid não roda esta tarefa");
+        // A caixa da análise: vive com quem espera a resposta; morto ele (killed, sem memória), ela
+        // deixa de rodar, ainda que o núcleo siga vivo.
+        r.task.kind = "analise".into();
+        r.pid = Some(std::process::id());
+        r.nucleo = Some(std::process::id());
+        assert!(running(&r, now + 31_000));
+        let mut dead = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        r.pid = Some(dead.id());
+        // Nome do processo: o `sleep` não é o `leme`, então já não conta como o dono da caixa.
+        assert!(
+            !running(&r, now),
+            "outro processo no pid não segura a caixa"
+        );
+        dead.kill().unwrap();
+        dead.wait().unwrap();
+        assert!(!running(&r, now), "morto o processo, a caixa não roda");
         r.task.kind = "trabalho".into();
         r.pid = None;
         assert!(running(&r, now + 31_000));

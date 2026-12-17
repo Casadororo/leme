@@ -21,7 +21,10 @@ test('a análise na pasta: o passo, o painel, parar por falta de vaga, retomar e
   try {
     await ask(page, 'investiga na loja por que a importação em lote está lenta', 1)
     const done = page.locator('.done')
-    await expect(done.first()).toContainText(/trabalhou numa análise no loja \(\d+ s · US\$ 0,12\)/)
+    // A linha do fim não repete a análise: a caixa recolhida dela já diz o assunto, o tempo e o custo.
+    await expect(done.first()).not.toContainText(/análise no loja \(\d+ s/)
+    await expect(done.first()).toContainText(/^\d+,\d s · US\$ 0,150/)
+    await expect(page.locator('.folded.analysis').first()).toContainText(/análise «importação lenta» no loja · \d+ s · US\$ 0,12/)
     await expect(page.locator('.column > .text:not(.partial):not(.note)').last()).toContainText('500 consultas')
 
     const panel = page.getByTestId('analises')
@@ -78,7 +81,7 @@ test('a análise na pasta: o passo, o painel, parar por falta de vaga, retomar e
 test('a análise que roda: a caixa viva, a linha que troca no lugar, o recolhido e o mesmo depois de reabrir', async () => {
   const demo = demoDir()
   const first = await launch({ demo })
-  const line = /análise no loja · \d+ s · US\$ 0,12/
+  const line = /análise «importação lenta» no loja · \d+ s · US\$ 0,12/
   try {
     const { page } = first
     const box = page.getByLabel('mensagem')
@@ -89,6 +92,9 @@ test('a análise que roda: a caixa viva, a linha que troca no lugar, o recolhido
     await expect(live).toContainText('Analisando')
     await expect(live).toContainText('importação lenta')
     await expect(live).toContainText('loja')
+    // O topo e o cabeçalho do painel contam a análise que roda, e o painel não mostra custo falso.
+    await expect(page.getByTestId('contador')).toHaveText('1 rodando')
+    await expect(page.getByTestId('analises').locator('.sched', { hasText: 'importação lenta' })).not.toContainText('US$ 0,00')
     // O «Pensando» não repete o que a caixa mostra.
     await expect(page.getByTestId('live')).toHaveCount(0)
     const heights = new Set<number>()
@@ -155,7 +161,7 @@ test('parar a caixa da análise: para só aquele pedido, e a conversa dela fica 
     await expect(live).toBeVisible({ timeout: 15_000 })
     await expect(live.getByTestId('passo')).toContainText(/lendo|buscando|rodando/)
     await live.getByRole('button', { name: 'parar' }).click()
-    await expect(page.locator('.folded.analysis')).toContainText(/análise no loja · parada · \d+ s/, { timeout: 30_000 })
+    await expect(page.locator('.folded.analysis')).toContainText(/análise «webhook repetido» no loja · parada · \d+ s/, { timeout: 30_000 })
     const hook = page.getByTestId('analises').locator('.sched', { hasText: 'webhook repetido' })
     await expect(hook).toBeVisible()
   } finally {
