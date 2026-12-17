@@ -454,10 +454,12 @@ test('o dia cheio', async () => {
   try {
     await expect(page.getByText(/^Subi 4 trabalhos/)).toBeVisible()
     await expect(page.getByText(/Atualizo a fixture do teste/).first()).toBeVisible({ timeout: 20_000 })
+    // O vigia chega logo depois de abrir: a linha dos PRs que esperam o operador entra na tela.
+    await expect(page.getByTestId('esperam').locator('.ev-line')).toHaveText('2 PRs suas travadas · 30 reviews pedidos')
     await page.getByLabel('mensagem').fill('o frete grátis acima de R$ 300 já vale no app?')
     await shot(page, 'dia-cheio.png')
-    // O painel rolado até os PRs do dia (na tela de antes, o fim da lista).
-    await page.locator('[data-testid="tarefas"] li').last().scrollIntoViewIfNeeded()
+    // O painel rolado até a seção «Esperam você», no fim das tarefas.
+    await page.getByTestId('grupo-esperam').scrollIntoViewIfNeeded()
     await shot(page, 'dia-cheio-painel.png')
   } finally {
     await close()
