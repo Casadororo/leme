@@ -79,6 +79,16 @@ núcleo, com teste.
   o nome digitado outra vez.
 - **O link do que a ação criou** vem do que a ferramenta ou o escritor devolveu, nunca do leitor, e só
   vale `http(s)`; o rótulo é o dito ao propor (limpo pelo núcleo), o da configuração ou o host.
+- **O que o corte esconde se diz.** O núcleo põe ao lado de «ver tudo» o que o resumo não mostra («mais 2
+  linhas, 1 link, menciona @ana»), e um cartão cujo escondido menciona todo mundo (`@channel`, `@here`)
+  nasce aberto, como um T3. Sem corte, nada se diz.
+- **Depois do portão, só o erro que a própria ferramenta marcou (`is_error`) é recusa** e deixa «tentar de
+  novo»: a palavra «error» no título que o conector devolve não é. Resultado vazio, cortado ou parada
+  depois do portão é `incerta`. O link vem do campo de link do resultado em JSON (`url`, `permalink`,
+  `link`, `html_url`), nunca do título, do texto nem da fala do escritor; sem campo, sem botão.
+- **Cancelar confere a marca do portão,** não só o laço do trabalhador: passada a marca, diz na hora que
+  foi tarde e a tela volta a «Criando…». O Enter da caixa vazia vai com o id do cartão que a tela
+  escolheu, e uma aprovação que o núcleo recusa devolve o cartão à tela.
 - **O «feito» chega assim que a escrita volta;** a conferência do leitor segue atrás e chega como
   `checked`.
 
