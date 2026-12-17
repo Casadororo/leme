@@ -10,6 +10,7 @@ import type { Scheduled } from './protocol/Scheduled'
 import type { SessionRow } from './protocol/SessionRow'
 import type { Settings } from './protocol/Settings'
 import type { Task } from './protocol/Task'
+import type { Waiting } from './protocol/Waiting'
 
 type Of<T extends Out['t']> = Extract<Out, { t: T }>
 export type Proposal = Of<'proposal'>
@@ -66,12 +67,14 @@ export type Chat = {
   agenda: Scheduled[]
   /** As análises nas pastas dos repositórios que não foram encerradas, a mais recente primeiro. */
   analyses: SessionRow[]
+  /** Os PRs parados por causa do operador, o que mais trava primeiro. */
+  waiting: Waiting[]
   /** Quando o operador decidiu um cartão por último: o Enter da caixa vazia logo depois é o segundo
    * Enter do mesmo gesto e não decide o próximo (o núcleo faz o mesmo). */
   tapAt: number
 }
 
-export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {}, queue: [], settings: null, agenda: [], analyses: [], tapAt: 0 }
+export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], tapAt: 0 }
 
 /** O registro sem a frente. */
 function without<T>(r: Record<string, T>, ws: string): Record<string, T> {
@@ -133,6 +136,8 @@ export function step(c: Chat, o: Action): Chat {
       return { ...c, agenda: o.items }
     case 'sessions':
       return { ...c, analyses: o.items }
+    case 'waiting':
+      return { ...c, waiting: o.items }
     case 'steps':
       // Uma ferramenta: o texto que estava sendo escrito era narração e sai da tela; ela fica nos passos.
       return { ...c, partial: without(c.partial, o.ws), live: { ...c.live, [o.ws]: { line: o.line, tools: o.tools, since: c.live[o.ws]?.since ?? Date.now() } } }

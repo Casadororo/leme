@@ -18,6 +18,7 @@ use crate::db::{self, Event, Fact, Log};
 use crate::redact::redact;
 use crate::time::{self, DAY_MS, now_ms};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -51,8 +52,8 @@ const QUERY: &str =
   }
 }
 fragment pr on PullRequest {
-  number url title mergeable repository { nameWithOwner }
-  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+  number url title mergeable isDraft updatedAt repository { nameWithOwner }
+  commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
   latestReviews(first: 20) { nodes { author { login } state submittedAt } }
 }";
 const MINE: &str = "is:pr is:open author:@me archived:false";
@@ -80,6 +81,31 @@ const KINDS: [(&str, &str, &str); 8] = [
     ("mergeado", "PR mergeado", "PRs mergeados"),
 ];
 
+/// Os motivos de um PR esperar o operador, do que mais trava ao que menos: o que a tela diz para
+/// fazer. Um PR conta uma vez só, pelo primeiro que vale (o aprovado com CI vermelho é «CI vermelho»).
+const WAITS: [&str; 5] = [
+    "CI vermelho: ver o que quebrou",
+    "conflito: atualizar com a base",
+    "mudanças pedidas: responder ao review",
+    "esperando o seu review",
+    "pronto para o merge",
+];
+
+/// Um PR parado por causa do operador, para a conversa e o painel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+pub struct Waiting {
+    /// `dono/repositorio#número`.
+    pub name: String,
+    pub title: String,
+    /// O que fazer, em palavras.
+    pub what: String,
+    pub url: String,
+    /// `travada` (um PR seu parado por CI, conflito ou review), `pronta` (um PR seu pronto para o
+    /// merge) ou `review` (o pedido é de outra pessoa).
+    pub kind: String,
+}
+
 pub struct Stats {
     pub repos: usize,
     /// O texto de cada fato novo.
@@ -105,6 +131,44 @@ struct Open {
     asked: bool,
     /// Os reviews de outras pessoas num PR do operador: quando e o estado.
     reviews: Vec<(i64, String)>,
+    /// Rascunho: um PR do operador em rascunho não espera ninguém.
+    draft: bool,
+    /// Quando o último commit foi feito, e quando o PR mudou pela última vez, em ms.
+    pushed: Option<i64>,
+    updated: i64,
+}
+
+impl Open {
+    /// Por que este PR espera o operador (o índice em `WAITS`), se espera. Decide pelo que se sabe
+    /// (`kept`), e não só pela leitura de agora: o conflito que o GitHub volta a calcular e o CI que
+    /// recomeça mantêm o que se sabia, então o PR não sai da lista e volta na passada seguinte.
+    fn waits(&self, kept: &Kept) -> Option<usize> {
+        if self.asked {
+            // O review pedido conta mesmo num rascunho de outra pessoa.
+            return Some(3);
+        }
+        if self.draft {
+            return None;
+        }
+        let has = |s: &str| self.reviews.iter().any(|r| r.1 == s);
+        // Mudanças pedidas só esperam o operador até ele subir um commit depois do review.
+        let pending = self
+            .reviews
+            .iter()
+            .any(|(at, s)| s == "CHANGES_REQUESTED" && self.pushed.is_none_or(|p| p <= *at));
+        if kept.ci.as_deref() == Some("vermelho") {
+            Some(0)
+        } else if kept.conflict == Some(true) {
+            Some(1)
+        } else if pending {
+            Some(2)
+        } else if has("APPROVED") && self.ci == Some("verde") {
+            // Pronto só com o CI verde de agora: com ele recomeçando, ainda não está.
+            Some(4)
+        } else {
+            None
+        }
+    }
 }
 
 /// O que a tabela `pr` guarda de cada PR entre uma passada e a outra.
@@ -368,6 +432,14 @@ fn opened(d: &Value, repos: &[&str]) -> BTreeMap<String, Open> {
                     Some("MERGEABLE") if own => Some(false),
                     _ => None,
                 },
+                draft: n["isDraft"] == true,
+                pushed: n["commits"]["nodes"][0]["commit"]["committedDate"]
+                    .as_str()
+                    .and_then(time::parse_iso_ms),
+                updated: n["updatedAt"]
+                    .as_str()
+                    .and_then(time::parse_iso_ms)
+                    .unwrap_or_default(),
                 ..Default::default()
             });
             pr.asked |= asked;
@@ -424,6 +496,7 @@ fn diff(old: &Kept, pr: &Open) -> (Vec<&'static str>, Kept) {
 fn changed(tx: &Connection, open: &BTreeMap<String, Open>, now: i64) -> Res<Option<Event>> {
     let quiet = db::cursor(tx, PRS)?.0 == 0;
     let mut items = Vec::new();
+    let mut waits = Vec::new();
     for pr in open.values() {
         let old = tx
             .prepare_cached("SELECT ci, conflict, asked, review FROM pr WHERE url = ?1")?
@@ -438,6 +511,9 @@ fn changed(tx: &Connection, open: &BTreeMap<String, Open>, now: i64) -> Res<Opti
             .optional()?
             .unwrap_or_default();
         let (what, kept) = diff(&old, pr);
+        if let Some(k) = pr.waits(&kept) {
+            waits.push((pr, k));
+        }
         tx.prepare_cached(
             "INSERT OR REPLACE INTO pr(url, ci, conflict, asked, review) VALUES(?1,?2,?3,?4,?5)",
         )?
@@ -451,6 +527,13 @@ fn changed(tx: &Connection, open: &BTreeMap<String, Open>, now: i64) -> Res<Opti
         if !quiet && !what.is_empty() {
             items.push(json!({"pr": pr.name, "url": pr.url, "titulo": pr.title, "mudou": what}));
         }
+    }
+    tx.execute("DELETE FROM waiting", [])?;
+    for (pr, k) in waits {
+        tx.execute(
+            "INSERT INTO waiting(url, name, title, kind, at) VALUES(?1, ?2, ?3, ?4, ?5)",
+            params![pr.url, pr.name, pr.title, k as i64, pr.updated],
+        )?;
     }
     let gone: Vec<String> = tx
         .prepare("SELECT url FROM pr")?
@@ -487,6 +570,32 @@ fn changed(tx: &Connection, open: &BTreeMap<String, Open>, now: i64) -> Res<Opti
         ref_: reference,
         payload,
     }))
+}
+
+/// Os PRs que esperam o operador na última passada, o que mais trava primeiro. Vazio se nenhum, ou
+/// se o vigia ainda não rodou.
+pub fn waiting(c: &Connection) -> Res<Vec<Waiting>> {
+    // Os PRs do operador primeiro (os travados, depois os prontos), e então os reviews pedidos, o
+    // pedido mais novo primeiro (a última mudança do PR, que o pedido de review também é).
+    let mut st = c.prepare_cached(
+        "SELECT name, title, kind, url FROM waiting ORDER BY kind = 3, kind, at DESC, name",
+    )?;
+    let rows = st.query_map([], |r| {
+        let kind = (r.get::<_, i64>(2)? as usize).min(WAITS.len() - 1);
+        Ok(Waiting {
+            name: r.get(0)?,
+            title: r.get(1)?,
+            what: WAITS[kind].into(),
+            url: r.get(3)?,
+            kind: match kind {
+                3 => "review",
+                4 => "pronta",
+                _ => "travada",
+            }
+            .into(),
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// «ontem às 19:07», ou «14/12 às 19:07» mais para trás.
@@ -1022,6 +1131,251 @@ mod tests {
         assert_eq!(
             (st.failed.as_slice(), st.prs),
             (&["gh api graphql falhou".to_string()][..], None)
+        );
+        let _ = std::fs::remove_dir_all(cfg.data_dir.parent().unwrap());
+    }
+
+    /// Só o que trava por causa do operador entra na lista, cada PR uma vez, pelo que mais trava; o
+    /// que se resolve sai na passada seguinte, e o PR dos outros só conta pelo review pedido.
+    #[test]
+    fn only_what_waits_for_the_operator_is_listed_once_and_leaves_when_solved() {
+        let cfg = config("esperam");
+        cfg.ensure_data_dir().unwrap();
+        let world = Mutex::new((json!([]), json!([])));
+        let gh = |a: &[&str]| -> Option<String> {
+            let (mine, asked) = world.lock().unwrap().clone();
+            (a[0] == "api").then(|| answer(mine, asked, json!([]), None))
+        };
+        let set = |mine: Value, asked: Value| *world.lock().unwrap() = (mine, asked);
+        let review = |who: &str, state: &str| json!({"author": {"login": who}, "state": state, "submittedAt": "2026-12-10T10:00:00Z"});
+        let c = db::open(&cfg.db_path()).unwrap();
+        let list = |c: &Connection| -> Vec<(String, String)> {
+            waiting(c)
+                .unwrap()
+                .into_iter()
+                .map(|w| (w.name, w.what))
+                .collect()
+        };
+        let ok = json!([review("ana", "APPROVED")]);
+        set(
+            json!([
+                // Aprovado, mas com CI vermelho: conta uma vez, pelo CI.
+                open(1, "FAILURE", "MERGEABLE", ok.clone()),
+                open(2, "SUCCESS", "CONFLICTING", json!([])),
+                open(
+                    3,
+                    "SUCCESS",
+                    "MERGEABLE",
+                    json!([review("ana", "CHANGES_REQUESTED")])
+                ),
+                open(4, "SUCCESS", "MERGEABLE", ok.clone()),
+                // Aprovado com o CI ainda rodando, e sem review nenhum: não esperam o operador.
+                open(5, "PENDING", "MERGEABLE", ok),
+                open(6, "SUCCESS", "MERGEABLE", json!([])),
+            ]),
+            // O PR de outra pessoa com CI vermelho só conta pelo review pedido.
+            json!([open(30, "FAILURE", "CONFLICTING", json!([]))]),
+        );
+        pass(&cfg, gh).unwrap();
+        assert_eq!(
+            list(&c),
+            [
+                ("acme/loja#1".to_string(), WAITS[0].to_string()),
+                ("acme/loja#2".to_string(), WAITS[1].to_string()),
+                ("acme/loja#3".to_string(), WAITS[2].to_string()),
+                ("acme/loja#4".to_string(), WAITS[4].to_string()),
+                ("acme/loja#30".to_string(), WAITS[3].to_string()),
+            ]
+        );
+        assert!(
+            waiting(&c)
+                .unwrap()
+                .iter()
+                .all(|w| w.url.contains("/pull/") && !w.title.is_empty())
+        );
+
+        // O 1 volta ao verde (e o aprovado fica pronto), o 2 resolve o conflito, o 3 é mergeado, o
+        // review foi dado no 30: sobram o 1 e o 4, prontos para o merge.
+        set(
+            json!([
+                open(
+                    1,
+                    "SUCCESS",
+                    "MERGEABLE",
+                    json!([review("ana", "APPROVED")])
+                ),
+                open(2, "SUCCESS", "MERGEABLE", json!([])),
+                open(
+                    4,
+                    "SUCCESS",
+                    "MERGEABLE",
+                    json!([review("ana", "APPROVED")])
+                ),
+            ]),
+            json!([]),
+        );
+        pass(&cfg, gh).unwrap();
+        assert_eq!(
+            list(&c),
+            [
+                ("acme/loja#1".to_string(), WAITS[4].to_string()),
+                ("acme/loja#4".to_string(), WAITS[4].to_string()),
+            ]
+        );
+
+        // O gh que falha deixa a lista como estava; sem nenhum PR, ela esvazia.
+        pass(&cfg, |_: &[&str]| None).unwrap();
+        assert_eq!(list(&c).len(), 2);
+        set(json!([]), json!([]));
+        pass(&cfg, gh).unwrap();
+        assert!(list(&c).is_empty());
+        let _ = std::fs::remove_dir_all(cfg.data_dir.parent().unwrap());
+    }
+
+    /// A lista não pisca: o GitHub devolve o conflito como «ainda calculando» e o CI que recomeça
+    /// como «rodando», e o PR que estava travado continua na lista até a leitura dizer que passou.
+    #[test]
+    fn the_list_keeps_what_was_known_while_github_recalculates() {
+        let cfg = config("pisca");
+        cfg.ensure_data_dir().unwrap();
+        let world = Mutex::new(json!([]));
+        let gh = |a: &[&str]| -> Option<String> {
+            let mine = world.lock().unwrap().clone();
+            (a[0] == "api").then(|| answer(mine, json!([]), json!([]), None))
+        };
+        let set = |ci: &str, mergeable: &str| {
+            *world.lock().unwrap() = json!([open(1, ci, mergeable, json!([]))]);
+        };
+        let c = db::open(&cfg.db_path()).unwrap();
+        let list = |c: &Connection| -> Vec<String> {
+            waiting(c).unwrap().into_iter().map(|w| w.what).collect()
+        };
+        let (red, conflict) = (WAITS[0].to_string(), WAITS[1].to_string());
+
+        // CI vermelho; o CI recomeça (rodando) e continua vermelho até acabar; volta ao verde e sai.
+        set("FAILURE", "MERGEABLE");
+        pass(&cfg, gh).unwrap();
+        assert_eq!(list(&c), std::slice::from_ref(&red));
+        set("PENDING", "MERGEABLE");
+        pass(&cfg, gh).unwrap();
+        assert_eq!(
+            list(&c),
+            std::slice::from_ref(&red),
+            "rodando depois de vermelho fica vermelho"
+        );
+        set("SUCCESS", "MERGEABLE");
+        pass(&cfg, gh).unwrap();
+        assert!(list(&c).is_empty());
+
+        // Conflito; a base anda e o GitHub volta a calcular (UNKNOWN): continua até ele dizer que
+        // não há mais conflito.
+        set("SUCCESS", "CONFLICTING");
+        pass(&cfg, gh).unwrap();
+        assert_eq!(list(&c), std::slice::from_ref(&conflict));
+        set("SUCCESS", "UNKNOWN");
+        pass(&cfg, gh).unwrap();
+        assert_eq!(list(&c), std::slice::from_ref(&conflict));
+        set("SUCCESS", "MERGEABLE");
+        pass(&cfg, gh).unwrap();
+        assert!(list(&c).is_empty());
+        let _ = std::fs::remove_dir_all(cfg.data_dir.parent().unwrap());
+    }
+
+    /// Rascunho do operador não espera ninguém (aprovado, não está «pronto»), mas o review pedido a
+    /// ele conta mesmo num rascunho; e mudança pedida que ele já respondeu com um commit mais novo
+    /// espera quem revisa, não ele. Os do operador vêm antes dos reviews pedidos, estes pelo pedido
+    /// mais novo, e cada um diz de que tipo é.
+    #[test]
+    fn drafts_and_answered_reviews_leave_and_own_prs_come_before_reviews() {
+        let cfg = config("tipos");
+        cfg.ensure_data_dir().unwrap();
+        let review = |state: &str, at: &str| json!([{"author": {"login": "ana"}, "state": state, "submittedAt": at}]);
+        let pushed = |mut pr: Value, at: &str| {
+            pr["commits"]["nodes"][0]["commit"]["committedDate"] = at.into();
+            pr
+        };
+        let draft = |mut pr: Value| {
+            pr["isDraft"] = true.into();
+            pr
+        };
+        let updated = |mut pr: Value, at: &str| {
+            pr["updatedAt"] = at.into();
+            pr
+        };
+        let mine = json!([
+            // Rascunho aprovado e verde: nada a fazer.
+            draft(open(
+                1,
+                "SUCCESS",
+                "MERGEABLE",
+                review("APPROVED", "2026-12-10T10:00:00Z")
+            )),
+            // Rascunho com CI vermelho: o operador ainda está escrevendo.
+            draft(open(2, "FAILURE", "MERGEABLE", json!([]))),
+            // Mudanças pedidas às 10h, commit às 9h: espera o operador.
+            pushed(
+                open(
+                    3,
+                    "SUCCESS",
+                    "MERGEABLE",
+                    review("CHANGES_REQUESTED", "2026-12-10T10:00:00Z")
+                ),
+                "2026-12-10T09:00:00Z",
+            ),
+            // Mudanças pedidas às 10h, commit às 11h: espera quem revisa.
+            pushed(
+                open(
+                    4,
+                    "SUCCESS",
+                    "MERGEABLE",
+                    review("CHANGES_REQUESTED", "2026-12-10T10:00:00Z")
+                ),
+                "2026-12-10T11:00:00Z",
+            ),
+            open(
+                5,
+                "SUCCESS",
+                "MERGEABLE",
+                review("APPROVED", "2026-12-10T10:00:00Z")
+            ),
+            open(6, "FAILURE", "MERGEABLE", json!([])),
+        ]);
+        let asked = json!([
+            updated(
+                open(30, "SUCCESS", "MERGEABLE", json!([])),
+                "2026-12-01T10:00:00Z"
+            ),
+            updated(
+                draft(open(31, "SUCCESS", "MERGEABLE", json!([]))),
+                "2026-12-09T10:00:00Z"
+            ),
+            updated(
+                open(32, "SUCCESS", "MERGEABLE", json!([])),
+                "2026-12-05T10:00:00Z"
+            ),
+        ]);
+        let gh = |a: &[&str]| -> Option<String> {
+            (a[0] == "api").then(|| answer(mine.clone(), asked.clone(), json!([]), None))
+        };
+        pass(&cfg, gh).unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        let got: Vec<(String, String)> = waiting(&c)
+            .unwrap()
+            .into_iter()
+            .map(|w| (w.name, w.kind))
+            .collect();
+        let want = |n: u32, k: &str| (format!("acme/loja#{n}"), k.to_string());
+        assert_eq!(
+            got,
+            [
+                want(6, "travada"),
+                want(3, "travada"),
+                want(5, "pronta"),
+                // Os reviews pedidos, o mais novo primeiro; o rascunho dele conta.
+                want(31, "review"),
+                want(32, "review"),
+                want(30, "review"),
+            ]
         );
         let _ = std::fs::remove_dir_all(cfg.data_dir.parent().unwrap());
     }

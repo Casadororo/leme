@@ -59,7 +59,7 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
     await steps.click()
     await expect(page.locator('.done ol').last().locator('li')).toHaveText(['procurou na memória', 'consultou a memória', 'consultou a memória'])
 
-    await expect(page.locator('.event').last()).toHaveText(/ · pedidos · merge acme\/loja#31$/)
+    await expect(page.locator('.event').last()).toHaveText(/desde ontem às 19:07: 1 PR mergeado \(acme\/loja#31\)$/)
 
     // O cartão: editar troca o texto e pede a decisão de novo; Enviar manda pelo enviador.
     await say(page, 'responde no fio do time que voltou por outro motivo')
@@ -127,7 +127,7 @@ test('fechar e reabrir: a conversa volta com o cartão expirado; o /clear limpa 
       await say(page, '/custo')
       await expect(page.getByText(/^nesta conversa: /)).toBeVisible()
       await expect(page.getByText(/enviado/)).toHaveCount(0)
-      // O merge da primeira abertura volta uma vez só; o /clear deixa a tela vazia.
+      // O resumo da primeira abertura volta uma vez só; o /clear deixa a tela vazia.
       await expect(page.locator('.event')).toHaveCount(1)
       await say(page, '/clear')
       await expect(page.locator('.column > *')).toHaveCount(0)
