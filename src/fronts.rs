@@ -152,6 +152,10 @@ pub fn card_entities(cfg: &Config, card: &str) -> Vec<String> {
     ents
 }
 
+/// Um canal ou um fio é o lugar onde se falou, não o assunto: só ensina a frente depois de tantas
+/// rodadas dela (ou escrito no cartão). Um ou dois turnos, talvez na frente errada, não bastam.
+const PLACE_ROUNDS: i64 = 3;
+
 /// Lê os cartões e recalcula `ws`, `ws_entity` (cartão com peso 1; cada rodada da frente nos
 /// últimos 30 dias soma 0,5, até 2) e `ws_fts`. A frente «geral» existe sempre.
 pub fn sync(c: &Connection, cfg: &Config) -> Res<Vec<Front>> {
@@ -186,9 +190,10 @@ pub fn sync(c: &Connection, cfg: &Config) -> Res<Vec<Front>> {
     let mut st = c.prepare(
         "SELECT r.ws, re.entity, min(0.5 * count(*), 2.0) FROM round r
          JOIN round_entity re ON re.round = r.n
-         WHERE r.ws IS NOT NULL AND r.at > ?1 GROUP BY r.ws, re.entity",
+         WHERE r.ws IS NOT NULL AND r.at > ?1 GROUP BY r.ws, re.entity
+         HAVING count(*) >= iif(re.entity LIKE 'canal:%' OR re.entity LIKE 'fio:%', ?2, 1)",
     )?;
-    for row in st.query_map([now - ARCHIVE_DAYS * DAY_MS], |r| {
+    for row in st.query_map(params![now - ARCHIVE_DAYS * DAY_MS, PLACE_ROUNDS], |r| {
         Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?))
     })? {
         let (ws, e, w) = row?;

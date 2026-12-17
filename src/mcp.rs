@@ -382,6 +382,8 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             // T2: sempre cartão, com o texto e o quadro exatos, e o Enter.
             let t = actions::require_turn(cfg)?;
             if must_map(&t, actions::reads(cfg)) {
+                // A linha do turno conta só o que virou proposta: o núcleo desconta esta chamada.
+                let _ = actions::push_turn(cfg, "recusadas", &json!("propor_card"));
                 return Err(MAP_FIRST.into());
             }
             let a = cards::proposal(cfg, args)?;
@@ -910,6 +912,11 @@ mod tests {
         };
         actions::open_turn(&cfg, "geral", said).unwrap();
         assert!(propose().contains("mapeie antes"), "{}", propose());
+        // A recusa fica anotada no turno, para a linha do fim não contá-la como proposta.
+        assert_eq!(
+            actions::turn(&cfg).unwrap()["recusadas"],
+            json!(["propor_card"])
+        );
         // O cérebro leu o código: a trava solta (o erro de agora é o de não ter conector de cards).
         actions::note_read(&actions::turn_path(&cfg), "Grep");
         assert_eq!(actions::reads(&cfg), 1);
