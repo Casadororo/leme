@@ -376,7 +376,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(FILE), "theme = \"escuro\"\n").unwrap();
         let s = load(&dir);
-        assert_eq!((s.theme, s.palette, s.layout), (Theme::Escuro, Palette::Papel, Layout::Fio));
+        assert_eq!(
+            (s.theme, s.palette, s.layout),
+            (Theme::Escuro, Palette::Papel, Layout::Fio)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
