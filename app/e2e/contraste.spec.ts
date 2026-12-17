@@ -35,7 +35,14 @@ const ratio = (a: string, b: string) => {
 const GREYS = ['bg', 'bg2', 'surface', 'surface2', 'mine']
 const SOFTS = ['accent-soft', 'warn-soft', 'ok-soft']
 const pair = (a: string[], b: string[], min: number) => a.flatMap((x) => b.map((y): [string, string, number] => [x, y, min]))
+// Cores que o CSS calcula com `color-mix(in srgb, …)`: viram um fundo a mais, do mesmo jeito (a % de uma
+// cor sobre a outra). `held` é o aviso fixo da Memória; `quote`, o texto da citação.
+const MIXED: Record<string, [string, number, string]> = { held: ['warn', 0.14, 'bg'], quote: ['fg', 0.82, 'bg'] }
+const mix = (a: string, pct: number, b: string) =>
+  '#' + [1, 3, 5].map((i) => Math.round(parseInt(a.slice(i, i + 2), 16) * pct + parseInt(b.slice(i, i + 2), 16) * (1 - pct)).toString(16).padStart(2, '0')).join('')
 const PAIRS: [string, string, number][] = [
+  ['warn', 'held', 4.5],
+  ['quote', 'bg', 4.5],
   ...pair(['fg', 'dim', 'faint'], [...GREYS, ...SOFTS], 4.5),
   ...pair(['accent', 'title', 'code', 'warn', 'ok', 'fail'], GREYS, 4.5),
   ...pair(['accent-fg'], ['accent'], 4.5),
@@ -50,6 +57,7 @@ const PAIRS: [string, string, number][] = [
 // apagado, o cinza secundário sobre o fundo mais escuro, as bordas só de linha fina…). Cada um vale como
 // piso, o contraste de hoje: não pode piorar. Nos outros temas, todo par vale inteiro.
 const PAPEL_HOJE: Record<string, number> = {
+  'claro:warn/held': 4.02,
   'claro:dim/bg2': 4.34,
   'claro:dim/surface2': 4.19,
   'claro:dim/mine': 3.98,
@@ -86,7 +94,8 @@ const PAPEL_HOJE: Record<string, number> = {
 for (const id of Object.keys(light)) {
   for (const [mode, set] of [['claro', light], ['escuro', night]] as const) {
     test(`contraste: ${id}, ${mode}`, () => {
-      const v = { ...light[id], ...set[id] }
+      const v: Vars = { ...light[id], ...set[id] }
+      for (const [k, [a, pct, b]] of Object.entries(MIXED)) v[k] = mix(v[a], pct, v[b])
       const short: string[] = []
       for (const [a, b, min] of PAIRS) {
         expect(v[a], `${id}: falta --${a}`).toMatch(/^#[0-9a-f]{6}$/i)

@@ -11,6 +11,7 @@
 .m-lead, .m-empty { font-size: 13px; color: var(--dim); line-height: 1.45; margin: 4px 0 8px; }
 .m-note { font-size: 13px; color: var(--warn); background: var(--warn-soft); border-radius: 6px; padding: 7px 10px; margin: 4px 0 10px; }
 
+.m-note.held { background: color-mix(in srgb, var(--warn) 14%, var(--bg)); position: sticky; top: 0; z-index: 1; box-shadow: 0 0 0 4px var(--bg); } /* o aviso fica à vista com o corpo rolado */
 .m-list { list-style: none; margin: 0; padding: 0; }
 .m-item { padding: 12px 0; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 5px; }
 .s-body > header + .m-list > .m-item:first-child, .m-lead + .m-list > .m-item:first-child { border-top: 0; }
@@ -27,6 +28,7 @@ a.m-src:hover { text-decoration: underline; }
 .seal.ok { color: var(--ok); background: var(--ok-soft); border-color: transparent; }
 .seal.warn { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
 .seal.none { color: var(--faint); }
+.m-state > .m-act:first-child { margin-left: -8px; } /* sem selo antes, o texto do botão alinha com o do trecho */
 .m-gone { font-size: 12px; color: var(--faint); }
 /* O que não vale mais fica no histórico, apagado e riscado. */
 .m-item.gone .m-text { color: var(--faint); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--faint) 60%, transparent); }
@@ -49,7 +51,7 @@ a.m-src:hover { text-decoration: underline; }
 .m-front .m-act { align-self: flex-start; }
 .m-edit { display: flex; flex-direction: column; gap: 8px; }
 .m-edit textarea { width: 100%; box-sizing: border-box; resize: vertical; font-family: var(--mono); font-size: 12.5px; line-height: 1.5; padding: 10px 12px;
-  border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+  border: 1px solid var(--edge); border-radius: 8px; background: var(--surface); }
 .m-edit textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .m-edit-bar { display: flex; justify-content: flex-end; gap: 8px; }
 
