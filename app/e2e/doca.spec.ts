@@ -210,11 +210,9 @@ test('janela baixa: a doca não espreme a conversa; teclado e leitor de tela che
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await expect(tiles(page)).toHaveCount(4)
     await page.setViewportSize({ width: 1100, height: 480 })
-    const talk = await page.locator('.talk').boundingBox()
-    const dock = await page.getByTestId('doca').boundingBox()
-    // A conversa mantém bem mais da metade da janela, e a doca no máximo um terço.
-    expect(talk!.height).toBeGreaterThan(480 * 0.4)
-    expect(dock!.height).toBeLessThan(480 * 0.36)
+    // A conversa mantém bem mais de 40% da janela, e a doca no máximo um terço (com a linha de espera, se vier).
+    await expect.poll(async () => (await page.locator('.talk').boundingBox())!.height).toBeGreaterThan(480 * 0.4)
+    expect((await page.getByTestId('doca').boundingBox())!.height).toBeLessThan(480 * 0.36)
 
     // O leitor de tela: a região da doca e cada ladrilho com o tipo, o título e o estado.
     await expect(page.getByRole('region', { name: 'Trabalho em andamento' })).toBeVisible()
@@ -241,6 +239,21 @@ test('a análise que roda é um ladrilho como a pesquisa e o trabalho, e o conta
     await expect(tile.locator('b')).toHaveText('importação lenta')
     await expect(tile.locator('.t-time')).toHaveText(/^\d+ s$/)
     await expect(page.getByTestId('contador')).toHaveText('1 rodando')
+  } finally {
+    await close()
+  }
+})
+
+test('na Doca, a linha «PRs travadas» fica com os ladrilhos, logo acima da caixa de mensagem', async () => {
+  const { page, close } = await launch({ demo: docaDemo(), env: { LEME_DEMO_PRS: 'zera' } })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const line = page.getByTestId('esperam')
+    await expect(line.locator('.ev-line')).toHaveText('2 PRs suas travadas · 1 review pedido')
+    const l = await line.boundingBox()
+    const c = await page.locator('.composer').boundingBox()
+    expect(Math.round(l!.y + l!.height)).toBeLessThanOrEqual(Math.round(c!.y))
+    await expect(page.locator('.column').getByTestId('esperam')).toHaveCount(0)
   } finally {
     await close()
   }
