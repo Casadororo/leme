@@ -127,6 +127,9 @@ test('no app: a resposta em markdown, o link fora da janela, o cartão com o tex
     await box.fill('responde no fio do time que voltou por outro motivo')
     await box.press('Enter')
     const card = page.getByTestId('proposta-1')
+    // Recolhido, o texto que cabe aparece inteiro, como ele é; aberto, o cartão o mostra no bloco.
+    await expect(card.getByTestId('resumo-do-cartao')).toHaveText(/pela \*importação em lote\*, não pelo webhook/)
+    await card.getByTestId('ver-tudo').click()
     await expect(card.locator('blockquote')).toHaveText(/pela \*importação em lote\*, não pelo webhook/)
     await expect(card.locator('blockquote :is(em, strong)')).toHaveCount(0)
 

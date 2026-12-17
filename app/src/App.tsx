@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type UIEvent } from 'react'
-import { empty, layout, step, type Chat, type Decided, type Event, type Item, type Proposal, type Turn } from './chat'
+import { empty, enterTarget, layout, step, type Chat, type Event, type Item, type Turn } from './chat'
 import { connect, type AppInfo, type Core, type Link } from './core'
+import { ActionCard } from './ActionCard'
 import { Icon, KIND_ICON } from './icons'
 import { render } from './markdown'
 import { notifier, type Goto } from './notify'
@@ -21,12 +22,12 @@ import Work from './Work'
 import { WaitLine } from './Waiting'
 
 /** O botão de aprovar diz a ação que o Enter faz. */
-const VERB: Record<string, string> = { envio: 'Enviar', card: 'Criar', trabalho: 'Subir', merge: 'Mergear' }
 /** O que cada nível quer dizer para quem aprova. */
-const TIER: Record<string, string> = { T1: 'interno, desfaz fácil', T2: 'visível a outras pessoas', T3: 'difícil de desfazer' }
 
 export default function App() {
   const [chat, dispatch] = useReducer(step, empty)
+  const chatNow = useRef(chat)
+  chatNow.current = chat
   const [link, setLink] = useState<Link>('ligando')
   const [app, setApp] = useState<AppInfo | null>(null)
   const [setting, setSetting] = useState(false)
@@ -117,11 +118,22 @@ export default function App() {
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
   }, [panel, recall])
+  // O clique já se vê na tela (`tap`) antes de o núcleo responder; a tecla faz o mesmo.
+  const decide = useCallback((id: number, choice: Choice, text?: string, enter?: boolean) => {
+    if (choice === 'approve' || choice === 'refuse' || choice === 'cancel' || choice === 'retry') dispatch({ t: 'tap', id, choice, now: Date.now() })
+    core.current?.send({ t: 'decide', id, choice, text, enter })
+  }, [])
   const send = useCallback((text: string, images: Pasted[] = []) => {
     sent()
+    // Enter na caixa vazia aprova o cartão que espera: ele também já se vê, e o núcleo recebe o id do
+    // cartão que a tela escolheu, para os dois decidirem o mesmo. Um que pede o nome digitado, ou
+    // nenhum, vai como a linha vazia, e o núcleo diz o que falta.
+    if (!text.trim() && !images.length) {
+      const t = enterTarget(chatNow.current, Date.now())
+      if (t && !t.confirm) return decide(t.id, 'approve', undefined, true)
+    }
     core.current?.send(images.length ? { t: 'line', text, images } : { t: 'line', text })
-  }, [])
-  const decide = useCallback((id: number, choice: Choice, text?: string) => core.current?.send({ t: 'decide', id, choice, text }), [])
+  }, [decide])
   const answer = useCallback((id: string, text: string) => core.current?.send({ t: 'answer', id, text }), [])
   // Edita (com texto) ou tira (sem) a mensagem que a tarefa ainda não leu.
   const retell = useCallback((id: string, n: number, text?: string) => core.current?.send({ t: 'told', id, n, text }), [])
@@ -516,7 +528,7 @@ const Entry = memo(function Entry({
     case 'done':
       return <Think turn={it.turn} recall={recall} />
     case 'card':
-      return <Card p={it.p} decided={it.decided} edited={it.edited} decide={decide} />
+      return <ActionCard c={it} decide={decide} />
     case 'event':
       return null
     case 'note':
@@ -607,143 +619,8 @@ function Think({ turn, recall }: { turn: Turn; recall: (refs: Memo[]) => void })
         </p>
       )}
       {turn.interrupted && <p>(interrompido)</p>}
-      {turn.contaminated && <p className="warn taint">⚠ turno contaminado: entrou texto de terceiros</p>}
       {turn.error && <p className="warn">erro: {turn.error}</p>}
     </div>
-  )
-}
-
-/** Um aviso ruim de um PR (o resto é o que está em ordem). */
-const bad = (check: string) => /vermelho|mudanças pedidas|com conflito|sem aprovação/.test(check)
-
-/** O cartão da proposta: o destino e o texto exatos, o nível, o porquê, a alternativa, o que foi
- * conferido e a decisão. Os botões fazem o mesmo que Enter, `x`, `e` e, num card, `q <quadro>` na
- * caixa de mensagem. */
-function Card({ p, decided, edited, decide }: { p: Proposal; decided: Decided | null; edited: boolean; decide: (id: number, c: Choice, text?: string) => void }) {
-  const [draft, setDraft] = useState<string | null>(null)
-  // Card: o quadro novo que o operador digita antes do Enter.
-  const [board, setBoard] = useState<string | null>(null)
-  const saveBoard = () => board?.trim() && (decide(p.id, 'board', board.trim()), setBoard(null))
-  // T3: o nome do alvo digitado; o botão só liga quando ele bate (o núcleo confere de novo).
-  const [typed, setTyped] = useState('')
-  const named = !p.confirm || typed.trim() === p.confirm
-  const approve = () => named && decide(p.id, 'approve', p.confirm ? typed.trim() : undefined)
-  const open = decided === null
-  return (
-    <article className={`proposal ${p.tier.toLowerCase()} ${decided?.status ?? 'pendente'}`} data-testid={`proposta-${p.id}`}>
-      <header>
-        <span className="kind-ic">
-          <Icon n={KIND_ICON[p.kind] ?? 'envio'} size={14} />
-        </span>
-        <strong>{p.title}</strong>
-        <span className="tier">
-          {p.tier} · {TIER[p.tier] ?? ''}
-        </span>
-      </header>
-      <dl>
-        <dt>para</dt>
-        <dd className="to">{p.to}</dd>
-        {p.rationale && (
-          <>
-            <dt>por quê</dt>
-            <dd className="why">{p.rationale}</dd>
-          </>
-        )}
-        {p.alt && (
-          <>
-            <dt>outra opção</dt>
-            <dd className="alt">{p.alt}</dd>
-          </>
-        )}
-      </dl>
-      {p.checks.length > 0 && (
-        <ul className="checks">
-          {p.checks.map((c) => (
-            <li key={c} className={bad(c) ? 'bad' : ''}>
-              <Icon n={bad(c) ? 'alerta' : 'check'} size={13} />
-              {c}
-            </li>
-          ))}
-        </ul>
-      )}
-      {draft === null ? (
-        <blockquote className="exact">{p.text}</blockquote>
-      ) : (
-        <textarea className="exact" aria-label="texto da proposta" value={draft} rows={2} onChange={(e) => setDraft(e.target.value)} />
-      )}
-      {p.detail && (
-        <details className="ids">
-          <summary>detalhes</summary>
-          <p>{p.detail}</p>
-        </details>
-      )}
-      {p.contaminated && <p className="warn">⚠ turno contaminado: entrou texto de terceiros neste turno</p>}
-      <footer>
-        {!open && (
-          <span className={`result ${decided.status}`} data-testid="decisao">
-            {decided.line}
-          </span>
-        )}
-        {open && draft !== null && (
-          <>
-            <button className="primary" onClick={() => (decide(p.id, 'edit', draft), setDraft(null))}>
-              Salvar
-            </button>
-            <button onClick={() => setDraft(null)}>Cancelar</button>
-          </>
-        )}
-        {open && board !== null && (
-          <>
-            <input
-              className="confirm"
-              aria-label="quadro novo"
-              placeholder="slug do quadro"
-              autoFocus
-              value={board}
-              onChange={(e) => setBoard(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && saveBoard()}
-            />
-            <button className="primary" onClick={saveBoard}>
-              Trocar
-            </button>
-            <button onClick={() => setBoard(null)}>Cancelar</button>
-          </>
-        )}
-        {open && draft === null && board === null && p.needs_enter && (
-          <>
-            {p.confirm && (
-              <input
-                className="confirm"
-                aria-label="nome do alvo"
-                placeholder={`digite ${p.confirm}`}
-                value={typed}
-                onChange={(e) => setTyped(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && approve()}
-              />
-            )}
-            <button className="primary" disabled={!named} onClick={approve}>
-              {VERB[p.kind] ?? 'Aprovar'} <kbd>Enter</kbd>
-            </button>
-            {!p.confirm && (
-              <button onClick={() => setDraft(p.text)}>
-                Editar <kbd>e</kbd>
-              </button>
-            )}
-            {p.kind === 'card' && (
-              <button onClick={() => setBoard('')}>
-                Trocar quadro <kbd>q</kbd>
-              </button>
-            )}
-            <button className="ghost" onClick={() => decide(p.id, 'refuse')}>
-              Recusar <kbd>x</kbd>
-            </button>
-            {edited && <span className="edited">editado · pede o Enter de novo</span>}
-            {p.confirm && <span className="hint">Enter sozinho não aprova</span>}
-          </>
-        )}
-        {open && !p.needs_enter && <span className="hint">roda direto</span>}
-      </footer>
-    </article>
   )
 }
 

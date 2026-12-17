@@ -301,6 +301,7 @@ export function Block({ t, open, stop, now }: { t: Task; open: (line: string) =>
           <span className="f-title">{t.title}</span>
           {t.summary && <span className="f-sum">· {t.summary}</span>}
         </button>
+        {t.link && <OpenLink l={t.link} />}
         {t.open && (
           <button className="link" onClick={go}>
             abrir
@@ -367,6 +368,7 @@ export function Block({ t, open, stop, now }: { t: Task; open: (line: string) =>
       <Sources list={t.sources} />
       <PrList prs={t.prs} open={go} />
       <footer>
+        {t.link && <OpenLink l={t.link} />}
         {t.open && (
           <button className="link" onClick={go}>
             abrir a conversa {the(t)}
@@ -526,6 +528,22 @@ export function Ask({ e, t, open, answer }: { e: Event; t?: Task; open: boolean;
   )
 }
 
+/** O link do que uma ação criou ou enviou: «Abrir no <lugar>», com o host ao passar o mouse (o rótulo
+ * é só texto). Abre no navegador pelo caminho dos outros links. */
+export function OpenLink({ l }: { l: { url: string; label: string } }) {
+  let host = l.url
+  try {
+    host = new URL(l.url).host
+  } catch {
+    // o núcleo só manda http(s); o que não lê fica como veio
+  }
+  return (
+    <a className="link open-link" data-testid="abrir-link" href={l.url} target="_blank" rel="noreferrer" title={host}>
+      Abrir no {l.label}
+    </a>
+  )
+}
+
 /** Um aviso da conversa (o fim de uma tarefa que não tem bloco aqui, um merge, o que mudou nos PRs),
  * com o «abrir», ou o «ver» que mostra o detalhe (um PR por linha). */
 export function Notice({ e, open }: { e: Event; open: (line: string) => void }) {
@@ -539,6 +557,7 @@ export function Notice({ e, open }: { e: Event; open: (line: string) => void }) 
           abrir
         </button>
       )}
+      {e.link && <OpenLink l={e.link} />}
       {e.detail.length > 0 && (
         <button className="link" aria-expanded={shown} onClick={() => setShown(!shown)}>
           {shown ? 'fechar' : 'ver'}
@@ -599,6 +618,7 @@ export function Notices({ list, tasks, open }: { list: Event[]; tasks: Record<st
                     abrir
                   </button>
                 )}
+                {e.link && <OpenLink l={e.link} />}
               </li>
             )
             // O detalhe de um aviso (os PRs que mudaram) vem logo abaixo dele, recuado.

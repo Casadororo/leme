@@ -18,6 +18,7 @@ use crate::memory::{self, Memo, Memory};
 use crate::router::{self, Route, Why};
 use crate::settings::{self, Settings};
 use crate::tasks::{self, Seen, Task};
+use crate::worker;
 use crate::{
     Res, actions, cards, check, context, db, ingest, merge, redact, research, slack, time, watch,
 };
@@ -29,9 +30,9 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Ctrl+C, `/parar` ou o botão de parar com um turno rodando: o cérebro recebe o interrupt
@@ -47,6 +48,9 @@ const RECENT: usize = 24;
 const WATCH_EVERY: Duration = Duration::from_secs(5 * 60);
 /// Parado, o motor olha o banco por eventos novos (os vigias gravam de outra thread).
 const EVENTS_EVERY: Duration = Duration::from_secs(1);
+/// Logo depois de uma decisão, o Enter da caixa vazia não decide a próxima proposta: é o segundo
+/// Enter do mesmo gesto, não uma decisão nova.
+const ENTER_GUARD: Duration = Duration::from_millis(1000);
 /// De quanto em quanto o motor olha os turnos que terminaram e o `STOP`, entre uma entrada e outra.
 const TICK: Duration = Duration::from_millis(50);
 /// A conversa da tela, na pasta de dados: o que a tela mostrou, para mostrar de novo ao reabrir.
@@ -109,6 +113,17 @@ pub enum Level {
     Warn,
     /// A abertura do leme: na tela, uma linha que separa a conversa de antes da de agora.
     Rule,
+}
+
+pub use crate::actions::Link;
+
+/// O que o cartão deixa o operador trocar antes do Enter: o rótulo do botão, a tecla e o que pedir.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = PROTOCOL))]
+pub struct Swap {
+    pub label: String,
+    pub key: String,
+    pub hint: String,
 }
 
 /// O que o motor manda para a tela, na ordem em que acontece. Também é o que `tela.jsonl` guarda e
@@ -203,13 +218,75 @@ pub enum Out {
         /// Os identificadores do destino (o canal e o fio), que o cartão só mostra se pedirem.
         #[serde(default)]
         detail: Option<String>,
+        /// O botão que aprova («Criar»), o que ele diz rodando («Criando…») e o que o cartão diz
+        /// quando acabou («Criado»): o app não pergunta o tipo da ação, lê isto.
+        #[serde(default)]
+        verb: String,
+        #[serde(default)]
+        doing: String,
+        #[serde(default)]
+        done: String,
+        /// O começo do texto exato (até 2 linhas, cortado dele mesmo) para o cartão recolhido, e se
+        /// ele já é o texto inteiro.
+        #[serde(default)]
+        summary: String,
+        #[serde(default)]
+        whole: bool,
+        /// O aviso que fica à vista no cartão recolhido e no aberto (só o que faz o Enter ser pedido).
+        #[serde(default)]
+        warn: Option<String>,
+        /// O que o operador pode trocar antes do Enter, além do texto (o quadro de um card).
+        #[serde(default)]
+        swap: Option<Swap>,
+        /// Dá para cancelar enquanto roda, até a escrita passar pelo portão.
+        #[serde(default)]
+        cancelable: bool,
+        /// O nível dito com palavras («visível a outras pessoas»).
+        #[serde(default)]
+        tier_label: String,
+        /// Dos `checks`, os que são aviso ruim: o núcleo diz qual é, a tela só os pinta.
+        #[serde(default)]
+        bad: Vec<String>,
+        /// O que o resumo esconde («mais 12 linhas, 2 links, menciona @channel»), ao lado do «ver
+        /// tudo». Vazio: nada foi cortado.
+        #[serde(default)]
+        hides: Option<String>,
+        /// O rótulo que o botão do link terá depois de feito («quadro» em «Abrir no quadro»), quando o
+        /// cérebro o disse ao propor: o modelo escolhe, então o cartão aberto o mostra.
+        #[serde(default)]
+        opens: Option<String>,
+        /// O cartão nasce aberto: um T3, ou um texto cujo escondido menciona todo mundo.
+        #[serde(default)]
+        open: bool,
     },
-    /// Como a proposta terminou: `feita`, `falhou`, `recusada` ou `expirada`.
+    /// A proposta aprovada começou a rodar: o cartão mostra «executando». `cancel`: ainda dá para
+    /// cancelar (a escrita não passou pelo portão). Sobrevive a recarregar a tela, que recebe a
+    /// conversa de novo.
+    Running {
+        #[cfg_attr(test, ts(type = "number"))]
+        id: i64,
+        cancel: bool,
+    },
+    /// Como a proposta terminou: `feita`, `falhou`, `incerta` (parou onde não se sabe se a escrita
+    /// saiu), `recusada` ou `expirada`. Uma cancelada antes da escrita volta como `Proposal`.
     Decided {
         #[cfg_attr(test, ts(type = "number"))]
         id: i64,
         status: String,
         line: String,
+        /// O link do que a ação criou ou enviou (o card, a mensagem, o PR).
+        #[serde(default)]
+        link: Option<Link>,
+        /// Falhou antes de escrever: o cartão oferece «tentar de novo».
+        #[serde(default)]
+        retry: bool,
+    },
+    /// A conferência que chegou depois do «feito»: confere o que foi feito, ou avisa.
+    Checked {
+        #[cfg_attr(test, ts(type = "number"))]
+        id: i64,
+        line: String,
+        ok: bool,
     },
     /// Um acontecimento visto por um vigia (um merge…), sem pedir nada.
     Event {
@@ -224,6 +301,9 @@ pub enum Out {
         /// A linha que «abrir» manda ao núcleo (o fim de uma tarefa); sem ela, não há «abrir».
         #[serde(default)]
         open: Option<String>,
+        /// O fim de uma ação (card, mensagem, merge): o «abrir» leva ao link do que ela criou.
+        #[serde(default)]
+        link: Option<Link>,
         /// A tarefa de que o evento fala (o começo, a pergunta, o fim): a conversa põe ali o bloco
         /// vivo dela.
         #[serde(default)]
@@ -345,6 +425,10 @@ pub enum Choice {
     Edit,
     /// Troca o quadro de um card (`text` é o quadro novo).
     Board,
+    /// Cancela a ação que roda, até a escrita passar pelo portão.
+    Cancel,
+    /// Tenta de novo a ação que falhou antes de escrever.
+    Retry,
 }
 
 /// A tarefa aberta numa conversa própria (`/abrir`): o cartão dela, e a frente para onde se volta.
@@ -402,6 +486,11 @@ pub enum In {
         #[serde(default)]
         #[cfg_attr(test, ts(optional))]
         text: Option<String>,
+        /// O Enter na caixa vazia, com o cartão que a tela escolheu: vale o mesmo intervalo do Enter
+        /// logo depois de uma decisão.
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional))]
+        enter: Option<bool>,
     },
     /// A resposta do operador ao trabalho que precisa dele, dada no próprio bloco da conversa.
     Answer { id: String, text: String },
@@ -479,6 +568,12 @@ pub struct Chat<'a> {
     opened: Option<Opened>,
     /// Quantas propostas aprovadas estão rodando, cada uma na sua thread.
     acting: Arc<AtomicUsize>,
+    /// As propostas rodando, cada uma com o `Watch` que cancela até a escrita passar pelo portão.
+    acts: Arc<Mutex<HashMap<i64, Arc<worker::Watch>>>>,
+    /// As canceladas antes da escrita, que a thread devolve ao motor: voltam a esperar a decisão.
+    back: (Sender<i64>, Receiver<i64>),
+    /// Quando o operador decidiu por último: o Enter da caixa vazia logo depois não decide a próxima.
+    decided_at: Option<Instant>,
     /// O que a tela de memória pediu por último (para mandar de novo depois de uma troca), e a vez
     /// do pedido: a conferência dos selos que acaba depois de outro pedido não manda a lista velha.
     memory: Option<memory::Ask>,
@@ -578,6 +673,7 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
                     chat.note(Level::Warn, format!("erro: {e}"));
                 }
             }
+            chat.reopen();
             // A tela liga o `STOP` direto (o Ctrl+C da TUI, o botão do app).
             if STOP.swap(false, Ordering::SeqCst) {
                 chat.stop();
@@ -683,6 +779,9 @@ impl<'a> Chat<'a> {
             recorded: HashSet::new(),
             opened: None,
             acting: Arc::default(),
+            acts: Arc::default(),
+            back: std::sync::mpsc::channel(),
+            decided_at: None,
             memory: None,
             asked: Arc::default(),
             cards: HashMap::new(),
@@ -710,7 +809,17 @@ impl<'a> Chat<'a> {
                 self.out(Out::Image { id, data });
                 Ok(false)
             }
-            In::Decide { id, choice, text } => {
+            In::Decide {
+                id,
+                choice,
+                text,
+                enter,
+            } => {
+                // Um Enter de caixa vazia logo depois de outra decisão não decide a próxima proposta.
+                if enter == Some(true) && self.decided_at.is_some_and(|t| t.elapsed() < ENTER_GUARD)
+                {
+                    return Ok(false);
+                }
                 self.decide(id, choice, text)?;
                 Ok(false)
             }
@@ -810,6 +919,9 @@ impl<'a> Chat<'a> {
                 text => actions::edit_text(&self.c, self.cfg, id, text)?,
             }
             self.show(id)?;
+            return Ok(false);
+        }
+        if line.is_empty() && self.decided_at.is_some_and(|t| t.elapsed() < ENTER_GUARD) {
             return Ok(false);
         }
         if let Some(&id) = self.pending.first() {
@@ -920,6 +1032,15 @@ impl<'a> Chat<'a> {
                 self.note(Level::Text, "diga a pergunta: /fundo <pergunta>")
             }
             "/fundo" => self.send(arg, None, true, vec![])?,
+            "/cancelar-acao" => {
+                let mut ids: Vec<i64> = self.acts.lock().unwrap().keys().copied().collect();
+                ids.sort_unstable();
+                match ids.last().and_then(|&id| self.cancel(id)) {
+                    Some(true) => self.note(Level::Dim, "cancelando…"),
+                    Some(false) => {}
+                    None => self.note(Level::Dim, "nada rodando que dê para cancelar"),
+                }
+            }
             "/parar" if arg.is_empty() => self.stop(),
             // Uma tarefa só: o botão «parar» do painel, ou digitado.
             "/parar" => match tasks::stop(self.cfg, arg) {
@@ -1656,7 +1777,8 @@ impl<'a> Chat<'a> {
             // A pesquisa e o trabalho também se abrem rodando: a conversa deles leva o que o operador
             // tem a dizer, na próxima pausa.
             let talks = matches!(t.kind.as_str(), "pesquisa" | "trabalho");
-            if ended || t.state == tasks::ASKS || talks {
+            // O fim de uma ação leva ao link do que ela criou, não à conversa vazia de uma tarefa.
+            if (ended || t.state == tasks::ASKS || talks) && t.link.is_none() {
                 t.open = Some(format!("/abrir {}", t.id));
             }
             if !ended && (talks || t.kind == "analise") {
@@ -1773,6 +1895,7 @@ impl<'a> Chat<'a> {
         while self.acting.load(Ordering::SeqCst) > 0 {
             std::thread::sleep(Duration::from_millis(5));
         }
+        self.reopen();
         Ok(())
     }
 }
@@ -1893,29 +2016,14 @@ impl Chat<'_> {
             id,
             status: status.into(),
             line,
+            link: None,
+            retry: false,
         });
     }
 
     /// O cartão de uma proposta.
     fn show(&self, id: i64) -> Res<()> {
-        let p = actions::get(&self.c, id)?;
-        let t = actions::tier(&p.kind);
-        self.out(Out::Proposal {
-            id,
-            kind: p.kind.clone(),
-            title: actions::title(&p.kind).into(),
-            tier: format!("{t:?}"),
-            to: actions::target(&p),
-            text: p.args["texto"].as_str().unwrap_or_default().into(),
-            rationale: p.rationale.clone(),
-            contaminated: p.contaminated,
-            needs_enter: actions::needs_enter(t, p.contaminated, p.asked),
-            lines: actions::card_lines(&p),
-            confirm: actions::confirm(&p).map(String::from),
-            alt: p.args["alternativa"].as_str().map(String::from),
-            checks: serde_json::from_value(p.args["checks"].clone()).unwrap_or_default(),
-            detail: actions::detail(&p),
-        });
+        self.out(card_out(&self.c, id)?);
         Ok(())
     }
 
@@ -1927,13 +2035,27 @@ impl Chat<'_> {
         }
     }
 
-    /// A decisão de um cartão desta conversa. Só a proposta pendente aqui se decide.
+    /// A decisão de um cartão desta conversa. Só a proposta pendente aqui se decide; o segundo clique
+    /// ou Enter numa que já roda ou acabou não faz nada, e não diz nada.
     fn decide(&mut self, id: i64, choice: Choice, text: Option<String>) -> Res<()> {
+        match choice {
+            Choice::Cancel => {
+                self.cancel(id);
+                return Ok(());
+            }
+            Choice::Retry => return self.retry_run(id),
+            _ => {}
+        }
         let Some(pos) = self.pending.iter().position(|&p| p == id) else {
-            self.note(
-                Level::Warn,
-                format!("a proposta {id} não está esperando decisão"),
-            );
+            // Só uma proposta que não existe, ou que o motor não tem esperando, merece o aviso.
+            if actions::get(&self.c, id).is_ok_and(|p| p.status == "pendente")
+                || actions::get(&self.c, id).is_err()
+            {
+                self.note(
+                    Level::Warn,
+                    format!("a proposta {id} não está esperando decisão"),
+                );
+            }
             return Ok(());
         };
         match (choice, text.filter(|t| !t.trim().is_empty())) {
@@ -1943,6 +2065,8 @@ impl Chat<'_> {
                 if let Err(e) = actions::approve(&self.c, self.cfg, id, typed.as_deref()) {
                     if !db::busy(&e) {
                         self.note(Level::Warn, e.to_string());
+                        // A tela já marcou o cartão como aprovado: ele volta, esperando a decisão.
+                        self.show(id)?;
                     } else if !self.retry.iter().any(|r| r.0 == id) {
                         self.retry.push((id, typed));
                         self.note(
@@ -1957,11 +2081,13 @@ impl Chat<'_> {
                 }
                 self.retry.retain(|r| r.0 != id);
                 self.pending.remove(pos);
+                self.decided_at = Some(Instant::now());
                 self.run(id)?;
                 self.show_pending()?;
             }
             (Choice::Refuse, _) => {
                 self.pending.remove(pos);
+                self.decided_at = Some(Instant::now());
                 actions::decide(&self.c, self.cfg, id, "recusada")?;
                 self.decided(id, "recusada", format!("proposta {id} recusada"));
                 self.show_pending()?;
@@ -1980,52 +2106,162 @@ impl Chat<'_> {
                     Err(e) => self.note(Level::Warn, e.to_string()),
                 }
             }
+            (Choice::Cancel | Choice::Retry, _) => {}
+        }
+        Ok(())
+    }
+
+    /// As canceladas antes da escrita voltam a esperar a decisão, com o cartão e os botões.
+    fn reopen(&mut self) {
+        while let Ok(id) = self.back.1.try_recv() {
+            if !self.pending.contains(&id) {
+                self.pending.insert(0, id);
+            }
+            let _ = self.show(id);
+        }
+    }
+
+    /// Cancela a ação que roda, se a escrita ainda não passou pelo portão. Depois dela não há
+    /// cancelar, e o pedido não faz nada.
+    /// `None`: não há o que cancelar (acabou, ou não é cancelável); `Some(false)`: tarde demais, a
+    /// escrita já passou pelo portão, e a tela volta a «executando» na hora.
+    fn cancel(&self, id: i64) -> Option<bool> {
+        let w = self.acts.lock().unwrap().get(&id).cloned()?;
+        let ok = w.cancel();
+        if !ok {
+            self.out(Out::Running { id, cancel: false });
+            self.note(
+                Level::Dim,
+                "tarde demais para cancelar: a escrita já passou do portão",
+            );
+        }
+        Some(ok)
+    }
+
+    /// «Tentar de novo» numa ação que falhou antes de escrever: o T3 volta a esperar o nome digitado,
+    /// o resto roda de novo com o texto que o operador já tinha aprovado. Uma `incerta` nunca volta.
+    fn retry_run(&mut self, id: i64) -> Res<()> {
+        match actions::retry(&self.c, self.cfg, id) {
+            Err(e) => self.note(Level::Warn, e.to_string()),
+            Ok(p) if p.status == "pendente" => {
+                self.pending.insert(0, id);
+                self.show(id)?;
+            }
+            Ok(_) => {
+                self.decided_at = Some(Instant::now());
+                self.run(id)?;
+            }
         }
         Ok(())
     }
 
     /// Executa uma aprovada numa thread: o envio e o card sobem um trabalhador, o merge chama o
     /// `gh`, e a conversa não para por eles. O envio, o card e o merge são tarefas do painel enquanto
-    /// rodam, com o resultado no fim (o trabalho tem a tarefa dele). As pré-condições são conferidas
-    /// de novo em `actions::execute`; o fim chega como `Decided`.
+    /// rodam, com o resultado no fim. A tela sabe na hora (`Running`); o «feito» chega assim que a
+    /// escrita volta, com o link, e a conferência chega atrás (`Checked`), sem segurar nada. As
+    /// pré-condições são conferidas de novo em `actions::execute`.
     fn run(&mut self, id: i64) -> Res<()> {
         let cfg = self.cfg.clone();
-        let task = action_task(&cfg, &actions::get(&self.c, id)?)?;
-        let (tx, acting) = (self.tx.clone(), self.acting.clone());
+        let p = actions::get(&self.c, id)?;
+        let task = action_task(&cfg, &p)?;
+        let cancel = actions::cancelable(&p.kind);
+        let (tx, acting, acts, back) = (
+            self.tx.clone(),
+            self.acting.clone(),
+            self.acts.clone(),
+            self.back.0.clone(),
+        );
         acting.fetch_add(1, Ordering::SeqCst);
+        let watch = Arc::new(worker::Watch::new({
+            let tx = tx.clone();
+            move || {
+                tx.send(Out::Running { id, cancel: false });
+            }
+        }));
+        if cancel {
+            acts.lock().unwrap().insert(id, watch.clone());
+        }
+        self.out(Out::Running { id, cancel });
         std::thread::spawn(move || {
-            let done = db::open(&cfg.db_path()).and_then(|c| {
+            let ran = db::open(&cfg.db_path()).and_then(|c| {
                 actions::execute(&c, &cfg, id, |p| match p.kind.as_str() {
-                    "envio" => slack::send(&cfg, &p.args),
-                    "trabalho" => agents::launch(&cfg, &p.args),
-                    "card" => cards::create(&c, &cfg, p),
+                    "envio" => slack::send(&cfg, &p.args, Some(&watch)),
+                    "trabalho" => {
+                        agents::launch(&cfg, &p.args).map(|s| actions::Done::new(s, None))
+                    }
+                    "card" => cards::create(&c, &cfg, p, Some(&watch)),
                     "merge" => merge::run(&cfg, &p.args),
                     k => Err(format!("o leme ainda não executa «{k}»").into()),
                 })
             });
-            if let Some(path) = &task {
-                let end = |s: &mut tasks::Saved| {
-                    let t = &mut s.task;
-                    t.ended_at = Some(time::now_ms());
-                    (t.state, t.summary) = match &done {
-                        Ok(r) => ("pronto".into(), Some(r.clone())),
-                        Err(e) => ("falhou".into(), Some(e.to_string())),
-                    };
-                };
-                if let Ok(mut s) = tasks::load(path) {
-                    end(&mut s);
+            acts.lock().unwrap().remove(&id);
+            let end = |state: &str, summary: &str, link: Option<actions::Link>| {
+                if let Some(path) = &task
+                    && let Ok(mut s) = tasks::load(path)
+                {
+                    s.task.ended_at = Some(time::now_ms());
+                    s.task.state = state.into();
+                    s.task.summary = Some(summary.into());
+                    s.task.link = link;
                     let _ = tasks::save(path, &s);
                 }
-            }
-            let (status, line) = match done {
-                Ok(r) => ("feita", format!("✓ {r}")),
-                Err(e) => ("falhou", db::say(&format!("✗ proposta {id} falhou: {e}"))),
             };
-            tx.send(Out::Decided {
-                id,
-                status: status.into(),
-                line,
-            });
+            match ran {
+                Ok(done) => {
+                    end("pronto", &done.said, done.link.clone());
+                    tx.send(Out::Decided {
+                        id,
+                        status: "feita".into(),
+                        line: format!("✓ {}", done.said),
+                        link: done.link.clone(),
+                        retry: false,
+                    });
+                    if let Some(check) = done.check {
+                        let line = check();
+                        let ok = line.starts_with("conferido");
+                        if let Ok(c) = db::open(&cfg.db_path()) {
+                            let _ = actions::checked(&c, &cfg, id, &line);
+                        }
+                        end(
+                            "pronto",
+                            &format!("{} · {line}", done.said),
+                            done.link.clone(),
+                        );
+                        tx.send(Out::Checked { id, line, ok });
+                    }
+                }
+                Err(e) => match e.downcast_ref::<actions::Halt>() {
+                    Some(actions::Halt::Cancelled) => {
+                        end(
+                            "parado",
+                            "cancelado antes de escrever: nada foi feito",
+                            None,
+                        );
+                        let _ = back.send(id);
+                    }
+                    Some(actions::Halt::Unsure(why)) => {
+                        end("parado", why.lines().next().unwrap_or(why), None);
+                        tx.send(Out::Decided {
+                            id,
+                            status: "incerta".into(),
+                            line: db::say(why),
+                            link: None,
+                            retry: false,
+                        });
+                    }
+                    None => {
+                        let why = db::say(&e.to_string());
+                        end("falhou", &why, None);
+                        tx.send(Out::Decided {
+                            id,
+                            status: "falhou".into(),
+                            line: why,
+                            link: None,
+                            retry: true,
+                        });
+                    }
+                },
+            }
             acting.fetch_sub(1, Ordering::SeqCst);
         });
         Ok(())
@@ -2137,8 +2373,15 @@ fn scan_events(cfg: &Config, c: &Connection, seen: i64) -> Res<(Vec<Out>, i64)> 
             Some(w) => format!("{when} · {w} · {what}"),
             None => format!("{when} · {what}"),
         };
-        // O fim leva ao resultado; a pergunta, à conversa onde se responde.
+        // O fim de uma ação leva ao link do que ela criou; o de outra tarefa, ao resultado dela; a
+        // pergunta, à conversa onde se responde.
+        let made = (kind == "tarefa")
+            .then(|| tasks::load(&tasks::path(cfg, &reference)).ok())
+            .flatten()
+            .filter(|s| matches!(s.task.kind.as_str(), "card" | "mensagem" | "merge"));
+        let link = made.as_ref().and_then(|s| s.task.link.clone());
         let open = match kind.as_str() {
+            "tarefa" if made.is_some() => None,
             "tarefa" => Some(format!("/abrir {reference}")),
             "pergunta" => p["tarefa"].as_str().map(|t| format!("/abrir {t}")),
             _ => None,
@@ -2156,6 +2399,7 @@ fn scan_events(cfg: &Config, c: &Connection, seen: i64) -> Res<(Vec<Out>, i64)> 
             reference,
             line,
             open,
+            link,
             task,
             detail: watch::detail(&p),
         });
@@ -2280,6 +2524,16 @@ pub fn saved(path: &Path, keep: usize) -> Vec<Out> {
             _ => None,
         })
         .collect();
+    // O último «executando» de cada cartão: um cartão que voltou a esperar depois dele (cancelado antes
+    // da escrita) não ficou no meio de nada.
+    let started: HashMap<i64, usize> = outs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, o)| match o {
+            Out::Running { id, .. } => Some((*id, i)),
+            _ => None,
+        })
+        .collect();
     // O cartão editado vem de novo com o mesmo id: a expiração vai depois do último.
     let last: HashMap<i64, usize> = outs
         .iter()
@@ -2312,16 +2566,75 @@ pub fn saved(path: &Path, keep: usize) -> Vec<Out> {
         }
         shown.push(o);
         if let Some(id) = expired {
-            shown.push(Out::Decided {
-                id,
-                status: "expirada".into(),
-                line: format!(
-                    "proposta {id} expirou: era de uma execução anterior, nada foi feito"
-                ),
+            // Uma que já rodava quando o núcleo fechou: não se sabe se a escrita saiu.
+            shown.push(if started.get(&id).is_some_and(|&r| r > i) {
+                Out::Decided {
+                    id,
+                    status: "incerta".into(),
+                    line: "o leme fechou no meio e não sei se saiu: confira no destino antes de pedir de novo"
+                        .into(),
+                    link: None,
+                    retry: false,
+                }
+            } else {
+                Out::Decided {
+                    id,
+                    status: "expirada".into(),
+                    line: format!(
+                        "proposta {id} expirou: era de uma execução anterior, nada foi feito"
+                    ),
+                    link: None,
+                    retry: false,
+                }
             });
         }
     }
     shown
+}
+
+/// O cartão de uma proposta, como a tela o recebe.
+fn card_out(c: &Connection, id: i64) -> Res<Out> {
+    let p = actions::get(c, id)?;
+    let t = actions::tier(&p.kind);
+    let text: String = p.args["texto"].as_str().unwrap_or_default().into();
+    let (summary, whole) = actions::summary(&text, p.kind == "card");
+    let hidden = actions::hidden(&text, p.kind == "card", &summary, whole);
+    let checks: Vec<String> = serde_json::from_value(p.args["checks"].clone()).unwrap_or_default();
+    let bad = checks
+        .iter()
+        .filter(|c| actions::bad_check(c))
+        .cloned()
+        .collect();
+    let (verb, doing, done) = actions::verbs(&p.kind);
+    Ok(Out::Proposal {
+        id,
+        kind: p.kind.clone(),
+        title: actions::headline(&p),
+        tier: format!("{t:?}"),
+        to: actions::target(&p),
+        text,
+        rationale: p.rationale.clone(),
+        contaminated: p.contaminated,
+        needs_enter: actions::needs_enter(t, p.contaminated, p.asked),
+        lines: actions::card_lines(&p),
+        confirm: actions::confirm(&p).map(String::from),
+        alt: p.args["alternativa"].as_str().map(String::from),
+        checks,
+        bad,
+        detail: actions::detail(&p),
+        verb: verb.into(),
+        doing: doing.into(),
+        done: done.into(),
+        summary,
+        whole,
+        warn: actions::taint_warning(&p).map(String::from),
+        swap: actions::swap(&p),
+        cancelable: actions::cancelable(&p.kind),
+        tier_label: actions::tier_words(t).into(),
+        opens: p.args["rotulo"].as_str().and_then(actions::clean_label),
+        open: t == actions::Tier::T3 || hidden.as_ref().is_some_and(|h| h.1),
+        hides: hidden.map(|h| h.0),
+    })
 }
 
 /// A tarefa de uma ação aprovada que roda ao lado (o envio, o card, o merge), gravada antes de ela
@@ -3090,12 +3403,14 @@ pub mod tests {
             id: 1,
             choice: Choice::Approve,
             text: Some("acme/loja#21".into()),
+            enter: None,
         })
         .unwrap();
         r.input(In::Decide {
             id: 1,
             choice: Choice::Edit,
             text: Some("outro".into()),
+            enter: None,
         })
         .ok();
         assert_eq!(r.pending, [1], "sem o nome certo, continua esperando");
@@ -3126,7 +3441,7 @@ pub mod tests {
             Out::Decided { line, .. } => Some(line),
             _ => None,
         });
-        assert_eq!(line.as_deref(), Some("✓ acme/loja#12 mergeado e conferido"));
+        assert_eq!(line.as_deref(), Some("✓ acme/loja#12 mergeado"));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -3193,12 +3508,14 @@ pub mod tests {
             id: d,
             choice: Choice::Edit,
             text: Some("quatro, editado".into()),
+            enter: None,
         };
         r.input(edit).unwrap();
         r.input(In::Decide {
             id: b,
             choice: Choice::Approve,
             text: None,
+            enter: None,
         })
         .unwrap();
         assert_eq!(
@@ -3210,6 +3527,7 @@ pub mod tests {
             id: d,
             choice: Choice::Approve,
             text: None,
+            enter: None,
         })
         .unwrap();
         // O envio roda na thread dele; a resposta chega como `decided`.
@@ -3220,12 +3538,355 @@ pub mod tests {
             ("feita", Some("quatro, editado"))
         );
         let outs: Vec<Out> = rx.try_iter().collect();
-        assert_eq!(kinds(&outs), ["proposal", "note", "decided"]);
-        assert!(
-            matches!(&outs[2], Out::Decided { status, line, .. } if status == "feita" && line.starts_with("✓ enviado")),
-            "{:?}",
-            outs[2]
+        // A segunda aprovação do cartão já recusado não diz nada; o cartão aprovado roda («executando»,
+        // e a escrita passou pelo portão), volta «feita» com o link e a conferência chega atrás.
+        assert_eq!(
+            kinds(&outs),
+            ["proposal", "running", "running", "decided", "checked"]
         );
+        assert!(
+            matches!(&outs[3], Out::Decided { status, line, link: Some(l), .. }
+                if status == "feita" && line.starts_with("✓ mensagem enviada") && l.url == "https://x/p1"),
+            "{:?}",
+            outs[3]
+        );
+        assert!(matches!(&outs[1], Out::Running { cancel: true, .. }));
+        assert!(matches!(&outs[2], Out::Running { cancel: false, .. }));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O que a tela vê de uma ação que roda, na ordem, até `n` mensagens ou o prazo.
+    fn watch_outs(rx: &Receiver<Out>, until: impl Fn(&Out) -> bool) -> Vec<Out> {
+        let mut got = Vec::new();
+        let end = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < end {
+            if let Ok(o) = rx.recv_timeout(Duration::from_millis(100)) {
+                let stop = until(&o);
+                got.push(o);
+                if stop {
+                    break;
+                }
+            }
+        }
+        got
+    }
+
+    /// Um núcleo com um card pendente de texto `text`.
+    fn card_ready(name: &str, texts: &[&str]) -> (Config, Vec<i64>) {
+        brain::tests::use_fake_claude();
+        let cfg = cards::tests::with_connector(name);
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        let ids = texts
+            .iter()
+            .map(|t| {
+                cards::tests::proposed(
+                    &cfg,
+                    &c,
+                    json!({"quadro": "acme-loja", "texto": t, "motivo": "a dedup foi para acme-loja"}),
+                )
+                .id
+            })
+            .collect();
+        (cfg, ids)
+    }
+
+    /// Aprovado, o cartão roda à vista: «executando», o «feito» com o link assim que a escrita volta,
+    /// a conferência atrás. O segundo clique e o segundo Enter não fazem nada, e o Enter da caixa vazia
+    /// logo depois de decidir não aprova a próxima proposta.
+    #[test]
+    fn an_approved_action_runs_in_view_and_a_second_enter_does_nothing() {
+        let (cfg, ids) = card_ready(
+            "acao-rodando",
+            &["Dedup em lote\n\nUm.", "Outro card\n\nDois."],
+        );
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.pending = ids.clone();
+        r.handle("").unwrap();
+        r.handle("").unwrap(); // o mesmo gesto: não decide o segundo
+        r.input(In::Decide {
+            id: ids[0],
+            choice: Choice::Approve,
+            text: None,
+            enter: None,
+        })
+        .unwrap(); // o segundo clique
+        r.settle().unwrap();
+        assert_eq!(r.pending, [ids[1]], "a próxima continua esperando");
+        assert_eq!(actions::get(&r.c, ids[1]).unwrap().status, "pendente");
+        let outs: Vec<Out> = rx.try_iter().collect();
+        assert!(
+            !outs.iter().any(|o| matches!(o, Out::Note { .. })),
+            "nada de «não está esperando decisão»: {outs:?}"
+        );
+        assert_eq!(
+            kinds(&outs),
+            ["running", "proposal", "running", "decided", "checked"]
+        );
+        assert!(matches!(&outs[0], Out::Running { id, cancel: true } if *id == ids[0]));
+        let Out::Decided { status, link, .. } = &outs[3] else {
+            panic!("{:?}", outs[3])
+        };
+        assert_eq!(status, "feita");
+        assert_eq!(link.as_ref().unwrap().url, "https://x/p1");
+        assert!(matches!(&outs[4], Out::Checked { ok: true, .. }));
+        // Passado o intervalo, o Enter é uma decisão nova.
+        r.decided_at = None;
+        r.say("").unwrap();
+        assert!(r.pending.is_empty());
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Cancelar antes de a escrita passar pelo portão: o trabalhador para, nada é criado e o cartão
+    /// volta a esperar com os botões. Depois que ela passou, cancelar não faz nada, e uma parada ali
+    /// vira «incerta»: nenhum botão refaz.
+    #[test]
+    fn cancel_works_before_the_write_and_never_after_it() {
+        let (cfg, ids) = card_ready(
+            "acao-cancelar",
+            &["Antes\n\nLENTO_ANTES", "Depois\n\nLENTO_DEPOIS"],
+        );
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let decide = |id, choice| In::Decide {
+            id,
+            choice,
+            text: None,
+            enter: None,
+        };
+        // Antes da escrita.
+        r.pending = vec![ids[0]];
+        r.input(decide(ids[0], Choice::Approve)).unwrap();
+        r.input(decide(ids[0], Choice::Cancel)).unwrap();
+        r.settle().unwrap();
+        assert_eq!(actions::get(&r.c, ids[0]).unwrap().status, "pendente");
+        assert_eq!(r.pending, [ids[0]], "volta a esperar a decisão");
+        let outs: Vec<Out> = rx.try_iter().collect();
+        assert_eq!(kinds(&outs), ["running", "proposal"], "{outs:?}");
+        assert!(
+            !std::fs::read_dir(cfg.data_dir.join("run"))
+                .unwrap()
+                .flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "usado")),
+            "o portão nunca liberou a escrita"
+        );
+        r.input(decide(ids[0], Choice::Refuse)).unwrap();
+        let _ = rx.try_iter().count();
+
+        // Depois da escrita: o cancelar some (`running` sem `cancel`) e não faz nada.
+        r.pending = vec![ids[1]];
+        r.input(decide(ids[1], Choice::Approve)).unwrap();
+        let seen = watch_outs(&rx, |o| matches!(o, Out::Running { cancel: false, .. }));
+        assert!(
+            matches!(seen.last(), Some(Out::Running { cancel: false, .. })),
+            "{seen:?}"
+        );
+        r.input(decide(ids[1], Choice::Cancel)).unwrap();
+        // Parado ali, sem resultado: não se sabe se saiu.
+        worker::stop_all(&cfg.data_dir.join("run"));
+        r.settle().unwrap();
+        let outs: Vec<Out> = rx.try_iter().collect();
+        assert_eq!(
+            actions::get(&r.c, ids[1]).unwrap().status,
+            "aprovada",
+            "{outs:?}"
+        );
+        assert!(
+            matches!(outs.last(), Some(Out::Decided { status, retry: false, line, .. })
+                if status == "incerta" && line.contains("não sei se")),
+            "{outs:?}"
+        );
+        // Nem «tentar de novo» nem Enter o refazem.
+        r.input(decide(ids[1], Choice::Retry)).unwrap();
+        r.input(decide(ids[1], Choice::Approve)).unwrap();
+        r.settle().unwrap();
+        assert_eq!(actions::get(&r.c, ids[1]).unwrap().status, "aprovada");
+        let wrote = std::fs::read_dir(cfg.data_dir.join("run"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "usado"))
+            .count();
+        assert_eq!(
+            wrote, 1,
+            "só o escritor de «depois» chegou ao portão, e nenhum de novo"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Falhou antes de escrever: o cartão diz o motivo e «tentar de novo» roda de novo, com o mesmo
+    /// texto. Um T3 volta a pedir o nome digitado.
+    #[test]
+    fn a_failed_action_can_be_tried_again_and_a_t3_asks_the_name_again() {
+        let (cfg, ids) = card_ready("acao-falhou", &["Recusado\n\nSEMPORTAO"]);
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.pending = vec![ids[0]];
+        r.say("").unwrap();
+        let outs: Vec<Out> = rx.try_iter().collect();
+        assert!(
+            matches!(outs.last(), Some(Out::Decided { status, retry: true, line, .. })
+                if status == "falhou" && line.contains("não chamou a ferramenta")),
+            "{outs:?}"
+        );
+        r.input(In::Decide {
+            id: ids[0],
+            choice: Choice::Retry,
+            text: None,
+            enter: None,
+        })
+        .unwrap();
+        r.settle().unwrap();
+        let outs: Vec<Out> = rx.try_iter().collect();
+        assert_eq!(kinds(&outs), ["running", "decided"], "{outs:?}");
+        assert_eq!(actions::get(&r.c, ids[0]).unwrap().status, "falhou");
+
+        crate::merge::tests::use_fake_gh();
+        let mcfg = crate::fronts::tests::config("acao-merge");
+        mcfg.ensure_data_dir().unwrap();
+        let c = db::open(&mcfg.db_path()).unwrap();
+        actions::open_turn(&mcfg, "pedidos", "mergeia o 12").unwrap();
+        let a = crate::merge::proposal(&mcfg, "acme/loja#12").unwrap();
+        let id = actions::propose(&c, &mcfg, "merge", &a, "", true).unwrap();
+        c.execute("UPDATE proposal SET status = 'falhou' WHERE id = ?1", [id])
+            .unwrap();
+        let p = actions::retry(&c, &mcfg, id).unwrap();
+        assert_eq!(p.status, "pendente", "T3: o nome se digita de novo");
+        assert!(actions::retry(&c, &mcfg, id).is_err(), "só uma que falhou");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+        let _ = std::fs::remove_dir_all(&mcfg.data_dir);
+    }
+
+    /// O conector devolve o título do card, e um título com a palavra «error» é um sucesso: o card sai,
+    /// com o link do campo dele (nunca o que o título cita), e nada oferece «tentar de novo».
+    #[test]
+    fn a_title_with_the_word_error_is_a_success_with_the_link_field() {
+        let (cfg, ids) = card_ready("acao-eco", &["tratar error de timeout\n\nECOA"]);
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.pending = vec![ids[0]];
+        r.say("").unwrap();
+        let outs: Vec<Out> = rx.try_iter().collect();
+        let done = outs.iter().find_map(|o| match o {
+            Out::Decided {
+                status,
+                link,
+                retry,
+                ..
+            } => Some((status.clone(), link.clone(), *retry)),
+            _ => None,
+        });
+        let (status, link, retry) = done.unwrap_or_else(|| panic!("{outs:?}"));
+        assert_eq!(status, "feita", "{outs:?}");
+        assert!(!retry);
+        assert_eq!(link.unwrap().url, "https://itens.example.test/c/7");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Um erro da ferramenta depois do portão (timeout, 502) pode ter criado o card mesmo assim: o
+    /// cartão diz que não sabe, com o texto da ferramenta depois da frase, e nada oferece refazer.
+    #[test]
+    fn a_tool_error_after_the_gate_is_uncertain_and_never_offers_a_retry() {
+        let (cfg, ids) = card_ready("acao-timeout", &["Timeout\n\nTIMEOUT"]);
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let decide = |id, choice| In::Decide {
+            id,
+            choice,
+            text: None,
+            enter: None,
+        };
+        r.pending = vec![ids[0]];
+        r.say("").unwrap();
+        let outs: Vec<Out> = rx.try_iter().collect();
+        let Some(Out::Decided {
+            status,
+            line,
+            retry,
+            ..
+        }) = outs.last()
+        else {
+            panic!("{outs:?}")
+        };
+        assert_eq!(status, "incerta");
+        assert!(!retry, "nada oferece refazer");
+        assert!(
+            line.starts_with("a ferramenta devolveu um erro, e o card pode ter sido criado mesmo assim: confira no destino antes de pedir de novo\n"),
+            "{line}"
+        );
+        assert!(line.ends_with("Request timed out"), "{line}");
+        // Nem «tentar de novo» nem Enter o refazem.
+        r.input(decide(ids[0], Choice::Retry)).unwrap();
+        r.input(decide(ids[0], Choice::Approve)).unwrap();
+        r.settle().unwrap();
+        assert_eq!(actions::get(&r.c, ids[0]).unwrap().status, "aprovada");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Uma aprovação que o núcleo recusa (um T3 sem o nome) devolve o cartão à tela, que já o marcou
+    /// como aprovado; e o Enter da caixa vazia, com o cartão que a tela escolheu, respeita o intervalo
+    /// do Enter logo depois de uma decisão.
+    #[test]
+    fn a_refused_approval_sends_the_card_back_and_the_enter_keeps_its_guard() {
+        crate::merge::tests::use_fake_gh();
+        let cfg = crate::fronts::tests::config("acao-recusada");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        actions::open_turn(&cfg, "pedidos", "mergeia o 12").unwrap();
+        let a = crate::merge::proposal(&cfg, "acme/loja#12").unwrap();
+        let t3 = actions::propose(&c, &cfg, "merge", &a, "", true).unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.pending = vec![t3];
+        r.say("").unwrap();
+        let outs: Vec<Out> = rx.try_iter().collect();
+        assert!(
+            matches!(outs.last(), Some(Out::Proposal { id, .. }) if *id == t3),
+            "o cartão volta à tela: {outs:?}"
+        );
+        assert_eq!(r.pending, [t3], "continua esperando o nome");
+        // O Enter com o cartão escolhido, logo depois de uma decisão, não decide.
+        r.decided_at = Some(Instant::now());
+        r.input(In::Decide {
+            id: t3,
+            choice: Choice::Approve,
+            text: None,
+            enter: Some(true),
+        })
+        .unwrap();
+        assert!(rx.try_iter().next().is_none(), "dentro do intervalo, nada");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Um cartão cancelado antes da escrita, que voltou a esperar, não vira «não sei se saiu» quando o
+    /// núcleo fecha com ele esperando; um que só rodou (sem voltar) sim.
+    #[test]
+    fn a_card_that_went_back_to_waiting_is_expired_not_uncertain() {
+        let dir = std::env::temp_dir().join(format!("leme-tela-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tela.jsonl");
+        let (cfg, ids) = card_ready("acao-replay", &["Um\n\nA."]);
+        let prop = card_out(&db::open(&cfg.db_path()).unwrap(), ids[0]).unwrap();
+        let line = |o: &Out| serde_json::to_string(o).unwrap();
+        let running = Out::Running {
+            id: ids[0],
+            cancel: true,
+        };
+        let text = [line(&prop), line(&running), line(&prop)].join("\n");
+        std::fs::write(&path, &text).unwrap();
+        let shown = saved(&path, 10);
+        let status = |v: &[Out]| {
+            v.iter().find_map(|o| match o {
+                Out::Decided { status, .. } => Some(status.clone()),
+                _ => None,
+            })
+        };
+        assert_eq!(status(&shown).as_deref(), Some("expirada"), "{shown:?}");
+        let text = [line(&prop), line(&running)].join("\n");
+        std::fs::write(&path, &text).unwrap();
+        let shown = saved(&path, 10);
+        assert_eq!(status(&shown).as_deref(), Some("incerta"), "{shown:?}");
+        let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -3256,6 +3917,7 @@ pub mod tests {
             id: p.id,
             choice: Choice::Board,
             text: Some(text.into()),
+            enter: None,
         };
         r.input(board("acme-dados")).unwrap();
         r.input(board("quadro de dados")).unwrap();
@@ -3368,7 +4030,8 @@ pub mod tests {
             In::Decide {
                 id: 3,
                 choice: Choice::Edit,
-                text: None
+                text: None,
+                enter: None,
             }
         );
         let i: In =
@@ -3379,7 +4042,8 @@ pub mod tests {
             In::Decide {
                 id: 3,
                 choice: Choice::Board,
-                text: Some("acme-loja".into())
+                text: Some("acme-loja".into()),
+                enter: None,
             }
         );
         let i: In = serde_json::from_str(r#"{"t":"line","text":"oi"}"#).unwrap();
@@ -3624,6 +4288,7 @@ pub mod tests {
                     id,
                     choice: Choice::Approve,
                     text: None,
+                    enter: None,
                 },
             ],
         );
@@ -4557,6 +5222,7 @@ pub mod tests {
             id,
             choice: Choice::Approve,
             text: None,
+            enter: None,
         })
         .unwrap();
         r.handle("e a tabela_pedidos?").unwrap();
@@ -4591,6 +5257,7 @@ pub mod tests {
             id,
             choice: Choice::Approve,
             text: None,
+            enter: None,
         })
         .unwrap();
         assert_eq!(actions::get(&r.c, id).unwrap().status, "pendente");
@@ -5066,6 +5733,7 @@ pub mod tests {
             reference: "acme/loja#31".into(),
             line: "resumo acme/loja#31".into(),
             open: None,
+            link: None,
             detail: Vec::new(),
         };
         for i in 0..5 {

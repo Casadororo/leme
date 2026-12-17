@@ -23,7 +23,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -71,6 +71,9 @@ pub struct App {
     /// A frente do último turno mostrado: quando a resposta de outra frente chega no meio, ela vem
     /// com o nome da frente antes.
     turn_ws: String,
+    /// As ações que rodam e se a linha de «executando» deixou cancelar (`Out::Running`): o aviso de
+    /// «não dá mais para cancelar» só vem de uma que deixava.
+    running: HashMap<i64, bool>,
     pub front: String,
     /// As frentes ligadas à atual (`links.toml`).
     pub links: Vec<String>,
@@ -95,6 +98,7 @@ impl App {
             live: BTreeMap::new(),
             partial: BTreeMap::new(),
             turn_ws: String::new(),
+            running: HashMap::new(),
             front: "geral".into(),
             links: Vec::new(),
             busy: false,
@@ -255,8 +259,13 @@ impl App {
             }
             // O «ver» do app, aqui à vista: uma linha recuada por item, já com teto.
             Out::Event {
-                line, open, detail, ..
+                line,
+                open,
+                link,
+                detail,
+                ..
             } => {
+                let open = open.or(link.map(|l| l.url));
                 let line = match open {
                     Some(open) => format!("{line} · {open}"),
                     None => line,
@@ -277,7 +286,6 @@ impl App {
                 ws,
                 line,
                 interrupted,
-                contaminated,
                 error,
                 ..
             } => {
@@ -288,26 +296,51 @@ impl App {
                 if interrupted {
                     v.push((Kind::Dim, "(interrompido)".into()));
                 }
-                if contaminated {
-                    v.push((
-                        Kind::Warn,
-                        "⚠ turno contaminado: entrou texto de terceiros".into(),
-                    ));
-                }
                 v.extend(error.map(|e| (Kind::Warn, format!("erro: {e}"))));
                 v
             }
             Out::Remembered { text, .. } => {
                 vec![(Kind::Dim, format!("guardei na memória: {text}"))]
             }
-            Out::Proposal { lines, .. } => lines.into_iter().map(|l| (Kind::Card, l)).collect(),
-            Out::Decided { status, line, .. } => {
+            Out::Proposal { id, lines, .. } => {
+                self.running.remove(&id);
+                lines.into_iter().map(|l| (Kind::Card, l)).collect()
+            }
+            // O comando só se oferece quando funciona: o merge e o trabalho não cancelam, e uma
+            // escrita que já passou do portão também não.
+            Out::Running { id, cancel } => match self.running.insert(id, cancel) {
+                None if cancel => {
+                    vec![(Kind::Dim, "executando… (/cancelar-acao para parar)".into())]
+                }
+                None => vec![(Kind::Dim, "executando…".into())],
+                Some(true) if !cancel => vec![(
+                    Kind::Dim,
+                    "a escrita já passou do portão: não dá mais para cancelar".into(),
+                )],
+                Some(_) => vec![],
+            },
+            Out::Decided {
+                id,
+                status,
+                line,
+                link,
+                ..
+            } => {
+                self.running.remove(&id);
                 let kind = match status.as_str() {
                     "feita" => Kind::Text,
-                    "falhou" => Kind::Warn,
+                    "falhou" | "incerta" => Kind::Warn,
                     _ => Kind::Dim,
                 };
-                vec![(kind, line)]
+                // A primeira linha é a frase; o texto da própria ferramenta vem depois, apagado.
+                let mut parts = line.split('\n');
+                let mut v = vec![(kind, parts.next().unwrap_or_default().to_string())];
+                v.extend(parts.map(|l| (Kind::Dim, format!("  {l}"))));
+                v.extend(link.map(|l| (Kind::Dim, format!("  {} · {}", l.label, l.url))));
+                v
+            }
+            Out::Checked { line, ok, .. } => {
+                vec![(if ok { Kind::Dim } else { Kind::Warn }, line)]
             }
             Out::Note { level, text } => {
                 let kind = match level {
@@ -783,6 +816,38 @@ fn screen(cfg: &Config, history: Vec<String>, lines: Sender<In>, outs: Receiver<
 
 #[cfg(test)]
 mod tests {
+
+    /// A linha de «executando» só oferece `/cancelar-acao` quando cancela; passada a escrita, a tela
+    /// diz que não dá mais, uma vez.
+    #[test]
+    fn the_cancel_hint_shows_only_while_it_works() {
+        let mut app = App::new(vec![]);
+        app.out(Out::Running {
+            id: 1,
+            cancel: false,
+        });
+        app.out(Out::Running {
+            id: 2,
+            cancel: true,
+        });
+        app.out(Out::Running {
+            id: 2,
+            cancel: false,
+        });
+        app.out(Out::Running {
+            id: 2,
+            cancel: false,
+        });
+        let said: Vec<&str> = app.lines.iter().map(|l| l.1.as_str()).collect();
+        assert_eq!(
+            said,
+            [
+                "executando…",
+                "executando… (/cancelar-acao para parar)",
+                "a escrita já passou do portão: não dá mais para cancelar"
+            ]
+        );
+    }
     use super::*;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -963,6 +1028,7 @@ mod tests {
             reference: "acme/loja#31".into(),
             line: "14:02 · pedidos · merge acme/loja#31".into(),
             open: None,
+            link: None,
             detail: Vec::new(),
         });
         assert_eq!(app.top, Some(32), "rolada, a tela não anda com o que chega");
@@ -1011,6 +1077,7 @@ mod tests {
             reference: "pesquisa:a".into(),
             line: "14:02 · pedidos · pesquisa terminou: por que duplica?".into(),
             open: Some("/abrir pesquisa:a".into()),
+            link: None,
             detail: Vec::new(),
         });
         assert_eq!(
@@ -1026,6 +1093,7 @@ mod tests {
             reference: "acme/loja#21".into(),
             line: "14:05 · 1 PR com CI vermelho".into(),
             open: None,
+            link: None,
             detail: vec!["acme/loja#21 «Lote» · CI vermelho".into()],
         });
         let n = app.lines.len();
@@ -1116,6 +1184,11 @@ mod tests {
                 error: None,
             },
             Out::Proposal {
+            tier_label: String::new(),
+            bad: vec![],
+            hides: None,
+            opens: None,
+            open: false,
                 alt: None,
                 checks: vec![],
                 detail: None,
@@ -1130,6 +1203,14 @@ mod tests {
                 needs_enter: true,
                 lines: card.map(String::from).into(),
                 confirm: None,
+                verb: "Enviar".into(),
+                doing: "Enviando…".into(),
+                done: "Enviado".into(),
+                summary: String::new(),
+                whole: true,
+                warn: None,
+                swap: None,
+                cancelable: true,
             },
         ] {
             app.out(o);

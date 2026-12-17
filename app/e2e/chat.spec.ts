@@ -65,14 +65,17 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
     await say(page, 'responde no fio do time que voltou por outro motivo')
     const card = page.getByTestId('proposta-1')
     await expect(card.locator('.to')).toHaveText('#loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»')
-    await expect(card.getByText('⚠ turno contaminado: entrou texto de terceiros neste turno')).toBeVisible()
-    await expect(page.locator('.done .warn').last()).toHaveText('⚠ turno contaminado: entrou texto de terceiros')
+    // O turno leu o Slack, mas o Enter de um envio é a regra: nem o cartão nem a linha do turno falam em «contaminado».
+    await expect(card.locator('.warn')).toHaveCount(0)
+    await expect(page.locator('.done .warn')).toHaveCount(0)
     await card.getByRole('button', { name: /^Editar/ }).click()
     await card.getByLabel('texto da proposta').fill('Voltou pela importação em lote; correção no acme/loja#31.')
     await card.getByRole('button', { name: 'Salvar' }).click()
     await expect(card.locator('blockquote')).toHaveText('Voltou pela importação em lote; correção no acme/loja#31.')
     await card.getByRole('button', { name: /^Enviar/ }).click()
-    await expect(card.getByTestId('decisao')).toHaveText('✓ enviado e conferido em #loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»')
+    await expect(card.getByTestId('decisao')).toHaveText('Enviado')
+    await expect(card.getByTestId('abrir-link')).toHaveText('Abrir no itens.example.test')
+    await expect(card.getByTestId('conferencia')).toHaveText(/^conferido/)
     await expect(card.getByRole('button')).toHaveCount(0)
 
     // As teclas da TUI valem aqui: `x` recusa o cartão que espera; outra mensagem o faria expirar.
@@ -80,11 +83,11 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
     const second = page.getByTestId('proposta-2')
     await expect(second.getByRole('button', { name: /^Enviar/ })).toBeVisible()
     await say(page, 'x')
-    await expect(second.getByTestId('decisao')).toHaveText('proposta 2 recusada')
+    await expect(second.getByTestId('decisao')).toHaveText('Recusado')
 
     // Recarregar a interface traz a conversa de volta do núcleo.
     await page.reload()
-    await expect(page.getByTestId('proposta-1').getByTestId('decisao')).toHaveText(/^✓ enviado/)
+    await expect(page.getByTestId('proposta-1').getByTestId('decisao')).toHaveText('Enviado')
     await expect(page.locator('.route')).toHaveCount(3)
   } finally {
     await close()
@@ -113,12 +116,11 @@ test('fechar e reabrir: a conversa volta com o cartão expirado; o /clear limpa 
       await expect(page.getByTestId('link')).toHaveText('ligado')
       await expect(page.locator('.mine')).toHaveText(['a tabela_pedidos voltou a duplicar?', 'responde no fio do time que voltou por outro motivo'])
       await expect(page.getByText(/^Voltou, mas não pelo mesmo motivo/)).toBeVisible()
-      await expect(page.locator('.done .warn')).toHaveText('⚠ turno contaminado: entrou texto de terceiros')
+      await expect(page.locator('.done .warn')).toHaveCount(0)
       // O cartão da execução anterior volta expirado, sem botões.
       const card = page.getByTestId('proposta-1')
       await expect(card.getByTestId('decisao')).toHaveText('proposta 1 expirou: era de uma execução anterior, nada foi feito')
       await expect(card.getByRole('button')).toHaveCount(0)
-      await expect(card.getByText('⚠ turno contaminado: entrou texto de terceiros neste turno')).toBeVisible()
       // Enter na caixa vazia não o envia: o núcleo lê as linhas em ordem, então quando o /custo
       // responde, o Enter já passou.
       await page.getByLabel('mensagem').press('Enter')

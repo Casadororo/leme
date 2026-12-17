@@ -7,4 +7,9 @@ import type { Settings } from "./Settings";
 /**
  * O que a tela manda para o motor.
  */
-export type In = { "t": "line", text: string, images?: Array<Pasted>, } | { "t": "image", id: string, } | { "t": "decide", id: number, choice: Choice, text?: string, } | { "t": "answer", id: string, text: string, } | { "t": "told", id: string, n: number, text?: string, } | { "t": "settings", settings: Settings, } | { "t": "stop" } | { "t": "quit" } | { "t": "memory", query: string, refs?: Array<Memo>, } | { "t": "invalid", memo: Memo, back: boolean, } | { "t": "card", ws: string, text: string, base: string, };
+export type In = { "t": "line", text: string, images?: Array<Pasted>, } | { "t": "image", id: string, } | { "t": "decide", id: number, choice: Choice, text?: string, 
+/**
+ * O Enter na caixa vazia, com o cartão que a tela escolheu: vale o mesmo intervalo do Enter
+ * logo depois de uma decisão.
+ */
+enter?: boolean, } | { "t": "answer", id: string, text: string, } | { "t": "told", id: string, n: number, text?: string, } | { "t": "settings", settings: Settings, } | { "t": "stop" } | { "t": "quit" } | { "t": "memory", query: string, refs?: Array<Memo>, } | { "t": "invalid", memo: Memo, back: boolean, } | { "t": "card", ws: string, text: string, base: string, };

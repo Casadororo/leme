@@ -2,8 +2,9 @@
 //! busca; o enviador só envia, uma vez, exatamente o texto e o destino aprovados.
 
 use crate::Res;
+use crate::actions::{self, Done};
 use crate::config::Config;
-use crate::worker::{self, BLOCKED, Kind};
+use crate::worker::{self, Kind};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -138,50 +139,48 @@ pub fn ids(args: &Value) -> Option<String> {
 }
 
 /// T2, depois do Enter: o enviador manda uma vez, e o portão só deixa passar a chamada com a
-/// entrada aprovada; depois o leitor confere no destino. Devolve o que foi conferido.
-pub fn send(cfg: &Config, args: &Value) -> Res<String> {
+/// entrada aprovada. O envio volta na hora, com o link da mensagem que o enviador devolveu; o
+/// leitor confere no destino atrás (`Done::check`), sem segurar a tela.
+pub fn send(cfg: &Config, args: &Value, watch: Option<&worker::Watch>) -> Res<Done> {
     let input = approved(args)?;
     let prompt = format!(
         "Você é o enviador do leme. Chame {SEND} uma única vez, com exatamente estes argumentos e \
          nenhum outro, e responda só com o link da mensagem:\n{input}"
     );
     let rule = json!({"ferramentas": [full(SEND)], "entrada": input});
-    let out = worker::run(cfg, &KIND, &prompt, &rule)?;
-    let result = out.results.join("\n");
-    if out.allowed == 0 || result.contains(BLOCKED) {
-        let why = match (out.error, result.is_empty()) {
-            (Some(e), _) => e,
-            (None, true) if out.capped => "o enviador passou do teto antes de enviar".into(),
-            (None, true) if out.stopped => "o operador parou o enviador antes do envio".into(),
-            (None, true) => "o enviador não chamou o envio".into(),
-            (None, false) => result,
-        };
-        return Err(why.into());
-    }
-    if result.to_lowercase().contains("error") {
-        return Err(format!("o Slack recusou: {result}").into());
-    }
-    let canal = input["channel_id"].as_str().unwrap_or_default();
+    let out = worker::run_watched(cfg, &KIND, &prompt, &rule, watch)?;
+    let result = worker::written(&out, watch, "o enviador", "enviar", "a mensagem")?;
+    // O link vem do resultado da ferramenta, no campo dele: nunca da resposta do enviador nem do
+    // leitor. Sem link, não há botão.
+    let link = actions::link_from(&result, args, "");
+    let canal = input["channel_id"].as_str().unwrap_or_default().to_string();
     let place = match input["thread_ts"].as_str() {
         Some(fio) => format!("no fio {fio} do canal {canal}"),
         None => format!("no canal {canal}"),
     };
-    let check = read_raw(
-        cfg,
-        &format!(
-            "Leia as mensagens mais recentes {place}. A primeira linha da resposta é SIM se há uma \
-             mensagem enviada agora com exatamente este texto, senão NÃO:\n{}",
-            input["message"]
-        ),
-    )
-    .map(|o| o.text);
-    // A mensagem já saiu: a conferência que falha não vira «falhou». A linha da tela diz o destino
-    // pelo nome; os ids ficaram só na conferência.
-    let place = format!("em {}", self::place(args));
-    Ok(match check {
-        Ok(c) if c.trim_start().starts_with("SIM") => format!("enviado e conferido {place}"),
-        Ok(_) => format!("enviado {place}, mas a conferência não achou a mensagem"),
-        Err(e) => format!("enviado {place}, mas a conferência falhou: {e}"),
+    // A linha da tela diz o destino pelo nome; os ids ficam só na conferência.
+    let said = format!("mensagem enviada em {}", self::place(args));
+    let (cfg, ask) = (cfg.clone(), input["message"].clone());
+    Ok(Done {
+        said,
+        link,
+        check: Some(Box::new(move || {
+            let check = read_raw(
+                &cfg,
+                &format!(
+                    "Leia as mensagens mais recentes {place}. A primeira linha da resposta é SIM se há uma \
+                     mensagem enviada agora com exatamente este texto, senão NÃO:\n{ask}"
+                ),
+            )
+            .map(|o| o.text);
+            match check {
+                Ok(c) if c.trim_start().starts_with("SIM") => {
+                    "conferido: a mensagem está no destino".into()
+                }
+                Ok(_) => "a conferência não achou a mensagem no destino".into(),
+                Err(e) => format!("a conferência falhou: {e}"),
+            }
+        })),
     })
 }
 
@@ -231,6 +230,29 @@ pub mod tests {
         assert_eq!(ids(&bare), None, "a linha já mostra os ids");
     }
 
+    /// A palavra «error» no texto da mensagem não é erro: sai, com o link do campo dele. Um timeout da
+    /// ferramenta marcado como erro, depois do portão, pode ter enviado mesmo assim: dúvida, nunca
+    /// falha que se refaça.
+    #[test]
+    fn the_word_error_is_a_success_and_a_tool_timeout_is_uncertain() {
+        use_fake_claude();
+        let cfg = config("slack-erro");
+        let ok = json!({"canal": "C1", "texto": "tratar error de timeout ECOA"});
+        let done = send(&cfg, &ok, None).unwrap();
+        assert_eq!(done.link.unwrap().url, "https://itens.example.test/c/7");
+        let late = json!({"canal": "C1", "texto": "aviso TIMEOUT"});
+        let e = send(&cfg, &late, None).unwrap_err();
+        assert!(
+            matches!(e.downcast_ref::<crate::actions::Halt>(),
+                Some(crate::actions::Halt::Unsure(w)) if w == "a ferramenta devolveu um erro, e a mensagem pode ter sido enviada mesmo assim: confira no destino antes de pedir de novo\nMCP error -32001: Request timed out"),
+            "{e}"
+        );
+        // Falha de antes do portão: simples, dá para tentar de novo.
+        let before = json!({"canal": "C1", "texto": "aviso SEMPORTAO"});
+        let e = send(&cfg, &before, None).unwrap_err();
+        assert!(e.downcast_ref::<crate::actions::Halt>().is_none(), "{e}");
+    }
+
     /// Com o `claude` falso (que faz o papel do hook liberando a chamada): o enviador sobe só com o
     /// envio liberado e a regra com a entrada aprovada; o leitor, só com as leituras.
     #[test]
@@ -238,10 +260,10 @@ pub mod tests {
         use_fake_claude();
         let cfg = config("slack");
         let args = json!({"canal": "C1", "texto": "o texto aprovado", "fio": "1.2"});
-        assert_eq!(
-            send(&cfg, &args).unwrap(),
-            "enviado e conferido em C1 · no fio 1.2"
-        );
+        let done = send(&cfg, &args, None).unwrap();
+        assert_eq!(done.said, "mensagem enviada em C1 · no fio 1.2");
+        assert_eq!(done.link.as_ref().unwrap().url, "https://x/p1");
+        assert!(done.check.unwrap()().starts_with("conferido"));
         let calls = std::fs::read_to_string(cfg.data_dir.join("run/args-worker.txt")).unwrap();
         let calls: Vec<&str> = calls.lines().collect();
         assert!(
