@@ -288,6 +288,32 @@ test('o cartão de ação: recolhido, aberto, criando e criado com o link', asyn
   }
 })
 
+// O cartão que não deu certo (com «tentar de novo») e o que parou depois do portão (manda conferir, e
+// nada oferece refazer).
+for (const [name, file, text] of [
+  ['falhou, com «tentar de novo»', 'recusa', 'cartao-falhou.png'],
+  ['não sei se saiu', 'muda', 'cartao-incerto.png'],
+] as const) {
+  test(`o cartão de ação: ${name}`, async () => {
+    const demo = demoDir()
+    fs.writeFileSync(path.join(demo, file), '')
+    const { page, close } = await launch({ scale: 2, demo })
+    try {
+      await expect(page.getByTestId('link')).toHaveText('ligado')
+      const box = page.getByLabel('mensagem')
+      await box.fill('abre um card no quadro da loja para a dedup em lote')
+      await box.press('Enter')
+      const card = page.getByTestId('proposta-1')
+      await card.getByRole('button', { name: /^Criar/ }).click()
+      await expect(card.getByTestId('decisao')).toBeVisible({ timeout: 10_000 })
+      await shot(page, text)
+    } finally {
+      await close()
+      fs.rmSync(demo, { recursive: true, force: true })
+    }
+  })
+}
+
 test('o cartão T3 do merge: o Enter sozinho avisa, e o nome digitado liga o botão', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {

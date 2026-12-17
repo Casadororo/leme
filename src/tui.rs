@@ -812,6 +812,38 @@ fn screen(cfg: &Config, history: Vec<String>, lines: Sender<In>, outs: Receiver<
 
 #[cfg(test)]
 mod tests {
+
+    /// A linha de «executando» só oferece `/cancelar-acao` quando cancela; passada a escrita, a tela
+    /// diz que não dá mais, uma vez.
+    #[test]
+    fn the_cancel_hint_shows_only_while_it_works() {
+        let mut app = App::new(vec![]);
+        app.out(Out::Running {
+            id: 1,
+            cancel: false,
+        });
+        app.out(Out::Running {
+            id: 2,
+            cancel: true,
+        });
+        app.out(Out::Running {
+            id: 2,
+            cancel: false,
+        });
+        app.out(Out::Running {
+            id: 2,
+            cancel: false,
+        });
+        let said: Vec<&str> = app.lines.iter().map(|l| l.1.as_str()).collect();
+        assert_eq!(
+            said,
+            [
+                "executando…",
+                "executando… (/cancelar-acao para parar)",
+                "a escrita já passou do portão: não dá mais para cancelar"
+            ]
+        );
+    }
     use super::*;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;

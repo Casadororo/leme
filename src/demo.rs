@@ -304,6 +304,9 @@ case "$*" in *".settings.json"*)
     out '{"type":"result","is_error":false,"total_cost_usd":0.38}'
     exit 0;;
   esac
+  # Um escritor que o portão liberou e que acaba sem dizer o resultado, enquanto existir o arquivo `muda`
+  # (a prova de «não sei se saiu»).
+  if [ -e "$LEME_DEMO/muda" ]; then out '{"type":"result","is_error":false,"total_cost_usd":0.01}'; exit 0; fi
   # O conector que o escritor chama devolve o link do que criou; um que recusa, enquanto existir o arquivo `recusa` na pasta do demo (o teste de falha).
   if [ -e "$LEME_DEMO/recusa" ]; then res='error: o conector recusou'; iserr=true; else res='{\"id\":\"42\",\"title\":\"Dedup na importação em lote https://enganoso.example.test/x\",\"url\":\"https://itens.example.test/c/42\"}'; iserr=false; fi
   out '{"type":"user","message":{"content":[{"type":"tool_result","is_error":'$iserr',"content":"'"$res"'"}]}}'

@@ -181,3 +181,38 @@ test('o corte diz o que esconde, e uma menção a todo mundo escondida abre o ca
     await wide.close()
   }
 })
+
+test('não sei se saiu: o escritor parou depois do portão; o cartão manda conferir e nada oferece refazer', async () => {
+  const demo = demoDir()
+  fs.writeFileSync(path.join(demo, 'muda'), '')
+  const { page, close } = await launch({ demo })
+  try {
+    const { card } = await propose(page)
+    await card.getByRole('button', { name: /^Criar/ }).click()
+    await expect(card.getByTestId('decisao')).toContainText('não sei se o card saiu', { timeout: 10_000 })
+    await expect(card.getByTestId('decisao')).toContainText('confira no destino')
+    await expect(card.getByTestId('tentar-de-novo')).toHaveCount(0)
+    await expect(card.getByRole('button', { name: /^Criar/ })).toHaveCount(0)
+  } finally {
+    await close()
+    fs.rmSync(demo, { recursive: true, force: true })
+  }
+})
+
+test('Enter na caixa vazia decide o cartão que a tela marcou, e o que o núcleo recusa volta ao normal', async () => {
+  const { page, close } = await launch()
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('mergeia o acme/loja#32')
+    await box.press('Enter')
+    const t3 = page.getByTestId('proposta-1')
+    await expect(t3.getByRole('button', { name: /^Mergear/ })).toBeVisible()
+    // Um T3 pede o nome: o Enter da caixa vazia não o marca como rodando, e o cartão segue esperando.
+    await box.press('Enter')
+    await expect(t3.getByTestId('executando')).toHaveCount(0)
+    await expect(t3.getByRole('button', { name: /^Mergear/ })).toBeVisible()
+  } finally {
+    await close()
+  }
+})

@@ -778,7 +778,6 @@ mod tests {
         assert!(!w.cancelled());
         let _ = std::fs::remove_dir_all(&dir);
     }
-    use super::*;
 
     /// O resultado com imagem: o texto fica, a imagem vai para a lista (nos dois formatos), e o
     /// base64 nunca entra no texto.
