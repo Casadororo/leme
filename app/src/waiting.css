@@ -11,3 +11,4 @@
 .waitlist .w-what b { color: var(--warn); font-weight: 550; }
 .waitlist.panel { padding: 0 6px 4px; }
 .waitlist.panel li .more { margin: 2px 10px; }
+.waitlist.panel .w-what { white-space: normal; }
