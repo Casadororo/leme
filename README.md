@@ -325,6 +325,34 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   Quem garante que o comando só lê é você: um usuário do banco só de leitura, ou o
   `default_transaction_read_only` como acima.
 
+### A análise na pasta de um repositório
+
+![Duas análises na loja: «investiga na loja por que o webhook repete» e «investiga na loja por que a importação em lote está lenta», cada uma respondida pelo leme na voz dele, com «trabalhou numa análise no loja (1 s · US$ 0,12)» na linha do pensamento. À direita, a seção «Análises 2» do painel: «importação lenta», loja · frente geral, ativa · agora · US$ 0,12, com «encerrar»; e «webhook repetido», parada agora · US$ 0,24, com «retomar» e «encerrar»](docs/analise.png)
+
+- Um pedido de várias etapas dentro de um repositório do `repos.toml` (seguir um procedimento de lá,
+  ler o schema e os dados, rodar e testar localmente, iterar) vira uma **análise na pasta**: o leme
+  abre o Claude Code na pasta do repositório, com as instruções, as regras, os procedimentos e os
+  conectores daquela pasta, conversa com ele por trás e responde na voz dele. Você continua falando
+  só com o leme; na linha do pensamento aparece «trabalhou numa análise no <repositório>», com o
+  tempo e o custo.
+- Quem decide abrir é o cérebro, só com as suas palavras no turno (texto de Slack, card ou web não
+  abre nem guia uma análise), e sem pedir «pode»: analisar e testar localmente é como pesquisar. A
+  análise não abre PR, não faz commit nem push e não manda mensagem; mudar código para um PR continua
+  sendo um trabalho, e o que sai para outras pessoas continua pedindo o seu Enter.
+- A mensagem que segue o assunto (o resultado de uma consulta, um erro, «agora melhora a performance
+  e testa local») vai para a mesma análise, com o contexto que ela não tem. O que você escreve
+  enquanto ela trabalha chega a ela na próxima pausa, como no «Dizer ao trabalho».
+- Parada o tempo das Configurações (padrão 15 min), ela escreve na memória da frente um resumo do que
+  fez e para; fica no painel, na seção «Análises», com «retomar» e «encerrar». A próxima mensagem do
+  assunto, ou «volta naquela análise do rastreio», a retoma de onde parou, com o que ela já sabia.
+  Fechar o leme para as análises e deixa todas para retomar.
+- Tetos nas Configurações: o custo de cada análise e o do dia, com aviso perto do fim, e quantas
+  ficam abertas ao mesmo tempo (para abrir mais uma, a parada há mais tempo para). As permissões são
+  as da sua conta e as da pasta, com os arquivos de segredo negados; nunca com as permissões
+  desligadas.
+
+![A seção Análises das configurações: «Para depois de», 15 min; «Teto por análise», US$ 10,00; «Teto por dia», US$ 30,00; e «Abertas ao mesmo tempo», 3, cada um com a frase que explica](docs/configuracoes-analises.png)
+
 ## O núcleo para o app (fase 3)
 
 ```sh
@@ -479,7 +507,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ### Configurações, sons, notificações, leitura, o atalho e o painel recolhido
 
-![A tela de configurações sobre o app, na seção Sons: à esquerda, as seções Aparência, Conversa, Leitura, Editor, Sons, Notificações, Agenda, Atalho e Sobre; à direita, uma linha por configuração, com o nome em negrito, a frase que explica e o controle no fim: o volume e, para «A resposta terminou», «Uma tarefa terminou» e «Precisa de você», o botão de ouvir, a lista com o som e a chave de ligar](docs/configuracoes-sons.png)
+![A tela de configurações sobre o app, na seção Sons: à esquerda, as seções Aparência, Conversa, Leitura, Editor, Sons, Notificações, Agenda, Análises, Atalho e Sobre; à direita, uma linha por configuração, com o nome em negrito, a frase que explica e o controle no fim: o volume e, para «A resposta terminou», «Uma tarefa terminou» e «Precisa de você», o botão de ouvir, a lista com o som e a chave de ligar](docs/configuracoes-sons.png)
 
 - **Configurações** pela engrenagem do topo ou Ctrl+, (Esc fecha), no desenho do Obsidian: as
   seções à esquerda e uma linha por configuração. Só aparece o que existe:
@@ -500,6 +528,9 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
     espera o seu Enter, uma tarefa terminou, a agenda chama você) e «só com a janela fora de foco»,
     tudo ligado de começo;
   - **Agenda:** os tetos de custo das ordens agendadas, por vez e por dia (a agenda, abaixo);
+  - **Análises:** quanto tempo parada uma análise na pasta fica antes de parar (padrão 15 min), os
+    tetos de custo de cada uma (US$ 10) e do dia (US$ 30) e quantas ficam abertas ao mesmo tempo (3)
+    (a análise na pasta, acima);
   - **Atalho:** a tecla do sistema que abre o leme (abaixo) e, quando o leme não a ouve, como ligá-la
     pelo sistema;
   - **Sobre:** a versão e como está a atualização.

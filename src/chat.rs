@@ -280,6 +280,11 @@ pub enum Out {
     Agenda {
         items: Vec<Scheduled>,
     },
+    /// As sessões nas pastas dos repositórios que não foram encerradas (`sessions.rs`), a lista
+    /// inteira a cada mudança. Estado, como a agenda.
+    Sessions {
+        items: Vec<crate::sessions::SessionRow>,
+    },
     /// Uma imagem que a tela pediu (`In::Image`), como endereço `data:`; vazio se não há mais. Não se
     /// grava em `tela.jsonl`: a conversa guarda só o id.
     Image {
@@ -475,6 +480,8 @@ pub struct Chat<'a> {
     agenda: Vec<Scheduled>,
     agenda_run: Option<(String, Receiver<agenda::Ran>)>,
     since: i64,
+    /// As sessões que o painel já recebeu.
+    sessions: Vec<crate::sessions::SessionRow>,
 }
 
 /// Uma mensagem já roteada, que começa agora ou espera a frente.
@@ -599,6 +606,9 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
                         if let Err(e) = chat.agenda() {
                             chat.note(Level::Warn, format!("erro na agenda: {e}"));
                         }
+                        if let Err(e) = chat.sessions_panel() {
+                            chat.note(Level::Warn, format!("erro nas análises: {e}"));
+                        }
                         if let Err(e) = chat.new_events(&mut seen) {
                             chat.note(Level::Warn, format!("erro nos eventos: {e}"));
                         }
@@ -661,6 +671,7 @@ impl<'a> Chat<'a> {
             agenda: Vec::new(),
             agenda_run: None,
             since: time::now_ms(),
+            sessions: Vec::new(),
         }
     }
 
@@ -903,6 +914,20 @@ impl<'a> Chat<'a> {
                     self.note(if i == 0 { Level::Dim } else { Level::Text }, l);
                 }
             }
+            // Os botões «retomar» e «encerrar» do painel, ou digitados.
+            "/analise" => {
+                let (what, id) = arg.split_once(' ').unwrap_or((arg, ""));
+                let done = match what {
+                    "retomar" => crate::sessions::resume(self.cfg, &self.c, id.trim()),
+                    "encerrar" => crate::sessions::close(self.cfg, &self.c, id.trim()),
+                    _ => Err("use /analise retomar <id> ou /analise encerrar <id>".into()),
+                };
+                match done {
+                    Ok(line) => self.note(Level::Dim, line),
+                    Err(e) => self.note(Level::Warn, e.to_string()),
+                }
+                self.sessions_panel()?;
+            }
             // O botão «cancelar» do painel, ou digitado.
             "/cancelar" => match agenda::cancel(self.cfg, arg) {
                 Ok(line) => {
@@ -1026,6 +1051,17 @@ impl<'a> Chat<'a> {
             moved,
             from,
         };
+        // O turno da frente espera uma sessão: a mensagem vai para ela, na próxima pausa.
+        if self.running.contains_key(&ws)
+            && w.images.is_empty()
+            && let Some(r) = crate::sessions::tell_running(cfg, &self.c, &ws, &w.body)
+        {
+            match r {
+                Ok(line) => self.note(Level::Dim, line),
+                Err(e) => self.note(Level::Warn, e.to_string()),
+            }
+            return Ok(());
+        }
         if self.running.contains_key(&ws) {
             let ahead = 1 + self.queue.iter().filter(|q| q.route.ws == ws).count();
             self.queue.push_back(w);
@@ -1184,6 +1220,8 @@ impl<'a> Chat<'a> {
         // O que as tarefas em segundo plano da frente trouxeram desde a última mensagem dela.
         let (results, web) = context::results(&self.c, &ws, cfg.tz_hours)?;
         prompt += &results;
+        // As sessões da frente: a mensagem que segue o assunto de uma vai para ela.
+        prompt += &crate::sessions::prompt_line(cfg, &self.c, &ws, now)?;
         // O que mudou nos PRs abertos desde a última mensagem dela; a conversa de uma tarefa não.
         if task.is_none() {
             prompt += &context::prs(&self.c, &ws, cfg.tz_hours)?;
@@ -1359,7 +1397,11 @@ impl<'a> Chat<'a> {
             work: recalled(&fold(&out.tools, &steps, None), memory.len()),
             secs: out.secs,
             cost,
-            deep: steps.iter().map(Deep::of).collect(),
+            deep: steps
+                .iter()
+                .filter(|s| s["t"] != "sessao")
+                .map(Deep::of)
+                .collect(),
             memory,
             interrupted: out.interrupted,
             contaminated,
@@ -1604,6 +1646,16 @@ impl<'a> Chat<'a> {
         if items != self.agenda {
             self.agenda = items.clone();
             self.out(Out::Agenda { items });
+        }
+        Ok(())
+    }
+
+    /// As sessões no painel (`sessions::panel`), só quando mudam.
+    pub(crate) fn sessions_panel(&mut self) -> Res<()> {
+        let items = crate::sessions::panel(self.cfg, &self.c, time::now_ms())?;
+        if items != self.sessions {
+            self.sessions = items.clone();
+            self.out(Out::Sessions { items });
         }
         Ok(())
     }
@@ -2066,6 +2118,7 @@ impl Screen {
                 | Out::TaskGone { .. }
                 | Out::Settings { .. }
                 | Out::Agenda { .. }
+                | Out::Sessions { .. }
                 | Out::Image { .. }
                 | Out::Memory { .. }
                 | Out::Quit
@@ -2269,6 +2322,13 @@ pub fn said(name: &str, input: &Value) -> String {
         "comecar_trabalho" => "subiu um trabalho".into(),
         "aprofundar" => "iniciou uma pesquisa".into(),
         "tarefa" => "leu o resultado de uma tarefa".into(),
+        "abrir_analise" => format!(
+            "trabalhou numa análise no {}",
+            input["repositorio"]
+                .as_str()
+                .map_or("repositório", |r| r.rsplit('/').next().unwrap_or(r))
+        ),
+        "seguir_analise" => "seguiu na análise".into(),
         "parar_tarefa" => "parou uma tarefa".into(),
         "guardar_na_memoria" => "guardou na memória".into(),
         "dizer_ao_trabalho" => "deixou uma mensagem para uma tarefa".into(),
@@ -2307,6 +2367,9 @@ fn words(tool: &str) -> (&'static str, &'static str, &'static str) {
         "comecar_trabalho" => ("subiu", "trabalho", "trabalhos"),
         "aprofundar" => ("iniciou", "pesquisa", "pesquisas"),
         "tarefa" => ("leu", "resultado", "resultados"),
+        "abrir_analise" | "seguir_analise" => ("trabalhou em", "análise", "análises"),
+        "Bash:cmd" => ("rodou", "comando", "comandos"),
+        "Write" => ("escreveu", "arquivo", "arquivos"),
         "parar_tarefa" => ("parou", "tarefa", "tarefas"),
         "guardar_na_memoria" => ("guardou", "fato", "fatos"),
         "dizer_ao_trabalho" => ("deixou", "mensagem", "mensagens"),
@@ -2332,7 +2395,8 @@ pub fn fold(tools: &[String], steps: &[Value], done: Option<(f64, f64)>) -> Stri
     let mut counts: Vec<((&str, &str, &str), usize)> = Vec::new();
     for t in tools {
         let w = words(t);
-        if w.1 == "pesquisa" && !steps.is_empty() {
+        // O passo do trabalhador (a pesquisa, a sessão) toma o lugar da chamada que o pediu.
+        if (w.1 == "pesquisa" || w.1 == "análise") && !steps.is_empty() {
             continue;
         }
         match counts.iter_mut().find(|(n, _)| *n == w) {
@@ -2348,7 +2412,10 @@ pub fn fold(tools: &[String], steps: &[Value], done: Option<(f64, f64)>) -> Stri
                 .to_string()
         })
         .collect();
-    parts.extend(steps.iter().map(research::label));
+    parts.extend(steps.iter().map(|s| match s["t"].as_str() {
+        Some("sessao") => crate::sessions::label(s),
+        _ => research::label(s),
+    }));
     if let Some((secs, cost)) = done {
         parts.push(format!("{} s", comma(secs, 1)));
         parts.push(format!("US$ {}", comma(cost, 3)));
@@ -2411,10 +2478,11 @@ fn turns_today(cfg: &Config, now: i64) -> Res<Vec<Value>> {
         else {
             continue;
         };
-        for line in s
-            .lines()
-            .filter(|l| l.contains("\"t\":\"turn\"") || l.contains("\"t\":\"fundo\""))
-        {
+        for line in s.lines().filter(|l| {
+            l.contains("\"t\":\"turn\"")
+                || l.contains("\"t\":\"fundo\"")
+                || l.contains("\"t\":\"sessao\"")
+        }) {
             if let Ok(v) = serde_json::from_str::<Value>(line)
                 && v["at"].as_i64().is_some_and(|at| at >= start)
             {
@@ -2429,14 +2497,18 @@ fn turns_today(cfg: &Config, now: i64) -> Res<Vec<Value>> {
 pub fn cost_lines(records: &[Value], spent: f64) -> Vec<String> {
     let total: f64 = records.iter().filter_map(|t| t["cost"].as_f64()).sum();
     let (mut deep, mut deep_n, mut turns) = (0.0, 0, 0);
+    let (mut sess, mut sess_n) = (0.0, 0);
     let mut by: Vec<(String, f64, usize)> = Vec::new();
     for t in records {
         let ws = t["ws"].as_str().unwrap_or("?").to_string();
         let cost = t["cost"].as_f64().unwrap_or(0.0);
-        let turn = usize::from(t["t"] != "fundo");
+        let turn = usize::from(t["t"] != "fundo" && t["t"] != "sessao");
         turns += turn;
-        if turn == 0 {
+        if t["t"] == "fundo" {
             (deep, deep_n) = (deep + cost, deep_n + 1);
+        }
+        if t["t"] == "sessao" {
+            (sess, sess_n) = (sess + cost, sess_n + 1);
         }
         match by.iter_mut().find(|(w, _, _)| *w == ws) {
             Some((_, c, n)) => (*c, *n) = (*c + cost, *n + turn),
@@ -2461,6 +2533,13 @@ pub fn cost_lines(records: &[Value], spent: f64) -> Vec<String> {
             "  dos quais em pesquisas: US$ {} · {}",
             comma(deep, 3),
             plural(deep_n, "pesquisa")
+        ));
+    }
+    if sess_n > 0 {
+        out.push(format!(
+            "  dos quais em análises nas pastas: US$ {} · {}",
+            comma(sess, 3),
+            plural(sess_n, "pedido")
         ));
     }
     out
@@ -2614,6 +2693,44 @@ pub mod tests {
                 "  pedidos: US$ 0,450 · 2 turnos",
                 "  geral: US$ 0,010 · 1 turno",
                 "  dos quais em pesquisas: US$ 0,400 · 1 pesquisa"
+            ]
+        );
+        // A análise na pasta: o passo dela toma o lugar da chamada, com o tempo e o custo, e não
+        // vira bloco de pesquisa; no `/custo`, ela conta à parte, sem contar como turno.
+        let asked = [
+            "mcp__leme__recall".to_string(),
+            key(
+                "mcp__leme__abrir_analise",
+                &json!({"repositorio": "acme/relatorios"}),
+            ),
+        ];
+        let step = json!({"t": "sessao", "repo": "relatorios", "secs": 190.0, "cost": 0.853});
+        assert_eq!(
+            fold(&asked, std::slice::from_ref(&step), Some((201.0, 0.9))),
+            "lembrou 1 · trabalhou numa análise no relatorios (3 min · US$ 0,85) · 201,0 s · US$ 0,900"
+        );
+        assert_eq!(
+            fold(&asked, &[], None),
+            "lembrou 1 · trabalhou em 1 análise"
+        );
+        assert_eq!(
+            said(
+                "mcp__leme__abrir_analise",
+                &json!({"repositorio": "acme/relatorios"})
+            ),
+            "trabalhou numa análise no relatorios"
+        );
+        let turns = [
+            json!({"ws": "pedidos", "cost": 0.05}),
+            json!({"t": "sessao", "ws": "pedidos", "cost": 0.85}),
+        ];
+        assert_eq!(
+            cost_lines(&turns, 0.9),
+            [
+                "nesta conversa: US$ 0,900",
+                "hoje: US$ 0,900 em 1 turno",
+                "  pedidos: US$ 0,900 · 1 turno",
+                "  dos quais em análises nas pastas: US$ 0,850 · 1 pedido"
             ]
         );
     }

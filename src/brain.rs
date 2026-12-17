@@ -266,7 +266,10 @@ impl Brain {
             } else {
                 ["--session-id", session]
             })
-            .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
+            .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
+            // A análise na pasta (`sessions.rs`) responde dentro da chamada da ferramenta, em até
+            // 12 min: o prazo do CLI por chamada fica acima disso.
+            .env("MCP_TOOL_TIMEOUT", "900000");
         // O `leme mcp` que o cérebro sobe herda o ambiente e acha o turno da frente, neste núcleo.
         let turn_file = crate::actions::turn_file(cfg, ws);
         cmd.env("LEME_TURNO", &turn_file);
@@ -726,6 +729,43 @@ case "$*" in *".settings.json"*)
   echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
   echo '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"SIM https://x/p1"}]}}'
   echo '{"type":"result","is_error":false,"total_cost_usd":0.001}'
+  exit 0;;
+esac
+case "$*" in *"--name leme"*)
+  # A sessão na pasta (`sessions.rs`): anota com que flags subiu e cada mensagem, roda uma
+  # ferramenta e responde de onde está. O custo soma no processo, como no real.
+  echo "$@" >> sessao-args.txt
+  echo '{"type":"system","subtype":"init"}'
+  k=0
+  while read -r line; do
+    k=$((k + 1))
+    case "$line" in *control_request*)
+      echo '{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.'$k'0}'
+      continue;;
+    esac
+    printf '%s\n' "$line" >> sessao-msgs.txt
+    case "$line" in *"vai pausar"*)
+      echo '{"type":"assistant","message":{"id":"r'$k'","model":"claude-opus-5-5","content":[{"type":"text","text":"Resumo: a consulta dos relatórios lentos ficou pronta e validada."}]}}'
+      echo '{"type":"result","is_error":false,"total_cost_usd":0.'$k'0}'
+      continue;;
+    esac
+    echo '{"type":"assistant","message":{"id":"a'$k'","model":"claude-opus-5-5","content":[{"type":"tool_use","name":"Bash","input":{"command":"python3 validar.py"}}]}}'
+    said="respondi na pasta $PWD"
+    case "$line" in *DEVAGAR*)
+      # Com a ferramenta rodando, espera a mensagem do meio e a devolve como o eco do
+      # `--replay-user-messages`, com o mesmo uuid.
+      read -r told
+      printf '%s\n' "$told" >> sessao-msgs.txt
+      u=${told#*'"uuid":"'}; u=${u%%'"'*}
+      echo '{"type":"user","isReplay":true,"uuid":"'"$u"'","message":{"role":"user","content":"x"}}'
+      m=${told#*'no meio do trabalho: '}; m=${m%%'\n'*}
+      said="li no meio: $m";;
+      *DEMORA*) sleep 2;;
+    esac
+    echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
+    echo '{"type":"assistant","message":{"id":"b'$k'","model":"claude-opus-5-5","content":[{"type":"text","text":"'"$said"'"}]}}'
+    echo '{"type":"result","is_error":false,"total_cost_usd":0.'$k'0}'
+  done
   exit 0;;
 esac
 echo "$@" > args.txt

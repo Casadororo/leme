@@ -224,6 +224,7 @@ impl App {
             | Out::Settings { .. }
             | Out::Memory { .. }
             | Out::Agenda { .. }
+            | Out::Sessions { .. }
             | Out::Image { .. } => return,
             Out::Clear => {
                 self.lines.clear();
