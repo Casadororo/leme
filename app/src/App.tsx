@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type UIEvent } from 'react'
 import { empty, enterTarget, layout, step, type Chat, type Event, type Item, type Turn } from './chat'
 import { connect, type AppInfo, type Core, type Link } from './core'
+import Dock from './Dock'
 import { ActionCard } from './ActionCard'
 import { Icon, KIND_ICON } from './icons'
 import { render } from './markdown'
@@ -96,6 +97,14 @@ export default function App() {
   }, [remember, ask])
   const invalid = useCallback((memo: Memo, back: boolean) => core.current?.send({ t: 'invalid', memo, back }), [])
   const card = useCallback((ws: string, text: string, base: string) => core.current?.send({ t: 'card', ws, text, base }), [])
+  // A disposição: o Fio (o painel à direita) ou a Doca (ladrilhos acima da caixa e o painel numa gaveta). Até as
+  // configurações chegarem vale a última (`aparencia.js` a pôs no <html> antes da primeira pintura).
+  const arranjo = chat.settings?.layout ?? (document.documentElement.dataset.layout === 'doca' ? 'doca' : 'fio')
+  useEffect(() => {
+    if (chat.settings) document.documentElement.dataset.layout = chat.settings.layout
+  }, [chat.settings])
+  const doca = arranjo === 'doca'
+  const [drawer, setDrawer] = useState(false)
   const closed = chat.settings?.panel_closed ?? false
   // As cores: o tema vai no <html>, de onde `themes.css` tira as variáveis. Até as configurações chegarem
   // vale o último que o processo principal guardou (`index.html` o põe antes da primeira pintura), e não o Papel.
@@ -104,10 +113,11 @@ export default function App() {
     if (!palette) return
     document.documentElement.dataset.palette = palette
   }, [palette])
-  const panel = useCallback(() => settings.current && change({ ...settings.current, panel_closed: !settings.current.panel_closed }), [change])
+  const panel = useCallback(() => (doca ? setDrawer((d) => !d) : settings.current && change({ ...settings.current, panel_closed: !settings.current.panel_closed })), [change, doca])
   // Ctrl+, abre as configurações; Ctrl+B recolhe ou abre o painel das tarefas; Ctrl+M abre a memória.
   useEffect(() => {
     const key = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape' && drawer && !document.querySelector('dialog[open]')) return setDrawer(false)
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return
       if (e.key === ',') setSetting(true)
       else if (e.key.toLowerCase() === 'b') panel()
@@ -117,7 +127,7 @@ export default function App() {
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [panel, recall])
+  }, [panel, recall, drawer])
   // O clique já se vê na tela (`tap`) antes de o núcleo responder; a tecla faz o mesmo.
   const decide = useCallback((id: number, choice: Choice, text?: string, enter?: boolean) => {
     if (choice === 'approve' || choice === 'refuse' || choice === 'cancel' || choice === 'retry') dispatch({ t: 'tap', id, choice, now: Date.now() })
@@ -181,7 +191,7 @@ export default function App() {
   const asks = tasks.filter((t) => t.state === ASKS).length
   const running = tasks.filter((t) => t.state === 'rodando').length
   return (
-    <div className={`app ${closed ? 'closed' : ''}`}>
+    <div className={`app ${closed && !doca ? 'closed' : ''} ${doca ? 'doca' : ''} ${doca && drawer ? 'with-drawer' : ''}`}>
       <header className="top">
         <span className="brand">
           <Icon n="leme" size={17} />
@@ -195,9 +205,26 @@ export default function App() {
             ↔ {l.ws}
           </button>
         ))}
-        <span className={`work-count ${asks ? 'has-att' : ''}`} data-testid="contador">
-          {(asks || running) > 0 && <i className="dot" />}
-          {asks ? `${asks} ${asks === 1 ? 'precisa' : 'precisam'} de você` : running ? `${running} rodando` : 'nada rodando'}
+        {(() => {
+          const count = (
+            <>
+              {(asks || running) > 0 && <i className="dot" />}
+              {asks ? `${asks} ${asks === 1 ? 'precisa' : 'precisam'} de você` : running ? `${running} rodando` : 'nada rodando'}
+            </>
+          )
+          const cls = `work-count ${asks ? 'has-att' : ''}`
+          return doca ? (
+            <button className={cls} data-testid="contador" aria-expanded={drawer} aria-label={`${asks ? `${asks} ${asks === 1 ? 'precisa' : 'precisam'} de você` : running ? `${running} rodando` : 'nada rodando'} · ${drawer ? 'fechar' : 'abrir'} o painel das tarefas (Ctrl+B)`} onClick={() => setDrawer(!drawer)}>
+              {count}
+            </button>
+          ) : (
+            <span className={cls} data-testid="contador">
+              {count}
+            </span>
+          )
+        })()}
+        <span className="sr-only" role="status" data-testid="aviso-contador">
+          {asks > 0 ? `${asks} ${asks === 1 ? 'tarefa precisa' : 'tarefas precisam'} de você` : ''}
         </span>
         <span className={`link ${link}`} data-testid="link">
           {link}
@@ -219,10 +246,10 @@ export default function App() {
                   return <Entry key={i} it={r.it} decide={decide} send={send} recall={recall} invalid={invalid} />
                 case 'start': {
                   const ts = r.es.map((e) => (e.task && chat.tasks[e.task]) || e)
-                  if (ts.length > 1) return <Batch key={i} list={ts} open={send} />
+                  if (ts.length > 1) return <Batch key={i} list={ts} open={send} line={doca} />
                   const t = ts[0]
                   if (!('state' in t)) return <Notice key={i} e={t} open={send} />
-                  return <Block key={i} t={t} open={send} stop={send} now={now} />
+                  return <Block key={i} t={t} open={send} stop={send} now={now} line={doca} />
                 }
                 case 'ask': {
                   const t = r.e.task ? chat.tasks[r.e.task] : undefined
@@ -238,9 +265,12 @@ export default function App() {
           </div>
         </div>
         <WaitLine items={chat.waiting} />
-        <Composer chat={chat} send={send} stop={stop} news={news} toEnd={toEnd} retell={retell} />
+        {doca && <Dock tasks={chat.tasks} send={send} answer={answer} all={() => setDrawer(true)} drawer={drawer} />}
+        <Composer chat={chat} send={send} stop={stop} news={news} toEnd={toEnd} retell={retell} drawer={doca && drawer} />
       </main>
-      <Work tasks={chat.tasks} agenda={chat.agenda} analyses={chat.analyses} waiting={chat.waiting} send={send} answer={answer} closed={closed} toggle={chat.settings ? panel : undefined} />
+      {(!doca || drawer) && (
+        <Work tasks={chat.tasks} agenda={chat.agenda} analyses={chat.analyses} waiting={chat.waiting} send={send} answer={answer} closed={closed && !doca} drawer={doca} toggle={doca ? () => setDrawer(false) : chat.settings ? panel : undefined} />
+      )}
       {remember && <MemoryView m={memory} refs={remember.refs} ask={ask} invalid={invalid} card={card} close={() => setRemember(null)} />}
       {setting && chat.settings && <SettingsView s={chat.settings} app={app} change={change} close={() => setSetting(false)} />}
     </div>
@@ -628,7 +658,7 @@ function Think({ turn, recall }: { turn: Turn; recall: (refs: Memo[]) => void })
  * espera na fila dela, que aparece acima da caixa); vazia, decide o cartão que espera, como na TUI.
  * Shift+Enter quebra a linha; Esc limpa o que se escreve ou, com a caixa vazia, para os turnos em
  * andamento. «A fundo» manda a mensagem como pesquisa (`/fundo`). */
-function Composer({ chat, send, stop, news, toEnd, retell }: { chat: Chat; send: (t: string, images?: Pasted[]) => void; stop: () => void; news: number; toEnd: () => void; retell: (id: string, n: number, text?: string) => void }) {
+function Composer({ chat, send, stop, news, toEnd, retell, drawer }: { drawer: boolean; chat: Chat; send: (t: string, images?: Pasted[]) => void; stop: () => void; news: number; toEnd: () => void; retell: (id: string, n: number, text?: string) => void }) {
   const [text, setText] = useState('')
   const [deep, setDeep] = useState(false)
   const [pics, setPics] = useState<Picked[]>([])
@@ -662,6 +692,8 @@ function Composer({ chat, send, stop, news, toEnd, retell }: { chat: Chat; send:
       e.preventDefault()
       go()
     } else if (e.key === 'Escape') {
+      // Um Esc, uma coisa: com a gaveta aberta ele só a fecha (a janela cuida disso), sem parar o trabalho nem apagar o rascunho.
+      if (drawer) return
       if (chat.busy && !text) stop()
       else setText('')
     }

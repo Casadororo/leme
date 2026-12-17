@@ -7,9 +7,9 @@
 // os lembretes, com quando rodam e o «cancelar», e as análises nas pastas dos repositórios, com
 // «retomar» e «encerrar». Recolhido (o botão do topo ou Ctrl+B), vira uma faixa
 // fina que ainda conta, em âmbar, o que precisa de você.
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Icon } from './icons'
-import { ASKS, OpenLink, css, ended, rank, sub } from './pieces'
+import { ASKS, TaskButtons, css, ended, rank, sub } from './pieces'
 import type { Scheduled } from './protocol/Scheduled'
 import type { SessionRow } from './protocol/SessionRow'
 import type { Task } from './protocol/Task'
@@ -35,11 +35,47 @@ type Props = {
   send: (line: string) => void
   answer: (id: string, text: string) => void
   closed: boolean
+  /** Na Doca o painel é uma gaveta: o mesmo conteúdo, e o botão do cabeçalho a fecha. */
+  drawer?: boolean
   /** Sem valor até as configurações chegarem do núcleo: antes delas, recolher não teria o que gravar. */
   toggle?: () => void
 }
 
-export default function Work({ tasks, agenda, analyses, waiting, send, answer, closed, toggle }: Props) {
+/** A gaveta da Doca: ao abrir, o foco vai para ela; ao fechar, volta para onde estava (o contador, ou a caixa de mensagem
+ * quando veio do Ctrl+B). Na janela estreita, em que ela cobre a conversa, o Tab não sai dela. */
+function useDrawer(on: boolean) {
+  const ref = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (!on) return
+    const back = document.activeElement as HTMLElement | null
+    const el = ref.current
+    el?.focus()
+    const trap = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Tab' || !el || !window.matchMedia('(max-width: 899px)').matches) return
+      const f = Array.from(el.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input, select, textarea')).filter((x) => x.offsetParent !== null)
+      if (!f.length) return
+      const [first, last] = [f[0], f[f.length - 1]]
+      const at = document.activeElement
+      if (!el.contains(at) || (e.shiftKey && (at === first || at === el))) {
+        e.preventDefault()
+        ;(e.shiftKey ? last : first).focus()
+      } else if (!e.shiftKey && at === last) {
+        e.preventDefault()
+        first.focus()
+      }
+    }
+    document.addEventListener('keydown', trap)
+    return () => {
+      document.removeEventListener('keydown', trap)
+      if (back && back !== document.body && document.contains(back)) back.focus()
+      else document.querySelector<HTMLElement>('.composer textarea')?.focus()
+    }
+  }, [on])
+  return ref
+}
+
+export default function Work({ tasks, agenda, analyses, waiting, send, answer, closed, drawer, toggle }: Props) {
+  const drawerRef = useDrawer(!!drawer)
   const [shown, setShown] = useState<string | null>(null)
   const [more, setMore] = useState<Record<string, boolean>>({})
   if (closed) {
@@ -59,8 +95,8 @@ export default function Work({ tasks, agenda, analyses, waiting, send, answer, c
     )
   }
   const fold = (
-    <button className="ghost fold" aria-label="Recolher as tarefas (Ctrl+B)" title="Recolher as tarefas (Ctrl+B)" onClick={toggle} disabled={!toggle}>
-      <Icon n="painel" size={15} />
+    <button className="ghost fold" aria-label={drawer ? 'Fechar a gaveta (Ctrl+B)' : 'Recolher as tarefas (Ctrl+B)'} title={drawer ? 'Fechar a gaveta (Ctrl+B)' : 'Recolher as tarefas (Ctrl+B)'} onClick={toggle} disabled={!toggle}>
+      <Icon n={drawer ? 'x' : 'painel'} size={15} />
     </button>
   )
   // A análise conta no cabeçalho, mas não tem linha aqui: a caixa dela está na conversa, e a seção «Análises» a lista.
@@ -83,7 +119,7 @@ export default function Work({ tasks, agenda, analyses, waiting, send, answer, c
     )
   if (!grouped) {
     return (
-      <aside className="work" data-testid="tarefas">
+      <aside ref={drawerRef} tabIndex={drawer ? -1 : undefined} className={`work ${drawer ? 'drawer' : ''}`} data-testid="tarefas">
         <header>
           <strong>Tarefas</strong>
           <span data-testid="tarefas-conta">{head(Object.values(tasks))}</span>
@@ -104,7 +140,7 @@ export default function Work({ tasks, agenda, analyses, waiting, send, answer, c
   // Com mais de 5 rodando, por frente: 2 de cada e o resto no «+N em X».
   const fronts = [...new Set(running.map((t) => t.ws ?? 'geral'))]
   return (
-    <aside className="work grouped" data-testid="tarefas">
+    <aside ref={drawerRef} tabIndex={drawer ? -1 : undefined} className={`work grouped ${drawer ? 'drawer' : ''}`} data-testid="tarefas">
       <header>
         <strong>Tarefas</strong>
         <span data-testid="tarefas-conta">{head(Object.values(tasks))}</span>
@@ -268,30 +304,7 @@ function Row({ t, on, toggle, rich, grouped, send, answer }: RowProps) {
       {t.progress && !ended(t) && !asks && <p className="progress">{t.progress}</p>}
       {t.summary && <p className={asks ? 'summary question' : 'summary'}>{t.summary}</p>}
       {!t.summary && ended(t) && <p className="summary">{sub(t)}</p>}
-      {rich && asks && t.options.length > 0 && (
-        <p className="opts">
-          {t.options.map((o, i) => (
-            <button key={o} className={i === 0 ? 'primary' : ''} onClick={() => answer(t.id, o)}>
-              {o}
-            </button>
-          ))}
-        </p>
-      )}
-      {(t.open || t.stop || t.link) && full && (
-        <p className="actions">
-          {t.link && <OpenLink l={t.link} />}
-          {t.open && (
-            <button className="open" onClick={() => send(t.open!)}>
-              {asks ? 'responder' : 'abrir'}
-            </button>
-          )}
-          {t.stop && (
-            <button className="stop" onClick={() => send(t.stop!)}>
-              parar
-            </button>
-          )}
-        </p>
-      )}
+      <TaskButtons t={t} send={send} answer={answer} opts={rich} actions={full} />
       {on && (
         <div className="detail">
           {t.detail.map((d, i) => (

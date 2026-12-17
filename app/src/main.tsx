@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client'
 import App from './App'
 import './themes.css'
 import './app.css'
+import './doca.css'
 
 // Com a janela escondida, nenhuma animação anda (o CSS as pausa com `data-hidden`).
 const hidden = () => document.documentElement.toggleAttribute('data-hidden', document.hidden)

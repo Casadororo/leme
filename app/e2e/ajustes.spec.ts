@@ -112,7 +112,7 @@ test('as configurações: abrir pela engrenagem e por Ctrl+,, mudar cada uma, e 
       await expect.poll(dark).toBe(true)
       // As cores: três temas com amostra, o Papel de começo, e a troca é na hora.
       const looks = await section(page, 'Aparência')
-      await expect(looks.getByRole('radio')).toHaveText(['Papel', 'Grafite', 'Petróleo'])
+      await expect(looks.getByRole('radiogroup', { name: 'Cores' }).getByRole('radio')).toHaveText(['Papel', 'Grafite', 'Petróleo'])
       await expect(looks.getByRole('radio', { name: 'Papel' })).toBeChecked()
       const bg = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor)
       const papel = await bg()
@@ -392,7 +392,7 @@ test('a janela abre já nas cores da última vez, antes das configurações cheg
     // O processo principal guarda o tema e a cor de fundo que a tela mostrou, para a janela nascer nela.
     const cache = path.join(demo, 'electron', 'aparencia.json')
     await expect.poll(() => fs.existsSync(cache) && fs.readFileSync(cache, 'utf8')).toContain('rgb(15, 27, 30)')
-    expect(JSON.parse(fs.readFileSync(cache, 'utf8'))).toEqual({ theme: 'escuro', palette: 'petroleo', bg: 'rgb(15, 27, 30)' })
+    expect(JSON.parse(fs.readFileSync(cache, 'utf8'))).toEqual({ theme: 'escuro', palette: 'petroleo', layout: 'fio', bg: 'rgb(15, 27, 30)' })
   } finally {
     await first.close()
   }

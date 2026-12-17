@@ -12,7 +12,7 @@ import type { Sound } from './protocol/Sound'
 import type { Theme } from './protocol/Theme'
 import type { Tone } from './protocol/Tone'
 import { play, type Kind } from './sound'
-import { PALETTES } from './themes'
+import { LAYOUTS, PALETTES } from './themes'
 import './settings.css'
 
 const SECTIONS = ['Aparência', 'Conversa', 'Leitura', 'Editor', 'Sons', 'Notificações', 'Agenda', 'Análises', 'Atalho', 'Sobre'] as const
@@ -116,6 +116,20 @@ export default function SettingsView({ s, app, change, close }: Props) {
         </header>
         {at === 'Aparência' && (
           <>
+            <Row name="Disposição" says="Fio: o painel das tarefas fica à direita da conversa. Doca: o trabalho que roda vira ladrilhos acima da caixa de mensagem, e o painel abre numa gaveta.">
+              <div className="palettes" role="radiogroup" aria-label="Disposição">
+                {LAYOUTS.map(([l, n]) => (
+                  <button key={l} role="radio" aria-checked={s.layout === l} className="palette" onClick={() => change({ ...s, layout: l })}>
+                    <span className={`wire ${l}`} aria-hidden="true">
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                    {n}
+                  </button>
+                ))}
+              </div>
+            </Row>
             <Row name="Cores" says="O jeito de colorir a tela. Vale para o claro e para o escuro.">
               <div className="palettes" role="radiogroup" aria-label="Cores">
                 {PALETTES.map(([p, n]) => (

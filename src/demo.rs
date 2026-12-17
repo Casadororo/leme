@@ -1351,7 +1351,18 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
         tasks::record_end(cfg, &c, &s)?;
     }
 
+    // `LEME_DEMO_PEDEM=N`: N trabalhos pedem você (o de sempre e mais N-1), para ver a doca com várias perguntas.
+    let mut more = std::env::var("LEME_DEMO_PEDEM")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(1)
+        .saturating_sub(1);
     for (i, (cli, ws, repo, title, doing, step, prs, files)) in RUNNING.iter().enumerate() {
+        let asks = *cli == ASKING.0
+            || (more > 0 && {
+                more -= 1;
+                true
+            });
         let pasta = demo.join("repos").join(repo).display().to_string();
         let started = ago(25 + 4 * i as i64);
         std::fs::write(bg.join(format!("{cli}.nome")), title)?;
@@ -1369,7 +1380,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
         if *step > 0 {
             said.push(format!("Passo {}: {doing}", step + 1));
         }
-        if *cli == ASKING.0 {
+        if asks {
             said.push(ASKING.1.into());
             std::fs::write(bg.join(format!("{cli}.pergunta")), now.to_string())?;
         }
