@@ -4,12 +4,13 @@
  * na configuração o leva no próprio elemento), e o layout (Fio, Doca) não entra aqui. Um tema novo é um
  * bloco claro, um escuro e uma linha em `app/src/themes.ts` (e no enum `Palette` do núcleo).
  * Um acento só por tema; verde, âmbar e vermelho querem dizer pronto, precisa de você e falhou.
- * Nenhum degradê. `e2e/contraste.spec.ts` confere o contraste dos pares que o app usa. */
+ * Nenhum degradê. `--edge` é a borda de quem só tem a borda para se mostrar (caixa de texto, seleção, interruptor):
+ * 3 de contraste nos temas novos, e no Papel a `--line` de hoje. `e2e/contraste.spec.ts` confere os pares que o app usa. */
 
 /* Papel (padrão): as cores de sempre, papel quente e acento violeta. */
 :root, [data-palette='papel'] {
   --bg: #fbfaf7; --bg2: #f6f4ef; --surface: #ffffff; --surface2: #f3f0ea; --fg: #23211d; --dim: #77726a; --faint: #a9a399;
-  --line: #e7e2d9; --accent: #6a4fd6; --accent-fg: #ffffff; --accent-soft: #efeafd; --title: #4d39a8; --code: #a3305e;
+  --line: #e7e2d9; --edge: #e7e2d9; --accent: #6a4fd6; --accent-fg: #ffffff; --accent-soft: #efeafd; --title: #4d39a8; --code: #a3305e;
   --warn: #a85b00; --warn-soft: #fcf1e1; --ok: #2b7a3d; --ok-soft: #e6f2e8; --fail: #b3261e; --mine: #efeae0;
   --shadow: 0 1px 2px rgb(60 50 30 / 6%); --scrim: rgb(20 18 15 / 45%); --scrim-strong: rgb(20 18 15 / 78%); --on-scrim: #ffffff;
   --shadow-pop: 0 2px 10px rgb(0 0 0 / 18%); --shadow-modal: 0 20px 60px rgb(0 0 0 / 28%);
@@ -17,7 +18,7 @@
 @media (prefers-color-scheme: dark) {
   :root, [data-palette='papel'] {
     --bg: #1a1917; --bg2: #1e1d1a; --surface: #23221f; --surface2: #2b2a26; --fg: #e8e4dd; --dim: #a39d93; --faint: #6f6a62;
-    --line: #36332e; --accent: #a993f7; --accent-fg: #1a1917; --accent-soft: #2d2742; --title: #c6b8f9; --code: #ec8eb0;
+    --line: #36332e; --edge: #36332e; --accent: #a993f7; --accent-fg: #1a1917; --accent-soft: #2d2742; --title: #c6b8f9; --code: #ec8eb0;
     --warn: #e3aa5d; --warn-soft: #382c1b; --ok: #7cc68c; --ok-soft: #1f3123; --fail: #f2847b; --mine: #2c2a26;
     --shadow: none;
   }
@@ -25,15 +26,15 @@
 
 /* Grafite: cinza neutro, acento azul. */
 [data-palette='grafite'] {
-  --bg: #f7f8f9; --bg2: #f0f1f3; --surface: #ffffff; --surface2: #eceef1; --fg: #1d2026; --dim: #555b66; --faint: #666c77;
-  --line: #dfe2e7; --accent: #1f5fd1; --accent-fg: #ffffff; --accent-soft: #e5edfb; --title: #1b4aa8; --code: #a3305e;
-  --warn: #9a5400; --warn-soft: #fcf0df; --ok: #2b7a3d; --ok-soft: #e6f2e8; --fail: #b3261e; --mine: #e8ebef;
+  --bg: #f7f8f9; --bg2: #f0f1f3; --surface: #ffffff; --surface2: #eceef1; --fg: #1d2026; --dim: #555b66; --faint: #5d636e;
+  --line: #dfe2e7; --edge: #7b818c; --accent: #1f5fd1; --accent-fg: #ffffff; --accent-soft: #e5edfb; --title: #1b4aa8; --code: #a3305e;
+  --warn: #9a5400; --warn-soft: #fcf0df; --ok: #26733a; --ok-soft: #e6f2e8; --fail: #b3261e; --mine: #e8ebef;
   --shadow: 0 1px 2px rgb(20 30 50 / 7%);
 }
 @media (prefers-color-scheme: dark) {
   [data-palette='grafite'] {
     --bg: #17181b; --bg2: #1b1c20; --surface: #202226; --surface2: #292c31; --fg: #e6e8eb; --dim: #9ea4ad; --faint: #9399a3;
-    --line: #33363c; --accent: #7aa7f5; --accent-fg: #101216; --accent-soft: #1f2c47; --title: #a9c4f9; --code: #ec8eb0;
+    --line: #33363c; --edge: #7d838d; --accent: #7aa7f5; --accent-fg: #101216; --accent-soft: #1f2c47; --title: #a9c4f9; --code: #ec8eb0;
     --warn: #e3aa5d; --warn-soft: #382c1b; --ok: #7cc68c; --ok-soft: #1f3123; --fail: #f2847b; --mine: #2a2d33;
     --shadow: none;
   }
@@ -42,14 +43,14 @@
 /* Petróleo: fundo azul-esverdeado discreto, acento ciano. */
 [data-palette='petroleo'] {
   --bg: #f4f8f8; --bg2: #ecf3f3; --surface: #ffffff; --surface2: #e4eeee; --fg: #17262a; --dim: #4b6368; --faint: #50686d;
-  --line: #d3e2e3; --accent: #0a6e80; --accent-fg: #ffffff; --accent-soft: #daeff2; --title: #095264; --code: #a3305e;
+  --line: #d3e2e3; --edge: #6a8387; --accent: #0a6e80; --accent-fg: #ffffff; --accent-soft: #daeff2; --title: #095264; --code: #a3305e;
   --warn: #9a5400; --warn-soft: #fcf0df; --ok: #27743a; --ok-soft: #e6f2e8; --fail: #b3261e; --mine: #e0ecec;
   --shadow: 0 1px 2px rgb(10 50 60 / 7%);
 }
 @media (prefers-color-scheme: dark) {
   [data-palette='petroleo'] {
     --bg: #0f1b1e; --bg2: #122124; --surface: #162629; --surface2: #1e3337; --fg: #dcebec; --dim: #93adb1; --faint: #8aa6ab;
-    --line: #28434a; --accent: #4fd1e0; --accent-fg: #08181b; --accent-soft: #12383e; --title: #8be3ee; --code: #ec8eb0;
+    --line: #28434a; --edge: #6f9298; --accent: #4fd1e0; --accent-fg: #08181b; --accent-soft: #12383e; --title: #8be3ee; --code: #ec8eb0;
     --warn: #e3aa5d; --warn-soft: #382c1b; --ok: #7cc68c; --ok-soft: #1f3123; --fail: #f2847b; --mine: #1b3034;
     --shadow: none;
   }

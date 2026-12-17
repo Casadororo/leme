@@ -29,20 +29,59 @@ const ratio = (a: string, b: string) => {
   return (hi + 0.05) / (lo + 0.05)
 }
 
-// [texto ou forma, fundo, mínimo]
-const TEXT = ['fg', 'dim', 'faint', 'accent', 'title', 'code', 'warn', 'ok', 'fail']
+// [texto ou forma, fundo, mínimo]. O texto neutro vale sobre todo fundo (os cinzas, o balão «mine» e as
+// cores suaves dos estados); o colorido, sobre os cinzas e o balão; o acento do foco e os pontos de
+// estado são forma (3); `--edge` é a borda de quem só tem a borda para aparecer (3).
+const GREYS = ['bg', 'bg2', 'surface', 'surface2', 'mine']
+const SOFTS = ['accent-soft', 'warn-soft', 'ok-soft']
+const pair = (a: string[], b: string[], min: number) => a.flatMap((x) => b.map((y): [string, string, number] => [x, y, min]))
 const PAIRS: [string, string, number][] = [
-  ...['bg', 'surface', 'surface2'].flatMap((bg) => TEXT.map((t): [string, string, number] => [t, bg, 4.5])),
-  ['fg', 'mine', 4.5],
-  ['accent-fg', 'accent', 4.5],
-  ['accent', 'accent-soft', 4.5],
-  ['warn', 'warn-soft', 4.5],
-  ['ok', 'ok-soft', 4.5],
-  ...['accent', 'warn', 'ok', 'fail'].flatMap((f): [string, string, number][] => [[f, 'bg', 3], [f, 'surface', 3]]),
+  ...pair(['fg', 'dim', 'faint'], [...GREYS, ...SOFTS], 4.5),
+  ...pair(['accent', 'title', 'code', 'warn', 'ok', 'fail'], GREYS, 4.5),
+  ...pair(['accent-fg'], ['accent'], 4.5),
+  ...pair(['accent', 'title'], ['accent-soft'], 4.5),
+  ...pair(['warn'], ['warn-soft'], 4.5),
+  ...pair(['ok'], ['ok-soft'], 4.5),
+  ...pair(['accent', 'warn', 'ok', 'fail'], ['bg', 'bg2', 'surface'], 3),
+  ...pair(['accent'], [...GREYS, 'accent-soft'], 3),
+  ...pair(['edge'], ['bg', 'surface', 'surface2'], 3),
 ]
 // O Papel é «o de hoje, sem mudar nada»: estes pares já ficavam abaixo no desenho original (o texto
-// apagado e o âmbar sobre o fundo mais cinza). Valem como piso: não podem piorar. Nos outros, valem inteiros.
-const PAPEL_ABAIXO = new Set(['faint/bg', 'faint/surface', 'faint/surface2', 'dim/surface2', 'warn/surface2'])
+// apagado, o cinza secundário sobre o fundo mais escuro, as bordas só de linha fina…). Cada um vale como
+// piso, o contraste de hoje: não pode piorar. Nos outros temas, todo par vale inteiro.
+const PAPEL_HOJE: Record<string, number> = {
+  'claro:dim/bg2': 4.34,
+  'claro:dim/surface2': 4.19,
+  'claro:dim/mine': 3.98,
+  'claro:dim/accent-soft': 4.05,
+  'claro:dim/warn-soft': 4.27,
+  'claro:dim/ok-soft': 4.14,
+  'claro:faint/bg': 2.39,
+  'claro:faint/bg2': 2.27,
+  'claro:faint/surface': 2.5,
+  'claro:faint/surface2': 2.2,
+  'claro:faint/mine': 2.08,
+  'claro:faint/accent-soft': 2.12,
+  'claro:faint/warn-soft': 2.24,
+  'claro:faint/ok-soft': 2.17,
+  'claro:warn/surface2': 4.43,
+  'claro:warn/mine': 4.2,
+  'claro:ok/mine': 4.42,
+  'claro:edge/bg': 1.23,
+  'claro:edge/surface': 1.29,
+  'claro:edge/surface2': 1.13,
+  'escuro:faint/bg': 3.27,
+  'escuro:faint/bg2': 3.14,
+  'escuro:faint/surface': 2.96,
+  'escuro:faint/surface2': 2.67,
+  'escuro:faint/mine': 2.66,
+  'escuro:faint/accent-soft': 2.64,
+  'escuro:faint/warn-soft': 2.53,
+  'escuro:faint/ok-soft': 2.57,
+  'escuro:edge/bg': 1.39,
+  'escuro:edge/surface': 1.26,
+  'escuro:edge/surface2': 1.14,
+}
 
 for (const id of Object.keys(light)) {
   for (const [mode, set] of [['claro', light], ['escuro', night]] as const) {
@@ -54,9 +93,8 @@ for (const id of Object.keys(light)) {
         expect(v[b], `${id}: falta --${b}`).toMatch(/^#[0-9a-f]{6}$/i)
         const r = ratio(v[a], v[b])
         if (r >= min) continue
-        if (id === 'papel' && mode === 'claro' && PAPEL_ABAIXO.has(`${a}/${b}`) && r >= 2.1) continue
-        if (id === 'papel' && mode === 'escuro' && a === 'faint' && r >= 2.6) continue
-        short.push(`--${a} sobre --${b}: ${r.toFixed(2)} (mínimo ${min})`)
+        if (id === 'papel' && r >= (PAPEL_HOJE[`${mode}:${a}/${b}`] ?? Infinity)) continue
+        short.push(`${mode}:${a}/${b}: ${r.toFixed(2)} (mínimo ${min})`)
       }
       expect(short).toEqual([])
     })

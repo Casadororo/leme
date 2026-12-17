@@ -381,3 +381,38 @@ test('os três modos de leitura, com uma resposta longa chegando fora do fim', a
     await close()
   }
 })
+
+test('a janela abre já nas cores da última vez, antes das configurações chegarem', async () => {
+  const demo = demoDir()
+  const first = await launch({ demo })
+  try {
+    const looks = await section(first.page, 'Aparência')
+    await looks.getByRole('radio', { name: 'Petróleo' }).click()
+    await looks.getByLabel('Claro ou escuro').selectOption('escuro')
+    // O processo principal guarda o tema e a cor de fundo que a tela mostrou, para a janela nascer nela.
+    const cache = path.join(demo, 'electron', 'aparencia.json')
+    await expect.poll(() => fs.existsSync(cache) && fs.readFileSync(cache, 'utf8')).toContain('rgb(15, 27, 30)')
+    expect(JSON.parse(fs.readFileSync(cache, 'utf8'))).toEqual({ theme: 'escuro', bg: 'rgb(15, 27, 30)' })
+  } finally {
+    await first.close()
+  }
+
+  const again = await launch({ demo })
+  try {
+    // O quadro antes da primeira pintura da página recarregada: as configurações voltam do processo
+    // principal depois dele, então só o que a tela guardou da última vez o pode ter colorido.
+    await again.page.addInitScript(() => {
+      requestAnimationFrame(() => {
+        ;(window as unknown as { first: unknown }).first = {
+          palette: document.documentElement.dataset.palette,
+          bg: getComputedStyle(document.body).backgroundColor,
+          dark: matchMedia('(prefers-color-scheme: dark)').matches,
+        }
+      })
+    })
+    await again.page.reload()
+    await expect.poll(() => again.page.evaluate(() => (window as unknown as { first?: unknown }).first)).toEqual({ palette: 'petroleo', bg: 'rgb(15, 27, 30)', dark: true })
+  } finally {
+    await again.close()
+  }
+})

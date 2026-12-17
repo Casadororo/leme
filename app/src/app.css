@@ -11,6 +11,8 @@
   --col: 760px;
   --fc: var(--accent);
   color-scheme: light dark;
+  /* a barra de rolagem de todo painel que rola acompanha o tema (herda: a do sistema ficava marrom no escuro) */
+  scrollbar-color: var(--line) transparent;
   font: 15px/1.5 var(--sans);
 }
 /* ---- base ---- */
@@ -291,7 +293,7 @@ button.thumb { cursor: zoom-in; }
 .ask > header .ic { color: var(--warn); }
 .ask .q { font-size: 15px; line-height: 1.5; }
 .opts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.ask .opts input { flex: 1; min-width: 200px; padding: 5px 10px; border-radius: calc(var(--radius) - 2px); border: 1px solid var(--line); background: var(--surface); font-size: 13.5px; }
+.ask .opts input { flex: 1; min-width: 200px; padding: 5px 10px; border-radius: calc(var(--radius) - 2px); border: 1px solid var(--edge); background: var(--surface); font-size: 13.5px; }
 .ask.answered { background: transparent; border-color: var(--line); }
 .ask.answered > header :is(b, .ic) { color: var(--dim); }
 .ask.answered .q { color: var(--dim); font-size: 14px; }
@@ -327,7 +329,7 @@ textarea.exact { width: 100%; resize: vertical; field-sizing: content; min-heigh
 .ids p { margin-top: 4px; font-family: var(--mono); overflow-wrap: anywhere; }
 .proposal .warn { font-size: 12.5px; }
 .proposal > footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.confirm { width: 15em; padding: 5px 10px; border: 1px solid var(--line); border-radius: calc(var(--radius) - 2px); background: var(--surface2); font: 13.5px var(--mono); }
+.confirm { width: 15em; padding: 5px 10px; border: 1px solid var(--edge); border-radius: calc(var(--radius) - 2px); background: var(--surface2); font: 13.5px var(--mono); }
 .confirm:focus { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); }
 .proposal .edited { font-size: 12.5px; color: var(--warn); }
 .proposal .hint { font-size: 12.5px; color: var(--faint); }
@@ -376,7 +378,7 @@ textarea.exact { width: 100%; resize: vertical; field-sizing: content; min-heigh
 .said.lida .s-state { color: var(--ok); }
 .said.erro .s-state { color: var(--fail); }
 .opened .o-now { font-size: 14px; font-style: italic; color: var(--dim); }
-.box { border: 1px solid var(--line); border-radius: 16px; background: var(--surface); box-shadow: var(--shadow); padding: 10px 10px 8px 14px; display: flex; flex-direction: column; gap: 6px; }
+.box { border: 1px solid var(--edge); border-radius: 16px; background: var(--surface); box-shadow: var(--shadow); padding: 10px 10px 8px 14px; display: flex; flex-direction: column; gap: 6px; }
 .box:focus-within { border-color: var(--accent); }
 .box textarea { border: 0; outline: 0; resize: none; background: transparent; font-size: 15px; padding: 0;
   /* A altura acompanha o texto, inclusive a linha longa que quebra sozinha, e só rola depois de 8 linhas. */
