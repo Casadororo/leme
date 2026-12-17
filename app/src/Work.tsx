@@ -4,13 +4,15 @@
 // disso, grupos com teto (o que precisa de você no topo, o que roda por frente, o que terminou, os
 // PRs do dia num resumo e o que parou fechado). Um clique abre o detalhe e o texto longo;
 // «responder», «abrir» e «parar» mandam ao núcleo a linha que ele deu. Embaixo, as ordens agendadas e
-// os lembretes, com quando rodam e o «cancelar». Recolhido (o botão do topo ou Ctrl+B), vira uma faixa
+// os lembretes, com quando rodam e o «cancelar», e as análises nas pastas dos repositórios, com
+// «retomar» e «encerrar». Recolhido (o botão do topo ou Ctrl+B), vira uma faixa
 // fina que ainda conta, em âmbar, o que precisa de você.
 import { Fragment, useState } from 'react'
 import { Icon } from './icons'
 import { ASKS, css, ended, prRank, rank, sub } from './pieces'
 import type { Pr } from './protocol/Pr'
 import type { Scheduled } from './protocol/Scheduled'
+import type { SessionRow } from './protocol/SessionRow'
 import type { Task } from './protocol/Task'
 import './work.css'
 
@@ -27,13 +29,14 @@ function head(tasks: Task[]): string {
 type Props = {
   tasks: Record<string, Task>
   agenda: Scheduled[]
+  analyses: SessionRow[]
   send: (line: string) => void
   answer: (id: string, text: string) => void
   closed: boolean
   toggle: () => void
 }
 
-export default function Work({ tasks, agenda, send, answer, closed, toggle }: Props) {
+export default function Work({ tasks, agenda, analyses, send, answer, closed, toggle }: Props) {
   const [shown, setShown] = useState<string | null>(null)
   const [more, setMore] = useState<Record<string, boolean>>({})
   if (closed) {
@@ -81,6 +84,7 @@ export default function Work({ tasks, agenda, send, answer, closed, toggle }: Pr
           {fold}
         </header>
         <ul>{list.map((t) => row(t, t.state === ASKS))}</ul>
+        <Analyses items={analyses} send={send} />
         <Agenda items={agenda} send={send} />
       </aside>
     )
@@ -177,8 +181,45 @@ export default function Work({ tasks, agenda, send, answer, closed, toggle }: Pr
           {all('stopped') && <ul>{stopped.map((t) => row(t))}</ul>}
         </section>
       )}
+      <Analyses items={analyses} send={send} />
       <Agenda items={agenda} send={send} />
     </aside>
+  )
+}
+
+/** As análises nas pastas dos repositórios: o assunto, onde, o estado («trabalhando agora», «ativa ·
+ * há 2 min», «parada há 40 min») e o custo, com «retomar» na parada e «encerrar», que mandam ao
+ * núcleo a linha que ele deu. */
+function Analyses({ items, send }: { items: SessionRow[]; send: (line: string) => void }) {
+  if (items.length === 0) return null
+  return (
+    <section className="pgroup agenda" data-testid="analises">
+      <h4>
+        Análises <span>{items.length}</span>
+      </h4>
+      <ul>
+        {items.map((s) => (
+          <li key={s.id} className="sched" data-testid={`analise-${s.id}`}>
+            <p className="s-head">
+              <Icon n="tabela" size={13} />
+              <span className="title">{s.subject}</span>
+              {s.resume && (
+                <button className="link" aria-label={`Retomar ${s.subject}`} onClick={() => send(s.resume!)}>
+                  retomar
+                </button>
+              )}
+              <button className="link" aria-label={`Encerrar ${s.subject}`} onClick={() => send(s.close)}>
+                encerrar
+              </button>
+            </p>
+            <p className="where">{s.place}</p>
+            <p className="where" data-testid={`analise-estado-${s.id}`}>
+              {s.state} · {s.cost}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }
 

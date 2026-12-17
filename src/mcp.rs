@@ -126,6 +126,27 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             "annotations": {"readOnlyHint": true, "openWorldHint": true},
         },
         {
+            "name": "abrir_analise",
+            "description": "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela trabalha lá como o operador trabalharia, com as instruções, as regras, os procedimentos e os conectores daquela pasta; lê código e dados, roda comandos, testa localmente e itera. Use quando o pedido precisa de várias etapas dentro de um repositório: escrever uma consulta pelo procedimento do repositório e validá-la e rodá-la no banco local, investigar um relatório lento com dados, propor e testar ajustes, montar um lote. Não use para pergunta simples (responda você) nem para raciocínio difícil sem as ferramentas do repositório (pensar_fundo). A ferramenta espera a resposta dela (de segundos a alguns minutos) e devolve o texto; você responde ao operador na sua voz. Não pede «pode»: só passe em ordem as palavras do operador neste turno. Mudar código para um PR continua sendo trabalho (comecar_trabalho).",
+            "inputSchema": {"type": "object", "properties": {
+                "repositorio": repos,
+                "assunto": {"type": "string", "description": "o assunto em poucas palavras, como o painel mostra e o operador chama («relatório de rastreio lento»)"},
+                "briefing": {"type": "string", "description": "o que a análise precisa saber e não tem: o fio recente da frente, os fatos que a memória trouxe, os links (Slack, cards, PRs) para ela ler, o que já se tentou e o que entregar. O pedido do operador, nas palavras dele, o leme já põe"},
+                "ordem": {"type": "string", "description": "as palavras do operador, literais, deste turno, que pediram a análise"}},
+                "required": ["repositorio", "assunto", "briefing", "ordem"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": true},
+        },
+        {
+            "name": "seguir_analise",
+            "description": "Manda uma mensagem a uma análise que o leme já abriu (a linha «análises desta frente» da mensagem traz o id e o assunto). Use quando a mensagem do operador segue o assunto dela (o resultado de uma consulta, um erro, «ajusta», «agora melhora a performance», «volta naquela análise»), ou para pedir a ela que confira o que deixou sem verificar antes de você responder. Se ela parou por tempo, o leme a retoma de onde parou, com o que ela já sabia. Espera a resposta e devolve o texto; você responde ao operador na sua voz.",
+            "inputSchema": {"type": "object", "properties": {
+                "analise": {"type": "string", "description": "o id da análise, como a linha das análises o mostra"},
+                "mensagem": {"type": "string", "description": "o que dizer a ela: o que o operador trouxe agora (o resultado, o erro, o pedido) e o contexto que falta"},
+                "ordem": {"type": "string", "description": "as palavras do operador, literais, deste turno"}},
+                "required": ["analise", "mensagem", "ordem"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": true},
+        },
+        {
             "name": "agendar",
             "description": "Agenda uma ordem do operador, guardada nesta frente: um lembrete (na hora, uma linha na conversa com o som de «precisa de você») ou uma pesquisa que se repete ou roda numa hora (a mesma do aprofundar, só de leitura, com teto de custo): sem novidade ela fica quieta, e com novidade vira uma tarefa pronta no painel. A ordem salva não aprova nada: na hora ela só lê ou lembra, e o que sair para outras pessoas continua pedindo o Enter. Só quando o operador pediu: passe em ordem as palavras dele neste turno, literais. Converta o que ele disse para os campos: «às 17:30» é hora 17:30; «amanhã às 9h», data e hora; «toda segunda às 9h», dias [seg] e hora 09:00; «de 15 em 15 minutos», cada_min 15 (começa agora); «até o fim do deploy» ou «me chama quando subir», ate_achar true; «hoje», ate 23:59. Na resposta, diga numa frase o que ficou agendado e quando, sem o id.",
             "inputSchema": {"type": "object", "properties": {
@@ -168,7 +189,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "pensar_fundo",
-            "description": "Passa o resto deste turno para um modelo mais forte, nesta mesma conversa e com tudo o que ela já tem. Chame primeiro, antes de ler e de responder, quando a resposta é algo que o operador vai rodar ou usar como está (uma consulta SQL, um código, um comando), quando ele trouxe o erro ou o ajuste do que você escreveu, ou quando o pedido é uma análise com várias partes ou uma decisão com prós e contras. Volta na hora; o turno seguinte começa no modelo de sempre. Nunca para conversa simples, confirmação ou o que a memória responde. Não é a pesquisa: o aprofundar lê muito código fora da conversa; este pensa melhor aqui.",
+            "description": "Passa o resto deste turno para um modelo mais forte, nesta mesma conversa e com tudo o que ela já tem. Um pedido de várias etapas dentro de um repositório (seguir um procedimento de lá, ler dados, rodar e testar) vai para uma análise (abrir_analise), não para esta. Chame primeiro, antes de ler e de responder, quando a resposta é algo que o operador vai rodar ou usar como está (uma consulta SQL, um código, um comando), quando ele trouxe o erro ou o ajuste do que você escreveu, ou quando o pedido é uma análise com várias partes ou uma decisão com prós e contras. Volta na hora; o turno seguinte começa no modelo de sempre. Nunca para conversa simples, confirmação ou o que a memória responde. Não é a pesquisa: o aprofundar lê muito código fora da conversa; este pensa melhor aqui.",
             "inputSchema": {"type": "object", "properties": {
                 "motivo": {"type": "string", "description": "numa frase, o que torna este turno difícil"}},
                 "required": ["motivo"]},
@@ -273,6 +294,11 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             )?;
             actions::contaminate(cfg)?;
             return Ok(out);
+        }
+        "abrir_analise" | "seguir_analise" => {
+            // A sessão na pasta, que o operador vê como uma análise: como a pesquisa, só num turno
+            // aberto por ele e com as palavras dele, nos tetos das Configurações (`sessions.rs`).
+            return crate::sessions::talk(cfg, args, name == "abrir_analise");
         }
         "pensar_fundo" => {
             // T0: muda só o modelo do próprio cérebro, e só num turno aberto pelo operador. O núcleo
@@ -730,6 +756,8 @@ mod tests {
                 "parar_tarefa",
                 "dizer_ao_trabalho",
                 "aprofundar",
+                "abrir_analise",
+                "seguir_analise",
                 "agendar",
                 "agenda",
                 "cancelar_agendada",

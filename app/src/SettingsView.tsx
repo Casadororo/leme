@@ -14,7 +14,7 @@ import type { Tone } from './protocol/Tone'
 import { play, type Kind } from './sound'
 import './settings.css'
 
-const SECTIONS = ['Aparência', 'Conversa', 'Leitura', 'Editor', 'Sons', 'Notificações', 'Agenda', 'Atalho', 'Sobre'] as const
+const SECTIONS = ['Aparência', 'Conversa', 'Leitura', 'Editor', 'Sons', 'Notificações', 'Agenda', 'Análises', 'Atalho', 'Sobre'] as const
 type Section = (typeof SECTIONS)[number]
 
 const THEMES: [Theme, string][] = [
@@ -103,6 +103,7 @@ export default function SettingsView({ s, app, change, close }: Props) {
         {at === 'Sons' && <Sounds s={s} change={change} />}
         {at === 'Notificações' && <Notifying s={s} change={change} />}
         {at === 'Agenda' && <Agenda s={s} change={change} />}
+        {at === 'Análises' && <Analyses s={s} change={change} />}
         {at === 'Atalho' && <Shortcut app={app} />}
         {at === 'Sobre' && (
           <>
@@ -252,6 +253,30 @@ function Agenda({ s, change }: { s: Settings; change: (s: Settings) => void }) {
   )
 }
 
+/** As análises que o leme abre nas pastas dos repositórios: quanto tempo parada até parar (e ficar
+ * para retomar), os tetos de custo de cada uma e do dia, e quantas ficam abertas ao mesmo tempo. A
+ * tela mostra o que o núcleo guardou (1 a 240 min, até US$ 100 por análise e 300 por dia, 1 a 10). */
+function Analyses({ s, change }: { s: Settings; change: (s: Settings) => void }) {
+  const l = s.sessions
+  const set = (part: Partial<Settings['sessions']>) => change({ ...s, sessions: { ...l, ...part } })
+  return (
+    <>
+      <Row name="Para depois de" says="Parada esse tempo, a análise escreve na memória da frente um resumo do que fez e para. Ela fica no painel, e a próxima mensagem do assunto a retoma de onde parou.">
+        <Count label="Para depois de" value={l.idle_min} unit="min" set={(idle_min) => set({ idle_min })} />
+      </Row>
+      <Row name="Teto por análise" says="Quanto uma análise pode gastar do começo ao fim. Perto dele, o leme avisa; nele, ela não recebe mais pedidos.">
+        <Money label="Teto por análise" value={l.per_session_usd} set={(per_session_usd) => set({ per_session_usd })} />
+      </Row>
+      <Row name="Teto por dia" says="Quanto todas as análises podem gastar num dia. Perto dele, o leme avisa; nele, nenhuma abre nem recebe pedido até amanhã.">
+        <Money label="Teto das análises por dia" value={l.per_day_usd} set={(per_day_usd) => set({ per_day_usd })} />
+      </Row>
+      <Row name="Abertas ao mesmo tempo" says="Quantas análises ficam abertas. Para abrir mais uma, a parada há mais tempo para, com o resumo, e fica para retomar.">
+        <Count label="Abertas ao mesmo tempo" value={l.max_alive} unit="" set={(max_alive) => set({ max_alive })} />
+      </Row>
+    </>
+  )
+}
+
 /** A notificação do sistema de cada acontecimento, e se ela sai só com a janela fora de foco. Seguidas,
  * elas se juntam numa só («3 terminaram»), e o clique leva ao que aconteceu. */
 function Notifying({ s, change }: { s: Settings; change: (s: Settings) => void }) {
@@ -271,6 +296,23 @@ function Notifying({ s, change }: { s: Settings; change: (s: Settings) => void }
         <Switch label="Só com a janela fora de foco" on={n.unfocused_only} flip={(on) => set('unfocused_only', on)} />
       </Row>
     </>
+  )
+}
+
+/** Um número inteiro, com a unidade ao lado: vai ao núcleo quando se sai do campo ou com Enter. */
+function Count({ label, value, unit, set }: { label: string; value: number; unit: string; set: (v: number) => void }) {
+  const [text, setText] = useState(String(value))
+  useEffect(() => setText(String(value)), [value])
+  const commit = () => {
+    const v = Number(text)
+    if (Number.isInteger(v) && v !== value) set(v)
+    else setText(String(value))
+  }
+  return (
+    <label className="money">
+      <input aria-label={label} inputMode="numeric" value={text} onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === 'Enter' && commit()} />
+      {unit}
+    </label>
   )
 }
 
