@@ -285,12 +285,27 @@ fn safe(s: &str, max: usize) -> String {
 /// De um comando, só o programa e o subcomando («cargo test», «git log»): nunca opção, argumento nem
 /// atribuição de variável, que é onde moram as senhas.
 fn program(cmd: &str) -> String {
-    let line = cmd.lines().next().unwrap_or_default();
-    let mut words = line.split_whitespace().skip_while(|w| {
+    // Entrar na pasta e o comentário não dizem o que o comando faz: vale o primeiro passo depois deles.
+    let steps = cmd.replace("&&", "\n");
+    let step = steps
+        .split(['\n', ';'])
+        .map(str::trim)
+        .find(|s| {
+            let first = s.split_whitespace().next().unwrap_or("#");
+            first != "cd" && !first.starts_with('#')
+        })
+        .unwrap_or_default();
+    let mut words = step.split_whitespace().peekable();
+    while let Some(w) = words.next_if(|w| {
         w.split_once('=').is_some_and(|(k, _)| {
             !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         })
-    });
+    }) {
+        // Um valor entre aspas pode ter espaço: a palavra seguinte ainda seria dele.
+        if w.contains(['"', '\'']) {
+            return "um comando".into();
+        }
+    }
     let name = words.next().and_then(|w| w.rsplit('/').next()).filter(|w| {
         !w.is_empty()
             && w.len() <= 24
@@ -1536,6 +1551,10 @@ mod tests {
         assert_eq!(program("cargo test importacao"), "cargo test");
         assert_eq!(program("A=1 B=2 ./bin/rodar --x"), "rodar");
         assert_eq!(program("   "), "um comando");
+        assert_eq!(program("cd /a/b && git diff main"), "git diff");
+        assert_eq!(program("# confere\ncd /a/b\ncargo test x"), "cargo test");
+        assert_eq!(program("cd /a/b"), "um comando");
+        assert_eq!(program("SENHA=\"a hunter2 b\" rodar"), "um comando");
     }
 
     /// O limite que o CLI diz ter batido vira a razão em palavras; nada de «parada» como se o operador
