@@ -12,6 +12,7 @@ import type { Sound } from './protocol/Sound'
 import type { Theme } from './protocol/Theme'
 import type { Tone } from './protocol/Tone'
 import { play, type Kind } from './sound'
+import { PALETTES } from './themes'
 import './settings.css'
 
 const SECTIONS = ['Aparência', 'Conversa', 'Leitura', 'Editor', 'Sons', 'Notificações', 'Agenda', 'Análises', 'Atalho', 'Sobre'] as const
@@ -89,9 +90,26 @@ export default function SettingsView({ s, app, change, close }: Props) {
           </button>
         </header>
         {at === 'Aparência' && (
-          <Row name="Tema" says="Claro, escuro ou o do sistema, que acompanha o sistema quando ele troca.">
-            <Choose label="Tema" value={s.theme} list={THEMES} pick={(theme) => change({ ...s, theme })} />
-          </Row>
+          <>
+            <Row name="Cores" says="O jeito de colorir a tela. Vale para o claro e para o escuro.">
+              <div className="palettes" role="radiogroup" aria-label="Cores">
+                {PALETTES.map(([p, n]) => (
+                  <button key={p} role="radio" aria-checked={s.palette === p} className="palette" onClick={() => change({ ...s, palette: p })}>
+                    <span className="swatch" data-palette={p} aria-hidden="true">
+                      <i />
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                    {n}
+                  </button>
+                ))}
+              </div>
+            </Row>
+            <Row name="Claro ou escuro" says="Claro, escuro ou o do sistema, que acompanha o sistema quando ele troca.">
+              <Choose label="Claro ou escuro" value={s.theme} list={THEMES} pick={(theme) => change({ ...s, theme })} />
+            </Row>
+          </>
         )}
         {at === 'Conversa' && (
           <Row name="Modo de leitura" says={READING.find(([r]) => r === s.reading)?.[2] ?? ''}>

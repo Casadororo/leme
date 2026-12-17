@@ -95,6 +95,11 @@ export default function App() {
   const invalid = useCallback((memo: Memo, back: boolean) => core.current?.send({ t: 'invalid', memo, back }), [])
   const card = useCallback((ws: string, text: string, base: string) => core.current?.send({ t: 'card', ws, text, base }), [])
   const closed = chat.settings?.panel_closed ?? false
+  // As cores: o tema vai no <html>, de onde `themes.css` tira as variáveis.
+  const palette = chat.settings?.palette ?? 'papel'
+  useEffect(() => {
+    document.documentElement.dataset.palette = palette
+  }, [palette])
   const panel = useCallback(() => settings.current && change({ ...settings.current, panel_closed: !settings.current.panel_closed }), [change])
   // Ctrl+, abre as configurações; Ctrl+B recolhe ou abre o painel das tarefas; Ctrl+M abre a memória.
   useEffect(() => {

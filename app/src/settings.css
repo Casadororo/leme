@@ -2,9 +2,9 @@
  * esquerda num fundo mais escuro e, à direita, uma linha por configuração com o controle no fim. As
  * cores são as do tema de leitura (app.css). */
 .settings { width: min(880px, 92vw); height: min(600px, 86vh); padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--fg);
-  box-shadow: 0 20px 60px rgb(0 0 0 / 28%); overflow: hidden; }
+  box-shadow: var(--shadow-modal); overflow: hidden; }
 .settings[open] { display: grid; grid-template-columns: 200px minmax(0, 1fr); }
-.settings::backdrop { background: rgb(20 18 15 / 45%); }
+.settings::backdrop { background: var(--scrim); }
 .settings nav { background: var(--bg2); border-right: 1px solid var(--line); padding: 18px 10px; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
 .settings nav .s-title { font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.06em; color: var(--faint); padding: 0 10px 8px; }
 .settings nav button { all: unset; cursor: pointer; padding: 6px 10px; border-radius: 6px; font-size: 14px; color: var(--dim); }
@@ -30,7 +30,7 @@
 
 /* a chave liga e desliga */
 .switch { appearance: none; width: 36px; height: 20px; margin: 0; border-radius: 999px; background: var(--line); position: relative; cursor: pointer; flex: none; transition: background 0.15s; }
-.switch::before { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--surface); box-shadow: 0 1px 2px rgb(0 0 0 / 25%); transition: transform 0.15s; }
+.switch::before { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--surface); box-shadow: var(--shadow); transition: transform 0.15s; }
 .switch:checked { background: var(--accent); }
 .switch:checked::before { transform: translateX(16px); }
 
@@ -50,3 +50,14 @@
 /* o atalho do sistema: as teclas, e o comando que se cola no sistema (um clique seleciona inteiro) */
 .s-value kbd { font: 12.5px var(--mono); opacity: 1; margin: 0 0 0 4px; padding: 2px 7px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; background: var(--surface); color: var(--fg); }
 .s-cmd { font: 12px var(--mono); background: var(--surface2); color: var(--code); padding: 0.1em 0.35em; border-radius: 4px; user-select: all; overflow-wrap: anywhere; }
+
+/* as cores: cada opção mostra a amostra do tema (o fundo, o papel, o texto e o acento), pelas mesmas variáveis */
+.palettes { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.palette { flex-direction: column; align-items: stretch; gap: 6px; padding: 6px; font-size: 12.5px; text-align: center; }
+.palette[aria-checked='true'] { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: -1px; font-weight: 600; }
+.swatch { display: flex; gap: 3px; padding: 5px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); }
+.swatch i { width: 14px; height: 22px; border-radius: 3px; }
+.swatch i:nth-child(1) { background: var(--surface); border: 1px solid var(--line); }
+.swatch i:nth-child(2) { background: var(--fg); }
+.swatch i:nth-child(3) { background: var(--accent); }
+.swatch i:nth-child(4) { background: var(--accent-soft); }

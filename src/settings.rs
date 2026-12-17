@@ -18,6 +18,8 @@ pub const FILE: &str = "app.toml";
 #[serde(default)]
 pub struct Settings {
     pub theme: Theme,
+    /// As cores: o conjunto de valores das variáveis de `app/src/themes.css` (vale no claro e no escuro).
+    pub palette: Palette,
     pub reading: Reading,
     /// A verificação ortográfica da caixa de mensagem, e os idiomas dela (`pt-BR`, `en-US`…).
     pub spellcheck: bool,
@@ -39,6 +41,7 @@ impl Default for Settings {
     fn default() -> Settings {
         Settings {
             theme: Theme::default(),
+            palette: Palette::default(),
             reading: Reading::default(),
             spellcheck: true,
             languages: vec!["pt-BR".into(), "en-US".into()],
@@ -106,6 +109,20 @@ pub enum Theme {
     Sistema,
     Claro,
     Escuro,
+}
+
+/// Os temas de cor. Um novo é uma linha aqui, outra em `app/src/themes.ts` e um bloco em `themes.css`.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+#[serde(rename_all = "lowercase")]
+pub enum Palette {
+    /// As cores de sempre: papel quente, acento violeta.
+    #[default]
+    Papel,
+    /// Cinza neutro, acento azul.
+    Grafite,
+    /// Fundo azul-esverdeado discreto, acento ciano.
+    Petroleo,
 }
 
 /// Como a conversa anda quando chega coisa nova (a resposta que cresce palavra por palavra conta).
@@ -288,6 +305,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_old_file_without_the_palette_opens_as_today() {
+        let dir = std::env::temp_dir().join(format!("leme-paleta-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(FILE), "theme = \"escuro\"\n").unwrap();
+        let s = load(&dir);
+        assert_eq!((s.theme, s.palette), (Theme::Escuro, Palette::Papel));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn settings_round_trip_and_fall_back_to_the_defaults() {
         let dir = std::env::temp_dir().join(format!("leme-ajustes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -301,10 +328,12 @@ mod tests {
         assert!(d.spellcheck);
         assert_eq!(d.languages, ["pt-BR", "en-US"]);
         assert_eq!(d.reading, Reading::NoFim);
+        assert_eq!(d.palette, Palette::Papel);
         assert!(d.folders.is_empty());
 
         let mut s = d.clone();
         s.theme = Theme::Escuro;
+        s.palette = Palette::Petroleo;
         s.reading = Reading::NoLugar;
         s.sounds.volume = 3.0;
         s.sounds.task.tone = Tone::Bolha;
