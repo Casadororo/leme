@@ -383,6 +383,17 @@ custa pouco, porque todo cérebro tem as mesmas ferramentas e a memória. Por is
   ordem decide (entidade, cartão, «geral»). Uma entidade citada no meio do fio não basta: ela entra
   nas rodadas da frente atual e passa a votar nela. Um assunto novo sem abertura fica na frente atual;
   o cérebro de lá, que vê a conversa, pode devolver `[rota: x]`.
+- **Uma palavra só, um link ou uma menção de passagem não escolhem a frente.** Em 17/12, «leia <link
+  de um fio> · cria um card no <quadro> para resolver esse problema» foi para uma frente de outro
+  produto «pelo cartão»: a única palavra em comum era o verbo «cria», que o cartão dela tinha em «a
+  ponte que cria cards». O turno saiu com o cartão e o repositório errados no contexto, e ainda
+  ensinou o canal do link àquela frente: o próximo link do mesmo canal iria para lá pela entidade. Por
+  isso, no BM25 dos cartões os links não contam (são entidades, não o assunto) e a frente precisa ter
+  pelo menos duas palavras diferentes da mensagem; no voto das entidades, a vencedora precisa de 0,5,
+  o peso de uma entidade do cartão ou repetida nas rodadas, e não o de um canal citado numa rodada só
+  (0,5 × 0,72). Sem sinal claro, a mensagem vai a «geral», que não puxa o cérebro para assunto
+  nenhum. Nas 24 mensagens do operador em `tela.jsonl`, a regra mudou 3 rotas, todas para «geral»
+  (duas por uma palavra só, uma por um canal citado uma vez).
 - **A janela é a mesma de antes, 30 min** desde a mensagem anterior. Nas 35 rodadas reais do leme até
   16/12, 27 das 34 pausas foram menores que 30 min e só uma ficou entre 30 e 60.
 - **Quando a frente troca, o contexto vai junto:** a primeira mensagem para o cérebro da frente nova
@@ -477,6 +488,16 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   cérebro não vê `ler_cards`. O teto do leitor é US$ 0,50: o conector de cards tem centenas de
   ferramentas, e só a lista delas custou US$ 0,26 na primeira leitura real (cache frio) e
   US$ 0,04–0,05 nas seguintes. Passou do teto, o leitor diz que parou, nunca devolve texto vazio.
+  **Mapear antes:** o card de um problema relatado (um fio, um print) sai do que o leme achou no
+  código, não do fio repetido. A persona pede a investigação (o produto e o repositório pela imagem e
+  pelo fio, uma análise lá, a causa geral, onde mais se repete) e trata a explicação do fio como o
+  caso que alguém viu. Uma trava leve no núcleo garante o pedido explícito: quando a mensagem do
+  operador pede para mapear antes («mapeia», «investiga», «olha antes», «descobre», «causa raiz»,
+  «mapear o …»), o `propor_card` de um turno sem leitura de código (Read, Grep, Glob ou Bash do
+  cérebro, que o núcleo anota ao lado do turno) e sem análise volta com «mapeie antes: abra uma
+  análise no repositório da tela». A trava só vale com esse pedido, porque um card de assunto sem
+  código (o resumo de uma reunião) não tem o que mapear, e «mapear» sozinho não conta, porque pode
+  ser o nome do quadro.
 - **Merge (T3):** `gh pr merge <n> --repo <dono/repo> --merge --match-head-commit <sha>`, com o head
   que o cartão mostrou. O cérebro só propõe com a ordem do operador no turno (`ordem` conferida na
   mensagem); o núcleo só aprova com o nome do PR digitado (`dono/repo#n`), venha a aprovação da TUI,
@@ -611,6 +632,22 @@ mensagem só com imagem não tem texto para o roteador ler e vai à frente atual
 ou ao roteador quando não há frente atual. A mensagem com imagem não responde ao trabalho que
 pergunta (o trabalho só recebe texto) e não edita o cartão que espera o texto novo; dos comandos, só o
 `/fundo` a leva.
+
+**As imagens de um fio do Slack** chegam pelo leitor: ele lê cada arquivo de imagem do fio com a
+ferramenta de arquivo do conector (`slack_read_file`), e o Claude Code devolve a imagem como bloco
+no resultado da ferramenta. O trabalhador tira os blocos de imagem do texto (`[imagem]` no lugar, o
+base64 nunca vira texto) e o núcleo os confere e grava como os colados (base64, teto, tipo pelos
+primeiros bytes, até 8), com o id `slack-<agora>-<i>.<ext>`; o que não passa fica de fora, com o
+motivo, no texto. O `ler_slack` devolve ao cérebro o texto de terceiros e, depois dele, as imagens
+como conteúdo `image` do MCP: elas chegam no turno como as coladas, e o texto diz que são de
+terceiros. Como o texto do Slack, contaminam o turno. O núcleo não decodifica imagem (nenhuma crate
+de imagem): a redução a 1568 px das coladas é da tela, e a do conector vem do Claude Code, que já
+entrega a imagem no tamanho que o modelo aceita (até 2576 px medidos em prints reais do Slack).
+
+**As imagens do turno vão à análise.** O turno guarda os ids das imagens (as coladas pelo operador e
+as do Slack, com a origem). A análise que o cérebro abre ou segue no turno recebe as que ainda não
+foram a ela, antes do texto da mensagem, com uma nota de onde veio cada uma: as do Slack são de
+terceiros, o caso que alguém viu.
 
 **A tarefa na conversa:** o começo de uma tarefa (o evento `pesquisa` ou `trabalho`) vira, no mesmo
 lugar, o **bloco vivo** dela, desenhado com os campos que o núcleo manda no `Task`: o passo de agora
