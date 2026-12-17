@@ -154,7 +154,8 @@ pub fn send(cfg: &Config, args: &Value, watch: Option<&worker::Watch>) -> Res<Do
         return Err(format!("o Slack recusou: {result}").into());
     }
     // O link vem do que o enviador devolveu, nunca do leitor.
-    let link = actions::link_from(&result, args, "").or_else(|| actions::link_from(&out.text, args, ""));
+    let link =
+        actions::link_from(&result, args, "").or_else(|| actions::link_from(&out.text, args, ""));
     let canal = input["channel_id"].as_str().unwrap_or_default().to_string();
     let place = match input["thread_ts"].as_str() {
         Some(fio) => format!("no fio {fio} do canal {canal}"),
@@ -176,7 +177,9 @@ pub fn send(cfg: &Config, args: &Value, watch: Option<&worker::Watch>) -> Res<Do
             )
             .map(|o| o.text);
             match check {
-                Ok(c) if c.trim_start().starts_with("SIM") => "conferido: a mensagem está no destino".into(),
+                Ok(c) if c.trim_start().starts_with("SIM") => {
+                    "conferido: a mensagem está no destino".into()
+                }
                 Ok(_) => "a conferência não achou a mensagem no destino".into(),
                 Err(e) => format!("a conferência falhou: {e}"),
             }

@@ -96,7 +96,11 @@ impl std::error::Error for Halt {}
 
 /// O primeiro link `http(s)` de um texto, sem a pontuação que o fecha.
 pub fn first_url(text: &str) -> Option<&str> {
-    let at = text.find("http://").into_iter().chain(text.find("https://")).min()?;
+    let at = text
+        .find("http://")
+        .into_iter()
+        .chain(text.find("https://"))
+        .min()?;
     let url = text[at..]
         .split(|c: char| c.is_whitespace() || matches!(c, '"' | '<' | '>' | '`' | '|'))
         .next()?;
@@ -188,12 +192,27 @@ pub fn summary(text: &str, first_is_title: bool) -> (String, bool) {
     let rest: Vec<&str> = lines.collect();
     let body = rest.join(" ");
     if rest.is_empty() {
-        return (String::new(), first.chars().count() <= SUMMARY_CHARS * 2 / 3);
+        return (
+            String::new(),
+            first.chars().count() <= SUMMARY_CHARS * 2 / 3,
+        );
     }
-    let head: String = rest.iter().take(SUMMARY_LINES).copied().collect::<Vec<_>>().join(" ");
+    let head: String = rest
+        .iter()
+        .take(SUMMARY_LINES)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ");
     if rest.len() <= SUMMARY_LINES && body.chars().count() <= SUMMARY_CHARS {
         // Um texto que cabe aparece inteiro, como ele é (as quebras de linha ficam).
-        return (if first_is_title { head } else { rest.join("\n") }, true);
+        return (
+            if first_is_title {
+                head
+            } else {
+                rest.join("\n")
+            },
+            true,
+        );
     }
     let mut cut: String = head.chars().take(SUMMARY_CHARS).collect();
     if head.chars().count() > SUMMARY_CHARS
@@ -201,7 +220,10 @@ pub fn summary(text: &str, first_is_title: bool) -> (String, bool) {
     {
         cut.truncate(i);
     }
-    (format!("{}…", cut.trim_end_matches([' ', ',', ';', ':', '.'])), false)
+    (
+        format!("{}…", cut.trim_end_matches([' ', ',', ';', ':', '.'])),
+        false,
+    )
 }
 
 /// O aviso do cartão: só quando o turno contaminado é o que faz a ação pedir o Enter (T1 pedido pelo
@@ -786,22 +808,48 @@ mod tests {
         assert_eq!(l.url, "https://ok.test/a");
         let said = json!({"rotulo": "  o **quadro**\n<b>novo</b> "});
         let label = link_from("https://a.test/1", &said, "x").unwrap().label;
-        assert!(!label.contains(['<', '*', '\n']) && label.starts_with("o quadro"), "{label}");
+        assert!(
+            !label.contains(['<', '*', '\n']) && label.starts_with("o quadro"),
+            "{label}"
+        );
         let long = json!({"rotulo": "a".repeat(80)});
-        assert_eq!(link_from("https://a.test/1", &long, "").unwrap().label.len(), 24);
-        assert_eq!(link_from("https://a.test/1", &none, "Meu lugar").unwrap().label, "Meu lugar");
+        assert_eq!(
+            link_from("https://a.test/1", &long, "")
+                .unwrap()
+                .label
+                .len(),
+            24
+        );
+        assert_eq!(
+            link_from("https://a.test/1", &none, "Meu lugar")
+                .unwrap()
+                .label,
+            "Meu lugar"
+        );
     }
 
     /// O resumo vem do próprio texto: até 2 linhas, e o texto curto aparece inteiro.
     #[test]
     fn the_summary_is_cut_from_the_exact_text() {
         assert_eq!(summary("Só o título", true), (String::new(), true));
-        assert_eq!(summary("Título\n\nUma linha.", true), ("Uma linha.".into(), true));
-        assert_eq!(summary("Bom dia, time.", false), ("Bom dia, time.".into(), true));
+        assert_eq!(
+            summary("Título\n\nUma linha.", true),
+            ("Uma linha.".into(), true)
+        );
+        assert_eq!(
+            summary("Bom dia, time.", false),
+            ("Bom dia, time.".into(), true)
+        );
         let long = format!("Título\n\n{}", "palavra ".repeat(60));
         let (s, whole) = summary(&long, true);
-        assert!(!whole && s.ends_with('…') && s.chars().count() <= 182, "{s}");
-        assert!(long.contains(s.trim_end_matches('…')), "é um pedaço do texto");
+        assert!(
+            !whole && s.ends_with('…') && s.chars().count() <= 182,
+            "{s}"
+        );
+        assert!(
+            long.contains(s.trim_end_matches('…')),
+            "é um pedaço do texto"
+        );
         let many = "T\na\nb\nc";
         assert_eq!(summary(many, true), ("a b…".into(), false));
     }

@@ -298,7 +298,9 @@ impl App {
                 vec![(Kind::Dim, format!("guardei na memória: {text}"))]
             }
             Out::Proposal { lines, .. } => lines.into_iter().map(|l| (Kind::Card, l)).collect(),
-            Out::Running { .. } => vec![(Kind::Dim, "executando… (/cancelar-acao para parar)".into())],
+            Out::Running { .. } => {
+                vec![(Kind::Dim, "executando… (/cancelar-acao para parar)".into())]
+            }
             Out::Decided {
                 status, line, link, ..
             } => {

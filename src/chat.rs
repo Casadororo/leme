@@ -9,7 +9,6 @@
 
 use crate::agenda::{self, Scheduled};
 use crate::agents;
-use crate::worker;
 use crate::brain::{self, Brain, Event, Pool, TurnOut};
 use crate::config::Config;
 use crate::db::Log;
@@ -19,6 +18,7 @@ use crate::memory::{self, Memo, Memory};
 use crate::router::{self, Route, Why};
 use crate::settings::{self, Settings};
 use crate::tasks::{self, Seen, Task};
+use crate::worker;
 use crate::{
     Res, actions, cards, check, context, db, ingest, merge, redact, research, slack, time, watch,
 };
@@ -30,9 +30,9 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Ctrl+C, `/parar` ou o botão de parar com um turno rodando: o cérebro recebe o interrupt
@@ -2111,7 +2111,9 @@ impl Chat<'_> {
             let ran = db::open(&cfg.db_path()).and_then(|c| {
                 actions::execute(&c, &cfg, id, |p| match p.kind.as_str() {
                     "envio" => slack::send(&cfg, &p.args, Some(&watch)),
-                    "trabalho" => agents::launch(&cfg, &p.args).map(|s| actions::Done::new(s, None)),
+                    "trabalho" => {
+                        agents::launch(&cfg, &p.args).map(|s| actions::Done::new(s, None))
+                    }
                     "card" => cards::create(&c, &cfg, p, Some(&watch)),
                     "merge" => merge::run(&cfg, &p.args),
                     k => Err(format!("o leme ainda não executa «{k}»").into()),
@@ -2145,13 +2147,21 @@ impl Chat<'_> {
                         if let Ok(c) = db::open(&cfg.db_path()) {
                             let _ = actions::checked(&c, &cfg, id, &line);
                         }
-                        end("pronto", &format!("{} · {line}", done.said), done.link.clone());
+                        end(
+                            "pronto",
+                            &format!("{} · {line}", done.said),
+                            done.link.clone(),
+                        );
                         tx.send(Out::Checked { id, line, ok });
                     }
                 }
                 Err(e) => match e.downcast_ref::<actions::Halt>() {
                     Some(actions::Halt::Cancelled) => {
-                        end("parado", "cancelado antes de escrever: nada foi feito", None);
+                        end(
+                            "parado",
+                            "cancelado antes de escrever: nada foi feito",
+                            None,
+                        );
                         let _ = back.send(id);
                     }
                     Some(actions::Halt::Unsure(why)) => {
@@ -3472,7 +3482,10 @@ pub mod tests {
     /// logo depois de decidir não aprova a próxima proposta.
     #[test]
     fn an_approved_action_runs_in_view_and_a_second_enter_does_nothing() {
-        let (cfg, ids) = card_ready("acao-rodando", &["Dedup em lote\n\nUm.", "Outro card\n\nDois."]);
+        let (cfg, ids) = card_ready(
+            "acao-rodando",
+            &["Dedup em lote\n\nUm.", "Outro card\n\nDois."],
+        );
         let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
         r.pending = ids.clone();
@@ -3537,9 +3550,9 @@ pub mod tests {
         assert_eq!(kinds(&outs), ["running", "proposal"], "{outs:?}");
         assert!(
             !std::fs::read_dir(cfg.data_dir.join("run"))
-                    .unwrap()
-                    .flatten()
-                    .any(|e| e.path().extension().is_some_and(|x| x == "usado")),
+                .unwrap()
+                .flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "usado")),
             "o portão nunca liberou a escrita"
         );
         r.input(decide(ids[0], Choice::Refuse)).unwrap();
@@ -3549,13 +3562,20 @@ pub mod tests {
         r.pending = vec![ids[1]];
         r.input(decide(ids[1], Choice::Approve)).unwrap();
         let seen = watch_outs(&rx, |o| matches!(o, Out::Running { cancel: false, .. }));
-        assert!(matches!(seen.last(), Some(Out::Running { cancel: false, .. })), "{seen:?}");
+        assert!(
+            matches!(seen.last(), Some(Out::Running { cancel: false, .. })),
+            "{seen:?}"
+        );
         r.input(decide(ids[1], Choice::Cancel)).unwrap();
         // Parado ali, sem resultado: não se sabe se saiu.
         worker::stop_all(&cfg.data_dir.join("run"));
         r.settle().unwrap();
         let outs: Vec<Out> = rx.try_iter().collect();
-        assert_eq!(actions::get(&r.c, ids[1]).unwrap().status, "aprovada", "{outs:?}");
+        assert_eq!(
+            actions::get(&r.c, ids[1]).unwrap().status,
+            "aprovada",
+            "{outs:?}"
+        );
         assert!(
             matches!(outs.last(), Some(Out::Decided { status, retry: false, line, .. })
                 if status == "incerta" && line.contains("não sei se")),
@@ -3571,7 +3591,10 @@ pub mod tests {
             .flatten()
             .filter(|e| e.path().extension().is_some_and(|x| x == "usado"))
             .count();
-        assert_eq!(wrote, 1, "só o escritor de «depois» chegou ao portão, e nenhum de novo");
+        assert_eq!(
+            wrote, 1,
+            "só o escritor de «depois» chegou ao portão, e nenhum de novo"
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -3608,7 +3631,8 @@ pub mod tests {
         actions::open_turn(&mcfg, "pedidos", "mergeia o 12").unwrap();
         let a = crate::merge::proposal(&mcfg, "acme/loja#12").unwrap();
         let id = actions::propose(&c, &mcfg, "merge", &a, "", true).unwrap();
-        c.execute("UPDATE proposal SET status = 'falhou' WHERE id = ?1", [id]).unwrap();
+        c.execute("UPDATE proposal SET status = 'falhou' WHERE id = ?1", [id])
+            .unwrap();
         let p = actions::retry(&c, &mcfg, id).unwrap();
         assert_eq!(p.status, "pendente", "T3: o nome se digita de novo");
         assert!(actions::retry(&c, &mcfg, id).is_err(), "só uma que falhou");

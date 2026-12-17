@@ -213,9 +213,10 @@ pub fn swap(c: &Connection, cfg: &Config, id: i64, board: &str) -> Res<()> {
     }
     let from = p.args["quadro"].as_str().unwrap_or("?").to_string();
     // O quadro de antes vira a alternativa: o operador volta a ele com um clique.
-    let args =
-        card(&json!({"quadro": board, "texto": p.args["texto"], "alternativa": p.args["quadro"],
-        "rotulo": p.args["rotulo"]}))?;
+    let args = card(
+        &json!({"quadro": board, "texto": p.args["texto"], "alternativa": p.args["quadro"],
+        "rotulo": p.args["rotulo"]}),
+    )?;
     let to = args["quadro"].as_str().unwrap_or_default().to_string();
     if to == from {
         return Ok(());
@@ -461,7 +462,10 @@ pub mod tests {
         let done = create(&c, &cfg, &p, None).unwrap();
         assert_eq!(done.said, "card criado");
         let link = done.link.clone().unwrap();
-        assert_eq!((link.url.as_str(), link.label.as_str()), ("https://x/p1", "x"));
+        assert_eq!(
+            (link.url.as_str(), link.label.as_str()),
+            ("https://x/p1", "x")
+        );
         // A conferência é à parte: o «feito» já voltou sem ela.
         assert!(done.check.unwrap()().starts_with("conferido"));
         let calls = std::fs::read_to_string(cfg.data_dir.join("run/args-worker.txt")).unwrap();

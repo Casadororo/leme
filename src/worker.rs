@@ -500,7 +500,9 @@ pub fn run_watched(
         let v = match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(v) => v,
             Err(RecvTimeoutError::Timeout)
-                if asked.is_some_and(|t| t.elapsed() > if by_cancel { GRACE_CANCEL } else { GRACE }) =>
+                if asked.is_some_and(|t| {
+                    t.elapsed() > if by_cancel { GRACE_CANCEL } else { GRACE }
+                }) =>
             {
                 break;
             }
