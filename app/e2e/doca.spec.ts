@@ -244,7 +244,7 @@ test('a análise que roda é um ladrilho como a pesquisa e o trabalho, e o conta
     await ready(page)
     // A análise do demo dura pouco: um observador guarda o que o ladrilho e o contador mostraram, em vez de contar com pegá-la a tempo.
     await page.evaluate(() => {
-      const seen = ((window as unknown as { seen: Record<string, string> }).seen = {})
+      const seen: Record<string, string> = ((window as unknown as { seen: Record<string, string> }).seen = {})
       new MutationObserver(() => {
         const tile = document.querySelector('[data-testid^="ladrilho-analise:"]')
         if (!tile || seen.kind) return
