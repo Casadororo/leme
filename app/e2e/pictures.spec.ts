@@ -131,33 +131,64 @@ test('o seguimento fica na frente, e a troca que o operador não pediu, com o vo
   }
 })
 
+/** Um dia cheio: quatro pedidos, um cartão aprovado, a tarefa que precisa de você aberta e uma pesquisa rodando. */
+async function busyDay(page: Page) {
+  await expect(page.getByTestId('link')).toHaveText('ligado')
+  const box = page.getByLabel('mensagem')
+  const lines = [
+    'começa um trabalho na loja para contar os arquivos da raiz',
+    'começa um trabalho na loja para conferir a raiz',
+    'começa um trabalho na loja para listar os arquivos da raiz',
+    'responde no fio do time que a duplicação voltou por outro motivo',
+  ]
+  for (const [i, line] of lines.entries()) {
+    await box.fill(line)
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(i + 1)
+  }
+  await page.getByTestId('proposta-4').getByRole('button', { name: /^Enviar/ }).click()
+  const asks = page.locator('.task.precisa-de-voce')
+  await expect(asks).toHaveCount(1, { timeout: 20_000 })
+  await expect(page.locator('.task.pronto')).toHaveCount(2, { timeout: 30_000 })
+  // A pesquisa por último, para sair rodando no print.
+  await box.fill('/fundo por que a tabela_pedidos duplica no lote?')
+  await box.press('Enter')
+  await expect(page.locator('[data-testid^="tarefa-pesquisa:"] .progress')).toContainText(/Vou procurar|Agora vou comparar/)
+  await asks.locator('.title').click()
+  await expect(asks.locator('blockquote')).toBeVisible()
+}
+
 test('o painel das tarefas do leme, com a que precisa de você aberta, no claro e no escuro', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {
-    await expect(page.getByTestId('link')).toHaveText('ligado')
-    const box = page.getByLabel('mensagem')
-    const lines = [
-      'começa um trabalho na loja para contar os arquivos da raiz',
-      'começa um trabalho na loja para conferir a raiz',
-      'começa um trabalho na loja para listar os arquivos da raiz',
-      'responde no fio do time que a duplicação voltou por outro motivo',
-    ]
-    for (const [i, line] of lines.entries()) {
-      await box.fill(line)
-      await box.press('Enter')
-      await expect(page.locator('.done')).toHaveCount(i + 1)
-    }
-    await page.getByTestId('proposta-4').getByRole('button', { name: /^Enviar/ }).click()
-    const asks = page.locator('.task.precisa-de-voce')
-    await expect(asks).toHaveCount(1, { timeout: 20_000 })
-    await expect(page.locator('.task.pronto')).toHaveCount(2, { timeout: 30_000 })
-    // A pesquisa por último, para sair rodando no print.
-    await box.fill('/fundo por que a tabela_pedidos duplica no lote?')
-    await box.press('Enter')
-    await expect(page.locator('[data-testid^="tarefa-pesquisa:"] .progress')).toContainText(/Vou procurar|Agora vou comparar/)
-    await asks.locator('.title').click()
-    await expect(asks.locator('blockquote')).toBeVisible()
+    await busyDay(page)
     await shot(page, 'painel.png')
+  } finally {
+    await close()
+  }
+})
+
+// Os três temas de cor, no claro e no escuro, no mesmo dia cheio: `cores-<tema>-<claro|escuro>.png`, e a
+// tela de Configurações › Aparência com a amostra de cada um.
+test('os temas de cor, no claro e no escuro', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    await busyDay(page)
+    for (const [id, name] of [['papel', 'Papel'], ['grafite', 'Grafite'], ['petroleo', 'Petróleo']]) {
+      await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
+      const dialog = page.getByRole('dialog', { name: 'Configurações' })
+      await dialog.getByRole('radio', { name }).click()
+      await expect(page.locator('html')).toHaveAttribute('data-palette', id)
+      if (id === 'petroleo') for (const scheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: scheme })
+        await page.screenshot({ path: path.join(dir!, `cores-aparencia-${scheme === 'light' ? 'claro' : 'escuro'}.png`) })
+      }
+      await page.keyboard.press('Escape')
+      for (const scheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: scheme })
+        await shot(page, `cores-${id}-${scheme === 'light' ? 'claro' : 'escuro'}.png`)
+      }
+    }
   } finally {
     await close()
   }

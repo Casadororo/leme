@@ -3,6 +3,10 @@
 // do sistema. Nada de Node, nem nada que abra o núcleo por fora, na página.
 const { contextBridge, ipcRenderer, webFrame } = require('electron')
 
+// O tema de cor da última vez, que o processo principal guardou: `index.html` o põe antes da primeira
+// pintura, para a janela não abrir no Papel enquanto as configurações não chegam.
+contextBridge.exposeInMainWorld('lemePalette', process.argv.find((a) => a.startsWith('--leme-palette='))?.slice(15) ?? '')
+
 contextBridge.exposeInMainWorld('leme', {
   send: (i) => ipcRenderer.send('leme:in', i),
   // Recebe cada mensagem e pede a conversa desde o começo; devolve como parar de receber.

@@ -18,6 +18,8 @@ pub const FILE: &str = "app.toml";
 #[serde(default)]
 pub struct Settings {
     pub theme: Theme,
+    /// As cores: o conjunto de valores das variáveis de `app/src/themes.css` (vale no claro e no escuro).
+    pub palette: Palette,
     pub reading: Reading,
     /// A verificação ortográfica da caixa de mensagem, e os idiomas dela (`pt-BR`, `en-US`…).
     pub spellcheck: bool,
@@ -39,6 +41,7 @@ impl Default for Settings {
     fn default() -> Settings {
         Settings {
             theme: Theme::default(),
+            palette: Palette::default(),
             reading: Reading::default(),
             spellcheck: true,
             languages: vec!["pt-BR".into(), "en-US".into()],
@@ -106,6 +109,20 @@ pub enum Theme {
     Sistema,
     Claro,
     Escuro,
+}
+
+/// Os temas de cor. Um novo é uma linha aqui, outra em `app/src/themes.ts` e um bloco em `themes.css`.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+#[serde(rename_all = "lowercase")]
+pub enum Palette {
+    /// As cores de sempre: papel quente, acento violeta.
+    #[default]
+    Papel,
+    /// Cinza neutro, acento azul.
+    Grafite,
+    /// Fundo azul-esverdeado discreto, acento ciano.
+    Petroleo,
 }
 
 /// Como a conversa anda quando chega coisa nova (a resposta que cresce palavra por palavra conta).
@@ -248,21 +265,71 @@ impl Settings {
     }
 }
 
-/// As configurações de `dir`; o padrão se o arquivo não existe ou não se lê.
+/// As configurações de `dir`. Um arquivo que não existe, ou que nem é TOML, vale o padrão. Um valor
+/// que o app não entende (um tema que não existe, um arquivo de uma versão mais nova) vale o padrão
+/// só dele, com o aviso no stderr: o resto do arquivo fica, e o próximo salvamento não o apaga.
 pub fn load(dir: &Path) -> Settings {
     let path = dir.join(FILE);
-    match std::fs::read_to_string(&path) {
-        Ok(s) => toml::from_str::<Settings>(&s)
-            .map(Settings::checked)
-            .unwrap_or_else(|e| {
-                eprintln!(
-                    "leme: {}: {e}; valem as configurações padrão",
-                    path.display()
-                );
-                Settings::default()
-            }),
-        Err(_) => Settings::default(),
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Settings::default();
+    };
+    let file = match toml::from_str::<toml::Table>(&text) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!(
+                "leme: {}: {e}; valem as configurações padrão",
+                path.display()
+            );
+            return Settings::default();
+        }
+    };
+    let mut base = toml::Table::try_from(Settings::default()).unwrap_or_default();
+    let mut leaves = Vec::new();
+    leaves_of(&file, &mut vec![], &mut leaves);
+    for (at, value) in leaves {
+        let Some((last, parents)) = at.split_last() else {
+            continue;
+        };
+        let before = table_at(&mut base, parents).and_then(|t| t.insert(last.clone(), value));
+        if base.clone().try_into::<Settings>().is_err() {
+            eprintln!(
+                "leme: {}: «{}» não vale; fica o padrão dele",
+                path.display(),
+                at.join(".")
+            );
+            if let Some(t) = table_at(&mut base, parents) {
+                match before {
+                    Some(v) => t.insert(last.clone(), v),
+                    None => t.remove(last),
+                };
+            }
+        }
     }
+    base.try_into::<Settings>().unwrap_or_default().checked()
+}
+
+/// Cada valor do arquivo com o caminho dele (`sounds.task.tone`), entrando nas tabelas.
+fn leaves_of(t: &toml::Table, at: &mut Vec<String>, out: &mut Vec<(Vec<String>, toml::Value)>) {
+    for (key, value) in t {
+        at.push(key.clone());
+        match value {
+            toml::Value::Table(inner) => leaves_of(inner, at, out),
+            _ => out.push((at.clone(), value.clone())),
+        }
+        at.pop();
+    }
+}
+
+/// A tabela do caminho, criando as que faltam; `None` se no caminho há algo que não é tabela.
+fn table_at<'a>(root: &'a mut toml::Table, at: &[String]) -> Option<&'a mut toml::Table> {
+    let mut t = root;
+    for key in at {
+        t = t
+            .entry(key.clone())
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+            .as_table_mut()?;
+    }
+    Some(t)
 }
 
 /// Grava as configurações (0600, por um arquivo ao lado e um `rename`, para nunca ficar pela metade) e
@@ -288,6 +355,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_old_file_without_the_palette_opens_as_today() {
+        let dir = std::env::temp_dir().join(format!("leme-paleta-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(FILE), "theme = \"escuro\"\n").unwrap();
+        let s = load(&dir);
+        assert_eq!((s.theme, s.palette), (Theme::Escuro, Palette::Papel));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_value_the_app_does_not_read_costs_only_itself() {
+        let dir = std::env::temp_dir().join(format!("leme-valor-ruim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(FILE),
+            "palette = \"azul\"\ntheme = \"escuro\"\nreading = \"nunca\"\nfolders = [\"~/notas\"]\n\
+             languages = [\"es\"]\nfuturo = 1\n[sounds.task]\non = true\ntone = \"trombone\"\n\
+             [agenda]\nper_day_usd = 7.0\n",
+        )
+        .unwrap();
+        let s = load(&dir);
+        assert_eq!((s.palette, s.reading), (Palette::Papel, Reading::NoFim));
+        assert_eq!(s.theme, Theme::Escuro);
+        assert_eq!(
+            (s.folders.clone(), s.languages.clone()),
+            (vec!["~/notas".into()], vec!["es".into()])
+        );
+        assert!(s.sounds.task.on, "o resto da seção do som fica");
+        assert_eq!(s.sounds.task.tone, Sounds::default().task.tone);
+        assert_eq!(s.agenda.per_day_usd, 7.0);
+        // Salvar o que a tela mostra não apaga o resto do arquivo.
+        let saved = save(&dir, s.clone()).unwrap();
+        assert_eq!(load(&dir), saved);
+        assert_eq!(saved.folders, ["~/notas"]);
+        // Um arquivo que nem é TOML continua valendo o padrão.
+        std::fs::write(dir.join(FILE), "= = =").unwrap();
+        assert_eq!(load(&dir), Settings::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn settings_round_trip_and_fall_back_to_the_defaults() {
         let dir = std::env::temp_dir().join(format!("leme-ajustes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -301,10 +409,12 @@ mod tests {
         assert!(d.spellcheck);
         assert_eq!(d.languages, ["pt-BR", "en-US"]);
         assert_eq!(d.reading, Reading::NoFim);
+        assert_eq!(d.palette, Palette::Papel);
         assert!(d.folders.is_empty());
 
         let mut s = d.clone();
         s.theme = Theme::Escuro;
+        s.palette = Palette::Petroleo;
         s.reading = Reading::NoLugar;
         s.sounds.volume = 3.0;
         s.sounds.task.tone = Tone::Bolha;
