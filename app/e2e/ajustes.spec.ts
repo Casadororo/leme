@@ -278,6 +278,8 @@ test('o painel recolhe numa faixa que conta em âmbar o que precisa de você, ab
     const first = await launch({ demo })
     try {
       const page = first.page
+      // O «ligado» chega antes das configurações do núcleo, e o botão só liga com elas: o clique espera
+      // o botão ligar, e não se perde.
       await page.getByRole('button', { name: 'Recolher as tarefas (Ctrl+B)' }).click()
       const strip = page.getByTestId('tarefas-recolhidas')
       await expect(strip).toBeVisible()
