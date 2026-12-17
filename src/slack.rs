@@ -149,7 +149,7 @@ pub fn send(cfg: &Config, args: &Value, watch: Option<&worker::Watch>) -> Res<Do
     );
     let rule = json!({"ferramentas": [full(SEND)], "entrada": input});
     let out = worker::run_watched(cfg, &KIND, &prompt, &rule, watch)?;
-    let result = worker::written(&out, watch, "o enviador", "enviar", "mensagem")?;
+    let result = worker::written(&out, watch, "o enviador", "enviar", "a mensagem")?;
     // O link vem do resultado da ferramenta, no campo dele: nunca da resposta do enviador nem do
     // leitor. Sem link, não há botão.
     let link = actions::link_from(&result, args, "");
@@ -244,8 +244,7 @@ pub mod tests {
         let e = send(&cfg, &late, None).unwrap_err();
         assert!(
             matches!(e.downcast_ref::<crate::actions::Halt>(),
-                Some(crate::actions::Halt::Unsure(w)) if w.contains("pode ter sido enviada mesmo assim")
-                    && w.ends_with("Request timed out")),
+                Some(crate::actions::Halt::Unsure(w)) if w == "a ferramenta devolveu um erro, e a mensagem pode ter sido enviada mesmo assim: confira no destino antes de pedir de novo\nMCP error -32001: Request timed out"),
             "{e}"
         );
         // Falha de antes do portão: simples, dá para tentar de novo.

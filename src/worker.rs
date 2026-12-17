@@ -241,13 +241,13 @@ pub fn written(
     // refazer. O texto da própria ferramenta vai depois da frase (a tela o mostra em «ver tudo»), e
     // uma palavra «error» no texto devolvido não é erro: o conector repete o título do card.
     if let Some(r) = &out.refused {
-        let done = if thing == "mensagem" {
+        let done = if thing == "a mensagem" {
             "enviada"
         } else {
             "criado"
         };
         return Err(crate::actions::Halt::Unsure(format!(
-            "a ferramenta devolveu um erro, e o {thing} pode ter sido {done} mesmo assim: confira no destino antes de pedir de novo\n{r}"
+            "a ferramenta devolveu um erro, e {thing} pode ter sido {done} mesmo assim: confira no destino antes de pedir de novo\n{r}"
         ))
         .into());
     }
@@ -263,7 +263,7 @@ pub fn written(
 
 fn unsure(thing: &str, why: &str) -> String {
     format!(
-        "parou no meio e não sei se o {thing} saiu ({why}): confira no destino antes de pedir de novo"
+        "parou no meio e não sei se {thing} saiu ({why}): confira no destino antes de pedir de novo"
     )
 }
 
@@ -751,7 +751,7 @@ mod tests {
             ],
             ..WorkerOut::default()
         };
-        assert!(written(&ok, None, "o escritor", "criar", "card").is_ok());
+        assert!(written(&ok, None, "o escritor", "criar", "o card").is_ok());
         let refused = WorkerOut {
             allowed: 1,
             results: vec!["error: sem permissão".into()],
@@ -760,34 +760,42 @@ mod tests {
         };
         // Um erro da ferramenta depois do portão pode ter saído mesmo assim (timeout, 502): dúvida,
         // com o texto dela depois da frase.
-        let e = written(&refused, None, "o escritor", "criar", "card").unwrap_err();
+        let e = written(&refused, None, "o escritor", "criar", "o card").unwrap_err();
         assert!(
             matches!(e.downcast_ref::<crate::actions::Halt>(), Some(crate::actions::Halt::Unsure(w))
-                if w.starts_with("a ferramenta devolveu um erro, e o card pode ter sido criado mesmo assim")
-                    && w.ends_with("\nerror: sem permissão")),
+                if w == "a ferramenta devolveu um erro, e o card pode ter sido criado mesmo assim: confira no destino antes de pedir de novo\nerror: sem permissão"),
             "{e}"
         );
-        let e = written(&refused, None, "o enviador", "enviar", "mensagem").unwrap_err();
-        assert!(
-            e.to_string().contains("pode ter sido enviada mesmo assim"),
-            "{e}"
+        let e = written(&refused, None, "o enviador", "enviar", "a mensagem").unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "a ferramenta devolveu um erro, e a mensagem pode ter sido enviada mesmo assim: confira no destino antes de pedir de novo\nerror: sem permissão"
         );
         // Antes do portão, a falha é simples, e dá para tentar de novo.
         let before = WorkerOut {
             allowed: 0,
             ..WorkerOut::default()
         };
-        let e = written(&before, None, "o escritor", "criar", "card").unwrap_err();
+        let e = written(&before, None, "o escritor", "criar", "o card").unwrap_err();
         assert!(e.downcast_ref::<crate::actions::Halt>().is_none(), "{e}");
         let empty = WorkerOut {
             allowed: 1,
             ..WorkerOut::default()
         };
-        let e = written(&empty, None, "o escritor", "criar", "card").unwrap_err();
-        assert!(matches!(
-            e.downcast_ref::<crate::actions::Halt>(),
-            Some(crate::actions::Halt::Unsure(_))
-        ));
+        let e = written(&empty, None, "o escritor", "criar", "o card").unwrap_err();
+        assert!(
+            matches!(
+                e.downcast_ref::<crate::actions::Halt>(),
+                Some(crate::actions::Halt::Unsure(w)) if w.starts_with("parou no meio e não sei se o card saiu (")
+            ),
+            "{e}"
+        );
+        let e = written(&empty, None, "o enviador", "enviar", "a mensagem").unwrap_err();
+        assert!(
+            e.to_string()
+                .starts_with("parou no meio e não sei se a mensagem saiu ("),
+            "{e}"
+        );
     }
 
     /// O portão já marcou a escrita, mas o laço do trabalhador ainda não viu: é tarde para cancelar.

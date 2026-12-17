@@ -260,7 +260,7 @@ pub fn create(
         &json!({"ferramentas": [tool], "entrada": input}),
         watch,
     )?;
-    let result = worker::written(&out, watch, "o escritor", "criar", "card")?;
+    let result = worker::written(&out, watch, "o escritor", "criar", "o card")?;
     // O link vem do resultado da ferramenta, no campo dele: nunca da resposta do escritor (o modelo
     // pode inventar um) nem do leitor. Sem link, não há botão.
     let link = actions::link_from(&result, args, &cfg.cards.link_label);
