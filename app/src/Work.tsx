@@ -63,7 +63,10 @@ export default function Work({ tasks, agenda, analyses, waiting, send, answer, c
       <Icon n="painel" size={15} />
     </button>
   )
-  const list = Object.values(tasks).sort((a, b) => rank(a) - rank(b) || b.started_at - a.started_at)
+  // A análise conta no cabeçalho, mas não tem linha aqui: a caixa dela está na conversa, e a seção «Análises» a lista.
+  const list = Object.values(tasks)
+    .filter((t) => t.kind !== 'analise')
+    .sort((a, b) => rank(a) - rank(b) || b.started_at - a.started_at)
   const grouped = list.length > FEW
   const row = (t: Task, rich = false) => (
     <Row key={t.id} t={t} on={shown === t.id} toggle={() => setShown(shown === t.id ? null : t.id)} rich={rich} grouped={grouped} send={send} answer={answer} />
@@ -83,7 +86,7 @@ export default function Work({ tasks, agenda, analyses, waiting, send, answer, c
       <aside className="work" data-testid="tarefas">
         <header>
           <strong>Tarefas</strong>
-          <span data-testid="tarefas-conta">{head(list)}</span>
+          <span data-testid="tarefas-conta">{head(Object.values(tasks))}</span>
           {fold}
         </header>
         <ul>{list.map((t) => row(t, t.state === ASKS))}</ul>
@@ -104,7 +107,7 @@ export default function Work({ tasks, agenda, analyses, waiting, send, answer, c
     <aside className="work grouped" data-testid="tarefas">
       <header>
         <strong>Tarefas</strong>
-        <span data-testid="tarefas-conta">{head(list)}</span>
+        <span data-testid="tarefas-conta">{head(Object.values(tasks))}</span>
         {fold}
       </header>
       {asks.length > 0 && (
@@ -196,7 +199,7 @@ function Analyses({ items, send }: { items: SessionRow[]; send: (line: string) =
             </p>
             <p className="where">{s.place}</p>
             <p className="where" data-testid={`analise-estado-${s.id}`}>
-              {s.state} · {s.cost}
+              {[s.state, s.cost].filter(Boolean).join(' · ')}
             </p>
           </li>
         ))}

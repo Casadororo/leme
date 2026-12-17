@@ -220,6 +220,8 @@ button.thumb { cursor: zoom-in; }
 .block .title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .block .time { margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--faint); flex: none; }
 .block .now { font-size: 13.5px; font-style: italic; color: var(--dim); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.block.analysis { padding-bottom: 10px; }
+.block.analysis .now { margin: 6px 0 8px; }
 .block .summary { font-size: 15.5px; line-height: 1.55; }
 .block > footer { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .block .meta, .result-card .meta { margin-left: auto; font-size: 12px; color: var(--faint); }
@@ -250,6 +252,7 @@ button.thumb { cursor: zoom-in; }
 /* o bloco terminado, recolhido numa linha */
 .folded { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--dim); min-width: 0; }
 .folded .f-row { all: unset; cursor: pointer; display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
+.folded.analysis .f-row { cursor: default; }
 .folded .ic { color: var(--ok); flex: none; }
 .folded:is(.sem-conclusao, .parado) .ic { color: var(--warn); }
 .folded.falhou .ic { color: var(--fail); }

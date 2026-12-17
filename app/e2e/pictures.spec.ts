@@ -749,3 +749,21 @@ test('a análise na pasta: o passo, a resposta e o painel', async () => {
     fs.rmSync(demo, { recursive: true, force: true })
   }
 })
+
+// A análise na pasta de um repositório: a caixa viva enquanto roda (uma linha com o passo e a
+// contagem, o tempo e o «parar») e recolhida no fim, com a resposta do leme embaixo.
+test('a análise na pasta: rodando na caixa viva, e recolhida no fim', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    const box = page.getByLabel('mensagem')
+    await box.fill('investiga na loja por que a importação em lote está lenta')
+    await box.press('Enter')
+    const live = page.locator('.block.analysis.is-live')
+    await expect(live.getByTestId('passo')).toContainText(/leu \d+ arquivo/, { timeout: 20_000 })
+    await page.screenshot({ path: path.join(dir!, 'analise-rodando.png') })
+    await expect(page.locator('.folded.analysis')).toHaveCount(1, { timeout: 30_000 })
+    await shot(page, 'analise-recolhida.png')
+  } finally {
+    await close()
+  }
+})

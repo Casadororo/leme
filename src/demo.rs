@@ -208,9 +208,12 @@ case "$*" in *"--name leme"*)
       *"o webhook repete"*) said='O webhook repete porque o reenvio chega antes da gravação terminar: a dedup confere a chave fora da transação. Rodei o teste do webhook na pasta da loja e ele passa.\n\nO que não foi verificado: o tempo de reenvio do provedor.';;
       *) said='A importação em lote confere a chave pedido a pedido, uma consulta para cada um: no lote de exemplo, 500 consultas. Rodei o teste da importação na pasta da loja e ele passa.\n\nO que não foi verificado: o tempo com o banco de verdade.';;
     esac
-    out '{"type":"assistant","message":{"id":"a'$k'","content":[{"type":"tool_use","id":"t'$k'","name":"Bash","input":{"command":"cargo test importacao"}}]}}'
-    sleep 1
-    out '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t'$k'","content":"ok"}]}}'
+    # Alguns passos, um por segundo, para a caixa viva trocar a linha (o demo roda na pasta da loja).
+    for tool in 'Read|{"file_path":"'"$PWD"'/src/importacao.rs"}' 'Grep|{"pattern":"grava"}' 'Read|{"file_path":"'"$PWD"'/src/webhook.rs"}' 'Bash|{"command":"cargo test importacao"}'; do
+      out '{"type":"assistant","message":{"id":"a'$k'","content":[{"type":"tool_use","id":"t'$k'","name":"'"${tool%%|*}"'","input":'"${tool#*|}"'}]}}'
+      sleep 1
+      out '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t'$k'","content":"ok"}]}}'
+    done
     out '{"type":"assistant","message":{"id":"b'$k'","content":[{"type":"text","text":"'"$said"'"}]}}'
     out '{"type":"result","is_error":false,"total_cost_usd":'$total'}'
   done
@@ -434,7 +437,12 @@ while read -r line; do
       # A memória do demo fala do webhook: o caso sai das palavras do operador.
       case "$line" in *"o webhook repete"*) subj="webhook repetido";; *) subj="importação lenta";; esac
       out '{"type":"assistant","message":{"id":"m'$n'a","usage":{},"content":[{"type":"tool_use","name":"mcp__leme__abrir_analise","input":{"repositorio":"acme/loja"}}]}}'
-      mcp abrir_analise '{"repositorio":"acme/loja","assunto":"'"$subj"'","briefing":"Entender o caso na loja: leia o código e rode os testes, sem mudar nada.","ordem":"investiga na loja"}'
+      r=$(said abrir_analise '{"repositorio":"acme/loja","assunto":"'"$subj"'","briefing":"Entender o caso na loja: leia o código e rode os testes, sem mudar nada.","ordem":"investiga na loja"}')
+      # «e confere de novo»: o seguimento na mesma análise, que abre a caixa viva outra vez.
+      case "$line" in *"confere de novo"*)
+        sid=$(printf '%s' "$r" | grep -o 'análise s[0-9a-f]*' | head -1 | cut -d' ' -f2)
+        mcp seguir_analise '{"analise":"'"$sid"'","mensagem":"Confira de novo o que ficou sem medir.","ordem":"investiga na loja"}';;
+      esac
       case "$subj" in
         webhook*) say "O webhook repete porque a dedup confere a chave fora da transação: o reenvio chega antes da gravação terminar. O teste do webhook passa; não deu para medir o tempo de reenvio do provedor.";;
         *) say "A importação está lenta porque confere a chave pedido a pedido: no lote de exemplo são 500 consultas. O teste da importação passa; não deu para medir com o banco de verdade.";;
