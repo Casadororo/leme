@@ -3,13 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <title>leme</title>
-    <!-- o último tema de cor, antes da primeira pintura: sem isto a janela abriria no Papel até as configurações chegarem -->
-    <script>
-      try {
-        const p = localStorage.getItem('leme-palette')
-        if (p) document.documentElement.dataset.palette = p
-      } catch {}
-    </script>
+    <script src="./paleta.js"></script>
   </head>
   <body>
     <div id="root"></div>

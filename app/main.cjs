@@ -90,7 +90,7 @@ function fromCore(line) {
 // marcação, e a tela de configurações diz isso.
 function apply(s) {
   if (!app.isReady()) return
-  remember(s.theme)
+  remember(s)
   nativeTheme.themeSource = { claro: 'light', escuro: 'dark' }[s.theme] ?? 'system'
   const ses = session.defaultSession
   ses.setSpellCheckerEnabled(s.spellcheck)
@@ -103,18 +103,29 @@ function apply(s) {
 // A cor de fundo vem da própria tela (`themes.css`), nunca de uma tabela aqui.
 const looked = () => path.join(app.getPath('userData'), 'aparencia.json')
 let look = {}
-function remember(theme) {
-  look.theme = theme
+function remember(s) {
+  if (look.theme !== s.theme || look.palette !== s.palette) {
+    look.theme = s.theme
+    look.palette = s.palette
+    write()
+  }
   clearTimeout(remember.t)
   remember.t = setTimeout(async () => {
     if (!win || win.isDestroyed()) return
     try {
       look.bg = await win.webContents.executeJavaScript('getComputedStyle(document.body).backgroundColor')
-      fs.writeFileSync(looked(), JSON.stringify(look))
+      write()
     } catch {
-      // sem cache: a próxima abertura usa o padrão do sistema
+      // sem a cor: a próxima abertura usa a do sistema
     }
   }, 600)
+}
+const write = () => {
+  try {
+    fs.writeFileSync(looked(), JSON.stringify(look))
+  } catch {
+    // sem cache: a janela abre no padrão e troca quando as configurações chegarem
+  }
 }
 
 function tell(changes) {
@@ -256,11 +267,12 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      additionalArguments: [`--leme-palette=${look.palette ?? ''}`], // o preload a entrega à página (`index.html`)
       backgroundThrottling: false, // headless, os timers ficam lentos (HMR de 30 ms vira 400 ms)
     },
   })
   win.once('ready-to-show', () => win.show())
-  win.webContents.once('did-finish-load', () => remember(look.theme))
+  win.webContents.once('did-finish-load', () => settings && remember(settings.settings))
   win.setContentSize(1280, 800) // headless, a janela nasce 1×1 e o Playwright vê tudo «hidden»
   win.webContents.on('context-menu', contextMenu)
   // O demo (os testes, os prints) não toca som na máquina de quem trabalha.

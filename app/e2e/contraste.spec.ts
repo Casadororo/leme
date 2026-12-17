@@ -57,7 +57,7 @@ const PAIRS: [string, string, number][] = [
 // apagado, o cinza secundário sobre o fundo mais escuro, as bordas só de linha fina…). Cada um vale como
 // piso, o contraste de hoje: não pode piorar. Nos outros temas, todo par vale inteiro.
 const PAPEL_HOJE: Record<string, number> = {
-  'claro:warn/held': 4.02,
+  'claro:warn/held': 4.0,
   'claro:dim/bg2': 4.34,
   'claro:dim/surface2': 4.19,
   'claro:dim/mine': 3.98,

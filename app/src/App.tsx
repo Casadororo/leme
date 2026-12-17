@@ -96,16 +96,11 @@ export default function App() {
   const card = useCallback((ws: string, text: string, base: string) => core.current?.send({ t: 'card', ws, text, base }), [])
   const closed = chat.settings?.panel_closed ?? false
   // As cores: o tema vai no <html>, de onde `themes.css` tira as variáveis. Até as configurações chegarem
-  // vale o último que a tela usou (`index.html` o põe antes da primeira pintura), e não o Papel.
+  // vale o último que o processo principal guardou (`index.html` o põe antes da primeira pintura), e não o Papel.
   const palette = chat.settings?.palette
   useEffect(() => {
     if (!palette) return
     document.documentElement.dataset.palette = palette
-    try {
-      localStorage.setItem('leme-palette', palette)
-    } catch {
-      // sem armazenamento: a próxima abertura pinta o Papel e troca quando as configurações chegarem
-    }
   }, [palette])
   const panel = useCallback(() => settings.current && change({ ...settings.current, panel_closed: !settings.current.panel_closed }), [change])
   // Ctrl+, abre as configurações; Ctrl+B recolhe ou abre o painel das tarefas; Ctrl+M abre a memória.
