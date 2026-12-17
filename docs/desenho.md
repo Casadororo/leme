@@ -120,9 +120,18 @@ PRs que saíram e, se algo mudou, grava um evento `github` com a linha agrupada 
 
 O CI rodando e o conflito ainda em cálculo (o GitHub só calcula quando alguém pede, e a primeira
 leitura costuma vir assim) mantêm o que se sabia; do PR alheio, só o pedido de review conta. A
-primeira passada só grava. Nada vira ação nem proposta: a linha diz o que mudou, e o «ver» mostra os
-PRs. O cérebro recebe no L3 só os nomes e o que mudou, nunca o título (o de um PR alheio é texto de
+primeira passada só grava. Nada vira ação nem proposta, e o evento `github` não é linha da conversa: ele vai ao
+cérebro e ao resumo do dia. O cérebro recebe no L3 só os nomes e o que mudou, nunca o título (o de um PR alheio é texto de
 terceiros).
+
+**O que espera o operador.** Na mesma transação, a tabela `waiting` é refeita com os PRs parados por
+causa dele, cada um uma vez, pelo primeiro motivo que vale: CI vermelho, conflito, mudanças pedidas
+(PR dele), review pedido a ele, e PR dele aprovado com CI verde («pronto para o merge»). Tudo vem da
+mesma busca, sem consulta a mais por PR; o aprovado com CI vermelho conta pelo CI. O `Out::Waiting`
+leva a lista inteira à tela a cada mudança (título só para a tela): a conversa mostra uma linha
+«N PRs esperam você · ver», e o painel, «Esperam você» com até 4 e «+N». O merge também não é linha
+da conversa (continua na memória e no resumo), e as linhas antigas do vigia em `tela.jsonl` não
+voltam ao reabrir. Se a busca falha, a lista fica como estava.
 
 **O resumo do dia.** A passada cuja anterior foi num dia antes e há mais de uma hora (o leme ficou
 fechado, ou a máquina dormiu) é a da abertura do dia. Na mesma transação, ela grava também um evento
@@ -667,8 +676,7 @@ resto no painel; avisos seguidos viram uma linha («4 terminaram: 3 trabalhos e 
 No bloco vivo: até 4 arquivos, até 4 fontes, até 3 PRs, um passo de agora e altura máxima; o resto
 fica no «abrir». O painel, até 6 tarefas, é uma lista; acima disso, grupos: «Precisa de você» no
 topo, em âmbar e com a pergunta e as opções; «Rodando», por frente quando passa de 5 (2 de cada e
-«+N em X»); «Terminado hoje» (3 e «+N»); «PRs de hoje», num resumo («16 mergeados · 7 em revisão ·
-3 abertos · 4 com CI vermelho») e 4 linhas com o CI vermelho primeiro; e «Parou», fechado. O topo
+«+N em X»); «Terminado hoje» (3 e «+N»); e «Parou», fechado. Os PRs que esperam o operador têm a seção «Esperam você», que vem do vigia. O topo
 conta, em âmbar, quantas tarefas precisam de você.
 
 **Leve parado:** com nada acontecendo, a tela não anima nem relê nada: o relógio do «Pensando» só

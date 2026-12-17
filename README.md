@@ -139,18 +139,22 @@ leme entity pr:12          # os fatos válidos da entidade, com selo, acima das 
   chaves dele (a PR e o que os padrões acham no título, no corpo e nos caminhos alterados, como
   módulos e tabelas); e um evento `merge` com o retrato da PR (título, corpo até 4 KB, arquivos,
   data e commit). Um PR que já é fato não se grava de novo.
-- **O que mudou nos PRs abertos** desde a passada anterior vira uma linha só na conversa, que não
-  pede nada: «2 PRs com CI vermelho · 1 review pedido», e o «ver» abre um PR por linha, com o título
-  e o que mudou (até 6, e «+N»). Conta o CI que ficou vermelho e o que voltou ao verde, o conflito
-  novo com a base e os reviews recebidos (aprovado, mudanças pedidas, comentado), nos seus PRs (os
-  que os trabalhos do leme abriram entre eles); e o review pedido a você, nos PRs de outras pessoas.
-  O CI rodando e o conflito que o GitHub ainda calcula mantêm o que se sabia, e a primeira passada
-  só grava o estado. A próxima mensagem de cada frente leva ao cérebro o que mudou desde a anterior,
-  com os nomes dos PRs e sem os títulos (o de um PR alheio é texto de terceiros).
+- **Só o que pede ação sua aparece.** A pergunta que a tela responde é «tem algum PR parado por minha
+  causa?». Entra: CI vermelho, conflito ou mudanças pedidas num PR seu, review pedido a você, e PR
+  seu aprovado com CI verde, pronto para o merge. Cada um diz o que fazer («CI vermelho: ver o que
+  quebrou», «esperando o seu review», «pronto para o merge») e conta uma vez só, pelo que mais trava.
+  Na conversa é uma linha só, entre o texto e a caixa de mensagem, que muda no lugar: «3 PRs esperam
+  você · ver», e o «ver» abre a lista (título, repositório, o que fazer e o link). Resolvido, o PR
+  sai; sem nenhum, a linha some. No painel, a seção «Esperam você» traz os mesmos, até 4 e «+N», e
+  não aparece sem nenhum. O que o vigia viu (e o merge) deixa de ser linha na conversa, mas continua
+  indo para a memória e para o resumo do dia, e a próxima mensagem de cada frente leva ao cérebro o
+  que mudou, com os nomes dos PRs e sem os títulos (o de um PR alheio é texto de terceiros). O CI
+  rodando e o conflito que o GitHub ainda calcula mantêm o que se sabia, e a primeira passada só
+  grava o estado.
 
-![A conversa logo depois de abrir: a linha «19:14 · 2 PRs com CI vermelho · 1 review pedido» com o «ver»](docs/prs.png)
+![A conversa com a linha «3 PRs esperam você · ver» acima da caixa de mensagem, e a seção «Esperam você» no painel](docs/esperam.png)
 
-![O mesmo aviso aberto: acme/loja#31 e acme/loja#33 com CI vermelho, acme/loja#40 com review pedido](docs/prs-aberto.png)
+![A lista aberta: o título, o que fazer e o repositório de cada PR](docs/esperam-aberto.png)
 
 - **O resumo do dia:** na primeira abertura do dia, com o leme fechado desde um dia antes, a
   primeira passada do vigia vira uma linha no topo da conversa, que diz o que mudou desde a última
@@ -598,11 +602,11 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   máxima. O resto fica no «abrir», na conversa da tarefa, que mostra tudo.
 - **O painel em grupos**, quando passa de 6 tarefas: «Precisa de você» no topo, em âmbar, com a
   pergunta e as opções; «Rodando», por frente quando passa de 5 (2 de cada e «+N em pedidos»);
-  «Terminado hoje» (3 e «+N»); «PRs de hoje», num resumo («16 mergeados · 7 em revisão · 3 abertos ·
-  4 com CI vermelho») e 4 linhas, o CI vermelho primeiro; e «Parou», fechado.
+  «Terminado hoje» (3 e «+N»); e «Parou», fechado. Os PRs que esperam você têm a seção própria «Esperam você», que vem
+  do vigia, não das tarefas.
 - `LEME_DEMO_DIA=cheio` sobe o demo com esse dia (12 trabalhos, 2 pesquisas, 12 prontas, 30 PRs).
 
-![O mesmo dia com o painel rolado até o fim: «+2 em geral» e «+2 em fretes» fecham o «Rodando»; «Terminado hoje 12» mostra 3 e «+9»; «PRs de hoje 30» traz o resumo «16 mergeados · 7 em revisão · 3 abertos · 4 com CI vermelho», as 4 linhas de CI vermelho e «+26 PRs»; e «Parou 2» fica fechado](docs/dia-cheio-painel.png)
+![O mesmo dia com o painel rolado até o fim: «+2 em geral» e «+2 em fretes» fecham o «Rodando»; «Terminado hoje 12» mostra 3 e «+9»; e «Parou 2» fica fechado](docs/dia-cheio-painel.png)
 
 ### O painel das tarefas (fase 4)
 

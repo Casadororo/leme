@@ -18,6 +18,7 @@ use crate::db::{self, Event, Fact, Log};
 use crate::redact::redact;
 use crate::time::{self, DAY_MS, now_ms};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -80,6 +81,28 @@ const KINDS: [(&str, &str, &str); 8] = [
     ("mergeado", "PR mergeado", "PRs mergeados"),
 ];
 
+/// Os motivos de um PR esperar o operador, do que mais trava ao que menos: o que a tela diz para
+/// fazer. Um PR conta uma vez só, pelo primeiro que vale (o aprovado com CI vermelho é «CI vermelho»).
+const WAITS: [&str; 5] = [
+    "CI vermelho: ver o que quebrou",
+    "conflito: atualizar com a base",
+    "mudanças pedidas: responder ao review",
+    "esperando o seu review",
+    "pronto para o merge",
+];
+
+/// Um PR parado por causa do operador, para a conversa e o painel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+pub struct Waiting {
+    /// `dono/repositorio#número`.
+    pub name: String,
+    pub title: String,
+    /// O que fazer, em palavras.
+    pub what: String,
+    pub url: String,
+}
+
 pub struct Stats {
     pub repos: usize,
     /// O texto de cada fato novo.
@@ -105,6 +128,26 @@ struct Open {
     asked: bool,
     /// Os reviews de outras pessoas num PR do operador: quando e o estado.
     reviews: Vec<(i64, String)>,
+}
+
+impl Open {
+    /// Por que este PR espera o operador (o índice em `WAITS`), se espera.
+    fn waits(&self) -> Option<usize> {
+        let has = |s: &str| self.reviews.iter().any(|r| r.1 == s);
+        if self.ci == Some("vermelho") {
+            Some(0)
+        } else if self.conflict == Some(true) {
+            Some(1)
+        } else if has("CHANGES_REQUESTED") {
+            Some(2)
+        } else if self.asked {
+            Some(3)
+        } else if has("APPROVED") && self.ci == Some("verde") {
+            Some(4)
+        } else {
+            None
+        }
+    }
 }
 
 /// O que a tabela `pr` guarda de cada PR entre uma passada e a outra.
@@ -452,6 +495,15 @@ fn changed(tx: &Connection, open: &BTreeMap<String, Open>, now: i64) -> Res<Opti
             items.push(json!({"pr": pr.name, "url": pr.url, "titulo": pr.title, "mudou": what}));
         }
     }
+    tx.execute("DELETE FROM waiting", [])?;
+    for pr in open.values() {
+        if let Some(k) = pr.waits() {
+            tx.execute(
+                "INSERT INTO waiting(url, name, title, kind) VALUES(?1, ?2, ?3, ?4)",
+                params![pr.url, pr.name, pr.title, k as i64],
+            )?;
+        }
+    }
     let gone: Vec<String> = tx
         .prepare("SELECT url FROM pr")?
         .query_map([], |r| r.get(0))?
@@ -487,6 +539,22 @@ fn changed(tx: &Connection, open: &BTreeMap<String, Open>, now: i64) -> Res<Opti
         ref_: reference,
         payload,
     }))
+}
+
+/// Os PRs que esperam o operador na última passada, o que mais trava primeiro. Vazio se nenhum, ou
+/// se o vigia ainda não rodou.
+pub fn waiting(c: &Connection) -> Res<Vec<Waiting>> {
+    let mut st =
+        c.prepare_cached("SELECT name, title, kind, url FROM waiting ORDER BY kind, name")?;
+    let rows = st.query_map([], |r| {
+        Ok(Waiting {
+            name: r.get(0)?,
+            title: r.get(1)?,
+            what: WAITS[(r.get::<_, i64>(2)? as usize).min(WAITS.len() - 1)].into(),
+            url: r.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// «ontem às 19:07», ou «14/12 às 19:07» mais para trás.
@@ -1023,6 +1091,103 @@ mod tests {
             (st.failed.as_slice(), st.prs),
             (&["gh api graphql falhou".to_string()][..], None)
         );
+        let _ = std::fs::remove_dir_all(cfg.data_dir.parent().unwrap());
+    }
+
+    /// Só o que trava por causa do operador entra na lista, cada PR uma vez, pelo que mais trava; o
+    /// que se resolve sai na passada seguinte, e o PR dos outros só conta pelo review pedido.
+    #[test]
+    fn only_what_waits_for_the_operator_is_listed_once_and_leaves_when_solved() {
+        let cfg = config("esperam");
+        cfg.ensure_data_dir().unwrap();
+        let world = Mutex::new((json!([]), json!([])));
+        let gh = |a: &[&str]| -> Option<String> {
+            let (mine, asked) = world.lock().unwrap().clone();
+            (a[0] == "api").then(|| answer(mine, asked, json!([]), None))
+        };
+        let set = |mine: Value, asked: Value| *world.lock().unwrap() = (mine, asked);
+        let review = |who: &str, state: &str| json!({"author": {"login": who}, "state": state, "submittedAt": "2026-12-10T10:00:00Z"});
+        let c = db::open(&cfg.db_path()).unwrap();
+        let list = |c: &Connection| -> Vec<(String, String)> {
+            waiting(c)
+                .unwrap()
+                .into_iter()
+                .map(|w| (w.name, w.what))
+                .collect()
+        };
+        let ok = json!([review("ana", "APPROVED")]);
+        set(
+            json!([
+                // Aprovado, mas com CI vermelho: conta uma vez, pelo CI.
+                open(1, "FAILURE", "MERGEABLE", ok.clone()),
+                open(2, "SUCCESS", "CONFLICTING", json!([])),
+                open(
+                    3,
+                    "SUCCESS",
+                    "MERGEABLE",
+                    json!([review("ana", "CHANGES_REQUESTED")])
+                ),
+                open(4, "SUCCESS", "MERGEABLE", ok.clone()),
+                // Aprovado com o CI ainda rodando, e sem review nenhum: não esperam o operador.
+                open(5, "PENDING", "MERGEABLE", ok),
+                open(6, "SUCCESS", "MERGEABLE", json!([])),
+            ]),
+            // O PR de outra pessoa com CI vermelho só conta pelo review pedido.
+            json!([open(30, "FAILURE", "CONFLICTING", json!([]))]),
+        );
+        pass(&cfg, gh).unwrap();
+        assert_eq!(
+            list(&c),
+            [
+                ("acme/loja#1".to_string(), WAITS[0].to_string()),
+                ("acme/loja#2".to_string(), WAITS[1].to_string()),
+                ("acme/loja#3".to_string(), WAITS[2].to_string()),
+                ("acme/loja#30".to_string(), WAITS[3].to_string()),
+                ("acme/loja#4".to_string(), WAITS[4].to_string()),
+            ]
+        );
+        assert!(
+            waiting(&c)
+                .unwrap()
+                .iter()
+                .all(|w| w.url.contains("/pull/") && !w.title.is_empty())
+        );
+
+        // O 1 volta ao verde (e o aprovado fica pronto), o 2 resolve o conflito, o 3 é mergeado, o
+        // review foi dado no 30: sobram o 1 e o 4, prontos para o merge.
+        set(
+            json!([
+                open(
+                    1,
+                    "SUCCESS",
+                    "MERGEABLE",
+                    json!([review("ana", "APPROVED")])
+                ),
+                open(2, "SUCCESS", "MERGEABLE", json!([])),
+                open(
+                    4,
+                    "SUCCESS",
+                    "MERGEABLE",
+                    json!([review("ana", "APPROVED")])
+                ),
+            ]),
+            json!([]),
+        );
+        pass(&cfg, gh).unwrap();
+        assert_eq!(
+            list(&c),
+            [
+                ("acme/loja#1".to_string(), WAITS[4].to_string()),
+                ("acme/loja#4".to_string(), WAITS[4].to_string()),
+            ]
+        );
+
+        // O gh que falha deixa a lista como estava; sem nenhum PR, ela esvazia.
+        pass(&cfg, |_: &[&str]| None).unwrap();
+        assert_eq!(list(&c).len(), 2);
+        set(json!([]), json!([]));
+        pass(&cfg, gh).unwrap();
+        assert!(list(&c).is_empty());
         let _ = std::fs::remove_dir_all(cfg.data_dir.parent().unwrap());
     }
 

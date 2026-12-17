@@ -25,7 +25,8 @@ const LOCKED: &str = "database is locked";
 /// (`src`) e tem um índice FTS5 externo; `round_entity` liga rodada e entidade; `cursor` guarda
 /// até onde o ingest leu cada arquivo e, em `gh:dono/nome`, quando o vigia leu cada repositório;
 /// `pr` guarda o que o vigia sabia de cada PR aberto na passada anterior (o CI, o conflito, o review
-/// pedido ao operador e o último review recebido), para avisar só o que mudou.
+/// pedido ao operador e o último review recebido), para avisar só o que mudou; `waiting` guarda os
+/// PRs parados por causa do operador na última passada (`watch::waiting`), que a tela mostra.
 /// `invalid` guarda o «não vale mais» do operador: o fato (pelo id) e o trecho (a rodada, pelo id
 /// dela), com a hora; nada se apaga, e o registro `invalid` do log o refaz no `rebuild`.
 /// `synchronous = NORMAL`: no WAL, o commit não espera o disco com a escrita presa, e o banco não
@@ -72,6 +73,8 @@ CREATE TABLE IF NOT EXISTS cursor(file TEXT PRIMARY KEY, offset INTEGER NOT NULL
 CREATE TABLE IF NOT EXISTS pr(
   url TEXT PRIMARY KEY, ci TEXT, conflict INTEGER, asked INTEGER NOT NULL,
   review INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS waiting(
+  url TEXT PRIMARY KEY, name TEXT NOT NULL, title TEXT NOT NULL, kind INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS invalid(
   kind TEXT NOT NULL CHECK(kind IN ('fato','trecho')), id TEXT NOT NULL, at INTEGER NOT NULL,
   PRIMARY KEY(kind, id)) WITHOUT ROWID;

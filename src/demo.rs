@@ -759,7 +759,7 @@ fn memory(cfg: &Config) -> Res<()> {
     Ok(())
 }
 
-/// Um merge que chega logo depois de abrir, para a linha de evento aparecer; uma vez por pasta, como
+/// Um aviso que chega logo depois de abrir, para a linha de evento aparecer; uma vez por pasta, como
 /// um merge de verdade, para o demo reaberto não ver o mesmo merge de novo. Com `LEME_DEMO_PRS`, no
 /// lugar do merge, o que mudou nos PRs abertos (`prs_later`); com `LEME_DEMO_RESUMO`, o resumo do dia
 /// de quem abre o leme fechado desde ontem.
@@ -791,7 +791,7 @@ pub fn events_later(cfg: &Config) {
             let tx = db::write(&c)?;
             let id = db::next_id(&tx, "event")?;
             tx.execute(
-                "INSERT INTO event(id, ws, at, kind, ref) SELECT ?1, 'pedidos', ?2, 'merge', 'acme/loja#31'
+                "INSERT INTO event(id, ws, at, kind, ref) SELECT ?1, 'pedidos', ?2, 'aviso', 'acme/loja#31'
                  WHERE NOT EXISTS (SELECT 1 FROM event WHERE ref = 'acme/loja#31')",
                 rusqlite::params![id, time::now_ms()],
             )?;
@@ -878,6 +878,16 @@ fn prs_later(cfg: &Config, day: bool) -> Res<()> {
         "api" => Some(news.clone()),
         _ => view(a[2]),
     })?;
+    // Com `LEME_DEMO_PRS=zera`, o teste resolve tudo quando quiser, criando `data/vigia-zera`: a
+    // terceira passada não acha PR nenhum esperando.
+    if std::env::var("LEME_DEMO_PRS").as_deref() == Ok("zera") {
+        let flag = cfg.data_dir.join("vigia-zera");
+        while !flag.exists() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let empty = world(json!([]), json!([]), &[]);
+        crate::watch::pass(cfg, |_| Some(empty.clone()))?;
+    }
     Ok(())
 }
 

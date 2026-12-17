@@ -287,6 +287,11 @@ pub enum Out {
     Sessions {
         items: Vec<crate::sessions::SessionRow>,
     },
+    /// Os PRs parados por causa do operador (`watch::waiting`), a lista inteira a cada mudança; a
+    /// conversa mostra uma linha só e o painel a lista. Estado, como a agenda.
+    Waiting {
+        items: Vec<crate::watch::Waiting>,
+    },
     /// Uma imagem que a tela pediu (`In::Image`), como endereço `data:`; vazio se não há mais. Não se
     /// grava em `tela.jsonl`: a conversa guarda só o id.
     Image {
@@ -484,6 +489,8 @@ pub struct Chat<'a> {
     since: i64,
     /// As sessões que o painel já recebeu.
     sessions: Vec<crate::sessions::SessionRow>,
+    /// Os PRs que esperam o operador e que a tela já recebeu.
+    waiting: Vec<crate::watch::Waiting>,
 }
 
 /// Uma mensagem já roteada, que começa agora ou espera a frente.
@@ -611,6 +618,9 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
                         if let Err(e) = chat.sessions_panel() {
                             chat.note(Level::Warn, format!("erro nas análises: {e}"));
                         }
+                        if let Err(e) = chat.waiting_panel() {
+                            chat.note(Level::Warn, format!("erro nos PRs: {e}"));
+                        }
                         if let Err(e) = chat.new_events(&mut seen) {
                             chat.note(Level::Warn, format!("erro nos eventos: {e}"));
                         }
@@ -674,6 +684,7 @@ impl<'a> Chat<'a> {
             agenda_run: None,
             since: time::now_ms(),
             sessions: Vec::new(),
+            waiting: Vec::new(),
         }
     }
 
@@ -1670,6 +1681,16 @@ impl<'a> Chat<'a> {
         Ok(())
     }
 
+    /// Os PRs que esperam o operador, para a linha da conversa e o painel: só quando mudou.
+    pub(crate) fn waiting_panel(&mut self) -> Res<()> {
+        let items = watch::waiting(&self.c)?;
+        if items != self.waiting {
+            self.waiting = items.clone();
+            self.out(Out::Waiting { items });
+        }
+        Ok(())
+    }
+
     /// A pesquisa da ordem que terminou: grava o resultado (`agenda::finish`).
     fn agenda_done(&mut self) -> Res<()> {
         let Some((_, rx)) = &self.agenda_run else {
@@ -1987,10 +2008,9 @@ impl Chat<'_> {
 
     /// Os eventos gravados depois de `seen`, um `Out::Event` cada.
     fn new_events(&self, seen: &mut i64) -> Res<()> {
-        for o in events_after(self.cfg, &self.c, *seen)? {
-            if let Out::Event { id, .. } = &o {
-                *seen = *id;
-            }
+        let (outs, last) = scan_events(self.cfg, &self.c, *seen)?;
+        *seen = last;
+        for o in outs {
             self.out(o);
         }
         Ok(())
@@ -2000,6 +2020,17 @@ impl Chat<'_> {
 /// Os eventos depois de `seen`, como a conversa os mostra: a hora, a frente e a linha, o «abrir» e a
 /// tarefa de que falam. O demo os usa para montar uma conversa de antes.
 pub fn events_after(cfg: &Config, c: &Connection, seen: i64) -> Res<Vec<Out>> {
+    Ok(scan_events(cfg, c, seen)?.0)
+}
+
+/// Os eventos que ficam fora da conversa: o vigia dos PRs (a linha «PRs esperam você» os substitui) e
+/// o merge. Eles continuam no banco, na memória e no resumo do dia.
+fn hidden(kind: &str) -> bool {
+    matches!(kind, "github" | "merge")
+}
+
+/// `events_after`, e o id do último evento lido, mesmo o que não aparece.
+fn scan_events(cfg: &Config, c: &Connection, seen: i64) -> Res<(Vec<Out>, i64)> {
     let tz = cfg.tz_hours;
     let today = time::day_start(time::now_ms(), tz);
     type Row = (i64, i64, Option<String>, String, String, String);
@@ -2034,8 +2065,9 @@ pub fn events_after(cfg: &Config, c: &Connection, seen: i64) -> Res<Vec<Out>> {
         })
         .collect();
     let mut out = Vec::with_capacity(rows.len());
+    let last = rows.last().map_or(seen, |r| r.0);
     for (id, at, ws, kind, reference, payload) in rows {
-        if covered.contains(&id) {
+        if covered.contains(&id) || hidden(&kind) {
             continue;
         }
         let when = time::minute(at, tz);
@@ -2074,7 +2106,7 @@ pub fn events_after(cfg: &Config, c: &Connection, seen: i64) -> Res<Vec<Out>> {
             detail: watch::detail(&p),
         });
     }
-    Ok(out)
+    Ok((out, last))
 }
 
 /// O caminho até a tela, que grava em `tela.jsonl` o que ela mostra: só acréscimo, 0600, uma linha
@@ -2129,6 +2161,7 @@ impl Screen {
                 | Out::Settings { .. }
                 | Out::Agenda { .. }
                 | Out::Sessions { .. }
+                | Out::Waiting { .. }
                 | Out::Image { .. }
                 | Out::Memory { .. }
                 | Out::Quit
@@ -2208,6 +2241,8 @@ pub fn saved(path: &Path, keep: usize) -> Vec<Out> {
         let mut expired = None;
         match &mut o {
             Out::Event { id, .. } if !events.insert(*id) => continue,
+            // As linhas antigas do vigia não voltam como uma pilha.
+            Out::Event { kind, .. } if hidden(kind) => continue,
             Out::Proposal { id, lines, .. } => {
                 if lines
                     .last()
@@ -2848,7 +2883,7 @@ pub mod tests {
         // Um evento gravado por outro (o vigia) vira uma linha, uma vez.
         let mut seen = 0;
         r.c.execute(
-            "INSERT INTO event(id, at, ws, kind, ref) VALUES(7, ?1, 'pedidos', 'merge', 'acme/loja#12')",
+            "INSERT INTO event(id, at, ws, kind, ref) VALUES(7, ?1, 'pedidos', 'aviso', 'acme/loja#12')",
             [time::now_ms()],
         )
         .unwrap();
@@ -2858,7 +2893,7 @@ pub mod tests {
         let events: Vec<Out> = rx.try_iter().collect();
         assert_eq!(events.len(), 1);
         assert!(
-            matches!(&events[0], Out::Event { id: 7, line, .. } if line.ends_with(" · pedidos · merge acme/loja#12")),
+            matches!(&events[0], Out::Event { id: 7, line, .. } if line.ends_with(" · pedidos · aviso acme/loja#12")),
             "{:?}",
             events[0]
         );
@@ -3924,10 +3959,11 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
-    /// O que o vigia viu nos PRs abertos: uma linha na conversa, com o «ver», e a próxima mensagem
-    /// da frente leva o que mudou e os nomes, sem o título (de um PR alheio, texto de terceiros).
+    /// O que o vigia viu nos PRs abertos não vira linha na conversa (a linha «esperam você» é a do
+    /// painel de PRs), mas a próxima mensagem da frente leva o que mudou e os nomes, sem o título (de
+    /// um PR alheio, texto de terceiros), e o merge também fica fora da conversa.
     #[test]
-    fn what_changed_in_the_prs_reaches_the_screen_and_the_next_message_once() {
+    fn what_changed_in_the_prs_stays_off_the_screen_and_reaches_the_next_message_once() {
         brain::tests::use_fake_claude();
         let cfg = config("vigia-motor");
         cfg.ensure_data_dir().unwrap();
@@ -3954,14 +3990,20 @@ pub mod tests {
             ],
         )
         .unwrap();
+        r.c.execute(
+            "INSERT INTO event(id, at, kind, ref) VALUES(?1, ?2, 'merge', 'acme/loja#12')",
+            params![seen + 2, time::now_ms()],
+        )
+        .unwrap();
         r.new_events(&mut seen).unwrap();
-        let event = unbusy(&rx).into_iter().find_map(|o| match o {
-            Out::Event { line, detail, .. } => Some((line, detail)),
-            _ => None,
-        });
-        let (line, detail) = event.expect("a linha dos PRs");
-        assert!(line.ends_with(" · 1 PR com CI vermelho"), "{line}");
-        assert_eq!(detail, ["acme/loja#21 «Título alheio» · CI vermelho"]);
+        assert!(
+            !unbusy(&rx).iter().any(|o| matches!(o, Out::Event { .. })),
+            "nem o vigia nem o merge aparecem na conversa"
+        );
+        let top: i64 =
+            r.c.query_row("SELECT max(id) FROM event", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(seen, top);
 
         r.say("e agora?").unwrap();
         assert!(
@@ -4880,9 +4922,9 @@ pub mod tests {
             id: 9,
             at: 0,
             ws: None,
-            kind: "merge".into(),
+            kind: "aviso".into(),
             reference: "acme/loja#31".into(),
-            line: "merge acme/loja#31".into(),
+            line: "aviso acme/loja#31".into(),
             open: None,
             detail: Vec::new(),
         };

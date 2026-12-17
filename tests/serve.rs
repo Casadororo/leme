@@ -109,7 +109,7 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
         ev["line"]
             .as_str()
             .unwrap()
-            .ends_with(" · pedidos · merge acme/loja#31"),
+            .ends_with(" · pedidos · aviso acme/loja#31"),
         "{ev}"
     );
     assert_eq!(
