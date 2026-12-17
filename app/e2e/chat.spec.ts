@@ -54,7 +54,7 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
 
     // Os passos dobram numa linha que abre com um clique.
     const steps = page.locator('.done summary').last()
-    await expect(steps).toHaveText(/^lembrou 3 · \d+,\d s · US\$ 0,031$/)
+    await expect(steps).toHaveText(/^lembrou 5 · \d+,\d s · US\$ 0,031$/)
     await expect(page.locator('.done ol').last()).toBeHidden()
     await steps.click()
     await expect(page.locator('.done ol').last().locator('li')).toHaveText(['procurou na memória', 'consultou a memória', 'consultou a memória'])

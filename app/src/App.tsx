@@ -11,6 +11,9 @@ import type { Settings } from './protocol/Settings'
 import type { Task } from './protocol/Task'
 import type { Told } from './protocol/Told'
 import SettingsView from './SettingsView'
+import MemoryView from './MemoryView'
+import type { Memo } from './protocol/Memo'
+import type { Memory } from './protocol/Memory'
 import { arrived, asking, pick, Thumb, type Picked } from './pictures'
 import type { Pasted } from './protocol/Pasted'
 import { listener } from './sound'
@@ -26,6 +29,10 @@ export default function App() {
   const [link, setLink] = useState<Link>('ligando')
   const [app, setApp] = useState<AppInfo | null>(null)
   const [setting, setSetting] = useState(false)
+  // A tela de memória aberta (com as lembranças da resposta, se veio do «lembrou N») e a última lista
+  // que o núcleo mandou para ela.
+  const [remember, setRemember] = useState<{ refs: Memo[] | null } | null>(null)
+  const [memory, setMemory] = useState<Memory | null>(null)
   const core = useRef<Core | null>(null)
   const settings = useRef<Settings | null>(null)
   settings.current = chat.settings
@@ -46,6 +53,7 @@ export default function App() {
     const c = connect({
       out: (o) => {
         if (o.t === 'image') return arrived(o.id, o.data)
+        if (o.t === 'memory') return setMemory(o.memory)
         if (o.t === 'settings' && unsaved.current > 0 && --unsaved.current > 0) return
         ear.hear(o)
         dispatch(o)
@@ -76,20 +84,31 @@ export default function App() {
     unsaved.current++
     core.current?.send({ t: 'settings', settings: s })
   }, [])
+  const ask = useCallback((query: string, refs?: Memo[]) => core.current?.send({ t: 'memory', query, refs }), [])
+  // Abrir (pelo topo, pelo Ctrl+M ou pelo «lembrou N» de uma resposta) pede a primeira lista.
+  const recall = useCallback((refs: Memo[] | null) => setRemember((r) => (refs || !r ? { refs } : r)), [])
+  useEffect(() => {
+    if (!remember) return
+    setMemory(null)
+    ask('', remember.refs ?? undefined)
+  }, [remember, ask])
+  const invalid = useCallback((memo: Memo, back: boolean) => core.current?.send({ t: 'invalid', memo, back }), [])
+  const card = useCallback((ws: string, text: string, base: string) => core.current?.send({ t: 'card', ws, text, base }), [])
   const closed = chat.settings?.panel_closed ?? false
   const panel = useCallback(() => settings.current && change({ ...settings.current, panel_closed: !settings.current.panel_closed }), [change])
-  // Ctrl+, abre as configurações; Ctrl+B recolhe ou abre o painel das tarefas.
+  // Ctrl+, abre as configurações; Ctrl+B recolhe ou abre o painel das tarefas; Ctrl+M abre a memória.
   useEffect(() => {
     const key = (e: globalThis.KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return
       if (e.key === ',') setSetting(true)
       else if (e.key.toLowerCase() === 'b') panel()
+      else if (e.code === 'KeyM' || e.key.toLowerCase() === 'm') recall(null)
       else return
       e.preventDefault()
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [panel])
+  }, [panel, recall])
   const send = useCallback((text: string, images: Pasted[] = []) => {
     sent()
     core.current?.send(images.length ? { t: 'line', text, images } : { t: 'line', text })
@@ -163,6 +182,9 @@ export default function App() {
         <span className={`link ${link}`} data-testid="link">
           {link}
         </span>
+        <button className="ghost gear" aria-label="Memória (Ctrl+M)" title="Memória (Ctrl+M)" onClick={() => recall(null)}>
+          <Icon n="memoria" size={17} />
+        </button>
         <button className="ghost gear" aria-label="Configurações (Ctrl+,)" title="Configurações (Ctrl+,)" onClick={() => setSetting(true)} disabled={!chat.settings}>
           <Icon n="engrenagem" size={17} />
         </button>
@@ -174,7 +196,7 @@ export default function App() {
             {rows.map((r, i) => {
               switch (r.k) {
                 case 'item':
-                  return <Entry key={i} it={r.it} decide={decide} send={send} />
+                  return <Entry key={i} it={r.it} decide={decide} send={send} recall={recall} />
                 case 'start': {
                   const ts = r.es.map((e) => (e.task && chat.tasks[e.task]) || e)
                   if (ts.length > 1) return <Batch key={i} list={ts} open={send} />
@@ -198,6 +220,7 @@ export default function App() {
         <Composer chat={chat} send={send} stop={stop} news={news} toEnd={toEnd} retell={retell} />
       </main>
       <Work tasks={chat.tasks} agenda={chat.agenda} analyses={chat.analyses} send={send} answer={answer} closed={closed} toggle={chat.settings ? panel : undefined} />
+      {remember && <MemoryView m={memory} refs={remember.refs} ask={ask} invalid={invalid} card={card} close={() => setRemember(null)} />}
       {setting && chat.settings && <SettingsView s={chat.settings} app={app} change={change} close={() => setSetting(false)} />}
     </div>
   )
@@ -438,7 +461,17 @@ function TaskCard({ task, live, back, answer }: { task: Opened; live?: Task; bac
 }
 
 /** Um item da conversa como veio do núcleo, desenhado de novo só quando ele muda. */
-const Entry = memo(function Entry({ it, decide, send }: { it: Item; decide: (id: number, c: Choice, text?: string) => void; send: (text: string) => void }) {
+const Entry = memo(function Entry({
+  it,
+  decide,
+  send,
+  recall,
+}: {
+  it: Item
+  decide: (id: number, c: Choice, text?: string) => void
+  send: (text: string) => void
+  recall: (refs: Memo[]) => void
+}) {
   switch (it.k) {
     case 'mine':
       return (
@@ -468,7 +501,7 @@ const Entry = memo(function Entry({ it, decide, send }: { it: Item; decide: (id:
     case 'text':
       return <Reply text={it.text} />
     case 'done':
-      return <Think turn={it.turn} />
+      return <Think turn={it.turn} recall={recall} />
     case 'card':
       return <Card p={it.p} decided={it.decided} edited={it.edited} decide={decide} />
     case 'event':
@@ -491,15 +524,37 @@ export const Markdown = memo(function Markdown({ text, className = 'text', testI
 })
 
 /** O pensamento de um turno que acabou, fechado numa linha («o que fez · quanto levou · quanto
- * custou»), que abre com um clique nos passos em palavras de trabalho. */
-function Think({ turn }: { turn: Turn }) {
+ * custou»), que abre com um clique nos passos em palavras de trabalho. O «lembrou N», que o núcleo
+ * põe no começo da linha quando a resposta usou a memória, abre na tela de memória o que pesou nela. */
+function Think({ turn, recall }: { turn: Turn; recall: (refs: Memo[]) => void }) {
+  const [first, ...rest] = turn.line.split(' · ')
+  const line =
+    turn.memory.length === 0 ? (
+      turn.line
+    ) : (
+      <>
+        <button
+          className="recalled"
+          data-testid="lembrou"
+          title="O que a memória trouxe para esta resposta"
+          onClick={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            recall(turn.memory)
+          }}
+        >
+          {first}
+        </button>
+        {rest.map((p) => ` · ${p}`).join('')}
+      </>
+    )
   return (
     <div className="done think">
       {turn.tools.length > 0 ? (
         <details>
           <summary>
             <Icon n="pensar" size={13} />
-            {turn.line}
+            {line}
           </summary>
           <ol>
             {turn.tools.map((t, i) => (
@@ -510,7 +565,7 @@ function Think({ turn }: { turn: Turn }) {
       ) : (
         <p className="think-head">
           <Icon n="pensar" size={13} />
-          {turn.line}
+          {line}
         </p>
       )}
       {turn.interrupted && <p>(interrompido)</p>}

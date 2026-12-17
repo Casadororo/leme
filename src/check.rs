@@ -20,9 +20,14 @@ fn cache() -> &'static Cache {
     C.get_or_init(Default::default)
 }
 
-/// Roda um dos programas permitidos (`gh`, `git`) com prazo; `None` se falhar ou demorar.
+/// Roda um dos programas permitidos (`gh`, `git`) com prazo; `None` se falhar ou demorar. O `gh`
+/// é o de `LEME_GH` nos testes e no demo, como em `merge.rs`.
 /// A saída é lida enquanto ele roda, para uma resposta maior que o pipe não travá-lo.
 pub fn run(prog: &str, args: &[&str]) -> Option<String> {
+    let prog = match prog {
+        "gh" => std::env::var("LEME_GH").unwrap_or_else(|_| prog.into()),
+        _ => prog.into(),
+    };
     let mut child = Command::new(prog)
         .args(args)
         .stdin(Stdio::null())

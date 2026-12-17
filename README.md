@@ -34,7 +34,8 @@ leme eval                  # recall@5 nas suas perguntas (abaixo)
 - `recall` busca em texto livre (BM25 que esfria com o tempo, `docs/desenho.md`); `entity` busca por
   chave exata, sem recência, e casa pelo final (`pr:12`, `arquivo:pedido.rb`). Os dois conferem as
   PRs, os commits e os arquivos citados com `gh` e `git` (`--sem-conferir` desliga) e aceitam `--json`
-  e `-n`.
+  e `-n`. O que foi marcado «não vale mais» na tela de memória do app (abaixo) não volta em nenhum
+  dos dois.
 
 ### Numa sessão do Claude Code
 
@@ -382,7 +383,7 @@ leme serve --demo /tmp/leme-demo        # o mesmo, com dados e um claude sintét
 Electron com a interface em React + TypeScript + Vite, e o núcleo como processo filho (`leme serve`).
 Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo roda sem janela.
 
-![O app com o núcleo do demo, no tema claro: a resposta em markdown na coluna de leitura (o parágrafo com negrito e itálico, os títulos «Onde está» e «O que falta» em violeta, a tabela com bordas leves, a lista de tarefas, o caminho em código, o bloco de código, a citação com a barra violeta e o link), e a linha do pensamento do turno («lembrou 3 · 2,5 s · US$ 0,031») aberta, com os passos em palavras de trabalho; à direita, o painel das tarefas](docs/app.png)
+![O app com o núcleo do demo, no tema claro: a resposta em markdown na coluna de leitura (o parágrafo com negrito e itálico, os títulos «Onde está» e «O que falta» em violeta, a tabela com bordas leves, a lista de tarefas, o caminho em código, o bloco de código, a citação com a barra violeta e o link), e a linha do pensamento do turno («lembrou 5 · 2,6 s · US$ 0,031», com o «lembrou 5» sublinhado, que abre a memória) aberta, com os passos em palavras de trabalho; à direita, o painel das tarefas](docs/app.png)
 
 - O mesmo chat da TUI, na direção «Fio» do desenho aprovado (papel quente, uma cor só): a rota antes
   da resposta, a resposta palavra por palavra, e o pensamento do turno: enquanto roda, «Pensando» com
@@ -429,7 +430,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 ![O cartão de envio esperando a decisão: a linha do pensamento («leu 1 fio no Slack · lembrou 1 · propôs 1 mensagem»), o aviso de turno contaminado e o cartão «envio no Slack», marcado «T2 · visível a outras pessoas», com o destino, o porquê, o texto exato (os asteriscos incluídos), «detalhes» dobrado e os botões Enviar, Editar e Recusar com as teclas](docs/app-cartao.png)
 
 - Enter envia, Shift+Enter quebra a linha, Esc para o turno em andamento. O chat nunca trava.
-  Ctrl+, abre as configurações e Ctrl+B recolhe o painel. Ctrl+V cola uma imagem na mensagem.
+  Ctrl+, abre as configurações, Ctrl+M a memória e Ctrl+B recolhe o painel. Ctrl+V cola uma imagem
+  na mensagem.
   Ctrl+Alt+Espaço traz o leme de qualquer programa (abaixo).
 
 ![O app no meio de um turno: a pergunta, a rota e a resposta chegando no ritmo de leitura, com o botão Parar (Esc) na caixa de mensagem](docs/app-escrevendo.png)
@@ -444,6 +446,45 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   não apaga nem contamina o turno da TUI, e os cartões de cada um saem certos.
 
 ![O app reaberto: a conversa da execução anterior com as respostas e as linhas do pensamento, o aviso de turno contaminado e o cartão de envio expirado, sem botões («proposta 1 expirou: era de uma execução anterior, nada foi feito»); depois, a linha de abertura do núcleo](docs/app-reaberto.png)
+
+### A memória à vista: ver e corrigir
+
+- **A tela «Memória»** abre pelo ícone do livro no topo ou Ctrl+M (Esc fecha), no desenho das
+  configurações, com quatro listas:
+  - as **frentes**, com o cartão de cada uma para ler e editar;
+  - os **fatos**, com o selo da conferência, a origem (você, GitHub, histórico, card, trabalho,
+    conversa), a fonte e a data;
+  - as **entidades**, com quantas vezes apareceram e quantos fatos têm; o clique busca por ela;
+  - e a busca no topo, em texto livre ou por chave (`pr:215`, `tabela:tabela_pedidos`), que traz os
+    fatos, os trechos de conversa, as entidades e as frentes que casam.
+
+  Cada lista para em 50 e diz «mostrando 50 de N».
+- **O «lembrou N» de uma resposta** conta as lembranças que pesaram nela (os fatos e os trechos de
+  conversa que a memória trouxe) e abre a tela na seção «Desta resposta», com elas.
+- **«Não vale mais»**, num fato ou num trecho, tira a lembrança das próximas respostas: o `recall` e
+  o `entity` deixam de trazê-la, e o fato sai do fim da mensagem. Vale também para o que você mandou
+  guardar na memória. Nada se apaga: a lembrança fica riscada no histórico, com a data, e «Vale de
+  novo» desfaz. A marca vai para o log e o
+  `leme rebuild` a refaz.
+- **O selo** de um fato que cita um PR é conferido com o `gh` quando a tela abre, em segundo plano, e
+  fica guardado por um dia.
+- **O cartão editado na tela** vai para `cards/<frente>.md`. Se o arquivo mudou enquanto você
+  editava, nada se grava: a tela avisa, mostra a versão de agora, e o seu texto continua na caixa. O
+  cérebro da frente recebe o cartão novo na mensagem seguinte.
+- **Pela conversa,** «o que você lembra sobre o 215?» responde com os fatos, um por linha, com a
+  data, o selo e a fonte.
+
+![A tela «Memória» aberta pelo «lembrou 5» de uma resposta, na seção «Desta resposta»: três fatos com o tipo, a data, a origem e a fonte, um com o selo verde «mergeado ✓ 2026-11-18», outro riscado com «não vale mais desde 16/12/2026» e o botão «Vale de novo», e dois trechos de conversa com «Não vale mais»; à esquerda, a busca e as seções Desta resposta, Frentes, Fatos e Entidades](docs/memoria-resposta.png)
+
+![A seção Fatos: o fato do CI vermelho com a fonte em link, os dois PRs mergeados com o selo verde, um fato sem selo e dois riscados no histórico, cada um com a data desde quando não vale](docs/memoria-fatos.png)
+
+![A seção Frentes com o cartão de «Pedidos duplicados» aberto em edição: o texto do cartão numa caixa e os botões Cancelar e Salvar](docs/memoria-cartao.png)
+
+![A busca «pr:215»: os dois fatos do acme/fretes#215, o trecho de conversa que o cita e a entidade, com quantas menções e fatos tem](docs/memoria-busca.png)
+
+![A pergunta «o que você lembra sobre o 215?» na conversa: a resposta em lista, cada fato com a data, o selo e a fonte, e a linha «lembrou 3» sublinhada](docs/memoria-conversa.png)
+
+![A seção Fatos no tema escuro](docs/memoria-fatos-escuro.png)
 
 ### Imagens na mensagem
 

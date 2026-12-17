@@ -134,7 +134,8 @@ pub fn turn(cfg: &Config) -> Option<Value> {
     read_at(&turn_path(cfg))
 }
 
-fn read_at(path: &Path) -> Option<Value> {
+/// O turno do arquivo dado, se estiver aberto e for recente.
+pub fn read_at(path: &Path) -> Option<Value> {
     let t: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
     let at = t["at"].as_i64()?;
     (time::now_ms() - at < TURN_MAX_MS).then_some(t)
