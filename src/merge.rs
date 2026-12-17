@@ -3,6 +3,7 @@
 //! que o operador viu (`--match-head-commit`): um push depois da proposta faz o `gh` recusar.
 
 use crate::Res;
+use crate::actions::{self, Done};
 use crate::config::Config;
 use serde_json::{Value, json};
 use std::process::Command;
@@ -181,7 +182,7 @@ pub fn proposal(cfg: &Config, pr: &str) -> Res<Value> {
 
 /// T3, aprovado com o nome digitado: confere de novo que o PR está aberto no mesmo head, faz o merge
 /// com esse head e confere que entrou.
-pub fn run(cfg: &Config, args: &Value) -> Res<String> {
+pub fn run(cfg: &Config, args: &Value) -> Res<Done> {
     let s = |k: &str| args[k].as_str().unwrap_or_default();
     let (repo, sha) = (s("repo"), s("sha"));
     let n = args["numero"].as_u64().ok_or("falta o número do PR")?;
@@ -212,14 +213,18 @@ pub fn run(cfg: &Config, args: &Value) -> Res<String> {
             sha,
         ],
     )?;
-    let after = view(cfg, repo, n)?;
-    Ok(if after["state"] == "MERGED" {
-        format!("{repo}#{n} mergeado e conferido")
-    } else {
-        format!(
-            "{repo}#{n}: o gh aceitou o merge, mas o PR está {}",
-            after["state"]
-        )
+    // O PR é do GitHub: o link é o endereço dele, e o merge volta na hora; a conferência de que o PR
+    // entrou segue atrás.
+    let link = actions::link_from(&format!("https://github.com/{repo}/pull/{n}"), args, "");
+    let (cfg, repo) = (cfg.clone(), repo.to_string());
+    Ok(Done {
+        said: format!("{repo}#{n} mergeado"),
+        link,
+        check: Some(Box::new(move || match view(&cfg, &repo, n) {
+            Ok(after) if after["state"] == "MERGED" => "conferido: o PR entrou".into(),
+            Ok(after) => format!("o gh aceitou o merge, mas o PR está {}", after["state"]),
+            Err(e) => format!("a conferência falhou: {e}"),
+        })),
     })
 }
 
@@ -316,7 +321,13 @@ esac
         let p = proposal(&cfg, "acme/loja#12").unwrap();
         assert_eq!(p["alvo"], "acme/loja#12");
         assert_eq!(p["sha"], "abc1234def");
-        assert_eq!(run(&cfg, &p).unwrap(), "acme/loja#12 mergeado e conferido");
+        let done = run(&cfg, &p).unwrap();
+        assert_eq!(done.said, "acme/loja#12 mergeado");
+        assert_eq!(
+            done.link.as_ref().unwrap().url,
+            "https://github.com/acme/loja/pull/12"
+        );
+        assert_eq!(done.check.unwrap()(), "conferido: o PR entrou");
         let merge = std::fs::read_to_string(cfg.data_dir.join("run/gh-merge.txt")).unwrap();
         assert_eq!(
             merge.trim(),

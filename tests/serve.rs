@@ -147,7 +147,7 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
         let end = v["t"] == "event"
             && v["line"]
                 .as_str()
-                .is_some_and(|l| l.contains("enviado e conferido"));
+                .is_some_and(|l| l.contains("mensagem enviada"));
         seen.push(v);
         if end {
             break;
@@ -160,8 +160,10 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
     assert_eq!(decided["status"], "feita", "{decided}");
     assert_eq!(
         decided["line"],
-        "✓ enviado e conferido em #loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»"
+        "✓ mensagem enviada em #loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»"
     );
+    // O link da mensagem vem do que o enviador devolveu, e a conferência chega atrás.
+    assert_eq!(decided["link"]["url"], "https://itens.example.test/c/42");
     let tasks: Vec<&Value> = seen
         .iter()
         .filter(|v| v["t"] == "task")
@@ -173,9 +175,11 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
     );
     let last = tasks.last().unwrap();
     assert_eq!(last["state"], "pronto", "{last}");
-    assert_eq!(
-        last["summary"],
-        "enviado e conferido em #loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»"
+    assert!(
+        last["summary"].as_str().is_some_and(|s| s.starts_with(
+            "mensagem enviada em #loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»"
+        )),
+        "{last}"
     );
     assert_eq!(last["ws"], "pedidos");
 

@@ -58,6 +58,30 @@ núcleo, com teste.
 - **Pré-condições** de uma proposta são conferidas de novo na hora de executar.
 - **Log de ações** só de acréscimo, com o que foi pedido, aprovado e feito.
 
+## Executar uma ação aprovada
+
+- **O cartão é um só e genérico:** o verbo, o verbo em andamento, o feito, o que se pode trocar e o
+  link vêm do núcleo no protocolo; o app não pergunta o tipo da ação. Nasce recolhido (título, destino e
+  um resumo cortado pelo núcleo do próprio texto exato, nunca escrito à parte pelo cérebro), com o
+  texto inteiro, o porquê e a alternativa em «ver tudo». Um T3 nasce aberto, e um aviso ruim (CI
+  vermelho, conflito) fica à vista nos dois.
+- **«Turno contaminado» não aparece na tela.** No cartão, só quando é a contaminação que faz uma ação T1
+  pedir o Enter («o leme leu mensagens de outras pessoas; confira antes de confirmar»); em T2 e T3 o
+  Enter é a regra. A regra de segurança é a mesma.
+- **Aprovar não espera o núcleo para se ver:** o clique ou a tecla recolhe o cartão na hora, e o núcleo
+  confirma com `running`. O segundo clique ou Enter não faz nada (nem avisa), e o Enter da caixa vazia
+  logo depois de uma decisão não decide a próxima proposta.
+- **Cancelar vale até o portão liberar a escrita.** Antes, o trabalhador para e a proposta volta a
+  esperar a decisão. Depois, não há cancelar, e a tela deixa de oferecê-lo. Uma parada depois do
+  portão, ou sem resultado, vira `incerta`: a proposta fica `aprovada` com o motivo, a tela manda
+  conferir no destino, e **nada a refaz em silêncio** (nem «tentar de novo»): um card ou uma mensagem
+  em dobro é o pior resultado. «Tentar de novo» só existe para a falha de antes da escrita, e um T3 pede
+  o nome digitado outra vez.
+- **O link do que a ação criou** vem do que a ferramenta ou o escritor devolveu, nunca do leitor, e só
+  vale `http(s)`; o rótulo é o dito ao propor (limpo pelo núcleo), o da configuração ou o host.
+- **O «feito» chega assim que a escrita volta;** a conferência do leitor segue atrás e chega como
+  `checked`.
+
 ## Slack
 
 - Dois trabalhadores, pelo MCP do Slack da conta. O **leitor** só tem leitura e busca. O

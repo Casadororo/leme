@@ -9,7 +9,7 @@
 // fina que ainda conta, em âmbar, o que precisa de você.
 import { Fragment, useState } from 'react'
 import { Icon } from './icons'
-import { ASKS, css, ended, prRank, rank, sub } from './pieces'
+import { ASKS, OpenLink, css, ended, prRank, rank, sub } from './pieces'
 import type { Pr } from './protocol/Pr'
 import type { Scheduled } from './protocol/Scheduled'
 import type { SessionRow } from './protocol/SessionRow'
@@ -320,8 +320,9 @@ function Row({ t, on, toggle, rich, grouped, send, answer }: RowProps) {
           ))}
         </p>
       )}
-      {(t.open || t.stop) && full && (
+      {(t.open || t.stop || t.link) && full && (
         <p className="actions">
+          {t.link && <OpenLink l={t.link} />}
           {t.open && (
             <button className="open" onClick={() => send(t.open!)}>
               {asks ? 'responder' : 'abrir'}

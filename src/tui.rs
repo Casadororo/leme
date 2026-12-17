@@ -254,8 +254,13 @@ impl App {
             }
             // O «ver» do app, aqui à vista: uma linha recuada por item, já com teto.
             Out::Event {
-                line, open, detail, ..
+                line,
+                open,
+                link,
+                detail,
+                ..
             } => {
+                let open = open.or(link.map(|l| l.url));
                 let line = match open {
                     Some(open) => format!("{line} · {open}"),
                     None => line,
@@ -276,7 +281,6 @@ impl App {
                 ws,
                 line,
                 interrupted,
-                contaminated,
                 error,
                 ..
             } => {
@@ -287,12 +291,6 @@ impl App {
                 if interrupted {
                     v.push((Kind::Dim, "(interrompido)".into()));
                 }
-                if contaminated {
-                    v.push((
-                        Kind::Warn,
-                        "⚠ turno contaminado: entrou texto de terceiros".into(),
-                    ));
-                }
                 v.extend(error.map(|e| (Kind::Warn, format!("erro: {e}"))));
                 v
             }
@@ -300,13 +298,21 @@ impl App {
                 vec![(Kind::Dim, format!("guardei na memória: {text}"))]
             }
             Out::Proposal { lines, .. } => lines.into_iter().map(|l| (Kind::Card, l)).collect(),
-            Out::Decided { status, line, .. } => {
+            Out::Running { .. } => vec![(Kind::Dim, "executando… (/cancelar-acao para parar)".into())],
+            Out::Decided {
+                status, line, link, ..
+            } => {
                 let kind = match status.as_str() {
                     "feita" => Kind::Text,
-                    "falhou" => Kind::Warn,
+                    "falhou" | "incerta" => Kind::Warn,
                     _ => Kind::Dim,
                 };
-                vec![(kind, line)]
+                let mut v = vec![(kind, line)];
+                v.extend(link.map(|l| (Kind::Dim, format!("  {} · {}", l.label, l.url))));
+                v
+            }
+            Out::Checked { line, ok, .. } => {
+                vec![(if ok { Kind::Dim } else { Kind::Warn }, line)]
             }
             Out::Note { level, text } => {
                 let kind = match level {
@@ -962,6 +968,7 @@ mod tests {
             reference: "acme/loja#31".into(),
             line: "14:02 · pedidos · merge acme/loja#31".into(),
             open: None,
+            link: None,
             detail: Vec::new(),
         });
         assert_eq!(app.top, Some(32), "rolada, a tela não anda com o que chega");
@@ -1010,6 +1017,7 @@ mod tests {
             reference: "pesquisa:a".into(),
             line: "14:02 · pedidos · pesquisa terminou: por que duplica?".into(),
             open: Some("/abrir pesquisa:a".into()),
+            link: None,
             detail: Vec::new(),
         });
         assert_eq!(
@@ -1025,6 +1033,7 @@ mod tests {
             reference: "acme/loja#21".into(),
             line: "14:05 · 1 PR com CI vermelho".into(),
             open: None,
+            link: None,
             detail: vec!["acme/loja#21 «Lote» · CI vermelho".into()],
         });
         let n = app.lines.len();
@@ -1129,6 +1138,14 @@ mod tests {
                 needs_enter: true,
                 lines: card.map(String::from).into(),
                 confirm: None,
+                verb: "Enviar".into(),
+                doing: "Enviando…".into(),
+                done: "Enviado".into(),
+                summary: String::new(),
+                whole: true,
+                warn: None,
+                swap: None,
+                cancelable: true,
             },
         ] {
             app.out(o);

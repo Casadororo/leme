@@ -228,7 +228,11 @@ case "$*" in *".settings.json"*)
   done
   prev=""; for a in "$@"; do [ "$prev" = "--settings" ] && settings="$a"; prev="$a"; done
   rule=$(grep -o "portao '[^']*'" "$settings" | cut -d"'" -f2)
+  # Um escritor lento, para a tela mostrar o «executando» e o cancelar: antes de o portão liberar a
+  # escrita (dá para cancelar) e depois dela (não dá mais).
+  sleep ${LEME_DEMO_LENTO_ANTES:-0}
   echo 1 > "${rule%.json}.usado"
+  sleep ${LEME_DEMO_LENTO_DEPOIS:-0}
   case "$*" in *--add-dir*)
     case "$line" in *"numa ordem que o operador agendou"*)
       # A pesquisa de uma ordem agendada: rápida, e a primeira linha diz se há novidade. O merge do
@@ -300,9 +304,11 @@ case "$*" in *".settings.json"*)
     out '{"type":"result","is_error":false,"total_cost_usd":0.38}'
     exit 0;;
   esac
-  out '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
+  # O conector que o escritor chama devolve o link do que criou; um que recusa, enquanto existir o arquivo `recusa` na pasta do demo (o teste de falha).
+  if [ -e "$LEME_DEMO/recusa" ]; then res='error: o conector recusou'; else res='ok https://itens.example.test/c/42'; fi
+  out '{"type":"user","message":{"content":[{"type":"tool_result","content":"'"$res"'"}]}}'
   case "$line" in
-    *"leitor de cards"*) said="SIM card #42";;
+    *"leitor de cards"*) sleep ${LEME_DEMO_LENTO_LEITOR:-0}; said="SIM card #42";;
     *"resume para o painel"*acme/loja#91*) said="A importação confere a chave antes de gravar; o teste do lote com chave repetida passa, e o acme/loja#91 está aberto.";;
     *"resume para o painel"*Anotado*) said="Conferiu só as pastas visíveis da raiz (README.md, src/ e docs/), como pedido, sem mudar nada.";;
     *"resume para o painel"*) said="Contou 3 itens na raiz da loja (README.md, src/ e docs/), sem mudar nada.";;
@@ -453,7 +459,7 @@ while read -r line; do
       step recall
       step ler_cards
       step propor_card
-      mcp propor_card '{"quadro":"acme-loja","alternativa":"acme-dados","texto":"Dedup na importação em lote\n\nConferir a chave antes de gravar na tabela_pedidos, com teste do lote de exemplo.","motivo":"os dois cards da dedup do webhook foram para acme-loja, e a correção é da mesma tabela; a alternativa era acme-dados, que recebe os de relatório"}'
+      mcp propor_card '{"quadro":"acme-loja","rotulo":"quadro","alternativa":"acme-dados","texto":"Dedup na importação em lote\n\nConferir a chave antes de gravar na tabela_pedidos, com teste do lote de exemplo.","motivo":"os dois cards da dedup do webhook foram para acme-loja, e a correção é da mesma tabela; a alternativa era acme-dados, que recebe os de relatório"}'
       say "Propus o card abaixo no quadro acme-loja; nada é criado sem a sua decisão."
       end 18;;
     *trabalho*)

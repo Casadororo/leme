@@ -68,6 +68,8 @@ pub struct Cards {
     /// comentários, o estado de um quadro, a lista dos quadros, a caixa de entrada. Vazio, o `ler`.
     pub reading: Vec<String>,
     pub text_field: String,
+    /// O nome do lugar dos cards, para o botão «Abrir no …» (`rotulo`); vazio, o host do link.
+    pub link_label: String,
 }
 
 /// O modelo, o esforço e o teto de custo por chamada do trabalhador de pesquisa (`modelo_fundo`,
@@ -243,6 +245,7 @@ impl Config {
                         .filter_map(|v| v.as_str().map(String::from))
                         .collect(),
                     text_field: s("campo_texto", "body"),
+                    link_label: s("rotulo", ""),
                 }
             },
         })

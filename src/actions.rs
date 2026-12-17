@@ -37,6 +37,180 @@ pub fn needs_enter(t: Tier, contaminated: bool, asked: bool) -> bool {
     t >= Tier::T2 || (t >= Tier::T1 && (contaminated || !asked))
 }
 
+/// O que uma ação feita deixa para a tela: o link do que ela criou ou enviou (o card, a mensagem, o
+/// PR). O núcleo só sabe que a ação cria algo e que esse algo tem um link; nada de produto aqui.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+pub struct Link {
+    pub url: String,
+    /// O texto do botão «Abrir no …»: o que o operador chama o lugar, ou o host do link.
+    pub label: String,
+}
+
+/// O resultado de uma ação executada: o que foi feito, em uma frase, o link do que ela criou e, se
+/// houver, a conferência que segue atrás e chega depois (`check`).
+pub struct Done {
+    pub said: String,
+    pub link: Option<Link>,
+    pub check: Option<Box<dyn FnOnce() -> String + Send>>,
+}
+
+impl std::fmt::Debug for Done {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.debug_struct("Done")
+            .field("said", &self.said)
+            .field("link", &self.link)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Done {
+    pub fn new(said: impl Into<String>, link: Option<Link>) -> Done {
+        Done {
+            said: said.into(),
+            link,
+            check: None,
+        }
+    }
+}
+
+/// Por que uma execução parou sem ter acabado: o operador cancelou antes da escrita (nada foi feito,
+/// a proposta volta a esperar) ou a parada caiu onde não se sabe se a escrita saiu (nunca se refaz
+/// em silêncio: um card ou uma mensagem em dobro é o pior resultado).
+#[derive(Debug)]
+pub enum Halt {
+    Cancelled,
+    Unsure(String),
+}
+
+impl std::fmt::Display for Halt {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Halt::Cancelled => f.write_str("cancelado antes de escrever"),
+            Halt::Unsure(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for Halt {}
+
+/// O primeiro link `http(s)` de um texto, sem a pontuação que o fecha.
+pub fn first_url(text: &str) -> Option<&str> {
+    let at = text.find("http://").into_iter().chain(text.find("https://")).min()?;
+    let url = text[at..]
+        .split(|c: char| c.is_whitespace() || matches!(c, '"' | '<' | '>' | '`' | '|'))
+        .next()?;
+    let url = url.trim_end_matches(['.', ',', ';', ')', ']', '}', '\'', '*']);
+    valid_url(url).then_some(url)
+}
+
+/// Só `http` e `https`, com um host, sem espaço nem caractere de controle.
+pub fn valid_url(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !host.is_empty()
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+        && url.len() <= 2000
+}
+
+/// O host de um link, para o botão sem rótulo e para a dica ao passar o mouse.
+pub fn host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    host.split(':').next().unwrap_or_default()
+}
+
+/// O rótulo que o cérebro disse ao propor, limpo pelo núcleo: uma linha, sem marcação, curto.
+pub fn clean_label(raw: &str) -> Option<String> {
+    let one: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '<' | '>' | '`' | '*' | '_' | '[' | ']'))
+        .collect();
+    let one = one.split_whitespace().collect::<Vec<_>>().join(" ");
+    let one: String = one.chars().take(24).collect();
+    let one = one.trim();
+    (!one.is_empty()).then(|| one.to_string())
+}
+
+/// O link que a ação devolve: o `url` vem do texto que o escritor (ou a ferramenta) devolveu, nunca
+/// do leitor, e só vale `http(s)`. O rótulo é o dito ao propor (`rotulo`), ou o da configuração
+/// (`fallback`), ou o host.
+pub fn link_from(text: &str, args: &Value, fallback: &str) -> Option<Link> {
+    let url = first_url(text)?;
+    let label = args["rotulo"]
+        .as_str()
+        .and_then(clean_label)
+        .or_else(|| clean_label(fallback))
+        .unwrap_or_else(|| host(url).to_string());
+    Some(Link {
+        url: url.into(),
+        label,
+    })
+}
+
+/// Os verbos do cartão de cada tipo de ação: o que o botão diz, o que ele diz enquanto roda e o que o
+/// cartão diz quando acabou. O app não pergunta o tipo: lê isto do núcleo.
+pub fn verbs(kind: &str) -> (&'static str, &'static str, &'static str) {
+    match kind {
+        "envio" => ("Enviar", "Enviando…", "Enviado"),
+        "card" => ("Criar", "Criando…", "Criado"),
+        "trabalho" => ("Subir", "Subindo…", "Subiu"),
+        "merge" => ("Mergear", "Mergeando…", "Mergeado"),
+        _ => ("Aprovar", "Executando…", "Feito"),
+    }
+}
+
+/// Dá para cancelar enquanto roda: só o que passa por um trabalhador com portão de escrita.
+pub fn cancelable(kind: &str) -> bool {
+    matches!(kind, "envio" | "card")
+}
+
+/// Até quantas linhas e letras o resumo do cartão recolhido mostra.
+const SUMMARY_LINES: usize = 2;
+const SUMMARY_CHARS: usize = 180;
+
+/// O resumo do texto exato, cortado do próprio texto (nunca escrito à parte), e se ele já é o texto
+/// inteiro. Num card a primeira linha é o título, que o cartão mostra à parte (`first_is_title`): o
+/// resumo começa na seguinte.
+pub fn summary(text: &str, first_is_title: bool) -> (String, bool) {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = if first_is_title {
+        lines.next().unwrap_or_default()
+    } else {
+        ""
+    };
+    let rest: Vec<&str> = lines.collect();
+    let body = rest.join(" ");
+    if rest.is_empty() {
+        return (String::new(), first.chars().count() <= SUMMARY_CHARS * 2 / 3);
+    }
+    let head: String = rest.iter().take(SUMMARY_LINES).copied().collect::<Vec<_>>().join(" ");
+    if rest.len() <= SUMMARY_LINES && body.chars().count() <= SUMMARY_CHARS {
+        // Um texto que cabe aparece inteiro, como ele é (as quebras de linha ficam).
+        return (if first_is_title { head } else { rest.join("\n") }, true);
+    }
+    let mut cut: String = head.chars().take(SUMMARY_CHARS).collect();
+    if head.chars().count() > SUMMARY_CHARS
+        && let Some(i) = cut.rfind(' ')
+    {
+        cut.truncate(i);
+    }
+    (format!("{}…", cut.trim_end_matches([' ', ',', ';', ':', '.'])), false)
+}
+
+/// O aviso do cartão: só quando o turno contaminado é o que faz a ação pedir o Enter (T1 pedido pelo
+/// operador). Em T2 e T3 o Enter é a regra, e a linha do turno não diz nada.
+pub fn taint_warning(p: &Proposal) -> Option<&'static str> {
+    (p.contaminated && tier(&p.kind) == Tier::T1 && p.asked)
+        .then_some("o leme leu mensagens de outras pessoas; confira antes de confirmar")
+}
+
 /// O operador pediu a ação neste turno: as palavras que o cérebro cita (`ordem`) estão na mensagem
 /// dele, sem contar maiúsculas, espaços e as aspas e a pontuação nas pontas. Uma citação curta demais
 /// («sim», «ok») não conta: a ideia vira cartão e o Enter confirma.
@@ -401,13 +575,16 @@ pub fn edit(c: &Connection, cfg: &Config, id: i64, change: impl FnOnce(&mut Valu
 }
 
 /// Executa uma aprovada: confere de novo as pré-condições (aprovada e com os argumentos que o
-/// operador viu) e grava `feita` ou `falhou` com o resultado.
+/// operador viu) e grava `feita` ou `falhou` com o resultado. Duas paradas não são falha: o
+/// cancelamento antes da escrita (`Halt::Cancelled`) devolve a proposta a `pendente`, e a parada onde
+/// não se sabe se a escrita saiu (`Halt::Unsure`) a deixa `aprovada` com o motivo, e nenhum botão a
+/// refaz.
 pub fn execute(
     c: &Connection,
     cfg: &Config,
     id: i64,
-    run: impl FnOnce(&Proposal) -> Res<String>,
-) -> Res<String> {
+    run: impl FnOnce(&Proposal) -> Res<Done>,
+) -> Res<Done> {
     let p = get(c, id)?;
     if p.status != "aprovada" {
         return Err(format!("a proposta {id} está {}, não aprovada", p.status).into());
@@ -415,23 +592,67 @@ pub fn execute(
     if hash(&p.args) != p.args_hash {
         return Err(format!("os argumentos da proposta {id} mudaram depois da aprovação").into());
     }
-    let (status, result) = match run(&p) {
-        Ok(r) => ("feita", r),
-        Err(e) => ("falhou", e.to_string()),
+    let ran = run(&p);
+    let (status, result) = match &ran {
+        Ok(d) => ("feita", d.said.clone()),
+        Err(e) => match e.downcast_ref::<Halt>() {
+            Some(Halt::Cancelled) => ("pendente", e.to_string()),
+            // Fica `aprovada`, o mesmo estado de um núcleo que caiu no meio: ninguém a aprova nem a
+            // executa de novo, e o resultado guarda o motivo.
+            Some(Halt::Unsure(_)) => ("aprovada", e.to_string()),
+            None => ("falhou", e.to_string()),
+        },
     };
     c.execute(
         "UPDATE proposal SET status = ?2, result = ?3 WHERE id = ?1",
         params![id, status, result],
     )?;
+    let t = match (status, &ran) {
+        ("pendente", _) => "cancelada",
+        ("aprovada", _) => "incerta",
+        _ => "resultado",
+    };
     log_action(
         cfg,
-        json!({"t": "resultado", "id": id, "at": time::now_ms(), "status": status, "resultado": result}),
+        json!({"t": t, "id": id, "at": time::now_ms(), "status": status, "resultado": result}),
     )?;
-    if status == "feita" {
-        Ok(result)
+    ran
+}
+
+/// A conferência que chegou depois do «feito»: vai para o resultado da proposta e para o log.
+pub fn checked(c: &Connection, cfg: &Config, id: i64, said: &str) -> Res<()> {
+    c.execute(
+        "UPDATE proposal SET result = coalesce(result, '') || ' · ' || ?2 WHERE id = ?1 AND status = 'feita'",
+        params![id, said],
+    )?;
+    log_action(
+        cfg,
+        json!({"t": "conferencia", "id": id, "at": time::now_ms(), "resultado": said}),
+    )
+}
+
+/// A proposta que falhou volta a rodar, a pedido do operador: um T3 volta a `pendente` (ele digita o
+/// nome de novo), o resto volta a `aprovada` com os mesmos argumentos. Só de uma `falhou`: uma
+/// `incerta` nunca se refaz.
+pub fn retry(c: &Connection, cfg: &Config, id: i64) -> Res<Proposal> {
+    let p = get(c, id)?;
+    let to = if tier(&p.kind) == Tier::T3 {
+        "pendente"
     } else {
-        Err(result.into())
+        "aprovada"
+    };
+    let n = c.execute(
+        "UPDATE proposal SET status = ?2, result = NULL WHERE id = ?1 AND status = 'falhou'",
+        params![id, to],
+    )?;
+    if n == 0 {
+        return Err(format!("a proposta {id} não falhou: não há o que tentar de novo").into());
     }
+    log_action(
+        cfg,
+        json!({"t": "nova-tentativa", "id": id, "at": time::now_ms(), "status": to}),
+    )?;
+    get(c, id)
 }
 
 /// O nome do tipo de proposta, para pessoas.
@@ -443,6 +664,26 @@ pub fn title(kind: &str) -> &str {
         "merge" => "merge de PR",
         k => k,
     }
+}
+
+/// O título do cartão: o primeiro linha do texto num card (o título do card), senão o nome do tipo.
+pub fn headline(p: &Proposal) -> String {
+    let first = p.args["texto"]
+        .as_str()
+        .and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty()));
+    match (p.kind.as_str(), first) {
+        ("card", Some(f)) => crate::context::cut(f.trim_start_matches(['#', ' ']), 90),
+        _ => title(&p.kind).into(),
+    }
+}
+
+/// O que o operador pode trocar no cartão antes do Enter, além do texto.
+pub fn swap(p: &Proposal) -> Option<crate::chat::Swap> {
+    (p.kind == "card").then(|| crate::chat::Swap {
+        label: "Trocar quadro".into(),
+        key: "q".into(),
+        hint: "slug do quadro".into(),
+    })
 }
 
 /// O destino: o canal e, se for resposta, o fio; o nome e o repositório do trabalho.
@@ -485,8 +726,8 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
     if !p.rationale.is_empty() {
         out.push(format!("  por quê: {}", p.rationale));
     }
-    if p.contaminated {
-        out.push("  ⚠ turno contaminado: entrou texto de terceiros neste turno".into());
+    if let Some(w) = taint_warning(p) {
+        out.push(format!("  ⚠ {w}"));
     }
     out.push(if !needs_enter(t, p.contaminated, p.asked) {
         "roda direto".into()
@@ -523,6 +764,48 @@ mod tests {
         assert!(!asked(msg, ""));
     }
 
+    /// O link da ação vem do texto do escritor e só vale `http(s)`; o rótulo é o dito ao propor,
+    /// limpo, ou o host.
+    #[test]
+    fn the_link_is_http_only_and_the_label_is_clean() {
+        let none = json!({});
+        let l = link_from("card #42 https://cards.example.test/c/42).", &none, "").unwrap();
+        assert_eq!(l.url, "https://cards.example.test/c/42");
+        assert_eq!(l.label, "cards.example.test", "sem rótulo, o host");
+        for bad in [
+            "javascript:alert(1)",
+            "ftp://x.test/a",
+            "file:///etc/passwd",
+            "http://",
+            "sem link",
+        ] {
+            assert!(link_from(bad, &none, "").is_none(), "{bad}");
+        }
+        // O primeiro http(s) vale, ainda que um esquema perigoso venha antes dele.
+        let l = link_from("javascript:x https://ok.test/a", &none, "").unwrap();
+        assert_eq!(l.url, "https://ok.test/a");
+        let said = json!({"rotulo": "  o **quadro**\n<b>novo</b> "});
+        let label = link_from("https://a.test/1", &said, "x").unwrap().label;
+        assert!(!label.contains(['<', '*', '\n']) && label.starts_with("o quadro"), "{label}");
+        let long = json!({"rotulo": "a".repeat(80)});
+        assert_eq!(link_from("https://a.test/1", &long, "").unwrap().label.len(), 24);
+        assert_eq!(link_from("https://a.test/1", &none, "Meu lugar").unwrap().label, "Meu lugar");
+    }
+
+    /// O resumo vem do próprio texto: até 2 linhas, e o texto curto aparece inteiro.
+    #[test]
+    fn the_summary_is_cut_from_the_exact_text() {
+        assert_eq!(summary("Só o título", true), (String::new(), true));
+        assert_eq!(summary("Título\n\nUma linha.", true), ("Uma linha.".into(), true));
+        assert_eq!(summary("Bom dia, time.", false), ("Bom dia, time.".into(), true));
+        let long = format!("Título\n\n{}", "palavra ".repeat(60));
+        let (s, whole) = summary(&long, true);
+        assert!(!whole && s.ends_with('…') && s.chars().count() <= 182, "{s}");
+        assert!(long.contains(s.trim_end_matches('…')), "é um pedaço do texto");
+        let many = "T\na\nb\nc";
+        assert_eq!(summary(many, true), ("a b…".into(), false));
+    }
+
     #[test]
     fn proposals_need_a_turn_and_keep_what_was_approved() {
         let cfg = config("actions");
@@ -544,19 +827,22 @@ mod tests {
         let card = card_lines(&p);
         assert_eq!(card[0], "proposta 1 · envio no Slack · T2");
         assert!(card.contains(&"  │ bom dia".to_string()));
-        assert!(card.iter().any(|l| l.contains("turno contaminado")));
+        // O Enter de um T2 é a regra: o aviso de turno contaminado não aparece (o texto de terceiros
+        // não é o que o pede).
+        assert!(!card.iter().any(|l| l.contains("outras pessoas")));
+        assert!(taint_warning(&p).is_none());
         assert_eq!(card.last().unwrap(), "Enter envia · x recusa · e edita");
 
         // Editou: pede de novo; aprovada, executa com o texto editado.
         edit_text(&c, &cfg, id, "bom dia, time").unwrap();
         decide(&c, &cfg, id, "aprovada").unwrap();
         let sent = execute(&c, &cfg, id, |p| {
-            Ok(p.args["texto"].as_str().unwrap().to_string())
+            Ok(Done::new(p.args["texto"].as_str().unwrap(), None))
         })
         .unwrap();
-        assert_eq!(sent, "bom dia, time");
+        assert_eq!(sent.said, "bom dia, time");
         assert!(
-            execute(&c, &cfg, id, |_| Ok(String::new())).is_err(),
+            execute(&c, &cfg, id, |_| Ok(Done::new("", None))).is_err(),
             "feita não roda de novo"
         );
 
@@ -569,7 +855,7 @@ mod tests {
             [id],
         )
         .unwrap();
-        let err = execute(&c, &cfg, id, |_| Ok(String::new()))
+        let err = execute(&c, &cfg, id, |_| Ok(Done::new("", None)))
             .unwrap_err()
             .to_string();
         assert!(err.contains("mudaram"), "{err}");
