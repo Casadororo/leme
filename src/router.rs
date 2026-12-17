@@ -407,6 +407,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// A sequência de 17/12, sintética: um link caiu na frente errada, e o canal e o fio ficaram
+    /// gravados como dela. Um ou dois turnos não bastam para o lugar decidir a frente; muitos turnos
+    /// (um canal que é mesmo dela) bastam; e o `/mover` desfaz o que o turno errado ensinou.
+    #[test]
+    fn a_place_learned_in_a_wrong_turn_does_not_hold_the_subject() {
+        let (mut cfg, c, _) = setup("lugar");
+        let ents: toml::Table = "[[padrao]]\ntipo = \"canal\"\nregex = 'https://acme.slack.com/archives/(C[A-Z0-9]+)'\ncanonico = '${1}'\nestabilidade = 0.22\n[[padrao]]\ntipo = \"fio\"\nregex = 'https://acme.slack.com/archives/(C[A-Z0-9]+)/p([0-9]+)'\ncanonico = '${1}/p${2}'\nestabilidade = 0.0"
+            .parse()
+            .unwrap();
+        cfg.extractor =
+            crate::entities::Extractor::new(&ents, &[], std::path::Path::new("/h")).unwrap();
+        let now = time::now_ms();
+        let link = "https://acme.slack.com/archives/C0LOJA42/p1765800000000100";
+        let turn = |i: i64, text: &str| {
+            let r = crate::db::Round {
+                id: format!("t{i}"),
+                at: now - 1000 * i,
+                ws: "pedidos".into(),
+                origin: "leme",
+                session: "s".into(),
+                project: "leme".into(),
+                src: format!("leme/pedidos#{i}"),
+                text: text.into(),
+            };
+            crate::db::insert(&c, &r, &cfg.extractor.extract(text), &cfg.extractor).unwrap();
+        };
+        let ask = format!("leia {link} e cria um card");
+        let go = || {
+            let fs = fronts::sync(&c, &cfg).unwrap();
+            route(&c, &cfg, &fs, &ask, None, now).unwrap().0
+        };
+        // Um turno errado, e o mesmo link volta no dia seguinte: não vai para «pedidos».
+        turn(1, &format!("veja {link}\n\nok"));
+        assert_eq!(go().ws, GERAL);
+        turn(2, &format!("de novo {link}\n\nok"));
+        assert_eq!(go().ws, GERAL);
+        // O canal que é mesmo da frente (muitos turnos) continua valendo.
+        turn(3, &format!("mais {link}\n\nok"));
+        assert_eq!(go().ws, "pedidos");
+    }
+
     /// O que troca de frente no meio do fio: o `@frente`, ou uma abertura de assunto novo no começo
     /// da mensagem (depois dela, o resto da ordem decide). Um assunto novo sem abertura, logo depois
     /// do turno, fica na frente atual: o cérebro de lá pode devolver `[rota: x]`, e o operador vê a
