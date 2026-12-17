@@ -266,7 +266,7 @@ export function PrList({ prs, max = 3, open, more = 'abrir' }: { prs: Pr[]; max?
 
 /** O verbo do bloco pelo estado. */
 function verb(t: Task) {
-  if (t.state === 'rodando') return t.kind === 'pesquisa' ? 'Pesquisando' : 'Trabalhando'
+  if (t.state === 'rodando') return t.kind === 'pesquisa' ? 'Pesquisando' : t.kind === 'analise' ? 'Analisando' : 'Trabalhando'
   return { 'precisa de você': 'Precisa de você', pronto: 'Pronto', 'sem conclusão': 'Sem conclusão', falhou: 'Falhou', parado: 'Parou' }[t.state] ?? t.state
 }
 
@@ -289,7 +289,9 @@ export function Block({ t, open, stop, now }: { t: Task; open: (line: string) =>
   const ref = useSight<HTMLElement>()
   const [unfolded, setUnfolded] = useState(false)
   const live = !ended(t)
+  useTick(live && t.kind === 'analise')
   const go = () => t.open && open(t.open)
+  if (t.kind === 'analise' && !live) return <AnalysisDone t={t} />
   if (!live && !unfolded && t.ended_at !== null && now - t.ended_at > FOLD) {
     return (
       <p className={`folded ${css(t.state)}`} data-testid={`bloco-${t.id}`}>
@@ -336,21 +338,27 @@ export function Block({ t, open, stop, now }: { t: Task; open: (line: string) =>
   const steps = t.plan.length
   const done = t.plan.filter((s) => s.state === 'feito').length
   return (
-    <section ref={ref} className={`block ${css(t.state)} ${live ? 'is-live' : ''}`} id={`blk-${t.id}`} data-testid={`bloco-${t.id}`}>
+    <section ref={ref} className={`block ${css(t.state)} ${live ? 'is-live' : ''} ${t.kind === 'analise' ? 'analysis' : ''}`} id={`blk-${t.id}`} data-testid={`bloco-${t.id}`}>
       <header>
         <span className="kind-ic">
           <Icon n={KIND_ICON[t.kind] ?? 'trabalho'} size={16} />
         </span>
         <span className="verb">{verb(t)}</span>
         <span className="title">{t.title}</span>
-        <span className="time">{t.since}</span>
+        <span className="time" data-testid="tempo">
+          {t.kind === 'analise' ? clock(Math.max(0, Math.round((Date.now() - t.started_at) / 1000))) : t.since}
+        </span>
       </header>
       {live && steps > 0 && (
         <div className="bar-line">
           <i style={{ width: `${Math.max(4, (100 * done) / steps)}%` }} />
         </div>
       )}
-      {t.state === 'rodando' && t.progress && <p className="now">{t.progress}</p>}
+      {t.state === 'rodando' && t.progress && (
+        <p className="now" data-testid="passo">
+          {t.progress}
+        </p>
+      )}
       {t.state === ASKS && <p className="now">parado numa pergunta · responda logo abaixo ↓</p>}
       <Said told={t.told} over={!live} />
       {live && <Steps plan={t.plan} focus moving={t.state === 'rodando'} />}
@@ -372,6 +380,25 @@ export function Block({ t, open, stop, now }: { t: Task; open: (line: string) =>
         <span className="meta">{meta(t)}</span>
       </footer>
     </section>
+  )
+}
+
+const clock = (secs: number) => (secs < 90 ? `${secs} s` : `${Math.round(secs / 60)} min`)
+const dollars = (c: number) => `US$ ${c.toFixed(2).replace('.', ',')}`
+
+/** A análise que acabou, numa linha: «análise no loja · 57 s · US$ 1,06». */
+function AnalysisDone({ t }: { t: Task }) {
+  const secs = Math.round(((t.ended_at ?? t.started_at) - t.started_at) / 1000)
+  // Por que acabou, em palavras: o limite que parou o pedido, ou «parada» (o operador) e «falhou».
+  const why = t.summary ?? (t.state === 'parado' ? 'parada' : t.state === 'falhou' ? 'falhou' : '')
+  const parts = [why, clock(secs), t.cost !== null ? dollars(t.cost) : ''].filter(Boolean)
+  return (
+    <p className={`folded analysis ${css(t.state)}`} data-testid={`bloco-${t.id}`}>
+      <span className="f-row">
+        <Icon n={t.state === 'falhou' ? 'x' : t.state === 'pronto' ? 'check' : 'alerta'} size={14} />
+        <span className="f-sum">{`análise «${t.title}» no ${t.place} · ${parts.join(' · ')}`}</span>
+      </span>
+    </p>
   )
 }
 

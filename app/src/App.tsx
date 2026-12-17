@@ -325,8 +325,10 @@ function useReading(mode: string, shown: Item[], count: number, partial: Record<
 function Going({ chat }: { chat: Chat }) {
   const going = [...new Set([...Object.keys(chat.partial), ...Object.keys(chat.live)])].sort()
   useTick(Object.keys(chat.live).length > 0)
+  // Enquanto a análise de uma frente roda, a caixa dela mostra o que se faz: o «Pensando» não repete.
+  const analyzing = new Set(Object.values(chat.tasks).flatMap((t) => (t.kind === 'analise' && t.state === 'rodando' ? [t.ws ?? ''] : [])))
   if (going.length === 0) {
-    return chat.busy ? (
+    return chat.busy && analyzing.size === 0 ? (
       <div className="think live" data-testid="live">
         <p className="think-head">
           <Icon n="pensar" size={14} />
@@ -342,7 +344,7 @@ function Going({ chat }: { chat: Chat }) {
         {(going.length > 1 || ws !== chat.turnWs) && <p className="going-ws">→ {ws}</p>}
         {chat.partial[ws] || !live ? (
           <Paced text={chat.partial[ws] ?? ''} className="text partial" testId="partial" />
-        ) : (
+        ) : analyzing.has(ws) ? null : (
           <div className="think live" data-testid="live">
             <p className="think-head">
               <Icon n="pensar" size={14} />
