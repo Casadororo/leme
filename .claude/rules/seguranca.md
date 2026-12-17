@@ -127,6 +127,19 @@ rodar e recusa, com o motivo de volta ao modelo:
 - Usou a web ou leu texto de outras pessoas no GitHub, o turno que recebe o resultado fica
   contaminado.
 
+## Análise na pasta (`abrir_analise`, `seguir_analise`)
+
+- Uma sessão do Claude Code na pasta de um repositório do `repos.toml`, com as permissões da conta e
+  as da pasta (as mesmas dos trabalhos) e os segredos negados no `--settings`. Nunca com uma flag que
+  desliga as permissões.
+- Só num turno aberto pelo operador e com as palavras dele (`ordem`, conferida no núcleo): texto de
+  terceiros não abre nem guia uma análise. Analisar e testar localmente é T0, como a pesquisa; a
+  primeira mensagem diz a ela que não abre PR, não faz commit nem push e não manda mensagem, e o que
+  sai para outras pessoas continua pelo cartão + Enter.
+- A resposta dela contamina o turno: ela lê conectores e a web.
+- Tetos de custo por análise (`--max-budget-usd`) e por dia, e um máximo de abertas, nas
+  Configurações; um prazo por pedido, com o interrupt documentado e, depois, o fim do processo.
+
 ## Memória
 
 - A origem de um fato (`operador`, `gh`, `git`, `cards`, `sessão`, `pesquisa`, `inferido`) é
