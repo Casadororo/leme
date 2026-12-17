@@ -37,12 +37,14 @@ const SOFTS = ['accent-soft', 'warn-soft', 'ok-soft']
 const pair = (a: string[], b: string[], min: number) => a.flatMap((x) => b.map((y): [string, string, number] => [x, y, min]))
 // Cores que o CSS calcula com `color-mix(in srgb, …)`: viram um fundo a mais, do mesmo jeito (a % de uma
 // cor sobre a outra). `held` é o aviso fixo da Memória; `quote`, o texto da citação.
-const MIXED: Record<string, [string, number, string]> = { held: ['warn', 0.14, 'bg'], quote: ['fg', 0.82, 'bg'] }
+const MIXED: Record<string, [string, number, string]> = { held: ['warn', 0.14, 'bg'], quote: ['fg', 0.82, 'bg'], failsoft: ['fail', 0.12, 'surface'] }
 const mix = (a: string, pct: number, b: string) =>
   '#' + [1, 3, 5].map((i) => Math.round(parseInt(a.slice(i, i + 2), 16) * pct + parseInt(b.slice(i, i + 2), 16) * (1 - pct)).toString(16).padStart(2, '0')).join('')
 const PAIRS: [string, string, number][] = [
   ['warn', 'held', 4.5],
   ['quote', 'bg', 4.5],
+  // O selo «difícil de desfazer» do cartão de ação: vermelho sobre o vermelho suave que o CSS mistura.
+  ['fail', 'failsoft', 4.5],
   ...pair(['fg', 'dim', 'faint'], [...GREYS, ...SOFTS], 4.5),
   ...pair(['accent', 'title', 'code', 'warn', 'ok', 'fail'], GREYS, 4.5),
   ...pair(['accent-fg'], ['accent'], 4.5),

@@ -113,6 +113,10 @@ pub struct Task {
     /// A linha que «abrir» (ou «responder») manda ao núcleo, como se o operador a digitasse; sem
     /// ela, não há o botão.
     pub open: Option<String>,
+    /// O link do que a ação criou ou enviou (o card, a mensagem, o PR): o «abrir» de uma ação leva a
+    /// ele, não à conversa da tarefa.
+    #[serde(default)]
+    pub link: Option<crate::actions::Link>,
     /// A linha que «parar» manda ao núcleo; sem ela, não há o botão.
     #[serde(default)]
     pub stop: Option<String>,

@@ -309,12 +309,12 @@ button.thumb { cursor: zoom-in; }
 .proposal.t1::before { background: var(--dim); }
 .proposal.t3::before { background: var(--fail); }
 .proposal.feita::before { background: var(--ok); }
-.proposal:is(.recusada, .expirada)::before { background: var(--line); }
-.proposal:is(.recusada, .expirada) { opacity: 0.72; }
+.proposal.expirada::before { background: var(--line); }
+.proposal.expirada { opacity: 0.72; }
 .proposal > header { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
 .proposal > header strong { font-size: 15px; }
 .proposal .tier { font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
-.proposal.t3 .tier { background: color-mix(in srgb, var(--fail) 12%, transparent); color: var(--fail); }
+.proposal.t3 .tier { background: color-mix(in srgb, var(--fail) 12%, var(--surface)); color: var(--fail); }
 .proposal.t1 .tier { background: var(--surface2); color: var(--dim); }
 .proposal dl { display: grid; grid-template-columns: 82px 1fr; gap: 3px 10px; font-size: 13.5px; }
 .proposal dt { color: var(--faint); font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; padding-top: 2px; }
@@ -338,7 +338,25 @@ textarea.exact { width: 100%; resize: vertical; field-sizing: content; min-heigh
 .proposal .hint { font-size: 12.5px; color: var(--faint); }
 .proposal .result { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; color: var(--dim); }
 .proposal .result.feita { color: var(--ok); font-weight: 550; }
-.proposal .result.falhou { color: var(--warn); }
+.proposal .result.falhou, .proposal .result.incerta { color: var(--warn); }
+/* O cartão recolhido: o título, o destino e um resumo de até 2 linhas; o aberto mostra o resto. */
+.proposal .to-line { font-size: 13.5px; display: flex; gap: 8px; align-items: baseline; }
+.proposal .to-line .dt { color: var(--faint); font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; }
+.proposal .to-line .to { color: var(--fg); font-weight: 600; overflow-wrap: anywhere; }
+.proposal .summary { font-size: 13.5px; color: var(--dim); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; white-space: pre-line; }
+.proposal.recolhido { gap: 7px; }
+.proposal.rodando::before { background: var(--accent); }
+.proposal.incerta::before { background: var(--warn); }
+.proposal.falhou::before { background: var(--warn); }
+.proposal.recusada { opacity: 0.72; }
+.proposal.recusada::before { background: var(--line); }
+.proposal button.working { display: inline-flex; align-items: center; gap: 8px; }
+.proposal button:disabled { cursor: default; }
+.proposal .open-link { display: inline-flex; align-items: center; gap: 5px; font-size: 13.5px; font-weight: 550; color: var(--accent); text-decoration: none; padding: 4px 10px; border: 1px solid var(--line); border-radius: calc(var(--radius) - 2px); background: var(--surface2); }
+.proposal .open-link:hover { border-color: var(--accent); }
+.proposal .checked { font-size: 12.5px; color: var(--faint); }
+.proposal .checked.ok { color: var(--dim); }
+.proposal .checked.bad { color: var(--warn); }
 
 /* ---- a conversa de uma tarefa ---- */
 .opened { display: flex; flex-direction: column; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
@@ -392,3 +410,7 @@ textarea.exact { width: 100%; resize: vertical; field-sizing: content; min-heigh
 .toggle.on { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
 .keys { font-size: 12px; color: var(--faint); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .send { width: 34px; height: 34px; border-radius: 10px; padding: 0; justify-content: center; }
+.proposal .hides { font-size: 12.5px; color: var(--dim); align-self: center; }
+.proposal .tool-text { flex-basis: 100%; font-size: 12.5px; color: var(--dim); }
+.proposal .tool-text summary { cursor: pointer; }
+.proposal .tool-text pre { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 4px; }

@@ -67,6 +67,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
                 "canal_nome": {"type": "string", "description": "o nome do canal como o operador o conhece (#loja-suporte) ou o da pessoa, como o Slack mostrou na leitura; o cartão mostra este nome, e o id fica no detalhe"},
                 "fio_inicio": {"type": "string", "description": "as primeiras palavras da mensagem-mãe do fio, como o Slack mostrou, para o operador reconhecer o fio"},
                 "texto": {"type": "string", "description": "o texto exato, pronto para enviar"},
+                "rotulo": {"type": "string", "description": "como o operador chama o lugar do link do que isto cria, em poucas palavras (vai no botão «Abrir no …»); sem ele, o botão mostra o endereço"},
                 "motivo": {"type": "string"}},
                 "required": ["canal", "texto", "motivo"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
@@ -235,6 +236,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
                 "coluna": {"type": "string", "description": "só quando o pedido ou o quadro pede outra; sem ela, o card nasce na coluna de entrada do quadro"},
                 "texto": {"type": "string", "description": "o texto exato do card: a primeira linha é o título"},
                 "motivo": {"type": "string", "description": "o raciocínio que o cartão mostra: por que este quadro (o assunto, o dono, se está vivo, o que a memória mostrou) e qual era a alternativa"},
+                "rotulo": {"type": "string", "description": "como o operador chama o lugar do link do que isto cria, em poucas palavras (vai no botão «Abrir no …»); sem ele, o botão mostra o endereço"},
                 "alternativa": {"type": "string", "description": "o slug do outro quadro que serviria, se houver: o cartão o oferece para trocar com um clique"}},
                 "required": ["quadro", "texto", "motivo"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": true},
@@ -512,7 +514,10 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 ));
             }
             actions::decide(&c, cfg, id, "aprovada")?;
-            return actions::execute(&c, cfg, id, |p| agents::launch(cfg, &p.args));
+            return actions::execute(&c, cfg, id, |p| {
+                agents::launch(cfg, &p.args).map(|s| actions::Done::new(s, None))
+            })
+            .map(|d| d.said);
         }
         "propor_envio" => {
             actions::require_turn(cfg)?;

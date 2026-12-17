@@ -18,19 +18,82 @@ use crate::{tasks, time};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Component, Path};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 /// Começo da mensagem do portão quando bloqueia: aparece no resultado da ferramenta.
 pub const BLOCKED: &str = "portão do leme:";
 /// Depois do interrupt, quanto o trabalhador tem para devolver o resultado antes de morrer.
-const GRACE: Duration = Duration::from_secs(10);
+const GRACE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+/// Cancelado antes de o portão liberar a escrita, não há o que salvar: o interrupt tem só este tempo.
+const GRACE_CANCEL: Duration = Duration::from_secs(1);
 /// Quanto o trabalhador com conector espera os servidores dele conectarem antes de mandar o pedido,
 /// e de quanto em quanto pergunta o estado (medido em 16/12: o de cards conecta em ~2 s).
 // ponytail: espera fixa; vira chave do config.toml se um conector precisar de mais.
 const CONNECT_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 const CONNECT_POLL: Duration = Duration::from_millis(500);
+
+/// O que quem pediu a ação acompanha de um trabalhador que escreve: o cancelamento vale só até o
+/// portão liberar a escrita; depois dela, o pedido de cancelar é ignorado e a tela deixa de oferecê-lo
+/// (`on_pass`, chamado uma vez, quando a escrita passa).
+pub struct Watch {
+    cancel: AtomicBool,
+    passed: AtomicBool,
+    on_pass: Box<dyn Fn() + Send + Sync>,
+    /// A marca do portão (`<regra>.usado`): o portão a escreve antes de liberar a escrita, e o cancelar
+    /// a confere, para não prometer o que o laço do trabalhador ainda não viu.
+    mark: std::sync::Mutex<Option<std::path::PathBuf>>,
+}
+
+impl Watch {
+    pub fn new(on_pass: impl Fn() + Send + Sync + 'static) -> Watch {
+        Watch {
+            cancel: AtomicBool::new(false),
+            passed: AtomicBool::new(false),
+            on_pass: Box::new(on_pass),
+            mark: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn arm(&self, mark: std::path::PathBuf) {
+        *self.mark.lock().unwrap() = Some(mark);
+    }
+
+    fn marked(&self) -> bool {
+        self.mark.lock().unwrap().as_ref().is_some_and(|m| {
+            std::fs::read_to_string(m)
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .is_some_and(|n| n > 0)
+        })
+    }
+
+    /// Pede o cancelamento. `false`: a escrita já passou pelo portão, e não há mais cancelar.
+    pub fn cancel(&self) -> bool {
+        if self.passed.load(Ordering::SeqCst) {
+            return false;
+        }
+        // O portão já liberou, e o laço do trabalhador ainda não viu a marca: é tarde.
+        if self.marked() {
+            self.pass();
+            return false;
+        }
+        self.cancel.store(true, Ordering::SeqCst);
+        true
+    }
+
+    /// O operador pediu o cancelamento.
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    fn pass(&self) {
+        if !self.passed.swap(true, Ordering::SeqCst) {
+            (self.on_pass)();
+        }
+    }
+}
 
 /// Um tipo de trabalhador: o modelo, o esforço, o teto de custo de cada chamada e o prazo.
 pub struct Kind<'a> {
@@ -52,6 +115,9 @@ pub struct WorkerOut {
     pub text: String,
     /// O texto de cada resultado de ferramenta, na ordem. Uma imagem fica fora do texto, em `images`.
     pub results: Vec<String>,
+    /// O primeiro resultado que a própria ferramenta marcou como erro (`is_error`), fora o do portão:
+    /// a recusa do conector, quando a escrita não saiu.
+    pub refused: Option<String>,
     /// As imagens que os resultados trouxeram (o tipo dito e o base64), na ordem: as do conector,
     /// como o Claude Code as passa ao modelo. Quem usa confere os bytes (`images::save_bytes`).
     pub images: Vec<(String, String)>,
@@ -138,6 +204,69 @@ pub fn gate(rule: &Value, used: u64, tool: &str, input: &Value) -> Result<(), St
     Ok(())
 }
 
+/// O que um trabalhador que escreve (o escritor de cards, o enviador) deixou: o texto do resultado da
+/// ferramenta, ou o motivo de não ter escrito. `who` («o escritor»), `act` («criar») e `thing` («card»)
+/// só dão as palavras. Três saídas além do sucesso: parado a pedido do operador antes de o portão
+/// liberar a escrita é `Halt::Cancelled`; parado ou sem resultado depois de o portão liberar é
+/// `Halt::Unsure`, porque não se sabe se a escrita saiu e refazê-la em silêncio duplicaria; o resto é
+/// falha de antes da escrita, que se pode tentar de novo.
+pub fn written(
+    out: &WorkerOut,
+    watch: Option<&Watch>,
+    who: &str,
+    act: &str,
+    thing: &str,
+) -> Res<String> {
+    let result = out.results.join("\n");
+    let gate_passed = out.allowed > 0;
+    if !gate_passed && watch.is_some_and(Watch::cancelled) {
+        return Err(crate::actions::Halt::Cancelled.into());
+    }
+    if !gate_passed || result.contains(BLOCKED) {
+        let why = match (&out.error, result.is_empty()) {
+            (Some(e), _) => e.clone(),
+            (None, true) if out.capped => format!("{who} passou do teto antes de {act}"),
+            (None, true) if out.stopped => format!("o operador parou {who} antes de {act}"),
+            (None, true) => format!("{who} não chamou a ferramenta de {act}"),
+            (None, false) => result.clone(),
+        };
+        // Um portão que liberou e depois bloqueou (a segunda chamada): a primeira pode ter escrito.
+        if gate_passed {
+            return Err(crate::actions::Halt::Unsure(unsure(thing, &why)).into());
+        }
+        return Err(why.into());
+    }
+    // Depois do portão, um erro da ferramenta (timeout, conexão fechada, 502) não diz se a escrita
+    // saiu: o servidor pode tê-la feito antes de o erro voltar. É dúvida, nunca falha, e nada oferece
+    // refazer. O texto da própria ferramenta vai depois da frase (a tela o mostra em «ver tudo»), e
+    // uma palavra «error» no texto devolvido não é erro: o conector repete o título do card.
+    if let Some(r) = &out.refused {
+        let done = if thing == "a mensagem" {
+            "enviada"
+        } else {
+            "criado"
+        };
+        return Err(crate::actions::Halt::Unsure(format!(
+            "a ferramenta devolveu um erro, e {thing} pode ter sido {done} mesmo assim: confira no destino antes de pedir de novo\n{r}"
+        ))
+        .into());
+    }
+    if result.trim().is_empty() {
+        let why = out
+            .error
+            .clone()
+            .unwrap_or_else(|| format!("{who} parou sem dizer o resultado"));
+        return Err(crate::actions::Halt::Unsure(unsure(thing, &why)).into());
+    }
+    Ok(result)
+}
+
+fn unsure(thing: &str, why: &str) -> String {
+    format!(
+        "parou no meio e não sei se {thing} saiu ({why}): confira no destino antes de pedir de novo"
+    )
+}
+
 /// `leme portao <regra>`: o hook lê a chamada no stdin. Libera (0) ou bloqueia (2, com o motivo no
 /// stderr, que o Claude Code devolve ao modelo). Cada decisão vai para `<regra>.log`.
 pub fn gate_main(rule_path: &Path) -> i32 {
@@ -203,6 +332,19 @@ pub fn stop_all(run: &Path) -> usize {
 /// Roda o pedido com a regra dada. A regra, a contagem e o log do portão ficam em `run/`, de onde o
 /// trabalhador sobe; `<regra>.vivo` marca que ele está rodando, e `<regra>.parar` pede que pare.
 pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerOut> {
+    run_watched(cfg, kind, prompt, rule, None)
+}
+
+/// O mesmo, acompanhado por quem pediu (`Watch`): ele pode cancelar até a escrita passar pelo portão.
+/// Parado por cancelamento, `out.stopped` fica ligado, e `out.allowed` diz se a escrita chegou a
+/// passar (então não se sabe se saiu).
+pub fn run_watched(
+    cfg: &Config,
+    kind: &Kind,
+    prompt: &str,
+    rule: &Value,
+    watch: Option<&Watch>,
+) -> Res<WorkerOut> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let dir = run_dir(cfg)?;
     let n = SEQ.fetch_add(1, Ordering::SeqCst);
@@ -213,6 +355,9 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
     ));
     let rule_path = stem.with_extension("json");
     std::fs::write(&rule_path, rule.to_string())?;
+    if let Some(w) = watch {
+        w.arm(rule_path.with_extension("usado"));
+    }
     let hook = format!(
         "'{}' portao '{}'",
         std::env::current_exe()?.display(),
@@ -338,6 +483,7 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
     // última frase dela.
     let (mut last, mut said, mut note) = (String::new(), Vec::<String>::new(), String::new());
     let mut asked: Option<Instant> = None;
+    let mut by_cancel = false;
     // A tarefa em segundo plano também para pelo arquivo dela: o núcleo que a subiu pede, ou ele
     // fechou (`research::run_task`).
     let task_stop = kind.task.map(|t| t.with_extension("parar"));
@@ -346,7 +492,20 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
     // `open`: as ferramentas pedidas que ainda não voltaram; `told`: o que foi e ainda não voltou
     // lido; `over`: o turno acabou com mensagem por ler, e o CLI abre outro para ela.
     let (mut open, mut told, mut over) = (0usize, tasks::Delivery::default(), None::<Instant>);
+    let used = || -> u64 {
+        std::fs::read_to_string(rule_path.with_extension("usado"))
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0)
+    };
     loop {
+        // A escrita passou pelo portão: daqui em diante não há cancelar.
+        if let Some(w) = watch
+            && used() > 0
+        {
+            w.pass();
+        }
+        let cancelled = watch.is_some_and(|w| w.cancelled() && used() == 0);
         if let Some(task) = kind.task
             && sent
             && asked.is_none()
@@ -354,7 +513,9 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
         {
             told.send(task, &mut stdin);
         }
-        if asked.is_none() && (stop.exists() || task_stop.as_ref().is_some_and(|s| s.exists())) {
+        if asked.is_none()
+            && (cancelled || stop.exists() || task_stop.as_ref().is_some_and(|s| s.exists()))
+        {
             if !sent {
                 // Parado antes do pedido: não há turno para interromper.
                 out.stopped = true;
@@ -364,6 +525,7 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
                 "request": {"subtype": "interrupt"}});
             let _ = writeln!(stdin, "{ask}").and_then(|()| stdin.flush());
             out.stopped = true;
+            by_cancel = cancelled;
             asked = Some(Instant::now());
         }
         if !sent {
@@ -380,7 +542,13 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
         }
         let v = match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(v) => v,
-            Err(RecvTimeoutError::Timeout) if asked.is_some_and(|t| t.elapsed() > GRACE) => break,
+            Err(RecvTimeoutError::Timeout)
+                if asked.is_some_and(|t| {
+                    t.elapsed() > if by_cancel { GRACE_CANCEL } else { GRACE }
+                }) =>
+            {
+                break;
+            }
             // O turno acabou e a mensagem não abriu outro: o que ele tinha é o resultado.
             Err(RecvTimeoutError::Timeout) if over.is_some_and(|t| t.elapsed() > GRACE) => break,
             Err(RecvTimeoutError::Timeout) if t0.elapsed() < kind.deadline => continue,
@@ -436,8 +604,11 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
                 open = open
                     .saturating_sub(blocks.iter().filter(|b| b["type"] == "tool_result").count());
                 for b in blocks.iter().filter(|b| b["type"] == "tool_result") {
-                    out.results
-                        .push(result_text(&b["content"], &mut out.images));
+                    let text = result_text(&b["content"], &mut out.images);
+                    if b["is_error"] == true && !text.contains(BLOCKED) && out.refused.is_none() {
+                        out.refused = Some(text.clone());
+                    }
+                    out.results.push(text);
                 }
             }
             Some("assistant") => {
@@ -511,10 +682,12 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
     let _ = std::fs::remove_file(&alive);
     let _ = std::fs::remove_file(&stop);
     let _ = std::fs::remove_file(&progress);
-    out.allowed = std::fs::read_to_string(rule_path.with_extension("usado"))
-        .ok()
-        .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(0);
+    out.allowed = used();
+    if out.allowed > 0
+        && let Some(w) = watch
+    {
+        w.pass();
+    }
     Ok(out)
 }
 
@@ -566,6 +739,82 @@ pub fn last_sentence(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Depois do portão, só o erro que a ferramenta marcou é recusa: a palavra «error» no título que
+    /// o conector devolve é um sucesso, e um resultado vazio ou cortado é dúvida, nunca falha.
+    #[test]
+    fn after_the_gate_only_a_marked_tool_error_is_a_refusal() {
+        let ok = WorkerOut {
+            allowed: 1,
+            results: vec![
+                r#"{"title":"tratar error de timeout","url":"https://c.example.test/1"}"#.into(),
+            ],
+            ..WorkerOut::default()
+        };
+        assert!(written(&ok, None, "o escritor", "criar", "o card").is_ok());
+        let refused = WorkerOut {
+            allowed: 1,
+            results: vec!["error: sem permissão".into()],
+            refused: Some("error: sem permissão".into()),
+            ..WorkerOut::default()
+        };
+        // Um erro da ferramenta depois do portão pode ter saído mesmo assim (timeout, 502): dúvida,
+        // com o texto dela depois da frase.
+        let e = written(&refused, None, "o escritor", "criar", "o card").unwrap_err();
+        assert!(
+            matches!(e.downcast_ref::<crate::actions::Halt>(), Some(crate::actions::Halt::Unsure(w))
+                if w == "a ferramenta devolveu um erro, e o card pode ter sido criado mesmo assim: confira no destino antes de pedir de novo\nerror: sem permissão"),
+            "{e}"
+        );
+        let e = written(&refused, None, "o enviador", "enviar", "a mensagem").unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "a ferramenta devolveu um erro, e a mensagem pode ter sido enviada mesmo assim: confira no destino antes de pedir de novo\nerror: sem permissão"
+        );
+        // Antes do portão, a falha é simples, e dá para tentar de novo.
+        let before = WorkerOut {
+            allowed: 0,
+            ..WorkerOut::default()
+        };
+        let e = written(&before, None, "o escritor", "criar", "o card").unwrap_err();
+        assert!(e.downcast_ref::<crate::actions::Halt>().is_none(), "{e}");
+        let empty = WorkerOut {
+            allowed: 1,
+            ..WorkerOut::default()
+        };
+        let e = written(&empty, None, "o escritor", "criar", "o card").unwrap_err();
+        assert!(
+            matches!(
+                e.downcast_ref::<crate::actions::Halt>(),
+                Some(crate::actions::Halt::Unsure(w)) if w.starts_with("parou no meio e não sei se o card saiu (")
+            ),
+            "{e}"
+        );
+        let e = written(&empty, None, "o enviador", "enviar", "a mensagem").unwrap_err();
+        assert!(
+            e.to_string()
+                .starts_with("parou no meio e não sei se a mensagem saiu ("),
+            "{e}"
+        );
+    }
+
+    /// O portão já marcou a escrita, mas o laço do trabalhador ainda não viu: é tarde para cancelar.
+    #[test]
+    fn a_cancel_after_the_gate_mark_is_too_late() {
+        let dir = std::env::temp_dir().join(format!("leme-watch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mark = dir.join("r.usado");
+        let w = Watch::new(|| {});
+        w.arm(mark.clone());
+        std::fs::write(&mark, "0").unwrap();
+        assert!(w.cancel(), "o portão ainda não liberou");
+        let w = Watch::new(|| {});
+        w.arm(mark.clone());
+        std::fs::write(&mark, "1").unwrap();
+        assert!(!w.cancel(), "o portão liberou");
+        assert!(!w.cancelled());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// O resultado com imagem: o texto fica, a imagem vai para a lista (nos dois formatos), e o
     /// base64 nunca entra no texto.

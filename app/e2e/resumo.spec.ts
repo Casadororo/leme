@@ -7,7 +7,7 @@ import { layout, type Event, type Item } from '../src/chat'
 import { launch } from './app'
 
 test('o resumo fica sozinho na linha dele, sem se juntar aos avisos seguintes', () => {
-  const ev = (id: number, kind: string): Item => ({ k: 'event', e: { t: 'event', id, at: 0, ws: null, kind, reference: '', line: '', open: null, task: null, detail: [] } as Event })
+  const ev = (id: number, kind: string): Item => ({ k: 'event', e: { t: 'event', id, at: 0, ws: null, kind, reference: '', line: '', open: null, link: null, task: null, detail: [] } as Event })
   const rows = layout([ev(1, 'resumo'), ev(2, 'merge'), ev(3, 'github')])
   expect(rows.map((r) => r.k)).toEqual(['day', 'events'])
 })

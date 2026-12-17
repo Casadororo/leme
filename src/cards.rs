@@ -4,9 +4,9 @@
 //! uma vez; o leitor só tem a de ler e relê o card criado. Ler cards é T0: o cérebro chama o leitor
 //! (`read`), só com as ferramentas de leitura do `cards.toml`, e o que ele traz é texto de terceiros.
 
-use crate::actions::{self, Proposal};
+use crate::actions::{self, Done, Proposal};
 use crate::config::Config;
-use crate::worker::{self, BLOCKED, Kind};
+use crate::worker::{self, Kind};
 use crate::{Res, db, redact, time};
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -112,6 +112,10 @@ fn card(args: &Value) -> Res<Value> {
         out["coluna"] = col.into();
     }
     out["destino"] = target(&out).into();
+    // O nome que o cérebro deu ao lugar do card, para o botão «Abrir no …».
+    if let Some(label) = args["rotulo"].as_str().and_then(actions::clean_label) {
+        out["rotulo"] = label.into();
+    }
     // O outro quadro que serviria: o cartão o oferece num clique. Só para mostrar: o escritor
     // recebe o quadro aprovado (`approved`).
     if let Some(alt) = args["alternativa"]
@@ -209,8 +213,10 @@ pub fn swap(c: &Connection, cfg: &Config, id: i64, board: &str) -> Res<()> {
     }
     let from = p.args["quadro"].as_str().unwrap_or("?").to_string();
     // O quadro de antes vira a alternativa: o operador volta a ele com um clique.
-    let args =
-        card(&json!({"quadro": board, "texto": p.args["texto"], "alternativa": p.args["quadro"]}))?;
+    let args = card(
+        &json!({"quadro": board, "texto": p.args["texto"], "alternativa": p.args["quadro"],
+        "rotulo": p.args["rotulo"]}),
+    )?;
     let to = args["quadro"].as_str().unwrap_or_default().to_string();
     if to == from {
         return Ok(());
@@ -230,10 +236,16 @@ pub fn swap(c: &Connection, cfg: &Config, id: i64, board: &str) -> Res<()> {
     )
 }
 
-/// T2, depois do Enter: o escritor cria uma vez, o portão só deixa passar a entrada aprovada, e o
-/// leitor relê o card e confere o quadro e o texto. O card criado vai para a memória, com o quadro e
-/// o motivo. Devolve o que foi conferido.
-pub fn create(c: &Connection, cfg: &Config, p: &Proposal) -> Res<String> {
+/// T2, depois do Enter: o escritor cria uma vez, o portão só deixa passar a entrada aprovada, e a
+/// criação volta na hora, com o link que o escritor devolveu. O leitor relê o card atrás
+/// (`Done::check`) e confere o quadro e o texto, sem segurar a tela. O card criado vai para a
+/// memória, com o quadro e o motivo.
+pub fn create(
+    c: &Connection,
+    cfg: &Config,
+    p: &Proposal,
+    watch: Option<&worker::Watch>,
+) -> Res<Done> {
     let args = &p.args;
     let input = approved(cfg, args)?;
     let tool = &cfg.cards.create;
@@ -241,37 +253,34 @@ pub fn create(c: &Connection, cfg: &Config, p: &Proposal) -> Res<String> {
         "Você é o escritor de cards do leme. Chame {tool} uma única vez, com exatamente estes \
          argumentos e nenhum outro, e responda só com o número e o link do card criado:\n{input}"
     );
-    let out = worker::run(
+    let out = worker::run_watched(
         cfg,
         &KIND,
         &prompt,
         &json!({"ferramentas": [tool], "entrada": input}),
+        watch,
     )?;
-    let result = out.results.join("\n");
-    if out.allowed == 0 || result.contains(BLOCKED) {
-        let why = match (out.error, result.is_empty()) {
-            (Some(e), _) => e,
-            (None, true) if out.capped => "o escritor passou do teto antes de criar".into(),
-            (None, true) if out.stopped => "o operador parou o escritor antes da criação".into(),
-            (None, true) => "o escritor não chamou a criação".into(),
-            (None, false) => result,
-        };
-        return Err(why.into());
-    }
-    if result.to_lowercase().contains("error") {
-        return Err(format!("o conector recusou: {result}").into());
-    }
-    // O card já existe: a releitura que falha não vira «falhou», e ele vai para a memória.
-    let said = reread(cfg, &input, &result);
+    let result = worker::written(&out, watch, "o escritor", "criar", "o card")?;
+    // O link vem do resultado da ferramenta, no campo dele: nunca da resposta do escritor (o modelo
+    // pode inventar um) nem do leitor. Sem link, não há botão.
+    let link = actions::link_from(&result, args, &cfg.cards.link_label);
+    let said = "card criado".to_string();
     let memory = format!(
-        "Card criado no quadro {}: «{}». Por que este quadro: {}. {said}",
+        "Card criado no quadro {}: «{}». Por que este quadro: {}. {}",
         args["destino"].as_str().unwrap_or("?"),
         title(args),
-        p.rationale.trim_end_matches('.')
+        p.rationale.trim_end_matches('.'),
+        out.text.trim()
     );
-    Ok(match remember(c, cfg, p, "leme", &memory) {
+    let said = match remember(c, cfg, p, "leme", &memory) {
         Ok(()) => said,
         Err(e) => format!("{said} (a memória não o gravou: {e})"),
+    };
+    let (cfg, written) = (cfg.clone(), result);
+    Ok(Done {
+        said,
+        link,
+        check: Some(Box::new(move || reread(&cfg, &input, &written))),
     })
 }
 
@@ -291,23 +300,20 @@ fn reread(cfg: &Config, input: &Value, result: &str) -> String {
         &json!({"ferramentas": [cfg.cards.read]}),
     ) {
         Ok(c) => c,
-        Err(e) => return format!("card criado, mas o leitor não o releu: {e}"),
+        Err(e) => return format!("o leitor não releu o card: {e}"),
     };
     if let Some(e) = check.error {
-        return format!("card criado, mas o leitor não o releu: {e}");
+        return format!("o leitor não releu o card: {e}");
     }
     if check.capped {
-        return "card criado, mas o leitor passou do teto antes de relê-lo".into();
+        return "o leitor passou do teto antes de reler o card".into();
     }
     let said = check.text.trim();
-    let card = said
-        .split_once(char::is_whitespace)
-        .map_or("", |(_, rest)| rest.trim())
-        .replace('\n', " ");
     if said.starts_with("SIM") {
-        format!("card criado e conferido: {card}")
+        "conferido: o quadro e o texto são os aprovados".into()
     } else {
-        format!("card criado, mas a releitura não achou o quadro e o texto aprovados: {card}")
+        let what = said.trim_start_matches("NÃO").trim().replace('\n', " ");
+        format!("a releitura não achou o quadro e o texto aprovados: {what}")
     }
 }
 
@@ -431,6 +437,35 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// A palavra «error» no título não é erro: o card sai, com o link do campo dele. Um timeout da
+    /// ferramenta marcado como erro depois do portão pode ter criado mesmo assim: dúvida, e a falha de
+    /// antes do portão é a única que se refaz.
+    #[test]
+    fn the_word_error_is_a_success_and_a_tool_timeout_is_uncertain() {
+        use_fake_claude();
+        let cfg = with_connector("cards-erro");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        let make = |text: &str| {
+            proposed(
+                &cfg,
+                &c,
+                json!({"quadro": "acme-loja", "texto": text, "motivo": "a dedup foi para acme-loja"}),
+            )
+        };
+        let done = create(&c, &cfg, &make("tratar error de timeout\n\nECOA"), None).unwrap();
+        assert_eq!(done.link.unwrap().url, "https://itens.example.test/c/7");
+        let e = create(&c, &cfg, &make("Prazo\n\nTIMEOUT"), None).unwrap_err();
+        assert!(
+            matches!(e.downcast_ref::<crate::actions::Halt>(),
+                Some(crate::actions::Halt::Unsure(w)) if w.contains("pode ter sido criado mesmo assim")),
+            "{e}"
+        );
+        let e = create(&c, &cfg, &make("Antes\n\nSEMPORTAO"), None).unwrap_err();
+        assert!(e.downcast_ref::<crate::actions::Halt>().is_none(), "{e}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// O escritor sobe só com a ferramenta de criar e a regra com a entrada aprovada (o quadro que
     /// o cérebro escolheu, sem estar em configuração nenhuma, e o texto, nada a mais); o leitor, só
     /// com a de ler. O portão recusa outro quadro, outro texto, um campo a mais e a segunda chamada.
@@ -449,10 +484,15 @@ pub mod tests {
                 "motivo": "os cards da dedup do webhook foram para acme-loja; a alternativa era acme-dados"}),
         );
         assert_eq!(p.args["destino"], "acme-loja · coluna de entrada");
+        let done = create(&c, &cfg, &p, None).unwrap();
+        assert_eq!(done.said, "card criado");
+        let link = done.link.clone().unwrap();
         assert_eq!(
-            create(&c, &cfg, &p).unwrap(),
-            "card criado e conferido: https://x/p1"
+            (link.url.as_str(), link.label.as_str()),
+            ("https://x/p1", "x")
         );
+        // A conferência é à parte: o «feito» já voltou sem ela.
+        assert!(done.check.unwrap()().starts_with("conferido"));
         let calls = std::fs::read_to_string(cfg.data_dir.join("run/args-worker.txt")).unwrap();
         let calls: Vec<&str> = calls.lines().collect();
         assert!(

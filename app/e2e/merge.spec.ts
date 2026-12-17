@@ -10,7 +10,7 @@ test('T3: o merge só aprova com o nome do PR digitado', async () => {
     await box.press('Enter')
     const card = page.getByTestId('proposta-1')
     await expect(card.locator('header strong')).toHaveText('merge de PR')
-    await expect(card.locator('.tier')).toHaveText('T3 · difícil de desfazer')
+    await expect(card.locator('.tier')).toHaveText('difícil de desfazer')
     await expect(card.locator('.to')).toHaveText('acme/loja#32 · head 5e1f0c2')
     // O que o núcleo conferiu no PR, à vista antes de digitar o nome.
     await expect(card.locator('.checks li').first()).toHaveText('CI verde')
@@ -27,7 +27,10 @@ test('T3: o merge só aprova com o nome do PR digitado', async () => {
     await name.fill('acme/loja#32')
     await expect(merge).toBeEnabled()
     await name.press('Enter')
-    await expect(card.getByTestId('decisao')).toHaveText('✓ acme/loja#32 mergeado e conferido')
+    await expect(card.getByTestId('decisao')).toHaveText('Mergeado')
+    await expect(card.getByTestId('abrir-link')).toHaveText('Abrir no github.com')
+    await expect(card.getByTestId('abrir-link')).toHaveAttribute('href', 'https://github.com/acme/loja/pull/32')
+    await expect(card.getByTestId('conferencia')).toHaveText('conferido: o PR entrou')
   } finally {
     await close()
   }
