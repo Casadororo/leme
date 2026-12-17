@@ -27,6 +27,7 @@ a.m-src:hover { text-decoration: underline; }
 .seal.ok { color: var(--ok); background: var(--ok-soft); border-color: transparent; }
 .seal.warn { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
 .seal.none { color: var(--faint); }
+.m-state > .m-act:first-child { margin-left: -8px; } /* sem selo antes, o texto do botão alinha com o do trecho */
 .m-gone { font-size: 12px; color: var(--faint); }
 /* O que não vale mais fica no histórico, apagado e riscado. */
 .m-item.gone .m-text { color: var(--faint); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--faint) 60%, transparent); }

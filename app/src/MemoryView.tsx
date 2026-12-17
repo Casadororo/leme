@@ -4,6 +4,7 @@
 // ele devolve. Abre pelo ícone do topo ou Ctrl+M e fecha com Esc.
 import { useEffect, useRef, useState } from 'react'
 import { Icon } from './icons'
+import { useBackdrop } from './SettingsView'
 import { render } from './markdown'
 import type { Excerpt } from './protocol/Excerpt'
 import type { FactRow } from './protocol/FactRow'
@@ -26,10 +27,25 @@ type Props = {
   close: () => void
 }
 
+type Mark = (id: string, dirty: boolean) => void
+
 export default function MemoryView({ m, refs, ask, invalid, card, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [at, setAt] = useState<Section>(refs ? TURN : 'Frentes')
   const [query, setQuery] = useState('')
+  // Os cartões abertos para edição e ainda sem salvar: fechar a tela não os perde calado.
+  const unsaved = useRef(new Set<string>())
+  const [held, setHeld] = useState(false)
+  const leave = () => {
+    if (unsaved.current.size === 0) return close()
+    setHeld(true)
+  }
+  const mark = (id: string, dirty: boolean) => {
+    if (dirty) unsaved.current.add(id)
+    else unsaved.current.delete(id)
+    if (unsaved.current.size === 0) setHeld(false)
+  }
+  const backdrop = useBackdrop(leave)
   useEffect(() => {
     dialog.current?.showModal()
   }, [])
@@ -57,8 +73,9 @@ export default function MemoryView({ m, refs, ask, invalid, card, close }: Props
       className="settings memory"
       aria-label="Memória"
       data-testid="memoria"
-      onCancel={(e) => (e.preventDefault(), close())}
+      onCancel={(e) => (e.preventDefault(), leave())}
       onClose={close}
+      {...backdrop}
     >
       <nav>
         <p className="s-title">Memória</p>
@@ -85,10 +102,15 @@ export default function MemoryView({ m, refs, ask, invalid, card, close }: Props
       <section className="s-body" data-testid={`memoria-${searching ? 'busca' : at}`}>
         <header>
           <h2>{title}</h2>
-          <button className="ghost s-close" aria-label="Fechar" onClick={close}>
+          <button className="ghost s-close" aria-label="Fechar" onClick={leave}>
             <Icon n="x" size={16} />
           </button>
         </header>
+        {held && (
+          <p className="m-note" role="status">
+            Há um cartão editado sem salvar. Salve ou cancele a edição antes de fechar.
+          </p>
+        )}
         {m?.note && (
           <p className="m-note" role="status">
             {m.note}
@@ -97,7 +119,7 @@ export default function MemoryView({ m, refs, ask, invalid, card, close }: Props
         {!ready ? (
           <p className="m-empty">…</p>
         ) : searching ? (
-          <Found m={m} invalid={invalid} card={card} pick={search} />
+          <Found m={m} invalid={invalid} card={card} pick={search} mark={mark} />
         ) : at === TURN ? (
           <>
             <p className="m-lead">O que a memória trouxe para esta resposta. O que não vale mais sai das próximas, e fica no histórico.</p>
@@ -106,7 +128,7 @@ export default function MemoryView({ m, refs, ask, invalid, card, close }: Props
             {m.facts.length + m.excerpts.length === 0 && <p className="m-empty">Nada desta resposta está mais na memória.</p>}
           </>
         ) : at === 'Frentes' ? (
-          <Fronts list={m.fronts} note={m.note} card={card} />
+          <Fronts list={m.fronts} note={m.note} card={card} mark={mark} />
         ) : at === 'Fatos' ? (
           <>
             <Count shown={m.facts.length} total={m.facts_total} what="fatos" />
@@ -135,7 +157,7 @@ function Count({ shown, total, what }: { shown: number; total: number; what: str
 }
 
 /** O resultado da busca: os fatos, os trechos, as entidades e as frentes que casam. */
-function Found({ m, invalid, card, pick }: { m: Memory; invalid: Props['invalid']; card: Props['card']; pick: (q: string) => void }) {
+function Found({ m, invalid, card, pick, mark }: { m: Memory; invalid: Props['invalid']; card: Props['card']; pick: (q: string) => void; mark: Mark }) {
   const none = m.facts.length + m.excerpts.length + m.entities.length + m.fronts.length === 0
   if (none) return <p className="m-empty">Nada na memória com isso.</p>
   return (
@@ -148,7 +170,7 @@ function Found({ m, invalid, card, pick }: { m: Memory; invalid: Props['invalid'
       {m.entities.length > 0 && <h3>Entidades</h3>}
       <Entities m={m} pick={pick} />
       {m.fronts.length > 0 && <h3>Frentes</h3>}
-      <Fronts list={m.fronts} note={m.note} card={card} />
+      <Fronts list={m.fronts} note={m.note} card={card} mark={mark} />
     </>
   )
 }
@@ -256,11 +278,11 @@ function Entities({ m, pick }: { m: Memory; pick: (q: string) => void }) {
   )
 }
 
-function Fronts({ list, note, card }: { list: FrontCard[]; note: string | null; card: Props['card'] }) {
+function Fronts({ list, note, card, mark }: { list: FrontCard[]; note: string | null; card: Props['card']; mark: Mark }) {
   return (
     <ul className="m-list">
       {list.map((f) => (
-        <Front key={f.id} f={f} note={note} card={card} />
+        <Front key={f.id} f={f} note={note} card={card} mark={mark} />
       ))}
     </ul>
   )
@@ -269,7 +291,7 @@ function Fronts({ list, note, card }: { list: FrontCard[]; note: string | null; 
 /** Uma frente: o nome, o estado e o cartão, que abre para ler e se edita ali. O cartão que mudou fora
  * da tela no meio da edição não se perde: o núcleo recusa e avisa, o texto fica na caixa, e salvar de
  * novo grava por cima da versão nova. */
-function Front({ f, note, card }: { f: FrontCard; note: string | null; card: Props['card'] }) {
+function Front({ f, note, card, mark }: { f: FrontCard; note: string | null; card: Props['card']; mark: Mark }) {
   const [draft, setDraft] = useState<string | null>(null)
   const [base, setBase] = useState(f.card)
   const [open, setOpen] = useState(false)
@@ -280,6 +302,11 @@ function Front({ f, note, card }: { f: FrontCard; note: string | null; card: Pro
     if (f.card === draft) setDraft(null)
     else if (note) setBase(f.card)
   }, [f.card, note])
+  // Sem salvar: o texto da caixa difere do que se abriu. Ao sair da tela (ou da seção), deixa de contar.
+  useEffect(() => {
+    mark(f.id, draft !== null && draft !== base)
+    return () => mark(f.id, false)
+  }, [draft, base])
   const edit = () => {
     setBase(f.card)
     setDraft(f.card)
