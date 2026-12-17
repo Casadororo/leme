@@ -4,7 +4,7 @@
 
 use crate::config::Config;
 use crate::{
-    Res, actions, agenda, agents, cards, db, merge, recall, redact, research, slack, tasks,
+    Res, actions, agenda, agents, cards, db, memory, merge, recall, redact, research, slack, tasks,
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -534,11 +534,15 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
     let c = db::open_ro(&cfg.db_path())?;
     let limit = args["limite"].as_u64().unwrap_or(5).clamp(1, 20) as usize;
     match name {
-        // O que o operador mandou guardar vem antes das rodadas.
+        // O que o operador mandou guardar vem antes das rodadas, e o que a memória trouxe vai para o
+        // turno: o «lembrou N» da resposta abre o que pesou nela.
         "recall" => {
             let text = args["texto"].as_str().ok_or("falta texto")?;
             let kept = recall::kept(&c, text, KEPT)?;
             let hits = recall::recall(&c, cfg, text, limit, cfg.rank, true)?;
+            let mut used = memory::facts_used(kept.iter().map(|(f, _)| &f.id));
+            used.extend(memory::hits(&hits));
+            memory::used(cfg, &used)?;
             if !kept.is_empty() && hits.is_empty() {
                 return Ok(recall::kept_text(cfg, &kept));
             }
@@ -546,10 +550,13 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
         }
         "entity" => {
             let key = args["entidade"].as_str().ok_or("falta entidade")?;
-            Ok(recall::entity_text(
-                cfg,
-                &recall::entity(&c, cfg, key, limit, true)?,
-            ))
+            let found = recall::entity(&c, cfg, key, limit, true)?;
+            if let Ok((info, hits)) = &found {
+                let mut used = memory::facts_used(info.facts.iter().map(|(f, _)| &f.id));
+                used.extend(memory::hits(hits));
+                memory::used(cfg, &used)?;
+            }
+            Ok(recall::entity_text(cfg, &found))
         }
         _ => Err(format!("ferramenta desconhecida: {name}").into()),
     }

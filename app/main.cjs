@@ -72,7 +72,8 @@ function fromCore(line) {
   else if (o.t === 'settings') {
     settings = o
     apply(o.settings)
-  } else if (o.t !== 'partial' && o.t !== 'image') {
+  } else if (o.t !== 'partial' && o.t !== 'image' && o.t !== 'memory') {
+    // A lista da tela de memória é estado da tela aberta: não volta ao recarregar.
     if (o.t === 'clear') backlog = []
     if (backlog.push(o) > BACKLOG) backlog.shift()
   }

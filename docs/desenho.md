@@ -162,7 +162,38 @@ como qualquer outro.
 Fato com mais de 24 h, ou cujo arquivo citado mudou, é conferido antes do turno: `gh pr view`
 (~0,35 s), `git log -1` e `git merge-base` (10–60 ms), `line_hash` do trecho citado. O resultado é
 um selo: `mergeado ✓`, `⚠ arquivo mudou desde`, `era verdade até <data>`. Mergeado nunca é dito como
-em produção; quando o repositório tem tags, o núcleo diz qual tag contém o commit.
+em produção; quando o repositório tem tags, o núcleo diz qual tag contém o commit. A tela de memória
+guarda o selo de cada fato que cita um PR em `verify_status` e `verified_at`, por um dia.
+
+### Ver e corrigir: a tela «Memória»
+
+A memória fica à vista no app, numa tela no desenho das configurações (o ícone do topo ou Ctrl+M):
+as frentes com o cartão, os fatos com o selo, a origem, a fonte e a data, as entidades e uma busca
+(texto livre ou `tipo:valor`). Quem lista, busca, confere e grava é o núcleo (`src/memory.rs`), pelo
+protocolo (`In::Memory`, `In::Invalid`, `In::Card` e `Out::Memory`), e a lista não vai para o
+`tela.jsonl`: é estado da tela aberta.
+
+- **«Não vale mais» invalida, nunca apaga.** Vale para um fato e para um trecho de conversa (a
+  rodada), porque o `recall` ranqueia trechos: sair do ranking só se faz marcando o trecho. A marca
+  fica na tabela `invalid` (o tipo, o id e a data); num fato, também põe `valid_to`, então tudo o que
+  já filtra os fatos que valem o deixa de fora, inclusive a busca do que o operador mandou guardar
+  (`guardar_na_memoria`), que o `recall` também anota no turno. O `recall` e as rodadas de uma entidade pulam os
+  trechos marcados. A marca vai antes para o log (`{"t":"invalid","kind","id","at","back"}`), e o
+  `rebuild` aplica as marcas por último, na ordem da data. «Vale de novo» é a mesma linha com
+  `back`.
+- **O «lembrou N» conta lembranças, não consultas.** O `recall` e o `entity` do `leme mcp` anotam no
+  arquivo do turno (`lembrou`, até 40, sem repetir) o id de cada fato e de cada trecho que
+  devolveram, e o núcleo anota os fatos que pôs no fim da mensagem (o L3). O `done` leva a lista; o
+  «lembrou N» da linha passa a contar os itens dela e entra mesmo sem consulta. O clique abre a tela
+  com essas lembranças no estado de agora, valendo ou não.
+- **O selo** de um fato é conferido quando a tela abre, numa thread, em lotes de 16: a lista chega
+  na hora, e de novo com os selos, desde que nenhum pedido mais novo tenha chegado antes.
+- **O cartão editado** vai para `cards/<frente>.md` só se o arquivo ainda é o que a tela abriu (a
+  tela manda a versão de base); senão, nada se grava, e a tela mostra a versão de agora com o aviso,
+  com o texto do operador ainda na caixa. O cérebro quente da frente recebe o cartão novo antes da
+  mensagem seguinte, uma vez.
+- **«O que você lembra sobre X?»** é uma pergunta à memória: a persona manda procurar pela chave e em
+  texto livre e responder com os fatos, um por linha, com a data, o selo e a fonte.
 
 ## Contexto de um cérebro
 
@@ -521,7 +552,8 @@ markdown num tema de leitura, no app e na TUI: nada do modelo vira HTML ativo (H
 imagem como texto, link só http, https e mailto, aberto fora da janela), e o cartão de proposta
 mostra o texto exato, sem formatar. Enquanto o cérebro pensa, a linha «Pensando» mostra os segundos
 e os últimos passos em palavras de trabalho; quando o turno acaba, ela fecha numa linha («lembrou 3 ·
-leu 2 arquivos · conferiu 1 PR · 2,1 s · US$ 0,03») que abre com um clique, e cada passo aberto diz
+leu 2 arquivos · conferiu 1 PR · 2,1 s · US$ 0,03») que abre com um clique (o «lembrou 3» abre a tela
+de memória com as lembranças da resposta), e cada passo aberto diz
 o que leu («leu src/importacao.rs», «conferiu acme/loja#12»), sem nome de ferramenta nem de modelo.
 Propostas são cartões com o nível dito por extenso (T1 interno, desfaz fácil; T2 visível a outras
 pessoas; T3 difícil de desfazer), o destino pelo nome, o porquê, a outra opção que o leme pesou, o
@@ -710,8 +742,9 @@ estiver rodando). Com um turno rodando, Enter envia do mesmo jeito. Comandos: `/
 `/abrir <id>` (a conversa de uma tarefa, onde também se responde), `/parar <id>` (para uma tarefa),
 `/agenda` (as ordens agendadas e os lembretes), `/cancelar <id>` (tira uma),
 `/por-que` (o que entrou no
-último prompt), `/esquecer` (invalida, nunca apaga), `/custo`, `/hoje` (sem token), `/clear` (limpa
-a tela, não a memória), `/parar`.
+último prompt), `/custo`, `/hoje` (sem token), `/clear` (limpa a tela, não a memória), `/parar`. O
+`/esquecer` deu lugar ao «não vale mais» da tela de memória do app, que mostra o que se invalida
+antes de invalidar.
 
 ## Modelo de dados
 
@@ -728,6 +761,8 @@ a tela, não a memória), `/parar`.
     entity(id 'tipo:canônico', kind, first_seen, last_seen, uses, stability)
     ws(id, name, state ativa|ociosa|arquivada, last_active, card_md)
     ws_entity(ws, entity, weight)                fact_entity(fact, entity)
+    invalid(kind fato|trecho, id, at)            «não vale mais»: o fato pelo id, o trecho pelo id da
+                                                 rodada, que não muda num rebuild
     fact(id, ws, kind estado|causa|correção|decisão|preferência|pendência, text,
          valid_from, valid_to, invalidated_by, recorded_at,
          origin operador|gh|git|cards|sessão|pesquisa|inferido, source_ref, source_hash,
@@ -748,7 +783,8 @@ a tela, não a memória), `/parar`.
   agenda/<id>.json               as ordens agendadas e os lembretes; 0600; <id>@<vez>.vez, de quem
                                  roda a vez, e o .andamento.json e o .parar da pesquisa que roda
   run/                           pasta sem git de onde sobem os cérebros; turno-<pid>-<frente>.json, o
-                                 turno aberto de cada frente em cada núcleo, e
+                                 turno aberto de cada frente em cada núcleo (com `lembrou`, as
+                                 lembranças que a resposta usou), e
                                  turno-<pid>-<frente>.andamento.json, o trabalhador que roda nele
                                  (modelo, desde quando, ferramentas); somem no fim;
                                  conectores.json, os servidores MCP da conta que o trabalhador com
