@@ -437,6 +437,35 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// A palavra «error» no título não é erro: o card sai, com o link do campo dele. Um timeout da
+    /// ferramenta marcado como erro depois do portão pode ter criado mesmo assim: dúvida, e a falha de
+    /// antes do portão é a única que se refaz.
+    #[test]
+    fn the_word_error_is_a_success_and_a_tool_timeout_is_uncertain() {
+        use_fake_claude();
+        let cfg = with_connector("cards-erro");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        let make = |text: &str| {
+            proposed(
+                &cfg,
+                &c,
+                json!({"quadro": "acme-loja", "texto": text, "motivo": "a dedup foi para acme-loja"}),
+            )
+        };
+        let done = create(&c, &cfg, &make("tratar error de timeout\n\nECOA"), None).unwrap();
+        assert_eq!(done.link.unwrap().url, "https://itens.example.test/c/7");
+        let e = create(&c, &cfg, &make("Prazo\n\nTIMEOUT"), None).unwrap_err();
+        assert!(
+            matches!(e.downcast_ref::<crate::actions::Halt>(),
+                Some(crate::actions::Halt::Unsure(w)) if w.contains("pode ter sido criado mesmo assim")),
+            "{e}"
+        );
+        let e = create(&c, &cfg, &make("Antes\n\nSEMPORTAO"), None).unwrap_err();
+        assert!(e.downcast_ref::<crate::actions::Halt>().is_none(), "{e}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// O escritor sobe só com a ferramenta de criar e a regra com a entrada aprovada (o quadro que
     /// o cérebro escolheu, sem estar em configuração nenhuma, e o texto, nada a mais); o leitor, só
     /// com a de ler. O portão recusa outro quadro, outro texto, um campo a mais e a segunda chamada.

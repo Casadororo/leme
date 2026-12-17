@@ -2240,7 +2240,7 @@ impl Chat<'_> {
                         let _ = back.send(id);
                     }
                     Some(actions::Halt::Unsure(why)) => {
-                        end("parado", why, None);
+                        end("parado", why.lines().next().unwrap_or(why), None);
                         tx.send(Out::Decided {
                             id,
                             status: "incerta".into(),
@@ -3718,7 +3718,7 @@ pub mod tests {
     /// texto. Um T3 volta a pedir o nome digitado.
     #[test]
     fn a_failed_action_can_be_tried_again_and_a_t3_asks_the_name_again() {
-        let (cfg, ids) = card_ready("acao-falhou", &["Recusado\n\nRECUSA"]);
+        let (cfg, ids) = card_ready("acao-falhou", &["Recusado\n\nSEMPORTAO"]);
         let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
         r.pending = vec![ids[0]];
@@ -3726,7 +3726,7 @@ pub mod tests {
         let outs: Vec<Out> = rx.try_iter().collect();
         assert!(
             matches!(outs.last(), Some(Out::Decided { status, retry: true, line, .. })
-                if status == "falhou" && line.contains("recusou")),
+                if status == "falhou" && line.contains("não chamou a ferramenta")),
             "{outs:?}"
         );
         r.input(In::Decide {
@@ -3738,7 +3738,7 @@ pub mod tests {
         .unwrap();
         r.settle().unwrap();
         let outs: Vec<Out> = rx.try_iter().collect();
-        assert_eq!(kinds(&outs), ["running", "running", "decided"], "{outs:?}");
+        assert_eq!(kinds(&outs), ["running", "decided"], "{outs:?}");
         assert_eq!(actions::get(&r.c, ids[0]).unwrap().status, "falhou");
 
         crate::merge::tests::use_fake_gh();
@@ -3780,6 +3780,46 @@ pub mod tests {
         assert_eq!(status, "feita", "{outs:?}");
         assert!(!retry);
         assert_eq!(link.unwrap().url, "https://itens.example.test/c/7");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Um erro da ferramenta depois do portão (timeout, 502) pode ter criado o card mesmo assim: o
+    /// cartão diz que não sabe, com o texto da ferramenta depois da frase, e nada oferece refazer.
+    #[test]
+    fn a_tool_error_after_the_gate_is_uncertain_and_never_offers_a_retry() {
+        let (cfg, ids) = card_ready("acao-timeout", &["Timeout\n\nTIMEOUT"]);
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let decide = |id, choice| In::Decide {
+            id,
+            choice,
+            text: None,
+            enter: None,
+        };
+        r.pending = vec![ids[0]];
+        r.say("").unwrap();
+        let outs: Vec<Out> = rx.try_iter().collect();
+        let Some(Out::Decided {
+            status,
+            line,
+            retry,
+            ..
+        }) = outs.last()
+        else {
+            panic!("{outs:?}")
+        };
+        assert_eq!(status, "incerta");
+        assert!(!retry, "nada oferece refazer");
+        assert!(
+            line.starts_with("a ferramenta devolveu um erro, e o card pode ter sido criado mesmo assim: confira no destino antes de pedir de novo\n"),
+            "{line}"
+        );
+        assert!(line.ends_with("Request timed out"), "{line}");
+        // Nem «tentar de novo» nem Enter o refazem.
+        r.input(decide(ids[0], Choice::Retry)).unwrap();
+        r.input(decide(ids[0], Choice::Approve)).unwrap();
+        r.settle().unwrap();
+        assert_eq!(actions::get(&r.c, ids[0]).unwrap().status, "aprovada");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

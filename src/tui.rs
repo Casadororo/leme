@@ -332,7 +332,10 @@ impl App {
                     "falhou" | "incerta" => Kind::Warn,
                     _ => Kind::Dim,
                 };
-                let mut v = vec![(kind, line)];
+                // A primeira linha é a frase; o texto da própria ferramenta vem depois, apagado.
+                let mut parts = line.split('\n');
+                let mut v = vec![(kind, parts.next().unwrap_or_default().to_string())];
+                v.extend(parts.map(|l| (Kind::Dim, format!("  {l}"))));
                 v.extend(link.map(|l| (Kind::Dim, format!("  {} · {}", l.label, l.url))));
                 v
             }

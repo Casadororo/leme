@@ -640,6 +640,8 @@ case "$*" in *".settings.json"*)
   rule=$(grep -o "portao '[^']*'" "$settings" | cut -d"'" -f2)
   # Um escritor que demora antes de o portão liberar a escrita (dá para cancelar).
   case "$line" in *LENTO_ANTES*) sleep 4;; esac
+  # Um escritor que o portão nunca libera (o conector nem foi chamado): falha de antes da escrita.
+  case "$line" in *SEMPORTAO*) echo '{"type":"result","is_error":false,"total_cost_usd":0.001}'; exit 0;; esac
   echo 1 > "${rule%.json}.usado"
   # E um que demora depois dela (não dá mais).
   case "$line" in *LENTO_DEPOIS*) sleep 4;; esac
@@ -731,7 +733,7 @@ case "$*" in *".settings.json"*)
     exit 0;;
   esac
   # Um conector que recusa a escrita.
-  case "$line" in *RECUSA*) res='error: o conector recusou'; iserr=true;; *ECOA*) res='{\"title\":\"tratar error de timeout https://enganoso.example.test/x\",\"url\":\"https://itens.example.test/c/7\"}'; iserr=false;; *) res='{\"id\":\"1\",\"url\":\"https://x/p1\"}'; iserr=false;; esac
+  case "$line" in *RECUSA*) res='error: o conector recusou'; iserr=true;; *TIMEOUT*) res='MCP error -32001: Request timed out'; iserr=true;; *ECOA*) res='{\"title\":\"tratar error de timeout https://enganoso.example.test/x\",\"url\":\"https://itens.example.test/c/7\"}'; iserr=false;; *) res='{\"id\":\"1\",\"url\":\"https://x/p1\"}'; iserr=false;; esac
   echo '{"type":"user","message":{"content":[{"type":"tool_result","is_error":'$iserr',"content":"'"$res"'"}]}}'
   echo '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"SIM https://x/p1"}]}}'
   echo '{"type":"result","is_error":false,"total_cost_usd":0.001}'

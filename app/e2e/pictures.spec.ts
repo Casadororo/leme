@@ -291,8 +291,9 @@ test('o cartão de ação: recolhido, aberto, criando e criado com o link', asyn
 // O cartão que não deu certo (com «tentar de novo») e o que parou depois do portão (manda conferir, e
 // nada oferece refazer).
 for (const [name, file, text] of [
-  ['falhou, com «tentar de novo»', 'recusa', 'cartao-falhou.png'],
+  ['falhou antes do portão, com «tentar de novo»', 'recusa', 'cartao-falhou.png'],
   ['não sei se saiu', 'muda', 'cartao-incerto.png'],
+  ['a ferramenta deu erro depois do portão', 'erro', 'cartao-erro-da-ferramenta.png'],
 ] as const) {
   test(`o cartão de ação: ${name}`, async () => {
     const demo = demoDir()
@@ -306,6 +307,7 @@ for (const [name, file, text] of [
       const card = page.getByTestId('proposta-1')
       await card.getByRole('button', { name: /^Criar/ }).click()
       await expect(card.getByTestId('decisao')).toBeVisible({ timeout: 10_000 })
+      if (file === 'erro') await card.locator('.tool-text summary').click()
       await shot(page, text)
     } finally {
       await close()

@@ -230,6 +230,30 @@ pub mod tests {
         assert_eq!(ids(&bare), None, "a linha já mostra os ids");
     }
 
+    /// A palavra «error» no texto da mensagem não é erro: sai, com o link do campo dele. Um timeout da
+    /// ferramenta marcado como erro, depois do portão, pode ter enviado mesmo assim: dúvida, nunca
+    /// falha que se refaça.
+    #[test]
+    fn the_word_error_is_a_success_and_a_tool_timeout_is_uncertain() {
+        use_fake_claude();
+        let cfg = config("slack-erro");
+        let ok = json!({"canal": "C1", "texto": "tratar error de timeout ECOA"});
+        let done = send(&cfg, &ok, None).unwrap();
+        assert_eq!(done.link.unwrap().url, "https://itens.example.test/c/7");
+        let late = json!({"canal": "C1", "texto": "aviso TIMEOUT"});
+        let e = send(&cfg, &late, None).unwrap_err();
+        assert!(
+            matches!(e.downcast_ref::<crate::actions::Halt>(),
+                Some(crate::actions::Halt::Unsure(w)) if w.contains("pode ter sido enviada mesmo assim")
+                    && w.ends_with("Request timed out")),
+            "{e}"
+        );
+        // Falha de antes do portão: simples, dá para tentar de novo.
+        let before = json!({"canal": "C1", "texto": "aviso SEMPORTAO"});
+        let e = send(&cfg, &before, None).unwrap_err();
+        assert!(e.downcast_ref::<crate::actions::Halt>().is_none(), "{e}");
+    }
+
     /// Com o `claude` falso (que faz o papel do hook liberando a chamada): o enviador sobe só com o
     /// envio liberado e a regra com a entrada aprovada; o leitor, só com as leituras.
     #[test]

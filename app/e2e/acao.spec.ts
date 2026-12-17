@@ -108,7 +108,7 @@ test('falhou: diz o motivo e «tentar de novo» roda de novo com o mesmo texto',
     const { card } = await propose(page)
     await card.getByRole('button', { name: /^Criar/ }).click()
     await expect(card.getByTestId('decisao')).toContainText('Não deu certo', { timeout: 10_000 })
-    await expect(card.getByTestId('decisao')).toContainText('recusou')
+    await expect(card.getByTestId('decisao')).toContainText('não chamou a ferramenta')
     fs.rmSync(path.join(demo, 'recusa'))
     await card.getByTestId('tentar-de-novo').click()
     await expect(card.getByTestId('executando')).toHaveText('Criando…', { timeout: 500 })
@@ -214,5 +214,23 @@ test('Enter na caixa vazia decide o cartão que a tela marcou, e o que o núcleo
     await expect(t3.getByRole('button', { name: /^Mergear/ })).toBeVisible()
   } finally {
     await close()
+  }
+})
+
+test('um erro da ferramenta depois do portão: não sei se saiu, com o texto dela em «ver tudo», sem refazer', async () => {
+  const demo = demoDir()
+  fs.writeFileSync(path.join(demo, 'erro'), '')
+  const { page, close } = await launch({ demo })
+  try {
+    const { card } = await propose(page)
+    await card.getByRole('button', { name: /^Criar/ }).click()
+    await expect(card.getByTestId('decisao')).toContainText('pode ter sido criado mesmo assim', { timeout: 10_000 })
+    await expect(card.getByTestId('decisao')).not.toContainText('timed out')
+    await card.locator('.tool-text summary').click()
+    await expect(card.getByTestId('texto-da-ferramenta')).toContainText('Request timed out')
+    await expect(card.getByTestId('tentar-de-novo')).toHaveCount(0)
+  } finally {
+    await close()
+    fs.rmSync(demo, { recursive: true, force: true })
   }
 })

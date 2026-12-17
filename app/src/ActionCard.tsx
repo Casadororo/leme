@@ -249,11 +249,21 @@ function Done({ c, decide }: { c: Card; decide: (id: number, choice: Choice, tex
     )
   }
   if (decided.status === 'incerta') {
+    // A frase primeiro; o texto da própria ferramenta (um timeout, um 502) fica em «ver tudo».
+    const [said, ...rest] = decided.line.split('\n')
     return (
-      <span className="result incerta" data-testid="decisao">
-        <Icon n="alerta" size={14} />
-        {decided.line}
-      </span>
+      <>
+        <span className="result incerta" data-testid="decisao">
+          <Icon n="alerta" size={14} />
+          {said}
+        </span>
+        {rest.length > 0 && (
+          <details className="tool-text">
+            <summary>ver tudo</summary>
+            <pre data-testid="texto-da-ferramenta">{rest.join('\n')}</pre>
+          </details>
+        )}
+      </>
     )
   }
   return (

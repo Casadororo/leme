@@ -234,7 +234,8 @@ case "$*" in *".settings.json"*)
   # Um escritor lento, para a tela mostrar o «executando» e o cancelar: antes de o portão liberar a
   # escrita (dá para cancelar) e depois dela (não dá mais).
   sleep ${LEME_DEMO_LENTO_ANTES:-0}
-  echo 1 > "${rule%.json}.usado"
+  # Enquanto existir o arquivo `recusa`, o portão nunca libera: a falha é de antes da escrita.
+  [ -e "$LEME_DEMO/recusa" ] || echo 1 > "${rule%.json}.usado"
   sleep ${LEME_DEMO_LENTO_DEPOIS:-0}
   case "$*" in *--add-dir*)
     case "$line" in *"numa ordem que o operador agendou"*)
@@ -307,11 +308,14 @@ case "$*" in *".settings.json"*)
     out '{"type":"result","is_error":false,"total_cost_usd":0.38}'
     exit 0;;
   esac
-  # Um escritor que o portão liberou e que acaba sem dizer o resultado, enquanto existir o arquivo `muda`
-  # (a prova de «não sei se saiu»).
+  # Enquanto existirem estes arquivos na pasta do demo: `recusa`, o portão nunca liberou (falha de antes
+  # da escrita, dá para tentar de novo); `erro`, o conector devolve um erro depois do portão (timeout,
+  # que pode ter criado mesmo assim); `muda`, o escritor acaba sem dizer o resultado.
+  if [ -e "$LEME_DEMO/recusa" ]; then out '{"type":"result","is_error":false,"total_cost_usd":0.01}'; exit 0; fi
+  if [ -e "$LEME_DEMO/erro" ]; then res='MCP error -32001: Request timed out'; out '{"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":"'"$res"'"}]}}'; out '{"type":"result","is_error":false,"total_cost_usd":0.01}'; exit 0; fi
   if [ -e "$LEME_DEMO/muda" ]; then out '{"type":"result","is_error":false,"total_cost_usd":0.01}'; exit 0; fi
-  # O conector que o escritor chama devolve o link do que criou; um que recusa, enquanto existir o arquivo `recusa` na pasta do demo (o teste de falha).
-  if [ -e "$LEME_DEMO/recusa" ]; then res='error: o conector recusou'; iserr=true; else res='{\"id\":\"42\",\"title\":\"Dedup na importação em lote https://enganoso.example.test/x\",\"url\":\"https://itens.example.test/c/42\"}'; iserr=false; fi
+  # O conector que o escritor chama devolve o link do que criou, em JSON, como o real.
+  res='{\"id\":\"42\",\"title\":\"Dedup na importação em lote https://enganoso.example.test/x\",\"url\":\"https://itens.example.test/c/42\"}'; iserr=false
   out '{"type":"user","message":{"content":[{"type":"tool_result","is_error":'$iserr',"content":"'"$res"'"}]}}'
   case "$line" in
     *"leitor de cards"*) sleep ${LEME_DEMO_LENTO_LEITOR:-0}; said="SIM card #42";;

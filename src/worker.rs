@@ -89,7 +89,7 @@ impl Watch {
     }
 
     fn pass(&self) {
-        if !self.passed.swap(true, Ordering::SeqCst) && !self.cancelled() {
+        if !self.passed.swap(true, Ordering::SeqCst) {
             (self.on_pass)();
         }
     }
@@ -236,10 +236,20 @@ pub fn written(
         }
         return Err(why.into());
     }
-    // Depois do portão, só o erro que a própria ferramenta marcou é recusa (nada foi escrito, dá para
-    // tentar de novo). Uma palavra «error» no texto devolvido não é: o conector repete o título do card.
+    // Depois do portão, um erro da ferramenta (timeout, conexão fechada, 502) não diz se a escrita
+    // saiu: o servidor pode tê-la feito antes de o erro voltar. É dúvida, nunca falha, e nada oferece
+    // refazer. O texto da própria ferramenta vai depois da frase (a tela o mostra em «ver tudo»), e
+    // uma palavra «error» no texto devolvido não é erro: o conector repete o título do card.
     if let Some(r) = &out.refused {
-        return Err(format!("a ferramenta recusou: {r}").into());
+        let done = if thing == "mensagem" {
+            "enviada"
+        } else {
+            "criado"
+        };
+        return Err(crate::actions::Halt::Unsure(format!(
+            "a ferramenta devolveu um erro, e o {thing} pode ter sido {done} mesmo assim: confira no destino antes de pedir de novo\n{r}"
+        ))
+        .into());
     }
     if result.trim().is_empty() {
         let why = out
@@ -748,7 +758,26 @@ mod tests {
             refused: Some("error: sem permissão".into()),
             ..WorkerOut::default()
         };
+        // Um erro da ferramenta depois do portão pode ter saído mesmo assim (timeout, 502): dúvida,
+        // com o texto dela depois da frase.
         let e = written(&refused, None, "o escritor", "criar", "card").unwrap_err();
+        assert!(
+            matches!(e.downcast_ref::<crate::actions::Halt>(), Some(crate::actions::Halt::Unsure(w))
+                if w.starts_with("a ferramenta devolveu um erro, e o card pode ter sido criado mesmo assim")
+                    && w.ends_with("\nerror: sem permissão")),
+            "{e}"
+        );
+        let e = written(&refused, None, "o enviador", "enviar", "mensagem").unwrap_err();
+        assert!(
+            e.to_string().contains("pode ter sido enviada mesmo assim"),
+            "{e}"
+        );
+        // Antes do portão, a falha é simples, e dá para tentar de novo.
+        let before = WorkerOut {
+            allowed: 0,
+            ..WorkerOut::default()
+        };
+        let e = written(&before, None, "o escritor", "criar", "card").unwrap_err();
         assert!(e.downcast_ref::<crate::actions::Halt>().is_none(), "{e}");
         let empty = WorkerOut {
             allowed: 1,
