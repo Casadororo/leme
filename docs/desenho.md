@@ -176,7 +176,8 @@ protocolo (`In::Memory`, `In::Invalid`, `In::Card` e `Out::Memory`), e a lista n
 - **«Não vale mais» invalida, nunca apaga.** Vale para um fato e para um trecho de conversa (a
   rodada), porque o `recall` ranqueia trechos: sair do ranking só se faz marcando o trecho. A marca
   fica na tabela `invalid` (o tipo, o id e a data); num fato, também põe `valid_to`, então tudo o que
-  já filtra os fatos que valem o deixa de fora. O `recall` e as rodadas de uma entidade pulam os
+  já filtra os fatos que valem o deixa de fora, inclusive a busca do que o operador mandou guardar
+  (`guardar_na_memoria`), que o `recall` também anota no turno. O `recall` e as rodadas de uma entidade pulam os
   trechos marcados. A marca vai antes para o log (`{"t":"invalid","kind","id","at","back"}`), e o
   `rebuild` aplica as marcas por último, na ordem da data. «Vale de novo» é a mesma linha com
   `back`.

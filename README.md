@@ -434,8 +434,9 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 - **O «lembrou N» de uma resposta** conta as lembranças que pesaram nela (os fatos e os trechos de
   conversa que a memória trouxe) e abre a tela na seção «Desta resposta», com elas.
 - **«Não vale mais»**, num fato ou num trecho, tira a lembrança das próximas respostas: o `recall` e
-  o `entity` deixam de trazê-la, e o fato sai do fim da mensagem. Nada se apaga: a lembrança fica
-  riscada no histórico, com a data, e «Vale de novo» desfaz. A marca vai para o log e o
+  o `entity` deixam de trazê-la, e o fato sai do fim da mensagem. Vale também para o que você mandou
+  guardar na memória. Nada se apaga: a lembrança fica riscada no histórico, com a data, e «Vale de
+  novo» desfaz. A marca vai para o log e o
   `leme rebuild` a refaz.
 - **O selo** de um fato que cita um PR é conferido com o `gh` quando a tela abre, em segundo plano, e
   fica guardado por um dia.
