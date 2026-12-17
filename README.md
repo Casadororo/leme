@@ -501,6 +501,10 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   a memória guardam só a referência; a conversa que volta ao reabrir pede cada imagem de novo para
   mostrar a miniatura.
 - Só com imagem, sem texto, a mensagem vai à frente em que você está, a do topo da tela.
+- As imagens de um fio do Slack também chegam ao cérebro: o leitor baixa cada imagem do fio, o leme
+  a confere e guarda como as coladas, e o cérebro a enxerga como imagem de terceiros, que deixa o
+  turno contaminado como o texto do Slack.
+- A análise que o leme abre no turno recebe as imagens dele, as suas e as do fio.
 
 ![A mensagem na conversa com as duas miniaturas acima do texto, a rota «→ pedidos · pedida com @» e a resposta](docs/imagens-na-conversa.png)
 
@@ -718,6 +722,12 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   sem lista fixa: olha os quadros que existem agora (o leitor de cards) e o que a memória diz de
   onde cards parecidos foram parar. O cartão mostra o quadro e o porquê, com a alternativa que ele
   pesou. Sem um quadro claro, ele pergunta numa frase.
+- Card de um problema que alguém relatou (um fio, um print) sai mapeado: o leme descobre de que
+  tela e de que repositório é o problema, abre uma análise lá e escreve no card a tela, o
+  componente, o arquivo, a causa geral, onde mais o padrão se repete e o que fazer. A explicação do
+  fio é o ponto de partida, não a causa. Se você pediu para mapear antes («mapeia», «investiga»,
+  «olha antes») e ele tentar propor sem ter lido código nem aberto análise, o próprio leme recusa e
+  manda mapear.
 - Criar card é visível a outras pessoas, então vira sempre um cartão com o texto e o quadro exatos:
   Enter cria, `e` edita o texto, `q <quadro>` (ou o botão «Trocar quadro») troca o quadro, `x`
   recusa.

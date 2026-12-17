@@ -30,7 +30,7 @@ const STOP: &[&str] = &[
 ];
 
 /// O texto livre vira uma consulta FTS5: as palavras que contam, entre aspas, unidas por OR.
-fn unaccent(c: char) -> char {
+pub(crate) fn unaccent(c: char) -> char {
     match c {
         'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
         'é' | 'è' | 'ê' | 'ë' => 'e',
@@ -43,7 +43,7 @@ fn unaccent(c: char) -> char {
 }
 
 /// As palavras que contam na pergunta, em minúsculas, sem repetir.
-fn terms(text: &str) -> Vec<String> {
+pub(crate) fn terms(text: &str) -> Vec<String> {
     let mut terms: Vec<String> = Vec::new();
     for w in text.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
         let w = w.to_lowercase();

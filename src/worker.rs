@@ -50,8 +50,11 @@ pub struct Kind<'a> {
 pub struct WorkerOut {
     /// A resposta final; parado no meio, a narração que ele tinha até ali.
     pub text: String,
-    /// O texto de cada resultado de ferramenta, na ordem.
+    /// O texto de cada resultado de ferramenta, na ordem. Uma imagem fica fora do texto, em `images`.
     pub results: Vec<String>,
+    /// As imagens que os resultados trouxeram (o tipo dito e o base64), na ordem: as do conector,
+    /// como o Claude Code as passa ao modelo. Quem usa confere os bytes (`images::save_bytes`).
+    pub images: Vec<(String, String)>,
     /// As ferramentas que o trabalhador pediu, na ordem.
     pub tools: Vec<String>,
     pub cost: f64,
@@ -433,10 +436,8 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
                 open = open
                     .saturating_sub(blocks.iter().filter(|b| b["type"] == "tool_result").count());
                 for b in blocks.iter().filter(|b| b["type"] == "tool_result") {
-                    out.results.push(match &b["content"] {
-                        Value::String(s) => s.clone(),
-                        other => other.to_string(),
-                    });
+                    out.results
+                        .push(result_text(&b["content"], &mut out.images));
                 }
             }
             Some("assistant") => {
@@ -517,6 +518,36 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
     Ok(out)
 }
 
+/// O texto de um resultado de ferramenta. Os blocos de imagem (`source.data` no stream-json, `data`
+/// no formato do MCP) vão para `images` e ficam no texto como `[imagem]`: o base64 nunca vira texto.
+fn result_text(content: &Value, images: &mut Vec<(String, String)>) -> String {
+    let Some(blocks) = content.as_array() else {
+        return match content {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+    };
+    let mut parts = Vec::new();
+    for b in blocks {
+        if b["type"] == "image" {
+            let data = b["source"]["data"].as_str().or(b["data"].as_str());
+            let kind = b["source"]["media_type"]
+                .as_str()
+                .or(b["mimeType"].as_str())
+                .unwrap_or_default();
+            if let Some(d) = data {
+                images.push((kind.into(), d.into()));
+            }
+            parts.push("[imagem]".to_string());
+        } else if let Some(t) = b["text"].as_str() {
+            parts.push(t.into());
+        } else {
+            parts.push(b.to_string());
+        }
+    }
+    parts.join("\n")
+}
+
 /// A última frase de um trecho de narração, numa linha e sem o ponto: «Agora vou atrás do histórico
 /// da branch».
 pub fn last_sentence(text: &str) -> String {
@@ -535,6 +566,31 @@ pub fn last_sentence(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// O resultado com imagem: o texto fica, a imagem vai para a lista (nos dois formatos), e o
+    /// base64 nunca entra no texto.
+    #[test]
+    fn a_result_image_leaves_the_text() {
+        let mut images = Vec::new();
+        let content = json!([
+            {"type": "text", "text": "File ID: F1"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAA"}},
+            {"type": "image", "data": "BBB", "mimeType": "image/jpeg"},
+        ]);
+        assert_eq!(
+            result_text(&content, &mut images),
+            "File ID: F1\n[imagem]\n[imagem]"
+        );
+        assert_eq!(
+            images,
+            [
+                ("image/png".into(), "AAA".into()),
+                ("image/jpeg".into(), "BBB".into())
+            ]
+        );
+        assert_eq!(result_text(&json!("ok"), &mut images), "ok");
+        assert_eq!(images.len(), 2);
+    }
 
     #[test]
     fn the_gate_lets_through_only_the_approved_call_once() {

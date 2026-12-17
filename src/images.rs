@@ -4,6 +4,11 @@
 //! em diante só passa o id: a mensagem da tela (`Out::Mine`), `tela.jsonl` e a rodada da memória
 //! guardam a referência, nunca o binário. O cérebro recebe cada uma como bloco de imagem do
 //! stream-json, em base64, junto com o texto; a tela pede a que vai mostrar (`In::Image`).
+//!
+//! As imagens de um fio do Slack chegam pelo leitor (`slack.rs`): o conector as devolve no resultado
+//! da ferramenta, o trabalhador as separa do texto (`worker.rs`) e elas passam pelas mesmas
+//! conferências, com o id marcado pela origem (`slack-…`). O núcleo não decodifica imagem: a redução
+//! das coladas é da tela, e a do conector já vem do Claude Code, no tamanho que o modelo aceita.
 
 use crate::Res;
 use crate::config::Config;
@@ -52,28 +57,55 @@ pub fn save(cfg: &Config, pics: &[Pasted], now: i64) -> Res<Vec<String>> {
     if pics.len() > MAX {
         return Err(format!("no máximo {MAX} imagens por mensagem").into());
     }
+    pics.iter()
+        .enumerate()
+        .map(|(i, p)| store(cfg, &p.data, &format!("{now}-{i}")))
+        .collect()
+}
+
+/// As imagens de terceiros que um trabalhador trouxe (as de um fio do Slack: o tipo dito e o
+/// base64), com as mesmas conferências das coladas e o id `<origem>-<agora>-<i>.<ext>`. A que não
+/// passa fica de fora, com o motivo; acima de `MAX`, as do fim ficam de fora.
+pub fn save_third_party(
+    cfg: &Config,
+    origin: &str,
+    pics: &[(String, String)],
+    now: i64,
+) -> (Vec<String>, Vec<String>) {
+    let (mut ids, mut skipped) = (Vec::new(), Vec::new());
+    for (i, (_, data)) in pics.iter().take(MAX).enumerate() {
+        match store(cfg, data, &format!("{origin}-{now}-{i}")) {
+            Ok(id) => ids.push(id),
+            Err(e) => skipped.push(e.to_string()),
+        }
+    }
+    if pics.len() > MAX {
+        skipped.push(format!("{} além do máximo de {MAX}", pics.len() - MAX));
+    }
+    (ids, skipped)
+}
+
+/// Confere uma imagem (base64, o teto e o tipo pelos primeiros bytes) e a grava em
+/// `<dados>/imagens/<stem>.<ext>`, a pasta 0700 e o arquivo 0600; devolve o id.
+fn store(cfg: &Config, b64: &str, stem: &str) -> Res<String> {
+    let bytes = decode(b64).ok_or("a imagem não veio em base64")?;
+    if bytes.len() > MAX_BYTES {
+        return Err("a imagem passou de 3,75 MB".into());
+    }
+    let (_, ext) = sniff(&bytes).ok_or("só PNG, JPEG, GIF ou WebP")?;
     let d = dir(cfg);
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&d)?;
-    let mut ids = Vec::new();
-    for (i, p) in pics.iter().enumerate() {
-        let bytes = decode(&p.data).ok_or("a imagem não veio em base64")?;
-        if bytes.len() > MAX_BYTES {
-            return Err("a imagem passou de 3,75 MB mesmo reduzida".into());
-        }
-        let (_, ext) = sniff(&bytes).ok_or("só PNG, JPEG, GIF ou WebP")?;
-        let id = format!("{now}-{i}.{ext}");
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(d.join(&id))?;
-        f.write_all(&bytes)?;
-        ids.push(id);
-    }
-    Ok(ids)
+    let id = format!("{stem}.{ext}");
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(d.join(&id))?;
+    f.write_all(&bytes)?;
+    Ok(id)
 }
 
 /// O tipo e o base64 de uma imagem guardada. O id vem da tela: nada de caminho.
@@ -104,6 +136,28 @@ pub fn blocks(cfg: &Config, ids: &[String]) -> Res<Vec<Value>> {
             Ok(json!({"type": "image", "source": {"type": "base64", "media_type": kind, "data": data}}))
         })
         .collect()
+}
+
+/// O conteúdo de uma mensagem de usuário do stream-json: só o texto, ou as imagens e o texto depois
+/// delas.
+pub fn content(text: &str, blocks: &[Value]) -> Value {
+    match blocks {
+        [] => json!(text),
+        _ => Value::Array(
+            blocks
+                .iter()
+                .cloned()
+                .chain([json!({"type": "text", "text": text})])
+                .collect(),
+        ),
+    }
+}
+
+/// Uma imagem guardada como conteúdo do resultado de uma ferramenta MCP, que o Claude Code passa ao
+/// modelo como imagem.
+pub fn mcp_block(cfg: &Config, id: &str) -> Res<Value> {
+    let (kind, data) = load(cfg, id)?;
+    Ok(json!({"type": "image", "data": data, "mimeType": kind}))
 }
 
 /// A referência que a rodada guarda no lugar do binário.
