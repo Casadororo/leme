@@ -2,7 +2,7 @@
 // configuração, com o nome em negrito, uma frase que explica e o controle à direita. Só aparece o que
 // existe. Quem guarda é o núcleo (`app.toml`): cada troca vai a ele inteira, e a tela mostra o que ele
 // devolve. Abre pela engrenagem do topo ou Ctrl+, e fecha com Esc.
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import type { AppInfo } from './core'
 import { Icon } from './icons'
 import type { Notifications } from './protocol/Notifications'
@@ -63,6 +63,21 @@ const named = (code: string) => {
   }
 }
 
+/** O clique no fundo escurecido fecha o diálogo. Só conta se o botão desceu e subiu no fundo: o arrasto
+ * que começa dentro (selecionando texto) e termina fora não fecha. */
+export function useBackdrop(close: () => void) {
+  const at = useRef({ down: false, up: false })
+  const hit = (e: MouseEvent) => e.target === e.currentTarget
+  return {
+    onMouseDown: (e: MouseEvent) => void (at.current.down = hit(e)),
+    onMouseUp: (e: MouseEvent) => void (at.current.up = hit(e)),
+    onClick: () => {
+      if (at.current.down && at.current.up) close()
+      at.current = { down: false, up: false }
+    },
+  }
+}
+
 type Props = { s: Settings; app: AppInfo | null; change: (s: Settings) => void; close: () => void }
 
 export default function SettingsView({ s, app, change, close }: Props) {
@@ -71,8 +86,18 @@ export default function SettingsView({ s, app, change, close }: Props) {
   useEffect(() => {
     dialog.current?.showModal()
   }, [])
+  // O campo que se salva ao sair é salvo antes do Esc fechar.
+  const backdrop = useBackdrop(() => dialog.current?.close())
   return (
-    <dialog ref={dialog} className="settings" aria-label="Configurações" data-testid="configuracoes" onClose={close}>
+    <dialog
+      ref={dialog}
+      className="settings"
+      aria-label="Configurações"
+      data-testid="configuracoes"
+      onCancel={() => (document.activeElement as HTMLElement | null)?.blur()}
+      onClose={close}
+      {...backdrop}
+    >
       <nav>
         <p className="s-title">Configurações</p>
         {SECTIONS.map((x) => (
@@ -124,9 +149,10 @@ export default function SettingsView({ s, app, change, close }: Props) {
   )
 }
 
-function Row({ name, says, children }: { name: string; says: ReactNode; children: ReactNode }) {
+/** `wide`: o controle vai embaixo da descrição, na largura toda (listas de caminhos). */
+function Row({ name, says, children, wide }: { name: string; says: ReactNode; children: ReactNode; wide?: boolean }) {
   return (
-    <div className="setting">
+    <div className={wide ? 'setting wide' : 'setting'}>
       <div className="s-info">
         <b>{name}</b>
         <p>{says}</p>
@@ -199,6 +225,19 @@ function Editor({ s, app, change }: { s: Settings; app: AppInfo | null; change: 
   )
 }
 
+/** Um caminho numa linha só: o que não cabe some no meio (o começo e o fim identificam a pasta). */
+function Path({ path }: { path: string }) {
+  // O fim identifica a pasta: fica inteiro (a última parte, com a barra, ou os últimos 24 caracteres).
+  const last = path.lastIndexOf('/', path.length - 2)
+  const cut = path.length - last > 24 ? path.length - 24 : Math.max(last, 0)
+  return (
+    <span className="path">
+      <span className="path-head">{path.slice(0, cut)}</span>
+      <span className="path-tail">{path.slice(cut)}</span>
+    </span>
+  )
+}
+
 /** As pastas que o leme lê além das dos repositórios: as que existem, uma ficha cada, e o campo que
  * acrescenta outra (o caminho como se escreve no terminal, `~/notas`). Quem confere e limpa é o núcleo. */
 function Folders({ s, change }: { s: Settings; change: (s: Settings) => void }) {
@@ -210,14 +249,15 @@ function Folders({ s, change }: { s: Settings; change: (s: Settings) => void }) 
   }
   return (
     <Row
+      wide
       name="Pastas que o leme lê"
       says="Além das pastas dos repositórios, o leme lê estas para responder: o índice de cada uma vai com a conversa, e ele procura nelas antes de dizer que não sabe. Os arquivos de segredo (.env, chaves, credenciais) continuam fora, e a sua pasta pessoal inteira não entra."
     >
-      <div className="langs folders">
+      <div className="folders">
         <ul data-testid="pastas">
           {s.folders.map((f) => (
-            <li key={f}>
-              <span>{f}</span>
+            <li key={f} title={f}>
+              <Path path={f} />
               <button className="ghost" aria-label={`Tirar ${f}`} onClick={() => change({ ...s, folders: s.folders.filter((x) => x !== f) })}>
                 <Icon n="x" size={12} />
               </button>
