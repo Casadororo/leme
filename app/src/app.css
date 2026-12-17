@@ -1,6 +1,6 @@
 /* O chat do leme, na direção «Fio» do protótipo: papel quente, editorial, uma cor só, e duas peças da
- * «Doca» (o cartão do resultado com as fontes em blocos e o âmbar do «precisa de você»). Claro e
- * escuro pelo tema do sistema. A resposta do cérebro (.md) tem um tema de leitura no estilo do
+ * «Doca» (o cartão do resultado com as fontes em blocos e o âmbar do «precisa de você»). As cores vêm de `themes.css`
+ * (três temas, claro e escuro); aqui só variáveis. A resposta do cérebro (.md) tem um tema de leitura no estilo do
  * Obsidian; o resto da tela usa as mesmas cores. Só fontes do sistema: o app abre sem rede.
  * Animação só onde algo está acontecendo, e parada fora da vista ([data-off]), com a janela escondida
  * ([data-hidden]) e com movimento reduzido. */
@@ -9,23 +9,12 @@
   --mono: ui-monospace, 'SF Mono', 'Cascadia Code', 'DejaVu Sans Mono', 'Ubuntu Mono', Menlo, Consolas, monospace;
   --radius: 10px;
   --col: 760px;
-  --bg: #fbfaf7; --bg2: #f6f4ef; --surface: #ffffff; --surface2: #f3f0ea; --fg: #23211d; --dim: #77726a; --faint: #a9a399;
-  --line: #e7e2d9; --accent: #6a4fd6; --accent-fg: #ffffff; --accent-soft: #efeafd; --title: #4d39a8; --code: #a3305e;
-  --warn: #a85b00; --warn-soft: #fcf1e1; --ok: #2b7a3d; --ok-soft: #e6f2e8; --fail: #b3261e; --mine: #efeae0; --teal: #1f8a7a;
-  --fc: var(--accent); --shadow: 0 1px 2px rgb(60 50 30 / 6%);
-  --grad: linear-gradient(110deg, var(--accent), var(--teal));
+  --fc: var(--accent);
   color-scheme: light dark;
+  /* a barra de rolagem de todo painel que rola acompanha o tema (herda: a do sistema ficava marrom no escuro) */
+  scrollbar-color: var(--line) transparent;
   font: 15px/1.5 var(--sans);
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #1a1917; --bg2: #1e1d1a; --surface: #23221f; --surface2: #2b2a26; --fg: #e8e4dd; --dim: #a39d93; --faint: #6f6a62;
-    --line: #36332e; --accent: #a993f7; --accent-fg: #1a1917; --accent-soft: #2d2742; --title: #c6b8f9; --code: #ec8eb0;
-    --warn: #e3aa5d; --warn-soft: #382c1b; --ok: #7cc68c; --ok-soft: #1f3123; --fail: #f2847b; --mine: #2c2a26; --teal: #5cc9b6;
-    --shadow: none;
-  }
-}
-
 /* ---- base ---- */
 * { box-sizing: border-box; }
 html, body, #root { margin: 0; height: 100%; }
@@ -98,10 +87,10 @@ button.thumb { cursor: zoom-in; }
 .mine .thumb img { max-width: 320px; }
 .thumb.gone { width: auto; height: auto; padding: 4px 10px; font-size: 12.5px; color: var(--dim); }
 .thumb .drop { position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; padding: 0; border-radius: 999px; display: grid; place-items: center;
-  background: rgb(20 18 15 / 70%); border: 0; color: #fff; }
+  background: var(--scrim-strong); border: 0; color: var(--on-scrim); }
 .big { padding: 0; border: 0; background: transparent; max-width: 92vw; max-height: 92vh; overflow: visible; }
-.big::backdrop { background: rgb(20 18 15 / 78%); }
-.big img { display: block; max-width: 92vw; max-height: 92vh; object-fit: contain; border-radius: 8px; box-shadow: 0 8px 40px rgb(0 0 0 / 40%); }
+.big::backdrop { background: var(--scrim-strong); }
+.big img { display: block; max-width: 92vw; max-height: 92vh; object-fit: contain; border-radius: 8px; box-shadow: var(--shadow-modal); }
 .tools .attach { padding: 4px 7px; color: var(--dim); }
 .route { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--dim); }
 .route.switched { color: var(--warn); font-weight: 600; }
@@ -281,11 +270,11 @@ button.thumb { cursor: zoom-in; }
 .evlist li span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .evlist li.sub { padding-left: 20px; color: var(--faint); }
 
-/* o cartão do resultado (peça da «Doca»): a borda em degradê e as fontes em blocos */
-.result-card { border-radius: 18px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; border: 1px solid transparent;
-  background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--grad) border-box; box-shadow: var(--shadow); }
+/* o cartão do resultado (peça da «Doca»): as fontes em blocos */
+.result-card { border-radius: 18px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--line);
+  background: var(--surface); box-shadow: var(--shadow); }
 .result-card > header { display: flex; align-items: center; gap: 9px; }
-.result-card .kind-ic { background: var(--grad); color: #fff; }
+.result-card .kind-ic { background: var(--accent-soft); color: var(--accent); }
 .result-card .rc-kind { font-size: 12px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ok); }
 .result-card.inconclusivo .rc-kind { color: var(--warn); }
 .result-card .time { margin-left: auto; font-size: 12px; color: var(--faint); }
@@ -307,7 +296,7 @@ button.thumb { cursor: zoom-in; }
 .ask > header .ic { color: var(--warn); }
 .ask .q { font-size: 15px; line-height: 1.5; }
 .opts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.ask .opts input { flex: 1; min-width: 200px; padding: 5px 10px; border-radius: calc(var(--radius) - 2px); border: 1px solid var(--line); background: var(--surface); font-size: 13.5px; }
+.ask .opts input { flex: 1; min-width: 200px; padding: 5px 10px; border-radius: calc(var(--radius) - 2px); border: 1px solid var(--edge); background: var(--surface); font-size: 13.5px; }
 .ask.answered { background: transparent; border-color: var(--line); }
 .ask.answered > header :is(b, .ic) { color: var(--dim); }
 .ask.answered .q { color: var(--dim); font-size: 14px; }
@@ -317,7 +306,7 @@ button.thumb { cursor: zoom-in; }
 .proposal { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 13px 15px 13px 18px; display: flex; flex-direction: column; gap: 10px;
   box-shadow: var(--shadow); margin: 4px 0; position: relative; overflow: hidden; }
 .proposal::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent); }
-.proposal.t1::before { background: var(--teal); }
+.proposal.t1::before { background: var(--dim); }
 .proposal.t3::before { background: var(--fail); }
 .proposal.feita::before { background: var(--ok); }
 .proposal:is(.recusada, .expirada)::before { background: var(--line); }
@@ -326,7 +315,7 @@ button.thumb { cursor: zoom-in; }
 .proposal > header strong { font-size: 15px; }
 .proposal .tier { font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
 .proposal.t3 .tier { background: color-mix(in srgb, var(--fail) 12%, transparent); color: var(--fail); }
-.proposal.t1 .tier { background: color-mix(in srgb, var(--teal) 14%, transparent); color: var(--teal); }
+.proposal.t1 .tier { background: var(--surface2); color: var(--dim); }
 .proposal dl { display: grid; grid-template-columns: 82px 1fr; gap: 3px 10px; font-size: 13.5px; }
 .proposal dt { color: var(--faint); font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; padding-top: 2px; }
 .proposal dd { color: var(--dim); }
@@ -343,7 +332,7 @@ textarea.exact { width: 100%; resize: vertical; field-sizing: content; min-heigh
 .ids p { margin-top: 4px; font-family: var(--mono); overflow-wrap: anywhere; }
 .proposal .warn { font-size: 12.5px; }
 .proposal > footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.confirm { width: 15em; padding: 5px 10px; border: 1px solid var(--line); border-radius: calc(var(--radius) - 2px); background: var(--surface2); font: 13.5px var(--mono); }
+.confirm { width: 15em; padding: 5px 10px; border: 1px solid var(--edge); border-radius: calc(var(--radius) - 2px); background: var(--surface2); font: 13.5px var(--mono); }
 .confirm:focus { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); }
 .proposal .edited { font-size: 12.5px; color: var(--warn); }
 .proposal .hint { font-size: 12.5px; color: var(--faint); }
@@ -371,7 +360,7 @@ textarea.exact { width: 100%; resize: vertical; field-sizing: content; min-heigh
 .composer { flex: none; width: 100%; max-width: var(--col); margin: 0 auto; padding: 6px 28px 16px; display: flex; flex-direction: column; gap: 6px; position: relative; }
 /* o que chegou fora da vista: um botão acima da caixa leva até lá */
 .news { position: absolute; top: -34px; left: 50%; transform: translateX(-50%); z-index: 1; border-radius: 999px; padding: 4px 14px; font-size: 13px; font-weight: 600;
-  background: var(--accent); border-color: var(--accent); color: var(--accent-fg); box-shadow: 0 2px 10px rgb(0 0 0 / 18%); }
+  background: var(--accent); border-color: var(--accent); color: var(--accent-fg); box-shadow: var(--shadow-pop); }
 .queue { font-size: 12.5px; color: var(--dim); display: flex; align-items: center; gap: 6px; padding: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queue .ic { color: var(--accent); }
 /* o que o operador disse à tarefa que roda e ela ainda não leu: cada uma numa linha, editável até sair */
@@ -392,7 +381,7 @@ textarea.exact { width: 100%; resize: vertical; field-sizing: content; min-heigh
 .said.lida .s-state { color: var(--ok); }
 .said.erro .s-state { color: var(--fail); }
 .opened .o-now { font-size: 14px; font-style: italic; color: var(--dim); }
-.box { border: 1px solid var(--line); border-radius: 16px; background: var(--surface); box-shadow: var(--shadow); padding: 10px 10px 8px 14px; display: flex; flex-direction: column; gap: 6px; }
+.box { border: 1px solid var(--edge); border-radius: 16px; background: var(--surface); box-shadow: var(--shadow); padding: 10px 10px 8px 14px; display: flex; flex-direction: column; gap: 6px; }
 .box:focus-within { border-color: var(--accent); }
 .box textarea { border: 0; outline: 0; resize: none; background: transparent; font-size: 15px; padding: 0;
   /* A altura acompanha o texto, inclusive a linha longa que quebra sozinha, e só rola depois de 8 linhas. */

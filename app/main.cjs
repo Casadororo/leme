@@ -90,11 +90,42 @@ function fromCore(line) {
 // marcação, e a tela de configurações diz isso.
 function apply(s) {
   if (!app.isReady()) return
+  remember(s)
   nativeTheme.themeSource = { claro: 'light', escuro: 'dark' }[s.theme] ?? 'system'
   const ses = session.defaultSession
   ses.setSpellCheckerEnabled(s.spellcheck)
   const known = new Set(ses.availableSpellCheckerLanguages)
   ses.setSpellCheckerLanguages(s.languages.filter((l) => known.has(l)))
+}
+
+// A aparência da última vez (o tema claro/escuro e a cor de fundo que a tela mostrou), para a janela
+// nascer já nela: o núcleo só manda as configurações depois, e a janela abriria na cor errada até lá.
+// A cor de fundo vem da própria tela (`themes.css`), nunca de uma tabela aqui.
+const looked = () => path.join(app.getPath('userData'), 'aparencia.json')
+let look = {}
+function remember(s) {
+  if (look.theme !== s.theme || look.palette !== s.palette) {
+    look.theme = s.theme
+    look.palette = s.palette
+    write()
+  }
+  clearTimeout(remember.t)
+  remember.t = setTimeout(async () => {
+    if (!win || win.isDestroyed()) return
+    try {
+      look.bg = await win.webContents.executeJavaScript('getComputedStyle(document.body).backgroundColor')
+      write()
+    } catch {
+      // sem a cor: a próxima abertura usa a do sistema
+    }
+  }, 600)
+}
+const write = () => {
+  try {
+    fs.writeFileSync(looked(), JSON.stringify(look))
+  } catch {
+    // sem cache: a janela abre no padrão e troca quando as configurações chegarem
+  }
 }
 
 function tell(changes) {
@@ -219,18 +250,29 @@ function contextMenu(_e, p) {
 }
 
 function createWindow() {
+  try {
+    look = JSON.parse(fs.readFileSync(looked(), 'utf8'))
+  } catch {
+    look = {}
+  }
+  if (!settings) nativeTheme.themeSource = { claro: 'light', escuro: 'dark' }[look.theme] ?? 'system'
   win = new BrowserWindow({
     width: 1280,
     height: 800,
     title: 'leme',
+    ...(look.bg && { backgroundColor: look.bg }),
+    show: false, // só aparece depois da primeira pintura, já nas cores de quem usa
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      additionalArguments: [`--leme-palette=${look.palette ?? ''}`], // o preload a entrega à página (`index.html`)
       backgroundThrottling: false, // headless, os timers ficam lentos (HMR de 30 ms vira 400 ms)
     },
   })
+  win.once('ready-to-show', () => win.show())
+  win.webContents.once('did-finish-load', () => settings && remember(settings.settings))
   win.setContentSize(1280, 800) // headless, a janela nasce 1×1 e o Playwright vê tudo «hidden»
   win.webContents.on('context-menu', contextMenu)
   // O demo (os testes, os prints) não toca som na máquina de quem trabalha.
