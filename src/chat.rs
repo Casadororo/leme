@@ -871,6 +871,9 @@ impl<'a> Chat<'a> {
                             format!("não há a frente «{ws}»; /frente {ws} cria"),
                         );
                     } else {
+                        if let Err(e) = unlearn_turn(&self.c, &msg, &ws) {
+                            self.note(Level::Warn, format!("o turno errado ficou na frente: {e}"));
+                        }
                         self.send(
                             &msg,
                             Some(Route {
@@ -1391,10 +1394,11 @@ impl<'a> Chat<'a> {
         let contaminated = turn["contaminado"] == true;
         // Os passos dos trabalhadores (o `aprofundar`): entram na linha e no custo do turno.
         let steps = turn["passos"].as_array().cloned().unwrap_or_default();
-        let out = out.unwrap_or_else(|e| TurnOut {
+        let mut out = out.unwrap_or_else(|e| TurnOut {
             error: Some(e),
             ..TurnOut::default()
         });
+        discount_refused(&mut out.tools, &turn);
         let cost = out.cost + steps.iter().filter_map(|s| s["cost"].as_f64()).sum::<f64>();
         let memory = memory::of_turn(&turn);
         self.out(Out::Done {
@@ -2351,6 +2355,32 @@ pub fn said(name: &str, input: &Value) -> String {
     }
 }
 
+/// `/mover` e «voltar para …»: a rodada da mensagem que foi para a frente errada deixa de ser dela
+/// (`ws` nulo), e com ela o canal e o fio que ensinou à frente errada. Continua na memória, achável
+/// por busca. ponytail: só no banco; um `leme rebuild` relê o log e a devolve à frente errada.
+fn unlearn_turn(c: &Connection, msg: &str, to: &str) -> Res<()> {
+    c.execute(
+        "UPDATE round SET ws = NULL WHERE n = (SELECT n FROM round WHERE origin = 'leme'
+           AND ws IS NOT NULL AND ws != ?1 AND substr(text, 1, length(?2)) = ?2
+           ORDER BY at DESC LIMIT 1)",
+        params![to, redact::redact(msg).as_ref()],
+    )?;
+    Ok(())
+}
+
+/// Tira de `tools` as chamadas que o núcleo recusou (`recusadas` do turno): a linha do fim conta só
+/// o que virou proposta, não o card que a trava devolveu com «mapeie antes».
+fn discount_refused(tools: &mut Vec<String>, turn: &Value) {
+    for r in turn["recusadas"].as_array().into_iter().flatten() {
+        if let Some(i) = tools
+            .iter()
+            .position(|t| Some(t.rsplit("__").next().unwrap_or(t)) == r.as_str())
+        {
+            tools.remove(i);
+        }
+    }
+}
+
 /// Os últimos passos do turno, para o pensamento ao vivo: a tela mostra poucos, e a lista que vai a
 /// cada passo não cresce com o turno.
 fn recent(said: &[String]) -> Vec<String> {
@@ -2630,6 +2660,49 @@ pub mod tests {
             })
             .filter(|t| t != "busy")
             .collect()
+    }
+
+    #[test]
+    fn a_move_unlearns_the_wrong_turn() {
+        let cfg = fronts::tests::config("desaprende");
+        let c = db::open(&cfg.db_path()).unwrap();
+        let mk = |id: &str, ws: &str, text: &str| db::Round {
+            id: id.into(),
+            at: 1,
+            ws: ws.into(),
+            origin: "leme",
+            session: "s".into(),
+            project: "leme".into(),
+            src: id.into(),
+            text: text.into(),
+        };
+        for r in [
+            mk("a", "dados", "leia o fio\n\nok"),
+            mk("b", "outra", "leia o fio\n\nok"),
+        ] {
+            db::insert(&c, &r, &[], &cfg.extractor).unwrap();
+        }
+        unlearn_turn(&c, "leia o fio", "loja").unwrap();
+        let ws: Vec<Option<String>> = c
+            .prepare("SELECT ws FROM round ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        // Só a mais recente que não é da frente de destino perde a frente (as duas têm o mesmo `at`:
+        // uma só muda).
+        assert_eq!(ws.iter().filter(|w| w.is_none()).count(), 1);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[test]
+    fn a_refused_card_is_not_counted_as_proposed() {
+        let mut tools = ["mcp__leme__propor_card", "Read", "mcp__leme__propor_card"]
+            .map(String::from)
+            .to_vec();
+        discount_refused(&mut tools, &json!({"recusadas": ["propor_card"]}));
+        assert_eq!(fold(&tools, &[], None), "leu 1 arquivo · propôs 1 card");
     }
 
     #[test]
