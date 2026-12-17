@@ -227,7 +227,9 @@ function Editor({ s, app, change }: { s: Settings; app: AppInfo | null; change: 
 
 /** Um caminho numa linha só: o que não cabe some no meio (o começo e o fim identificam a pasta). */
 function Path({ path }: { path: string }) {
-  const cut = path.lastIndexOf('/', path.length - 2) + 1
+  // O fim identifica a pasta: fica inteiro (a última parte, com a barra, ou os últimos 24 caracteres).
+  const last = path.lastIndexOf('/', path.length - 2)
+  const cut = path.length - last > 24 ? path.length - 24 : Math.max(last, 0)
   return (
     <span className="path">
       <span className="path-head">{path.slice(0, cut)}</span>

@@ -36,9 +36,12 @@ export default function MemoryView({ m, refs, ask, invalid, card, close }: Props
   // Os cartões abertos para edição e ainda sem salvar: fechar a tela não os perde calado.
   const unsaved = useRef(new Set<string>())
   const [held, setHeld] = useState(false)
+  // Fecha pelo diálogo (que devolve o foco a quem o abriu) e pelo estado do app, que não espera o
+  // evento `close`: um Ctrl+M logo depois ainda acharia a tela aberta.
   const leave = () => {
-    if (unsaved.current.size === 0) return close()
-    setHeld(true)
+    if (unsaved.current.size > 0) return setHeld(true)
+    dialog.current?.close()
+    close()
   }
   const mark = (id: string, dirty: boolean) => {
     if (dirty) unsaved.current.add(id)
@@ -52,11 +55,13 @@ export default function MemoryView({ m, refs, ask, invalid, card, close }: Props
   // A busca vai ao núcleo um pouco depois de parar de digitar.
   const typed = useRef<ReturnType<typeof setTimeout>>(undefined)
   const search = (q: string) => {
+    if (unsaved.current.size > 0) return setHeld(true)
     setQuery(q)
     clearTimeout(typed.current)
     typed.current = setTimeout(() => ask(q), 250)
   }
   const go = (s: Section) => {
+    if (unsaved.current.size > 0) return setHeld(true)
     setAt(s)
     setQuery('')
     ask('', s === TURN ? (refs ?? undefined) : undefined)
@@ -74,7 +79,9 @@ export default function MemoryView({ m, refs, ask, invalid, card, close }: Props
       aria-label="Memória"
       data-testid="memoria"
       onCancel={(e) => (e.preventDefault(), leave())}
-      onClose={close}
+      // O Esc segura o `cancel` uma vez só por gesto: no segundo, o Chrome fecha mesmo. Se há cartão por
+      // salvar, a tela reabre.
+      onClose={() => (unsaved.current.size > 0 ? (dialog.current?.showModal(), setHeld(true)) : close())}
       {...backdrop}
     >
       <nav>
@@ -107,7 +114,7 @@ export default function MemoryView({ m, refs, ask, invalid, card, close }: Props
           </button>
         </header>
         {held && (
-          <p className="m-note" role="status">
+          <p className="m-note held" role="status">
             Há um cartão editado sem salvar. Salve ou cancele a edição antes de fechar.
           </p>
         )}

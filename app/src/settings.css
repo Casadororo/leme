@@ -49,7 +49,7 @@
 .folders li button { flex: none; padding: 3px; border-radius: 50%; margin-left: auto; }
 .path { flex: 1; min-width: 0; display: flex; font: 12.5px var(--mono); white-space: nowrap; }
 .path-head { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.path-tail { flex: 0 0 auto; max-width: 70%; overflow: hidden; text-overflow: ellipsis; }
+.path-tail { flex: none; }
 .folders input[type='text'] { box-sizing: border-box; width: 100%; font: 12.5px var(--mono); color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; }
 
 /* Um valor em dólares (os tetos da agenda). */

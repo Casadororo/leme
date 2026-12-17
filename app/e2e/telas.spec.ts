@@ -45,6 +45,18 @@ test('Leitura: as pastas em linhas de largura inteira, o caminho longo cortado n
     await expect(rows.nth(1)).toHaveAttribute('title', LONG)
     await expect(rows.nth(1)).toContainText('~/.claude')
     await expect(rows.nth(1)).toContainText('base')
+    // o fim do caminho nunca é cortado: a barra e a última parte ficam inteiras, também com um nome
+    // enorme ou uma parte só
+    for (const f of ['~/x/' + 'n'.repeat(80), '/' + 'm'.repeat(90)]) {
+      await dialog.getByLabel('Acrescentar pasta').fill(f)
+      await dialog.getByLabel('Acrescentar pasta').press('Enter')
+    }
+    await expect(rows).toHaveCount(4)
+    const tails = rows.locator('.path-tail')
+    await expect(tails.nth(1)).toHaveText('/base')
+    for (let i = 0; i < 4; i++) expect(await tails.nth(i).evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true)
+    expect(await rows.evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height))).toEqual([short, short, short, short])
+    await shot(page, 'leitura.png')
     const x = (await rows.nth(1).getByRole('button').boundingBox())!
     expect(x.x + x.width).toBeGreaterThan(list.x + list.width - 14)
   } finally {
@@ -109,6 +121,17 @@ test('a Memória fecha com o clique no fundo e com o Esc, e um cartão por salva
     await front.locator('summary').click()
     await front.getByRole('button', { name: 'Editar o cartão' }).click()
     await front.getByLabel('Cartão de pedidos').fill('texto novo, ainda sem salvar')
+    // dois Esc seguidos, sem clique no meio: o Chrome só segura o primeiro `cancel`
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeVisible()
+    await expect(front.getByLabel('Cartão de pedidos')).toHaveValue('texto novo, ainda sem salvar')
+    // trocar de seção ou buscar também não derruba o cartão
+    await dialog.getByRole('navigation').getByRole('button', { name: 'Fatos', exact: true }).click()
+    await expect(dialog.getByRole('status')).toContainText('sem salvar')
+    await expect(dialog.getByTestId('memoria-Frentes')).toBeVisible()
+    await dialog.getByLabel('Buscar na memória').fill('x')
+    await expect(dialog.getByLabel('Buscar na memória')).toHaveValue('')
     for (const leave of [() => backdrop(page), () => page.keyboard.press('Escape'), () => dialog.getByRole('button', { name: 'Fechar' }).click()]) {
       await leave()
       await expect(dialog).toBeVisible()
@@ -119,6 +142,28 @@ test('a Memória fecha com o clique no fundo e com o Esc, e um cartão por salva
     await front.getByRole('button', { name: 'Cancelar' }).click()
     await backdrop(page)
     await expect(dialog).toBeHidden()
+    // o foco volta ao botão que abriu a tela
+    await expect(page.getByRole('button', { name: 'Memória (Ctrl+M)' })).toBeFocused()
+  } finally {
+    await close()
+  }
+})
+
+test('o aviso de cartão por salvar fica à vista com a tela rolada', async () => {
+  const { page, close } = await launch()
+  try {
+    await page.getByRole('button', { name: 'Memória (Ctrl+M)' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Memória' })
+    const front = dialog.getByTestId('frente-pedidos')
+    await front.locator('summary').click()
+    await front.getByRole('button', { name: 'Editar o cartão' }).click()
+    await front.getByLabel('Cartão de pedidos').fill('sem salvar\n'.repeat(80))
+    await dialog.locator('.s-body').evaluate((el) => (el.scrollTop = el.scrollHeight))
+    await backdrop(page)
+    const note = dialog.getByRole('status')
+    await expect(note).toBeInViewport({ ratio: 1 })
+    const [n, body] = [(await note.boundingBox())!, (await dialog.locator('.s-body').boundingBox())!]
+    expect(n.y).toBeGreaterThanOrEqual(body.y)
   } finally {
     await close()
   }
