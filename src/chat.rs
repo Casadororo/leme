@@ -511,6 +511,10 @@ pub struct Chat<'a> {
     current: Option<(String, i64)>,
     /// A última mensagem mandada e as imagens dela, para o `/mover`.
     last: Option<(String, Vec<String>)>,
+    /// A frente, o texto e o id da rodada (depois que o turno a grava) da última mensagem mandada.
+    last_round: Option<(String, String, Option<String>)>,
+    /// Turnos que o `/mover` tirou da frente errada antes de gravarem a rodada: a frente e o texto.
+    unlearn: HashSet<(String, String)>,
     /// As últimas trocas (frente, mensagem, resposta), para levar à frente nova quando a conversa
     /// troca de frente (`context::carry`).
     recent: VecDeque<(String, String, String)>,
@@ -727,6 +731,8 @@ impl<'a> Chat<'a> {
             pool: Pool::default(),
             current: None,
             last: None,
+            last_round: None,
+            unlearn: HashSet::new(),
             recent: VecDeque::new(),
             came: None,
             last_prompt: String::new(),
@@ -951,6 +957,9 @@ impl<'a> Chat<'a> {
                             format!("não há a frente «{ws}»; /frente {ws} cria"),
                         );
                     } else {
+                        if let Err(e) = self.unlearn_last(&ws) {
+                            self.note(Level::Warn, format!("o turno errado ficou na frente: {e}"));
+                        }
                         self.send(
                             &msg,
                             Some(Route {
@@ -1132,6 +1141,7 @@ impl<'a> Chat<'a> {
             return Ok(());
         }
         self.last = Some((body.clone(), images.clone()));
+        self.last_round = Some((route.ws.clone(), body.clone(), None));
         let ws = route.ws.clone();
         let w = Waiting {
             route,
@@ -1212,6 +1222,31 @@ impl<'a> Chat<'a> {
                 })
                 .collect(),
         });
+    }
+
+    /// `/mover` e «voltar para …»: a rodada da mensagem que foi para a frente errada deixa de ser
+    /// dela, e com ela o canal e o fio que ensinou. Com a rodada já gravada, pelo id (no banco e no
+    /// log, que o `rebuild` aplica por último); com o turno ainda sem rodada (rodando, na fila),
+    /// anota para a gravar sem frente.
+    fn unlearn_last(&mut self, to: &str) -> Res<()> {
+        let Some((ws, body, id)) = self.last_round.take() else {
+            return Ok(());
+        };
+        if ws == to {
+            return Ok(());
+        }
+        match id {
+            Some(id) => {
+                db::unassign_round(&self.c, &id)?;
+                let mut log = Log::new(self.cfg.data_dir.join("log"));
+                log.append(time::now_ms(), &db::regroup_log(&id, time::now_ms()))?;
+                log.sync()?;
+            }
+            None => {
+                self.unlearn.insert((ws, body));
+            }
+        }
+        Ok(())
     }
 
     /// A frente do último turno, se ele foi há pouco (a janela do roteador).
@@ -1479,10 +1514,11 @@ impl<'a> Chat<'a> {
         let contaminated = turn["contaminado"] == true;
         // Os passos dos trabalhadores (o `aprofundar`): entram na linha e no custo do turno.
         let steps = turn["passos"].as_array().cloned().unwrap_or_default();
-        let out = out.unwrap_or_else(|e| TurnOut {
+        let mut out = out.unwrap_or_else(|e| TurnOut {
             error: Some(e),
             ..TurnOut::default()
         });
+        discount_refused(&mut out.tools, &mut out.said, &turn);
         let cost = out.cost + steps.iter().filter_map(|s| s["cost"].as_f64()).sum::<f64>();
         let memory = memory::of_turn(&turn);
         self.out(Out::Done {
@@ -1538,6 +1574,9 @@ impl<'a> Chat<'a> {
         self.spent += cost;
         self.last_prompt = prompt;
 
+        // O turno acabou, com rodada ou sem ela (erro, vazio, remetido): a anotação do `/mover` vale
+        // só para ele.
+        let unlearned = self.unlearn.remove(&(ws.clone(), body.clone()));
         let reply = out.text.trim();
         let marker = reply
             .strip_prefix("[rota:")
@@ -1560,7 +1599,7 @@ impl<'a> Chat<'a> {
             let r = db::Round {
                 id: format!("l{now}-{}", session.get(..8).unwrap_or(&session)),
                 at: now,
-                ws: ws.clone(),
+                ws: if unlearned { String::new() } else { ws.clone() },
                 origin: "leme",
                 session: session.clone(),
                 project: "leme".into(),
@@ -1575,6 +1614,13 @@ impl<'a> Chat<'a> {
                 ))
                 .into_owned(),
             };
+            if let Some(l) = self.last_round.as_mut()
+                && l.2.is_none()
+                && l.0 == ws
+                && l.1 == body
+            {
+                l.2 = Some(r.id.clone());
+            }
             log.append(r.at, &r.to_log())?;
             log.sync()?;
             let indexed = db::write(&self.c).and_then(|tx| {
@@ -2593,6 +2639,24 @@ pub fn said(name: &str, input: &Value) -> String {
     }
 }
 
+/// Tira de `tools` as chamadas que o núcleo recusou (`recusadas` do turno): a linha do fim conta só
+/// o que virou proposta, não o card que a trava devolveu com «mapeie antes».
+fn discount_refused(tools: &mut Vec<String>, said_list: &mut Vec<String>, turn: &Value) {
+    for r in turn["recusadas"].as_array().into_iter().flatten() {
+        let Some(name) = r.as_str() else { continue };
+        if let Some(i) = tools
+            .iter()
+            .position(|t| t.rsplit("__").next().unwrap_or(t) == name)
+        {
+            tools.remove(i);
+        }
+        let line = said(name, &Value::Null);
+        if let Some(i) = said_list.iter().position(|l| *l == line) {
+            said_list.remove(i);
+        }
+    }
+}
+
 /// Os últimos passos do turno, para o pensamento ao vivo: a tela mostra poucos, e a lista que vai a
 /// cada passo não cresce com o turno.
 fn recent(said: &[String]) -> Vec<String> {
@@ -2872,6 +2936,69 @@ pub mod tests {
             })
             .filter(|t| t != "busy")
             .collect()
+    }
+
+    /// As rodadas da conversa, da mais velha à mais nova: a frente de cada uma (`None`: sem frente).
+    fn round_fronts(cfg: &Config) -> Vec<Option<String>> {
+        let c = db::open(&cfg.db_path()).unwrap();
+        c.prepare("SELECT ws FROM round WHERE origin = 'leme' ORDER BY at, id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    /// O `/mover` age pelo id da rodada, nunca pelo texto: a mensagem repetida deixa a rodada antiga
+    /// onde estava, e a correção sobrevive ao `leme rebuild` (vai ao log).
+    #[test]
+    fn a_move_unlearns_that_round_by_id_and_survives_a_rebuild() {
+        brain::tests::use_fake_claude();
+        let cfg = thread_config("mover-id");
+        let (tx, _rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let msg = "a tabela_pedidos duplicou de novo";
+        r.say(msg).unwrap();
+        r.say(msg).unwrap();
+        r.say("/mover loja").unwrap();
+        let want = [Some("pedidos".to_string()), None, Some("loja".into())];
+        assert_eq!(round_fronts(&cfg), want);
+        drop(r);
+        db::rebuild(&cfg.db_path(), &cfg.data_dir.join("log"), &cfg.extractor).unwrap();
+        assert_eq!(round_fronts(&cfg), want);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// `/mover` com o turno ainda rodando: ele não tem rodada, e a grava sem a frente errada.
+    #[test]
+    fn a_move_while_the_turn_runs_records_it_in_no_wrong_front() {
+        brain::tests::use_fake_claude();
+        let cfg = thread_config("mover-rodando");
+        let (tx, _rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.handle("a tabela_pedidos duplicou de novo").unwrap();
+        r.handle("/mover loja").unwrap();
+        r.settle().unwrap();
+        let mut got = round_fronts(&cfg);
+        got.sort();
+        assert_eq!(got, [None, Some("loja".to_string())]);
+        assert!(r.unlearn.is_empty());
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[test]
+    fn a_refused_card_is_not_counted_as_proposed() {
+        let mut tools = ["mcp__leme__propor_card", "Read", "mcp__leme__propor_card"]
+            .map(String::from)
+            .to_vec();
+        let mut said_list = vec!["propôs um card".to_string(), "propôs um card".into()];
+        discount_refused(
+            &mut tools,
+            &mut said_list,
+            &json!({"recusadas": ["propor_card"]}),
+        );
+        assert_eq!(fold(&tools, &[], None), "leu 1 arquivo · propôs 1 card");
+        assert_eq!(said_list, ["propôs um card"]);
     }
 
     #[test]
