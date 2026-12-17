@@ -565,7 +565,9 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
 /// o texto, deixam o turno contaminado.
 fn content(cfg: &Config, name: &str, args: &Value) -> Res<Vec<Value>> {
     if name != "ler_slack" {
-        return Ok(vec![json!({"type": "text", "text": call(cfg, name, args)?})]);
+        return Ok(vec![
+            json!({"type": "text", "text": call(cfg, name, args)?}),
+        ]);
     }
     let request = args["pedido"].as_str().ok_or("falta pedido")?;
     actions::contaminate(cfg)?;

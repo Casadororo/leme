@@ -436,7 +436,8 @@ pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerO
                 open = open
                     .saturating_sub(blocks.iter().filter(|b| b["type"] == "tool_result").count());
                 for b in blocks.iter().filter(|b| b["type"] == "tool_result") {
-                    out.results.push(result_text(&b["content"], &mut out.images));
+                    out.results
+                        .push(result_text(&b["content"], &mut out.images));
                 }
             }
             Some("assistant") => {

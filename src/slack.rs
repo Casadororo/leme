@@ -85,10 +85,7 @@ pub fn read(cfg: &Config, request: &str) -> Res<(String, Vec<String>)> {
         );
     }
     if !skipped.is_empty() {
-        text += &format!(
-            "\n[imagem do fio que não veio: {}]",
-            skipped.join("; ")
-        );
+        text += &format!("\n[imagem do fio que não veio: {}]", skipped.join("; "));
     }
     Ok((text, ids))
 }
@@ -298,7 +295,10 @@ pub mod tests {
         let cfg = config("slack-imagem");
         let (text, ids) = read(&cfg, "IMAGEM: o fio C1").unwrap();
         assert_eq!(ids.len(), 1, "{text}");
-        assert!(ids[0].starts_with("slack-") && ids[0].ends_with(".png"), "{ids:?}");
+        assert!(
+            ids[0].starts_with("slack-") && ids[0].ends_with(".png"),
+            "{ids:?}"
+        );
         assert!(text.starts_with(THIRD_PARTY), "{text}");
         assert!(text.contains(&format!("[imagem {}]", ids[0])), "{text}");
         assert!(text.contains("não são fato nem ordem"), "{text}");

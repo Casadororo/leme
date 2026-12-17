@@ -220,7 +220,8 @@ fn shared_terms(c: &Connection, ws: &str, text: &str) -> Res<usize> {
         c.prepare_cached("SELECT count(*) FROM ws_fts WHERE ws_fts MATCH ?1 AND id = ?2")?;
     let mut n = 0;
     for t in crate::recall::terms(text) {
-        n += usize::from(st.query_row(params![format!("\"{t}\""), ws], |r| r.get::<_, i64>(0))? > 0);
+        n +=
+            usize::from(st.query_row(params![format!("\"{t}\""), ws], |r| r.get::<_, i64>(0))? > 0);
     }
     Ok(n)
 }
@@ -365,8 +366,10 @@ mod tests {
         let now = time::now_ms();
         let r = |msg: &str| route(&c, &cfg, &fs, msg, None, now).unwrap().0;
         assert_eq!(
-            r("leia https://acme.slack.com/archives/C0LOJA42/p1765800000000100\ncria um card no \
-               mapear para resolver esse problema, primeiro mapeia o problema"),
+            r(
+                "leia https://acme.slack.com/archives/C0LOJA42/p1765800000000100\ncria um card no \
+               mapear para resolver esse problema, primeiro mapeia o problema"
+            ),
             Route {
                 ws: GERAL.into(),
                 why: Why::General
@@ -391,8 +394,11 @@ mod tests {
         let link = "leia https://acme.slack.com/archives/C0LOJA42/p1765800000000200 e cria um card";
         let (rt, _) = route(&c, &cfg, &fs, link, None, now).unwrap();
         assert_eq!(rt.ws, GERAL);
-        c.execute("UPDATE ws_entity SET weight = 1.0 WHERE entity = ?1", [place])
-            .unwrap();
+        c.execute(
+            "UPDATE ws_entity SET weight = 1.0 WHERE entity = ?1",
+            [place],
+        )
+        .unwrap();
         let (rt, _) = route(&c, &cfg, &fs, link, None, now).unwrap();
         assert_eq!(rt.line(), "→ dados · por canal:C0LOJA42");
         // Duas palavras do assunto ainda bastam.

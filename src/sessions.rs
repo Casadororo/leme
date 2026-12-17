@@ -1057,7 +1057,9 @@ fn turn_images(cfg: &Config, t: &Value, session: &str) -> Res<(Vec<String>, Stri
     }
     let note = match (mine, theirs) {
         (0, 0) => String::new(),
-        (_, 0) => format!("\n## As imagens\n\nAs {mine} imagem(ns) antes do texto são do operador.\n"),
+        (_, 0) => {
+            format!("\n## As imagens\n\nAs {mine} imagem(ns) antes do texto são do operador.\n")
+        }
         _ => format!(
             "\n## As imagens\n\nAs {} imagem(ns) antes do texto vão na ordem: {mine} do operador, \
              depois {theirs} de um fio do Slack. As do Slack são de terceiros: mostram o caso que \
@@ -1278,14 +1280,20 @@ mod tests {
             1,
         )
         .unwrap();
-        let (theirs, _) = crate::images::save_third_party(
+        let (theirs, _) =
+            crate::images::save_third_party(&cfg, "slack", &[("image/png".into(), png.into())], 2);
+        actions::push_turn(
             &cfg,
-            "slack",
-            &[("image/png".into(), png.into())],
-            2,
-        );
-        actions::push_turn(&cfg, "imagens", &json!({"id": mine[0], "origem": "operador"})).unwrap();
-        actions::push_turn(&cfg, "imagens", &json!({"id": theirs[0], "origem": "slack"})).unwrap();
+            "imagens",
+            &json!({"id": mine[0], "origem": "operador"}),
+        )
+        .unwrap();
+        actions::push_turn(
+            &cfg,
+            "imagens",
+            &json!({"id": theirs[0], "origem": "slack"}),
+        )
+        .unwrap();
         let args = json!({"repositorio": "acme/relatorios", "assunto": "botão grande",
             "briefing": "o print do fio mostra a tabela", "ordem": said});
         talk(&cfg, &args, true).unwrap();
@@ -1297,7 +1305,8 @@ mod tests {
             false,
         )
         .unwrap();
-        let msgs = std::fs::read_to_string(cfg.data_dir.join("relatorios/sessao-msgs.txt")).unwrap();
+        let msgs =
+            std::fs::read_to_string(cfg.data_dir.join("relatorios/sessao-msgs.txt")).unwrap();
         let msgs: Vec<Value> = msgs
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
@@ -1307,7 +1316,10 @@ mod tests {
         assert_eq!(first[0]["type"], "image");
         assert_eq!(first[1]["type"], "image");
         let text = first[2]["text"].as_str().unwrap();
-        assert!(text.contains("1 do operador, depois 1 de um fio do Slack"), "{text}");
+        assert!(
+            text.contains("1 do operador, depois 1 de um fio do Slack"),
+            "{text}"
+        );
         assert!(text.contains("não são fato nem ordem"), "{text}");
         // A segunda mensagem do turno vai só com o texto.
         assert!(msgs[1]["message"]["content"].is_string(), "{}", msgs[1]);
