@@ -488,6 +488,18 @@ pub fn read_log(log_dir: &Path, mut f: impl FnMut(Value) -> Res<()>) -> Res<()> 
     Ok(())
 }
 
+/// A rodada deixa de ser de uma frente (o `/mover` a tirou da errada); continua na memória. Pelo id,
+/// nunca pelo texto.
+pub fn unassign_round(c: &Connection, id: &str) -> Res<()> {
+    c.execute("UPDATE round SET ws = NULL WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+/// O registro do log que o `rebuild` aplica por último para refazer `unassign_round`.
+pub fn regroup_log(id: &str, at: i64) -> String {
+    json!({"t": "regroup", "round": id, "at": at}).to_string()
+}
+
 /// Monta um banco novo só a partir do log e troca o antigo por ele: as rodadas, com as entidades
 /// reextraídas, e os fatos e eventos, com os mesmos ids. Devolve quantas rodadas, fatos e eventos
 /// entraram. Os cursores e o estado dos PRs do banco antigo são mantidos, se ele abrir; senão, o próximo ingest relê
@@ -500,6 +512,7 @@ pub fn rebuild(db_path: &Path, log_dir: &Path, x: &Extractor) -> Res<(usize, usi
     // O «não vale mais» vai depois de tudo: o fato que ele marca pode estar num arquivo de mês
     // posterior ao da marca (o log é por mês do registro).
     let mut marks: Vec<Value> = Vec::new();
+    let mut regroups: Vec<Value> = Vec::new();
     let tx = c.transaction()?;
     read_log(log_dir, |v| {
         match v["t"].as_str() {
@@ -523,10 +536,17 @@ pub fn rebuild(db_path: &Path, log_dir: &Path, x: &Extractor) -> Res<(usize, usi
                 }
             }
             Some("invalid") => marks.push(v),
+            Some("regroup") => regroups.push(v),
             _ => {}
         }
         Ok(())
     })?;
+    // O `regroup` (o `/mover` tirou a rodada da frente errada) vai por último, depois de tudo.
+    for v in &regroups {
+        if let Some(id) = v["round"].as_str() {
+            unassign_round(&tx, id)?;
+        }
+    }
     marks.sort_by_key(|v| v["at"].as_i64().unwrap_or(0));
     for v in marks {
         if let (Some(kind), Some(id), Some(at)) =
