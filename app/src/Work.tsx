@@ -7,7 +7,7 @@
 // os lembretes, com quando rodam e o «cancelar», e as análises nas pastas dos repositórios, com
 // «retomar» e «encerrar». Recolhido (o botão do topo ou Ctrl+B), vira uma faixa
 // fina que ainda conta, em âmbar, o que precisa de você.
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Icon } from './icons'
 import { ASKS, TaskButtons, css, ended, rank, sub } from './pieces'
 import type { Scheduled } from './protocol/Scheduled'
@@ -41,7 +41,41 @@ type Props = {
   toggle?: () => void
 }
 
+/** A gaveta da Doca: ao abrir, o foco vai para ela; ao fechar, volta para onde estava (o contador, ou a caixa de mensagem
+ * quando veio do Ctrl+B). Na janela estreita, em que ela cobre a conversa, o Tab não sai dela. */
+function useDrawer(on: boolean) {
+  const ref = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (!on) return
+    const back = document.activeElement as HTMLElement | null
+    const el = ref.current
+    el?.focus()
+    const trap = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Tab' || !el || !window.matchMedia('(max-width: 899px)').matches) return
+      const f = Array.from(el.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input, select, textarea')).filter((x) => x.offsetParent !== null)
+      if (!f.length) return
+      const [first, last] = [f[0], f[f.length - 1]]
+      const at = document.activeElement
+      if (!el.contains(at) || (e.shiftKey && (at === first || at === el))) {
+        e.preventDefault()
+        ;(e.shiftKey ? last : first).focus()
+      } else if (!e.shiftKey && at === last) {
+        e.preventDefault()
+        first.focus()
+      }
+    }
+    document.addEventListener('keydown', trap)
+    return () => {
+      document.removeEventListener('keydown', trap)
+      if (back && back !== document.body && document.contains(back)) back.focus()
+      else document.querySelector<HTMLElement>('.composer textarea')?.focus()
+    }
+  }, [on])
+  return ref
+}
+
 export default function Work({ tasks, agenda, analyses, waiting, send, answer, closed, drawer, toggle }: Props) {
+  const drawerRef = useDrawer(!!drawer)
   const [shown, setShown] = useState<string | null>(null)
   const [more, setMore] = useState<Record<string, boolean>>({})
   if (closed) {
@@ -85,7 +119,7 @@ export default function Work({ tasks, agenda, analyses, waiting, send, answer, c
     )
   if (!grouped) {
     return (
-      <aside className={`work ${drawer ? 'drawer' : ''}`} data-testid="tarefas">
+      <aside ref={drawerRef} tabIndex={drawer ? -1 : undefined} className={`work ${drawer ? 'drawer' : ''}`} data-testid="tarefas">
         <header>
           <strong>Tarefas</strong>
           <span data-testid="tarefas-conta">{head(Object.values(tasks))}</span>
@@ -106,7 +140,7 @@ export default function Work({ tasks, agenda, analyses, waiting, send, answer, c
   // Com mais de 5 rodando, por frente: 2 de cada e o resto no «+N em X».
   const fronts = [...new Set(running.map((t) => t.ws ?? 'geral'))]
   return (
-    <aside className={`work grouped ${drawer ? 'drawer' : ''}`} data-testid="tarefas">
+    <aside ref={drawerRef} tabIndex={drawer ? -1 : undefined} className={`work grouped ${drawer ? 'drawer' : ''}`} data-testid="tarefas">
       <header>
         <strong>Tarefas</strong>
         <span data-testid="tarefas-conta">{head(Object.values(tasks))}</span>

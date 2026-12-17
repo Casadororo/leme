@@ -303,12 +303,12 @@ export function Ring({ p, size = 38 }: { p: number; size?: number }) {
   const r = (size - 4) / 2
   const c = 2 * Math.PI * r
   return (
-    <span className="ring" style={{ width: size, height: size }} role="img" aria-label={`${Math.round(p * 100)}%`}>
+    <span className="ring" style={{ width: size, height: size }} role="img" aria-label={`progresso ${Math.round(p * 100)}%`}>
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden>
         <circle cx={size / 2} cy={size / 2} r={r} fill="none" strokeWidth="3" className="ring-track" />
         <circle cx={size / 2} cy={size / 2} r={r} fill="none" strokeWidth="3" strokeLinecap="round" className="ring-arc" strokeDasharray={`${c * p} ${c}`} transform={`rotate(-90 ${size / 2} ${size / 2})`} />
       </svg>
-      <span>{Math.round(p * 100)}</span>
+      <span aria-hidden>{Math.round(p * 100)}%</span>
     </span>
   )
 }
@@ -338,7 +338,7 @@ export function Block({ t, open, stop, now, line }: { t: Task; open: (line: stri
   const ref = useSight<HTMLElement>()
   const [unfolded, setUnfolded] = useState(false)
   const live = !ended(t)
-  useTick(live && t.kind === 'analise')
+  useTick(live && t.kind === 'analise' && !line)
   const go = () => t.open && open(t.open)
   // Na Doca (`line`), o trabalho que roda vive no ladrilho: na conversa fica uma linha, e o resultado chega depois como cartão.
   if (live && line) {
@@ -500,13 +500,26 @@ export const sub = (t: Task) => (t.state === 'rodando' ? (t.progress ?? 'rodando
 
 /** Vários trabalhos que um pedido começou: um bloco só, uma linha por trabalho (até 4) e o resto no
  * painel. */
-export function Batch({ list, open }: { list: (Task | Event)[]; open: (line: string) => void }) {
+export function Batch({ list, open, line }: { list: (Task | Event)[]; open: (line: string) => void; line?: boolean }) {
   const ref = useSight<HTMLElement>()
   const tasks = list.filter((x): x is Task => 'state' in x)
   const kinds = new Set(list.map((x) => x.kind))
   const kind = kinds.size === 1 ? [...kinds][0] : 'tarefa'
   const rows = [...tasks].sort((a, b) => rank(a) - rank(b) || a.started_at - b.started_at)
   const states = tally(rows, (t) => t.state).sort((a, b) => ORDER.indexOf(a[0]) - ORDER.indexOf(b[0]))
+  // Na Doca os ladrilhos já mostram cada um: o lote que roda vira uma linha («4 trabalhos · título · 4 rodando»).
+  if (line && rows.some((t) => !ended(t))) {
+    return (
+      <p className="folded live" data-testid="lote">
+        <span className="f-row">
+          <Icon n={KIND_ICON[kind] ?? 'trabalho'} size={14} />
+          <span className="verb">{count(list.length, kind)}</span>
+          <span className="f-title">{rows[0]?.title}</span>
+          <span className="f-sum">· {states.map(([st, n]) => `${n} ${st}`).join(' · ')}</span>
+        </span>
+      </p>
+    )
+  }
   return (
     <section ref={ref} className="block batch" data-testid="lote">
       <header>

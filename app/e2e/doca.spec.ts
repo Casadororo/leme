@@ -148,7 +148,10 @@ test('responder pelo ladrilho: as mesmas opções e o mesmo caminho do painel', 
     const ask = page.locator('[data-testid^="ladrilho-trabalho:"].precisa-de-voce')
     await expect(ask).toHaveCount(1, { timeout: 20_000 })
     await expect(ask.locator('.t-step')).toHaveText('Confiro também as pastas ocultas (.git e .claude) ou só as visíveis?')
-    await expect(ask.getByRole('button')).toHaveText(['Só as visíveis', 'Incluir as ocultas', 'responder', 'parar'])
+    await expect(ask.locator('.opts button')).toHaveText(['Só as visíveis', 'Incluir as ocultas'])
+    // O ladrilho inteiro abre a tarefa (o título é o botão), então não há «abrir» nem «responder»; «parar» é um ícone com nome.
+    await expect(ask.getByRole('button', { name: /^(abrir|responder)$/ })).toHaveCount(0)
+    await expect(ask.getByRole('button', { name: 'parar' })).toBeVisible()
     await ask.getByRole('button', { name: 'Só as visíveis' }).click()
     // A resposta foi ao trabalho: o ladrilho volta a rodar e termina.
     await expect(page.locator('[data-testid^="ladrilho-trabalho:"].rodando')).toHaveCount(1)
@@ -254,6 +257,138 @@ test('na Doca, a linha «PRs travadas» fica com os ladrilhos, logo acima da cai
     const c = await page.locator('.composer').boundingBox()
     expect(Math.round(l!.y + l!.height)).toBeLessThanOrEqual(Math.round(c!.y))
     await expect(page.locator('.column').getByTestId('esperam')).toHaveCount(0)
+  } finally {
+    await close()
+  }
+})
+
+test('um Esc, uma coisa: com a gaveta aberta ele só a fecha, e o rascunho fica', async () => {
+  const { page, close } = await launch({ demo: docaDemo(), env: { LEME_DEMO_DIA: 'cheio' } })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('um rascunho')
+    await box.press('Control+b')
+    await expect(page.getByTestId('tarefas')).toBeVisible()
+    // O foco foi para a gaveta; volta para a caixa ao fechar. Esc na caixa, com a gaveta aberta, só fecha a gaveta.
+    await box.focus()
+    await box.press('Escape')
+    await expect(page.getByTestId('tarefas')).toHaveCount(0)
+    await expect(box).toHaveValue('um rascunho')
+    await box.press('Escape')
+    await expect(box).toHaveValue('')
+  } finally {
+    await close()
+  }
+})
+
+test('o foco da gaveta: vai para ela ao abrir, volta ao contador ou à caixa ao fechar, e na janela estreita o Tab não sai', async () => {
+  const { page, close } = await launch({ demo: docaDemo(), env: { LEME_DEMO_DIA: 'cheio' } })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const inDrawer = () => page.evaluate(() => !!document.activeElement?.closest('[data-testid="tarefas"]'))
+    await page.getByTestId('contador').click()
+    await expect(page.getByTestId('tarefas')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('contador')).toBeFocused()
+    // Ctrl+B de dentro da caixa: ao fechar, o foco volta para a caixa.
+    await page.getByLabel('mensagem').focus()
+    await page.keyboard.press('Control+b')
+    await expect(page.getByTestId('tarefas')).toBeFocused()
+    await page.keyboard.press('Control+b')
+    await expect(page.getByLabel('mensagem')).toBeFocused()
+    // Janela estreita: a gaveta cobre a conversa e o Tab fica dentro dela, nos dois sentidos.
+    await page.setViewportSize({ width: 800, height: 700 })
+    await page.getByTestId('contador').click()
+    for (let i = 0; i < 40; i++) {
+      await page.keyboard.press('Tab')
+      expect(await inDrawer()).toBe(true)
+    }
+    for (let i = 0; i < 40; i++) {
+      await page.keyboard.press('Shift+Tab')
+      expect(await inDrawer()).toBe(true)
+    }
+  } finally {
+    await close()
+  }
+})
+
+test('o contador diz quantos precisam de você a quem usa leitor de tela, e avisa com calma', async () => {
+  const { page, close } = await launch({ demo: docaDemo(), env: { LEME_DEMO_DIA: 'cheio' } })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await expect(page.getByRole('button', { name: /^1 precisa de você · abrir o painel das tarefas/ })).toBeVisible()
+    const note = page.getByTestId('aviso-contador')
+    await expect(note).toHaveAttribute('role', 'status')
+    await expect(note).toHaveText('1 tarefa precisa de você')
+  } finally {
+    await close()
+  }
+})
+
+test('o tamanho dos ladrilhos: uns 100 px, na largura da conversa, sem barra, e o anel diz «%»', async () => {
+  const { page, close } = await launch({ demo: docaDemo(), env: { LEME_DEMO_DIA: 'cheio' } })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await expect(tiles(page)).toHaveCount(4)
+    const dock = await page.getByTestId('doca').boundingBox()
+    const column = await page.locator('.composer').boundingBox()
+    expect(Math.round(dock!.x)).toBe(Math.round(column!.x))
+    expect(Math.round(dock!.width)).toBe(Math.round(column!.width))
+    // Os que não pedem você ficam em ~100 px, todos do mesmo tamanho e alinhados embaixo.
+    const calm = page.locator('[data-testid^="ladrilho-"]:not(.precisa-de-voce)')
+    const boxes = await calm.evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map((r) => ({ h: r.height, b: r.bottom })))
+    for (const b of boxes) expect(b.h).toBeLessThan(112)
+    expect(new Set(boxes.map((b) => Math.round(b.b))).size).toBe(1)
+    // Sem barra de rolagem: a fileira rola, mas nada aparece.
+    expect(await page.locator('.dock-row').evaluate((el) => getComputedStyle(el).scrollbarWidth)).toBe('none')
+    // O «todo o trabalho» fica fora da parte que rola.
+    expect(await page.getByTestId('doca-tudo').evaluate((el) => !!el.closest('.dock-row'))).toBe(false)
+    // O anel: «25%» (e «progresso 25%» para o leitor de tela), e sem anel quando não se sabe o progresso.
+    const ring = page.locator('.ring').first()
+    await expect(ring).toHaveText(/^\d+%$/)
+    await expect(ring).toHaveAttribute('aria-label', /^progresso \d+%$/)
+    await expect(page.locator('.ring', { hasText: /^0%$/ })).toHaveCount(0)
+  } finally {
+    await close()
+  }
+})
+
+test('com 3 e com 6 perguntas entre 12 trabalhos: as que pedem você ficam à vista, e o botão avisa as que não couberam', async () => {
+  for (const [n, hidden] of [[3, 0], [6, 2]] as const) {
+    const { page, close } = await launch({ demo: docaDemo(), env: { LEME_DEMO_DIA: 'cheio', LEME_DEMO_PEDEM: String(n) } })
+    try {
+      await expect(page.getByTestId('link')).toHaveText('ligado')
+      await expect(page.getByTestId('contador')).toHaveText(`${n} precisam de você`)
+      await expect(page.locator('[data-testid^="ladrilho-"].precisa-de-voce')).toHaveCount(Math.min(n, 4))
+      // A fileira começa no começo: o primeiro ladrilho está inteiro dentro da conversa.
+      expect(await page.locator('.dock-row').evaluate((el) => el.scrollLeft)).toBe(0)
+      const first = await tiles(page).first().boundingBox()
+      const dock = await page.getByTestId('doca').boundingBox()
+      expect(first!.x).toBeGreaterThanOrEqual(dock!.x)
+      const all = page.getByTestId('doca-tudo')
+      if (hidden > 0) {
+        await expect(all).toHaveText(`+${hidden} precisam de você`)
+        await expect(all).toHaveClass(/urgent/)
+      } else {
+        await expect(all).toHaveText(/todo o trabalho\+\d+/)
+        await expect(all).not.toHaveClass(/urgent/)
+      }
+    } finally {
+      await close()
+    }
+  }
+})
+
+test('na Doca o lote de trabalhos é uma linha na conversa, sem repetir os ladrilhos', async () => {
+  const { page, close } = await launch({ demo: docaDemo(), env: { LEME_DEMO_DIA: 'cheio' } })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const batch = page.getByTestId('lote')
+    await expect(batch).toHaveClass(/folded/)
+    await expect(batch).toContainText('4 trabalhos')
+    await expect(batch).toContainText(/\d rodando/)
+    await expect(batch.locator('.b-rows')).toHaveCount(0)
   } finally {
     await close()
   }

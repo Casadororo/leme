@@ -202,7 +202,7 @@ export default function App() {
           )
           const cls = `work-count ${asks ? 'has-att' : ''}`
           return doca ? (
-            <button className={cls} data-testid="contador" aria-expanded={drawer} aria-label={`${drawer ? 'Fechar' : 'Abrir'} o painel das tarefas (Ctrl+B)`} onClick={() => setDrawer(!drawer)}>
+            <button className={cls} data-testid="contador" aria-expanded={drawer} aria-label={`${asks ? `${asks} ${asks === 1 ? 'precisa' : 'precisam'} de você` : running ? `${running} rodando` : 'nada rodando'} · ${drawer ? 'fechar' : 'abrir'} o painel das tarefas (Ctrl+B)`} onClick={() => setDrawer(!drawer)}>
               {count}
             </button>
           ) : (
@@ -211,6 +211,9 @@ export default function App() {
             </span>
           )
         })()}
+        <span className="sr-only" role="status" data-testid="aviso-contador">
+          {asks > 0 ? `${asks} ${asks === 1 ? 'tarefa precisa' : 'tarefas precisam'} de você` : ''}
+        </span>
         <span className={`link ${link}`} data-testid="link">
           {link}
         </span>
@@ -231,7 +234,7 @@ export default function App() {
                   return <Entry key={i} it={r.it} decide={decide} send={send} recall={recall} invalid={invalid} />
                 case 'start': {
                   const ts = r.es.map((e) => (e.task && chat.tasks[e.task]) || e)
-                  if (ts.length > 1) return <Batch key={i} list={ts} open={send} />
+                  if (ts.length > 1) return <Batch key={i} list={ts} open={send} line={doca} />
                   const t = ts[0]
                   if (!('state' in t)) return <Notice key={i} e={t} open={send} />
                   return <Block key={i} t={t} open={send} stop={send} now={now} line={doca} />
@@ -250,9 +253,9 @@ export default function App() {
           </div>
         </div>
         {doca && <WaitLine items={chat.waiting} />}
-        {doca && <Dock tasks={chat.tasks} send={send} answer={answer} all={() => setDrawer(true)} />}
+        {doca && <Dock tasks={chat.tasks} send={send} answer={answer} all={() => setDrawer(true)} drawer={drawer} />}
         {!doca && <WaitLine items={chat.waiting} />}
-        <Composer chat={chat} send={send} stop={stop} news={news} toEnd={toEnd} retell={retell} />
+        <Composer chat={chat} send={send} stop={stop} news={news} toEnd={toEnd} retell={retell} drawer={doca && drawer} />
       </main>
       {(!doca || drawer) && (
         <Work tasks={chat.tasks} agenda={chat.agenda} analyses={chat.analyses} waiting={chat.waiting} send={send} answer={answer} closed={closed && !doca} drawer={doca} toggle={doca ? () => setDrawer(false) : chat.settings ? panel : undefined} />
@@ -779,7 +782,7 @@ function Card({ p, decided, edited, decide }: { p: Proposal; decided: Decided | 
  * espera na fila dela, que aparece acima da caixa); vazia, decide o cartão que espera, como na TUI.
  * Shift+Enter quebra a linha; Esc limpa o que se escreve ou, com a caixa vazia, para os turnos em
  * andamento. «A fundo» manda a mensagem como pesquisa (`/fundo`). */
-function Composer({ chat, send, stop, news, toEnd, retell }: { chat: Chat; send: (t: string, images?: Pasted[]) => void; stop: () => void; news: number; toEnd: () => void; retell: (id: string, n: number, text?: string) => void }) {
+function Composer({ chat, send, stop, news, toEnd, retell, drawer }: { drawer: boolean; chat: Chat; send: (t: string, images?: Pasted[]) => void; stop: () => void; news: number; toEnd: () => void; retell: (id: string, n: number, text?: string) => void }) {
   const [text, setText] = useState('')
   const [deep, setDeep] = useState(false)
   const [pics, setPics] = useState<Picked[]>([])
@@ -813,6 +816,8 @@ function Composer({ chat, send, stop, news, toEnd, retell }: { chat: Chat; send:
       e.preventDefault()
       go()
     } else if (e.key === 'Escape') {
+      // Um Esc, uma coisa: com a gaveta aberta ele só a fecha (a janela cuida disso), sem parar o trabalho nem apagar o rascunho.
+      if (drawer) return
       if (chat.busy && !text) stop()
       else setText('')
     }
