@@ -215,7 +215,7 @@ export function step(c: Chat, o: Action): Chat {
 }
 
 /** O evento do começo de uma tarefa: a conversa põe o bloco dela nesse lugar. */
-export const START = ['trabalho', 'pesquisa']
+export const START = ['trabalho', 'pesquisa', 'analise']
 
 /** Uma linha da conversa: um item como veio, ou os eventos que a tela junta (o bloco de uma tarefa,
  * o lote de várias, a pergunta, os avisos seguidos), ou o resumo do dia, que fica sozinho. */
@@ -235,7 +235,7 @@ export function layout(items: Item[]): Row[] {
     else {
       const k = START.includes(e.kind) && e.task ? 'start' : 'events'
       // O lembrete fica numa linha só dele, nunca no meio dos avisos seguidos.
-      const alone = (x: Event) => x.kind === 'lembrete'
+      const alone = (x: Event) => x.kind === 'lembrete' || x.kind === 'analise'
       if (last?.k === k && !alone(e) && !last.es.some(alone)) last.es.push(e)
       else rows.push({ k, es: [e] })
     }
@@ -265,7 +265,8 @@ export function layout(items: Item[]): Row[] {
     const e = it.e
     if (e.kind === 'tarefa' && e.task && started.has(e.task)) continue
     if (e.kind === 'tarefa' && e.link && shownLinks.has(e.link.url)) continue
-    if (START.includes(e.kind) && e.ws && open.has(e.ws)) held.set(e.ws, [...(held.get(e.ws) ?? []), e])
+    // A análise roda dentro do turno: a caixa dela entra na hora, antes da resposta.
+    if (START.includes(e.kind) && e.kind !== 'analise' && e.ws && open.has(e.ws)) held.set(e.ws, [...(held.get(e.ws) ?? []), e])
     else add(e)
   }
   for (const ws of [...held.keys()]) flush(ws)
