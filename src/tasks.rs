@@ -564,7 +564,11 @@ pub fn running(s: &Saved, now: i64) -> bool {
     match (s.pid, s.nucleo) {
         (Some(pid), _) => alive(pid, &s.task.id),
         _ if s.task.kind == "pesquisa" => now - s.task.started_at < 30_000,
-        (None, Some(core)) if ACTIONS.contains(&s.task.kind.as_str()) => alive(core, "leme"),
+        (None, Some(core))
+            if ACTIONS.contains(&s.task.kind.as_str()) || s.task.kind == "analise" =>
+        {
+            alive(core, "leme")
+        }
         _ => true,
     }
 }
@@ -858,6 +862,7 @@ pub fn record_end(cfg: &Config, c: &Connection, s: &Saved) -> Res<bool> {
     let line = match (&t.summary, t.state.as_str()) {
         (Some(s), "pronto") if ACTIONS.contains(&t.kind.as_str()) => s.clone(),
         (_, "pronto") if t.agenda.is_some() => format!("a ordem «{}» achou novidade", t.title),
+        _ if t.kind == "analise" => format!("análise {verb}: {}", t.title),
         _ => format!("{} {verb}: {}", t.kind, t.title),
     };
     let at = t.ended_at.unwrap_or_else(time::now_ms);
@@ -953,6 +958,11 @@ pub fn stop(cfg: &Config, id: &str) -> Res<String> {
             ))
         }
         "trabalho" => crate::agents::stop(cfg, &path),
+        // Só este pedido da análise: a conversa dela fica para retomar.
+        "analise" => {
+            std::fs::write(path.with_extension("parar"), "")?;
+            Ok(format!("pedi para a análise «{}» parar", t.title))
+        }
         _ => Err(format!("«{}» já está rodando e não se para no meio", t.title).into()),
     }
 }

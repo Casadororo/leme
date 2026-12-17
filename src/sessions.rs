@@ -282,6 +282,69 @@ fn step_key(name: &str) -> String {
     }
 }
 
+/// O que a análise já fez, para a linha da caixa viva.
+#[derive(Debug, Default, PartialEq)]
+struct Tally {
+    files: u32,
+    searches: u32,
+    runs: u32,
+    calls: u32,
+}
+
+impl Tally {
+    /// Conta o passo que a análise pediu e diz o que ela faz agora, em palavras de trabalho:
+    /// `lendo src/frete.rb`.
+    fn step(&mut self, name: &str, input: &Value, dir: &str) -> String {
+        let text = |k: &str| input[k].as_str().unwrap_or_default();
+        match name {
+            "Read" => {
+                self.files += 1;
+                let f = text("file_path");
+                let f = f.strip_prefix(dir).map_or(f, |r| r.trim_start_matches('/'));
+                format!("lendo {}", crate::context::cut(f, 48))
+            }
+            "Grep" | "Glob" => {
+                self.searches += 1;
+                format!("buscando {}", crate::context::cut(text("pattern"), 40))
+            }
+            "Bash" => {
+                self.runs += 1;
+                let cmd = text("command").lines().next().unwrap_or_default();
+                format!("rodando {}", crate::context::cut(cmd, 40))
+            }
+            "WebSearch" | "WebFetch" => {
+                self.calls += 1;
+                "consultando a web".into()
+            }
+            n if n.starts_with("mcp__") => {
+                self.calls += 1;
+                "consultando uma fonte".into()
+            }
+            _ => "trabalhando".into(),
+        }
+    }
+
+    /// A linha única da caixa: o passo de agora e a contagem. Nunca uma lista que cresce.
+    fn line(&self, now: &str) -> String {
+        let mut parts = vec![now.to_string()];
+        for (n, one, many) in [
+            (self.files, "leu 1 arquivo", "leu {} arquivos"),
+            (self.searches, "buscou 1 vez", "buscou {} vezes"),
+            (self.runs, "rodou 1 comando", "rodou {} comandos"),
+            (self.calls, "consultou 1 fonte", "consultou {} fontes"),
+        ] {
+            if n > 0 {
+                parts.push(if n == 1 {
+                    one.to_string()
+                } else {
+                    many.replace("{}", &n.to_string())
+                });
+            }
+        }
+        redact::redact(&parts.join(" · ")).into_owned()
+    }
+}
+
 /// O que as sessões gastaram hoje, pelo log do mês (o registro `sessao` de cada ida e volta e de
 /// cada resumo).
 pub fn spent_today(cfg: &Config, now: i64) -> f64 {
@@ -319,6 +382,8 @@ struct Live {
     /// O `total_cost_usd` do último `result`: o processo soma as idas e voltas.
     spent: f64,
     asks: u32,
+    /// A pasta do repositório: os caminhos da linha da caixa viva saem relativos a ela.
+    dir: String,
 }
 
 impl Live {
@@ -387,12 +452,14 @@ fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
         events,
         spent: 0.0,
         asks: 0,
+        dir: s.dir.clone(),
     })
 }
 
 /// Uma ida e volta: manda a mensagem e lê até o `result`. A resposta é o texto depois da última
 /// ferramenta (o de antes é andamento). `stop` pede o interrupt documentado, uma vez; o prazo também.
-/// O andamento (o modelo, desde quando e os passos) vai para `progress`, que a conversa mostra. O que
+/// O andamento (a linha única do passo de agora e da contagem) vai para `progress`, o arquivo ao lado
+/// da tarefa que a conversa mostra como a caixa viva. O que
 /// o operador disse no meio (`told`) vai na pausa, com uma ferramenta rodando; se o turno acaba com
 /// mensagem por ler, o CLI abre outro para ela, e a resposta é a dele.
 fn exchange(
@@ -403,7 +470,6 @@ fn exchange(
     stop: &dyn Fn() -> bool,
 ) -> Reply {
     let t0 = Instant::now();
-    let since = time::now_ms();
     let mut r = Reply::default();
     if let Err(e) =
         live.write(&json!({"type": "user", "message": {"role": "user", "content": content}}))
@@ -413,12 +479,10 @@ fn exchange(
     }
     let mut asked_stop: Option<Instant> = None;
     let (mut open, mut delivery, mut over) = (0usize, tasks::Delivery::default(), None::<Instant>);
-    let show = |r: &Reply| {
+    let mut tally = Tally::default();
+    let show = |line: &str| {
         if let Some(p) = progress {
-            let _ = std::fs::write(
-                p,
-                json!({"model": r.model, "since": since, "tools": r.tools}).to_string(),
-            );
+            let _ = std::fs::write(p, json!({"linha": line}).to_string());
         }
     };
     loop {
@@ -485,8 +549,10 @@ fn exchange(
                         Some("tool_use") => {
                             open += 1;
                             r.text.clear();
-                            r.tools.push(step_key(b["name"].as_str().unwrap_or("?")));
-                            show(&r);
+                            let name = b["name"].as_str().unwrap_or("?");
+                            r.tools.push(step_key(name));
+                            let now = tally.step(name, &b["input"], &live.dir);
+                            show(&tally.line(&now));
                         }
                         _ => {}
                     }
@@ -958,13 +1024,18 @@ pub fn talk(cfg: &Config, args: &Value, open: bool) -> Res<String> {
     }
     let (pics, note) = turn_images(cfg, &t, &s.id)?;
     let text = text + &note;
+    // A caixa viva da conversa nasce já, antes do primeiro passo; o dono da sessão grava o andamento
+    // dela ao lado.
+    let (task, saved) = begin(cfg, &c, &s, t["nucleo"].as_u64())?;
     let n = format!("{:020}", time::now_ms());
     put(
         &dir.join(format!("pedido-{n}.json")),
-        &json!({"texto": text, "andamento": actions::progress_path(cfg), "imagens": pics}),
+        &json!({"texto": text, "andamento": task.with_extension("andamento.json"), "imagens": pics}),
     )?;
     let _ = std::fs::remove_file(tasks::told_path(&queue(&dir)));
-    let reply = wait(cfg, &dir, &n, &s.id, &s.ws)?;
+    let waited = wait(cfg, &dir, &n, &s.id, &s.ws, &task);
+    finish(&task, saved, waited.as_ref().map_err(|e| e.to_string()));
+    let reply = waited?;
     let at = time::now_ms();
     // O que o operador disse enquanto ela trabalhava: o que ela leu, e o que chegou tarde.
     let told = tasks::told(&queue(&dir));
@@ -1073,7 +1144,7 @@ fn turn_images(cfg: &Config, t: &Value, session: &str) -> Res<(Vec<String>, Stri
 /// Espera a resposta do pedido `n`. O `/parar` do turno (`worker::stop_all`, pelo `.vivo` na `run/`)
 /// vira o interrupt da sessão, que devolve o que tinha. O marcador leva a frente que espera: a
 /// mensagem do operador a ela vai para a sessão (`tell_running`).
-fn wait(cfg: &Config, dir: &Path, n: &str, id: &str, ws: &str) -> Res<Reply> {
+fn wait(cfg: &Config, dir: &Path, n: &str, id: &str, ws: &str, task: &Path) -> Res<Reply> {
     let run = brain::run_dir(cfg)?;
     let marker = run.join(format!("sessao-{id}.vivo"));
     std::fs::write(&marker, ws)?;
@@ -1085,7 +1156,10 @@ fn wait(cfg: &Config, dir: &Path, n: &str, id: &str, ws: &str) -> Res<Reply> {
             let _ = std::fs::remove_file(&answer);
             break serde_json::from_str::<Reply>(&s).map_err(|e| e.to_string().into());
         }
-        if std::fs::remove_file(marker.with_extension("parar")).is_ok() {
+        // O «parar» do turno (o marcador) e o da caixa viva (`<tarefa>.parar`) param só este pedido.
+        if std::fs::remove_file(marker.with_extension("parar")).is_ok()
+            || std::fs::remove_file(task.with_extension("parar")).is_ok()
+        {
             let _ = std::fs::write(dir.join("interromper"), "");
         }
         // O dono tem uns segundos para subir; depois, sem ele, a resposta não vem.
@@ -1098,6 +1172,63 @@ fn wait(cfg: &Config, dir: &Path, n: &str, id: &str, ws: &str) -> Res<Reply> {
     };
     let _ = std::fs::remove_file(&marker);
     out
+}
+
+/// A caixa viva de um pedido à análise: uma tarefa `analise` (o assunto, o repositório e o começo),
+/// com o evento de começo que põe o bloco na conversa, no lugar em que o pedido começou. O pedido
+/// seguinte da mesma análise abre outra, com o mesmo assunto.
+fn begin(
+    cfg: &Config,
+    c: &Connection,
+    s: &Session,
+    core: Option<u64>,
+) -> Res<(PathBuf, tasks::Saved)> {
+    let now = time::now_ms();
+    let id = tasks::new_id("analise", now);
+    let saved = tasks::Saved {
+        task: tasks::Task {
+            id: id.clone(),
+            kind: "analise".into(),
+            title: s.subject.clone(),
+            ws: Some(s.ws.clone()),
+            state: "rodando".into(),
+            place: short(&s.repo).into(),
+            started_at: now,
+            progress: Some("começando".into()),
+            ..tasks::Task::default()
+        },
+        nucleo: core.map(|n| n as u32),
+        ..tasks::Saved::default()
+    };
+    let path = tasks::path(cfg, &id);
+    tasks::save(&path, &saved)?;
+    tasks::record_start(cfg, c, &saved, "comecei a análise")?;
+    Ok((path, saved))
+}
+
+/// Fecha a caixa viva: o custo e o estado do pedido (`pronto`, `parado` ou `falhou`).
+fn finish(path: &Path, mut s: tasks::Saved, reply: Result<&Reply, String>) {
+    let t = &mut s.task;
+    t.ended_at = Some(time::now_ms());
+    t.progress = None;
+    match reply {
+        Ok(r) => {
+            t.cost = Some(r.cost);
+            t.state = match (&r.error, r.stopped) {
+                (Some(_), _) if r.text.trim().is_empty() => "falhou",
+                (_, true) => "parado",
+                _ => "pronto",
+            }
+            .into();
+            t.summary = r.error.clone().filter(|_| t.state == "falhou");
+        }
+        Err(e) => {
+            t.state = "falhou".into();
+            t.summary = Some(e);
+        }
+    }
+    let _ = tasks::save(path, &s);
+    let _ = std::fs::remove_file(path.with_extension("andamento.json"));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1260,6 +1391,164 @@ mod tests {
         assert!(out.contains("respondi na pasta"), "{out}");
         let c = db::open(&cfg.db_path()).unwrap();
         assert_eq!(open_ones(&c).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A linha única da caixa viva: o passo de agora e a contagem, sem lista que cresce.
+    #[test]
+    fn the_live_line_is_one_line_with_the_step_and_the_count() {
+        let mut t = Tally::default();
+        let dir = "/work/loja";
+        assert_eq!(
+            t.step(
+                "Read",
+                &json!({"file_path": "/work/loja/src/frete.rb"}),
+                dir
+            ),
+            "lendo src/frete.rb"
+        );
+        assert_eq!(
+            t.line("lendo src/frete.rb"),
+            "lendo src/frete.rb · leu 1 arquivo"
+        );
+        for _ in 0..11 {
+            t.step("Read", &json!({"file_path": "/work/loja/a.rb"}), dir);
+        }
+        t.step(
+            "Bash",
+            &json!({"command": "psql -c 'select 1'\nsegunda linha"}),
+            dir,
+        );
+        let now = t.step("Bash", &json!({"command": "ls"}), dir);
+        let line = t.line(&now);
+        assert_eq!(line, "rodando ls · leu 12 arquivos · rodou 2 comandos");
+        assert!(!line.contains('\n'));
+        let secret = t.step(
+            "Bash",
+            &json!({"command": "curl -H token=abc123def456 x"}),
+            dir,
+        );
+        assert!(
+            !t.line(&secret).contains("abc123def456"),
+            "{}",
+            t.line(&secret)
+        );
+    }
+
+    /// O pedido vira a caixa viva: a tarefa nasce rodando antes do primeiro passo (com o evento que a
+    /// põe na conversa), o andamento é a linha única, e no fim fica pronta, com o custo. O pedido
+    /// seguinte abre outra, com o mesmo assunto.
+    #[test]
+    fn a_request_is_a_live_box_that_starts_at_once_and_ends_with_the_cost() {
+        let cfg = config("caixa");
+        let said = "investiga no relatorios por que demora";
+        open_turn(&cfg, said);
+        let args = json!({"repositorio": "acme/relatorios", "assunto": "demora",
+            "briefing": "DEMORA: o relatório leva minutos", "ordem": said});
+        let run = {
+            let cfg = cfg.clone();
+            std::thread::spawn(move || talk(&cfg, &args, true).unwrap())
+        };
+        // Rodando: a tarefa existe, com o evento de começo, e a linha mostra o passo e a contagem.
+        let mut line = None;
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(20));
+            let all = tasks::all(&cfg);
+            if let Some(t) = all.iter().find(|t| t.task.kind == "analise")
+                && t.task.state == "rodando"
+                && let Some(p) = actions::progress_at(&tasks::path(&cfg, &t.task.id))
+            {
+                line = p["linha"].as_str().map(String::from);
+                break;
+            }
+        }
+        assert_eq!(
+            line.as_deref(),
+            Some("rodando python3 validar.py · rodou 1 comando")
+        );
+        run.join().unwrap();
+        let all = tasks::all(&cfg);
+        let first = all.iter().find(|t| t.task.kind == "analise").unwrap();
+        assert_eq!(first.task.state, "pronto");
+        assert_eq!(first.task.title, "demora");
+        assert_eq!(first.task.place, "relatorios");
+        assert!(first.task.cost.is_some_and(|c| c > 0.0));
+        assert!(first.task.ended_at.is_some() && first.task.progress.is_none());
+        assert!(
+            !tasks::path(&cfg, &first.task.id)
+                .with_extension("andamento.json")
+                .exists()
+        );
+        let c = db::open(&cfg.db_path()).unwrap();
+        let started: i64 = c
+            .query_row(
+                "SELECT count(*) FROM event WHERE kind = 'analise' AND ref = ?1",
+                [&first.task.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(started, 1);
+        // O seguimento: outra caixa, o mesmo assunto.
+        let s = open_ones(&c).unwrap().remove(0);
+        talk(
+            &cfg,
+            &json!({"analise": s.id, "mensagem": "e o outro?", "ordem": said}),
+            false,
+        )
+        .unwrap();
+        let boxes: Vec<_> = tasks::all(&cfg)
+            .into_iter()
+            .filter(|t| t.task.kind == "analise")
+            .collect();
+        assert_eq!(boxes.len(), 2);
+        assert!(
+            boxes
+                .iter()
+                .all(|b| b.task.title == "demora" && b.task.state == "pronto")
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O «parar» da caixa para só este pedido: a caixa fica `parado`, e a conversa da análise segue
+    /// aberta para retomar.
+    #[test]
+    fn stopping_the_box_stops_only_that_request() {
+        let cfg = config("caixa-parar");
+        let said = "investiga no relatorios por que demora";
+        open_turn(&cfg, said);
+        let args = json!({"repositorio": "acme/relatorios", "assunto": "demora",
+            "briefing": "DEMORA: o relatório leva minutos", "ordem": said});
+        let run = {
+            let cfg = cfg.clone();
+            std::thread::spawn(move || talk(&cfg, &args, true).unwrap())
+        };
+        // O pedido já está no passo (o `claude` de mentira dorme 2 s nele); para no meio dele.
+        let mut id = None;
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(20));
+            id = tasks::all(&cfg)
+                .into_iter()
+                .find(|t| t.task.kind == "analise")
+                .map(|t| t.task.id)
+                .filter(|id| actions::progress_at(&tasks::path(&cfg, id)).is_some());
+            if id.is_some() {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(600));
+        let id = id.unwrap();
+        assert!(tasks::stop(&cfg, &id).unwrap().contains("parar"));
+        let out = run.join().unwrap();
+        assert!(out.contains("interrompida"), "{out}");
+        let t = tasks::load(&tasks::path(&cfg, &id)).unwrap().task;
+        assert_eq!(t.state, "parado");
+        let c = db::open(&cfg.db_path()).unwrap();
+        assert_eq!(
+            open_ones(&c).unwrap().len(),
+            1,
+            "a conversa fica para retomar"
+        );
+        assert!(tasks::stop(&cfg, &id).unwrap().contains("já tinha acabado"));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

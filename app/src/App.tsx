@@ -157,7 +157,8 @@ export default function App() {
   const said = rows.filter((r) => r.k !== 'item' || (r.it.k !== 'route' && r.it.k !== 'done')).length
   const { talk, sent, scroll, news, toEnd } = useReading(reading, shown, said + Object.keys({ ...chat.live, ...chat.partial }).length, chat.partial, chat.live)
 
-  const tasks = Object.values(chat.tasks)
+  // A análise tem a caixa dela na conversa; o painel de tarefas e o contador do topo não a repetem.
+  const tasks = Object.values(chat.tasks).filter((t) => t.kind !== 'analise')
   const asks = tasks.filter((t) => t.state === ASKS).length
   const running = tasks.filter((t) => t.state === 'rodando').length
   return (
@@ -219,7 +220,7 @@ export default function App() {
         </div>
         <Composer chat={chat} send={send} stop={stop} news={news} toEnd={toEnd} retell={retell} />
       </main>
-      <Work tasks={chat.tasks} agenda={chat.agenda} analyses={chat.analyses} send={send} answer={answer} closed={closed} toggle={chat.settings ? panel : undefined} />
+      <Work tasks={Object.fromEntries(tasks.map((t) => [t.id, t]))} agenda={chat.agenda} analyses={chat.analyses} send={send} answer={answer} closed={closed} toggle={chat.settings ? panel : undefined} />
       {remember && <MemoryView m={memory} refs={remember.refs} ask={ask} invalid={invalid} card={card} close={() => setRemember(null)} />}
       {setting && chat.settings && <SettingsView s={chat.settings} app={app} change={change} close={() => setSetting(false)} />}
     </div>
@@ -318,8 +319,10 @@ function useReading(mode: string, shown: Item[], count: number, partial: Record<
 function Going({ chat }: { chat: Chat }) {
   const going = [...new Set([...Object.keys(chat.partial), ...Object.keys(chat.live)])].sort()
   useTick(Object.keys(chat.live).length > 0)
+  // Enquanto a análise de uma frente roda, a caixa dela mostra o que se faz: o «Pensando» não repete.
+  const analyzing = new Set(Object.values(chat.tasks).flatMap((t) => (t.kind === 'analise' && t.state === 'rodando' ? [t.ws ?? ''] : [])))
   if (going.length === 0) {
-    return chat.busy ? (
+    return chat.busy && analyzing.size === 0 ? (
       <div className="think live" data-testid="live">
         <p className="think-head">
           <Icon n="pensar" size={14} />
@@ -335,7 +338,7 @@ function Going({ chat }: { chat: Chat }) {
         {(going.length > 1 || ws !== chat.turnWs) && <p className="going-ws">→ {ws}</p>}
         {chat.partial[ws] || !live ? (
           <Paced text={chat.partial[ws] ?? ''} className="text partial" testId="partial" />
-        ) : (
+        ) : analyzing.has(ws) ? null : (
           <div className="think live" data-testid="live">
             <p className="think-head">
               <Icon n="pensar" size={14} />

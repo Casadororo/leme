@@ -1602,7 +1602,7 @@ impl<'a> Chat<'a> {
             if ended || t.state == tasks::ASKS || talks {
                 t.open = Some(format!("/abrir {}", t.id));
             }
-            if !ended && talks {
+            if !ended && (talks || t.kind == "analise") {
                 t.stop = Some(format!("/parar {}", t.id));
             }
             if talks {
@@ -1620,6 +1620,14 @@ impl<'a> Chat<'a> {
                 });
                 t.plan = serde_json::from_value(p["plano"].clone()).unwrap_or_default();
                 t.sources = serde_json::from_value(p["fontes"].clone()).unwrap_or_default();
+            }
+            // A caixa viva da análise: uma linha só, a que o dono da sessão grava ao lado dela.
+            if t.state == "rodando"
+                && t.kind == "analise"
+                && let Some(line) =
+                    actions::progress_at(&path).and_then(|p| p["linha"].as_str().map(String::from))
+            {
+                t.progress = Some(line);
             }
             shown.push(t);
         }
@@ -2058,7 +2066,7 @@ pub fn events_after(cfg: &Config, c: &Connection, seen: i64) -> Res<Vec<Out>> {
             _ => None,
         };
         let task = match kind.as_str() {
-            "tarefa" | "trabalho" | "pesquisa" => Some(reference.clone()),
+            "tarefa" | "trabalho" | "pesquisa" | "analise" => Some(reference.clone()),
             "pergunta" => p["tarefa"].as_str().map(String::from),
             _ => None,
         };
