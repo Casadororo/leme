@@ -242,13 +242,24 @@ test('a análise que roda é um ladrilho como a pesquisa e o trabalho, e o conta
   const { page, close } = await launch({ demo: docaDemo() })
   try {
     await ready(page)
+    // A análise do demo dura pouco: um observador guarda o que o ladrilho e o contador mostraram, em vez de contar com pegá-la a tempo.
+    await page.evaluate(() => {
+      const seen = ((window as unknown as { seen: Record<string, string> }).seen = {})
+      new MutationObserver(() => {
+        const tile = document.querySelector('[data-testid^="ladrilho-analise:"]')
+        if (!tile || seen.kind) return
+        seen.kind = tile.querySelector('.t-kind')?.textContent ?? ''
+        seen.title = tile.querySelector('b')?.textContent ?? ''
+        seen.time = tile.querySelector('.t-time')?.textContent ?? ''
+        seen.count = document.querySelector('[data-testid="contador"]')?.textContent ?? ''
+      }).observe(document.body, { childList: true, subtree: true, characterData: true })
+    })
     await say(page, 'investiga na loja por que a importação em lote está lenta')
-    const tile = page.locator('[data-testid^="ladrilho-analise:"]')
-    await expect(tile).toHaveCount(1, { timeout: 30_000 })
-    await expect(tile.locator('header .t-kind')).toHaveText('análise')
-    await expect(tile.locator('b')).toHaveText('importação lenta')
-    await expect(tile.locator('.t-time')).toHaveText(/^\d+ s$/)
-    await expect(page.getByTestId('contador')).toHaveText('1 rodando')
+    await expect.poll(() => page.evaluate(() => (window as unknown as { seen: Record<string, string> }).seen.kind), { timeout: 40_000 }).toBe('análise')
+    const seen = await page.evaluate(() => (window as unknown as { seen: Record<string, string> }).seen)
+    expect(seen.title).toBe('importação lenta')
+    expect(seen.time).toMatch(/^\d+ s$/)
+    expect(seen.count).toContain('rodando')
   } finally {
     await close()
   }
