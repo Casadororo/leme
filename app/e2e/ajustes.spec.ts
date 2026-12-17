@@ -101,7 +101,7 @@ test('as configurações: abrir pela engrenagem e por Ctrl+,, mudar cada uma, e 
       await page.locator('body').press('Control+Comma')
       const dialog = page.getByRole('dialog', { name: 'Configurações' })
       await expect(dialog).toBeVisible()
-      await expect(dialog.getByRole('navigation').getByRole('button')).toHaveText(['Aparência', 'Conversa', 'Leitura', 'Editor', 'Sons', 'Notificações', 'Agenda', 'Atalho', 'Sobre'])
+      await expect(dialog.getByRole('navigation').getByRole('button')).toHaveText(['Aparência', 'Conversa', 'Leitura', 'Editor', 'Sons', 'Notificações', 'Agenda', 'Análises', 'Atalho', 'Sobre'])
       await page.keyboard.press('Escape')
       await expect(dialog).toBeHidden()
 

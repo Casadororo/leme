@@ -760,6 +760,7 @@ case "$*" in *"--name leme"*)
       echo '{"type":"user","isReplay":true,"uuid":"'"$u"'","message":{"role":"user","content":"x"}}'
       m=${told#*'no meio do trabalho: '}; m=${m%%'\n'*}
       said="li no meio: $m";;
+      *DEMORA*) sleep 2;;
     esac
     echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
     echo '{"type":"assistant","message":{"id":"b'$k'","model":"claude-opus-5-5","content":[{"type":"text","text":"'"$said"'"}]}}'

@@ -47,8 +47,9 @@ const POLL: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 100 });
 fn queue(folder: &Path) -> PathBuf {
     folder.join("conversa.json")
 }
-/// O dono da sessão marca que está vivo a cada segundo; parado há mais que isso, morreu.
-const BEAT_MS: u128 = 5_000;
+/// O dono da sessão marca que está vivo a cada segundo (`Heart`), também enquanto espera o `claude`;
+/// sem marca há 5 s, morreu. Nos testes, a cada 120 ms e 600 ms.
+const BEAT_MS: u128 = if cfg!(test) { 600 } else { 5_000 };
 /// O minuto do tempo parado das Configurações; nos testes, um segundo.
 const MINUTE: u64 = if cfg!(test) { 1 } else { 60 };
 /// A fração do teto em que o leme avisa o operador.
@@ -193,6 +194,47 @@ pub fn alive(folder: &Path) -> bool {
 
 fn beat(folder: &Path) {
     let _ = std::fs::write(folder.join("vivo"), std::process::id().to_string());
+}
+
+/// O coração do dono: uma thread que bate o `vivo` a cada quinto de `BEAT_MS`, porque o dono passa
+/// minutos parado lendo o `claude` num pedido longo, e quem espera a resposta o daria por morto.
+/// Ao sair, para e espera a thread, para o `vivo` não voltar depois de apagado.
+struct Heart {
+    on: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Heart {
+    fn start(folder: &Path) -> Heart {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let on = std::sync::Arc::new(AtomicBool::new(true));
+        let (flag, folder) = (on.clone(), folder.to_path_buf());
+        let thread = std::thread::spawn(move || {
+            let every = Duration::from_millis((BEAT_MS / 5) as u64);
+            let mut last = Instant::now();
+            beat(&folder);
+            while flag.load(Ordering::Relaxed) {
+                std::thread::sleep(POLL);
+                if last.elapsed() >= every && flag.load(Ordering::Relaxed) {
+                    beat(&folder);
+                    last = Instant::now();
+                }
+            }
+        });
+        Heart {
+            on,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Heart {
+    fn drop(&mut self) {
+        self.on.store(false, std::sync::atomic::Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
 }
 
 /// O nome curto de um repositório (`acme/relatorios` → `relatorios`).
@@ -550,18 +592,17 @@ pub fn run(cfg: &Config, id: &str, core: Option<u32>) -> Res<()> {
             return Err(e);
         }
     };
+    let heart = Heart::start(&dir);
     s.state = "ativa".into();
     s.busy = false;
     save(&c, &s)?;
     let idle = Duration::from_secs(u64::from(limits.idle_min) * MINUTE);
-    let (mut quiet, mut beaten) = (Instant::now(), Instant::now());
+    // O app fechou (o núcleo do turno sumiu): para, até no meio de um pedido, e fica para retomar.
+    let orphan = || core.is_some_and(|p| !tasks::alive(p, ""));
+    let mut quiet = Instant::now();
     let summarize = loop {
         std::thread::sleep(POLL);
-        if beaten.elapsed() >= Duration::from_secs(1) {
-            beat(&dir);
-            beaten = Instant::now();
-        }
-        if core.is_some_and(|p| !tasks::alive(p, "")) {
+        if orphan() {
             break false;
         }
         if std::fs::remove_file(dir.join("parar")).is_ok() {
@@ -577,7 +618,7 @@ pub fn run(cfg: &Config, id: &str, core: Option<u32>) -> Res<()> {
                 req["texto"].as_str().unwrap_or_default(),
                 progress.as_deref(),
                 Some(&queue(&dir)),
-                &|| stop.exists(),
+                &|| stop.exists() || orphan(),
             );
             let _ = std::fs::remove_file(&stop);
             if let Some(p) = &progress {
@@ -628,6 +669,7 @@ pub fn run(cfg: &Config, id: &str, core: Option<u32>) -> Res<()> {
     }
     s.busy = false;
     save(&c, &s)?;
+    drop(heart);
     let _ = std::fs::remove_file(dir.join("vivo"));
     Ok(())
 }
@@ -993,7 +1035,7 @@ fn wait(cfg: &Config, dir: &Path, n: &str, id: &str, ws: &str) -> Res<Reply> {
             let _ = std::fs::write(dir.join("interromper"), "");
         }
         // O dono tem uns segundos para subir; depois, sem ele, a resposta não vem.
-        if t0.elapsed() > Duration::from_secs(10) && !alive(dir) {
+        if t0.elapsed().as_millis() > BEAT_MS * 2 && !alive(dir) {
             break Err("a análise parou sem responder".into());
         }
         if t0.elapsed() > DEADLINE + GRACE + Duration::from_secs(30) {
@@ -1149,6 +1191,23 @@ mod tests {
     }
 
     const ASK: &str = "gera uma consulta genérica para ver quais relatórios estouram o tempo";
+
+    /// Um pedido que leva mais que a janela do coração (2 s contra 600 ms nos testes): o dono segue
+    /// vivo enquanto espera o `claude`, a resposta chega e nenhuma outra análise abre. Na prova real,
+    /// sem o coração na thread, o leme dava a análise por morta aos 10 s e o cérebro abria outra.
+    #[test]
+    fn a_long_answer_keeps_the_owner_alive() {
+        let cfg = config("demora");
+        let said = "investiga no relatorios por que demora";
+        open_turn(&cfg, said);
+        let args = json!({"repositorio": "acme/relatorios", "assunto": "demora",
+            "briefing": "DEMORA: o relatório leva minutos", "ordem": said});
+        let out = talk(&cfg, &args, true).unwrap();
+        assert!(out.contains("respondi na pasta"), "{out}");
+        let c = db::open(&cfg.db_path()).unwrap();
+        assert_eq!(open_ones(&c).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
 
     #[test]
     fn a_session_opens_only_on_the_operators_words() {
