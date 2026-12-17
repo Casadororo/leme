@@ -10,7 +10,7 @@ import type { Task } from './protocol/Task'
 /** Quantos ladrilhos cabem antes do «todo o trabalho». */
 export const TILES = 4
 
-const KIND: Record<string, string> = { pesquisa: 'pesquisa', trabalho: 'trabalho', card: 'card', mensagem: 'mensagem', merge: 'merge' }
+const KIND: Record<string, string> = { pesquisa: 'pesquisa', analise: 'análise', trabalho: 'trabalho', card: 'card', mensagem: 'mensagem', merge: 'merge' }
 
 /** O tempo desde o começo, pelo relógio da tela: «42 s», «3 min», «1 h 05». */
 export function elapsed(since: number, now: number): string {
