@@ -1,8 +1,10 @@
 // Guardar na memória: o operador manda guardar o que o leme leu, o cérebro do demo chama a ferramenta
 // de verdade (`leme mcp`), e a conversa mostra a linha «guardei na memória» depois da resposta, com o
-// passo contado no pensamento. Na conversa reaberta, a linha continua lá.
+// passo contado no pensamento. Na conversa reaberta, a linha continua lá. O «desfazer» marca o fato
+// como «não vale mais», como a tela de memória, e risca a linha.
 import { expect, test } from '@playwright/test'
 import fs from 'node:fs'
+import path from 'node:path'
 import { demoDir, launch } from './app'
 
 test('o que o operador manda guardar vira a linha «guardei na memória», depois da resposta', async () => {
@@ -15,14 +17,27 @@ test('o que o operador manda guardar vira a linha «guardei na memória», depoi
       await box.fill('lê as regras da loja e guarda na memória o essencial da consulta de pedidos')
       await box.press('Enter')
       const kept = page.getByTestId('guardado')
-      await expect(kept).toHaveText(
-        'guardei na memória: A consulta de pedidos da loja lê a tabela_pedidos sem UNION e sem HAVING, com um nome de aba por consulta.',
-        { timeout: 30_000 },
-      )
+      const said = 'A consulta de pedidos da loja lê a tabela_pedidos sem UNION e sem HAVING, com um nome de aba por consulta.'
+      await expect(kept).toHaveText(`guardei na memória: ${said} desfazer`, { timeout: 30_000 })
       await expect(page.locator('.done .think-head, .done summary')).toHaveText(/guardou 1 fato/)
       // A linha vem depois da resposta e do pensamento.
       const order = await page.locator('.column .text, .column .done, .column [data-testid="guardado"]').evaluateAll((els) => els.map((e) => e.className || 'guardado'))
       expect(order.at(-1)).toBe('note kept')
+      // Desfazer: o núcleo grava a marca do fato no log, e a linha fica riscada, sem o botão.
+      await kept.getByRole('button', { name: 'desfazer' }).click()
+      await expect(kept.locator('s')).toHaveText(said)
+      await expect(kept).toHaveText(`desfeito: ${said}`)
+      await expect(kept.getByRole('button')).toHaveCount(0)
+      const log = path.join(demo, 'data', 'log')
+      await expect
+        .poll(() =>
+          fs
+            .readdirSync(log)
+            .flatMap((f) => fs.readFileSync(path.join(log, f), 'utf8').trim().split('\n'))
+            .map((l) => JSON.parse(l))
+            .filter((v) => v.t === 'invalid'),
+        )
+        .toEqual([expect.objectContaining({ kind: 'fato', back: false })])
     } finally {
       await first.close()
     }

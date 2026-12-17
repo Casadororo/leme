@@ -165,6 +165,7 @@ button.thumb { cursor: zoom-in; }
 .ev-line { min-width: 0; }
 .note { font-size: 13px; color: var(--dim); white-space: pre-wrap; }
 .note.kept { white-space: normal; }
+.note.kept .undo { font: inherit; padding: 0 4px; text-decoration: underline; }
 .note.rule { display: flex; align-items: center; gap: 12px; color: var(--faint); font-size: 12px; margin: 14px 0 4px; white-space: normal; }
 .note.rule::before, .note.rule::after { content: ''; flex: 1; height: 1px; background: var(--line); min-width: 24px; }
 
