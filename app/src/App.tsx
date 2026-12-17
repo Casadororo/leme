@@ -196,7 +196,7 @@ export default function App() {
             {rows.map((r, i) => {
               switch (r.k) {
                 case 'item':
-                  return <Entry key={i} it={r.it} decide={decide} send={send} recall={recall} />
+                  return <Entry key={i} it={r.it} decide={decide} send={send} recall={recall} invalid={invalid} />
                 case 'start': {
                   const ts = r.es.map((e) => (e.task && chat.tasks[e.task]) || e)
                   if (ts.length > 1) return <Batch key={i} list={ts} open={send} />
@@ -466,11 +466,13 @@ const Entry = memo(function Entry({
   decide,
   send,
   recall,
+  invalid,
 }: {
   it: Item
   decide: (id: number, c: Choice, text?: string) => void
   send: (text: string) => void
   recall: (refs: Memo[]) => void
+  invalid: (memo: Memo, back: boolean) => void
 }) {
   switch (it.k) {
     case 'mine':
@@ -509,13 +511,38 @@ const Entry = memo(function Entry({
     case 'note':
       return <p className={`note ${it.level}`}>{it.text}</p>
     case 'kept':
-      return (
-        <p className="note kept" data-testid="guardado">
-          guardei na memória: {it.text}
-        </p>
-      )
+      return <Kept id={it.id} text={it.text} invalid={invalid} />
   }
 })
+
+/** A linha do que o leme guardou, com o «desfazer», que marca o fato como «não vale mais» (o mesmo da
+ * tela de memória) e risca o texto. */
+// ponytail: o «desfeito» é só desta tela; reaberta, a linha volta com o «desfazer», e desfazer de novo não muda nada.
+function Kept({ id, text, invalid }: { id: number; text: string; invalid: (memo: Memo, back: boolean) => void }) {
+  const [undone, setUndone] = useState(false)
+  return (
+    <p className="note kept" data-testid="guardado">
+      {undone ? (
+        <>
+          desfeito: <s>{text}</s>
+        </>
+      ) : (
+        <>
+          guardei na memória: {text}{' '}
+          <button
+            className="ghost undo"
+            onClick={() => {
+              invalid({ kind: 'fato', id: String(id) }, false)
+              setUndone(true)
+            }}
+          >
+            desfazer
+          </button>
+        </>
+      )}
+    </p>
+  )
+}
 
 /** A resposta do cérebro em markdown, no tema de leitura (`markdown.ts`), desenhada de novo só quando
  * o texto muda. */
