@@ -11,14 +11,9 @@ import type { Item } from './chat'
 
 type Card = Extract<Item, { k: 'card' }>
 
-const TIER: Record<string, string> = { T1: 'interno, desfaz fácil', T2: 'visível a outras pessoas', T3: 'difícil de desfazer' }
-
-/** Um aviso ruim de um PR (o resto é o que está em ordem). */
-const bad = (check: string) => /vermelho|mudanças pedidas|com conflito|sem aprovação/.test(check)
-
 export function ActionCard({ c, decide }: { c: Card; decide: (id: number, choice: Choice, text?: string) => void }) {
   const { p, decided, run, tap } = c
-  const [open, setOpen] = useState(p.tier === 'T3')
+  const [open, setOpen] = useState(p.open)
   const [draft, setDraft] = useState<string | null>(null)
   // Troca do que o núcleo diz que se pode trocar (o quadro de um card): o valor novo, digitado.
   const [swap, setSwap] = useState<string | null>(null)
@@ -36,9 +31,10 @@ export function ActionCard({ c, decide }: { c: Card; decide: (id: number, choice
   const saveSwap = () => swap?.trim() && (decide(p.id, 'board', swap.trim()), setSwap(null))
   const editing = waiting && (draft !== null || swap !== null)
   const expanded = waiting && (open || editing)
-  const warns = p.checks.filter(bad)
-  const ok = p.checks.filter((x) => !bad(x))
-  const more = !p.whole || !!p.rationale || !!p.alt || !!p.detail || ok.length > 0
+  // O núcleo diz quais avisos são ruins; a tela só os pinta.
+  const warns = p.bad
+  const ok = p.checks.filter((x) => !p.bad.includes(x))
+  const more = !p.whole || !!p.rationale || !!p.alt || !!p.detail || !!p.opens || ok.length > 0
   return (
     <article className={`proposal ${p.tier.toLowerCase()} ${status} ${expanded ? 'aberto' : 'recolhido'}`} data-testid={`proposta-${p.id}`}>
       <header>
@@ -46,9 +42,7 @@ export function ActionCard({ c, decide }: { c: Card; decide: (id: number, choice
           <Icon n={KIND_ICON[p.kind] ?? 'envio'} size={14} />
         </span>
         <strong>{p.title}</strong>
-        <span className="tier">
-          {p.tier} · {TIER[p.tier] ?? ''}
-        </span>
+        <span className="tier">{p.tier_label}</span>
       </header>
       <p className="to-line">
         <span className="dt">para</span> <span className="to">{p.to}</span>
@@ -71,6 +65,12 @@ export function ActionCard({ c, decide }: { c: Card; decide: (id: number, choice
               <>
                 <dt>outra opção</dt>
                 <dd className="alt">{p.alt}</dd>
+              </>
+            )}
+            {p.opens && (
+              <>
+                <dt>depois</dt>
+                <dd className="opens">botão «Abrir no {p.opens}»</dd>
               </>
             )}
           </dl>
@@ -173,6 +173,11 @@ export function ActionCard({ c, decide }: { c: Card; decide: (id: number, choice
               <button className="ghost" data-testid="ver-tudo" aria-expanded={expanded} onClick={() => setOpen(!open)}>
                 {expanded ? 'recolher' : 'ver tudo'}
               </button>
+            )}
+            {!expanded && p.hides && (
+              <span className="hides" data-testid="o-que-esconde">
+                {p.hides}
+              </span>
             )}
             {!p.confirm && (
               <button

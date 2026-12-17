@@ -261,13 +261,9 @@ pub fn create(
         watch,
     )?;
     let result = worker::written(&out, watch, "o escritor", "criar", "card")?;
-    if result.to_lowercase().contains("error") {
-        return Err(format!("o conector recusou: {result}").into());
-    }
-    // O link vem do que o escritor devolveu (o resultado da ferramenta, depois a resposta dele),
-    // nunca do leitor.
-    let link = actions::link_from(&result, args, &cfg.cards.link_label)
-        .or_else(|| actions::link_from(&out.text, args, &cfg.cards.link_label));
+    // O link vem do resultado da ferramenta, no campo dele: nunca da resposta do escritor (o modelo
+    // pode inventar um) nem do leitor. Sem link, não há botão.
+    let link = actions::link_from(&result, args, &cfg.cards.link_label);
     let said = "card criado".to_string();
     let memory = format!(
         "Card criado no quadro {}: «{}». Por que este quadro: {}. {}",

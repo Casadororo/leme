@@ -23,7 +23,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -71,6 +71,9 @@ pub struct App {
     /// A frente do último turno mostrado: quando a resposta de outra frente chega no meio, ela vem
     /// com o nome da frente antes.
     turn_ws: String,
+    /// As ações que rodam e se a linha de «executando» deixou cancelar (`Out::Running`): o aviso de
+    /// «não dá mais para cancelar» só vem de uma que deixava.
+    running: HashMap<i64, bool>,
     pub front: String,
     /// As frentes ligadas à atual (`links.toml`).
     pub links: Vec<String>,
@@ -95,6 +98,7 @@ impl App {
             live: BTreeMap::new(),
             partial: BTreeMap::new(),
             turn_ws: String::new(),
+            running: HashMap::new(),
             front: "geral".into(),
             links: Vec::new(),
             busy: false,
@@ -297,13 +301,31 @@ impl App {
             Out::Remembered { text, .. } => {
                 vec![(Kind::Dim, format!("guardei na memória: {text}"))]
             }
-            Out::Proposal { lines, .. } => lines.into_iter().map(|l| (Kind::Card, l)).collect(),
-            Out::Running { .. } => {
-                vec![(Kind::Dim, "executando… (/cancelar-acao para parar)".into())]
+            Out::Proposal { id, lines, .. } => {
+                self.running.remove(&id);
+                lines.into_iter().map(|l| (Kind::Card, l)).collect()
             }
+            // O comando só se oferece quando funciona: o merge e o trabalho não cancelam, e uma
+            // escrita que já passou do portão também não.
+            Out::Running { id, cancel } => match self.running.insert(id, cancel) {
+                None if cancel => {
+                    vec![(Kind::Dim, "executando… (/cancelar-acao para parar)".into())]
+                }
+                None => vec![(Kind::Dim, "executando…".into())],
+                Some(true) if !cancel => vec![(
+                    Kind::Dim,
+                    "a escrita já passou do portão: não dá mais para cancelar".into(),
+                )],
+                Some(_) => vec![],
+            },
             Out::Decided {
-                status, line, link, ..
+                id,
+                status,
+                line,
+                link,
+                ..
             } => {
+                self.running.remove(&id);
                 let kind = match status.as_str() {
                     "feita" => Kind::Text,
                     "falhou" | "incerta" => Kind::Warn,
@@ -1126,6 +1148,11 @@ mod tests {
                 error: None,
             },
             Out::Proposal {
+            tier_label: String::new(),
+            bad: vec![],
+            hides: None,
+            opens: None,
+            open: false,
                 alt: None,
                 checks: vec![],
                 detail: None,

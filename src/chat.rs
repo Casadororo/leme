@@ -241,6 +241,23 @@ pub enum Out {
         /// Dá para cancelar enquanto roda, até a escrita passar pelo portão.
         #[serde(default)]
         cancelable: bool,
+        /// O nível dito com palavras («visível a outras pessoas»).
+        #[serde(default)]
+        tier_label: String,
+        /// Dos `checks`, os que são aviso ruim: o núcleo diz qual é, a tela só os pinta.
+        #[serde(default)]
+        bad: Vec<String>,
+        /// O que o resumo esconde («mais 12 linhas, 2 links, menciona @channel»), ao lado do «ver
+        /// tudo». Vazio: nada foi cortado.
+        #[serde(default)]
+        hides: Option<String>,
+        /// O rótulo que o botão do link terá depois de feito («quadro» em «Abrir no quadro»), quando o
+        /// cérebro o disse ao propor: o modelo escolhe, então o cartão aberto o mostra.
+        #[serde(default)]
+        opens: Option<String>,
+        /// O cartão nasce aberto: um T3, ou um texto cujo escondido menciona todo mundo.
+        #[serde(default)]
+        open: bool,
     },
     /// A proposta aprovada começou a rodar: o cartão mostra «executando». `cancel`: ainda dá para
     /// cancelar (a escrita não passou pelo portão). Sobrevive a recarregar a tela, que recebe a
@@ -464,6 +481,11 @@ pub enum In {
         #[serde(default)]
         #[cfg_attr(test, ts(optional))]
         text: Option<String>,
+        /// O Enter na caixa vazia, com o cartão que a tela escolheu: vale o mesmo intervalo do Enter
+        /// logo depois de uma decisão.
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional))]
+        enter: Option<bool>,
     },
     /// A resposta do operador ao trabalho que precisa dele, dada no próprio bloco da conversa.
     Answer { id: String, text: String },
@@ -776,7 +798,17 @@ impl<'a> Chat<'a> {
                 self.out(Out::Image { id, data });
                 Ok(false)
             }
-            In::Decide { id, choice, text } => {
+            In::Decide {
+                id,
+                choice,
+                text,
+                enter,
+            } => {
+                // Um Enter de caixa vazia logo depois de outra decisão não decide a próxima proposta.
+                if enter == Some(true) && self.decided_at.is_some_and(|t| t.elapsed() < ENTER_GUARD)
+                {
+                    return Ok(false);
+                }
                 self.decide(id, choice, text)?;
                 Ok(false)
             }
@@ -992,9 +1024,10 @@ impl<'a> Chat<'a> {
             "/cancelar-acao" => {
                 let mut ids: Vec<i64> = self.acts.lock().unwrap().keys().copied().collect();
                 ids.sort_unstable();
-                match ids.last() {
-                    Some(&id) => self.cancel(id),
-                    None => self.note(Level::Dim, "nada rodando para cancelar"),
+                match ids.last().and_then(|&id| self.cancel(id)) {
+                    Some(true) => self.note(Level::Dim, "cancelando…"),
+                    Some(false) => {}
+                    None => self.note(Level::Dim, "nada rodando que dê para cancelar"),
                 }
             }
             "/parar" if arg.is_empty() => self.stop(),
@@ -2003,6 +2036,8 @@ impl Chat<'_> {
                 if let Err(e) = actions::approve(&self.c, self.cfg, id, typed.as_deref()) {
                     if !db::busy(&e) {
                         self.note(Level::Warn, e.to_string());
+                        // A tela já marcou o cartão como aprovado: ele volta, esperando a decisão.
+                        self.show(id)?;
                     } else if !self.retry.iter().any(|r| r.0 == id) {
                         self.retry.push((id, typed));
                         self.note(
@@ -2059,10 +2094,19 @@ impl Chat<'_> {
 
     /// Cancela a ação que roda, se a escrita ainda não passou pelo portão. Depois dela não há
     /// cancelar, e o pedido não faz nada.
-    fn cancel(&self, id: i64) {
-        if let Some(w) = self.acts.lock().unwrap().get(&id) {
-            w.cancel();
+    /// `None`: não há o que cancelar (acabou, ou não é cancelável); `Some(false)`: tarde demais, a
+    /// escrita já passou pelo portão, e a tela volta a «executando» na hora.
+    fn cancel(&self, id: i64) -> Option<bool> {
+        let w = self.acts.lock().unwrap().get(&id).cloned()?;
+        let ok = w.cancel();
+        if !ok {
+            self.out(Out::Running { id, cancel: false });
+            self.note(
+                Level::Dim,
+                "tarde demais para cancelar: a escrita já passou do portão",
+            );
         }
+        Some(ok)
     }
 
     /// «Tentar de novo» numa ação que falhou antes de escrever: o T3 volta a esperar o nome digitado,
@@ -2105,7 +2149,9 @@ impl Chat<'_> {
                 tx.send(Out::Running { id, cancel: false });
             }
         }));
-        acts.lock().unwrap().insert(id, watch.clone());
+        if cancel {
+            acts.lock().unwrap().insert(id, watch.clone());
+        }
         self.out(Out::Running { id, cancel });
         std::thread::spawn(move || {
             let ran = db::open(&cfg.db_path()).and_then(|c| {
@@ -2437,10 +2483,13 @@ pub fn saved(path: &Path, keep: usize) -> Vec<Out> {
             _ => None,
         })
         .collect();
-    let started: HashSet<i64> = outs
+    // O último «executando» de cada cartão: um cartão que voltou a esperar depois dele (cancelado antes
+    // da escrita) não ficou no meio de nada.
+    let started: HashMap<i64, usize> = outs
         .iter()
-        .filter_map(|o| match o {
-            Out::Running { id, .. } => Some(*id),
+        .enumerate()
+        .filter_map(|(i, o)| match o {
+            Out::Running { id, .. } => Some((*id, i)),
             _ => None,
         })
         .collect();
@@ -2475,7 +2524,7 @@ pub fn saved(path: &Path, keep: usize) -> Vec<Out> {
         shown.push(o);
         if let Some(id) = expired {
             // Uma que já rodava quando o núcleo fechou: não se sabe se a escrita saiu.
-            shown.push(if started.contains(&id) {
+            shown.push(if started.get(&id).is_some_and(|&r| r > i) {
                 Out::Decided {
                     id,
                     status: "incerta".into(),
@@ -2506,6 +2555,13 @@ fn card_out(c: &Connection, id: i64) -> Res<Out> {
     let t = actions::tier(&p.kind);
     let text: String = p.args["texto"].as_str().unwrap_or_default().into();
     let (summary, whole) = actions::summary(&text, p.kind == "card");
+    let hidden = actions::hidden(&text, p.kind == "card", &summary, whole);
+    let checks: Vec<String> = serde_json::from_value(p.args["checks"].clone()).unwrap_or_default();
+    let bad = checks
+        .iter()
+        .filter(|c| actions::bad_check(c))
+        .cloned()
+        .collect();
     let (verb, doing, done) = actions::verbs(&p.kind);
     Ok(Out::Proposal {
         id,
@@ -2520,7 +2576,8 @@ fn card_out(c: &Connection, id: i64) -> Res<Out> {
         lines: actions::card_lines(&p),
         confirm: actions::confirm(&p).map(String::from),
         alt: p.args["alternativa"].as_str().map(String::from),
-        checks: serde_json::from_value(p.args["checks"].clone()).unwrap_or_default(),
+        checks,
+        bad,
         detail: actions::detail(&p),
         verb: verb.into(),
         doing: doing.into(),
@@ -2530,6 +2587,10 @@ fn card_out(c: &Connection, id: i64) -> Res<Out> {
         warn: actions::taint_warning(&p).map(String::from),
         swap: actions::swap(&p),
         cancelable: actions::cancelable(&p.kind),
+        tier_label: actions::tier_words(t).into(),
+        opens: p.args["rotulo"].as_str().and_then(actions::clean_label),
+        open: t == actions::Tier::T3 || hidden.as_ref().is_some_and(|h| h.1),
+        hides: hidden.map(|h| h.0),
     })
 }
 
@@ -3294,12 +3355,14 @@ pub mod tests {
             id: 1,
             choice: Choice::Approve,
             text: Some("acme/loja#21".into()),
+            enter: None,
         })
         .unwrap();
         r.input(In::Decide {
             id: 1,
             choice: Choice::Edit,
             text: Some("outro".into()),
+            enter: None,
         })
         .ok();
         assert_eq!(r.pending, [1], "sem o nome certo, continua esperando");
@@ -3397,12 +3460,14 @@ pub mod tests {
             id: d,
             choice: Choice::Edit,
             text: Some("quatro, editado".into()),
+            enter: None,
         };
         r.input(edit).unwrap();
         r.input(In::Decide {
             id: b,
             choice: Choice::Approve,
             text: None,
+            enter: None,
         })
         .unwrap();
         assert_eq!(
@@ -3414,6 +3479,7 @@ pub mod tests {
             id: d,
             choice: Choice::Approve,
             text: None,
+            enter: None,
         })
         .unwrap();
         // O envio roda na thread dele; a resposta chega como `decided`.
@@ -3495,6 +3561,7 @@ pub mod tests {
             id: ids[0],
             choice: Choice::Approve,
             text: None,
+            enter: None,
         })
         .unwrap(); // o segundo clique
         r.settle().unwrap();
@@ -3538,6 +3605,7 @@ pub mod tests {
             id,
             choice,
             text: None,
+            enter: None,
         };
         // Antes da escrita.
         r.pending = vec![ids[0]];
@@ -3617,6 +3685,7 @@ pub mod tests {
             id: ids[0],
             choice: Choice::Retry,
             text: None,
+            enter: None,
         })
         .unwrap();
         r.settle().unwrap();
@@ -3638,6 +3707,99 @@ pub mod tests {
         assert!(actions::retry(&c, &mcfg, id).is_err(), "só uma que falhou");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
         let _ = std::fs::remove_dir_all(&mcfg.data_dir);
+    }
+
+    /// O conector devolve o título do card, e um título com a palavra «error» é um sucesso: o card sai,
+    /// com o link do campo dele (nunca o que o título cita), e nada oferece «tentar de novo».
+    #[test]
+    fn a_title_with_the_word_error_is_a_success_with_the_link_field() {
+        let (cfg, ids) = card_ready("acao-eco", &["tratar error de timeout\n\nECOA"]);
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.pending = vec![ids[0]];
+        r.say("").unwrap();
+        let outs: Vec<Out> = rx.try_iter().collect();
+        let done = outs.iter().find_map(|o| match o {
+            Out::Decided {
+                status,
+                link,
+                retry,
+                ..
+            } => Some((status.clone(), link.clone(), *retry)),
+            _ => None,
+        });
+        let (status, link, retry) = done.unwrap_or_else(|| panic!("{outs:?}"));
+        assert_eq!(status, "feita", "{outs:?}");
+        assert!(!retry);
+        assert_eq!(link.unwrap().url, "https://itens.example.test/c/7");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Uma aprovação que o núcleo recusa (um T3 sem o nome) devolve o cartão à tela, que já o marcou
+    /// como aprovado; e o Enter da caixa vazia, com o cartão que a tela escolheu, respeita o intervalo
+    /// do Enter logo depois de uma decisão.
+    #[test]
+    fn a_refused_approval_sends_the_card_back_and_the_enter_keeps_its_guard() {
+        crate::merge::tests::use_fake_gh();
+        let cfg = crate::fronts::tests::config("acao-recusada");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        actions::open_turn(&cfg, "pedidos", "mergeia o 12").unwrap();
+        let a = crate::merge::proposal(&cfg, "acme/loja#12").unwrap();
+        let t3 = actions::propose(&c, &cfg, "merge", &a, "", true).unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.pending = vec![t3];
+        r.say("").unwrap();
+        let outs: Vec<Out> = rx.try_iter().collect();
+        assert!(
+            matches!(outs.last(), Some(Out::Proposal { id, .. }) if *id == t3),
+            "o cartão volta à tela: {outs:?}"
+        );
+        assert_eq!(r.pending, [t3], "continua esperando o nome");
+        // O Enter com o cartão escolhido, logo depois de uma decisão, não decide.
+        r.decided_at = Some(Instant::now());
+        r.input(In::Decide {
+            id: t3,
+            choice: Choice::Approve,
+            text: None,
+            enter: Some(true),
+        })
+        .unwrap();
+        assert!(rx.try_iter().next().is_none(), "dentro do intervalo, nada");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Um cartão cancelado antes da escrita, que voltou a esperar, não vira «não sei se saiu» quando o
+    /// núcleo fecha com ele esperando; um que só rodou (sem voltar) sim.
+    #[test]
+    fn a_card_that_went_back_to_waiting_is_expired_not_uncertain() {
+        let dir = std::env::temp_dir().join(format!("leme-tela-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tela.jsonl");
+        let (cfg, ids) = card_ready("acao-replay", &["Um\n\nA."]);
+        let prop = card_out(&db::open(&cfg.db_path()).unwrap(), ids[0]).unwrap();
+        let line = |o: &Out| serde_json::to_string(o).unwrap();
+        let running = Out::Running {
+            id: ids[0],
+            cancel: true,
+        };
+        let text = [line(&prop), line(&running), line(&prop)].join("\n");
+        std::fs::write(&path, &text).unwrap();
+        let shown = saved(&path, 10);
+        let status = |v: &[Out]| {
+            v.iter().find_map(|o| match o {
+                Out::Decided { status, .. } => Some(status.clone()),
+                _ => None,
+            })
+        };
+        assert_eq!(status(&shown).as_deref(), Some("expirada"), "{shown:?}");
+        let text = [line(&prop), line(&running)].join("\n");
+        std::fs::write(&path, &text).unwrap();
+        let shown = saved(&path, 10);
+        assert_eq!(status(&shown).as_deref(), Some("incerta"), "{shown:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
     /// O cartão de um card troca de quadro antes do Enter: `q <quadro>` na caixa (a TUI e o app) ou
@@ -3667,6 +3829,7 @@ pub mod tests {
             id: p.id,
             choice: Choice::Board,
             text: Some(text.into()),
+            enter: None,
         };
         r.input(board("acme-dados")).unwrap();
         r.input(board("quadro de dados")).unwrap();
@@ -3779,7 +3942,8 @@ pub mod tests {
             In::Decide {
                 id: 3,
                 choice: Choice::Edit,
-                text: None
+                text: None,
+                enter: None,
             }
         );
         let i: In =
@@ -3790,7 +3954,8 @@ pub mod tests {
             In::Decide {
                 id: 3,
                 choice: Choice::Board,
-                text: Some("acme-loja".into())
+                text: Some("acme-loja".into()),
+                enter: None,
             }
         );
         let i: In = serde_json::from_str(r#"{"t":"line","text":"oi"}"#).unwrap();
@@ -4035,6 +4200,7 @@ pub mod tests {
                     id,
                     choice: Choice::Approve,
                     text: None,
+                    enter: None,
                 },
             ],
         );
@@ -4961,6 +5127,7 @@ pub mod tests {
             id,
             choice: Choice::Approve,
             text: None,
+            enter: None,
         })
         .unwrap();
         r.handle("e a tabela_pedidos?").unwrap();
@@ -4995,6 +5162,7 @@ pub mod tests {
             id,
             choice: Choice::Approve,
             text: None,
+            enter: None,
         })
         .unwrap();
         assert_eq!(actions::get(&r.c, id).unwrap().status, "pendente");

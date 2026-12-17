@@ -150,12 +150,9 @@ pub fn send(cfg: &Config, args: &Value, watch: Option<&worker::Watch>) -> Res<Do
     let rule = json!({"ferramentas": [full(SEND)], "entrada": input});
     let out = worker::run_watched(cfg, &KIND, &prompt, &rule, watch)?;
     let result = worker::written(&out, watch, "o enviador", "enviar", "mensagem")?;
-    if result.to_lowercase().contains("error") {
-        return Err(format!("o Slack recusou: {result}").into());
-    }
-    // O link vem do que o enviador devolveu, nunca do leitor.
-    let link =
-        actions::link_from(&result, args, "").or_else(|| actions::link_from(&out.text, args, ""));
+    // O link vem do resultado da ferramenta, no campo dele: nunca da resposta do enviador nem do
+    // leitor. Sem link, não há botão.
+    let link = actions::link_from(&result, args, "");
     let canal = input["channel_id"].as_str().unwrap_or_default().to_string();
     let place = match input["thread_ts"].as_str() {
         Some(fio) => format!("no fio {fio} do canal {canal}"),

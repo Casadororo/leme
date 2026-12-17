@@ -10,7 +10,7 @@ test('T3: o merge só aprova com o nome do PR digitado', async () => {
     await box.press('Enter')
     const card = page.getByTestId('proposta-1')
     await expect(card.locator('header strong')).toHaveText('merge de PR')
-    await expect(card.locator('.tier')).toHaveText('T3 · difícil de desfazer')
+    await expect(card.locator('.tier')).toHaveText('difícil de desfazer')
     await expect(card.locator('.to')).toHaveText('acme/loja#32 · head 5e1f0c2')
     // O que o núcleo conferiu no PR, à vista antes de digitar o nome.
     await expect(card.locator('.checks li').first()).toHaveText('CI verde')

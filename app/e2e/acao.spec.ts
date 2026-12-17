@@ -146,3 +146,38 @@ test('recarregar a tela no meio do «Criando…» traz o cartão de volta execut
     await close()
   }
 })
+
+async function proposeSlack(page: Page, text: string) {
+  await expect(page.getByTestId('link')).toHaveText('ligado')
+  const box = page.getByLabel('mensagem')
+  await box.fill(text)
+  await box.press('Enter')
+  const card = page.getByTestId('proposta-1')
+  await expect(card.getByRole('button', { name: /^Enviar/ })).toBeVisible()
+  return { card, box }
+}
+
+test('o corte diz o que esconde, e uma menção a todo mundo escondida abre o cartão', async () => {
+  const { page, close } = await launch()
+  try {
+    const { card } = await proposeSlack(page, 'avisa só a Ana no canal da loja')
+    await expect(card.getByTestId('resumo-do-cartao')).toBeVisible()
+    await expect(card.getByTestId('o-que-esconde')).toHaveText('mais 2 linhas, 1 link, menciona @ana')
+    await expect(card.locator('.tier')).toHaveText('visível a outras pessoas')
+    await expect(card.locator('blockquote')).toHaveCount(0)
+    await card.getByTestId('ver-tudo').click()
+    await expect(card.locator('.opens')).toHaveText('botão «Abrir no conversa»')
+    await expect(card.locator('blockquote')).toContainText('@ana')
+  } finally {
+    await close()
+  }
+  const wide = await launch()
+  try {
+    const { card } = await proposeSlack(wide.page, 'avisa todo mundo no canal da loja')
+    // Escondia o @channel: o cartão nasce aberto, como um T3.
+    await expect(card.locator('blockquote')).toContainText('<!channel>')
+    await expect(card.getByTestId('o-que-esconde')).toHaveCount(0)
+  } finally {
+    await wide.close()
+  }
+})

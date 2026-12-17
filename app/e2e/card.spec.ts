@@ -10,7 +10,7 @@ test('card novo: o cartão traz o texto, o quadro e o raciocínio, troca de quad
     await box.press('Enter')
     const card = page.getByTestId('proposta-1')
     await expect(card.locator('header strong')).toHaveText('Dedup na importação em lote')
-    await expect(card.locator('.tier')).toHaveText('T2 · visível a outras pessoas')
+    await expect(card.locator('.tier')).toHaveText('visível a outras pessoas')
     await expect(card.locator('.to')).toHaveText('acme-loja · coluna de entrada')
     // Nasce pequeno: o título, o destino e o resumo; o porquê e a outra opção ficam no aberto.
     await expect(card.getByTestId('resumo-do-cartao')).toHaveText('Conferir a chave antes de gravar na tabela_pedidos, com teste do lote de exemplo.')

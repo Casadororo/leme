@@ -82,10 +82,20 @@ function without<T>(r: Record<string, T>, ws: string): Record<string, T> {
 }
 
 /** `fresh`: o núcleo vai mandar a conversa desde o começo (a tela religou). */
-export type Action = Out | { t: 'fresh' } | { t: 'tap'; id: number | null; choice: Choice; now: number }
+export type Action = Out | { t: 'fresh' } | { t: 'tap'; id: number; choice: Choice; now: number }
 
 /** O mesmo intervalo do núcleo (`ENTER_GUARD`), com folga para a ida e a volta. */
 export const ENTER_GUARD = 1200
+
+/** O cartão que o Enter da caixa vazia decide: o primeiro que espera, fora o intervalo de logo depois de
+ * outra decisão. Um que pede o nome digitado (`confirm`) volta o id mesmo assim: a tela não o marca, e o
+ * núcleo diz o que falta. A tela manda este id ao núcleo (`decide` com `enter`), então os dois decidem o
+ * mesmo cartão. */
+export function enterTarget(c: Chat, now: number): { id: number; confirm: boolean } | null {
+  if (now - c.tapAt < ENTER_GUARD) return null
+  const it = c.items.find((x) => x.k === 'card' && x.decided === null && x.run === null && x.tap === null)
+  return it?.k === 'card' ? { id: it.p.id, confirm: !!it.p.confirm } : null
+}
 
 // ponytail: copia a lista a cada mensagem; uma conversa de dias pede uma estrutura que não copie.
 export function step(c: Chat, o: Action): Chat {
@@ -165,13 +175,7 @@ export function step(c: Chat, o: Action): Chat {
       return add({ k: 'kept', id: o.id, text: o.text }, o.ws)
     case 'tap': {
       // O clique já se vê: o cartão recolhe e o botão fica «executando», sem esperar o núcleo.
-      let i = o.id === null ? -1 : card(o.id)
-      if (o.id === null) {
-        // Enter na caixa vazia: o cartão que espera (o primeiro), se não é logo depois de outra decisão
-        // e se não pede o nome digitado.
-        if (o.now - c.tapAt < ENTER_GUARD) return c
-        i = c.items.findIndex((x) => x.k === 'card' && x.decided === null && x.run === null && x.tap === null && !x.p.confirm)
-      }
+      const i = card(o.id)
       const it = c.items[i]
       if (it?.k !== 'card') return c
       const waiting = it.decided === null && it.run === null && it.tap === null

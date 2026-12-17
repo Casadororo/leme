@@ -41,6 +41,9 @@ pub struct Watch {
     cancel: AtomicBool,
     passed: AtomicBool,
     on_pass: Box<dyn Fn() + Send + Sync>,
+    /// A marca do portão (`<regra>.usado`): o portão a escreve antes de liberar a escrita, e o cancelar
+    /// a confere, para não prometer o que o laço do trabalhador ainda não viu.
+    mark: std::sync::Mutex<Option<std::path::PathBuf>>,
 }
 
 impl Watch {
@@ -49,12 +52,31 @@ impl Watch {
             cancel: AtomicBool::new(false),
             passed: AtomicBool::new(false),
             on_pass: Box::new(on_pass),
+            mark: std::sync::Mutex::new(None),
         }
+    }
+
+    fn arm(&self, mark: std::path::PathBuf) {
+        *self.mark.lock().unwrap() = Some(mark);
+    }
+
+    fn marked(&self) -> bool {
+        self.mark.lock().unwrap().as_ref().is_some_and(|m| {
+            std::fs::read_to_string(m)
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .is_some_and(|n| n > 0)
+        })
     }
 
     /// Pede o cancelamento. `false`: a escrita já passou pelo portão, e não há mais cancelar.
     pub fn cancel(&self) -> bool {
         if self.passed.load(Ordering::SeqCst) {
+            return false;
+        }
+        // O portão já liberou, e o laço do trabalhador ainda não viu a marca: é tarde.
+        if self.marked() {
+            self.pass();
             return false;
         }
         self.cancel.store(true, Ordering::SeqCst);
@@ -93,6 +115,9 @@ pub struct WorkerOut {
     pub text: String,
     /// O texto de cada resultado de ferramenta, na ordem. Uma imagem fica fora do texto, em `images`.
     pub results: Vec<String>,
+    /// O primeiro resultado que a própria ferramenta marcou como erro (`is_error`), fora o do portão:
+    /// a recusa do conector, quando a escrita não saiu.
+    pub refused: Option<String>,
     /// As imagens que os resultados trouxeram (o tipo dito e o base64), na ordem: as do conector,
     /// como o Claude Code as passa ao modelo. Quem usa confere os bytes (`images::save_bytes`).
     pub images: Vec<(String, String)>,
@@ -211,6 +236,11 @@ pub fn written(
         }
         return Err(why.into());
     }
+    // Depois do portão, só o erro que a própria ferramenta marcou é recusa (nada foi escrito, dá para
+    // tentar de novo). Uma palavra «error» no texto devolvido não é: o conector repete o título do card.
+    if let Some(r) = &out.refused {
+        return Err(format!("a ferramenta recusou: {r}").into());
+    }
     if result.trim().is_empty() {
         let why = out
             .error
@@ -315,6 +345,9 @@ pub fn run_watched(
     ));
     let rule_path = stem.with_extension("json");
     std::fs::write(&rule_path, rule.to_string())?;
+    if let Some(w) = watch {
+        w.arm(rule_path.with_extension("usado"));
+    }
     let hook = format!(
         "'{}' portao '{}'",
         std::env::current_exe()?.display(),
@@ -561,8 +594,11 @@ pub fn run_watched(
                 open = open
                     .saturating_sub(blocks.iter().filter(|b| b["type"] == "tool_result").count());
                 for b in blocks.iter().filter(|b| b["type"] == "tool_result") {
-                    out.results
-                        .push(result_text(&b["content"], &mut out.images));
+                    let text = result_text(&b["content"], &mut out.images);
+                    if b["is_error"] == true && !text.contains(BLOCKED) && out.refused.is_none() {
+                        out.refused = Some(text.clone());
+                    }
+                    out.results.push(text);
                 }
             }
             Some("assistant") => {
@@ -692,6 +728,56 @@ pub fn last_sentence(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// Depois do portão, só o erro que a ferramenta marcou é recusa: a palavra «error» no título que
+    /// o conector devolve é um sucesso, e um resultado vazio ou cortado é dúvida, nunca falha.
+    #[test]
+    fn after_the_gate_only_a_marked_tool_error_is_a_refusal() {
+        let ok = WorkerOut {
+            allowed: 1,
+            results: vec![
+                r#"{"title":"tratar error de timeout","url":"https://c.example.test/1"}"#.into(),
+            ],
+            ..WorkerOut::default()
+        };
+        assert!(written(&ok, None, "o escritor", "criar", "card").is_ok());
+        let refused = WorkerOut {
+            allowed: 1,
+            results: vec!["error: sem permissão".into()],
+            refused: Some("error: sem permissão".into()),
+            ..WorkerOut::default()
+        };
+        let e = written(&refused, None, "o escritor", "criar", "card").unwrap_err();
+        assert!(e.downcast_ref::<crate::actions::Halt>().is_none(), "{e}");
+        let empty = WorkerOut {
+            allowed: 1,
+            ..WorkerOut::default()
+        };
+        let e = written(&empty, None, "o escritor", "criar", "card").unwrap_err();
+        assert!(matches!(
+            e.downcast_ref::<crate::actions::Halt>(),
+            Some(crate::actions::Halt::Unsure(_))
+        ));
+    }
+
+    /// O portão já marcou a escrita, mas o laço do trabalhador ainda não viu: é tarde para cancelar.
+    #[test]
+    fn a_cancel_after_the_gate_mark_is_too_late() {
+        let dir = std::env::temp_dir().join(format!("leme-watch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mark = dir.join("r.usado");
+        let w = Watch::new(|| {});
+        w.arm(mark.clone());
+        std::fs::write(&mark, "0").unwrap();
+        assert!(w.cancel(), "o portão ainda não liberou");
+        let w = Watch::new(|| {});
+        w.arm(mark.clone());
+        std::fs::write(&mark, "1").unwrap();
+        assert!(!w.cancel(), "o portão liberou");
+        assert!(!w.cancelled());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use super::*;
 
     /// O resultado com imagem: o texto fica, a imagem vai para a lista (nos dois formatos), e o

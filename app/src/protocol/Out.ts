@@ -69,7 +69,29 @@ swap: Swap | null,
 /**
  * Dá para cancelar enquanto roda, até a escrita passar pelo portão.
  */
-cancelable: boolean, } | { "t": "running", id: number, cancel: boolean, } | { "t": "decided", id: number, status: string, line: string, 
+cancelable: boolean, 
+/**
+ * O nível dito com palavras («visível a outras pessoas»).
+ */
+tier_label: string, 
+/**
+ * Dos `checks`, os que são aviso ruim: o núcleo diz qual é, a tela só os pinta.
+ */
+bad: Array<string>, 
+/**
+ * O que o resumo esconde («mais 12 linhas, 2 links, menciona @channel»), ao lado do «ver
+ * tudo». Vazio: nada foi cortado.
+ */
+hides: string | null, 
+/**
+ * O rótulo que o botão do link terá depois de feito («quadro» em «Abrir no quadro»), quando o
+ * cérebro o disse ao propor: o modelo escolhe, então o cartão aberto o mostra.
+ */
+opens: string | null, 
+/**
+ * O cartão nasce aberto: um T3, ou um texto cujo escondido menciona todo mundo.
+ */
+open: boolean, } | { "t": "running", id: number, cancel: boolean, } | { "t": "decided", id: number, status: string, line: string, 
 /**
  * O link do que a ação criou ou enviou (o card, a mensagem, o PR).
  */

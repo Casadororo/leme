@@ -142,20 +142,35 @@ pub fn clean_label(raw: &str) -> Option<String> {
     (!one.is_empty()).then(|| one.to_string())
 }
 
+/// Os campos de link, na ordem, de um resultado em JSON.
+const LINK_FIELDS: [&str; 4] = ["url", "permalink", "link", "html_url"];
+
+/// O link do resultado de uma ferramenta. Um resultado em JSON traz o link no campo dele, no topo do
+/// objeto, e só ali: o título e o texto também citam links, e o do operador não é o do card. Só um
+/// resultado que não é JSON se lê como texto, pelo primeiro link.
+fn result_url(text: &str) -> Option<String> {
+    match serde_json::from_str::<Value>(text.trim()) {
+        Ok(Value::Object(o)) => LINK_FIELDS
+            .iter()
+            .filter_map(|k| o.get(*k)?.as_str())
+            .find(|u| valid_url(u))
+            .map(String::from),
+        Ok(_) => None,
+        Err(_) => first_url(text).map(String::from),
+    }
+}
+
 /// O link que a ação devolve: o `url` vem do texto que o escritor (ou a ferramenta) devolveu, nunca
 /// do leitor, e só vale `http(s)`. O rótulo é o dito ao propor (`rotulo`), ou o da configuração
 /// (`fallback`), ou o host.
 pub fn link_from(text: &str, args: &Value, fallback: &str) -> Option<Link> {
-    let url = first_url(text)?;
+    let url = result_url(text)?;
     let label = args["rotulo"]
         .as_str()
         .and_then(clean_label)
         .or_else(|| clean_label(fallback))
-        .unwrap_or_else(|| host(url).to_string());
-    Some(Link {
-        url: url.into(),
-        label,
-    })
+        .unwrap_or_else(|| host(&url).to_string());
+    Some(Link { url, label })
 }
 
 /// Os verbos do cartão de cada tipo de ação: o que o botão diz, o que ele diz enquanto roda e o que o
@@ -224,6 +239,122 @@ pub fn summary(text: &str, first_is_title: bool) -> (String, bool) {
         format!("{}…", cut.trim_end_matches([' ', ',', ';', ':', '.'])),
         false,
     )
+}
+
+/// O que o corte do resumo esconde, dito ao lado do «ver tudo», e se o escondido tem uma menção a todo
+/// mundo (o cartão nasce aberto, como um T3). `None`: nada foi cortado, nada a dizer.
+pub fn hidden(
+    text: &str,
+    first_is_title: bool,
+    shown: &str,
+    whole: bool,
+) -> Option<(String, bool)> {
+    if whole {
+        return None;
+    }
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    if first_is_title {
+        lines.next();
+    }
+    let rest: Vec<&str> = lines.collect();
+    let more = rest.len().saturating_sub(SUMMARY_LINES);
+    // O que o resumo mostra não conta como escondido: só o que está no texto e não está nele.
+    let body = rest.join(" ");
+    let (links_all, links_shown) = (links(&body), links(shown));
+    let (men_all, men_shown) = (mentions(&body), mentions(shown));
+    let new_links = links_all.len().saturating_sub(links_shown.len());
+    let new_men: Vec<String> = men_all
+        .into_iter()
+        .filter(|m| !men_shown.contains(m))
+        .collect();
+    let mut parts = Vec::new();
+    if more > 0 {
+        parts.push(format!(
+            "mais {more} linha{}",
+            if more == 1 { "" } else { "s" }
+        ));
+    }
+    if new_links > 0 {
+        parts.push(format!(
+            "{new_links} link{}",
+            if new_links == 1 { "" } else { "s" }
+        ));
+    }
+    if !new_men.is_empty() {
+        parts.push(format!("menciona {}", new_men.join(", ")));
+    }
+    if parts.is_empty() {
+        parts.push("o texto continua".into());
+    }
+    let broad = new_men
+        .iter()
+        .any(|m| matches!(m.as_str(), "@channel" | "@here" | "@everyone" | "@todos"));
+    Some((parts.join(", "), broad))
+}
+
+fn links(text: &str) -> Vec<&str> {
+    text.split_whitespace()
+        .filter(|w| {
+            let w = w.trim_start_matches(['<', '(', '[']);
+            w.starts_with("http://") || w.starts_with("https://")
+        })
+        .collect()
+}
+
+/// As menções do texto, como o operador as lê: `@fulano`, `<!channel>` e `<@U123>` (uma pessoa).
+fn mentions(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in text.split_whitespace() {
+        let w =
+            w.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | '.' | ';' | ':' | '!' | '?'));
+        let name = if let Some(r) = w.strip_prefix("<!") {
+            format!(
+                "@{}",
+                r.trim_end_matches('>')
+                    .split('|')
+                    .next()
+                    .unwrap_or_default()
+            )
+        } else if w.starts_with("<@") {
+            "uma pessoa".to_string()
+        } else if let Some(r) = w.strip_prefix('@')
+            && !r.is_empty()
+        {
+            format!("@{}", r.to_lowercase())
+        } else {
+            continue;
+        };
+        let name = match name.as_str() {
+            "@all" | "@everybody" => "@everyone".to_string(),
+            _ => name,
+        };
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// Um aviso ruim de um PR (CI vermelho, conflito, sem aprovação): o núcleo diz qual é, e a tela só o
+/// pinta de aviso.
+pub fn bad_check(check: &str) -> bool {
+    [
+        "vermelho",
+        "mudanças pedidas",
+        "com conflito",
+        "sem aprovação",
+    ]
+    .iter()
+    .any(|w| check.contains(w))
+}
+
+/// O nível de cada tipo de ação dito com palavras, que é o que o operador lê (o «T2» é código nosso).
+pub fn tier_words(t: Tier) -> &'static str {
+    match t {
+        Tier::T1 => "interno, desfaz fácil",
+        Tier::T2 => "visível a outras pessoas",
+        Tier::T3 => "difícil de desfazer",
+    }
 }
 
 /// O aviso do cartão: só quando o turno contaminado é o que faz a ação pedir o Enter (T1 pedido pelo
@@ -788,6 +919,47 @@ mod tests {
 
     /// O link da ação vem do texto do escritor e só vale `http(s)`; o rótulo é o dito ao propor,
     /// limpo, ou o host.
+    #[test]
+    fn a_json_result_gives_its_own_link_field_never_one_from_the_title() {
+        let none = json!({});
+        let r = r#"{"id":"42","title":"ver https://enganoso.example.test/x","url":"https://cards.example.test/c/42"}"#;
+        assert_eq!(
+            link_from(r, &none, "").unwrap().url,
+            "https://cards.example.test/c/42"
+        );
+        let p = r#"{"permalink":"https://chat.example.test/p/1","text":"https://enganoso.example.test/x"}"#;
+        assert_eq!(
+            link_from(p, &none, "").unwrap().url,
+            "https://chat.example.test/p/1"
+        );
+        // JSON sem campo de link: sem botão, ainda que o título cite um link.
+        let t = r#"{"title":"veja https://enganoso.example.test/x"}"#;
+        assert!(link_from(t, &none, "").is_none());
+        // O campo que não é http(s) não vale.
+        let j = r#"{"url":"javascript:alert(1)","title":"https://enganoso.example.test/x"}"#;
+        assert!(link_from(j, &none, "").is_none());
+        // Só o que não é JSON se lê como texto.
+        assert!(link_from("criado: https://cards.example.test/c/9", &none, "").is_some());
+    }
+
+    #[test]
+    fn the_cut_says_what_it_hides_and_a_broad_mention_opens_the_card() {
+        let text = "Título\n\nPrimeira linha.\nSegunda linha.\nTerceira com <!channel> e https://a.example.test/x\nQuarta fala com @ana e https://b.example.test/y";
+        let (shown, whole) = summary(text, true);
+        assert!(!whole);
+        let (says, broad) = hidden(text, true, &shown, whole).unwrap();
+        assert_eq!(says, "mais 2 linhas, 2 links, menciona @channel, @ana");
+        assert!(broad, "@channel escondido abre o cartão");
+        // Uma pessoa escondida não abre o cartão, mas é dita.
+        let (shown, whole) = summary("Um\n\nA.\nB.\nC com @ana", true);
+        let (says, broad) = hidden("Um\n\nA.\nB.\nC com @ana", true, &shown, whole).unwrap();
+        assert_eq!(says, "mais 1 linha, menciona @ana");
+        assert!(!broad);
+        // Nada cortado, nada dito; e uma menção que o resumo já mostra não é escondida.
+        let (shown, whole) = summary("Um\n\nA @channel.\nB.", true);
+        assert!(whole && hidden("Um\n\nA @channel.\nB.", true, &shown, whole).is_none());
+    }
+
     #[test]
     fn the_link_is_http_only_and_the_label_is_clean() {
         let none = json!({});

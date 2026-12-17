@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type UIEvent } from 'react'
-import { empty, layout, step, type Chat, type Event, type Item, type Turn } from './chat'
+import { empty, enterTarget, layout, step, type Chat, type Event, type Item, type Turn } from './chat'
 import { connect, type AppInfo, type Core, type Link } from './core'
 import { ActionCard } from './ActionCard'
 import { Icon, KIND_ICON } from './icons'
@@ -25,6 +25,8 @@ import Work from './Work'
 
 export default function App() {
   const [chat, dispatch] = useReducer(step, empty)
+  const chatNow = useRef(chat)
+  chatNow.current = chat
   const [link, setLink] = useState<Link>('ligando')
   const [app, setApp] = useState<AppInfo | null>(null)
   const [setting, setSetting] = useState(false)
@@ -109,16 +111,21 @@ export default function App() {
     return () => window.removeEventListener('keydown', key)
   }, [panel, recall])
   // O clique já se vê na tela (`tap`) antes de o núcleo responder; a tecla faz o mesmo.
-  const decide = useCallback((id: number, choice: Choice, text?: string) => {
+  const decide = useCallback((id: number, choice: Choice, text?: string, enter?: boolean) => {
     if (choice === 'approve' || choice === 'refuse' || choice === 'cancel' || choice === 'retry') dispatch({ t: 'tap', id, choice, now: Date.now() })
-    core.current?.send({ t: 'decide', id, choice, text })
+    core.current?.send({ t: 'decide', id, choice, text, enter })
   }, [])
   const send = useCallback((text: string, images: Pasted[] = []) => {
     sent()
-    // Enter na caixa vazia aprova o cartão que espera: ele também já se vê.
-    if (!text.trim() && !images.length) dispatch({ t: 'tap', id: null, choice: 'approve', now: Date.now() })
+    // Enter na caixa vazia aprova o cartão que espera: ele também já se vê, e o núcleo recebe o id do
+    // cartão que a tela escolheu, para os dois decidirem o mesmo. Um que pede o nome digitado, ou
+    // nenhum, vai como a linha vazia, e o núcleo diz o que falta.
+    if (!text.trim() && !images.length) {
+      const t = enterTarget(chatNow.current, Date.now())
+      if (t && !t.confirm) return decide(t.id, 'approve', undefined, true)
+    }
     core.current?.send(images.length ? { t: 'line', text, images } : { t: 'line', text })
-  }, [])
+  }, [decide])
   const answer = useCallback((id: string, text: string) => core.current?.send({ t: 'answer', id, text }), [])
   // Edita (com texto) ou tira (sem) a mensagem que a tarefa ainda não leu.
   const retell = useCallback((id: string, n: number, text?: string) => core.current?.send({ t: 'told', id, n, text }), [])

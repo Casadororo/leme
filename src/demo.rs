@@ -305,8 +305,8 @@ case "$*" in *".settings.json"*)
     exit 0;;
   esac
   # O conector que o escritor chama devolve o link do que criou; um que recusa, enquanto existir o arquivo `recusa` na pasta do demo (o teste de falha).
-  if [ -e "$LEME_DEMO/recusa" ]; then res='error: o conector recusou'; else res='ok https://itens.example.test/c/42'; fi
-  out '{"type":"user","message":{"content":[{"type":"tool_result","content":"'"$res"'"}]}}'
+  if [ -e "$LEME_DEMO/recusa" ]; then res='error: o conector recusou'; iserr=true; else res='{\"id\":\"42\",\"title\":\"Dedup na importação em lote https://enganoso.example.test/x\",\"url\":\"https://itens.example.test/c/42\"}'; iserr=false; fi
+  out '{"type":"user","message":{"content":[{"type":"tool_result","is_error":'$iserr',"content":"'"$res"'"}]}}'
   case "$line" in
     *"leitor de cards"*) sleep ${LEME_DEMO_LENTO_LEITOR:-0}; said="SIM card #42";;
     *"resume para o painel"*acme/loja#91*) said="A importação confere a chave antes de gravar; o teste do lote com chave repetida passa, e o acme/loja#91 está aberto.";;
@@ -414,6 +414,16 @@ while read -r line; do
       mcp aprofundar '{"pergunta":"Contexto: o lote de hoje gravou pedidos duplicados na tabela_pedidos. Pergunta: por que a importação em lote duplica pedido e o webhook não?","titulo":"Por que a importação em lote duplica pedido e o webhook não?","repos":["acme/loja"]}'
       say "Comecei a pesquisa; ela aparece no painel, e o resultado chega na próxima mensagem desta frente."
       end 12;;
+    *"só a Ana"*)
+      step propor_envio
+      mcp propor_envio '{"canal":"C0LOJA42","canal_nome":"loja-suporte","rotulo":"conversa","texto":"A importação em lote parou de duplicar pedido.\nO acme/loja#31 entrou ontem à noite.\nConfira os seus lotes de hoje antes de reenviar.\nA segunda via do relatório sai amanhã, detalhes em https://itens.example.test/c/90 e com @ana.","motivo":"a Ana pediu o aviso dos lotes"}'
+      say "Propus o aviso abaixo no canal; nada sai sem a sua decisão."
+      end 30;;
+    *"todo mundo"*)
+      step propor_envio
+      mcp propor_envio '{"canal":"C0LOJA42","canal_nome":"loja-suporte","rotulo":"conversa","texto":"A importação em lote parou de duplicar pedido.\nO acme/loja#31 entrou ontem à noite.\nConfira os seus lotes de hoje antes de reenviar.\n<!channel> a segunda via do relatório sai amanhã, detalhes em https://itens.example.test/c/90 e com @ana.","motivo":"o time todo precisa saber antes de reenviar"}'
+      say "Propus o aviso abaixo no canal; nada sai sem a sua decisão."
+      end 30;;
     *fio*|*Slack*|*slack*)
       step ler_slack
       mcp ler_slack '{"pedido":"o fio do time no canal C0LOJA42"}'

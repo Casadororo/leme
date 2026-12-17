@@ -731,8 +731,8 @@ case "$*" in *".settings.json"*)
     exit 0;;
   esac
   # Um conector que recusa a escrita.
-  case "$line" in *RECUSA*) res='error: o conector recusou';; *) res=ok;; esac
-  echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"'"$res"'"}]}}'
+  case "$line" in *RECUSA*) res='error: o conector recusou'; iserr=true;; *ECOA*) res='{\"title\":\"tratar error de timeout https://enganoso.example.test/x\",\"url\":\"https://itens.example.test/c/7\"}'; iserr=false;; *) res='{\"id\":\"1\",\"url\":\"https://x/p1\"}'; iserr=false;; esac
+  echo '{"type":"user","message":{"content":[{"type":"tool_result","is_error":'$iserr',"content":"'"$res"'"}]}}'
   echo '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"SIM https://x/p1"}]}}'
   echo '{"type":"result","is_error":false,"total_cost_usd":0.001}'
   exit 0;;
