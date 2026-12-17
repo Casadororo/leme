@@ -838,6 +838,9 @@ fn first_message(c: &Connection, s: &Session, said: &str, briefing: &str) -> Res
         - Ao terminar cada pedido, escreva o resultado concreto: o que encontrou, o que entregou \
         (SQL, arquivo, caminho), os números e um «O que não foi verificado». Não pergunte no meio: \
         se o resto depende de uma decisão do operador, termine com a pergunta, curta.\n\
+        - Você escreve para o leme, outro agente, e não para uma pessoa: cite os arquivos pelo \
+        caminho (com a linha) e os componentes, as funções e as tabelas pelo nome, mesmo que um \
+        estilo de resposta peça o contrário, porque o leme os leva ao card ou à resposta.\n\
         - O leme pode mandar mais mensagens nesta conversa: o operador continua o assunto com ele.\n";
     Ok(redact::redact(&out).into_owned())
 }
