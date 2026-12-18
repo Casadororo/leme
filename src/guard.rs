@@ -29,25 +29,36 @@ pub const QUERY_RULE: &str = "[leme · consulta ou código que o operador vai ro
     ou Read no código, ou `verificar`). O que você não conferiu vai marcado como hipótese, nunca \
     como fato; nunca invente nome de tabela ou de coluna]";
 
+/// Os jeitos de desistir.
+const PHRASES: &[&str] = &[
+    "não achei",
+    "nao achei",
+    "não consegui achar",
+    "não consegui encontrar",
+    "não encontrei",
+    "não localizei",
+    "não achou",
+    "não há card",
+    "não existe card",
+    "me passar o número",
+    "me passar o link",
+    "me passe o número",
+    "me passe o link",
+];
+
 /// A resposta desiste («não achei», «não consegui achar», «me passe o número»): o começo dela.
 pub fn gave_up(reply: &str) -> bool {
-    const PHRASES: &[&str] = &[
-        "não achei",
-        "nao achei",
-        "não consegui achar",
-        "não consegui encontrar",
-        "não encontrei",
-        "não localizei",
-        "não achou",
-        "não há card",
-        "não existe card",
-        "me passar o número",
-        "me passar o link",
-        "me passe o número",
-        "me passe o link",
-    ];
     let head: String = reply.chars().take(240).collect::<String>().to_lowercase();
     PHRASES.iter().any(|p| head.contains(p))
+}
+
+/// O começo da resposta ainda pode virar uma desistência (é o começo de uma das frases): enquanto
+/// for, a tela espera mais um pedaço; quando deixa de ser, o texto segue.
+pub fn may_give_up(prefix: &str) -> bool {
+    let p = prefix.trim_start().to_lowercase();
+    PHRASES
+        .iter()
+        .any(|ph| ph.starts_with(&p) || p.contains(ph))
 }
 
 /// As fontes que o cérebro tem para procurar e a ferramenta de cada uma, para dizer as que ele não
@@ -202,10 +213,10 @@ mod tests {
 
     #[test]
     fn the_style_titles_leave_and_the_reply_stays() {
-        let t = "**Resposta direta**\n\nTem: o card 18072, feito.\n\n**O que encontrei**\n\nEstá em Concluído.\n\n## Próximo passo:\nNenhum.";
+        let t = "**Resposta direta**\n\nTem: o card 4821, feito.\n\n**O que encontrei**\n\nEstá em Concluído.\n\n## Próximo passo:\nNenhum.";
         assert_eq!(
             strip_style(t),
-            "Tem: o card 18072, feito.\n\nEstá em Concluído.\nNenhum."
+            "Tem: o card 4821, feito.\n\nEstá em Concluído.\n\nNenhum."
         );
         // Texto sem título não muda, e «Resposta direta» no meio de uma frase fica.
         let ok = "Eu dei uma resposta direta: sim.";

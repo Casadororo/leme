@@ -181,16 +181,20 @@ pub fn gate(rule: &Value, used: u64, tool: &str, input: &Value) -> Result<(), St
             }
         }
     }
-    // Só os arquivos que têm esta parte no caminho (o resultado grande salvo pelo Claude Code).
+    // Só os arquivos que têm esta parte no caminho (o resultado grande salvo pelo Claude Code), e
+    // nunca a busca sem caminho, que leria a pasta de onde o trabalhador sobe.
     if let Some(part) = rule["so_com"].as_str()
-        && let Some(p) = [input["file_path"].as_str(), input["path"].as_str()]
-            .into_iter()
-            .flatten()
-            .find(|p| !p.contains(part))
+        && matches!(tool, "Read" | "Grep" | "Glob")
     {
-        return Err(format!(
-            "{BLOCKED} {p} não é um resultado salvo de ferramenta"
-        ));
+        let p = input["file_path"]
+            .as_str()
+            .or(input["path"].as_str())
+            .unwrap_or_default();
+        if !p.contains(part) {
+            return Err(format!(
+                "{BLOCKED} {tool} aqui só abre um resultado salvo de ferramenta (passe o caminho dele)"
+            ));
+        }
     }
     let Some(want) = rule["entrada"].as_object() else {
         return Ok(());
@@ -767,7 +771,7 @@ mod tests {
         assert!(
             ok(
                 "Grep",
-                json!({"pattern": "18072", "path": "/s/proj/abc/tool-results"})
+                json!({"pattern": "4821", "path": "/s/proj/abc/tool-results"})
             )
             .is_ok()
         );

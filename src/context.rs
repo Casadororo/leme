@@ -607,7 +607,7 @@ mod tests {
         // da loja citada.
         for msg in [
             "e o frete?",
-            "acha o card da loja que fala do supertoken",
+            "acha o card da loja que fala do cadastro",
             "e a loja?",
         ] {
             assert_eq!(rules(&c, &cfg, "bi", msg, &mut HashMap::new()), "", "{msg}");
@@ -712,7 +712,7 @@ mod tests {
     fn a_long_conversation_keeps_the_thread_ids_after_the_cut() {
         let long = |n: usize| {
             format!(
-                "olha a pergunta {n}. {} criei o card 18072 em https://boards.example/c/18072 e a tabela_pedidos {} fecho com a conclusão {n}.",
+                "olha a pergunta {n}. {} criei o card 4821 em https://boards.example/c/4821 e a tabela_pedidos {} fecho com a conclusão {n}.",
                 "texto de enchimento ".repeat(60),
                 "mais enchimento ".repeat(60)
             )
@@ -727,9 +727,9 @@ mod tests {
             assert!(t.starts_with(&format!("olha a pergunta {n}.")), "{t}");
             assert!(t.ends_with(&format!("conclusão {n}.")), "{t}");
             assert!(
-                t.contains("18072")
+                t.contains("4821")
                     && t.contains("tabela_pedidos")
-                    && t.contains("https://boards.example/c/18072"),
+                    && t.contains("https://boards.example/c/4821"),
                 "{t}"
             );
         }

@@ -692,14 +692,14 @@ fn filter(prog: &str, args: &[String]) -> Result<(), String> {
     };
     let (mut it, mut found) = (args.iter(), 0);
     while let Some(a) = it.next() {
-        if valued.contains(&a.as_str()) {
-            it.next().ok_or(format!("{prog} {a} sem valor"))?;
-        } else if flags.contains(&a.as_str()) {
-        } else if matches!(prog, "head" | "tail")
+        let number = matches!(prog, "head" | "tail")
             && a.len() > 1
             && a.starts_with('-')
-            && a[1..].chars().all(|c| c.is_ascii_digit())
-        {
+            && a[1..].chars().all(|c| c.is_ascii_digit());
+        if valued.contains(&a.as_str()) {
+            it.next().ok_or(format!("{prog} {a} sem valor"))?;
+        } else if flags.contains(&a.as_str()) || number {
+            // opção conhecida, sem valor
         } else if a.starts_with('-') && a.len() > 1 {
             return Err(format!("{prog} {a}: opção fora da lista"));
         } else {

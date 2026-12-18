@@ -450,15 +450,22 @@ pub mod tests {
         let calls = std::fs::read_to_string(cfg.data_dir.join("run/args-worker.txt")).unwrap();
         assert!(
             calls.contains(
-                "--allowedTools mcp__cartoes__ler_card,mcp__cartoes__estado_quadro --settings"
+                "--allowedTools mcp__cartoes__ler_card,mcp__cartoes__estado_quadro,Read,Grep --settings"
             ),
             "{calls}"
         );
         let rule = &rules(&cfg)[0];
         assert_eq!(
             rule["ferramentas"],
-            json!(["mcp__cartoes__ler_card", "mcp__cartoes__estado_quadro"])
+            json!([
+                "mcp__cartoes__ler_card",
+                "mcp__cartoes__estado_quadro",
+                "Read",
+                "Grep"
+            ])
         );
+        // O Read e o Grep só abrem o resultado grande salvo pelo Claude Code.
+        assert_eq!(rule["so_com"], "tool-results");
         assert!(rule.get("entrada").is_none());
         // Passou do teto: diz que parou, nunca devolve um texto vazio como se tivesse lido.
         let e = read(&cfg, "TETO").unwrap_err().to_string();
@@ -798,15 +805,15 @@ pub mod tests {
     fn the_reader_coverage_is_measured_not_told() {
         let out = worker::WorkerOut {
             tools: vec![
-                "mcp__c__my_activity".into(),
-                "mcp__c__my_activity".into(),
+                "mcp__c__search_cards".into(),
+                "mcp__c__search_cards".into(),
                 "mcp__c__board_status".into(),
             ],
             refused: Some("error: too large".into()),
             ..Default::default()
         };
         let c = coverage(&out);
-        assert!(c.contains("my_activity ×2, board_status ×1"), "{c}");
+        assert!(c.contains("search_cards ×2, board_status ×1"), "{c}");
         assert!(c.contains("incompleta") && c.contains("too large"), "{c}");
         assert!(coverage(&worker::WorkerOut::default()).contains("nada foi lido"));
     }

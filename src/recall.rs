@@ -385,7 +385,7 @@ pub fn resolve(c: &Connection, key: &str) -> Res<Result<String, Vec<String>>> {
 }
 
 /// Quanto um termo da pergunta pesa na escolha do trecho: um identificador (tem dígito ou `_`, como
-/// «18072» ou «tabela_pedidos») vale mais que uma palavra, e a palavra mais longa mais que a curta.
+/// «4821» ou «tabela_pedidos») vale mais que uma palavra, e a palavra mais longa mais que a curta.
 fn weight(term: &str) -> usize {
     let id = term.chars().any(|c| c.is_ascii_digit() || c == '_');
     term.chars().count().min(12) + if id { 20 } else { 0 }
@@ -714,12 +714,12 @@ mod tests {
     fn the_snippet_goes_to_the_identifier_not_only_the_longest_word() {
         // O número do card está longe da palavra mais longa da pergunta.
         let t = format!(
-            "supertoken {} criei o card 18072 no quadro {}",
+            "cadastro {} criei o card 4821 no quadro {}",
             "x ".repeat(300),
             "y ".repeat(300)
         );
-        let w = window_of(&t, &["supertoken", "card", "18072"], 120);
-        assert!(w.contains("18072") && w.contains("card"), "{w}");
+        let w = window_of(&t, &["cadastro", "card", "4821"], 120);
+        assert!(w.contains("4821") && w.contains("card"), "{w}");
         // Sem termo na rodada, o começo dela.
         assert!(window_of("abc def", &["zzz"], 20).starts_with("abc"));
     }
@@ -730,7 +730,7 @@ mod tests {
     fn a_whole_round_opens_by_the_start_of_its_id() {
         let cfg = crate::fronts::tests::config("rodada");
         let c = crate::db::open(&cfg.db_path()).unwrap();
-        let text = format!("supertoken {} o card 18072 está feito", "x ".repeat(400));
+        let text = format!("cadastro {} o card 4821 está feito", "x ".repeat(400));
         for id in ["abcdef111", "abcdef222"] {
             c.execute(
                 "INSERT INTO round(id, at, origin, src, text) VALUES(?1, 1, 'sessão', 's.jsonl:1', ?2)",
@@ -745,7 +745,7 @@ mod tests {
         .unwrap();
         let whole = round(&c, &cfg, "zz9999").unwrap();
         assert!(
-            whole.contains("18072 está feito") && whole.contains("s:2"),
+            whole.contains("4821 está feito") && whole.contains("s:2"),
             "{whole}"
         );
         assert!(

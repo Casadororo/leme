@@ -493,7 +493,7 @@ mod tests {
         for part in [
             "--restricted --tools Read,Grep,Glob,Bash --permission-prompts none".to_string(),
             "--allowedTools Read,Grep,Glob,Bash(git -C *),Bash(gh pr view *),".into(),
-            "Bash(gh api *) --settings".into(),
+            "Bash(grep *) --settings".into(),
             format!(
                 "--add-dir {} {leme} --model haiku --effort high",
                 repo.display()

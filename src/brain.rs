@@ -876,7 +876,7 @@ while read -r line; do
     *"antes de dizer que não achou"*)
       # A segunda olhada do núcleo: o cérebro procura de novo e agora acha.
       echo '{"type":"assistant","message":{"id":"s'$n'","model":"'"$model"'","usage":{},"content":[{"type":"tool_use","name":"mcp__leme__ler_cards","input":{}}]}}'
-      echo '{"type":"assistant","message":{"id":"s'$n'b","model":"'"$model"'","usage":{},"content":[{"type":"text","text":"Achei: o card 18072, feito."}]}}'
+      echo '{"type":"assistant","message":{"id":"s'$n'b","model":"'"$model"'","usage":{},"content":[{"type":"text","text":"Achei: o card 4821, feito."}]}}'
       echo '{"type":"result","is_error":false,"total_cost_usd":'$(total)',"usage":{"output_tokens":5}}'
       continue;;
     *NAOACHEI*)

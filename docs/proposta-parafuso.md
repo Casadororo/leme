@@ -101,8 +101,9 @@ dentro do Claude Code é uma linha do `config.toml`.
   estilo mudar de forma, o filtro não vê. Fechar na origem pede um harness que não carregue os plugins
   da conta, e isso é uma das propostas de refactor.
 - **O leitor de cards precisa da busca na configuração.** A lista de ferramentas de leitura é do
-  `cards.toml` privado, e o nome do conector não pode entrar no repositório. Sem `my_activity` e
-  `list_tag_cards` na lista `leitura`, o leitor continua sem busca e a proposta não fecha o buraco 1.
+  `cards.toml` privado, e o nome do conector não pode entrar no repositório. Sem as ferramentas de busca por texto do
+  conector (as que têm o parâmetro `q`) na lista `leitura`, o leitor continua sem busca e a proposta
+  não fecha o buraco 1.
   Não é código: é uma linha de configuração de quem usa.
 - **A segunda olhada é regex de frase.** A detecção de «não achei» é por frases conhecidas; uma
   desistência dita de outro jeito passa. É a parte mais frágil, e a que o benchmark deve forçar.

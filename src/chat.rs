@@ -784,12 +784,16 @@ impl Hold {
             return (!self.held).then(|| t.to_string());
         }
         self.buf.push_str(t);
-        if self.buf.chars().count() < 60 {
+        if guard::gave_up(&self.buf) {
+            (self.decided, self.held) = (true, true);
+            return None;
+        }
+        // Começo de uma frase de desistência: espera mais um pedaço. Senão, o texto segue.
+        if guard::may_give_up(&self.buf) && self.buf.chars().count() < 40 {
             return None;
         }
         self.decided = true;
-        self.held = guard::gave_up(&self.buf);
-        (!self.held).then(|| std::mem::take(&mut self.buf))
+        Some(std::mem::take(&mut self.buf))
     }
 
     /// A resposta inteira chegou: `true` se ela fica retida.
@@ -5485,7 +5489,7 @@ pub mod tests {
         cfg.ensure_data_dir().unwrap();
         let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
-        r.say("NAOACHEI o card do supertoken").unwrap();
+        r.say("NAOACHEI o card do cadastro").unwrap();
         let outs = unbusy(&rx);
         let texts: Vec<&str> = outs
             .iter()
@@ -5497,7 +5501,7 @@ pub mod tests {
         assert!(!texts.iter().any(|t| t.contains("Não achei")), "{texts:?}");
         assert_eq!(
             texts.last(),
-            Some(&"Achei: o card 18072, feito."),
+            Some(&"Achei: o card 4821, feito."),
             "{texts:?}"
         );
         let Some(Out::Done { error: None, .. }) = outs.last() else {
