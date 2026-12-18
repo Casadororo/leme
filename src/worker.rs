@@ -158,11 +158,25 @@ pub fn gate(rule: &Value, used: u64, tool: &str, input: &Value) -> Result<(), St
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    if !tools.iter().any(|t| t == tool) {
-        return Err(format!("{BLOCKED} {tool} não é deste trabalhador"));
+    // Um nome que termina em `*` libera o prefixo (`mcp__leme__*`: as ferramentas do próprio leme).
+    let listed = |t: &Value| {
+        t.as_str()
+            .is_some_and(|t| t == tool || t.strip_suffix('*').is_some_and(|p| tool.starts_with(p)))
+    };
+    if !tools.iter().any(listed) {
+        return Err(match rule["recusa"].as_str() {
+            Some(why) => format!("{BLOCKED} {tool} não roda aqui: {why}"),
+            None => format!("{BLOCKED} {tool} não é deste trabalhador"),
+        });
     }
     if tool == "Bash" {
-        return crate::history::check(input["command"].as_str().unwrap_or_default(), rule);
+        let cmd = input["command"].as_str().unwrap_or_default();
+        // A sessão única encadeia leituras (`|`, `&&`); o trabalhador e a pesquisa, um comando só.
+        return if rule["encadear"] == true {
+            crate::history::check_read(cmd, rule)
+        } else {
+            crate::history::check(cmd, rule)
+        };
     }
     if let Some(dirs) = rule["pastas"].as_array() {
         // O caminho que a ferramenta lê: o arquivo do Read, a pasta do Grep e do Glob e o padrão do
@@ -174,7 +188,7 @@ pub fn gate(rule: &Value, used: u64, tool: &str, input: &Value) -> Result<(), St
             .into_iter()
             .flatten()
         {
-            if !inside(p, dirs) {
+            if !inside(p, dirs) || !crate::history::readable(p, rule) {
                 return Err(format!(
                     "{BLOCKED} {p} fica fora das pastas deste trabalhador"
                 ));
@@ -289,8 +303,11 @@ pub fn gate_main(rule_path: &Path) -> i32 {
         // Texto de outras pessoas no GitHub contamina o turno que roda (o do cérebro, ou o de quem
         // chamou o trabalhador); a pesquisa solta não tem turno e marca o resultado.
         let cmd = call["tool_input"]["command"].as_str().unwrap_or_default();
-        if tool == "Bash"
-            && crate::history::third_party(cmd)
+        // O conector lido direto (cards, Slack) também traz texto de terceiros (`leitura` da regra).
+        let reads = rule["leitura"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|t| t == tool));
+        if ((tool == "Bash" && crate::history::third_party(cmd)) || reads)
             && let Some(turn) = std::env::var_os("LEME_TURNO")
         {
             let _ = crate::actions::contaminate_at(Path::new(&turn));

@@ -189,10 +189,10 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 
 ![A TUI do leme a 100 colunas: a pergunta, a rota, a resposta, os passos dobrados, o aviso de turno contaminado, o cartão de envio e, embaixo, a linha de estado com a frente e a mensagem sendo escrita](docs/tui.png)
 
-- Cada mensagem passa pelo roteador (`@frente`, as entidades citadas, a frente atual há menos de
-  30 min, o BM25 dos cartões, «geral»), e a rota aparece numa linha antes da resposta.
-- Cada frente tem o seu `claude -p` quente, com as flags de `docs/desenho.md` e a persona de
-  [`diretrizes/persona.md`](diretrizes/persona.md), no máximo 5 ao mesmo tempo. Ele consulta a
+- Toda mensagem vai para a conversa única («geral»); `@frente` e `/mover` só põem um rótulo. Quem
+  conduz é o modelo (proposta em `docs/proposta-sessao-unica.md`).
+- A conversa é uma sessão do Claude Code retomada a cada abertura, com as flags de
+  `docs/desenho.md` e o prompt curto de [`diretrizes/sessao.md`](diretrizes/sessao.md). Ele consulta a
   memória e lê (Read, Grep, Glob) as pastas do `repos.toml`, a do próprio leme e as pastas de
   Configurações › Leitura, com os arquivos de segredo negados em todas; não escreve nem roda nada.
   Parado há 55 min, o cérebro morre, e a frente volta pelo `--resume` da mesma sessão.

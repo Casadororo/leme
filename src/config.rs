@@ -3,6 +3,7 @@
 use crate::Res;
 use crate::entities::Extractor;
 use crate::recall::Rank;
+use std::ops::Not;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -35,7 +36,7 @@ pub struct Config {
     pub tz_hours: i64,
     pub repos: Vec<(String, PathBuf)>,
     pub extractor: Extractor,
-    /// Modelo e esforço padrão dos cérebros (`modelo`, `esforco`); o cartão troca o modelo.
+    /// O modelo e o esforço da sessão única (`modelo_sessao`, `esforco_sessao`).
     pub model: String,
     pub effort: String,
     /// O trabalhador de pesquisa (`aprofundar`).
@@ -192,8 +193,10 @@ impl Config {
             tz_hours: num("fuso_horas").unwrap_or(0.0) as i64,
             repos,
             extractor,
-            model: text("modelo", "sonnet"),
-            effort: text("esforco", "low"),
+            // A sessão única: Sonnet com esforço médio (`modelo_sessao`, `esforco_sessao`); o
+            // `pensar_fundo` sobe para o modelo forte só no turno difícil.
+            model: text("modelo_sessao", &text("modelo", "sonnet")),
+            effort: text("esforco_sessao", "medium"),
             deep: {
                 let d = Deep::default();
                 Deep {
@@ -249,6 +252,25 @@ impl Config {
                 }
             },
         })
+    }
+
+    /// A raiz das sessões do Claude Code que o leme lê (a memória ingere dela, o cérebro a lê):
+    /// `LEME_SESSOES`, ou `<conta>/projects`. O benchmark a aponta para uma cópia congelada.
+    pub fn sessions_root(&self) -> PathBuf {
+        std::env::var_os("LEME_SESSOES")
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| self.claude_dir.join("projects"), PathBuf::from)
+    }
+
+    /// A pasta real das sessões da conta: com `LEME_SESSOES` apontada para outra, o cérebro não a lê.
+    pub fn real_sessions(&self) -> Option<PathBuf> {
+        let real = self.claude_dir.join("projects");
+        (self.sessions_root() != real).then_some(real)
+    }
+
+    /// A ingestão ao vivo da memória; `LEME_INGEST=0` a desliga e a memória fica congelada.
+    pub fn ingest_live(&self) -> bool {
+        std::env::var("LEME_INGEST").is_ok_and(|v| v == "0").not()
     }
 
     /// Cria a pasta de dados com permissão 0700.

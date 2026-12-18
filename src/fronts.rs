@@ -118,19 +118,6 @@ pub fn linked(cfg: &Config, ws: &str) -> Vec<(String, String)> {
     out
 }
 
-/// `modelo: opus` numa linha do cartão escolhe o modelo da frente.
-pub fn model_of(card: &str) -> Option<&str> {
-    card.lines()
-        .find_map(|l| {
-            l.trim()
-                .trim_start_matches(['-', '*'])
-                .trim()
-                .strip_prefix("modelo:")
-        })
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-}
-
 /// As chaves de um cartão: as linhas `tipo:valor` e tudo o que os padrões de entidade acham.
 pub fn card_entities(cfg: &Config, card: &str) -> Vec<String> {
     let mut ents = cfg.extractor.extract(card);

@@ -849,7 +849,7 @@ antes de invalidar.
   repos.toml                     repositório → pasta
   links.toml                     ligações entre frentes tiradas do código ([[ligacao]] frentes,
                                  porque); viram chips ao lado da frente atual
-  persona.local.md               o que se soma à persona genérica
+  persona.local.md               (sem uso: o prompt é diretrizes/sessao.md)
   app.toml                       as configurações do app (tema, leitura, ortografia, sons,
                                  notificações, os tetos da agenda, painel), que o núcleo lê e
                                  grava; 0600

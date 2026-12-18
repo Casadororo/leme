@@ -45,8 +45,6 @@ const USAGE: &str = "uso:
   leme chat [--demo <pasta>]        a conversa no terminal, um cérebro quente por frente
   leme serve [--demo <pasta>] [--sem-vigia]
                                     o chat para o app pelo stdin e pelo stdout, um JSON por linha
-  leme slack <pedido>               o leitor do Slack (só lê), como o cérebro o chama
-  leme cards <pedido>               o leitor de cards (só lê), como o cérebro o chama
   leme fundo <pergunta>             o trabalhador de pesquisa (só lê), como o cérebro o chama
   leme tarefas [id]                 as tarefas do leme, como o painel do app as mostra
   leme trabalho <repo> <pedido>     começa um trabalho na pasta do repositório; o painel o mostra
@@ -60,7 +58,6 @@ const USAGE: &str = "uso:
   leme eval                         recall@5 nas perguntas de ~/.local/share/leme/eval/
   leme frentes                      as frentes, dos cartões em ~/.local/share/leme/cards/
   leme frente <nome>                cria o cartão de uma frente nova e mostra o caminho
-  leme rota <mensagem>              para que frente a mensagem iria, e por quê
 opções: --json · -n N (quantos, padrão 5) · --sem-conferir (sem selos de gh e git)
         --s-dias S · --piso P (recência: score = bm25 × (P + (1 − P) × e^(−Δt/S)); S ≤ 0 desliga)";
 
@@ -225,8 +222,6 @@ fn run(args: &[String]) -> Res<()> {
                 println!("{l}");
             }
         }
-        "slack" => println!("{}", slack::read(&cfg, &o.words.join(" "))?.0),
-        "cards" => println!("{}", cards::read(&cfg, &o.words.join(" "))?),
         "fundo" => println!(
             "{}",
             research::ask(&cfg, &o.words.join(" "), &[], false, None)?.0
@@ -252,56 +247,6 @@ fn run(args: &[String]) -> Res<()> {
             let (path, created) = fronts::create(&cfg, &name)?;
             let what = if created { "criado" } else { "já existia" };
             println!("{} ({what})", path.display());
-        }
-        "rota" => {
-            cfg.ensure_data_dir()?;
-            let c = db::open(&cfg.db_path())?;
-            let fs = fronts::sync(&c, &cfg)?;
-            if !o.words.is_empty() {
-                let (r, _) =
-                    router::route(&c, &cfg, &fs, &o.words.join(" "), None, time::now_ms())?;
-                println!("{}", r.line());
-                return Ok(());
-            }
-            // Sem mensagem: lê `ms<TAB>texto` por linha e roteia em sequência, com a frente atual
-            // grudando como na conversa, para conferir os cartões contra mensagens reais. Conta as
-            // trocas de frente no meio do fio (a mensagem anterior há menos da janela).
-            let mut current: Option<(String, i64)> = None;
-            let mut count: Vec<(String, usize)> = Vec::new();
-            let mut switched = 0;
-            for line in std::io::stdin().lines() {
-                let line = line?;
-                let Some((at, msg)) = line.split_once('\t') else {
-                    continue;
-                };
-                let at: i64 = at.parse()?;
-                let cur = current.as_ref().map(|(w, t)| (w.as_str(), *t));
-                let (r, _) = router::route(&c, &cfg, &fs, msg, cur, at)?;
-                let why = r
-                    .line()
-                    .split(" · ")
-                    .nth(1)
-                    .unwrap_or("")
-                    .split(' ')
-                    .next()
-                    .unwrap_or("")
-                    .to_string();
-                for key in [format!("frente {}", r.ws), format!("motivo {why}")] {
-                    match count.iter_mut().find(|(k, _)| *k == key) {
-                        Some((_, n)) => *n += 1,
-                        None => count.push((key, 1)),
-                    }
-                }
-                if cur.is_some_and(|(w, t)| w != r.ws && at - t < router::STICKY_MS) {
-                    switched += 1;
-                }
-                current = Some((r.ws, at));
-            }
-            count.sort();
-            for (k, n) in count {
-                println!("{k}: {n}");
-            }
-            println!("trocas no meio do fio: {switched}");
         }
         "eval" => {
             let c = db::open_ro(&cfg.db_path())?;

@@ -73,7 +73,7 @@ pub fn ingest(cfg: &Config) -> Res<Stats> {
         skip: cfg.data_dir.to_string_lossy().into_owned(),
     };
     let mut files = Vec::new();
-    walk(&cfg.claude_dir.join("projects"), &mut files)?;
+    walk(&cfg.sessions_root(), &mut files)?;
     let sessions: HashSet<String> = files
         .iter()
         .filter_map(|p| Some(p.file_stem()?.to_string_lossy().into_owned()))
@@ -83,7 +83,10 @@ pub fn ingest(cfg: &Config) -> Res<Stats> {
     let now = now_ms();
     let mut jobs = Vec::new();
     for path in files {
-        let rel = rel(&cfg.claude_dir, &path);
+        let rel = rel(
+            cfg.sessions_root().parent().unwrap_or(&cfg.claude_dir),
+            &path,
+        );
         let meta = std::fs::metadata(&path)?;
         let cur = db::cursor(&conn, &rel)?;
         if meta.len() != cur.0 {

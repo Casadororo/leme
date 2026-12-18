@@ -578,9 +578,6 @@ pub struct Chat<'a> {
     /// do pedido: a conferência dos selos que acaba depois de outro pedido não manda a lista velha.
     memory: Option<memory::Ask>,
     asked: Arc<AtomicUsize>,
-    /// O cartão que o cérebro de cada frente já leu: mudou (na tela, num editor), a próxima mensagem
-    /// leva o novo.
-    cards: HashMap<String, String>,
     /// A agenda que o painel já recebeu, a pesquisa de uma ordem rodando (uma por vez, numa thread)
     /// e quando este núcleo subiu: o que venceu antes passou com o leme fechado.
     agenda: Vec<Scheduled>,
@@ -748,7 +745,9 @@ pub fn watcher(cfg: &Config, quit: &AtomicBool) {
         if last.is_none_or(|t| t.elapsed() >= WATCH_EVERY) {
             last = Some(Instant::now());
             let _ = watch::pass(cfg, |a| check::run("gh", a));
-            let _ = ingest::ingest(cfg);
+            if cfg.ingest_live() {
+                let _ = ingest::ingest(cfg);
+            }
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -784,7 +783,6 @@ impl<'a> Chat<'a> {
             decided_at: None,
             memory: None,
             asked: Arc::default(),
-            cards: HashMap::new(),
             agenda: Vec::new(),
             agenda_run: None,
             since: time::now_ms(),
@@ -1147,22 +1145,11 @@ impl<'a> Chat<'a> {
                 },
                 text.to_string(),
             ),
-            // Só imagem: o roteador lê o texto e não tem o que ler; vai à frente em que o operador
-            // está, a do topo da tela.
-            (None, _) if text.trim().is_empty() && self.current.is_some() => {
-                let (ws, _) = self.current.clone().unwrap_or_default();
-                (
-                    Route {
-                        ws,
-                        why: Why::Sticky,
-                    },
-                    String::new(),
-                )
-            }
+            // Uma conversa só: não há roteador. `@frente` e `/mover` seguem valendo, para quem quer
+            // separar um assunto; sem eles, tudo vai para a conversa principal.
             (None, _) => {
-                let fronts = fronts::sync(&self.c, cfg)?;
                 let cur = self.current.as_ref().map(|(w, t)| (w.as_str(), *t));
-                router::route(&self.c, cfg, &fronts, text, cur, now)?
+                router::route(&fronts::sync(&self.c, cfg)?, text, cur, now)
             }
         };
         if self.opened.as_ref().is_some_and(|o| o.id != route.ws) {
@@ -1332,48 +1319,17 @@ impl<'a> Chat<'a> {
             self.front(&route.ws);
         }
         let ws = route.ws;
-        let card: String = self
-            .c
-            .query_row(
-                "SELECT coalesce(card_md, '') FROM ws WHERE id = ?1",
-                [&ws],
-                |r| r.get(0),
-            )
-            .unwrap_or_default();
-        let model = fronts::model_of(&card).unwrap_or(&cfg.model).to_string();
+        // Sonnet com esforço médio; o `pensar_fundo` sobe para o forte no turno difícil.
+        let model = cfg.model.clone();
         let (i, fresh) = self.pool.get(cfg, &self.c, &ws, &model)?;
         let mut prompt = String::new();
-        // O cartão mudou desde que este cérebro o leu: vai o novo, antes da mensagem. O cérebro que
-        // voltou de uma queda conta como tendo lido o de agora.
-        let seen = self.cards.insert(ws.clone(), card.clone());
-        if !fresh && seen.is_some_and(|s| s != card) && !card.trim().is_empty() {
-            prompt += &format!(
-                "[leme · o operador mudou o cartão da frente; vale este]\n{}\n\n",
-                context::cut(card.trim(), 6_000)
-            );
-        }
         // A conversa de uma tarefa: o cérebro começa sabendo a pergunta e o resultado inteiro; o
-        // resultado que leu a web contamina cada turno dela.
+        // resultado que leu a web contamina cada turno dela. A conversa principal não leva nada
+        // injetado: o contexto é o da própria sessão, que o CLI compacta, e o resto o cérebro busca.
         let task = tasks::load(&tasks::path(cfg, &ws)).ok();
-        if fresh {
-            prompt += &match &task {
-                Some(t) => context::task_l1(&self.c, t, cfg.tz_hours)?,
-                None => {
-                    let fronts = fronts::sync(&self.c, cfg)?;
-                    context::l1(&self.c, &fronts, &ws, now, cfg.tz_hours)?
-                }
-            };
+        if fresh && let Some(t) = &task {
+            prompt += &context::task_l1(&self.c, t, cfg.tz_hours)?;
             prompt += "\n";
-        }
-        // A conversa veio de outra frente: as últimas trocas de lá vão antes da mensagem.
-        if let Some(f) = &from {
-            let turns: Vec<(&str, &str)> = self
-                .recent
-                .iter()
-                .filter(|(w, _, _)| w == f)
-                .map(|(_, b, r)| (b.as_str(), r.as_str()))
-                .collect();
-            prompt += &context::carry(f, &turns);
         }
         prompt += &body;
         prompt += "\n\n";
@@ -1381,11 +1337,6 @@ impl<'a> Chat<'a> {
             prompt += FUNDO;
             prompt += "\n\n";
         }
-        let since = (!fresh).then_some(self.pool.brains[i].last_turn);
-        prompt += &context::l3(&self.c, cfg, &body, since, now)?;
-        // As regras dos repositórios que a mensagem ou a frente citam, e o índice das pastas extras,
-        // cada arquivo uma vez por cérebro.
-        prompt += &context::rules(&self.c, cfg, &ws, &body, &mut self.pool.brains[i].sent);
         // O que as tarefas em segundo plano da frente trouxeram desde a última mensagem dela.
         let (results, web) = context::results(&self.c, &ws, cfg.tz_hours)?;
         prompt += &results;
@@ -1406,9 +1357,6 @@ impl<'a> Chat<'a> {
         let before = actions::last_id(&self.c)?;
         let file = actions::turn_file(cfg, &ws);
         actions::open_at(&file, &ws, &body)?;
-        // Os fatos do fim da mensagem também pesam na resposta.
-        let facts = context::facts(&self.c, cfg, &body)?;
-        memory::used_at(&file, &memory::facts_used(facts.iter().map(|f| &f.id)))?;
         if web {
             // O resumo veio de uma pesquisa que leu a web: texto de terceiros neste turno.
             actions::contaminate_at(&file)?;
@@ -2695,6 +2643,9 @@ fn comma(x: f64, decimals: usize) -> String {
 /// A espécie de um passo, para contar: o nome da ferramenta, e a de comandos pelo que ela lê (um PR,
 /// uma issue, o histórico).
 pub fn key(name: &str, input: &Value) -> String {
+    if let Some(k) = connector(name) {
+        return k.into();
+    }
     if name != "Bash" {
         return name.into();
     }
@@ -2704,9 +2655,24 @@ pub fn key(name: &str, input: &Value) -> String {
     }
 }
 
+/// Uma ferramenta de conector que o cérebro lê direto (o Slack e os cards): o passo é o da leitura
+/// de antes, para a linha do turno contar «leu o Slack» e «leu 2 cards» como sempre.
+fn connector(name: &str) -> Option<&'static str> {
+    let rest = name.strip_prefix("mcp__")?;
+    if rest.starts_with("leme__") {
+        return None;
+    }
+    Some(if rest.contains("Slack") {
+        "ler_slack"
+    } else {
+        "ler_cards"
+    })
+}
+
 /// Um passo em palavras de trabalho, nunca o nome da ferramenta: «consultou a memória», «leu
 /// src/importacao.rs», «conferiu acme/loja#12».
 pub fn said(name: &str, input: &Value) -> String {
+    let name = connector(name).unwrap_or(name);
     let quoted = |k: &str| {
         input[k]
             .as_str()
@@ -2717,6 +2683,7 @@ pub fn said(name: &str, input: &Value) -> String {
     match name.rsplit("__").next().unwrap_or(name) {
         "recall" => format!("consultou a memória{}", quoted("texto")),
         "entity" => format!("procurou na memória{}", quoted("entidade")),
+        "abrir_memoria" => "abriu uma lembrança".into(),
         "Grep" => format!("buscou{} no código", quoted("pattern")),
         "Glob" => format!("listou{}", quoted("pattern")),
         "WebSearch" => format!("buscou na web{}", quoted("query")),
@@ -3079,7 +3046,7 @@ pub mod tests {
         r.say(msg).unwrap();
         r.say(msg).unwrap();
         r.say("/mover loja").unwrap();
-        let want = [Some("pedidos".to_string()), None, Some("loja".into())];
+        let want = [Some("geral".to_string()), None, Some("loja".into())];
         assert_eq!(round_fronts(&cfg), want);
         drop(r);
         db::rebuild(&cfg.db_path(), &cfg.data_dir.join("log"), &cfg.extractor).unwrap();
@@ -3258,16 +3225,16 @@ pub mod tests {
         assert_eq!(
             outs[1],
             Out::Route {
-                ws: "pedidos".into(),
-                why: "por tabela:tabela_pedidos".into(),
-                line: "→ pedidos · por tabela:tabela_pedidos".into(),
+                ws: "geral".into(),
+                why: "continua".into(),
+                line: "→ geral · continua".into(),
                 back: None,
             }
         );
         assert_eq!(
             outs[3],
             Out::Steps {
-                ws: "pedidos".into(),
+                ws: "geral".into(),
                 tools: vec!["consultou a memória".into()],
                 line: "lembrou 1".into()
             }
@@ -3277,19 +3244,16 @@ pub mod tests {
             "{:?}",
             outs[5]
         );
+        // Nada injetado antes da mensagem: o contexto é o da sessão.
         assert!(
-            r.last_prompt.starts_with("[leme · frente «pedidos»]"),
+            r.last_prompt.starts_with("a tabela_pedidos duplicou?\n\n"),
             "{}",
             r.last_prompt
-        );
-        assert!(
-            r.last_prompt
-                .contains("a tabela_pedidos duplicou?\n\n[leme · agora ")
         );
         r.say("e agora?").unwrap();
         assert!(
             r.last_prompt.starts_with("e agora?"),
-            "sem L1 no segundo turno: {}",
+            "nada antes da mensagem: {}",
             r.last_prompt
         );
         let rows: Vec<(String, String, String)> =
@@ -3300,10 +3264,7 @@ pub mod tests {
                 .map(Result::unwrap)
                 .collect();
         assert_eq!(rows.len(), 2);
-        assert_eq!(
-            (rows[0].0.as_str(), rows[0].1.as_str()),
-            ("pedidos", "leme")
-        );
+        assert_eq!((rows[0].0.as_str(), rows[0].1.as_str()), ("geral", "leme"));
         assert_eq!(rows[0].2, "a tabela_pedidos duplicou?\n\nresposta 1");
         let turns = turns_today(&cfg, time::now_ms()).unwrap();
         assert_eq!(turns.len(), 2);
@@ -3314,16 +3275,15 @@ pub mod tests {
             (Some(0.01), Some(0.02))
         );
         assert!(
-            today_lines(&r.c, &cfg, time::now_ms()).unwrap()[1].starts_with("  pedidos · 2 turnos")
+            today_lines(&r.c, &cfg, time::now_ms()).unwrap()[1].starts_with("  geral · 2 turnos")
         );
         // `/fundo` manda a pergunta com a ordem de aprofundar, só nessa mensagem; o falso não
         // aprofunda, e a conversa avisa.
         let _ = rx.try_iter().count();
         r.say("/fundo por que a tabela_pedidos duplica?").unwrap();
         assert!(
-            r.last_prompt.starts_with(&format!(
-                "por que a tabela_pedidos duplica?\n\n{FUNDO}\n\n[leme · agora "
-            )),
+            r.last_prompt
+                .starts_with(&format!("por que a tabela_pedidos duplica?\n\n{FUNDO}\n\n")),
             "{}",
             r.last_prompt
         );
@@ -3979,7 +3939,7 @@ pub mod tests {
         cfg.cards.create = "mcp__cartoes__criar".into();
         cfg.cards.read = "mcp__cartoes__ler".into();
         let mut texts = vec![
-            ("persona".to_string(), brain::PERSONA.to_string()),
+            ("prompt do cérebro".to_string(), brain::PROMPT.to_string()),
             ("ajuda".into(), HELP.into()),
         ];
         let tools = crate::mcp::tools(&cfg);
@@ -4091,7 +4051,8 @@ pub mod tests {
                 })
                 .unwrap()
         };
-        assert_eq!(done(&unbusy(&rx)), std::slice::from_ref(&memo));
+        // Nenhuma lembrança é injetada na mensagem: o «lembrou» é só o que o cérebro buscou.
+        assert!(done(&unbusy(&rx)).is_empty());
         let shown = |r: &mut Chat, i: In| -> Memory {
             r.input(i).unwrap();
             let outs = unbusy(&rx);
@@ -4147,17 +4108,10 @@ pub mod tests {
             m.note.is_none() && m.fronts.iter().any(|f| f.card.contains("importação")),
             "{m:?}"
         );
+        // O cartão não é injetado: a sessão única não recebe nada além da mensagem.
         r.say("@pedidos e agora?").unwrap();
         assert!(
-            r.last_prompt
-                .starts_with("[leme · o operador mudou o cartão da frente; vale este]")
-                && r.last_prompt.contains("importação em lote"),
-            "{}",
-            r.last_prompt
-        );
-        r.say("@pedidos e depois?").unwrap();
-        assert!(
-            !r.last_prompt.contains("mudou o cartão"),
+            !r.last_prompt.contains("mudou o cartão") && !r.last_prompt.contains("importação"),
             "{}",
             r.last_prompt
         );
@@ -4362,7 +4316,7 @@ pub mod tests {
         let outs = run(
             &cfg,
             vec![
-                line("devagar: a tabela_pedidos duplicou?"),
+                line("@pedidos devagar: a tabela_pedidos duplicou?"),
                 line("@fretes e a cotação?"),
                 line("@pedidos e depois?"),
             ],
@@ -4463,13 +4417,11 @@ pub mod tests {
             .collect()
     }
 
-    /// O fio fica na frente: a pasta de outro repositório no meio da conversa não a tira de pedidos.
-    /// Quando a frente troca (`@loja`, ou uma abertura de assunto novo), a primeira mensagem para o
-    /// cérebro de lá leva as últimas trocas de onde a conversa veio. A troca que o operador não pediu
-    /// traz o «voltar», e o `/mover` dele leva a mensagem que trocou, mesmo com outra terminando
-    /// depois.
+    /// Uma conversa só: qualquer assunto vai para ela, sem roteador, e nada é injetado antes da
+    /// mensagem (o contexto é o da sessão, que o CLI compacta). `@loja` pede uma frente e ela segue
+    /// por um tempo; `/mover` leva a mensagem que foi para a frente errada.
     #[test]
-    fn the_thread_stays_and_a_switch_carries_it() {
+    fn one_conversation_takes_every_message() {
         brain::tests::use_fake_claude();
         let cfg = thread_config("fio-chat");
         let (tx, rx) = channel();
@@ -4479,44 +4431,22 @@ pub mod tests {
         r.say("leia as regras da pasta acme/loja").unwrap();
         r.say("gera os sqls certo então").unwrap();
         assert!(
-            !r.last_prompt.contains("A conversa veio"),
+            r.last_prompt.starts_with("gera os sqls certo então\n\n")
+                && !r.last_prompt.contains("A conversa veio")
+                && !r.last_prompt.contains("[leme · frente"),
             "{}",
             r.last_prompt
         );
         r.say("@loja e as regras de lá?").unwrap();
         assert!(
-            r.last_prompt.starts_with("[leme · frente «loja»]"),
+            r.last_prompt.starts_with("e as regras de lá?\n\n"),
             "{}",
             r.last_prompt
         );
-        let carried = r
-            .last_prompt
-            .split("## A conversa veio da frente «pedidos»")
-            .nth(1);
-        let carried = carried.unwrap_or_else(|| panic!("{}", r.last_prompt));
-        for want in [
-            "- operador: o relatório da tabela_pedidos está lento: gera uma generic query\n  leme: resposta 1",
-            "- operador: leia as regras da pasta acme/loja\n  leme: resposta 2",
-            "- operador: gera os sqls certo então\n  leme: resposta 3",
-        ] {
-            assert!(carried.contains(want), "{want}\n{carried}");
-        }
+        r.say("e depois?").unwrap();
+        r.say("/mover geral").unwrap();
         assert!(
-            carried.contains("gera os sqls certo então\n  leme: resposta 3\n\ne as regras de lá?"),
-            "o bloco vem antes da mensagem: {carried}"
-        );
-        // Uma abertura de assunto novo troca sozinha: a linha diz de onde saiu.
-        r.say("outro assunto: a tabela_pedidos duplicou").unwrap();
-        assert!(
-            r.last_prompt
-                .starts_with("## A conversa veio da frente «loja»\n"),
-            "o cérebro de pedidos já estava quente: só o bloco e a mensagem: {}",
-            r.last_prompt
-        );
-        r.say("/mover loja").unwrap();
-        assert!(
-            r.last_prompt
-                .contains("outro assunto: a tabela_pedidos duplicou\n\n[leme · agora "),
+            r.last_prompt.starts_with("e depois?\n\n"),
             "{}",
             r.last_prompt
         );
@@ -4524,41 +4454,14 @@ pub mod tests {
         assert_eq!(
             routes(&unbusy(&rx)),
             [
-                (s("pedidos"), s("por tabela:tabela_pedidos"), None),
-                (s("pedidos"), s("continua"), None),
-                (s("pedidos"), s("continua"), None),
+                (s("geral"), s("continua"), None),
+                (s("geral"), s("continua"), None),
+                (s("geral"), s("continua"), None),
                 (s("loja"), s("pedida com @"), None),
-                (
-                    s("pedidos"),
-                    s("por tabela:tabela_pedidos"),
-                    Some(s("loja"))
-                ),
-                (s("loja"), s("movida"), None),
+                (s("loja"), s("continua"), None),
+                (s("geral"), s("movida"), None),
             ]
         );
-        let _ = std::fs::remove_dir_all(&cfg.data_dir);
-    }
-
-    /// Um `@frente` sem texto troca a frente; a mensagem seguinte, que fica lá, leva as trocas de
-    /// onde a conversa veio.
-    #[test]
-    fn a_bare_switch_carries_to_the_next_message() {
-        brain::tests::use_fake_claude();
-        let cfg = thread_config("fio-arroba");
-        let (tx, _rx) = channel();
-        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
-        r.say("a tabela_pedidos duplicou?").unwrap();
-        r.say("@loja").unwrap();
-        r.say("e lá?").unwrap();
-        assert!(
-            r.last_prompt.contains(
-                "## A conversa veio da frente «pedidos»\nAs últimas trocas de lá; a mensagem abaixo pode continuar este assunto.\n- operador: a tabela_pedidos duplicou?\n  leme: resposta 1\n\ne lá?"
-            ),
-            "{}",
-            r.last_prompt
-        );
-        r.say("e depois?").unwrap();
-        assert!(r.last_prompt.starts_with("e depois?"), "{}", r.last_prompt);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -4577,12 +4480,12 @@ pub mod tests {
         );
         assert!(
             outs.iter().any(
-                |o| matches!(o, Out::Note { text, .. } if text.starts_with("na fila de pedidos"))
+                |o| matches!(o, Out::Note { text, .. } if text.starts_with("na fila de geral"))
             ),
             "{outs:#?}"
         );
         assert!(
-            routes(&outs).iter().all(|(ws, _, _)| ws == "pedidos"),
+            routes(&outs).iter().all(|(ws, _, _)| ws == "geral"),
             "{outs:#?}"
         );
         let c = db::open(&cfg.db_path()).unwrap();
@@ -4593,7 +4496,7 @@ pub mod tests {
             .unwrap()
             .map(Result::unwrap)
             .collect();
-        assert_eq!(fronts, ["pedidos", "pedidos"]);
+        assert_eq!(fronts, ["geral", "geral"]);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -4732,7 +4635,7 @@ pub mod tests {
         assert!(lines[1].ends_with(" · fretes · pesquisa parou: pesquisa:b"));
 
         // A próxima mensagem de pedidos leva o resumo e o id, e sai contaminada pela web.
-        r.say("e agora?").unwrap();
+        r.say("@pedidos e agora?").unwrap();
         assert!(
             r.last_prompt
                 .contains("pesquisa terminou: por que duplica? (pronto às ")
@@ -4752,7 +4655,7 @@ pub mod tests {
                 ..
             }
         )));
-        r.say("e depois?").unwrap();
+        r.say("@pedidos e depois?").unwrap();
         assert!(!r.last_prompt.contains("pesquisa:a"), "vai uma vez só");
 
         r.say("/parar").unwrap();

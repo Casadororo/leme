@@ -349,6 +349,16 @@ spent=0
 total() { printf '%d.%03d' $((spent / 1000)) $((spent % 1000)); }
 end() { spent=$((spent + $1)); out '{"type":"result","is_error":false,"total_cost_usd":'$(total)',"usage":{"output_tokens":90}}'; }
 mcp() { out '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"'$1'","arguments":'"$2"'}}' | "$LEME" mcp > /dev/null; }
+# A leitura direta de um conector: a chamada passa pelo portão do cérebro, que é quem marca o turno
+# como contaminado (o hook do Claude Code, aqui feito à mão).
+prev=""; for a in "$@"; do [ "$prev" = "--settings" ] && settings="$a"; prev="$a"; done
+case "$settings" in '{'*) body=$settings;; *) body=$(cat "$settings");; esac
+rule=$(printf '%s' "$body" | grep -o "portao '[^']*'" | cut -d"'" -f2)
+reads() {
+  out '{"type":"assistant","message":{"id":"m'$n'r","usage":{},"content":[{"type":"tool_use","name":"'$1'","input":{}}]}}'
+  printf '{"tool_name":"%s","tool_input":{}}' "$1" | "$LEME" portao "$rule" 2>/dev/null
+  sleep 0.2
+}
 # A troca de modelo do turno difícil (`set_model`, `apply_flag_settings`): responde como o real.
 ctl() {
   id=${1#*'"request_id":"'}; id=${id%%'"'*}
@@ -357,6 +367,7 @@ ctl() {
 said() { out '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"'$1'","arguments":'"$2"'}}' | "$LEME" mcp; }
 while read -r line; do
   case "$line" in *set_model*|*apply_flag_settings*) ctl "$line"; continue;; esac
+  case "$line" in *mcp_status*) out '{"type":"control_response","response":{"subtype":"success","request_id":"x","response":{"mcpServers":[{"name":"cartoes","status":"connected"},{"name":"claude.ai Slack","status":"connected"}]}}}'; continue;; esac
   case "$line" in *control_request*) out '{"type":"result","is_error":true,"total_cost_usd":'$(total)',"usage":{}}'; continue;; esac
   # O cenário sai da mensagem do operador, não da linha de formato que o núcleo põe no fim.
   line=${line%%'[leme · formato'*}
@@ -435,8 +446,7 @@ while read -r line; do
       say "Propus o aviso abaixo no canal; nada sai sem a sua decisão."
       end 30;;
     *fio*|*Slack*|*slack*)
-      step ler_slack
-      mcp ler_slack '{"pedido":"o fio do time no canal C0LOJA42"}'
+      reads mcp__claude_ai_Slack__slack_read_thread
       step entity
       step propor_envio
       mcp propor_envio '{"canal":"C0LOJA42","fio":"1765800000.000100","canal_nome":"loja-suporte","fio_inicio":"Alguém viu pedido duplicado de novo hoje?","texto":"A duplicação voltou pela *importação em lote*, não pelo webhook.\nCorreção no PR acme/loja#31; aviso aqui quando entrar.","motivo":"o time perguntou no fio se era o mesmo erro"}'
@@ -482,7 +492,7 @@ while read -r line; do
       end 240;;
     *card*)
       step recall
-      step ler_cards
+      reads mcp__cartoes__ler_card
       step propor_card
       mcp propor_card '{"quadro":"acme-loja","rotulo":"quadro","alternativa":"acme-dados","texto":"Dedup na importação em lote\n\nConferir a chave antes de gravar na tabela_pedidos, com teste do lote de exemplo.","motivo":"os dois cards da dedup do webhook foram para acme-loja, e a correção é da mesma tabela; a alternativa era acme-dados, que recebe os de relatório"}'
       say "Propus o card abaixo no quadro acme-loja; nada é criado sem a sua decisão."

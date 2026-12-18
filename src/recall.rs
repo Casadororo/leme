@@ -177,6 +177,57 @@ pub fn recall(
     Ok(hits)
 }
 
+/// O quanto de uma rodada o `recall` e o `entity` do cérebro trazem: a rodada inteira até aqui, e
+/// `abrir` traz o resto. Antes eram 200 caracteres em volta da palavra, e o número de um card que
+/// estava longe dela nunca chegava ao modelo.
+pub const WHOLE: usize = 6_000;
+
+/// Troca o trecho de cada achado pela rodada inteira (até `WHOLE` caracteres; a rodada maior termina
+/// com a indicação de abri-la pelo id).
+pub fn widen(c: &Connection, hits: &mut [Hit]) -> Res<()> {
+    let mut st = c.prepare_cached("SELECT text FROM round WHERE id = ?1")?;
+    for h in hits {
+        let text: String = st.query_row([&h.id], |r| r.get(0))?;
+        h.snippet = match text.char_indices().nth(WHOLE) {
+            Some((i, _)) => format!(
+                "{}… (a rodada continua: abrir_memoria {})",
+                &text[..i],
+                h.id
+            ),
+            None => text,
+        };
+    }
+    Ok(())
+}
+
+/// A rodada inteira pelo id (`abrir_memoria`): a data, o repositório, a origem, a fonte e o texto.
+pub fn open(c: &Connection, cfg: &Config, id: &str) -> Res<Option<String>> {
+    let row = c.query_row(
+        "SELECT at, origin, project, src, text FROM round WHERE id = ?1",
+        [id],
+        |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        },
+    );
+    match row {
+        Ok((at, origin, project, src, text)) => Ok(Some(format!(
+            "{} · {} · {} · {}\n{text}\n",
+            time::date(at, cfg.tz_hours),
+            cfg.project_name(&project),
+            origin,
+            src
+        ))),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Um fato que o operador mandou guardar (`guardar_na_memoria`) e a frente onde ele o disse.
 pub type Kept = (db::Fact, Option<String>);
 
@@ -442,6 +493,7 @@ pub fn hits_text(cfg: &Config, hits: &[Hit]) -> String {
             h.src,
             h.snippet.split_whitespace().collect::<Vec<_>>().join(" ")
         ));
+        out.push_str(&format!("   id: {}\n", h.id));
         let sealed: Vec<String> = h.seals.iter().map(|(e, s)| format!("{e} {s}")).collect();
         let rest: Vec<&str> = h
             .entities
