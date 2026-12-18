@@ -115,6 +115,27 @@ dentro do Claude Code é uma linha do `config.toml`.
    direta de uma sessão traz o texto cru.
 2. `LEME_SESSOES` diferente da pasta da conta fecha a pasta de verdade por regra de negação no
    `--settings` do cérebro (Read, Grep e Glob).
-3. Os cinco ganchos do benchmark: `LEME_DATA` (já existia, e a pasta de trabalho de toda chamada de
-   modelo é `<LEME_DATA>/run`), `LEME_SESSOES` e `LEME_INGEST=0` (novos), o Enter nunca dado pelo
-   benchmark, e a medida de custo de fora, pelas conversas do Claude Code gravadas para essa pasta.
+3. Os cinco ganchos do benchmark: `LEME_DATA` (já existia); `<LEME_DATA>/uso.jsonl` (novo: uma linha
+   por `result` de qualquer processo do Claude Code que o leme sobe, com tokens por modelo e o custo
+   acumulado do processo, inclusive as análises e pesquisas, que sobem em outra pasta); `LEME_SESSOES`
+   e `LEME_INGEST=0` (novos); e o Enter, que o benchmark nunca dá.
+4. O custo que a tela mostra («US$ 0,17») é o do cérebro; o do leitor de cards não entra nele
+   (já era assim). Os números desta página vêm do `uso.jsonl`.
+
+## Prova
+
+Caso do operador (18/12), rodado de verdade no `leme serve` com uma cópia da memória, o
+`cards.toml` com as duas buscas e `LEME_INGEST=0`: «Temos um card implementando as API no portal para
+cadastrar e relatórios pela nossa api de supertoken, encontre e me fale o estado dela».
+
+- **Resultado:** o leme achou o card 18072 sozinho, disse a coluna (feito), o PR, que mergeado não é
+  produção (e que não conferiu), e o card de seguimento. 70 s, sem pedir número ao operador.
+- **Como:** o cérebro buscou na memória, abriu a rodada inteira (`rodada`) e chamou o leitor, que
+  usou a busca por texto, o estado de dois quadros, `get_card` e `Grep` nos dois resultados que
+  estouraram e foram salvos em arquivo (o buraco que antes terminava em «não achei»).
+- **Custo medido (`uso.jsonl`):** US$ 0,58 no turno: US$ 0,17 do cérebro (Sonnet) e US$ 0,42 do
+  leitor (Haiku, dominado pela lista de ferramentas do conector: ~1,7 M de tokens de cache lido).
+- **Não medido:** o custo da `main` no mesmo caso, a segunda olhada ao vivo e a consulta no modelo
+  forte: a conta do leme bateu o limite semanal (reabre em 21/12) no meio da prova. Esses dois
+  caminhos têm teste com o Claude Code de mentira (`a_giving_up_reply_is_never_shown_when_sources_are_left`,
+  `a_query_request_starts_on_the_strong_model_by_itself`), mas nenhuma medida com modelo real.
