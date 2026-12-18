@@ -123,6 +123,29 @@ pub struct TurnOut {
     pub thought: bool,
 }
 
+impl TurnOut {
+    /// Um turno que o núcleo mandou de novo no mesmo fio (`guard::second_look`): a resposta é a do
+    /// segundo, e o que o primeiro gastou e fez soma.
+    pub fn then(mut self, next: TurnOut) -> TurnOut {
+        self.text = next.text;
+        self.tools.extend(next.tools);
+        self.said.extend(next.said);
+        self.cost += next.cost;
+        self.total = next.total;
+        self.usage = next.usage;
+        self.secs += next.secs;
+        self.interrupted |= next.interrupted;
+        self.error = next.error;
+        for m in next.models {
+            if !self.models.contains(&m) {
+                self.models.push(m);
+            }
+        }
+        self.thought |= next.thought;
+        self
+    }
+}
+
 pub struct Brain {
     pub ws: String,
     pub session: String,
@@ -144,6 +167,9 @@ pub struct Brain {
     strong: crate::config::Strong,
     /// O último turno pensou a fundo: a próxima mensagem leva o aviso (`chat::start`).
     pub thought: bool,
+    /// O próximo turno roda no modelo forte desde o começo (`guard::needs_strong`, `guard::second_look`),
+    /// e o fim dele volta ao modelo da frente, como no `pensar_fundo`.
+    pub strong_next: bool,
     child: Child,
     stdin: ChildStdin,
     events: Receiver<Value>,
@@ -211,6 +237,9 @@ pub fn claude(cfg: &Config) -> Command {
 pub fn claude_at(account: &std::path::Path) -> Command {
     let prog = std::env::var("LEME_CLAUDE").unwrap_or_else(|_| "claude".into());
     let mut cmd = Command::new(prog);
+    // Cada `result` de um processo do Claude Code vira uma linha de `uso.jsonl` na pasta de dados
+    // (`start`): o custo de cada chamada de modelo medido de fora, de qualquer pasta de trabalho.
+    cmd.env("LEME_USO", usage_path());
     // A conta padrão é a de `CLAUDE_CONFIG_DIR` sem valor; outra conta vai explícita.
     let default = std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".claude"));
     if default.as_deref() == Some(account) {
@@ -221,18 +250,51 @@ pub fn claude_at(account: &std::path::Path) -> Command {
     cmd
 }
 
+/// `<LEME_DATA>/uso.jsonl`: os tokens e o custo de cada chamada de modelo, uma linha por `result`.
+fn usage_path() -> std::path::PathBuf {
+    let data = std::env::var_os("LEME_DATA").map_or_else(
+        || {
+            std::env::var_os("HOME")
+                .map(|h| std::path::Path::new(&h).join(".local/share/leme"))
+                .unwrap_or_default()
+        },
+        std::path::PathBuf::from,
+    );
+    data.join("uso.jsonl")
+}
+
+/// Uma linha de `uso.jsonl` a partir do `result` do Claude Code: o modelo (cada um, com entrada, saída
+/// e cache, em `modelUsage`), os tokens do turno e o custo acumulado do processo. Sem texto algum.
+fn usage_line(v: &Value) -> Value {
+    json!({"at": time::now_ms(), "sessao": v["session_id"], "custo_processo": v["total_cost_usd"],
+        "uso": v["usage"], "modelos": v["modelUsage"]})
+}
+
 /// Sobe o processo e lê o stdout numa thread: cada linha JSON vira uma mensagem do canal.
 pub fn start(mut cmd: Command) -> Res<(Child, ChildStdin, Receiver<Value>)> {
     let mut child = cmd.spawn().map_err(|e| format!("não subi o claude: {e}"))?;
     let stdin = child.stdin.take().ok_or("sem stdin")?;
     let stdout = child.stdout.take().ok_or("sem stdout")?;
     let (tx, rx) = channel();
+    let uso = cmd
+        .get_envs()
+        .find(|(k, _)| *k == "LEME_USO")
+        .and_then(|(_, v)| v.map(std::path::PathBuf::from));
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if let Ok(v) = serde_json::from_str::<Value>(&line)
-                && tx.send(v).is_err()
-            {
-                break;
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                if v["type"] == "result"
+                    && let Some(p) = &uso
+                    && let Ok(mut f) = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(p)
+                {
+                    let _ = writeln!(f, "{}", usage_line(&v));
+                }
+                if tx.send(v).is_err() {
+                    break;
+                }
             }
         }
     });
@@ -295,6 +357,7 @@ impl Brain {
             effort: cfg.effort.clone(),
             strong: cfg.strong.clone(),
             thought: false,
+            strong_next: false,
             child,
             stdin,
             events: rx,
@@ -345,16 +408,21 @@ impl Brain {
         mut show: impl FnMut(Event),
     ) -> Res<TurnOut> {
         let t0 = Instant::now();
+        let mut out = TurnOut::default();
+        // Os pedidos de troca saem antes da mensagem: o primeiro pedido à API já é no modelo forte.
+        let (mut want, mut refused) = (Vec::<String>::new(), None::<String>);
+        if std::mem::take(&mut self.strong_next) {
+            let strong = self.strong.clone();
+            want = self.switch(&strong.model, &strong.effort)?;
+            out.thought = true;
+        }
         // Com imagens, o conteúdo vira a lista de blocos: as imagens primeiro, e o texto depois delas.
         let content = crate::images::content(text, images);
         self.write(&json!({"type": "user", "message": {"role": "user", "content": content}}))?;
-        let mut out = TurnOut::default();
         let mut last_id = String::new();
         // Os pedaços do bloco de texto que ainda não chegou inteiro.
         let mut partial = String::new();
         let mut tick = Instant::now();
-        // Os pedidos da troca para o modelo forte que o CLI ainda não respondeu, e a recusa, se houve.
-        let (mut want, mut refused) = (Vec::<String>::new(), None::<String>);
         loop {
             if stop.swap(false, Ordering::SeqCst) && !out.interrupted {
                 crate::worker::stop_all(&self.run);
@@ -475,6 +543,8 @@ impl Brain {
             }
             out.text.push_str(&partial);
         }
+        // Os títulos do estilo de resposta da conta não têm lugar na tela do leme.
+        out.text = crate::guard::strip_style(&out.text);
         if !out.text.is_empty() {
             show(Event::Text(&out.text));
         }
@@ -803,6 +873,18 @@ while read -r line; do
   n=$((n+1))
   delta() { echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$1"'"}}}'; }
   case "$line" in
+    *"antes de dizer que não achou"*)
+      # A segunda olhada do núcleo: o cérebro procura de novo e agora acha.
+      echo '{"type":"assistant","message":{"id":"s'$n'","model":"'"$model"'","usage":{},"content":[{"type":"tool_use","name":"mcp__leme__ler_cards","input":{}}]}}'
+      echo '{"type":"assistant","message":{"id":"s'$n'b","model":"'"$model"'","usage":{},"content":[{"type":"text","text":"Achei: o card 18072, feito."}]}}'
+      echo '{"type":"result","is_error":false,"total_cost_usd":'$(total)',"usage":{"output_tokens":5}}'
+      continue;;
+    *NAOACHEI*)
+      delta "Não achei esse card na memória, me passa o número."
+      echo '{"type":"assistant","message":{"id":"d'$n'","model":"'"$model"'","usage":{},"content":[{"type":"tool_use","name":"mcp__leme__recall","input":{}}]}}'
+      echo '{"type":"assistant","message":{"id":"d'$n'b","model":"'"$model"'","usage":{},"content":[{"type":"text","text":"Não achei esse card na memória, me passa o número."}]}}'
+      echo '{"type":"result","is_error":false,"total_cost_usd":'$(total)',"usage":{"output_tokens":5}}'
+      continue;;
     *parcial*)
       # Texto aos pedaços antes e depois de uma ferramenta, com os pedaços da entrada dela no meio.
       delta "Antes "; delta "da busca."

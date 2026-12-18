@@ -13,6 +13,7 @@ use crate::brain::{self, Brain, Event, Pool, TurnOut};
 use crate::config::Config;
 use crate::db::Log;
 use crate::fronts::{self, slug};
+use crate::guard;
 use crate::images::{self, Pasted};
 use crate::memory::{self, Memo, Memory};
 use crate::router::{self, Route, Why};
@@ -756,6 +757,62 @@ pub fn watcher(cfg: &Config, quit: &AtomicBool) {
     }
 }
 
+/// A resposta de um turno que pode ser trocada pelo núcleo (`guard::second_look`): enquanto não se
+/// sabe se ela desiste, os primeiros caracteres ficam retidos, e uma que começa desistindo não chega
+/// à tela. Uma resposta que já veio para a tela segue o caminho de sempre.
+struct Hold {
+    /// Pode haver segunda olhada neste turno (o turno não nasceu no modelo forte).
+    watching: bool,
+    buf: String,
+    decided: bool,
+    held: bool,
+}
+
+impl Hold {
+    fn new(watching: bool) -> Hold {
+        Hold {
+            watching,
+            buf: String::new(),
+            decided: !watching,
+            held: false,
+        }
+    }
+
+    /// O pedaço que vai à tela agora, se vai.
+    fn delta(&mut self, t: &str) -> Option<String> {
+        if self.decided {
+            return (!self.held).then(|| t.to_string());
+        }
+        self.buf.push_str(t);
+        if self.buf.chars().count() < 60 {
+            return None;
+        }
+        self.decided = true;
+        self.held = guard::gave_up(&self.buf);
+        (!self.held).then(|| std::mem::take(&mut self.buf))
+    }
+
+    /// A resposta inteira chegou: `true` se ela fica retida.
+    fn text(&mut self, t: &str) -> bool {
+        if self.watching && !self.decided {
+            self.held = guard::gave_up(t);
+            self.decided = true;
+        }
+        self.held
+    }
+
+    fn held(&self) -> bool {
+        self.held
+    }
+
+    /// Vai haver um segundo turno: a resposta retida não chega, e o segundo passa sem retenção.
+    fn release(&mut self) {
+        self.held = false;
+        self.decided = true;
+        self.buf.clear();
+    }
+}
+
 impl<'a> Chat<'a> {
     pub fn new(cfg: &'a Config, c: Connection, tx: Sender<Out>) -> Chat<'a> {
         Chat {
@@ -1404,6 +1461,13 @@ impl<'a> Chat<'a> {
             prompt += THOUGHT;
             prompt += "\n";
         }
+        // Consulta ou código que o operador vai rodar: o turno nasce no modelo forte e com a regra
+        // de conferir na fonte (`guard`).
+        let strong = guard::needs_strong(&body);
+        if strong {
+            prompt += guard::QUERY_RULE;
+            prompt += "\n";
+        }
         prompt += FORMATO;
         let before = actions::last_id(&self.c)?;
         let file = actions::turn_file(cfg, &ws);
@@ -1423,6 +1487,8 @@ impl<'a> Chat<'a> {
         }
         let pics = images::blocks(cfg, &images)?;
         let mut b = self.pool.brains.swap_remove(i);
+        b.strong_next = strong;
+        let cards_on = !cards::reading(cfg).is_empty();
         let stop = Arc::new(AtomicBool::new(false));
         self.running.insert(ws.clone(), stop.clone());
         if self.running.len() == 1 {
@@ -1433,7 +1499,10 @@ impl<'a> Chat<'a> {
             let (mut seen, mut told) = (Vec::<String>::new(), Vec::<String>::new());
             let mut shown = String::new();
             let mut lines: Vec<String> = Vec::new();
-            let out = b.turn(&prompt, &pics, &stop, |e| {
+            // Uma resposta que desiste («não achei») fica retida até se saber se o núcleo manda o
+            // cérebro procurar mais (`guard::second_look`): ninguém vê o «não achei» que ia ser trocado.
+            let hold = std::cell::RefCell::new(Hold::new(!strong));
+            let mut show = |e: Event| {
                 let line = match e {
                     Event::Tool(name, input) => {
                         // A leitura de código fica anotada no turno (a trava do `propor_card`).
@@ -1467,17 +1536,21 @@ impl<'a> Chat<'a> {
                         return;
                     }
                     Event::Text(t) => {
-                        tx.send(Out::Text {
-                            ws: ws.clone(),
-                            text: t.into(),
-                        });
+                        if !hold.borrow_mut().text(t) {
+                            tx.send(Out::Text {
+                                ws: ws.clone(),
+                                text: t.into(),
+                            });
+                        }
                         return;
                     }
                     Event::Delta(t) => {
-                        tx.send(Out::Partial {
-                            ws: ws.clone(),
-                            text: t.into(),
-                        });
+                        if let Some(text) = hold.borrow_mut().delta(t) {
+                            tx.send(Out::Partial {
+                                ws: ws.clone(),
+                                text,
+                            });
+                        }
                         return;
                     }
                 };
@@ -1489,7 +1562,36 @@ impl<'a> Chat<'a> {
                         line,
                     });
                 }
-            });
+            };
+            let out = b.turn(&prompt, &pics, &stop, &mut show);
+            // A resposta desistiu e ainda há fonte por tentar: o mesmo fio volta uma vez, no modelo
+            // forte, com a lista do que faltou.
+            let again = match &out {
+                Ok(o) if o.error.is_none() && !o.interrupted && !o.thought => {
+                    guard::second_look(&o.text, &o.tools, cards_on)
+                }
+                _ => None,
+            };
+            let out = match (out, again) {
+                (Ok(first), Some(nudge)) => {
+                    hold.borrow_mut().release();
+                    b.strong_next = true;
+                    b.turn(&nudge, &[], &stop, &mut show)
+                        .map(|second| first.then(second))
+                }
+                (out, _) => {
+                    // Não voltou: a resposta que ficou retida vai agora.
+                    if let Ok(o) = &out
+                        && hold.borrow().held()
+                    {
+                        tx.send(Out::Text {
+                            ws: ws.clone(),
+                            text: o.text.clone(),
+                        });
+                    }
+                    out
+                }
+            };
             let turn = actions::close_at(&file).unwrap_or_default();
             let _ = ended.send(Ended {
                 brain: b,
@@ -5304,7 +5406,7 @@ pub mod tests {
         cfg.ensure_data_dir().unwrap();
         let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
-        r.say("DIFICIL: a consulta dos pedidos").unwrap();
+        r.say("DIFICIL: o ajuste dos pedidos").unwrap();
         let outs = unbusy(&rx);
         let Some(Out::Done { line, tools, .. }) = outs.last() else {
             panic!("{outs:?}")
@@ -5338,6 +5440,70 @@ pub mod tests {
         let forte: Vec<&Value> = turns.iter().map(|v| &v["forte"]).collect();
         assert_eq!(forte, [true, false, false]);
         assert_eq!(turns[0]["models"], json!(["sonnet", "opus"]));
+        r.pool.shutdown();
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Uma consulta pedida começa no modelo forte sem o cérebro chamar nada, e o processo volta ao
+    /// modelo da frente no fim; um pedido comum não troca.
+    #[test]
+    fn a_query_request_starts_on_the_strong_model_by_itself() {
+        brain::tests::use_fake_claude();
+        let cfg = config("forte");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.say("e o frete?").unwrap();
+        unbusy(&rx);
+        let ctl = |c: &Config| {
+            std::fs::read_to_string(c.data_dir.join("run/ctl.txt")).unwrap_or_default()
+        };
+        assert!(!ctl(&cfg).contains("set_model"), "{}", ctl(&cfg));
+        r.say("gera o sql da consulta dos pedidos").unwrap();
+        unbusy(&rx);
+        assert!(
+            r.last_prompt.contains(guard::QUERY_RULE),
+            "{}",
+            r.last_prompt
+        );
+        let log = ctl(&cfg);
+        let (up, down) = (
+            log.find(r#""model":"opus""#),
+            log.rfind(r#""model":"sonnet""#),
+        );
+        assert!(up.is_some() && down > up, "{log}");
+        r.pool.shutdown();
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A resposta que desiste não chega à tela quando ainda há fonte por tentar: o núcleo manda o
+    /// mesmo fio de volta no modelo forte, e só o «achei» aparece.
+    #[test]
+    fn a_giving_up_reply_is_never_shown_when_sources_are_left() {
+        brain::tests::use_fake_claude();
+        let cfg = config("desistir");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.say("NAOACHEI o card do supertoken").unwrap();
+        let outs = unbusy(&rx);
+        let texts: Vec<&str> = outs
+            .iter()
+            .filter_map(|o| match o {
+                Out::Text { text, .. } | Out::Partial { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(!texts.iter().any(|t| t.contains("Não achei")), "{texts:?}");
+        assert_eq!(
+            texts.last(),
+            Some(&"Achei: o card 18072, feito."),
+            "{texts:?}"
+        );
+        let Some(Out::Done { error: None, .. }) = outs.last() else {
+            panic!("{outs:?}")
+        };
+        assert!(r.last_prompt.contains("NAOACHEI"));
         r.pool.shutdown();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }

@@ -751,6 +751,36 @@ pub fn last_sentence(text: &str) -> String {
 mod tests {
     use super::*;
 
+    /// O leitor de cards abre o resultado grande que o Claude Code salvou, e só ele: nenhum outro
+    /// arquivo, nem a busca sem caminho.
+    #[test]
+    fn the_saved_tool_result_is_the_only_file_the_card_reader_opens() {
+        let rule = json!({"ferramentas": ["Read", "Grep"], "pastas": ["/s/proj"], "so_com": "tool-results"});
+        let ok = |t: &str, i: Value| gate(&rule, 0, t, &i);
+        assert!(
+            ok(
+                "Read",
+                json!({"file_path": "/s/proj/abc/tool-results/x.txt"})
+            )
+            .is_ok()
+        );
+        assert!(
+            ok(
+                "Grep",
+                json!({"pattern": "18072", "path": "/s/proj/abc/tool-results"})
+            )
+            .is_ok()
+        );
+        for bad in [
+            ("Read", json!({"file_path": "/s/proj/abc.jsonl"})),
+            ("Read", json!({"file_path": "/etc/passwd"})),
+            ("Grep", json!({"pattern": "x"})),
+            ("Read", json!({"file_path": "/s/proj/../x/tool-results/a"})),
+        ] {
+            assert!(ok(bad.0, bad.1.clone()).is_err(), "{bad:?}");
+        }
+    }
+
     /// Depois do portão, só o erro que a ferramenta marcou é recusa: a palavra «error» no título que
     /// o conector devolve é um sucesso, e um resultado vazio ou cortado é dúvida, nunca falha.
     #[test]

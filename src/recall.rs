@@ -723,4 +723,45 @@ mod tests {
         // Sem termo na rodada, o começo dela.
         assert!(window_of("abc def", &["zzz"], 20).starts_with("abc"));
     }
+
+    /// A rodada abre inteira pelo começo do id: o número do card que o recorte do `recall` não
+    /// alcançou aparece; id curto, desconhecido ou ambíguo é recusado.
+    #[test]
+    fn a_whole_round_opens_by_the_start_of_its_id() {
+        let cfg = crate::fronts::tests::config("rodada");
+        let c = crate::db::open(&cfg.db_path()).unwrap();
+        let text = format!("supertoken {} o card 18072 está feito", "x ".repeat(400));
+        for id in ["abcdef111", "abcdef222"] {
+            c.execute(
+                "INSERT INTO round(id, at, origin, src, text) VALUES(?1, 1, 'sessão', 's.jsonl:1', ?2)",
+                params![id, text],
+            )
+            .unwrap();
+        }
+        c.execute(
+            "INSERT INTO round(id, at, origin, src, text) VALUES('zz9999aaa', 1, 'sessão', 's:2', ?1)",
+            [&text],
+        )
+        .unwrap();
+        let whole = round(&c, &cfg, "zz9999").unwrap();
+        assert!(
+            whole.contains("18072 está feito") && whole.contains("s:2"),
+            "{whole}"
+        );
+        assert!(
+            round(&c, &cfg, "abcdef")
+                .unwrap_err()
+                .to_string()
+                .contains("mais de uma")
+        );
+        assert!(round(&c, &cfg, "abc").is_err());
+        assert!(
+            round(&c, &cfg, "nenhuma")
+                .unwrap_err()
+                .to_string()
+                .contains("nenhuma rodada")
+        );
+        assert!(round(&c, &cfg, "a'; drop").is_err());
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
 }

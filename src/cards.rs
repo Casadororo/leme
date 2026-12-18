@@ -792,4 +792,22 @@ pub mod tests {
         );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
+
+    /// A cobertura vem do que o núcleo viu o leitor chamar, e uma ferramenta que errou aparece nela.
+    #[test]
+    fn the_reader_coverage_is_measured_not_told() {
+        let out = worker::WorkerOut {
+            tools: vec![
+                "mcp__c__my_activity".into(),
+                "mcp__c__my_activity".into(),
+                "mcp__c__board_status".into(),
+            ],
+            refused: Some("error: too large".into()),
+            ..Default::default()
+        };
+        let c = coverage(&out);
+        assert!(c.contains("my_activity ×2, board_status ×1"), "{c}");
+        assert!(c.contains("incompleta") && c.contains("too large"), "{c}");
+        assert!(coverage(&worker::WorkerOut::default()).contains("nada foi lido"));
+    }
 }

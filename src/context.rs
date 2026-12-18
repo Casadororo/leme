@@ -11,7 +11,9 @@ use std::time::SystemTime;
 
 /// ~2 mil tokens de cartão; ~2 mil nos 6 últimos turnos: o L1 fica abaixo de 4,3 mil.
 const CARD_MAX: usize = 6_000;
-const TURN_MAX: usize = 1_100;
+const TURN_MAX: usize = 1_600;
+/// O último turno, que é onde a conversa está, cabe mais.
+const LAST_TURN_MAX: usize = 3_600;
 /// A pergunta e o resultado de uma tarefa aberta, cada um (~5 mil tokens).
 const TASK_MAX: usize = 20_000;
 const TURNS: i64 = 6;
@@ -34,6 +36,58 @@ pub fn cut(s: &str, max: usize) -> String {
     }
 }
 
+/// Os identificadores do texto que um corte não pode perder: link, `#123`, número de 4 dígitos ou
+/// mais, `snake_case` e `caminho/arquivo.ext`; sem repetir, até 8.
+fn identifiers(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in s.split(|c: char| c.is_whitespace() || "()[]«»\"',;".contains(c)) {
+        let w = w.trim_matches(|c: char| ".:!?*`".contains(c));
+        let digits = w.chars().filter(char::is_ascii_digit).count();
+        let id = w.starts_with("http")
+            || (w.starts_with('#') && digits >= 1)
+            || digits >= 4
+            || (w.contains('_') && w.len() >= 6)
+            || (w.contains('/') && w.contains('.') && w.len() >= 6);
+        if id && w.len() <= 120 && !out.iter().any(|x| x == w) {
+            out.push(w.to_string());
+        }
+        if out.len() == 8 {
+            break;
+        }
+    }
+    out
+}
+
+/// Um turno que cabe em `max` caracteres sem cortar a informação do meio sem avisar: o começo (a
+/// pergunta) e o fim (a conclusão) ficam, o meio vira «[…]», e os identificadores do que saiu (um
+/// número de card, um link, uma tabela) vão numa linha, para o fio não depender de uma palavra.
+pub fn squeeze(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let (head, tail) = (max * 55 / 100, max * 30 / 100);
+    let at = |i: usize| -> usize {
+        // Corta numa fronteira de palavra para não deixar meia palavra.
+        (i.saturating_sub(12)..=(i + 12).min(n))
+            .rev()
+            .find(|&j| j == n || chars.get(j).is_some_and(|c| c.is_whitespace()))
+            .unwrap_or(i)
+    };
+    let (h, t) = (at(head), at(n - tail));
+    let middle: String = chars[h..t].iter().collect();
+    let ids = identifiers(&middle);
+    let mut out: String = chars[..h].iter().collect();
+    out.push_str(" […");
+    if !ids.is_empty() {
+        out.push_str(&format!(" no trecho cortado: {}", ids.join(" · ")));
+    }
+    out.push_str(" …] ");
+    out.extend(&chars[t..]);
+    out
+}
+
 /// L1: a linha de índice das frentes, o cartão e os últimos 6 turnos da frente.
 pub fn l1(c: &Connection, fronts: &[Front], ws: &str, now: i64, tz: i64) -> Res<String> {
     let card: String = c
@@ -54,11 +108,13 @@ pub fn l1(c: &Connection, fronts: &[Front], ws: &str, now: i64, tz: i64) -> Res<
     if !turns.is_empty() {
         turns.reverse();
         out += "\n## Últimos turnos desta frente\n";
-        for (at, text) in turns {
+        let last = turns.len() - 1;
+        for (i, (at, text)) in turns.into_iter().enumerate() {
+            let max = if i == last { LAST_TURN_MAX } else { TURN_MAX };
             out += &format!(
                 "- {} · {}\n",
                 time::minute(at, tz),
-                cut(text.trim(), TURN_MAX)
+                squeeze(text.trim(), max)
             );
         }
     }
@@ -79,8 +135,8 @@ pub fn carry(from: &str, turns: &[(&str, &str)]) -> String {
     for (msg, reply) in &turns[turns.len().saturating_sub(CARRY)..] {
         out += &format!(
             "- operador: {}\n  leme: {}\n",
-            cut(msg.trim(), CARRY_MSG),
-            cut(reply.trim(), CARRY_REPLY)
+            squeeze(msg.trim(), CARRY_MSG),
+            squeeze(reply.trim(), CARRY_REPLY)
         );
     }
     out + "\n"
@@ -146,13 +202,81 @@ pub fn facts(c: &Connection, cfg: &Config, msg: &str) -> Res<Vec<db::Fact>> {
     Ok(facts)
 }
 
+/// O assunto da mensagem é código ou dado de um repositório (consulta, tabela, arquivo, erro, PR,
+/// teste…), o único em que as regras dele valem. Achar um card, lembrar de uma conversa ou responder
+/// uma pergunta de status não carregam ~17 mil caracteres de regras que nunca vão ser lidas.
+pub fn code_topic(msg: &str, ents: &[String]) -> bool {
+    const WORDS: &[&str] = &[
+        "sql",
+        "query",
+        "queries",
+        "select",
+        "consulta",
+        "consultas",
+        "tabela",
+        "tabelas",
+        "coluna",
+        "banco",
+        "schema",
+        "migration",
+        "migracao",
+        "código",
+        "codigo",
+        "função",
+        "funcao",
+        "método",
+        "metodo",
+        "classe",
+        "arquivo",
+        "arquivos",
+        "bug",
+        "erro",
+        "erros",
+        "exception",
+        "stacktrace",
+        "endpoint",
+        "rota",
+        "controller",
+        "model",
+        "teste",
+        "testes",
+        "commit",
+        "branch",
+        "pr",
+        "merge",
+        "refator",
+        "refatora",
+        "implementa",
+        "implementar",
+        "deploy",
+        "script",
+        "relatório",
+        "relatorio",
+        "índice",
+        "indice",
+        "lento",
+        "performance",
+    ];
+    let lower = msg.to_lowercase();
+    lower
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|w| WORDS.contains(&w))
+        || msg.contains('`')
+        || ents.iter().any(|e| {
+            ["tabela:", "arquivo:", "pr:", "branch:", "commit:"]
+                .iter()
+                .any(|p| e.starts_with(p))
+        })
+}
+
 /// O teto de um arquivo de regras, e o de todas as regras de um turno (~2 mil e ~6 mil tokens).
 const RULE_MAX: usize = 8_000;
 const RULES_MAX: usize = 24_000;
 /// Quantos arquivos de `.claude/rules/` a lista mostra.
 const RULES_LISTED: usize = 40;
 
-/// As regras dos repositórios que a mensagem ou a frente citam, como o Claude Code as carrega da
+/// As regras dos repositórios que a mensagem ou a frente citam, quando o assunto é código
+/// (`code_topic`; senão, nada), como o Claude Code as carrega da
 /// pasta dele: o `CLAUDE.md` e o `CLAUDE.local.md` inteiros (com teto) e a lista de `.claude/rules/`
 /// com a primeira linha de cada arquivo, que o cérebro lê inteiro com o Read quando o assunto pede.
 /// O cérebro sobe na `run/` e nunca as veria. Das pastas extras das configurações vai o índice
@@ -171,6 +295,9 @@ pub fn rules(
         .split(|ch: char| !(ch.is_alphanumeric() || ch == '-' || ch == '_'))
         .collect();
     let ents = cfg.extractor.extract(msg);
+    if !code_topic(msg, &ents) {
+        return String::new();
+    }
     let front: Option<String> = c
         .query_row(
             "SELECT substr(entity, 6) FROM ws_entity WHERE ws = ?1 AND entity LIKE 'repo:%'
@@ -317,7 +444,7 @@ pub fn task_l1(c: &Connection, s: &crate::tasks::Saved, tz: i64) -> Res<String> 
             out += &format!(
                 "- {} · {}\n",
                 time::minute(at, tz),
-                cut(text.trim(), TURN_MAX)
+                squeeze(text.trim(), TURN_MAX)
             );
         }
     }
@@ -476,8 +603,17 @@ mod tests {
             out.contains("Sem UNION, sem HAVING.") && !out.contains("CLAUDE.md\n"),
             "{out}"
         );
-        // Outro cérebro, mensagem sem a loja: só o índice da pasta extra.
-        let out = rules(&c, &cfg, "bi", "e o frete?", &mut HashMap::new());
+        // Mensagem que não é de código (achar um card, lembrar, status): nenhuma regra entra, nem a
+        // da loja citada.
+        for msg in [
+            "e o frete?",
+            "acha o card da loja que fala do supertoken",
+            "e a loja?",
+        ] {
+            assert_eq!(rules(&c, &cfg, "bi", msg, &mut HashMap::new()), "", "{msg}");
+        }
+        // Outro cérebro, assunto de código sem a loja: só o índice da pasta extra.
+        let out = rules(&c, &cfg, "bi", "e a tabela do frete?", &mut HashMap::new());
         assert!(
             out.contains("index.md") && !out.contains("acme/loja"),
             "{out}"
@@ -488,7 +624,11 @@ mod tests {
             [],
         )
         .unwrap();
-        let out = rules(&c, &cfg, "pedidos", "e agora?", &mut HashMap::new());
+        assert_eq!(
+            rules(&c, &cfg, "pedidos", "e agora?", &mut HashMap::new()),
+            ""
+        );
+        let out = rules(&c, &cfg, "pedidos", "e o erro agora?", &mut HashMap::new());
         assert!(out.contains("CLAUDE.local.md"), "{out}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
@@ -564,5 +704,36 @@ mod tests {
                 .contains("github")
         );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O corte do fio não perde o meio sem avisar: começo e fim ficam, e o número do card que estava
+    /// no meio vai numa linha. Doze turnos longos, o último com o dobro de espaço.
+    #[test]
+    fn a_long_conversation_keeps_the_thread_ids_after_the_cut() {
+        let long = |n: usize| {
+            format!(
+                "olha a pergunta {n}. {} criei o card 18072 em https://boards.example/c/18072 e a tabela_pedidos {} fecho com a conclusão {n}.",
+                "texto de enchimento ".repeat(60),
+                "mais enchimento ".repeat(60)
+            )
+        };
+        for n in 1..=12 {
+            let t = squeeze(&long(n), TURN_MAX);
+            assert!(
+                t.chars().count() < TURN_MAX + 160,
+                "{n}: {}",
+                t.chars().count()
+            );
+            assert!(t.starts_with(&format!("olha a pergunta {n}.")), "{t}");
+            assert!(t.ends_with(&format!("conclusão {n}.")), "{t}");
+            assert!(
+                t.contains("18072")
+                    && t.contains("tabela_pedidos")
+                    && t.contains("https://boards.example/c/18072"),
+                "{t}"
+            );
+        }
+        // Cabendo, não mexe.
+        assert_eq!(squeeze("curto", 100), "curto");
     }
 }
