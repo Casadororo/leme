@@ -49,6 +49,11 @@ fn read_raw(cfg: &Config, request: &str) -> Res<worker::WorkerOut> {
     );
     let rule = json!({"ferramentas": READ.iter().map(|t| full(t)).collect::<Vec<_>>()});
     let out = worker::run(cfg, &KIND, &prompt, &rule)?;
+    let _ = crate::actions::push_turn(
+        cfg,
+        "custos",
+        &serde_json::json!({"fonte": "leitor do Slack", "cost": out.cost}),
+    );
     // Nunca uma resposta vazia: o cérebro diria que não achou nada.
     if let Some(e) = out.error {
         return Err(e.into());

@@ -92,6 +92,12 @@ pub fn read(cfg: &Config, request: &str) -> Res<String> {
     let rule =
         json!({"ferramentas": tools, "pastas": [saved_results(cfg)?], "so_com": "tool-results"});
     let out = worker::run(cfg, &READER, &prompt, &rule)?;
+    // O leitor custa (a lista de ferramentas do conector pesa): a linha de custo do turno o soma.
+    let _ = crate::actions::push_turn(
+        cfg,
+        "custos",
+        &json!({"fonte": "leitor de cards", "cost": out.cost}),
+    );
     if out.capped {
         return Err(format!(
             "o leitor de cards parou no teto de US$ {} antes de responder (custou US$ {:.2})",
@@ -443,10 +449,10 @@ pub mod tests {
         let r = crate::mcp::handle(&cfg, &msg).unwrap();
         let text = r["result"]["content"][0]["text"].as_str().unwrap();
         assert!(text.starts_with(THIRD_PARTY), "{text}");
-        assert_eq!(
-            crate::actions::close_turn(&cfg).unwrap()["contaminado"],
-            true
-        );
+        let turn = crate::actions::close_turn(&cfg).unwrap();
+        assert_eq!(turn["contaminado"], true);
+        // O custo do leitor vai no turno, para a linha de custo da tela somar.
+        assert!(turn["custos"][0]["cost"].as_f64().unwrap() > 0.0, "{turn}");
         let calls = std::fs::read_to_string(cfg.data_dir.join("run/args-worker.txt")).unwrap();
         assert!(
             calls.contains(

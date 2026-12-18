@@ -119,8 +119,9 @@ dentro do Claude Code é uma linha do `config.toml`.
    por `result` de qualquer processo do Claude Code que o leme sobe, com tokens por modelo e o custo
    acumulado do processo, inclusive as análises e pesquisas, que sobem em outra pasta); `LEME_SESSOES`
    e `LEME_INGEST=0` (novos); e o Enter, que o benchmark nunca dá.
-4. O custo que a tela mostra («US$ 0,17») é o do cérebro; o do leitor de cards não entra nele
-   (já era assim). Os números desta página vêm do `uso.jsonl`.
+4. A linha de custo da tela soma os leitores de cards e do Slack (`custos` no turno). Na prova
+   abaixo ela mostrou US$ 0,17, só o cérebro, porque a prova rodou antes desta correção; agora
+   mostra os ~US$ 0,58. Os números desta página vêm do `uso.jsonl`.
 
 ## Prova
 

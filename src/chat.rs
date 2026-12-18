@@ -1671,7 +1671,16 @@ impl<'a> Chat<'a> {
             ..TurnOut::default()
         });
         discount_refused(&mut out.tools, &mut out.said, &turn);
-        let cost = out.cost + steps.iter().filter_map(|s| s["cost"].as_f64()).sum::<f64>();
+        // Os trabalhadores de leitura que o cérebro chamou (`custos`, ex.: o leitor de cards) somam
+        // também: a linha de custo mostra o que o turno custou de verdade.
+        let cost = out.cost
+            + steps.iter().filter_map(|s| s["cost"].as_f64()).sum::<f64>()
+            + turn["custos"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s["cost"].as_f64())
+                .sum::<f64>();
         let memory = memory::of_turn(&turn);
         self.out(Out::Done {
             ws: ws.clone(),
@@ -5624,7 +5633,7 @@ pub mod tests {
         cfg.ensure_data_dir().unwrap();
         let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
-        r.say("guarda na memória que a consulta genérica não usa UNION")
+        r.say("guarda na memória que a regra genérica não usa UNION")
             .unwrap();
         r.pool.shutdown();
         let outs = unbusy(&rx);
