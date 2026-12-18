@@ -47,23 +47,51 @@ pub fn reading(cfg: &Config) -> Vec<&str> {
         .collect()
 }
 
-/// T0: o leitor de cards do cérebro, um Haiku só com as ferramentas de leitura e sem entrada fixa
-/// (lê o que o pedido pede). O texto volta marcado como de terceiros; quem chama contamina o turno.
+/// A pasta onde o Claude Code guarda o resultado grande de uma ferramenta que não coube na conversa
+/// (`<sessões>/<pasta de trabalho com tudo que não é letra trocado por ->/…/tool-results/`): o leitor
+/// a lê com `Read` e `Grep`, e só ela (`so_com` no portão). Sem ela, um quadro grande estourava e o
+/// leitor dizia que não achou.
+fn saved_results(cfg: &Config) -> Res<std::path::PathBuf> {
+    let run = crate::brain::run_dir(cfg)?;
+    let slug: String = run
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    Ok(cfg.sessions_root().join(slug))
+}
+
+/// T0: o leitor de cards do cérebro, um Haiku só com as ferramentas de leitura (as de busca por texto
+/// do `cards.toml` incluídas) e sem entrada fixa. O texto volta marcado como de terceiros, com a
+/// cobertura que o núcleo mediu das chamadas (nunca a que o modelo diz); quem chama contamina o turno.
 pub fn read(cfg: &Config, request: &str) -> Res<String> {
-    let tools = reading(cfg);
+    let mut tools: Vec<String> = reading(cfg).into_iter().map(String::from).collect();
     if tools.is_empty() {
         return Err(
             "nenhuma ferramenta de leitura de cards: o cards.toml do leme diz quais (leitura)"
                 .into(),
         );
     }
+    tools.extend(["Read".into(), "Grep".into()]);
     let prompt = format!(
-        "Você é o leitor de cards do leme: só lê, nunca cria, muda, comenta, move nem assume card. \
-         Faça o pedido com as ferramentas de leitura e devolva o que achou: de cada card, o número, \
-         o título, a coluna, quem está com ele, o texto e os comentários que importam ao pedido, e o \
-         link. Sem opinião.\n\nPedido: {request}"
+        "Você é o leitor de cards do leme: só lê, nunca cria, muda, comenta, move nem assume card.\n\n\
+         Como procurar:\n\
+         - Com o link ou o número do card, leia-o direto.\n\
+         - Sem número, BUSQUE por texto: use as ferramentas de busca (as que têm um parâmetro `q`) com \
+         as palavras do assunto, e tente mais duas formulações (sinônimos, o termo mais específico) \
+         antes de concluir que não existe. O card pode estar em qualquer coluna, inclusive nas de \
+         feito.\n\
+         - Listar um quadro inteiro estoura em quadro grande. Se um resultado vier salvo em arquivo \
+         («saved to …», «too large»), abra o arquivo com Read (offset e limit) ou Grep; nunca desista \
+         por causa dele.\n\n\
+         Devolva os dados: de cada card, o número, o título, a coluna, o quadro, quem está com ele, o \
+         texto e os comentários que importam ao pedido, e o link. Sem opinião. Termine com a linha \
+         «Cobertura:» dizendo cada busca que fez (ferramenta e termo) e o que NÃO procurou. Nunca \
+         escreva «não achei» sem essa linha.\n\nPedido: {request}"
     );
-    let out = worker::run(cfg, &READER, &prompt, &json!({"ferramentas": tools}))?;
+    let rule =
+        json!({"ferramentas": tools, "pastas": [saved_results(cfg)?], "so_com": "tool-results"});
+    let out = worker::run(cfg, &READER, &prompt, &rule)?;
     if out.capped {
         return Err(format!(
             "o leitor de cards parou no teto de US$ {} antes de responder (custou US$ {:.2})",
@@ -71,11 +99,53 @@ pub fn read(cfg: &Config, request: &str) -> Res<String> {
         )
         .into());
     }
-    match out.error {
-        Some(e) => Err(e.into()),
-        None if out.text.trim().is_empty() => Err("o leitor de cards não respondeu nada".into()),
-        None => Ok(format!("{THIRD_PARTY}\n{}", out.text)),
+    if let Some(e) = out.error {
+        return Err(e.into());
     }
+    let coverage = coverage(&out);
+    // Erro de ferramenta chega como erro: sem texto algum, e com a ferramenta recusada, não é «achei
+    // nada», é «não consegui ler».
+    if out.text.trim().is_empty() {
+        return Err(match &out.refused {
+            Some(r) => format!("o conector de cards devolveu erro e o leitor não trouxe nada: {r}"),
+            None => "o leitor de cards não respondeu nada".to_string(),
+        }
+        .into());
+    }
+    Ok(format!("{THIRD_PARTY}\n{}\n\n{coverage}", out.text))
+}
+
+/// O que o núcleo viu o leitor fazer: as ferramentas que chamou e quantas vezes, e a recusa de uma
+/// ferramenta, se houve. É a cobertura de verdade; a do texto do modelo é só uma opinião.
+fn coverage(out: &worker::WorkerOut) -> String {
+    let mut calls: Vec<(String, usize)> = Vec::new();
+    for t in &out.tools {
+        let name = t.rsplit("__").next().unwrap_or(t).to_string();
+        match calls.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, n)) => *n += 1,
+            None => calls.push((name, 1)),
+        }
+    }
+    let list = if calls.is_empty() {
+        "nenhuma ferramenta (nada foi lido)".to_string()
+    } else {
+        calls
+            .iter()
+            .map(|(n, c)| format!("{n} ×{c}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let refused = out
+        .refused
+        .as_deref()
+        .map(|r| {
+            format!(
+                "; uma ferramenta devolveu erro, então a leitura pode estar incompleta: {}",
+                crate::context::cut(r.trim(), 200)
+            )
+        })
+        .unwrap_or_default();
+    format!("[leme · cobertura medida do leitor: {list}{refused}]")
 }
 
 /// O argumento do quadro e o da coluna na ferramenta de criar. O do texto vem do `cards.toml`

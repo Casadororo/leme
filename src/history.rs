@@ -32,6 +32,15 @@ pub const ALLOWED: &[&str] = &[
     "Bash(gh run view *)",
     "Bash(gh issue view *)",
     "Bash(gh api *)",
+    // Os filtros que só leem o que o comando de antes imprime (`filter`): o Claude Code confere cada
+    // parte de um encadeamento contra estas regras, e o portão confere de novo.
+    "Bash(head *)",
+    "Bash(tail *)",
+    "Bash(wc *)",
+    "Bash(sort *)",
+    "Bash(uniq *)",
+    "Bash(cut *)",
+    "Bash(grep *)",
 ];
 
 /// Em lugar nenhum do comando, nem entre aspas.
@@ -599,16 +608,110 @@ fn gh(w: &[String], rule: &Value) -> Result<(), String> {
 /// Confere o comando contra a regra (`pastas` e `repos`): um `git` ou um `gh` de leitura, ou a
 /// recusa com o motivo, que volta ao modelo.
 pub fn check(cmd: &str, rule: &Value) -> Result<(), String> {
-    let w = words(cmd).map_err(|e| format!("{BLOCKED} {e}"))?;
-    if let Some(a) = w.iter().find(|a| secret(a)) {
-        return Err(format!("{BLOCKED} {a} é arquivo de segredo: o leme não lê"));
+    for (piped, part) in split(cmd).map_err(|e| format!("{BLOCKED} {e}"))? {
+        let w = words(part).map_err(|e| format!("{BLOCKED} {e}"))?;
+        if let Some(a) = w.iter().find(|a| secret(a)) {
+            return Err(format!("{BLOCKED} {a} é arquivo de segredo: o leme não lê"));
+        }
+        let checked = match w.first().map(String::as_str) {
+            Some("git") => git(&w, rule),
+            Some("gh") => gh(&w, rule),
+            Some(f) if piped => filter(f, &w[1..]),
+            _ => Err("só git e gh de leitura".into()),
+        };
+        checked.map_err(|e| format!("{BLOCKED} {e}"))?;
     }
-    let checked = match w.first().map(String::as_str) {
-        Some("git") => git(&w, rule),
-        Some("gh") => gh(&w, rule),
-        _ => Err("só git e gh de leitura".into()),
+    Ok(())
+}
+
+/// Os comandos de um encadeamento de leitura: `a | b`, `a && b` e `a ; b`, cada um conferido sozinho
+/// (`check`). O bool diz se ele recebe o que o anterior imprimiu (`|`), o único lugar de um filtro.
+/// Qualquer outra forma de encadear (`||`, `&` sozinho, `$`, crase, redirecionamento) e a barra
+/// invertida ficam recusadas, e dentro de aspas nenhum separador vale: `words` recusa.
+fn split(cmd: &str) -> Result<Vec<(bool, &str)>, String> {
+    const MAX: usize = 4;
+    if !cmd.contains(['|', '&', ';']) {
+        return Ok(vec![(false, cmd)]);
+    }
+    if cmd.contains('\\') {
+        return Err("barra invertida num encadeamento: rode um comando só".into());
+    }
+    let (mut out, mut from, mut quote, mut piped) = (Vec::new(), 0, None::<char>, false);
+    let b = cmd.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i] as char;
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '|' | '&' | ';') => {
+                let double = b.get(i + 1).is_some_and(|n| *n == b[i]);
+                let sep = match (c, double) {
+                    ('|', false) | (';', false) => Some(c == '|'),
+                    ('&', true) => Some(false),
+                    _ => {
+                        return Err(
+                            "«||» e «&» sozinho encadeiam de outro jeito: use «|», «&&» ou «;»"
+                                .into(),
+                        );
+                    }
+                };
+                out.push((piped, cmd[from..i].trim()));
+                piped = sep.unwrap_or(false);
+                i += if c == '&' { 2 } else { 1 };
+                from = i;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push((piped, cmd[from..].trim()));
+    if out.len() > MAX || out.iter().any(|(_, p)| p.is_empty()) {
+        return Err(format!("encadeamento vazio ou com mais de {MAX} comandos"));
+    }
+    Ok(out)
+}
+
+/// Um filtro depois de `|`: só lê o que veio no tubo, nunca um arquivo. As opções são fechadas, e o
+/// que sobra é o valor de uma opção (`-n 5`) ou, no `grep`, o padrão.
+fn filter(prog: &str, args: &[String]) -> Result<(), String> {
+    // (opções sem valor, opções com valor, quantos argumentos soltos)
+    let (flags, valued, loose): (&[&str], &[&str], usize) = match prog {
+        "head" | "tail" => (&[], &["-n", "-c"], 0),
+        "wc" => (&["-l", "-w", "-c", "-m"], &[], 0),
+        "sort" => (&["-r", "-n", "-u", "-f", "-h"], &[], 0),
+        "uniq" => (&["-c", "-d", "-u"], &[], 0),
+        "cut" => (&[], &["-d", "-f"], 0),
+        "grep" => (
+            &["-i", "-v", "-c", "-E", "-F", "-o", "-n", "-w"],
+            &["-m"],
+            1,
+        ),
+        _ => return Err(format!("{prog} não é um filtro de leitura do leme")),
     };
-    checked.map_err(|e| format!("{BLOCKED} {e}"))
+    let (mut it, mut found) = (args.iter(), 0);
+    while let Some(a) = it.next() {
+        if valued.contains(&a.as_str()) {
+            it.next().ok_or(format!("{prog} {a} sem valor"))?;
+        } else if flags.contains(&a.as_str()) {
+        } else if matches!(prog, "head" | "tail")
+            && a.len() > 1
+            && a.starts_with('-')
+            && a[1..].chars().all(|c| c.is_ascii_digit())
+        {
+        } else if a.starts_with('-') && a.len() > 1 {
+            return Err(format!("{prog} {a}: opção fora da lista"));
+        } else {
+            found += 1;
+        }
+    }
+    if found != loose {
+        return Err(format!(
+            "{prog} só lê o tubo: sem arquivo nem argumento a mais"
+        ));
+    }
+    Ok(())
 }
 
 /// Os campos do `--json` do gh que são estado, não texto livre de outras pessoas.
@@ -665,6 +768,17 @@ const API_TEXT: &[&str] = &[
 /// contaminado. O git é conteúdo do repositório; no gh, só o que está nas listas de estado não
 /// contamina, e o que não se conhece contamina.
 pub fn third_party(cmd: &str) -> bool {
+    match split(cmd) {
+        // Os filtros só leem o tubo; o que pode trazer texto de outros é cada git e gh do encadeamento.
+        Ok(parts) => parts
+            .iter()
+            .filter(|(_, p)| p.starts_with("git") || p.starts_with("gh"))
+            .any(|(_, p)| third_party_one(p)),
+        Err(_) => true,
+    }
+}
+
+fn third_party_one(cmd: &str) -> bool {
     let Ok(w) = words(cmd) else { return true };
     if w.first().is_some_and(|p| p == "git") {
         return false;
@@ -758,15 +872,15 @@ mod tests {
     fn the_gate_refuses_every_attack() {
         for (cmd, why) in [
             // Encadeamento, substituição, redirecionamento: em qualquer lugar, nem entre aspas.
-            ("git -C /src/loja log; rm -rf /", "«;»"),
-            ("git -C /src/loja log && git push", "«&»"),
-            ("git -C /src/loja log || curl x", "«|»"),
-            ("git -C /src/loja log | sh", "«|»"),
+            ("git -C /src/loja log; rm -rf /", "só git e gh de leitura"),
+            ("git -C /src/loja log && git push", "começa por -C"),
+            ("git -C /src/loja log || curl x", "«||»"),
+            ("git -C /src/loja log | sh", "não é um filtro"),
             ("git -C /src/loja log $(curl x)", "«$»"),
             ("git -C /src/loja log `curl x`", "«`»"),
             ("git -C /src/loja log > /tmp/x", "«>»"),
             ("git -C /src/loja log < /etc/passwd", "«<»"),
-            ("git -C /src/loja log & curl x", "«&»"),
+            ("git -C /src/loja log & curl x", "«&» sozinho"),
             ("git -C /src/loja log\ncurl x", "quebra de linha"),
             ("git -C /src/loja log --format='%h|%s'", "«|»"),
             ("gh api repos/acme/loja/pulls --jq '.[] | .body'", "«|»"),
@@ -779,7 +893,7 @@ mod tests {
             ("git -C /src/loja diff ~/.bashrc ~/.profile", "«~»"),
             ("git -C /src/loja log --since=~", "«~»"),
             ("git -C /src/loja log -- *", "«*»"),
-            ("git -C /src/loja log \\; ls", "«;»"),
+            ("git -C /src/loja log \\; ls", "barra invertida"),
             ("git -C /src/loja log \"a\\\"b\"", "barra invertida"),
             ("git -C /src/loja log 'sem fim", "aspas sem fechar"),
             ("(git -C /src/loja log)", "«(»"),
@@ -896,6 +1010,38 @@ mod tests {
             let err = check(cmd, &rule()).expect_err(cmd);
             assert!(err.starts_with(BLOCKED), "{cmd}: {err}");
             assert!(err.contains(why), "{cmd}: «{why}» não está em «{err}»");
+        }
+    }
+
+    #[test]
+    fn read_only_chains_pass_and_writes_still_do_not() {
+        let rule = json!({"pastas": ["/src/loja"], "repos": ["acme/loja"]});
+        for ok in [
+            "git -C /src/loja log --oneline -n 50 | head -5",
+            "git -C /src/loja log --oneline | grep -i frete | wc -l",
+            "gh pr list -R acme/loja --state open | sort -r | head -n 3",
+            "git -C /src/loja log -n 3 && git -C /src/loja branch",
+            "git -C /src/loja log -n 3 ; git -C /src/loja branch",
+        ] {
+            assert_eq!(check(ok, &rule), Ok(()), "{ok}");
+        }
+        for bad in [
+            "git -C /src/loja log | tee /tmp/x",
+            "git -C /src/loja log | head /etc/passwd",
+            "git -C /src/loja log | grep -f /etc/passwd x",
+            "git -C /src/loja log | grep a b",
+            "git -C /src/loja log && rm -rf /src/loja",
+            "git -C /src/loja log || echo x",
+            "git -C /src/loja log & git -C /src/loja log",
+            "git -C /src/loja log | head -5 > /tmp/x",
+            "git -C /src/loja log \"a|b\"",
+            "head -5",
+            "git -C /src/loja log ; head -5",
+            "git -C /src/loja log | git -C /src/loja push",
+            "git -C /src/loja log | $(echo head)",
+            "git -C /src/loja log |",
+        ] {
+            assert!(check(bad, &rule).is_err(), "{bad}");
         }
     }
 

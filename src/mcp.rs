@@ -40,6 +40,14 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             "annotations": ro,
         },
         {
+            "name": "rodada",
+            "description": "Abre inteira uma rodada da memória, pelo id que o recall ou o entity mostram depois de «rodada». O trecho do recall é um recorte: o número do card, o link, a decisão ou o SQL podem estar longe dele, na mesma rodada. Abra a rodada antes de dizer que a memória não tem o dado.",
+            "inputSchema": {"type": "object", "properties": {
+                "id": {"type": "string", "description": "o id da rodada (6 caracteres ou mais)"}},
+                "required": ["id"]},
+            "annotations": ro,
+        },
+        {
             "name": "guardar_na_memoria",
             "description": "Guarda na memória do leme um fato que o operador mandou guardar neste turno («guarda isso», «lembra que…», «anota que…»): uma regra, um jeito de fazer, uma decisão, uma preferência. O fato volta no recall de qualquer frente, como conferido por ele. Só com as palavras dele neste turno, literais, em ordem; ideia sua de guardar não chama a ferramenta. Guarde o essencial, numa frase ou num parágrafo curto que se entende sozinho, com os nomes de verdade (o repositório, a tabela, o termo dele).",
             "inputSchema": {"type": "object", "properties": {
@@ -553,6 +561,7 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             }
             Ok(recall::kept_text(cfg, &kept) + &recall::hits_text(cfg, &hits))
         }
+        "rodada" => recall::round(&c, cfg, args["id"].as_str().ok_or("falta id")?),
         "entity" => {
             let key = args["entidade"].as_str().ok_or("falta entidade")?;
             let found = recall::entity(&c, cfg, key, limit, true)?;
@@ -829,6 +838,7 @@ mod tests {
             [
                 "recall",
                 "entity",
+                "rodada",
                 "guardar_na_memoria",
                 "ler_slack",
                 "propor_envio",

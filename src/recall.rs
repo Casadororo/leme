@@ -153,20 +153,14 @@ pub fn recall(
         .collect::<Result<Vec<_>, _>>()?;
     hits.sort_by(|a, b| b.score.total_cmp(&a.score));
     hits.truncate(limit);
-    // O trecho fica em volta do termo mais longo da pergunta que aparece na rodada; o `snippet()`
-    // do FTS5 relê as listas de todos os termos a cada linha e custava mais que a busca.
-    let mut terms: Vec<&str> = q.split(" OR ").map(|t| t.trim_matches('"')).collect();
-    terms.sort_by_key(|t| std::cmp::Reverse(t.chars().count()));
+    // O trecho fica onde mais termos da pergunta se juntam, e um identificador (número, link, nome
+    // com `_` ou dígito) pesa mais que uma palavra; o `snippet()` do FTS5 relê as listas de todos os
+    // termos a cada linha e custava mais que a busca.
+    let terms: Vec<&str> = q.split(" OR ").map(|t| t.trim_matches('"')).collect();
     let mut body = c.prepare_cached("SELECT text FROM round WHERE n = ?1")?;
     for h in &mut hits {
         let text: String = body.query_row([h.n], |r| r.get(0))?;
-        let lower = text.to_lowercase();
-        let term = terms
-            .iter()
-            .find(|t| lower.contains(*t))
-            .copied()
-            .unwrap_or("");
-        h.snippet = window(&text, term, 200);
+        h.snippet = window_of(&text, &terms, 200);
     }
     for h in &mut hits {
         h.entities = entities_of(c, h.n)?;
@@ -348,7 +342,7 @@ pub fn entity(c: &Connection, cfg: &Config, key: &str, limit: usize, seals: bool
                 origin: r.get(2)?,
                 project: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
                 src: r.get(4)?,
-                snippet: window(&text, &needle, 160),
+                snippet: window_of(&text, &[needle.as_str()], 160),
                 score: 0.0,
                 entities: Vec::new(),
                 seals: Vec::new(),
@@ -390,23 +384,60 @@ pub fn resolve(c: &Connection, key: &str) -> Res<Result<String, Vec<String>>> {
     })
 }
 
-/// Um trecho de `text` em volta da primeira menção de `needle`, com no máximo `width` caracteres.
-fn window(text: &str, needle: &str, width: usize) -> String {
-    let lower = text.to_lowercase();
-    let at = if needle.is_empty() {
-        None
-    } else {
-        lower.find(&needle.to_lowercase())
-    };
-    let start_byte = at.unwrap_or(0);
+/// Quanto um termo da pergunta pesa na escolha do trecho: um identificador (tem dígito ou `_`, como
+/// «18072» ou «tabela_pedidos») vale mais que uma palavra, e a palavra mais longa mais que a curta.
+fn weight(term: &str) -> usize {
+    let id = term.chars().any(|c| c.is_ascii_digit() || c == '_');
+    term.chars().count().min(12) + if id { 20 } else { 0 }
+}
+
+/// O trecho de `text` com mais termos distintos da pergunta (pelo peso de cada um) numa janela de
+/// `width` caracteres; sem termo na rodada, o começo dela.
+pub(crate) fn window_of(text: &str, terms: &[&str], width: usize) -> String {
+    let lower: Vec<char> = text.to_lowercase().chars().collect();
+    let found: Vec<(usize, &str)> = terms
+        .iter()
+        .filter(|t| !t.is_empty())
+        .flat_map(|t| {
+            let needle: Vec<char> = t.to_lowercase().chars().collect();
+            (0..lower.len().saturating_sub(needle.len() - 1))
+                .filter(|&i| lower[i..i + needle.len()] == needle[..])
+                .take(40)
+                .map(|i| (i, *t))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    // Cada ocorrência é um começo possível; ganha a janela cujos termos distintos somam mais peso.
+    let best = found
+        .iter()
+        .map(|&(at, _)| {
+            let from = at.saturating_sub(width / 3);
+            let mut seen: Vec<&str> = Vec::new();
+            let mut score = 0;
+            for &(i, t) in &found {
+                if i >= from && i < from + width && !seen.contains(&t) {
+                    seen.push(t);
+                    score += weight(t);
+                }
+            }
+            (score, std::cmp::Reverse(at), at)
+        })
+        .max();
+    match best {
+        Some((_, _, at)) => {
+            let from = at.saturating_sub(width / 3);
+            clip(text, from, width)
+        }
+        None => clip(text, 0, width),
+    }
+}
+
+/// `width` caracteres de `text` a partir do caractere `from`, com `…` onde corta e espaço normalizado.
+fn clip(text: &str, from: usize, width: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
-    let center = text
-        .get(..start_byte.min(text.len()))
-        .map_or(0, |s| s.chars().count());
-    let from = center.saturating_sub(width / 3);
     let to = (from + width).min(chars.len());
-    let mut s: String = chars[from..to].iter().collect();
-    s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let s: String = chars[from.min(to)..to].iter().collect();
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     format!(
         "{}{s}{}",
         if from > 0 { "…" } else { "" },
@@ -417,10 +448,65 @@ fn window(text: &str, needle: &str, width: usize) -> String {
 fn hit_json(cfg: &Config, h: &Hit) -> Value {
     json!({
         "data": time::date(h.at, cfg.tz_hours), "at": h.at, "origem": h.origin,
-        "repo": cfg.project_name(&h.project), "pasta": h.project, "citacao": h.src,
+        "repo": cfg.project_name(&h.project), "pasta": h.project, "citacao": h.src, "rodada": short_id(&h.id),
         "trecho": h.snippet, "score": h.score, "entidades": h.entities,
         "selos": h.seals.iter().map(|(e, s)| json!({"entidade": e, "selo": s})).collect::<Vec<_>>(),
     })
+}
+
+/// O começo do id da rodada, o que o cérebro cita para abri-la inteira (`round`).
+fn short_id(id: &str) -> &str {
+    &id[..id.len().min(12)]
+}
+
+/// A rodada inteira pelo começo do id (`rodada` no `hits_text`): o trecho do `recall` é um recorte, e
+/// o número de um card, o link ou a decisão podem estar longe dele. O texto já vem redigido.
+pub fn round(c: &Connection, cfg: &Config, id: &str) -> Res<String> {
+    const MAX: usize = 24_000;
+    let id = id.trim();
+    if id.len() < 6 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(
+            "passe o id da rodada que o recall mostrou («rodada …»), com 6 caracteres ou mais"
+                .into(),
+        );
+    }
+    let mut st = c.prepare_cached(
+        "SELECT at, origin, project, src, text FROM round WHERE id LIKE ?1 || '%' LIMIT 2",
+    )?;
+    let rows = st
+        .query_map([id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    match rows.as_slice() {
+        [] => Err(format!("nenhuma rodada começa com «{id}»").into()),
+        [_, _] => {
+            Err(format!("mais de uma rodada começa com «{id}»: passe mais caracteres").into())
+        }
+        [(at, origin, project, src, text)] => {
+            let cut = text.chars().count() > MAX;
+            let body: String = text.chars().take(MAX).collect();
+            Ok(format!(
+                "{} · {} · {} · {}\n{body}{}\n",
+                time::date(*at, cfg.tz_hours),
+                cfg.project_name(project),
+                origin,
+                src,
+                if cut {
+                    "\n…(a rodada continua; leia a citação)"
+                } else {
+                    ""
+                }
+            ))
+        }
+        _ => unreachable!(),
+    }
 }
 
 pub fn hits_json(cfg: &Config, hits: &[Hit]) -> Value {
@@ -434,12 +520,13 @@ pub fn hits_text(cfg: &Config, hits: &[Hit]) -> String {
     let mut out = String::new();
     for (i, h) in hits.iter().enumerate() {
         out.push_str(&format!(
-            "{}. {} · {} · {} · {}\n   {}\n",
+            "{}. {} · {} · {} · {} · rodada {}\n   {}\n",
             i + 1,
             time::date(h.at, cfg.tz_hours),
             cfg.project_name(&h.project),
             h.origin,
             h.src,
+            short_id(&h.id),
             h.snippet.split_whitespace().collect::<Vec<_>>().join(" ")
         ));
         let sealed: Vec<String> = h.seals.iter().map(|(e, s)| format!("{e} {s}")).collect();
@@ -616,10 +703,24 @@ mod tests {
             "x ".repeat(200),
             "y ".repeat(200)
         );
-        let w = window(&t, "tabela_pedidos", 60);
+        let w = window_of(&t, &["tabela_pedidos"], 60);
         assert!(
             w.starts_with('…') && w.ends_with('…') && w.contains("tabela_pedidos"),
             "{w}"
         );
+    }
+
+    #[test]
+    fn the_snippet_goes_to_the_identifier_not_only_the_longest_word() {
+        // O número do card está longe da palavra mais longa da pergunta.
+        let t = format!(
+            "supertoken {} criei o card 18072 no quadro {}",
+            "x ".repeat(300),
+            "y ".repeat(300)
+        );
+        let w = window_of(&t, &["supertoken", "card", "18072"], 120);
+        assert!(w.contains("18072") && w.contains("card"), "{w}");
+        // Sem termo na rodada, o começo dela.
+        assert!(window_of("abc def", &["zzz"], 20).starts_with("abc"));
     }
 }

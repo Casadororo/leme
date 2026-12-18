@@ -748,7 +748,9 @@ pub fn watcher(cfg: &Config, quit: &AtomicBool) {
         if last.is_none_or(|t| t.elapsed() >= WATCH_EVERY) {
             last = Some(Instant::now());
             let _ = watch::pass(cfg, |a| check::run("gh", a));
-            let _ = ingest::ingest(cfg);
+            if Config::ingest_live() {
+                let _ = ingest::ingest(cfg);
+            }
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -2717,6 +2719,7 @@ pub fn said(name: &str, input: &Value) -> String {
     match name.rsplit("__").next().unwrap_or(name) {
         "recall" => format!("consultou a memória{}", quoted("texto")),
         "entity" => format!("procurou na memória{}", quoted("entidade")),
+        "rodada" => "abriu uma rodada da memória".to_string(),
         "Grep" => format!("buscou{} no código", quoted("pattern")),
         "Glob" => format!("listou{}", quoted("pattern")),
         "WebSearch" => format!("buscou na web{}", quoted("query")),
@@ -2780,7 +2783,7 @@ fn recent(said: &[String]) -> Vec<String> {
 /// O passo como a linha do fim o conta: o verbo, e o singular e o plural do que ele fez.
 fn words(tool: &str) -> (&'static str, &'static str, &'static str) {
     match tool.rsplit("__").next().unwrap_or(tool) {
-        "recall" | "entity" => ("lembrou", "", ""),
+        "recall" | "entity" | "rodada" => ("lembrou", "", ""),
         "Read" => ("leu", "arquivo", "arquivos"),
         "Grep" => ("buscou", "vez no código", "vezes no código"),
         "Glob" => ("listou", "pasta", "pastas"),

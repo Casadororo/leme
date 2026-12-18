@@ -66,6 +66,14 @@ pub fn settings(cfg: &Config, run: &std::path::Path) -> Res<Value> {
         rule.display()
     );
     let mut s = deny_secrets();
+    // Com a raiz das sessões trocada (`LEME_SESSOES`), a pasta de verdade da conta fica fechada.
+    let real = cfg.claude_dir.join("projects");
+    if cfg.sessions_root() != real {
+        let deny = s["permissions"]["deny"].as_array_mut().unwrap();
+        for t in ["Read", "Grep", "Glob"] {
+            deny.push(format!("{t}(/{}/**)", real.display()).into());
+        }
+    }
     s["hooks"] = json!({"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": hook}]}]});
     Ok(s)
 }

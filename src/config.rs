@@ -154,6 +154,19 @@ impl Config {
         (model, effort)
     }
 
+    /// A raiz das sessões do Claude Code que o leme lê (ingest e cérebro): `LEME_SESSOES`, ou
+    /// `projects/` da conta. Uma cópia congelada aqui deixa uma prova ler só ela.
+    pub fn sessions_root(&self) -> PathBuf {
+        std::env::var_os("LEME_SESSOES")
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| self.claude_dir.join("projects"), PathBuf::from)
+    }
+
+    /// A ingestão ao vivo da memória; `LEME_INGEST=0` a desliga (a memória fica como está).
+    pub fn ingest_live() -> bool {
+        !std::env::var("LEME_INGEST").is_ok_and(|v| v == "0")
+    }
+
     /// `LEME_CONFIG` e `LEME_DATA` trocam as pastas (testes, uma segunda instalação).
     pub fn load() -> Res<Config> {
         let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME sem valor")?);
@@ -276,7 +289,12 @@ impl Config {
             .filter(|p| p.is_absolute() && p.is_dir())
             .collect();
         let leme = Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf();
-        for d in std::iter::once(leme).chain(self.extra_dirs()) {
+        // As sessões do Claude Code: o cérebro acha nelas o que a memória não guardou.
+        let sessions = self.sessions_root();
+        for d in std::iter::once(leme)
+            .chain(std::iter::once(sessions))
+            .chain(self.extra_dirs())
+        {
             if d.is_dir() && !dirs.iter().any(|x| d.starts_with(x)) {
                 dirs.push(d);
             }

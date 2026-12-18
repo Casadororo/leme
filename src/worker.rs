@@ -181,6 +181,17 @@ pub fn gate(rule: &Value, used: u64, tool: &str, input: &Value) -> Result<(), St
             }
         }
     }
+    // Só os arquivos que têm esta parte no caminho (o resultado grande salvo pelo Claude Code).
+    if let Some(part) = rule["so_com"].as_str()
+        && let Some(p) = [input["file_path"].as_str(), input["path"].as_str()]
+            .into_iter()
+            .flatten()
+            .find(|p| !p.contains(part))
+    {
+        return Err(format!(
+            "{BLOCKED} {p} não é um resultado salvo de ferramenta"
+        ));
+    }
     let Some(want) = rule["entrada"].as_object() else {
         return Ok(());
     };
