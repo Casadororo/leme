@@ -128,7 +128,7 @@ Caso do operador (18/12), rodado de verdade no `leme serve` com uma cópia da me
 `cards.toml` com as duas buscas e `LEME_INGEST=0`: «Temos um card implementando as API no portal para
 cadastrar e relatórios pela nossa api de supertoken, encontre e me fale o estado dela».
 
-- **Resultado:** o leme achou o card 18072 sozinho, disse a coluna (feito), o PR, que mergeado não é
+- **Resultado:** o leme achou o card sozinho, disse a coluna (feito), o PR, que mergeado não é
   produção (e que não conferiu), e o card de seguimento. 70 s, sem pedir número ao operador.
 - **Como:** o cérebro buscou na memória, abriu a rodada inteira (`rodada`) e chamou o leitor, que
   usou a busca por texto, o estado de dois quadros, `get_card` e `Grep` nos dois resultados que
