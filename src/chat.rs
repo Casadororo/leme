@@ -609,7 +609,8 @@ struct Waiting {
 /// Um turno que terminou na thread dele: o cérebro volta ao pool e o resto acontece no motor
 /// (`finish`).
 struct Ended {
-    brain: Brain,
+    /// `None` no roteiro: não há processo de cérebro.
+    brain: Option<Brain>,
     out: Result<TurnOut, String>,
     /// O turno como fechou: `contaminado` e os `passos` dos trabalhadores.
     turn: Value,
@@ -748,7 +749,10 @@ pub fn watcher(cfg: &Config, quit: &AtomicBool) {
         if last.is_none_or(|t| t.elapsed() >= WATCH_EVERY) {
             last = Some(Instant::now());
             let _ = watch::pass(cfg, |a| check::run("gh", a));
-            let _ = ingest::ingest(cfg);
+            // `LEME_INGEST=0`: a memória fica como está (o benchmark a congela).
+            if std::env::var("LEME_INGEST").as_deref() != Ok("0") {
+                let _ = ingest::ingest(cfg);
+            }
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -1340,6 +1344,12 @@ impl<'a> Chat<'a> {
                 |r| r.get(0),
             )
             .unwrap_or_default();
+        if crate::roteiro::ativo()
+            && !crate::roteiro::do_cerebro(&body, deep, !images.is_empty())
+            && tasks::load(&tasks::path(cfg, &ws)).is_err()
+        {
+            return self.start_roteiro(ws, body, images, deep, moved, now);
+        }
         let model = fronts::model_of(&card).unwrap_or(&cfg.model).to_string();
         let (i, fresh) = self.pool.get(cfg, &self.c, &ws, &model)?;
         let mut prompt = String::new();
@@ -1490,7 +1500,7 @@ impl<'a> Chat<'a> {
             });
             let turn = actions::close_at(&file).unwrap_or_default();
             let _ = ended.send(Ended {
-                brain: b,
+                brain: Some(b),
                 out: out.map_err(|e| e.to_string()),
                 turn,
                 ws,
@@ -1503,6 +1513,90 @@ impl<'a> Chat<'a> {
                 now,
                 before,
                 after_thought,
+            });
+        });
+        Ok(())
+    }
+
+    /// O turno do roteiro (`roteiro.rs`): o núcleo conduz e chama o modelo só nos passos, sem processo
+    /// de cérebro. Os `Out`, o turno aberto e o fim são os do cérebro, então a tela não muda.
+    fn start_roteiro(
+        &mut self,
+        ws: String,
+        body: String,
+        images: Vec<String>,
+        deep: bool,
+        moved: bool,
+        now: i64,
+    ) -> Res<()> {
+        let cfg = self.cfg;
+        let before = actions::last_id(&self.c)?;
+        let file = actions::turn_file(cfg, &ws);
+        actions::open_at(&file, &ws, &body)?;
+        let facts = context::facts(&self.c, cfg, &body)?;
+        memory::used_at(&file, &memory::facts_used(facts.iter().map(|f| &f.id)))?;
+        for id in &images {
+            actions::push_at(&file, "imagens", &json!({"id": id, "origem": "operador"}))?;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.running.insert(ws.clone(), stop.clone());
+        if self.running.len() == 1 {
+            self.out(Out::Busy { busy: true });
+        }
+        let (tx, ended) = (self.tx.clone(), self.ended.0.clone());
+        let (model, cfg) = ("roteiro".to_string(), cfg.clone());
+        std::thread::spawn(move || {
+            let (mut seen, mut told) = (Vec::<String>::new(), Vec::<String>::new());
+            let mut shown = String::new();
+            let mut lines: Vec<String> = Vec::new();
+            let t = crate::roteiro::Turno {
+                cfg: &cfg,
+                ws: &ws,
+                body: &body,
+                file: &file,
+                stop: &stop,
+            };
+            let out = crate::roteiro::turno(&t, &mut |e| {
+                let line = match e {
+                    Event::Tool(name, input) => {
+                        seen.push(key(name, input));
+                        told.push(said(name, input));
+                        lines = recent(&told);
+                        fold(&seen, &[], None)
+                    }
+                    Event::Text(t) => {
+                        tx.send(Out::Text {
+                            ws: ws.clone(),
+                            text: t.into(),
+                        });
+                        return;
+                    }
+                    _ => return,
+                };
+                if line != shown {
+                    shown.clone_from(&line);
+                    tx.send(Out::Steps {
+                        ws: ws.clone(),
+                        tools: lines.clone(),
+                        line,
+                    });
+                }
+            });
+            let turn = actions::close_at(&file).unwrap_or_default();
+            let _ = ended.send(Ended {
+                brain: None,
+                out: out.map_err(|e| e.to_string()),
+                turn,
+                ws,
+                body,
+                images,
+                prompt: String::new(),
+                model,
+                deep,
+                moved,
+                now,
+                before,
+                after_thought: false,
             });
         });
         Ok(())
@@ -1552,9 +1646,19 @@ impl<'a> Chat<'a> {
         } = e;
         // O que o turno grava no banco vem depois do `done`, e uma gravação que falha vira nota sem
         // cortar o resto: a resposta já chegou, e os cartões do turno ainda aparecem.
-        let saved = brain::save(&self.c, &b);
-        let (session, turns) = (b.session.clone(), b.turns);
-        self.pool.brains.push(b);
+        let (saved, session, turns) = match b {
+            Some(b) => {
+                let saved = brain::save(&self.c, &b);
+                let (session, turns) = (b.session.clone(), b.turns);
+                self.pool.brains.push(b);
+                (saved, session, turns)
+            }
+            None => (
+                Ok(()),
+                format!("roteiro-{ws}"),
+                crate::roteiro::carregar(cfg, &ws).turnos,
+            ),
+        };
         let contaminated = turn["contaminado"] == true;
         // Os passos dos trabalhadores (o `aprofundar`): entram na linha e no custo do turno.
         let steps = turn["passos"].as_array().cloned().unwrap_or_default();
@@ -1632,6 +1736,9 @@ impl<'a> Chat<'a> {
             &turn_record(now, &ws, &session, &model, &out).to_string(),
         )?;
         if marker.is_none() && out.error.is_none() && !reply.is_empty() {
+            if crate::roteiro::ativo() && model != "roteiro" {
+                crate::roteiro::lembrar_externo(cfg, &ws, &body, reply);
+            }
             self.recent.push_back((
                 ws.clone(),
                 redact::redact(&body).into_owned(),

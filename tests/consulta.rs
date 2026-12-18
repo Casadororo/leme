@@ -69,6 +69,7 @@ fn run(root: &Path, with_rules: bool) -> String {
     cmd.args(["serve", "--sem-vigia"])
         .env("LEME_CONFIG", &conf)
         .env("LEME_DATA", root.join("data"))
+        .env("LEME_ROTEIRO", "0")
         .env_remove("LEME_CLAUDE")
         .env_remove("LEME_TURNO");
     let mut core = tubos::Core::start(cmd);

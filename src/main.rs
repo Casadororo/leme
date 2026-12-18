@@ -24,6 +24,7 @@ mod merge;
 mod recall;
 mod redact;
 mod research;
+mod roteiro;
 mod router;
 mod serve;
 mod sessions;

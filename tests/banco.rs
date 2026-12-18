@@ -200,7 +200,10 @@ fn the_first_ingest_never_locks_the_chat_the_brains_or_the_watcher() {
 
     // O núcleo, como o app o sobe (com o `claude` do demo), e a tela nos tubos dele.
     let mut serve = demo(&dir);
-    serve.env("PATH", &path).stderr(Stdio::piped());
+    serve
+        .env("PATH", &path)
+        .env("LEME_ROTEIRO", "0")
+        .stderr(Stdio::piped());
     let mut core = Core::start(serve);
     let stderr = BufReader::new(core.child.stderr.take().unwrap());
     let s2 = seen.clone();
@@ -231,6 +234,8 @@ fn the_first_ingest_never_locks_the_chat_the_brains_or_the_watcher() {
             dir.join("claude.sh").display().to_string(),
         ),
         ("PATH".into(), path.clone()),
+        // Estes testes medem o cérebro livre, com o `claude` falso.
+        ("LEME_ROTEIRO".into(), "0".into()),
     ];
 
     // O primeiro ingest (a primeira passada do vigia do núcleo), e ao lado dele o resto.

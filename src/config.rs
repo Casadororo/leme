@@ -179,10 +179,16 @@ impl Config {
                 .to_string()
         };
         Ok(Config {
-            claude_dir: main
-                .get("config_dir")
-                .and_then(|v| v.as_str())
-                .map_or(home.join(".claude"), |s| expand(s, &home)),
+            // `LEME_CONTA` troca a conta Claude sem mexer no `config.toml` (uma segunda conta, o
+            // benchmark, o limite da principal).
+            claude_dir: std::env::var_os("LEME_CONTA").map_or_else(
+                || {
+                    main.get("config_dir")
+                        .and_then(|v| v.as_str())
+                        .map_or(home.join(".claude"), |s| expand(s, &home))
+                },
+                PathBuf::from,
+            ),
             data_dir,
             conf_dir: conf.clone(),
             rank: Rank {

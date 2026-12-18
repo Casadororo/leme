@@ -73,7 +73,7 @@ pub fn ingest(cfg: &Config) -> Res<Stats> {
         skip: cfg.data_dir.to_string_lossy().into_owned(),
     };
     let mut files = Vec::new();
-    walk(&cfg.claude_dir.join("projects"), &mut files)?;
+    walk(&crate::roteiro::sessions_root(cfg), &mut files)?;
     let sessions: HashSet<String> = files
         .iter()
         .filter_map(|p| Some(p.file_stem()?.to_string_lossy().into_owned()))

@@ -609,6 +609,19 @@ pub fn propose(
     asked: bool,
 ) -> Res<i64> {
     let t = require_turn(cfg)?;
+    propose_in(&t, c, cfg, kind, args, rationale, asked)
+}
+
+/// O mesmo, com o turno dado: o roteiro roda no núcleo, onde `LEME_TURNO` não existe por frente.
+pub fn propose_in(
+    t: &Value,
+    c: &Connection,
+    cfg: &Config,
+    kind: &str,
+    args: &Value,
+    rationale: &str,
+    asked: bool,
+) -> Res<i64> {
     let contaminated = t["contaminado"] == true;
     let ws = t["ws"].as_str().unwrap_or_default();
     let pre = json!({"contaminado": contaminated, "turno": t["at"], "pedido": asked});

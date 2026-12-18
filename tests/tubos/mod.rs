@@ -17,6 +17,8 @@ pub fn demo(dir: &std::path::Path) -> Command {
     cmd.args(["serve", "--demo"])
         .arg(dir)
         .env_remove("LEME_CLAUDE")
+        // O demo fala com o `claude` falso pelo cérebro livre.
+        .env("LEME_ROTEIRO", "0")
         .env_remove("LEME_TURNO");
     cmd
 }
