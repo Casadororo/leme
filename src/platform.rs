@@ -16,16 +16,14 @@ pub fn home_dir() -> Option<PathBuf> {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
     };
-    env("HOME").or_else(|| {
-        #[cfg(windows)]
-        {
-            env("USERPROFILE")
-        }
-        #[cfg(not(windows))]
-        {
-            None
-        }
-    })
+    #[cfg(windows)]
+    {
+        env("HOME").or_else(|| env("USERPROFILE"))
+    }
+    #[cfg(not(windows))]
+    {
+        env("HOME")
+    }
 }
 
 /// Cria a pasta (e as de cima) com permissão 0700 no Unix; no Windows usa `create_dir_all`.
