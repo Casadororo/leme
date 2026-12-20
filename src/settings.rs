@@ -8,7 +8,6 @@
 use crate::Res;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 pub const FILE: &str = "app.toml";
@@ -274,7 +273,7 @@ impl Settings {
         self.folders = self
             .folders
             .iter()
-            .map(|f| f.trim().trim_end_matches('/').to_string())
+            .map(|f| f.trim().trim_end_matches(['/', '\\']).to_string())
             .filter(|f| !f.is_empty() && seen.insert(f.clone()))
             .collect();
         self
@@ -354,12 +353,13 @@ pub fn save(dir: &Path, s: Settings) -> Res<Settings> {
     let s = s.checked();
     std::fs::create_dir_all(dir)?;
     let (path, tmp) = (dir.join(FILE), dir.join(format!("{FILE}.tmp")));
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
+    let mut f = crate::platform::open_private(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true),
+        &tmp,
+    )?;
     f.write_all(toml::to_string(&s)?.as_bytes())?;
     f.sync_all()?;
     std::fs::rename(&tmp, &path)?;
@@ -480,12 +480,15 @@ mod tests {
             }
         );
         assert_eq!(load(&dir), saved);
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(dir.join(FILE))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join(FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
 
         // Um campo que falta vale o padrão; um arquivo que não se lê, tudo padrão.
         std::fs::write(dir.join(FILE), "reading = \"sempre\"\n").unwrap();

@@ -12,6 +12,8 @@ mod db;
 mod demo;
 mod entities;
 mod eval;
+#[cfg(test)]
+mod fake_cli;
 mod field;
 mod fronts;
 mod history;
@@ -21,6 +23,7 @@ mod markdown;
 mod mcp;
 mod memory;
 mod merge;
+mod platform;
 mod recall;
 mod redact;
 mod research;
@@ -115,7 +118,14 @@ fn run(args: &[String]) -> Res<()> {
         let rule = rest.first().ok_or("portao <regra>")?;
         std::process::exit(worker::gate_main(std::path::Path::new(rule)));
     }
+    if cmd == "_demo-claude" {
+        return demo::run_claude(rest);
+    }
+    if cmd == "_demo-gh" {
+        return demo::run_gh(rest);
+    }
     if cmd == "serve" {
+        platform::no_inherit_stdio();
         return serve_cmd(rest);
     }
     if cmd == "pesquisa" {
@@ -206,7 +216,10 @@ fn run(args: &[String]) -> Res<()> {
                 print!("{}", recall::entity_text(&cfg, &found));
             }
         }
-        "mcp" => mcp::serve(&cfg)?,
+        "mcp" => {
+            platform::no_inherit_stdio();
+            mcp::serve(&cfg)?;
+        }
         "trabalho" => {
             // A ordem do operador, digitada: T1 direto, como no chat quando ele pede.
             let (repo, ask) = o.words.split_first().ok_or("trabalho <repo> <pedido>")?;

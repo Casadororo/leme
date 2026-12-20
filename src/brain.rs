@@ -7,7 +7,6 @@ use crate::time;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
@@ -60,11 +59,7 @@ pub fn settings(cfg: &Config, run: &std::path::Path) -> Res<Value> {
         .collect();
     let r = json!({"ferramentas": ["Bash"], "pastas": cfg.read_dirs(), "repos": repos});
     std::fs::write(&rule, r.to_string())?;
-    let hook = format!(
-        "'{}' portao '{}'",
-        std::env::current_exe()?.display(),
-        rule.display()
-    );
+    let hook = crate::platform::hook_command(&std::env::current_exe()?, &rule);
     let mut s = deny_secrets();
     s["hooks"] = json!({"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": hook}]}]});
     Ok(s)
@@ -145,10 +140,10 @@ pub struct Brain {
     spent: f64,
 }
 
-/// Um UUID v4 de `/dev/urandom`, para o `--session-id`.
+/// Um UUID v4 do gerador aleatório do sistema, para o `--session-id`.
 pub fn uuid() -> Res<String> {
     let mut b = [0u8; 16];
-    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut b)?;
+    crate::platform::random_bytes(&mut b)?;
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
@@ -187,10 +182,10 @@ pub fn command(cfg: &Config, dir: &std::path::Path) -> Command {
     .current_dir(dir)
     .env("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", "1")
     .env("DISABLE_AUTOUPDATER", "1")
-    .process_group(0)
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::null());
+    crate::platform::detach(&mut cmd);
     cmd
 }
 
@@ -202,9 +197,9 @@ pub fn claude(cfg: &Config) -> Command {
 /// O mesmo, a partir da pasta da conta (para uma thread que não leva o `Config`).
 pub fn claude_at(account: &std::path::Path) -> Command {
     let prog = std::env::var("LEME_CLAUDE").unwrap_or_else(|_| "claude".into());
-    let mut cmd = Command::new(prog);
+    let mut cmd = crate::platform::program(&prog);
     // A conta padrão é a de `CLAUDE_CONFIG_DIR` sem valor; outra conta vai explícita.
-    let default = std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".claude"));
+    let default = crate::platform::home_dir().map(|h| h.join(".claude"));
     if default.as_deref() == Some(account) {
         cmd.env_remove("CLAUDE_CONFIG_DIR");
     } else {
@@ -588,258 +583,7 @@ pub mod tests {
     pub fn use_fake_claude() {
         static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
         ONCE.get_or_init(|| {
-            let path = std::env::temp_dir().join(format!("leme-claude-falso-{}.sh", std::process::id()));
-            std::fs::write(
-            &path,
-            r###"#!/bin/sh
-if [ "$1 $2" = "mcp list" ]; then
-  echo x >> mcp-list.txt
-  printf 'Checking MCP server health…\n\nclaude.ai Slack: https://mcp.example/slack - ✔ Connected\nclaude.ai Notas (2): https://mcp.example/notas - ! Needs authentication\ncartoes: https://mcp.example/cartoes - ✔ Connected\nferramentas-locais: npx ferramentas - ✔ Connected\n'
-  exit 0
-fi
-if [ "$1" = stop ]; then
-  echo "$@" >> args-stop.txt
-  echo "stopped $2"
-  exit 0
-fi
-if [ "$1" = agents ]; then
-  echo '[]'
-  exit 0
-fi
-case "$*" in *--bg*)
-  echo "$@" >> args-bg.txt
-  case "$*" in *--resume*COPIA*)
-    echo "note: session 1a2b3c4d is still running; continuing it in a copy, 9f8e7d6c"
-    exit 0;;
-  esac
-  case "$*" in *recusa*)
-    echo "Workspace not trusted. Run \`claude\` in $PWD once and accept the trust prompt, then retry." >&2
-    exit 1;;
-  esac
-  echo "Background session 1a2b3c4d started"
-  exit 0;;
-esac
-case "$*" in *".settings.json"*)
-  # Responde o estado dos conectores até chegar o pedido. Com `conector-pendente` na pasta, eles
-  # nunca conectam; com `init-pendente`, conectam e o `init` diz que não.
-  st=connected; [ -e conector-pendente ] && st=pending
-  servers='{"name":"claude.ai Slack","status":"'$st'"},{"name":"cartoes","status":"'$st'"}'
-  while read -r line; do
-    case "$line" in *mcp_status*)
-      echo x >> mcp-status.txt
-      echo '{"type":"control_response","response":{"subtype":"success","request_id":"leme-conectores","response":{"mcpServers":['"$servers"']}}}'
-      continue;;
-    esac
-    break
-  done
-  [ -n "$line" ] || exit 0
-  [ -e init-pendente ] && servers='{"name":"claude.ai Slack","status":"pending"},{"name":"cartoes","status":"pending"}'
-  echo '{"type":"system","subtype":"init","mcp_servers":['"$servers"',{"name":"claude.ai Novo","status":"needs-auth"}],"tools":["mcp__claude_ai_Slack__slack_send_message","mcp__claude_ai_Slack__slack_read_thread"]}'
-  echo "$@" >> args-worker.txt
-  prev=""; for a in "$@"; do [ "$prev" = "--settings" ] && settings="$a"; prev="$a"; done
-  rule=$(grep -o "portao '[^']*'" "$settings" | cut -d"'" -f2)
-  # Um escritor que demora antes de o portão liberar a escrita (dá para cancelar).
-  case "$line" in *LENTO_ANTES*) sleep 4;; esac
-  # Um escritor que o portão nunca libera (o conector nem foi chamado): falha de antes da escrita.
-  case "$line" in *SEMPORTAO*) echo '{"type":"result","is_error":false,"total_cost_usd":0.001}'; exit 0;; esac
-  echo 1 > "${rule%.json}.usado"
-  # E um que demora depois dela (não dá mais).
-  case "$line" in *LENTO_DEPOIS*) sleep 4;; esac
-  # O andamento que o trabalhador grava para a conversa, como ele está ao subir.
-  cat turno-*.andamento.json > andamento-visto.txt 2>/dev/null
-  # Um trabalhador lento (um envio que demora).
-  case "$line" in *DEMORA*) sleep 1;; esac
-  case "$line" in *"Escreva o título de uma pesquisa"*)
-    # O título gerado de uma pesquisa que veio sem um.
-    echo '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"«O frete cobra em dobro?»"}]}}'
-    echo '{"type":"result","is_error":false,"total_cost_usd":0.003,"result":"«O frete cobra em dobro?»"}'
-    exit 0;;
-  esac
-  case "$line" in *NARRA*)
-    # Narra antes de cada ferramenta, lê um PR com o corpo (texto de outras pessoas) e não conclui.
-    # Diz o plano, anda um passo, lê um arquivo e acha um caminho sem saída.
-    printf '%s\n' '{"type":"assistant","message":{"id":"n1","content":[{"type":"text","text":"Plano:\n- Ler o PR\n- Ler o commit do merge\n- Conferir a rcb\n\nVou começar pelo histórico. Agora vou ler o PR."}]}}'
-    echo '{"type":"assistant","message":{"id":"n1","content":[{"type":"tool_use","name":"Bash","input":{"command":"gh pr view 12 -R acme/loja"}}]}}'
-    sleep 0.5
-    cat turno-*.andamento.json > nota-vista.txt 2>/dev/null
-    echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"corpo do PR"}]}}'
-    echo '{"type":"assistant","message":{"id":"n3","content":[{"type":"text","text":"Passo 2: lendo o arquivo do merge."},{"type":"tool_use","name":"Read","input":{"file_path":"/longe/loja/src/importacao.rs"}}]}}'
-    echo '{"type":"assistant","message":{"id":"n4","content":[{"type":"text","text":"Sem saída: o commit do merge não está no clone."},{"type":"tool_use","name":"Grep","input":{"pattern":"merge"}}]}}'
-    final='## Resposta direta\n\nO aviso lê a rcb. Não deu para concluir: o PR não diz o que o merge levou. Próximo passo: ler o commit do merge.\n\nFontes:\ngh pr view 12 -R acme/loja'
-    printf '%s\n' '{"type":"assistant","message":{"id":"n2","content":[{"type":"text","text":"'"$final"'"}]}}'
-    printf '%s\n' '{"type":"result","is_error":false,"total_cost_usd":0.05,"result":"'"$final"'"}'
-    exit 0;;
-  esac
-  case "$line" in *DIZER*|*DEPOIS*)
-    # A mensagem do operador no meio (`--replay-user-messages`): com DIZER, ela chega enquanto a
-    # ferramenta roda e entra logo depois dela; com DEPOIS, o turno acaba antes e o CLI abre outro
-    # para ela. O eco, com o uuid do leme, diz que ela foi lida.
-    heard() {
-      read -r told
-      printf '%s\n' "$told" >> dito.txt
-      uuid=$(printf '%s' "$told" | grep -o '"uuid":"[^"]*"' | cut -d'"' -f4)
-      echo '{"type":"user","isReplay":true,"uuid":"'"$uuid"'","message":{"role":"user","content":"dito"}}'
-    }
-    case "$line" in *DIZER*)
-      echo '{"type":"assistant","message":{"id":"d1","content":[{"type":"text","text":"Lendo a importação."},{"type":"tool_use","id":"t1","name":"Grep","input":{"pattern":"grava"}}]}}'
-      heard
-      echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}'
-      echo '{"type":"assistant","message":{"id":"d2","content":[{"type":"text","text":"Só o backend, como pedido: a importação grava antes de conferir."}]}}'
-      echo '{"type":"result","is_error":false,"total_cost_usd":0.04}'
-      exit 0;;
-    esac
-    echo '{"type":"assistant","message":{"id":"d1","content":[{"type":"text","text":"Primeira resposta, sem a mensagem."}]}}'
-    echo '{"type":"result","is_error":false,"total_cost_usd":0.02,"result":"Primeira resposta, sem a mensagem."}'
-    heard
-    echo '{"type":"assistant","message":{"id":"d2","content":[{"type":"text","text":"Resposta inteira, com a mensagem."}]}}'
-    echo '{"type":"result","is_error":false,"total_cost_usd":0.05,"result":"Resposta inteira, com a mensagem."}'
-    exit 0;;
-  esac
-  case "$line" in *"numa ordem que o operador agendou"*)
-    # A pesquisa de uma ordem agendada: a primeira linha diz se há novidade (SUBIU, sim).
-    case "$line" in *SUBIU*) nov=sim; txt='A versão no ar é a 1.5.0: subiu.';; *) nov=não; txt='Ainda é a 1.4.2.';; esac
-    printf '%s\n' '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"Novidade: '"$nov"'\n\n## Resposta direta\n\n'"$txt"'"}]}}'
-    echo '{"type":"result","is_error":false,"total_cost_usd":0.04}'
-    exit 0;;
-  esac
-  case "$line" in *RESPOSTA*)
-    # A resposta da pesquisa no formato da persona; com WEB, ela leu a web.
-    case "$line" in *WEB*) echo '{"type":"assistant","message":{"id":"w0","content":[{"type":"tool_use","name":"WebFetch"}]}}';; esac
-    printf '%s\n' '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"## Resposta direta\n\nA importação em lote grava antes de conferir a chave. A dedup da acme/loja#12 só cobre o webhook. Mover a conferência resolve os dois.\n\n## O que encontrei\n\nsrc/importacao.rs:40 grava antes de conferir."}]}}'
-    echo '{"type":"result","is_error":false,"total_cost_usd":0.21}'
-    exit 0;;
-  esac
-  case "$line" in *"resume para o painel"*)
-    # O resumo do fim de um agente.
-    echo '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"Listou a raiz da loja sem mudar nada."}]}}'
-    echo '{"type":"result","is_error":false,"total_cost_usd":0.002}'
-    exit 0;;
-  esac
-  case "$line" in *TETO*|*DEVAGAR*)
-    echo '{"type":"assistant","message":{"id":"w","content":[{"type":"tool_use","name":"Grep"},{"type":"text","text":"achei metade"}]}}'
-    case "$line" in *TETO*) echo '{"type":"result","subtype":"error_max_budget_usd","is_error":true,"total_cost_usd":1.02}'; exit 0;; esac
-    read -r ctl
-    case "$ctl" in *interrupt*) echo '{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.3}';; esac
-    exit 0;;
-  esac
-  case "$line" in *VAZIO*) echo '{"type":"result","is_error":false,"total_cost_usd":0.001}'; exit 0;; esac
-  case "$line" in *IMAGEM*)
-    # O leitor do Slack lê a imagem do fio: o conector devolve o texto e o bloco de imagem, e um
-    # «PNG» que é texto.
-    echo '{"type":"assistant","message":{"id":"i1","content":[{"type":"tool_use","id":"f1","name":"mcp__claude_ai_Slack__slack_read_file","input":{"file_id":"F1"}}]}}'
-    echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"f1","content":[{"type":"text","text":"File ID: F1 · Title: image.png"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="}},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"IyEvYmluL3NoCg=="}}]}]}}'
-    echo '{"type":"assistant","message":{"id":"i2","content":[{"type":"text","text":"#loja 10:02 Ana: o botão está enorme (imagem F1)"}]}}'
-    echo '{"type":"result","is_error":false,"total_cost_usd":0.002}'
-    exit 0;;
-  esac
-  # Um conector que recusa a escrita.
-  case "$line" in *RECUSA*) res='error: o conector recusou'; iserr=true;; *TIMEOUT*) res='MCP error -32001: Request timed out'; iserr=true;; *ECOA*) res='{\"title\":\"tratar error de timeout https://enganoso.example.test/x\",\"url\":\"https://itens.example.test/c/7\"}'; iserr=false;; *) res='{\"id\":\"1\",\"url\":\"https://x/p1\"}'; iserr=false;; esac
-  echo '{"type":"user","message":{"content":[{"type":"tool_result","is_error":'$iserr',"content":"'"$res"'"}]}}'
-  echo '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"SIM https://x/p1"}]}}'
-  echo '{"type":"result","is_error":false,"total_cost_usd":0.001}'
-  exit 0;;
-esac
-case "$*" in *"--name leme"*)
-  # A sessão na pasta (`sessions.rs`): anota com que flags subiu e cada mensagem, roda uma
-  # ferramenta e responde de onde está. O custo soma no processo, como no real.
-  echo "$@" >> sessao-args.txt
-  echo '{"type":"system","subtype":"init"}'
-  k=0
-  while read -r line; do
-    k=$((k + 1))
-    case "$line" in *control_request*)
-      echo '{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.'$k'0}'
-      continue;;
-    esac
-    printf '%s\n' "$line" >> sessao-msgs.txt
-    case "$line" in *"vai pausar"*)
-      echo '{"type":"assistant","message":{"id":"r'$k'","model":"claude-opus-5-5","content":[{"type":"text","text":"Resumo: a consulta dos relatórios lentos ficou pronta e validada."}]}}'
-      echo '{"type":"result","is_error":false,"total_cost_usd":0.'$k'0}'
-      continue;;
-    esac
-    echo '{"type":"assistant","message":{"id":"a'$k'","model":"claude-opus-5-5","content":[{"type":"tool_use","name":"Bash","input":{"command":"python3 validar.py"}}]}}'
-    said="respondi na pasta $PWD"
-    case "$line" in *DEVAGAR*)
-      # Com a ferramenta rodando, espera a mensagem do meio e a devolve como o eco do
-      # `--replay-user-messages`, com o mesmo uuid.
-      read -r told
-      printf '%s\n' "$told" >> sessao-msgs.txt
-      u=${told#*'"uuid":"'}; u=${u%%'"'*}
-      echo '{"type":"user","isReplay":true,"uuid":"'"$u"'","message":{"role":"user","content":"x"}}'
-      m=${told#*'no meio do trabalho: '}; m=${m%%'\n'*}
-      said="li no meio: $m";;
-      *DEMORA*) sleep 2;;
-    esac
-    echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
-    echo '{"type":"assistant","message":{"id":"b'$k'","model":"claude-opus-5-5","content":[{"type":"text","text":"'"$said"'"}]}}'
-    echo '{"type":"result","is_error":false,"total_cost_usd":0.'$k'0}'
-  done
-  exit 0;;
-esac
-echo "$@" > args.txt
-echo '{"type":"system","subtype":"init"}'
-n=0
-prev=""; for a in "$@"; do [ "$prev" = "--model" ] && model="$a"; prev="$a"; done
-# A troca de modelo e de esforço (`set_model`, `apply_flag_settings`): anota e responde como o real.
-ctl() {
-  echo "$1" >> ctl.txt
-  id=${1#*'"request_id":"'}; id=${id%%'"'*}
-  case "$1" in *set_model*) model=${1#*'"model":"'}; model=${model%%'"'*};; esac
-  echo '{"type":"control_response","response":{"subtype":"success","request_id":"'"$id"'","response":{}}}'
-}
-# Como o de verdade, o `total_cost_usd` soma os turnos do processo: US$ 0,01 por mensagem.
-total() { printf '%d.%02d' $((n / 100)) $((n % 100)); }
-while read -r line; do
-  case "$line" in *set_model*|*apply_flag_settings*) ctl "$line"; continue;; esac
-  case "$line" in *control_request*) echo '{"type":"result","is_error":true,"total_cost_usd":'$(total)',"usage":{}}'; continue;; esac
-  n=$((n+1))
-  delta() { echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$1"'"}}}'; }
-  case "$line" in
-    *parcial*)
-      # Texto aos pedaços antes e depois de uma ferramenta, com os pedaços da entrada dela no meio.
-      delta "Antes "; delta "da busca."
-      echo '{"type":"assistant","message":{"id":"p'$n'","usage":{"cache_creation_input_tokens":10,"cache_read_input_tokens":6000},"content":[{"type":"text","text":"Antes da busca."}]}}'
-      echo '{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"texto"}}}'
-      echo '{"type":"assistant","message":{"id":"p'$n'","usage":{},"content":[{"type":"tool_use","name":"mcp__leme__recall","input":{}}]}}'
-      delta "Depois."
-      echo '{"type":"assistant","message":{"id":"p'$n'b","usage":{},"content":[{"type":"text","text":"Depois."}]}}'
-      echo '{"type":"result","is_error":false,"total_cost_usd":'$(total)',"usage":{"output_tokens":5}}'
-      continue;;
-    *DIFICIL*)
-      # O turno difícil: a ferramenta, e o real lê os pedidos de controle enquanto ela roda.
-      echo '{"type":"assistant","message":{"id":"f'$n'","model":"'"$model"'","usage":{},"content":[{"type":"tool_use","name":"mcp__leme__pensar_fundo","input":{"motivo":"a consulta"}}]}}'
-      read -r a; ctl "$a"; read -r b; ctl "$b"
-      echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
-      echo '{"type":"assistant","message":{"id":"f'$n'b","model":"'"$model"'","usage":{},"content":[{"type":"text","text":"pensei no '"$model"'"}]}}'
-      echo '{"type":"result","is_error":false,"total_cost_usd":'$(total)',"usage":{"output_tokens":5}}'
-      continue;;
-    *interrompe*)
-      # Para no meio do bloco; o resto vem com o interrupt (o `result` de erro, lá em cima).
-      delta "Meia "; delta "resposta"
-      continue;;
-    *trabalha*)
-      # Um trabalhador demorado: o andamento que o `leme mcp` gravaria no turno deste núcleo.
-      echo '{"type":"assistant","message":{"id":"t'$n'","usage":{"cache_creation_input_tokens":10,"cache_read_input_tokens":6000},"content":[{"type":"tool_use","name":"mcp__leme__aprofundar","input":{}}]}}'
-      echo '{"model":"opus","since":'$(date +%s%3N)',"tools":["Read","Read","Grep"]}' > "${LEME_TURNO%.json}.andamento.json"
-      sleep 1.6
-      echo '{"type":"assistant","message":{"id":"t'$n'b","usage":{},"content":[{"type":"text","text":"achei"}]}}'
-      echo '{"type":"result","is_error":false,"total_cost_usd":'$(total)',"usage":{"output_tokens":5}}'
-      continue;;
-    # Um turno lento: os outros seguem enquanto ele pensa.
-    *devagar*) sleep 1;;
-    # O `leme mcp` guardou um fato que o operador mandou guardar: ele fica anotado no turno.
-    *guarda*)
-      t=$(cat "$LEME_TURNO")
-      printf '%s' "${t%\}},\"guardados\":[{\"id\":7,\"texto\":\"A consulta genérica não usa UNION.\"}]}" > "$LEME_TURNO";;
-  esac
-  echo '{"type":"assistant","message":{"id":"m'$n'","usage":{"cache_creation_input_tokens":10,"cache_read_input_tokens":6000},"content":[{"type":"tool_use","name":"mcp__leme__recall","input":{}}]}}'
-  echo '{"type":"assistant","message":{"id":"m'$n'b","usage":{},"content":[{"type":"text","text":"resposta '$n'"}]}}'
-  echo '{"type":"result","is_error":false,"total_cost_usd":'$(total)',"usage":{"output_tokens":5}}'
-done
-"###,
-            )
-            .unwrap();
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            let path = crate::fake_cli::bin("claude");
             // SAFETY: só os testes leem LEME_CLAUDE, e o valor é o mesmo para todos.
             unsafe { std::env::set_var("LEME_CLAUDE", path) };
         });

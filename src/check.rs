@@ -4,7 +4,7 @@
 use crate::time;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -28,7 +28,7 @@ pub fn run(prog: &str, args: &[&str]) -> Option<String> {
         "gh" => std::env::var("LEME_GH").unwrap_or_else(|_| prog.into()),
         _ => prog.into(),
     };
-    let mut child = Command::new(prog)
+    let mut child = crate::platform::program(&prog)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -62,7 +62,8 @@ fn repo_dir(project: &str) -> Option<PathBuf> {
     if p.join(".git").exists() {
         return Some(p.to_path_buf());
     }
-    let root = project.split_once("/.claude/worktrees/")?.0;
+    let norm = project.replace('\\', "/");
+    let root = norm.split_once("/.claude/worktrees/")?.0;
     Path::new(root)
         .join(".git")
         .exists()

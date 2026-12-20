@@ -2,8 +2,8 @@
 
 use crate::Res;
 use crate::entities::Extractor;
+use crate::platform;
 use crate::recall::Rank;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// O modelo e o esforço de cada tipo de tarefa, da medição da fase 4 (`docs/medidas.md`, seção 6):
@@ -113,7 +113,9 @@ impl Default for Deep {
 
 pub fn expand(p: &str, home: &Path) -> PathBuf {
     match p.strip_prefix('~') {
-        Some(r) if r.is_empty() || r.starts_with('/') => home.join(r.trim_start_matches('/')),
+        Some(r) if r.is_empty() || r.starts_with(['/', '\\']) => {
+            home.join(r.trim_start_matches(['/', '\\']))
+        }
         _ => PathBuf::from(p),
     }
 }
@@ -156,7 +158,7 @@ impl Config {
 
     /// `LEME_CONFIG` e `LEME_DATA` trocam as pastas (testes, uma segunda instalação).
     pub fn load() -> Res<Config> {
-        let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME sem valor")?);
+        let home = platform::home_dir().ok_or("HOME sem valor")?;
         let conf = std::env::var_os("LEME_CONFIG").map_or(home.join(".config/leme"), PathBuf::from);
         let data_dir =
             std::env::var_os("LEME_DATA").map_or(home.join(".local/share/leme"), PathBuf::from);
@@ -253,11 +255,8 @@ impl Config {
 
     /// Cria a pasta de dados com permissão 0700.
     pub fn ensure_data_dir(&self) -> Res<()> {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(self.data_dir.join("log"))?;
-        std::fs::set_permissions(&self.data_dir, std::fs::Permissions::from_mode(0o700))?;
+        platform::create_dir_private(&self.data_dir.join("log"))?;
+        platform::set_dir_private(&self.data_dir)?;
         Ok(())
     }
 
@@ -288,7 +287,7 @@ impl Config {
     /// existem. A casa dele, ou uma pasta acima dela, não entra: abriria tudo o que ele tem, e o token
     /// do `gh` (`~/.config/gh`) não tem nome de segredo.
     pub fn extra_dirs(&self) -> Vec<PathBuf> {
-        let home = std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from);
+        let home = platform::home_dir().unwrap_or_default();
         crate::settings::load(&self.conf_dir)
             .folders
             .iter()
@@ -320,6 +319,7 @@ mod tests {
     fn expands_home() {
         let h = Path::new("/home/x");
         assert_eq!(expand("~/.claude", h), Path::new("/home/x/.claude"));
+        assert_eq!(expand(r"~\.claude", h), Path::new("/home/x/.claude"));
         assert_eq!(expand("~", h), Path::new("/home/x"));
         assert_eq!(expand("/abs", h), Path::new("/abs"));
         assert_eq!(expand("~outro/a", h), Path::new("~outro/a"));

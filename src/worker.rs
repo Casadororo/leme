@@ -17,7 +17,7 @@ use crate::config::Config;
 use crate::{tasks, time};
 use serde_json::{Value, json};
 use std::io::Write;
-use std::path::{Component, Path};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
@@ -140,15 +140,69 @@ pub struct WorkerOut {
     pub sources: Vec<tasks::Source>,
 }
 
+/// Caminho absoluto em Unix (`/…`) ou Windows (`C:\…`, `C:/…`, `\\servidor\…`).
+pub fn is_abs(path: &str) -> bool {
+    let b = path.as_bytes();
+    path.starts_with('/')
+        || path.starts_with("\\\\")
+        || (b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'\\' | b'/'))
+}
+
+/// Normaliza separadores para comparar caminhos dentro das pastas permitidas no Unix e no Windows.
+fn norm_path(path: &str) -> String {
+    let unc = path.starts_with("\\\\") || path.starts_with("//");
+    let mut s = path.replace('\\', "/");
+    let prefix = if unc {
+        s = s.trim_start_matches('/').to_string();
+        "//"
+    } else {
+        ""
+    };
+    while s.contains("//") {
+        s = s.replace("//", "/");
+    }
+    let mut out = format!("{prefix}{s}");
+    if out.len() > 1 && !(out.len() == 3 && out.as_bytes()[1] == b':') {
+        while out.ends_with('/') {
+            out.pop();
+        }
+    }
+    let b = out.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        // Letra de drive no Windows não distingue maiúscula/minúscula.
+        let lower = (b[0] as char).to_ascii_lowercase();
+        out.replace_range(0..1, &lower.to_string());
+    }
+    out
+}
+
 /// Fica dentro de uma das pastas: absoluto, sem `..` e com uma delas como prefixo.
 pub fn inside(path: &str, dirs: &[Value]) -> bool {
-    let p = Path::new(path);
-    p.is_absolute()
-        && !p.components().any(|c| c == Component::ParentDir)
-        && dirs
-            .iter()
-            .filter_map(Value::as_str)
-            .any(|d| p.starts_with(d))
+    if !is_abs(path) || path.split(['/', '\\']).any(|c| c == "..") {
+        return false;
+    }
+    let p = norm_path(path);
+    dirs.iter().filter_map(Value::as_str).any(|d| {
+        if !is_abs(d) {
+            return false;
+        }
+        let d = norm_path(d);
+        let eq = |a: &str, b: &str| {
+            if cfg!(windows) {
+                a.eq_ignore_ascii_case(b)
+            } else {
+                a == b
+            }
+        };
+        if eq(&p, &d) {
+            return true;
+        }
+        let pre = if d.ends_with('/') { d } else { format!("{d}/") };
+        p.get(..pre.len()).is_some_and(|head| eq(head, &pre))
+    })
 }
 
 /// A regra do portão: `ferramentas` (nomes completos) e, se houver, a `entrada` que a chamada tem de
@@ -169,7 +223,7 @@ pub fn gate(rule: &Value, used: u64, tool: &str, input: &Value) -> Result<(), St
         // Glob quando ele é absoluto. Sem caminho, ela lê a pasta de onde o trabalhador sobe.
         let glob = input["pattern"]
             .as_str()
-            .filter(|p| tool == "Glob" && p.starts_with('/'));
+            .filter(|p| tool == "Glob" && is_abs(p));
         for p in [input["file_path"].as_str(), input["path"].as_str(), glob]
             .into_iter()
             .flatten()
@@ -358,11 +412,7 @@ pub fn run_watched(
     if let Some(w) = watch {
         w.arm(rule_path.with_extension("usado"));
     }
-    let hook = format!(
-        "'{}' portao '{}'",
-        std::env::current_exe()?.display(),
-        rule_path.display()
-    );
+    let hook = crate::platform::hook_command(&std::env::current_exe()?, &rule_path);
     let list = |k: &str| -> Vec<&str> {
         rule[k]
             .as_array()

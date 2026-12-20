@@ -25,7 +25,6 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
@@ -712,12 +711,10 @@ fn load_history(cfg: &Config) -> Vec<String> {
 }
 
 fn save_history(cfg: &Config, text: &str) {
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(cfg.data_dir.join(HISTORY_FILE))
-    {
+    if let Ok(mut f) = crate::platform::open_private(
+        std::fs::OpenOptions::new().create(true).append(true),
+        &cfg.data_dir.join(HISTORY_FILE),
+    ) {
         let _ = writeln!(
             f,
             "{}",

@@ -56,7 +56,7 @@ struct Ctx<'a> {
 
 impl Ctx<'_> {
     fn finish(&self, mut r: Round) -> Option<(Round, Vec<String>)> {
-        if r.project.starts_with(&self.skip) || r.text.trim().is_empty() {
+        if Path::new(&r.project).starts_with(&self.skip) || r.text.trim().is_empty() {
             return None;
         }
         r.text = redact(&r.text).into_owned();
@@ -191,7 +191,7 @@ fn rel(root: &Path, p: &Path) -> String {
     p.strip_prefix(root)
         .unwrap_or(p)
         .to_string_lossy()
-        .into_owned()
+        .replace('\\', "/")
 }
 
 pub(crate) enum Kind {

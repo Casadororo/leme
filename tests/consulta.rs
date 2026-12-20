@@ -61,7 +61,10 @@ fn run(root: &Path, with_rules: bool) -> String {
     .unwrap();
     std::fs::write(
         conf.join("repos.toml"),
-        format!("\"acme/loja\" = \"{}\"\n", loja.display()),
+        format!(
+            "\"acme/loja\" = {}\n",
+            serde_json::Value::from(loja.to_string_lossy())
+        ),
     )
     .unwrap();
     let bin = std::env::var("LEME_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_leme").into());
@@ -154,7 +157,10 @@ fn admits(reply: &str) -> Vec<&'static str> {
 
 /// As conversas que a avaliação deixou na conta (`<conta>/projects/<pasta da run>`): vão embora.
 fn forget(tag: &str) {
-    let Some(home) = std::env::var_os("HOME") else {
+    let Some(home) = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+    else {
         return;
     };
     let projects = PathBuf::from(home).join(".claude/projects");
