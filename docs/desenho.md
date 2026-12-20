@@ -225,9 +225,10 @@ protocolo (`In::Memory`, `In::Invalid`, `In::Card` e `Out::Memory`), e a lista n
 **As regras do repositório.** O cérebro sobe na `run/` e nunca veria o que o Claude Code carrega da
 pasta de um repositório. Quando a mensagem cita um repositório do `repos.toml` (a entidade `repo:`, o
 nome inteiro, ou o nome curto como palavra) ou ele é o `repo:` de mais peso da frente, a mensagem leva
-o `CLAUDE.md` e o `CLAUDE.local.md` dele (até 8 mil caracteres cada) e a lista de `.claude/rules/`
-com a primeira linha de cada arquivo, que o cérebro lê inteiro quando o assunto pede. Das pastas
-extras vai o índice (`CLAUDE.md`, `CLAUDE.local.md`, `index.md`, ou o `README.md` sem outro). Cada
+o `AGENTS.md`, o `CLAUDE.md` e o `CLAUDE.local.md` dele (até 8 mil caracteres cada; um `CLAUDE.md`
+que só importa `@AGENTS.md` não se repete) e a lista de `.claude/rules/` com a primeira linha de cada
+arquivo, que o cérebro lê inteiro quando o assunto pede. Das pastas extras vai o índice (`AGENTS.md`,
+`CLAUDE.md`, `CLAUDE.local.md`, `index.md`, ou o `README.md` sem outro). Cada
 arquivo vai a um processo de cérebro uma vez e de novo só quando a hora de mudança dele muda
 (`Brain::sent`); a lista de `.claude/rules/` conta como um arquivo. O teto do turno é de 24 mil
 caracteres; a pasta que não cabe vira uma linha («não couberam: leia os arquivos») e volta no próximo

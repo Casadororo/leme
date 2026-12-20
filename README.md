@@ -9,7 +9,7 @@ direto quando são internas e pedem uma tecla quando atingem outras pessoas.
 - Desenho: [`docs/desenho.md`](docs/desenho.md)
 - Plano: [`docs/plano.md`](docs/plano.md)
 - Como o leme trabalha: [`diretrizes/diretrizes.md`](diretrizes/diretrizes.md)
-- Como desenvolver: [`CLAUDE.md`](CLAUDE.md)
+- Como desenvolver: [`AGENTS.md`](AGENTS.md) (importado por [`CLAUDE.md`](CLAUDE.md))
 
 ## A memória (fase 1)
 
@@ -197,11 +197,11 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   Configurações › Leitura, com os arquivos de segredo negados em todas; não escreve nem roda nada.
   Parado há 55 min, o cérebro morre, e a frente volta pelo `--resume` da mesma sessão.
 - **As regras do repositório vão junto.** Quando a mensagem ou a frente cita um repositório do
-  `repos.toml`, a mensagem leva o `CLAUDE.md`, o `CLAUDE.local.md` e a lista de `.claude/rules/` dele,
-  como o Claude Code faria aberto naquela pasta, e o índice das pastas extras; cada arquivo vai uma
-  vez por cérebro, e de novo só quando muda. Antes de escrever um SQL, um comando ou um formato sobre
-  um termo seu, o leme procura a fonte (a memória, as regras, as pastas) e diz qual usou; sem fonte,
-  diz que não conhece o processo, em vez de inventar.
+  `repos.toml`, a mensagem leva o `AGENTS.md`, o `CLAUDE.md`, o `CLAUDE.local.md` e a lista de
+  `.claude/rules/` dele, como o agente veria aberto naquela pasta, e o índice das pastas extras; cada
+  arquivo vai uma vez por cérebro, e de novo só quando muda. Antes de escrever um SQL, um comando ou
+  um formato sobre um termo seu, o leme procura a fonte (a memória, as regras, as pastas) e diz qual
+  usou; sem fonte, diz que não conhece o processo, em vez de inventar.
 - **Guardar na memória:** «guarda na memória o essencial» depois de ler um arquivo grava o fato, e a
   conversa mostra «guardei na memória: …» depois da resposta. O «desfazer» da linha marca o fato
   como «não vale mais», como a tela de memória, e risca o texto.

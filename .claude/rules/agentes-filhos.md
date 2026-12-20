@@ -7,7 +7,7 @@ Cada filho é uma sessão em background que o agente pai abriu com um briefing
 
 - **Antes de mudar código,** lê o briefing inteiro e os arquivos que ele aponta.
 - **Worktree próprio** em `<clone>/.claude/worktrees/<assunto>`, nascido da `origin/main`
-  (`CLAUDE.md`).
+  (`AGENTS.md`).
 - **Um PR por briefing.** Mais de um só se o briefing deixar, e cada um passa no CI sozinho.
 - **Não para para perguntar.** Decide pelo briefing, pelas regras e pelo código, e registra as
   premissas no PR. Pergunta ao pai, numa mensagem para a sessão «leme», só o que nenhuma premissa
