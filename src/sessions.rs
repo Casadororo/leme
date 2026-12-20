@@ -29,8 +29,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -306,12 +304,15 @@ fn program(cmd: &str) -> String {
             return "um comando".into();
         }
     }
-    let name = words.next().and_then(|w| w.rsplit('/').next()).filter(|w| {
-        !w.is_empty()
-            && w.len() <= 24
-            && w.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
-    });
+    let name = words
+        .next()
+        .and_then(|w| w.rsplit(['/', '\\']).next())
+        .filter(|w| {
+            !w.is_empty()
+                && w.len() <= 24
+                && w.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        });
     let Some(name) = name else {
         return "um comando".into();
     };
@@ -340,8 +341,16 @@ impl Tally {
             "Read" => {
                 self.files += 1;
                 let f = text("file_path");
-                let f = f.strip_prefix(dir).map_or(f, |r| r.trim_start_matches('/'));
-                format!("lendo {}", safe(f, 48))
+                let f = Path::new(f)
+                    .strip_prefix(dir)
+                    .ok()
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|| {
+                        f.strip_prefix(dir)
+                            .map_or(f, |r| r.trim_start_matches(['/', '\\']))
+                            .replace('\\', "/")
+                    });
+                format!("lendo {}", safe(&f, 48))
             }
             "Grep" | "Glob" => {
                 self.searches += 1;
@@ -501,10 +510,10 @@ fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
     })
     .current_dir(&s.dir)
     .env("DISABLE_AUTOUPDATER", "1")
-    .process_group(0)
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::null());
+    crate::platform::detach(&mut cmd);
     let (child, stdin, events) = brain::start(cmd)?;
     Ok(Live {
         child,
@@ -689,22 +698,20 @@ fn next_request(folder: &Path) -> Option<(String, Value)> {
 /// Grava ao lado e renomeia: quem lê nunca vê o arquivo pela metade. 0600.
 fn put(path: &Path, v: &Value) -> Res<()> {
     let tmp = path.with_extension("tmp");
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
+    let mut f = crate::platform::open_private(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true),
+        &tmp,
+    )?;
     f.write_all(v.to_string().as_bytes())?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
 
 fn make_folder(path: &Path) -> Res<()> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)?;
+    crate::platform::create_dir_private(path)?;
     Ok(())
 }
 
@@ -880,12 +887,12 @@ fn spawn_owner(cfg: &Config, id: &str, core: Option<u32>) -> Res<()> {
     if let Some(p) = core {
         cmd.arg(p.to_string());
     }
-    let mut child = cmd
-        .env_remove("LEME_TURNO")
+    cmd.env_remove("LEME_TURNO")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
+        .stderr(Stdio::null());
+    crate::platform::detach(&mut cmd);
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("não abri a análise: {e}"))?;
     // Quem espera o processo é uma thread, para ele não ficar zumbi.

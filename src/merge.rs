@@ -6,12 +6,11 @@ use crate::Res;
 use crate::actions::{self, Done};
 use crate::config::Config;
 use serde_json::{Value, json};
-use std::process::Command;
 
 /// O `gh` (ou o de `LEME_GH`, nos testes e no demo), rodando na `run/` do leme.
 fn gh(cfg: &Config, args: &[&str]) -> Res<String> {
     let prog = std::env::var("LEME_GH").unwrap_or_else(|_| "gh".into());
-    let out = Command::new(prog)
+    let out = crate::platform::program(&prog)
         .args(args)
         .current_dir(cfg.data_dir.join("run"))
         .output()
@@ -239,25 +238,7 @@ pub mod tests {
     pub fn use_fake_gh() {
         static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
         ONCE.get_or_init(|| {
-            let path = std::env::temp_dir().join(format!("leme-gh-falso-{}.sh", std::process::id()));
-            std::fs::write(
-                &path,
-                r#"#!/bin/sh
-case "$1 $2" in
-  "pr view")
-    state=OPEN; [ -f "merged-$3" ] && state=MERGED
-    head=abc1234def; [ "$3" = 13 ] && [ -f seen-13 ] && head=fff9999aaa; touch "seen-$3"
-    draft=false; [ "$3" = 14 ] && draft=true
-    printf '{"state":"%s","headRefOid":"%s","title":"Dedup na importação em lote","isDraft":%s}\n' "$state" "$head" "$draft";;
-  "pr merge")
-    echo "$@" >> gh-merge.txt; touch "merged-$3";;
-  *) exit 1;;
-esac
-"#,
-            )
-            .unwrap();
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-                .unwrap();
+            let path = crate::fake_cli::bin("gh");
             // SAFETY: só os testes leem LEME_GH, e o valor é o mesmo para todos.
             unsafe { std::env::set_var("LEME_GH", path) };
         });

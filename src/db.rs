@@ -7,7 +7,6 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufWriter, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -453,11 +452,10 @@ impl Log {
     pub fn append(&mut self, at: i64, line: &str) -> Res<()> {
         let month = time::date(at, 0)[..7].to_string();
         if !self.files.contains_key(&month) {
-            let f = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .mode(0o600)
-                .open(self.dir.join(format!("{month}.jsonl")))?;
+            let f = crate::platform::open_private(
+                std::fs::OpenOptions::new().create(true).append(true),
+                &self.dir.join(format!("{month}.jsonl")),
+            )?;
             self.files.insert(month.clone(), BufWriter::new(f));
         }
         let w = self.files.get_mut(&month).expect("aberto acima");

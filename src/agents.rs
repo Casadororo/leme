@@ -22,7 +22,6 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -497,17 +496,13 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
     let s = |k: &str| args[k].as_str().unwrap_or_default();
     let c = db::open(&cfg.db_path())?;
     let folder = cfg.data_dir.join("agentes");
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&folder)?;
+    crate::platform::create_dir_private(&folder)?;
     let now = time::now_ms();
     let file = folder.join(format!("{now}-{}.md", fronts::slug(s("nome"))));
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&file)?;
+    let mut f = crate::platform::open_private(
+        std::fs::OpenOptions::new().write(true).create_new(true),
+        &file,
+    )?;
     f.write_all(briefing(&c, args)?.as_bytes())?;
     let prompt = format!(
         "Leia inteiro o briefing em {} e siga-o: ele traz o pedido, o contexto e como trabalhar.",
@@ -688,12 +683,11 @@ pub fn follow(cfg: &Config, agents: &[Agent]) {
 fn end(cfg: &Config, path: &Path, a: &Agent) -> Res<()> {
     // O app e a TUI veem o mesmo fim: só quem cria o arquivo resume, e relê a tarefa antes.
     let lock = path.with_extension("fim");
-    if std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&lock)
-        .is_err()
+    if crate::platform::open_private(
+        std::fs::OpenOptions::new().write(true).create_new(true),
+        &lock,
+    )
+    .is_err()
     {
         return Ok(());
     }
@@ -985,21 +979,12 @@ fn paused(transcript: &Path) -> bool {
 /// (`resume`), porque o CLI não tem como pôr uma mensagem numa sessão que roda; ela fica lida quando
 /// o trabalho acorda com ela. Até lá, o operador a edita ou a tira.
 pub fn deliver(cfg: &Config) {
-    let Ok(rd) = std::fs::read_dir(tasks::dir(cfg)) else {
-        return;
-    };
-    for entry in rd.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(id) = name.strip_suffix(".dizer.json") else {
-            continue;
-        };
+    for s in open_jobs(cfg) {
+        let id = &s.task.id;
         let path = tasks::path(cfg, id);
-        if !id.starts_with("trabalho:") || !tasks::told(&path).iter().any(|m| m.sent.is_none()) {
+        if !tasks::told(&path).iter().any(|m| m.sent.is_none()) {
             continue;
         }
-        let Ok(s) = tasks::load(&path) else {
-            continue;
-        };
         let asks = s.task.state == ASKS;
         let pause = asks
             || (s.task.state == "rodando"

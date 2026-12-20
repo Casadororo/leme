@@ -28,7 +28,6 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -2421,14 +2420,15 @@ struct Screen {
 impl Screen {
     /// Sem o arquivo (disco cheio, permissão), a conversa segue, só não volta ao reabrir.
     fn open(path: &Path, tx: Sender<Out>) -> Screen {
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .append(true)
-            .create(true)
-            .mode(0o600)
-            .open(path)
-            .ok()
-            .map(Arc::new);
+        let file = crate::platform::open_private(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .append(true)
+                .create(true),
+            path,
+        )
+        .ok()
+        .map(Arc::new);
         // Uma queda no meio da escrita deixa a última linha sem o fim: a próxima começa numa nova,
         // para não colar nela e se perder junto.
         if let Some(mut f) = file.as_deref() {
@@ -4233,13 +4233,16 @@ pub mod tests {
         drop(r);
         let file = std::fs::read_to_string(cfg.data_dir.join(SCREEN)).unwrap();
         assert!(!file.contains(&secret), "redigido antes de gravar");
-        let mode = std::fs::metadata(cfg.data_dir.join(SCREEN))
-            .unwrap()
-            .permissions();
-        assert_eq!(
-            std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
-            0o600
-        );
+        #[cfg(unix)]
+        {
+            let mode = std::fs::metadata(cfg.data_dir.join(SCREEN))
+                .unwrap()
+                .permissions();
+            assert_eq!(
+                std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+                0o600
+            );
+        }
 
         let again = run(&cfg, vec![]);
         assert_eq!(

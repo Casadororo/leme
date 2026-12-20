@@ -334,7 +334,7 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 return Ok(tasks::lines(cfg, "", crate::time::now_ms()).join("\n"));
             }
             // Só o nome de uma tarefa da pasta, nunca um caminho.
-            if id.contains(['/', '.']) {
+            if id.contains(['/', '\\', '.']) {
                 return Err(format!("id inválido: {id}").into());
             }
             let s =
@@ -1091,9 +1091,13 @@ mod tests {
         };
         assert!(!names(&cfg).contains(&"verificar".to_string()));
         std::fs::create_dir_all(&cfg.conf_dir).unwrap();
+        let bin =
+            serde_json::Value::from(crate::fake_cli::bin("verify").to_string_lossy()).to_string();
         std::fs::write(
             cfg.conf_dir.join("config.toml"),
-            "[[verificar]]\nnome = \"contar\"\nsobre = \"conta as linhas\"\ncomando = [\"wc\", \"-l\", \"{arquivo}\"]\n",
+            format!(
+                "[[verificar]]\nnome = \"contar\"\nsobre = \"conta as linhas\"\ncomando = [{bin}, \"contar\", \"{{arquivo}}\"]\n"
+            ),
         )
         .unwrap();
         assert!(names(&cfg).contains(&"verificar".to_string()));

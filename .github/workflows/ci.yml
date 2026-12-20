@@ -43,3 +43,19 @@ jobs:
       - run: npm --prefix app ci --ignore-scripts
       - run: npm --prefix app run typecheck
       - run: env -u DISPLAY -u WAYLAND_DISPLAY npm --prefix app run test:e2e
+
+  # The Rust core and synthetic demo on Windows.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - name: app/src/protocol is up to date
+        shell: bash
+        run: |
+          git status --porcelain app/src/protocol
+          test -z "$(git status --porcelain app/src/protocol)"

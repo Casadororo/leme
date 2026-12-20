@@ -11,8 +11,7 @@ mod tubos;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -65,19 +64,40 @@ fn history(dir: &Path) {
     }
 }
 
-/// Um `gh` de mentira: cada `pr list` traz dois PRs mergeados novos, e `pr view` o retrato de um.
-const GH: &str = r#"#!/bin/sh
-d=$(dirname "$0")
-now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-case "$1 $2" in
-  "pr list")
-    n=$(cat "$d/n" 2>/dev/null || echo 100); n=$((n+2)); echo $n > "$d/n"
-    printf '[{"number":%s,"url":"https://github.com/acme/loja/pull/%s","mergedAt":"%s"},{"number":%s,"url":"https://github.com/acme/loja/pull/%s","mergedAt":"%s"}]\n' $n $n $now $((n+1)) $((n+1)) $now;;
-  "pr view")
-    printf '{"number":%s,"url":"https://github.com/acme/loja/pull/%s","title":"Corrige a tabela_pedidos","body":"x","files":[{"path":"src/a.rs"}],"mergedAt":"%s","mergeCommit":{"oid":"abc1234000000000000000000000000000000000"},"state":"MERGED","headRefOid":"abc1234"}\n' "$3" "$3" $now;;
-  *) exit 1;;
-esac
-"#;
+/// Um `gh` de mentira portátil via `leme _demo-gh --banco`: cada `pr list` traz dois PRs mergeados
+/// novos, e `pr view` o retrato de um.
+fn write_fake_gh(bin: &Path) -> PathBuf {
+    let exe = env!("CARGO_BIN_EXE_leme");
+    let bin_s = bin.to_string_lossy();
+    #[cfg(windows)]
+    {
+        let gh = bin.join("gh.cmd");
+        let meta = serde_json::to_string(&[exe, "_demo-gh", "--banco", bin_s.as_ref()]).unwrap();
+        std::fs::write(
+            &gh,
+            format!("@rem leme-exec:{meta}\r\n@\"{exe}\" _demo-gh --banco \"{bin_s}\" %*\r\n"),
+        )
+        .unwrap();
+        gh
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let gh = bin.join("gh");
+        let q = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+        std::fs::write(
+            &gh,
+            format!(
+                "#!/bin/sh\nexec {} _demo-gh --banco {} \"$@\"\n",
+                q(exe),
+                q(&bin_s)
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        gh
+    }
+}
 
 /// O que cada processo disse com o banco ocupado, e onde.
 type Seen = Arc<Mutex<Vec<String>>>;
@@ -193,9 +213,15 @@ fn the_first_ingest_never_locks_the_chat_the_brains_or_the_watcher() {
     history(&dir);
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(bin.join("gh"), GH).unwrap();
-    std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let gh = write_fake_gh(&bin);
+    let mut paths = vec![bin.clone()];
+    if let Some(old) = std::env::var_os("PATH") {
+        paths.extend(std::env::split_paths(&old));
+    }
+    let path = std::env::join_paths(paths)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
     let seen: Seen = Arc::default();
 
     // O núcleo, como o app o sobe (com o `claude` do demo), e a tela nos tubos dele.
@@ -220,6 +246,11 @@ fn the_first_ingest_never_locks_the_chat_the_brains_or_the_watcher() {
             .until(Duration::from_secs(20), |v| v["t"] == "note")
             .is_some()
     );
+    let claude_name = if cfg!(windows) {
+        "claude.cmd"
+    } else {
+        "claude.sh"
+    };
     let env: Vec<(String, String)> = vec![
         (
             "LEME_CONFIG".into(),
@@ -228,8 +259,9 @@ fn the_first_ingest_never_locks_the_chat_the_brains_or_the_watcher() {
         ("LEME_DATA".into(), dir.join("data").display().to_string()),
         (
             "LEME_CLAUDE".into(),
-            dir.join("claude.sh").display().to_string(),
+            dir.join(claude_name).display().to_string(),
         ),
+        ("LEME_GH".into(), gh.display().to_string()),
         ("PATH".into(), path.clone()),
     ];
 

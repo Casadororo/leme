@@ -241,7 +241,7 @@ pub fn rules(
                 part += &format!("\n### {}\n{}\n", p.display(), cut(text.trim(), RULE_MAX));
             }
         }
-        let rdir = dir.join(".claude/rules");
+        let rdir = dir.join(".claude").join("rules");
         let mut files: Vec<PathBuf> = std::fs::read_dir(&rdir)
             .map(|rd| rd.flatten().map(|e| e.path()).collect())
             .unwrap_or_default();
@@ -461,14 +461,21 @@ mod tests {
             format!(
                 "[leme · regras do repositório acme/loja ({l}): valem para o que você produzir sobre ela]"
             ),
-            format!("### {l}/CLAUDE.md\nRegras gerais da loja."),
-            format!("### {l}/CLAUDE.local.md\n## Consulta genérica\nSem UNION. senha=[redigido]"),
             format!(
-                "### {l}/.claude/rules/ (leia o arquivo inteiro quando o assunto pedir)\n- sql.md: SQL: sem HAVING\n"
+                "### {}\nRegras gerais da loja.",
+                loja.join("CLAUDE.md").display()
             ),
             format!(
-                "### {}/index.md\nÍndice: consultas que funcionaram.",
-                notas.display()
+                "### {}\n## Consulta genérica\nSem UNION. senha=[redigido]",
+                loja.join("CLAUDE.local.md").display()
+            ),
+            format!(
+                "### {}/ (leia o arquivo inteiro quando o assunto pedir)\n- sql.md: SQL: sem HAVING\n",
+                loja.join(".claude").join("rules").display()
+            ),
+            format!(
+                "### {}\nÍndice: consultas que funcionaram.",
+                notas.join("index.md").display()
             ),
         ] {
             assert!(out.contains(&part), "faltou {part} em {out}");

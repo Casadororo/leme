@@ -23,9 +23,8 @@
 use crate::config::{Config, expand};
 use crate::worker::BLOCKED;
 use crate::{Res, redact};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -48,7 +47,7 @@ pub struct Verify {
 
 /// Os comandos do `config.toml` do operador. Um sem `nome` ou sem `comando` fica fora.
 pub fn list(cfg: &Config) -> Vec<Verify> {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let home = crate::platform::home_dir();
     let Ok(t) = std::fs::read_to_string(cfg.conf_dir.join("config.toml"))
         .map_err(|e| e.to_string())
         .and_then(|s| s.parse::<toml::Table>().map_err(|e| e.to_string()))
@@ -107,7 +106,7 @@ pub fn run(cfg: &Config, name: &str, text: &str) -> Res<String> {
     // Só o que parece caminho: `t.key_id` numa consulta não é a chave `*.key`.
     if let Some(w) = text
         .split(|c: char| c.is_whitespace() || "'\"`(),;=".contains(c))
-        .filter(|w| w.contains('/') || w.starts_with('.'))
+        .filter(|w| w.contains(['/', '\\']) || w.starts_with('.'))
         .find(|w| crate::history::secret(w))
     {
         return Err(format!("{BLOCKED} {w} é arquivo de segredo: o leme não lê").into());
@@ -118,7 +117,7 @@ pub fn run(cfg: &Config, name: &str, text: &str) -> Res<String> {
         std::process::id(),
         SEQ.fetch_add(1, Ordering::SeqCst)
     ));
-    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    crate::platform::create_dir_private(&dir)?;
     let out = exec(&v, &dir, text);
     let _ = std::fs::remove_dir_all(&dir);
     out
@@ -126,12 +125,11 @@ pub fn run(cfg: &Config, name: &str, text: &str) -> Res<String> {
 
 fn exec(v: &Verify, dir: &Path, text: &str) -> Res<String> {
     let input = dir.join(format!("entrada.{}", v.ext));
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&input)
-        .and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()))?;
+    crate::platform::open_private(
+        std::fs::OpenOptions::new().write(true).create_new(true),
+        &input,
+    )
+    .and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()))?;
     let path = input.display().to_string();
     let argv: Vec<String> = v
         .argv
@@ -140,7 +138,7 @@ fn exec(v: &Verify, dir: &Path, text: &str) -> Res<String> {
         .collect();
     let log = dir.join("saida.txt");
     let file = std::fs::File::create(&log)?;
-    let mut child = Command::new(&argv[0])
+    let mut child = crate::platform::program(&argv[0])
         .args(&argv[1..])
         .envs(v.env.iter().map(|(k, x)| (k, x)))
         .current_dir(dir)
@@ -200,28 +198,32 @@ mod tests {
             "{err}"
         );
 
+        let bin =
+            serde_json::Value::from(crate::fake_cli::bin("verify").to_string_lossy()).to_string();
         std::fs::write(
             cfg.conf_dir.join("config.toml"),
-            r#"
+            format!(
+                r#"
 [[verificar]]
 nome = "contar"
 sobre = "conta as linhas da consulta"
-comando = ["wc", "-l", "{arquivo}"]
+comando = [{bin}, "contar", "{{arquivo}}"]
 extensao = "sql"
 
 [[verificar]]
 nome = "eco"
-comando = ["sh", "-c", "cat \"$1\"; echo token=$SENHA_FALSA; exit 3", "x", "{arquivo}"]
-ambiente = { SENHA_FALSA = "abc123" }
+comando = [{bin}, "eco", "{{arquivo}}"]
+ambiente = {{ SENHA_FALSA = "abc123" }}
 
 [[verificar]]
 nome = "lento"
-comando = ["sleep", "5"]
+comando = [{bin}, "lento"]
 prazo_s = 1
 
 [[verificar]]
 nome = "sem comando"
-"#,
+"#
+            ),
         )
         .unwrap();
         let names: Vec<String> = list(&cfg).into_iter().map(|v| v.name).collect();
