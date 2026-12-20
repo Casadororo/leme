@@ -152,13 +152,15 @@ const RULES_MAX: usize = 24_000;
 /// Quantos arquivos de `.claude/rules/` a lista mostra.
 const RULES_LISTED: usize = 40;
 
-/// As regras dos repositórios que a mensagem ou a frente citam, como o Claude Code as carrega da
-/// pasta dele: o `CLAUDE.md` e o `CLAUDE.local.md` inteiros (com teto) e a lista de `.claude/rules/`
+/// As regras dos repositórios que a mensagem ou a frente citam, como os agentes as carregam da
+/// pasta dele: o `AGENTS.md`, o `CLAUDE.md` e o `CLAUDE.local.md` inteiros (com teto; se o
+/// `CLAUDE.md` só importa `@AGENTS.md`, não repete o ponteiro) e a lista de `.claude/rules/`
 /// com a primeira linha de cada arquivo, que o cérebro lê inteiro com o Read quando o assunto pede.
 /// O cérebro sobe na `run/` e nunca as veria. Das pastas extras das configurações vai o índice
-/// (`CLAUDE.md`, `CLAUDE.local.md`, `index.md` ou o `README.md`). Cada arquivo vai a um processo de
-/// cérebro uma vez e de novo só quando muda (`sent`, pela hora de mudança). Um repositório é citado
-/// pela entidade `repo:`, pelo nome curto como palavra da mensagem, ou é o de mais peso da frente.
+/// (`AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `index.md` ou o `README.md`). Cada arquivo vai a
+/// um processo de cérebro uma vez e de novo só quando muda (`sent`, pela hora de mudança). Um
+/// repositório é citado pela entidade `repo:`, pelo nome curto como palavra da mensagem, ou é o de
+/// mais peso da frente.
 pub fn rules(
     c: &Connection,
     cfg: &Config,
@@ -190,7 +192,7 @@ pub fn rules(
             dirs.push((
                 format!("do repositório {key}"),
                 dir.clone(),
-                &["CLAUDE.md", "CLAUDE.local.md"],
+                &["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md"],
             ));
         }
     }
@@ -198,13 +200,20 @@ pub fn rules(
         dirs.push((
             "da pasta extra".into(),
             dir,
-            &["CLAUDE.md", "CLAUDE.local.md", "index.md", "README.md"],
+            &[
+                "AGENTS.md",
+                "CLAUDE.md",
+                "CLAUDE.local.md",
+                "index.md",
+                "README.md",
+            ],
         ));
     }
     let mut out = String::new();
     for (what, dir, names) in dirs {
         let mut part = String::new();
         let mut indexed = false;
+        let mut has_agents = false;
         for name in names {
             // Das pastas extras, o README só quando não há outro índice.
             if *name == "README.md" && indexed {
@@ -217,6 +226,16 @@ pub fn rules(
             ) else {
                 continue;
             };
+            // Quando `CLAUDE.md` só importa o `AGENTS.md` que já existe, não repete o ponteiro.
+            if *name == "CLAUDE.md"
+                && has_agents
+                && matches!(text.trim(), "@AGENTS.md" | "@./AGENTS.md")
+            {
+                continue;
+            }
+            if *name == "AGENTS.md" && !text.trim().is_empty() {
+                has_agents = true;
+            }
             indexed = true;
             if fresh(sent, &p, at) && !text.trim().is_empty() {
                 part += &format!("\n### {}\n{}\n", p.display(), cut(text.trim(), RULE_MAX));
@@ -490,6 +509,57 @@ mod tests {
         .unwrap();
         let out = rules(&c, &cfg, "pedidos", "e agora?", &mut HashMap::new());
         assert!(out.contains("CLAUDE.local.md"), "{out}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[test]
+    fn rules_reads_agents_md_and_skips_claude_import_stub() {
+        let mut cfg = config("regras-agents");
+        let loja = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(&loja).unwrap();
+        let agents = loja.join("AGENTS.md");
+        let claude = loja.join("CLAUDE.md");
+        let local = loja.join("CLAUDE.local.md");
+        std::fs::write(&agents, "Regras compartilhadas da loja.").unwrap();
+        std::fs::write(&claude, "@AGENTS.md\n").unwrap();
+        std::fs::write(&local, "Preferência local.").unwrap();
+        cfg.repos = vec![("acme/loja".into(), loja.clone())];
+        let c = db::open(&cfg.db_path()).unwrap();
+
+        let mut sent = HashMap::new();
+        let out = rules(&c, &cfg, "bi", "abre a loja", &mut sent);
+        assert!(
+            out.contains(&format!(
+                "### {}\nRegras compartilhadas da loja.",
+                agents.display()
+            )),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!("### {}\nPreferência local.", local.display())),
+            "{out}"
+        );
+        assert!(
+            !out.contains("CLAUDE.md") && !out.contains("@AGENTS.md"),
+            "{out}"
+        );
+
+        // No turno seguinte, o ponteiro continua ignorado mesmo com AGENTS.md já enviado.
+        assert_eq!(rules(&c, &cfg, "bi", "e a loja?", &mut sent), "");
+
+        // Se o CLAUDE.md trouxer instrução extra além do import, ele vai junto.
+        std::fs::write(&claude, "@AGENTS.md\n\nNota extra só do Claude Code.").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&claude)
+            .unwrap()
+            .set_modified(SystemTime::now() + std::time::Duration::from_secs(5))
+            .unwrap();
+        let out = rules(&c, &cfg, "bi", "e a loja?", &mut sent);
+        assert!(
+            out.contains("Nota extra só do Claude Code.") && !out.contains("Regras compartilhadas"),
+            "{out}"
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
