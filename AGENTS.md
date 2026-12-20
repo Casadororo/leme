@@ -94,6 +94,7 @@ Fonte única, sem duplicar texto nem usar symlink (funciona igual no Linux e no 
 |:-|:-|
 | `.claude/rules/fronteira.md` | o que nunca entra no repositório: nada da org, nenhum dado |
 | `.claude/rules/dependencias.md` | só bibliotecas, poucas e travadas; nenhuma ferramenta externa |
+| `.claude/rules/decisoes.md` | pesquisa na web, alternativas com prós/contras, fontes confiáveis e prova antes de decidir |
 | `.claude/rules/seguranca.md` | o CLI oficial sem modificar, os níveis de ação no código, o Slack |
 | `.claude/rules/prints.md` | tela se mostra em PNG real |
 | `.claude/rules/app.md` | o app desktop: Electron + React/TS, núcleo Rust como processo filho, tudo headless, testes e release |
