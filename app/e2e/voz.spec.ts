@@ -204,6 +204,13 @@ test('leitura das respostas: botão Ouvir/Parar (sistema e motor local) e leitur
     await expect(page.locator('.done')).toHaveCount(2, { timeout: 30_000 })
     await expect.poll(() => page.evaluate(() => (window as unknown as { __voice: { spoken: unknown[] } }).__voice.spoken.length)).toBe(1)
 
+    // A leitura automática e o botão da resposta têm o mesmo id: o botão dela diz «Parar» e para.
+    const tocando = page.getByTestId('ouvir').last()
+    await expect(tocando).toHaveText('Parar')
+    await tocando.click()
+    await expect(tocando).toHaveText('Ouvir')
+    expect(await page.evaluate(() => (window as unknown as { __voice: { spoken: unknown[] } }).__voice.spoken.length)).toBe(1)
+
     // Troca para motor local (`In::Speak` -> `Out::Speech` -> Web Audio): «Ouvir» toca o buffer WAV.
     const voz2 = await openVoiceSettings(page)
     await voz2.getByLabel('Motor de voz').selectOption('local')

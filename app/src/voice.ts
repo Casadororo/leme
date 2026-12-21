@@ -185,17 +185,25 @@ export async function startRecording(onLevel: (level: number) => void): Promise<
   }
 }
 
-/** Escolhe a melhor voz do sistema: a pedida pelo nome, ou uma voz local em `pt-BR`/`pt`. */
+/** Escolhe a voz do sistema: a pedida pelo nome ou uma em `pt-BR`/`pt`, sempre **local**. Uma voz
+ * `localService === false` manda o texto para um servidor de fora, e o leme não faz isso sem avisar:
+ * sem voz local, devolve `null`. */
 export function pickSystemVoice(voices: SpeechSynthesisVoice[], wanted: string): SpeechSynthesisVoice | null {
-  if (!voices.length) return null
+  const local = voices.filter((v) => v.localService)
   if (wanted) {
-    const exact = voices.find((v) => v.name === wanted)
+    const exact = local.find((v) => v.name === wanted)
     if (exact) return exact
   }
-  const ptBrLocal = voices.find((v) => v.lang.toLowerCase().startsWith('pt-br') && v.localService)
-  const ptBr = voices.find((v) => v.lang.toLowerCase().startsWith('pt-br'))
-  const pt = voices.find((v) => v.lang.toLowerCase().startsWith('pt'))
-  return ptBrLocal ?? ptBr ?? pt ?? voices[0] ?? null
+  const lang = (v: SpeechSynthesisVoice) => v.lang.toLowerCase()
+  return local.find((v) => lang(v).startsWith('pt-br')) ?? local.find((v) => lang(v).startsWith('pt')) ?? null
+}
+
+/** O id estável de uma resposta para a leitura: o mesmo no botão «Ouvir» e na leitura automática,
+ * qualquer que seja a posição da linha na conversa (FNV-1a do texto). */
+export function replyId(text: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193)
+  return `reply-${(h >>> 0).toString(16)}-${text.length}`
 }
 
 /** Observa as vozes do sistema (`speechSynthesis.getVoices()`), inclusive quando chegam de forma
@@ -217,7 +225,7 @@ export const SAMPLE_TEXT = 'Olá, o leme está pronto para ler as respostas em v
 /** Controla a leitura em voz alta (sistema ou motor local do núcleo), garantindo que só uma fala
  * toque por vez e que `stop()` cale imediatamente. */
 export function createSpeaker(
-  sendSpeak: (text: string, voice: string, rate: number) => void,
+  sendSpeak: (req: number, text: string, voice: string, rate: number) => void,
   onChange: (speakingId: string | null, error: string | null) => void,
 ) {
   let activeId: string | null = null
@@ -225,6 +233,8 @@ export function createSpeaker(
   let playCtx: AudioContext | null = null
   let playSource: AudioBufferSourceNode | null = null
   let seq = 0
+  // O pedido de leitura ao núcleo que vale: o áudio de outro (mais velho) é ignorado.
+  let req = 0
 
   const stopAudio = () => {
     try {
@@ -246,6 +256,7 @@ export function createSpeaker(
 
   const stop = () => {
     seq++
+    req++
     stopAudio()
     activeId = null
     onChange(null, null)
@@ -256,12 +267,13 @@ export function createSpeaker(
     if (!clean) return
     stopAudio()
     const mySeq = ++seq
+    const myReq = ++req
     activeId = id
     pendingVolume = Math.max(0, Math.min(1, v.tts_volume))
     onChange(id, null)
 
     if (v.tts_engine === 'local') {
-      sendSpeak(clean, v.tts_voice, v.tts_rate)
+      sendSpeak(myReq, clean, v.tts_voice, v.tts_rate)
       return
     }
 
@@ -271,16 +283,22 @@ export function createSpeaker(
       onChange(null, 'leitura do sistema indisponível neste ambiente')
       return
     }
+    const voices = synth.getVoices()
+    const voice = pickSystemVoice(voices, v.tts_voice)
+    if (voices.length && !voice) {
+      activeId = null
+      onChange(null, 'o sistema não tem uma voz em português que rode neste computador; instale uma voz ou use o motor local')
+      return
+    }
     const u = new SpeechSynthesisUtterance(clean)
     u.lang = 'pt-BR'
     u.rate = Math.max(0.75, Math.min(1.75, v.tts_rate))
     u.volume = pendingVolume
-    const voice = pickSystemVoice(synth.getVoices(), v.tts_voice)
     if (voice) {
       try {
         u.voice = voice
       } catch {
-        // voz sintética ou removida pelo sistema: segue na voz padrão do idioma
+        // voz removida pelo sistema: segue na voz padrão do idioma
       }
     }
     u.onend = () => {
@@ -296,8 +314,8 @@ export function createSpeaker(
     synth.speak(u)
   }
 
-  const onSpeech = (wavB64: string, error: string | null) => {
-    if (!activeId) return
+  const onSpeech = (id: number, wavB64: string, error: string | null) => {
+    if (!activeId || id !== req) return
     const mySeq = seq
     if (error || !wavB64) {
       activeId = null
@@ -310,6 +328,7 @@ export function createSpeaker(
         if (playCtx.state === 'suspended') await playCtx.resume()
         const buf = await playCtx.decodeAudioData(fromBase64(wavB64))
         if (seq !== mySeq) return
+        stopAudio() // a leitura anterior para antes de esta tocar
         const src = playCtx.createBufferSource()
         const gain = playCtx.createGain()
         gain.gain.value = pendingVolume
@@ -346,7 +365,6 @@ export function autoVoiceListener(
   onReply: (id: string, text: string, v: Voice) => void,
 ) {
   let quiet = true
-  let seq = 0
   const texts = new Map<string, string[]>()
   return {
     fresh() {
@@ -371,7 +389,7 @@ export function autoVoiceListener(
         if (o.interrupted || !parts?.length) return
         const v = settings()?.voice
         if (!v?.tts_auto) return
-        onReply(`auto-${++seq}`, parts.join('\n\n'), v)
+        onReply(replyId(parts[parts.length - 1]), parts.join('\n\n'), v)
       }
     },
   }

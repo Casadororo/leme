@@ -25,13 +25,20 @@ use std::sync::{Mutex, OnceLock};
 
 /// Limite máximo de um WAV recebido para transcrição (15 MB ≈ 8 min a 16 kHz mono 16-bit).
 pub const MAX_WAV_BYTES: usize = 15 * 1024 * 1024;
-/// Limite máximo de caracteres por pedido de síntese TTS.
+/// Limite de caracteres de um trecho de síntese TTS: o texto maior é quebrado em trechos.
 pub const MAX_TTS_CHARS: usize = 4_000;
+/// Limite do texto inteiro de um pedido de leitura. Acima disso a leitura diz que não lê, em vez de
+/// cortar em silêncio.
+pub const MAX_TTS_TOTAL_CHARS: usize = 40_000;
 /// Versão fixada do runtime compartilhado `k2-fsa/sherpa-onnx` (Apache-2.0).
 pub const SHERPA_VERSION: &str = "2.0.4";
 
 const WHISPER_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2";
 const SUPERTONIC_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2";
+/// SHA-256 de cada arquivo baixado, fixado aqui: o que não bate é apagado e nunca é extraído nem
+/// carregado (`.claude/rules/dependencias.md`). Tirados de baixar uma vez cada arquivo das URLs acima.
+const WHISPER_SHA256: &str = "911b2083efd7c0dca2ac3b358b75222660dc09fb716d64fbfc417ba6c99ff3de";
+const SUPERTONIC_SHA256: &str = "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427";
 const SUPERTONIC_DIR: &str = "sherpa-onnx-supertonic-3-tts-int8-2026-05-11";
 
 /// O estado dos motores locais de voz, enviado à tela (Configurações › Voz) para mostrar se já
@@ -264,7 +271,8 @@ pub fn transcribe(cfg: &Config, wav_b64: &str, lang: Option<&str>) -> (String, O
 }
 
 /// Sintetiza fala em WAV (base64) usando o motor local (`[voz] comando_tts` ou `sherpa-onnx`
-/// Supertonic-3). Devolve `(wav_b64, erro)`.
+/// Supertonic-3). O texto longo é quebrado em trechos e o áudio sai inteiro, num WAV só; acima de
+/// `MAX_TTS_TOTAL_CHARS` devolve o erro, sem ler um pedaço. Devolve `(wav_b64, erro)`.
 pub fn speak(
     cfg: &Config,
     text: &str,
@@ -275,7 +283,15 @@ pub fn speak(
     if trimmed.is_empty() {
         return (String::new(), Some("texto vazio".into()));
     }
-    let clipped = clip_chars(trimmed, MAX_TTS_CHARS);
+    let total = trimmed.chars().count();
+    if total > MAX_TTS_TOTAL_CHARS {
+        return (
+            String::new(),
+            Some(format!(
+                "texto longo demais para ler em voz alta ({total} caracteres; o máximo é {MAX_TTS_TOTAL_CHARS})"
+            )),
+        );
+    }
     let speed = rate
         .filter(|v| v.is_finite())
         .map_or(1.0, |v| v.clamp(0.75, 1.75));
@@ -286,19 +302,54 @@ pub fn speak(
         return (base64_encode(&synth_demo_wav()), None);
     }
     let cmds = voice_commands(cfg);
-    if !cmds.tts.is_empty() {
-        return match run_tts_cmd(cfg, &cmds.tts, clipped) {
-            Ok(wav) => (base64_encode(&wav), None),
-            Err(e) => (String::new(), Some(e)),
+    let base = models_dir(cfg);
+    let mut samples: Vec<f32> = Vec::new();
+    let mut rate_hz = 0u32;
+    for chunk in split_chunks(trimmed, MAX_TTS_CHARS) {
+        let one = if cmds.tts.is_empty() {
+            sherpa::speak(&base, chunk, sid, speed)
+        } else {
+            run_tts_cmd(cfg, &cmds.tts, chunk)
+                .and_then(|wav| parse_wav(&wav).map(|(sr, s)| (s, sr)))
         };
-    }
-    match sherpa::speak(&models_dir(cfg), clipped, sid, speed) {
-        Ok((samples, sr)) => {
-            let wav = encode_wav(&samples, sr);
-            (base64_encode(&wav), None)
+        match one {
+            Ok((part, sr)) => {
+                if rate_hz == 0 {
+                    rate_hz = sr;
+                }
+                samples.extend(if sr == rate_hz {
+                    part
+                } else {
+                    resample_linear(&part, sr, rate_hz)
+                });
+            }
+            Err(e) => return (String::new(), Some(e)),
         }
-        Err(e) => (String::new(), Some(e)),
     }
+    (base64_encode(&encode_wav(&samples, rate_hz)), None)
+}
+
+/// Quebra o texto em trechos de até `max` caracteres, de preferência no fim de um parágrafo, de uma
+/// frase ou de uma palavra; nada se perde.
+fn split_chunks(s: &str, max: usize) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = s.trim();
+    while !rest.is_empty() {
+        let Some((end, _)) = rest.char_indices().nth(max) else {
+            out.push(rest);
+            break;
+        };
+        let head = &rest[..end];
+        let cut = ["\n\n", "\n", ". ", "! ", "? ", " "]
+            .iter()
+            .find_map(|sep| head.rfind(sep).map(|i| i + sep.len()))
+            .filter(|&i| i > 0)
+            .unwrap_or(end);
+        out.push(rest[..cut].trim_end());
+        rest = rest[cut..].trim_start();
+    }
+    out.retain(|c| !c.is_empty());
+    out
 }
 
 /// Baixa sob demanda o runtime oficial `k2-fsa/sherpa-onnx` v2.0.4 e os modelos offline (Whisper
@@ -324,14 +375,14 @@ pub fn download_models(cfg: &Config, mut progress: impl FnMut(VoiceStatus)) -> V
     };
 
     if runtime_lib_dir(&base).is_none() {
-        let Some(url) = runtime_archive_url() else {
+        let Some((url, sha)) = runtime_archive() else {
             let mut s = status(cfg);
             s.message = Some("arquitetura sem binário pré-compilado do sherpa-onnx".into());
             progress(s.clone());
             return s;
         };
         emit("baixando motor sherpa-onnx (v2.0.4)…", &mut progress);
-        if let Err(e) = fetch_and_extract(&base, "runtime", &url) {
+        if let Err(e) = fetch_and_extract(&base, "runtime", &url, sha) {
             let mut s = status(cfg);
             s.message = Some(format!("falha ao baixar sherpa-onnx: {e}"));
             progress(s.clone());
@@ -344,7 +395,7 @@ pub fn download_models(cfg: &Config, mut progress: impl FnMut(VoiceStatus)) -> V
             "baixando modelo de transcrição Whisper base (~207 MB)…",
             &mut progress,
         );
-        if let Err(e) = fetch_and_extract(&base, "whisper", WHISPER_URL) {
+        if let Err(e) = fetch_and_extract(&base, "whisper", WHISPER_URL, WHISPER_SHA256) {
             let mut s = status(cfg);
             s.message = Some(format!("falha ao baixar Whisper: {e}"));
             progress(s.clone());
@@ -362,7 +413,7 @@ pub fn download_models(cfg: &Config, mut progress: impl FnMut(VoiceStatus)) -> V
             "baixando voz neural Supertonic-3 pt-BR (~129 MB)…",
             &mut progress,
         );
-        if let Err(e) = fetch_and_extract(&base, "supertonic", SUPERTONIC_URL) {
+        if let Err(e) = fetch_and_extract(&base, "supertonic", SUPERTONIC_URL, SUPERTONIC_SHA256) {
             let mut s = status(cfg);
             s.message = Some(format!("falha ao baixar Supertonic-3: {e}"));
             progress(s.clone());
@@ -376,34 +427,127 @@ pub fn download_models(cfg: &Config, mut progress: impl FnMut(VoiceStatus)) -> V
     done
 }
 
-fn runtime_archive_url() -> Option<String> {
-    let name = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("windows", "x86_64") => {
-            format!("sherpa-onnx-v{SHERPA_VERSION}-win-x64-shared-MT-Release-lib.tar.bz2")
-        }
-        ("windows", "aarch64") => {
-            format!("sherpa-onnx-v{SHERPA_VERSION}-win-arm64-shared-MT-Release-lib.tar.bz2")
-        }
-        ("linux", "x86_64") => {
-            format!("sherpa-onnx-v{SHERPA_VERSION}-linux-x64-shared-lib.tar.bz2")
-        }
-        ("linux", "aarch64") => {
-            format!("sherpa-onnx-v{SHERPA_VERSION}-linux-aarch64-shared-cpu-lib.tar.bz2")
-        }
+/// A URL do runtime desta plataforma e o SHA-256 fixado dele.
+fn runtime_archive() -> Option<(String, &'static str)> {
+    let (name, sha) = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => (
+            format!("sherpa-onnx-v{SHERPA_VERSION}-win-x64-shared-MT-Release-lib.tar.bz2"),
+            "895a0160132486804490370626028fc97eac9c2fa3fcf6284b838ebbe4d15050",
+        ),
+        ("windows", "aarch64") => (
+            format!("sherpa-onnx-v{SHERPA_VERSION}-win-arm64-shared-MT-Release-lib.tar.bz2"),
+            "e8da283ed187faa322fe2037822e1cb91f37a78d83e31adb1d1961b8ab52a528",
+        ),
+        ("linux", "x86_64") => (
+            format!("sherpa-onnx-v{SHERPA_VERSION}-linux-x64-shared-lib.tar.bz2"),
+            "aa6c181dc00285bb56ad0c9d7dcce77e536d44e265f96cb87da29cc8761ab242",
+        ),
+        ("linux", "aarch64") => (
+            format!("sherpa-onnx-v{SHERPA_VERSION}-linux-aarch64-shared-cpu-lib.tar.bz2"),
+            "1d2aa0aa974438cca101bb7cbf54995bf305ac0f6992d058f2b3fe29b5c2008c",
+        ),
         _ => return None,
     };
-    Some(format!(
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/v{SHERPA_VERSION}/{name}"
+    Some((
+        format!("https://github.com/k2-fsa/sherpa-onnx/releases/download/v{SHERPA_VERSION}/{name}"),
+        sha,
     ))
 }
 
-fn fetch_and_extract(base: &Path, sub: &str, url: &str) -> Result<(), String> {
+/// SHA-256 (FIPS 180-4) de um arquivo, em hexadecimal minúsculo, lido aos poucos. Sem crate: é o
+/// que confere o que se baixa antes de extrair (`.claude/rules/dependencias.md`).
+fn sha256_file(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let block = |h: &mut [u32; 8], b: &[u8; 64]| {
+        let mut w = [0u32; 64];
+        for (i, c) in b.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*c);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let mut v = *h;
+        for i in 0..64 {
+            let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
+            let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
+            let t1 = v[7]
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
+            let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+            let t2 = s0.wrapping_add(maj);
+            v = [
+                t1.wrapping_add(t2),
+                v[0],
+                v[1],
+                v[2],
+                v[3].wrapping_add(t1),
+                v[4],
+                v[5],
+                v[6],
+            ];
+        }
+        for (a, b) in h.iter_mut().zip(v) {
+            *a = a.wrapping_add(b);
+        }
+    };
+    let mut f = std::fs::File::open(path)?;
+    let mut buf = vec![0u8; 1 << 20];
+    let mut tail: Vec<u8> = Vec::new();
+    let mut len: u64 = 0;
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        len += n as u64;
+        tail.extend_from_slice(&buf[..n]);
+        let whole = tail.len() / 64 * 64;
+        for b in tail[..whole].as_chunks::<64>().0 {
+            block(&mut h, b);
+        }
+        tail.drain(..whole);
+    }
+    tail.push(0x80);
+    while tail.len() % 64 != 56 {
+        tail.push(0);
+    }
+    tail.extend_from_slice(&(len * 8).to_be_bytes());
+    for b in tail.as_chunks::<64>().0 {
+        block(&mut h, b);
+    }
+    Ok(h.iter().map(|x| format!("{x:08x}")).collect())
+}
+
+fn fetch_and_extract(base: &Path, sub: &str, url: &str, sha256: &str) -> Result<(), String> {
     let staging = base.join(format!(".{sub}.tmp-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
     platform::create_dir_private(&staging).map_err(|e| e.to_string())?;
     let archive = staging.join("archive.tar.bz2");
     let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
-    let tar = if cfg!(windows) { "tar.exe" } else { "tar" };
 
     let mut dl = platform::program(curl);
     platform::detach(&mut dl);
@@ -421,21 +565,45 @@ fn fetch_and_extract(base: &Path, sub: &str, url: &str) -> Result<(), String> {
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
+    install_archive(base, sub, &staging, &archive, sha256)
+}
 
+/// Confere o SHA-256 do arquivo baixado e só então o extrai e instala em `base/<sub>`. Hash
+/// diferente: apaga o baixado e devolve o erro, sem extrair nada (e, portanto, sem carregar nada).
+/// O que já está em `base/<sub>` e não vem no arquivo (um Whisper `tiny` posto à mão) fica.
+fn install_archive(
+    base: &Path,
+    sub: &str,
+    staging: &Path,
+    archive: &Path,
+    sha256: &str,
+) -> Result<(), String> {
+    let got = sha256_file(archive).map_err(|e| {
+        let _ = std::fs::remove_dir_all(staging);
+        format!("não consegui ler o arquivo baixado: {e}")
+    })?;
+    if !got.eq_ignore_ascii_case(sha256) {
+        let _ = std::fs::remove_dir_all(staging);
+        return Err(format!(
+            "o arquivo baixado não é o esperado (SHA-256 {got}, esperado {sha256}); apaguei e não instalei nada. Pode ser rede interceptada ou uma versão trocada no servidor"
+        ));
+    }
+
+    let tar = if cfg!(windows) { "tar.exe" } else { "tar" };
     let dest = staging.join("out");
     platform::create_dir_private(&dest).map_err(|e| e.to_string())?;
     let mut ex = platform::program(tar);
     platform::detach(&mut ex);
     let out = ex
         .arg("-xf")
-        .arg(&archive)
+        .arg(archive)
         .arg("-C")
         .arg(&dest)
         .output()
         .map_err(|e| format!("{tar}: {e}"))?;
-    let _ = std::fs::remove_file(&archive);
+    let _ = std::fs::remove_file(archive);
     if !out.status.success() {
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = std::fs::remove_dir_all(staging);
         return Err(format!(
             "extração falhou ({}): {}",
             out.status,
@@ -444,9 +612,15 @@ fn fetch_and_extract(base: &Path, sub: &str, url: &str) -> Result<(), String> {
     }
 
     let final_dir = base.join(sub);
-    let _ = std::fs::remove_dir_all(&final_dir);
-    std::fs::rename(&dest, &final_dir).map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&final_dir).map_err(|e| e.to_string())?;
+    let entries = std::fs::read_dir(&dest).map_err(|e| e.to_string())?;
+    for entry in entries.flatten() {
+        let target = final_dir.join(entry.file_name());
+        let _ = std::fs::remove_dir_all(&target);
+        let _ = std::fs::remove_file(&target);
+        std::fs::rename(entry.path(), &target).map_err(|e| e.to_string())?;
+    }
+    let _ = std::fs::remove_dir_all(staging);
     Ok(())
 }
 
@@ -561,13 +735,6 @@ fn clean_lang(lang: &str) -> String {
         }
     } else {
         "pt".into()
-    }
-}
-
-fn clip_chars(s: &str, max: usize) -> &str {
-    match s.char_indices().nth(max) {
-        Some((i, _)) => &s[..i],
-        None => s,
     }
 }
 
@@ -1605,6 +1772,85 @@ mod tests {
         assert_eq!(leftovers, 0);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
         let _ = std::fs::remove_dir_all(&cfg.conf_dir);
+    }
+
+    #[test]
+    fn sha256_matches_known_vectors() {
+        let dir = std::env::temp_dir().join(format!("leme-sha-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hash = |bytes: &[u8]| {
+            let f = dir.join("f");
+            std::fs::write(&f, bytes).unwrap();
+            sha256_file(&f).unwrap()
+        };
+        assert_eq!(
+            hash(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            hash(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        // 56 bytes: o preenchimento cai num segundo bloco.
+        assert_eq!(
+            hash(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+        // Mais de um bloco de leitura (1 MiB) e de 64 bytes.
+        assert_eq!(
+            hash(&vec![b'a'; 1_000_000]),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_with_wrong_hash_is_refused_and_nothing_is_installed() {
+        let base = std::env::temp_dir().join(format!("leme-hash-{}", std::process::id()));
+        let staging = base.join(".runtime.tmp");
+        std::fs::create_dir_all(&staging).unwrap();
+        let archive = staging.join("archive.tar.bz2");
+        std::fs::write(&archive, b"nao e um runtime de verdade").unwrap();
+        let err = install_archive(&base, "runtime", &staging, &archive, &"0".repeat(64))
+            .expect_err("hash errado deve ser recusado");
+        assert!(err.contains("não é o esperado"), "{err}");
+        assert!(!archive.exists(), "o baixado é apagado");
+        assert!(!staging.exists(), "a pasta de trabalho é apagada");
+        assert!(!base.join("runtime").exists(), "nada é instalado");
+        assert!(runtime_lib_dir(&base).is_none(), "nada para carregar");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn every_pinned_hash_is_a_sha256() {
+        let ok = |h: &str| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit());
+        assert!(ok(WHISPER_SHA256) && ok(SUPERTONIC_SHA256));
+        if let Some((_, sha)) = runtime_archive() {
+            assert!(ok(sha));
+        }
+    }
+
+    #[test]
+    fn long_text_is_split_without_losing_a_word() {
+        let text = "Primeira frase. ".repeat(600) + "\n\n" + &"palavra ".repeat(900);
+        let chunks = split_chunks(&text, MAX_TTS_CHARS);
+        assert!(chunks.len() >= 3);
+        assert!(chunks.iter().all(|c| c.chars().count() <= MAX_TTS_CHARS));
+        let words = |s: &str| s.split_whitespace().count();
+        assert_eq!(chunks.iter().map(|c| words(c)).sum::<usize>(), words(&text));
+        // sem espaço nenhum, corta no limite e mesmo assim nada se perde
+        let solid = "x".repeat(9_000);
+        let parts = split_chunks(&solid, MAX_TTS_CHARS);
+        assert_eq!(parts.iter().map(|c| c.len()).sum::<usize>(), 9_000);
+        assert_eq!(split_chunks("curto", MAX_TTS_CHARS), vec!["curto"]);
+    }
+
+    #[test]
+    fn speak_refuses_text_over_the_total_limit_instead_of_clipping() {
+        let cfg = test_config("longo");
+        let (wav, err) = speak(&cfg, &"a ".repeat(MAX_TTS_TOTAL_CHARS), None, None);
+        assert!(wav.is_empty());
+        assert!(err.unwrap().contains("longo demais"));
     }
 
     #[test]

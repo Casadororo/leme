@@ -396,6 +396,9 @@ pub enum Out {
     /// Áudio sintetizado pelo motor local (`In::Speak`), em WAV base64, ou erro. Não se grava em
     /// `tela.jsonl`.
     Speech {
+        /// O id do pedido (`In::Speak`) a que o áudio responde: a tela ignora o de um pedido velho.
+        #[serde(default)]
+        id: u32,
         wav_b64: String,
         #[serde(default)]
         error: Option<String>,
@@ -555,6 +558,9 @@ pub enum In {
     },
     /// Texto para sintetizar com o motor local (`Out::Speech`).
     Speak {
+        /// Id do pedido, devolvido em `Out::Speech`.
+        #[serde(default)]
+        id: u32,
         text: String,
         #[serde(default)]
         #[cfg_attr(test, ts(optional))]
@@ -904,12 +910,17 @@ impl<'a> Chat<'a> {
                 });
                 Ok(false)
             }
-            In::Speak { text, voice, rate } => {
+            In::Speak {
+                id,
+                text,
+                voice,
+                rate,
+            } => {
                 let cfg = self.cfg.clone();
                 let tx = self.tx.tx.clone();
                 std::thread::spawn(move || {
                     let (wav_b64, error) = crate::audio::speak(&cfg, &text, voice.as_deref(), rate);
-                    let _ = tx.send(Out::Speech { wav_b64, error });
+                    let _ = tx.send(Out::Speech { id, wav_b64, error });
                 });
                 Ok(false)
             }
