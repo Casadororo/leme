@@ -154,7 +154,7 @@ pub fn title(cfg: &Config, question: &str) -> Option<String> {
         crate::context::cut(question, 4000)
     );
     let kind = Kind {
-        model: "haiku",
+        model: cfg.fast_model(),
         effort: "low",
         cap_usd: 0.05,
         deadline: Duration::from_secs(60),

@@ -1620,7 +1620,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         Config {
+            backend: crate::config::Backend::Claude,
             claude_dir: root.join("claude"),
+            agy_dir: root.join("agy"),
+            agy_dir_set: false,
             data_dir: root.join("data"),
             conf_dir: root.join("conf"),
             rank: crate::recall::Rank {
