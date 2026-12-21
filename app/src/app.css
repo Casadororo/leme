@@ -416,9 +416,8 @@ textarea.exact { width: 100%; resize: vertical; field-sizing: content; min-heigh
 .proposal .tool-text pre { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 4px; }
 
 /* ---- voz: microfone na caixa e «Ouvir» discreto nas respostas ---- */
-.reply-wrap { display: flex; flex-direction: column; gap: 4px; }
-.reply-tools { display: flex; align-items: center; gap: 6px; opacity: 0.55; transition: opacity 0.15s; }
-.reply-wrap:hover .reply-tools, .reply-wrap:focus-within .reply-tools, .reply-tools:has(.listen.on) { opacity: 1; }
+.reply-tools { display: flex; align-items: center; gap: 6px; margin-top: -6px; opacity: 0.6; transition: opacity 0.15s; }
+.text:hover + .reply-tools, .reply-tools:hover, .reply-tools:focus-within, .reply-tools:has(.listen.on) { opacity: 1; }
 .listen { font-size: 12px; padding: 2px 8px; gap: 5px; border-radius: 999px; color: var(--dim); }
 .listen.on { color: var(--accent); background: var(--accent-soft); }
 .tools .mic { padding: 4px 7px; color: var(--dim); }

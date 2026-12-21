@@ -533,7 +533,7 @@ function Reply({ id, text, speaking, speak }: { id: string; text: string; speaki
   const k = key(text)
   const from = k ? revealed.get(k) : undefined
   return (
-    <div className="reply-wrap">
+    <>
       {from === undefined || from >= text.length ? <Markdown text={text} /> : <Paced text={text} from={from} />}
       <div className="reply-tools">
         <button
@@ -548,7 +548,7 @@ function Reply({ id, text, speaking, speak }: { id: string; text: string; speaki
           {speaking ? 'Parar' : 'Ouvir'}
         </button>
       </div>
-    </div>
+    </>
   )
 }
 
