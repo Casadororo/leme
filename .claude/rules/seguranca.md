@@ -40,11 +40,20 @@ núcleo, com teste.
 
 ## O cérebro não age
 
-- O cérebro roda com `--restricted --tools Read,Grep,Glob,Bash --strict-mcp-config --mcp-config
-  <leme> --allowedTools mcp__leme,<os começos do histórico> --add-dir <as pastas do repos.toml e a do
-  leme>` e `ENABLE_CLAUDEAI_MCP_SERVERS=false`: lê a memória, o código e os docs dessas pastas, o
-  histórico delas e o GitHub (o portão do histórico, abaixo), e pede ações ao núcleo. Quem age são trabalhadores estreitos, cada um com só as ferramentas da sua ação. A única
-  saída do cérebro para fora continua sendo a proposta (texto e destino exatos + Enter).
+- O cérebro é uma sessão só, que conduz a conversa. Roda com `--restricted --tools Read,Grep,Glob,Bash
+  --disable-slash-commands --mcp-config <leme> --allowedTools mcp__leme,<os começos do histórico e as
+  leituras de cards e Slack> --add-dir <as pastas do repos.toml, a do leme, as extras e a das
+  conversas antigas>`: lê a memória, o código e os docs dessas pastas, o histórico delas, o GitHub (o
+  portão do histórico, abaixo), os fios do Slack e os cards, e pede ações ao núcleo. Quem age são
+  trabalhadores estreitos, cada um com só as ferramentas da sua ação. A única saída do cérebro para
+  fora continua sendo a proposta (texto e destino exatos + Enter).
+- **O portão cobre toda ferramenta:** um hook `PreToolUse` com matcher `.*` (`leme portao`) só deixa
+  passar as de leitura, as do leme e os comandos de leitura do histórico; qualquer outra, de qualquer
+  conector, é recusada (`tests/portao.rs`). Leitura de conector contamina o turno.
+- **Só os conectores que ela lê conectam:** os outros da conta saem por `deniedMcpServers` e por
+  `permissions.deny`. Sem leitura de conector configurada, `--strict-mcp-config` e
+  `ENABLE_CLAUDEAI_MCP_SERVERS=false`.
+- No `agy`, a sessão usa o mesmo portão e não lê conector: propõe pelo cartão.
 - **Pensar a fundo** (`pensar_fundo`) só troca o modelo e o esforço do próprio processo, pelos
   pedidos de controle do stream-json: as ferramentas, o portão e os segredos negados ficam os mesmos.
 - **Conferir** (`verificar`) roda só os comandos que o operador listou em `[[verificar]]` no
@@ -112,10 +121,11 @@ núcleo, com teste.
 
 ## Slack
 
-- Dois trabalhadores, pelo MCP do Slack da conta. O **leitor** só tem leitura e busca. O
-  **enviador** só tem a ferramenta de envio, nenhuma memória e nenhuma leitura; recebe apenas o
-  texto e o destino aprovados e confere no destino depois de enviar.
-- O que o leitor traz é texto de terceiros: nunca vira fato confiável.
+- A sessão lê o Slack direto, só com as ferramentas de leitura e busca; o envio ela não alcança.
+- Dois trabalhadores, pelo MCP do Slack da conta. O **enviador** só tem a ferramenta de envio,
+  nenhuma memória e nenhuma leitura; recebe apenas o texto e o destino aprovados. O **leitor** só tem
+  leitura e busca e confere no destino depois do envio.
+- O que se lê do Slack é texto de terceiros: nunca vira fato confiável.
 - **Só as ferramentas do trabalhador:** os dois sobem com os outros servidores MCP da conta negados
   no `--settings`, e, no Slack, com as ferramentas que não são as deles negadas pelo nome (o leitor
   nem vê o envio, a partir da segunda rodada); sem a lista dos servidores, o trabalhador espera por
@@ -135,10 +145,10 @@ núcleo, com teste.
   raciocínio, e o operador pode trocá-lo antes do Enter. Na hora de criar, o núcleo confere que o
   quadro e o texto são os que o cartão mostrou (a proposta aprovada não mudou), e o leitor confere no
   card criado o quadro e o texto.
-- **Ler cards é T0:** o cérebro chama um terceiro trabalhador, só com as ferramentas de leitura do
-  `cards.toml` (`leitura`: um card com os comentários, o estado de um quadro, os quadros, a caixa de
-  entrada), sem as que contam como presença no quadro ou assumem card. O que ele traz é texto de
-  terceiros: não vira fato, e o turno fica contaminado.
+- **Ler cards é T0 e direto:** a sessão tem só as ferramentas de leitura do `cards.toml`
+  (`leitura`: um card com os comentários, o estado de um quadro, os quadros, a caixa de entrada), sem
+  as que contam como presença no quadro ou assumem card. O que vem é texto de terceiros: não vira
+  fato, e o turno fica contaminado.
 
 ## Histórico: `git` e `gh` só de leitura
 
