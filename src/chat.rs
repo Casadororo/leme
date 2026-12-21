@@ -1413,12 +1413,18 @@ impl<'a> Chat<'a> {
             actions::contaminate_at(&file)?;
         }
 
-        // As imagens vão ao cérebro como blocos do stream-json, junto com o texto, e ficam no turno:
-        // a análise que ele abrir as recebe.
+        // As imagens vão ao cérebro como blocos do stream-json (Claude) ou como caminhos em
+        // `<dados>/imagens/` para leitura via `read_file` (`agy`), e ficam no turno para a análise.
         for id in &images {
             actions::push_at(&file, "imagens", &json!({"id": id, "origem": "operador"}))?;
         }
-        let pics = images::blocks(cfg, &images)?;
+        let (prompt, pics) = if cfg.backend == crate::config::Backend::Agy {
+            let mut p = prompt;
+            p.push_str(&crate::agy::image_prompt_note(cfg, &images));
+            (p, Vec::new())
+        } else {
+            (prompt, images::blocks(cfg, &images)?)
+        };
         let mut b = self.pool.brains.swap_remove(i);
         let stop = Arc::new(AtomicBool::new(false));
         self.running.insert(ws.clone(), stop.clone());
@@ -2692,13 +2698,14 @@ fn comma(x: f64, decimals: usize) -> String {
     format!("{x:.decimals$}").replace('.', ",")
 }
 
-/// A espécie de um passo, para contar: o nome da ferramenta, e a de comandos pelo que ela lê (um PR,
-/// uma issue, o histórico).
+/// A espécie de um passo, para contar: o nome da ferramenta (já normalizando nomes do `agy`), e a
+/// de comandos pelo que ela lê (um PR, uma issue, o histórico).
 pub fn key(name: &str, input: &Value) -> String {
-    if name != "Bash" {
-        return name.into();
+    let (norm, norm_input) = crate::agy::normalize_tool(name, input);
+    if norm != "Bash" {
+        return norm;
     }
-    match tasks::source_of(name, input, &[]).map(|s| s.kind) {
+    match tasks::source_of(&norm, &norm_input, &[]).map(|s| s.kind) {
         Some(k) if k == "pr" || k == "issue" => format!("Bash:{k}"),
         _ => "Bash:git".into(),
     }
@@ -2707,14 +2714,16 @@ pub fn key(name: &str, input: &Value) -> String {
 /// Um passo em palavras de trabalho, nunca o nome da ferramenta: «consultou a memória», «leu
 /// src/importacao.rs», «conferiu acme/loja#12».
 pub fn said(name: &str, input: &Value) -> String {
+    let (norm, norm_input) = crate::agy::normalize_tool(name, input);
     let quoted = |k: &str| {
-        input[k]
+        norm_input[k]
             .as_str()
+            .filter(|q| !q.trim().is_empty())
             .map(|q| format!(" «{}»", context::cut(q.trim(), 40)))
             .unwrap_or_default()
     };
-    let read = tasks::source_of(name, input, &[]);
-    match name.rsplit("__").next().unwrap_or(name) {
+    let read = tasks::source_of(&norm, &norm_input, &[]);
+    match norm.rsplit("__").next().unwrap_or(&norm) {
         "recall" => format!("consultou a memória{}", quoted("texto")),
         "entity" => format!("procurou na memória{}", quoted("entidade")),
         "Grep" => format!("buscou{} no código", quoted("pattern")),
@@ -2736,7 +2745,7 @@ pub fn said(name: &str, input: &Value) -> String {
         "tarefa" => "leu o resultado de uma tarefa".into(),
         "abrir_analise" => format!(
             "trabalhou numa análise no {}",
-            input["repositorio"]
+            norm_input["repositorio"]
                 .as_str()
                 .map_or("repositório", |r| r.rsplit('/').next().unwrap_or(r))
         ),
@@ -2779,7 +2788,17 @@ fn recent(said: &[String]) -> Vec<String> {
 
 /// O passo como a linha do fim o conta: o verbo, e o singular e o plural do que ele fez.
 fn words(tool: &str) -> (&'static str, &'static str, &'static str) {
-    match tool.rsplit("__").next().unwrap_or(tool) {
+    let canonical = match tool {
+        "read_file" | "view_file" => "Read",
+        "grep_search" => "Grep",
+        "find_by_name" | "list_dir" => "Glob",
+        "run_command" => "Bash",
+        "search_web" => "WebSearch",
+        "read_url_content" => "WebFetch",
+        t if crate::agy::is_write_tool(t) => "Write",
+        t => t,
+    };
+    match canonical.rsplit("__").next().unwrap_or(canonical) {
         "recall" | "entity" => ("lembrou", "", ""),
         "Read" => ("leu", "arquivo", "arquivos"),
         "Grep" => ("buscou", "vez no código", "vezes no código"),

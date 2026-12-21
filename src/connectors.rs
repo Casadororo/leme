@@ -126,21 +126,28 @@ fn save(data_dir: &Path, file: &str, names: &[String]) -> Res<()> {
     Ok(())
 }
 
-/// Refaz a lista com o `claude mcp list`, com a conta, a pasta e os conectores do claude.ai dos
+/// Refaz a lista com `<cli> mcp list`, com a conta, a pasta e os conectores da conta dos
 /// trabalhadores (o `leme mcp` herda do cérebro `ENABLE_CLAUDEAI_MCP_SERVERS=false`).
-fn list(account: &Path, data_dir: &Path) -> Res<Vec<String>> {
+fn list(backend: crate::config::Backend, account: &Path, data_dir: &Path) -> Res<Vec<String>> {
     let dir = data_dir.join("run");
     std::fs::create_dir_all(&dir)?;
-    let mut child = crate::brain::claude_at(account)
+    let (mut cmd, prog_label) = match backend {
+        crate::config::Backend::Claude => {
+            let mut c = crate::brain::claude_at(account);
+            c.env_remove("ENABLE_CLAUDEAI_MCP_SERVERS")
+                .env("DISABLE_AUTOUPDATER", "1");
+            (c, "claude mcp list")
+        }
+        crate::config::Backend::Agy => (crate::agy::cli(), "agy mcp list"),
+    };
+    let mut child = cmd
         .args(["mcp", "list"])
         .current_dir(&dir)
-        .env_remove("ENABLE_CLAUDEAI_MCP_SERVERS")
-        .env("DISABLE_AUTOUPDATER", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("não subi o claude mcp list: {e}"))?;
+        .map_err(|e| format!("não subi o {prog_label}: {e}"))?;
     let mut stdout = child.stdout.take().ok_or("sem stdout")?;
     let (tx, rx) = channel();
     std::thread::spawn(move || {
@@ -151,27 +158,31 @@ fn list(account: &Path, data_dir: &Path) -> Res<Vec<String>> {
     let Ok(out) = rx.recv_timeout(LIST_DEADLINE) else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(format!("o claude mcp list passou de {} s", LIST_DEADLINE.as_secs()).into());
+        return Err(format!("o {prog_label} passou de {} s", LIST_DEADLINE.as_secs()).into());
     };
     let status = child.wait()?;
     if !status.success() {
-        return Err(format!("o claude mcp list falhou ({status})").into());
+        return Err(format!("o {prog_label} falhou ({status})").into());
     }
-    let names = parse_list(&out);
+    let names = if out.contains("No MCP servers configured") {
+        Vec::new()
+    } else {
+        parse_list(&out)
+    };
     save(data_dir, SERVERS, &names)?;
     Ok(names)
 }
 
 pub fn refresh(cfg: &Config) -> Res<Vec<String>> {
-    list(&cfg.claude_dir, &cfg.data_dir)
+    list(cfg.backend, &cfg.claude_dir, &cfg.data_dir)
 }
 
 /// Ao subir o núcleo: refaz a lista em segundo plano. Se falhar, o trabalhador que precisar dela
 /// tenta de novo e diz o erro.
 pub fn refresh_later(cfg: &Config) {
-    let (account, data) = (cfg.claude_dir.clone(), cfg.data_dir.clone());
+    let (backend, account, data) = (cfg.backend, cfg.claude_dir.clone(), cfg.data_dir.clone());
     std::thread::spawn(move || {
-        let _ = list(&account, &data);
+        let _ = list(backend, &account, &data);
     });
 }
 

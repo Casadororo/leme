@@ -81,7 +81,19 @@ pub fn ingest(cfg: &Config) -> Res<Stats> {
 
     // O que mudou desde o último cursor, os maiores primeiro para dividir bem entre as threads.
     let now = now_ms();
-    let mut jobs = Vec::new();
+    enum Source {
+        Claude,
+        Agy { conv: String },
+    }
+    struct Job {
+        path: PathBuf,
+        rel: String,
+        cur: (u64, u64),
+        idle: bool,
+        len: u64,
+        src: Source,
+    }
+    let mut jobs: Vec<Job> = Vec::new();
     for path in files {
         let rel = rel(&cfg.claude_dir, &path);
         let meta = std::fs::metadata(&path)?;
@@ -91,11 +103,39 @@ pub fn ingest(cfg: &Config) -> Res<Stats> {
                 .modified()?
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_millis() as i64;
-            jobs.push((path, rel, cur, now - mtime > IDLE_MS, meta.len()));
+            jobs.push(Job {
+                path,
+                rel,
+                cur,
+                idle: now - mtime > IDLE_MS,
+                len: meta.len(),
+                src: Source::Claude,
+            });
         }
     }
-    jobs.sort_by_key(|j| std::cmp::Reverse(j.4));
-    let bytes = jobs.iter().map(|j| j.4.saturating_sub(j.2.0)).sum();
+    let mut agy_files = Vec::new();
+    walk_agy(&cfg.agy_dir.join("brain"), &mut agy_files)?;
+    for (conv, path) in agy_files {
+        let rel = format!("agy/{conv}/transcript.jsonl");
+        let meta = std::fs::metadata(&path)?;
+        let cur = db::cursor(&conn, &rel)?;
+        if meta.len() != cur.0 {
+            let mtime = meta
+                .modified()?
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_millis() as i64;
+            jobs.push(Job {
+                path,
+                rel,
+                cur,
+                idle: now - mtime > IDLE_MS,
+                len: meta.len(),
+                src: Source::Agy { conv },
+            });
+        }
+    }
+    jobs.sort_by_key(|j| std::cmp::Reverse(j.len));
+    let bytes = jobs.iter().map(|j| j.len.saturating_sub(j.cur.0)).sum();
     let next = AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     let results: Vec<Result<Parsed, String>> = std::thread::scope(|s| {
@@ -103,13 +143,16 @@ pub fn ingest(cfg: &Config) -> Res<Stats> {
             .map(|_| {
                 s.spawn(|| {
                     let mut out = Vec::new();
-                    while let Some((path, rel, cur, idle, _)) =
-                        jobs.get(next.fetch_add(1, Ordering::Relaxed))
-                    {
-                        out.push(
-                            transcript(path, rel, *cur, *idle, &ctx)
-                                .map_err(|e| format!("{rel}: {e}")),
-                        );
+                    while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let r = match &job.src {
+                            Source::Claude => {
+                                transcript(&job.path, &job.rel, job.cur, job.idle, &ctx)
+                            }
+                            Source::Agy { conv } => {
+                                agy_transcript(&job.path, &job.rel, conv, job.cur, job.idle, &ctx)
+                            }
+                        };
+                        out.push(r.map_err(|e| format!("{}: {e}", job.rel)));
                     }
                     out
                 })
@@ -185,6 +228,238 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Res<()> {
         }
     }
     Ok(())
+}
+
+fn walk_agy(brain_dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Res<()> {
+    let rd = match std::fs::read_dir(brain_dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {e}", brain_dir.display()).into()),
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let conv = e.file_name().to_string_lossy().into_owned();
+        let t = p
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        if t.is_file() {
+            out.push((conv, t));
+        }
+    }
+    Ok(())
+}
+
+/// Extrai o pedido do operador dentro de `<USER_REQUEST>...</USER_REQUEST>` (ou o conteúdo inteiro
+/// se não houver as tags).
+fn extract_user_request(content: &str) -> String {
+    if let Some(start) = content.find("<USER_REQUEST>") {
+        let rest = &content[start + "<USER_REQUEST>".len()..];
+        let body = rest
+            .find("</USER_REQUEST>")
+            .map_or(rest, |end| &rest[..end]);
+        return body.trim().to_string();
+    }
+    content.trim().to_string()
+}
+
+/// Tenta descobrir o diretório de trabalho (`cwd`) de uma linha `USER_INPUT` do `agy` (pelo campo
+/// `cwd` ou pelas linhas de `<ADDITIONAL_METADATA>`).
+fn extract_agy_cwd(v: &Value, content: &str) -> Option<String> {
+    if let Some(c) = v["cwd"].as_str().filter(|s| !s.trim().is_empty()) {
+        return Some(c.trim().to_string());
+    }
+    for line in content.lines() {
+        let trimmed = line.trim();
+        for prefix in [
+            "Command Working Directory:",
+            "Working Directory:",
+            "cwd:",
+            "Workspace:",
+        ] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                let p = rest.trim();
+                if !p.is_empty() {
+                    return Some(p.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Prompts internos do próprio leme (cérebros, pesquisa, trabalhadores) que não devem entrar como
+/// sessões externas mesmo quando o `cwd` não aparece na linha.
+fn is_internal_prompt(text: &str) -> bool {
+    let head = text.trim_start();
+    [
+        "[leme ·",
+        "Você é a pesquisa do leme:",
+        "Você é o leitor ",
+        "Você é o escritor ",
+        "Você é o enviador ",
+        "Você resume para o painel do leme",
+        "Escreva o título de uma pesquisa",
+    ]
+    .iter()
+    .any(|p| head.starts_with(p))
+}
+
+/// Analisa uma linha de `transcript.jsonl` do `agy` (`USER_INPUT` e `PLANNER_RESPONSE`).
+fn agy_prose(line: &[u8], conv: &str, seen_cwd: &mut String) -> Option<Prose> {
+    let v: Value = serde_json::from_slice(line).ok()?;
+    let typ = v["type"].as_str()?;
+    let source = v["source"].as_str().unwrap_or_default();
+    let content = v["content"].as_str()?;
+    if let Some(cwd) = extract_agy_cwd(&v, content) {
+        *seen_cwd = cwd;
+    }
+    let step_idx = v["step_index"].as_u64().unwrap_or(0);
+    let at = time::parse_iso_ms(v["created_at"].as_str().unwrap_or_default())?;
+    let short_conv = &conv[..conv.len().min(12)];
+    match (typ, source) {
+        ("USER_INPUT", "USER_EXPLICIT" | "") => {
+            let text = extract_user_request(content);
+            if text.is_empty() || is_internal_prompt(&text) {
+                return None;
+            }
+            Some(Prose {
+                kind: Kind::Prompt,
+                id: format!("agy-{short_conv}-{step_idx}"),
+                at,
+                session: conv.to_string(),
+                project: seen_cwd.clone(),
+                text,
+            })
+        }
+        ("PLANNER_RESPONSE", "MODEL") => {
+            let text = content.trim().to_string();
+            if text.is_empty() {
+                return None;
+            }
+            Some(Prose {
+                kind: Kind::Reply,
+                id: format!("agy-{short_conv}-{step_idx}"),
+                at,
+                session: conv.to_string(),
+                project: seen_cwd.clone(),
+                text,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Lê incrementalmente um `transcript.jsonl` do `agy` a partir do cursor.
+fn agy_transcript(
+    path: &Path,
+    rel: &str,
+    conv: &str,
+    cur: (u64, u64),
+    idle: bool,
+    ctx: &Ctx,
+) -> Res<Parsed> {
+    let mut f = File::open(path)?;
+    let (mut off, mut line) = if cur.0 > f.metadata()?.len() {
+        (0, 0)
+    } else {
+        cur
+    };
+    // Se estamos retomando no meio do arquivo, espiamos o começo para recuperar o `cwd` da sessão
+    // (e garantir que sessões em `cfg.data_dir` continuem sendo puladas).
+    let mut seen_cwd = String::new();
+    if off > 0 {
+        let mut head_rd = BufReader::new(&f);
+        let mut head_buf = Vec::new();
+        for _ in 0..8 {
+            head_buf.clear();
+            let n = head_rd.read_until(b'\n', &mut head_buf)?;
+            if n == 0 {
+                break;
+            }
+            if let Ok(v) = serde_json::from_slice::<Value>(&head_buf)
+                && let Some(c) = v["content"].as_str()
+                && let Some(cwd) = extract_agy_cwd(&v, c)
+            {
+                seen_cwd = cwd;
+                break;
+            }
+        }
+    }
+    f.seek(SeekFrom::Start(off))?;
+    let mut rd = BufReader::with_capacity(1 << 20, f);
+    let mut buf = Vec::new();
+    let mut rounds = Vec::new();
+    let mut open: Option<(Round, u64)> = None;
+    let (mut keep_off, mut keep_line) = (off, line);
+    let close = |o: Option<(Round, u64)>, last: u64, rounds: &mut Vec<_>| {
+        if let Some((mut r, first)) = o {
+            r.src = format!("{rel}:{first}-{last}");
+            rounds.extend(ctx.finish(r));
+        }
+    };
+    loop {
+        buf.clear();
+        let n = rd.read_until(b'\n', &mut buf)?;
+        if n == 0 || buf.last() != Some(&b'\n') {
+            break;
+        }
+        let line_off = off;
+        off += n as u64;
+        line += 1;
+        if n > MAX_LINE {
+            continue;
+        }
+        let Some(p) = agy_prose(&buf, conv, &mut seen_cwd) else {
+            continue;
+        };
+        match (p.kind, &mut open) {
+            (Kind::Reply, Some((r, _))) => {
+                r.text.push_str("\n\n");
+                r.text.push_str(&p.text);
+                r.src = line.to_string();
+            }
+            (Kind::Reply, None) => {}
+            (Kind::Prompt, _) => {
+                let last = open
+                    .as_ref()
+                    .map_or(line - 1, |(r, _)| r.src.parse().unwrap_or(line - 1));
+                close(open.take(), last, &mut rounds);
+                (keep_off, keep_line) = (line_off, line - 1);
+                open = Some((
+                    Round {
+                        ws: String::new(),
+                        id: p.id,
+                        at: p.at,
+                        origin: "sessão",
+                        session: p.session,
+                        project: p.project,
+                        src: line.to_string(),
+                        text: p.text,
+                    },
+                    line,
+                ));
+            }
+        }
+    }
+    match open {
+        Some((r, first)) if idle => {
+            let last = r.src.parse().unwrap_or(first);
+            close(Some((r, first)), last, &mut rounds);
+            (keep_off, keep_line) = (off, line);
+        }
+        Some(_) => {}
+        None => (keep_off, keep_line) = (off, line),
+    }
+    Ok(Parsed {
+        rel: rel.to_string(),
+        offset: keep_off,
+        line: keep_line,
+        rounds,
+    })
 }
 
 fn rel(root: &Path, p: &Path) -> String {
@@ -417,7 +692,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("claude/projects/-src-loja/s1/subagents")).unwrap();
         let cfg = Config {
+            backend: crate::config::Backend::Claude,
             claude_dir: root.join("claude"),
+            agy_dir: root.join("agy"),
             conf_dir: root.join("config"),
             data_dir: root.join("data"),
             rank: crate::recall::Rank {

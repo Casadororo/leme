@@ -772,7 +772,9 @@ mod tests {
             .unwrap();
         let repos = vec![("acme/loja".to_string(), PathBuf::from("/src/loja"))];
         Config {
+            backend: crate::config::Backend::Claude,
             claude_dir: root.join("claude"),
+            agy_dir: root.join("agy"),
             conf_dir: root.join("config"),
             data_dir: root.join("data"),
             rank: recall::Rank {
