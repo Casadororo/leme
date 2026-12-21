@@ -50,13 +50,13 @@ test('a janela sem menu, e as teclas que eram dele: copiar, colar, desfazer, sel
   const demo = demoDir()
   const { page, close } = await launch({ demo })
   try {
-    // Com a barra de menu, a janela é 27 px mais alta que a página (no Windows há a barra de título nativa).
-    if (process.platform === 'win32') {
-      expect(await page.evaluate(() => innerHeight)).toBe(800)
-      expect(await page.evaluate(() => outerHeight - innerHeight)).toBeLessThan(50)
-    } else {
-      expect(await page.evaluate(() => outerHeight - innerHeight)).toBe(0)
-    }
+    // Com a barra de menu, a janela é 27 px mais alta que a página. No Linux sem tela a janela não tem
+    // moldura (0 px); no Windows ela tem a barra de título nativa, e o processo principal anota o tamanho
+    // dela em janela.txt: a diferença é exatamente a moldura, e o menu é nulo.
+    const win = JSON.parse(fs.readFileSync(path.join(demo, 'janela.txt'), 'utf8')) as { frame: number; menu: boolean }
+    expect(win.menu).toBe(false)
+    expect(await page.evaluate(() => innerHeight)).toBe(800)
+    expect(await page.evaluate(() => outerHeight - innerHeight)).toBe(process.platform === 'win32' ? win.frame : 0)
 
     const box = page.getByLabel('mensagem')
     await box.click()

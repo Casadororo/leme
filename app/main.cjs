@@ -177,6 +177,15 @@ function startCore() {
     if (core === child) fromCore(line)
   })
   child.on('exit', () => {
+    if (demo) {
+      // O Windows reaproveita pids: o arquivo não sobrevive ao núcleo (mas não apaga o de um núcleo novo).
+      const f = path.join(demo, 'core.pid')
+      try {
+        if (fs.readFileSync(f, 'utf8').trim() === String(child.pid)) fs.rmSync(f, { force: true })
+      } catch {
+        // já apagado
+      }
+    }
     if (core !== child) return
     up = false
     if (quitting) return
@@ -329,6 +338,11 @@ function createWindow() {
   }
   win.webContents.once('did-finish-load', () => settings && remember(settings.settings))
   win.setContentSize(1280, 800) // headless, a janela nasce 1×1 e o Playwright vê tudo «hidden»
+  // No demo, a moldura da janela e a presença do menu se anotam em <demo>/janela.txt, para os testes.
+  if (demo) {
+    const frame = win.getBounds().height - win.getContentBounds().height
+    fs.writeFileSync(path.join(demo, 'janela.txt'), `${JSON.stringify({ frame, menu: Menu.getApplicationMenu() !== null })}\n`)
+  }
   win.webContents.on('context-menu', contextMenu)
   // O demo (os testes, os prints) não toca som na máquina de quem trabalha.
   if (demo) win.webContents.setAudioMuted(true)
@@ -382,16 +396,19 @@ function shortcut() {
   about.shortcut = { keys: 'Ctrl+Alt+Espaço', state, command: `${quoted} --mostrar` }
 }
 
-// A atualização lê o GitHub Release (.claude/rules/app.md). Quando o `gh` dá um token, ele vai no
-// ambiente (evita limite de taxa e funciona também em repositório privado); em repositório público a
-// verificação segue mesmo sem o `gh`. Baixada, a versão nova entra quando o app fecha (o AppImage se
+// A atualização lê o GitHub Release (.claude/rules/app.md). O repositório é privado: o token é o do
+// `gh auth token`, pedido a cada vez (só o Windows segue sem ele). Baixada, a versão nova entra quando o app fecha (o AppImage se
 // troca sozinho; o .deb pede a senha; no Windows, o instalador NSIS). Só no pacote, e nunca no demo.
 let updater = null
 const hhmm = () => new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
 function update() {
   execFile('gh', ['auth', 'token'], { windowsHide: true }, (err, out) => {
     if (!err && out.trim()) process.env.GH_TOKEN = out.trim()
-    else delete process.env.GH_TOKEN
+    else if (!win32) {
+      // O repositório é privado: sem o token do `gh` não há como ler o Release.
+      tell({ update: 'sem atualização: o gh não deu o token (gh auth login)' })
+      return console.error(`leme: sem atualização, o gh não deu o token: ${err?.message ?? 'token vazio'}`)
+    } else delete process.env.GH_TOKEN // Windows: segue sem token, como o instalador NSIS pode precisar
     if (!updater) {
       updater = require('electron-updater').autoUpdater
       updater.on('update-not-available', () => tell({ update: `em dia · procurou às ${hhmm()}` }))

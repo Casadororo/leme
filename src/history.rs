@@ -39,12 +39,6 @@ const CHAINS: &[char] = &[';', '&', '|', '$', '`', '>', '<', '\n', '\r'];
 /// Fora de aspas, além de letras e números.
 const PLAIN: &str = "-_./:=@^~,%+";
 
-/// Começo de caminho de drive no Windows (`C:`): único lugar fora de aspas onde `\` aparece.
-fn has_win_drive(word: &str) -> bool {
-    let b = word.as_bytes();
-    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
-}
-
 /// As palavras do comando como o shell as entregaria ao programa, ou o motivo da recusa.
 pub fn words(cmd: &str) -> Result<Vec<String>, String> {
     if let Some(c) = cmd.chars().find(|c| CHAINS.contains(c)) {
@@ -84,14 +78,6 @@ pub fn words(cmd: &str) -> Result<Vec<String>, String> {
             }
             '~' if word.is_empty() || word.ends_with(['=', ':']) => {
                 return Err("«~» vira a pasta pessoal: escreva o caminho inteiro".into());
-            }
-            '\\' if has_win_drive(&word)
-                && chars
-                    .peek()
-                    .is_some_and(|n| n.is_alphanumeric() || PLAIN.contains(*n) || *n == '\\') =>
-            {
-                started = true;
-                word.push(c);
             }
             c if c.is_alphanumeric() || PLAIN.contains(c) => {
                 started = true;
@@ -919,6 +905,17 @@ mod tests {
 
     /// O git e o estado do gh não contaminam; o texto livre de outras pessoas e o que não se conhece,
     /// sim.
+    /// O Git Bash apaga a `\` solta: o git receberia outro caminho. Só entre aspas simples, em
+    /// qualquer sistema.
+    #[test]
+    fn a_loose_backslash_is_refused_everywhere() {
+        let rule = json!({"ferramentas": ["Bash"], "pastas": ["/src/loja"], "repos": []});
+        let err = check(r"git -C C:\src\loja log", &rule).expect_err("sem aspas");
+        assert!(err.contains("«\\»"), "{err}");
+    }
+
+    /// Os caminhos de drive só valem no Windows (no Unix a `\` não separa).
+    #[cfg(windows)]
     #[test]
     fn windows_paths_are_allowed_only_for_permitted_git_dirs() {
         let win_rule = json!({
@@ -927,31 +924,33 @@ mod tests {
             "repos": ["acme/loja"]
         });
         for ok in [
-            r"git -C C:\src\loja log --oneline -5",
+            r"git -C 'C:\src\loja' log --oneline -5",
             r"git -C 'C:\src\loja' diff main...feat/frete --name-only",
-            r"git -C c:\src\loja log -1",
+            r"git -C 'c:\src\loja' log -1",
             r"git -C C:/src/loja log -1",
         ] {
             assert_eq!(check(ok, &win_rule), Ok(()), "{ok}");
         }
         for (bad, why) in [
-            (r"git -C C:\outro log", "fora das pastas"),
-            (r"git -C C:\src\loja-admin log", "fora das pastas"),
-            (r"git -C C:\src\loja\..\..\Windows log", "fora das pastas"),
-            (r"git -C C:\src\loja diff ..\segredo x", "«\\»"),
-            (r"git -C C:\src\loja diff '..\segredo' x", "fora da pasta"),
-            (r"git -C C:\src\loja diff C:\outro\x y", "fora da pasta"),
-            (r"git -C C:\src\loja diff 'C:/outro/x' y", "fora da pasta"),
+            (r"git -C 'C:\outro' log", "fora das pastas"),
+            (r"git -C 'C:\src\loja-admin' log", "fora das pastas"),
+            (r"git -C 'C:\src\loja\..\..\Windows' log", "fora das pastas"),
+            (r"git -C 'C:\src\loja' diff ..\segredo x", "«\\»"),
+            (r"git -C 'C:\src\loja' diff '..\segredo' x", "fora da pasta"),
+            (r"git -C 'C:\src\loja' diff 'C:\outro\x' y", "fora da pasta"),
+            (r"git -C 'C:\src\loja' diff 'C:/outro/x' y", "fora da pasta"),
             (
-                r"git -C C:\src\loja diff '\\server\share\x' y",
+                r"git -C 'C:\src\loja' diff '\\server\share\x' y",
                 "fora da pasta",
             ),
             (
-                r"git -C C:\src\loja show 'HEAD:tmp\local_secret.txt'",
+                r"git -C 'C:\src\loja' show 'HEAD:tmp\local_secret.txt'",
                 "segredo",
             ),
-            (r"git -C C:\src\loja log -- '.kamal\secrets'", "segredo"),
-            (r"git -C C:\src\loja log; whoami", "«;»"),
+            (r"git -C 'C:\src\loja' log -- '.kamal\secrets'", "segredo"),
+            (r"git -C 'C:\src\loja' log; whoami", "«;»"),
+            // O Git Bash apaga a `\` solta: o git receberia outro caminho. Só entre aspas simples.
+            (r"git -C C:\src\loja log", "«\\»"),
             (r"git -C /src/loja log a\ b", "«\\»"),
         ] {
             let err = check(bad, &win_rule).expect_err(bad);

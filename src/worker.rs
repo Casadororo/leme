@@ -154,7 +154,12 @@ pub fn is_abs(path: &str) -> bool {
 /// Normaliza separadores para comparar caminhos dentro das pastas permitidas no Unix e no Windows.
 fn norm_path(path: &str) -> String {
     let unc = path.starts_with("\\\\") || path.starts_with("//");
-    let mut s = path.replace('\\', "/");
+    // `\` só separa no Windows; no Unix é um nome de arquivo válido e não pode afrouxar o «dentro».
+    let mut s = if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.to_string()
+    };
     let prefix = if unc {
         s = s.trim_start_matches('/').to_string();
         "//"
@@ -1196,6 +1201,15 @@ pub fn last_sentence(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No Unix a `\` é nome de arquivo: `loja\x` é um arquivo FORA de `/home/u/loja`.
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_is_not_a_separator_on_unix() {
+        let dirs = [json!("/home/u/loja")];
+        assert!(inside("/home/u/loja/x", &dirs));
+        assert!(!inside("/home/u/loja\\x", &dirs));
+    }
 
     /// Depois do portão, só o erro que a ferramenta marcou é recusa: a palavra «error» no título que
     /// o conector devolve é um sucesso, e um resultado vazio ou cortado é dúvida, nunca falha.
