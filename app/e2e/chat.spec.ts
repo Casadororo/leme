@@ -237,7 +237,7 @@ test('o chat nunca trava: outra frente vai na hora, a mesma frente espera na fil
     const at = (want: string) => rows.findIndex((r) => r.startsWith(want))
     // A de fretes começou antes de qualquer turno acabar; a segunda de pedidos, só depois do primeiro.
     expect(at('route|→ fretes · pedida com @')).toBeLessThan(at('done think|'))
-    expect(rows.findLastIndex((r) => r.startsWith('route|→ pedidos · pedida com @'))).toBeGreaterThan(at('done think|'))
+    expect(rows.slice(at('done think|')).filter((r) => r.startsWith('route|→ pedidos · pedida com @'))).toHaveLength(1)
     await expect(page.getByRole('button', { name: /^Parar/ })).toHaveCount(0)
   } finally {
     await close()
