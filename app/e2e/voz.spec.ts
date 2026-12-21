@@ -85,7 +85,10 @@ async function openVoiceSettings(page: Page) {
   return dialog
 }
 
-const saved = (demo: string) => fs.readFileSync(path.join(demo, 'config', 'app.toml'), 'utf8')
+const saved = (demo: string) => {
+  const f = path.join(demo, 'config', 'app.toml')
+  return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : ''
+}
 
 test('microfone: gravar, cancelar com Esc soltando as tracks, e transcrever preenchendo a caixa', async () => {
   const { page, close } = await launch()
@@ -211,7 +214,7 @@ test('leitura das respostas: botão Ouvir/Parar (sistema e motor local) e leitur
       .toBeGreaterThanOrEqual(1)
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true })
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -267,6 +270,6 @@ test('Configurações › Voz persistem todas as opções em app.toml ao reabrir
       await again.close()
     }
   } finally {
-    fs.rmSync(demo, { recursive: true, force: true })
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })

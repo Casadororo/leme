@@ -13,7 +13,7 @@
     "build": "vite build",
     "test:e2e": "vite build && playwright test",
     "pictures": "vite build && playwright test pictures",
-    "dist": "cargo build --release --locked --manifest-path ../Cargo.toml && vite build && electron-builder --linux AppImage deb -c.extraMetadata.repository=$(gh repo view --json url -q .url)"
+    "dist": "node dist.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.66.0",
@@ -40,26 +40,56 @@
       "preload.cjs",
       "dist/**"
     ],
-    "extraResources": [
-      {
-        "from": "../target/release/leme",
-        "to": "leme"
-      }
-    ],
     "directories": {
       "output": "release"
     },
     "linux": {
       "executableName": "leme-app",
       "category": "Development",
-      "maintainer": "leme"
+      "maintainer": "leme",
+      "extraResources": [
+        {
+          "from": "../target/release/leme",
+          "to": "leme"
+        }
+      ]
+    },
+    "win": {
+      "executableName": "leme",
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "extraResources": [
+        {
+          "from": "../target/release/leme.exe",
+          "to": "leme.exe"
+        }
+      ]
+    },
+    "nsis": {
+      "artifactName": "${productName}-${version}-setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-portable.${ext}"
     },
     "toolsets": {
       "appimage": "1.0.3"
     },
     "publish": {
       "provider": "github",
-      "private": true,
+      "private": false,
       "releaseType": "release"
     }
   }

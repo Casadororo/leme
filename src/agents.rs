@@ -219,7 +219,7 @@ fn now_line(text: &str) -> Option<String> {
 /// primeiro e até o teto.
 pub fn changed(dir: &Path) -> Option<Vec<tasks::Changed>> {
     let git = |args: &[&str]| {
-        Command::new("git")
+        crate::platform::program("git")
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -271,7 +271,7 @@ pub fn changed(dir: &Path) -> Option<Vec<tasks::Changed>> {
 /// sem repositório, nada: `None` deixa os que já se sabia.
 fn prs_of(cfg: &Config, s: &Saved, dir: &Path) -> Option<Vec<tasks::Pr>> {
     let repo = s.repos.first()?;
-    let out = Command::new("git")
+    let out = crate::platform::program("git")
         .arg("-C")
         .arg(dir)
         .args(["rev-parse", "--abbrev-ref", "HEAD"])

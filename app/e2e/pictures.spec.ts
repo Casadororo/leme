@@ -622,6 +622,7 @@ test('o que o operador mandou guardar: a linha «guardei na memória» depois da
 
 // No Wayland, o leme não ouve o teclado: a configuração diz como ligar a tecla pelo sistema.
 test('o atalho no Wayland', async () => {
+  test.skip(process.platform === 'win32', 'Wayland só existe no Linux')
   const { page, close } = await launch({ scale: 2, env: { XDG_SESSION_TYPE: 'wayland' } })
   try {
     await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
