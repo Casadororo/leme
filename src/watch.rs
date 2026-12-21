@@ -775,6 +775,7 @@ mod tests {
             backend: crate::config::Backend::Claude,
             claude_dir: root.join("claude"),
             agy_dir: root.join("agy"),
+            agy_dir_set: false,
             conf_dir: root.join("config"),
             data_dir: root.join("data"),
             rank: recall::Rank {

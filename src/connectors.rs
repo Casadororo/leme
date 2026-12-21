@@ -340,4 +340,15 @@ mod tests {
         assert_eq!(calls(), 2, "faltou o conector: refaz a lista uma vez");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
+
+    #[test]
+    fn agy_mcp_list_handles_no_servers_cleanly() {
+        crate::brain::tests::use_fake_agy();
+        let mut cfg = config("conectores-agy");
+        cfg.backend = crate::config::Backend::Agy;
+        let names = refresh(&cfg).unwrap();
+        assert!(names.is_empty(), "{names:?}");
+        assert_eq!(cached(&cfg), Some(Vec::new()));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
 }

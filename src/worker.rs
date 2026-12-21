@@ -1365,4 +1365,256 @@ mod tests {
             Ok(())
         );
     }
+
+    #[test]
+    fn agy_gate_enforces_allowlist_secrets_paths_history_and_mcp() {
+        let dir = std::env::temp_dir().join(format!("leme-agy-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_string_lossy().to_string();
+        let brain_rule = json!({
+            "backend": "agy",
+            "ferramentas": ["Read", "Grep", "Glob", "Bash", "mcp__leme"],
+            "pastas": [dir_s],
+            "repos": ["acme/loja"],
+        });
+
+        // Leitura/busca dentro da pasta liberada funciona.
+        assert_eq!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "read_file",
+                &json!({"Path": format!("{dir_s}/src/main.rs")})
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "view_file",
+                &json!({"AbsolutePath": format!("{dir_s}/README.md")})
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "grep_search",
+                &json!({"SearchPath": dir_s, "Query": "fn main"})
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "find_by_name",
+                &json!({"SearchDirectory": dir_s, "Pattern": "*.rs"})
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            gate_agy(&brain_rule, 0, "list_dir", &json!({"DirectoryPath": dir_s})),
+            Ok(())
+        );
+        // Segredos são sempre negados mesmo dentro da pasta liberada.
+        for bad_path in [
+            format!("{dir_s}/.env"),
+            format!("{dir_s}/.env.local"),
+            format!("{dir_s}/certs/prod.pem"),
+            format!("{dir_s}/id_rsa"),
+            format!("{dir_s}/google_credentials.json"),
+            format!("{dir_s}/tmp/local_secret.txt"),
+            format!("{dir_s}/.kamal/secrets"),
+        ] {
+            let err =
+                gate_agy(&brain_rule, 0, "read_file", &json!({"Path": bad_path})).unwrap_err();
+            assert!(err.contains("segredo"), "{bad_path}: {err}");
+        }
+        assert!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "grep_search",
+                &json!({"SearchPath": dir_s, "Query": "KEY", "Includes": [".env*"]})
+            )
+            .unwrap_err()
+            .contains("segredo")
+        );
+        // Fora das pastas é bloqueado.
+        assert!(
+            gate_agy(&brain_rule, 0, "read_file", &json!({"Path": "/etc/passwd"}))
+                .unwrap_err()
+                .contains("fora das pastas")
+        );
+        assert!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "list_dir",
+                &json!({"DirectoryPath": "/etc"})
+            )
+            .unwrap_err()
+            .contains("fora das pastas")
+        );
+        // Escrita, browser e subagente são bloqueados.
+        for forbidden in [
+            "write_to_file",
+            "replace_file_content",
+            "multi_replace_file_content",
+            "sed_file",
+            "browser_click_element",
+            "invoke_subagent",
+        ] {
+            let err = gate_agy(&brain_rule, 0, forbidden, &json!({})).unwrap_err();
+            assert!(err.starts_with(BLOCKED), "{forbidden}: {err}");
+        }
+        // `run_command` passa pelo `history::check`.
+        assert_eq!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "run_command",
+                &json!({"CommandLine": format!("git -C {dir_s} log -1")})
+            ),
+            Ok(())
+        );
+        assert!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "run_command",
+                &json!({"CommandLine": format!("git -C {dir_s} push")})
+            )
+            .is_err()
+        );
+        assert!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "run_command",
+                &json!({"CommandLine": "echo hi; rm -rf /"})
+            )
+            .is_err()
+        );
+        // MCP do leme liberado; MCP alheio bloqueado.
+        assert_eq!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "call_mcp_tool",
+                &json!({"ServerName": "leme_leme", "ToolName": "recall", "Arguments": {"texto": "x"}})
+            ),
+            Ok(())
+        );
+        assert!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "call_mcp_tool",
+                &json!({"ServerName": "outro_srv", "ToolName": "delete_all", "Arguments": {}})
+            )
+            .is_err()
+        );
+        // Trabalhador de escrita MCP confere entrada exata e só uma vez.
+        let writer_rule = json!({
+            "backend": "agy",
+            "ferramentas": ["mcp__cartoes__criar_card"],
+            "entrada": {"board": "acme-loja", "body": "texto aprovado"}
+        });
+        assert_eq!(
+            gate_agy(
+                &writer_rule,
+                0,
+                "call_mcp_tool",
+                &json!({"ServerName": "cartoes", "ToolName": "criar_card", "Arguments": {"board": "acme-loja", "body": "texto aprovado"}})
+            ),
+            Ok(())
+        );
+        assert!(
+            gate_agy(
+                &writer_rule,
+                1,
+                "call_mcp_tool",
+                &json!({"ServerName": "cartoes", "ToolName": "criar_card", "Arguments": {"board": "acme-loja", "body": "texto aprovado"}})
+            )
+            .unwrap_err()
+            .contains("já rodou")
+        );
+        assert!(
+            gate_agy(
+                &writer_rule,
+                0,
+                "call_mcp_tool",
+                &json!({"ServerName": "cartoes", "ToolName": "criar_card", "Arguments": {"board": "outro", "body": "texto aprovado"}})
+            )
+            .unwrap_err()
+            .contains("«board»")
+        );
+        // Modo `segredos` (análise na pasta) permite escrita normal, mas bloqueia segredos.
+        let sess_rule = json!({"backend": "agy", "modo": "segredos"});
+        assert_eq!(
+            gate_agy(
+                &sess_rule,
+                0,
+                "write_to_file",
+                &json!({"TargetFile": format!("{dir_s}/out.txt")})
+            ),
+            Ok(())
+        );
+        assert!(
+            gate_agy(
+                &sess_rule,
+                0,
+                "read_file",
+                &json!({"Path": format!("{dir_s}/.env")})
+            )
+            .unwrap_err()
+            .contains("segredo")
+        );
+        assert!(
+            gate_agy(
+                &sess_rule,
+                0,
+                "run_command",
+                &json!({"CommandLine": "cat .env.local"})
+            )
+            .unwrap_err()
+            .contains("segredo")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agy_worker_runs_isolated_and_collects_plan_and_sources() {
+        crate::brain::tests::use_fake_agy();
+        let mut cfg = crate::fronts::tests::config("agy-worker");
+        cfg.backend = crate::config::Backend::Agy;
+        let kind = Kind {
+            model: "hydrogen",
+            effort: "high",
+            cap_usd: 1.0,
+            deadline: Duration::from_secs(30),
+            task: None,
+            connector: "",
+        };
+        let rule = json!({
+            "ferramentas": ["Read", "Grep", "Glob", "Bash"],
+            "pastas": ["/src/loja"],
+            "repos": ["acme/loja"]
+        });
+        let out = run(&cfg, &kind, "PESQUISA: dedup", &rule).unwrap();
+        assert!(out.error.is_none(), "{out:?}");
+        assert!(out.text.contains("importação grava antes"), "{}", out.text);
+        assert_eq!(out.tools, ["Read", "Bash"]);
+        assert!(out.third_party, "gh pr view marca texto de terceiros");
+        assert_eq!(out.plan.len(), 2, "{:?}", out.plan);
+        assert_eq!(out.sources.len(), 2, "{:?}", out.sources);
+        assert_eq!(out.sources[0].kind, "arquivo");
+        assert_eq!(out.sources[1].label, "acme/loja#12");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
 }

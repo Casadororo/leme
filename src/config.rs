@@ -83,6 +83,9 @@ pub struct Config {
     pub claude_dir: PathBuf,
     /// A pasta do `agy` de onde vêm os transcripts (`~/.gemini/antigravity-cli`).
     pub agy_dir: PathBuf,
+    /// `agy_dir` foi definido explicitamente no `config.toml` (permite ingerir transcripts do `agy`
+    /// mesmo com `backend = "claude"` sem vazar a pasta da máquina nos testes).
+    pub agy_dir_set: bool,
     /// `~/.local/share/leme`: log, banco e avaliação.
     pub data_dir: PathBuf,
     /// `~/.config/leme`: a configuração, e as configurações do app (`settings.rs`).
@@ -283,6 +286,7 @@ impl Config {
                 .get("agy_dir")
                 .and_then(|v| v.as_str())
                 .map_or(home.join(".gemini/antigravity-cli"), |s| expand(s, &home)),
+            agy_dir_set: main.get("agy_dir").and_then(|v| v.as_str()).is_some(),
             data_dir,
             conf_dir: conf.clone(),
             rank: Rank {

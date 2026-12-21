@@ -5802,4 +5802,99 @@ pub mod tests {
         assert!(saved(&dir.join("nada.jsonl"), 200).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn normalizes_agy_tool_names_without_leaking_cli_names() {
+        assert_eq!(key("read_file", &json!({"Path": "/a/b.rs"})), "Read");
+        assert_eq!(
+            key("view_file", &json!({"AbsolutePath": "/a/b.rs"})),
+            "Read"
+        );
+        assert_eq!(
+            key("grep_search", &json!({"SearchPath": "/a", "Query": "x"})),
+            "Grep"
+        );
+        assert_eq!(
+            key("find_by_name", &json!({"SearchDirectory": "/a"})),
+            "Glob"
+        );
+        assert_eq!(key("list_dir", &json!({"DirectoryPath": "/a"})), "Glob");
+        assert_eq!(
+            key(
+                "run_command",
+                &json!({"CommandLine": "gh pr view 12 -R acme/loja"})
+            ),
+            "Bash:pr"
+        );
+        assert_eq!(key("search_web", &json!({"query": "rust"})), "WebSearch");
+        assert_eq!(
+            key("read_url_content", &json!({"Url": "https://example.test"})),
+            "WebFetch"
+        );
+        assert_eq!(
+            key(
+                "call_mcp_tool",
+                &json!({"ServerName": "leme_leme", "ToolName": "recall", "Arguments": {"texto": "frete"}})
+            ),
+            "mcp__leme__recall"
+        );
+
+        let samples = [
+            said("read_file", &json!({"Path": "/src/loja/app.rs"})),
+            said(
+                "grep_search",
+                &json!({"SearchPath": "/src/loja", "Query": "frete"}),
+            ),
+            said("list_dir", &json!({"DirectoryPath": "/src/loja"})),
+            said(
+                "run_command",
+                &json!({"CommandLine": "gh pr view 12 -R acme/loja"}),
+            ),
+            said("search_web", &json!({"query": "rust 2024"})),
+            said(
+                "read_url_content",
+                &json!({"Url": "https://docs.example.test/guia"}),
+            ),
+            said(
+                "call_mcp_tool",
+                &json!({"ServerName": "leme_leme", "ToolName": "recall", "Arguments": {"texto": "frete"}}),
+            ),
+            said(
+                "call_mcp_tool",
+                &json!({"ServerName": "leme_leme", "ToolName": "abrir_analise", "Arguments": {"repositorio": "acme/loja"}}),
+            ),
+            fold(
+                &[
+                    "read_file".into(),
+                    "grep_search".into(),
+                    "run_command".into(),
+                    "search_web".into(),
+                    "read_url_content".into(),
+                ],
+                &[],
+                None,
+            ),
+        ];
+        assert_eq!(samples[0], "leu loja/app.rs");
+        assert_eq!(samples[1], "buscou «frete» no código");
+        assert_eq!(samples[3], "conferiu acme/loja#12");
+        assert_eq!(samples[6], "consultou a memória «frete»");
+        assert_eq!(samples[7], "trabalhou numa análise no loja");
+        for s in &samples {
+            for raw in [
+                "read_file",
+                "view_file",
+                "grep_search",
+                "find_by_name",
+                "list_dir",
+                "run_command",
+                "search_web",
+                "read_url_content",
+                "call_mcp_tool",
+                "leme_leme",
+            ] {
+                assert!(!s.contains(raw), "vazou «{raw}» em «{s}»");
+            }
+        }
+    }
 }

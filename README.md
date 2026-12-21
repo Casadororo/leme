@@ -52,12 +52,14 @@ Fica em `~/.config/leme/`, nunca no repositório (`.claude/rules/fronteira.md`).
 
 ```toml
 # config.toml
-config_dir = "~/.claude"   # a conta de onde vem o histórico
+backend = "claude"         # "claude" (padrão) ou "agy" (Google Antigravity CLI, modelos Gemini)
+config_dir = "~/.claude"   # a conta do Claude Code de onde vem o histórico
+agy_dir = "~/.gemini/antigravity-cli" # a pasta do agy de onde vêm os transcripts (quando backend = "agy")
 s_dias = 14                # S do ranking de texto livre
 piso_recencia = 0.9        # o texto livre esfria até 90% do BM25, nunca abaixo
 fuso_horas = -3            # fuso das datas mostradas
 teto_fundo_usd = 1.0       # teto de custo por chamada do trabalhador de pesquisa (aprofundar)
-modelo_forte = "opus"      # o modelo e o esforço do resto de um turno difícil (pensar a fundo)
+modelo_forte = "opus"      # no agy, padrão "gemini-4-neon-high" (aceita aliases: neon, carbon, hydrogen, helium)
 esforco_forte = "high"
 
 [[verificar]]              # um comando de conferência (nenhum por padrão); veja «Pensar a fundo»

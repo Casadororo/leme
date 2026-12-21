@@ -5,11 +5,25 @@ núcleo, com teste.
 
 ## O CLI oficial, sem modificar
 
-- O leme roda o binário `claude` como ele é, com o login do próprio usuário. Nunca lê, copia ou
-  repassa token OAuth, e nunca chama a API com a credencial da assinatura.
-- Só flags que aparecem no `claude --help`. Flag escondida não entra.
-- **Uma conta só:** o `CLAUDE_CONFIG_DIR` do `config.toml` vale para cérebros, trabalhadores e
-  agentes. Nada de rodízio de contas.
+- O leme roda o binário oficial configurado (`claude` ou `agy`, via `backend = "claude" | "agy"`)
+  como ele é, com o login do próprio usuário. Nunca lê, copia ou repassa token OAuth, e nunca chama
+  a API com a credencial da assinatura.
+- Só flags que aparecem no `--help` do CLI escolhido. Flag escondida não entra, e
+  `--dangerously-skip-permissions` nunca entra.
+- **Uma conta só:** o `CLAUDE_CONFIG_DIR` (ou o login ativo do `agy`) vale para cérebros,
+  trabalhadores e agentes. Nada de rodízio de contas.
+- **Portão no `agy`:** como o `agy` não tem `--restricted`/`--tools`/`--allowedTools`, o cérebro e
+  os trabalhadores estreitos sobem com um plugin de workspace (`.agents/plugins/leme/` ou
+  `run/w-<id>/.agents/plugins/leme-worker/`) cujo hook `PreToolUse` (`matcher: "*"`) chama
+  `leme portao <regra>` em toda ferramenta. O portão aplica allowlist rígida (só leitura dentro de
+  `pastas` sem segredos, `run_command` conferido por `history.rs`, web só na pesquisa com web e MCP
+  do servidor/conector aprovado com argumentos conferidos) e recusa todo o resto (escrita, browser,
+  subagente, MCP desconhecido, segredos). Como hooks de workspace do `agy` são *fail-open* se o
+  processo sair com código diferente de `0` ou stdout inválido, no modo `agy` o `leme portao` **sempre**
+  sai com código `0` e imprime JSON válido (`{"decision":"allow"}` ou
+  `{"decision":"deny","reason":"portão do leme: ..."}`), inclusive em erro de parsing. Análises na
+  pasta injetam o portão de negação de segredos via `--add-dir` sem tocar em arquivos versionados
+  do repositório.
 
 ## O app fala com o núcleo só pelos tubos
 

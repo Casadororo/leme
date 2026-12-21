@@ -1125,4 +1125,126 @@ pub mod tests {
         pool.shutdown();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
+
+    /// Um `agy` falso, um só por processo de teste, apontado por `LEME_AGY`.
+    pub fn use_fake_agy() {
+        static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        ONCE.get_or_init(|| {
+            let path = crate::fake_cli::bin("agy");
+            // SAFETY: só os testes leem LEME_AGY, e o valor é o mesmo para todos.
+            unsafe { std::env::set_var("LEME_AGY", path) };
+        });
+    }
+
+    /// Cérebro sobre `agy`: gera plugin em `run/.agents/plugins/leme/`, transmite `text_delta`,
+    /// separa narração de resposta, normaliza `call_mcp_tool`, persiste e retoma `conversation_id`,
+    /// escala `pensar_fundo` no modelo forte via `--resume` (voltando ao modelo da frente depois)
+    /// e interrompe de forma limpa preservando o que já chegou.
+    #[test]
+    fn agy_brain_streams_resumes_thinks_deep_and_interrupts() {
+        use_fake_agy();
+        let mut cfg = config("agy-brain");
+        cfg.backend = crate::config::Backend::Agy;
+        cfg.model = crate::config::AGY_MODEL.into();
+        cfg.effort = crate::config::AGY_EFFORT.into();
+        cfg.strong = crate::config::Strong {
+            model: crate::config::AGY_STRONG_MODEL.into(),
+            effort: "high".into(),
+        };
+        let c = crate::db::open(&cfg.db_path()).unwrap();
+        let mut pool = Pool::default();
+        let (i, fresh) = pool.get(&cfg, &c, "pedidos", &cfg.model).unwrap();
+        assert!(fresh);
+
+        // Plugin de workspace e regra do portão criados em run/.
+        let plugin = cfg.data_dir.join("run/.agents/plugins/leme");
+        assert!(plugin.join("plugin.json").is_file());
+        assert!(plugin.join("rules/AGENTS.md").is_file());
+        assert!(plugin.join("mcp_config.json").is_file());
+        assert!(plugin.join("hooks.json").is_file());
+        let rule: Value = serde_json::from_str(
+            &std::fs::read_to_string(cfg.data_dir.join("run/portao-cerebro.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(rule["backend"], "agy");
+        assert!(
+            rule["ferramentas"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("mcp__leme"))
+        );
+
+        let stop = AtomicBool::new(false);
+        let mut seen = Vec::new();
+        let out = pool.brains[i]
+            .turn("escreve parcial", &[], &stop, |e| seen.push(event(e)))
+            .unwrap();
+        assert_eq!(
+            seen,
+            [
+                "~Antes ",
+                "~da busca.",
+                "(Antes da busca)",
+                "[mcp__leme__recall]",
+                "~Depois.",
+                "Depois."
+            ]
+        );
+        assert_eq!(out.text, "Depois.");
+        assert_eq!(out.said, ["Antes da busca", "consultou a memória"]);
+        assert_eq!(out.first["cache_read_input_tokens"], 6000);
+        assert_eq!(pool.brains[i].session, "agy-conv-0001");
+
+        // Escala `pensar_fundo` via `--resume` no modelo forte e volta ao da frente depois.
+        let turn_file = crate::actions::turn_file(&cfg, "pedidos");
+        crate::actions::open_at(&turn_file, "pedidos", "DIFICIL: a consulta").unwrap();
+        let mut seen = Vec::new();
+        let out = pool.brains[i]
+            .turn("DIFICIL: a consulta", &[], &stop, |e| seen.push(event(e)))
+            .unwrap();
+        assert!(out.thought, "{out:?}");
+        assert_eq!(
+            out.models,
+            ["gemini-4-neon-high"],
+            "modelo forte aparece no turno escalado"
+        );
+        assert_eq!(out.text, "pensei no gemini-4-neon-high");
+        assert_eq!(crate::actions::close_at(&turn_file).unwrap()["forte"], true);
+        let args = std::fs::read_to_string(cfg.data_dir.join("run/agy-args.txt")).unwrap();
+        assert!(args.contains("--resume agy-conv-0001"), "{args}");
+        assert!(args.contains("--model gemini-4-neon-high"), "{args}");
+        assert!(!args.contains("--dangerously-skip-permissions"), "{args}");
+
+        // Turno seguinte volta ao modelo da frente retomando a mesma conversa.
+        let out = pool.brains[i].turn("oi", &[], &stop, |_| {}).unwrap();
+        assert!(!out.thought && !pool.brains[i].thought);
+        assert_eq!(out.text, "resposta 1 (gemini-4-carbon-medium)");
+        let args = std::fs::read_to_string(cfg.data_dir.join("run/agy-args.txt")).unwrap();
+        assert!(args.contains("--model gemini-4-carbon-medium"), "{args}");
+        assert!(args.contains("--resume agy-conv-0001"), "{args}");
+
+        // Interrupção preserva o texto parcial que já tinha chegado.
+        let mut seen = Vec::new();
+        let out = pool.brains[i]
+            .turn("interrompe", &[], &stop, |e| {
+                if matches!(e, Event::Delta("resposta")) {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                seen.push(event(e));
+            })
+            .unwrap();
+        assert!(out.interrupted && out.error.is_none(), "{out:?}");
+        assert_eq!(out.text, "Meia resposta");
+
+        // Aposentar e retomar pelo pool usa `--resume` com o `conversation_id` salvo no banco.
+        save(&c, &pool.brains[i]).unwrap();
+        assert_eq!(pool.retire_idle(time::now_ms() + RETIRE_MS), ["pedidos"]);
+        let (i, fresh) = pool.get(&cfg, &c, "pedidos", &cfg.model).unwrap();
+        assert!(!fresh && pool.brains[i].session == "agy-conv-0001");
+        let out = pool.brains[i].turn("voltei", &[], &stop, |_| {}).unwrap();
+        assert_eq!(out.text, "resposta 1 (gemini-4-carbon-medium)");
+
+        pool.shutdown();
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
 }

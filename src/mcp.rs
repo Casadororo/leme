@@ -798,6 +798,7 @@ mod tests {
             backend: crate::config::Backend::Claude,
             claude_dir: "/nada".into(),
             agy_dir: "/nada-agy".into(),
+            agy_dir_set: false,
             conf_dir: std::env::temp_dir().join(format!("leme-mcp-{}/config", std::process::id())),
             data_dir: std::env::temp_dir().join(format!("leme-mcp-{}", std::process::id())),
             rank: crate::recall::Rank {

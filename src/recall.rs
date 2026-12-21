@@ -541,6 +541,7 @@ mod tests {
             backend: crate::config::Backend::Claude,
             claude_dir: "/nada".into(),
             agy_dir: "/nada-agy".into(),
+            agy_dir_set: false,
             conf_dir: dir.join("config"),
             data_dir: dir.clone(),
             rank: Rank {

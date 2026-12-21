@@ -114,7 +114,9 @@ pub fn ingest(cfg: &Config) -> Res<Stats> {
         }
     }
     let mut agy_files = Vec::new();
-    walk_agy(&cfg.agy_dir.join("brain"), &mut agy_files)?;
+    if cfg.backend == crate::config::Backend::Agy || cfg.agy_dir_set {
+        walk_agy(&cfg.agy_dir.join("brain"), &mut agy_files)?;
+    }
     for (conv, path) in agy_files {
         let rel = format!("agy/{conv}/transcript.jsonl");
         let meta = std::fs::metadata(&path)?;
@@ -695,6 +697,7 @@ mod tests {
             backend: crate::config::Backend::Claude,
             claude_dir: root.join("claude"),
             agy_dir: root.join("agy"),
+            agy_dir_set: false,
             conf_dir: root.join("config"),
             data_dir: root.join("data"),
             rank: crate::recall::Rank {
@@ -820,6 +823,118 @@ mod tests {
             .unwrap();
         assert_eq!(before, after);
         assert_eq!(db::cursor(&conn, "history.jsonl").unwrap().1, 3);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ingests_agy_transcripts_incrementally_and_skips_internal_sessions() {
+        let (root, mut cfg) = setup("agy-rounds");
+        cfg.backend = crate::config::Backend::Agy;
+        let gh = format!("gh{}_{}", "p", "a".repeat(36));
+
+        // Sessão normal em `/src/loja` com `<USER_REQUEST>`, `PLANNER_RESPONSE`, `GENERIC` e segredo.
+        let conv_dir = root.join("agy/brain/conv-1111/.system_generated/logs");
+        std::fs::create_dir_all(&conv_dir).unwrap();
+        let t = conv_dir.join("transcript.jsonl");
+        let body = [
+            line(serde_json::json!({
+                "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+                "created_at": "2026-12-20T10:00:00Z",
+                "content": format!("<USER_REQUEST>\nPor que a tabela_pedidos falha? token {gh}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nWorking Directory: /src/loja\n</ADDITIONAL_METADATA>")
+            })),
+            line(serde_json::json!({
+                "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                "created_at": "2026-12-20T10:00:02Z", "model": "gemini-4-carbon-medium",
+                "tool_calls": [{"name": "read_file"}]
+            })),
+            line(serde_json::json!({
+                "step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+                "created_at": "2026-12-20T10:00:03Z", "content": "saída bruta de ferramenta"
+            })),
+            line(serde_json::json!({
+                "step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                "created_at": "2026-12-20T10:00:05Z", "model": "gemini-4-carbon-medium",
+                "content": "Corrigido em https://github.com/acme/loja/pull/42."
+            })),
+            line(serde_json::json!({
+                "step_index": 4, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+                "created_at": "2026-12-20T10:05:00Z",
+                "content": "<USER_REQUEST>\nE o frete?\n</USER_REQUEST>"
+            })),
+            line(serde_json::json!({
+                "step_index": 5, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                "created_at": "2026-12-20T10:05:04Z", "model": "gemini-4-carbon-medium",
+                "content": "Ficou para amanhã."
+            })),
+        ]
+        .concat();
+        std::fs::write(&t, &body).unwrap();
+
+        // Sessão nascida em `cfg.data_dir` (o próprio cérebro do leme) deve ser ignorada.
+        let own_dir = root.join("agy/brain/conv-leme/.system_generated/logs");
+        std::fs::create_dir_all(&own_dir).unwrap();
+        let own_body = [
+            line(serde_json::json!({
+                "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+                "created_at": "2026-12-20T10:00:00Z",
+                "cwd": cfg.data_dir.join("run").to_string_lossy(),
+                "content": "<USER_REQUEST>\nSessão interna do leme\n</USER_REQUEST>"
+            })),
+            line(serde_json::json!({
+                "step_index": 1, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+                "created_at": "2026-12-20T10:01:00Z",
+                "content": "<USER_REQUEST>\nOutro turno interno\n</USER_REQUEST>"
+            })),
+        ]
+        .concat();
+        std::fs::write(own_dir.join("transcript.jsonl"), own_body).unwrap();
+
+        let st = ingest(&cfg).unwrap();
+        assert!(st.failed.is_empty(), "{:?}", st.failed);
+        // Primeira rodada fechou (segunda está aberta, < 30 min); sessão interna foi pulada.
+        assert_eq!(st.new_rounds, 1);
+
+        let conn = db::open(&cfg.db_path()).unwrap();
+        let (id, text, src): (String, String, String) = conn
+            .query_row("SELECT id, text, src FROM round", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(id, "agy-conv-1111-0");
+        assert_eq!(src, "agy/conv-1111/transcript.jsonl:1-4");
+        assert!(text.contains("tabela_pedidos") && text.contains("pull/42"));
+        assert!(text.contains("[redigido]") && !text.contains(&gh));
+        assert!(!text.contains("saída bruta de ferramenta"));
+
+        let ents: Vec<String> = conn
+            .prepare("SELECT entity FROM round_entity")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(ents.contains(&"pr:acme/loja#42".to_string()), "{ents:?}");
+
+        // Sem mudança, não duplica nada.
+        assert_eq!(ingest(&cfg).unwrap().new_rounds, 0);
+
+        // Novo turno fecha a rodada anterior (step 4).
+        let more = line(serde_json::json!({
+            "step_index": 6, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+            "created_at": "2026-12-20T10:10:00Z",
+            "content": "<USER_REQUEST>\nMais uma pergunta\n</USER_REQUEST>"
+        }));
+        std::fs::write(&t, format!("{body}{more}")).unwrap();
+        assert_eq!(ingest(&cfg).unwrap().new_rounds, 1);
+        let r2: String = conn
+            .query_row(
+                "SELECT text FROM round WHERE id = 'agy-conv-1111-4'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(r2, "E o frete?\n\nFicou para amanhã.");
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }
