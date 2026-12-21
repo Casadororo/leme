@@ -8,10 +8,12 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// O binário `agy` (ou o de `LEME_AGY`, nos testes e no demo).
+/// O binário `agy` (ou o de `LEME_AGY`, nos testes e no demo), sem abrir janela no Windows.
 pub fn cli() -> Command {
     let prog = std::env::var("LEME_AGY").unwrap_or_else(|_| "agy".into());
-    crate::platform::program(&prog)
+    let mut cmd = crate::platform::program(&prog);
+    crate::platform::detach(&mut cmd);
+    cmd
 }
 
 /// Monta um comando `agy` em modo `stream-json` multi-turno, com `--no-server` (para herdar
@@ -284,6 +286,8 @@ pub fn is_write_tool(raw_name: &str) -> bool {
     matches!(
         raw_name,
         "write_to_file"
+            | "write_file"
+            | "edit_file"
             | "replace_file_content"
             | "multi_replace_file_content"
             | "sed_file"

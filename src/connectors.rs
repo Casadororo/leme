@@ -140,6 +140,7 @@ fn list(backend: crate::config::Backend, account: &Path, data_dir: &Path) -> Res
         }
         crate::config::Backend::Agy => (crate::agy::cli(), "agy mcp list"),
     };
+    crate::platform::detach(&mut cmd);
     let mut child = cmd
         .args(["mcp", "list"])
         .current_dir(&dir)
