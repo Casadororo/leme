@@ -2,10 +2,9 @@
 // configurações e cada configuração guardada pelo núcleo, a verificação ortográfica em português, os
 // sons (no fim, nunca pelo que volta ao reabrir), o painel recolhido e os três modos de leitura.
 import { expect, test, type Page } from '@playwright/test'
-import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch } from './app'
+import { demoDir, killCore, launch } from './app'
 
 /** Abre a tela de configurações (se fechada) na seção. */
 async function section(page: Page, name: string) {
@@ -17,7 +16,10 @@ async function section(page: Page, name: string) {
 }
 
 /** O que o núcleo gravou em `app.toml`, na pasta de configuração do demo. */
-const saved = (demo: string) => fs.readFileSync(path.join(demo, 'config', 'app.toml'), 'utf8')
+const saved = (demo: string) => {
+  const f = path.join(demo, 'config', 'app.toml')
+  return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : ''
+}
 
 /** O que o botão direito teria mostrado (no demo o menu não abre: `main.cjs` anota em menu.txt). */
 function menus(demo: string): { word: string; items: string[] }[] {
@@ -48,8 +50,13 @@ test('a janela sem menu, e as teclas que eram dele: copiar, colar, desfazer, sel
   const demo = demoDir()
   const { page, close } = await launch({ demo })
   try {
-    // Com a barra de menu, a janela é 27 px mais alta que a página.
-    expect(await page.evaluate(() => outerHeight - innerHeight)).toBe(0)
+    // Com a barra de menu, a janela é 27 px mais alta que a página (no Windows há a barra de título nativa).
+    if (process.platform === 'win32') {
+      expect(await page.evaluate(() => innerHeight)).toBe(800)
+      expect(await page.evaluate(() => outerHeight - innerHeight)).toBeLessThan(50)
+    } else {
+      expect(await page.evaluate(() => outerHeight - innerHeight)).toBe(0)
+    }
 
     const box = page.getByLabel('mensagem')
     await box.click()
@@ -105,10 +112,12 @@ test('as configurações: abrir pela engrenagem e por Ctrl+,, mudar cada uma, e 
       await page.keyboard.press('Escape')
       await expect(dialog).toBeHidden()
 
-      // Aparência: o tema troca o da janela.
+      // Aparência: o tema troca o da janela (testa claro e escuro independente do tema do sistema).
       const dark = () => page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)
-      expect(await dark()).toBe(false)
-      await (await section(page, 'Aparência')).getByLabel('Claro ou escuro').selectOption('escuro')
+      const theme = (await section(page, 'Aparência')).getByLabel('Claro ou escuro')
+      await theme.selectOption('claro')
+      await expect.poll(dark).toBe(false)
+      await theme.selectOption('escuro')
       await expect.poll(dark).toBe(true)
       // As cores: três temas com amostra, o Papel de começo, e a troca é na hora.
       const looks = await section(page, 'Aparência')
@@ -259,8 +268,7 @@ test('o som toca no fim da resposta e não pela conversa que volta ao recarregar
     const after = await tones()
 
     // O núcleo cai e sobe de novo: a conversa inteira volta, sem som.
-    const core = execFileSync('pgrep', ['-f', `serve --demo ${demo}`]).toString().trim().split('\n')[0]
-    process.kill(Number(core))
+    killCore(demo)
     await expect(page.getByTestId('link')).toHaveText('religando')
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await expect(page.locator('.done')).toHaveCount(2)

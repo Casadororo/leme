@@ -39,10 +39,15 @@ src/                      o núcleo (Rust), o mesmo binário `leme` da linha de 
 
 Toda sessão roda o app sem tela. Uma janela aberta no display atrapalha quem está usando a máquina.
 
-- Todo comando que sobe Electron ou Chrome começa com `env -u DISPLAY -u WAYLAND_DISPLAY`.
-- Electron em desenvolvimento e teste: `--ozone-platform=headless --disable-gpu --no-sandbox
-  --remote-debugging-port=<porta>`. Sem `--disable-gpu` ele morre com `GPU process isn't usable`; sem
-  `--no-sandbox` o Ubuntu 24.04 aborta o Electron fora de pacote (`chrome-sandbox`).
+- Todo comando que sobe Electron ou Chrome no Linux começa com `env -u DISPLAY -u WAYLAND_DISPLAY`.
+- Electron em desenvolvimento e teste:
+  - **Linux:** `--ozone-platform=headless --disable-gpu --no-sandbox --remote-debugging-port=<porta>`.
+    Sem `--disable-gpu` ele morre com `GPU process isn't usable`; sem `--no-sandbox` o Ubuntu 24.04
+    aborta o Electron fora de pacote (`chrome-sandbox`).
+  - **Windows:** `--leme-headless --disable-gpu --mute-audio --remote-debugging-port=<porta>`. O
+    `main.cjs` mantém a janela em `show: false`, `skipTaskbar: true` e `paintWhenInitiallyHidden: true`
+    e nunca chama `win.show()`, para renderizar, responder ao CDP e gerar PNGs sem abrir nenhuma janela
+    na tela. O núcleo e os comandos auxiliares sobem com `windowsHide: true`.
 - Chrome: `--headless=new`.
 - Janela de verdade só quando o operador pedir (`npm --prefix app run dev:window`).
 - Nenhum atalho do sistema registrado em teste: no demo, o `main.cjs` só anota o pedido em
@@ -58,7 +63,7 @@ Toda sessão roda o app sem tela. Uma janela aberta no display atrapalha quem es
 | mudar o núcleo e `cargo build` | o `main.cjs` vê o binário novo, reinicia só o núcleo, a interface recebe a conversa de novo | ~0,7 s |
 | `npm --prefix app run test:e2e` | Playwright no app de verdade, headless, com `leme serve --demo` | – |
 | `npm --prefix app run pictures` | os prints de cada tela, em PNG, na pasta de `LEME_PICTURES` | – |
-| `npm --prefix app run dist` | núcleo em release, `.deb` e AppImage em `app/release/` | ~1 min |
+| `npm --prefix app run dist` | núcleo em release e pacotes do SO atual em `app/release/` (`.deb` + AppImage no Linux; NSIS + portátil no Windows) | ~1 min |
 
 - **Interface só com o Vite**, sem recompilar Rust: o `npm run dev` troca a tela na hora (HMR). A
   interface fala com o núcleo só pela ponte do preload, então ela roda dentro do Electron; aberta
@@ -94,7 +99,8 @@ if (devUrl) {
 ## Testar o app de verdade
 
 - **Testes automáticos:** `@playwright/test` liga o app (em desenvolvimento, ou o empacotado com
-  `LEME_APP=app/release/linux-unpacked/leme-app`) com as flags headless e uma porta livre, conecta por
+  `LEME_APP=app/release/linux-unpacked/leme-app` no Linux ou `LEME_APP=app/release/win-unpacked/leme.exe`
+  no Windows) com as flags headless e uma porta livre, conecta por
   `chromium.connectOverCDP` e usa a página da janela. Medido: conecta em ~30 ms; preencher, clicar e
   receber a resposta do núcleo em ~80 ms.
 - **Teste manual de agente** (como o run manual tests): com `npm --prefix app run dev` no ar, o MCP
@@ -102,8 +108,8 @@ if (devUrl) {
   enxerga a janela: `list_pages`, `take_snapshot`, `fill`, `click`, `wait_for`, `take_screenshot`.
   Na versão fixada, toda ferramenta de página pede o `pageId`, e o print fora da pasta temporária pede
   `--allow-unrestricted-paths`.
-- **No CI:** o job do app roda os testes headless no `ubuntu-latest`. Se o
-  `--ozone-platform=headless` falhar lá, o fallback é `xvfb-run`, só no CI.
+- **No CI:** o job `app` roda os testes headless no `ubuntu-latest` e o job `windows` roda no
+  `windows-latest`. Se o `--ozone-platform=headless` falhar no Linux, o fallback é `xvfb-run`, só no CI.
 - Toda tela nova ganha um caso no `pictures` e um teste e2e do caminho principal.
 
 ## Desempenho
@@ -115,29 +121,32 @@ if (devUrl) {
 
 ## Empacotar e atualizar
 
-- **electron-builder** gera o `.deb` e o AppImage (o Electron Forge não faz AppImage e o atualizador
-  padrão dele não serve Linux).
+- **electron-builder** gera o `.deb` e o AppImage no Linux, e o instalador NSIS + executável
+  portátil no Windows (`app/dist.mjs`).
 - **AppImage com o runtime estático:** `toolsets: { appimage: "1.0.3" }` (padrão do electron-builder
   27). Sem ele, o AppImage não abre no Ubuntu 24.04 (`libfuse.so.2`). Testado: com o runtime
   estático ele abre e é dirigido pelo CDP sem nada instalado.
 - **O que a máquina de quem usa precisa:** nada além do que qualquer Linux desktop já tem (GTK3, NSS,
-  X11 ou Wayland). O `.deb` declara essas dependências e o apt resolve sozinho; o Chromium vai dentro
-  do pacote. Nada de `-dev`, nada de WebKitGTK.
-- **Release:** uma tag `v*` dispara o workflow que compila o núcleo no `ubuntu-22.04` (glibc mais
-  antiga, roda em mais distros), gera os pacotes com a versão da tag, roda os testes e2e no app
-  empacotado e só então anexa `.deb`, AppImage e `latest-linux.yml` ao GitHub Release
-  (`gh release create`). Um PR que mexe no pacote roda o mesmo workflow sem publicar.
+  X11 ou Wayland) ou Windows 10/11 x64. O `.deb` declara essas dependências e o apt resolve sozinho; o
+  Chromium e o núcleo (`leme` / `leme.exe`) vão dentro do pacote. Nada de `-dev`, nada de WebKitGTK.
+- **Release:** uma tag `v*` dispara o workflow que compila o núcleo e empacota no `ubuntu-22.04`
+  (glibc mais antiga, roda em mais distros) e no `windows-latest` (NSIS + portátil), roda os testes e2e
+  nos dois apps empacotados e só então anexa `.deb`, AppImage, `latest-linux.yml`, instalador NSIS,
+  portátil e `latest.yml` ao GitHub Release (`gh release create`). Um PR que mexe no pacote roda o
+  mesmo workflow sem publicar.
 - **Atualização:** `electron-updater` lendo o GitHub Release, ao abrir e a cada 4 horas, só no pacote
-  e nunca no demo. Como o repositório é privado, o token vem de `gh auth token` (o leme já depende do
-  `gh`) e o núcleo não o herda. O AppImage atualiza sozinho; o `.deb` pede a senha (pkexec).
+  e nunca no demo. Quando `gh auth token` devolve um token, ele entra no ambiente (evita limite de taxa
+  e suporta forks privados); em repositório público funciona também sem o `gh`, e o núcleo não herda o
+  token. O AppImage e o NSIS do Windows atualizam sozinhos; o `.deb` pede a senha (pkexec).
 - **O dono e o repositório** que o atualizador consulta vêm do `gh repo view` na hora do build, e não
   de um arquivo: o código não leva o nome do dono (`.claude/rules/fronteira.md`).
-- **O perfil do Chromium** fica em `~/.config/leme-app` (no demo, dentro da pasta do demo): pelo nome
-  do pacote, o Electron o poria em `~/.config/leme`, a configuração do leme.
+- **O perfil do Chromium** fica em `~/.config/leme-app` no Linux e `%APPDATA%\leme-app` no Windows
+  (no demo, dentro da pasta do demo): pelo nome do pacote, o Electron o poria na pasta de configuração
+  do leme.
 - **Ubuntu 24.04:** o AppImage abre com o sandbox do Chromium ligado, sem `--no-sandbox` (medido:
   janela ligada ao núcleo em ~0,6 s); o `.deb` instala o perfil do AppArmor que o Chromium pede.
-- macOS e Windows ficam para quando alguém usar: precisam de assinatura (notarização da Apple,
-  assinatura no Windows). Linux não precisa.
+- macOS fica para quando alguém usar (exige notarização da Apple); no Windows o pacote ainda sai sem
+  assinatura Authenticode (`signAndEditExecutable: false`).
 
 ## O que não fazer
 

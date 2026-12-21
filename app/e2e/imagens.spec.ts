@@ -51,7 +51,7 @@ test('a imagem entra colada, arrastada ou anexada, aparece em miniatura, vai ao 
     expect(files).toHaveLength(2)
     expect(size(path.join(dir, files[0]))).toEqual([1568, 980])
     expect(size(path.join(dir, files[1]))).toEqual([1, 1])
-    expect(fs.statSync(dir).mode & 0o777).toBe(0o700)
+    if (process.platform !== 'win32') expect(fs.statSync(dir).mode & 0o777).toBe(0o700)
     const screen = fs.readFileSync(path.join(demo, 'data', 'tela.jsonl'), 'utf8')
     expect(screen).toContain(files[0])
     expect(screen).not.toContain('iVBOR')

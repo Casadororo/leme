@@ -11,20 +11,24 @@ const fs = require('node:fs')
 const path = require('node:path')
 const readline = require('node:readline')
 
+const win32 = process.platform === 'win32'
+const headless = process.argv.includes('--leme-headless')
 const devUrl = process.env.VITE_DEV_URL
 const demo = process.env.LEME_DEMO
 // O perfil do Chromium (cache, cookies) iria para ~/.config/leme, que é a configuração do leme, pelo
 // nome do pacote. Fica em ~/.config/leme-app, e no demo dentro da pasta dele.
 app.setPath('userData', demo ? path.join(demo, 'electron') : path.join(app.getPath('appData'), 'leme-app'))
+if (win32) app.setAppUserModelId('dev.leme.app')
 // Um leme só por perfil: abrir de novo (`leme-app --mostrar`, o atalho do sistema no Wayland) acorda o
 // que está aberto (`second-instance`) e sai antes de subir outro núcleo. Fora do pacote e do demo não,
 // porque o `npm run dev` divide o perfil com o leme instalado e traria a janela de quem trabalha.
 if ((app.isPackaged || demo) && !app.requestSingleInstanceLock()) process.exit(0)
 // O núcleo não herda o token que a atualização põe no ambiente.
 const coreEnv = { ...process.env }
+const coreName = win32 ? 'leme.exe' : 'leme'
 const coreBin = app.isPackaged
-  ? path.join(process.resourcesPath, 'leme')
-  : (process.env.LEME_BIN ?? path.join(__dirname, '../target/debug/leme'))
+  ? path.join(process.resourcesPath, coreName)
+  : (process.env.LEME_BIN ?? path.join(__dirname, '../target/debug', coreName))
 let core = null
 let up = false // o núcleo de `core` subiu e não caiu
 let quitting = false
@@ -141,11 +145,18 @@ function startCore() {
   const args = ['serve']
   if (demo) args.push('--demo', demo)
   // Se este processo morrer, o núcleo vê o fim do stdin e termina os cérebros.
-  const child = spawn(coreBin, args, { env: coreEnv, stdio: ['pipe', 'pipe', 'inherit'] })
+  const child = spawn(coreBin, args, { env: coreEnv, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true })
   core = child
   child.on('error', (e) => console.error(`leme: não subi o núcleo ${coreBin}: ${e.message}`))
   child.stdin.on('error', (e) => console.error(`leme: o núcleo não recebeu a mensagem: ${e.message}`))
   if (child.pid) {
+    if (demo) {
+      try {
+        fs.writeFileSync(path.join(demo, 'core.pid'), `${child.pid}\n`)
+      } catch {
+        // pasta de demo já removida no encerramento
+      }
+    }
     // Um núcleo novo manda a conversa desde o começo: a tela esquece a anterior. Nenhuma linha dele
     // chega antes disto, porque o stdout só é lido no próximo giro do loop.
     up = true
@@ -198,11 +209,12 @@ function openOutside(url) {
 // grupo substitui («3 terminaram»), sem som do sistema (o som é o do leme, nas configurações). O
 // clique traz a janela para a frente e leva a tela ao alvo. Cada uma fica guardada até a próxima do
 // grupo: solta, o coletor de lixo a levaria, e o clique com ela. No demo nenhuma sai na área de
-// trabalho: o pedido vai para <demo>/notificacoes.txt, e um SIGUSR2 clica na última, para os testes.
+// trabalho: o pedido vai para <demo>/notificacoes.txt, e <demo>/clicar-notificacao clica na última,
+// para os testes.
 const notices = new Map()
 let lastNotice = null
-// Os servidores de notificação do Linux leem o texto como marcação (<b>, &amp;): o texto vai escapado.
-const plain = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+// Os servidores de notificação do Linux leem o texto como marcação (<b>, &amp;): no Linux o texto vai escapado.
+const plain = (s) => (win32 ? s : s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'))
 function notify(n) {
   if (!['precisa', 'terminou'].includes(n?.group) || typeof n.title !== 'string' || typeof n.body !== 'string') return
   if (!demo && !Notification.isSupported()) return
@@ -219,7 +231,27 @@ function notify(n) {
   if (demo) fs.appendFileSync(path.join(demo, 'notificacoes.txt'), `${JSON.stringify(n)}\n`)
   else note.show()
 }
-if (demo) process.on('SIGUSR2', () => lastNotice?.emit('click'))
+if (demo) {
+  const trigger = path.join(demo, 'clicar-notificacao')
+  let seen = ''
+  const check = () => {
+    try {
+      const now = fs.readFileSync(trigger, 'utf8')
+      if (now && now !== seen) {
+        seen = now
+        lastNotice?.emit('click')
+      }
+    } catch {
+      // ainda não pediu o clique
+    }
+  }
+  try {
+    fs.watch(demo, (_ev, name) => (!name || name === 'clicar-notificacao') && check()).unref()
+  } catch {
+    // fallback no intervalo abaixo
+  }
+  setInterval(check, 50).unref()
+}
 
 // O botão direito: na palavra errada, as sugestões do dicionário e «adicionar ao dicionário»; na
 // caixa de mensagem, desfazer, recortar, copiar, colar e selecionar tudo; num texto selecionado,
@@ -267,6 +299,7 @@ function createWindow() {
     title: 'leme',
     ...(look.bg && { backgroundColor: look.bg }),
     show: false, // só aparece depois da primeira pintura, já nas cores de quem usa
+    ...(headless && { skipTaskbar: true, paintWhenInitiallyHidden: true }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -277,12 +310,14 @@ function createWindow() {
       backgroundThrottling: false, // headless, os timers ficam lentos (HMR de 30 ms vira 400 ms)
     },
   })
-  // A janela só aparece depois da primeira pintura, já nas cores de quem usa. Uma página que não carrega
-  // ou nunca pinta não pode deixar o operador sem janela: aparece assim mesmo em 3 s ou se a carga falha.
-  const appear = () => win && !win.isDestroyed() && !win.isVisible() && win.show()
-  win.once('ready-to-show', appear)
-  win.webContents.on('did-fail-load', appear)
-  setTimeout(appear, 3000)
+  if (!headless) {
+    // A janela só aparece depois da primeira pintura, já nas cores de quem usa. Uma página que não carrega
+    // ou nunca pinta não pode deixar o operador sem janela: aparece assim mesmo em 3 s ou se a carga falha.
+    const appear = () => win && !win.isDestroyed() && !win.isVisible() && win.show()
+    win.once('ready-to-show', appear)
+    win.webContents.on('did-fail-load', appear)
+    setTimeout(appear, 3000)
+  }
   win.webContents.once('did-finish-load', () => settings && remember(settings.settings))
   win.setContentSize(1280, 800) // headless, a janela nasce 1×1 e o Playwright vê tudo «hidden»
   win.webContents.on('context-menu', contextMenu)
@@ -309,42 +344,45 @@ function createWindow() {
 // Traz a janela para a frente, e a tela põe o cursor na caixa de mensagem (`show` em App.tsx).
 function show() {
   if (!win || win.isDestroyed()) return
-  if (win.isMinimized()) win.restore()
-  win.show()
-  win.focus()
+  if (!headless) {
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+  }
   toScreen({ t: 'show' })
 }
 
-// O atalho do sistema que traz o leme. No X11, o globalShortcut do Electron ouve a tecla com a janela
-// fora de foco. No Wayland, não: o sistema não deixa um programa ouvir o teclado, e o portal
-// GlobalShortcuts não existe no GNOME 46; quem liga a tecla é o próprio sistema, a um atalho que roda
-// `leme-app --mostrar`, e a configuração diz como. No demo nada se registra na área de trabalho: o
-// pedido se anota em <demo>/atalho.txt, para os testes. Fora do pacote também não, como a atualização.
+// O atalho do sistema que traz o leme. No X11 e no Windows, o globalShortcut do Electron ouve a tecla
+// com a janela fora de foco. No Wayland, não: o sistema não deixa um programa ouvir o teclado, e o
+// portal GlobalShortcuts não existe no GNOME 46; quem liga a tecla é o próprio sistema, a um atalho
+// que roda `leme-app --mostrar`, e a configuração diz como. No demo nada se registra na área de
+// trabalho: o pedido se anota em <demo>/atalho.txt, para os testes. Fora do pacote também não, como
+// a atualização.
 const KEYS = 'Control+Alt+Space'
 function shortcut() {
-  const exe = demo || !app.isPackaged ? 'leme-app' : (process.env.APPIMAGE ?? process.execPath)
+  const fallback = win32 ? 'leme.exe' : 'leme-app'
+  const exe = demo || !app.isPackaged ? fallback : (process.env.APPIMAGE ?? process.execPath)
   let state
-  if (process.env.XDG_SESSION_TYPE === 'wayland') state = 'wayland'
+  if (!win32 && process.env.XDG_SESSION_TYPE === 'wayland') state = 'wayland'
   else if (demo) {
     fs.appendFileSync(path.join(demo, 'atalho.txt'), `${KEYS}\n`)
     state = 'ligado'
   } else if (!app.isPackaged) state = 'dev'
   else state = globalShortcut.register(KEYS, show) ? 'ligado' : 'ocupado'
-  about.shortcut = { keys: 'Ctrl+Alt+Espaço', state, command: `${/\s/.test(exe) ? `'${exe}'` : exe} --mostrar` }
+  const quoted = /\s/.test(exe) ? (win32 ? `"${exe}"` : `'${exe}'`) : exe
+  about.shortcut = { keys: 'Ctrl+Alt+Espaço', state, command: `${quoted} --mostrar` }
 }
 
-// A atualização lê o GitHub Release (.claude/rules/app.md). O repositório é privado: o token é o do
-// `gh auth token`, pedido a cada vez. Baixada, a versão nova entra quando o app fecha (o AppImage se
-// troca sozinho; o .deb pede a senha). Só no pacote, e nunca no demo.
+// A atualização lê o GitHub Release (.claude/rules/app.md). Quando o `gh` dá um token, ele vai no
+// ambiente (evita limite de taxa e funciona também em repositório privado); em repositório público a
+// verificação segue mesmo sem o `gh`. Baixada, a versão nova entra quando o app fecha (o AppImage se
+// troca sozinho; o .deb pede a senha; no Windows, o instalador NSIS). Só no pacote, e nunca no demo.
 let updater = null
 const hhmm = () => new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
 function update() {
-  execFile('gh', ['auth', 'token'], (err, out) => {
-    if (err) {
-      tell({ update: 'sem atualização: o gh não deu o token (gh auth login)' })
-      return console.error(`leme: sem atualização, o gh não deu o token: ${err.message}`)
-    }
-    process.env.GH_TOKEN = out.trim()
+  execFile('gh', ['auth', 'token'], { windowsHide: true }, (err, out) => {
+    if (!err && out.trim()) process.env.GH_TOKEN = out.trim()
+    else delete process.env.GH_TOKEN
     if (!updater) {
       updater = require('electron-updater').autoUpdater
       updater.on('update-not-available', () => tell({ update: `em dia · procurou às ${hhmm()}` }))
