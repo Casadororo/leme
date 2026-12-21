@@ -2282,9 +2282,9 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
         images: vec![],
     });
     screen.push(Out::Route {
-        ws: "fretes".into(),
-        why: "pelo CI".into(),
-        line: "→ fretes · pelo CI".into(),
+        ws: "geral".into(),
+        why: "continua".into(),
+        line: "→ geral · continua".into(),
         back: None,
     });
     let tools: Vec<String> = [
@@ -2298,7 +2298,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
     .chain(std::iter::repeat_n("subiu um trabalho".to_string(), 4))
     .collect();
     screen.push(Out::Done {
-        ws: "fretes".into(),
+        ws: "geral".into(),
         tools,
         line: "conferiu 4 PRs · subiu 4 trabalhos · 2,1 s · US$ 0,031".into(),
         work: "conferiu 4 PRs · subiu 4 trabalhos".into(),
@@ -2311,7 +2311,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
         error: None,
     });
     screen.push(Out::Text {
-        ws: "fretes".into(),
+        ws: "geral".into(),
         text: "Subi 4 trabalhos, um por PR com CI vermelho. Daqui eu só aviso o que terminar ou precisar de você; o resto fica no painel.".into(),
     });
     screen.extend((1..=4).filter_map(|i| event(&format!("trabalho:w{i:02}"))));

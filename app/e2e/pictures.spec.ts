@@ -91,7 +91,7 @@ test('duas frentes ao mesmo tempo, e uma mensagem na fila da que está rodando',
   const { page, close } = await launch({ scale: 2 })
   try {
     const box = page.getByLabel('mensagem')
-    await box.fill('a tabela_pedidos voltou a duplicar linha?')
+    await box.fill('@pedidos a tabela_pedidos voltou a duplicar linha?')
     await box.press('Enter')
     await expect(page.getByRole('button', { name: /^Parar/ })).toBeVisible()
     await box.fill('@fretes a cotação dos correios já usa a tabela_fretes?')
@@ -107,25 +107,20 @@ test('duas frentes ao mesmo tempo, e uma mensagem na fila da que está rodando',
   }
 })
 
-// O fio fica na frente: a tabela de outra frente no meio da conversa não a tira de lá. Depois, a
-// conversa troca de frente sem o operador pedir (uma abertura de assunto novo): a linha da rota se
-// destaca e oferece voltar para a frente de onde saiu.
-test('o seguimento fica na frente, e a troca que o operador não pediu, com o voltar', async () => {
+// Uma conversa só: nem a tabela de outra frente nem «outro assunto» trocam de frente.
+test('a conversa única: o assunto novo continua na mesma conversa', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {
     const box = page.getByLabel('mensagem')
-    await box.fill('a tabela_pedidos voltou a duplicar linha?')
-    await box.press('Enter')
-    await expect(page.locator('.done')).toHaveCount(1)
-    await box.fill('e a tabela_fretes, também duplica?')
-    await box.press('Enter')
-    await expect(page.locator('.done')).toHaveCount(2)
-    await shot(page, 'rota-fica.png')
-    await box.fill('outro assunto: a cotação da tabela_fretes atrasou')
-    await box.press('Enter')
-    await expect(page.getByTestId('voltar')).toBeVisible()
-    await expect(page.locator('.done')).toHaveCount(3)
-    await shot(page, 'rota-trocou.png')
+    const lines = ['a tabela_pedidos voltou a duplicar linha?', 'outro assunto: a cotação da tabela_fretes atrasou']
+    for (const [i, line] of lines.entries()) {
+      await box.fill(line)
+      await box.press('Enter')
+      await expect(page.locator('.done')).toHaveCount(i + 1)
+    }
+    // A segunda mensagem no alto: a linha da rota dela é o que a conversa única muda.
+    await page.getByText(lines[1]).evaluate((el) => el.scrollIntoView({ block: 'start' }))
+    await shot(page, 'conversa-unica.png')
   } finally {
     await close()
   }
@@ -376,7 +371,7 @@ test('os chips de ligação no topo: a frente pedidos e a fretes, ligada a ela',
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
     const box = page.getByLabel('mensagem')
-    await box.fill('a tabela_pedidos voltou a duplicar linha?')
+    await box.fill('@pedidos a tabela_pedidos voltou a duplicar linha?')
     await box.press('Enter')
     await expect(page.locator('.event')).toBeVisible()
     await page.getByTestId('chip-fretes').hover()
