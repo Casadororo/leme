@@ -1,0 +1,1665 @@
+//! Entrada e saída de áudio no núcleo (`STT` e `TTS` offline, Windows e Linux, zero crates extras).
+//!
+//! O motor neural local usa a biblioteca oficial `k2-fsa/sherpa-onnx` v2.0.4 (Apache-2.0) carregada
+//! sob demanda em tempo de execução (`LoadLibraryExW` no Windows, `dlopen` no Linux), a partir de
+//! `~/.local/share/leme/modelos/`:
+//! - **STT:** Whisper `base` int8 (ou `tiny` int8), multilíngue (`pt`, `en`, `es`…).
+//! - **TTS:** Supertonic-3 int8 (MIT, 44,1 kHz, português nativo sem `espeak-ng`).
+//!
+//! Com carregamento preguiçoso, o núcleo mantém 0 MB de RAM extra parado, compila 100% offline e
+//! sem aumentar o binário nem o `Cargo.lock` (`.claude/rules/dependencias.md`). Também aceita
+//! comandos locais configurados pelo operador em `[voz]` no `config.toml` (`comando_stt` e
+//! `comando_tts`), sem shell.
+//!
+//! Arquivos temporários de áudio (quando usados por comandos locais) são criados com `0600` em
+//! `data_dir/tmp/` e apagados imediatamente ao sair do escopo (`TempAudio`). Gravações de voz nunca
+//! ficam no disco.
+
+use crate::config::Config;
+use crate::{platform, redact};
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Mutex, OnceLock};
+
+/// Limite máximo de um WAV recebido para transcrição (15 MB ≈ 8 min a 16 kHz mono 16-bit).
+pub const MAX_WAV_BYTES: usize = 15 * 1024 * 1024;
+/// Limite máximo de caracteres por pedido de síntese TTS.
+pub const MAX_TTS_CHARS: usize = 4_000;
+/// Versão fixada do runtime compartilhado `k2-fsa/sherpa-onnx` (Apache-2.0).
+pub const SHERPA_VERSION: &str = "2.0.4";
+
+const WHISPER_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2";
+const SUPERTONIC_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2";
+const SUPERTONIC_DIR: &str = "sherpa-onnx-supertonic-3-tts-int8-2026-05-11";
+
+/// O estado dos motores locais de voz, enviado à tela (Configurações › Voz) para mostrar se já
+/// estão prontos, baixando ou o que falta instalar.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+pub struct VoiceStatus {
+    /// Motor local de transcrição (STT) pronto para uso.
+    pub stt_ready: bool,
+    /// Motor neural local de leitura (TTS) pronto para uso.
+    pub tts_local_ready: bool,
+    /// Descrição curta do motor STT (ex.: `"Whisper base (offline)"`, `"comando local"`, `"não instalado"`).
+    pub stt_engine: String,
+    /// Descrição curta do motor TTS local (ex.: `"Supertonic-3 pt-BR (offline)"`, `"comando local"`, `"não instalado"`).
+    pub tts_local_engine: String,
+    /// Se o download do runtime/modelos está rodando agora.
+    pub downloading: bool,
+    /// Etapa atual do download ou erro/aviso legível.
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+fn is_demo() -> bool {
+    std::env::var_os("LEME_DEMO").is_some_and(|v| !v.is_empty())
+}
+
+pub fn models_dir(cfg: &Config) -> PathBuf {
+    cfg.data_dir.join("modelos")
+}
+
+fn runtime_lib_dir(base: &Path) -> Option<PathBuf> {
+    let direct = base.join("runtime");
+    if find_c_api_lib(&direct).is_some() {
+        return Some(direct);
+    }
+    let direct_lib = direct.join("lib");
+    if find_c_api_lib(&direct_lib).is_some() {
+        return Some(direct_lib);
+    }
+    // Pastas extraídas com o nome do arquivo tar (ex.: `sherpa-onnx-v2.0.4-win-x64-.../lib`).
+    for root in [direct, base.to_path_buf()] {
+        for dir in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+            let p = dir.path();
+            for cand in [p.join("lib"), p] {
+                if find_c_api_lib(&cand).is_some() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_c_api_lib(dir: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let name = "sherpa-onnx-c-api.dll";
+    #[cfg(target_os = "linux")]
+    let name = "libsherpa-onnx-c-api.so";
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let name = "libsherpa-onnx-c-api.dylib";
+    let p = dir.join(name);
+    p.is_file().then_some(p)
+}
+
+fn find_whisper(base: &Path) -> Option<(PathBuf, &'static str)> {
+    let candidates = [
+        (base.join("whisper"), "base"),
+        (base.join("sherpa-onnx-whisper-base"), "base"),
+        (
+            base.join("whisper").join("sherpa-onnx-whisper-base"),
+            "base",
+        ),
+        (base.join("whisper"), "tiny"),
+        (base.join("sherpa-onnx-whisper-tiny"), "tiny"),
+        (
+            base.join("whisper").join("sherpa-onnx-whisper-tiny"),
+            "tiny",
+        ),
+    ];
+    for (dir, prefix) in candidates {
+        if dir.join(format!("{prefix}-encoder.int8.onnx")).is_file()
+            && dir.join(format!("{prefix}-decoder.int8.onnx")).is_file()
+            && dir.join(format!("{prefix}-tokens.txt")).is_file()
+        {
+            return Some((dir, prefix));
+        }
+    }
+    None
+}
+
+fn find_supertonic(base: &Path) -> Option<PathBuf> {
+    let candidates = [
+        base.join("supertonic"),
+        base.join("supertonic").join(SUPERTONIC_DIR),
+        base.join(SUPERTONIC_DIR),
+    ];
+    candidates.into_iter().find(|dir| {
+        dir.join("duration_predictor.int8.onnx").is_file()
+            && dir.join("text_encoder.int8.onnx").is_file()
+            && dir.join("vector_estimator.int8.onnx").is_file()
+            && dir.join("vocoder.int8.onnx").is_file()
+            && dir.join("tts.json").is_file()
+            && dir.join("unicode_indexer.bin").is_file()
+            && dir.join("voice.bin").is_file()
+    })
+}
+
+/// Comandos locais configurados pelo operador em `[voz]` no `config.toml` (sem shell, no mesmo
+/// padrão de `[[verificar]]` em `verify.rs`).
+#[derive(Default, Clone, Debug, PartialEq)]
+struct VoiceCommands {
+    stt: Vec<String>,
+    tts: Vec<String>,
+}
+
+fn voice_commands(cfg: &Config) -> VoiceCommands {
+    let home = platform::home_dir();
+    let Ok(t) = std::fs::read_to_string(cfg.conf_dir.join("config.toml"))
+        .map_err(|e| e.to_string())
+        .and_then(|s| s.parse::<toml::Table>().map_err(|e| e.to_string()))
+    else {
+        return VoiceCommands::default();
+    };
+    let Some(voz) = t.get("voz").and_then(|v| v.as_table()) else {
+        return VoiceCommands::default();
+    };
+    let read_cmd = |key: &str| -> Vec<String> {
+        voz.get(key)
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.as_str())
+            .map(|a| {
+                home.as_deref().map_or_else(
+                    || a.to_string(),
+                    |h| crate::config::expand(a, h).to_string_lossy().into_owned(),
+                )
+            })
+            .collect()
+    };
+    VoiceCommands {
+        stt: read_cmd("comando_stt"),
+        tts: read_cmd("comando_tts"),
+    }
+}
+
+/// Estado atual dos motores locais de voz.
+pub fn status(cfg: &Config) -> VoiceStatus {
+    if is_demo() {
+        return VoiceStatus {
+            stt_ready: true,
+            tts_local_ready: true,
+            stt_engine: "Whisper base (demo)".into(),
+            tts_local_engine: "Supertonic-3 pt-BR (demo)".into(),
+            downloading: false,
+            message: None,
+        };
+    }
+    let cmds = voice_commands(cfg);
+    let base = models_dir(cfg);
+    let has_rt = runtime_lib_dir(&base).is_some();
+    let (stt_ready, stt_engine) = if !cmds.stt.is_empty() {
+        (true, "comando local".into())
+    } else if has_rt && let Some((_, prefix)) = find_whisper(&base) {
+        (true, format!("Whisper {prefix} (offline)"))
+    } else {
+        (false, "não instalado".into())
+    };
+    let (tts_local_ready, tts_local_engine) = if !cmds.tts.is_empty() {
+        (true, "comando local".into())
+    } else if has_rt && find_supertonic(&base).is_some() {
+        (true, "Supertonic-3 pt-BR (offline)".into())
+    } else {
+        (false, "não instalado".into())
+    };
+    VoiceStatus {
+        stt_ready,
+        tts_local_ready,
+        stt_engine,
+        tts_local_engine,
+        downloading: false,
+        message: None,
+    }
+}
+
+/// Transcreve um áudio WAV em base64. Devolve `(texto, erro)`.
+/// O texto é sempre redigido contra segredos (`redact::redact`).
+pub fn transcribe(cfg: &Config, wav_b64: &str, lang: Option<&str>) -> (String, Option<String>) {
+    // Base64 aumenta ~4/3: bloqueia antes de decodificar se passar do limite.
+    if wav_b64.len() > (MAX_WAV_BYTES / 3 + 4) * 4 {
+        return (
+            String::new(),
+            Some("áudio grande demais (máximo 15 MB)".into()),
+        );
+    }
+    let wav = match base64_decode(wav_b64) {
+        Ok(b) => b,
+        Err(e) => return (String::new(), Some(format!("áudio inválido: {e}"))),
+    };
+    if wav.len() > MAX_WAV_BYTES {
+        return (
+            String::new(),
+            Some("áudio grande demais (máximo 15 MB)".into()),
+        );
+    }
+    let (sr, samples) = match parse_wav(&wav) {
+        Ok(v) => v,
+        Err(e) => return (String::new(), Some(format!("WAV inválido: {e}"))),
+    };
+    let lang = clean_lang(lang.unwrap_or("pt"));
+    if is_demo() {
+        let text = std::env::var("LEME_DEMO_TRANSCRIPT")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "qual é o estado do PR do frete?".into());
+        return (redact::redact(text.trim()).into_owned(), None);
+    }
+    let cmds = voice_commands(cfg);
+    if !cmds.stt.is_empty() {
+        return match run_stt_cmd(cfg, &cmds.stt, &wav, &lang) {
+            Ok(text) => (redact::redact(text.trim()).into_owned(), None),
+            Err(e) => (String::new(), Some(e)),
+        };
+    }
+    let pcm16k = resample_linear(&samples, sr, 16_000);
+    match sherpa::transcribe(&models_dir(cfg), &pcm16k, &lang) {
+        Ok(text) => (redact::redact(text.trim()).into_owned(), None),
+        Err(e) => (String::new(), Some(e)),
+    }
+}
+
+/// Sintetiza fala em WAV (base64) usando o motor local (`[voz] comando_tts` ou `sherpa-onnx`
+/// Supertonic-3). Devolve `(wav_b64, erro)`.
+pub fn speak(
+    cfg: &Config,
+    text: &str,
+    voice: Option<&str>,
+    rate: Option<f32>,
+) -> (String, Option<String>) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return (String::new(), Some("texto vazio".into()));
+    }
+    let clipped = clip_chars(trimmed, MAX_TTS_CHARS);
+    let speed = rate
+        .filter(|v| v.is_finite())
+        .map_or(1.0, |v| v.clamp(0.75, 1.75));
+    let sid = voice
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .map_or(0, |n| n.clamp(0, 9));
+    if is_demo() {
+        return (base64_encode(&synth_demo_wav()), None);
+    }
+    let cmds = voice_commands(cfg);
+    if !cmds.tts.is_empty() {
+        return match run_tts_cmd(cfg, &cmds.tts, clipped) {
+            Ok(wav) => (base64_encode(&wav), None),
+            Err(e) => (String::new(), Some(e)),
+        };
+    }
+    match sherpa::speak(&models_dir(cfg), clipped, sid, speed) {
+        Ok((samples, sr)) => {
+            let wav = encode_wav(&samples, sr);
+            (base64_encode(&wav), None)
+        }
+        Err(e) => (String::new(), Some(e)),
+    }
+}
+
+/// Baixa sob demanda o runtime oficial `k2-fsa/sherpa-onnx` v2.0.4 e os modelos offline (Whisper
+/// `base` int8 para STT + Supertonic-3 int8 pt-BR para TTS) em `data_dir/modelos/`.
+pub fn download_models(cfg: &Config, mut progress: impl FnMut(VoiceStatus)) -> VoiceStatus {
+    if is_demo() {
+        let s = status(cfg);
+        progress(s.clone());
+        return s;
+    }
+    let base = models_dir(cfg);
+    if let Err(e) = platform::create_dir_private(&base) {
+        let mut s = status(cfg);
+        s.message = Some(format!("não criei a pasta de modelos: {e}"));
+        progress(s.clone());
+        return s;
+    }
+    let emit = |msg: &str, progress: &mut dyn FnMut(VoiceStatus)| {
+        let mut s = status(cfg);
+        s.downloading = true;
+        s.message = Some(msg.into());
+        progress(s);
+    };
+
+    if runtime_lib_dir(&base).is_none() {
+        let Some(url) = runtime_archive_url() else {
+            let mut s = status(cfg);
+            s.message = Some("arquitetura sem binário pré-compilado do sherpa-onnx".into());
+            progress(s.clone());
+            return s;
+        };
+        emit("baixando motor sherpa-onnx (v2.0.4)…", &mut progress);
+        if let Err(e) = fetch_and_extract(&base, "runtime", &url) {
+            let mut s = status(cfg);
+            s.message = Some(format!("falha ao baixar sherpa-onnx: {e}"));
+            progress(s.clone());
+            return s;
+        }
+    }
+
+    if find_whisper(&base).is_none() {
+        emit(
+            "baixando modelo de transcrição Whisper base (~207 MB)…",
+            &mut progress,
+        );
+        if let Err(e) = fetch_and_extract(&base, "whisper", WHISPER_URL) {
+            let mut s = status(cfg);
+            s.message = Some(format!("falha ao baixar Whisper: {e}"));
+            progress(s.clone());
+            return s;
+        }
+        // Remove os pesos fp32 que não são usados para economizar ~278 MB em disco.
+        let extracted = base.join("whisper").join("sherpa-onnx-whisper-base");
+        for unused in ["base-encoder.onnx", "base-decoder.onnx"] {
+            let _ = std::fs::remove_file(extracted.join(unused));
+        }
+    }
+
+    if find_supertonic(&base).is_none() {
+        emit(
+            "baixando voz neural Supertonic-3 pt-BR (~129 MB)…",
+            &mut progress,
+        );
+        if let Err(e) = fetch_and_extract(&base, "supertonic", SUPERTONIC_URL) {
+            let mut s = status(cfg);
+            s.message = Some(format!("falha ao baixar Supertonic-3: {e}"));
+            progress(s.clone());
+            return s;
+        }
+    }
+
+    let mut done = status(cfg);
+    done.message = Some("motores de voz prontos".into());
+    progress(done.clone());
+    done
+}
+
+fn runtime_archive_url() -> Option<String> {
+    let name = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => {
+            format!("sherpa-onnx-v{SHERPA_VERSION}-win-x64-shared-MT-Release-lib.tar.bz2")
+        }
+        ("windows", "aarch64") => {
+            format!("sherpa-onnx-v{SHERPA_VERSION}-win-arm64-shared-MT-Release-lib.tar.bz2")
+        }
+        ("linux", "x86_64") => {
+            format!("sherpa-onnx-v{SHERPA_VERSION}-linux-x64-shared-lib.tar.bz2")
+        }
+        ("linux", "aarch64") => {
+            format!("sherpa-onnx-v{SHERPA_VERSION}-linux-aarch64-shared-cpu-lib.tar.bz2")
+        }
+        _ => return None,
+    };
+    Some(format!(
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/v{SHERPA_VERSION}/{name}"
+    ))
+}
+
+fn fetch_and_extract(base: &Path, sub: &str, url: &str) -> Result<(), String> {
+    let staging = base.join(format!(".{sub}.tmp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&staging);
+    platform::create_dir_private(&staging).map_err(|e| e.to_string())?;
+    let archive = staging.join("archive.tar.bz2");
+    let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+    let tar = if cfg!(windows) { "tar.exe" } else { "tar" };
+
+    let mut dl = platform::program(curl);
+    platform::detach(&mut dl);
+    let out = dl
+        .args(["-fsSL", "-o"])
+        .arg(&archive)
+        .arg(url)
+        .output()
+        .map_err(|e| format!("{curl}: {e}"))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(format!(
+            "download falhou ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+
+    let dest = staging.join("out");
+    platform::create_dir_private(&dest).map_err(|e| e.to_string())?;
+    let mut ex = platform::program(tar);
+    platform::detach(&mut ex);
+    let out = ex
+        .arg("-xf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(&dest)
+        .output()
+        .map_err(|e| format!("{tar}: {e}"))?;
+    let _ = std::fs::remove_file(&archive);
+    if !out.status.success() {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(format!(
+            "extração falhou ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+
+    let final_dir = base.join(sub);
+    let _ = std::fs::remove_dir_all(&final_dir);
+    std::fs::rename(&dest, &final_dir).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_dir_all(&staging);
+    Ok(())
+}
+
+/// Arquivo temporário privado (`0600`) em `data_dir/tmp/`, sempre removido ao sair do escopo.
+struct TempAudio {
+    path: PathBuf,
+}
+
+impl TempAudio {
+    fn create(cfg: &Config, prefix: &str, bytes: &[u8]) -> Result<TempAudio, String> {
+        let dir = cfg.data_dir.join("tmp");
+        platform::create_dir_private(&dir).map_err(|e| e.to_string())?;
+        let mut rnd = [0u8; 8];
+        platform::random_bytes(&mut rnd).map_err(|e| e.to_string())?;
+        let hex: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
+        let path = dir.join(format!("{prefix}-{}-{hex}.wav", std::process::id()));
+        let mut f = platform::open_private(
+            std::fs::OpenOptions::new().write(true).create_new(true),
+            &path,
+        )
+        .map_err(|e| e.to_string())?;
+        f.write_all(bytes).map_err(|e| e.to_string())?;
+        f.flush().map_err(|e| e.to_string())?;
+        Ok(TempAudio { path })
+    }
+}
+
+impl Drop for TempAudio {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn run_stt_cmd(cfg: &Config, argv: &[String], wav: &[u8], lang: &str) -> Result<String, String> {
+    let tmp = TempAudio::create(cfg, "stt", wav)?;
+    let wav_str = tmp.path.to_string_lossy();
+    let (prog, rest) = argv
+        .split_first()
+        .ok_or_else(|| "comando_stt vazio".to_string())?;
+    let mut cmd = platform::program(prog);
+    platform::detach(&mut cmd);
+    for a in rest {
+        cmd.arg(a.replace("{wav}", &wav_str).replace("{lang}", lang));
+    }
+    let out = cmd
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("comando_stt ({prog}): {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "comando_stt falhou ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn run_tts_cmd(cfg: &Config, argv: &[String], text: &str) -> Result<Vec<u8>, String> {
+    let tmp = TempAudio::create(cfg, "tts", &[])?;
+    let wav_str = tmp.path.to_string_lossy();
+    let (prog, rest) = argv
+        .split_first()
+        .ok_or_else(|| "comando_tts vazio".to_string())?;
+    let mut cmd = platform::program(prog);
+    platform::detach(&mut cmd);
+    for a in rest {
+        cmd.arg(a.replace("{wav}", &wav_str));
+    }
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("comando_tts ({prog}): {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(text.as_bytes());
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("comando_tts ({prog}): {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "comando_tts falhou ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let wav = std::fs::read(&tmp.path).map_err(|e| format!("comando_tts não gravou WAV: {e}"))?;
+    if wav.len() < 44 {
+        return Err("comando_tts gerou WAV vazio".into());
+    }
+    Ok(wav)
+}
+
+fn clean_lang(lang: &str) -> String {
+    let trimmed = lang.trim();
+    if (2..=12).contains(&trimmed.len())
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        // Whisper espera código curto (`pt`, `en`, `es`); `"auto"` deixa vazio para detecção.
+        if trimmed.eq_ignore_ascii_case("auto") {
+            String::new()
+        } else {
+            trimmed
+                .split('-')
+                .next()
+                .unwrap_or("pt")
+                .to_ascii_lowercase()
+        }
+    } else {
+        "pt".into()
+    }
+}
+
+fn clip_chars(s: &str, max: usize) -> &str {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => &s[..i],
+        None => s,
+    }
+}
+
+/// Lê um WAV PCM 16-bit (mono ou estéreo, convertido para mono `f32` em `-1.0..=1.0`).
+pub fn parse_wav(bytes: &[u8]) -> Result<(u32, Vec<f32>), String> {
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err("cabeçalho RIFF/WAVE ausente".into());
+    }
+    let mut pos = 12usize;
+    let mut fmt: Option<(u16, u16, u32, u16)> = None;
+    let mut data: Option<&[u8]> = None;
+    while pos + 8 <= bytes.len() {
+        let id = &bytes[pos..pos + 4];
+        let size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        pos += 8;
+        let end = pos.saturating_add(size).min(bytes.len());
+        let chunk = &bytes[pos..end];
+        if id == b"fmt " && chunk.len() >= 16 {
+            let audio_format = u16::from_le_bytes([chunk[0], chunk[1]]);
+            let channels = u16::from_le_bytes([chunk[2], chunk[3]]);
+            let sample_rate = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+            let bits_per_sample = u16::from_le_bytes([chunk[14], chunk[15]]);
+            fmt = Some((audio_format, channels, sample_rate, bits_per_sample));
+        } else if id == b"data" {
+            data = Some(chunk);
+        }
+        // Chunks WAV têm alinhamento em 2 bytes.
+        pos = end + (size & 1);
+    }
+    let (audio_format, channels, sample_rate, bits) =
+        fmt.ok_or_else(|| "bloco fmt ausente".to_string())?;
+    if audio_format != 1 || bits != 16 {
+        return Err(format!(
+            "esperado PCM 16-bit (recebido formato {audio_format}, {bits} bits)"
+        ));
+    }
+    if channels == 0 || channels > 2 {
+        return Err(format!("canais não suportados: {channels}"));
+    }
+    if !(8_000..=96_000).contains(&sample_rate) {
+        return Err(format!("taxa de amostragem inválida: {sample_rate} Hz"));
+    }
+    let data = data.ok_or_else(|| "bloco data ausente".to_string())?;
+    let frame_bytes = (channels as usize) * 2;
+    let frames = data.len() / frame_bytes;
+    if frames == 0 {
+        return Err("áudio sem amostras".into());
+    }
+    let mut out = Vec::with_capacity(frames);
+    for f in 0..frames {
+        let off = f * frame_bytes;
+        let left = i16::from_le_bytes([data[off], data[off + 1]]) as f32 / 32768.0;
+        let sample = if channels == 2 {
+            let right = i16::from_le_bytes([data[off + 2], data[off + 3]]) as f32 / 32768.0;
+            (left + right) * 0.5
+        } else {
+            left
+        };
+        out.push(sample);
+    }
+    Ok((sample_rate, out))
+}
+
+/// Escreve amostras mono `f32` (`-1.0..=1.0`) em WAV PCM 16-bit.
+pub fn encode_wav(samples: &[f32], sample_rate: u32) -> Vec<u8> {
+    let data_bytes = (samples.len() * 2) as u32;
+    let riff_size = 36u32.saturating_add(data_bytes);
+    let mut out = Vec::with_capacity(44 + samples.len() * 2);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes()); // tamanho do fmt
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&(sample_rate * 2).to_le_bytes()); // byte rate
+    out.extend_from_slice(&2u16.to_le_bytes()); // block align
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits/sample
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    for &s in samples {
+        let clamped = s.clamp(-1.0, 1.0);
+        let q = (clamped * 32767.0).round() as i16;
+        out.extend_from_slice(&q.to_le_bytes());
+    }
+    out
+}
+
+/// Reamostragem linear simples (ex.: 48 kHz ou 44,1 kHz -> 16 kHz para o Whisper).
+pub fn resample_linear(samples: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
+    if from_rate == to_rate || samples.is_empty() {
+        return samples.to_vec();
+    }
+    let ratio = from_rate as f64 / to_rate as f64;
+    let out_len = ((samples.len() as f64) / ratio).round().max(1.0) as usize;
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let pos = i as f64 * ratio;
+        let idx = pos as usize;
+        let frac = (pos - idx as f64) as f32;
+        let a = samples.get(idx).copied().unwrap_or(0.0);
+        let b = samples.get(idx + 1).copied().unwrap_or(a);
+        out.push(a + (b - a) * frac);
+    }
+    out
+}
+
+/// Pequeno WAV válido determinístico (0,15 s, 16 kHz mono) para o modo `--demo`.
+pub fn synth_demo_wav() -> Vec<u8> {
+    let sr = 16_000u32;
+    let len = (sr as f32 * 0.15) as usize;
+    let mut samples = Vec::with_capacity(len);
+    for i in 0..len {
+        let t = i as f32 / sr as f32;
+        let env = (1.0 - (i as f32 / len as f32)).max(0.0);
+        samples.push((2.0 * std::f32::consts::PI * 440.0 * t).sin() * 0.15 * env);
+    }
+    encode_wav(&samples, sr)
+}
+
+pub fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+pub fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
+    let mut vals = Vec::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => 64,
+            _ => return Err(format!("caractere base64 inválido: {}", b as char)),
+        };
+        vals.push(v);
+    }
+    if !vals.len().is_multiple_of(4) {
+        return Err("comprimento base64 inválido".into());
+    }
+    let mut out = Vec::with_capacity((vals.len() / 4) * 3);
+    for chunk in vals.as_chunks::<4>().0 {
+        if chunk[0] == 64 || chunk[1] == 64 {
+            return Err("padding base64 inválido".into());
+        }
+        let n0 = chunk[0] as u32;
+        let n1 = chunk[1] as u32;
+        let n2 = if chunk[2] == 64 { 0 } else { chunk[2] as u32 };
+        let n3 = if chunk[3] == 64 { 0 } else { chunk[3] as u32 };
+        let n = (n0 << 18) | (n1 << 12) | (n2 << 6) | n3;
+        out.push(((n >> 16) & 0xff) as u8);
+        if chunk[2] != 64 {
+            out.push(((n >> 8) & 0xff) as u8);
+        }
+        if chunk[3] != 64 {
+            out.push((n & 0xff) as u8);
+        }
+    }
+    Ok(out)
+}
+
+/// Carregador dinâmico sem crates para a API C oficial do `k2-fsa/sherpa-onnx` v2.0.4.
+/// A biblioteca compartilhada só é mapeada na memória quando o operador usa transcrição ou síntese
+/// neural local; parada, não consome RAM nem atrasa o boot do núcleo.
+mod sherpa {
+    use super::{find_c_api_lib, find_supertonic, find_whisper, runtime_lib_dir};
+    use std::ffi::{CStr, CString, c_char, c_float, c_void};
+    use std::path::{Path, PathBuf};
+    use std::ptr;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    // ---- Layouts C exatos da API C `sherpa-onnx` v2.0.4 (conferidos em sherpa-onnx-sys 2.0.4) ----
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct FeatureConfig {
+        sample_rate: i32,
+        feature_dim: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineTransducerModelConfig {
+        encoder: *const c_char,
+        decoder: *const c_char,
+        joiner: *const c_char,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineSingleModelConfig {
+        model: *const c_char,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineWhisperModelConfig {
+        encoder: *const c_char,
+        decoder: *const c_char,
+        language: *const c_char,
+        task: *const c_char,
+        tail_paddings: i32,
+        enable_token_timestamps: i32,
+        enable_segment_timestamps: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineSenseVoiceModelConfig {
+        model: *const c_char,
+        language: *const c_char,
+        use_itn: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineMoonshineModelConfig {
+        preprocessor: *const c_char,
+        encoder: *const c_char,
+        uncached_decoder: *const c_char,
+        cached_decoder: *const c_char,
+        merged_decoder: *const c_char,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflinePairModelConfig {
+        encoder: *const c_char,
+        decoder: *const c_char,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineCanaryModelConfig {
+        encoder: *const c_char,
+        decoder: *const c_char,
+        src_lang: *const c_char,
+        tgt_lang: *const c_char,
+        use_pnc: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineFunASRNanoModelConfig {
+        encoder_adaptor: *const c_char,
+        llm: *const c_char,
+        embedding: *const c_char,
+        tokenizer: *const c_char,
+        system_prompt: *const c_char,
+        user_prompt: *const c_char,
+        max_new_tokens: i32,
+        temperature: c_float,
+        top_p: c_float,
+        seed: i32,
+        language: *const c_char,
+        itn: i32,
+        hotwords: *const c_char,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineQwen3ASRModelConfig {
+        conv_frontend: *const c_char,
+        encoder: *const c_char,
+        decoder: *const c_char,
+        tokenizer: *const c_char,
+        max_total_len: i32,
+        max_new_tokens: i32,
+        temperature: c_float,
+        top_p: c_float,
+        seed: i32,
+        hotwords: *const c_char,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineCohereTranscribeModelConfig {
+        encoder: *const c_char,
+        decoder: *const c_char,
+        language: *const c_char,
+        use_punct: i32,
+        use_itn: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineModelConfig {
+        transducer: OfflineTransducerModelConfig,
+        paraformer: OfflineSingleModelConfig,
+        nemo_ctc: OfflineSingleModelConfig,
+        whisper: OfflineWhisperModelConfig,
+        tdnn: OfflineSingleModelConfig,
+        tokens: *const c_char,
+        num_threads: i32,
+        debug: i32,
+        provider: *const c_char,
+        model_type: *const c_char,
+        modeling_unit: *const c_char,
+        bpe_vocab: *const c_char,
+        telespeech_ctc: *const c_char,
+        sense_voice: OfflineSenseVoiceModelConfig,
+        moonshine: OfflineMoonshineModelConfig,
+        fire_red_asr: OfflinePairModelConfig,
+        dolphin: OfflineSingleModelConfig,
+        zipformer_ctc: OfflineSingleModelConfig,
+        canary: OfflineCanaryModelConfig,
+        wenet_ctc: OfflineSingleModelConfig,
+        omnilingual: OfflineSingleModelConfig,
+        medasr: OfflineSingleModelConfig,
+        funasr_nano: OfflineFunASRNanoModelConfig,
+        fire_red_asr_ctc: OfflineSingleModelConfig,
+        qwen3_asr: OfflineQwen3ASRModelConfig,
+        cohere_transcribe: OfflineCohereTranscribeModelConfig,
+        w2v_bert_ctc: OfflineSingleModelConfig,
+        kaldi: OfflineSingleModelConfig,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineLMConfig {
+        model: *const c_char,
+        scale: c_float,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct HomophoneReplacerConfig {
+        dict_dir: *const c_char,
+        lexicon: *const c_char,
+        rule_fsts: *const c_char,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineCtcFstDecoderConfig {
+        graph: *const c_char,
+        max_active: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineRecognizerConfig {
+        feat_config: FeatureConfig,
+        model_config: OfflineModelConfig,
+        lm_config: OfflineLMConfig,
+        decoding_method: *const c_char,
+        max_active_paths: i32,
+        hotwords_file: *const c_char,
+        hotwords_score: c_float,
+        rule_fsts: *const c_char,
+        rule_fars: *const c_char,
+        blank_penalty: c_float,
+        hr: HomophoneReplacerConfig,
+        ctc_fst_decoder_config: OfflineCtcFstDecoderConfig,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineTtsVitsModelConfig {
+        model: *const c_char,
+        lexicon: *const c_char,
+        tokens: *const c_char,
+        data_dir: *const c_char,
+        noise_scale: c_float,
+        noise_scale_w: c_float,
+        length_scale: c_float,
+        dict_dir: *const c_char,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineTtsMatchaModelConfig {
+        acoustic_model: *const c_char,
+        vocoder: *const c_char,
+        lexicon: *const c_char,
+        tokens: *const c_char,
+        data_dir: *const c_char,
+        noise_scale: c_float,
+        length_scale: c_float,
+        dict_dir: *const c_char,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineTtsKokoroModelConfig {
+        model: *const c_char,
+        voices: *const c_char,
+        tokens: *const c_char,
+        data_dir: *const c_char,
+        length_scale: c_float,
+        dict_dir: *const c_char,
+        lexicon: *const c_char,
+        lang: *const c_char,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineTtsKittenModelConfig {
+        model: *const c_char,
+        voices: *const c_char,
+        tokens: *const c_char,
+        data_dir: *const c_char,
+        length_scale: c_float,
+        lexicon: *const c_char,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineTtsZipvoiceModelConfig {
+        tokens: *const c_char,
+        encoder: *const c_char,
+        decoder: *const c_char,
+        vocoder: *const c_char,
+        data_dir: *const c_char,
+        lexicon: *const c_char,
+        feat_scale: c_float,
+        t_shift: c_float,
+        target_rms: c_float,
+        guidance_scale: c_float,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineTtsPocketModelConfig {
+        lm_flow: *const c_char,
+        lm_main: *const c_char,
+        encoder: *const c_char,
+        decoder: *const c_char,
+        text_conditioner: *const c_char,
+        vocab_json: *const c_char,
+        token_scores_json: *const c_char,
+        voice_embedding_cache_capacity: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineTtsSupertonicModelConfig {
+        duration_predictor: *const c_char,
+        text_encoder: *const c_char,
+        vector_estimator: *const c_char,
+        vocoder: *const c_char,
+        tts_json: *const c_char,
+        unicode_indexer: *const c_char,
+        voice_style: *const c_char,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineTtsModelConfig {
+        vits: OfflineTtsVitsModelConfig,
+        num_threads: i32,
+        debug: i32,
+        provider: *const c_char,
+        matcha: OfflineTtsMatchaModelConfig,
+        kokoro: OfflineTtsKokoroModelConfig,
+        kitten: OfflineTtsKittenModelConfig,
+        zipvoice: OfflineTtsZipvoiceModelConfig,
+        pocket: OfflineTtsPocketModelConfig,
+        supertonic: OfflineTtsSupertonicModelConfig,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct OfflineTtsConfig {
+        model: OfflineTtsModelConfig,
+        rule_fsts: *const c_char,
+        max_num_sentences: i32,
+        rule_fars: *const c_char,
+        silence_scale: c_float,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct GeneratedAudio {
+        samples: *const f32,
+        n: i32,
+        sample_rate: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct GenerationConfig {
+        silence_scale: c_float,
+        speed: c_float,
+        sid: i32,
+        reference_audio: *const f32,
+        reference_audio_len: i32,
+        reference_sample_rate: i32,
+        reference_text: *const c_char,
+        num_steps: i32,
+        extra: *const c_char,
+        phoneme_codepoints: *const i32,
+        phoneme_codepoints_lens: *const i32,
+        phoneme_codepoints_num_sentences: i32,
+        tokens: *const *const c_char,
+        tokens_lens: *const i32,
+        tokens_num_sentences: i32,
+    }
+
+    type FnCreateRec = unsafe extern "C" fn(*const OfflineRecognizerConfig) -> *const c_void;
+    type FnDestroyRec = unsafe extern "C" fn(*const c_void);
+    type FnCreateStream = unsafe extern "C" fn(*const c_void) -> *const c_void;
+    type FnDestroyStream = unsafe extern "C" fn(*const c_void);
+    type FnAcceptWave = unsafe extern "C" fn(*const c_void, i32, *const f32, i32);
+    type FnDecode = unsafe extern "C" fn(*const c_void, *const c_void);
+    type FnResultJson = unsafe extern "C" fn(*const c_void) -> *const c_char;
+    type FnDestroyJson = unsafe extern "C" fn(*const c_char);
+
+    type FnCreateTts = unsafe extern "C" fn(*const OfflineTtsConfig) -> *const c_void;
+    type FnDestroyTts = unsafe extern "C" fn(*const c_void);
+    type FnGenTts = unsafe extern "C" fn(
+        *const c_void,
+        *const c_char,
+        *const GenerationConfig,
+        *const c_void,
+        *mut c_void,
+    ) -> *const GeneratedAudio;
+    type FnDestroyAudio = unsafe extern "C" fn(*const GeneratedAudio);
+
+    struct Api {
+        _lib: DynLib,
+        create_rec: FnCreateRec,
+        destroy_rec: FnDestroyRec,
+        create_stream: FnCreateStream,
+        destroy_stream: FnDestroyStream,
+        accept_wave: FnAcceptWave,
+        decode: FnDecode,
+        result_json: FnResultJson,
+        destroy_json: FnDestroyJson,
+        create_tts: FnCreateTts,
+        destroy_tts: FnDestroyTts,
+        gen_tts: FnGenTts,
+        destroy_audio: FnDestroyAudio,
+    }
+
+    // SAFETY: os ponteiros de função e handles carregados são imutáveis depois da carga.
+    unsafe impl Send for Api {}
+    unsafe impl Sync for Api {}
+
+    struct DynLib {
+        _deps: Vec<*mut c_void>,
+        handle: *mut c_void,
+    }
+
+    // SAFETY: handles de biblioteca do sistema são seguros para compartilhar enquanto vivos.
+    unsafe impl Send for DynLib {}
+    unsafe impl Sync for DynLib {}
+
+    impl Drop for DynLib {
+        fn drop(&mut self) {
+            unsafe {
+                close_lib(self.handle);
+                for dep in self._deps.drain(..).rev() {
+                    close_lib(dep);
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn open_lib_dir(dir: &Path, c_api: &Path) -> Result<DynLib, String> {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn LoadLibraryExW(path: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+            fn GetLastError() -> u32;
+        }
+        // `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`: acha
+        // `onnxruntime.dll` na mesma pasta sem mexer no `PATH`.
+        const FLAGS: u32 = 0x0000_1100;
+        let _ = dir;
+        let wide: Vec<u16> = c_api
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: `wide` é uma string UTF-16 terminada em nulo válida.
+        let handle = unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), FLAGS) };
+        if handle.is_null() {
+            // SAFETY: lê o último erro da thread atual do Win32.
+            let err = unsafe { GetLastError() };
+            return Err(format!(
+                "não carreguei {} (erro Win32 {err})",
+                c_api.display()
+            ));
+        }
+        Ok(DynLib {
+            _deps: Vec::new(),
+            handle,
+        })
+    }
+
+    #[cfg(windows)]
+    unsafe fn get_sym(lib: &DynLib, name: &CStr) -> Option<*const c_void> {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *const c_void;
+        }
+        // SAFETY: `lib.handle` é um HMODULE válido e `name` é terminado em nulo.
+        let p = unsafe { GetProcAddress(lib.handle, name.as_ptr()) };
+        (!p.is_null()).then_some(p)
+    }
+
+    #[cfg(windows)]
+    unsafe fn close_lib(handle: *mut c_void) {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn FreeLibrary(module: *mut c_void) -> i32;
+        }
+        if !handle.is_null() {
+            // SAFETY: fecha um HMODULE previamente retornado por LoadLibraryExW.
+            unsafe {
+                FreeLibrary(handle);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn open_lib_dir(dir: &Path, c_api: &Path) -> Result<DynLib, String> {
+        unsafe extern "C" {
+            fn dlopen(filename: *const c_char, flag: i32) -> *mut c_void;
+            fn dlerror() -> *const c_char;
+        }
+        const RTLD_LAZY: i32 = 0x0001;
+        const RTLD_GLOBAL: i32 = 0x0100;
+        let mut deps = Vec::new();
+        // Pré-carrega `libonnxruntime.so` se estiver na mesma pasta, para o `libsherpa-onnx-c-api.so`
+        // resolver símbolos mesmo sem RPATH `$ORIGIN`.
+        for dep_name in ["libonnxruntime.so", "libonnxruntime.dylib"] {
+            let dep = dir.join(dep_name);
+            if dep.is_file()
+                && let Ok(c) = CString::new(dep.to_string_lossy().as_bytes())
+            {
+                // SAFETY: `c` é CString válido.
+                let h = unsafe { dlopen(c.as_ptr(), RTLD_LAZY | RTLD_GLOBAL) };
+                if !h.is_null() {
+                    deps.push(h);
+                }
+            }
+        }
+        let c = CString::new(c_api.to_string_lossy().as_bytes())
+            .map_err(|_| "caminho da biblioteca com byte nulo".to_string())?;
+        // SAFETY: `c` é CString válido.
+        let handle = unsafe { dlopen(c.as_ptr(), RTLD_LAZY) };
+        if handle.is_null() {
+            // SAFETY: `dlerror` devolve string C válida ou nula.
+            let msg = unsafe {
+                let p = dlerror();
+                if p.is_null() {
+                    "erro desconhecido".into()
+                } else {
+                    CStr::from_ptr(p).to_string_lossy().into_owned()
+                }
+            };
+            for dep in deps.into_iter().rev() {
+                unsafe { close_lib(dep) };
+            }
+            return Err(format!("não carreguei {}: {msg}", c_api.display()));
+        }
+        Ok(DynLib {
+            _deps: deps,
+            handle,
+        })
+    }
+
+    #[cfg(unix)]
+    unsafe fn get_sym(lib: &DynLib, name: &CStr) -> Option<*const c_void> {
+        unsafe extern "C" {
+            fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        }
+        // SAFETY: `lib.handle` é handle válido do `dlopen` e `name` é terminado em nulo.
+        let p = unsafe { dlsym(lib.handle, name.as_ptr()) };
+        (!p.is_null()).then_some(p.cast_const())
+    }
+
+    #[cfg(unix)]
+    unsafe fn close_lib(handle: *mut c_void) {
+        unsafe extern "C" {
+            fn dlclose(handle: *mut c_void) -> i32;
+        }
+        if !handle.is_null() {
+            // SAFETY: fecha handle aberto por `dlopen`.
+            unsafe {
+                dlclose(handle);
+            }
+        }
+    }
+
+    impl Api {
+        fn load(dir: &Path) -> Result<Api, String> {
+            let c_api = find_c_api_lib(dir).ok_or_else(|| {
+                "motor sherpa-onnx não encontrado: abra Configurações › Voz para baixar".to_string()
+            })?;
+            let lib = open_lib_dir(dir, &c_api)?;
+            macro_rules! sym {
+                ($name:literal, $ty:ty) => {{
+                    let cname = CStr::from_bytes_with_nul(concat!($name, "\0").as_bytes()).unwrap();
+                    let raw = unsafe { get_sym(&lib, cname) }
+                        .ok_or_else(|| format!("símbolo {} ausente no sherpa-onnx", $name))?;
+                    // SAFETY: assinatura conferida com `sherpa-onnx-c-api` v2.0.4.
+                    unsafe { std::mem::transmute::<*const c_void, $ty>(raw) }
+                }};
+            }
+            let create_rec = sym!("SherpaOnnxCreateOfflineRecognizer", FnCreateRec);
+            let destroy_rec = sym!("SherpaOnnxDestroyOfflineRecognizer", FnDestroyRec);
+            let create_stream = sym!("SherpaOnnxCreateOfflineStream", FnCreateStream);
+            let destroy_stream = sym!("SherpaOnnxDestroyOfflineStream", FnDestroyStream);
+            let accept_wave = sym!("SherpaOnnxAcceptWaveformOffline", FnAcceptWave);
+            let decode = sym!("SherpaOnnxDecodeOfflineStream", FnDecode);
+            let result_json = sym!("SherpaOnnxGetOfflineStreamResultAsJson", FnResultJson);
+            let destroy_json = sym!("SherpaOnnxDestroyOfflineStreamResultJson", FnDestroyJson);
+            let create_tts = sym!("SherpaOnnxCreateOfflineTts", FnCreateTts);
+            let destroy_tts = sym!("SherpaOnnxDestroyOfflineTts", FnDestroyTts);
+            let gen_tts = sym!("SherpaOnnxOfflineTtsGenerateWithConfig", FnGenTts);
+            let destroy_audio = sym!("SherpaOnnxDestroyOfflineTtsGeneratedAudio", FnDestroyAudio);
+            Ok(Api {
+                _lib: lib,
+                create_rec,
+                destroy_rec,
+                create_stream,
+                destroy_stream,
+                accept_wave,
+                decode,
+                result_json,
+                destroy_json,
+                create_tts,
+                destroy_tts,
+                gen_tts,
+                destroy_audio,
+            })
+        }
+    }
+
+    fn cached_api(base: &Path) -> Result<Arc<Api>, String> {
+        type CachedApi = Option<(PathBuf, Arc<Api>)>;
+        static CACHE: OnceLock<Mutex<CachedApi>> = OnceLock::new();
+        let dir = runtime_lib_dir(base).ok_or_else(|| {
+            "motor sherpa-onnx não instalado: abra Configurações › Voz para baixar".to_string()
+        })?;
+        let mut guard = CACHE.get_or_init(|| Mutex::new(None)).lock().unwrap();
+        if let Some((cached_dir, api)) = guard.as_ref()
+            && cached_dir == &dir
+        {
+            return Ok(Arc::clone(api));
+        }
+        let api = Arc::new(Api::load(&dir)?);
+        *guard = Some((dir, Arc::clone(&api)));
+        Ok(api)
+    }
+
+    fn cstr(s: &str, bag: &mut Vec<CString>) -> *const c_char {
+        let c = CString::new(s).unwrap_or_default();
+        let p = c.as_ptr();
+        bag.push(c);
+        p
+    }
+
+    pub fn transcribe(base: &Path, pcm16k: &[f32], lang: &str) -> Result<String, String> {
+        let api = cached_api(base)?;
+        let (dir, prefix) = find_whisper(base).ok_or_else(|| {
+            "modelo Whisper não instalado: abra Configurações › Voz para baixar".to_string()
+        })?;
+        let mut bag = Vec::new();
+        // SAFETY: todas as structs C são inicializadas com zeros (ponteiros nulos e ints 0) antes
+        // de preencher os campos do Whisper.
+        let mut cfg: OfflineRecognizerConfig = unsafe { std::mem::zeroed() };
+        cfg.feat_config = FeatureConfig {
+            sample_rate: 16_000,
+            feature_dim: 80,
+        };
+        cfg.model_config.whisper.encoder = cstr(
+            &dir.join(format!("{prefix}-encoder.int8.onnx"))
+                .to_string_lossy(),
+            &mut bag,
+        );
+        cfg.model_config.whisper.decoder = cstr(
+            &dir.join(format!("{prefix}-decoder.int8.onnx"))
+                .to_string_lossy(),
+            &mut bag,
+        );
+        cfg.model_config.whisper.language = cstr(lang, &mut bag);
+        cfg.model_config.whisper.task = cstr("transcribe", &mut bag);
+        cfg.model_config.whisper.tail_paddings = -1;
+        cfg.model_config.tokens = cstr(
+            &dir.join(format!("{prefix}-tokens.txt")).to_string_lossy(),
+            &mut bag,
+        );
+        cfg.model_config.num_threads = 2;
+        cfg.model_config.provider = cstr("cpu", &mut bag);
+        cfg.decoding_method = cstr("greedy_search", &mut bag);
+        cfg.max_active_paths = 4;
+
+        // SAFETY: `cfg` e todas as CStrings em `bag` vivem até o fim da chamada.
+        let rec = unsafe { (api.create_rec)(&cfg) };
+        if rec.is_null() {
+            return Err("não consegui inicializar o modelo Whisper".into());
+        }
+        let result = (|| {
+            // SAFETY: `rec` é não-nulo e válido.
+            let stream = unsafe { (api.create_stream)(rec) };
+            if stream.is_null() {
+                return Err("não consegui criar stream de transcrição".into());
+            }
+            // SAFETY: `pcm16k` é slice válido de f32 com comprimento `pcm16k.len()`.
+            unsafe {
+                (api.accept_wave)(stream, 16_000, pcm16k.as_ptr(), pcm16k.len() as i32);
+                (api.decode)(rec, stream);
+            }
+            // SAFETY: `stream` é válido; o JSON retornado é liberado com `destroy_json`.
+            let raw = unsafe { (api.result_json)(stream) };
+            let text = if raw.is_null() {
+                String::new()
+            } else {
+                let json_str = unsafe { CStr::from_ptr(raw) }
+                    .to_string_lossy()
+                    .into_owned();
+                unsafe { (api.destroy_json)(raw) };
+                serde_json::from_str::<serde_json::Value>(&json_str)
+                    .ok()
+                    .and_then(|v| v["text"].as_str().map(String::from))
+                    .unwrap_or_default()
+            };
+            unsafe { (api.destroy_stream)(stream) };
+            Ok(text)
+        })();
+        unsafe { (api.destroy_rec)(rec) };
+        result
+    }
+
+    pub fn speak(base: &Path, text: &str, sid: i32, speed: f32) -> Result<(Vec<f32>, u32), String> {
+        let api = cached_api(base)?;
+        let dir = find_supertonic(base).ok_or_else(|| {
+            "voz neural Supertonic-3 não instalada: abra Configurações › Voz para baixar"
+                .to_string()
+        })?;
+        let mut bag = Vec::new();
+        // SAFETY: structs C zeradas antes de preencher os campos do Supertonic-3.
+        let mut cfg: OfflineTtsConfig = unsafe { std::mem::zeroed() };
+        cfg.model.num_threads = 2;
+        cfg.model.provider = cstr("cpu", &mut bag);
+        cfg.model.supertonic = OfflineTtsSupertonicModelConfig {
+            duration_predictor: cstr(
+                &dir.join("duration_predictor.int8.onnx").to_string_lossy(),
+                &mut bag,
+            ),
+            text_encoder: cstr(
+                &dir.join("text_encoder.int8.onnx").to_string_lossy(),
+                &mut bag,
+            ),
+            vector_estimator: cstr(
+                &dir.join("vector_estimator.int8.onnx").to_string_lossy(),
+                &mut bag,
+            ),
+            vocoder: cstr(&dir.join("vocoder.int8.onnx").to_string_lossy(), &mut bag),
+            tts_json: cstr(&dir.join("tts.json").to_string_lossy(), &mut bag),
+            unicode_indexer: cstr(&dir.join("unicode_indexer.bin").to_string_lossy(), &mut bag),
+            voice_style: cstr(&dir.join("voice.bin").to_string_lossy(), &mut bag),
+        };
+        cfg.silence_scale = 0.2;
+
+        // SAFETY: `cfg` e `bag` vivem durante `create_tts`.
+        let tts = unsafe { (api.create_tts)(&cfg) };
+        if tts.is_null() {
+            return Err("não consegui inicializar o modelo Supertonic-3".into());
+        }
+        let result = (|| {
+            let mut gen_bag = Vec::new();
+            let c_text = cstr(text, &mut gen_bag);
+            let c_extra = cstr(r#"{"lang":"pt"}"#, &mut gen_bag);
+            // SAFETY: struct C zerada antes de preencher os campos de geração.
+            let mut gen_cfg: GenerationConfig = unsafe { std::mem::zeroed() };
+            gen_cfg.silence_scale = 0.2;
+            gen_cfg.speed = speed;
+            gen_cfg.sid = sid;
+            gen_cfg.num_steps = 5;
+            gen_cfg.extra = c_extra;
+
+            // SAFETY: `tts`, `c_text`, `gen_cfg` e `gen_bag` são válidos durante a chamada.
+            let audio =
+                unsafe { (api.gen_tts)(tts, c_text, &gen_cfg, ptr::null(), ptr::null_mut()) };
+            if audio.is_null() {
+                return Err("Supertonic-3 não gerou áudio".into());
+            }
+            // SAFETY: `audio` é ponteiro não-nulo retornado por `sherpa-onnx`, válido até `destroy_audio`.
+            let (samples, sr) = unsafe {
+                let a = &*audio;
+                let slice = if a.samples.is_null() || a.n <= 0 {
+                    &[]
+                } else {
+                    std::slice::from_raw_parts(a.samples, a.n as usize)
+                };
+                (slice.to_vec(), a.sample_rate.max(8_000) as u32)
+            };
+            unsafe { (api.destroy_audio)(audio) };
+            if samples.is_empty() {
+                return Err("Supertonic-3 gerou áudio vazio".into());
+            }
+            Ok((samples, sr))
+        })();
+        unsafe { (api.destroy_tts)(tts) };
+        result
+    }
+}
+
+/// Garante que apenas um download de modelos rode por vez.
+pub fn download_guard() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wav_and_base64_round_trip_mono_and_stereo() {
+        let orig = vec![0.0f32, 0.5, -0.5, 0.25, -0.25, 0.99, -0.99];
+        let wav = encode_wav(&orig, 16_000);
+        let b64 = base64_encode(&wav);
+        let decoded = base64_decode(&b64).unwrap();
+        assert_eq!(decoded, wav);
+        let (sr, samples) = parse_wav(&decoded).unwrap();
+        assert_eq!(sr, 16_000);
+        assert_eq!(samples.len(), orig.len());
+        for (a, b) in orig.iter().zip(samples.iter()) {
+            assert!((a - b).abs() < 0.001, "{a} vs {b}");
+        }
+        // Reamostragem 48 kHz -> 16 kHz reduz para ~1/3.
+        let r = resample_linear(&vec![0.1; 480], 48_000, 16_000);
+        assert_eq!(r.len(), 160);
+    }
+
+    #[test]
+    fn rejects_invalid_wav_and_oversized_input() {
+        assert!(parse_wav(b"not a wav").is_err());
+        assert!(base64_decode("!!!").is_err());
+        let cfg = test_config("oversize");
+        let huge = "A".repeat((MAX_WAV_BYTES / 3 + 10) * 4);
+        let (text, err) = transcribe(&cfg, &huge, Some("pt"));
+        assert!(text.is_empty());
+        assert!(err.unwrap().contains("15 MB"));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[test]
+    fn temp_audio_is_private_and_cleaned_up_immediately() {
+        let cfg = test_config("temp");
+        let path = {
+            let tmp = TempAudio::create(&cfg, "stt", &synth_demo_wav()).unwrap();
+            assert!(tmp.path.is_file());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&tmp.path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600);
+            }
+            tmp.path.clone()
+        };
+        assert!(
+            !path.exists(),
+            "arquivo temporário de voz deve sumir ao sair"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[test]
+    fn local_command_stt_redacts_secrets_and_cleans_temp() {
+        let cfg = test_config("cmd");
+        let script_dir = cfg.data_dir.join("bin");
+        std::fs::create_dir_all(&script_dir).unwrap();
+        std::fs::create_dir_all(&cfg.conf_dir).unwrap();
+        #[cfg(windows)]
+        let script = {
+            let p = script_dir.join("fake-stt.cmd");
+            std::fs::write(
+                &p,
+                "@echo off\r\necho token ghp_123456789012345678901234567890123456 ok\r\n",
+            )
+            .unwrap();
+            p
+        };
+        #[cfg(not(windows))]
+        let script = {
+            let p = script_dir.join("fake-stt.sh");
+            std::fs::write(
+                &p,
+                "#!/bin/sh\necho 'token ghp_123456789012345678901234567890123456 ok'\n",
+            )
+            .unwrap();
+            platform::set_executable(&p).unwrap();
+            p
+        };
+        let toml_cmd = serde_json::to_string(&script.to_string_lossy().into_owned()).unwrap();
+        std::fs::write(
+            cfg.conf_dir.join("config.toml"),
+            format!("[voz]\ncomando_stt = [{toml_cmd}, \"{{wav}}\"]\n"),
+        )
+        .unwrap();
+        let st = status(&cfg);
+        assert!(st.stt_ready && st.stt_engine == "comando local");
+        let wav_b64 = base64_encode(&synth_demo_wav());
+        let (text, err) = transcribe(&cfg, &wav_b64, Some("pt"));
+        assert!(err.is_none(), "{err:?}");
+        assert!(!text.contains("ghp_"), "segredo não redigido: {text}");
+        assert!(text.contains("ok"), "{text}");
+        // Nenhum arquivo temporário sobrou.
+        let leftovers = std::fs::read_dir(cfg.data_dir.join("tmp"))
+            .map(|rd| rd.count())
+            .unwrap_or(0);
+        assert_eq!(leftovers, 0);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+        let _ = std::fs::remove_dir_all(&cfg.conf_dir);
+    }
+
+    #[test]
+    fn demo_wav_is_valid_16khz_pcm() {
+        let wav = synth_demo_wav();
+        let (sr, samples) = parse_wav(&wav).unwrap();
+        assert_eq!(sr, 16_000);
+        assert_eq!(samples.len(), 2400);
+    }
+
+    fn test_config(tag: &str) -> Config {
+        let root = std::env::temp_dir().join(format!("leme-audio-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        Config {
+            backend: crate::config::Backend::Claude,
+            claude_dir: root.join("claude"),
+            agy_dir: root.join("agy"),
+            agy_dir_set: false,
+            data_dir: root.join("data"),
+            conf_dir: root.join("conf"),
+            rank: crate::recall::Rank {
+                s_days: 14.0,
+                floor: 0.9,
+            },
+            tz_hours: 0,
+            repos: Vec::new(),
+            extractor: crate::entities::Extractor::new(&toml::Table::new(), &[], &root).unwrap(),
+            model: "sonnet".into(),
+            effort: "low".into(),
+            deep: crate::config::Deep::default(),
+            strong: crate::config::Strong::default(),
+            tasks: Vec::new(),
+            cards: crate::config::Cards::default(),
+            links: Vec::new(),
+        }
+    }
+
+    /// Prova opcional (ignorada por padrão porque depende dos modelos baixados em `LEME_TEST_MODELS`):
+    /// exercita o carregador dinâmico zero-crate do `sherpa-onnx` em áudio real em `pt-BR`.
+    #[test]
+    #[ignore]
+    fn real_sherpa_dynamic_pt_br_round_trip() {
+        let base = PathBuf::from(
+            std::env::var("LEME_TEST_MODELS").expect("defina LEME_TEST_MODELS com os modelos"),
+        );
+        let sentence = "Qual é o estado do pedido de frete hoje de manhã?";
+        let (samples, sr) = sherpa::speak(&base, sentence, 0, 1.0).expect("speak");
+        assert!(sr >= 16_000 && samples.len() > sr as usize);
+        let pcm16k = resample_linear(&samples, sr, 16_000);
+        let text = sherpa::transcribe(&base, &pcm16k, "pt").expect("transcribe");
+        let low = text.to_lowercase();
+        assert!(
+            low.contains("estado") && low.contains("pedido"),
+            "transcrição inesperada: {text:?}"
+        );
+    }
+}

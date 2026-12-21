@@ -7,6 +7,7 @@ import type { Reading } from "./Reading";
 import type { SessionLimits } from "./SessionLimits";
 import type { Sounds } from "./Sounds";
 import type { Theme } from "./Theme";
+import type { Voice } from "./Voice";
 
 export type Settings = { theme: Theme, 
 /**
@@ -26,7 +27,7 @@ spellcheck: boolean, languages: Array<string>,
  * As pastas que o cérebro lê além das do `repos.toml` (`config::read_dirs`), como o operador as
  * escreveu (`~/notas`). Os segredos continuam negados nelas.
  */
-folders: Array<string>, sounds: Sounds, notifications: Notifications, 
+folders: Array<string>, sounds: Sounds, voice: Voice, notifications: Notifications, 
 /**
  * O painel das tarefas recolhido numa faixa fina.
  */

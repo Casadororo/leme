@@ -30,6 +30,7 @@ pub struct Settings {
     /// escreveu (`~/notas`). Os segredos continuam negados nelas.
     pub folders: Vec<String>,
     pub sounds: Sounds,
+    pub voice: Voice,
     pub notifications: Notifications,
     /// O painel das tarefas recolhido numa faixa fina.
     pub panel_closed: bool,
@@ -50,6 +51,7 @@ impl Default for Settings {
             languages: vec!["pt-BR".into(), "en-US".into()],
             folders: Vec::new(),
             sounds: Sounds::default(),
+            voice: Voice::default(),
             notifications: Notifications::default(),
             panel_closed: false,
             agenda: Agenda::default(),
@@ -206,6 +208,42 @@ pub enum Tone {
     Acorde,
 }
 
+/// As configurações de voz (leitura das respostas em voz alta e entrada por microfone), guardadas
+/// em `app.toml`. `stt_auto_send` nasce desligado por segurança e nunca aprova cartões T2/T3.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+#[serde(default)]
+pub struct Voice {
+    /// Ler respostas novas automaticamente em voz alta (nunca o histórico ao abrir).
+    pub tts_auto: bool,
+    /// Motor de leitura: `"sistema"` (Web Speech, 0 MB) ou `"local"` (Supertonic-3 / comando local).
+    pub tts_engine: String,
+    /// Nome da voz escolhida (vazio = automática em `pt-BR`, ou locutor `"0"`..`"9"` no motor local).
+    pub tts_voice: String,
+    /// Velocidade da leitura (`0.75` a `1.75`, padrão `1.0`).
+    pub tts_rate: f32,
+    /// Volume da leitura (`0.0` a `1.0`, padrão `1.0`).
+    pub tts_volume: f32,
+    /// Enviar a mensagem automaticamente depois de transcrever (padrão `false`).
+    pub stt_auto_send: bool,
+    /// Idioma da transcrição (`"pt"`, `"en"`, `"es"`, `"auto"`…; padrão `"pt"`).
+    pub stt_lang: String,
+}
+
+impl Default for Voice {
+    fn default() -> Voice {
+        Voice {
+            tts_auto: false,
+            tts_engine: "sistema".into(),
+            tts_voice: String::new(),
+            tts_rate: 1.0,
+            tts_volume: 1.0,
+            stt_auto_send: false,
+            stt_lang: "pt".into(),
+        }
+    }
+}
+
 /// A notificação do sistema de cada acontecimento que precisa do operador ou terminou. Quem decide
 /// quando sai é o app, pelo que o núcleo já classificou, como os sons.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -245,6 +283,29 @@ impl Settings {
             v.clamp(0.0, 1.0)
         } else {
             Sounds::default().volume
+        };
+        let vd = Voice::default();
+        if !matches!(self.voice.tts_engine.as_str(), "sistema" | "local") {
+            self.voice.tts_engine = vd.tts_engine;
+        }
+        self.voice.tts_voice = self.voice.tts_voice.trim().chars().take(120).collect();
+        self.voice.tts_rate = if self.voice.tts_rate.is_finite() {
+            self.voice.tts_rate.clamp(0.75, 1.75)
+        } else {
+            vd.tts_rate
+        };
+        self.voice.tts_volume = if self.voice.tts_volume.is_finite() {
+            self.voice.tts_volume.clamp(0.0, 1.0)
+        } else {
+            vd.tts_volume
+        };
+        let lang = self.voice.stt_lang.trim();
+        self.voice.stt_lang = if (2..=12).contains(&lang.len())
+            && lang.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            lang.to_string()
+        } else {
+            vd.stt_lang
         };
         let money = |v: f64, max: f64, default: f64| {
             if v.is_finite() {
@@ -428,6 +489,8 @@ mod tests {
         assert!(d.spellcheck);
         assert_eq!(d.languages, ["pt-BR", "en-US"]);
         assert_eq!(d.reading, Reading::NoFim);
+        assert_eq!(d.voice, Voice::default());
+        assert!(!d.voice.tts_auto && !d.voice.stt_auto_send && d.voice.stt_lang == "pt");
         assert_eq!((d.palette, d.layout), (Palette::Papel, Layout::Fio));
         assert!(d.folders.is_empty());
 
@@ -438,6 +501,15 @@ mod tests {
         s.reading = Reading::NoLugar;
         s.sounds.volume = 3.0;
         s.sounds.task.tone = Tone::Bolha;
+        s.voice = Voice {
+            tts_auto: true,
+            tts_engine: "desconhecido".into(),
+            tts_voice: "  Maria  ".into(),
+            tts_rate: 4.0,
+            tts_volume: -0.5,
+            stt_auto_send: true,
+            stt_lang: "../bad".into(),
+        };
         s.panel_closed = true;
         s.notifications.card = false;
         s.notifications.unfocused_only = false;
@@ -463,6 +535,18 @@ mod tests {
             "uma pasta uma vez, sem a barra do fim"
         );
         assert_eq!(saved.sounds.volume, 1.0, "o volume fica entre 0 e 1");
+        assert_eq!(
+            saved.voice,
+            Voice {
+                tts_auto: true,
+                tts_engine: "sistema".into(),
+                tts_voice: "Maria".into(),
+                tts_rate: 1.75,
+                tts_volume: 0.0,
+                stt_auto_send: true,
+                stt_lang: "pt".into(),
+            }
+        );
         assert_eq!(saved.languages, ["en-US", "es"]);
         assert_eq!(
             (saved.agenda.per_run_usd, saved.agenda.per_day_usd),

@@ -67,8 +67,10 @@ button.link.dim { color: var(--dim); }
 .main { grid-column: 1; grid-row: 2; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .talk { flex: 1; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 .column { max-width: var(--col); margin: 0 auto; padding: 26px 28px 18px; display: flex; flex-direction: column; gap: 10px; }
-/* Lista longa: o navegador só desenha o que está à vista. */
+/* Lista longa: o navegador só desenha o que está à vista. Linhas curtas de metadado ficam sempre
+ * medidas para o tamanho estimado (24px) não deslocar a âncora de rolagem em 5px no modo no-lugar. */
 .column > * { content-visibility: auto; contain-intrinsic-size: auto 24px; }
+.column > :is(.route, .done, .reply-tools) { content-visibility: visible; }
 
 /* ---- a conversa ---- */
 .mine { align-self: flex-end; max-width: 78%; background: var(--mine); padding: 8px 14px; border-radius: 16px 16px 4px 16px; margin-top: 14px; white-space: pre-wrap; }
@@ -414,3 +416,18 @@ textarea.exact { width: 100%; resize: vertical; field-sizing: content; min-heigh
 .proposal .tool-text { flex-basis: 100%; font-size: 12.5px; color: var(--dim); }
 .proposal .tool-text summary { cursor: pointer; }
 .proposal .tool-text pre { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 4px; }
+
+/* ---- voz: microfone na caixa e «Ouvir» discreto nas respostas ---- */
+.reply-tools { display: flex; align-items: center; gap: 6px; margin-top: -6px; opacity: 0.6; transition: opacity 0.15s; }
+.text:hover + .reply-tools, .reply-tools:hover, .reply-tools:focus-within, .reply-tools:has(.listen.on) { opacity: 1; }
+.listen { font-size: 12px; padding: 2px 8px; gap: 5px; border-radius: 999px; color: var(--dim); }
+.listen.on { color: var(--accent); background: var(--accent-soft); }
+.tools .mic { padding: 4px 7px; color: var(--dim); }
+.tools .mic.on { color: var(--warn); background: var(--warn-soft); border-radius: 8px; }
+.rec-bar { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 10px; background: var(--surface2); border: 1px solid var(--line); font-size: 13px; color: var(--fg); }
+.rec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); flex: none; }
+.rec-time { font-variant-numeric: tabular-nums; font-weight: 550; flex: none; }
+.rec-meter { flex: 1; height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; min-width: 60px; }
+.rec-meter > i { display: block; height: 100%; background: var(--accent); border-radius: inherit; transition: width 0.08s linear; }
+.rec-act { font-size: 12.5px; padding: 3px 10px; }
+.voice-err { font-size: 12.5px; color: var(--warn); padding: 0 2px; }
