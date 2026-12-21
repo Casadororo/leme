@@ -2,6 +2,7 @@ mod actions;
 mod agenda;
 mod agents;
 mod agy;
+mod audio;
 mod brain;
 mod cards;
 mod chat;
@@ -65,6 +66,7 @@ const USAGE: &str = "uso:
   leme frentes                      as frentes, dos cartões em ~/.local/share/leme/cards/
   leme frente <nome>                cria o cartão de uma frente nova e mostra o caminho
   leme rota <mensagem>              para que frente a mensagem iria, e por quê
+  leme voz [status|baixar]          mostra o estado ou baixa o motor de voz offline (sherpa-onnx)
 opções: --json · -n N (quantos, padrão 5) · --sem-conferir (sem selos de gh e git)
         --s-dias S · --piso P (recência: score = bm25 × (P + (1 − P) × e^(−Δt/S)); S ≤ 0 desliga)";
 
@@ -330,6 +332,35 @@ fn run(args: &[String]) -> Res<()> {
             let c = db::open_ro(&cfg.db_path())?;
             print!("{}", eval::run(&c, &cfg, rank, o.n)?);
         }
+        "voz" => match o.words.first().map(String::as_str).unwrap_or("status") {
+            "baixar" => {
+                let st = audio::download_models(&cfg, |s| {
+                    if let Some(m) = &s.message {
+                        eprintln!("leme voz: {m}");
+                    }
+                });
+                println!(
+                    "STT: {} · TTS local: {}",
+                    st.stt_engine, st.tts_local_engine
+                );
+                if !st.stt_ready || !st.tts_local_ready {
+                    return Err("não consegui concluir a instalação dos motores de voz".into());
+                }
+            }
+            "status" => {
+                let st = audio::status(&cfg);
+                println!(
+                    "STT: {} · TTS local: {}",
+                    st.stt_engine, st.tts_local_engine
+                );
+            }
+            other => {
+                return Err(format!(
+                    "voz: subcomando desconhecido: {other} (use status ou baixar)"
+                )
+                .into());
+            }
+        },
         other => return Err(format!("comando desconhecido: {other}\n{USAGE}").into()),
     }
     Ok(())

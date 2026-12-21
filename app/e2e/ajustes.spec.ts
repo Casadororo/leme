@@ -94,7 +94,7 @@ test('a janela sem menu, e as teclas que eram dele: copiar, colar, desfazer, sel
     await expect.poll(width).toBe(1280)
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true })
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -108,7 +108,7 @@ test('as configurações: abrir pela engrenagem e por Ctrl+,, mudar cada uma, e 
       await page.locator('body').press('Control+Comma')
       const dialog = page.getByRole('dialog', { name: 'Configurações' })
       await expect(dialog).toBeVisible()
-      await expect(dialog.getByRole('navigation').getByRole('button')).toHaveText(['Aparência', 'Conversa', 'Leitura', 'Editor', 'Sons', 'Notificações', 'Agenda', 'Análises', 'Atalho', 'Sobre'])
+      await expect(dialog.getByRole('navigation').getByRole('button')).toHaveText(['Aparência', 'Conversa', 'Leitura', 'Editor', 'Sons', 'Voz', 'Notificações', 'Agenda', 'Análises', 'Atalho', 'Sobre'])
       await page.keyboard.press('Escape')
       await expect(dialog).toBeHidden()
 
@@ -197,7 +197,7 @@ test('as configurações: abrir pela engrenagem e por Ctrl+,, mudar cada uma, e 
       await again.close()
     }
   } finally {
-    fs.rmSync(demo, { recursive: true, force: true })
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -233,7 +233,7 @@ test('a verificação ortográfica em português: a frase certa sem marca, a pal
     }
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true })
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -287,7 +287,7 @@ test('o som toca no fim da resposta e não pela conversa que volta ao recarregar
     expect(await tones()).toBe(quiet)
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true })
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -326,7 +326,7 @@ test('o painel recolhe numa faixa que conta em âmbar o que precisa de você, ab
       await again.close()
     }
   } finally {
-    fs.rmSync(demo, { recursive: true, force: true })
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 

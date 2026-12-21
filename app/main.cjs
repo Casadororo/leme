@@ -19,6 +19,8 @@ const headless = process.argv.includes('--leme-headless') || (win32 && Boolean(d
 // nome do pacote. Fica em ~/.config/leme-app, e no demo dentro da pasta dele.
 app.setPath('userData', demo ? path.join(demo, 'electron') : path.join(app.getPath('appData'), 'leme-app'))
 if (win32) app.setAppUserModelId('dev.leme.app')
+// No Linux, o Chromium só expõe vozes em `window.speechSynthesis` com o speech-dispatcher ligado.
+if (process.platform === 'linux' && !demo) app.commandLine.appendSwitch('enable-speech-dispatcher')
 // Um leme só por perfil: abrir de novo (`leme-app --mostrar`, o atalho do sistema no Wayland) acorda o
 // que está aberto (`second-instance`) e sai antes de subir outro núcleo. Fora do pacote e do demo não,
 // porque o `npm run dev` divide o perfil com o leme instalado e traria a janela de quem trabalha.
@@ -47,6 +49,8 @@ let settings = null
 let agenda = null
 // Os PRs que esperam o operador: estado, como a agenda.
 let waiting = null
+// O estado dos motores locais de voz (STT/TTS): estado, como a agenda.
+let voiceStatus = null
 // O núcleo que sobe reenvia a conversa de antes e fecha com a linha de abertura (a nota `rule`): até
 // ela, nada é novo. A tela só toca som pelo que chega depois de `live` (`sound.ts`).
 let replaying = false
@@ -76,10 +80,11 @@ function fromCore(line) {
   else if (o.t === 'taskgone') tasks.delete(o.id)
   else if (o.t === 'agenda') agenda = o
   else if (o.t === 'waiting') waiting = o
+  else if (o.t === 'voicestatus') voiceStatus = o
   else if (o.t === 'settings') {
     settings = o
     apply(o.settings)
-  } else if (o.t !== 'partial' && o.t !== 'image' && o.t !== 'memory') {
+  } else if (o.t !== 'partial' && o.t !== 'image' && o.t !== 'memory' && o.t !== 'transcript' && o.t !== 'speech') {
     // A lista da tela de memória é estado da tela aberta: não volta ao recarregar.
     if (o.t === 'clear') backlog = []
     if (backlog.push(o) > BACKLOG) backlog.shift()
@@ -165,6 +170,7 @@ function startCore() {
     tasks.clear()
     agenda = null
     waiting = null
+    voiceStatus = null
     toScreen({ t: 'fresh' })
   }
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
@@ -404,7 +410,7 @@ const fromWindow = (e) => e.sender === win?.webContents
 ipcMain.on('leme:hello', (e) => {
   if (!fromWindow(e) || !up) return
   toScreen({ t: 'fresh' })
-  for (const o of [settings, about, ...backlog, ...tasks.values(), agenda, waiting]) if (o) toScreen(o)
+  for (const o of [settings, voiceStatus, about, ...backlog, ...tasks.values(), agenda, waiting]) if (o) toScreen(o)
   if (!replaying) toScreen({ t: 'live' })
 })
 ipcMain.on('leme:in', (e, i) => {
@@ -418,6 +424,11 @@ startCore()
 if (!app.isPackaged) fs.watchFile(coreBin, { interval: 200 }, restartCore)
 app.whenReady().then(() => {
   const ses = session.defaultSession
+  // Libera apenas o microfone ('media') para a própria janela do leme; todas as demais permissões
+  // (câmera/geolocalização/etc. ou outras origens) ficam negadas.
+  ses.setPermissionRequestHandler((wc, permission, callback) => {
+    callback(wc === win?.webContents && permission === 'media')
+  })
   const dict = (state) => (_e, l) => tell({ dictionaries: { ...about.dictionaries, [l]: state } })
   ses.on('spellcheck-dictionary-download-begin', dict('baixando'))
   ses.on('spellcheck-dictionary-download-failure', dict('falhou'))

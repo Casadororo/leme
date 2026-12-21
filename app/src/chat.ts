@@ -166,6 +166,10 @@ export function step(c: Chat, o: Action): Chat {
       return c // a imagem vai direto às miniaturas (`pictures.tsx`), não à conversa
     case 'memory':
       return c // a lista da tela de memória fica com ela (`MemoryView.tsx`), fora da conversa
+    case 'transcript':
+    case 'speech':
+    case 'voicestatus':
+      return c // tratados pela camada de voz (`voice.ts`), fora da conversa
     case 'route':
       return { ...add({ k: 'route', ws: o.ws, why: o.why, line: o.line, back: o.back ?? null }, o.ws), turnWs: o.ws }
     case 'text':

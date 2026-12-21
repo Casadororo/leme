@@ -181,6 +181,7 @@ export async function launch(opts: { scale?: number; demo?: string; env?: Record
                 await exited
               }
               open.delete(app)
+              if (win32) kill(demo)
               if (!opts.demo) {
                 kill(demo)
                 fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
