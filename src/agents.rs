@@ -1071,29 +1071,46 @@ pub fn run_agy_job(cfg: &Config, id: &str, resume_file: Option<&Path>) -> Res<()
         .unwrap_or_else(|| cfg.task("implementar").1);
     let resume_conv = s.conversa.as_deref().filter(|c| !c.trim().is_empty());
     // O portão: o plugin vai numa pasta de controle ao lado da tarefa (`--add-dir`), sem tocar no
-    // repositório. O trabalho lê, testa e escreve na pasta dele; push, merge e mensagem não passam.
+    // repositório. O trabalho lê e escreve na pasta dele e lê o histórico; nada sai dali.
     let gate_dir = path.with_extension("gate");
-    let gated = std::fs::create_dir_all(&gate_dir)
-        .map_err(Into::into)
-        .and_then(|()| {
-            let rule_path = path.with_extension("portao.json");
-            std::fs::write(
-                &rule_path,
-                json!({"backend": "agy", "modo": "trabalho", "escreve": true,
-                    "pastas": [dir.to_string_lossy()]})
-                .to_string(),
-            )?;
-            crate::agy::write_gate_plugin(&gate_dir, "leme-trabalho", &std::env::current_exe()?, &rule_path)
-        });
-    if let Err(e) = gated {
-        s.pid = None;
-        s.task.state = "falhou".into();
-        s.task.ended_at = Some(time::now_ms());
-        s.task.summary = Some(format!("o trabalho não subiu, porque o portão não ficou pronto: {e}"));
-        let _ = tasks::save(&path, &s);
-        return Err(e);
-    }
-    let cmd = crate::agy::stream_command(&dir, &model, effort, resume_conv, &[gate_dir], None, false);
+    let mut read = vec![dir.display().to_string()];
+    read.extend(s.briefing.clone());
+    // Sem repositório, `folder` cai na pasta de dados do leme, onde mora a regra do próprio portão:
+    // ali o trabalho não escreve.
+    let write: Vec<String> = (dir != cfg.data_dir)
+        .then(|| dir.display().to_string())
+        .into_iter()
+        .collect();
+    let rule = json!({"backend": "agy", "modo": "trabalho", "pastas": read,
+        "escreve": write, "raiz": dir.to_string_lossy(), "repos": s.repos});
+    let settings = match crate::agy::write_work_gate(&gate_dir, "leme-trabalho", &rule) {
+        Ok(x) => x,
+        Err(e) => {
+            s.pid = None;
+            s.task.state = "falhou".into();
+            s.task.ended_at = Some(time::now_ms());
+            s.task.summary = Some(format!(
+                "o trabalho não subiu, porque o portão não ficou pronto: {e}"
+            ));
+            let _ = tasks::save(&path, &s);
+            return Err(e);
+        }
+    };
+    let cmd = crate::agy::stream_command_in(
+        Some("accept-edits"),
+        &dir,
+        &model,
+        effort,
+        resume_conv,
+        &[gate_dir],
+        Some(&settings),
+        false,
+    );
+    let prompt = format!(
+        "{prompt}\n\nAqui você lê e edita arquivos da pasta e lê o histórico (git -C na raiz, gh de \
+         leitura). Não roda teste nem outro comando e não faz commit nem push: no fim, diga o que o \
+         operador precisa rodar."
+    );
     let (mut child, mut stdin, rx) = match brain::start(cmd) {
         Ok(x) => x,
         Err(e) => {

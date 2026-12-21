@@ -495,33 +495,29 @@ fn limit(v: &Value) -> Option<&'static str> {
 
 /// Sobe o processo da sessão na pasta do repositório, como uma sessão comum da conta: o ambiente
 /// do Claude Code em que o leme roda não passa, os conectores da conta ficam, e o modo de permissão
-/// é o da conta. No `agy`, injeta o hook de negação de segredos via `--add-dir` numa pasta de
-/// controle em `sessoes/<id>/gate/`, sem tocar nos arquivos versionados do repositório.
+/// é o da conta. No `agy`, injeta o portão (só leitura, `gate_agy_work`) via `--add-dir` numa pasta
+/// de controle em `sessoes/<id>/gate/`, sem tocar nos arquivos versionados do repositório.
 fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
     if cfg.backend == crate::config::Backend::Agy {
-        let sess_dir = folder(cfg, &s.id);
-        let gate_dir = sess_dir.join("gate");
-        std::fs::create_dir_all(&gate_dir)?;
-        let rule_path = sess_dir.join("portao-sessao.json");
-        std::fs::write(
-            &rule_path,
-            json!({"backend": "agy", "modo": "trabalho", "escreve": false}).to_string(),
-        )?;
-        let exe = std::env::current_exe()?;
-        crate::agy::write_gate_plugin(&gate_dir, "leme-sessao", &exe, &rule_path)?;
+        let gate_dir = folder(cfg, &s.id).join("gate");
         let images_dir = cfg.data_dir.join(crate::images::DIR);
         let _ = crate::platform::create_dir_private(&images_dir);
+        let rule = json!({"backend": "agy", "modo": "trabalho",
+            "pastas": [s.dir, images_dir.to_string_lossy()], "escreve": [], "raiz": s.dir,
+            "repos": [s.repo]});
+        let settings = crate::agy::write_work_gate(&gate_dir, "leme-sessao", &rule)?;
         let add_dirs = vec![gate_dir, images_dir];
         let resume =
             (s.exchanges > 0 && !s.conversation.is_empty()).then_some(s.conversation.as_str());
         let model = cfg.resolve_model(&cfg.strong.model);
-        let cmd = crate::agy::stream_command(
+        let cmd = crate::agy::stream_command_in(
+            None,
             Path::new(&s.dir),
             &model,
             &cfg.strong.effort,
             resume,
             &add_dirs,
-            None,
+            Some(&settings),
             false,
         );
         let (child, stdin, events) = brain::start(cmd)?;

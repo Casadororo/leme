@@ -343,8 +343,7 @@ fn unsure(thing: &str, why: &str) -> String {
 }
 
 /// Portão para o contrato `PreToolUse` do `agy` (`toolCall.name` / `toolCall.args`):
-/// - No modo `segredos` (análise na pasta), libera as ferramentas do repositório mas bloqueia
-///   leitura/busca/comando em arquivos de segredo (`agy::is_secret_path`).
+/// - No modo `trabalho` (trabalho em segundo plano e análise na pasta), a lista de `gate_agy_work`.
 /// - No modo padrão (cérebro e trabalhadores estreitos), aplica allowlist rígida: bloqueia
 ///   segredos, normaliza apenas ferramentas conhecidas (`read_file`/`view_file`, `grep_search`,
 ///   `find_by_name`, `list_dir`, `run_command`, `search_web`, `read_url_content`, `call_mcp_tool`)
@@ -393,50 +392,145 @@ pub fn gate_agy(rule: &Value, used: u64, raw_tool: &str, raw_args: &Value) -> Re
     gate(rule, used, &canonical, &input)
 }
 
-/// O portão do trabalho em segundo plano e da análise no `agy` (`"modo": "trabalho"`): o repositório
-/// se lê e se testa à vontade, e o que sai para outras pessoas (push, merge, mensagem, card) não passa,
-/// porque isso só sai pelo cartão + Enter. Com `"escreve": true` (o trabalho), os arquivos de
-/// `pastas` também se escrevem; a análise (`"escreve": false`) só lê. Segredos nunca. MCP, navegador,
-/// subagente e o que o portão não conhece: recusa.
+/// O portão do trabalho e da análise no `agy` (`"modo": "trabalho"`). É uma lista fechada, sem rede
+/// própria e sem executar código: lê as `pastas`, escreve só em `escreve` (o trabalho; a análise não
+/// tem), e o terminal é o mesmo `git` e `gh` de leitura do cérebro (`history::check`), com o `-C` na
+/// `raiz`. Teste, commit e push ficam com o operador: rodar o código que o próprio agente escreve é
+/// sair do portão, e o `agy` headless não tem a quem perguntar.
 fn gate_agy_work(rule: &Value, raw_tool: &str, raw_args: &Value) -> Result<(), String> {
-    let deny = |why: &str| Err(format!("{BLOCKED} {why}"));
-    let path_arg = |keys: &[&str]| keys.iter().find_map(|k| raw_args[*k].as_str());
+    let deny = |why: String| Err(format!("{BLOCKED} {why}"));
+    let list = |k: &str| rule[k].as_array().map(Vec::as_slice).unwrap_or_default();
+    let within = |keys: &[&str]| {
+        let p = keys
+            .iter()
+            .find_map(|k| raw_args[*k].as_str())
+            .unwrap_or("");
+        if inside(p, list("pastas")) {
+            Ok(p)
+        } else {
+            Err(format!(
+                "{BLOCKED} «{p}» fica fora das pastas deste trabalho"
+            ))
+        }
+    };
     match raw_tool {
-        "read_file" | "view_file" => match path_arg(&["Path", "AbsolutePath", "file_path"]) {
-            Some(p) if crate::agy::is_secret_path(p) => deny(&format!("{p} é arquivo de segredo")),
-            _ => Ok(()),
-        },
-        "grep_search" => crate::agy::grep_reads_secret(raw_args).or_else(|e| deny(&e)),
-        "find_by_name" | "list_dir" | "search_web" | "read_url_content" => Ok(()),
+        "read_file" | "view_file" => {
+            let p = within(&["Path", "AbsolutePath", "file_path"])?;
+            if crate::agy::is_secret_path(p) {
+                return deny(format!("{p} é arquivo de segredo"));
+            }
+            Ok(())
+        }
+        "grep_search" => {
+            within(&["SearchPath", "path"])?;
+            crate::agy::grep_reads_secret(raw_args).or_else(deny)
+        }
+        "find_by_name" => within(&["SearchDirectory", "path"]).map(drop),
+        "list_dir" => within(&["DirectoryPath", "path"]).map(drop),
+        // Andamento do próprio agente: nada sai nem muda.
+        "search_web" | "command_status" | "wait" | "wait_5_seconds" | "finish" => Ok(()),
+        "manage_task"
+            if matches!(
+                raw_args["Action"].as_str(),
+                Some("status" | "kill" | "list")
+            ) =>
+        {
+            Ok(())
+        }
         "run_command" => {
             let cmd = raw_args["CommandLine"]
                 .as_str()
                 .or_else(|| raw_args["command"].as_str())
                 .unwrap_or_default();
-            if crate::agy::command_mentions_secret(cmd) {
-                return deny("comando cita arquivo de segredo");
-            }
-            match crate::agy::command_writes_out(cmd) {
-                Some(why) => deny(&format!("{why}: o que sai para outras pessoas só sai pelo cartão e o Enter do operador")),
-                None => Ok(()),
-            }
-        }
-        t if crate::agy::is_write_tool(t) && rule["escreve"] == true => {
-            let Some(p) = crate::agy::write_target(raw_args) else {
-                return deny("escrita sem arquivo");
-            };
-            let dirs = rule["pastas"].as_array().map(Vec::as_slice).unwrap_or_default();
-            if crate::agy::is_secret_path(p) {
-                return deny(&format!("{p} é arquivo de segredo"));
-            }
-            if !inside(p, dirs) {
-                return deny(&format!("{p} fica fora da pasta do trabalho"));
+            let root = rule["raiz"].as_str().unwrap_or_default();
+            let history = json!({"pastas": [root], "repos": rule["repos"]});
+            crate::history::check(cmd, &history).map_err(|e| {
+                format!(
+                    "{e}. Aqui o terminal só lê o histórico: teste, commit e push ficam com o \
+                     operador"
+                )
+            })?;
+            // O `-C` é a raiz, nunca uma subpasta: um repositório forjado lá dentro traria um
+            // config que executa comando.
+            let words = crate::history::words(cmd)?;
+            if words[0] == "git" && !inside(root, &[json!(words[2])]) {
+                return deny(format!(
+                    "o git roda na raiz do repositório: git -C '{root}'"
+                ));
             }
             Ok(())
         }
-        t if t.starts_with("call_mcp_tool") => deny("conector (MCP) não roda aqui: mensagem e card saem pelo cartão e o Enter"),
-        t => deny(&format!("{t} não roda aqui")),
+        t if crate::agy::is_write_tool(t) => {
+            let targets = crate::agy::write_targets(raw_args);
+            if targets.is_empty() {
+                return deny("escrita sem arquivo".into());
+            }
+            targets
+                .into_iter()
+                .try_for_each(|p| writable(p, list("escreve")).or_else(deny))
+        }
+        t => deny(format!(
+            "{t} não roda aqui: o que sai para outras pessoas só sai pelo cartão e o Enter do \
+             operador"
+        )),
     }
+}
+
+/// Pode escrever em `path`? Dentro de uma das pastas de escrita, também depois de seguir os links, e
+/// nunca num segredo nem no que outro programa executa sozinho (`.git`, os hooks do `agy` e do
+/// Claude Code, o `git` e o `gh` falsos que o Windows acharia na pasta).
+fn writable(path: &str, dirs: &[Value]) -> Result<(), String> {
+    let outside = || format!("«{path}» fica fora da pasta onde este trabalho escreve");
+    if !inside(path, dirs) {
+        return Err(outside());
+    }
+    let real = resolve(Path::new(path));
+    let rel = dirs
+        .iter()
+        .filter_map(Value::as_str)
+        .find_map(|d| real.strip_prefix(resolve(Path::new(d))).ok())
+        .ok_or_else(outside)?;
+    if crate::agy::is_secret_path(path) || crate::agy::is_secret_path(&rel.to_string_lossy()) {
+        return Err(format!("{path} é arquivo de segredo"));
+    }
+    for part in rel.components() {
+        // O NTFS ignora ponto e espaço no fim do nome, e o que vem depois de «:».
+        let name = part.as_os_str().to_string_lossy().to_ascii_lowercase();
+        let name = name.split(':').next().unwrap_or_default();
+        let name = name.trim_end_matches(['.', ' ']);
+        let tool = name.split_once('.').is_some_and(|(stem, ext)| {
+            matches!(stem, "git" | "gh") && matches!(ext, "bat" | "cmd" | "exe" | "com" | "ps1")
+        });
+        if tool
+            || matches!(
+                name,
+                ".git"
+                    | "git~1"
+                    | ".agents"
+                    | ".agent"
+                    | "_agents"
+                    | "_agent"
+                    | ".gemini"
+                    | ".claude"
+                    | ".mcp.json"
+            )
+        {
+            return Err(format!(
+                "{path}: {name} é coisa que outro programa executa, e este trabalho não a escreve"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// O caminho com os links resolvidos até onde ele já existe.
+fn resolve(path: &Path) -> std::path::PathBuf {
+    for base in path.ancestors() {
+        if let Ok(real) = std::fs::canonicalize(base) {
+            return real.join(path.strip_prefix(base).unwrap_or(Path::new("")));
+        }
+    }
+    path.to_path_buf()
 }
 
 /// `leme portao <regra>`: o hook lê a chamada no stdin.
@@ -1558,17 +1652,20 @@ mod tests {
             .unwrap_err()
             .contains("«board»")
         );
-        // Modo `segredos` (análise na pasta) permite escrita normal, mas bloqueia segredos.
-        let sess_rule = json!({"backend": "agy", "modo": "segredos"});
-        assert_eq!(
-            gate_agy(
-                &sess_rule,
-                0,
-                "write_to_file",
-                &json!({"TargetFile": format!("{dir_s}/out.txt")})
+        // A análise (`"modo": "trabalho"` sem `escreve`) lê, mas não escreve nem manda nada.
+        let sess_rule = json!({"backend": "agy", "modo": "trabalho", "pastas": [dir_s],
+            "escreve": [], "raiz": dir_s, "repos": []});
+        let write = json!({"TargetFile": format!("{dir_s}/out.txt")});
+        for (tool, args) in [
+            ("write_to_file", write.clone()),
+            ("run_command", json!({"CommandLine": "git push"})),
+            (
+                "call_mcp_tool",
+                json!({"ServerName": "slack", "ToolName": "send", "Arguments": {}}),
             ),
-            Ok(())
-        );
+        ] {
+            gate_agy(&sess_rule, 0, tool, &args).unwrap_err();
+        }
         assert!(
             gate_agy(
                 &sess_rule,
@@ -1579,16 +1676,29 @@ mod tests {
             .unwrap_err()
             .contains("segredo")
         );
-        assert!(
-            gate_agy(
-                &sess_rule,
-                0,
-                "run_command",
-                &json!({"CommandLine": "cat .env.local"})
-            )
-            .unwrap_err()
-            .contains("segredo")
-        );
+        // Com `escreve`, o trabalho grava na pasta, mas nunca no que outro programa executa.
+        let mut job = sess_rule.clone();
+        job["escreve"] = json!([dir_s]);
+        assert_eq!(gate_agy(&job, 0, "write_to_file", &write), Ok(()));
+        for bad in [
+            ".git/config",
+            "sub/.GIT./hooks/pre-commit",
+            ".agents/plugins/x/hooks.json",
+            ".claude/settings.json",
+            "git.bat",
+            ".env",
+            "../fora.txt",
+        ] {
+            let args = json!({"TargetFile": format!("{dir_s}/{bad}")});
+            assert!(gate_agy(&job, 0, "write_to_file", &args).is_err(), "{bad}");
+        }
+        // Um link para fora da pasta não leva a escrita com ele.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(std::env::temp_dir(), dir.join("atalho")).unwrap();
+            let args = json!({"TargetFile": format!("{dir_s}/atalho/x.txt")});
+            gate_agy(&job, 0, "write_to_file", &args).unwrap_err();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -749,6 +749,18 @@ fn fake_agy(args: &[String]) {
             ));
             continue;
         }
+        if line.contains("GASTA") {
+            // Um passo caro (US$ 50 na estimativa do leme) e nada mais: só o teto para a análise.
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"gastando\",\"usage\":{{\"input_tokens\":10000000,\"output_tokens\":5}}}}}}"
+            ));
+            std::thread::sleep(Duration::from_secs(8));
+            out(&format!(
+                "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"o teto não parou\"}}}}"
+            ));
+            continue;
+        }
         if line.contains("parcial") {
             step += 1;
             out(&format!(
@@ -873,7 +885,11 @@ fn fake_agy(args: &[String]) {
 /// O arquivo de `TENTAR <arquivo>` na mensagem do operador: cada linha dele é `<ferramenta>\t<args em
 /// JSON>`, uma chamada de ferramenta que o `agy` faria.
 fn tentar_calls(line: &str) -> Option<String> {
-    let path = line.split_once("TENTAR ")?.1.split(['"', '\\', ' ']).next()?;
+    let path = line
+        .split_once("TENTAR ")?
+        .1
+        .split(['"', '\\', ' '])
+        .next()?;
     fs::read_to_string(path).ok()
 }
 
@@ -917,7 +933,10 @@ fn fake_tentar(args: &[String], calls: &str) {
             else {
                 continue;
             };
-            let _ = child.stdin.take().map(|mut i| i.write_all(payload.as_bytes()));
+            let _ = child
+                .stdin
+                .take()
+                .map(|mut i| i.write_all(payload.as_bytes()));
             let Ok(o) = child.wait_with_output() else {
                 continue;
             };

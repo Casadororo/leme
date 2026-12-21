@@ -17,9 +17,36 @@ pub fn cli() -> Command {
 }
 
 /// Monta um comando `agy` em modo `stream-json` multi-turno, com `--no-server` (para herdar
-/// exatamente o ambiente do processo, como `LEME_TURNO`, sem vazar entre frentes) e `--mode auto`.
-/// Nunca passa `--dangerously-skip-permissions`.
+/// exatamente o ambiente do processo, como `LEME_TURNO`, sem vazar entre frentes) e `--mode auto`
+/// (cérebro e trabalhadores, que o portão segura numa lista fechada). Nunca passa
+/// `--dangerously-skip-permissions`.
 pub fn stream_command(
+    dir: &Path,
+    model: &str,
+    effort: &str,
+    resume: Option<&str>,
+    add_dirs: &[PathBuf],
+    settings_path: Option<&Path>,
+    sandbox: bool,
+) -> Command {
+    let mode = Some("auto");
+    stream_command_in(
+        mode,
+        dir,
+        model,
+        effort,
+        resume,
+        add_dirs,
+        settings_path,
+        sandbox,
+    )
+}
+
+/// O `stream_command` com o modo de execução à escolha: o trabalho vai em `accept-edits` e a análise
+/// sem `--mode` (o `agy` pergunta, e sem ninguém para responder, recusa).
+#[allow(clippy::too_many_arguments)]
+pub fn stream_command_in(
+    mode: Option<&str>,
     dir: &Path,
     model: &str,
     effort: &str,
@@ -33,9 +60,10 @@ pub fn stream_command(
     if !effort.is_empty() {
         cmd.args(["--effort", effort]);
     }
+    if let Some(mode) = mode {
+        cmd.args(["--mode", mode]);
+    }
     cmd.args([
-        "--mode",
-        "auto",
         "--no-server",
         "--input-format",
         "stream-json",
@@ -60,6 +88,23 @@ pub fn stream_command(
         .stderr(Stdio::null());
     crate::platform::detach(&mut cmd);
     cmd
+}
+
+/// O portão do trabalho e da análise: grava em `gate_dir` a regra, o plugin com o hook e o
+/// `--settings` que deixa o `agy` headless rodar os começos de `git` e `gh` que o portão confere.
+/// Devolve o caminho do `--settings`.
+pub fn write_work_gate(gate_dir: &Path, plugin_name: &str, rule: &Value) -> Res<PathBuf> {
+    std::fs::create_dir_all(gate_dir)?;
+    let rule_path = gate_dir.join("portao.json");
+    std::fs::write(&rule_path, rule.to_string())?;
+    write_gate_plugin(gate_dir, plugin_name, &std::env::current_exe()?, &rule_path)?;
+    let allow: Vec<String> = crate::history::ALLOWED
+        .iter()
+        .map(|a| a.replacen("Bash(", "shell(", 1))
+        .collect();
+    let settings = gate_dir.join("settings.json");
+    write_settings(&settings, &allow)?;
+    Ok(settings)
 }
 
 /// Mensagem de usuário no formato NDJSON de entrada do `agy` (usa `"event"`, não `"type"`).
@@ -209,17 +254,6 @@ pub fn is_secret_path(path: &str) -> bool {
             .any(|seg| seg.contains("credentials") || seg.contains("secret"))
 }
 
-/// Confere se um comando de shell menciona diretamente algum arquivo de segredo (usado no modo
-/// `segredos` das análises na pasta, onde o repositório tem permissões normais mas segredos
-/// continuam proibidos).
-pub fn command_mentions_secret(cmd: &str) -> bool {
-    cmd.split_whitespace().any(|tok| {
-        let clean = tok.trim_matches(|c: char| matches!(c, '"' | '\'' | ';' | '(' | ')' | ','));
-        let val = clean.split_once('=').map_or(clean, |(_, v)| v);
-        is_secret_path(val)
-    })
-}
-
 /// Preço médio por milhão de tokens para estimar o custo: o `agy` informa só tokens, nunca dólares.
 // ponytail: estimativa grosseira (leitura de cache a 1/10); ajuste quando o preço real do modelo for outro
 pub const USD_PER_MTOKEN: f64 = 5.0;
@@ -231,21 +265,7 @@ pub fn usage_usd(u: &Value) -> f64 {
     (n("input_tokens") + n("output_tokens") + cached * 0.1) * USD_PER_MTOKEN / 1e6
 }
 
-/// Nomes de arquivos de segredo, para ver se um padrão de busca (`Includes`) pegaria algum.
-const SECRET_SAMPLES: &[&str] = &[
-    ".env",
-    ".env.local",
-    "a.pem",
-    "a.key",
-    "id_rsa",
-    "id_ed25519",
-    "credentials.json",
-    "secret.txt",
-    "secrets.yml",
-    "local_secret.txt",
-];
-
-/// Casa um nome com um padrão simples de `*`, `?` e `{a,b}`.
+/// Casa um nome com um padrão simples de `*`, `?` e um `{a,b}`, sem distinguir maiúscula.
 fn glob_match(pat: &str, name: &str) -> bool {
     if let (Some(a), Some(b)) = (pat.find('{'), pat.find('}'))
         && a < b
@@ -262,12 +282,19 @@ fn glob_match(pat: &str, name: &str) -> bool {
             Some(c) => n.first() == Some(c) && go(&p[1..], &n[1..]),
         }
     }
-    go(pat.to_ascii_lowercase().as_bytes(), name.as_bytes())
+    go(
+        pat.to_ascii_lowercase().as_bytes(),
+        name.to_ascii_lowercase().as_bytes(),
+    )
 }
 
-/// A busca (`grep_search`) lê arquivo de segredo? Num arquivo, quando ele é o segredo. Numa pasta o
-/// `agy` varre tudo, e o hook não filtra o resultado: então a busca na pasta só passa com `Includes`
-/// e nenhum deles pode casar com um arquivo de segredo (`*`, `**`, `*.env`, `*secret*`…).
+/// Quantas entradas a busca numa pasta confere antes de desistir e recusar.
+const WALK_MAX: usize = 100_000;
+
+/// A busca (`grep_search`) leria um arquivo de segredo? O hook não filtra o resultado, então numa
+/// pasta ele a percorre antes: passa se nenhum arquivo de segredo dentro dela casa com os `Includes`
+/// (sem `Includes`, se não há nenhum). Um `Includes` que o portão não sabe ler (exclusão `!`, classe
+/// `[…]`, chaves aninhadas) vale como «tudo».
 pub fn grep_reads_secret(raw_args: &Value) -> Result<(), String> {
     let path = raw_args["SearchPath"]
         .as_str()
@@ -282,83 +309,57 @@ pub fn grep_reads_secret(raw_args: &Value) -> Result<(), String> {
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    for inc in &incs {
-        let last = inc.rsplit(['/', '\\']).next().unwrap_or(inc);
-        if is_secret_path(inc)
-            || SECRET_SAMPLES.iter().any(|n| glob_match(last, n))
-        {
-            return Err(format!("{inc} pegaria arquivo de segredo"));
-        }
+    if let Some(inc) = incs.iter().find(|i| is_secret_path(i)) {
+        return Err(format!("{inc} é arquivo de segredo"));
     }
-    // Sem a pasta existir como arquivo, trata como pasta (falha fechada).
-    if !Path::new(path).is_file() && incs.is_empty() {
-        return Err(
-            "busca numa pasta inteira exige Includes (por exemplo *.rs), para não varrer arquivos de segredo"
-                .into(),
-        );
+    let simple = incs
+        .iter()
+        .all(|i| !i.starts_with('!') && !i.contains('[') && i.matches('{').count() <= 1);
+    let searched = |name: &str| {
+        incs.is_empty()
+            || !simple
+            || incs
+                .iter()
+                .any(|i| glob_match(i.rsplit(['/', '\\']).next().unwrap_or(i), name))
+    };
+    let mut pending = vec![PathBuf::from(path)];
+    let mut seen = 0;
+    while let Some(dir) = pending.pop() {
+        // Arquivo solto ou pasta que não se lê: a busca não acha nada além do próprio `path`.
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            seen += 1;
+            if seen > WALK_MAX {
+                return Err(format!(
+                    "{path} é grande demais para conferir os segredos: busque numa pasta menor"
+                ));
+            }
+            let file = e.path();
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                pending.push(file);
+            } else if is_secret_path(&file.to_string_lossy())
+                && searched(&e.file_name().to_string_lossy())
+            {
+                return Err(format!(
+                    "a busca leria {}, que é arquivo de segredo: busque numa pasta menor ou passe \
+                     Includes que não o peguem (por exemplo *.rs)",
+                    file.display()
+                ));
+            }
+        }
     }
     Ok(())
 }
 
-/// O arquivo que uma ferramenta de escrita muda.
-pub fn write_target(raw_args: &Value) -> Option<&str> {
+/// Os arquivos que uma ferramenta de escrita diz mudar: todos os campos de caminho que ela trouxe.
+pub fn write_targets(raw_args: &Value) -> Vec<&str> {
     ["TargetFile", "AbsolutePath", "file_path", "Path", "path"]
         .iter()
-        .find_map(|k| raw_args[*k].as_str())
+        .filter_map(|k| raw_args[*k].as_str())
         .filter(|s| !s.is_empty())
-}
-
-/// O comando de shell escreve para fora (push, merge, mensagem, requisição de rede)? Olha todo
-/// comando do encadeamento. É uma lista de recusa: um interpretador (`python -c`) chega no mesmo
-/// lugar, então esses também ficam de fora.
-// ponytail: lista de recusa; o teto real é um sandbox de rede. Troque por lista de permissão se o agy ganhar um
-pub fn command_writes_out(cmd: &str) -> Option<String> {
-    let flat: String = cmd
-        .chars()
-        .map(|c| match c {
-            ';' | '|' | '&' | '(' | ')' | '`' | '$' | '\n' | '{' | '}' | '"' | '\'' => ' ',
-            c => c,
-        })
-        .collect();
-    let w: Vec<&str> = flat.split_whitespace().collect();
-    let has = |x: &str| w.contains(&x);
-    let prog = |x: &str| w.iter().any(|t| t.rsplit('/').next() == Some(x));
-    for p in [
-        "curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "telnet", "ftp", "sendmail",
-        "mail", "mutt", "eval", "sudo",
-    ] {
-        if prog(p) {
-            return Some(format!("{p} manda para fora"));
-        }
-    }
-    for p in ["sh", "bash", "zsh", "dash", "python", "python3", "node", "perl", "ruby", "php"] {
-        if prog(p) && (has("-c") || has("-e") || has("-r")) {
-            return Some(format!("{p} com código na linha pode mandar para fora"));
-        }
-    }
-    if prog("git") {
-        for bad in ["push", "remote", "credential", "send-email"] {
-            if has(bad) {
-                return Some(format!("git {bad} escreve para fora"));
-            }
-        }
-    }
-    for (i, t) in w.iter().enumerate() {
-        if t.rsplit('/').next() != Some("gh") {
-            continue;
-        }
-        let read = matches!(
-            (w.get(i + 1).copied(), w.get(i + 2).copied()),
-            (Some("pr"), Some("view" | "list" | "diff" | "checks" | "status"))
-                | (Some("run"), Some("list" | "view"))
-                | (Some("issue"), Some("view" | "list"))
-                | (Some("repo"), Some("view"))
-        );
-        if !read || has("--web") {
-            return Some("gh só lê (pr view, run list, issue view…)".into());
-        }
-    }
-    None
+        .collect()
 }
 
 /// Normaliza uma chamada de ferramenta do `agy` para o nome e o formato de entrada canônicos do
@@ -655,6 +656,31 @@ pub fn image_prompt_note(cfg: &Config, ids: &[String]) -> String {
 mod tests {
     use super::*;
 
+    /// Depois de uma atualização o Linux diz `<caminho> (deleted)`: o plugin não se grava, e o hook
+    /// já gravado nega quando o executável some, porque o `agy` libera a chamada de um hook que falha.
+    #[test]
+    fn the_gate_fails_closed_without_the_executable() {
+        let dir = std::env::temp_dir().join(format!("leme-agy-exe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rule = dir.join("regra.json");
+        for exe in ["/nada/leme (deleted)", "/nada/leme"] {
+            let err = write_gate_plugin(&dir, "p", Path::new(exe), &rule).unwrap_err();
+            assert!(err.to_string().contains("não existe mais"), "{err}");
+            write_brain_plugin(&dir, Path::new(exe), &rule, "").unwrap_err();
+        }
+        assert!(!dir.join(".agents").exists());
+        #[cfg(unix)]
+        {
+            let cmd = hook_command(Path::new("/nada/leme"), &rule);
+            let out = Command::new("sh").args(["-c", &cmd]).output().unwrap();
+            let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+            println!("hook sem o executável: {v}");
+            assert!(out.status.success());
+            assert_eq!(v["decision"], "deny");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn detects_secret_paths_and_commands() {
         for secret in [
@@ -682,9 +708,6 @@ mod tests {
         ] {
             assert!(!is_secret_path(safe), "não deveria bloquear: {safe}");
         }
-        assert!(command_mentions_secret("cat /repo/.env"));
-        assert!(command_mentions_secret("type .env.local"));
-        assert!(!command_mentions_secret("cargo test --locked"));
     }
 
     #[test]
