@@ -15,7 +15,6 @@ use crate::config::Config;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 
 pub const DIR: &str = "imagens";
@@ -95,16 +94,12 @@ fn store(cfg: &Config, b64: &str, stem: &str) -> Res<String> {
     }
     let (_, ext) = sniff(&bytes).ok_or("só PNG, JPEG, GIF ou WebP")?;
     let d = dir(cfg);
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&d)?;
+    crate::platform::create_dir_private(&d)?;
     let id = format!("{stem}.{ext}");
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(d.join(&id))?;
+    let mut f = crate::platform::open_private(
+        std::fs::OpenOptions::new().write(true).create_new(true),
+        &d.join(&id),
+    )?;
     f.write_all(&bytes)?;
     Ok(id)
 }
@@ -239,10 +234,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ids, ["7-0.png"]);
-        use std::os::unix::fs::PermissionsExt;
-        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&dir(&cfg)), 0o700);
-        assert_eq!(mode(&dir(&cfg).join("7-0.png")), 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode =
+                |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&dir(&cfg)), 0o700);
+            assert_eq!(mode(&dir(&cfg).join("7-0.png")), 0o600);
+        }
         assert_eq!(load(&cfg, "7-0.png").unwrap(), ("image/png", PNG.into()));
         assert!(
             data_url(&cfg, "7-0.png")

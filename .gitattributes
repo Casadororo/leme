@@ -1,0 +1,2 @@
+# Os tipos TypeScript gerados pelo ts-rs saem sempre em LF (no Linux e no Windows).
+app/src/protocol/*.ts text eol=lf

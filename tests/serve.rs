@@ -45,7 +45,8 @@ fn close(c: Core) {
     assert!(status.success());
 }
 
-/// Os sockets de rede (TCP e UDP, IPv4 e IPv6) que o processo tem abertos, pelo inode.
+/// Os sockets de rede (TCP e UDP, IPv4 e IPv6) que o processo tem abertos.
+#[cfg(unix)]
 fn inet_sockets(pid: u32) -> Vec<String> {
     let mine: Vec<String> = std::fs::read_dir(format!("/proc/{pid}/fd"))
         .unwrap()
@@ -66,6 +67,23 @@ fn inet_sockets(pid: u32) -> Vec<String> {
                 .collect::<Vec<_>>()
         })
         .filter(|inode| mine.contains(inode))
+        .collect()
+}
+
+#[cfg(windows)]
+fn inet_sockets(pid: u32) -> Vec<String> {
+    let out = std::process::Command::new("netstat")
+        .arg("-ano")
+        .output()
+        .expect("netstat -ano");
+    assert!(out.status.success(), "netstat -ano falhou: {out:?}");
+    let pid_s = pid.to_string();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("TCP") || l.starts_with("UDP"))
+        .filter(|l| l.split_whitespace().last() == Some(pid_s.as_str()))
+        .map(String::from)
         .collect()
 }
 
@@ -369,7 +387,6 @@ fn the_deep_research_runs_in_the_background() {
 /// frente em que o operador está; o que não é imagem e o id que é caminho são recusados.
 #[test]
 fn a_message_with_an_image_reaches_the_brain_and_the_screen_keeps_only_the_id() {
-    use std::os::unix::fs::PermissionsExt;
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
     let dir = std::env::temp_dir().join(format!("leme-serve-imagem-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -385,10 +402,14 @@ fn a_message_with_an_image_reaches_the_brain_and_the_screen_keeps_only_the_id() 
     assert_eq!(route["ws"], "pedidos");
     assert!(said(&turn).contains("Recebi 1 imagem"), "{turn:?}");
 
-    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    let pics = dir.join("data/imagens");
-    assert_eq!(mode(&pics), 0o700);
-    assert_eq!(mode(&pics.join(&id)), 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let pics = dir.join("data/imagens");
+        assert_eq!(mode(&pics), 0o700);
+        assert_eq!(mode(&pics.join(&id)), 0o600);
+    }
     let saved = std::fs::read_to_string(dir.join("data/tela.jsonl")).unwrap();
     assert!(saved.contains(&id) && !saved.contains("iVBOR"), "{saved}");
 
@@ -416,6 +437,51 @@ fn a_message_with_an_image_reaches_the_brain_and_the_screen_keeps_only_the_id() 
             .contains("só PNG, JPEG, GIF ou WebP"),
         "{warn}"
     );
+    close(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn serve_demo_transcribes_and_speaks_without_persisting_audio() {
+    let dir = std::env::temp_dir().join(format!("leme-serve-audio-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut c = serve(&dir);
+    let hi = until(&mut c, "note");
+    let vs = hi
+        .iter()
+        .find(|v| v["t"] == "voicestatus")
+        .expect("voicestatus no arranque");
+    assert_eq!(vs["status"]["stt_ready"], true);
+    assert_eq!(vs["status"]["tts_local_ready"], true);
+
+    // Um WAV PCM 16-bit mono mínimo válido (16 kHz, 4 amostras) em base64.
+    const MINI_WAV_B64: &str =
+        "UklGRiwAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQgAAAAAAAAAAAAAAAA=";
+    c.send(json!({"t": "transcribe", "wav_b64": MINI_WAV_B64, "lang": "pt"}));
+    let tr = until(&mut c, "transcript").pop().unwrap();
+    assert_eq!(tr["error"], Value::Null, "{tr}");
+    assert_eq!(tr["text"], "qual é o estado do PR do frete?");
+
+    // WAV inválido devolve erro claro.
+    c.send(json!({"t": "transcribe", "wav_b64": "bm90LWEtd2F2"}));
+    let bad = until(&mut c, "transcript").pop().unwrap();
+    assert!(bad["error"].as_str().is_some(), "{bad}");
+
+    // Síntese local devolve WAV válido em base64.
+    c.send(json!({"t": "speak", "text": "O frete passou nos testes.", "rate": 1.1}));
+    let sp = until(&mut c, "speech").pop().unwrap();
+    assert_eq!(sp["error"], Value::Null, "{sp}");
+    assert!(
+        sp["wav_b64"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("UklGR"),
+        "{sp}"
+    );
+
+    // Áudio nunca vai para `tela.jsonl`.
+    let saved = std::fs::read_to_string(dir.join("data/tela.jsonl")).unwrap_or_default();
+    assert!(!saved.contains("UklGR"), "{saved}");
     close(c);
     let _ = std::fs::remove_dir_all(&dir);
 }

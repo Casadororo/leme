@@ -11,7 +11,9 @@ const asked = (demo: string) => {
   return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : ''
 }
 
-test('no X11, o leme pede Ctrl+Alt+Espaço ao sistema, e as configurações mostram as teclas', async () => {
+const win32 = process.platform === 'win32'
+
+test('no X11 e no Windows, o leme pede Ctrl+Alt+Espaço ao sistema, e as configurações mostram as teclas', async () => {
   const demo = demoDir()
   try {
     const { page, close } = await launch({ demo, env: { XDG_SESSION_TYPE: 'x11' } })
@@ -27,33 +29,39 @@ test('no X11, o leme pede Ctrl+Alt+Espaço ao sistema, e as configurações most
       await close()
     }
   } finally {
-    fs.rmSync(demo, { recursive: true, force: true })
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
-test('no Wayland, nada se registra, a configuração diz como ligar a tecla, e o leme-app --mostrar traz a janela com o cursor na caixa', async () => {
+test('a segunda instância (--mostrar) acorda o leme aberto com o cursor na caixa, e no Wayland a configuração diz como ligar a tecla', async () => {
   const demo = demoDir()
-  const env = { XDG_SESSION_TYPE: 'wayland' }
+  const env: Record<string, string> = win32 ? {} : { XDG_SESSION_TYPE: 'wayland' }
   try {
     const { page, close } = await launch({ demo, env })
     try {
-      expect(asked(demo)).toBe('')
       const box = page.getByLabel('mensagem')
       await box.fill('o lote entra')
       await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
       const dialog = page.getByRole('dialog', { name: 'Configurações' })
       await dialog.getByRole('navigation').getByRole('button', { name: 'Atalho', exact: true }).click()
-      await expect(dialog.getByTestId('atalho')).toHaveText('pelo sistema')
-      await expect(dialog.getByTestId('atalho-como')).toHaveText(
-        'No Wayland o sistema não deixa o leme ouvir o teclado: ligue a tecla que quiser a leme-app --mostrar nas configurações do sistema, em Teclado › Atalhos personalizados.',
-      )
+      if (win32) {
+        expect(asked(demo)).toBe('Control+Alt+Space\n')
+        await expect(dialog.getByTestId('atalho').locator('kbd')).toHaveText(['Ctrl', 'Alt', 'Espaço'])
+        await expect(dialog.getByTestId('atalho-como')).toHaveCount(0)
+      } else {
+        expect(asked(demo)).toBe('')
+        await expect(dialog.getByTestId('atalho')).toHaveText('pelo sistema')
+        await expect(dialog.getByTestId('atalho-como')).toHaveText(
+          'No Wayland o sistema não deixa o leme ouvir o teclado: ligue a tecla que quiser a leme-app --mostrar nas configurações do sistema, em Teclado › Atalhos personalizados.',
+        )
+      }
       await expect(box).not.toBeFocused()
 
       // A segunda instância acorda esta e sai, sem núcleo nem janela: as configurações fecham, o cursor
       // vai à caixa, e o que se escrevia continua lá.
       const t0 = Date.now()
       expect(await again(demo, env)).toBe(0)
-      console.log(`leme-app --mostrar acordou o leme aberto e saiu em ${Date.now() - t0} ms`)
+      console.log(`${win32 ? 'leme.exe' : 'leme-app'} --mostrar acordou o leme aberto e saiu em ${Date.now() - t0} ms`)
       await expect(dialog).toBeHidden()
       await expect(box).toBeFocused()
       await expect(box).toHaveValue('o lote entra')
@@ -65,6 +73,6 @@ test('no Wayland, nada se registra, a configuração diz como ligar a tecla, e o
       await close()
     }
   } finally {
-    fs.rmSync(demo, { recursive: true, force: true })
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })

@@ -95,10 +95,11 @@ test('no app: a resposta em markdown, o link fora da janela, o cartão com o tex
     const link = md.getByRole('link', { name: 'desenho da importação' })
     await expect(link).toHaveAttribute('href', 'https://example.com/loja/importacao')
     const before = page.url()
+    const links = path.join(demo, 'links-abertos.txt')
     await link.click()
-    await expect.poll(() => fs.readFileSync(path.join(demo, 'links-abertos.txt'), 'utf8').trim(), { timeout: 5_000 }).toBe('https://example.com/loja/importacao')
+    await expect.poll(() => (fs.existsSync(links) ? fs.readFileSync(links, 'utf8').trim() : ''), { timeout: 5_000 }).toBe('https://example.com/loja/importacao')
     await link.click({ modifiers: ['Control'] })
-    await expect.poll(() => fs.readFileSync(path.join(demo, 'links-abertos.txt'), 'utf8').trim().split('\n').length).toBe(2)
+    await expect.poll(() => (fs.existsSync(links) ? fs.readFileSync(links, 'utf8').trim().split('\n').length : 0)).toBe(2)
     expect(page.url()).toBe(before)
     await expect(page.getByTestId('link')).toHaveText('ligado')
 

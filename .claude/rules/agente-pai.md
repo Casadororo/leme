@@ -22,6 +22,8 @@ trabalho, revisa e faz o merge dos PRs, corta a release e instala. O trabalho em
    contexto da conta. Ele aponta para os arquivos em vez de copiá-los e tem estas partes:
    - o pedido, nas palavras do operador, e por quê;
    - o que existe: os arquivos e os PRs anteriores;
+   - as alternativas pesquisadas (prós, contras, fontes confiáveis e o porquê da escolha,
+     `.claude/rules/decisoes.md`), com a prova prática do que precisa funcionar antes de implementar;
    - o que fazer;
    - como provar;
    - como trabalhar: o worktree, o PR parado no CI verde, quem mais trabalha em paralelo e em que

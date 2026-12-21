@@ -2,10 +2,31 @@
 
 use crate::Res;
 use crate::entities::Extractor;
+use crate::platform;
 use crate::recall::Rank;
 use std::ops::Not;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+
+/// O CLI que o núcleo dirige (`backend = "claude" | "agy"` no `config.toml`, ou `LEME_BACKEND`).
+/// Claude Code é o padrão para manter 100% de retrocompatibilidade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Backend {
+    #[default]
+    Claude,
+    Agy,
+}
+
+impl Backend {
+    pub fn parse(s: &str) -> Result<Backend, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "" | "claude" => Ok(Backend::Claude),
+            "agy" => Ok(Backend::Agy),
+            other => Err(format!(
+                "backend desconhecido «{other}» (use \"claude\" ou \"agy\")"
+            )),
+        }
+    }
+}
 
 /// O modelo e o esforço de cada tipo de tarefa, da medição da fase 4 (`docs/medidas.md`, seção 6):
 /// o agente que o leme sobe e o trabalhador de pesquisa usam o do tipo dele. `[tarefas.<tipo>]` no
@@ -19,13 +40,53 @@ pub const TASKS: [(&str, &str, &str); 4] = [
     ("revisar", "haiku", "high"),
 ];
 
+/// Os padrões de tarefa quando `backend = "agy"` (modelos Gemini do `agy models`).
+pub const AGY_TASKS: [(&str, &str, &str); 4] = [
+    ("entender", "gemini-4-hydrogen-high", "high"),
+    ("planejar", "gemini-4-hydrogen-high", "high"),
+    ("implementar", "gemini-4-neon-high", "high"),
+    ("revisar", "gemini-4-hydrogen-high", "high"),
+];
+
+/// Modelo padrão da frente quando `backend = "agy"` (equilíbrio entre qualidade e velocidade,
+/// análogo ao Sonnet no Claude Code).
+pub const AGY_MODEL: &str = "gemini-4-carbon-medium";
+pub const AGY_EFFORT: &str = "medium";
+pub const AGY_STRONG_MODEL: &str = "gemini-4-neon-high";
+pub const AGY_DEEP_MODEL: &str = "gemini-4-hydrogen-high";
+pub const AGY_FAST_MODEL: &str = "gemini-4-hydrogen-low";
+
+/// Resolve aliases amigáveis de modelo para o backend ativo (no `agy`, aceita tanto os apelidos
+/// curtos quanto qualquer ID completo retornado por `agy models`, e também traduz nomes de padrão
+/// do Claude caso um cartão de frente antigo os cite).
+pub fn resolve_model(backend: Backend, model: &str) -> String {
+    let m = model.trim();
+    match backend {
+        Backend::Claude => m.to_string(),
+        Backend::Agy => match m.to_ascii_lowercase().as_str() {
+            "neon" | "opus" => AGY_STRONG_MODEL.into(),
+            "carbon" | "sonnet" => AGY_MODEL.into(),
+            "hydrogen" | "haiku" => AGY_DEEP_MODEL.into(),
+            "helium" => "gemini-helium-high".into(),
+            _ => m.to_string(),
+        },
+    }
+}
+
 /// O piso da recência: com 0 (a fórmula pura) o recall@5 da avaliação foi 27%; com 0,9, 73%.
 pub const FLOOR: f64 = 0.9;
 
 #[derive(Clone)]
 pub struct Config {
+    /// O CLI que o leme dirige (`claude` ou `agy`).
+    pub backend: Backend,
     /// A conta do Claude Code de onde vêm o histórico e os transcripts.
     pub claude_dir: PathBuf,
+    /// A pasta do `agy` de onde vêm os transcripts (`~/.gemini/antigravity-cli`).
+    pub agy_dir: PathBuf,
+    /// `agy_dir` foi definido explicitamente no `config.toml` (permite ingerir transcripts do `agy`
+    /// mesmo com `backend = "claude"` sem vazar a pasta da máquina nos testes).
+    pub agy_dir_set: bool,
     /// `~/.local/share/leme`: log, banco e avaliação.
     pub data_dir: PathBuf,
     /// `~/.config/leme`: a configuração, e as configurações do app (`settings.rs`).
@@ -114,16 +175,22 @@ impl Default for Deep {
 
 pub fn expand(p: &str, home: &Path) -> PathBuf {
     match p.strip_prefix('~') {
-        Some(r) if r.is_empty() || r.starts_with('/') => home.join(r.trim_start_matches('/')),
+        Some(r) if r.is_empty() || r.starts_with(['/', '\\']) => {
+            home.join(r.trim_start_matches(['/', '\\']))
+        }
         _ => PathBuf::from(p),
     }
 }
 
-/// A tabela `TASKS` com o que o `[tarefas.<tipo>]` do `config.toml` troca.
-fn tasks(main: &toml::Table) -> Vec<(String, String, String)> {
+/// A tabela de tarefas (`TASKS` ou `AGY_TASKS`) com o que o `[tarefas.<tipo>]` do `config.toml`
+/// troca.
+fn tasks(main: &toml::Table, backend: Backend) -> Vec<(String, String, String)> {
+    let base = match backend {
+        Backend::Claude => &TASKS,
+        Backend::Agy => &AGY_TASKS,
+    };
     let t = main.get("tarefas").and_then(|v| v.as_table());
-    TASKS
-        .iter()
+    base.iter()
         .map(|(kind, model, effort)| {
             let k = t.and_then(|t| t.get(*kind)).and_then(|v| v.as_table());
             let s = |key: &str, d: &str| {
@@ -132,7 +199,11 @@ fn tasks(main: &toml::Table) -> Vec<(String, String, String)> {
                     .unwrap_or(d)
                     .to_string()
             };
-            (kind.to_string(), s("modelo", model), s("esforco", effort))
+            (
+                kind.to_string(),
+                resolve_model(backend, &s("modelo", model)),
+                s("esforco", effort),
+            )
         })
         .collect()
 }
@@ -146,6 +217,19 @@ fn read_toml(path: &Path) -> Res<toml::Table> {
 }
 
 impl Config {
+    /// O modelo leve usado em trabalhadores rápidos (título de pesquisa, resumo, Slack, cards).
+    pub fn fast_model(&self) -> &'static str {
+        match self.backend {
+            Backend::Claude => "haiku",
+            Backend::Agy => AGY_FAST_MODEL,
+        }
+    }
+
+    /// Resolve o nome de um modelo para o backend configurado.
+    pub fn resolve_model(&self, model: &str) -> String {
+        resolve_model(self.backend, model)
+    }
+
     /// O modelo e o esforço de um tipo de tarefa; um tipo desconhecido vale o de implementar.
     pub fn task(&self, kind: &str) -> (&str, &str) {
         let pick = |k: &str| self.tasks.iter().find(|(t, _, _)| t == k);
@@ -157,11 +241,21 @@ impl Config {
 
     /// `LEME_CONFIG` e `LEME_DATA` trocam as pastas (testes, uma segunda instalação).
     pub fn load() -> Res<Config> {
-        let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME sem valor")?);
+        let home = platform::home_dir().ok_or("HOME sem valor")?;
         let conf = std::env::var_os("LEME_CONFIG").map_or(home.join(".config/leme"), PathBuf::from);
         let data_dir =
             std::env::var_os("LEME_DATA").map_or(home.join(".local/share/leme"), PathBuf::from);
         let main = read_toml(&conf.join("config.toml"))?;
+        let backend_raw = std::env::var("LEME_BACKEND")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                main.get("backend")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+            })
+            .unwrap_or_default();
+        let backend = Backend::parse(&backend_raw)?;
         let num = |k: &str| {
             main.get(k)
                 .and_then(|v| v.as_float().or(v.as_integer().map(|i| i as f64)))
@@ -179,11 +273,21 @@ impl Config {
                 .unwrap_or(default)
                 .to_string()
         };
+        let (def_model, def_effort, def_deep_model, def_strong_model) = match backend {
+            Backend::Claude => ("sonnet", "medium", TASKS[0].1, "opus"),
+            Backend::Agy => (AGY_MODEL, AGY_EFFORT, AGY_DEEP_MODEL, AGY_STRONG_MODEL),
+        };
         Ok(Config {
+            backend,
             claude_dir: main
                 .get("config_dir")
                 .and_then(|v| v.as_str())
                 .map_or(home.join(".claude"), |s| expand(s, &home)),
+            agy_dir: main
+                .get("agy_dir")
+                .and_then(|v| v.as_str())
+                .map_or(home.join(".gemini/antigravity-cli"), |s| expand(s, &home)),
+            agy_dir_set: main.get("agy_dir").and_then(|v| v.as_str()).is_some(),
             data_dir,
             conf_dir: conf.clone(),
             rank: Rank {
@@ -193,14 +297,14 @@ impl Config {
             tz_hours: num("fuso_horas").unwrap_or(0.0) as i64,
             repos,
             extractor,
-            // A sessão única: Sonnet com esforço médio (`modelo_sessao`, `esforco_sessao`); o
+            // A sessão única: o modelo médio com esforço médio (`modelo_sessao`, `esforco_sessao`); o
             // `pensar_fundo` sobe para o modelo forte só no turno difícil.
-            model: text("modelo_sessao", &text("modelo", "sonnet")),
-            effort: text("esforco_sessao", "medium"),
+            model: resolve_model(backend, &text("modelo_sessao", &text("modelo", def_model))),
+            effort: text("esforco_sessao", &text("esforco", def_effort)),
             deep: {
                 let d = Deep::default();
                 Deep {
-                    model: text("modelo_fundo", &d.model),
+                    model: resolve_model(backend, &text("modelo_fundo", def_deep_model)),
                     effort: text("esforco_fundo", &d.effort),
                     cap_usd: num("teto_fundo_usd").unwrap_or(d.cap_usd),
                 }
@@ -208,11 +312,11 @@ impl Config {
             strong: {
                 let s = Strong::default();
                 Strong {
-                    model: text("modelo_forte", &s.model),
+                    model: resolve_model(backend, &text("modelo_forte", def_strong_model)),
                     effort: text("esforco_forte", &s.effort),
                 }
             },
-            tasks: tasks(&main),
+            tasks: tasks(&main, backend),
             links: read_toml(&conf.join("links.toml"))?
                 .get("ligacao")
                 .and_then(|v| v.as_array())
@@ -275,11 +379,8 @@ impl Config {
 
     /// Cria a pasta de dados com permissão 0700.
     pub fn ensure_data_dir(&self) -> Res<()> {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(self.data_dir.join("log"))?;
-        std::fs::set_permissions(&self.data_dir, std::fs::Permissions::from_mode(0o700))?;
+        platform::create_dir_private(&self.data_dir.join("log"))?;
+        platform::set_dir_private(&self.data_dir)?;
         Ok(())
     }
 
@@ -310,7 +411,7 @@ impl Config {
     /// existem. A casa dele, ou uma pasta acima dela, não entra: abriria tudo o que ele tem, e o token
     /// do `gh` (`~/.config/gh`) não tem nome de segredo.
     pub fn extra_dirs(&self) -> Vec<PathBuf> {
-        let home = std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from);
+        let home = platform::home_dir().unwrap_or_default();
         crate::settings::load(&self.conf_dir)
             .folders
             .iter()
@@ -335,15 +436,65 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use super::expand;
+    use super::*;
     use std::path::Path;
 
     #[test]
     fn expands_home() {
         let h = Path::new("/home/x");
         assert_eq!(expand("~/.claude", h), Path::new("/home/x/.claude"));
+        assert_eq!(expand(r"~\.claude", h), Path::new("/home/x/.claude"));
         assert_eq!(expand("~", h), Path::new("/home/x"));
         assert_eq!(expand("/abs", h), Path::new("/abs"));
         assert_eq!(expand("~outro/a", h), Path::new("~outro/a"));
+    }
+
+    #[test]
+    fn parses_backend_and_resolves_agy_models() {
+        assert_eq!(Backend::parse("").unwrap(), Backend::Claude);
+        assert_eq!(Backend::parse("claude").unwrap(), Backend::Claude);
+        assert_eq!(Backend::parse("AGY").unwrap(), Backend::Agy);
+        assert!(Backend::parse("outro").is_err());
+
+        assert_eq!(resolve_model(Backend::Claude, "sonnet"), "sonnet");
+        assert_eq!(resolve_model(Backend::Agy, "neon"), "gemini-4-neon-high");
+        assert_eq!(
+            resolve_model(Backend::Agy, "carbon"),
+            "gemini-4-carbon-medium"
+        );
+        assert_eq!(
+            resolve_model(Backend::Agy, "hydrogen"),
+            "gemini-4-hydrogen-high"
+        );
+        assert_eq!(resolve_model(Backend::Agy, "helium"), "gemini-helium-high");
+        assert_eq!(
+            resolve_model(Backend::Agy, "gemini-4-hydrogen-low"),
+            "gemini-4-hydrogen-low"
+        );
+        assert_eq!(
+            resolve_model(Backend::Agy, "sonnet"),
+            "gemini-4-carbon-medium"
+        );
+        assert_eq!(resolve_model(Backend::Agy, "opus"), "gemini-4-neon-high");
+        assert_eq!(
+            resolve_model(Backend::Agy, "haiku"),
+            "gemini-4-hydrogen-high"
+        );
+    }
+
+    #[test]
+    fn tasks_table_uses_agy_defaults_and_overrides() {
+        let t: toml::Table = "[tarefas.implementar]\nmodelo = \"helium\"\nesforco = \"xhigh\"\n"
+            .parse()
+            .unwrap();
+        let rows = tasks(&t, Backend::Agy);
+        assert!(
+            rows.iter()
+                .any(|(k, m, e)| k == "entender" && m == "gemini-4-hydrogen-high" && e == "high")
+        );
+        assert!(
+            rows.iter()
+                .any(|(k, m, e)| k == "implementar" && m == "gemini-helium-high" && e == "xhigh")
+        );
     }
 }

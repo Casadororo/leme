@@ -1,6 +1,8 @@
 mod actions;
 mod agenda;
 mod agents;
+mod agy;
+mod audio;
 mod brain;
 mod cards;
 mod chat;
@@ -12,6 +14,8 @@ mod db;
 mod demo;
 mod entities;
 mod eval;
+#[cfg(test)]
+mod fake_cli;
 mod field;
 mod fronts;
 mod history;
@@ -21,6 +25,7 @@ mod markdown;
 mod mcp;
 mod memory;
 mod merge;
+mod platform;
 mod recall;
 mod redact;
 mod research;
@@ -58,6 +63,7 @@ const USAGE: &str = "uso:
   leme eval                         recall@5 nas perguntas de ~/.local/share/leme/eval/
   leme frentes                      as frentes, dos cartões em ~/.local/share/leme/cards/
   leme frente <nome>                cria o cartão de uma frente nova e mostra o caminho
+  leme voz [status|baixar]          mostra o estado ou baixa o motor de voz offline (sherpa-onnx)
 opções: --json · -n N (quantos, padrão 5) · --sem-conferir (sem selos de gh e git)
         --s-dias S · --piso P (recência: score = bm25 × (P + (1 − P) × e^(−Δt/S)); S ≤ 0 desliga)";
 
@@ -112,13 +118,29 @@ fn run(args: &[String]) -> Res<()> {
         let rule = rest.first().ok_or("portao <regra>")?;
         std::process::exit(worker::gate_main(std::path::Path::new(rule)));
     }
+    if cmd == "_demo-claude" {
+        return demo::run_claude(rest);
+    }
+    if cmd == "_demo-gh" {
+        return demo::run_gh(rest);
+    }
     if cmd == "serve" {
+        platform::no_inherit_stdio();
         return serve_cmd(rest);
     }
     if cmd == "pesquisa" {
         // A pesquisa em segundo plano que o `aprofundar` sobe (`research::start`).
         let id = rest.first().ok_or("pesquisa <id>")?;
         return research::run_task(&Config::load()?, id);
+    }
+    if cmd == "_trabalho" {
+        // O trabalho em segundo plano no `agy` (`agents::launch` / `agents::answer`).
+        let id = rest.first().ok_or("_trabalho <id> [--resume <arquivo>]")?;
+        let resume = rest
+            .windows(2)
+            .find(|w| w[0] == "--resume")
+            .map(|w| std::path::Path::new(&w[1]));
+        return agents::run_agy_job(&Config::load()?, id, resume);
     }
     if cmd == "sessao" {
         // O dono de uma sessão na pasta de um repositório (`sessions.rs`), que o `abrir_sessao`, o
@@ -203,7 +225,10 @@ fn run(args: &[String]) -> Res<()> {
                 print!("{}", recall::entity_text(&cfg, &found));
             }
         }
-        "mcp" => mcp::serve(&cfg)?,
+        "mcp" => {
+            platform::no_inherit_stdio();
+            mcp::serve(&cfg)?;
+        }
         "trabalho" => {
             // A ordem do operador, digitada: T1 direto, como no chat quando ele pede.
             let (repo, ask) = o.words.split_first().ok_or("trabalho <repo> <pedido>")?;
@@ -252,6 +277,35 @@ fn run(args: &[String]) -> Res<()> {
             let c = db::open_ro(&cfg.db_path())?;
             print!("{}", eval::run(&c, &cfg, rank, o.n)?);
         }
+        "voz" => match o.words.first().map(String::as_str).unwrap_or("status") {
+            "baixar" => {
+                let st = audio::download_models(&cfg, |s| {
+                    if let Some(m) = &s.message {
+                        eprintln!("leme voz: {m}");
+                    }
+                });
+                println!(
+                    "STT: {} · TTS local: {}",
+                    st.stt_engine, st.tts_local_engine
+                );
+                if !st.stt_ready || !st.tts_local_ready {
+                    return Err("não consegui concluir a instalação dos motores de voz".into());
+                }
+            }
+            "status" => {
+                let st = audio::status(&cfg);
+                println!(
+                    "STT: {} · TTS local: {}",
+                    st.stt_engine, st.tts_local_engine
+                );
+            }
+            other => {
+                return Err(format!(
+                    "voz: subcomando desconhecido: {other} (use status ou baixar)"
+                )
+                .into());
+            }
+        },
         other => return Err(format!("comando desconhecido: {other}\n{USAGE}").into()),
     }
     Ok(())

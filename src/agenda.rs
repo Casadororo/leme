@@ -21,7 +21,6 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 
 /// Quantas ordens ativas cabem: a agenda não cresce sem teto.
@@ -117,24 +116,31 @@ pub fn dir(cfg: &Config) -> PathBuf {
 }
 
 pub fn path(cfg: &Config, id: &str) -> PathBuf {
-    dir(cfg).join(format!("{id}.json"))
+    let d = dir(cfg);
+    let safe = d.join(format!("{}.json", crate::platform::safe_file_name(id)));
+    #[cfg(unix)]
+    if !safe.exists() {
+        let legacy = d.join(format!("{id}.json"));
+        if legacy.exists() {
+            return legacy;
+        }
+    }
+    safe
 }
 
 /// Grava inteira, ao lado e renomeando; 0600 numa pasta 0700.
 pub fn save(cfg: &Config, o: &Order) -> Res<()> {
     let d = dir(cfg);
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&d)?;
+    crate::platform::create_dir_private(&d)?;
     let path = path(cfg, &o.id);
     let tmp = path.with_extension("tmp");
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
+    let mut f = crate::platform::open_private(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true),
+        &tmp,
+    )?;
     f.write_all(serde_json::to_string(o)?.as_bytes())?;
     f.sync_all()?;
     std::fs::rename(&tmp, path)?;
@@ -142,7 +148,7 @@ pub fn save(cfg: &Config, o: &Order) -> Res<()> {
 }
 
 pub fn load(cfg: &Config, id: &str) -> Res<Order> {
-    if id.is_empty() || id.contains(['/', '.']) {
+    if id.is_empty() || id.contains(['/', '\\', '.']) {
         return Err(format!("não há a ordem «{id}»").into());
     }
     let text =
@@ -659,20 +665,24 @@ fn spent_today(cfg: &Config, now: i64) -> f64 {
 /// arquivo da vez. As vezes de antes da ordem saem.
 fn claim(cfg: &Config, id: &str, slot: i64) -> Res<bool> {
     let d = dir(cfg);
-    let name = format!("{id}@{slot}.vez");
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(d.join(&name))
-    {
+    let safe = crate::platform::safe_file_name(id);
+    let name = format!("{safe}@{slot}.vez");
+    match crate::platform::open_private(
+        std::fs::OpenOptions::new().write(true).create_new(true),
+        &d.join(&name),
+    ) {
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
         Err(e) => return Err(e.into()),
     }
+    let prefix = format!("{safe}@");
+    let legacy_prefix = format!("{id}@");
     for e in std::fs::read_dir(&d)?.flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
-        if n.starts_with(&format!("{id}@")) && n.ends_with(".vez") && n != name {
+        if (n.starts_with(&prefix) || n.starts_with(&legacy_prefix))
+            && n.ends_with(".vez")
+            && n != name
+        {
             let _ = std::fs::remove_file(e.path());
         }
     }

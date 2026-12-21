@@ -7,8 +7,8 @@
 //!
 //! Dentro do servidor liberado, as ferramentas que a regra não pede também vão negadas: um conector
 //! pode ter centenas (medido: ~270 num de cards). Os nomes inteiros vêm do `tools` do `init` das
-//! rodadas anteriores, em `run/ferramentas.json`; na primeira rodada com um conector, ele sobe com
-//! todas as ferramentas dele, e a lista fica para as próximas.
+//! rodadas anteriores, em `run/ferramentas.json`; na primeira vez com um conector, `learn_tools` as
+//! aprende do `mcp_status` de um `claude` de passagem, sem chamar o modelo.
 //!
 //! Estar na lista não é estar conectado: o `claude -p` com entrada em stream começa o primeiro turno
 //! sem esperar os servidores (em 16/12, o leitor de cards rodou sem o conector, que levou ~2 s para
@@ -16,8 +16,8 @@
 
 use crate::Res;
 use crate::config::Config;
-use serde_json::Value;
-use std::io::Read;
+use serde_json::{Value, json};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc::channel;
@@ -126,21 +126,29 @@ fn save(data_dir: &Path, file: &str, names: &[String]) -> Res<()> {
     Ok(())
 }
 
-/// Refaz a lista com o `claude mcp list`, com a conta, a pasta e os conectores do claude.ai dos
+/// Refaz a lista com `<cli> mcp list`, com a conta, a pasta e os conectores da conta dos
 /// trabalhadores (o `leme mcp` herda do cérebro `ENABLE_CLAUDEAI_MCP_SERVERS=false`).
-fn list(account: &Path, data_dir: &Path) -> Res<Vec<String>> {
+fn list(backend: crate::config::Backend, account: &Path, data_dir: &Path) -> Res<Vec<String>> {
     let dir = data_dir.join("run");
     std::fs::create_dir_all(&dir)?;
-    let mut child = crate::brain::claude_at(account)
+    let (mut cmd, prog_label) = match backend {
+        crate::config::Backend::Claude => {
+            let mut c = crate::brain::claude_at(account);
+            c.env_remove("ENABLE_CLAUDEAI_MCP_SERVERS")
+                .env("DISABLE_AUTOUPDATER", "1");
+            (c, "claude mcp list")
+        }
+        crate::config::Backend::Agy => (crate::agy::cli(), "agy mcp list"),
+    };
+    crate::platform::detach(&mut cmd);
+    let mut child = cmd
         .args(["mcp", "list"])
         .current_dir(&dir)
-        .env_remove("ENABLE_CLAUDEAI_MCP_SERVERS")
-        .env("DISABLE_AUTOUPDATER", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("não subi o claude mcp list: {e}"))?;
+        .map_err(|e| format!("não subi o {prog_label}: {e}"))?;
     let mut stdout = child.stdout.take().ok_or("sem stdout")?;
     let (tx, rx) = channel();
     std::thread::spawn(move || {
@@ -151,27 +159,31 @@ fn list(account: &Path, data_dir: &Path) -> Res<Vec<String>> {
     let Ok(out) = rx.recv_timeout(LIST_DEADLINE) else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(format!("o claude mcp list passou de {} s", LIST_DEADLINE.as_secs()).into());
+        return Err(format!("o {prog_label} passou de {} s", LIST_DEADLINE.as_secs()).into());
     };
     let status = child.wait()?;
     if !status.success() {
-        return Err(format!("o claude mcp list falhou ({status})").into());
+        return Err(format!("o {prog_label} falhou ({status})").into());
     }
-    let names = parse_list(&out);
+    let names = if out.contains("No MCP servers configured") {
+        Vec::new()
+    } else {
+        parse_list(&out)
+    };
     save(data_dir, SERVERS, &names)?;
     Ok(names)
 }
 
 pub fn refresh(cfg: &Config) -> Res<Vec<String>> {
-    list(&cfg.claude_dir, &cfg.data_dir)
+    list(cfg.backend, &cfg.claude_dir, &cfg.data_dir)
 }
 
 /// Ao subir o núcleo: refaz a lista em segundo plano. Se falhar, o trabalhador que precisar dela
 /// tenta de novo e diz o erro.
 pub fn refresh_later(cfg: &Config) {
-    let (account, data) = (cfg.claude_dir.clone(), cfg.data_dir.clone());
+    let (backend, account, data) = (cfg.backend, cfg.claude_dir.clone(), cfg.data_dir.clone());
     std::thread::spawn(move || {
-        let _ = list(&account, &data);
+        let _ = list(backend, &account, &data);
     });
 }
 
@@ -190,19 +202,82 @@ pub fn add_from_init(cfg: &Config, init: &Value) {
         .flatten()
         .filter_map(Value::as_str)
         .filter(|t| t.starts_with("mcp__"));
-    for (file, new) in [
-        (SERVERS, servers.collect::<Vec<_>>()),
-        (TOOLS, tools.collect()),
-    ] {
-        let mut names = load(&cfg.data_dir, file).unwrap_or_default();
-        let before = names.len();
-        names.extend(new.into_iter().map(String::from));
-        names.sort();
-        names.dedup();
-        if names.len() != before {
-            let _ = save(&cfg.data_dir, file, &names);
+    merge(cfg, SERVERS, servers.collect());
+    merge(cfg, TOOLS, tools.collect());
+}
+
+/// Soma nomes a uma das listas, sem repetir, e grava se algo entrou.
+fn merge(cfg: &Config, file: &str, new: Vec<&str>) {
+    let mut names = load(&cfg.data_dir, file).unwrap_or_default();
+    let before = names.len();
+    names.extend(new.into_iter().map(String::from));
+    names.sort();
+    names.dedup();
+    if names.len() != before {
+        let _ = save(&cfg.data_dir, file, &names);
+    }
+}
+
+/// Aprende as ferramentas dos servidores pedidos, sem chamar o modelo: um `claude` de passagem dá,
+/// no `mcp_status`, as ferramentas de cada servidor que conecta (medido: ~3 s). Sem essa lista a
+/// negação não tira as ferramentas que ninguém pediu, e o conector de cards sozinho põe 278 delas no
+/// contexto de cada chamada (350 mil tokens, ~US$ 1,40 só no primeiro turno com o Sonnet).
+fn learn_tools(cfg: &Config, need: &[&str]) {
+    let dir = cfg.data_dir.join("run");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let mut cmd = crate::brain::command(cfg, &dir);
+    cmd.args(["--tools", "Read"])
+        .env_remove("ENABLE_CLAUDEAI_MCP_SERVERS");
+    let Ok((mut child, mut stdin, rx)) = crate::brain::start(cmd) else {
+        return;
+    };
+    let t0 = std::time::Instant::now();
+    let (mut asked, mut polled) = (0, None::<std::time::Instant>);
+    while t0.elapsed() < crate::brain::CONNECT_WAIT {
+        if polled.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+            asked += 1;
+            let ask = json!({"type": "control_request", "request_id": format!("leme-t{asked}"),
+                "request": {"subtype": "mcp_status"}});
+            if writeln!(stdin, "{ask}")
+                .and_then(|()| stdin.flush())
+                .is_err()
+            {
+                break;
+            }
+            polled = Some(std::time::Instant::now());
+        }
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(v) if v["type"] == "control_response" => {
+                let servers = &v["response"]["response"]["mcpServers"];
+                if not_connected(servers, need).is_some() {
+                    continue;
+                }
+                let tools: Vec<String> = servers
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|s| {
+                        let server = normalize(s["name"].as_str().unwrap_or_default());
+                        s["tools"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|t| t["name"].as_str())
+                            .map(move |t| format!("mcp__{server}__{t}"))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                merge(cfg, TOOLS, tools.iter().map(String::as_str).collect());
+                break;
+            }
+            Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// A negação para um trabalhador com estas ferramentas: os outros servidores e, nos dele, as
@@ -228,6 +303,16 @@ pub fn deny_for(cfg: &Config, tools: &[&str]) -> Res<Vec<String>> {
         .into());
     }
     let mut out = deny(&names, &need);
+    // Sem as ferramentas de algum servidor pedido, a negação não as tira do contexto: aprende-as.
+    let known = |tools: &[String]| {
+        need.iter()
+            .all(|n| tools.iter().any(|t| server_of(t) == Some(n)))
+    };
+    if cfg.backend == crate::config::Backend::Claude
+        && !known(&load(&cfg.data_dir, TOOLS).unwrap_or_default())
+    {
+        learn_tools(cfg, &need);
+    }
     out.extend(
         load(&cfg.data_dir, TOOLS)
             .unwrap_or_default()
@@ -297,7 +382,9 @@ mod tests {
             [
                 "mcp__cartoes",
                 "mcp__claude_ai_Notas_2",
-                "mcp__ferramentas-locais"
+                "mcp__ferramentas-locais",
+                // O `mcp_status` do `claude` de passagem ensinou as ferramentas do Slack.
+                "mcp__claude_ai_Slack__slack_send_message"
             ]
         );
         assert_eq!(calls(), 1);
@@ -327,6 +414,31 @@ mod tests {
             .to_string();
         assert!(err.contains("«claude_ai_Outro»"), "{err}");
         assert_eq!(calls(), 2, "faltou o conector: refaz a lista uma vez");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[test]
+    fn agy_mcp_list_handles_no_servers_cleanly() {
+        crate::brain::tests::use_fake_agy();
+        let mut cfg = config("conectores-agy");
+        cfg.backend = crate::config::Backend::Agy;
+        let names = refresh(&cfg).unwrap();
+        assert!(names.is_empty(), "{names:?}");
+        assert_eq!(cached(&cfg), Some(Vec::new()));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Sem `ferramentas.json`, o `mcp_status` de um `claude` de passagem dá as ferramentas do
+    /// conector, e a negação tira as que o trabalhador não pede, já na primeira vez.
+    #[test]
+    fn the_tools_of_a_connector_are_learned_from_mcp_status() {
+        use_fake_claude();
+        let cfg = config("conectores-aprende");
+        assert!(load(&cfg.data_dir, TOOLS).is_none());
+        let denied = deny_for(&cfg, &["mcp__claude_ai_Slack__slack_read_channel"]).unwrap();
+        assert!(denied.contains(&"mcp__claude_ai_Slack__slack_send_message".into()));
+        assert!(!denied.iter().any(|d| d.ends_with("slack_read_channel")));
+        assert!(load(&cfg.data_dir, TOOLS).is_some_and(|t| t.len() == 2));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

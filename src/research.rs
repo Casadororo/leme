@@ -10,7 +10,6 @@ use crate::tasks::{self, Saved, Task};
 use crate::worker::{self, Kind};
 use crate::{actions, time};
 use serde_json::{Value, json};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -155,7 +154,7 @@ pub fn title(cfg: &Config, question: &str) -> Option<String> {
         crate::context::cut(question, 4000)
     );
     let kind = Kind {
-        model: "haiku",
+        model: cfg.fast_model(),
         effort: "low",
         cap_usd: 0.05,
         deadline: Duration::from_secs(60),
@@ -251,14 +250,14 @@ pub fn start(
     )?;
     // O processo grava o pid dele na tarefa ao começar; quem sobe não grava mais nada nela, para não
     // pisar no resultado de uma pesquisa que acaba logo.
-    let spawned = Command::new(std::env::current_exe()?)
-        .args(["pesquisa", &id])
+    let mut cmd = Command::new(std::env::current_exe()?);
+    cmd.args(["pesquisa", &id])
         .env_remove("LEME_TURNO")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn();
+        .stderr(Stdio::null());
+    crate::platform::detach(&mut cmd);
+    let spawned = cmd.spawn();
     match spawned {
         // Quem espera o processo é uma thread, para ele não ficar zumbi no MCP.
         Ok(mut child) => {

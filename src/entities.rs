@@ -42,7 +42,7 @@ macro_rules! static_re {
 static_re!(url_re, r#"https?://[^\s"'<>()\[\]`]+"#);
 static_re!(
     path_re,
-    r"(?:~|\.\.?)?/?(?:[\w@+.-]+/)+[\w@+.-]*\w\.[A-Za-z][A-Za-z0-9]{0,5}\b"
+    r"(?:[A-Za-z]:|~|\.\.?)?[/\\]?(?:[\w@+.-]+[/\\])+[\w@+.-]*\w\.[A-Za-z][A-Za-z0-9]{0,5}\b"
 );
 static_re!(
     branch_re,
@@ -73,7 +73,12 @@ impl Extractor {
             words: HashMap::new(),
             strip: repos
                 .iter()
-                .map(|(_, p)| format!("{}/", p.display()))
+                .map(|(_, p)| {
+                    format!(
+                        "{}/",
+                        p.to_string_lossy().replace('\\', "/").trim_end_matches('/')
+                    )
+                })
                 .collect(),
             stability: HashMap::new(),
         };
@@ -215,12 +220,13 @@ impl Extractor {
         out.into_iter().collect()
     }
 
-    /// Caminho relativo à raiz do repositório quando dá para saber; senão, como veio.
-    fn canon_path<'a>(&self, s: &'a str) -> Option<&'a str> {
-        if s.starts_with("/tmp/") {
+    /// Caminho relativo à raiz do repositório quando dá para saber; senão, como veio (sempre com `/`).
+    fn canon_path(&self, s: &str) -> Option<String> {
+        let norm = s.replace('\\', "/");
+        if norm.starts_with("/tmp/") {
             return None; // arquivo temporário de uma sessão, não do projeto
         }
-        let mut p = s.trim_start_matches("./");
+        let mut p = norm.trim_start_matches("./");
         if let Some(i) = p.find("/.claude/worktrees/") {
             let after = &p[i + "/.claude/worktrees/".len()..];
             p = after.split_once('/').map_or(after, |x| x.1);
@@ -231,7 +237,7 @@ impl Extractor {
                 break;
             }
         }
-        (!p.is_empty() && p.contains('/')).then_some(p)
+        (!p.is_empty() && p.contains('/')).then(|| p.to_string())
     }
 }
 
@@ -262,6 +268,7 @@ mod tests {
             "  create_table \"tabela_pedidos\", force: :cascade do |t|\n  create_table \"tags\" do |t|\n",
         )
         .unwrap();
+        let d = dir.to_string_lossy().replace('\\', "/");
         let toml: toml::Table = format!(
             r#"
             [[padrao]]
@@ -281,7 +288,6 @@ mod tests {
             tipo = "repo"
             nomes = ["acme/loja"]
             "#,
-            d = dir.display()
         )
         .parse()
         .unwrap();

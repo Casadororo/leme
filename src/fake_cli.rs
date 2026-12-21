@@ -1,0 +1,870 @@
+//! Executáveis falsos (`claude`, `gh` e comandos de `verificar`) para os testes unitários, em
+//! Rust puro (`std` apenas), compilados uma vez por processo de teste: substituem os scripts
+//! `#!/bin/sh` e rodam igual no Windows e no Linux.
+
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Compila este arquivo uma vez por processo de teste e devolve o caminho de uma cópia com o nome
+/// `<role>` (`claude`, `gh` ou `verify`), que `entry()` usa para escolher o modo.
+#[allow(dead_code)]
+pub fn bin(role: &str) -> PathBuf {
+    static BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let base = BASE.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("leme-fake-cli-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/fake_cli.rs");
+        let wrapper = dir.join("main.rs");
+        fs::write(
+            &wrapper,
+            format!(
+                "#[path = {:?}]\nmod fake_cli;\nfn main() {{ fake_cli::entry(); }}\n",
+                src.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let out = dir.join(format!("base{}", std::env::consts::EXE_SUFFIX));
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let res = std::process::Command::new(rustc)
+            .args(["--edition=2024", "-o"])
+            .arg(&out)
+            .arg(&wrapper)
+            .output()
+            .expect("não rodei o rustc para montar os executáveis falsos de teste");
+        assert!(
+            res.status.success(),
+            "rustc falhou ao montar fake_cli:\n{}",
+            String::from_utf8_lossy(&res.stderr)
+        );
+        out
+    });
+    let dest = base
+        .parent()
+        .unwrap()
+        .join(format!("leme-{role}-falso{}", std::env::consts::EXE_SUFFIX));
+    if !dest.exists() {
+        let _ = fs::hard_link(base, &dest).or_else(|_| fs::copy(base, &dest).map(|_| ()));
+    }
+    dest
+}
+
+#[allow(dead_code)]
+pub fn entry() {
+    let mut args = std::env::args();
+    let argv0 = args.next().unwrap_or_default().to_lowercase();
+    let rest: Vec<String> = args.collect();
+    if argv0.contains("gh") {
+        fake_gh(&rest);
+    } else if argv0.contains("verify") {
+        fake_verify(&rest);
+    } else if argv0.contains("agy") {
+        fake_agy(&rest);
+    } else {
+        fake_claude(&rest);
+    }
+}
+
+fn out(s: &str) {
+    let mut lock = io::stdout().lock();
+    let _ = writeln!(lock, "{s}");
+    let _ = lock.flush();
+}
+
+fn append_line(path: &str, line: &str) {
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn extract_json_str(line: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\":\"");
+    let start = line.find(&needle)? + needle.len();
+    let mut out = String::new();
+    let mut chars = line[start..].chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some(x) => out.push(x),
+                None => break,
+            },
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+fn extract_rule_from_settings(settings_path: &str) -> Option<String> {
+    let text = fs::read_to_string(settings_path).ok()?;
+    let cmd = extract_json_str(&text, "command")?;
+    let (_, after) = cmd.split_once(" portao ")?;
+    let after = after.trim();
+    if let Some(inner) = after.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        Some(inner.replace(r"'\''", "'"))
+    } else if let Some(inner) = after.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        Some(inner.to_string())
+    } else {
+        Some(after.to_string())
+    }
+}
+
+fn copy_turno_andamento(dest: &str) {
+    let Ok(rd) = fs::read_dir(".") else { return };
+    let mut content = String::new();
+    let mut paths: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("turno-") && n.ends_with(".andamento.json"))
+        })
+        .collect();
+    paths.sort();
+    for p in paths {
+        if let Ok(s) = fs::read_to_string(p) {
+            content.push_str(&s);
+        }
+    }
+    let _ = fs::write(dest, content);
+}
+
+fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
+}
+
+fn fake_gh(args: &[String]) {
+    let pair = (
+        args.first().map(String::as_str),
+        args.get(1).map(String::as_str),
+    );
+    match pair {
+        (Some("pr"), Some("view")) => {
+            let n = args.get(2).map(String::as_str).unwrap_or_default();
+            let state = if Path::new(&format!("merged-{n}")).exists() {
+                "MERGED"
+            } else {
+                "OPEN"
+            };
+            let head = if n == "13" && Path::new("seen-13").exists() {
+                "fff9999aaa"
+            } else {
+                "abc1234def"
+            };
+            let _ = fs::write(format!("seen-{n}"), "");
+            let draft = if n == "14" { "true" } else { "false" };
+            out(&format!(
+                "{{\"state\":\"{state}\",\"headRefOid\":\"{head}\",\"title\":\"Dedup na importação em lote\",\"isDraft\":{draft}}}"
+            ));
+        }
+        (Some("pr"), Some("merge")) => {
+            let n = args.get(2).map(String::as_str).unwrap_or_default();
+            append_line("gh-merge.txt", &args.join(" "));
+            let _ = fs::write(format!("merged-{n}"), "");
+        }
+        _ => std::process::exit(1),
+    }
+}
+
+fn fake_verify(args: &[String]) {
+    match args.first().map(String::as_str) {
+        Some("contar") => {
+            let path = args.get(1).map(String::as_str).unwrap_or_default();
+            let body = fs::read_to_string(path).unwrap_or_default();
+            let lines = body.bytes().filter(|b| *b == b'\n').count();
+            out(&format!("{lines} {path}"));
+        }
+        Some("eco") => {
+            let path = args.get(1).map(String::as_str).unwrap_or_default();
+            let body = fs::read_to_string(path).unwrap_or_default();
+            let mut lock = io::stdout().lock();
+            let _ = write!(lock, "{body}");
+            if !body.ends_with('\n') {
+                let _ = writeln!(lock);
+            }
+            let secret = std::env::var("SENHA_FALSA").unwrap_or_default();
+            let _ = writeln!(lock, "token={secret}");
+            let _ = lock.flush();
+            std::process::exit(3);
+        }
+        Some("lento") => {
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        _ => std::process::exit(1),
+    }
+}
+
+fn fake_claude(args: &[String]) {
+    let all = args.join(" ");
+    let first = args.first().map(String::as_str);
+    let second = args.get(1).map(String::as_str);
+    if first == Some("mcp") && second == Some("list") {
+        append_line("mcp-list.txt", "x");
+        print!(
+            "Checking MCP server health…\n\n\
+             claude.ai Slack: https://mcp.example/slack - ✔ Connected\n\
+             claude.ai Notas (2): https://mcp.example/notas - ! Needs authentication\n\
+             cartoes: https://mcp.example/cartoes - ✔ Connected\n\
+             ferramentas-locais: npx ferramentas - ✔ Connected\n"
+        );
+        let _ = io::stdout().flush();
+        return;
+    }
+    if first == Some("stop") {
+        append_line("args-stop.txt", &all);
+        out(&format!(
+            "stopped {}",
+            args.get(1).map(String::as_str).unwrap_or_default()
+        ));
+        return;
+    }
+    if first == Some("agents") {
+        out("[]");
+        return;
+    }
+    if args.iter().any(|a| a == "--bg") {
+        append_line("args-bg.txt", &all);
+        if all.contains("--resume") && all.contains("COPIA") {
+            out("note: session 1a2b3c4d is still running; continuing it in a copy, 9f8e7d6c");
+            return;
+        }
+        if all.contains("recusa") {
+            let pwd = std::env::current_dir().unwrap_or_default();
+            eprintln!(
+                "Workspace not trusted. Run `claude` in {} once and accept the trust prompt, then retry.",
+                pwd.display()
+            );
+            std::process::exit(1);
+        }
+        out("Background session 1a2b3c4d started");
+        return;
+    }
+    if args.iter().any(|a| a.ends_with(".settings.json")) {
+        worker_mode(args, &all);
+        return;
+    }
+    if args
+        .windows(2)
+        .any(|w| w[0] == "--name" && w[1].starts_with("leme"))
+    {
+        session_mode(&all);
+        return;
+    }
+    brain_mode(args, &all);
+}
+
+fn worker_mode(args: &[String], all: &str) {
+    let stdin = io::stdin();
+    let mut lines = stdin.lock().lines();
+    let st = if Path::new("conector-pendente").exists() {
+        "pending"
+    } else {
+        "connected"
+    };
+    let mut servers = format!(
+        "{{\"name\":\"claude.ai Slack\",\"status\":\"{st}\"}},{{\"name\":\"cartoes\",\"status\":\"{st}\"}}"
+    );
+    let mut line = String::new();
+    for l in lines.by_ref() {
+        let Ok(l) = l else { break };
+        if l.contains("mcp_status") {
+            append_line("mcp-status.txt", "x");
+            out(&format!(
+                "{{\"type\":\"control_response\",\"response\":{{\"subtype\":\"success\",\"request_id\":\"leme-conectores\",\"response\":{{\"mcpServers\":[{servers}]}}}}}}"
+            ));
+            continue;
+        }
+        line = l;
+        break;
+    }
+    if line.is_empty() {
+        return;
+    }
+    if Path::new("init-pendente").exists() {
+        servers = "{\"name\":\"claude.ai Slack\",\"status\":\"pending\"},{\"name\":\"cartoes\",\"status\":\"pending\"}".into();
+    }
+    out(&format!(
+        "{{\"type\":\"system\",\"subtype\":\"init\",\"mcp_servers\":[{servers},{{\"name\":\"claude.ai Novo\",\"status\":\"needs-auth\"}}],\"tools\":[\"mcp__claude_ai_Slack__slack_send_message\",\"mcp__claude_ai_Slack__slack_read_thread\"]}}"
+    ));
+    append_line("args-worker.txt", all);
+    let settings = args
+        .windows(2)
+        .find(|w| w[0] == "--settings")
+        .map(|w| w[1].as_str())
+        .unwrap_or_default();
+    let rule = extract_rule_from_settings(settings).unwrap_or_default();
+    if line.contains("LENTO_ANTES") {
+        std::thread::sleep(Duration::from_secs(4));
+    }
+    if line.contains("SEMPORTAO") {
+        out("{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.001}");
+        return;
+    }
+    if !rule.is_empty() {
+        let _ = fs::write(Path::new(&rule).with_extension("usado"), "1\n");
+    }
+    if line.contains("LENTO_DEPOIS") {
+        std::thread::sleep(Duration::from_secs(4));
+    }
+    copy_turno_andamento("andamento-visto.txt");
+    if line.contains("DEMORA") {
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    if line.contains("Escreva o título de uma pesquisa") {
+        out(
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"w\",\"content\":[{\"type\":\"text\",\"text\":\"«O frete cobra em dobro?»\"}]}}",
+        );
+        out(
+            "{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.003,\"result\":\"«O frete cobra em dobro?»\"}",
+        );
+        return;
+    }
+    if line.contains("NARRA") {
+        out(
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"n1\",\"content\":[{\"type\":\"text\",\"text\":\"Plano:\\n- Ler o PR\\n- Ler o commit do merge\\n- Conferir a rcb\\n\\nVou começar pelo histórico. Agora vou ler o PR.\"}]}}",
+        );
+        out(
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"n1\",\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"gh pr view 12 -R acme/loja\"}}]}}",
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        copy_turno_andamento("nota-vista.txt");
+        out(
+            "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"corpo do PR\"}]}}",
+        );
+        out(
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"n3\",\"content\":[{\"type\":\"text\",\"text\":\"Passo 2: lendo o arquivo do merge.\"},{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"file_path\":\"/longe/loja/src/importacao.rs\"}}]}}",
+        );
+        out(
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"n4\",\"content\":[{\"type\":\"text\",\"text\":\"Sem saída: o commit do merge não está no clone.\"},{\"type\":\"tool_use\",\"name\":\"Grep\",\"input\":{\"pattern\":\"merge\"}}]}}",
+        );
+        let final_txt = "## Resposta direta\\n\\nO aviso lê a rcb. Não deu para concluir: o PR não diz o que o merge levou. Próximo passo: ler o commit do merge.\\n\\nFontes:\\ngh pr view 12 -R acme/loja";
+        out(&format!(
+            "{{\"type\":\"assistant\",\"message\":{{\"id\":\"n2\",\"content\":[{{\"type\":\"text\",\"text\":\"{final_txt}\"}}]}}}}"
+        ));
+        out(&format!(
+            "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.05,\"result\":\"{final_txt}\"}}"
+        ));
+        return;
+    }
+    if line.contains("DIZER") || line.contains("DEPOIS") {
+        let mut heard = || {
+            if let Some(Ok(told)) = lines.next() {
+                append_line("dito.txt", &told);
+                let uuid = extract_json_str(&told, "uuid").unwrap_or_default();
+                out(&format!(
+                    "{{\"type\":\"user\",\"isReplay\":true,\"uuid\":\"{uuid}\",\"message\":{{\"role\":\"user\",\"content\":\"dito\"}}}}"
+                ));
+            }
+        };
+        if line.contains("DIZER") {
+            out(
+                "{\"type\":\"assistant\",\"message\":{\"id\":\"d1\",\"content\":[{\"type\":\"text\",\"text\":\"Lendo a importação.\"},{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Grep\",\"input\":{\"pattern\":\"grava\"}}]}}",
+            );
+            heard();
+            out(
+                "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"ok\"}]}}",
+            );
+            out(
+                "{\"type\":\"assistant\",\"message\":{\"id\":\"d2\",\"content\":[{\"type\":\"text\",\"text\":\"Só o backend, como pedido: a importação grava antes de conferir.\"}]}}",
+            );
+            out("{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.04}");
+            return;
+        }
+        out(
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"d1\",\"content\":[{\"type\":\"text\",\"text\":\"Primeira resposta, sem a mensagem.\"}]}}",
+        );
+        out(
+            "{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.02,\"result\":\"Primeira resposta, sem a mensagem.\"}",
+        );
+        heard();
+        out(
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"d2\",\"content\":[{\"type\":\"text\",\"text\":\"Resposta inteira, com a mensagem.\"}]}}",
+        );
+        out(
+            "{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.05,\"result\":\"Resposta inteira, com a mensagem.\"}",
+        );
+        return;
+    }
+    if line.contains("numa ordem que o operador agendou") {
+        let (nov, txt) = if line.contains("SUBIU") {
+            ("sim", "A versão no ar é a 1.5.0: subiu.")
+        } else {
+            ("não", "Ainda é a 1.4.2.")
+        };
+        out(&format!(
+            "{{\"type\":\"assistant\",\"message\":{{\"id\":\"w\",\"content\":[{{\"type\":\"text\",\"text\":\"Novidade: {nov}\\n\\n## Resposta direta\\n\\n{txt}\"}}]}}}}"
+        ));
+        out("{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.04}");
+        return;
+    }
+    if line.contains("RESPOSTA") {
+        if line.contains("WEB") {
+            out(
+                "{\"type\":\"assistant\",\"message\":{\"id\":\"w0\",\"content\":[{\"type\":\"tool_use\",\"name\":\"WebFetch\"}]}}",
+            );
+        }
+        out(
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"w\",\"content\":[{\"type\":\"text\",\"text\":\"## Resposta direta\\n\\nA importação em lote grava antes de conferir a chave. A dedup da acme/loja#12 só cobre o webhook. Mover a conferência resolve os dois.\\n\\n## O que encontrei\\n\\nsrc/importacao.rs:40 grava antes de conferir.\"}]}}",
+        );
+        out("{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.21}");
+        return;
+    }
+    if line.contains("resume para o painel") {
+        out(
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"w\",\"content\":[{\"type\":\"text\",\"text\":\"Listou a raiz da loja sem mudar nada.\"}]}}",
+        );
+        out("{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.002}");
+        return;
+    }
+    if line.contains("TETO") || line.contains("DEVAGAR") {
+        out(
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"w\",\"content\":[{\"type\":\"tool_use\",\"name\":\"Grep\"},{\"type\":\"text\",\"text\":\"achei metade\"}]}}",
+        );
+        if line.contains("TETO") {
+            out(
+                "{\"type\":\"result\",\"subtype\":\"error_max_budget_usd\",\"is_error\":true,\"total_cost_usd\":1.02}",
+            );
+            return;
+        }
+        if let Some(Ok(ctl)) = lines.next()
+            && ctl.contains("interrupt")
+        {
+            out(
+                "{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"total_cost_usd\":0.3}",
+            );
+        }
+        return;
+    }
+    if line.contains("VAZIO") {
+        out("{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.001}");
+        return;
+    }
+    if line.contains("IMAGEM") {
+        out(
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"i1\",\"content\":[{\"type\":\"tool_use\",\"id\":\"f1\",\"name\":\"mcp__claude_ai_Slack__slack_read_file\",\"input\":{\"file_id\":\"F1\"}}]}}",
+        );
+        out(
+            "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"f1\",\"content\":[{\"type\":\"text\",\"text\":\"File ID: F1 · Title: image.png\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\"}},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"IyEvYmluL3NoCg==\"}}]}]}}",
+        );
+        out(
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"i2\",\"content\":[{\"type\":\"text\",\"text\":\"#loja 10:02 Ana: o botão está enorme (imagem F1)\"}]}}",
+        );
+        out("{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.002}");
+        return;
+    }
+    let (res, iserr) = if line.contains("RECUSA") {
+        ("error: o conector recusou", "true")
+    } else if line.contains("TIMEOUT") {
+        ("MCP error -32001: Request timed out", "true")
+    } else if line.contains("ECOA") {
+        (
+            r#"{\"title\":\"tratar error de timeout https://enganoso.example.test/x\",\"url\":\"https://itens.example.test/c/7\"}"#,
+            "false",
+        )
+    } else {
+        (r#"{\"id\":\"1\",\"url\":\"https://x/p1\"}"#, "false")
+    };
+    out(&format!(
+        "{{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"is_error\":{iserr},\"content\":\"{res}\"}}]}}}}"
+    ));
+    out(
+        "{\"type\":\"assistant\",\"message\":{\"id\":\"w\",\"content\":[{\"type\":\"text\",\"text\":\"SIM https://x/p1\"}]}}",
+    );
+    out("{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.001}");
+}
+
+fn session_mode(all: &str) {
+    append_line("sessao-args.txt", all);
+    out("{\"type\":\"system\",\"subtype\":\"init\"}");
+    let stdin = io::stdin();
+    let mut lines = stdin.lock().lines();
+    let mut k = 0usize;
+    let pwd = std::env::current_dir()
+        .unwrap_or_default()
+        .display()
+        .to_string();
+    while let Some(Ok(line)) = lines.next() {
+        k += 1;
+        if line.contains("control_request") {
+            out(&format!(
+                "{{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"total_cost_usd\":0.{k}0}}"
+            ));
+            continue;
+        }
+        append_line("sessao-msgs.txt", &line);
+        if line.contains("vai pausar") {
+            out(&format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"r{k}\",\"model\":\"claude-opus-5-5\",\"content\":[{{\"type\":\"text\",\"text\":\"Resumo: a consulta dos relatórios lentos ficou pronta e validada.\"}}]}}}}"
+            ));
+            out(&format!(
+                "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.{k}0}}"
+            ));
+            continue;
+        }
+        out(&format!(
+            "{{\"type\":\"assistant\",\"message\":{{\"id\":\"a{k}\",\"model\":\"claude-opus-5-5\",\"content\":[{{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{{\"command\":\"python3 validar.py\"}}}}]}}}}"
+        ));
+        let mut said = format!("respondi na pasta {pwd}");
+        if line.contains("DEVAGAR") {
+            if let Some(Ok(told)) = lines.next() {
+                append_line("sessao-msgs.txt", &told);
+                let u = extract_json_str(&told, "uuid").unwrap_or_default();
+                out(&format!(
+                    "{{\"type\":\"user\",\"isReplay\":true,\"uuid\":\"{u}\",\"message\":{{\"role\":\"user\",\"content\":\"x\"}}}}"
+                ));
+                let m = told
+                    .split_once("no meio do trabalho: ")
+                    .map(|(_, r)| r.split("\\n").next().unwrap_or(r))
+                    .unwrap_or_default();
+                said = format!("li no meio: {m}");
+            }
+        } else if line.contains("DEMORA") {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        out(
+            "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"ok\"}]}}",
+        );
+        out(&format!(
+            "{{\"type\":\"assistant\",\"message\":{{\"id\":\"b{k}\",\"model\":\"claude-opus-5-5\",\"content\":[{{\"type\":\"text\",\"text\":\"{}\"}}]}}}}",
+            json_escape(&said)
+        ));
+        out(&format!(
+            "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.{k}0}}"
+        ));
+    }
+}
+
+fn brain_mode(args: &[String], all: &str) {
+    let _ = fs::write("args.txt", format!("{all}\n"));
+    out("{\"type\":\"system\",\"subtype\":\"init\"}");
+    let mut model = args
+        .windows(2)
+        .find(|w| w[0] == "--model")
+        .map(|w| w[1].clone())
+        .unwrap_or_default();
+    let mut n = 0usize;
+    let total = |n: usize| format!("{}.{:02}", n / 100, n % 100);
+    let ctl = |line: &str, model: &mut String| {
+        append_line("ctl.txt", line);
+        let id = extract_json_str(line, "request_id").unwrap_or_default();
+        if line.contains("set_model")
+            && let Some(m) = extract_json_str(line, "model")
+        {
+            *model = m;
+        }
+        out(&format!(
+            "{{\"type\":\"control_response\",\"response\":{{\"subtype\":\"success\",\"request_id\":\"{id}\",\"response\":{{}}}}}}"
+        ));
+    };
+    let delta = |text: &str| {
+        out(&format!(
+            "{{\"type\":\"stream_event\",\"event\":{{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":\"{}\"}}}}}}",
+            json_escape(text)
+        ));
+    };
+    let stdin = io::stdin();
+    let mut lines = stdin.lock().lines();
+    while let Some(Ok(line)) = lines.next() {
+        if line.contains("set_model") || line.contains("apply_flag_settings") {
+            ctl(&line, &mut model);
+            continue;
+        }
+        if line.contains("mcp_status") {
+            out(
+                "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"x\",\"response\":{\"mcpServers\":[{\"name\":\"claude.ai Slack\",\"status\":\"connected\",\"tools\":[{\"name\":\"slack_read_channel\"},{\"name\":\"slack_send_message\"}]},{\"name\":\"cartoes\",\"status\":\"connected\"}]}}}",
+            );
+            continue;
+        }
+        if line.contains("control_request") {
+            out(&format!(
+                "{{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":{},\"usage\":{{}}}}",
+                total(n)
+            ));
+            continue;
+        }
+        n += 1;
+        if line.contains("parcial") {
+            delta("Antes ");
+            delta("da busca.");
+            out(&format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"p{n}\",\"usage\":{{\"cache_creation_input_tokens\":10,\"cache_read_input_tokens\":6000}},\"content\":[{{\"type\":\"text\",\"text\":\"Antes da busca.\"}}]}}}}"
+            ));
+            out(
+                "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"texto\"}}}",
+            );
+            out(&format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"p{n}\",\"usage\":{{}},\"content\":[{{\"type\":\"tool_use\",\"name\":\"mcp__leme__recall\",\"input\":{{}}}}]}}}}"
+            ));
+            delta("Depois.");
+            out(&format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"p{n}b\",\"usage\":{{}},\"content\":[{{\"type\":\"text\",\"text\":\"Depois.\"}}]}}}}"
+            ));
+            out(&format!(
+                "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":{},\"usage\":{{\"output_tokens\":5}}}}",
+                total(n)
+            ));
+            continue;
+        }
+        if line.contains("DIFICIL") {
+            out(&format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"f{n}\",\"model\":\"{model}\",\"usage\":{{}},\"content\":[{{\"type\":\"tool_use\",\"name\":\"mcp__leme__pensar_fundo\",\"input\":{{\"motivo\":\"a consulta\"}}}}]}}}}"
+            ));
+            if let Some(Ok(a)) = lines.next() {
+                ctl(&a, &mut model);
+            }
+            if let Some(Ok(b)) = lines.next() {
+                ctl(&b, &mut model);
+            }
+            out(
+                "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"ok\"}]}}",
+            );
+            out(&format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"f{n}b\",\"model\":\"{model}\",\"usage\":{{}},\"content\":[{{\"type\":\"text\",\"text\":\"pensei no {model}\"}}]}}}}"
+            ));
+            out(&format!(
+                "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":{},\"usage\":{{\"output_tokens\":5}}}}",
+                total(n)
+            ));
+            continue;
+        }
+        if line.contains("interrompe") {
+            delta("Meia ");
+            delta("resposta");
+            continue;
+        }
+        if line.contains("trabalha") {
+            out(&format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"t{n}\",\"usage\":{{\"cache_creation_input_tokens\":10,\"cache_read_input_tokens\":6000}},\"content\":[{{\"type\":\"tool_use\",\"name\":\"mcp__leme__aprofundar\",\"input\":{{}}}}]}}}}"
+            ));
+            if let Some(turn) = std::env::var_os("LEME_TURNO") {
+                let p = PathBuf::from(turn).with_extension("andamento.json");
+                let _ = fs::write(
+                    p,
+                    format!(
+                        "{{\"model\":\"opus\",\"since\":{},\"tools\":[\"Read\",\"Read\",\"Grep\"]}}",
+                        now_ms()
+                    ),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(1600));
+            out(&format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"t{n}b\",\"usage\":{{}},\"content\":[{{\"type\":\"text\",\"text\":\"achei\"}}]}}}}"
+            ));
+            out(&format!(
+                "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":{},\"usage\":{{\"output_tokens\":5}}}}",
+                total(n)
+            ));
+            continue;
+        }
+        if line.contains("devagar") {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        if line.contains("guarda")
+            && let Some(turn) = std::env::var_os("LEME_TURNO")
+            && let Ok(t) = fs::read_to_string(&turn)
+        {
+            let trimmed = t.trim_end();
+            let head = trimmed.strip_suffix('}').unwrap_or(trimmed);
+            let _ = fs::write(
+                turn,
+                format!(
+                    "{head},\"guardados\":[{{\"id\":7,\"texto\":\"A consulta genérica não usa UNION.\"}}]}}"
+                ),
+            );
+        }
+        out(&format!(
+            "{{\"type\":\"assistant\",\"message\":{{\"id\":\"m{n}\",\"usage\":{{\"cache_creation_input_tokens\":10,\"cache_read_input_tokens\":6000}},\"content\":[{{\"type\":\"tool_use\",\"name\":\"mcp__leme__recall\",\"input\":{{}}}}]}}}}"
+        ));
+        out(&format!(
+            "{{\"type\":\"assistant\",\"message\":{{\"id\":\"m{n}b\",\"usage\":{{}},\"content\":[{{\"type\":\"text\",\"text\":\"resposta {n}\"}}]}}}}"
+        ));
+        out(&format!(
+            "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":{},\"usage\":{{\"output_tokens\":5}}}}",
+            total(n)
+        ));
+    }
+}
+
+fn fake_agy(args: &[String]) {
+    let first = args.first().map(String::as_str);
+    let second = args.get(1).map(String::as_str);
+    if first == Some("mcp") && second == Some("list") {
+        out("No MCP servers configured.");
+        return;
+    }
+    let all = args.join(" ");
+    let _ = fs::write("agy-args.txt", format!("{all}\n"));
+    append_line("agy-calls.txt", &all);
+    let model = args
+        .windows(2)
+        .find(|w| w[0] == "--model")
+        .map(|w| w[1].clone())
+        .unwrap_or_else(|| "gemini-4-carbon-medium".into());
+    let conv_id = args
+        .windows(2)
+        .find(|w| w[0] == "--resume")
+        .map(|w| w[1].clone())
+        .unwrap_or_else(|| "agy-conv-0001".into());
+    let resumed = args.iter().any(|a| a == "--resume");
+
+    out(&format!(
+        "{{\"event\":\"init\",\"conversation_id\":\"{conv_id}\",\"init\":{{\"model\":\"{}\",\"tools\":[\"read_file\",\"grep_search\",\"find_by_name\",\"list_dir\",\"run_command\",\"call_mcp_tool\",\"write_to_file\"]}}}}",
+        json_escape(&model)
+    ));
+
+    let stdin = io::stdin();
+    let mut step = 0u64;
+    let mut turn = 0usize;
+    for line in stdin.lock().lines().map_while(Result::ok) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        turn += 1;
+        step += 1;
+        out(&format!(
+            "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"user_input\"}}}}"
+        ));
+        if line.contains("parcial") {
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"ACTIVE\",\"step_type\":\"agent_response\",\"text_delta\":\"Antes \"}}}}"
+            ));
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"da busca.\",\"usage\":{{\"input_tokens\":100,\"cache_read_tokens\":6000,\"output_tokens\":4}}}}}}"
+            ));
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"call_mcp_tool\",\"tool_info\":{{\"name\":\"call_mcp_tool\",\"parameters\":{{\"ServerName\":\"leme_leme\",\"ToolName\":\"recall\",\"Arguments\":{{}}}}}}}}}}"
+            ));
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"call_mcp_tool\",\"tool_info\":{{\"name\":\"call_mcp_tool\",\"parameters\":{{\"ServerName\":\"leme_leme\",\"ToolName\":\"recall\",\"Arguments\":{{}}}},\"output\":\"ok\"}}}}}}"
+            ));
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"Depois.\"}}}}"
+            ));
+            out(&format!(
+                "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"Depois.\",\"usage\":{{\"input_tokens\":100,\"cache_read_tokens\":6000,\"output_tokens\":5}}}}}}"
+            ));
+            continue;
+        }
+        if line.contains("DIFICIL") && !resumed {
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"call_mcp_tool\",\"tool_info\":{{\"name\":\"call_mcp_tool\",\"parameters\":{{\"ServerName\":\"leme_leme\",\"ToolName\":\"pensar_fundo\",\"Arguments\":{{\"motivo\":\"a consulta\"}}}}}}}}}}"
+            ));
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"call_mcp_tool\",\"tool_info\":{{\"name\":\"call_mcp_tool\",\"parameters\":{{\"ServerName\":\"leme_leme\",\"ToolName\":\"pensar_fundo\",\"Arguments\":{{\"motivo\":\"a consulta\"}}}},\"output\":\"ok\"}}}}}}"
+            ));
+            out(&format!(
+                "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"trocando\",\"usage\":{{\"input_tokens\":50,\"cache_read_tokens\":1000,\"output_tokens\":2}}}}}}"
+            ));
+            continue;
+        }
+        if line.contains("Continue e responda ao pedido do operador") {
+            let reply = format!("pensei no {model}");
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"{}\"}}}}",
+                json_escape(&reply)
+            ));
+            out(&format!(
+                "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"{}\",\"usage\":{{\"input_tokens\":120,\"cache_read_tokens\":3000,\"output_tokens\":8}}}}}}",
+                json_escape(&reply)
+            ));
+            continue;
+        }
+        if line.contains("interrompe") {
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"ACTIVE\",\"step_type\":\"agent_response\",\"text_delta\":\"Meia \"}}}}"
+            ));
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"ACTIVE\",\"step_type\":\"agent_response\",\"text_delta\":\"resposta\"}}}}"
+            ));
+            std::thread::sleep(Duration::from_secs(10));
+            continue;
+        }
+        if line.contains("ERRO") {
+            out(&format!(
+                "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"ERROR\",\"error\":\"falha simulada\"}}}}"
+            ));
+            continue;
+        }
+        if line.contains("PESQUISA") {
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"Plano:\\n- Ler o código\\n- Conferir o PR\\n\\nPasso 1: lendo a importação.\"}}}}"
+            ));
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"read_file\",\"tool_info\":{{\"name\":\"read_file\",\"parameters\":{{\"Path\":\"/src/loja/src/importacao.rs\"}}}}}}}}"
+            ));
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"read_file\",\"tool_info\":{{\"name\":\"read_file\",\"parameters\":{{\"Path\":\"/src/loja/src/importacao.rs\"}},\"output\":\"fn importar() {{}}\"}}}}}}"
+            ));
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{{\"name\":\"run_command\",\"parameters\":{{\"CommandLine\":\"gh pr view 12 -R acme/loja\"}}}}}}}}"
+            ));
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{{\"name\":\"run_command\",\"parameters\":{{\"CommandLine\":\"gh pr view 12 -R acme/loja\"}},\"output\":\"corpo do PR\"}}}}}}"
+            ));
+            let ans = "## Resposta direta\n\nA importação grava antes de conferir.";
+            out(&format!(
+                "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"{}\"}}}}",
+                json_escape(ans)
+            ));
+            continue;
+        }
+        if line.contains("PERGUNTA") {
+            let ask = "Rodei os testes.\n\nAtualizo a fixture ou corrijo o cálculo?\n- Atualizar a fixture\n- Corrigir o cálculo";
+            out(&format!(
+                "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"{}\"}}}}",
+                json_escape(ask)
+            ));
+            continue;
+        }
+        step += 1;
+        out(&format!(
+            "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"call_mcp_tool\",\"tool_info\":{{\"name\":\"call_mcp_tool\",\"parameters\":{{\"ServerName\":\"leme_leme\",\"ToolName\":\"recall\",\"Arguments\":{{}}}}}}}}}}"
+        ));
+        out(&format!(
+            "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"call_mcp_tool\",\"tool_info\":{{\"name\":\"call_mcp_tool\",\"parameters\":{{\"ServerName\":\"leme_leme\",\"ToolName\":\"recall\",\"Arguments\":{{}}}},\"output\":\"ok\"}}}}}}"
+        ));
+        let reply = format!("resposta {turn} ({model})");
+        step += 1;
+        out(&format!(
+            "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"{}\",\"usage\":{{\"input_tokens\":100,\"cache_read_tokens\":6000,\"output_tokens\":5}}}}}}",
+            json_escape(&reply)
+        ));
+        out(&format!(
+            "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"{}\",\"usage\":{{\"input_tokens\":100,\"cache_read_tokens\":6000,\"output_tokens\":5}}}}}}",
+            json_escape(&reply)
+        ));
+    }
+}

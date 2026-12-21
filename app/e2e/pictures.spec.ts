@@ -583,6 +583,7 @@ test('as configurações, uma seção por print', async () => {
       ['Leitura', 'configuracoes-leitura.png'],
       ['Editor', 'configuracoes-editor.png'],
       ['Sons', 'configuracoes-sons.png'],
+      ['Voz', 'configuracoes-voz.png'],
       ['Notificações', 'configuracoes-notificacoes.png'],
       ['Agenda', 'configuracoes-agenda.png'],
       ['Análises', 'configuracoes-analises.png'],
@@ -621,6 +622,7 @@ test('o que o operador mandou guardar: a linha «guardei na memória» depois da
 
 // No Wayland, o leme não ouve o teclado: a configuração diz como ligar a tecla pelo sistema.
 test('o atalho no Wayland', async () => {
+  test.skip(process.platform === 'win32', 'Wayland só existe no Linux')
   const { page, close } = await launch({ scale: 2, env: { XDG_SESSION_TYPE: 'wayland' } })
   try {
     await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
@@ -865,6 +867,69 @@ test('a análise na pasta: rodando na caixa viva, e recolhida no fim', async () 
     await page.screenshot({ path: path.join(dir!, 'analise-rodando.png') })
     await expect(page.locator('.folded.analysis')).toHaveCount(1, { timeout: 30_000 })
     await shot(page, 'analise-recolhida.png')
+  } finally {
+    await close()
+  }
+})
+
+// Voz: Configurações › Voz e a barra de composição com microfone/gravando + botão «Ouvir» na
+// resposta, nos temas claro e escuro.
+test('voz: configurações e microfone gravando, no claro e no escuro', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    await page.addInitScript(() => {
+      const fakeGetUserMedia = async () => {
+        const ctx = new AudioContext()
+        const osc = ctx.createOscillator()
+        osc.frequency.value = 280
+        const gain = ctx.createGain()
+        gain.gain.value = 0.2
+        const dst = ctx.createMediaStreamDestination()
+        osc.connect(gain).connect(dst)
+        osc.start()
+        return dst.stream
+      }
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: { getUserMedia: fakeGetUserMedia },
+      })
+    })
+    await page.reload()
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+
+    const box = page.getByLabel('mensagem')
+    await box.fill('a tabela_pedidos voltou a duplicar linha?')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
+    // Espera o texto da resposta terminar de se revelar no ritmo de leitura.
+    await expect(page.locator('.text.md a').last()).toBeVisible({ timeout: 15_000 })
+
+    // Configurações › Voz no claro e no escuro.
+    await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Configurações' })
+    await dialog.getByRole('navigation').getByRole('button', { name: 'Voz', exact: true }).click()
+    await expect(dialog.getByRole('heading', { name: 'Voz' })).toBeVisible()
+    for (const [scheme, label] of [
+      ['light', 'claro'],
+      ['dark', 'escuro'],
+    ] as const) {
+      await page.emulateMedia({ colorScheme: scheme })
+      await page.screenshot({ path: path.join(dir!, `configuracoes-voz-${label}.png`) })
+    }
+    await page.keyboard.press('Escape')
+
+    // Barra de composição com microfone ativo (gravando) + resposta com «Ouvir», claro e escuro.
+    await page.getByTestId('mic').click()
+    await expect(page.getByTestId('gravando')).toBeVisible()
+    await page.waitForTimeout(1150)
+    for (const [scheme, label] of [
+      ['light', 'claro'],
+      ['dark', 'escuro'],
+    ] as const) {
+      await page.emulateMedia({ colorScheme: scheme })
+      await page.screenshot({ path: path.join(dir!, `voz-gravando-${label}.png`) })
+    }
+    await page.keyboard.press('Escape')
   } finally {
     await close()
   }

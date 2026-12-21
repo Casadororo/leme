@@ -12,12 +12,12 @@
 use crate::Res;
 use crate::chat::Out;
 use crate::config::Config;
-use crate::{db, tasks, time};
-use serde_json::json;
-use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
-use std::process::Command;
+use crate::{db, platform, tasks, time};
+use serde_json::{Value, json};
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const CARDS: &[(&str, &str)] = &[
@@ -35,523 +35,1345 @@ const LINKS: &str = "[[ligacao]]\nfrentes = [\"pedidos\", \"fretes\"]\nporque = 
 const CARDS_TOML: &str = "criar = \"mcp__cartoes__criar_card\"\nler = \"mcp__cartoes__ler_card\"\n";
 const ENTITIES: &str = "[[nomes]]\ntipo = \"tabela\"\nnomes = [\"tabela_pedidos\", \"tabela_fretes\"]\nestabilidade = 0.27\n";
 
-/// Um `gh` de mentira: o acme/loja#32 aberto, verde e aprovado até o merge, que o marca como
-/// mergeado; e o PR da branch da loja (`feat/importacao`), com o CI rodando, só depois que o trabalho
-/// da importação mudou a loja (os outros trabalhos do demo rodam na mesma pasta e não abrem PR).
-const GH: &str = r#"#!/bin/sh
-case "$1 $2" in
-  "pr view")
-    state=OPEN; [ -f "merged-$3" ] && state=MERGED
-    # Os PRs que a memória do demo cita, mergeados (o selo da conferência).
-    merged=null
-    case "$3" in 12) state=MERGED; merged='"2026-11-18T14:00:00Z"';; 215) state=MERGED; merged='"2026-12-10T16:30:00Z"';; esac
-    printf '{"state":"%s","mergedAt":'"$merged"',"headRefOid":"5e1f0c2a9b","title":"Dedup na importação em lote","isDraft":false,"statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}],"reviewDecision":"APPROVED","latestReviews":[{"state":"APPROVED"}],"mergeable":"MERGEABLE","additions":46,"deletions":7,"changedFiles":3}\n' "$state";;
-  "pr merge") touch "merged-$3";;
-  "pr list")
-    grep -qs conferir_chave "$(dirname "$0")/loja/src/importacao.rs" || { echo '[]'; exit 0; }
-    printf '[{"number":91,"title":"Importação confere a chave antes de gravar","state":"OPEN","statusCheckRollup":[{"status":"IN_PROGRESS"}],"latestReviews":[],"reviewRequests":[]}]\n';;
-  *) exit 1;;
-esac
-"#;
-
-const CLAUDE: &str = r###"#!/bin/sh
-# O claude do demo do leme: respostas prontas, no formato stream-json do real.
-set -f
-out() { printf '%s\n' "$1"; }
-now=$(($(date +%s%N) / 1000000))
-jobs="$(dirname "$0")/bg"
-loja="$(dirname "$0")/loja"
-# A mensagem do trabalho, no transcript onde o Claude Code a guarda. `TOOL:<id>` é uma ferramenta que
-# começa a rodar (um teste demorado) e `BACK:<id>`, a volta dela: entre as duas, não há pausa.
-tell() {
-  folder="$(dirname "$0")/claude/projects/$(cat "$jobs/$1.pasta" | sed 's/[^A-Za-z0-9]/-/g')"
-  mkdir -p "$folder"
-  conv="$folder/$1-0000-4000-8000-000000000000.jsonl"
-  case "$2" in
-    TOOL:*) printf '{"type":"assistant","sessionId":"%s","message":{"content":[{"type":"tool_use","id":"%s","name":"Bash","input":{"command":"cargo test"}}]}}\n' "$1" "${2#TOOL:}" >> "$conv";;
-    BACK:*) printf '{"type":"user","sessionId":"%s","message":{"content":[{"type":"tool_result","tool_use_id":"%s","content":"ok"}]}}\n' "$1" "${2#BACK:}" >> "$conv";;
-    *) printf '{"type":"assistant","timestamp":"2026-12-15T12:00:00Z","sessionId":"%s-0000-4000-8000-000000000000","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$1" "$2" >> "$conv";;
-  esac
-}
-# O roteiro de um trabalho: `script <id> "<ms>|<mensagem>"...` grava as mensagens com a hora, e cada
-# `claude agents` leva ao transcript as que já chegaram (`play`), como um trabalho que escreve aos
-# poucos.
-script() {
-  id=$1; shift
-  for l in "$@"; do printf '%s\t%s\n' "$((now + ${l%%|*}))" "${l#*|}"; done > "$jobs/$id.roteiro"
-  play "$id"
-}
-play() {
-  [ -e "$jobs/$1.roteiro" ] || return 0
-  : > "$jobs/$1.resto"
-  while IFS='	' read -r at text; do
-    if [ "$now" -ge "$at" ]; then tell "$1" "$text"; else printf '%s\t%s\n' "$at" "$text" >> "$jobs/$1.resto"; fi
-  done < "$jobs/$1.roteiro"
-  mv "$jobs/$1.resto" "$jobs/$1.roteiro"
-}
-if [ "$1" = agents ]; then
-  # `claude agents --json --all`: as sessões do operador, uma em cada estado do CLI, que o leme não
-  # mostra, e os trabalhos que o leme começou pelo `--bg` abaixo, cada um no estado da hora.
-  ago() { echo $((now - $1 * 60000)); }
-  s() { printf '{"id":"%s","sessionId":"%s-0000-4000-8000-00000000000%s","kind":"%s","cwd":"%s","name":"%s","startedAt":%s%s},' "$1" "$1" "$2" "$3" "$4" "$5" "$(ago "$6")" "$7"; }
-  out=""
-  # O script roda com `set -f`: a lista dos trabalhos vem do `ls`, não de um glob.
-  for id in $(ls "$jobs" 2>/dev/null | sed -n 's/\.nome$//p'); do
-    play "$id"
-    f="$jobs/$id.nome"
-    st='"state":"working","pid":4200,"status":"busy"'
-    if [ -e "$jobs/$id.parado" ]; then st='"state":"stopped"'
-    elif [ -e "$jobs/$id.pergunta" ] && [ "$now" -ge "$(cat "$jobs/$id.pergunta")" ]; then st='"state":"blocked","pid":4200,"status":"idle"'
-    elif [ -e "$jobs/$id.fim" ] && [ "$now" -ge "$(cat "$jobs/$id.fim")" ]; then st='"state":"done"'
-    fi
-    out="$out$(printf '{"id":"%s","sessionId":"%s-0000-4000-8000-000000000000","kind":"background","cwd":"%s","name":"%s","startedAt":%s,%s},' "$id" "$id" "$(cat "$jobs/$id.pasta")" "$(cat "$f")" "$(cat "$jobs/$id.inicio")" "$st")"
-  done
-  out="$out$(s d0c0a001 1 background /src/loja 'dedup da importação em lote' 25 ',"state":"blocked","pid":4101,"status":"idle"')"
-  out="$out$(s d0c0a002 2 background /src/loja/.claude/worktrees/lote 'testes da importação' 12 ',"state":"working","pid":4102,"status":"busy"')"
-  out="$out$(s d0c0a003 3 interactive /src/loja-admin 'revisão do acme/loja#31' 40 ',"pid":4103,"status":"busy"')"
-  out="$out$(s d0c0a005 5 background /src/fretes 'cotação dos correios' 180 ',"state":"done"')"
-  out="$out$(s d0c0a006 6 background /src/loja 'testes do checkout' 300 ',"state":"failed"')"
-  printf '[%s]\n' "${out%,}"
-  exit 0
-fi
-if [ "$1" = stop ]; then
-  touch "$jobs/$2.parado"
-  echo "stopped $2"
-  exit 0
-fi
-if [ "$1 $2" = "mcp list" ]; then
-  # Os servidores da conta, para o trabalhador com conector negar os outros.
-  out 'claude.ai Slack: https://mcp.example/slack - ✔ Connected'
-  out 'cartoes: https://mcp.example/cartoes - ✔ Connected'
-  out 'claude.ai Notas: https://mcp.example/notas - ! Needs authentication'
-  exit 0
-fi
-case "$*" in *--bg*)
-  # `claude --bg --name <nome> ... <prompt>`: o trabalho começa e passa a aparecer no `agents`. O
-  # «contar» termina em 3 s; o «conferir» para numa pergunta em 1,5 s. `--bg --name <nome> --resume
-  # <conversa> <resposta>`: a mesma sessão acorda com a resposta, com o mesmo id, e termina em 3 s.
-  mkdir -p "$jobs"
-  prev=""; resume=""; for a in "$@"; do
-    [ "$prev" = "--name" ] && name="$a"; [ "$prev" = "--resume" ] && resume="$a"; prev="$a"
-  done
-  said=$(printf '%s' "$a" | tr -d '"\\')
-  if [ -n "$resume" ]; then
-    id=${resume%%-*}
-    rm -f "$jobs/$id.pergunta" "$jobs/$id.parado"
-    echo "$now" > "$jobs/$id.inicio"
-    echo $((now + 3000)) > "$jobs/$id.fim"
-    # A mensagem que esperou a pausa (`tasks::told_prompt`): o que o operador disse é a primeira linha.
-    told=$(printf '%s' "$said" | head -1 | sed -n 's/^O operador diz, no meio do trabalho: //p')
-    case "$(cat "$jobs/$id.nome")" in
-      *settings*) echo $((now + 3500)) > "$jobs/$id.fim"
-        script "$id" "0|Anotado: ${told%.}. Sigo só com o backend das settings; a tela de configurações fica para outro PR." \
-          "3000|Pronto: abri o acme/loja#93 só com o backend das settings, e os testes passam.";;
-      *"confere a chave"*) script "$id" "0|Passo 4: abrindo o PR, ficando com ${said%.}." \
-        "2800|Pronto: abri o acme/loja#91. A importação confere a chave antes de gravar, e o teste do lote com chave repetida passa.";;
-      *) script "$id" "0|Anotado: ${said%.}. Conferi só as pastas visíveis: README.md, src/ e docs/. Não mudei nada.";;
-    esac
-    echo "backgrounded · $id · $(cat "$jobs/$id.nome")"
-    exit 0
-  fi
-  n=$(($(ls "$jobs" | grep -c '\.nome$') + 1))
-  id="d0c0b00$n"
-  printf '%s' "$name" > "$jobs/$id.nome"
-  printf '%s' "$PWD" > "$jobs/$id.pasta"
-  echo "$now" > "$jobs/$id.inicio"
-  # Cada trabalho diz o plano e anda pelos passos (`script`), como o briefing pede.
-  case "$name" in
-    *contar*) echo $((now + 3000)) > "$jobs/$id.fim"
-      script "$id" "0|Plano:\n- Listar a raiz\n- Contar os itens\n\nListando a raiz da loja." \
-        "1500|Passo 2: contando os itens." \
-        "2900|Pronto: a raiz da loja tem 3 itens (README.md, src/ e docs/). Não mudei nada.";;
-    *settings*) echo $((now + 60000)) > "$jobs/$id.fim"
-      # Roda um teste demorado do passo 2 ao 3: a mensagem do operador espera a volta dele.
-      script "$id" "0|Plano:\n- Ler as settings\n- Mudar o backend\n- Mudar a tela de configurações\n- Abrir o PR\n\nLendo as settings da loja." \
-        "1200|Passo 2: mudando o backend das settings e rodando os testes." \
-        "1500|TOOL:t1" \
-        "14000|BACK:t1" \
-        "14100|Os testes do backend passaram.";;
-    *conferir*) echo $((now + 1500)) > "$jobs/$id.pergunta"
-      script "$id" "0|Plano:\n- Listar as pastas\n- Conferir as ocultas\n\nListando as pastas da raiz." \
-        "1400|Confiro também as pastas ocultas (.git e .claude) ou só as visíveis?\n- Só as visíveis\n- Incluir as ocultas";;
-    *"confere a chave"*)
-      # Muda a loja de verdade (o painel mostra o diff) e para numa pergunta com opções.
-      printf 'fn conferir_chave() {}\n// confere a chave antes de gravar\n' >> src/importacao.rs
-      mkdir -p tests && printf '#[test]\nfn lote_com_chave_repetida() {}\n' > tests/importacao.rs
-      echo $((now + 7000)) > "$jobs/$id.pergunta"
-      script "$id" "0|Plano:\n- Achar onde a importação grava\n- Conferir a chave antes de gravar\n- Escrever o teste do lote\n- Abrir o PR\n\nProcurando onde a importação grava o pedido." \
-        "1800|Passo 2: mudando a importação para conferir a chave antes de gravar." \
-        "3600|Desvio: o teste do lote não roda sem o banco · uso o banco em memória dos testes" \
-        "5000|Passo 3: escrevendo o teste do lote com chave repetida." \
-        "6900|O lote de exemplo tem 2 pedidos com a mesma chave e valores diferentes. Fico com o primeiro ou com o último?\n- Ficar com o primeiro\n- Ficar com o último";;
-    *) script "$id" "0|Plano:\n- Ler a raiz\n- Listar os arquivos\n- Escrever a lista\n\nLendo a raiz da loja.";;
-  esac
-  echo "backgrounded · $id · $name"
-  exit 0;;
-esac
-case "$*" in *"--name leme"*)
-  # Uma análise na pasta de um repositório (`sessions.rs`): stream-json, uma resposta por mensagem,
-  # com um comando no meio, e o resumo quando o leme avisa que vai pausá-la. Como o de verdade, o
-  # `total_cost_usd` soma o processo. O interrupt documentado devolve o fim.
-  spent=0; k=0
-  while read -r line; do
-    k=$((k+1)); spent=$((spent + 120))
-    total=$(printf '%d.%03d' $((spent / 1000)) $((spent % 1000)))
-    case "$line" in
-      *control_request*)
-        out '{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":'$total'}'
-        continue;;
-      *"vai pausar"*)
-        out '{"type":"assistant","message":{"id":"r'$k'","content":[{"type":"text","text":"Resumo: li a importação em lote e rodei o teste dela na pasta; a conferência da chave faz uma consulta por pedido."}]}}'
-        out '{"type":"result","is_error":false,"total_cost_usd":'$total'}'
-        continue;;
-      *"o webhook repete"*) said='O webhook repete porque o reenvio chega antes da gravação terminar: a dedup confere a chave fora da transação. Rodei o teste do webhook na pasta da loja e ele passa.\n\nO que não foi verificado: o tempo de reenvio do provedor.';;
-      *) said='A importação em lote confere a chave pedido a pedido, uma consulta para cada um: no lote de exemplo, 500 consultas. Rodei o teste da importação na pasta da loja e ele passa.\n\nO que não foi verificado: o tempo com o banco de verdade.';;
-    esac
-    # Alguns passos, um por segundo, para a caixa viva trocar a linha (o demo roda na pasta da loja).
-    for tool in 'Read|{"file_path":"'"$PWD"'/src/importacao.rs"}' 'Grep|{"pattern":"grava"}' 'Read|{"file_path":"'"$PWD"'/src/webhook.rs"}' 'Bash|{"command":"cargo test importacao"}'; do
-      out '{"type":"assistant","message":{"id":"a'$k'","content":[{"type":"tool_use","id":"t'$k'","name":"'"${tool%%|*}"'","input":'"${tool#*|}"'}]}}'
-      sleep 1
-      out '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t'$k'","content":"ok"}]}}'
-    done
-    out '{"type":"assistant","message":{"id":"b'$k'","content":[{"type":"text","text":"'"$said"'"}]}}'
-    out '{"type":"result","is_error":false,"total_cost_usd":'$total'}'
-  done
-  exit 0;;
-esac
-case "$*" in *".settings.json"*)
-  # Um trabalhador: faz o papel do hook que libera a chamada e devolve o que o leitor confere. O
-  # trabalhador com conector pergunta antes o estado dele, e só manda o pedido com ele conectado.
-  while read -r line; do
-    case "$line" in *mcp_status*)
-      out '{"type":"control_response","response":{"subtype":"success","request_id":"leme-conectores","response":{"mcpServers":[{"name":"cartoes","status":"connected"},{"name":"claude.ai Slack","status":"connected"}]}}}'
-      continue;;
-    esac
-    break
-  done
-  prev=""; for a in "$@"; do [ "$prev" = "--settings" ] && settings="$a"; prev="$a"; done
-  rule=$(grep -o "portao '[^']*'" "$settings" | cut -d"'" -f2)
-  # Um escritor lento, para a tela mostrar o «executando» e o cancelar: antes de o portão liberar a
-  # escrita (dá para cancelar) e depois dela (não dá mais).
-  sleep ${LEME_DEMO_LENTO_ANTES:-0}
-  # Enquanto existir o arquivo `recusa`, o portão nunca libera: a falha é de antes da escrita.
-  [ -e "$LEME_DEMO/recusa" ] || echo 1 > "${rule%.json}.usado"
-  sleep ${LEME_DEMO_LENTO_DEPOIS:-0}
-  case "$*" in *--add-dir*)
-    case "$line" in *"numa ordem que o operador agendou"*)
-      # A pesquisa de uma ordem agendada: rápida, e a primeira linha diz se há novidade. O merge do
-      # acme/loja#91 é novidade; a versão no ar ainda não subiu.
-      case "$line" in
-        *91*) said='Novidade: sim\n\n## Resposta direta\n\nO acme/loja#91 foi mergeado às 14:02, e o CI da main ficou verde depois dele.';;
-        *) said='Novidade: não\n\n## Resposta direta\n\nAinda é a 1.4.2 no ar; a 1.5.0 está terminando o CI da main.';;
-      esac
-      sleep 1
-      out '{"type":"assistant","message":{"id":"wa","content":[{"type":"text","text":"'"$said"'"}]}}'
-      out '{"type":"result","is_error":false,"total_cost_usd":0.03}'
-      exit 0;;
-    esac
-    # A pesquisa (o único trabalhador que lê pastas): alguns segundos, com a narração no andamento. O `/parar`
-    # chega como o interrupt documentado: ela devolve o fim e para.
-    # O que o operador disse no meio chega como mensagem: o eco, com o uuid, diz que ela foi lida. O sh
-    # dá `/dev/null` de entrada ao que roda em segundo plano, e no dash nem o `<&0` muda isso: a
-    # entrada vai por outro descritor.
-    exec 3<&0
-    ( while read -r ctl; do case "$ctl" in
-      *interrupt*)
-        out '{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.1}'
-        kill $$;;
-      *'"type":"user"'*)
-        uuid=$(printf '%s' "$ctl" | grep -o '"uuid":"[^"]*"' | cut -d'"' -f4)
-        out '{"type":"user","isReplay":true,"uuid":"'"$uuid"'","message":{"role":"user","content":"dito"}}';;
-    esac; done ) <&3 &
-    # A narração diz o plano e os passos; cada leitura, com o que leu, vira uma fonte.
-    note() { out '{"type":"assistant","message":{"id":"wn'$1'","content":[{"type":"text","text":"'"$2"'"}]}}'; }
-    tool() {
-      out '{"type":"assistant","message":{"id":"w'$1'","content":[{"type":"tool_use","name":"'$2'","input":'"$3"'}]}}'
-      sleep "${4:-1}"
-      out '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
+/// `leme _demo-gh <pasta> <args…>` (ou `--banco <pasta> <args…>` nos testes de carga):
+/// o `gh` de mentira do demo, em Rust portátil. O acme/loja#32 fica aberto, verde e aprovado até o
+/// merge, que o marca como mergeado; e o PR da branch da loja (`feat/importacao`), com o CI
+/// rodando, aparece só depois que o trabalho da importação mudou a loja.
+pub fn run_gh(args: &[String]) -> Res<()> {
+    if args.first().map(String::as_str) == Some("--banco") {
+        let state = Path::new(args.get(1).ok_or("_demo-gh --banco <pasta>")?);
+        return run_gh_banco(state, args.get(2..).unwrap_or_default());
     }
-    case "$line" in *LONGA*)
-      # A que roda por minutos (o dia cheio): o mesmo ritmo de um passo a cada poucos segundos.
-      note 1 'Plano:\n- Entender a pergunta\n- Ler as fontes\n- Conferir\n- Concluir\n\nComeço pelo histórico de hoje.'
-      i=0
-      while [ $i -lt 300 ]; do
-        i=$((i+1))
-        case $((i % 60)) in 20) note $i 'Passo 2: lendo as fontes do dia.';; 40) note $i 'Passo 3: conferindo os horários.';; esac
-        tool $i Read '{"file_path":"'"$loja"'/src/importacao.rs"}' 2
-      done
-      exit 0;;
-    esac
-    case "$line" in *rcb*)
-      # A que esbarra numa parede: diz onde, e termina sem conclusão.
-      note 1 'Plano:\n- Achar o merge\n- Ler o que ele levou\n- Conferir a rcb\n\nVou achar o merge da remoção.'
-      tool 1 Bash '{"command":"gh pr view 58 -R acme/loja --json state,title,mergedAt"}'
-      note 2 'Passo 2: lendo o que o merge levou.'
-      tool 2 Bash '{"command":"git -C '"$loja"' log --oneline -5"}'
-      note 3 'Desvio: o diff do merge não está no clone · leio os commits do PR'
-      tool 3 Bash '{"command":"gh api repos/acme/loja/commits/5e1f0c2a9b"}'
-      note 4 'Sem saída: o commit veio de acme/pagamentos, que o leme não lê.'
-      tool 4 Grep '{"pattern":"rcb"}'
-      out '{"type":"assistant","message":{"id":"wr","content":[{"type":"text","text":"## Resposta direta\n\nNão deu para concluir: o merge do acme/loja#58 trouxe um commit de acme/pagamentos, e o leme não lê esse repositório. Próximo passo: dar ao leme a pasta de acme/pagamentos ou perguntar a quem cuida dele.\n\n## O que encontrei\n\nO acme/loja#58 entrou em 09/12; o commit 5e1f0c2 que ele levou é de acme/pagamentos."}]}}'
-      out '{"type":"result","is_error":false,"total_cost_usd":0.12}'
-      exit 0;;
-    esac
-    note 1 'Plano:\n- Achar onde a importação grava\n- Comparar com o webhook\n- Conferir o PR da dedup\n\nVou procurar onde a importação em lote grava o pedido.'
-    tool 1 Grep '{"pattern":"grava"}'
-    tool 2 Read '{"file_path":"'"$loja"'/src/importacao.rs"}'
-    note 3 'Passo 2: achei a gravação. Agora vou comparar com o webhook, que confere a chave antes.'
-    tool 3 Read '{"file_path":"'"$loja"'/src/webhook.rs"}'
-    tool 4 Bash '{"command":"git -C '"$loja"' log --oneline -5"}'
-    note 5 'Passo 3: conferindo o PR da dedup.'
-    tool 5 Bash '{"command":"gh pr view 12 -R acme/loja --json state,title,mergedAt"}'
-    out '{"type":"assistant","message":{"id":"wr","content":[{"type":"text","text":"## Resposta direta\n\nA importação em lote duplica porque grava o pedido antes de conferir a chave (src/importacao.rs:40-58). A dedup da acme/loja#12 só cobre o reenvio do webhook. Mover a conferência para antes da gravação resolve os dois caminhos.\n\n## O que encontrei\n\nO webhook confere a chave em src/webhook.rs:22 antes de gravar; a importação em lote grava primeiro e confere depois, em src/importacao.rs:40-58, então duas linhas com a mesma chave entram quando o arquivo repete um pedido."}]}}'
-    out '{"type":"result","is_error":false,"total_cost_usd":0.38}'
-    exit 0;;
-  esac
-  # Enquanto existirem estes arquivos na pasta do demo: `recusa`, o portão nunca liberou (falha de antes
-  # da escrita, dá para tentar de novo); `erro`, o conector devolve um erro depois do portão (timeout,
-  # que pode ter criado mesmo assim); `muda`, o escritor acaba sem dizer o resultado.
-  if [ -e "$LEME_DEMO/recusa" ]; then out '{"type":"result","is_error":false,"total_cost_usd":0.01}'; exit 0; fi
-  if [ -e "$LEME_DEMO/erro" ]; then res='MCP error -32001: Request timed out'; out '{"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":"'"$res"'"}]}}'; out '{"type":"result","is_error":false,"total_cost_usd":0.01}'; exit 0; fi
-  if [ -e "$LEME_DEMO/muda" ]; then out '{"type":"result","is_error":false,"total_cost_usd":0.01}'; exit 0; fi
-  # O conector que o escritor chama devolve o link do que criou, em JSON, como o real.
-  res='{\"id\":\"42\",\"title\":\"Dedup na importação em lote https://enganoso.example.test/x\",\"url\":\"https://itens.example.test/c/42\"}'; iserr=false
-  out '{"type":"user","message":{"content":[{"type":"tool_result","is_error":'$iserr',"content":"'"$res"'"}]}}'
-  case "$line" in
-    *"leitor de cards"*) sleep ${LEME_DEMO_LENTO_LEITOR:-0}; said="SIM card #42";;
-    *"resume para o painel"*acme/loja#91*) said="A importação confere a chave antes de gravar; o teste do lote com chave repetida passa, e o acme/loja#91 está aberto.";;
-    *"resume para o painel"*Anotado*) said="Conferiu só as pastas visíveis da raiz (README.md, src/ e docs/), como pedido, sem mudar nada.";;
-    *"resume para o painel"*) said="Contou 3 itens na raiz da loja (README.md, src/ e docs/), sem mudar nada.";;
-    *) said="SIM";;
-  esac
-  out '{"type":"assistant","message":{"id":"w","content":[{"type":"text","text":"'"$said"'"}]}}'
-  out '{"type":"result","is_error":false,"total_cost_usd":0.001}'
-  exit 0;;
-esac
-out '{"type":"system","subtype":"init"}'
-n=0
-step() {
-  out '{"type":"assistant","message":{"id":"m'$n$1'","usage":{"cache_creation_input_tokens":12,"cache_read_input_tokens":6400},"content":[{"type":"tool_use","name":"mcp__leme__'$1'","input":{}}]}}'
-  sleep 0.2
+    let Some((demo_dir, rest)) = args.split_first() else {
+        std::process::exit(1);
+    };
+    let demo_dir = Path::new(demo_dir);
+    let pair = (
+        rest.first().map(String::as_str),
+        rest.get(1).map(String::as_str),
+    );
+    match pair {
+        (Some("pr"), Some("view")) => {
+            let num = rest.get(2).map(String::as_str).unwrap_or_default();
+            let mut state = if Path::new(&format!("merged-{num}")).exists() {
+                "MERGED"
+            } else {
+                "OPEN"
+            };
+            // Os PRs que a memória do demo cita, mergeados (o selo da conferência).
+            let mut merged: Value = Value::Null;
+            match num {
+                "12" => {
+                    state = "MERGED";
+                    merged = json!("2026-11-18T14:00:00Z");
+                }
+                "215" => {
+                    state = "MERGED";
+                    merged = json!("2026-12-10T16:30:00Z");
+                }
+                _ => {}
+            }
+            println!(
+                "{}",
+                json!({
+                    "state": state,
+                    "mergedAt": merged,
+                    "headRefOid": "5e1f0c2a9b",
+                    "title": "Dedup na importação em lote",
+                    "isDraft": false,
+                    "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}],
+                    "reviewDecision": "APPROVED",
+                    "latestReviews": [{"state": "APPROVED"}],
+                    "mergeable": "MERGEABLE",
+                    "additions": 46,
+                    "deletions": 7,
+                    "changedFiles": 3
+                })
+            );
+            Ok(())
+        }
+        (Some("pr"), Some("merge")) => {
+            let num = rest.get(2).map(String::as_str).unwrap_or_default();
+            std::fs::write(format!("merged-{num}"), "")?;
+            Ok(())
+        }
+        (Some("pr"), Some("list")) => {
+            let has = std::fs::read_to_string(demo_dir.join("loja/src/importacao.rs"))
+                .is_ok_and(|s| s.contains("conferir_chave"));
+            if !has {
+                println!("[]");
+            } else {
+                println!(
+                    "{}",
+                    json!([{
+                        "number": 91,
+                        "title": "Importação confere a chave antes de gravar",
+                        "state": "OPEN",
+                        "statusCheckRollup": [{"status": "IN_PROGRESS"}],
+                        "latestReviews": [],
+                        "reviewRequests": []
+                    }])
+                );
+            }
+            Ok(())
+        }
+        _ => std::process::exit(1),
+    }
 }
-# A resposta palavra por palavra (`--include-partial-messages`), depois o bloco inteiro. Uns 50
-# pedaços por segundo, perto do ritmo do real: a resposta em markdown tem ~80 palavras, e o turno não
-# pode demorar mais que a pesquisa dos testes.
-say() {
-  for w in $1; do
-    out '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$w"' "}}}'
-    sleep 0.02
-  done
-  out '{"type":"assistant","message":{"id":"m'$n't","usage":{},"content":[{"type":"text","text":"'"$1"'"}]}}'
+
+/// Modo de carga do `tests/banco.rs`: cada `pr list` traz dois PRs mergeados novos, e `pr view` o
+/// retrato de um.
+fn run_gh_banco(state: &Path, args: &[String]) -> Res<()> {
+    let now = time::minute(time::now_ms(), 0).replace(' ', "T") + ":00Z";
+    let pair = (
+        args.first().map(String::as_str),
+        args.get(1).map(String::as_str),
+    );
+    match pair {
+        (Some("pr"), Some("list")) => {
+            let counter = state.join("n");
+            let prev: u64 = std::fs::read_to_string(&counter)
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(100);
+            let n = prev + 2;
+            std::fs::write(&counter, n.to_string())?;
+            println!(
+                "{}",
+                json!([
+                    {"number": n, "url": format!("https://github.com/acme/loja/pull/{n}"), "mergedAt": now},
+                    {"number": n + 1, "url": format!("https://github.com/acme/loja/pull/{}", n + 1), "mergedAt": now}
+                ])
+            );
+            Ok(())
+        }
+        (Some("pr"), Some("view")) => {
+            let num: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or_default();
+            println!(
+                "{}",
+                json!({
+                    "number": num,
+                    "url": format!("https://github.com/acme/loja/pull/{num}"),
+                    "title": "Corrige a tabela_pedidos",
+                    "body": "x",
+                    "files": [{"path": "src/a.rs"}],
+                    "mergedAt": now,
+                    "mergeCommit": {"oid": "abc1234000000000000000000000000000000000"},
+                    "state": "MERGED",
+                    "headRefOid": "abc1234"
+                })
+            );
+            Ok(())
+        }
+        _ => std::process::exit(1),
+    }
 }
-# Como o de verdade, o `total_cost_usd` soma os turnos do processo (em milésimos de dólar aqui).
-spent=0
-total() { printf '%d.%03d' $((spent / 1000)) $((spent % 1000)); }
-end() { spent=$((spent + $1)); out '{"type":"result","is_error":false,"total_cost_usd":'$(total)',"usage":{"output_tokens":90}}'; }
-mcp() { out '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"'$1'","arguments":'"$2"'}}' | "$LEME" mcp > /dev/null; }
-# A leitura direta de um conector: a chamada passa pelo portão do cérebro, que é quem marca o turno
-# como contaminado (o hook do Claude Code, aqui feito à mão).
-prev=""; for a in "$@"; do [ "$prev" = "--settings" ] && settings="$a"; prev="$a"; done
-case "$settings" in '{'*) body=$settings;; *) body=$(cat "$settings");; esac
-rule=$(printf '%s' "$body" | grep -o "portao '[^']*'" | cut -d"'" -f2)
-reads() {
-  out '{"type":"assistant","message":{"id":"m'$n'r","usage":{},"content":[{"type":"tool_use","name":"'$1'","input":{}}]}}'
-  printf '{"tool_name":"%s","tool_input":{}}' "$1" | "$LEME" portao "$rule" 2>/dev/null
-  sleep 0.2
+
+/// `leme _demo-claude <pasta> <args…>`: o `claude` de mentira do demo, em Rust portátil, falando o
+/// mesmo stream-json, `--bg`, `agents --json --all`, `stop`, `mcp list`, trabalhadores e sessões.
+pub fn run_claude(args: &[String]) -> Res<()> {
+    let Some((demo_dir, rest)) = args.split_first() else {
+        std::process::exit(1);
+    };
+    let demo_dir = Path::new(demo_dir);
+    let jobs = demo_dir.join("bg");
+    let loja = demo_dir.join("loja");
+    let now = time::now_ms();
+    let first = rest.first().map(String::as_str);
+    let second = rest.get(1).map(String::as_str);
+
+    if first == Some("agents") {
+        let ago = |mins: i64| now - mins * 60_000;
+        let mut items: Vec<Value> = Vec::new();
+        let mut ids: Vec<String> = std::fs::read_dir(&jobs)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .strip_suffix(".nome")
+                    .map(String::from)
+            })
+            .collect();
+        ids.sort();
+        for id in ids {
+            demo_play(demo_dir, &jobs, &id, now);
+            let nome = std::fs::read_to_string(jobs.join(format!("{id}.nome"))).unwrap_or_default();
+            let pasta =
+                std::fs::read_to_string(jobs.join(format!("{id}.pasta"))).unwrap_or_default();
+            let inicio: i64 = std::fs::read_to_string(jobs.join(format!("{id}.inicio")))
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(now);
+            let read_i64 = |ext: &str| {
+                std::fs::read_to_string(jobs.join(format!("{id}.{ext}")))
+                    .ok()
+                    .and_then(|s| s.trim().parse::<i64>().ok())
+            };
+            let mut obj = json!({
+                "id": id,
+                "sessionId": format!("{id}-0000-4000-8000-000000000000"),
+                "kind": "background",
+                "cwd": pasta,
+                "name": nome,
+                "startedAt": inicio
+            });
+            if jobs.join(format!("{id}.parado")).exists() {
+                obj["state"] = "stopped".into();
+            } else if read_i64("pergunta").is_some_and(|at| now >= at) {
+                obj["state"] = "blocked".into();
+                obj["pid"] = 4200.into();
+                obj["status"] = "idle".into();
+            } else if read_i64("fim").is_some_and(|at| now >= at) {
+                obj["state"] = "done".into();
+            } else {
+                obj["state"] = "working".into();
+                obj["pid"] = 4200.into();
+                obj["status"] = "busy".into();
+            }
+            items.push(obj);
+        }
+        items.push(json!({"id":"d0c0a001","sessionId":"d0c0a001-0000-4000-8000-000000000001","kind":"background","cwd":"/src/loja","name":"dedup da importação em lote","startedAt":ago(25),"state":"blocked","pid":4101,"status":"idle"}));
+        items.push(json!({"id":"d0c0a002","sessionId":"d0c0a002-0000-4000-8000-000000000002","kind":"background","cwd":"/src/loja/.claude/worktrees/lote","name":"testes da importação","startedAt":ago(12),"state":"working","pid":4102,"status":"busy"}));
+        items.push(json!({"id":"d0c0a003","sessionId":"d0c0a003-0000-4000-8000-000000000003","kind":"interactive","cwd":"/src/loja-admin","name":"revisão do acme/loja#31","startedAt":ago(40),"pid":4103,"status":"busy"}));
+        items.push(json!({"id":"d0c0a005","sessionId":"d0c0a005-0000-4000-8000-000000000005","kind":"background","cwd":"/src/fretes","name":"cotação dos correios","startedAt":ago(180),"state":"done"}));
+        items.push(json!({"id":"d0c0a006","sessionId":"d0c0a006-0000-4000-8000-000000000006","kind":"background","cwd":"/src/loja","name":"testes do checkout","startedAt":ago(300),"state":"failed"}));
+        demo_out(&Value::Array(items).to_string());
+        return Ok(());
+    }
+
+    if first == Some("stop") {
+        let id = rest.get(1).map(String::as_str).unwrap_or_default();
+        std::fs::create_dir_all(&jobs)?;
+        std::fs::write(jobs.join(format!("{id}.parado")), "")?;
+        demo_out(&format!("stopped {id}"));
+        return Ok(());
+    }
+
+    if first == Some("mcp") && second == Some("list") {
+        demo_out("claude.ai Slack: https://mcp.example/slack - ✔ Connected");
+        demo_out("cartoes: https://mcp.example/cartoes - ✔ Connected");
+        demo_out("claude.ai Notas: https://mcp.example/notas - ! Needs authentication");
+        return Ok(());
+    }
+
+    if rest.iter().any(|a| a == "--bg") {
+        return demo_bg(demo_dir, &jobs, rest, now);
+    }
+
+    if rest
+        .windows(2)
+        .any(|w| w[0] == "--name" && w[1].starts_with("leme"))
+    {
+        return demo_session();
+    }
+
+    if rest.iter().any(|a| a.ends_with(".settings.json")) {
+        return demo_worker(demo_dir, &loja, rest);
+    }
+
+    demo_brain(&loja, rest)
 }
-# A troca de modelo do turno difícil (`set_model`, `apply_flag_settings`): responde como o real.
-ctl() {
-  id=${1#*'"request_id":"'}; id=${id%%'"'*}
-  out '{"type":"control_response","response":{"subtype":"success","request_id":"'"$id"'","response":{}}}'
+
+fn demo_out(line: &str) {
+    let mut lock = std::io::stdout().lock();
+    let _ = writeln!(lock, "{line}");
+    let _ = lock.flush();
 }
-said() { out '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"'$1'","arguments":'"$2"'}}' | "$LEME" mcp; }
-while read -r line; do
-  case "$line" in *set_model*|*apply_flag_settings*) ctl "$line"; continue;; esac
-  case "$line" in *mcp_status*) out '{"type":"control_response","response":{"subtype":"success","request_id":"x","response":{"mcpServers":[{"name":"cartoes","status":"connected"},{"name":"claude.ai Slack","status":"connected"}]}}}'; continue;; esac
-  case "$line" in *control_request*) out '{"type":"result","is_error":true,"total_cost_usd":'$(total)',"usage":{}}'; continue;; esac
-  # O cenário sai da mensagem do operador, não da linha de formato que o núcleo põe no fim.
-  line=${line%%'[leme · formato'*}
-  n=$((n+1))
-  case "$line" in
-    *'"type":"image"'*)
-      # A imagem vem antes do texto, em base64: as letras dela não podem cair nos casos de baixo.
-      k=$(printf '%s' "$line" | grep -o '"type":"image"' | wc -l)
-      say "Recebi $k imagem(ns) junto com a mensagem e olhei antes de responder."
-      end 15;;
-    *"guarda na memória"*)
-      # O operador manda guardar o que o leme leu: o fato vai pela ferramenta, com as palavras dele.
-      step recall
-      step guardar_na_memoria
-      mcp guardar_na_memoria '{"texto":"A consulta de pedidos da loja lê a tabela_pedidos sem UNION e sem HAVING, com um nome de aba por consulta.","fonte":"'"$loja"'/CLAUDE.local.md","ordem":"guarda na memória o essencial"}'
-      say "Li as regras da loja: a consulta de pedidos não usa UNION nem HAVING, e cada consulta leva o nome da aba."
-      end 14;;
-    *'"content":"pode'*)
-      # O «pode» à oferta do turno anterior: o trabalho começa como pedido do operador.
-      step comecar_trabalho
-      mcp comecar_trabalho '{"repo":"acme/loja","nome":"importação em lote","briefing":"Corrija a importação em lote para conferir a chave antes de gravar, com teste, e abra o PR.","ordem":"pode","motivo":"o operador aceitou a oferta"}'
-      say "Comecei a corrigir a importação em lote na acme/loja; ele aparece no painel."
-      end 20;;
-    *"o que está agendado"*)
-      step agenda
-      n=$(said agenda '{}' | grep -o '[0-9]* orde[mn]s\? agendadas\?' | head -1)
-      say "Tem ${n:-nada agendado}: estão no painel, embaixo, com a próxima vez de cada uma."
-      end 8;;
-    *"cancela a do deploy"*)
-      step agenda
-      id=$(said agenda '{}' | grep -o 'deploy de hoje[^\\]*agenda:[a-z0-9]*' | grep -o 'agenda:[a-z0-9]*' | head -1)
-      step cancelar_agendada
-      mcp cancelar_agendada '{"id":"'"$id"'","ordem":"cancela a do deploy"}'
-      say "Cancelei a conferência do deploy de hoje."
-      end 8;;
-    *"me lembra"*)
-      # A agenda: o lembrete daqui a uma hora (o demo roda no fuso 0).
-      h=$(date -u -d '+1 hour' +%H:%M)
-      step agendar
-      mcp agendar '{"tipo":"lembrete","nome":"conferir a versão no ar","texto":"conferir a versão no ar","hora":"'"$h"'","ordem":"me lembra de conferir a versão no ar"}'
-      say "Combinado: às $h eu te lembro de conferir a versão no ar."
-      end 9;;
-    *"toda segunda"*)
-      step agendar
-      mcp agendar '{"tipo":"pesquisa","nome":"PRs parados","texto":"Os PRs do operador na acme/loja abertos há mais de 3 dias, com o CI e o review de cada um. É novidade haver algum.","dias":["seg"],"hora":"09:00","repos":["acme/loja"],"ordem":"toda segunda às 9h, os meus PRs abertos há mais de 3 dias"}'
-      say "Agendei: toda segunda às 9h eu confiro os seus PRs abertos há mais de 3 dias, e só aviso se houver algum."
-      end 9;;
-    *"de 15 em 15"*)
-      step agendar
-      mcp agendar '{"tipo":"pesquisa","nome":"deploy de hoje","texto":"A versão no ar da loja subiu da 1.4.2 para a 1.5.0? É novidade a 1.5.0 no ar.","cada_min":15,"ate_achar":true,"repos":["acme/loja"],"ordem":"de 15 em 15 minutos, confere a versão no ar e me chama quando subir"}'
-      say "Agendei: de 15 em 15 minutos eu confiro a versão no ar e te chamo quando a 1.5.0 subir. Acaba sozinho quando subir, ou no fim do dia."
-      end 9;;
-    *"foi mergeado"*)
-      step agendar
-      mcp agendar '{"tipo":"pesquisa","nome":"merge do #91","texto":"O acme/loja#91 foi mergeado? É novidade o merge.","cada_min":30,"ate_achar":true,"repos":["acme/loja"],"ordem":"confere se o acme/loja#91 foi mergeado"}'
-      say "Agendei: de 30 em 30 minutos eu confiro o acme/loja#91 e te chamo quando ele for mergeado."
-      end 9;;
-    *"/fundo"*rcb*|*rcb*"/fundo"*)
-      step aprofundar
-      mcp aprofundar '{"pergunta":"Contexto: a remoção de 09/12 entrou pelo acme/loja#58. Pergunta: ela está na rcb?","titulo":"A remoção de 09/12 está na rcb?","repos":["acme/loja"]}'
-      say "Comecei a pesquisa; ela aparece aqui embaixo enquanto roda."
-      end 12;;
-    *"/fundo"*)
-      step aprofundar
-      mcp aprofundar '{"pergunta":"Contexto: o lote de hoje gravou pedidos duplicados na tabela_pedidos. Pergunta: por que a importação em lote duplica pedido e o webhook não?","titulo":"Por que a importação em lote duplica pedido e o webhook não?","repos":["acme/loja"]}'
-      say "Comecei a pesquisa; ela aparece no painel, e o resultado chega na próxima mensagem desta frente."
-      end 12;;
-    *"só a Ana"*)
-      step propor_envio
-      mcp propor_envio '{"canal":"C0LOJA42","canal_nome":"loja-suporte","rotulo":"conversa","texto":"A importação em lote parou de duplicar pedido.\nO acme/loja#31 entrou ontem à noite.\nConfira os seus lotes de hoje antes de reenviar.\nA segunda via do relatório sai amanhã, detalhes em https://itens.example.test/c/90 e com @ana.","motivo":"a Ana pediu o aviso dos lotes"}'
-      say "Propus o aviso abaixo no canal; nada sai sem a sua decisão."
-      end 30;;
-    *"todo mundo"*)
-      step propor_envio
-      mcp propor_envio '{"canal":"C0LOJA42","canal_nome":"loja-suporte","rotulo":"conversa","texto":"A importação em lote parou de duplicar pedido.\nO acme/loja#31 entrou ontem à noite.\nConfira os seus lotes de hoje antes de reenviar.\n<!channel> a segunda via do relatório sai amanhã, detalhes em https://itens.example.test/c/90 e com @ana.","motivo":"o time todo precisa saber antes de reenviar"}'
-      say "Propus o aviso abaixo no canal; nada sai sem a sua decisão."
-      end 30;;
-    *fio*|*Slack*|*slack*)
-      reads mcp__claude_ai_Slack__slack_read_thread
-      step entity
-      step propor_envio
-      mcp propor_envio '{"canal":"C0LOJA42","fio":"1765800000.000100","canal_nome":"loja-suporte","fio_inicio":"Alguém viu pedido duplicado de novo hoje?","texto":"A duplicação voltou pela *importação em lote*, não pelo webhook.\nCorreção no PR acme/loja#31; aviso aqui quando entrar.","motivo":"o time perguntou no fio se era o mesmo erro"}'
-      say "Li o fio: perguntaram se era o mesmo erro da semana passada. Propus a resposta abaixo; nada sai sem a sua decisão."
-      end 42;;
-    *mergeia*)
-      step propor_merge
-      mcp propor_merge '{"pr":"acme/loja#32","ordem":"mergeia o acme/loja#32","motivo":"o operador mandou mergear; o CI está verde"}'
-      say "Propus o merge do acme/loja#32 no head de agora; digite acme/loja#32 no cartão para aprovar."
-      end 12;;
-    *lembra*)
-      # «O que você lembra sobre…»: a memória de verdade (o turno guarda o que ela trouxe) e os fatos
-      # com o selo, um por linha.
-      step entity
-      mcp entity '{"entidade":"pr:215"}'
-      say "Do acme/fretes#215 eu lembro:\n\n- **10/12** · mergeado ✓ · «Tabela de CEP de dezembro» (acme/fretes#215)\n- **15/12** · o CI ficou vermelho depois do merge da main, no teste de prazo (sem selo: veio do CI)"
-      end 14;;
-    *"investiga na loja"*)
-      # A análise na pasta: o cérebro abre uma na loja, com as palavras do operador, espera a resposta
-      # dela e responde ele mesmo.
-      # A memória do demo fala do webhook: o caso sai das palavras do operador.
-      case "$line" in *"o webhook repete"*) subj="webhook repetido";; *) subj="importação lenta";; esac
-      out '{"type":"assistant","message":{"id":"m'$n'a","usage":{},"content":[{"type":"tool_use","name":"mcp__leme__abrir_analise","input":{"repositorio":"acme/loja"}}]}}'
-      r=$(said abrir_analise '{"repositorio":"acme/loja","assunto":"'"$subj"'","briefing":"Entender o caso na loja: leia o código e rode os testes, sem mudar nada.","ordem":"investiga na loja"}')
-      # «e confere de novo»: o seguimento na mesma análise, que abre a caixa viva outra vez.
-      case "$line" in *"confere de novo"*)
-        sid=$(printf '%s' "$r" | grep -o 'análise s[0-9a-f]*' | head -1 | cut -d' ' -f2)
-        mcp seguir_analise '{"analise":"'"$sid"'","mensagem":"Confira de novo o que ficou sem medir.","ordem":"investiga na loja"}';;
-      esac
-      case "$subj" in
-        webhook*) say "O webhook repete porque a dedup confere a chave fora da transação: o reenvio chega antes da gravação terminar. O teste do webhook passa; não deu para medir o tempo de reenvio do provedor.";;
-        *) say "A importação está lenta porque confere a chave pedido a pedido: no lote de exemplo são 500 consultas. O teste da importação passa; não deu para medir com o banco de verdade.";;
-      esac
-      end 30;;
-    *"consulta genérica"*)
-      # O turno difícil: pensa a fundo (o núcleo pede o modelo forte, e o `pensar_fundo` de verdade
-      # espera a troca), lê o esquema e responde com a consulta, como o leme.
-      step pensar_fundo
-      read -r a; ctl "$a"; read -r b; ctl "$b"
-      mcp pensar_fundo '{"motivo":"a consulta segue as regras do repositório"}'
-      step recall
-      say "Aqui está a consulta genérica dos pedidos repetidos por chave no período, com o esquema e os parâmetros do painel:\n\n\`\`\`sql\n-- consulta genérica: pedidos repetidos por chave\nSELECT p.chave AS chave, COUNT(p.id) AS vezes\nFROM loja.tabela_pedidos p\nWHERE p.criado_em >= :inicio AND p.criado_em < :fim\nGROUP BY p.chave\nHAVING COUNT(p.id) > 1\n\`\`\`"
-      end 240;;
-    *card*)
-      step recall
-      reads mcp__cartoes__ler_card
-      step propor_card
-      mcp propor_card '{"quadro":"acme-loja","rotulo":"quadro","alternativa":"acme-dados","texto":"Dedup na importação em lote\n\nConferir a chave antes de gravar na tabela_pedidos, com teste do lote de exemplo.","motivo":"os dois cards da dedup do webhook foram para acme-loja, e a correção é da mesma tabela; a alternativa era acme-dados, que recebe os de relatório"}'
-      say "Propus o card abaixo no quadro acme-loja; nada é criado sem a sua decisão."
-      end 18;;
-    *trabalho*)
-      case "$line" in
-        *"diz ao trabalho"*)
-          # Dizer pela conversa principal: o id vem da lista de tarefas, e o texto é o do operador.
-          step tarefa
-          id=$(said tarefa '{}' | grep -o 'trabalho:[a-z0-9]*' | head -1)
-          step dizer_ao_trabalho
-          mcp dizer_ao_trabalho '{"id":"'"$id"'","texto":"só o backend"}'
-          say "Deixei para o trabalho das settings: vai na próxima pausa dele.";;
-        *settings*)
-          step comecar_trabalho
-          mcp comecar_trabalho '{"repo":"acme/loja","nome":"settings: backend e tela","briefing":"Mude as settings da loja: o backend e a tela de configurações, com testes, e abra o PR.","ordem":"começa um trabalho","motivo":"o operador pediu"}'
-          say "Comecei as settings na acme/loja; o plano e o que ele muda aparecem aqui embaixo.";;
-        *"para o trabalho"*)
-          # Parar pela conversa: o id vem da lista de tarefas, e a ordem é a do operador.
-          step tarefa
-          id=$(said tarefa '{}' | grep -o 'trabalho:[a-z0-9]*' | head -1)
-          step parar_tarefa
-          mcp parar_tarefa '{"id":"'"$id"'","ordem":"para o trabalho"}'
-          say "Parei o trabalho de listar a raiz; ele fica parado no painel.";;
-        *contar*)
-          step comecar_trabalho
-          mcp comecar_trabalho '{"repo":"acme/loja","nome":"contar os arquivos","briefing":"Conte os arquivos da raiz da loja, sem mudar nada.","ordem":"começa um trabalho","motivo":"o operador pediu"}'
-          say "Comecei a contar os arquivos na acme/loja; o resultado chega no painel quando terminar.";;
-        *conferir*)
-          step comecar_trabalho
-          mcp comecar_trabalho '{"repo":"acme/loja","nome":"conferir a raiz","briefing":"Confira as pastas da raiz da loja, sem mudar nada; se precisar de uma decisão, pergunte.","ordem":"começa um trabalho","motivo":"o operador pediu"}'
-          say "Comecei a conferir a raiz da acme/loja; se ele precisar de você, a pergunta aparece no painel.";;
-        *sugira*)
-          # A ideia é do leme: uma frase de oferta, sem cartão; o «pode» do operador a começa.
-          say "A importação em lote grava antes de conferir a chave, a mesma causa do webhook. Se for para corrigir já, abro um trabalho na acme/loja que confere a chave e abre o PR.";;
-        *importação*|*importacao*)
-          step comecar_trabalho
-          mcp comecar_trabalho '{"repo":"acme/loja","nome":"importação confere a chave","briefing":"Corrija a importação em lote para conferir a chave antes de gravar, com teste do lote com chave repetida, e abra o PR.","ordem":"começa um trabalho","motivo":"o operador pediu"}'
-          say "Comecei a corrigir a importação na acme/loja; o plano e o que ele muda aparecem aqui embaixo.";;
-        *)
-          step comecar_trabalho
-          mcp comecar_trabalho '{"repo":"acme/loja","nome":"listar a raiz","briefing":"Liste os arquivos da raiz da loja, sem mudar nada.","ordem":"começa um trabalho","motivo":"o operador pediu"}'
-          say "Comecei a listar a raiz da acme/loja; ele aparece no painel.";;
-      esac
-      end 20;;
-    *)
-      step entity
-      mcp entity '{"entidade":"tabela:tabela_pedidos"}'
-      step recall
-      mcp recall '{"texto":"pedidos duplicados importação em lote"}'
-      step recall
-      say "Voltou, mas **não pelo mesmo motivo**: a dedup da acme/loja#12 trata o reenvio do webhook, e o caso de hoje é a *importação em lote*.\n\n### Onde está\n\n| PR | o quê | estado |\n|:-|:-|:-|\n| acme/loja#12 | dedup do webhook | mergeado ✓ |\n| acme/loja#31 | dedup da importação | aberto |\n\n### O que falta\n\n- [x] o webhook confere a chave desde 18/11\n- [ ] a importação grava antes de conferir (\`src/importacao.rs:40-58\`)\n\n\`\`\`rust\nif existe(&chave)? { return Ok(()); }\n\`\`\`\n\n> A correção é conferir a chave na mesma transação do lote.\n\nMais no [desenho da importação](https://example.com/loja/importacao)."
-      end 31;;
-  esac
-done
-"###;
+
+fn demo_tell(demo_dir: &Path, jobs: &Path, id: &str, msg: &str) {
+    let pasta = std::fs::read_to_string(jobs.join(format!("{id}.pasta"))).unwrap_or_default();
+    let slug: String = pasta
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let folder = demo_dir.join("claude/projects").join(slug);
+    let _ = std::fs::create_dir_all(&folder);
+    let conv = folder.join(format!("{id}-0000-4000-8000-000000000000.jsonl"));
+    let line = if let Some(tid) = msg.strip_prefix("TOOL:") {
+        json!({"type":"assistant","sessionId":id,"message":{"content":[{"type":"tool_use","id":tid,"name":"Bash","input":{"command":"cargo test"}}]}})
+    } else if let Some(tid) = msg.strip_prefix("BACK:") {
+        json!({"type":"user","sessionId":id,"message":{"content":[{"type":"tool_result","tool_use_id":tid,"content":"ok"}]}})
+    } else {
+        json!({"type":"assistant","timestamp":"2026-12-15T12:00:00Z","sessionId":format!("{id}-0000-4000-8000-000000000000"),"message":{"content":[{"type":"text","text":msg}]}})
+    };
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(conv)
+    {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+fn demo_script(demo_dir: &Path, jobs: &Path, id: &str, now: i64, entries: &[(i64, String)]) {
+    let body: String = entries
+        .iter()
+        .map(|(off, text)| json!({"at": now + off, "text": text}).to_string() + "\n")
+        .collect();
+    let _ = std::fs::write(jobs.join(format!("{id}.roteiro")), body);
+    demo_play(demo_dir, jobs, id, now);
+}
+
+fn demo_play(demo_dir: &Path, jobs: &Path, id: &str, now: i64) {
+    let path = jobs.join(format!("{id}.roteiro"));
+    let Ok(body) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let mut rest = String::new();
+    for line in body.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let at = v["at"].as_i64().unwrap_or(0);
+        let text = v["text"].as_str().unwrap_or_default();
+        if now >= at {
+            demo_tell(demo_dir, jobs, id, text);
+        } else {
+            rest.push_str(line);
+            rest.push('\n');
+        }
+    }
+    let _ = std::fs::write(&path, rest);
+}
+
+fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
+    std::fs::create_dir_all(jobs)?;
+    let mut name = String::new();
+    let mut resume = String::new();
+    for w in args.windows(2) {
+        if w[0] == "--name" {
+            name = w[1].clone();
+        } else if w[0] == "--resume" {
+            resume = w[1].clone();
+        }
+    }
+    let last = args.last().map(String::as_str).unwrap_or_default();
+    let said: String = last.chars().filter(|c| !matches!(c, '"' | '\\')).collect();
+    if !resume.is_empty() {
+        let id = resume.split('-').next().unwrap_or(&resume);
+        let _ = std::fs::remove_file(jobs.join(format!("{id}.pergunta")));
+        let _ = std::fs::remove_file(jobs.join(format!("{id}.parado")));
+        std::fs::write(jobs.join(format!("{id}.inicio")), now.to_string())?;
+        std::fs::write(jobs.join(format!("{id}.fim")), (now + 3000).to_string())?;
+        let told = said
+            .lines()
+            .next()
+            .and_then(|l| l.strip_prefix("O operador diz, no meio do trabalho: "))
+            .unwrap_or_default();
+        let job_name = std::fs::read_to_string(jobs.join(format!("{id}.nome"))).unwrap_or_default();
+        if job_name.contains("settings") {
+            std::fs::write(jobs.join(format!("{id}.fim")), (now + 3500).to_string())?;
+            demo_script(
+                demo_dir,
+                jobs,
+                id,
+                now,
+                &[
+                    (
+                        0,
+                        format!(
+                            "Anotado: {}. Sigo só com o backend das settings; a tela de configurações fica para outro PR.",
+                            told.trim_end_matches('.')
+                        ),
+                    ),
+                    (
+                        3000,
+                        "Pronto: abri o acme/loja#93 só com o backend das settings, e os testes passam.".into(),
+                    ),
+                ],
+            );
+        } else if job_name.contains("confere a chave") {
+            demo_script(
+                demo_dir,
+                jobs,
+                id,
+                now,
+                &[
+                    (
+                        0,
+                        format!(
+                            "Passo 4: abrindo o PR, ficando com {}.",
+                            said.trim_end_matches('.')
+                        ),
+                    ),
+                    (
+                        2800,
+                        "Pronto: abri o acme/loja#91. A importação confere a chave antes de gravar, e o teste do lote com chave repetida passa.".into(),
+                    ),
+                ],
+            );
+        } else {
+            demo_script(
+                demo_dir,
+                jobs,
+                id,
+                now,
+                &[(
+                    0,
+                    format!(
+                        "Anotado: {}. Conferi só as pastas visíveis: README.md, src/ e docs/. Não mudei nada.",
+                        said.trim_end_matches('.')
+                    ),
+                )],
+            );
+        }
+        demo_out(&format!("backgrounded · {id} · {job_name}"));
+        return Ok(());
+    }
+    let count = std::fs::read_dir(jobs)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".nome"))
+        .count();
+    let id = format!("d0c0b00{}", count + 1);
+    std::fs::write(jobs.join(format!("{id}.nome")), &name)?;
+    let pwd = std::env::current_dir()?;
+    std::fs::write(
+        jobs.join(format!("{id}.pasta")),
+        pwd.to_string_lossy().as_ref(),
+    )?;
+    std::fs::write(jobs.join(format!("{id}.inicio")), now.to_string())?;
+    if name.contains("contar") {
+        std::fs::write(jobs.join(format!("{id}.fim")), (now + 3000).to_string())?;
+        demo_script(
+            demo_dir,
+            jobs,
+            &id,
+            now,
+            &[
+                (
+                    0,
+                    "Plano:\n- Listar a raiz\n- Contar os itens\n\nListando a raiz da loja.".into(),
+                ),
+                (1500, "Passo 2: contando os itens.".into()),
+                (
+                    2900,
+                    "Pronto: a raiz da loja tem 3 itens (README.md, src/ e docs/). Não mudei nada."
+                        .into(),
+                ),
+            ],
+        );
+    } else if name.contains("settings") {
+        std::fs::write(jobs.join(format!("{id}.fim")), (now + 60000).to_string())?;
+        demo_script(
+            demo_dir,
+            jobs,
+            &id,
+            now,
+            &[
+                (
+                    0,
+                    "Plano:\n- Ler as settings\n- Mudar o backend\n- Mudar a tela de configurações\n- Abrir o PR\n\nLendo as settings da loja.".into(),
+                ),
+                (
+                    1200,
+                    "Passo 2: mudando o backend das settings e rodando os testes.".into(),
+                ),
+                (1500, "TOOL:t1".into()),
+                (14000, "BACK:t1".into()),
+                (14100, "Os testes do backend passaram.".into()),
+            ],
+        );
+    } else if name.contains("conferir") {
+        std::fs::write(
+            jobs.join(format!("{id}.pergunta")),
+            (now + 1500).to_string(),
+        )?;
+        demo_script(
+            demo_dir,
+            jobs,
+            &id,
+            now,
+            &[
+                (
+                    0,
+                    "Plano:\n- Listar as pastas\n- Conferir as ocultas\n\nListando as pastas da raiz."
+                        .into(),
+                ),
+                (
+                    1400,
+                    "Confiro também as pastas ocultas (.git e .claude) ou só as visíveis?\n- Só as visíveis\n- Incluir as ocultas".into(),
+                ),
+            ],
+        );
+    } else if name.contains("confere a chave") {
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open("src/importacao.rs")?;
+        f.write_all(b"fn conferir_chave() {}\n// confere a chave antes de gravar\n")?;
+        std::fs::create_dir_all("tests")?;
+        std::fs::write(
+            "tests/importacao.rs",
+            "#[test]\nfn lote_com_chave_repetida() {}\n",
+        )?;
+        std::fs::write(
+            jobs.join(format!("{id}.pergunta")),
+            (now + 7000).to_string(),
+        )?;
+        demo_script(
+            demo_dir,
+            jobs,
+            &id,
+            now,
+            &[
+                (
+                    0,
+                    "Plano:\n- Achar onde a importação grava\n- Conferir a chave antes de gravar\n- Escrever o teste do lote\n- Abrir o PR\n\nProcurando onde a importação grava o pedido.".into(),
+                ),
+                (
+                    1800,
+                    "Passo 2: mudando a importação para conferir a chave antes de gravar.".into(),
+                ),
+                (
+                    3600,
+                    "Desvio: o teste do lote não roda sem o banco · uso o banco em memória dos testes"
+                        .into(),
+                ),
+                (
+                    5000,
+                    "Passo 3: escrevendo o teste do lote com chave repetida.".into(),
+                ),
+                (
+                    6900,
+                    "O lote de exemplo tem 2 pedidos com a mesma chave e valores diferentes. Fico com o primeiro ou com o último?\n- Ficar com o primeiro\n- Ficar com o último".into(),
+                ),
+            ],
+        );
+    } else {
+        demo_script(
+            demo_dir,
+            jobs,
+            &id,
+            now,
+            &[(
+                0,
+                "Plano:\n- Ler a raiz\n- Listar os arquivos\n- Escrever a lista\n\nLendo a raiz da loja."
+                    .into(),
+            )],
+        );
+    }
+    demo_out(&format!("backgrounded · {id} · {name}"));
+    Ok(())
+}
+
+fn demo_session() -> Res<()> {
+    let pwd = std::env::current_dir()?;
+    let (mut spent, mut k) = (0u64, 0u64);
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines().map_while(Result::ok) {
+        k += 1;
+        spent += 120;
+        let total = spent as f64 / 1000.0;
+        if line.contains("control_request") {
+            demo_out(
+                &json!({"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":total}).to_string(),
+            );
+            continue;
+        }
+        if line.contains("vai pausar") {
+            demo_out(
+                &json!({"type":"assistant","message":{"id":format!("r{k}"),"content":[{"type":"text","text":"Resumo: li a importação em lote e rodei o teste dela na pasta; a conferência da chave faz uma consulta por pedido."}]}}).to_string(),
+            );
+            demo_out(&json!({"type":"result","is_error":false,"total_cost_usd":total}).to_string());
+            continue;
+        }
+        let said = if line.contains("o webhook repete") {
+            "O webhook repete porque o reenvio chega antes da gravação terminar: a dedup confere a chave fora da transação. Rodei o teste do webhook na pasta da loja e ele passa.\n\nO que não foi verificado: o tempo de reenvio do provedor."
+        } else {
+            "A importação em lote confere a chave pedido a pedido, uma consulta para cada um: no lote de exemplo, 500 consultas. Rodei o teste da importação na pasta da loja e ele passa.\n\nO que não foi verificado: o tempo com o banco de verdade."
+        };
+        let tools = [
+            (
+                "Read",
+                json!({"file_path": pwd.join("src/importacao.rs").to_string_lossy()}),
+            ),
+            ("Grep", json!({"pattern": "grava"})),
+            (
+                "Read",
+                json!({"file_path": pwd.join("src/webhook.rs").to_string_lossy()}),
+            ),
+            ("Bash", json!({"command": "cargo test importacao"})),
+        ];
+        for (name, input) in tools {
+            demo_out(
+                &json!({"type":"assistant","message":{"id":format!("a{k}"),"content":[{"type":"tool_use","id":format!("t{k}"),"name":name,"input":input}]}}).to_string(),
+            );
+            std::thread::sleep(Duration::from_secs(1));
+            demo_out(
+                &json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":format!("t{k}"),"content":"ok"}]}}).to_string(),
+            );
+        }
+        demo_out(
+            &json!({"type":"assistant","message":{"id":format!("b{k}"),"content":[{"type":"text","text":said}]}}).to_string(),
+        );
+        demo_out(&json!({"type":"result","is_error":false,"total_cost_usd":total}).to_string());
+    }
+    Ok(())
+}
+
+fn env_sleep(var: &str) {
+    if let Ok(s) = std::env::var(var)
+        && let Ok(secs) = s.trim().parse::<f64>()
+        && secs > 0.0
+    {
+        std::thread::sleep(Duration::from_secs_f64(secs));
+    }
+}
+
+fn demo_rule_path(settings: &str) -> Option<PathBuf> {
+    // `--settings` leva o JSON inline (o cérebro) ou o caminho de um arquivo (os trabalhadores).
+    let body = if settings.starts_with('{') {
+        settings.to_string()
+    } else {
+        std::fs::read_to_string(settings).ok()?
+    };
+    let v: Value = serde_json::from_str(&body).ok()?;
+    let cmd = v["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str()?;
+    let (_, after) = cmd.split_once(" portao ")?;
+    let after = after.trim();
+    let inner = after
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .map(|s| s.replace(r"'\''", "'"))
+        .or_else(|| {
+            after
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .map(String::from)
+        })
+        .unwrap_or_else(|| after.to_string());
+    Some(PathBuf::from(inner))
+}
+
+fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
+    let stdin = std::io::stdin();
+    let mut lines = stdin.lock().lines();
+    let mut line = String::new();
+    for l in lines.by_ref() {
+        let Ok(l) = l else { break };
+        if l.contains("mcp_status") {
+            demo_out(
+                r#"{"type":"control_response","response":{"subtype":"success","request_id":"leme-conectores","response":{"mcpServers":[{"name":"cartoes","status":"connected"},{"name":"claude.ai Slack","status":"connected"}]}}}"#,
+            );
+            continue;
+        }
+        line = l;
+        break;
+    }
+    let settings = args
+        .windows(2)
+        .find(|w| w[0] == "--settings")
+        .map(|w| w[1].as_str())
+        .unwrap_or_default();
+    let rule = demo_rule_path(settings);
+    let marker_dir = std::env::var_os("LEME_DEMO")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| demo_dir.to_path_buf());
+    env_sleep("LEME_DEMO_LENTO_ANTES");
+    if !marker_dir.join("recusa").exists()
+        && let Some(r) = &rule
+    {
+        let _ = std::fs::write(r.with_extension("usado"), "1\n");
+    }
+    env_sleep("LEME_DEMO_LENTO_DEPOIS");
+    if args.iter().any(|a| a == "--add-dir") {
+        if line.contains("numa ordem que o operador agendou") {
+            let said = if line.contains("91") {
+                "Novidade: sim\n\n## Resposta direta\n\nO acme/loja#91 foi mergeado às 14:02, e o CI da main ficou verde depois dele."
+            } else {
+                "Novidade: não\n\n## Resposta direta\n\nAinda é a 1.4.2 no ar; a 1.5.0 está terminando o CI da main."
+            };
+            std::thread::sleep(Duration::from_secs(1));
+            demo_out(
+                &json!({"type":"assistant","message":{"id":"wa","content":[{"type":"text","text":said}]}}).to_string(),
+            );
+            demo_out(r#"{"type":"result","is_error":false,"total_cost_usd":0.03}"#);
+            return Ok(());
+        }
+        // A pesquisa em segundo plano: outra thread lê o stdin para o interrupt (`/parar`) e para
+        // as mensagens do operador no meio (`isReplay`), sincronizando o stdout com um mutex.
+        drop(lines);
+        let out_lock = Arc::new(Mutex::new(()));
+        let emit = {
+            let out_lock = out_lock.clone();
+            move |s: &str| {
+                let _g = out_lock.lock().unwrap();
+                demo_out(s);
+            }
+        };
+        let reader_lock = out_lock.clone();
+        std::thread::spawn(move || {
+            let stdin = std::io::stdin();
+            for ctl in stdin.lock().lines().map_while(Result::ok) {
+                if ctl.contains("interrupt") {
+                    let _g = reader_lock.lock().unwrap();
+                    demo_out(
+                        r#"{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.1}"#,
+                    );
+                    std::process::exit(0);
+                } else if ctl.contains(r#""type":"user""#)
+                    && let Ok(v) = serde_json::from_str::<Value>(&ctl)
+                    && let Some(uuid) = v["uuid"].as_str()
+                {
+                    let _g = reader_lock.lock().unwrap();
+                    demo_out(
+                        &json!({"type":"user","isReplay":true,"uuid":uuid,"message":{"role":"user","content":"dito"}}).to_string(),
+                    );
+                }
+            }
+        });
+        let note = |id: usize, text: &str| {
+            emit(
+                &json!({"type":"assistant","message":{"id":format!("wn{id}"),"content":[{"type":"text","text":text}]}}).to_string(),
+            );
+        };
+        let tool = |id: usize, name: &str, input: Value, wait_secs: u64| {
+            emit(
+                &json!({"type":"assistant","message":{"id":format!("w{id}"),"content":[{"type":"tool_use","name":name,"input":input}]}}).to_string(),
+            );
+            std::thread::sleep(Duration::from_secs(wait_secs));
+            emit(
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}"#,
+            );
+        };
+        let loja_imp = loja
+            .join("src/importacao.rs")
+            .to_string_lossy()
+            .into_owned();
+        let loja_wh = loja.join("src/webhook.rs").to_string_lossy().into_owned();
+        let loja_dir = loja.to_string_lossy().into_owned();
+        if line.contains("LONGA") {
+            note(
+                1,
+                "Plano:\n- Entender a pergunta\n- Ler as fontes\n- Conferir\n- Concluir\n\nComeço pelo histórico de hoje.",
+            );
+            for i in 1..=300 {
+                match i % 60 {
+                    20 => note(i, "Passo 2: lendo as fontes do dia."),
+                    40 => note(i, "Passo 3: conferindo os horários."),
+                    _ => {}
+                }
+                tool(i, "Read", json!({"file_path": loja_imp}), 2);
+            }
+            return Ok(());
+        }
+        if line.contains("rcb") {
+            note(
+                1,
+                "Plano:\n- Achar o merge\n- Ler o que ele levou\n- Conferir a rcb\n\nVou achar o merge da remoção.",
+            );
+            tool(
+                1,
+                "Bash",
+                json!({"command": "gh pr view 58 -R acme/loja --json state,title,mergedAt"}),
+                1,
+            );
+            note(2, "Passo 2: lendo o que o merge levou.");
+            tool(
+                2,
+                "Bash",
+                json!({"command": format!("git -C {loja_dir} log --oneline -5")}),
+                1,
+            );
+            note(
+                3,
+                "Desvio: o diff do merge não está no clone · leio os commits do PR",
+            );
+            tool(
+                3,
+                "Bash",
+                json!({"command": "gh api repos/acme/loja/commits/5e1f0c2a9b"}),
+                1,
+            );
+            note(
+                4,
+                "Sem saída: o commit veio de acme/pagamentos, que o leme não lê.",
+            );
+            tool(4, "Grep", json!({"pattern": "rcb"}), 1);
+            emit(
+                &json!({"type":"assistant","message":{"id":"wr","content":[{"type":"text","text":"## Resposta direta\n\nNão deu para concluir: o merge do acme/loja#58 trouxe um commit de acme/pagamentos, e o leme não lê esse repositório. Próximo passo: dar ao leme a pasta de acme/pagamentos ou perguntar a quem cuida dele.\n\n## O que encontrei\n\nO acme/loja#58 entrou em 09/12; o commit 5e1f0c2 que ele levou é de acme/pagamentos."}]}}).to_string(),
+            );
+            emit(r#"{"type":"result","is_error":false,"total_cost_usd":0.12}"#);
+            return Ok(());
+        }
+        note(
+            1,
+            "Plano:\n- Achar onde a importação grava\n- Comparar com o webhook\n- Conferir o PR da dedup\n\nVou procurar onde a importação em lote grava o pedido.",
+        );
+        tool(1, "Grep", json!({"pattern": "grava"}), 1);
+        tool(2, "Read", json!({"file_path": loja_imp}), 1);
+        note(
+            3,
+            "Passo 2: achei a gravação. Agora vou comparar com o webhook, que confere a chave antes.",
+        );
+        tool(3, "Read", json!({"file_path": loja_wh}), 1);
+        tool(
+            4,
+            "Bash",
+            json!({"command": format!("git -C {loja_dir} log --oneline -5")}),
+            1,
+        );
+        note(5, "Passo 3: conferindo o PR da dedup.");
+        tool(
+            5,
+            "Bash",
+            json!({"command": "gh pr view 12 -R acme/loja --json state,title,mergedAt"}),
+            1,
+        );
+        emit(
+            &json!({"type":"assistant","message":{"id":"wr","content":[{"type":"text","text":"## Resposta direta\n\nA importação em lote duplica porque grava o pedido antes de conferir a chave (src/importacao.rs:40-58). A dedup da acme/loja#12 só cobre o reenvio do webhook. Mover a conferência para antes da gravação resolve os dois caminhos.\n\n## O que encontrei\n\nO webhook confere a chave em src/webhook.rs:22 antes de gravar; a importação em lote grava primeiro e confere depois, em src/importacao.rs:40-58, então duas linhas com a mesma chave entram quando o arquivo repete um pedido."}]}}).to_string(),
+        );
+        emit(r#"{"type":"result","is_error":false,"total_cost_usd":0.38}"#);
+        return Ok(());
+    }
+
+    if marker_dir.join("recusa").exists() {
+        demo_out(r#"{"type":"result","is_error":false,"total_cost_usd":0.01}"#);
+        return Ok(());
+    }
+    if marker_dir.join("erro").exists() {
+        demo_out(
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":"MCP error -32001: Request timed out"}]}}"#,
+        );
+        demo_out(r#"{"type":"result","is_error":false,"total_cost_usd":0.01}"#);
+        return Ok(());
+    }
+    if marker_dir.join("muda").exists() {
+        demo_out(r#"{"type":"result","is_error":false,"total_cost_usd":0.01}"#);
+        return Ok(());
+    }
+    let res = r#"{"id":"42","title":"Dedup na importação em lote https://enganoso.example.test/x","url":"https://itens.example.test/c/42"}"#;
+    demo_out(
+        &json!({"type":"user","message":{"content":[{"type":"tool_result","is_error":false,"content":res}]}}).to_string(),
+    );
+    let said = if line.contains("leitor de cards") {
+        env_sleep("LEME_DEMO_LENTO_LEITOR");
+        "SIM card #42"
+    } else if line.contains("resume para o painel") && line.contains("acme/loja#91") {
+        "A importação confere a chave antes de gravar; o teste do lote com chave repetida passa, e o acme/loja#91 está aberto."
+    } else if line.contains("resume para o painel") && line.contains("Anotado") {
+        "Conferiu só as pastas visíveis da raiz (README.md, src/ e docs/), como pedido, sem mudar nada."
+    } else if line.contains("resume para o painel") {
+        "Contou 3 itens na raiz da loja (README.md, src/ e docs/), sem mudar nada."
+    } else {
+        "SIM"
+    };
+    demo_out(
+        &json!({"type":"assistant","message":{"id":"w","content":[{"type":"text","text":said}]}})
+            .to_string(),
+    );
+    demo_out(r#"{"type":"result","is_error":false,"total_cost_usd":0.001}"#);
+    Ok(())
+}
+
+fn demo_mcp(exe: &Path, name: &str, args: Value) -> String {
+    let mut cmd = Command::new(exe);
+    crate::platform::no_window(&mut cmd);
+    let Ok(mut child) = cmd
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return String::new();
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let req = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
+        let _ = writeln!(stdin, "{req}");
+    }
+    let mut line = String::new();
+    if let Some(stdout) = child.stdout.take() {
+        let mut rd = std::io::BufReader::new(stdout);
+        let _ = rd.read_line(&mut line);
+    }
+    let _ = child.wait();
+    line
+}
+
+fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
+    let exe = std::env::current_exe()?;
+    demo_out(r#"{"type":"system","subtype":"init"}"#);
+    let (mut n, spent) = (0u64, std::cell::Cell::new(0u64));
+    let step = |n: u64, name: &str| {
+        demo_out(
+            &json!({"type":"assistant","message":{"id":format!("m{n}{name}"),"usage":{"cache_creation_input_tokens":12,"cache_read_input_tokens":6400},"content":[{"type":"tool_use","name":format!("mcp__leme__{name}"),"input":{}}]}}).to_string(),
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let say = |n: u64, text: &str| {
+        for w in text.split(' ') {
+            demo_out(
+                &json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":format!("{w} ")}}}).to_string(),
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        demo_out(
+            &json!({"type":"assistant","message":{"id":format!("m{n}t"),"usage":{},"content":[{"type":"text","text":text}]}}).to_string(),
+        );
+    };
+    let end = |cents_milli: u64| {
+        let next = spent.get() + cents_milli;
+        spent.set(next);
+        let total = next as f64 / 1000.0;
+        demo_out(
+            &json!({"type":"result","is_error":false,"total_cost_usd":total,"usage":{"output_tokens":90}}).to_string(),
+        );
+    };
+    let ctl = |line: &str| {
+        let id = serde_json::from_str::<Value>(line)
+            .ok()
+            .and_then(|v| v["request_id"].as_str().map(String::from))
+            .unwrap_or_default();
+        demo_out(
+            &json!({"type":"control_response","response":{"subtype":"success","request_id":id,"response":{}}}).to_string(),
+        );
+    };
+    // A leitura direta de um conector: a chamada passa pelo portão do cérebro, que é quem marca o
+    // turno como contaminado (o hook do Claude Code, aqui feito à mão).
+    let rule = args
+        .windows(2)
+        .find(|w| w[0] == "--settings")
+        .and_then(|w| demo_rule_path(&w[1]));
+    let reads = |n: u64, tool: &str| {
+        demo_out(
+            &json!({"type":"assistant","message":{"id":format!("m{n}r"),"usage":{},"content":[{"type":"tool_use","name":tool,"input":{}}]}}).to_string(),
+        );
+        if let Some(rule) = &rule {
+            let mut cmd = Command::new(&exe);
+            crate::platform::no_window(&mut cmd);
+            if let Ok(mut child) = cmd
+                .arg("portao")
+                .arg(rule)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = write!(stdin, "{}", json!({"tool_name":tool,"tool_input":{}}));
+                }
+                let _ = child.wait();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let re_agenda_count = regex::Regex::new(r"[0-9]+ orde[mn]s? agendadas?").unwrap();
+    let re_deploy_id = regex::Regex::new(r"deploy de hoje[^\\]*?(agenda:[a-z0-9]+)").unwrap();
+    let re_analise_id = regex::Regex::new(r"análise (s[0-9a-f]+)").unwrap();
+    let re_trabalho_id = regex::Regex::new(r"trabalho:[a-z0-9]+").unwrap();
+    let stdin = std::io::stdin();
+    let mut lines = stdin.lock().lines();
+    while let Some(Ok(raw)) = lines.next() {
+        if raw.contains("set_model") || raw.contains("apply_flag_settings") {
+            ctl(&raw);
+            continue;
+        }
+        if raw.contains("mcp_status") {
+            demo_out(
+                &json!({"type":"control_response","response":{"subtype":"success","request_id":"x","response":{"mcpServers":[{"name":"cartoes","status":"connected"},{"name":"claude.ai Slack","status":"connected"}]}}}).to_string(),
+            );
+            continue;
+        }
+        if raw.contains("control_request") {
+            let total = spent.get() as f64 / 1000.0;
+            demo_out(
+                &json!({"type":"result","is_error":true,"total_cost_usd":total,"usage":{}})
+                    .to_string(),
+            );
+            continue;
+        }
+        let line = raw
+            .split_once("[leme · formato")
+            .map_or(raw.as_str(), |(before, _)| before);
+        n += 1;
+        if line.contains(r#""type":"image""#) {
+            let k = line.matches(r#""type":"image""#).count();
+            say(
+                n,
+                &format!("Recebi {k} imagem(ns) junto com a mensagem e olhei antes de responder."),
+            );
+            end(15);
+        } else if line.contains("guarda na memória") {
+            step(n, "recall");
+            step(n, "guardar_na_memoria");
+            let fonte = loja.join("CLAUDE.local.md").to_string_lossy().into_owned();
+            demo_mcp(
+                &exe,
+                "guardar_na_memoria",
+                json!({"texto":"A consulta de pedidos da loja lê a tabela_pedidos sem UNION e sem HAVING, com um nome de aba por consulta.","fonte":fonte,"ordem":"guarda na memória o essencial"}),
+            );
+            say(
+                n,
+                "Li as regras da loja: a consulta de pedidos não usa UNION nem HAVING, e cada consulta leva o nome da aba.",
+            );
+            end(14);
+        } else if line.contains(r#""content":"pode"#) {
+            step(n, "comecar_trabalho");
+            demo_mcp(
+                &exe,
+                "comecar_trabalho",
+                json!({"repo":"acme/loja","nome":"importação em lote","briefing":"Corrija a importação em lote para conferir a chave antes de gravar, com teste, e abra o PR.","ordem":"pode","motivo":"o operador aceitou a oferta"}),
+            );
+            say(
+                n,
+                "Comecei a corrigir a importação em lote na acme/loja; ele aparece no painel.",
+            );
+            end(20);
+        } else if line.contains("o que está agendado") {
+            step(n, "agenda");
+            let resp = demo_mcp(&exe, "agenda", json!({}));
+            let found = re_agenda_count
+                .find(&resp)
+                .map(|m| m.as_str())
+                .unwrap_or("nada agendado");
+            say(
+                n,
+                &format!("Tem {found}: estão no painel, embaixo, com a próxima vez de cada uma."),
+            );
+            end(8);
+        } else if line.contains("cancela a do deploy") {
+            step(n, "agenda");
+            let resp = demo_mcp(&exe, "agenda", json!({}));
+            let id = re_deploy_id
+                .captures(&resp)
+                .and_then(|c| c.get(1))
+                .map(|m| m.as_str())
+                .unwrap_or_default();
+            step(n, "cancelar_agendada");
+            demo_mcp(
+                &exe,
+                "cancelar_agendada",
+                json!({"id":id,"ordem":"cancela a do deploy"}),
+            );
+            say(n, "Cancelei a conferência do deploy de hoje.");
+            end(8);
+        } else if line.contains("me lembra") {
+            let h = time::minute(time::now_ms() + 3_600_000, 0)[11..].to_string();
+            step(n, "agendar");
+            demo_mcp(
+                &exe,
+                "agendar",
+                json!({"tipo":"lembrete","nome":"conferir a versão no ar","texto":"conferir a versão no ar","hora":h,"ordem":"me lembra de conferir a versão no ar"}),
+            );
+            say(
+                n,
+                &format!("Combinado: às {h} eu te lembro de conferir a versão no ar."),
+            );
+            end(9);
+        } else if line.contains("toda segunda") {
+            step(n, "agendar");
+            demo_mcp(
+                &exe,
+                "agendar",
+                json!({"tipo":"pesquisa","nome":"PRs parados","texto":"Os PRs do operador na acme/loja abertos há mais de 3 dias, com o CI e o review de cada um. É novidade haver algum.","dias":["seg"],"hora":"09:00","repos":["acme/loja"],"ordem":"toda segunda às 9h, os meus PRs abertos há mais de 3 dias"}),
+            );
+            say(
+                n,
+                "Agendei: toda segunda às 9h eu confiro os seus PRs abertos há mais de 3 dias, e só aviso se houver algum.",
+            );
+            end(9);
+        } else if line.contains("de 15 em 15") {
+            step(n, "agendar");
+            demo_mcp(
+                &exe,
+                "agendar",
+                json!({"tipo":"pesquisa","nome":"deploy de hoje","texto":"A versão no ar da loja subiu da 1.4.2 para a 1.5.0? É novidade a 1.5.0 no ar.","cada_min":15,"ate_achar":true,"repos":["acme/loja"],"ordem":"de 15 em 15 minutos, confere a versão no ar e me chama quando subir"}),
+            );
+            say(
+                n,
+                "Agendei: de 15 em 15 minutos eu confiro a versão no ar e te chamo quando a 1.5.0 subir. Acaba sozinho quando subir, ou no fim do dia.",
+            );
+            end(9);
+        } else if line.contains("foi mergeado") {
+            step(n, "agendar");
+            demo_mcp(
+                &exe,
+                "agendar",
+                json!({"tipo":"pesquisa","nome":"merge do #91","texto":"O acme/loja#91 foi mergeado? É novidade o merge.","cada_min":30,"ate_achar":true,"repos":["acme/loja"],"ordem":"confere se o acme/loja#91 foi mergeado"}),
+            );
+            say(
+                n,
+                "Agendei: de 30 em 30 minutos eu confiro o acme/loja#91 e te chamo quando ele for mergeado.",
+            );
+            end(9);
+        } else if line.contains("/fundo") && line.contains("rcb") {
+            step(n, "aprofundar");
+            demo_mcp(
+                &exe,
+                "aprofundar",
+                json!({"pergunta":"Contexto: a remoção de 09/12 entrou pelo acme/loja#58. Pergunta: ela está na rcb?","titulo":"A remoção de 09/12 está na rcb?","repos":["acme/loja"]}),
+            );
+            say(
+                n,
+                "Comecei a pesquisa; ela aparece aqui embaixo enquanto roda.",
+            );
+            end(12);
+        } else if line.contains("/fundo") {
+            step(n, "aprofundar");
+            demo_mcp(
+                &exe,
+                "aprofundar",
+                json!({"pergunta":"Contexto: o lote de hoje gravou pedidos duplicados na tabela_pedidos. Pergunta: por que a importação em lote duplica pedido e o webhook não?","titulo":"Por que a importação em lote duplica pedido e o webhook não?","repos":["acme/loja"]}),
+            );
+            say(
+                n,
+                "Comecei a pesquisa; ela aparece no painel, e o resultado chega na próxima mensagem desta frente.",
+            );
+            end(12);
+        } else if line.contains("só a Ana") {
+            step(n, "propor_envio");
+            demo_mcp(
+                &exe,
+                "propor_envio",
+                json!({"canal":"C0LOJA42","canal_nome":"loja-suporte","rotulo":"conversa","texto":"A importação em lote parou de duplicar pedido.\nO acme/loja#31 entrou ontem à noite.\nConfira os seus lotes de hoje antes de reenviar.\nA segunda via do relatório sai amanhã, detalhes em https://itens.example.test/c/90 e com @ana.","motivo":"a Ana pediu o aviso dos lotes"}),
+            );
+            say(
+                n,
+                "Propus o aviso abaixo no canal; nada sai sem a sua decisão.",
+            );
+            end(30);
+        } else if line.contains("todo mundo") {
+            step(n, "propor_envio");
+            demo_mcp(
+                &exe,
+                "propor_envio",
+                json!({"canal":"C0LOJA42","canal_nome":"loja-suporte","rotulo":"conversa","texto":"A importação em lote parou de duplicar pedido.\nO acme/loja#31 entrou ontem à noite.\nConfira os seus lotes de hoje antes de reenviar.\n<!channel> a segunda via do relatório sai amanhã, detalhes em https://itens.example.test/c/90 e com @ana.","motivo":"o time todo precisa saber antes de reenviar"}),
+            );
+            say(
+                n,
+                "Propus o aviso abaixo no canal; nada sai sem a sua decisão.",
+            );
+            end(30);
+        } else if line.contains("fio") || line.contains("Slack") || line.contains("slack") {
+            reads(n, "mcp__claude_ai_Slack__slack_read_thread");
+            step(n, "entity");
+            step(n, "propor_envio");
+            demo_mcp(
+                &exe,
+                "propor_envio",
+                json!({"canal":"C0LOJA42","fio":"1765800000.000100","canal_nome":"loja-suporte","fio_inicio":"Alguém viu pedido duplicado de novo hoje?","texto":"A duplicação voltou pela *importação em lote*, não pelo webhook.\nCorreção no PR acme/loja#31; aviso aqui quando entrar.","motivo":"o time perguntou no fio se era o mesmo erro"}),
+            );
+            say(
+                n,
+                "Li o fio: perguntaram se era o mesmo erro da semana passada. Propus a resposta abaixo; nada sai sem a sua decisão.",
+            );
+            end(42);
+        } else if line.contains("mergeia") {
+            step(n, "propor_merge");
+            demo_mcp(
+                &exe,
+                "propor_merge",
+                json!({"pr":"acme/loja#32","ordem":"mergeia o acme/loja#32","motivo":"o operador mandou mergear; o CI está verde"}),
+            );
+            say(
+                n,
+                "Propus o merge do acme/loja#32 no head de agora; digite acme/loja#32 no cartão para aprovar.",
+            );
+            end(12);
+        } else if line.contains("lembra") {
+            step(n, "entity");
+            demo_mcp(&exe, "entity", json!({"entidade":"pr:215"}));
+            say(
+                n,
+                "Do acme/fretes#215 eu lembro:\n\n- **10/12** · mergeado ✓ · «Tabela de CEP de dezembro» (acme/fretes#215)\n- **15/12** · o CI ficou vermelho depois do merge da main, no teste de prazo (sem selo: veio do CI)",
+            );
+            end(14);
+        } else if line.contains("investiga na loja") {
+            let subj = if line.contains("o webhook repete") {
+                "webhook repetido"
+            } else {
+                "importação lenta"
+            };
+            demo_out(
+                &json!({"type":"assistant","message":{"id":format!("m{n}a"),"usage":{},"content":[{"type":"tool_use","name":"mcp__leme__abrir_analise","input":{"repositorio":"acme/loja"}}]}}).to_string(),
+            );
+            let r = demo_mcp(
+                &exe,
+                "abrir_analise",
+                json!({"repositorio":"acme/loja","assunto":subj,"briefing":"Entender o caso na loja: leia o código e rode os testes, sem mudar nada.","ordem":"investiga na loja"}),
+            );
+            if line.contains("confere de novo") {
+                let sid = re_analise_id
+                    .captures(&r)
+                    .and_then(|c| c.get(1))
+                    .map(|m| m.as_str())
+                    .unwrap_or_default();
+                demo_mcp(
+                    &exe,
+                    "seguir_analise",
+                    json!({"analise":sid,"mensagem":"Confira de novo o que ficou sem medir.","ordem":"investiga na loja"}),
+                );
+            }
+            if subj.starts_with("webhook") {
+                say(
+                    n,
+                    "O webhook repete porque a dedup confere a chave fora da transação: o reenvio chega antes da gravação terminar. O teste do webhook passa; não deu para medir o tempo de reenvio do provedor.",
+                );
+            } else {
+                say(
+                    n,
+                    "A importação está lenta porque confere a chave pedido a pedido: no lote de exemplo são 500 consultas. O teste da importação passa; não deu para medir com o banco de verdade.",
+                );
+            }
+            end(30);
+        } else if line.contains("consulta genérica") {
+            step(n, "pensar_fundo");
+            if let Some(Ok(a)) = lines.next() {
+                ctl(&a);
+            }
+            if let Some(Ok(b)) = lines.next() {
+                ctl(&b);
+            }
+            demo_mcp(
+                &exe,
+                "pensar_fundo",
+                json!({"motivo":"a consulta segue as regras do repositório"}),
+            );
+            step(n, "recall");
+            say(
+                n,
+                "Aqui está a consulta genérica dos pedidos repetidos por chave no período, com o esquema e os parâmetros do painel:\n\n```sql\n-- consulta genérica: pedidos repetidos por chave\nSELECT p.chave AS chave, COUNT(p.id) AS vezes\nFROM loja.tabela_pedidos p\nWHERE p.criado_em >= :inicio AND p.criado_em < :fim\nGROUP BY p.chave\nHAVING COUNT(p.id) > 1\n```",
+            );
+            end(240);
+        } else if line.contains("card") {
+            step(n, "recall");
+            reads(n, "mcp__cartoes__ler_card");
+            step(n, "propor_card");
+            demo_mcp(
+                &exe,
+                "propor_card",
+                json!({"quadro":"acme-loja","rotulo":"quadro","alternativa":"acme-dados","texto":"Dedup na importação em lote\n\nConferir a chave antes de gravar na tabela_pedidos, com teste do lote de exemplo.","motivo":"os dois cards da dedup do webhook foram para acme-loja, e a correção é da mesma tabela; a alternativa era acme-dados, que recebe os de relatório"}),
+            );
+            say(
+                n,
+                "Propus o card abaixo no quadro acme-loja; nada é criado sem a sua decisão.",
+            );
+            end(18);
+        } else if line.contains("trabalho") {
+            if line.contains("diz ao trabalho") {
+                step(n, "tarefa");
+                let resp = demo_mcp(&exe, "tarefa", json!({}));
+                let id = re_trabalho_id
+                    .find(&resp)
+                    .map(|m| m.as_str())
+                    .unwrap_or_default();
+                step(n, "dizer_ao_trabalho");
+                demo_mcp(
+                    &exe,
+                    "dizer_ao_trabalho",
+                    json!({"id":id,"texto":"só o backend"}),
+                );
+                say(
+                    n,
+                    "Deixei para o trabalho das settings: vai na próxima pausa dele.",
+                );
+            } else if line.contains("settings") {
+                step(n, "comecar_trabalho");
+                demo_mcp(
+                    &exe,
+                    "comecar_trabalho",
+                    json!({"repo":"acme/loja","nome":"settings: backend e tela","briefing":"Mude as settings da loja: o backend e a tela de configurações, com testes, e abra o PR.","ordem":"começa um trabalho","motivo":"o operador pediu"}),
+                );
+                say(
+                    n,
+                    "Comecei as settings na acme/loja; o plano e o que ele muda aparecem aqui embaixo.",
+                );
+            } else if line.contains("para o trabalho") {
+                step(n, "tarefa");
+                let resp = demo_mcp(&exe, "tarefa", json!({}));
+                let id = re_trabalho_id
+                    .find(&resp)
+                    .map(|m| m.as_str())
+                    .unwrap_or_default();
+                step(n, "parar_tarefa");
+                demo_mcp(
+                    &exe,
+                    "parar_tarefa",
+                    json!({"id":id,"ordem":"para o trabalho"}),
+                );
+                say(
+                    n,
+                    "Parei o trabalho de listar a raiz; ele fica parado no painel.",
+                );
+            } else if line.contains("contar") {
+                step(n, "comecar_trabalho");
+                demo_mcp(
+                    &exe,
+                    "comecar_trabalho",
+                    json!({"repo":"acme/loja","nome":"contar os arquivos","briefing":"Conte os arquivos da raiz da loja, sem mudar nada.","ordem":"começa um trabalho","motivo":"o operador pediu"}),
+                );
+                say(
+                    n,
+                    "Comecei a contar os arquivos na acme/loja; o resultado chega no painel quando terminar.",
+                );
+            } else if line.contains("conferir") {
+                step(n, "comecar_trabalho");
+                demo_mcp(
+                    &exe,
+                    "comecar_trabalho",
+                    json!({"repo":"acme/loja","nome":"conferir a raiz","briefing":"Confira as pastas da raiz da loja, sem mudar nada; se precisar de uma decisão, pergunte.","ordem":"começa um trabalho","motivo":"o operador pediu"}),
+                );
+                say(
+                    n,
+                    "Comecei a conferir a raiz da acme/loja; se ele precisar de você, a pergunta aparece no painel.",
+                );
+            } else if line.contains("sugira") {
+                say(
+                    n,
+                    "A importação em lote grava antes de conferir a chave, a mesma causa do webhook. Se for para corrigir já, abro um trabalho na acme/loja que confere a chave e abre o PR.",
+                );
+            } else if line.contains("importação") || line.contains("importacao") {
+                step(n, "comecar_trabalho");
+                demo_mcp(
+                    &exe,
+                    "comecar_trabalho",
+                    json!({"repo":"acme/loja","nome":"importação confere a chave","briefing":"Corrija a importação em lote para conferir a chave antes de gravar, com teste do lote com chave repetida, e abra o PR.","ordem":"começa um trabalho","motivo":"o operador pediu"}),
+                );
+                say(
+                    n,
+                    "Comecei a corrigir a importação na acme/loja; o plano e o que ele muda aparecem aqui embaixo.",
+                );
+            } else {
+                step(n, "comecar_trabalho");
+                demo_mcp(
+                    &exe,
+                    "comecar_trabalho",
+                    json!({"repo":"acme/loja","nome":"listar a raiz","briefing":"Liste os arquivos da raiz da loja, sem mudar nada.","ordem":"começa um trabalho","motivo":"o operador pediu"}),
+                );
+                say(
+                    n,
+                    "Comecei a listar a raiz da acme/loja; ele aparece no painel.",
+                );
+            }
+            end(20);
+        } else {
+            step(n, "entity");
+            demo_mcp(&exe, "entity", json!({"entidade":"tabela:tabela_pedidos"}));
+            step(n, "recall");
+            demo_mcp(
+                &exe,
+                "recall",
+                json!({"texto":"pedidos duplicados importação em lote"}),
+            );
+            step(n, "recall");
+            say(
+                n,
+                "Voltou, mas **não pelo mesmo motivo**: a dedup da acme/loja#12 trata o reenvio do webhook, e o caso de hoje é a *importação em lote*.\n\n### Onde está\n\n| PR | o quê | estado |\n|:-|:-|:-|\n| acme/loja#12 | dedup do webhook | mergeado ✓ |\n| acme/loja#31 | dedup da importação | aberto |\n\n### O que falta\n\n- [x] o webhook confere a chave desde 18/11\n- [ ] a importação grava antes de conferir (`src/importacao.rs:40-58`)\n\n```rust\nif existe(&chave)? { return Ok(()); }\n```\n\n> A correção é conferir a chave na mesma transação do lote.\n\nMais no [desenho da importação](https://example.com/loja/importacao).",
+            );
+            end(31);
+        }
+    }
+    Ok(())
+}
 
 fn toml_str(p: &Path) -> String {
-    serde_json::Value::from(p.to_string_lossy()).to_string()
+    Value::from(p.to_string_lossy()).to_string()
 }
 
 /// Monta a pasta do demo e aponta o leme para ela (`LEME_CONFIG`, `LEME_DATA`, `LEME_CLAUDE`,
@@ -587,23 +1409,18 @@ pub fn setup(dir: &Path) -> Res<()> {
         std::fs::write(data.join("cards").join(format!("{name}.md")), card)?;
     }
     let exe = std::env::current_exe()?;
-    let claude = dir.join("claude.sh");
-    let script = CLAUDE.replacen(
-        "out() {",
-        &format!("LEME={}\nout() {{", sh_quote(&exe.to_string_lossy())),
-        1,
-    );
-    std::fs::write(&claude, script)?;
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755))?;
-    let gh = dir.join("gh.sh");
-    std::fs::write(&gh, GH)?;
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755))?;
+    let dir_str = dir.to_string_lossy().into_owned();
+    let claude = platform::write_wrapper(&dir, "claude", &exe, &["_demo-claude", &dir_str])?;
+    let gh = platform::write_wrapper(&dir, "gh", &exe, &["_demo-gh", &dir_str])?;
     // SAFETY: roda no começo do `leme serve`, antes de subir qualquer thread.
     unsafe {
         std::env::set_var("LEME_CONFIG", &conf);
         std::env::set_var("LEME_DATA", &data);
         std::env::set_var("LEME_CLAUDE", &claude);
         std::env::set_var("LEME_GH", &gh);
+        if std::env::var_os("LEME_DEMO").is_none() {
+            std::env::set_var("LEME_DEMO", &dir);
+        }
     }
     Ok(())
 }
@@ -629,7 +1446,7 @@ fn loja(dir: &Path) -> Res<()> {
         &["add", "."],
         &["commit", "-qm", "loja"],
     ] {
-        let ok = Command::new("git")
+        let ok = crate::platform::program("git")
             .arg("-C")
             .arg(dir)
             .args([
@@ -650,10 +1467,6 @@ fn loja(dir: &Path) -> Res<()> {
         }
     }
     Ok(())
-}
-
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
 }
 
 /// Os fatos do demo: o id, o tipo, o texto, há quantos dias, a origem, a fonte e as chaves.

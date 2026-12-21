@@ -590,7 +590,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let cfg = Config {
+            backend: crate::config::Backend::Claude,
             claude_dir: "/nada".into(),
+            agy_dir: "/nada-agy".into(),
+            agy_dir_set: false,
             conf_dir: dir.join("config"),
             data_dir: dir.clone(),
             rank: Rank {

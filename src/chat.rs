@@ -28,7 +28,6 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -387,6 +386,25 @@ pub enum Out {
     Memory {
         memory: Memory,
     },
+    /// Resultado de uma transcrição de microfone (`In::Transcribe`): texto redigido ou erro. Não se
+    /// grava em `tela.jsonl`.
+    Transcript {
+        text: String,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// Áudio sintetizado pelo motor local (`In::Speak`), em WAV base64, ou erro. Não se grava em
+    /// `tela.jsonl`.
+    Speech {
+        wav_b64: String,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// Estado dos motores locais de voz (`audio.rs`): enviado ao subir e durante/após o download.
+    /// Estado: não se grava em `tela.jsonl`.
+    VoiceStatus {
+        status: crate::audio::VoiceStatus,
+    },
 }
 
 /// O passo do trabalhador de pesquisa (`aprofundar`) num turno: o modelo, o tempo e o custo dele, se
@@ -528,6 +546,26 @@ pub enum In {
         text: String,
         base: String,
     },
+    /// Áudio gravado no app (WAV PCM 16-bit em base64) para transcrever no núcleo (`Out::Transcript`).
+    Transcribe {
+        wav_b64: String,
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional))]
+        lang: Option<String>,
+    },
+    /// Texto para sintetizar com o motor local (`Out::Speech`).
+    Speak {
+        text: String,
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional))]
+        voice: Option<String>,
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional))]
+        rate: Option<f32>,
+    },
+    /// Baixa sob demanda o motor neural offline (`sherpa-onnx` + Whisper + Supertonic-3), enviando
+    /// atualizações de estado em `Out::VoiceStatus`.
+    VoiceSetup,
 }
 
 pub struct Chat<'a> {
@@ -638,6 +676,9 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
     // abertura viria repetida a cada vez que o leme abre). O que vem depois da abertura é novo.
     chat.tx.show(Out::Settings {
         settings: settings::load(&cfg.conf_dir),
+    });
+    chat.tx.show(Out::VoiceStatus {
+        status: crate::audio::status(cfg),
     });
     for o in saved(&cfg.data_dir.join(SCREEN), KEEP) {
         chat.tx.show(o);
@@ -850,6 +891,41 @@ impl<'a> Chat<'a> {
             In::Card { ws, text, base } => {
                 let note = memory::save_card(&self.c, self.cfg, &ws, &text, &base)?;
                 self.show_memory(note)?;
+                Ok(false)
+            }
+            In::Transcribe { wav_b64, lang } => {
+                let cfg = self.cfg.clone();
+                let tx = self.tx.tx.clone();
+                std::thread::spawn(move || {
+                    let (text, error) = crate::audio::transcribe(&cfg, &wav_b64, lang.as_deref());
+                    let _ = tx.send(Out::Transcript { text, error });
+                });
+                Ok(false)
+            }
+            In::Speak { text, voice, rate } => {
+                let cfg = self.cfg.clone();
+                let tx = self.tx.tx.clone();
+                std::thread::spawn(move || {
+                    let (wav_b64, error) = crate::audio::speak(&cfg, &text, voice.as_deref(), rate);
+                    let _ = tx.send(Out::Speech { wav_b64, error });
+                });
+                Ok(false)
+            }
+            In::VoiceSetup => {
+                let cfg = self.cfg.clone();
+                let tx = self.tx.tx.clone();
+                std::thread::spawn(move || {
+                    let Ok(_guard) = crate::audio::download_guard().try_lock() else {
+                        let mut st = crate::audio::status(&cfg);
+                        st.downloading = true;
+                        st.message = Some("download já em andamento…".into());
+                        let _ = tx.send(Out::VoiceStatus { status: st });
+                        return;
+                    };
+                    crate::audio::download_models(&cfg, |status| {
+                        let _ = tx.send(Out::VoiceStatus { status });
+                    });
+                });
                 Ok(false)
             }
             In::Stop | In::Quit => Ok(false), // o `core` trata antes
@@ -1362,12 +1438,18 @@ impl<'a> Chat<'a> {
             actions::contaminate_at(&file)?;
         }
 
-        // As imagens vão ao cérebro como blocos do stream-json, junto com o texto, e ficam no turno:
-        // a análise que ele abrir as recebe.
+        // As imagens vão ao cérebro como blocos do stream-json (Claude) ou como caminhos em
+        // `<dados>/imagens/` para leitura via `read_file` (`agy`), e ficam no turno para a análise.
         for id in &images {
             actions::push_at(&file, "imagens", &json!({"id": id, "origem": "operador"}))?;
         }
-        let pics = images::blocks(cfg, &images)?;
+        let (prompt, pics) = if cfg.backend == crate::config::Backend::Agy {
+            let mut p = prompt;
+            p.push_str(&crate::agy::image_prompt_note(cfg, &images));
+            (p, Vec::new())
+        } else {
+            (prompt, images::blocks(cfg, &images)?)
+        };
         let mut b = self.pool.brains.swap_remove(i);
         let stop = Arc::new(AtomicBool::new(false));
         self.running.insert(ws.clone(), stop.clone());
@@ -2369,14 +2451,15 @@ struct Screen {
 impl Screen {
     /// Sem o arquivo (disco cheio, permissão), a conversa segue, só não volta ao reabrir.
     fn open(path: &Path, tx: Sender<Out>) -> Screen {
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .append(true)
-            .create(true)
-            .mode(0o600)
-            .open(path)
-            .ok()
-            .map(Arc::new);
+        let file = crate::platform::open_private(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .append(true)
+                .create(true),
+            path,
+        )
+        .ok()
+        .map(Arc::new);
         // Uma queda no meio da escrita deixa a última linha sem o fim: a próxima começa numa nova,
         // para não colar nela e se perder junto.
         if let Some(mut f) = file.as_deref() {
@@ -2410,6 +2493,9 @@ impl Screen {
                 | Out::Waiting { .. }
                 | Out::Image { .. }
                 | Out::Memory { .. }
+                | Out::Transcript { .. }
+                | Out::Speech { .. }
+                | Out::VoiceStatus { .. }
                 | Out::Quit
         );
         if let Some(mut f) = self.file.as_deref()
@@ -2640,16 +2726,17 @@ fn comma(x: f64, decimals: usize) -> String {
     format!("{x:.decimals$}").replace('.', ",")
 }
 
-/// A espécie de um passo, para contar: o nome da ferramenta, e a de comandos pelo que ela lê (um PR,
-/// uma issue, o histórico).
+/// A espécie de um passo, para contar: o nome da ferramenta (já normalizando nomes do `agy`), e a
+/// de comandos pelo que ela lê (um PR, uma issue, o histórico).
 pub fn key(name: &str, input: &Value) -> String {
-    if let Some(k) = connector(name) {
+    let (norm, norm_input) = crate::agy::normalize_tool(name, input);
+    if let Some(k) = connector(&norm) {
         return k.into();
     }
-    if name != "Bash" {
-        return name.into();
+    if norm != "Bash" {
+        return norm;
     }
-    match tasks::source_of(name, input, &[]).map(|s| s.kind) {
+    match tasks::source_of(&norm, &norm_input, &[]).map(|s| s.kind) {
         Some(k) if k == "pr" || k == "issue" => format!("Bash:{k}"),
         _ => "Bash:git".into(),
     }
@@ -2672,15 +2759,17 @@ fn connector(name: &str) -> Option<&'static str> {
 /// Um passo em palavras de trabalho, nunca o nome da ferramenta: «consultou a memória», «leu
 /// src/importacao.rs», «conferiu acme/loja#12».
 pub fn said(name: &str, input: &Value) -> String {
-    let name = connector(name).unwrap_or(name);
+    let (norm, norm_input) = crate::agy::normalize_tool(name, input);
+    let norm = connector(&norm).map_or(norm, String::from);
     let quoted = |k: &str| {
-        input[k]
+        norm_input[k]
             .as_str()
+            .filter(|q| !q.trim().is_empty())
             .map(|q| format!(" «{}»", context::cut(q.trim(), 40)))
             .unwrap_or_default()
     };
-    let read = tasks::source_of(name, input, &[]);
-    match name.rsplit("__").next().unwrap_or(name) {
+    let read = tasks::source_of(&norm, &norm_input, &[]);
+    match norm.rsplit("__").next().unwrap_or(&norm) {
         "recall" => format!("consultou a memória{}", quoted("texto")),
         "entity" => format!("procurou na memória{}", quoted("entidade")),
         "abrir_memoria" => "abriu uma lembrança".into(),
@@ -2703,7 +2792,7 @@ pub fn said(name: &str, input: &Value) -> String {
         "tarefa" => "leu o resultado de uma tarefa".into(),
         "abrir_analise" => format!(
             "trabalhou numa análise no {}",
-            input["repositorio"]
+            norm_input["repositorio"]
                 .as_str()
                 .map_or("repositório", |r| r.rsplit('/').next().unwrap_or(r))
         ),
@@ -2746,7 +2835,17 @@ fn recent(said: &[String]) -> Vec<String> {
 
 /// O passo como a linha do fim o conta: o verbo, e o singular e o plural do que ele fez.
 fn words(tool: &str) -> (&'static str, &'static str, &'static str) {
-    match tool.rsplit("__").next().unwrap_or(tool) {
+    let canonical = match tool {
+        "read_file" | "view_file" => "Read",
+        "grep_search" => "Grep",
+        "find_by_name" | "list_dir" => "Glob",
+        "run_command" => "Bash",
+        "search_web" => "WebSearch",
+        "read_url_content" => "WebFetch",
+        t if crate::agy::is_write_tool(t) => "Write",
+        t => t,
+    };
+    match canonical.rsplit("__").next().unwrap_or(canonical) {
         "recall" | "entity" => ("lembrou", "", ""),
         "Read" => ("leu", "arquivo", "arquivos"),
         "Grep" => ("buscou", "vez no código", "vezes no código"),
@@ -4187,49 +4286,61 @@ pub mod tests {
         drop(r);
         let file = std::fs::read_to_string(cfg.data_dir.join(SCREEN)).unwrap();
         assert!(!file.contains(&secret), "redigido antes de gravar");
-        let mode = std::fs::metadata(cfg.data_dir.join(SCREEN))
-            .unwrap()
-            .permissions();
-        assert_eq!(
-            std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
-            0o600
-        );
+        #[cfg(unix)]
+        {
+            let mode = std::fs::metadata(cfg.data_dir.join(SCREEN))
+                .unwrap()
+                .permissions();
+            assert_eq!(
+                std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+                0o600
+            );
+        }
 
         let again = run(&cfg, vec![]);
         assert_eq!(
             kinds(&again),
             [
-                "settings", "mine", "route", "text", "done", "done", "proposal", "decided", "note",
+                "settings",
+                "voicestatus",
+                "mine",
+                "route",
+                "text",
+                "done",
+                "done",
+                "proposal",
+                "decided",
+                "note",
                 "quit"
             ],
             "{again:#?}"
         );
         assert_eq!(
-            again[1],
+            again[2],
             Out::Mine {
                 text: "a tabela_pedidos duplicou? senha=[redigido]".into(),
                 images: vec![]
             }
         );
         assert!(matches!(
-            &again[5],
+            &again[6],
             Out::Done {
                 contaminated: true,
                 ..
             }
         ));
         assert!(
-            matches!(&again[6], Out::Proposal { id: p, lines, .. }
+            matches!(&again[7], Out::Proposal { id: p, lines, .. }
                 if *p == id && lines.contains(&"  │ oi".to_string())
                     && !lines.iter().any(|l| l.starts_with("Enter "))),
             "{:?}",
-            again[6]
+            again[7]
         );
         assert!(
-            matches!(&again[7], Out::Decided { id: p, status, .. } if *p == id && status == "expirada")
+            matches!(&again[8], Out::Decided { id: p, status, .. } if *p == id && status == "expirada")
         );
         assert!(
-            matches!(&again[8], Out::Note { text, .. } if text.starts_with("leme · ")),
+            matches!(&again[9], Out::Note { text, .. } if text.starts_with("leme · ")),
             "a abertura vem depois da conversa"
         );
 
@@ -4271,12 +4382,12 @@ pub mod tests {
         );
         assert_eq!(
             kinds(&run(&cfg, vec![])),
-            ["settings", "note", "quit"],
+            ["settings", "voicestatus", "note", "quit"],
             "nada volta"
         );
         assert_eq!(
             kinds(&run(&cfg, vec![])),
-            ["settings", "note", "quit"],
+            ["settings", "voicestatus", "note", "quit"],
             "nem de novo"
         );
         assert_eq!(std::fs::read(&month).unwrap(), before, "o log não muda");
@@ -4287,10 +4398,19 @@ pub mod tests {
         let after = run(&cfg, vec![]);
         assert_eq!(
             kinds(&after),
-            ["settings", "mine", "route", "text", "done", "note", "quit"]
+            [
+                "settings",
+                "voicestatus",
+                "mine",
+                "route",
+                "text",
+                "done",
+                "note",
+                "quit"
+            ]
         );
         assert_eq!(
-            after[1],
+            after[2],
             Out::Mine {
                 text: "e agora?".into(),
                 images: vec![]
@@ -5682,5 +5802,100 @@ pub mod tests {
         assert_eq!(saved(&path, 200).len(), 12);
         assert!(saved(&dir.join("nada.jsonl"), 200).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalizes_agy_tool_names_without_leaking_cli_names() {
+        assert_eq!(key("read_file", &json!({"Path": "/a/b.rs"})), "Read");
+        assert_eq!(
+            key("view_file", &json!({"AbsolutePath": "/a/b.rs"})),
+            "Read"
+        );
+        assert_eq!(
+            key("grep_search", &json!({"SearchPath": "/a", "Query": "x"})),
+            "Grep"
+        );
+        assert_eq!(
+            key("find_by_name", &json!({"SearchDirectory": "/a"})),
+            "Glob"
+        );
+        assert_eq!(key("list_dir", &json!({"DirectoryPath": "/a"})), "Glob");
+        assert_eq!(
+            key(
+                "run_command",
+                &json!({"CommandLine": "gh pr view 12 -R acme/loja"})
+            ),
+            "Bash:pr"
+        );
+        assert_eq!(key("search_web", &json!({"query": "rust"})), "WebSearch");
+        assert_eq!(
+            key("read_url_content", &json!({"Url": "https://example.test"})),
+            "WebFetch"
+        );
+        assert_eq!(
+            key(
+                "call_mcp_tool",
+                &json!({"ServerName": "leme_leme", "ToolName": "recall", "Arguments": {"texto": "frete"}})
+            ),
+            "mcp__leme__recall"
+        );
+
+        let samples = [
+            said("read_file", &json!({"Path": "/src/loja/app.rs"})),
+            said(
+                "grep_search",
+                &json!({"SearchPath": "/src/loja", "Query": "frete"}),
+            ),
+            said("list_dir", &json!({"DirectoryPath": "/src/loja"})),
+            said(
+                "run_command",
+                &json!({"CommandLine": "gh pr view 12 -R acme/loja"}),
+            ),
+            said("search_web", &json!({"query": "rust 2024"})),
+            said(
+                "read_url_content",
+                &json!({"Url": "https://docs.example.test/guia"}),
+            ),
+            said(
+                "call_mcp_tool",
+                &json!({"ServerName": "leme_leme", "ToolName": "recall", "Arguments": {"texto": "frete"}}),
+            ),
+            said(
+                "call_mcp_tool",
+                &json!({"ServerName": "leme_leme", "ToolName": "abrir_analise", "Arguments": {"repositorio": "acme/loja"}}),
+            ),
+            fold(
+                &[
+                    "read_file".into(),
+                    "grep_search".into(),
+                    "run_command".into(),
+                    "search_web".into(),
+                    "read_url_content".into(),
+                ],
+                &[],
+                None,
+            ),
+        ];
+        assert_eq!(samples[0], "leu loja/app.rs");
+        assert_eq!(samples[1], "buscou «frete» no código");
+        assert_eq!(samples[3], "conferiu acme/loja#12");
+        assert_eq!(samples[6], "consultou a memória «frete»");
+        assert_eq!(samples[7], "trabalhou numa análise no loja");
+        for s in &samples {
+            for raw in [
+                "read_file",
+                "view_file",
+                "grep_search",
+                "find_by_name",
+                "list_dir",
+                "run_command",
+                "search_web",
+                "read_url_content",
+                "call_mcp_tool",
+                "leme_leme",
+            ] {
+                assert!(!s.contains(raw), "vazou «{raw}» em «{s}»");
+            }
+        }
     }
 }

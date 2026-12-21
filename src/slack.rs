@@ -41,6 +41,13 @@ pub fn reading() -> Vec<String> {
     READ.iter().map(|t| full(t)).collect()
 }
 
+fn kind(cfg: &Config) -> Kind<'_> {
+    Kind {
+        model: cfg.fast_model(),
+        ..KIND
+    }
+}
+
 fn read_raw(cfg: &Config, request: &str) -> Res<worker::WorkerOut> {
     let prompt = format!(
         "Você é o leitor do Slack do leme: só lê e busca, nunca envia. Faça o pedido com as \
@@ -50,7 +57,7 @@ fn read_raw(cfg: &Config, request: &str) -> Res<worker::WorkerOut> {
          diga de qual mensagem ela é. Sem opinião.\n\nPedido: {request}"
     );
     let rule = json!({"ferramentas": READ.iter().map(|t| full(t)).collect::<Vec<_>>()});
-    let out = worker::run(cfg, &KIND, &prompt, &rule)?;
+    let out = worker::run(cfg, &kind(cfg), &prompt, &rule)?;
     // Nunca uma resposta vazia: o cérebro diria que não achou nada.
     if let Some(e) = out.error {
         return Err(e.into());
@@ -128,7 +135,7 @@ pub fn send(cfg: &Config, args: &Value, watch: Option<&worker::Watch>) -> Res<Do
          nenhum outro, e responda só com o link da mensagem:\n{input}"
     );
     let rule = json!({"ferramentas": [full(SEND)], "entrada": input});
-    let out = worker::run_watched(cfg, &KIND, &prompt, &rule, watch)?;
+    let out = worker::run_watched(cfg, &kind(cfg), &prompt, &rule, watch)?;
     let result = worker::written(&out, watch, "o enviador", "enviar", "a mensagem")?;
     // O link vem do resultado da ferramenta, no campo dele: nunca da resposta do enviador nem do
     // leitor. Sem link, não há botão.

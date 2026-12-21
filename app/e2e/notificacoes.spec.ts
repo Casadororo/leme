@@ -3,10 +3,9 @@
 // aconteceu. Em foco nada sai (fica o som), e nunca pela conversa que volta. Nenhuma sai de verdade: no
 // demo, o processo principal anota cada pedido em notificacoes.txt, e o teste espia ali.
 import { expect, test, type Page } from '@playwright/test'
-import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch } from './app'
+import { demoDir, killCore, launch } from './app'
 
 type Notice = { group: string; title: string; body: string; to: { k: string; id: string } }
 
@@ -112,8 +111,7 @@ test('nunca pela conversa que volta ao recarregar ou quando o núcleo sobe de no
     await expect(page.locator('[data-testid^="pergunta-"]')).toBeVisible()
     await expect(page.locator('[data-testid^="proposta-"]')).toBeVisible()
     // O núcleo cai e sobe de novo: a conversa inteira volta, nenhuma.
-    const core = execFileSync('pgrep', ['-f', `serve --demo ${demo}`]).toString().trim().split('\n')[0]
-    process.kill(Number(core))
+    killCore(demo)
     await expect(page.getByTestId('link')).toHaveText('religando')
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await expect(page.locator('[data-testid^="proposta-"]')).toBeVisible()

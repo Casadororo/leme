@@ -22,7 +22,6 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -220,7 +219,7 @@ fn now_line(text: &str) -> Option<String> {
 /// primeiro e até o teto.
 pub fn changed(dir: &Path) -> Option<Vec<tasks::Changed>> {
     let git = |args: &[&str]| {
-        Command::new("git")
+        crate::platform::program("git")
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -272,7 +271,7 @@ pub fn changed(dir: &Path) -> Option<Vec<tasks::Changed>> {
 /// sem repositório, nada: `None` deixa os que já se sabia.
 fn prs_of(cfg: &Config, s: &Saved, dir: &Path) -> Option<Vec<tasks::Pr>> {
     let repo = s.repos.first()?;
-    let out = Command::new("git")
+    let out = crate::platform::program("git")
         .arg("-C")
         .arg(dir)
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
@@ -497,22 +496,62 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
     let s = |k: &str| args[k].as_str().unwrap_or_default();
     let c = db::open(&cfg.db_path())?;
     let folder = cfg.data_dir.join("agentes");
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&folder)?;
+    crate::platform::create_dir_private(&folder)?;
     let now = time::now_ms();
     let file = folder.join(format!("{now}-{}.md", fronts::slug(s("nome"))));
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&file)?;
+    let mut f = crate::platform::open_private(
+        std::fs::OpenOptions::new().write(true).create_new(true),
+        &file,
+    )?;
     f.write_all(briefing(&c, args)?.as_bytes())?;
     let prompt = format!(
         "Leia inteiro o briefing em {} e siga-o: ele traz o pedido, o contexto e como trabalhar.",
         file.display()
     );
+    if cfg.backend == crate::config::Backend::Agy {
+        let line = format!("comecei «{}» no {}", s("nome"), s("repo"));
+        let ws = Some(s("frente"))
+            .filter(|w| !w.is_empty())
+            .map(String::from);
+        let id = tasks::new_id("trabalho", now);
+        let event = db::Event {
+            id: 0,
+            ws: ws.clone(),
+            at: now,
+            kind: "trabalho".into(),
+            ref_: id.clone(),
+            payload: json!({"linha": line, "nome": s("nome"), "repo": s("repo"), "pasta": s("pasta"),
+                "modelo": s("modelo"), "briefing": file}),
+        };
+        record(cfg, &c, event)?;
+        let task = Saved {
+            task: Task {
+                id: id.clone(),
+                kind: "trabalho".into(),
+                title: s("nome").into(),
+                ws,
+                state: "rodando".into(),
+                place: cfg.project_name(s("pasta")),
+                started_at: now,
+                detail: vec![
+                    format!("pasta {}", s("pasta")),
+                    format!("modelo {} · esforço {}", s("modelo"), s("esforco")),
+                ],
+                ..Task::default()
+            },
+            pergunta: Some(s("texto").into()),
+            briefing: Some(file.display().to_string()),
+            repos: vec![s("repo").into()],
+            pasta: Some(s("pasta").into()),
+            modelo: Some(s("modelo").into()),
+            esforco: Some(s("esforco").into()),
+            ..Saved::default()
+        };
+        let path = tasks::path(cfg, &id);
+        tasks::save(&path, &task)?;
+        spawn_agy_worker(&id, None)?;
+        return Ok(format!("{line}; ele aparece no painel"));
+    }
     let out = bg(
         cfg,
         Path::new(s("pasta")),
@@ -688,12 +727,11 @@ pub fn follow(cfg: &Config, agents: &[Agent]) {
 fn end(cfg: &Config, path: &Path, a: &Agent) -> Res<()> {
     // O app e a TUI veem o mesmo fim: só quem cria o arquivo resume, e relê a tarefa antes.
     let lock = path.with_extension("fim");
-    if std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&lock)
-        .is_err()
+    if crate::platform::open_private(
+        std::fs::OpenOptions::new().write(true).create_new(true),
+        &lock,
+    )
+    .is_err()
     {
         return Ok(());
     }
@@ -759,7 +797,7 @@ fn summarize(cfg: &Config, path: &Path, title: &str, state: &str, text: Option<&
          \n\nTrabalho: {title}\n\nÚltima mensagem:\n{text}"
     );
     let kind = Kind {
-        model: "haiku",
+        model: cfg.fast_model(),
         effort: "low",
         cap_usd: 0.1,
         deadline: Duration::from_secs(60),
@@ -810,6 +848,29 @@ fn resume(cfg: &Config, path: &Path, text: &str, answering: bool) -> Res<()> {
     };
     if !ok {
         return Err(format!("«{}» não está esperando resposta", s.task.title).into());
+    }
+    if cfg.backend == crate::config::Backend::Agy {
+        if s.conversa.as_deref().is_none_or(str::is_empty) {
+            return Err(format!("não sei levar {what} a «{}»", s.task.title).into());
+        }
+        let resp_file = path.with_extension("resp");
+        let mut f = crate::platform::open_private(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true),
+            &resp_file,
+        )?;
+        f.write_all(text.as_bytes())?;
+        s.respondido = Some(time::now_ms());
+        s.respostas += u32::from(answering);
+        s.task.state = "rodando".into();
+        s.task.summary = None;
+        s.task.options.clear();
+        s.task.progress = Some(format!("seguindo com {mine}"));
+        tasks::save(path, &s)?;
+        spawn_agy_worker(&s.task.id, Some(&resp_file))?;
+        return Ok(());
     }
     let (Some(cli_id), Some(conversa)) = (s.cli.clone(), s.conversa.clone()) else {
         return Err(format!("não sei levar {what} a «{}»", s.task.title).into());
@@ -928,11 +989,13 @@ fn settle(cfg: &Config, dir: &Path, id: &str) {
     }
 }
 
-/// Para o trabalho (`claude stop`): ele fica «parado», com a última mensagem. O que já tinha saído da
-/// lista do CLI também conta como parado.
+/// Para o trabalho (`claude stop` no Claude Code; arquivo `.parar` no `agy`): ele fica «parado».
 pub fn stop(cfg: &Config, path: &Path) -> Res<String> {
     let mut s = tasks::load(path)?;
-    if let Some(cli_id) = s.cli.clone() {
+    if cfg.backend == crate::config::Backend::Agy {
+        let _ = std::fs::write(path.with_extension("parar"), "");
+        s.pid = None;
+    } else if let Some(cli_id) = s.cli.clone() {
         cli(cfg, &folder(cfg, &s))
             .args(["stop", &cli_id])
             .output()
@@ -945,6 +1008,220 @@ pub fn stop(cfg: &Config, path: &Path) -> Res<String> {
     t.summary = Some("parou a seu pedido".into());
     tasks::save(path, &s)?;
     Ok(format!("parei «{}»", s.task.title))
+}
+
+/// Sobe `leme _trabalho <id> [--resume <arquivo>]` destacado, para dirigir um trabalho no `agy`.
+fn spawn_agy_worker(id: &str, resume_file: Option<&Path>) -> Res<()> {
+    let exe = std::env::current_exe()?;
+    let mut cmd = Command::new(exe);
+    cmd.args(["_trabalho", id]);
+    if let Some(f) = resume_file {
+        cmd.arg("--resume").arg(f);
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    crate::platform::detach(&mut cmd);
+    cmd.spawn()
+        .map_err(|e| format!("não subi o executor do trabalho {id}: {e}"))?;
+    Ok(())
+}
+
+/// Detecta quando a mensagem final de um trabalho no `agy` está fazendo uma pergunta ao operador
+/// (opções `- ` após `?`, ou o último parágrafo termina com `?`).
+fn looks_like_question(text: &str) -> bool {
+    if !options(text).is_empty() {
+        return true;
+    }
+    text.trim_end().ends_with('?')
+}
+
+/// `leme _trabalho <id> [--resume <arquivo>]`: processo filho destacado que dirige o `agy` em
+/// `stream-json` na pasta do repositório, grava progresso/plano/conversa na tarefa, entrega
+/// mensagens de `dizer_ao_trabalho` e trata pausa com pergunta ou parada limpa.
+pub fn run_agy_job(cfg: &Config, id: &str, resume_file: Option<&Path>) -> Res<()> {
+    let path = tasks::path(cfg, id);
+    let mut s = tasks::load(&path)?;
+    s.pid = Some(std::process::id());
+    tasks::save(&path, &s)?;
+
+    let prompt = match resume_file {
+        Some(f) => {
+            let body = std::fs::read_to_string(f)?;
+            let _ = std::fs::remove_file(f);
+            body
+        }
+        None => {
+            let briefing = s.briefing.as_deref().unwrap_or_default();
+            format!(
+                "Leia inteiro o briefing em {briefing} e siga-o: ele traz o pedido, o contexto e \
+                 como trabalhar."
+            )
+        }
+    };
+    let dir = folder(cfg, &s);
+    let model = s
+        .modelo
+        .as_deref()
+        .map(|m| cfg.resolve_model(m))
+        .unwrap_or_else(|| cfg.resolve_model(cfg.task("implementar").0));
+    let effort = s
+        .esforco
+        .as_deref()
+        .unwrap_or_else(|| cfg.task("implementar").1);
+    let resume_conv = s.conversa.as_deref().filter(|c| !c.trim().is_empty());
+    let cmd = crate::agy::stream_command(&dir, &model, effort, resume_conv, &[], None, false);
+    let (mut child, mut stdin, rx) = match brain::start(cmd) {
+        Ok(x) => x,
+        Err(e) => {
+            s.pid = None;
+            s.task.state = "falhou".into();
+            s.task.ended_at = Some(time::now_ms());
+            s.task.summary = Some(e.to_string());
+            let _ = tasks::save(&path, &s);
+            return Err(e);
+        }
+    };
+
+    let stop_file = path.with_extension("parar");
+    let _ = std::fs::remove_file(&stop_file);
+    writeln!(stdin, "{}", crate::agy::user_msg(&prompt))?;
+    stdin.flush()?;
+
+    let mut last = String::new();
+    let mut seen_tools = HashSet::<u64>::new();
+    let mut final_state = "pronto";
+    let mut error_msg: Option<String> = None;
+
+    loop {
+        if stop_file.exists() {
+            final_state = "parado";
+            break;
+        }
+        let v = match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(v) => v,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                final_state = "falhou";
+                error_msg = Some("o trabalho saiu sem resposta final".into());
+                break;
+            }
+        };
+        let Some(ev) = crate::agy::parse_event(&v) else {
+            continue;
+        };
+        match ev {
+            crate::agy::AgyEvent::Init {
+                conversation_id, ..
+            } => {
+                if !conversation_id.is_empty() && s.conversa.as_deref() != Some(&conversation_id) {
+                    s.conversa = Some(conversation_id);
+                    let _ = tasks::save(&path, &s);
+                }
+            }
+            crate::agy::AgyEvent::Delta { text, .. } => {
+                last.push_str(&text);
+            }
+            crate::agy::AgyEvent::ToolActive { step_index, .. } => {
+                if !seen_tools.insert(step_index) {
+                    continue;
+                }
+                if !last.trim().is_empty() {
+                    tasks::narrate(&mut s.task.plan, &last);
+                    s.task.progress = now_line(&last);
+                    s.task.text = Some(context::cut(last.trim(), LAST_CHARS));
+                    let _ = tasks::save(&path, &s);
+                    last.clear();
+                }
+            }
+            crate::agy::AgyEvent::ToolDone { .. } => {}
+            crate::agy::AgyEvent::Result {
+                conversation_id,
+                ok,
+                response,
+                error,
+                ..
+            } => {
+                if !conversation_id.is_empty() {
+                    s.conversa = Some(conversation_id);
+                }
+                if ok && !response.trim().is_empty() {
+                    last = response;
+                }
+                if !ok {
+                    final_state = "falhou";
+                    error_msg = error;
+                    break;
+                }
+                if let Ok(list) = tasks::take_told(&path, time::now_ms())
+                    && !list.is_empty()
+                {
+                    let ns: Vec<u32> = list.iter().map(|m| m.n).collect();
+                    let next = crate::agy::user_msg(&tasks::told_prompt(&list));
+                    if writeln!(stdin, "{next}")
+                        .and_then(|()| stdin.flush())
+                        .is_ok()
+                    {
+                        let _ = tasks::mark_told(&path, &ns, time::now_ms(), None);
+                        last.clear();
+                        continue;
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&stop_file);
+
+    let text = if last.trim().is_empty() {
+        s.task.text.clone()
+    } else {
+        Some(context::cut(&redact::redact(last.trim()), TEXT_CHARS))
+    };
+
+    s.pid = None;
+    s.task.progress = None;
+    s.task.text = text.clone();
+    if final_state == "parado" {
+        s.task.state = "parado".into();
+        s.task.ended_at = Some(time::now_ms());
+        s.task.summary = Some("parou a seu pedido".into());
+        tasks::finish(&mut s.task.plan, false);
+    } else if final_state == "pronto" && text.as_deref().is_some_and(looks_like_question) {
+        let body = text.as_deref().unwrap_or_default();
+        s.task.state = ASKS.into();
+        s.task.summary = Some(question(body));
+        s.task.options = options(body);
+    } else {
+        if final_state == "falhou" && s.task.text.is_none() {
+            s.task.text = error_msg.clone();
+        }
+        s.task.summary = Some(error_msg.unwrap_or_else(|| {
+            summarize(
+                cfg,
+                &path,
+                &s.task.title,
+                final_state,
+                s.task.text.as_deref(),
+            )
+        }));
+        s.task.state = final_state.into();
+        s.task.ended_at = Some(time::now_ms());
+        tasks::finish(&mut s.task.plan, final_state == "pronto");
+        if let Some(files) = changed(&dir) {
+            s.task.files = files;
+        }
+        if let Some(prs) = prs_of(cfg, &s, &dir) {
+            s.task.prs = prs;
+        }
+        s.web = true;
+    }
+    tasks::save(&path, &s)?;
+    Ok(())
 }
 
 /// O trabalho está numa pausa: toda ferramenta que ele pediu no fim da conversa já voltou. Então ou
@@ -985,21 +1262,12 @@ fn paused(transcript: &Path) -> bool {
 /// (`resume`), porque o CLI não tem como pôr uma mensagem numa sessão que roda; ela fica lida quando
 /// o trabalho acorda com ela. Até lá, o operador a edita ou a tira.
 pub fn deliver(cfg: &Config) {
-    let Ok(rd) = std::fs::read_dir(tasks::dir(cfg)) else {
-        return;
-    };
-    for entry in rd.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(id) = name.strip_suffix(".dizer.json") else {
-            continue;
-        };
+    for s in open_jobs(cfg) {
+        let id = &s.task.id;
         let path = tasks::path(cfg, id);
-        if !id.starts_with("trabalho:") || !tasks::told(&path).iter().any(|m| m.sent.is_none()) {
+        if !tasks::told(&path).iter().any(|m| m.sent.is_none()) {
             continue;
         }
-        let Ok(s) = tasks::load(&path) else {
-            continue;
-        };
         let asks = s.task.state == ASKS;
         let pause = asks
             || (s.task.state == "rodando"
@@ -1025,12 +1293,14 @@ pub fn deliver(cfg: &Config) {
     }
 }
 
-/// Uma passada: relê a lista do CLI e acompanha os trabalhos que ainda não acabaram; sem nenhum,
-/// nem lê.
+/// Uma passada: relê a lista do CLI (no Claude Code) e acompanha os trabalhos que ainda não
+/// acabaram; sem nenhum, nem lê.
 pub fn refresh(cfg: &Config, last: &mut Last) -> Res<()> {
-    let ours: HashSet<String> = open_jobs(cfg).into_iter().filter_map(|s| s.cli).collect();
-    if !ours.is_empty() {
-        follow(cfg, &list(cfg, last, &ours)?);
+    if cfg.backend == crate::config::Backend::Claude {
+        let ours: HashSet<String> = open_jobs(cfg).into_iter().filter_map(|s| s.cli).collect();
+        if !ours.is_empty() {
+            follow(cfg, &list(cfg, last, &ours)?);
+        }
     }
     // O que cada trabalho que roda já mudou, e os PRs dele, de tempos em tempos.
     for s in open_jobs(cfg) {

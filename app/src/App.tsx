@@ -19,6 +19,9 @@ import type { Memory } from './protocol/Memory'
 import { arrived, asking, pick, Thumb, type Picked } from './pictures'
 import type { Pasted } from './protocol/Pasted'
 import { listener } from './sound'
+import type { Voice } from './protocol/Voice'
+import type { VoiceStatus } from './protocol/VoiceStatus'
+import { autoVoiceListener, createSpeaker, MAX_RECORD_SECS, SAMPLE_TEXT, startRecording, type Recording } from './voice'
 import Work from './Work'
 import { WaitLine } from './Waiting'
 
@@ -36,9 +39,39 @@ export default function App() {
   // que o núcleo mandou para ela.
   const [remember, setRemember] = useState<{ refs: Memo[] | null } | null>(null)
   const [memory, setMemory] = useState<Memory | null>(null)
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null)
+  const [speakingId, setSpeakingId] = useState<string | null>(null)
+  const [voiceError, setVoiceError] = useState<string | null>(null)
+  const [micToggleTick, setMicToggleTick] = useState(0)
   const core = useRef<Core | null>(null)
   const settings = useRef<Settings | null>(null)
   settings.current = chat.settings
+  const onTranscript = useRef<((text: string, error: string | null) => void) | null>(null)
+  const speaker = useRef<ReturnType<typeof createSpeaker> | null>(null)
+  if (!speaker.current) {
+    speaker.current = createSpeaker(
+      (text, voice, rate) => core.current?.send({ t: 'speak', text, voice: voice || undefined, rate }),
+      (id, err) => {
+        setSpeakingId(id)
+        if (err !== null) setVoiceError(err)
+      },
+    )
+  }
+  const speakReply = useCallback((id: string, text: string) => {
+    const v = settings.current?.voice
+    if (!v) return
+    if (speaker.current?.current() === id) speaker.current.stop()
+    else speaker.current?.speak(id, text, v)
+  }, [])
+  const testVoice = useCallback((v: Voice) => {
+    speaker.current?.speak('teste-voz', SAMPLE_TEXT, v)
+  }, [])
+  const stopVoice = useCallback(() => speaker.current?.stop(), [])
+  const setupVoice = useCallback(() => core.current?.send({ t: 'voicesetup' }), [])
+  const transcribe = useCallback((wav_b64: string) => {
+    const lang = settings.current?.voice.stt_lang || 'pt'
+    core.current?.send({ t: 'transcribe', wav_b64, lang })
+  }, [])
   // Trocas mandadas que o núcleo ainda não devolveu. Ele devolve na ordem; a devolução de uma troca
   // antiga, chegando depois de a tela já ter feito outra, desfaria a mais nova (e a seguinte partiria
   // dela): só a devolução da última vale.
@@ -53,21 +86,33 @@ export default function App() {
         (n) => core.current?.notify(n),
       ),
     )
+    const autoVoice = autoVoiceListener(
+      () => settings.current,
+      (id, text, v) => speaker.current?.speak(id, text, v),
+    )
     const c = connect({
       out: (o) => {
         if (o.t === 'image') return arrived(o.id, o.data)
         if (o.t === 'memory') return setMemory(o.memory)
+        if (o.t === 'voicestatus') return setVoiceStatus(o.status)
+        if (o.t === 'transcript') return onTranscript.current?.(o.text, o.error ?? null)
+        if (o.t === 'speech') return speaker.current?.onSpeech(o.wav_b64, o.error ?? null)
         if (o.t === 'settings' && unsaved.current > 0 && --unsaved.current > 0) return
         ear.hear(o)
+        autoVoice.hear(o)
         dispatch(o)
       },
       link: setLink,
       fresh: () => {
         unsaved.current = 0
         ear.fresh()
+        autoVoice.fresh()
         dispatch({ t: 'fresh' })
       },
-      live: ear.live,
+      live: () => {
+        ear.live()
+        autoVoice.live()
+      },
       app: setApp,
       // O atalho do sistema trouxe a janela: fecha o que está aberto por cima (as configurações, a
       // imagem) e põe o cursor na caixa de mensagem, na frente em que se está.
@@ -114,13 +159,15 @@ export default function App() {
     document.documentElement.dataset.palette = palette
   }, [palette])
   const panel = useCallback(() => (doca ? setDrawer((d) => !d) : settings.current && change({ ...settings.current, panel_closed: !settings.current.panel_closed })), [change, doca])
-  // Ctrl+, abre as configurações; Ctrl+B recolhe ou abre o painel das tarefas; Ctrl+M abre a memória.
+  // Ctrl+, abre as configurações; Ctrl+B recolhe ou abre o painel das tarefas; Ctrl+M abre a
+  // memória; Ctrl+Shift+M inicia ou para a gravação por microfone.
   useEffect(() => {
     const key = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape' && drawer && !document.querySelector('dialog[open]')) return setDrawer(false)
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return
       if (e.key === ',') setSetting(true)
       else if (e.key.toLowerCase() === 'b') panel()
+      else if ((e.code === 'KeyM' || e.key.toLowerCase() === 'm') && e.shiftKey) setMicToggleTick((n) => n + 1)
       else if (e.code === 'KeyM' || e.key.toLowerCase() === 'm') recall(null)
       else return
       e.preventDefault()
@@ -243,7 +290,19 @@ export default function App() {
             {rows.map((r, i) => {
               switch (r.k) {
                 case 'item':
-                  return <Entry key={i} it={r.it} decide={decide} send={send} recall={recall} invalid={invalid} />
+                  return (
+                    <Entry
+                      key={i}
+                      idx={i}
+                      it={r.it}
+                      decide={decide}
+                      send={send}
+                      recall={recall}
+                      invalid={invalid}
+                      speakingId={speakingId}
+                      speak={speakReply}
+                    />
+                  )
                 case 'start': {
                   const ts = r.es.map((e) => (e.task && chat.tasks[e.task]) || e)
                   if (ts.length > 1) return <Batch key={i} list={ts} open={send} line={doca} />
@@ -266,13 +325,38 @@ export default function App() {
         </div>
         <WaitLine items={chat.waiting} />
         {doca && <Dock tasks={chat.tasks} send={send} answer={answer} all={() => setDrawer(true)} drawer={drawer} />}
-        <Composer chat={chat} send={send} stop={stop} news={news} toEnd={toEnd} retell={retell} drawer={doca && drawer} />
+        <Composer
+          chat={chat}
+          send={send}
+          stop={stop}
+          news={news}
+          toEnd={toEnd}
+          retell={retell}
+          drawer={doca && drawer}
+          transcribe={transcribe}
+          onTranscriptRef={onTranscript}
+          micToggleTick={micToggleTick}
+          voiceError={voiceError}
+          clearVoiceError={() => setVoiceError(null)}
+        />
       </main>
       {(!doca || drawer) && (
         <Work tasks={chat.tasks} agenda={chat.agenda} analyses={chat.analyses} waiting={chat.waiting} send={send} answer={answer} closed={closed && !doca} drawer={doca} toggle={doca ? () => setDrawer(false) : chat.settings ? panel : undefined} />
       )}
       {remember && <MemoryView m={memory} refs={remember.refs} ask={ask} invalid={invalid} card={card} close={() => setRemember(null)} />}
-      {setting && chat.settings && <SettingsView s={chat.settings} app={app} change={change} close={() => setSetting(false)} />}
+      {setting && chat.settings && (
+        <SettingsView
+          s={chat.settings}
+          app={app}
+          voiceStatus={voiceStatus}
+          speaking={speakingId === 'teste-voz'}
+          testVoice={testVoice}
+          stopVoice={stopVoice}
+          setupVoice={setupVoice}
+          change={change}
+          close={() => setSetting(false)}
+        />
+      )}
     </div>
   )
 }
@@ -444,11 +528,28 @@ function Paced({ text, from = 0, className = 'text', testId }: { text: string; f
 }
 
 /** Uma resposta inteira: continua de onde o texto que crescia parou, ou aparece de uma vez (a que veio
- * do histórico, ou curta). */
-function Reply({ text }: { text: string }) {
+ * do histórico, ou curta), com um botão discreto para ouvir ou parar a leitura em voz alta. */
+function Reply({ id, text, speaking, speak }: { id: string; text: string; speaking: boolean; speak: (id: string, text: string) => void }) {
   const k = key(text)
   const from = k ? revealed.get(k) : undefined
-  return from === undefined || from >= text.length ? <Markdown text={text} /> : <Paced text={text} from={from} />
+  return (
+    <>
+      {from === undefined || from >= text.length ? <Markdown text={text} /> : <Paced text={text} from={from} />}
+      <div className="reply-tools">
+        <button
+          className={`ghost listen ${speaking ? 'on' : ''}`}
+          data-testid="ouvir"
+          aria-label={speaking ? 'Parar leitura' : 'Ouvir resposta'}
+          aria-pressed={speaking}
+          title={speaking ? 'Parar leitura' : 'Ouvir resposta'}
+          onClick={() => speak(id, text)}
+        >
+          <Icon n={speaking ? 'parar' : 'altofalante'} size={13} />
+          {speaking ? 'Parar' : 'Ouvir'}
+        </button>
+      </div>
+    </>
+  )
 }
 
 const the = (kind: string) => (kind === 'pesquisa' ? 'à pesquisa' : kind === 'trabalho' ? 'ao trabalho' : 'à tarefa')
@@ -515,17 +616,23 @@ function TaskCard({ task, live, back, answer }: { task: Opened; live?: Task; bac
 
 /** Um item da conversa como veio do núcleo, desenhado de novo só quando ele muda. */
 const Entry = memo(function Entry({
+  idx,
   it,
   decide,
   send,
   recall,
   invalid,
+  speakingId,
+  speak,
 }: {
+  idx: number
   it: Item
   decide: (id: number, c: Choice, text?: string) => void
   send: (text: string) => void
   recall: (refs: Memo[]) => void
   invalid: (memo: Memo, back: boolean) => void
+  speakingId: string | null
+  speak: (id: string, text: string) => void
 }) {
   switch (it.k) {
     case 'mine':
@@ -553,8 +660,10 @@ const Entry = memo(function Entry({
       ) : (
         <p className="route">{it.line}</p>
       )
-    case 'text':
-      return <Reply text={it.text} />
+    case 'text': {
+      const id = `reply-${idx}`
+      return <Reply id={id} text={it.text} speaking={speakingId === id} speak={speak} />
+    }
     case 'done':
       return <Think turn={it.turn} recall={recall} />
     case 'card':
@@ -658,11 +767,48 @@ function Think({ turn, recall }: { turn: Turn; recall: (refs: Memo[]) => void })
  * espera na fila dela, que aparece acima da caixa); vazia, decide o cartão que espera, como na TUI.
  * Shift+Enter quebra a linha; Esc limpa o que se escreve ou, com a caixa vazia, para os turnos em
  * andamento. «A fundo» manda a mensagem como pesquisa (`/fundo`). */
-function Composer({ chat, send, stop, news, toEnd, retell, drawer }: { drawer: boolean; chat: Chat; send: (t: string, images?: Pasted[]) => void; stop: () => void; news: number; toEnd: () => void; retell: (id: string, n: number, text?: string) => void }) {
+function Composer({
+  chat,
+  send,
+  stop,
+  news,
+  toEnd,
+  retell,
+  drawer,
+  transcribe,
+  onTranscriptRef,
+  micToggleTick,
+  voiceError,
+  clearVoiceError,
+}: {
+  drawer: boolean
+  chat: Chat
+  send: (t: string, images?: Pasted[]) => void
+  stop: () => void
+  news: number
+  toEnd: () => void
+  retell: (id: string, n: number, text?: string) => void
+  transcribe: (wav_b64: string) => void
+  onTranscriptRef: { current: ((text: string, error: string | null) => void) | null }
+  micToggleTick: number
+  voiceError: string | null
+  clearVoiceError: () => void
+}) {
   const [text, setText] = useState('')
   const [deep, setDeep] = useState(false)
   const [pics, setPics] = useState<Picked[]>([])
+  const [recState, setRecState] = useState<'idle' | 'recording' | 'transcribing'>('idle')
+  const [recSecs, setRecSecs] = useState(0)
+  const [recLevel, setRecLevel] = useState(0)
+  const [micErr, setMicErr] = useState<string | null>(null)
+  const recRef = useRef<Recording | null>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
   const file = useRef<HTMLInputElement>(null)
+  const textRef = useRef(text)
+  textRef.current = text
+  const chatRef = useRef(chat)
+  chatRef.current = chat
+
   const go = () => {
     // Enter na caixa vazia também vai: é o Enter que aprova o cartão que espera.
     send(deep && !text.startsWith('/') ? `/fundo ${text}`.trimEnd() : text, pics.map(({ media_type, data }) => ({ media_type, data })))
@@ -670,6 +816,113 @@ function Composer({ chat, send, stop, news, toEnd, retell, drawer }: { drawer: b
     setPics([])
     setDeep(false)
   }
+
+  const cancelRec = useCallback(() => {
+    recRef.current?.cancel()
+    recRef.current = null
+    setRecState('idle')
+    setRecSecs(0)
+    setRecLevel(0)
+  }, [])
+
+  const finishRec = useCallback(async () => {
+    const r = recRef.current
+    if (!r) return
+    recRef.current = null
+    setRecState('transcribing')
+    setRecLevel(0)
+    try {
+      const { wav_b64 } = await r.stop()
+      transcribe(wav_b64)
+    } catch (e) {
+      setRecState('idle')
+      setMicErr(e instanceof Error ? e.message : 'erro ao encerrar gravação')
+    }
+  }, [transcribe])
+
+  const beginRec = useCallback(async () => {
+    setMicErr(null)
+    clearVoiceError()
+    try {
+      const r = await startRecording((lvl) => setRecLevel(lvl))
+      recRef.current = r
+      setRecSecs(0)
+      setRecState('recording')
+    } catch (e) {
+      setMicErr(e instanceof Error ? e.message : 'não foi possível abrir o microfone')
+    }
+  }, [clearVoiceError])
+
+  // Atalho Ctrl+Shift+M alterna gravação.
+  const firstTick = useRef(true)
+  useEffect(() => {
+    if (firstTick.current) {
+      firstTick.current = false
+      return
+    }
+    if (recState === 'idle') void beginRec()
+    else if (recState === 'recording') void finishRec()
+  }, [micToggleTick]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Cronômetro enquanto grava (para sozinho no teto de 8 min) e Esc global cancela gravação.
+  useEffect(() => {
+    if (recState !== 'recording') return
+    const t = window.setInterval(() => {
+      setRecSecs((s) => {
+        if (s + 1 >= MAX_RECORD_SECS) {
+          void finishRec()
+          return s
+        }
+        return s + 1
+      })
+    }, 1000)
+    const onEsc = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        cancelRec()
+      }
+    }
+    window.addEventListener('keydown', onEsc, true)
+    return () => {
+      window.clearInterval(t)
+      window.removeEventListener('keydown', onEsc, true)
+    }
+  }, [recState, cancelRec, finishRec])
+
+  // Libera o microfone se o componente desmontar.
+  useEffect(() => () => recRef.current?.cancel(), [])
+
+  // Recebe a transcrição do núcleo: coloca na caixa para revisão, ou envia direto se `stt_auto_send`
+  // estiver ligado (nunca confirmando automaticamente cartões de aprovação pendentes!).
+  useEffect(() => {
+    onTranscriptRef.current = (spoken, err) => {
+      setRecState('idle')
+      if (err) {
+        setMicErr(err)
+        return
+      }
+      const clean = spoken.trim()
+      if (!clean) {
+        setMicErr('não entendi fala no áudio')
+        return
+      }
+      setMicErr(null)
+      const c = chatRef.current
+      const pendingCard = c.items.some((it) => it.k === 'card' && it.decided === null && it.run === null)
+      const autoSend = c.settings?.voice.stt_auto_send === true && !pendingCard && !textRef.current.trim()
+      if (autoSend) {
+        send(deep && !clean.startsWith('/') ? `/fundo ${clean}` : clean)
+        setDeep(false)
+      } else {
+        setText((prev) => (prev.trim() ? `${prev.trimEnd()} ${clean}` : clean))
+        requestAnimationFrame(() => inputRef.current?.focus())
+      }
+    }
+    return () => {
+      onTranscriptRef.current = null
+    }
+  }, [onTranscriptRef, send, deep])
   // Ctrl+V, arrastar e soltar, ou o botão: cada imagem entra reduzida, na ordem em que veio.
   const add = async (files: ArrayLike<File>) => {
     const got = (await Promise.all(Array.from(files).map(pick))).filter((p): p is Picked => p !== null)
@@ -692,7 +945,11 @@ function Composer({ chat, send, stop, news, toEnd, retell, drawer }: { drawer: b
       e.preventDefault()
       go()
     } else if (e.key === 'Escape') {
-      // Um Esc, uma coisa: com a gaveta aberta ele só a fecha (a janela cuida disso), sem parar o trabalho nem apagar o rascunho.
+      // Um Esc, uma coisa: com gravação aberta ele cancela a gravação; com a gaveta aberta ele só a fecha.
+      if (recState === 'recording') {
+        e.preventDefault()
+        return cancelRec()
+      }
       if (drawer) return
       if (chat.busy && !text) stop()
       else setText('')
@@ -732,10 +989,49 @@ function Composer({ chat, send, stop, news, toEnd, retell, drawer }: { drawer: b
             ))}
           </div>
         )}
-        <textarea aria-label="mensagem" placeholder={hint} value={text} rows={1} onChange={(e) => setText(e.target.value)} onKeyDown={key} onPaste={paste} autoFocus />
+        {recState === 'recording' && (
+          <div className="rec-bar" data-testid="gravando">
+            <span className="rec-dot" aria-hidden="true" />
+            <span className="rec-time">
+              Gravando {Math.floor(recSecs / 60)}:{String(recSecs % 60).padStart(2, '0')}
+            </span>
+            <span className="rec-meter" aria-hidden="true">
+              <i style={{ width: `${Math.max(8, Math.round(recLevel * 100))}%` }} />
+            </span>
+            <button className="primary rec-act" data-testid="transcrever" onClick={() => void finishRec()}>
+              Transcrever
+            </button>
+            <button className="ghost rec-act" data-testid="cancelar-gravacao" onClick={cancelRec}>
+              Cancelar <kbd>Esc</kbd>
+            </button>
+          </div>
+        )}
+        {recState === 'transcribing' && (
+          <div className="rec-bar" data-testid="transcrevendo">
+            <span className="spin" aria-hidden="true" />
+            <span>Transcrevendo…</span>
+          </div>
+        )}
+        {(micErr || voiceError) && (
+          <p className="voice-err" data-testid="erro-voz">
+            {micErr ?? voiceError}
+          </p>
+        )}
+        <textarea ref={inputRef} aria-label="mensagem" placeholder={hint} value={text} rows={1} onChange={(e) => setText(e.target.value)} onKeyDown={key} onPaste={paste} autoFocus />
         <div className="tools">
           <button className="ghost attach" aria-label="Anexar imagem" title="Anexar imagem (ou cole com Ctrl+V, ou arraste)" onClick={() => file.current?.click()}>
             <Icon n="imagem" size={15} />
+          </button>
+          <button
+            className={`ghost mic ${recState === 'recording' ? 'on' : ''}`}
+            data-testid="mic"
+            aria-label={recState === 'recording' ? 'Parar gravação' : 'Falar pelo microfone'}
+            aria-pressed={recState === 'recording'}
+            title={recState === 'recording' ? 'Parar e transcrever (Ctrl+Shift+M)' : 'Falar pelo microfone (Ctrl+Shift+M)'}
+            disabled={recState === 'transcribing'}
+            onClick={() => (recState === 'recording' ? void finishRec() : void beginRec())}
+          >
+            <Icon n={recState === 'recording' ? 'parar' : 'microfone'} size={15} />
           </button>
           <input
             ref={file}

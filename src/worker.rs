@@ -17,7 +17,7 @@ use crate::config::Config;
 use crate::{tasks, time};
 use serde_json::{Value, json};
 use std::io::Write;
-use std::path::{Component, Path};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
@@ -140,15 +140,86 @@ pub struct WorkerOut {
     pub sources: Vec<tasks::Source>,
 }
 
+/// Caminho absoluto em Unix (`/…`) ou Windows (`C:\…`, `C:/…`, `\\servidor\…`).
+pub fn is_abs(path: &str) -> bool {
+    let b = path.as_bytes();
+    path.starts_with('/')
+        || path.starts_with("\\\\")
+        || (b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'\\' | b'/'))
+}
+
+/// Normaliza separadores para comparar caminhos dentro das pastas permitidas no Unix e no Windows.
+fn norm_path(path: &str) -> String {
+    let unc = path.starts_with("\\\\") || path.starts_with("//");
+    let mut s = path.replace('\\', "/");
+    let prefix = if unc {
+        s = s.trim_start_matches('/').to_string();
+        "//"
+    } else {
+        ""
+    };
+    while s.contains("//") {
+        s = s.replace("//", "/");
+    }
+    let mut out = format!("{prefix}{s}");
+    if out.len() > 1 && !(out.len() == 3 && out.as_bytes()[1] == b':') {
+        while out.ends_with('/') {
+            out.pop();
+        }
+    }
+    let b = out.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        // Letra de drive no Windows não distingue maiúscula/minúscula.
+        let lower = (b[0] as char).to_ascii_lowercase();
+        out.replace_range(0..1, &lower.to_string());
+    }
+    out
+}
+
 /// Fica dentro de uma das pastas: absoluto, sem `..` e com uma delas como prefixo.
 pub fn inside(path: &str, dirs: &[Value]) -> bool {
-    let p = Path::new(path);
-    p.is_absolute()
-        && !p.components().any(|c| c == Component::ParentDir)
-        && dirs
-            .iter()
-            .filter_map(Value::as_str)
-            .any(|d| p.starts_with(d))
+    if !is_abs(path) || path.split(['/', '\\']).any(|c| c == "..") {
+        return false;
+    }
+    let p = norm_path(path);
+    dirs.iter().filter_map(Value::as_str).any(|d| {
+        if !is_abs(d) {
+            return false;
+        }
+        let d = norm_path(d);
+        let eq = |a: &str, b: &str| {
+            if cfg!(windows) {
+                a.eq_ignore_ascii_case(b)
+            } else {
+                a == b
+            }
+        };
+        if eq(&p, &d) {
+            return true;
+        }
+        let pre = if d.ends_with('/') { d } else { format!("{d}/") };
+        p.get(..pre.len()).is_some_and(|head| eq(head, &pre))
+    })
+}
+
+/// Confere se `tool` é permitido por uma entrada de `rule["ferramentas"]`: nome exato ou prefixo
+/// de servidor MCP (`mcp__leme` libera `mcp__leme__*`, enquanto `mcp__srv__tool` libera só ela).
+fn tool_matches(allowed: &str, tool: &str) -> bool {
+    if allowed == tool {
+        return true;
+    }
+    if let Some(rest) = allowed.strip_prefix("mcp__")
+        && !rest.contains("__")
+        && !rest.is_empty()
+    {
+        return tool
+            .strip_prefix(allowed)
+            .is_some_and(|tail| tail.starts_with("__"));
+    }
+    false
 }
 
 /// A regra do portão: `ferramentas` (nomes completos) e, se houver, a `entrada` que a chamada tem de
@@ -159,11 +230,9 @@ pub fn gate(rule: &Value, used: u64, tool: &str, input: &Value) -> Result<(), St
         .map(Vec::as_slice)
         .unwrap_or_default();
     // Um nome que termina em `*` libera o prefixo (`mcp__leme__*`: as ferramentas do próprio leme).
-    let listed = |t: &Value| {
-        t.as_str()
-            .is_some_and(|t| t == tool || t.strip_suffix('*').is_some_and(|p| tool.starts_with(p)))
-    };
-    if !tools.iter().any(listed) {
+    let listed =
+        |t: &str| tool_matches(t, tool) || t.strip_suffix('*').is_some_and(|p| tool.starts_with(p));
+    if !tools.iter().filter_map(Value::as_str).any(listed) {
         return Err(match rule["recusa"].as_str() {
             Some(why) => format!("{BLOCKED} {tool} não roda aqui: {why}"),
             None => format!("{BLOCKED} {tool} não é deste trabalhador"),
@@ -183,7 +252,7 @@ pub fn gate(rule: &Value, used: u64, tool: &str, input: &Value) -> Result<(), St
         // Glob quando ele é absoluto. Sem caminho, ela lê a pasta de onde o trabalhador sobe.
         let glob = input["pattern"]
             .as_str()
-            .filter(|p| tool == "Glob" && p.starts_with('/'));
+            .filter(|p| tool == "Glob" && is_abs(p));
         for p in [input["file_path"].as_str(), input["path"].as_str(), glob]
             .into_iter()
             .flatten()
@@ -281,22 +350,177 @@ fn unsure(thing: &str, why: &str) -> String {
     )
 }
 
-/// `leme portao <regra>`: o hook lê a chamada no stdin. Libera (0) ou bloqueia (2, com o motivo no
-/// stderr, que o Claude Code devolve ao modelo). Cada decisão vai para `<regra>.log`.
+/// Portão para o contrato `PreToolUse` do `agy` (`toolCall.name` / `toolCall.args`):
+/// - No modo `segredos` (análise na pasta), libera as ferramentas do repositório mas bloqueia
+///   leitura/busca/comando em arquivos de segredo (`agy::is_secret_path`).
+/// - No modo padrão (cérebro e trabalhadores estreitos), aplica allowlist rígida: bloqueia
+///   segredos, normaliza apenas ferramentas conhecidas (`read_file`/`view_file`, `grep_search`,
+///   `find_by_name`, `list_dir`, `run_command`, `search_web`, `read_url_content`, `call_mcp_tool`)
+///   e delega para `gate()`, recusando todo o resto (escrita, browser, subagente, MCP não listado).
+pub fn gate_agy(rule: &Value, used: u64, raw_tool: &str, raw_args: &Value) -> Result<(), String> {
+    if raw_tool.trim().is_empty() {
+        return Err(format!("{BLOCKED} chamada sem nome de ferramenta"));
+    }
+    let path_arg = |keys: &[&str]| -> Option<&str> {
+        keys.iter()
+            .find_map(|k| raw_args[*k].as_str())
+            .filter(|s| !s.is_empty())
+    };
+    if rule["modo"] == "segredos" {
+        match raw_tool {
+            "read_file" | "view_file" => {
+                if let Some(p) = path_arg(&["Path", "AbsolutePath", "file_path"])
+                    && crate::agy::is_secret_path(p)
+                {
+                    return Err(format!("{BLOCKED} {p} é arquivo de segredo"));
+                }
+            }
+            "grep_search" => {
+                if let Some(p) = path_arg(&["SearchPath", "path"])
+                    && crate::agy::is_secret_path(p)
+                {
+                    return Err(format!("{BLOCKED} {p} é arquivo de segredo"));
+                }
+                if let Some(incs) = raw_args["Includes"].as_array() {
+                    for inc in incs.iter().filter_map(Value::as_str) {
+                        if crate::agy::is_secret_path(inc) {
+                            return Err(format!("{BLOCKED} {inc} é arquivo de segredo"));
+                        }
+                    }
+                }
+            }
+            "run_command" => {
+                let cmd = raw_args["CommandLine"]
+                    .as_str()
+                    .or_else(|| raw_args["command"].as_str())
+                    .unwrap_or_default();
+                if crate::agy::command_mentions_secret(cmd) {
+                    return Err(format!("{BLOCKED} comando cita arquivo de segredo"));
+                }
+            }
+            _ => {}
+        }
+        return Ok(());
+    }
+
+    // Bloqueio explícito de segredos em leitura e busca antes mesmo de checar `pastas`.
+    match raw_tool {
+        "read_file" | "view_file" => {
+            let p = path_arg(&["Path", "AbsolutePath", "file_path"])
+                .ok_or_else(|| format!("{BLOCKED} {raw_tool} exige caminho absoluto"))?;
+            if crate::agy::is_secret_path(p) {
+                return Err(format!("{BLOCKED} {p} é arquivo de segredo"));
+            }
+        }
+        "grep_search" => {
+            let p = path_arg(&["SearchPath", "path"])
+                .ok_or_else(|| format!("{BLOCKED} grep_search exige SearchPath"))?;
+            if crate::agy::is_secret_path(p) {
+                return Err(format!("{BLOCKED} {p} é arquivo de segredo"));
+            }
+            if let Some(incs) = raw_args["Includes"].as_array() {
+                for inc in incs.iter().filter_map(Value::as_str) {
+                    if crate::agy::is_secret_path(inc) {
+                        return Err(format!("{BLOCKED} {inc} é arquivo de segredo"));
+                    }
+                }
+            }
+        }
+        "find_by_name"
+            if rule["pastas"].is_array() && path_arg(&["SearchDirectory", "path"]).is_none() =>
+        {
+            return Err(format!("{BLOCKED} find_by_name exige SearchDirectory"));
+        }
+        "list_dir"
+            if rule["pastas"].is_array() && path_arg(&["DirectoryPath", "path"]).is_none() =>
+        {
+            return Err(format!("{BLOCKED} list_dir exige DirectoryPath"));
+        }
+        _ => {}
+    }
+
+    let (canonical, input) = crate::agy::normalize_tool(raw_tool, raw_args);
+    gate(rule, used, &canonical, &input)
+}
+
+/// `leme portao <regra>`: o hook lê a chamada no stdin.
+///
+/// - No Claude Code (`tool_name`/`tool_input`): libera (0) ou bloqueia (2, com o motivo no stderr).
+/// - No `agy` (`toolCall.name`/`toolCall.args`, ou regra com `"backend": "agy"`): SEMPRE sai com
+///   código `0` e imprime JSON válido (`{"decision":"allow"}` ou `{"decision":"deny","reason":…}`),
+///   porque hooks de workspace do `agy` são fail-open se o processo sair com código != 0 ou JSON
+///   inválido.
+///
+/// Cada decisão vai para `<regra>.log`.
 pub fn gate_main(rule_path: &Path) -> i32 {
     let mut stdin = String::new();
     let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut stdin);
-    let call: Value = serde_json::from_str(&stdin).unwrap_or_default();
-    let tool = call["tool_name"].as_str().unwrap_or_default();
+    let parsed: Result<Value, _> = serde_json::from_str(&stdin);
     let rule: Value = std::fs::read_to_string(rule_path)
         .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
+        .and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok())
         .unwrap_or_default();
+    let is_agy = rule["backend"] == "agy"
+        || parsed
+            .as_ref()
+            .is_ok_and(|c| c.get("toolCall").is_some() || c.get("hookEventName").is_some());
     let used_path = rule_path.with_extension("usado");
     let used: u64 = std::fs::read_to_string(&used_path)
         .ok()
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(0);
+
+    if is_agy {
+        let (tool, decision, cmd_for_taint) = match parsed {
+            Ok(call) => {
+                let tc = &call["toolCall"];
+                let raw_tool = tc["name"].as_str().unwrap_or_default().to_string();
+                let raw_args = &tc["args"];
+                let decision = gate_agy(&rule, used, &raw_tool, raw_args);
+                let cmd = (raw_tool == "run_command").then(|| {
+                    raw_args["CommandLine"]
+                        .as_str()
+                        .or_else(|| raw_args["command"].as_str())
+                        .unwrap_or_default()
+                        .to_string()
+                });
+                (raw_tool, decision, cmd)
+            }
+            Err(_) => (
+                String::new(),
+                Err(format!("{BLOCKED} entrada JSON inválida no hook")),
+                None,
+            ),
+        };
+        if decision.is_ok() {
+            let _ = std::fs::write(&used_path, (used + 1).to_string());
+            if let Some(cmd) = cmd_for_taint
+                && crate::history::third_party(&cmd)
+                && let Some(turn) = std::env::var_os("LEME_TURNO")
+            {
+                let _ = crate::actions::contaminate_at(Path::new(&turn));
+            }
+        }
+        if let Ok(mut log) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(rule_path.with_extension("log"))
+        {
+            let _ = writeln!(
+                log,
+                "{}",
+                json!({"tool": tool, "ok": decision.is_ok(), "erro": decision.as_ref().err()})
+            );
+        }
+        match decision {
+            Ok(()) => println!("{}", json!({"decision": "allow"})),
+            Err(e) => println!("{}", json!({"decision": "deny", "reason": e})),
+        }
+        return 0;
+    }
+
+    let call = parsed.unwrap_or_default();
+    let tool = call["tool_name"].as_str().unwrap_or_default();
     let decision = gate(&rule, used, tool, &call["tool_input"]);
     if decision.is_ok() {
         let _ = std::fs::write(&used_path, (used + 1).to_string());
@@ -362,6 +586,9 @@ pub fn run_watched(
     rule: &Value,
     watch: Option<&Watch>,
 ) -> Res<WorkerOut> {
+    if cfg.backend == crate::config::Backend::Agy {
+        return run_watched_agy(cfg, kind, prompt, rule, watch);
+    }
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let dir = run_dir(cfg)?;
     let n = SEQ.fetch_add(1, Ordering::SeqCst);
@@ -375,11 +602,7 @@ pub fn run_watched(
     if let Some(w) = watch {
         w.arm(rule_path.with_extension("usado"));
     }
-    let hook = format!(
-        "'{}' portao '{}'",
-        std::env::current_exe()?.display(),
-        rule_path.display()
-    );
+    let hook = crate::platform::hook_command(&std::env::current_exe()?, &rule_path);
     let list = |k: &str| -> Vec<&str> {
         rule[k]
             .as_array()
@@ -708,6 +931,234 @@ pub fn run_watched(
     Ok(out)
 }
 
+/// Trabalhador estreito rodando sobre o `agy`: sobe numa pasta isolada `run/w-<id>/` com seu
+/// próprio `.agents/plugins/leme-worker/{plugin.json, hooks.json}` apontando `PreToolUse` `"*"`
+/// para `leme portao <regra>`. Garante a mesma barreira de segurança e a marca `.usado` antes de
+/// qualquer escrita.
+fn run_watched_agy(
+    cfg: &Config,
+    kind: &Kind,
+    prompt: &str,
+    rule: &Value,
+    watch: Option<&Watch>,
+) -> Res<WorkerOut> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let dir = run_dir(cfg)?;
+    let n = SEQ.fetch_add(1, Ordering::SeqCst);
+    let id_tag = format!("{}-{}-{n}", time::now_ms(), std::process::id());
+    let stem = dir.join(format!("portao-{id_tag}"));
+    let rule_path = stem.with_extension("json");
+    let mut agy_rule = rule.clone();
+    if let Some(obj) = agy_rule.as_object_mut() {
+        obj.insert("backend".into(), Value::String("agy".into()));
+    }
+    std::fs::write(&rule_path, agy_rule.to_string())?;
+    if let Some(w) = watch {
+        w.arm(rule_path.with_extension("usado"));
+    }
+
+    let work_dir = dir.join(format!("w-{id_tag}"));
+    std::fs::create_dir_all(&work_dir)?;
+    let exe = std::env::current_exe()?;
+    crate::agy::write_gate_plugin(&work_dir, "leme-worker", &exe, &rule_path)?;
+
+    let list = |k: &str| -> Vec<&str> {
+        rule[k]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect()
+    };
+    let tools = list("ferramentas");
+    let dirs = list("pastas");
+    let mut allow_perms: Vec<String> = Vec::new();
+    if tools.contains(&"Bash") {
+        allow_perms.push("shell(git *)".into());
+        allow_perms.push("shell(gh *)".into());
+    }
+    for srv in crate::connectors::servers_of(&tools) {
+        allow_perms.push(format!("mcp({srv}/*)"));
+    }
+    let settings_path = stem.with_extension("settings.json");
+    let settings_opt = if allow_perms.is_empty() {
+        None
+    } else {
+        crate::agy::write_settings(&settings_path, &allow_perms)?;
+        Some(settings_path.as_path())
+    };
+
+    let read_dirs: Vec<std::path::PathBuf> = dirs.iter().map(Into::into).collect();
+    let model = cfg.resolve_model(kind.model);
+    let cmd = crate::agy::stream_command(
+        &work_dir,
+        &model,
+        kind.effort,
+        None,
+        &read_dirs,
+        settings_opt,
+        false,
+    );
+
+    let (alive, stop) = (stem.with_extension("vivo"), stem.with_extension("parar"));
+    std::fs::write(&alive, "")?;
+    let progress = kind.task.map_or_else(
+        || crate::actions::progress_path(cfg),
+        |t| t.with_extension("andamento.json"),
+    );
+    let since = time::now_ms();
+    let report = |out: &WorkerOut, note: &str| {
+        let tmp = progress.with_extension("novo");
+        let mut v = json!({"model": model, "since": since, "tools": out.tools,
+            "plano": out.plan, "fontes": out.sources});
+        if !note.is_empty() {
+            v["nota"] = note.into();
+        }
+        if std::fs::write(&tmp, v.to_string()).is_ok() {
+            let _ = std::fs::rename(&tmp, &progress);
+        }
+    };
+    let mut out = WorkerOut::default();
+    report(&out, "");
+    let (mut child, mut stdin, rx) = start(cmd)?;
+    let msg = crate::agy::user_msg(prompt);
+    writeln!(stdin, "{msg}")?;
+    stdin.flush()?;
+
+    let t0 = Instant::now();
+    let (mut last, mut said, mut note) = (String::new(), Vec::<String>::new(), String::new());
+    let task_stop = kind.task.map(|t| t.with_extension("parar"));
+    let mut seen_tools = std::collections::HashSet::<u64>::new();
+    let used = || -> u64 {
+        std::fs::read_to_string(rule_path.with_extension("usado"))
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0)
+    };
+    loop {
+        if let Some(w) = watch
+            && used() > 0
+        {
+            w.pass();
+        }
+        let cancelled = watch.is_some_and(|w| w.cancelled() && used() == 0);
+        if cancelled || stop.exists() || task_stop.as_ref().is_some_and(|s| s.exists()) {
+            out.stopped = true;
+            break;
+        }
+        let v = match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(v) => v,
+            Err(RecvTimeoutError::Timeout) if t0.elapsed() < kind.deadline => continue,
+            Err(RecvTimeoutError::Timeout) => {
+                out.error = Some("o trabalhador passou do prazo".into());
+                break;
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                if !out.stopped {
+                    out.error = Some("o trabalhador saiu sem resultado".into());
+                }
+                break;
+            }
+        };
+        let Some(ev) = crate::agy::parse_event(&v) else {
+            continue;
+        };
+        match ev {
+            crate::agy::AgyEvent::Init { .. } => {}
+            crate::agy::AgyEvent::Delta { text, .. } => {
+                last.push_str(&text);
+            }
+            crate::agy::AgyEvent::ToolActive {
+                step_index,
+                canonical_name,
+                input,
+                ..
+            } => {
+                if !seen_tools.insert(step_index) {
+                    continue;
+                }
+                out.tools.push(canonical_name.clone());
+                let cmd_s = input["command"].as_str().unwrap_or_default();
+                out.third_party |= canonical_name == "Bash" && crate::history::third_party(cmd_s);
+                if !last.trim().is_empty() {
+                    let said_now = tasks::narrate(&mut out.plan, &last);
+                    if !said_now.is_empty() {
+                        note = said_now;
+                    }
+                    said.push(std::mem::take(&mut last));
+                }
+                if let Some(s) = tasks::source_of(&canonical_name, &input, &read_dirs) {
+                    tasks::add_source(&mut out.sources, s);
+                }
+                report(&out, &note);
+            }
+            crate::agy::AgyEvent::ToolDone {
+                output, is_error, ..
+            } => {
+                if is_error && !output.contains(BLOCKED) && out.refused.is_none() {
+                    out.refused = Some(output.clone());
+                }
+                if !output.is_empty() {
+                    out.results.push(output);
+                }
+            }
+            crate::agy::AgyEvent::Result {
+                ok,
+                response,
+                error,
+                ..
+            } => {
+                if ok && !response.trim().is_empty() {
+                    last = response;
+                }
+                if !ok && !out.stopped {
+                    out.error = Some(error.unwrap_or_else(|| "erro no trabalhador".into()));
+                }
+                // Se o operador deixou mensagem enquanto a pesquisa rodava, entrega num novo turno.
+                if ok
+                    && let Some(task) = kind.task
+                    && let Ok(list) = tasks::take_told(task, time::now_ms())
+                    && !list.is_empty()
+                {
+                    let ns: Vec<u32> = list.iter().map(|m| m.n).collect();
+                    let next = crate::agy::user_msg(&tasks::told_prompt(&list));
+                    if writeln!(stdin, "{next}")
+                        .and_then(|()| stdin.flush())
+                        .is_ok()
+                    {
+                        let _ = tasks::mark_told(task, &ns, time::now_ms(), None);
+                        if !last.trim().is_empty() {
+                            said.push(std::mem::take(&mut last));
+                        }
+                        continue;
+                    }
+                }
+                break;
+            }
+        }
+    }
+    out.text = if last.trim().is_empty() {
+        said.join("\n\n")
+    } else {
+        last
+    };
+    out.secs = t0.elapsed().as_secs_f64();
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&work_dir);
+    let _ = std::fs::remove_file(&alive);
+    let _ = std::fs::remove_file(&stop);
+    let _ = std::fs::remove_file(&progress);
+    out.allowed = used();
+    if out.allowed > 0
+        && let Some(w) = watch
+    {
+        w.pass();
+    }
+    Ok(out)
+}
+
 /// O texto de um resultado de ferramenta. Os blocos de imagem (`source.data` no stream-json, `data`
 /// no formato do MCP) vão para `images` e ficam no texto como `[imagem]`: o base64 nunca vira texto.
 fn result_text(content: &Value, images: &mut Vec<(String, String)>) -> String {
@@ -924,5 +1375,257 @@ mod tests {
             gate(&read, 9, "mcp__s__slack_read_channel", &json!({})),
             Ok(())
         );
+    }
+
+    #[test]
+    fn agy_gate_enforces_allowlist_secrets_paths_history_and_mcp() {
+        let dir = std::env::temp_dir().join(format!("leme-agy-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_string_lossy().to_string();
+        let brain_rule = json!({
+            "backend": "agy",
+            "ferramentas": ["Read", "Grep", "Glob", "Bash", "mcp__leme"],
+            "pastas": [dir_s],
+            "repos": ["acme/loja"],
+        });
+
+        // Leitura/busca dentro da pasta liberada funciona.
+        assert_eq!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "read_file",
+                &json!({"Path": format!("{dir_s}/src/main.rs")})
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "view_file",
+                &json!({"AbsolutePath": format!("{dir_s}/README.md")})
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "grep_search",
+                &json!({"SearchPath": dir_s, "Query": "fn main"})
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "find_by_name",
+                &json!({"SearchDirectory": dir_s, "Pattern": "*.rs"})
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            gate_agy(&brain_rule, 0, "list_dir", &json!({"DirectoryPath": dir_s})),
+            Ok(())
+        );
+        // Segredos são sempre negados mesmo dentro da pasta liberada.
+        for bad_path in [
+            format!("{dir_s}/.env"),
+            format!("{dir_s}/.env.local"),
+            format!("{dir_s}/certs/prod.pem"),
+            format!("{dir_s}/id_rsa"),
+            format!("{dir_s}/google_credentials.json"),
+            format!("{dir_s}/tmp/local_secret.txt"),
+            format!("{dir_s}/.kamal/secrets"),
+        ] {
+            let err =
+                gate_agy(&brain_rule, 0, "read_file", &json!({"Path": bad_path})).unwrap_err();
+            assert!(err.contains("segredo"), "{bad_path}: {err}");
+        }
+        assert!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "grep_search",
+                &json!({"SearchPath": dir_s, "Query": "KEY", "Includes": [".env*"]})
+            )
+            .unwrap_err()
+            .contains("segredo")
+        );
+        // Fora das pastas é bloqueado.
+        assert!(
+            gate_agy(&brain_rule, 0, "read_file", &json!({"Path": "/etc/passwd"}))
+                .unwrap_err()
+                .contains("fora das pastas")
+        );
+        assert!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "list_dir",
+                &json!({"DirectoryPath": "/etc"})
+            )
+            .unwrap_err()
+            .contains("fora das pastas")
+        );
+        // Escrita, browser e subagente são bloqueados.
+        for forbidden in [
+            "write_to_file",
+            "replace_file_content",
+            "multi_replace_file_content",
+            "sed_file",
+            "browser_click_element",
+            "invoke_subagent",
+        ] {
+            let err = gate_agy(&brain_rule, 0, forbidden, &json!({})).unwrap_err();
+            assert!(err.starts_with(BLOCKED), "{forbidden}: {err}");
+        }
+        // `run_command` passa pelo `history::check`.
+        assert_eq!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "run_command",
+                &json!({"CommandLine": format!("git -C {dir_s} log -1")})
+            ),
+            Ok(())
+        );
+        assert!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "run_command",
+                &json!({"CommandLine": format!("git -C {dir_s} push")})
+            )
+            .is_err()
+        );
+        assert!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "run_command",
+                &json!({"CommandLine": "echo hi; rm -rf /"})
+            )
+            .is_err()
+        );
+        // MCP do leme liberado; MCP alheio bloqueado.
+        assert_eq!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "call_mcp_tool",
+                &json!({"ServerName": "leme_leme", "ToolName": "recall", "Arguments": {"texto": "x"}})
+            ),
+            Ok(())
+        );
+        assert!(
+            gate_agy(
+                &brain_rule,
+                0,
+                "call_mcp_tool",
+                &json!({"ServerName": "outro_srv", "ToolName": "delete_all", "Arguments": {}})
+            )
+            .is_err()
+        );
+        // Trabalhador de escrita MCP confere entrada exata e só uma vez.
+        let writer_rule = json!({
+            "backend": "agy",
+            "ferramentas": ["mcp__cartoes__criar_card"],
+            "entrada": {"board": "acme-loja", "body": "texto aprovado"}
+        });
+        assert_eq!(
+            gate_agy(
+                &writer_rule,
+                0,
+                "call_mcp_tool",
+                &json!({"ServerName": "cartoes", "ToolName": "criar_card", "Arguments": {"board": "acme-loja", "body": "texto aprovado"}})
+            ),
+            Ok(())
+        );
+        assert!(
+            gate_agy(
+                &writer_rule,
+                1,
+                "call_mcp_tool",
+                &json!({"ServerName": "cartoes", "ToolName": "criar_card", "Arguments": {"board": "acme-loja", "body": "texto aprovado"}})
+            )
+            .unwrap_err()
+            .contains("já rodou")
+        );
+        assert!(
+            gate_agy(
+                &writer_rule,
+                0,
+                "call_mcp_tool",
+                &json!({"ServerName": "cartoes", "ToolName": "criar_card", "Arguments": {"board": "outro", "body": "texto aprovado"}})
+            )
+            .unwrap_err()
+            .contains("«board»")
+        );
+        // Modo `segredos` (análise na pasta) permite escrita normal, mas bloqueia segredos.
+        let sess_rule = json!({"backend": "agy", "modo": "segredos"});
+        assert_eq!(
+            gate_agy(
+                &sess_rule,
+                0,
+                "write_to_file",
+                &json!({"TargetFile": format!("{dir_s}/out.txt")})
+            ),
+            Ok(())
+        );
+        assert!(
+            gate_agy(
+                &sess_rule,
+                0,
+                "read_file",
+                &json!({"Path": format!("{dir_s}/.env")})
+            )
+            .unwrap_err()
+            .contains("segredo")
+        );
+        assert!(
+            gate_agy(
+                &sess_rule,
+                0,
+                "run_command",
+                &json!({"CommandLine": "cat .env.local"})
+            )
+            .unwrap_err()
+            .contains("segredo")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agy_worker_runs_isolated_and_collects_plan_and_sources() {
+        crate::brain::tests::use_fake_agy();
+        let mut cfg = crate::fronts::tests::config("agy-worker");
+        cfg.backend = crate::config::Backend::Agy;
+        let kind = Kind {
+            model: "hydrogen",
+            effort: "high",
+            cap_usd: 1.0,
+            deadline: Duration::from_secs(30),
+            task: None,
+            connector: "",
+        };
+        let rule = json!({
+            "ferramentas": ["Read", "Grep", "Glob", "Bash"],
+            "pastas": ["/src/loja"],
+            "repos": ["acme/loja"]
+        });
+        let out = run(&cfg, &kind, "PESQUISA: dedup", &rule).unwrap();
+        assert!(out.error.is_none(), "{out:?}");
+        assert!(out.text.contains("importação grava antes"), "{}", out.text);
+        assert_eq!(out.tools, ["Read", "Bash"]);
+        assert!(out.third_party, "gh pr view marca texto de terceiros");
+        assert_eq!(out.plan.len(), 2, "{:?}", out.plan);
+        assert_eq!(out.sources.len(), 2, "{:?}", out.sources);
+        assert_eq!(out.sources[0].kind, "arquivo");
+        assert_eq!(out.sources[1].label, "acme/loja#12");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

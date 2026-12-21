@@ -135,7 +135,8 @@ test('os tetos de custo da agenda nas configurações vão ao app.toml', async (
     const day = dialog.getByLabel('Teto por dia')
     await day.fill('99')
     await day.press('Enter')
-    const saved = () => fs.readFileSync(path.join(demo, 'config', 'app.toml'), 'utf8')
+    const toml = path.join(demo, 'config', 'app.toml')
+    const saved = () => (fs.existsSync(toml) ? fs.readFileSync(toml, 'utf8') : '')
     await expect.poll(saved).toContain('per_run_usd = 0.5')
     // O núcleo guarda até 50 por dia, e a tela mostra o que ele guardou.
     await expect.poll(saved).toContain('per_day_usd = 50.0')

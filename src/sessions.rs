@@ -29,8 +29,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -258,8 +256,20 @@ pub fn duration(secs: f64) -> String {
 /// Um passo da sessão como a linha ao vivo o conta (`chat::words`): o que ela leu, buscou, rodou
 /// ou escreveu.
 fn step_key(name: &str) -> String {
-    match name {
-        "Read" | "Grep" | "Glob" | "WebSearch" | "WebFetch" => name.into(),
+    if crate::agy::is_write_tool(name) {
+        return "Write".into();
+    }
+    let canonical = match name {
+        "read_file" | "view_file" => "Read",
+        "grep_search" => "Grep",
+        "find_by_name" | "list_dir" => "Glob",
+        "run_command" => "Bash",
+        "search_web" => "WebSearch",
+        "read_url_content" => "WebFetch",
+        other => other,
+    };
+    match canonical {
+        "Read" | "Grep" | "Glob" | "WebSearch" | "WebFetch" => canonical.into(),
         "Bash" => "Bash:cmd".into(),
         "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => "Write".into(),
         n if n.contains("slack") || n.contains("Slack") => "ler_slack".into(),
@@ -306,12 +316,15 @@ fn program(cmd: &str) -> String {
             return "um comando".into();
         }
     }
-    let name = words.next().and_then(|w| w.rsplit('/').next()).filter(|w| {
-        !w.is_empty()
-            && w.len() <= 24
-            && w.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
-    });
+    let name = words
+        .next()
+        .and_then(|w| w.rsplit(['/', '\\']).next())
+        .filter(|w| {
+            !w.is_empty()
+                && w.len() <= 24
+                && w.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        });
     let Some(name) = name else {
         return "um comando".into();
     };
@@ -335,13 +348,22 @@ impl Tally {
     /// Conta o passo que a análise pediu e diz o que ela faz agora, em palavras de trabalho:
     /// `lendo src/frete.rb`. Todo texto que vem do passo sai redigido antes de cortado.
     fn step(&mut self, name: &str, input: &Value, dir: &str) -> String {
-        let text = |k: &str| input[k].as_str().unwrap_or_default();
-        match name {
+        let (norm, norm_input) = crate::agy::normalize_tool(name, input);
+        let text = |k: &str| norm_input[k].as_str().unwrap_or_default();
+        match norm.as_str() {
             "Read" => {
                 self.files += 1;
                 let f = text("file_path");
-                let f = f.strip_prefix(dir).map_or(f, |r| r.trim_start_matches('/'));
-                format!("lendo {}", safe(f, 48))
+                let f = Path::new(f)
+                    .strip_prefix(dir)
+                    .ok()
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|| {
+                        f.strip_prefix(dir)
+                            .map_or(f, |r| r.trim_start_matches(['/', '\\']))
+                            .replace('\\', "/")
+                    });
+                format!("lendo {}", safe(&f, 48))
             }
             "Grep" | "Glob" => {
                 self.searches += 1;
@@ -413,8 +435,10 @@ pub fn spent_today(cfg: &Config, now: i64) -> f64 {
 // O dono da sessão: `leme sessao <id> [núcleo]`.
 // ---------------------------------------------------------------------------------------------
 
-/// O `claude` da sessão, vivo.
+/// O processo do CLI da sessão, vivo.
 struct Live {
+    backend: crate::config::Backend,
+    conversation: String,
     child: Child,
     stdin: ChildStdin,
     events: Receiver<Value>,
@@ -466,11 +490,53 @@ fn limit(v: &Value) -> Option<&'static str> {
     }
 }
 
-/// Sobe o `claude` da sessão na pasta do repositório, como uma sessão comum da conta: o ambiente
+/// Sobe o processo da sessão na pasta do repositório, como uma sessão comum da conta: o ambiente
 /// do Claude Code em que o leme roda não passa, os conectores da conta ficam, e o modo de permissão
-/// é o da conta. O modelo e o esforço são os do turno difícil (`modelo_forte`), e o teto do processo
-/// é o que falta do teto da sessão.
+/// é o da conta. No `agy`, injeta o hook de negação de segredos via `--add-dir` numa pasta de
+/// controle em `sessoes/<id>/gate/`, sem tocar nos arquivos versionados do repositório.
 fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
+    if cfg.backend == crate::config::Backend::Agy {
+        let sess_dir = folder(cfg, &s.id);
+        let gate_dir = sess_dir.join("gate");
+        std::fs::create_dir_all(&gate_dir)?;
+        let rule_path = sess_dir.join("portao-sessao.json");
+        std::fs::write(
+            &rule_path,
+            json!({"backend": "agy", "modo": "segredos"}).to_string(),
+        )?;
+        let exe = std::env::current_exe()?;
+        crate::agy::write_gate_plugin(&gate_dir, "leme-sessao", &exe, &rule_path)?;
+        let images_dir = cfg.data_dir.join(crate::images::DIR);
+        let _ = crate::platform::create_dir_private(&images_dir);
+        let add_dirs = vec![gate_dir, images_dir];
+        let resume =
+            (s.exchanges > 0 && !s.conversation.is_empty()).then_some(s.conversation.as_str());
+        let model = cfg.resolve_model(&cfg.strong.model);
+        let cmd = crate::agy::stream_command(
+            Path::new(&s.dir),
+            &model,
+            &cfg.strong.effort,
+            resume,
+            &add_dirs,
+            None,
+            false,
+        );
+        let (child, stdin, events) = brain::start(cmd)?;
+        return Ok(Live {
+            backend: crate::config::Backend::Agy,
+            conversation: if resume.is_some() {
+                s.conversation.clone()
+            } else {
+                String::new()
+            },
+            child,
+            stdin,
+            events,
+            spent: 0.0,
+            asks: 0,
+            dir: s.dir.clone(),
+        });
+    }
     let mut cmd = brain::claude(cfg);
     for (k, _) in std::env::vars_os() {
         let k = k.to_string_lossy();
@@ -501,12 +567,14 @@ fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
     })
     .current_dir(&s.dir)
     .env("DISABLE_AUTOUPDATER", "1")
-    .process_group(0)
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::null());
+    crate::platform::detach(&mut cmd);
     let (child, stdin, events) = brain::start(cmd)?;
     Ok(Live {
+        backend: crate::config::Backend::Claude,
+        conversation: s.conversation.clone(),
         child,
         stdin,
         events,
@@ -529,6 +597,9 @@ fn exchange(
     told: Option<&Path>,
     stop: &dyn Fn() -> bool,
 ) -> Reply {
+    if live.backend == crate::config::Backend::Agy {
+        return exchange_agy(live, content, progress, told, stop);
+    }
     let t0 = Instant::now();
     let mut r = Reply::default();
     if let Err(e) =
@@ -666,6 +737,122 @@ fn exchange(
     r
 }
 
+fn exchange_agy(
+    live: &mut Live,
+    content: Value,
+    progress: Option<&Path>,
+    told: Option<&Path>,
+    stop: &dyn Fn() -> bool,
+) -> Reply {
+    let t0 = Instant::now();
+    let mut r = Reply::default();
+    let text = content.as_str().unwrap_or_default();
+    if let Err(e) = live.write(&crate::agy::user_msg(text)) {
+        r.error = Some(format!("a análise não recebeu a mensagem: {e}"));
+        return r;
+    }
+    let mut tally = Tally::default();
+    let mut seen_tools = std::collections::HashSet::<u64>::new();
+    let show = |line: &str| {
+        if let Some(p) = progress {
+            let _ = std::fs::write(p, json!({"linha": line}).to_string());
+        }
+    };
+    loop {
+        if stop() || t0.elapsed() > DEADLINE {
+            r.stopped = true;
+            r.cause = Some(
+                if t0.elapsed() > DEADLINE {
+                    "tempo"
+                } else {
+                    "operador"
+                }
+                .into(),
+            );
+            let _ = live.child.kill();
+            break;
+        }
+        let v = match live.events.recv_timeout(POLL) {
+            Ok(v) => v,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => {
+                r.error = Some("a análise parou no meio do pedido".into());
+                break;
+            }
+        };
+        let Some(ev) = crate::agy::parse_event(&v) else {
+            continue;
+        };
+        match ev {
+            crate::agy::AgyEvent::Init {
+                conversation_id,
+                model,
+            } => {
+                if !conversation_id.is_empty() {
+                    live.conversation = conversation_id;
+                }
+                if !model.is_empty() {
+                    r.model = model;
+                }
+            }
+            crate::agy::AgyEvent::Delta { text: d, .. } => {
+                r.text.push_str(&d);
+            }
+            crate::agy::AgyEvent::ToolActive {
+                step_index,
+                raw_name,
+                canonical_name,
+                input,
+            } => {
+                if !seen_tools.insert(step_index) {
+                    continue;
+                }
+                r.text.clear();
+                r.tools.push(step_key(&raw_name));
+                let now = tally.step(&canonical_name, &input, &live.dir);
+                show(&tally.line(&now));
+            }
+            crate::agy::AgyEvent::ToolDone { .. } => {}
+            crate::agy::AgyEvent::Result {
+                conversation_id,
+                ok,
+                response,
+                error,
+                ..
+            } => {
+                if !conversation_id.is_empty() {
+                    live.conversation = conversation_id;
+                }
+                if ok && !response.trim().is_empty() {
+                    r.text = response;
+                }
+                if !ok && !r.stopped {
+                    r.error = Some(error.unwrap_or_else(|| "erro na análise".into()));
+                }
+                if ok
+                    && let Some(q) = told
+                    && let Ok(list) = tasks::take_told(q, time::now_ms())
+                    && !list.is_empty()
+                {
+                    let ns: Vec<u32> = list.iter().map(|m| m.n).collect();
+                    if live
+                        .write(&crate::agy::user_msg(&tasks::told_prompt(&list)))
+                        .is_ok()
+                    {
+                        let _ = tasks::mark_told(q, &ns, time::now_ms(), None);
+                        r.text.clear();
+                        continue;
+                    }
+                }
+                break;
+            }
+        }
+    }
+    r.secs = t0.elapsed().as_secs_f64();
+    r.text = redact::redact(&r.text).into_owned();
+    r
+}
+
 /// O pedido mais antigo na pasta da sessão: o número e o JSON.
 fn next_request(folder: &Path) -> Option<(String, Value)> {
     let mut found: Vec<String> = std::fs::read_dir(folder)
@@ -689,22 +876,20 @@ fn next_request(folder: &Path) -> Option<(String, Value)> {
 /// Grava ao lado e renomeia: quem lê nunca vê o arquivo pela metade. 0600.
 fn put(path: &Path, v: &Value) -> Res<()> {
     let tmp = path.with_extension("tmp");
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
+    let mut f = crate::platform::open_private(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true),
+        &tmp,
+    )?;
     f.write_all(v.to_string().as_bytes())?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
 
 fn make_folder(path: &Path) -> Res<()> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)?;
+    crate::platform::create_dir_private(path)?;
     Ok(())
 }
 
@@ -757,10 +942,17 @@ pub fn run(cfg: &Config, id: &str, core: Option<u32>) -> Res<()> {
                 .flatten()
                 .filter_map(|i| i.as_str().map(String::from))
                 .collect();
-            let pics = crate::images::blocks(cfg, &ids).unwrap_or_default();
+            let content = if cfg.backend == crate::config::Backend::Agy {
+                let mut t = req["texto"].as_str().unwrap_or_default().to_string();
+                t.push_str(&crate::agy::image_prompt_note(cfg, &ids));
+                json!(t)
+            } else {
+                let pics = crate::images::blocks(cfg, &ids).unwrap_or_default();
+                crate::images::content(req["texto"].as_str().unwrap_or_default(), &pics)
+            };
             let mut reply = exchange(
                 &mut live,
-                crate::images::content(req["texto"].as_str().unwrap_or_default(), &pics),
+                content,
                 progress.as_deref(),
                 Some(&queue(&dir)),
                 &|| stop.exists() || orphan(),
@@ -771,6 +963,9 @@ pub fn run(cfg: &Config, id: &str, core: Option<u32>) -> Res<()> {
             }
             if reply.model.is_empty() {
                 reply.model.clone_from(&cfg.strong.model);
+            }
+            if !live.conversation.is_empty() {
+                s.conversation.clone_from(&live.conversation);
             }
             // O que o painel e o cérebro leem: a sessão do banco, com o estado que o núcleo pode ter
             // mudado (encerrar) enquanto ela trabalhava.
@@ -880,12 +1075,12 @@ fn spawn_owner(cfg: &Config, id: &str, core: Option<u32>) -> Res<()> {
     if let Some(p) = core {
         cmd.arg(p.to_string());
     }
-    let mut child = cmd
-        .env_remove("LEME_TURNO")
+    cmd.env_remove("LEME_TURNO")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
+        .stderr(Stdio::null());
+    crate::platform::detach(&mut cmd);
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("não abri a análise: {e}"))?;
     // Quem espera o processo é uma thread, para ele não ficar zumbi.

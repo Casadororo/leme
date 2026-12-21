@@ -290,6 +290,14 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             loop {
                 match actions::turn(cfg).map(|t| t["forte"].clone()) {
                     Some(Value::Bool(true)) => {
+                        if cfg.backend == crate::config::Backend::Agy {
+                            return Ok(format!(
+                                "Pronto: o leme vai continuar este turno no modelo forte ({}, \
+                                 esforço {}). Encerre agora com uma frase curta sem chamar mais \
+                                 ferramentas.",
+                                cfg.strong.model, cfg.strong.effort
+                            ));
+                        }
                         return Ok(format!(
                             "Pronto: até o fim deste turno você pensa no modelo forte ({}, esforço \
                              {}). Confira as regras e o que o fio já trouxe, e responda como o \
@@ -318,7 +326,7 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 return Ok(tasks::lines(cfg, "", crate::time::now_ms()).join("\n"));
             }
             // Só o nome de uma tarefa da pasta, nunca um caminho.
-            if id.contains(['/', '.']) {
+            if id.contains(['/', '\\', '.']) {
                 return Err(format!("id inválido: {id}").into());
             }
             let s =
@@ -768,7 +776,10 @@ mod tests {
     #[test]
     fn speaks_mcp() {
         let cfg = Config {
+            backend: crate::config::Backend::Claude,
             claude_dir: "/nada".into(),
+            agy_dir: "/nada-agy".into(),
+            agy_dir_set: false,
             conf_dir: std::env::temp_dir().join(format!("leme-mcp-{}/config", std::process::id())),
             data_dir: std::env::temp_dir().join(format!("leme-mcp-{}", std::process::id())),
             rank: crate::recall::Rank {
@@ -1044,9 +1055,13 @@ mod tests {
         };
         assert!(!names(&cfg).contains(&"verificar".to_string()));
         std::fs::create_dir_all(&cfg.conf_dir).unwrap();
+        let bin =
+            serde_json::Value::from(crate::fake_cli::bin("verify").to_string_lossy()).to_string();
         std::fs::write(
             cfg.conf_dir.join("config.toml"),
-            "[[verificar]]\nnome = \"contar\"\nsobre = \"conta as linhas\"\ncomando = [\"wc\", \"-l\", \"{arquivo}\"]\n",
+            format!(
+                "[[verificar]]\nnome = \"contar\"\nsobre = \"conta as linhas\"\ncomando = [{bin}, \"contar\", \"{{arquivo}}\"]\n"
+            ),
         )
         .unwrap();
         assert!(names(&cfg).contains(&"verificar".to_string()));

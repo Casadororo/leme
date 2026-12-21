@@ -5,7 +5,10 @@ use std::process::Command;
 
 #[test]
 fn nenhum_termo_proibido_no_repositorio() {
-    let Some(home) = std::env::var_os("HOME") else {
+    let Some(home) = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+    else {
         return;
     };
     let list = std::path::Path::new(&home).join(".config/leme/proibidos.txt");

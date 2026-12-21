@@ -8,7 +8,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::hash::{Hash, Hasher};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// Um turno aberto há mais que isso é de um núcleo que caiu: não vale como pedido.
@@ -420,9 +419,11 @@ pub fn turn_path(cfg: &Config) -> PathBuf {
 /// dois núcleos, e cada núcleo roda turnos de frentes diferentes ao mesmo tempo; nenhum abre,
 /// contamina nem fecha o turno de outro.
 pub fn turn_file(cfg: &Config, ws: &str) -> PathBuf {
-    cfg.data_dir
-        .join("run")
-        .join(format!("turno-{}-{ws}.json", std::process::id()))
+    cfg.data_dir.join("run").join(format!(
+        "turno-{}-{}.json",
+        std::process::id(),
+        crate::platform::safe_file_name(ws)
+    ))
 }
 
 /// O andamento do trabalhador que está rodando no turno (`worker::run` o grava, a conversa o mostra
@@ -567,11 +568,10 @@ pub fn push_at(path: &Path, key: &str, v: &Value) -> Res<()> {
 
 /// `log/acoes.jsonl`: o que foi proposto, decidido e feito; só acréscimo, 0600.
 fn log_action(cfg: &Config, v: Value) -> Res<()> {
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(cfg.data_dir.join("log").join("acoes.jsonl"))?;
+    let mut f = crate::platform::open_private(
+        std::fs::OpenOptions::new().create(true).append(true),
+        &cfg.data_dir.join("log").join("acoes.jsonl"),
+    )?;
     writeln!(f, "{v}")?;
     f.sync_all()?;
     Ok(())

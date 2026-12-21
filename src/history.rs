@@ -39,6 +39,12 @@ const CHAINS: &[char] = &[';', '&', '|', '$', '`', '>', '<', '\n', '\r'];
 /// Fora de aspas, além de letras e números.
 const PLAIN: &str = "-_./:=@^~,%+";
 
+/// Começo de caminho de drive no Windows (`C:`): único lugar fora de aspas onde `\` aparece.
+fn has_win_drive(word: &str) -> bool {
+    let b = word.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
 /// As palavras do comando como o shell as entregaria ao programa, ou o motivo da recusa.
 pub fn words(cmd: &str) -> Result<Vec<String>, String> {
     words_in(cmd, false)
@@ -61,7 +67,7 @@ fn words_in(cmd: &str, relaxed: bool) -> Result<Vec<String>, String> {
         ));
     }
     let (mut out, mut word, mut started) = (Vec::new(), String::new(), false);
-    let mut chars = cmd.chars();
+    let mut chars = cmd.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
             ' ' | '\t' => {
@@ -87,6 +93,14 @@ fn words_in(cmd: &str, relaxed: bool) -> Result<Vec<String>, String> {
             }
             '~' if word.is_empty() || word.ends_with(['=', ':']) => {
                 return Err("«~» vira a pasta pessoal: escreva o caminho inteiro".into());
+            }
+            '\\' if has_win_drive(&word)
+                && chars
+                    .peek()
+                    .is_some_and(|n| n.is_alphanumeric() || PLAIN.contains(*n) || *n == '\\') =>
+            {
+                started = true;
+                word.push(c);
             }
             c if c.is_alphanumeric() || PLAIN.contains(c) => {
                 started = true;
@@ -337,16 +351,20 @@ const GIT: &[Git] = &[
 
 /// Os nomes de arquivo de segredo que o cérebro e os trabalhadores não leem (`brain::SECRETS`).
 pub(crate) fn secret(word: &str) -> bool {
-    let w = word.to_lowercase();
+    let w = word.replace('\\', "/").to_lowercase();
     crate::brain::SECRETS
         .iter()
         .map(|p| p.trim_start_matches("**/").replace('*', ""))
         .any(|s| w.contains(&s))
 }
 
-/// Um argumento solto (revisão, caminho, padrão) não sai da pasta.
+/// Um argumento solto (revisão, caminho, padrão) não sai da pasta: bloqueia caminhos absolutos
+/// Unix (`/…`) e Windows (`C:\…`, `C:/…`, `\…`, `\\…`) e `..` com qualquer separador.
 fn plain(arg: &str) -> Result<(), String> {
-    if arg.starts_with('/') || arg.split('/').any(|c| c == "..") {
+    let b = arg.as_bytes();
+    let win_drive =
+        b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/');
+    if arg.starts_with(['/', '\\']) || win_drive || arg.split(['/', '\\']).any(|c| c == "..") {
         return Err(format!("{arg}: caminho fora da pasta (absoluto ou com ..)"));
     }
     Ok(())
@@ -1101,6 +1119,47 @@ mod tests {
 
     /// O git e o estado do gh não contaminam; o texto livre de outras pessoas e o que não se conhece,
     /// sim.
+    #[test]
+    fn windows_paths_are_allowed_only_for_permitted_git_dirs() {
+        let win_rule = json!({
+            "ferramentas": ["Bash"],
+            "pastas": [r"C:\src\loja", r"C:\src\leme"],
+            "repos": ["acme/loja"]
+        });
+        for ok in [
+            r"git -C C:\src\loja log --oneline -5",
+            r"git -C 'C:\src\loja' diff main...feat/frete --name-only",
+            r"git -C c:\src\loja log -1",
+            r"git -C C:/src/loja log -1",
+        ] {
+            assert_eq!(check(ok, &win_rule), Ok(()), "{ok}");
+        }
+        for (bad, why) in [
+            (r"git -C C:\outro log", "fora das pastas"),
+            (r"git -C C:\src\loja-admin log", "fora das pastas"),
+            (r"git -C C:\src\loja\..\..\Windows log", "fora das pastas"),
+            (r"git -C C:\src\loja diff ..\segredo x", "«\\»"),
+            (r"git -C C:\src\loja diff '..\segredo' x", "fora da pasta"),
+            (r"git -C C:\src\loja diff C:\outro\x y", "fora da pasta"),
+            (r"git -C C:\src\loja diff 'C:/outro/x' y", "fora da pasta"),
+            (
+                r"git -C C:\src\loja diff '\\server\share\x' y",
+                "fora da pasta",
+            ),
+            (
+                r"git -C C:\src\loja show 'HEAD:tmp\local_secret.txt'",
+                "segredo",
+            ),
+            (r"git -C C:\src\loja log -- '.kamal\secrets'", "segredo"),
+            (r"git -C C:\src\loja log; whoami", "«;»"),
+            (r"git -C /src/loja log a\ b", "«\\»"),
+        ] {
+            let err = check(bad, &win_rule).expect_err(bad);
+            assert!(err.starts_with(BLOCKED), "{bad}: {err}");
+            assert!(err.contains(why), "{bad}: «{why}» não está em «{err}»");
+        }
+    }
+
     #[test]
     fn third_party_text_from_github_contaminates() {
         for cmd in [

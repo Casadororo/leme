@@ -16,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 /// O painel mostra as tarefas terminadas há menos que isso.
@@ -203,6 +202,11 @@ pub struct Saved {
     pub respostas: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub respondido: Option<i64>,
+    /// Modelo e esforço do trabalho (usado pelo executor de trabalhos no `agy`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modelo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub esforco: Option<String>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -213,19 +217,25 @@ pub fn dir(cfg: &Config) -> PathBuf {
     cfg.data_dir.join("tarefas")
 }
 
-/// O arquivo de uma tarefa: `tarefas/<id>.json`.
+/// O arquivo de uma tarefa: `tarefas/<id>.json` (com `:` trocado por `_` no nome do arquivo).
 pub fn path(cfg: &Config, id: &str) -> PathBuf {
-    dir(cfg).join(format!("{id}.json"))
+    let d = dir(cfg);
+    let safe = d.join(format!("{}.json", crate::platform::safe_file_name(id)));
+    #[cfg(unix)]
+    if !safe.exists() {
+        let legacy = d.join(format!("{id}.json"));
+        if legacy.exists() {
+            return legacy;
+        }
+    }
+    safe
 }
 
 /// Grava inteira, ao lado e renomeando, para quem lê nunca pegar meio arquivo; 0600 numa pasta 0700.
 /// Pergunta, resumo e texto vão redigidos.
 pub fn save(path: &Path, s: &Saved) -> Res<()> {
     if let Some(d) = path.parent() {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(d)?;
+        crate::platform::create_dir_private(d)?;
     }
     let mut s = s.clone();
     let red = |t: &mut Option<String>| {
@@ -237,12 +247,13 @@ pub fn save(path: &Path, s: &Saved) -> Res<()> {
     red(&mut s.task.summary);
     red(&mut s.task.text);
     let tmp = path.with_extension("tmp");
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
+    let mut f = crate::platform::open_private(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true),
+        &tmp,
+    )?;
     f.write_all(serde_json::to_string(&s)?.as_bytes())?;
     f.sync_all()?;
     std::fs::rename(&tmp, path)?;
@@ -320,12 +331,10 @@ fn with_told<T>(task: &Path, f: impl FnOnce(&mut Vec<Told>) -> Res<T>) -> Res<T>
     let lock = task.with_extension("dizer.lock");
     let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&lock)
-        {
+        match crate::platform::open_private(
+            std::fs::OpenOptions::new().write(true).create_new(true),
+            &lock,
+        ) {
             Ok(_) => break,
             Err(_) if std::time::Instant::now() < until => {
                 let old = std::fs::metadata(&lock)
@@ -344,13 +353,14 @@ fn with_told<T>(task: &Path, f: impl FnOnce(&mut Vec<Told>) -> Res<T>) -> Res<T>
         let out = f(&mut list)?;
         let path = told_path(task);
         let tmp = path.with_extension("novo");
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?
-            .write_all(serde_json::to_string(&list)?.as_bytes())?;
+        crate::platform::open_private(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true),
+            &tmp,
+        )?
+        .write_all(serde_json::to_string(&list)?.as_bytes())?;
         std::fs::rename(&tmp, &path)?;
         Ok(out)
     })();
@@ -557,8 +567,7 @@ pub fn told_prompt(list: &[Told]) -> String {
 /// O processo `pid` está vivo (não zumbi) e tem `word` na linha de comando: o id da tarefa, para um
 /// pid reaproveitado não valer.
 pub fn alive(pid: u32, word: &str) -> bool {
-    std::fs::read(format!("/proc/{pid}/cmdline"))
-        .is_ok_and(|c| !c.is_empty() && String::from_utf8_lossy(&c).contains(word))
+    crate::platform::process_alive(pid, word)
 }
 
 /// A tarefa que diz rodar ainda roda: o processo dela está vivo. A pesquisa que ainda não gravou o
@@ -735,26 +744,34 @@ pub fn source_of(tool: &str, input: &serde_json::Value, dirs: &[PathBuf]) -> Opt
             .find_map(|d| Path::new(p).strip_prefix(d).ok())
             .map_or_else(
                 || {
-                    let parts: Vec<&str> = p.rsplit('/').take(2).collect();
+                    let parts: Vec<&str> = p.rsplit(['/', '\\']).take(2).collect();
                     parts.into_iter().rev().collect::<Vec<_>>().join("/")
                 },
-                |r| r.display().to_string(),
+                |r| r.to_string_lossy().replace('\\', "/"),
             )
     };
-    match tool {
-        "Read" => Some(src(inside(input["file_path"].as_str()?), "arquivo", None)),
+    let (tool, norm_input) = crate::agy::normalize_tool(tool, input);
+    match tool.as_str() {
+        "Read" => Some(src(
+            inside(norm_input["file_path"].as_str().filter(|s| !s.is_empty())?),
+            "arquivo",
+            None,
+        )),
         "WebFetch" => {
-            let url = input["url"].as_str()?;
+            let url = norm_input["url"].as_str().filter(|s| !s.is_empty())?;
             let host = url.split("://").nth(1)?.split('/').next()?;
             Some(src(host.into(), "web", Some(url.into())))
         }
         "WebSearch" => Some(src(
-            format!("busca: {}", input["query"].as_str()?),
+            format!(
+                "busca: {}",
+                norm_input["query"].as_str().filter(|s| !s.is_empty())?
+            ),
             "web",
             None,
         )),
         "Bash" => {
-            let w = crate::history::words(input["command"].as_str()?).ok()?;
+            let w = crate::history::words(norm_input["command"].as_str()?).ok()?;
             let arg = |flag: &str| {
                 w.iter()
                     .position(|x| x == flag)
@@ -1324,7 +1341,6 @@ pub mod tests {
 
     #[test]
     fn saved_tasks_load_back_and_end_once() {
-        use std::os::unix::fs::PermissionsExt;
         let cfg = crate::fronts::tests::config("tarefas");
         cfg.ensure_data_dir().unwrap();
         let c = db::open(&cfg.db_path()).unwrap();
@@ -1335,8 +1351,12 @@ pub mod tests {
         let path = path(&cfg, &id);
         save(&path, &s).unwrap();
         std::fs::write(path.with_extension("andamento.json"), "{}").unwrap();
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         let back = all(&cfg);
         assert_eq!(back.len(), 1, "o andamento não é tarefa");
         assert!(!back[0].pergunta.as_deref().unwrap().contains("ghp_"));
@@ -1419,8 +1439,17 @@ pub mod tests {
         r.pid = Some(std::process::id());
         r.nucleo = Some(std::process::id());
         assert!(running(&r, now + 31_000));
+        #[cfg(unix)]
         let mut dead = std::process::Command::new("sleep")
             .arg("30")
+            .spawn()
+            .unwrap();
+        #[cfg(windows)]
+        let mut dead = std::process::Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
         r.pid = Some(dead.id());

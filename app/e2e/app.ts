@@ -2,7 +2,7 @@
 // passar, para fechar e reabrir sobre os mesmos dados), e liga o Playwright à janela pelo CDP
 // (.claude/rules/app.md).
 import { chromium, type Page } from '@playwright/test'
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
@@ -10,6 +10,7 @@ import path from 'node:path'
 import electron from 'electron'
 
 const here = path.join(import.meta.dirname, '..')
+const win32 = process.platform === 'win32'
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -28,8 +29,13 @@ const open = new Map<ChildProcess, string>()
 const demos = new Set<string>()
 
 /** Os processos do app de uma pasta de demo (o Electron, o núcleo, a pesquisa em segundo plano e o
- * claude de mentira): todos herdam o LEME_DEMO dela. */
+ * claude de mentira): no Linux todos herdam o LEME_DEMO dela; no Windows derrubamos a árvore do app
+ * e o pid gravado em <demo>/core.pid. */
 function leftovers(demo: string): number[] {
+  if (win32) {
+    const pid = corePid(demo)
+    return pid ? [pid] : []
+  }
   const mark = `LEME_DEMO=${demo}\0`
   return fs
     .readdirSync('/proc')
@@ -44,18 +50,45 @@ function leftovers(demo: string): number[] {
     .map(Number)
 }
 
-function kill(demo: string) {
-  for (const pid of leftovers(demo)) {
-    try {
-      process.kill(pid, 'SIGKILL')
-    } catch {
-      // já saiu
-    }
+function killPid(pid: number) {
+  if (win32) {
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+    return
+  }
+  try {
+    process.kill(pid, 'SIGKILL')
+  } catch {
+    // já saiu
   }
 }
 
+function killApp(app: ChildProcess) {
+  if (win32 && app.pid) killPid(app.pid)
+  else app.kill('SIGKILL')
+}
+
+function kill(demo: string) {
+  for (const pid of leftovers(demo)) killPid(pid)
+}
+
+/** O PID do núcleo (`leme serve --demo`), gravado pelo `main.cjs` em `<demo>/core.pid`. */
+export function corePid(demo: string): number | null {
+  const f = path.join(demo, 'core.pid')
+  if (!fs.existsSync(f)) return null
+  const pid = Number(fs.readFileSync(f, 'utf8').trim())
+  return Number.isInteger(pid) && pid > 0 ? pid : null
+}
+
+/** Derruba o núcleo do demo para testar a reconexão, sem depender de `pgrep`. */
+export function killCore(demo: string) {
+  const pid = corePid(demo)
+  if (!pid) throw new Error(`core.pid não encontrado em ${demo}`)
+  if (win32) killPid(pid)
+  else process.kill(pid)
+}
+
 process.on('exit', () => {
-  for (const app of open.keys()) app.kill('SIGKILL')
+  for (const app of open.keys()) killApp(app)
   for (const demo of demos) kill(demo)
 })
 
@@ -74,16 +107,18 @@ function appEnv(demo: string, more: Record<string, string> = {}): NodeJS.Process
 }
 
 /** Sobe o Electron de desenvolvimento, ou o empacotado de LEME_APP (app/release/linux-unpacked/leme-app,
- * ou o AppImage), sempre sem tela e mudo. */
+ * app/release/win-unpacked/leme.exe, ou o AppImage), sempre sem tela e mudo. */
 function start(env: NodeJS.ProcessEnv, more: string[]): ChildProcess {
   // Mudo: os sons do leme (Web Audio) tocariam na caixa de som de quem está na máquina. Os testes
   // conferem que o som foi tocado espiando o Web Audio, nunca ouvindo.
-  const flags = ['--mute-audio', '--no-sandbox', '--ozone-platform=headless', '--disable-gpu', ...more]
+  const flags = win32
+    ? ['--mute-audio', '--leme-headless', '--disable-gpu', ...more]
+    : ['--mute-audio', '--no-sandbox', '--ozone-platform=headless', '--disable-gpu', ...more]
   if (!flags.includes('--mute-audio')) throw new Error('o app de teste sobe sempre mudo (--mute-audio)')
   const packaged = process.env.LEME_APP
   return packaged
-    ? spawn(packaged, flags, { env, stdio: ['ignore', 'inherit', 'inherit'] })
-    : spawn(electron as unknown as string, [here, ...flags], { env, stdio: ['ignore', 'inherit', 'inherit'] })
+    ? spawn(packaged, flags, { env, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true })
+    : spawn(electron as unknown as string, [here, ...flags], { env, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true })
 }
 
 /** Abre o app outra vez sobre a pasta de demo de um que está aberto, como o atalho do sistema no
@@ -93,7 +128,7 @@ export function again(demo: string, env: Record<string, string> = {}): Promise<n
   const app = start(appEnv(demo, env), ['--mostrar'])
   return new Promise((resolve) => {
     const t = setTimeout(() => {
-      app.kill('SIGKILL')
+      killApp(app)
       resolve(null)
     }, 15_000)
     app.once('exit', (code) => {
@@ -106,10 +141,10 @@ export function again(demo: string, env: Record<string, string> = {}): Promise<n
 /** `env` soma variáveis ao núcleo (`LEME_DEMO_DIA=cheio`); `LEME_SCHEME=dark` abre toda janela no tema
  * escuro, para os prints de cada tela nos dois temas. `click()` clica na última notificação pedida: no
  * demo nenhuma sai na área de trabalho, o processo principal anota o pedido em notificacoes.txt e clica
- * na última com um SIGUSR2 (`main.cjs`). */
+ * na última quando `<demo>/clicar-notificacao` muda (`main.cjs`). */
 export async function launch(opts: { scale?: number; demo?: string; env?: Record<string, string> } = {}): Promise<{ page: Page; click(): void; close(): Promise<void> }> {
   for (const [app, demo] of open) {
-    app.kill('SIGKILL')
+    killApp(app)
     kill(demo)
   }
   open.clear()
@@ -120,6 +155,7 @@ export async function launch(opts: { scale?: number; demo?: string; env?: Record
   if (opts.scale) flags.push(`--force-device-scale-factor=${opts.scale}`)
   const app = start(appEnv(demo, opts.env), flags)
   open.set(app, demo)
+  let clicks = 0
   const t0 = Date.now()
   for (;;) {
     try {
@@ -135,18 +171,20 @@ export async function launch(opts: { scale?: number; demo?: string; env?: Record
           await page.emulateMedia({ colorScheme: scheme === 'dark' || scheme === 'light' ? scheme : null })
           return {
             page,
-            click: () => app.kill('SIGUSR2'),
+            click: () => fs.writeFileSync(path.join(demo, 'clicar-notificacao'), `${++clicks}\n`),
             async close() {
               await browser.close()
               if (app.exitCode === null && app.signalCode === null) {
                 const exited = new Promise((r) => app.once('exit', r))
-                app.kill()
+                if (win32) killApp(app)
+                else app.kill()
                 await exited
               }
               open.delete(app)
+              if (win32) kill(demo)
               if (!opts.demo) {
                 kill(demo)
-                fs.rmSync(demo, { recursive: true, force: true })
+                fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
               }
             },
           }
@@ -156,7 +194,7 @@ export async function launch(opts: { scale?: number; demo?: string; env?: Record
       }
     } catch (e) {
       if (Date.now() - t0 > 30_000 || app.exitCode !== null) {
-        app.kill('SIGKILL')
+        killApp(app)
         open.delete(app)
         kill(demo)
         throw e
@@ -217,10 +255,13 @@ export async function picture(page: Page, how: 'paste' | 'drop', kind: 'tabela' 
   )
 }
 
+/** Nome de arquivo seguro no NTFS e no POSIX (igual a `platform::safe_file_name` no Rust). */
+const safeFileName = (id: string) => id.replace(/[:<>"/\\|?*]/g, '_')
+
 /** Uma ordem gravada direto na pasta da agenda do demo, como o núcleo a grava. */
 export function order(demo: string, o: { id: string; kind: string; title: string; next: number }) {
   const dir = path.join(demo, 'data', 'agenda')
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const full = { ...o, text: o.title, start: o.next, created_at: o.next - 60_000, state: 'ativa' }
-  fs.writeFileSync(path.join(dir, `${o.id}.json`), JSON.stringify(full), { mode: 0o600 })
+  fs.writeFileSync(path.join(dir, `${safeFileName(o.id)}.json`), JSON.stringify(full), { mode: 0o600 })
 }

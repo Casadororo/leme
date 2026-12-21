@@ -9,7 +9,7 @@ direto quando são internas e pedem uma tecla quando atingem outras pessoas.
 - Desenho: [`docs/desenho.md`](docs/desenho.md)
 - Plano: [`docs/plano.md`](docs/plano.md)
 - Como o leme trabalha: [`diretrizes/diretrizes.md`](diretrizes/diretrizes.md)
-- Como desenvolver: [`CLAUDE.md`](CLAUDE.md)
+- Como desenvolver: [`AGENTS.md`](AGENTS.md) (importado por [`CLAUDE.md`](CLAUDE.md))
 
 ## A memória (fase 1)
 
@@ -52,12 +52,14 @@ Fica em `~/.config/leme/`, nunca no repositório (`.claude/rules/fronteira.md`).
 
 ```toml
 # config.toml
-config_dir = "~/.claude"   # a conta de onde vem o histórico
+backend = "claude"         # "claude" (padrão) ou "agy" (Google Antigravity CLI, modelos Gemini)
+config_dir = "~/.claude"   # a conta do Claude Code de onde vem o histórico
+agy_dir = "~/.gemini/antigravity-cli" # a pasta do agy de onde vêm os transcripts (quando backend = "agy")
 s_dias = 14                # S do ranking de texto livre
 piso_recencia = 0.9        # o texto livre esfria até 90% do BM25, nunca abaixo
 fuso_horas = -3            # fuso das datas mostradas
 teto_fundo_usd = 1.0       # teto de custo por chamada do trabalhador de pesquisa (aprofundar)
-modelo_forte = "opus"      # o modelo e o esforço do resto de um turno difícil (pensar a fundo)
+modelo_forte = "opus"      # no agy, padrão "gemini-4-neon-high" (aceita aliases: neon, carbon, hydrogen, helium)
 esforco_forte = "high"
 
 [[verificar]]              # um comando de conferência (nenhum por padrão); veja «Pensar a fundo»
@@ -197,11 +199,11 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   Configurações › Leitura, com os arquivos de segredo negados em todas; não escreve nem roda nada.
   Parado há 55 min, o cérebro morre, e a frente volta pelo `--resume` da mesma sessão.
 - **As regras do repositório vão junto.** Quando a mensagem ou a frente cita um repositório do
-  `repos.toml`, a mensagem leva o `CLAUDE.md`, o `CLAUDE.local.md` e a lista de `.claude/rules/` dele,
-  como o Claude Code faria aberto naquela pasta, e o índice das pastas extras; cada arquivo vai uma
-  vez por cérebro, e de novo só quando muda. Antes de escrever um SQL, um comando ou um formato sobre
-  um termo seu, o leme procura a fonte (a memória, as regras, as pastas) e diz qual usou; sem fonte,
-  diz que não conhece o processo, em vez de inventar.
+  `repos.toml`, a mensagem leva o `AGENTS.md`, o `CLAUDE.md`, o `CLAUDE.local.md` e a lista de
+  `.claude/rules/` dele, como o agente veria aberto naquela pasta, e o índice das pastas extras; cada
+  arquivo vai uma vez por cérebro, e de novo só quando muda. Antes de escrever um SQL, um comando ou
+  um formato sobre um termo seu, o leme procura a fonte (a memória, as regras, as pastas) e diz qual
+  usou; sem fonte, diz que não conhece o processo, em vez de inventar.
 - **Guardar na memória:** «guarda na memória o essencial» depois de ler um arquivo grava o fato, e a
   conversa mostra «guardei na memória: …» depois da resposta. O «desfazer» da linha marca o fato
   como «não vale mais», como a tela de memória, e risca o texto.

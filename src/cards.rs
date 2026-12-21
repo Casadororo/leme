@@ -22,6 +22,13 @@ const KIND: Kind = Kind {
     connector: "de cards",
 };
 
+fn kind(cfg: &Config) -> Kind<'_> {
+    Kind {
+        model: cfg.fast_model(),
+        ..KIND
+    }
+}
+
 /// As ferramentas do leitor do cérebro: as de `leitura` do `cards.toml`; sem elas, a de reler um card.
 /// Vazio: o cérebro não vê a ferramenta de ler cards.
 pub fn reading(cfg: &Config) -> Vec<&str> {
@@ -211,7 +218,7 @@ pub fn create(
     );
     let out = worker::run_watched(
         cfg,
-        &KIND,
+        &kind(cfg),
         &prompt,
         &json!({"ferramentas": [tool], "entrada": input}),
         watch,
@@ -251,7 +258,7 @@ fn reread(cfg: &Config, input: &Value, result: &str) -> String {
     );
     let check = match worker::run(
         cfg,
-        &KIND,
+        &kind(cfg),
         &prompt,
         &json!({"ferramentas": [cfg.cards.read]}),
     ) {
