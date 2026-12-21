@@ -10,7 +10,7 @@ const repo = path.join(here, '..')
 const win32 = process.platform === 'win32'
 
 function run(cmd, args, cwd = here) {
-  const r = spawnSync(cmd, args, { cwd, stdio: 'inherit' })
+  const r = spawnSync(cmd, args, { cwd, stdio: 'inherit', windowsHide: true })
   if (r.error) {
     console.error(`leme dist: falha ao rodar ${cmd}: ${r.error.message}`)
     process.exit(1)

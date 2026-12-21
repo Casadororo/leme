@@ -12,9 +12,9 @@ const path = require('node:path')
 const readline = require('node:readline')
 
 const win32 = process.platform === 'win32'
-const headless = process.argv.includes('--leme-headless')
 const devUrl = process.env.VITE_DEV_URL
 const demo = process.env.LEME_DEMO
+const headless = process.argv.includes('--leme-headless') || (win32 && Boolean(demo))
 // O perfil do Chromium (cache, cookies) iria para ~/.config/leme, que é a configuração do leme, pelo
 // nome do pacote. Fica em ~/.config/leme-app, e no demo dentro da pasta dele.
 app.setPath('userData', demo ? path.join(demo, 'electron') : path.join(app.getPath('appData'), 'leme-app'))
@@ -283,6 +283,7 @@ function contextMenu(_e, p) {
     const line = { word: p.misspelledWord, items: items.map((i) => i.label ?? '—') }
     return fs.appendFileSync(path.join(demo, 'menu.txt'), `${JSON.stringify(line)}\n`)
   }
+  if (headless) return
   Menu.buildFromTemplate(items).popup({ window: win })
 }
 
@@ -299,7 +300,7 @@ function createWindow() {
     title: 'leme',
     ...(look.bg && { backgroundColor: look.bg }),
     show: false, // só aparece depois da primeira pintura, já nas cores de quem usa
-    ...(headless && { skipTaskbar: true, paintWhenInitiallyHidden: true }),
+    ...(headless && { skipTaskbar: true, focusable: false, paintWhenInitiallyHidden: true }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -307,9 +308,11 @@ function createWindow() {
       sandbox: true,
       // a última aparência, que o preload entrega à página antes da primeira pintura (`aparencia.js`)
       additionalArguments: [`--leme-palette=${look.palette ?? ''}`, `--leme-layout=${look.layout ?? ''}`],
+      ...(headless && win32 && { offscreen: true }),
       backgroundThrottling: false, // headless, os timers ficam lentos (HMR de 30 ms vira 400 ms)
     },
   })
+  if (headless && win32) win.webContents.setFrameRate(60)
   if (!headless) {
     // A janela só aparece depois da primeira pintura, já nas cores de quem usa. Uma página que não carrega
     // ou nunca pinta não pode deixar o operador sem janela: aparece assim mesmo em 3 s ou se a carga falha.

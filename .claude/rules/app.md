@@ -45,9 +45,11 @@ Toda sessão roda o app sem tela. Uma janela aberta no display atrapalha quem es
     Sem `--disable-gpu` ele morre com `GPU process isn't usable`; sem `--no-sandbox` o Ubuntu 24.04
     aborta o Electron fora de pacote (`chrome-sandbox`).
   - **Windows:** `--leme-headless --disable-gpu --mute-audio --remote-debugging-port=<porta>`. O
-    `main.cjs` mantém a janela em `show: false`, `skipTaskbar: true` e `paintWhenInitiallyHidden: true`
-    e nunca chama `win.show()`, para renderizar, responder ao CDP e gerar PNGs sem abrir nenhuma janela
-    na tela. O núcleo e os comandos auxiliares sobem com `windowsHide: true`.
+    `main.cjs` abre o `BrowserWindow` com `show: false`, `skipTaskbar: true`, `focusable: false`,
+    `paintWhenInitiallyHidden: true` e `webPreferences.offscreen: true` (`setFrameRate(60)`), e nunca
+    chama `win.show()`, `win.restore()` nem `win.focus()`, para renderizar a 60 fps, responder ao CDP
+    e gerar PNGs sem criar nenhuma janela visível na tela. Todos os processos filhos sobem com
+    `windowsHide: true` (Node) e `CREATE_NO_WINDOW` (Rust, `platform::no_window`).
 - Chrome: `--headless=new`.
 - Janela de verdade só quando o operador pedir (`npm --prefix app run dev:window`).
 - Nenhum atalho do sistema registrado em teste: no demo, o `main.cjs` só anota o pedido em

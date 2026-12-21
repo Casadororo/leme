@@ -42,9 +42,9 @@ test('dizer ao trabalho que roda: pela conversa principal e pela da tarefa, na f
     await edit.press('Enter')
     await page.getByTestId('dito-3').getByRole('button', { name: 'tirar' }).click()
     await expect(queue.locator('.t-text')).toHaveText(['só o backend', 'a tela de configurações fica para outro PR'])
-    expect(await page.locator('.note').allInnerTexts()).toEqual(
-      expect.arrayContaining(['mensagem trocada: vai na próxima pausa', 'mensagem tirada: ela não vai']),
-    )
+    await expect
+      .poll(() => page.locator('.note').allInnerTexts())
+      .toEqual(expect.arrayContaining(['mensagem trocada: vai na próxima pausa', 'mensagem tirada: ela não vai']))
 
     // Na pausa (o teste voltou), as duas vão juntas: saem da fila e ficam lidas; o trabalho segue com elas.
     await expect(queue).toHaveCount(0, { timeout: 30_000 })

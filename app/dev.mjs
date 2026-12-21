@@ -9,7 +9,7 @@ import electronBin from 'electron'
 const here = fileURLToPath(new URL('.', import.meta.url))
 const win32 = process.platform === 'win32'
 const window = process.argv.includes('--window')
-const built = spawnSync('cargo', ['build', '--manifest-path', path.join(here, '..', 'Cargo.toml')], { stdio: 'inherit' })
+const built = spawnSync('cargo', ['build', '--manifest-path', path.join(here, '..', 'Cargo.toml')], { stdio: 'inherit', windowsHide: true })
 if (built.status !== 0) process.exit(built.status ?? 1)
 
 const env = { ...process.env, VITE_DEV_URL: 'http://localhost:5173' }
