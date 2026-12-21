@@ -85,10 +85,10 @@ pub fn history_help(dirs: &[PathBuf], repos: &[String]) -> String {
     let mut s = format!(
         "O histórico, só leitura, pela ferramenta de comandos (Bash): um comando por vez, sem \
          encadear nem redirecionar (nada de ;, &, |, $, crase, > ou <, nem entre aspas). Ponha entre \
-         aspas simples o argumento que tem espaço, *, ?, {{ ou }}. Saída longa vai para um arquivo \
+         aspas simples o argumento que tem espaço, \\, *, ?, {{ ou }}. Saída longa vai para um arquivo \
          que você não lê: peça só o que precisa (--stat, --name-only, -n 20, --json com os campos).\n\
          - git -C <pasta> log|show|diff|branch|tag|rev-parse|merge-base|ls-tree|cat-file|ls-remote, \
-         como `git -C {dir} log --oneline -20 origin/main`. A cópia local pode estar velha e não há \
+         como `git -C '{dir}' log --oneline -20 origin/main`. A cópia local pode estar velha e não há \
          fetch: o estado do remoto vem do gh.\n"
     );
     if let Some(repo) = repos.first() {
@@ -448,6 +448,19 @@ mod tests {
     use crate::brain::tests::use_fake_claude;
     use crate::fronts::tests::config;
     use crate::slack::tests::rules;
+
+    /// O modelo copia o exemplo da ajuda: com um caminho do Windows, ele tem de passar pelo portão,
+    /// que recusa a `\` fora de aspas.
+    #[test]
+    fn the_history_example_keeps_a_windows_path_whole() {
+        let dir = r"C:\src\loja";
+        let help = history_help(&[PathBuf::from(dir)], &[]);
+        let example = help
+            .split('`')
+            .find(|c| c.starts_with("git -C ") && c.contains(dir))
+            .expect("a ajuda perdeu o exemplo do git");
+        assert_eq!(crate::history::words(example).expect(example)[2], dir);
+    }
 
     fn setup(name: &str) -> (Config, PathBuf) {
         use_fake_claude();

@@ -101,7 +101,7 @@ fn agy_portao_always_exits_zero_with_valid_json_decision() {
         &rule_path,
         &hook(
             "run_command",
-            json!({"CommandLine": format!("git -C {} log -1", repo.display())}),
+            json!({"CommandLine": format!("git -C '{}' log -1", repo.display())}),
         ),
     );
     assert_eq!(code, 0);
@@ -111,7 +111,7 @@ fn agy_portao_always_exits_zero_with_valid_json_decision() {
         &rule_path,
         &hook(
             "run_command",
-            json!({"CommandLine": format!("git -C {} push", repo.display())}),
+            json!({"CommandLine": format!("git -C '{}' push", repo.display())}),
         ),
     );
     assert_eq!(code, 0);
