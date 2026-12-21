@@ -386,6 +386,25 @@ pub enum Out {
     Memory {
         memory: Memory,
     },
+    /// Resultado de uma transcrição de microfone (`In::Transcribe`): texto redigido ou erro. Não se
+    /// grava em `tela.jsonl`.
+    Transcript {
+        text: String,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// Áudio sintetizado pelo motor local (`In::Speak`), em WAV base64, ou erro. Não se grava em
+    /// `tela.jsonl`.
+    Speech {
+        wav_b64: String,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// Estado dos motores locais de voz (`audio.rs`): enviado ao subir e durante/após o download.
+    /// Estado: não se grava em `tela.jsonl`.
+    VoiceStatus {
+        status: crate::audio::VoiceStatus,
+    },
 }
 
 /// O passo do trabalhador de pesquisa (`aprofundar`) num turno: o modelo, o tempo e o custo dele, se
@@ -527,6 +546,26 @@ pub enum In {
         text: String,
         base: String,
     },
+    /// Áudio gravado no app (WAV PCM 16-bit em base64) para transcrever no núcleo (`Out::Transcript`).
+    Transcribe {
+        wav_b64: String,
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional))]
+        lang: Option<String>,
+    },
+    /// Texto para sintetizar com o motor local (`Out::Speech`).
+    Speak {
+        text: String,
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional))]
+        voice: Option<String>,
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional))]
+        rate: Option<f32>,
+    },
+    /// Baixa sob demanda o motor neural offline (`sherpa-onnx` + Whisper + Supertonic-3), enviando
+    /// atualizações de estado em `Out::VoiceStatus`.
+    VoiceSetup,
 }
 
 pub struct Chat<'a> {
@@ -640,6 +679,9 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
     // abertura viria repetida a cada vez que o leme abre). O que vem depois da abertura é novo.
     chat.tx.show(Out::Settings {
         settings: settings::load(&cfg.conf_dir),
+    });
+    chat.tx.show(Out::VoiceStatus {
+        status: crate::audio::status(cfg),
     });
     for o in saved(&cfg.data_dir.join(SCREEN), KEEP) {
         chat.tx.show(o);
@@ -851,6 +893,41 @@ impl<'a> Chat<'a> {
             In::Card { ws, text, base } => {
                 let note = memory::save_card(&self.c, self.cfg, &ws, &text, &base)?;
                 self.show_memory(note)?;
+                Ok(false)
+            }
+            In::Transcribe { wav_b64, lang } => {
+                let cfg = self.cfg.clone();
+                let tx = self.tx.tx.clone();
+                std::thread::spawn(move || {
+                    let (text, error) = crate::audio::transcribe(&cfg, &wav_b64, lang.as_deref());
+                    let _ = tx.send(Out::Transcript { text, error });
+                });
+                Ok(false)
+            }
+            In::Speak { text, voice, rate } => {
+                let cfg = self.cfg.clone();
+                let tx = self.tx.tx.clone();
+                std::thread::spawn(move || {
+                    let (wav_b64, error) = crate::audio::speak(&cfg, &text, voice.as_deref(), rate);
+                    let _ = tx.send(Out::Speech { wav_b64, error });
+                });
+                Ok(false)
+            }
+            In::VoiceSetup => {
+                let cfg = self.cfg.clone();
+                let tx = self.tx.tx.clone();
+                std::thread::spawn(move || {
+                    let Ok(_guard) = crate::audio::download_guard().try_lock() else {
+                        let mut st = crate::audio::status(&cfg);
+                        st.downloading = true;
+                        st.message = Some("download já em andamento…".into());
+                        let _ = tx.send(Out::VoiceStatus { status: st });
+                        return;
+                    };
+                    crate::audio::download_models(&cfg, |status| {
+                        let _ = tx.send(Out::VoiceStatus { status });
+                    });
+                });
                 Ok(false)
             }
             In::Stop | In::Quit => Ok(false), // o `core` trata antes
@@ -2462,6 +2539,9 @@ impl Screen {
                 | Out::Waiting { .. }
                 | Out::Image { .. }
                 | Out::Memory { .. }
+                | Out::Transcript { .. }
+                | Out::Speech { .. }
+                | Out::VoiceStatus { .. }
                 | Out::Quit
         );
         if let Some(mut f) = self.file.as_deref()
@@ -4248,37 +4328,46 @@ pub mod tests {
         assert_eq!(
             kinds(&again),
             [
-                "settings", "mine", "route", "text", "done", "done", "proposal", "decided", "note",
+                "settings",
+                "voicestatus",
+                "mine",
+                "route",
+                "text",
+                "done",
+                "done",
+                "proposal",
+                "decided",
+                "note",
                 "quit"
             ],
             "{again:#?}"
         );
         assert_eq!(
-            again[1],
+            again[2],
             Out::Mine {
                 text: "a tabela_pedidos duplicou? senha=[redigido]".into(),
                 images: vec![]
             }
         );
         assert!(matches!(
-            &again[5],
+            &again[6],
             Out::Done {
                 contaminated: true,
                 ..
             }
         ));
         assert!(
-            matches!(&again[6], Out::Proposal { id: p, lines, .. }
+            matches!(&again[7], Out::Proposal { id: p, lines, .. }
                 if *p == id && lines.contains(&"  │ oi".to_string())
                     && !lines.iter().any(|l| l.starts_with("Enter "))),
             "{:?}",
-            again[6]
+            again[7]
         );
         assert!(
-            matches!(&again[7], Out::Decided { id: p, status, .. } if *p == id && status == "expirada")
+            matches!(&again[8], Out::Decided { id: p, status, .. } if *p == id && status == "expirada")
         );
         assert!(
-            matches!(&again[8], Out::Note { text, .. } if text.starts_with("leme · ")),
+            matches!(&again[9], Out::Note { text, .. } if text.starts_with("leme · ")),
             "a abertura vem depois da conversa"
         );
 
@@ -4320,12 +4409,12 @@ pub mod tests {
         );
         assert_eq!(
             kinds(&run(&cfg, vec![])),
-            ["settings", "note", "quit"],
+            ["settings", "voicestatus", "note", "quit"],
             "nada volta"
         );
         assert_eq!(
             kinds(&run(&cfg, vec![])),
-            ["settings", "note", "quit"],
+            ["settings", "voicestatus", "note", "quit"],
             "nem de novo"
         );
         assert_eq!(std::fs::read(&month).unwrap(), before, "o log não muda");
@@ -4336,10 +4425,19 @@ pub mod tests {
         let after = run(&cfg, vec![]);
         assert_eq!(
             kinds(&after),
-            ["settings", "mine", "route", "text", "done", "note", "quit"]
+            [
+                "settings",
+                "voicestatus",
+                "mine",
+                "route",
+                "text",
+                "done",
+                "note",
+                "quit"
+            ]
         );
         assert_eq!(
-            after[1],
+            after[2],
             Out::Mine {
                 text: "e agora?".into(),
                 images: vec![]

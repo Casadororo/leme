@@ -414,3 +414,19 @@ textarea.exact { width: 100%; resize: vertical; field-sizing: content; min-heigh
 .proposal .tool-text { flex-basis: 100%; font-size: 12.5px; color: var(--dim); }
 .proposal .tool-text summary { cursor: pointer; }
 .proposal .tool-text pre { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 4px; }
+
+/* ---- voz: microfone na caixa e «Ouvir» discreto nas respostas ---- */
+.reply-wrap { display: flex; flex-direction: column; gap: 4px; }
+.reply-tools { display: flex; align-items: center; gap: 6px; opacity: 0.55; transition: opacity 0.15s; }
+.reply-wrap:hover .reply-tools, .reply-wrap:focus-within .reply-tools, .reply-tools:has(.listen.on) { opacity: 1; }
+.listen { font-size: 12px; padding: 2px 8px; gap: 5px; border-radius: 999px; color: var(--dim); }
+.listen.on { color: var(--accent); background: var(--accent-soft); }
+.tools .mic { padding: 4px 7px; color: var(--dim); }
+.tools .mic.on { color: var(--warn); background: var(--warn-soft); border-radius: 8px; }
+.rec-bar { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 10px; background: var(--surface2); border: 1px solid var(--line); font-size: 13px; color: var(--fg); }
+.rec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); flex: none; }
+.rec-time { font-variant-numeric: tabular-nums; font-weight: 550; flex: none; }
+.rec-meter { flex: 1; height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; min-width: 60px; }
+.rec-meter > i { display: block; height: 100%; background: var(--accent); border-radius: inherit; transition: width 0.08s linear; }
+.rec-act { font-size: 12.5px; padding: 3px 10px; }
+.voice-err { font-size: 12.5px; color: var(--warn); padding: 0 2px; }

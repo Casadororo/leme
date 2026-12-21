@@ -441,6 +441,51 @@ fn a_message_with_an_image_reaches_the_brain_and_the_screen_keeps_only_the_id() 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn serve_demo_transcribes_and_speaks_without_persisting_audio() {
+    let dir = std::env::temp_dir().join(format!("leme-serve-audio-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut c = serve(&dir);
+    let hi = until(&mut c, "note");
+    let vs = hi
+        .iter()
+        .find(|v| v["t"] == "voicestatus")
+        .expect("voicestatus no arranque");
+    assert_eq!(vs["status"]["stt_ready"], true);
+    assert_eq!(vs["status"]["tts_local_ready"], true);
+
+    // Um WAV PCM 16-bit mono mínimo válido (16 kHz, 4 amostras) em base64.
+    const MINI_WAV_B64: &str =
+        "UklGRiwAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQgAAAAAAAAAAAAAAAA=";
+    c.send(json!({"t": "transcribe", "wav_b64": MINI_WAV_B64, "lang": "pt"}));
+    let tr = until(&mut c, "transcript").pop().unwrap();
+    assert_eq!(tr["error"], Value::Null, "{tr}");
+    assert_eq!(tr["text"], "qual é o estado do PR do frete?");
+
+    // WAV inválido devolve erro claro.
+    c.send(json!({"t": "transcribe", "wav_b64": "bm90LWEtd2F2"}));
+    let bad = until(&mut c, "transcript").pop().unwrap();
+    assert!(bad["error"].as_str().is_some(), "{bad}");
+
+    // Síntese local devolve WAV válido em base64.
+    c.send(json!({"t": "speak", "text": "O frete passou nos testes.", "rate": 1.1}));
+    let sp = until(&mut c, "speech").pop().unwrap();
+    assert_eq!(sp["error"], Value::Null, "{sp}");
+    assert!(
+        sp["wav_b64"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("UklGR"),
+        "{sp}"
+    );
+
+    // Áudio nunca vai para `tela.jsonl`.
+    let saved = std::fs::read_to_string(dir.join("data/tela.jsonl")).unwrap_or_default();
+    assert!(!saved.contains("UklGR"), "{saved}");
+    close(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// O texto das respostas de um turno.
 fn said(turn: &[Value]) -> String {
     turn.iter()

@@ -229,7 +229,10 @@ impl App {
             | Out::Agenda { .. }
             | Out::Sessions { .. }
             | Out::Waiting { .. }
-            | Out::Image { .. } => return,
+            | Out::Image { .. }
+            | Out::Transcript { .. }
+            | Out::Speech { .. }
+            | Out::VoiceStatus { .. } => return,
             Out::Clear => {
                 self.lines.clear();
                 self.partial.clear();
