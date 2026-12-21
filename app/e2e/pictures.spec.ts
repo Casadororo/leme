@@ -900,6 +900,8 @@ test('voz: configurações e microfone gravando, no claro e no escuro', async ()
     await box.fill('a tabela_pedidos voltou a duplicar linha?')
     await box.press('Enter')
     await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
+    // Espera o texto da resposta terminar de se revelar no ritmo de leitura.
+    await expect(page.locator('.text.md a').last()).toBeVisible({ timeout: 15_000 })
 
     // Configurações › Voz no claro e no escuro.
     await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
@@ -918,7 +920,7 @@ test('voz: configurações e microfone gravando, no claro e no escuro', async ()
     // Barra de composição com microfone ativo (gravando) + resposta com «Ouvir», claro e escuro.
     await page.getByTestId('mic').click()
     await expect(page.getByTestId('gravando')).toBeVisible()
-    await page.waitForTimeout(300)
+    await page.waitForTimeout(1150)
     for (const [scheme, label] of [
       ['light', 'claro'],
       ['dark', 'escuro'],

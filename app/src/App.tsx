@@ -1025,9 +1025,9 @@ function Composer({
           <button
             className={`ghost mic ${recState === 'recording' ? 'on' : ''}`}
             data-testid="mic"
-            aria-label={recState === 'recording' ? 'Parar gravação' : 'Falar mensagem'}
+            aria-label={recState === 'recording' ? 'Parar gravação' : 'Falar pelo microfone'}
             aria-pressed={recState === 'recording'}
-            title={recState === 'recording' ? 'Parar e transcrever (Ctrl+Shift+M)' : 'Falar mensagem (Ctrl+Shift+M)'}
+            title={recState === 'recording' ? 'Parar e transcrever (Ctrl+Shift+M)' : 'Falar pelo microfone (Ctrl+Shift+M)'}
             disabled={recState === 'transcribing'}
             onClick={() => (recState === 'recording' ? void finishRec() : void beginRec())}
           >

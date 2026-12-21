@@ -52,30 +52,22 @@ function installVoiceMocks() {
     value: { getUserMedia: fakeGetUserMedia },
   })
 
-  // Espião de `window.speechSynthesis` (mantém a fala «viva» até `cancel()` ou término explícito).
+  // Espião de `SpeechSynthesis` (no Chromium `window.speechSynthesis` não é reconfigurável:
+  // interceptamos os métodos no protótipo/instância diretamente, como o espião de Web Audio em ajustes.spec.ts).
   const fakeVoices = [
     { name: 'Maria (pt-BR)', lang: 'pt-BR', localService: true, default: true, voiceURI: 'Maria' },
     { name: 'Alex (en-US)', lang: 'en-US', localService: true, default: false, voiceURI: 'Alex' },
-  ]
-  const fakeSynth = {
-    speaking: false,
-    pending: false,
-    paused: false,
-    getVoices: () => fakeVoices,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    speak(u: SpeechSynthesisUtterance) {
-      w.__voice.spoken.push({ text: u.text, rate: u.rate, volume: u.volume, lang: u.lang })
-      w.__voice.activeUtterance = u
-      fakeSynth.speaking = true
-    },
-    cancel() {
-      w.__voice.cancels++
-      fakeSynth.speaking = false
-      w.__voice.activeUtterance = null
-    },
+  ] as unknown as SpeechSynthesisVoice[]
+  const proto = Object.getPrototypeOf(window.speechSynthesis) as SpeechSynthesis
+  proto.getVoices = () => fakeVoices
+  proto.speak = function (u: SpeechSynthesisUtterance) {
+    w.__voice.spoken.push({ text: u.text, rate: u.rate, volume: u.volume, lang: u.lang })
+    w.__voice.activeUtterance = u
   }
-  Object.defineProperty(window, 'speechSynthesis', { configurable: true, value: fakeSynth })
+  proto.cancel = function () {
+    w.__voice.cancels++
+    w.__voice.activeUtterance = null
+  }
 
   // Espião do `AudioBufferSourceNode.start` para comprovar reprodução do TTS local (`Out::Speech`).
   const origStart = AudioBufferSourceNode.prototype.start

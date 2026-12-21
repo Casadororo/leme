@@ -276,7 +276,13 @@ export function createSpeaker(
     u.rate = Math.max(0.75, Math.min(1.75, v.tts_rate))
     u.volume = pendingVolume
     const voice = pickSystemVoice(synth.getVoices(), v.tts_voice)
-    if (voice) u.voice = voice
+    if (voice) {
+      try {
+        u.voice = voice
+      } catch {
+        // voz sintética ou removida pelo sistema: segue na voz padrão do idioma
+      }
+    }
     u.onend = () => {
       if (seq !== mySeq) return
       activeId = null
