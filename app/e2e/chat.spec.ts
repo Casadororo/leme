@@ -45,9 +45,10 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
     await say(page, 'a tabela_pedidos voltou a duplicar?')
     await expect(page.locator('.mine').last()).toHaveText('a tabela_pedidos voltou a duplicar?')
     const route = page.locator('.route').last()
-    await expect(route).toHaveText('→ pedidos · por tabela:tabela_pedidos')
+    // Uma conversa só: citar a tabela de um assunto não troca de frente.
+    await expect(route).toHaveText('→ geral · continua')
     await expect(reply(page)).toHaveText(FINAL)
-    await expect(page.getByTestId('front')).toHaveText('pedidos')
+    await expect(page.getByTestId('front')).toHaveText('geral')
     // A rota vem antes da resposta.
     const order = await page.locator('.column > *').evaluateAll((els) => els.map((e) => e.className))
     expect(order.indexOf('route')).toBeLessThan(order.indexOf('text md'))
@@ -220,7 +221,7 @@ test('o chat nunca trava: outra frente vai na hora, a mesma frente espera na fil
   const { page, close } = await launch()
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
-    await say(page, 'a tabela_pedidos voltou a duplicar?')
+    await say(page, '@pedidos a tabela_pedidos voltou a duplicar?')
     // Com pedidos pensando, a caixa envia e oferece parar; a mensagem para fretes sai na hora.
     await expect(page.getByRole('button', { name: /^Parar/ })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Enviar' })).toBeVisible()
@@ -236,33 +237,32 @@ test('o chat nunca trava: outra frente vai na hora, a mesma frente espera na fil
     const at = (want: string) => rows.findIndex((r) => r.startsWith(want))
     // A de fretes começou antes de qualquer turno acabar; a segunda de pedidos, só depois do primeiro.
     expect(at('route|→ fretes · pedida com @')).toBeLessThan(at('done think|'))
-    expect(at('route|→ pedidos · pedida com @')).toBeGreaterThan(at('done think|'))
+    expect(rows.findLastIndex((r) => r.startsWith('route|→ pedidos · pedida com @'))).toBeGreaterThan(at('done think|'))
     await expect(page.getByRole('button', { name: /^Parar/ })).toHaveCount(0)
   } finally {
     await close()
   }
 })
 
-test('o fio fica na frente; a troca que o operador não pediu se destaca e se desfaz', async () => {
+test('uma conversa só: assunto novo não troca de frente sozinho; só o @frente separa', async () => {
   const { page, close } = await launch()
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await say(page, 'a tabela_pedidos voltou a duplicar?')
     await expect(page.locator('.done')).toHaveCount(1)
-    // A tabela de fretes no meio do fio não tira a conversa de pedidos.
-    await say(page, 'e a tabela_fretes, também duplica?')
-    await expect(page.locator('.route').last()).toHaveText('→ pedidos · continua')
+    // Nem a tabela de outro assunto, nem «outro assunto» dito com todas as letras, trocam a conversa.
+    await say(page, 'outro assunto: a cotação da tabela_fretes atrasou')
+    await expect(page.locator('.route').last()).toHaveText('→ geral · continua')
     await expect(page.locator('.done')).toHaveCount(2)
     await expect(page.getByTestId('voltar')).toHaveCount(0)
-    // Uma abertura de assunto novo troca sozinha: a linha diz e oferece voltar.
-    await say(page, 'outro assunto: a cotação da tabela_fretes atrasou')
-    const switched = page.locator('.route.switched')
-    await expect(switched).toHaveText('→ fretes · por tabela:tabela_fretesvoltar para pedidos')
-    await expect(page.getByTestId('front')).toHaveText('fretes')
+    await expect(page.getByTestId('front')).toHaveText('geral')
+    // Quem quer separar pede a frente, e ela segue nas mensagens seguintes.
+    await say(page, '@fretes a cotação atrasou de novo?')
+    await expect(page.locator('.route').last()).toHaveText('→ fretes · pedida com @')
     await expect(page.locator('.done')).toHaveCount(3)
-    await page.getByTestId('voltar').click()
-    await expect(page.locator('.route').last()).toHaveText('→ pedidos · movida')
-    await expect(page.getByTestId('front')).toHaveText('pedidos')
+    await say(page, 'e a de ontem?')
+    await expect(page.locator('.route').last()).toHaveText('→ fretes · continua')
+    await expect(page.getByTestId('front')).toHaveText('fretes')
     await expect(page.locator('.done')).toHaveCount(4)
   } finally {
     await close()
