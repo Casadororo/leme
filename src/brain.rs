@@ -116,10 +116,17 @@ pub struct Brain {
     pub model: String,
     pub turns: u32,
     pub last_turn: i64,
+    backend: crate::config::Backend,
     /// A pasta de onde ele e os trabalhadores sobem.
     run: std::path::PathBuf,
     /// As pastas que ele lê (`--add-dir`): mudaram nas configurações, ele sobe de novo (`Pool::get`).
     dirs: Vec<std::path::PathBuf>,
+    /// As pastas de `--add-dir` do `agy` (inclui `<dados>/imagens`) e o arquivo `--settings`.
+    agy_add_dirs: Vec<std::path::PathBuf>,
+    agy_settings: Option<std::path::PathBuf>,
+    /// No `agy`, depois de `pensar_fundo` (ou interrupção), o próximo turno sobe de novo no modelo
+    /// da frente retomando a mesma conversa (`--resume`).
+    needs_reset: bool,
     /// Os arquivos de regras que já foram a este processo, com a hora de mudança de cada um quando
     /// foram (`context::rules`): só vão de novo se mudarem.
     pub sent: std::collections::HashMap<std::path::PathBuf, std::time::SystemTime>,
@@ -210,7 +217,8 @@ pub fn claude_at(account: &std::path::Path) -> Command {
 
 /// Sobe o processo e lê o stdout numa thread: cada linha JSON vira uma mensagem do canal.
 pub fn start(mut cmd: Command) -> Res<(Child, ChildStdin, Receiver<Value>)> {
-    let mut child = cmd.spawn().map_err(|e| format!("não subi o claude: {e}"))?;
+    let prog = cmd.get_program().to_string_lossy().into_owned();
+    let mut child = cmd.spawn().map_err(|e| format!("não subi o {prog}: {e}"))?;
     let stdin = child.stdin.take().ok_or("sem stdin")?;
     let stdout = child.stdout.take().ok_or("sem stdout")?;
     let (tx, rx) = channel();
@@ -230,6 +238,11 @@ impl Brain {
     /// Sobe um cérebro. `resume` retoma a sessão gravada; senão, `session` é uma sessão nova.
     pub fn spawn(cfg: &Config, ws: &str, session: &str, resume: bool, model: &str) -> Res<Brain> {
         let dir = run_dir(cfg)?;
+        let dirs = cfg.read_dirs();
+        let turn_file = crate::actions::turn_file(cfg, ws);
+        if cfg.backend == crate::config::Backend::Agy {
+            return Brain::spawn_agy(cfg, ws, session, resume, model, dir, dirs, turn_file);
+        }
         let mut cmd = command(cfg, &dir);
         // A ferramenta de comandos só com os começos de leitura do histórico, e o portão nela.
         let allowed = std::iter::once("mcp__leme")
@@ -250,7 +263,6 @@ impl Brain {
         .arg(settings(cfg, &dir)?.to_string());
         // `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a `run/` e estas. Os
         // segredos negados no `--settings` valem nelas todas, as extras também (`**/`).
-        let dirs = cfg.read_dirs();
         if !dirs.is_empty() {
             cmd.arg("--add-dir").args(&dirs);
         }
@@ -266,7 +278,6 @@ impl Brain {
             // 12 min: o prazo do CLI por chamada fica acima disso.
             .env("MCP_TOOL_TIMEOUT", "900000");
         // O `leme mcp` que o cérebro sobe herda o ambiente e acha o turno da frente, neste núcleo.
-        let turn_file = crate::actions::turn_file(cfg, ws);
         cmd.env("LEME_TURNO", &turn_file);
         let (child, stdin, rx) = start(cmd)?;
         Ok(Brain {
@@ -275,8 +286,12 @@ impl Brain {
             model: model.into(),
             turns: 0,
             last_turn: time::now_ms(),
+            backend: crate::config::Backend::Claude,
             run: dir,
             dirs,
+            agy_add_dirs: Vec::new(),
+            agy_settings: None,
+            needs_reset: false,
             sent: Default::default(),
             turn_file,
             effort: cfg.effort.clone(),
@@ -288,6 +303,110 @@ impl Brain {
             asks: 0,
             spent: 0.0,
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_agy(
+        cfg: &Config,
+        ws: &str,
+        session: &str,
+        resume: bool,
+        model: &str,
+        dir: std::path::PathBuf,
+        dirs: Vec<std::path::PathBuf>,
+        turn_file: std::path::PathBuf,
+    ) -> Res<Brain> {
+        let images_dir = cfg.data_dir.join(crate::images::DIR);
+        crate::platform::create_dir_private(&images_dir)?;
+        let mut add_dirs = dirs.clone();
+        if !add_dirs.iter().any(|d| images_dir.starts_with(d)) {
+            add_dirs.push(images_dir);
+        }
+        let repos: Vec<&str> = cfg
+            .repos
+            .iter()
+            .map(|(k, _)| k.as_str())
+            .filter(|k| k.contains('/'))
+            .collect();
+        let rule_path = dir.join("portao-cerebro.json");
+        let rule = json!({
+            "backend": "agy",
+            "ferramentas": ["Read", "Grep", "Glob", "Bash", "mcp__leme"],
+            "pastas": add_dirs,
+            "repos": repos,
+        });
+        std::fs::write(&rule_path, rule.to_string())?;
+        let exe = std::env::current_exe()?;
+        crate::agy::write_brain_plugin(&dir, &exe, &rule_path, PERSONA)?;
+        let settings_path = dir.join("agy-cerebro-settings.json");
+        crate::agy::write_settings(
+            &settings_path,
+            &[
+                "mcp(leme_leme/*)".into(),
+                "shell(git *)".into(),
+                "shell(gh *)".into(),
+            ],
+        )?;
+        let resolved = cfg.resolve_model(model);
+        let mut cmd = crate::agy::stream_command(
+            &dir,
+            &resolved,
+            &cfg.effort,
+            resume.then_some(session),
+            &add_dirs,
+            Some(&settings_path),
+            false,
+        );
+        cmd.env("LEME_TURNO", &turn_file);
+        let (child, stdin, rx) = start(cmd)?;
+        Ok(Brain {
+            ws: ws.into(),
+            session: if resume {
+                session.into()
+            } else {
+                String::new()
+            },
+            model: model.into(),
+            turns: 0,
+            last_turn: time::now_ms(),
+            backend: crate::config::Backend::Agy,
+            run: dir,
+            dirs,
+            agy_add_dirs: add_dirs,
+            agy_settings: Some(settings_path),
+            needs_reset: false,
+            sent: Default::default(),
+            turn_file,
+            effort: cfg.effort.clone(),
+            strong: cfg.strong.clone(),
+            thought: false,
+            child,
+            stdin,
+            events: rx,
+            asks: 0,
+            spent: 0.0,
+        })
+    }
+
+    fn respawn_agy(&mut self, model: &str, effort: &str, resume_id: Option<&str>) -> Res<()> {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let resolved = crate::config::resolve_model(crate::config::Backend::Agy, model);
+        let mut cmd = crate::agy::stream_command(
+            &self.run,
+            &resolved,
+            effort,
+            resume_id,
+            &self.agy_add_dirs,
+            self.agy_settings.as_deref(),
+            false,
+        );
+        cmd.env("LEME_TURNO", &self.turn_file);
+        let (child, stdin, rx) = start(cmd)?;
+        self.child = child;
+        self.stdin = stdin;
+        self.events = rx;
+        Ok(())
     }
 
     fn write(&mut self, v: &Value) -> Res<()> {
@@ -331,6 +450,9 @@ impl Brain {
         stop: &AtomicBool,
         mut show: impl FnMut(Event),
     ) -> Res<TurnOut> {
+        if self.backend == crate::config::Backend::Agy {
+            return self.turn_agy(text, stop, show);
+        }
         let t0 = Instant::now();
         // Com imagens, o conteúdo vira a lista de blocos: as imagens primeiro, e o texto depois delas.
         let content = crate::images::content(text, images);
@@ -475,6 +597,165 @@ impl Brain {
             // Se o processo morreu, o próximo turno sobe outro, já no modelo da frente.
             let _ = self.switch(&model, &effort);
         }
+        Ok(out)
+    }
+
+    /// Turno no protocolo `stream-json` do `agy`: transmite `text_delta`, narração antes de
+    /// ferramenta, passos normalizados, escalonamento de `pensar_fundo` via `--resume` no modelo
+    /// forte (voltando ao modelo da frente no turno seguinte) e interrupção limpa (`/parar`).
+    fn turn_agy(
+        &mut self,
+        text: &str,
+        stop: &AtomicBool,
+        mut show: impl FnMut(Event),
+    ) -> Res<TurnOut> {
+        let t0 = Instant::now();
+        if self.needs_reset {
+            let (model, effort) = (self.model.clone(), self.effort.clone());
+            let conv = (!self.session.is_empty()).then(|| self.session.clone());
+            self.respawn_agy(&model, &effort, conv.as_deref())?;
+            self.needs_reset = false;
+        }
+        self.write(&crate::agy::user_msg(text))?;
+        let mut out = TurnOut::default();
+        let mut partial = String::new();
+        let mut tick = Instant::now();
+        let mut seen_tools = std::collections::HashSet::<(u8, u64)>::new();
+        let mut phase: u8 = 0;
+        let mut escalating = false;
+
+        loop {
+            if stop.swap(false, Ordering::SeqCst) && !out.interrupted {
+                crate::worker::stop_all(&self.run);
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                out.interrupted = true;
+                self.needs_reset = true;
+                break;
+            }
+            let v = match self.events.recv_timeout(Duration::from_millis(100)) {
+                Ok(v) => v,
+                Err(RecvTimeoutError::Timeout) => {
+                    if tick.elapsed() >= TICK {
+                        tick = Instant::now();
+                        show(Event::Tick);
+                    }
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    if !out.interrupted {
+                        out.error = Some("o cérebro saiu no meio do turno".into());
+                    }
+                    self.needs_reset = true;
+                    break;
+                }
+            };
+            tick = Instant::now();
+            let Some(ev) = crate::agy::parse_event(&v) else {
+                continue;
+            };
+            match ev {
+                crate::agy::AgyEvent::Init {
+                    conversation_id,
+                    model,
+                } => {
+                    if !conversation_id.is_empty() {
+                        self.session = conversation_id;
+                    }
+                    if !model.is_empty() && !out.models.iter().any(|x| x == &model) {
+                        out.models.push(model);
+                    }
+                }
+                crate::agy::AgyEvent::Delta { text: d, usage, .. } => {
+                    if out.first.is_null() && usage.is_object() {
+                        out.first = usage;
+                    }
+                    if !escalating && !d.is_empty() {
+                        partial.push_str(&d);
+                        show(Event::Delta(&d));
+                    }
+                }
+                crate::agy::AgyEvent::ToolActive {
+                    step_index,
+                    canonical_name,
+                    input,
+                    ..
+                } => {
+                    if !seen_tools.insert((phase, step_index)) {
+                        continue;
+                    }
+                    let before = if !partial.is_empty() {
+                        std::mem::take(&mut partial)
+                    } else {
+                        std::mem::take(&mut out.text)
+                    };
+                    let line = crate::worker::last_sentence(&before);
+                    if !line.is_empty() {
+                        show(Event::Said(&line));
+                        out.said.push(line);
+                    }
+                    if canonical_name == THINK && !out.thought {
+                        out.thought = true;
+                        escalating = true;
+                        let _ = crate::actions::think_at(&self.turn_file, None);
+                    }
+                    out.tools.push(crate::chat::key(&canonical_name, &input));
+                    out.said.push(crate::chat::said(&canonical_name, &input));
+                    show(Event::Tool(&canonical_name, &input));
+                }
+                crate::agy::AgyEvent::ToolDone { .. } => {}
+                crate::agy::AgyEvent::Result {
+                    conversation_id,
+                    ok,
+                    response,
+                    error,
+                    usage,
+                } => {
+                    if !conversation_id.is_empty() {
+                        self.session = conversation_id;
+                    }
+                    if usage.is_object() {
+                        out.usage = usage;
+                    }
+                    if escalating {
+                        escalating = false;
+                        phase = 1;
+                        partial.clear();
+                        out.text.clear();
+                        let strong = self.strong.clone();
+                        let conv = (!self.session.is_empty()).then(|| self.session.clone());
+                        self.respawn_agy(&strong.model, &strong.effort, conv.as_deref())?;
+                        self.needs_reset = true;
+                        self.write(&crate::agy::user_msg(
+                            "Continue e responda ao pedido do operador usando o modelo forte, sem \
+                             mencionar a troca de modelo.",
+                        ))?;
+                        continue;
+                    }
+                    if ok && !response.trim().is_empty() {
+                        partial.clear();
+                        out.text = response;
+                    }
+                    if !ok && !out.interrupted {
+                        out.error = Some(error.unwrap_or_else(|| "erro no turno".into()));
+                    }
+                    break;
+                }
+            }
+        }
+        if !partial.is_empty() {
+            if !out.text.is_empty() {
+                out.text.push_str("\n\n");
+            }
+            out.text.push_str(&partial);
+        }
+        if !out.text.is_empty() {
+            show(Event::Text(&out.text));
+        }
+        out.secs = t0.elapsed().as_secs_f64();
+        self.turns += 1;
+        self.last_turn = time::now_ms();
+        self.thought = out.thought;
         Ok(out)
     }
 
@@ -841,6 +1122,128 @@ pub mod tests {
         );
         let args = std::fs::read_to_string(cfg.data_dir.join("run/args.txt")).unwrap();
         assert!(args.contains(&format!("--resume {session}")), "{args}");
+        pool.shutdown();
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Um `agy` falso, um só por processo de teste, apontado por `LEME_AGY`.
+    pub fn use_fake_agy() {
+        static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        ONCE.get_or_init(|| {
+            let path = crate::fake_cli::bin("agy");
+            // SAFETY: só os testes leem LEME_AGY, e o valor é o mesmo para todos.
+            unsafe { std::env::set_var("LEME_AGY", path) };
+        });
+    }
+
+    /// Cérebro sobre `agy`: gera plugin em `run/.agents/plugins/leme/`, transmite `text_delta`,
+    /// separa narração de resposta, normaliza `call_mcp_tool`, persiste e retoma `conversation_id`,
+    /// escala `pensar_fundo` no modelo forte via `--resume` (voltando ao modelo da frente depois)
+    /// e interrompe de forma limpa preservando o que já chegou.
+    #[test]
+    fn agy_brain_streams_resumes_thinks_deep_and_interrupts() {
+        use_fake_agy();
+        let mut cfg = config("agy-brain");
+        cfg.backend = crate::config::Backend::Agy;
+        cfg.model = crate::config::AGY_MODEL.into();
+        cfg.effort = crate::config::AGY_EFFORT.into();
+        cfg.strong = crate::config::Strong {
+            model: crate::config::AGY_STRONG_MODEL.into(),
+            effort: "high".into(),
+        };
+        let c = crate::db::open(&cfg.db_path()).unwrap();
+        let mut pool = Pool::default();
+        let (i, fresh) = pool.get(&cfg, &c, "pedidos", &cfg.model).unwrap();
+        assert!(fresh);
+
+        // Plugin de workspace e regra do portão criados em run/.
+        let plugin = cfg.data_dir.join("run/.agents/plugins/leme");
+        assert!(plugin.join("plugin.json").is_file());
+        assert!(plugin.join("rules/AGENTS.md").is_file());
+        assert!(plugin.join("mcp_config.json").is_file());
+        assert!(plugin.join("hooks.json").is_file());
+        let rule: Value = serde_json::from_str(
+            &std::fs::read_to_string(cfg.data_dir.join("run/portao-cerebro.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(rule["backend"], "agy");
+        assert!(
+            rule["ferramentas"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("mcp__leme"))
+        );
+
+        let stop = AtomicBool::new(false);
+        let mut seen = Vec::new();
+        let out = pool.brains[i]
+            .turn("escreve parcial", &[], &stop, |e| seen.push(event(e)))
+            .unwrap();
+        assert_eq!(
+            seen,
+            [
+                "~Antes ",
+                "~da busca.",
+                "(Antes da busca)",
+                "[mcp__leme__recall]",
+                "~Depois.",
+                "Depois."
+            ]
+        );
+        assert_eq!(out.text, "Depois.");
+        assert_eq!(out.said, ["Antes da busca", "consultou a memória"]);
+        assert_eq!(out.first["cache_read_input_tokens"], 6000);
+        assert_eq!(pool.brains[i].session, "agy-conv-0001");
+
+        // Escala `pensar_fundo` via `--resume` no modelo forte e volta ao da frente depois.
+        let turn_file = crate::actions::turn_file(&cfg, "pedidos");
+        crate::actions::open_at(&turn_file, "pedidos", "DIFICIL: a consulta").unwrap();
+        let mut seen = Vec::new();
+        let out = pool.brains[i]
+            .turn("DIFICIL: a consulta", &[], &stop, |e| seen.push(event(e)))
+            .unwrap();
+        assert!(out.thought, "{out:?}");
+        assert_eq!(
+            out.models,
+            ["gemini-4-neon-high"],
+            "modelo forte aparece no turno escalado"
+        );
+        assert_eq!(out.text, "pensei no gemini-4-neon-high");
+        assert_eq!(crate::actions::close_at(&turn_file).unwrap()["forte"], true);
+        let args = std::fs::read_to_string(cfg.data_dir.join("run/agy-args.txt")).unwrap();
+        assert!(args.contains("--resume agy-conv-0001"), "{args}");
+        assert!(args.contains("--model gemini-4-neon-high"), "{args}");
+        assert!(!args.contains("--dangerously-skip-permissions"), "{args}");
+
+        // Turno seguinte volta ao modelo da frente retomando a mesma conversa.
+        let out = pool.brains[i].turn("oi", &[], &stop, |_| {}).unwrap();
+        assert!(!out.thought && !pool.brains[i].thought);
+        assert_eq!(out.text, "resposta 1 (gemini-4-carbon-medium)");
+        let args = std::fs::read_to_string(cfg.data_dir.join("run/agy-args.txt")).unwrap();
+        assert!(args.contains("--model gemini-4-carbon-medium"), "{args}");
+        assert!(args.contains("--resume agy-conv-0001"), "{args}");
+
+        // Interrupção preserva o texto parcial que já tinha chegado.
+        let mut seen = Vec::new();
+        let out = pool.brains[i]
+            .turn("interrompe", &[], &stop, |e| {
+                if matches!(e, Event::Delta("resposta")) {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                seen.push(event(e));
+            })
+            .unwrap();
+        assert!(out.interrupted && out.error.is_none(), "{out:?}");
+        assert_eq!(out.text, "Meia resposta");
+
+        // Aposentar e retomar pelo pool usa `--resume` com o `conversation_id` salvo no banco.
+        save(&c, &pool.brains[i]).unwrap();
+        assert_eq!(pool.retire_idle(time::now_ms() + RETIRE_MS), ["pedidos"]);
+        let (i, fresh) = pool.get(&cfg, &c, "pedidos", &cfg.model).unwrap();
+        assert!(!fresh && pool.brains[i].session == "agy-conv-0001");
+        let out = pool.brains[i].turn("voltei", &[], &stop, |_| {}).unwrap();
+        assert_eq!(out.text, "resposta 1 (gemini-4-carbon-medium)");
+
         pool.shutdown();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }

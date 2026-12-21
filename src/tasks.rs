@@ -202,6 +202,11 @@ pub struct Saved {
     pub respostas: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub respondido: Option<i64>,
+    /// Modelo e esforço do trabalho (usado pelo executor de trabalhos no `agy`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modelo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub esforco: Option<String>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -745,20 +750,28 @@ pub fn source_of(tool: &str, input: &serde_json::Value, dirs: &[PathBuf]) -> Opt
                 |r| r.to_string_lossy().replace('\\', "/"),
             )
     };
-    match tool {
-        "Read" => Some(src(inside(input["file_path"].as_str()?), "arquivo", None)),
+    let (tool, norm_input) = crate::agy::normalize_tool(tool, input);
+    match tool.as_str() {
+        "Read" => Some(src(
+            inside(norm_input["file_path"].as_str().filter(|s| !s.is_empty())?),
+            "arquivo",
+            None,
+        )),
         "WebFetch" => {
-            let url = input["url"].as_str()?;
+            let url = norm_input["url"].as_str().filter(|s| !s.is_empty())?;
             let host = url.split("://").nth(1)?.split('/').next()?;
             Some(src(host.into(), "web", Some(url.into())))
         }
         "WebSearch" => Some(src(
-            format!("busca: {}", input["query"].as_str()?),
+            format!(
+                "busca: {}",
+                norm_input["query"].as_str().filter(|s| !s.is_empty())?
+            ),
             "web",
             None,
         )),
         "Bash" => {
-            let w = crate::history::words(input["command"].as_str()?).ok()?;
+            let w = crate::history::words(norm_input["command"].as_str()?).ok()?;
             let arg = |flag: &str| {
                 w.iter()
                     .position(|x| x == flag)

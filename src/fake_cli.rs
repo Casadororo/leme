@@ -59,6 +59,8 @@ pub fn entry() {
         fake_gh(&rest);
     } else if argv0.contains("verify") {
         fake_verify(&rest);
+    } else if argv0.contains("agy") {
+        fake_agy(&rest);
     } else {
         fake_claude(&rest);
     }
@@ -697,6 +699,166 @@ fn brain_mode(args: &[String], all: &str) {
         out(&format!(
             "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":{},\"usage\":{{\"output_tokens\":5}}}}",
             total(n)
+        ));
+    }
+}
+
+fn fake_agy(args: &[String]) {
+    let first = args.first().map(String::as_str);
+    let second = args.get(1).map(String::as_str);
+    if first == Some("mcp") && second == Some("list") {
+        out("No MCP servers configured.");
+        return;
+    }
+    let all = args.join(" ");
+    let _ = fs::write("agy-args.txt", format!("{all}\n"));
+    append_line("agy-calls.txt", &all);
+    let model = args
+        .windows(2)
+        .find(|w| w[0] == "--model")
+        .map(|w| w[1].clone())
+        .unwrap_or_else(|| "gemini-4-carbon-medium".into());
+    let conv_id = args
+        .windows(2)
+        .find(|w| w[0] == "--resume")
+        .map(|w| w[1].clone())
+        .unwrap_or_else(|| "agy-conv-0001".into());
+    let resumed = args.iter().any(|a| a == "--resume");
+
+    out(&format!(
+        "{{\"event\":\"init\",\"conversation_id\":\"{conv_id}\",\"init\":{{\"model\":\"{}\",\"tools\":[\"read_file\",\"grep_search\",\"find_by_name\",\"list_dir\",\"run_command\",\"call_mcp_tool\",\"write_to_file\"]}}}}",
+        json_escape(&model)
+    ));
+
+    let stdin = io::stdin();
+    let mut step = 0u64;
+    let mut turn = 0usize;
+    for line in stdin.lock().lines().map_while(Result::ok) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        turn += 1;
+        step += 1;
+        out(&format!(
+            "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"user_input\"}}}}"
+        ));
+        if line.contains("parcial") {
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"ACTIVE\",\"step_type\":\"agent_response\",\"text_delta\":\"Antes \"}}}}"
+            ));
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"da busca.\",\"usage\":{{\"input_tokens\":100,\"cache_read_tokens\":6000,\"output_tokens\":4}}}}}}"
+            ));
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"call_mcp_tool\",\"tool_info\":{{\"name\":\"call_mcp_tool\",\"parameters\":{{\"ServerName\":\"leme_leme\",\"ToolName\":\"recall\",\"Arguments\":{{}}}}}}}}}}"
+            ));
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"call_mcp_tool\",\"tool_info\":{{\"name\":\"call_mcp_tool\",\"parameters\":{{\"ServerName\":\"leme_leme\",\"ToolName\":\"recall\",\"Arguments\":{{}}}},\"output\":\"ok\"}}}}}}"
+            ));
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"Depois.\"}}}}"
+            ));
+            out(&format!(
+                "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"Depois.\",\"usage\":{{\"input_tokens\":100,\"cache_read_tokens\":6000,\"output_tokens\":5}}}}}}"
+            ));
+            continue;
+        }
+        if line.contains("DIFICIL") && !resumed {
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"call_mcp_tool\",\"tool_info\":{{\"name\":\"call_mcp_tool\",\"parameters\":{{\"ServerName\":\"leme_leme\",\"ToolName\":\"pensar_fundo\",\"Arguments\":{{\"motivo\":\"a consulta\"}}}}}}}}}}"
+            ));
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"call_mcp_tool\",\"tool_info\":{{\"name\":\"call_mcp_tool\",\"parameters\":{{\"ServerName\":\"leme_leme\",\"ToolName\":\"pensar_fundo\",\"Arguments\":{{\"motivo\":\"a consulta\"}}}},\"output\":\"ok\"}}}}}}"
+            ));
+            out(&format!(
+                "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"trocando\",\"usage\":{{\"input_tokens\":50,\"cache_read_tokens\":1000,\"output_tokens\":2}}}}}}"
+            ));
+            continue;
+        }
+        if line.contains("Continue e responda ao pedido do operador") {
+            let reply = format!("pensei no {model}");
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"{}\"}}}}",
+                json_escape(&reply)
+            ));
+            out(&format!(
+                "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"{}\",\"usage\":{{\"input_tokens\":120,\"cache_read_tokens\":3000,\"output_tokens\":8}}}}}}",
+                json_escape(&reply)
+            ));
+            continue;
+        }
+        if line.contains("interrompe") {
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"ACTIVE\",\"step_type\":\"agent_response\",\"text_delta\":\"Meia \"}}}}"
+            ));
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"ACTIVE\",\"step_type\":\"agent_response\",\"text_delta\":\"resposta\"}}}}"
+            ));
+            std::thread::sleep(Duration::from_secs(10));
+            continue;
+        }
+        if line.contains("ERRO") {
+            out(&format!(
+                "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"ERROR\",\"error\":\"falha simulada\"}}}}"
+            ));
+            continue;
+        }
+        if line.contains("PESQUISA") {
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"Plano:\\n- Ler o código\\n- Conferir o PR\\n\\nPasso 1: lendo a importação.\"}}}}"
+            ));
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"read_file\",\"tool_info\":{{\"name\":\"read_file\",\"parameters\":{{\"Path\":\"/src/loja/src/importacao.rs\"}}}}}}}}"
+            ));
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"read_file\",\"tool_info\":{{\"name\":\"read_file\",\"parameters\":{{\"Path\":\"/src/loja/src/importacao.rs\"}},\"output\":\"fn importar() {{}}\"}}}}}}"
+            ));
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{{\"name\":\"run_command\",\"parameters\":{{\"CommandLine\":\"gh pr view 12 -R acme/loja\"}}}}}}}}"
+            ));
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{{\"name\":\"run_command\",\"parameters\":{{\"CommandLine\":\"gh pr view 12 -R acme/loja\"}},\"output\":\"corpo do PR\"}}}}}}"
+            ));
+            let ans = "## Resposta direta\n\nA importação grava antes de conferir.";
+            out(&format!(
+                "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"{}\"}}}}",
+                json_escape(ans)
+            ));
+            continue;
+        }
+        if line.contains("PERGUNTA") {
+            let ask = "Rodei os testes.\n\nAtualizo a fixture ou corrijo o cálculo?\n- Atualizar a fixture\n- Corrigir o cálculo";
+            out(&format!(
+                "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"{}\"}}}}",
+                json_escape(ask)
+            ));
+            continue;
+        }
+        step += 1;
+        out(&format!(
+            "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"call_mcp_tool\",\"tool_info\":{{\"name\":\"call_mcp_tool\",\"parameters\":{{\"ServerName\":\"leme_leme\",\"ToolName\":\"recall\",\"Arguments\":{{}}}}}}}}}}"
+        ));
+        out(&format!(
+            "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"call_mcp_tool\",\"tool_info\":{{\"name\":\"call_mcp_tool\",\"parameters\":{{\"ServerName\":\"leme_leme\",\"ToolName\":\"recall\",\"Arguments\":{{}}}},\"output\":\"ok\"}}}}}}"
+        ));
+        let reply = format!("resposta {turn} ({model})");
+        step += 1;
+        out(&format!(
+            "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"{}\",\"usage\":{{\"input_tokens\":100,\"cache_read_tokens\":6000,\"output_tokens\":5}}}}}}",
+            json_escape(&reply)
+        ));
+        out(&format!(
+            "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"{}\",\"usage\":{{\"input_tokens\":100,\"cache_read_tokens\":6000,\"output_tokens\":5}}}}}}",
+            json_escape(&reply)
         ));
     }
 }
