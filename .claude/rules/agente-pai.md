@@ -80,3 +80,15 @@ trabalho, revisa e faz o merge dos PRs, corta a release e instala. O trabalho em
     `~/.claude/projects/`, e não numa pasta da prova;
   - no fim, a cópia e as conversas que a prova gerou em `~/.claude/projects/` são apagadas.
 - **Processo:** o pai para só os processos que ele mesmo abriu.
+- **Trabalho longo sobrevive ao fim do job e ao limite da conta.** Em 21/12, o benchmark perdeu
+  quase tudo o que tinha feito, e as duas causas foram estas:
+  - **O que precisa sobreviver nunca fica na pasta temporária do job.** O sistema apaga essa pasta
+    quando o job acaba, e um job retomado com `--resume` ganha outra pasta. Rodadas, resultados e
+    veredictos vão para uma pasta durável, como `~/.local/share/<projeto>-<assunto>/`.
+  - **O briefing diz o que fazer quando a conta bate o limite:** pausar, esperar a volta e retomar
+    do que já está no disco, sem encerrar.
+  - **Antes de rodar em paralelo,** o pai estima quanto vai gastar e em qual conta, porque quatro
+    filas ao mesmo tempo chegam muito mais rápido ao limite.
+  - **O gasto pesado vai para a conta que tem folga,** e não para a conta do pai. Os juízes e as
+    rodadas rodam como processos nessa conta. Em 21/12, quem parou foi o agente do benchmark, na
+    conta do pai, enquanto a conta das rodadas ainda tinha folga.
