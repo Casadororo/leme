@@ -1492,7 +1492,7 @@ mod tests {
                 &brain_rule,
                 0,
                 "run_command",
-                &json!({"CommandLine": format!("git -C {dir_s} log -1")})
+                &json!({"CommandLine": format!("git -C '{dir_s}' log -1")})
             ),
             Ok(())
         );
@@ -1501,7 +1501,7 @@ mod tests {
                 &brain_rule,
                 0,
                 "run_command",
-                &json!({"CommandLine": format!("git -C {dir_s} push")})
+                &json!({"CommandLine": format!("git -C '{dir_s}' push")})
             )
             .is_err()
         );
