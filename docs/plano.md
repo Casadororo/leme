@@ -180,6 +180,35 @@ temas de cor (#73).
 
 Portão: uso diário com os avisos ligados, sem o operador abrir o GitHub para saber do CI dos PRs dele.
 
+## Fase 6 · Capacidades: o conhecimento de cada ferramenta fora do código
+
+Decidida em 21/12. Começa depois da escolha do núcleo (as três propostas e o benchmark, #79 a #81),
+em cima da vencedora. Hoje, cada integração é código no núcleo (`src/cards.rs`, `src/slack.rs`,
+`cards.toml`). O jeito de usar uma ferramenta, como as regras de uma consulta ou as convenções de um
+quadro, não chega ao cérebro na hora certa. A capacidade tira as duas coisas do código.
+
+1. **O formato é o de skill** (`SKILL.md`, o padrão que o Claude Code e o Antigravity leem), não um
+   formato do leme. O guia só entra no contexto quando o assunto pede.
+2. **O que já existe, o leme só lê.** São as skills e os plugins instalados na conta do operador, que
+   os donos deles mantêm. O leme não reescreve nenhum.
+3. **O que não existe, o leme monta.**
+   - O operador pede «entenda o X», e o leme estuda a ferramenta: a documentação e a lista real de
+     ferramentas do servidor MCP.
+   - Grava uma skill na pasta do operador, que o operador vê e edita numa tela.
+   - Depois disso, o leme ajusta sozinho o texto do guia, com histórico.
+4. **Ler é direto, escrever pede contrato.**
+   - O cérebro chama as ferramentas de leitura direto, sem um trabalhador no meio. É a lição de 18/12:
+     o leitor que devolve um resumo perdeu o card.
+   - Uma ferramenta de escrita só funciona com um contrato aprovado com Enter: o nível, os campos do
+     cartão de ação, o campo do link e a releitura. Sem contrato, ela cai no cartão genérico.
+   - O modelo nunca muda um nível nem acrescenta uma escrita por conta própria.
+5. **Compartilhar é um PR no marketplace de plugins da organização,** o mesmo caminho de qualquer
+   skill. O leme não tem marketplace próprio.
+6. **O que é de uma ferramenta específica sai do núcleo:** os cards e o Slack viram capacidades.
+
+Portão: o operador ensina uma ferramenta nova ao leme sem tocar no código. Os cards funcionam como
+capacidade, e um card pedido sem o número sai em uma ou duas leituras.
+
 ## Fora do plano
 
 O polo Gemini (até haver como testar), e-mail, várias contas.
