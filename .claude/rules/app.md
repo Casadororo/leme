@@ -137,8 +137,9 @@ if (devUrl) {
   portátil e `latest.yml` ao GitHub Release (`gh release create`). Um PR que mexe no pacote roda o
   mesmo workflow sem publicar.
 - **Atualização:** `electron-updater` lendo o GitHub Release, ao abrir e a cada 4 horas, só no pacote
-  e nunca no demo. Como o repositório é privado, o token vem de `gh auth token` (sem ele, no Linux, não
-  há atualização e o app avisa; só o Windows segue sem token), e o núcleo não herda o token. O AppImage e o NSIS do Windows atualizam sozinhos; o `.deb` pede a senha (pkexec).
+  e nunca no demo. Quando `gh auth token` devolve um token, ele entra no ambiente (evita limite de taxa
+  e suporta forks privados); em repositório público funciona também sem o `gh`, e o núcleo não herda o
+  token. O AppImage e o NSIS do Windows atualizam sozinhos; o `.deb` pede a senha (pkexec).
 - **O dono e o repositório** que o atualizador consulta vêm do `gh repo view` na hora do build, e não
   de um arquivo: o código não leva o nome do dono (`.claude/rules/fronteira.md`).
 - **O perfil do Chromium** fica em `~/.config/leme-app` no Linux e `%APPDATA%\leme-app` no Windows

@@ -396,19 +396,16 @@ function shortcut() {
   about.shortcut = { keys: 'Ctrl+Alt+Espaço', state, command: `${quoted} --mostrar` }
 }
 
-// A atualização lê o GitHub Release (.claude/rules/app.md). O repositório é privado: o token é o do
-// `gh auth token`, pedido a cada vez (só o Windows segue sem ele). Baixada, a versão nova entra quando o app fecha (o AppImage se
+// A atualização lê o GitHub Release (.claude/rules/app.md). Quando o `gh` dá um token, ele vai no
+// ambiente (evita limite de taxa e funciona também em repositório privado); em repositório público a
+// verificação segue mesmo sem o `gh`. Baixada, a versão nova entra quando o app fecha (o AppImage se
 // troca sozinho; o .deb pede a senha; no Windows, o instalador NSIS). Só no pacote, e nunca no demo.
 let updater = null
 const hhmm = () => new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
 function update() {
   execFile('gh', ['auth', 'token'], { windowsHide: true }, (err, out) => {
     if (!err && out.trim()) process.env.GH_TOKEN = out.trim()
-    else if (!win32) {
-      // O repositório é privado: sem o token do `gh` não há como ler o Release.
-      tell({ update: 'sem atualização: o gh não deu o token (gh auth login)' })
-      return console.error(`leme: sem atualização, o gh não deu o token: ${err?.message ?? 'token vazio'}`)
-    } else delete process.env.GH_TOKEN // Windows: segue sem token, como o instalador NSIS pode precisar
+    else delete process.env.GH_TOKEN
     if (!updater) {
       updater = require('electron-updater').autoUpdater
       updater.on('update-not-available', () => tell({ update: `em dia · procurou às ${hhmm()}` }))
