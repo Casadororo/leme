@@ -177,6 +177,15 @@ function startCore() {
     if (core === child) fromCore(line)
   })
   child.on('exit', () => {
+    if (demo) {
+      // O Windows reaproveita pids: o arquivo não sobrevive ao núcleo (mas não apaga o de um núcleo novo).
+      const f = path.join(demo, 'core.pid')
+      try {
+        if (fs.readFileSync(f, 'utf8').trim() === String(child.pid)) fs.rmSync(f, { force: true })
+      } catch {
+        // já apagado
+      }
+    }
     if (core !== child) return
     up = false
     if (quitting) return
@@ -329,6 +338,11 @@ function createWindow() {
   }
   win.webContents.once('did-finish-load', () => settings && remember(settings.settings))
   win.setContentSize(1280, 800) // headless, a janela nasce 1×1 e o Playwright vê tudo «hidden»
+  // No demo, a moldura da janela e a presença do menu se anotam em <demo>/janela.txt, para os testes.
+  if (demo) {
+    const frame = win.getBounds().height - win.getContentBounds().height
+    fs.writeFileSync(path.join(demo, 'janela.txt'), `${JSON.stringify({ frame, menu: Menu.getApplicationMenu() !== null })}\n`)
+  }
   win.webContents.on('context-menu', contextMenu)
   // O demo (os testes, os prints) não toca som na máquina de quem trabalha.
   if (demo) win.webContents.setAudioMuted(true)

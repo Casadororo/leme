@@ -34,7 +34,7 @@ const demos = new Set<string>()
 function leftovers(demo: string): number[] {
   if (win32) {
     const pid = corePid(demo)
-    return pid ? [pid] : []
+    return pid && isCore(pid) ? [pid] : []
   }
   const mark = `LEME_DEMO=${demo}\0`
   return fs
@@ -48,6 +48,12 @@ function leftovers(demo: string): number[] {
       }
     })
     .map(Number)
+}
+
+/** No Windows o pid pode ter sido herdado por outro programa: só é o núcleo se o processo é o `leme.exe`. */
+function isCore(pid: number): boolean {
+  const r = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true })
+  return /^"leme\.exe"/i.test(r.stdout ?? '')
 }
 
 function killPid(pid: number) {
@@ -83,8 +89,9 @@ export function corePid(demo: string): number | null {
 export function killCore(demo: string) {
   const pid = corePid(demo)
   if (!pid) throw new Error(`core.pid não encontrado em ${demo}`)
-  if (win32) killPid(pid)
-  else process.kill(pid)
+  if (win32) {
+    if (isCore(pid)) killPid(pid)
+  } else process.kill(pid)
 }
 
 process.on('exit', () => {

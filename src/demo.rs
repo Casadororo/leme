@@ -740,7 +740,8 @@ fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
             .to_string_lossy()
             .into_owned();
         let loja_wh = loja.join("src/webhook.rs").to_string_lossy().into_owned();
-        let loja_dir = loja.to_string_lossy().into_owned();
+        // Com `/`: fora de aspas, o portão (e o Git Bash) não aceitam a `\` do Windows.
+        let loja_dir = loja.to_string_lossy().replace('\\', "/");
         if line.contains("LONGA") {
             note(
                 1,
