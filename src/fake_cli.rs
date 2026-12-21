@@ -53,17 +53,28 @@ pub fn bin(role: &str) -> PathBuf {
 #[allow(dead_code)]
 pub fn entry() {
     let mut args = std::env::args();
-    let argv0 = args.next().unwrap_or_default().to_lowercase();
+    let argv0 = args.next().unwrap_or_default();
     let rest: Vec<String> = args.collect();
-    if argv0.contains("gh") {
-        fake_gh(&rest);
-    } else if argv0.contains("verify") {
-        fake_verify(&rest);
-    } else if argv0.contains("agy") {
-        fake_agy(&rest);
-    } else {
-        fake_claude(&rest);
+    match role_of(&argv0).as_str() {
+        "gh" => fake_gh(&rest),
+        "verify" => fake_verify(&rest),
+        "agy" => fake_agy(&rest),
+        _ => fake_claude(&rest),
     }
+}
+
+/// O papel vem do nome do arquivo (`leme-<papel>-falso[.exe]`), nunca do caminho inteiro: uma pasta
+/// de usuário com «gh» ou «agy» no nome não pode mudar o papel.
+fn role_of(argv0: &str) -> String {
+    let name = argv0
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    name.strip_prefix("leme-")
+        .and_then(|r| r.split('-').next())
+        .unwrap_or_default()
+        .to_string()
 }
 
 fn out(s: &str) {
@@ -860,5 +871,21 @@ fn fake_agy(args: &[String]) {
             "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"{}\",\"usage\":{{\"input_tokens\":100,\"cache_read_tokens\":6000,\"output_tokens\":5}}}}}}",
             json_escape(&reply)
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_role_comes_from_the_file_name_not_the_folder() {
+        for (path, role) in [
+            ("/tmp/Hugh/leme-claude-falso", "claude"),
+            ("C:\\Users\\Singh\\agy\\leme-claude-falso.exe", "claude"),
+            ("/tmp/leme-gh-falso", "gh"),
+            ("C:\\x\\leme-agy-falso.exe", "agy"),
+            ("/tmp/leme-verify-falso", "verify"),
+        ] {
+            assert_eq!(super::role_of(path), role, "{path}");
+        }
     }
 }

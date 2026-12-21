@@ -50,13 +50,13 @@ test('a janela sem menu, e as teclas que eram dele: copiar, colar, desfazer, sel
   const demo = demoDir()
   const { page, close } = await launch({ demo })
   try {
-    // Com a barra de menu, a janela é 27 px mais alta que a página (no Windows há a barra de título nativa).
-    if (process.platform === 'win32') {
-      expect(await page.evaluate(() => innerHeight)).toBe(800)
-      expect(await page.evaluate(() => outerHeight - innerHeight)).toBeLessThan(50)
-    } else {
-      expect(await page.evaluate(() => outerHeight - innerHeight)).toBe(0)
-    }
+    // Com a barra de menu, a janela é 27 px mais alta que a página. No Linux sem tela a janela não tem
+    // moldura (0 px); no Windows ela tem a barra de título nativa, e o processo principal anota o tamanho
+    // dela em janela.txt: a diferença é exatamente a moldura, e o menu é nulo.
+    const win = JSON.parse(fs.readFileSync(path.join(demo, 'janela.txt'), 'utf8')) as { frame: number; menu: boolean }
+    expect(win.menu).toBe(false)
+    expect(await page.evaluate(() => innerHeight)).toBe(800)
+    expect(await page.evaluate(() => outerHeight - innerHeight)).toBe(process.platform === 'win32' ? win.frame : 0)
 
     const box = page.getByLabel('mensagem')
     await box.click()
@@ -269,6 +269,9 @@ test('o som toca no fim da resposta e não pela conversa que volta ao recarregar
 
     // O núcleo cai e sobe de novo: a conversa inteira volta, sem som.
     killCore(demo)
+    // O core.pid some com o núcleo, antes de o novo (500 ms depois) gravar o dele: o número não sobra
+    // para o Windows dar a outro processo.
+    await expect.poll(() => fs.existsSync(path.join(demo, 'core.pid')), { intervals: [20] }).toBe(false)
     await expect(page.getByTestId('link')).toHaveText('religando')
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await expect(page.locator('.done')).toHaveCount(2)
