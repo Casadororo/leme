@@ -269,6 +269,9 @@ test('o som toca no fim da resposta e não pela conversa que volta ao recarregar
 
     // O núcleo cai e sobe de novo: a conversa inteira volta, sem som.
     killCore(demo)
+    // O core.pid some com o núcleo, antes de o novo (500 ms depois) gravar o dele: o número não sobra
+    // para o Windows dar a outro processo.
+    await expect.poll(() => fs.existsSync(path.join(demo, 'core.pid')), { intervals: [20] }).toBe(false)
     await expect(page.getByTestId('link')).toHaveText('religando')
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await expect(page.locator('.done')).toHaveCount(2)
