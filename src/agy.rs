@@ -71,6 +71,7 @@ pub fn user_msg(text: &str) -> Value {
 /// `plugin.json`, `rules/AGENTS.md` (persona), `mcp_config.json` (`leme mcp`) e `hooks.json`
 /// (`PreToolUse` `"*"` → `leme portao <regra>`).
 pub fn write_brain_plugin(run_dir: &Path, exe: &Path, rule_path: &Path, persona: &str) -> Res<()> {
+    check_exe(exe)?;
     let plugin = run_dir.join(".agents").join("plugins").join("leme");
     std::fs::create_dir_all(plugin.join("rules"))?;
     std::fs::write(
@@ -101,7 +102,7 @@ pub fn write_brain_plugin(run_dir: &Path, exe: &Path, rule_path: &Path, persona:
     let mcp = json!({"mcpServers": {"leme": server}});
     std::fs::write(plugin.join("mcp_config.json"), mcp.to_string())?;
 
-    let hook = crate::platform::hook_command(exe, rule_path);
+    let hook = hook_command(exe, rule_path);
     let hooks = json!({
         "leme-gate": {
             "PreToolUse": [{
@@ -123,13 +124,14 @@ pub fn write_gate_plugin(
     exe: &Path,
     rule_path: &Path,
 ) -> Res<()> {
+    check_exe(exe)?;
     let plugin = ws_dir.join(".agents").join("plugins").join(plugin_name);
     std::fs::create_dir_all(&plugin)?;
     std::fs::write(
         plugin.join("plugin.json"),
         json!({"name": plugin_name}).to_string(),
     )?;
-    let hook = crate::platform::hook_command(exe, rule_path);
+    let hook = hook_command(exe, rule_path);
     let hooks = json!({
         format!("{plugin_name}-gate"): {
             "PreToolUse": [{
@@ -140,6 +142,34 @@ pub fn write_gate_plugin(
     });
     std::fs::write(plugin.join("hooks.json"), hooks.to_string())?;
     Ok(())
+}
+
+/// O hook do `agy` libera a chamada quando o comando sai com código diferente de 0 (fail-open), e o
+/// Linux devolve `<caminho> (deleted)` em `current_exe` depois que o binário é trocado com o processo
+/// vivo: o hook daria 127 e tudo passaria sem portão. Então o plugin não se grava com um executável
+/// que não existe.
+pub fn check_exe(exe: &Path) -> Res<()> {
+    if exe.to_string_lossy().ends_with(" (deleted)") || !exe.is_file() {
+        return Err(format!(
+            "o executável do leme ({}) não existe mais: reabra o leme antes de subir o agy, porque sem ele o portão não roda",
+            exe.display()
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// O comando do hook `PreToolUse`: o do `platform::hook_command` e, fora do Windows, uma negação
+/// impressa se o portão não rodar (executável sumido, pânico), porque o `agy` trata falha do hook
+/// como liberação.
+pub fn hook_command(exe: &Path, rule: &Path) -> String {
+    let cmd = crate::platform::hook_command(exe, rule);
+    // ponytail: no Windows o hook segue sem o `||` (quoting do cmd); `check_exe` cobre o caso do binário sumido
+    if cfg!(windows) {
+        return cmd;
+    }
+    let deny = json!({"decision": "deny", "reason": format!("{} o portão não rodou", crate::worker::BLOCKED)});
+    format!("{cmd} || printf '%s' '{deny}'")
 }
 
 /// Escreve um arquivo `--settings` de sessão para o `agy` autorizando na camada de permissão do
@@ -188,6 +218,147 @@ pub fn command_mentions_secret(cmd: &str) -> bool {
         let val = clean.split_once('=').map_or(clean, |(_, v)| v);
         is_secret_path(val)
     })
+}
+
+/// Preço médio por milhão de tokens para estimar o custo: o `agy` informa só tokens, nunca dólares.
+// ponytail: estimativa grosseira (leitura de cache a 1/10); ajuste quando o preço real do modelo for outro
+pub const USD_PER_MTOKEN: f64 = 5.0;
+
+/// O custo estimado, em dólares, do `usage` de um passo ou resposta do `agy`.
+pub fn usage_usd(u: &Value) -> f64 {
+    let n = |k: &str| u[k].as_f64().unwrap_or(0.0);
+    let cached = n("cache_read_input_tokens").max(n("cache_read_tokens"));
+    (n("input_tokens") + n("output_tokens") + cached * 0.1) * USD_PER_MTOKEN / 1e6
+}
+
+/// Nomes de arquivos de segredo, para ver se um padrão de busca (`Includes`) pegaria algum.
+const SECRET_SAMPLES: &[&str] = &[
+    ".env",
+    ".env.local",
+    "a.pem",
+    "a.key",
+    "id_rsa",
+    "id_ed25519",
+    "credentials.json",
+    "secret.txt",
+    "secrets.yml",
+    "local_secret.txt",
+];
+
+/// Casa um nome com um padrão simples de `*`, `?` e `{a,b}`.
+fn glob_match(pat: &str, name: &str) -> bool {
+    if let (Some(a), Some(b)) = (pat.find('{'), pat.find('}'))
+        && a < b
+    {
+        return pat[a + 1..b]
+            .split(',')
+            .any(|alt| glob_match(&format!("{}{}{}", &pat[..a], alt, &pat[b + 1..]), name));
+    }
+    fn go(p: &[u8], n: &[u8]) -> bool {
+        match p.first() {
+            None => n.is_empty(),
+            Some(b'*') => (0..=n.len()).any(|i| go(&p[1..], &n[i..])),
+            Some(b'?') => !n.is_empty() && go(&p[1..], &n[1..]),
+            Some(c) => n.first() == Some(c) && go(&p[1..], &n[1..]),
+        }
+    }
+    go(pat.to_ascii_lowercase().as_bytes(), name.as_bytes())
+}
+
+/// A busca (`grep_search`) lê arquivo de segredo? Num arquivo, quando ele é o segredo. Numa pasta o
+/// `agy` varre tudo, e o hook não filtra o resultado: então a busca na pasta só passa com `Includes`
+/// e nenhum deles pode casar com um arquivo de segredo (`*`, `**`, `*.env`, `*secret*`…).
+pub fn grep_reads_secret(raw_args: &Value) -> Result<(), String> {
+    let path = raw_args["SearchPath"]
+        .as_str()
+        .or_else(|| raw_args["path"].as_str())
+        .unwrap_or_default();
+    if is_secret_path(path) {
+        return Err(format!("{path} é arquivo de segredo"));
+    }
+    let incs: Vec<&str> = raw_args["Includes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    for inc in &incs {
+        let last = inc.rsplit(['/', '\\']).next().unwrap_or(inc);
+        if is_secret_path(inc)
+            || SECRET_SAMPLES.iter().any(|n| glob_match(last, n))
+        {
+            return Err(format!("{inc} pegaria arquivo de segredo"));
+        }
+    }
+    // Sem a pasta existir como arquivo, trata como pasta (falha fechada).
+    if !Path::new(path).is_file() && incs.is_empty() {
+        return Err(
+            "busca numa pasta inteira exige Includes (por exemplo *.rs), para não varrer arquivos de segredo"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// O arquivo que uma ferramenta de escrita muda.
+pub fn write_target(raw_args: &Value) -> Option<&str> {
+    ["TargetFile", "AbsolutePath", "file_path", "Path", "path"]
+        .iter()
+        .find_map(|k| raw_args[*k].as_str())
+        .filter(|s| !s.is_empty())
+}
+
+/// O comando de shell escreve para fora (push, merge, mensagem, requisição de rede)? Olha todo
+/// comando do encadeamento. É uma lista de recusa: um interpretador (`python -c`) chega no mesmo
+/// lugar, então esses também ficam de fora.
+// ponytail: lista de recusa; o teto real é um sandbox de rede. Troque por lista de permissão se o agy ganhar um
+pub fn command_writes_out(cmd: &str) -> Option<String> {
+    let flat: String = cmd
+        .chars()
+        .map(|c| match c {
+            ';' | '|' | '&' | '(' | ')' | '`' | '$' | '\n' | '{' | '}' | '"' | '\'' => ' ',
+            c => c,
+        })
+        .collect();
+    let w: Vec<&str> = flat.split_whitespace().collect();
+    let has = |x: &str| w.contains(&x);
+    let prog = |x: &str| w.iter().any(|t| t.rsplit('/').next() == Some(x));
+    for p in [
+        "curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "telnet", "ftp", "sendmail",
+        "mail", "mutt", "eval", "sudo",
+    ] {
+        if prog(p) {
+            return Some(format!("{p} manda para fora"));
+        }
+    }
+    for p in ["sh", "bash", "zsh", "dash", "python", "python3", "node", "perl", "ruby", "php"] {
+        if prog(p) && (has("-c") || has("-e") || has("-r")) {
+            return Some(format!("{p} com código na linha pode mandar para fora"));
+        }
+    }
+    if prog("git") {
+        for bad in ["push", "remote", "credential", "send-email"] {
+            if has(bad) {
+                return Some(format!("git {bad} escreve para fora"));
+            }
+        }
+    }
+    for (i, t) in w.iter().enumerate() {
+        if t.rsplit('/').next() != Some("gh") {
+            continue;
+        }
+        let read = matches!(
+            (w.get(i + 1).copied(), w.get(i + 2).copied()),
+            (Some("pr"), Some("view" | "list" | "diff" | "checks" | "status"))
+                | (Some("run"), Some("list" | "view"))
+                | (Some("issue"), Some("view" | "list"))
+                | (Some("repo"), Some("view"))
+        );
+        if !read || has("--web") {
+            return Some("gh só lê (pr view, run list, issue view…)".into());
+        }
+    }
+    None
 }
 
 /// Normaliza uma chamada de ferramenta do `agy` para o nome e o formato de entrada canônicos do

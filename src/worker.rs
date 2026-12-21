@@ -358,41 +358,8 @@ pub fn gate_agy(rule: &Value, used: u64, raw_tool: &str, raw_args: &Value) -> Re
             .find_map(|k| raw_args[*k].as_str())
             .filter(|s| !s.is_empty())
     };
-    if rule["modo"] == "segredos" {
-        match raw_tool {
-            "read_file" | "view_file" => {
-                if let Some(p) = path_arg(&["Path", "AbsolutePath", "file_path"])
-                    && crate::agy::is_secret_path(p)
-                {
-                    return Err(format!("{BLOCKED} {p} é arquivo de segredo"));
-                }
-            }
-            "grep_search" => {
-                if let Some(p) = path_arg(&["SearchPath", "path"])
-                    && crate::agy::is_secret_path(p)
-                {
-                    return Err(format!("{BLOCKED} {p} é arquivo de segredo"));
-                }
-                if let Some(incs) = raw_args["Includes"].as_array() {
-                    for inc in incs.iter().filter_map(Value::as_str) {
-                        if crate::agy::is_secret_path(inc) {
-                            return Err(format!("{BLOCKED} {inc} é arquivo de segredo"));
-                        }
-                    }
-                }
-            }
-            "run_command" => {
-                let cmd = raw_args["CommandLine"]
-                    .as_str()
-                    .or_else(|| raw_args["command"].as_str())
-                    .unwrap_or_default();
-                if crate::agy::command_mentions_secret(cmd) {
-                    return Err(format!("{BLOCKED} comando cita arquivo de segredo"));
-                }
-            }
-            _ => {}
-        }
-        return Ok(());
+    if rule["modo"] == "trabalho" {
+        return gate_agy_work(rule, raw_tool, raw_args);
     }
 
     // Bloqueio explícito de segredos em leitura e busca antes mesmo de checar `pastas`.
@@ -405,18 +372,9 @@ pub fn gate_agy(rule: &Value, used: u64, raw_tool: &str, raw_args: &Value) -> Re
             }
         }
         "grep_search" => {
-            let p = path_arg(&["SearchPath", "path"])
+            path_arg(&["SearchPath", "path"])
                 .ok_or_else(|| format!("{BLOCKED} grep_search exige SearchPath"))?;
-            if crate::agy::is_secret_path(p) {
-                return Err(format!("{BLOCKED} {p} é arquivo de segredo"));
-            }
-            if let Some(incs) = raw_args["Includes"].as_array() {
-                for inc in incs.iter().filter_map(Value::as_str) {
-                    if crate::agy::is_secret_path(inc) {
-                        return Err(format!("{BLOCKED} {inc} é arquivo de segredo"));
-                    }
-                }
-            }
+            crate::agy::grep_reads_secret(raw_args).map_err(|e| format!("{BLOCKED} {e}"))?;
         }
         "find_by_name"
             if rule["pastas"].is_array() && path_arg(&["SearchDirectory", "path"]).is_none() =>
@@ -433,6 +391,52 @@ pub fn gate_agy(rule: &Value, used: u64, raw_tool: &str, raw_args: &Value) -> Re
 
     let (canonical, input) = crate::agy::normalize_tool(raw_tool, raw_args);
     gate(rule, used, &canonical, &input)
+}
+
+/// O portão do trabalho em segundo plano e da análise no `agy` (`"modo": "trabalho"`): o repositório
+/// se lê e se testa à vontade, e o que sai para outras pessoas (push, merge, mensagem, card) não passa,
+/// porque isso só sai pelo cartão + Enter. Com `"escreve": true` (o trabalho), os arquivos de
+/// `pastas` também se escrevem; a análise (`"escreve": false`) só lê. Segredos nunca. MCP, navegador,
+/// subagente e o que o portão não conhece: recusa.
+fn gate_agy_work(rule: &Value, raw_tool: &str, raw_args: &Value) -> Result<(), String> {
+    let deny = |why: &str| Err(format!("{BLOCKED} {why}"));
+    let path_arg = |keys: &[&str]| keys.iter().find_map(|k| raw_args[*k].as_str());
+    match raw_tool {
+        "read_file" | "view_file" => match path_arg(&["Path", "AbsolutePath", "file_path"]) {
+            Some(p) if crate::agy::is_secret_path(p) => deny(&format!("{p} é arquivo de segredo")),
+            _ => Ok(()),
+        },
+        "grep_search" => crate::agy::grep_reads_secret(raw_args).or_else(|e| deny(&e)),
+        "find_by_name" | "list_dir" | "search_web" | "read_url_content" => Ok(()),
+        "run_command" => {
+            let cmd = raw_args["CommandLine"]
+                .as_str()
+                .or_else(|| raw_args["command"].as_str())
+                .unwrap_or_default();
+            if crate::agy::command_mentions_secret(cmd) {
+                return deny("comando cita arquivo de segredo");
+            }
+            match crate::agy::command_writes_out(cmd) {
+                Some(why) => deny(&format!("{why}: o que sai para outras pessoas só sai pelo cartão e o Enter do operador")),
+                None => Ok(()),
+            }
+        }
+        t if crate::agy::is_write_tool(t) && rule["escreve"] == true => {
+            let Some(p) = crate::agy::write_target(raw_args) else {
+                return deny("escrita sem arquivo");
+            };
+            let dirs = rule["pastas"].as_array().map(Vec::as_slice).unwrap_or_default();
+            if crate::agy::is_secret_path(p) {
+                return deny(&format!("{p} é arquivo de segredo"));
+            }
+            if !inside(p, dirs) {
+                return deny(&format!("{p} fica fora da pasta do trabalho"));
+            }
+            Ok(())
+        }
+        t if t.starts_with("call_mcp_tool") => deny("conector (MCP) não roda aqui: mensagem e card saem pelo cartão e o Enter"),
+        t => deny(&format!("{t} não roda aqui")),
+    }
 }
 
 /// `leme portao <regra>`: o hook lê a chamada no stdin.

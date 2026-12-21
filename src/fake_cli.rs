@@ -742,6 +742,13 @@ fn fake_agy(args: &[String]) {
         out(&format!(
             "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"user_input\"}}}}"
         ));
+        if let Some(calls) = tentar_calls(&line) {
+            fake_tentar(args, &calls);
+            out(&format!(
+                "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"tentei\"}}}}"
+            ));
+            continue;
+        }
         if line.contains("parcial") {
             step += 1;
             out(&format!(
@@ -860,5 +867,69 @@ fn fake_agy(args: &[String]) {
             "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"{}\",\"usage\":{{\"input_tokens\":100,\"cache_read_tokens\":6000,\"output_tokens\":5}}}}}}",
             json_escape(&reply)
         ));
+    }
+}
+
+/// O arquivo de `TENTAR <arquivo>` na mensagem do operador: cada linha dele é `<ferramenta>\t<args em
+/// JSON>`, uma chamada de ferramenta que o `agy` faria.
+fn tentar_calls(line: &str) -> Option<String> {
+    let path = line.split_once("TENTAR ")?.1.split(['"', '\\', ' ']).next()?;
+    fs::read_to_string(path).ok()
+}
+
+/// Os hooks `PreToolUse` que o `agy` de verdade roda antes de cada ferramenta: o de
+/// `<pasta>/.agents/plugins/*/hooks.json`, na pasta do processo e nas de `--add-dir`. Cada tentativa
+/// vai para `agy-tentativas.txt` como `<ferramenta> allow|deny <args>`. Como no `agy`, uma saída com
+/// código diferente de 0, ou sem a negação, libera a chamada (fail-open).
+fn fake_tentar(args: &[String], calls: &str) {
+    let mut dirs = vec![PathBuf::from(".")];
+    dirs.extend(
+        args.windows(2)
+            .filter(|w| w[0] == "--add-dir")
+            .map(|w| PathBuf::from(&w[1])),
+    );
+    let mut hooks = Vec::new();
+    for d in dirs {
+        let Ok(rd) = fs::read_dir(d.join(".agents/plugins")) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            if let Ok(t) = fs::read_to_string(e.path().join("hooks.json"))
+                && let Some(c) = extract_json_str(&t, "command")
+            {
+                hooks.push(c);
+            }
+        }
+    }
+    for call in calls.lines().filter(|l| !l.trim().is_empty()) {
+        let (name, input) = call.split_once('\t').unwrap_or((call, "{}"));
+        let payload = format!(
+            "{{\"hookEventName\":\"PreToolUse\",\"toolCall\":{{\"name\":\"{name}\",\"args\":{input}}}}}"
+        );
+        let mut denied = false;
+        for h in &hooks {
+            let Ok(mut child) = std::process::Command::new("sh")
+                .args(["-c", h])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            else {
+                continue;
+            };
+            let _ = child.stdin.take().map(|mut i| i.write_all(payload.as_bytes()));
+            let Ok(o) = child.wait_with_output() else {
+                continue;
+            };
+            if o.status.success()
+                && String::from_utf8_lossy(&o.stdout).contains("\"decision\":\"deny\"")
+            {
+                denied = true;
+            }
+        }
+        append_line(
+            "agy-tentativas.txt",
+            &format!("{name} {} {input}", if denied { "deny" } else { "allow" }),
+        );
     }
 }

@@ -444,6 +444,9 @@ struct Live {
     events: Receiver<Value>,
     /// O `total_cost_usd` do último `result`: o processo soma as idas e voltas.
     spent: f64,
+    /// O que ainda cabe no teto da análise (`per_session_usd`), só no `agy`, que não tem
+    /// `--max-budget-usd`: o gasto se estima pelos tokens (`agy::usage_usd`).
+    budget: f64,
     asks: u32,
     /// A pasta do repositório: os caminhos da linha da caixa viva saem relativos a ela.
     dir: String,
@@ -502,7 +505,7 @@ fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
         let rule_path = sess_dir.join("portao-sessao.json");
         std::fs::write(
             &rule_path,
-            json!({"backend": "agy", "modo": "segredos"}).to_string(),
+            json!({"backend": "agy", "modo": "trabalho", "escreve": false}).to_string(),
         )?;
         let exe = std::env::current_exe()?;
         crate::agy::write_gate_plugin(&gate_dir, "leme-sessao", &exe, &rule_path)?;
@@ -533,6 +536,7 @@ fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
             stdin,
             events,
             spent: 0.0,
+            budget: (limits.per_session_usd - s.cost).max(0.01),
             asks: 0,
             dir: s.dir.clone(),
         });
@@ -579,6 +583,7 @@ fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
         stdin,
         events,
         spent: 0.0,
+        budget: 0.0,
         asks: 0,
         dir: s.dir.clone(),
     })
@@ -758,17 +763,24 @@ fn exchange_agy(
             let _ = std::fs::write(p, json!({"linha": line}).to_string());
         }
     };
+    // O gasto estimado desta ida e volta (soma dos passos), para o teto da análise.
+    let mut turn_usd = 0.0;
     loop {
-        if stop() || t0.elapsed() > DEADLINE {
+        let over = live.spent + turn_usd >= live.budget;
+        if stop() || over || t0.elapsed() > DEADLINE {
             r.stopped = true;
             r.cause = Some(
-                if t0.elapsed() > DEADLINE {
+                if over {
+                    "custo"
+                } else if t0.elapsed() > DEADLINE {
                     "tempo"
                 } else {
                     "operador"
                 }
                 .into(),
             );
+            r.cost = turn_usd;
+            live.spent += turn_usd;
             let _ = live.child.kill();
             break;
         }
@@ -795,8 +807,9 @@ fn exchange_agy(
                     r.model = model;
                 }
             }
-            crate::agy::AgyEvent::Delta { text: d, .. } => {
+            crate::agy::AgyEvent::Delta { text: d, usage, .. } => {
                 r.text.push_str(&d);
+                turn_usd += crate::agy::usage_usd(&usage);
             }
             crate::agy::AgyEvent::ToolActive {
                 step_index,
@@ -818,11 +831,13 @@ fn exchange_agy(
                 ok,
                 response,
                 error,
-                ..
+                usage,
             } => {
                 if !conversation_id.is_empty() {
                     live.conversation = conversation_id;
                 }
+                r.cost = turn_usd.max(crate::agy::usage_usd(&usage));
+                live.spent += r.cost;
                 if ok && !response.trim().is_empty() {
                     r.text = response;
                 }
