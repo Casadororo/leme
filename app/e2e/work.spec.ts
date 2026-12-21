@@ -25,7 +25,7 @@ test('o painel: só o que o leme começou, o cabeçalho, o detalhe, o /tarefas e
 
     // Um clique mostra a pasta e o modelo; outro fecha.
     await job.locator('.title').click()
-    await expect(job.locator('.detail p').first()).toHaveText(/^pasta \//)
+    await expect(job.locator('.detail p').first()).toHaveText(/^pasta (?:\/|[A-Za-z]:\\)/)
     await expect(job.locator('.detail')).toContainText('modelo sonnet')
     await job.locator('.title').click()
     await expect(job.locator('.detail')).toHaveCount(0)
