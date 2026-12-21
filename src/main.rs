@@ -1,6 +1,7 @@
 mod actions;
 mod agenda;
 mod agents;
+mod agy;
 mod brain;
 mod cards;
 mod chat;
@@ -132,6 +133,15 @@ fn run(args: &[String]) -> Res<()> {
         // A pesquisa em segundo plano que o `aprofundar` sobe (`research::start`).
         let id = rest.first().ok_or("pesquisa <id>")?;
         return research::run_task(&Config::load()?, id);
+    }
+    if cmd == "_trabalho" {
+        // O trabalho em segundo plano no `agy` (`agents::launch` / `agents::answer`).
+        let id = rest.first().ok_or("_trabalho <id> [--resume <arquivo>]")?;
+        let resume = rest
+            .windows(2)
+            .find(|w| w[0] == "--resume")
+            .map(|w| std::path::Path::new(&w[1]));
+        return agents::run_agy_job(&Config::load()?, id, resume);
     }
     if cmd == "sessao" {
         // O dono de uma sessão na pasta de um repositório (`sessions.rs`), que o `abrir_sessao`, o

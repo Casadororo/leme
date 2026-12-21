@@ -25,8 +25,16 @@ dono da conversa, da memória e das ações; o Claude Code pensa e executa.
    fonte antes de ser afirmado.
 4. **O cérebro não age.** Ele lê e pede; trabalhadores estreitos agem, nos níveis de
    `.claude/rules/seguranca.md`.
-5. **Uma conta, um provedor.** Claude agora. Gemini entra quando houver como testar, pelo mesmo
-   contrato (memória e ferramentas por MCP, cérebro por stream NDJSON).
+5. **Uma conta, um provedor por vez.** Suporta `backend = "claude"` (padrão, Claude Code) e
+   `backend = "agy"` (Google Antigravity CLI, modelos Gemini), pelo mesmo contrato: memória e
+   ferramentas por MCP, cérebro quente por stream NDJSON, trabalhadores estreitos e portão
+   `PreToolUse` no núcleo. No `agy`, o cérebro e os trabalhadores usam o plugin de workspace
+   (`.agents/plugins/leme/`), `agy --input-format stream-json --output-format stream-json --mode
+   auto --no-server`, e um hook `PreToolUse` (`*` → `leme portao <regra>`) com allowlist rígida que
+   sempre devolve exit `0` + JSON (`{"decision":"allow"}` / `{"decision":"deny","reason":…}`);
+   `pensar_fundo` escala o turno via `--resume <conversation_id> --model <modelo_forte>`, análises
+   na pasta injetam o portão de segredos via `--add-dir` sem sujar o repositório, e trabalhos em
+   background rodam por `leme _trabalho <id>` destacado.
 
 ## Arquitetura
 
