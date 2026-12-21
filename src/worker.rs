@@ -631,11 +631,14 @@ pub fn run_watched(
         .as_array()
         .cloned()
         .unwrap_or_default();
+    let mut denied_servers = Vec::new();
     if uses_connector {
         let servers = crate::connectors::deny_for(cfg, &tools)?;
         deny.extend(servers.into_iter().map(Value::from));
+        denied_servers = crate::connectors::unused_servers(cfg, &tools);
     }
     let settings = json!({
+        "deniedMcpServers": denied_servers,
         "hooks": {"PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": hook}]}]},
         "permissions": {"deny": deny},
     });

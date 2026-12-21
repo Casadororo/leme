@@ -43,6 +43,7 @@ pub fn system_prompt(cfg: &Config) -> String {
             repos.push_str(&format!("- {name}: {}\n", p.display()));
         }
     }
+    repos.push_str(&rules_index(&dirs));
     let mut prompt = PROMPT
         .replace("{sessoes}", &cfg.sessions_root().display().to_string())
         .replace("{repos}", &repos);
@@ -56,6 +57,65 @@ pub fn system_prompt(cfg: &Config) -> String {
         );
     }
     prompt
+}
+
+/// Os títulos de seção de um arquivo do índice vão até aqui; o índice inteiro, até `INDEX_MAX`.
+const HEADINGS_MAX: usize = 1_200;
+const INDEX_MAX: usize = 8_000;
+
+/// Onde está escrita cada regra do operador: por pasta, o `AGENTS.md`, o `CLAUDE.md` e o
+/// `CLAUDE.local.md` com os títulos das seções, e os arquivos de `.claude/rules/`. Só o índice, nunca
+/// o texto: o modelo lê a seção quando o assunto pede. Sem ele, o modelo adivinha de que repositório
+/// é um processo citado pelo nome e responde sem a regra. Arquivo igual a outro não repete.
+fn rules_index(dirs: &[(String, std::path::PathBuf)]) -> String {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = String::new();
+    for (_, dir) in dirs {
+        for name in ["CLAUDE.local.md", "CLAUDE.md", "AGENTS.md"] {
+            let path = dir.join(name);
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let mut fenced = false;
+            let heads: Vec<&str> = text
+                .lines()
+                .filter(|l| {
+                    fenced ^= l.starts_with("```");
+                    !fenced
+                })
+                .filter_map(|l| l.strip_prefix("## "))
+                .map(str::trim)
+                .collect();
+            if heads.is_empty() || !seen.insert(text.clone()) {
+                continue;
+            }
+            let heads = crate::context::cut(&heads.join(" · "), HEADINGS_MAX);
+            out.push_str(&format!("- {}: {heads}\n", path.display()));
+        }
+        let rules = dir.join(".claude").join("rules");
+        let mut names: Vec<String> = std::fs::read_dir(&rules)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".md"))
+            .collect();
+        names.sort();
+        if !names.is_empty() {
+            let list = if names.len() > 12 {
+                format!("{} arquivos: procure pelo assunto", names.len())
+            } else {
+                names.join(", ")
+            };
+            out.push_str(&format!("- {}/: {list}\n", rules.display()));
+        }
+    }
+    if out.is_empty() {
+        return out;
+    }
+    format!(
+        "\nRegras escritas nessas pastas (os títulos das seções):\n{}",
+        crate::context::cut(&out, INDEX_MAX)
+    )
 }
 
 /// Os servidores e as ferramentas de leitura dos conectores que o cérebro usa direto: a leitura de
@@ -171,6 +231,7 @@ pub fn settings(cfg: &Config, run: &std::path::Path) -> Res<Value> {
     if let Ok(deny) = crate::connectors::deny_for(cfg, &tools) {
         let list = s["permissions"]["deny"].as_array_mut().expect("lista");
         list.extend(deny.into_iter().map(Value::from));
+        s["deniedMcpServers"] = crate::connectors::unused_servers(cfg, &tools).into();
     }
     Ok(s)
 }
@@ -370,7 +431,9 @@ impl Brain {
             )
             .collect::<Vec<_>>()
             .join(",");
+        // `--disable-slash-commands`: a lista de skills da conta só ocupa o contexto de cada turno.
         cmd.args([
+            "--disable-slash-commands",
             "--restricted",
             "--tools",
             "Read,Grep,Glob,Bash",
@@ -1055,6 +1118,33 @@ pub mod tests {
     /// da ferramenta não aparecem. O texto de antes da ferramenta é narração: vira um passo e não
     /// entra na resposta guardada, que é só o de depois da última ferramenta. Interrompido no meio de
     /// um bloco, o que já tinha chegado dele vira o texto do turno.
+    /// O índice das regras no prompt: os títulos de cada arquivo de instruções e os de
+    /// `.claude/rules/`, sem o texto das seções; título dentro de bloco de código não conta, e o
+    /// arquivo igual a outro não repete.
+    #[test]
+    fn the_prompt_indexes_the_rules_without_their_text() {
+        let cfg = config("indice-regras");
+        let dir = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(dir.join(".claude/rules")).unwrap();
+        let text =
+            "# Loja\n## Consulta genérica\nsem HAVING\n```sh\n## um comentário\n```\n## Deploy\n";
+        std::fs::write(dir.join("CLAUDE.md"), text).unwrap();
+        std::fs::write(dir.join("AGENTS.md"), text).unwrap();
+        std::fs::write(dir.join(".claude/rules/dados.md"), "x").unwrap();
+        let index = rules_index(&[("loja".into(), dir)]);
+        assert!(
+            index.contains("CLAUDE.md: Consulta genérica · Deploy\n"),
+            "{index}"
+        );
+        assert!(index.contains("dados.md"), "{index}");
+        assert!(
+            !index.contains("sem HAVING") && !index.contains("comentário"),
+            "{index}"
+        );
+        assert!(!index.contains("AGENTS.md"), "{index}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     #[test]
     fn the_narration_before_a_tool_is_not_the_reply() {
         let cfg = config("parciais");
@@ -1229,6 +1319,7 @@ pub mod tests {
         assert!((out.cost - 0.01).abs() < 1e-9);
         let args = std::fs::read_to_string(cfg.data_dir.join("run/args.txt")).unwrap();
         for flag in [
+            "--disable-slash-commands",
             "--restricted",
             "--tools Read,Grep,Glob,Bash",
             "--allowedTools mcp__leme,mcp__claude_ai_Slack__slack_search_public,",

@@ -1,8 +1,8 @@
 //! Cards pelo conector da conta (`.claude/rules/seguranca.md`). Criar card é visível a outras
 //! pessoas: T2, cartão com o texto e o quadro exatos e o Enter. Dois trabalhadores, como no Slack: o
 //! escritor só tem a ferramenta de criar, e o portão só deixa passar o texto e o quadro aprovados,
-//! uma vez; o leitor só tem a de ler e relê o card criado. Ler cards é T0: o cérebro chama o leitor
-//! (`read`), só com as ferramentas de leitura do `cards.toml`, e o que ele traz é texto de terceiros.
+//! uma vez; o leitor só tem a de ler e relê o card criado. Ler cards é T0 e direto: a sessão tem as
+//! ferramentas de leitura do `cards.toml`, e o que elas trazem é texto de terceiros.
 
 use crate::actions::{self, Done, Proposal};
 use crate::config::Config;

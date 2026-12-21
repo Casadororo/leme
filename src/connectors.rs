@@ -280,6 +280,19 @@ fn learn_tools(cfg: &Config, need: &[&str]) {
     let _ = child.wait();
 }
 
+/// Os servidores da conta que quem usa estas ferramentas não precisa, para o `deniedMcpServers` do
+/// `--settings`: negados assim, nem conectam, e as instruções deles não entram no contexto (a
+/// negação em `permissions` só tira as ferramentas). O `leme` fica: é o do próprio núcleo.
+pub fn unused_servers(cfg: &Config, tools: &[&str]) -> Vec<Value> {
+    let need = servers_of(tools);
+    cached(cfg)
+        .unwrap_or_default()
+        .iter()
+        .filter(|n| n.as_str() != "leme" && !need.contains(&normalize(n).as_str()))
+        .map(|n| json!({"serverName": n}))
+        .collect()
+}
+
 /// A negação para um trabalhador com estas ferramentas: os outros servidores e, nos dele, as
 /// ferramentas que ele não pede. Sem lista, ou sem um dos servidores pedidos nela, espera o
 /// `claude mcp list`; se o servidor ainda faltar, o trabalhador não sobe, porque subir sem filtro
@@ -439,6 +452,10 @@ mod tests {
         assert!(denied.contains(&"mcp__claude_ai_Slack__slack_send_message".into()));
         assert!(!denied.iter().any(|d| d.ends_with("slack_read_channel")));
         assert!(load(&cfg.data_dir, TOOLS).is_some_and(|t| t.len() == 2));
+        // Os conectores que ninguém usa são negados pelo nome: nem conectam.
+        let unused = unused_servers(&cfg, &["mcp__claude_ai_Slack__slack_read_channel"]);
+        assert!(unused.contains(&json!({"serverName": "cartoes"})));
+        assert!(!unused.contains(&json!({"serverName": "claude.ai Slack"})));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

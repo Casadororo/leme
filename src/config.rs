@@ -273,8 +273,14 @@ impl Config {
                 .unwrap_or(default)
                 .to_string()
         };
+        let session_key = |k: &str| match (backend, k) {
+            (Backend::Claude, "modelo") => "modelo_sessao",
+            (Backend::Claude, _) => "esforco_sessao",
+            (Backend::Agy, "modelo") => "modelo_sessao_agy",
+            (Backend::Agy, _) => "esforco_sessao_agy",
+        };
         let (def_model, def_effort, def_deep_model, def_strong_model) = match backend {
-            Backend::Claude => ("sonnet", "medium", TASKS[0].1, "opus"),
+            Backend::Claude => ("sonnet", "high", TASKS[0].1, "opus"),
             Backend::Agy => (AGY_MODEL, AGY_EFFORT, AGY_DEEP_MODEL, AGY_STRONG_MODEL),
         };
         Ok(Config {
@@ -297,10 +303,11 @@ impl Config {
             tz_hours: num("fuso_horas").unwrap_or(0.0) as i64,
             repos,
             extractor,
-            // A sessão única: o modelo médio com esforço médio (`modelo_sessao`, `esforco_sessao`); o
-            // `pensar_fundo` sobe para o modelo forte só no turno difícil.
-            model: resolve_model(backend, &text("modelo_sessao", &text("modelo", def_model))),
-            effort: text("esforco_sessao", &text("esforco", def_effort)),
+            // A sessão única: `modelo_sessao` e `esforco_sessao` (no `agy`, com o sufixo `_agy`),
+            // chaves próprias para o `modelo`/`esforco` de um `config.toml` antigo não baixarem o
+            // esforço dela. O `pensar_fundo` sobe para o modelo forte só no turno difícil.
+            model: resolve_model(backend, &text(session_key("modelo"), def_model)),
+            effort: text(session_key("esforco"), def_effort),
             deep: {
                 let d = Deep::default();
                 Deep {
