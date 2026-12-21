@@ -1075,8 +1075,8 @@ pub mod tests {
         assert_eq!(rule["pastas"], json!([env!("CARGO_MANIFEST_DIR")]));
         let ok = |cmd: &str| crate::worker::gate(&rule, 9, "Bash", &json!({"command": cmd}));
         let leme = env!("CARGO_MANIFEST_DIR");
-        assert_eq!(ok(&format!("git -C {leme} log -1")), Ok(()));
-        assert!(ok(&format!("git -C {leme} push")).is_err());
+        assert_eq!(ok(&format!("git -C '{leme}' log -1")), Ok(()));
+        assert!(ok(&format!("git -C '{leme}' push")).is_err());
         assert!(ok("rm -rf /").is_err());
         let deny = deny_secrets()["permissions"]["deny"].clone();
         for rule in [
