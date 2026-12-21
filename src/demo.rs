@@ -866,7 +866,9 @@ fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
 }
 
 fn demo_mcp(exe: &Path, name: &str, args: Value) -> String {
-    let Ok(mut child) = Command::new(exe)
+    let mut cmd = Command::new(exe);
+    crate::platform::no_window(&mut cmd);
+    let Ok(mut child) = cmd
         .arg("mcp")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1408,7 +1410,7 @@ fn loja(dir: &Path) -> Res<()> {
         &["add", "."],
         &["commit", "-qm", "loja"],
     ] {
-        let ok = Command::new("git")
+        let ok = crate::platform::program("git")
             .arg("-C")
             .arg(dir)
             .args([

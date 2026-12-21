@@ -44,7 +44,7 @@ jobs:
       - run: npm --prefix app run typecheck
       - run: env -u DISPLAY -u WAYLAND_DISPLAY npm --prefix app run test:e2e
 
-  # The Rust core and synthetic demo on Windows.
+  # The Rust core, synthetic demo and desktop app on Windows.
   windows:
     runs-on: windows-latest
     steps:
@@ -59,3 +59,8 @@ jobs:
         run: |
           git status --porcelain app/src/protocol
           test -z "$(git status --porcelain app/src/protocol)"
+      - run: cargo build --locked
+      - run: node --version
+      - run: npm --prefix app ci --ignore-scripts
+      - run: npm --prefix app run typecheck
+      - run: npm --prefix app run test:e2e

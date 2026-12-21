@@ -48,12 +48,14 @@ test('as três escolhas, juntas: disposição, cores e claro ou escuro; trocam n
     await page.keyboard.press('Escape')
     // Na Doca o painel é uma gaveta: fechada, o painel não está na tela.
     await expect(page.getByTestId('tarefas')).toHaveCount(0)
-    await expect.poll(() => fs.readFileSync(path.join(demo, 'config', 'app.toml'), 'utf8')).toContain('layout = "doca"')
-    const toml = fs.readFileSync(path.join(demo, 'config', 'app.toml'), 'utf8')
+    const tomlPath = path.join(demo, 'config', 'app.toml')
+    await expect.poll(() => (fs.existsSync(tomlPath) ? fs.readFileSync(tomlPath, 'utf8') : '')).toContain('layout = "doca"')
+    const toml = fs.readFileSync(tomlPath, 'utf8')
     expect(toml).toContain('palette = "grafite"')
     expect(toml).toContain('theme = "escuro"')
     // A última aparência fica no perfil do app, para a janela nascer nela.
-    await expect.poll(() => JSON.parse(fs.readFileSync(path.join(demo, 'electron', 'aparencia.json'), 'utf8')).layout).toBe('doca')
+    const cache = path.join(demo, 'electron', 'aparencia.json')
+    await expect.poll(() => (fs.existsSync(cache) ? JSON.parse(fs.readFileSync(cache, 'utf8')).layout : '')).toBe('doca')
   } finally {
     await first.close()
   }

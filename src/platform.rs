@@ -110,6 +110,20 @@ pub fn no_inherit_stdio() {
     }
 }
 
+/// Evita abrir janela de console no Windows ao subir processo filho a partir do app desktop.
+pub fn no_window(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW)
+    }
+    #[cfg(not(windows))]
+    {
+        cmd
+    }
+}
+
 /// Separa o processo filho do grupo do terminal (o Ctrl+C fica só no leme; no Windows também evita
 /// abrir janela de console quando o app desktop sobe o núcleo).
 pub fn detach(cmd: &mut Command) -> &mut Command {
@@ -324,14 +338,17 @@ pub fn program(prog: &str) -> Command {
     #[cfg(windows)]
     {
         let resolved = resolve_windows(prog);
-        if is_batch(&resolved)
+        let mut cmd = if is_batch(&resolved)
             && let Some(argv) = read_leme_exec(&resolved)
         {
-            let mut cmd = Command::new(&argv[0]);
-            cmd.args(&argv[1..]);
-            return cmd;
-        }
-        Command::new(resolved)
+            let mut c = Command::new(&argv[0]);
+            c.args(&argv[1..]);
+            c
+        } else {
+            Command::new(resolved)
+        };
+        no_window(&mut cmd);
+        cmd
     }
     #[cfg(not(windows))]
     {

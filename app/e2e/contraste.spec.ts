@@ -4,7 +4,7 @@ import { expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-const css = fs.readFileSync(fileURLToPath(new URL('../src/themes.css', import.meta.url)), 'utf8')
+const css = fs.readFileSync(fileURLToPath(new URL('../src/themes.css', import.meta.url)), 'utf8').replace(/\r\n/g, '\n')
 const dark = /@media \(prefers-color-scheme: dark\) \{([\s\S]*?\n)\}\n/g
 
 type Vars = Record<string, string>
