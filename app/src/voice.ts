@@ -3,9 +3,12 @@
 // - Leitura das respostas (TTS): imediata pelo sistema (`window.speechSynthesis`, 0 MB) ou pelo
 //   motor neural offline do núcleo (`In::Speak` / `Out::Speech` -> Web Audio).
 // - Limpeza de markdown (`plainForSpeech`) para a fala soar natural em português.
+import { replyId } from './chat'
 import type { Out } from './protocol/Out'
 import type { Settings } from './protocol/Settings'
 import type { Voice } from './protocol/Voice'
+
+type Of<T extends Out['t']> = Extract<Out, { t: T }>
 
 /** Limite de gravação no cliente (~8 min a 16 kHz mono 16-bit ≈ 15 MB). */
 export const MAX_RECORD_SECS = 480
@@ -198,14 +201,6 @@ export function pickSystemVoice(voices: SpeechSynthesisVoice[], wanted: string):
   return local.find((v) => lang(v).startsWith('pt-br')) ?? local.find((v) => lang(v).startsWith('pt')) ?? null
 }
 
-/** O id estável de uma resposta para a leitura: o mesmo no botão «Ouvir» e na leitura automática,
- * qualquer que seja a posição da linha na conversa (FNV-1a do texto). */
-export function replyId(text: string): string {
-  let h = 0x811c9dc5
-  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193)
-  return `reply-${(h >>> 0).toString(16)}-${text.length}`
-}
-
 /** Observa as vozes do sistema (`speechSynthesis.getVoices()`), inclusive quando chegam de forma
  * assíncrona via `voiceschanged`. */
 export function observeSystemVoices(onChange: (voices: SpeechSynthesisVoice[]) => void): () => void {
@@ -222,19 +217,31 @@ export function observeSystemVoices(onChange: (voices: SpeechSynthesisVoice[]) =
 
 export const SAMPLE_TEXT = 'Olá, o leme está pronto para ler as respostas em voz alta.'
 
+/** Quanto se espera o Chromium carregar a lista de vozes antes de desistir. */
+const VOICES_WAIT_MS = 2000
+
 /** Controla a leitura em voz alta (sistema ou motor local do núcleo), garantindo que só uma fala
- * toque por vez e que `stop()` cale imediatamente. */
+ * toque por vez e que `stop()` cale imediatamente. O motor local manda o áudio em trechos, que tocam
+ * um depois do outro; `sendHush` avisa o núcleo para desistir dos que faltam. */
 export function createSpeaker(
   sendSpeak: (req: number, text: string, voice: string, rate: number) => void,
   onChange: (speakingId: string | null, error: string | null) => void,
+  sendHush: () => void,
 ) {
   let activeId: string | null = null
   let pendingVolume = 1.0
   let playCtx: AudioContext | null = null
   let playSource: AudioBufferSourceNode | null = null
   let seq = 0
-  // O pedido de leitura ao núcleo que vale: o áudio de outro (mais velho) é ignorado.
-  let req = 0
+  // O pedido de leitura ao núcleo que vale: o áudio de outro (mais velho) é ignorado. Começa num
+  // número qualquer: recomeçando em 0, um áudio pedido antes de a janela recarregar passaria.
+  let req = Math.floor(Math.random() * 1e9)
+  let queue: AudioBuffer[] = []
+  let decoding: Promise<void> = Promise.resolve()
+  /** O núcleo ainda sintetiza o pedido atual. */
+  let synthesizing = false
+  /** O último trecho do pedido atual já está na fila (ou tocou). */
+  let complete = false
 
   const stopAudio = () => {
     try {
@@ -242,6 +249,7 @@ export function createSpeaker(
     } catch {
       // sem speechSynthesis
     }
+    queue = []
     if (playSource) {
       try {
         playSource.onended = null
@@ -254,100 +262,127 @@ export function createSpeaker(
     }
   }
 
+  const hush = () => {
+    if (synthesizing) sendHush()
+    synthesizing = false
+  }
+
+  const finish = (error: string | null) => {
+    activeId = null
+    onChange(null, error)
+  }
+
+  const fail = (error: string) => {
+    seq++
+    hush()
+    stopAudio()
+    finish(error)
+  }
+
   const stop = () => {
     seq++
     req++
+    hush()
     stopAudio()
-    activeId = null
-    onChange(null, null)
+    finish(null)
+  }
+
+  const playNext = (mySeq: number) => {
+    const buf = queue.shift()
+    if (!buf || !playCtx) {
+      if (complete) finish(null)
+      return
+    }
+    const src = playCtx.createBufferSource()
+    const gain = playCtx.createGain()
+    gain.gain.value = pendingVolume
+    src.buffer = buf
+    src.connect(gain).connect(playCtx.destination)
+    playSource = src
+    src.onended = () => {
+      if (seq !== mySeq) return
+      playSource = null
+      playNext(mySeq)
+    }
+    src.start()
+  }
+
+  const sayWithSystem = (synth: SpeechSynthesis, text: string, v: Voice, mySeq: number) => {
+    const voice = pickSystemVoice(synth.getVoices(), v.tts_voice)
+    if (!voice) {
+      finish('o sistema não tem uma voz em português que rode neste computador; instale uma voz ou use o motor local')
+      return
+    }
+    const u = new SpeechSynthesisUtterance(text)
+    u.lang = 'pt-BR'
+    u.rate = Math.max(0.75, Math.min(1.75, v.tts_rate))
+    u.volume = pendingVolume
+    try {
+      u.voice = voice
+    } catch {
+      // voz removida pelo sistema: segue na voz padrão do idioma
+    }
+    u.onend = u.onerror = () => {
+      if (seq === mySeq) finish(null)
+    }
+    synth.speak(u)
   }
 
   const speak = (id: string, md: string, v: Voice) => {
     const clean = plainForSpeech(md)
     if (!clean) return
+    hush()
     stopAudio()
     const mySeq = ++seq
     const myReq = ++req
     activeId = id
+    complete = false
     pendingVolume = Math.max(0, Math.min(1, v.tts_volume))
     onChange(id, null)
 
     if (v.tts_engine === 'local') {
+      synthesizing = true
       sendSpeak(myReq, clean, v.tts_voice, v.tts_rate)
       return
     }
 
     const synth = window.speechSynthesis
     if (!synth || typeof SpeechSynthesisUtterance === 'undefined') {
-      activeId = null
-      onChange(null, 'leitura do sistema indisponível neste ambiente')
+      finish('leitura do sistema indisponível neste ambiente')
       return
     }
-    const voices = synth.getVoices()
-    const voice = pickSystemVoice(voices, v.tts_voice)
-    if (voices.length && !voice) {
-      activeId = null
-      onChange(null, 'o sistema não tem uma voz em português que rode neste computador; instale uma voz ou use o motor local')
-      return
+    if (synth.getVoices().length) return sayWithSystem(synth, clean, v, mySeq)
+    // O Chromium carrega a lista depois: falar agora usaria a voz padrão, sem o filtro de voz local.
+    const ready = () => {
+      synth.removeEventListener('voiceschanged', ready)
+      clearTimeout(timer)
+      if (seq === mySeq) sayWithSystem(synth, clean, v, mySeq)
     }
-    const u = new SpeechSynthesisUtterance(clean)
-    u.lang = 'pt-BR'
-    u.rate = Math.max(0.75, Math.min(1.75, v.tts_rate))
-    u.volume = pendingVolume
-    if (voice) {
-      try {
-        u.voice = voice
-      } catch {
-        // voz removida pelo sistema: segue na voz padrão do idioma
-      }
-    }
-    u.onend = () => {
-      if (seq !== mySeq) return
-      activeId = null
-      onChange(null, null)
-    }
-    u.onerror = () => {
-      if (seq !== mySeq) return
-      activeId = null
-      onChange(null, null)
-    }
-    synth.speak(u)
+    synth.addEventListener('voiceschanged', ready)
+    const timer = setTimeout(ready, VOICES_WAIT_MS)
   }
 
-  const onSpeech = (id: number, wavB64: string, error: string | null) => {
+  /** Um trecho do áudio do núcleo; `more` diz que vêm outros. */
+  const onSpeech = (id: number, wavB64: string, error: string | null, more: boolean) => {
     if (!activeId || id !== req) return
+    synthesizing = more
+    if (error || !wavB64) return fail(error ?? 'não foi possível gerar o áudio')
     const mySeq = seq
-    if (error || !wavB64) {
-      activeId = null
-      onChange(null, error ?? 'não foi possível gerar o áudio')
-      return
-    }
-    void (async () => {
+    // Decodifica em fila, para os trechos tocarem na ordem em que chegaram.
+    decoding = decoding.then(async () => {
+      if (seq !== mySeq) return
       try {
         playCtx ??= new AudioContext()
         if (playCtx.state === 'suspended') await playCtx.resume()
         const buf = await playCtx.decodeAudioData(fromBase64(wavB64))
         if (seq !== mySeq) return
-        stopAudio() // a leitura anterior para antes de esta tocar
-        const src = playCtx.createBufferSource()
-        const gain = playCtx.createGain()
-        gain.gain.value = pendingVolume
-        src.buffer = buf
-        src.connect(gain).connect(playCtx.destination)
-        playSource = src
-        src.onended = () => {
-          if (seq !== mySeq) return
-          playSource = null
-          activeId = null
-          onChange(null, null)
-        }
-        src.start()
+        queue.push(buf)
+        complete = !more
+        if (!playSource) playNext(mySeq)
       } catch {
-        if (seq !== mySeq) return
-        activeId = null
-        onChange(null, 'não foi possível reproduzir o áudio')
+        if (seq === mySeq) fail('não foi possível reproduzir o áudio')
       }
-    })()
+    })
   }
 
   return {
@@ -365,7 +400,7 @@ export function autoVoiceListener(
   onReply: (id: string, text: string, v: Voice) => void,
 ) {
   let quiet = true
-  const texts = new Map<string, string[]>()
+  const texts = new Map<string, Of<'text'>[]>()
   return {
     fresh() {
       quiet = true
@@ -380,7 +415,7 @@ export function autoVoiceListener(
       if (o.t === 'text') {
         const ws = o.ws || ''
         const arr = texts.get(ws) ?? []
-        arr.push(o.text)
+        arr.push(o)
         texts.set(ws, arr)
       } else if (o.t === 'done') {
         const ws = o.ws || ''
@@ -389,7 +424,8 @@ export function autoVoiceListener(
         if (o.interrupted || !parts?.length) return
         const v = settings()?.voice
         if (!v?.tts_auto) return
-        onReply(replyId(parts[parts.length - 1]), parts.join('\n\n'), v)
+        // O botão que fica à vista no fim da resposta é o do último bloco dela.
+        onReply(replyId(parts[parts.length - 1]), parts.map((p) => p.text).join('\n\n'), v)
       }
     },
   }

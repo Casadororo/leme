@@ -21,7 +21,7 @@ import type { Pasted } from './protocol/Pasted'
 import { listener } from './sound'
 import type { Voice } from './protocol/Voice'
 import type { VoiceStatus } from './protocol/VoiceStatus'
-import { autoVoiceListener, createSpeaker, MAX_RECORD_SECS, replyId, SAMPLE_TEXT, startRecording, type Recording } from './voice'
+import { autoVoiceListener, createSpeaker, MAX_RECORD_SECS, SAMPLE_TEXT, startRecording, type Recording } from './voice'
 import Work from './Work'
 import { WaitLine } from './Waiting'
 
@@ -55,6 +55,7 @@ export default function App() {
         setSpeakingId(id)
         if (err !== null) setVoiceError(err)
       },
+      () => core.current?.send({ t: 'hush' }),
     )
   }
   const speakReply = useCallback((id: string, text: string) => {
@@ -96,7 +97,7 @@ export default function App() {
         if (o.t === 'memory') return setMemory(o.memory)
         if (o.t === 'voicestatus') return setVoiceStatus(o.status)
         if (o.t === 'transcript') return onTranscript.current?.(o.text, o.error ?? null)
-        if (o.t === 'speech') return speaker.current?.onSpeech(o.id, o.wav_b64, o.error ?? null)
+        if (o.t === 'speech') return speaker.current?.onSpeech(o.id, o.wav_b64, o.error ?? null, o.more)
         if (o.t === 'settings' && unsaved.current > 0 && --unsaved.current > 0) return
         ear.hear(o)
         autoVoice.hear(o)
@@ -657,10 +658,8 @@ const Entry = memo(function Entry({
       ) : (
         <p className="route">{it.line}</p>
       )
-    case 'text': {
-      const id = replyId(it.text)
-      return <Reply id={id} text={it.text} speaking={speakingId === id} speak={speak} />
-    }
+    case 'text':
+      return <Reply id={it.id} text={it.text} speaking={speakingId === it.id} speak={speak} />
     case 'done':
       return <Think turn={it.turn} recall={recall} />
     case 'card':

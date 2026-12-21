@@ -21,12 +21,18 @@ use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 /// Limite máximo de um WAV recebido para transcrição (15 MB ≈ 8 min a 16 kHz mono 16-bit).
 pub const MAX_WAV_BYTES: usize = 15 * 1024 * 1024;
-/// Limite de caracteres de um trecho de síntese TTS: o texto maior é quebrado em trechos.
+/// Limite de caracteres de um pedido ao `comando_tts`: o texto maior é quebrado em trechos.
 pub const MAX_TTS_CHARS: usize = 4_000;
+/// Trecho da voz neural: curto, para o primeiro áudio sair logo e o «Parar» valer entre um e outro.
+pub const NEURAL_CHUNK_CHARS: usize = 300;
+/// O Whisper do sherpa-onnx só lê os primeiros 30 s do que recebe: o ditado maior vai em trechos.
+const STT_CHUNK_SAMPLES: usize = 28 * 16_000;
+/// Onde procurar a pausa em que cortar o ditado: os últimos 8 s de cada trecho.
+const STT_CUT_SEARCH: usize = 8 * 16_000;
 /// Limite do texto inteiro de um pedido de leitura. Acima disso a leitura diz que não lê, em vez de
 /// cortar em silêncio.
 pub const MAX_TTS_TOTAL_CHARS: usize = 40_000;
@@ -270,27 +276,27 @@ pub fn transcribe(cfg: &Config, wav_b64: &str, lang: Option<&str>) -> (String, O
     }
 }
 
-/// Sintetiza fala em WAV (base64) usando o motor local (`[voz] comando_tts` ou `sherpa-onnx`
-/// Supertonic-3). O texto longo é quebrado em trechos e o áudio sai inteiro, num WAV só; acima de
-/// `MAX_TTS_TOTAL_CHARS` devolve o erro, sem ler um pedaço. Devolve `(wav_b64, erro)`.
+/// Sintetiza fala com o motor local (`[voz] comando_tts` ou `sherpa-onnx` Supertonic-3), trecho a
+/// trecho: cada WAV (base64) vai a `out` assim que fica pronto, com `true` enquanto há mais por vir.
+/// `alive` falso (um pedido mais novo ou o «Parar») desiste antes do próximo trecho. Acima de
+/// `MAX_TTS_TOTAL_CHARS` devolve o erro, sem ler um pedaço.
 pub fn speak(
     cfg: &Config,
     text: &str,
     voice: Option<&str>,
     rate: Option<f32>,
-) -> (String, Option<String>) {
+    alive: impl Fn() -> bool,
+    out: impl FnMut(String, bool),
+) -> Result<(), String> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
-        return (String::new(), Some("texto vazio".into()));
+        return Err("texto vazio".into());
     }
     let total = trimmed.chars().count();
     if total > MAX_TTS_TOTAL_CHARS {
-        return (
-            String::new(),
-            Some(format!(
-                "texto longo demais para ler em voz alta ({total} caracteres; o máximo é {MAX_TTS_TOTAL_CHARS})"
-            )),
-        );
+        return Err(format!(
+            "texto longo demais para ler em voz alta ({total} caracteres; o máximo é {MAX_TTS_TOTAL_CHARS})"
+        ));
     }
     let speed = rate
         .filter(|v| v.is_finite())
@@ -299,34 +305,47 @@ pub fn speak(
         .and_then(|v| v.trim().parse::<i32>().ok())
         .map_or(0, |n| n.clamp(0, 9));
     if is_demo() {
-        return (base64_encode(&synth_demo_wav()), None);
+        let chunks = split_chunks(trimmed, NEURAL_CHUNK_CHARS);
+        return speak_chunks(&chunks, alive, |_| Ok(synth_demo_wav()), out);
     }
     let cmds = voice_commands(cfg);
-    let base = models_dir(cfg);
-    let mut samples: Vec<f32> = Vec::new();
-    let mut rate_hz = 0u32;
-    for chunk in split_chunks(trimmed, MAX_TTS_CHARS) {
-        let one = if cmds.tts.is_empty() {
-            sherpa::speak(&base, chunk, sid, speed)
-        } else {
-            run_tts_cmd(cfg, &cmds.tts, chunk)
-                .and_then(|wav| parse_wav(&wav).map(|(sr, s)| (s, sr)))
-        };
-        match one {
-            Ok((part, sr)) => {
-                if rate_hz == 0 {
-                    rate_hz = sr;
-                }
-                samples.extend(if sr == rate_hz {
-                    part
-                } else {
-                    resample_linear(&part, sr, rate_hz)
-                });
-            }
-            Err(e) => return (String::new(), Some(e)),
-        }
+    if !cmds.tts.is_empty() {
+        // Os bytes do comando vão como ele gravou (float, 24 bits…): quem toca é que decodifica.
+        let chunks = split_chunks(trimmed, MAX_TTS_CHARS);
+        let synth = |chunk: &str| run_tts_cmd(cfg, &cmds.tts, chunk);
+        return speak_chunks(&chunks, alive, synth, out);
     }
-    (base64_encode(&encode_wav(&samples, rate_hz)), None)
+    // Uma síntese neural por vez: cliques seguidos não carregam o modelo em paralelo, e quem ficou
+    // velho na fila desiste sem carregar nada.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    if !alive() {
+        return Ok(());
+    }
+    let chunks = split_chunks(trimmed, NEURAL_CHUNK_CHARS);
+    sherpa::speak(&models_dir(cfg), sid, speed, |synth| {
+        let wav = |chunk: &str| synth(chunk).map(|(samples, sr)| encode_wav(&samples, sr));
+        speak_chunks(&chunks, alive, wav, out)
+    })
+}
+
+fn speak_chunks(
+    chunks: &[&str],
+    alive: impl Fn() -> bool,
+    mut synth: impl FnMut(&str) -> Result<Vec<u8>, String>,
+    mut out: impl FnMut(String, bool),
+) -> Result<(), String> {
+    for (i, chunk) in chunks.iter().enumerate() {
+        if !alive() {
+            break;
+        }
+        let wav = synth(chunk)?;
+        if !alive() {
+            break;
+        }
+        out(base64_encode(&wav), i + 1 < chunks.len());
+    }
+    Ok(())
 }
 
 /// Quebra o texto em trechos de até `max` caracteres, de preferência no fim de um parágrafo, de uma
@@ -352,6 +371,41 @@ fn split_chunks(s: &str, max: usize) -> Vec<&str> {
     out
 }
 
+/// Parte o áudio a 16 kHz em trechos de até `STT_CHUNK_SAMPLES`, cortando no ponto mais silencioso
+/// (200 ms) do fim de cada um, para não partir uma palavra ao meio. Nada se perde.
+fn split_at_silence(pcm16k: &[f32]) -> Vec<&[f32]> {
+    const WINDOW: usize = 3_200;
+    let mut out = Vec::new();
+    let mut rest = pcm16k;
+    while rest.len() > STT_CHUNK_SAMPLES {
+        let energy = |at: usize| rest[at..at + WINDOW].iter().map(|s| s * s).sum::<f32>();
+        let cut = (STT_CHUNK_SAMPLES - STT_CUT_SEARCH..=STT_CHUNK_SAMPLES - WINDOW)
+            .step_by(320)
+            .min_by(|&a, &b| energy(a).total_cmp(&energy(b)))
+            .map_or(STT_CHUNK_SAMPLES, |at| at + WINDOW / 2);
+        let (head, tail) = rest.split_at(cut);
+        out.push(head);
+        rest = tail;
+    }
+    out.push(rest);
+    out
+}
+
+/// Transcreve o ditado inteiro: um trecho por vez no `engine`, e o texto junto na ordem.
+fn transcribe_in_chunks(
+    pcm16k: &[f32],
+    mut engine: impl FnMut(&[f32]) -> Result<String, String>,
+) -> Result<String, String> {
+    let mut said = Vec::new();
+    for chunk in split_at_silence(pcm16k) {
+        let text = engine(chunk)?;
+        if !text.trim().is_empty() {
+            said.push(text.trim().to_string());
+        }
+    }
+    Ok(said.join(" "))
+}
+
 /// Baixa sob demanda o runtime oficial `k2-fsa/sherpa-onnx` v2.0.4 e os modelos offline (Whisper
 /// `base` int8 para STT + Supertonic-3 int8 pt-BR para TTS) em `data_dir/modelos/`.
 pub fn download_models(cfg: &Config, mut progress: impl FnMut(VoiceStatus)) -> VoiceStatus {
@@ -367,6 +421,16 @@ pub fn download_models(cfg: &Config, mut progress: impl FnMut(VoiceStatus)) -> V
         progress(s.clone());
         return s;
     }
+    // Trava de arquivo, que vale entre processos (o app e o `leme voz baixar`); solta ao sair.
+    let _lock = match lock_models(&base) {
+        Ok(lock) => lock,
+        Err(message) => {
+            let mut s = status(cfg);
+            s.message = Some(message);
+            progress(s.clone());
+            return s;
+        }
+    };
     let emit = |msg: &str, progress: &mut dyn FnMut(VoiceStatus)| {
         let mut s = status(cfg);
         s.downloading = true;
@@ -425,6 +489,24 @@ pub fn download_models(cfg: &Config, mut progress: impl FnMut(VoiceStatus)) -> V
     done.message = Some("motores de voz prontos".into());
     progress(done.clone());
     done
+}
+
+/// Garante que só um download de modelos rode por vez na pasta.
+fn lock_models(base: &Path) -> Result<std::fs::File, String> {
+    let fail = |e: std::io::Error| format!("não travei a pasta de modelos: {e}");
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(base.join(".lock"))
+        .map_err(fail)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(
+            "já há um download em andamento (no app ou no terminal); espere ele terminar".into(),
+        ),
+        Err(std::fs::TryLockError::Error(e)) => Err(fail(e)),
+    }
 }
 
 /// A URL do runtime desta plataforma e o SHA-256 fixado dele.
@@ -1557,7 +1639,7 @@ mod sherpa {
         if rec.is_null() {
             return Err("não consegui inicializar o modelo Whisper".into());
         }
-        let result = (|| {
+        let result = super::transcribe_in_chunks(pcm16k, |pcm16k| {
             // SAFETY: `rec` é não-nulo e válido.
             let stream = unsafe { (api.create_stream)(rec) };
             if stream.is_null() {
@@ -1584,12 +1666,21 @@ mod sherpa {
             };
             unsafe { (api.destroy_stream)(stream) };
             Ok(text)
-        })();
+        });
         unsafe { (api.destroy_rec)(rec) };
         result
     }
 
-    pub fn speak(base: &Path, text: &str, sid: i32, speed: f32) -> Result<(Vec<f32>, u32), String> {
+    /// Um trecho de texto para amostras e taxa.
+    pub type Synth<'a> = dyn FnMut(&str) -> Result<(Vec<f32>, u32), String> + 'a;
+
+    /// Carrega o modelo uma vez e entrega a `with` a função que sintetiza um trecho.
+    pub fn speak(
+        base: &Path,
+        sid: i32,
+        speed: f32,
+        with: impl FnOnce(&mut Synth) -> Result<(), String>,
+    ) -> Result<(), String> {
         let api = cached_api(base)?;
         let dir = find_supertonic(base).ok_or_else(|| {
             "voz neural Supertonic-3 não instalada: abra Configurações › Voz para baixar"
@@ -1625,7 +1716,7 @@ mod sherpa {
         if tts.is_null() {
             return Err("não consegui inicializar o modelo Supertonic-3".into());
         }
-        let result = (|| {
+        let result = with(&mut |text: &str| {
             let mut gen_bag = Vec::new();
             let c_text = cstr(text, &mut gen_bag);
             let c_extra = cstr(r#"{"lang":"pt"}"#, &mut gen_bag);
@@ -1658,16 +1749,10 @@ mod sherpa {
                 return Err("Supertonic-3 gerou áudio vazio".into());
             }
             Ok((samples, sr))
-        })();
+        });
         unsafe { (api.destroy_tts)(tts) };
         result
     }
-}
-
-/// Garante que apenas um download de modelos rode por vez.
-pub fn download_guard() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
 }
 
 #[cfg(test)]
@@ -1848,9 +1933,190 @@ mod tests {
     #[test]
     fn speak_refuses_text_over_the_total_limit_instead_of_clipping() {
         let cfg = test_config("longo");
-        let (wav, err) = speak(&cfg, &"a ".repeat(MAX_TTS_TOTAL_CHARS), None, None);
-        assert!(wav.is_empty());
-        assert!(err.unwrap().contains("longo demais"));
+        let (wavs, result) = spoken(&cfg, &"a ".repeat(MAX_TTS_TOTAL_CHARS));
+        assert!(wavs.is_empty());
+        assert!(result.unwrap_err().contains("longo demais"));
+    }
+
+    #[test]
+    fn a_second_download_is_refused_while_another_holds_the_lock() {
+        let cfg = test_config("trava");
+        let base = models_dir(&cfg);
+        fake_engines(&base);
+        // Outro processo (o app ou o `leme voz baixar`) com a trava na mão.
+        let lock = std::fs::File::create(base.join(".lock")).unwrap();
+        lock.try_lock().unwrap();
+        let st = download_models(&cfg, |_| {});
+        let msg = st.message.unwrap_or_default();
+        assert!(msg.contains("já há um download"), "{msg}");
+        assert!(!st.downloading, "o botão da tela volta a valer");
+        drop(lock);
+        let st = download_models(&cfg, |_| {});
+        assert_eq!(st.message.as_deref(), Some("motores de voz prontos"));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Os arquivos que `status` procura, vazios: nada a baixar, então o teste não usa a rede.
+    fn fake_engines(base: &Path) {
+        let lib = if cfg!(windows) {
+            "sherpa-onnx-c-api.dll"
+        } else if cfg!(target_os = "linux") {
+            "libsherpa-onnx-c-api.so"
+        } else {
+            "libsherpa-onnx-c-api.dylib"
+        };
+        let files = [
+            ("runtime", vec![lib]),
+            (
+                "whisper",
+                vec![
+                    "base-encoder.int8.onnx",
+                    "base-decoder.int8.onnx",
+                    "base-tokens.txt",
+                ],
+            ),
+            (
+                "supertonic",
+                vec![
+                    "duration_predictor.int8.onnx",
+                    "text_encoder.int8.onnx",
+                    "vector_estimator.int8.onnx",
+                    "vocoder.int8.onnx",
+                    "tts.json",
+                    "unicode_indexer.bin",
+                    "voice.bin",
+                ],
+            ),
+        ];
+        for (sub, names) in files {
+            std::fs::create_dir_all(base.join(sub)).unwrap();
+            for name in names {
+                std::fs::write(base.join(sub).join(name), b"").unwrap();
+            }
+        }
+    }
+
+    /// Um motor de mentira com o limite do Whisper: só lê os primeiros 30 s do que recebe, e ouve
+    /// uma «palavra» (o número dela) em cada trecho de som.
+    fn whisper_like(pcm: &[f32]) -> Result<String, String> {
+        let heard = &pcm[..pcm.len().min(30 * 16_000)];
+        Ok(heard
+            .split(|s| *s == 0.0)
+            .filter(|w| !w.is_empty())
+            .map(|w| format!("{}", (w[0] * 100.0).round()))
+            .collect::<Vec<_>>()
+            .join(" "))
+    }
+
+    #[test]
+    fn a_dictation_longer_than_thirty_seconds_comes_out_whole() {
+        // 70 s: uma palavra de 0,8 s e uma pausa de 0,2 s por segundo.
+        let pcm: Vec<f32> = (1..=70)
+            .flat_map(|n| {
+                let mut second = vec![n as f32 / 100.0; 12_800];
+                second.resize(16_000, 0.0);
+                second
+            })
+            .collect();
+        let text = transcribe_in_chunks(&pcm, whisper_like).unwrap();
+        let said: Vec<String> = (1..=70).map(|n| n.to_string()).collect();
+        // Nenhuma palavra some (o fim) nem sai duas vezes (corte no meio dela).
+        assert_eq!(text, said.join(" "));
+    }
+
+    #[test]
+    fn the_wav_of_comando_tts_reaches_the_screen_as_it_was_written() {
+        let cfg = test_config("float");
+        std::fs::create_dir_all(&cfg.conf_dir).unwrap();
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        // Um WAV float de 32 bits, que quem toca decodifica e `parse_wav` recusa.
+        let mut wav = encode_wav(&[0.1; 800], 16_000);
+        wav[20] = 3;
+        wav[34] = 32;
+        let fixture = cfg.data_dir.join("float.wav");
+        std::fs::write(&fixture, &wav).unwrap();
+        #[cfg(windows)]
+        let script = {
+            let p = cfg.data_dir.join("fake-tts.cmd");
+            let body = format!("@copy /y \"{}\" \"%~1\" >nul\r\n", fixture.display());
+            std::fs::write(&p, body).unwrap();
+            p
+        };
+        #[cfg(not(windows))]
+        let script = {
+            let p = cfg.data_dir.join("fake-tts.sh");
+            let body = format!(
+                "#!/bin/sh\ncat >/dev/null\ncp '{}' \"$1\"\n",
+                fixture.display()
+            );
+            std::fs::write(&p, body).unwrap();
+            platform::set_executable(&p).unwrap();
+            p
+        };
+        let cmd = serde_json::to_string(&script.to_string_lossy().into_owned()).unwrap();
+        std::fs::write(
+            cfg.conf_dir.join("config.toml"),
+            format!("[voz]\ncomando_tts = [{cmd}, \"{{wav}}\"]\n"),
+        )
+        .unwrap();
+        let (wavs, result) = spoken(&cfg, "Feito.");
+        assert_eq!(result, Ok(()));
+        assert_eq!(wavs, vec![(base64_encode(&wav), false)]);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+        let _ = std::fs::remove_dir_all(&cfg.conf_dir);
+    }
+
+    /// O que `speak` manda à tela, e como acabou.
+    fn spoken(cfg: &Config, text: &str) -> (Vec<(String, bool)>, Result<(), String>) {
+        let mut wavs = Vec::new();
+        let result = speak(
+            cfg,
+            text,
+            None,
+            None,
+            || true,
+            |wav, more| wavs.push((wav, more)),
+        );
+        (wavs, result)
+    }
+
+    #[test]
+    fn each_chunk_goes_out_before_the_next_and_a_stop_gives_up() {
+        use std::cell::{Cell, RefCell};
+        let log = RefCell::new(Vec::new());
+        let synth = |chunk: &str| {
+            log.borrow_mut().push(format!("sintetiza {chunk}"));
+            Ok(Vec::new())
+        };
+        let alive = Cell::new(true);
+        speak_chunks(
+            &["um", "dois", "três"],
+            || alive.get(),
+            synth,
+            |_, more| {
+                log.borrow_mut().push(format!("manda (mais: {more})"));
+                // «Parar» chega enquanto o segundo trecho toca.
+                alive.set(log.borrow().len() < 4);
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            log.into_inner(),
+            [
+                "sintetiza um",
+                "manda (mais: true)",
+                "sintetiza dois",
+                "manda (mais: true)"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dictation_with_no_pause_keeps_every_sample() {
+        let pcm = vec![0.5f32; 100 * 16_000];
+        let chunks = split_at_silence(&pcm);
+        assert!(chunks.iter().all(|c| c.len() <= STT_CHUNK_SAMPLES));
+        assert_eq!(chunks.iter().map(|c| c.len()).sum::<usize>(), pcm.len());
     }
 
     #[test]
@@ -1898,7 +2164,7 @@ mod tests {
             std::env::var("LEME_TEST_MODELS").expect("defina LEME_TEST_MODELS com os modelos"),
         );
         let sentence = "Qual é o estado do pedido de frete hoje de manhã?";
-        let (samples, sr) = sherpa::speak(&base, sentence, 0, 1.0).expect("speak");
+        let (samples, sr) = real_speech(&base, sentence);
         assert!(sr >= 16_000 && samples.len() > sr as usize);
         let pcm16k = resample_linear(&samples, sr, 16_000);
         let text = sherpa::transcribe(&base, &pcm16k, "pt").expect("transcribe");
@@ -1907,5 +2173,45 @@ mod tests {
             low.contains("estado") && low.contains("pedido"),
             "transcrição inesperada: {text:?}"
         );
+    }
+
+    fn real_speech(base: &Path, text: &str) -> (Vec<f32>, u32) {
+        let mut got = (Vec::new(), 0);
+        sherpa::speak(base, 0, 1.0, |synth| {
+            got = synth(text)?;
+            Ok(())
+        })
+        .expect("speak");
+        got
+    }
+
+    /// A mesma prova com um ditado de mais de 30 s: a última frase tem de sair.
+    #[test]
+    #[ignore]
+    fn real_sherpa_long_dictation_keeps_the_last_sentence() {
+        let base = PathBuf::from(
+            std::env::var("LEME_TEST_MODELS").expect("defina LEME_TEST_MODELS com os modelos"),
+        );
+        let request = "Quero que você revise o pedido de frete desta semana. \
+            Primeiro, confira quais notas ainda não foram lançadas. \
+            Depois, compare o valor de cada uma com a tabela da transportadora. \
+            Separe em uma lista as que passaram do combinado. \
+            Em seguida, escreva um resumo curto para o time financeiro. \
+            Inclua o total por filial e o nome de quem aprovou. \
+            Se faltar alguma informação, pergunte antes de continuar. \
+            Não envie nada para fora sem eu ver o texto. \
+            Depois disso, ligue o relatório ao cartão do projeto. \
+            E por último, não apague o banco de dados.";
+        let mut pcm16k = Vec::new();
+        for sentence in request.split_inclusive(['.', '?']) {
+            let (samples, sr) = real_speech(&base, sentence.trim());
+            pcm16k.extend(resample_linear(&samples, sr, 16_000));
+            pcm16k.resize(pcm16k.len() + 8_000, 0.0); // meio segundo de pausa
+        }
+        let seconds = pcm16k.len() / 16_000;
+        let text = sherpa::transcribe(&base, &pcm16k, "pt").expect("transcribe");
+        println!("{seconds} s de ditado: {text}");
+        assert!(seconds > 30, "{seconds} s não passa do limite");
+        assert!(text.to_lowercase().contains("banco de dados"), "{text}");
     }
 }

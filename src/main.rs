@@ -334,9 +334,6 @@ fn run(args: &[String]) -> Res<()> {
         }
         "voz" => match o.words.first().map(String::as_str).unwrap_or("status") {
             "baixar" => {
-                let Ok(_guard) = audio::download_guard().try_lock() else {
-                    return Err("já há um download dos motores de voz em andamento".into());
-                };
                 let st = audio::download_models(&cfg, |s| {
                     if let Some(m) = &s.message {
                         eprintln!("leme voz: {m}");

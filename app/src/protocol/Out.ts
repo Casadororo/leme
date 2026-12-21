@@ -130,4 +130,8 @@ task: Opened | null, } | { "t": "busy", busy: boolean, } | { "t": "task", task: 
 /**
  * O id do pedido (`In::Speak`) a que o áudio responde: a tela ignora o de um pedido velho.
  */
-id: number, wav_b64: string, error: string | null, } | { "t": "voicestatus", status: VoiceStatus, };
+id: number, wav_b64: string, error: string | null, 
+/**
+ * Ainda vêm trechos deste pedido depois deste.
+ */
+more: boolean, } | { "t": "voicestatus", status: VoiceStatus, };

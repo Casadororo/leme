@@ -57,6 +57,7 @@ function installVoiceMocks() {
   const fakeVoices = [
     { name: 'Maria (pt-BR)', lang: 'pt-BR', localService: true, default: true, voiceURI: 'Maria' },
     { name: 'Alex (en-US)', lang: 'en-US', localService: true, default: false, voiceURI: 'Alex' },
+    { name: 'Nuvem (pt-BR)', lang: 'pt-BR', localService: false, default: false, voiceURI: 'Nuvem' },
   ] as unknown as SpeechSynthesisVoice[]
   const proto = Object.getPrototypeOf(window.speechSynthesis) as SpeechSynthesis
   proto.getVoices = () => fakeVoices
@@ -237,6 +238,8 @@ test('Configurações › Voz persistem todas as opções em app.toml ao reabrir
 
       const voz = await openVoiceSettings(page)
       await expect(voz.getByTestId('voz-estado')).toContainText('Whisper base (demo)')
+      // A lista do sistema não oferece a voz que manda o texto para fora.
+      await expect(voz.getByLabel('Voz', { exact: true }).locator('option')).toHaveText(['Automática (pt-BR)', 'Maria (pt-BR) (pt-BR)', 'Alex (en-US) (en-US)'])
       await voz.getByRole('switch', { name: 'Ler respostas automaticamente' }).check()
       await voz.getByLabel('Motor de voz').selectOption('local')
       await voz.getByLabel('Voz', { exact: true }).selectOption('2')
