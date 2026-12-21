@@ -49,13 +49,15 @@ test('as três escolhas, juntas: disposição, cores e claro ou escuro; trocam n
     // Na Doca o painel é uma gaveta: fechada, o painel não está na tela.
     await expect(page.getByTestId('tarefas')).toHaveCount(0)
     const tomlPath = path.join(demo, 'config', 'app.toml')
-    await expect.poll(() => (fs.existsSync(tomlPath) ? fs.readFileSync(tomlPath, 'utf8') : '')).toContain('layout = "doca"')
-    const toml = fs.readFileSync(tomlPath, 'utf8')
-    expect(toml).toContain('palette = "grafite"')
-    expect(toml).toContain('theme = "escuro"')
+    const readToml = () => (fs.existsSync(tomlPath) ? fs.readFileSync(tomlPath, 'utf8') : '')
+    await expect.poll(readToml).toContain('layout = "doca"')
+    await expect.poll(readToml).toContain('palette = "grafite"')
+    await expect.poll(readToml).toContain('theme = "escuro"')
     // A última aparência fica no perfil do app, para a janela nascer nela.
     const cache = path.join(demo, 'electron', 'aparencia.json')
-    await expect.poll(() => (fs.existsSync(cache) ? JSON.parse(fs.readFileSync(cache, 'utf8')).layout : '')).toBe('doca')
+    await expect
+      .poll(() => (fs.existsSync(cache) ? JSON.parse(fs.readFileSync(cache, 'utf8')) : {}))
+      .toMatchObject({ layout: 'doca', palette: 'grafite', theme: 'escuro' })
   } finally {
     await first.close()
   }
