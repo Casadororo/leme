@@ -55,9 +55,10 @@ núcleo, com teste.
   um trabalhador de leitura de um conector usa a própria ferramenta sem a conferência dos argumentos (a
   escrita tem a trava própria, em «Executar uma ação aprovada»); e o `read_file` da
   conversa e do conector alcança o registro de outra conversa do `agy`, para quem souber o
-  identificador aleatório dela (o `agy` não lista a pasta nem deixa ler os índices). No trabalho em
-  segundo plano, `write_file` é nativo e a autorização é a pasta inteira do trabalho, inclusive `.git`
-  e `.env`.
+  identificador aleatório dela (o `agy` não lista a pasta nem deixa ler os índices).
+- **Com o `agy`, o trabalho em segundo plano está desligado** (`agents::jobs_on`): começar, executar
+  uma proposta, retomar e o `leme _trabalho` são recusados, e o cérebro nem vê a ferramenta. O chat
+  e as análises seguem. Religar tem condições (`docs/plano.md`).
 - **A análise na pasta no `agy` só lê.** Ela não grava, não roda código, não fala com outro MCP, não
   abre subagente e não tem web. O teto por análise vale sobre uma estimativa tirada dos tokens de
   cada passo (`agy::USD_PER_MTOKEN`); o `usage` do `result` é o acumulado da conversa e não se soma.
