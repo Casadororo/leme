@@ -319,6 +319,9 @@ fn fake_claude(args: &[String]) {
             return;
         }
         if all.contains("recusa") {
+            if all.contains("devagar") {
+                std::thread::sleep(Duration::from_secs(1));
+            }
             let pwd = std::env::current_dir().unwrap_or_default();
             eprintln!(
                 "Workspace not trusted. Run `claude` in {} once and accept the trust prompt, then retry.",

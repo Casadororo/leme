@@ -1808,8 +1808,6 @@ fn resume(cfg: &Config, path: &Path, text: &str, words: Option<&str>) -> Res<()>
             s.task.summary = None;
         }
         (s.respondido, s.acordando) = (Some(now), Some(now + WAKING_MS));
-        // O que a limpeza já tirou volta a ser dela quando acabar de novo.
-        s.limpo = s.limpo.map(|_| false);
         s.task.state = "rodando".into();
         s.task.ended_at = None;
         let back = text.starts_with(BACK);
@@ -1837,7 +1835,9 @@ fn resume(cfg: &Config, path: &Path, text: &str, words: Option<&str>) -> Res<()>
     let id = woke.as_ref().ok().cloned();
     let after = tasks::edit(path, |s| {
         match id {
-            Some(id) => s.cli = id,
+            // O que a limpeza já tirou volta a ser dela quando acabar de novo, e só se acordou: até lá, as
+            // opções da entrega ainda faltam à sessão.
+            Some(id) => (s.cli, s.limpo) = (id, s.limpo.map(|_| false)),
             // Parado no meio disso, fica parado.
             None if s.task.state == "rodando" => *s = before,
             None => {}
@@ -4914,8 +4914,24 @@ mod tests {
         assert!(resume(&cfg, &path, "recusa", Some("recusa")).is_err());
         assert!(!copy.exists());
         assert_eq!(tasks::load(&path).unwrap().limpo, Some(true));
-        let said = "o teste cobre o lote vazio?";
         contract::save(&path, &Contract::new("soma", &Value::Null)).unwrap();
+        // Nem se o operador o para enquanto ele tenta acordar: a mensagem seguinte ainda leva a entrega.
+        std::thread::scope(|t| {
+            let woke = t.spawn(|| {
+                let said = "recusa devagar";
+                resume(&cfg, &path, said, Some(said)).map_err(|e| e.to_string())
+            });
+            while tasks::load(&path).unwrap().task.state != "rodando" {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let stop = |s: &mut Saved| {
+                s.task.state = "parado".into();
+                Ok(())
+            };
+            tasks::edit(&path, stop).unwrap();
+            assert!(woke.join().unwrap().is_err());
+        });
+        let said = "o teste cobre o lote vazio?";
         resume(&cfg, &path, said, Some(said)).unwrap();
         let args = std::fs::read_to_string(copy.join("args-bg.txt")).unwrap();
         assert!(

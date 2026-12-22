@@ -1760,12 +1760,22 @@ impl<'a> Chat<'a> {
         })
     }
 
-    /// O turno que traria a resposta da análise `id` falhou: o que ela trouxe continua gravado.
-    fn hold(&mut self, id: String) {
+    /// O turno que traria a resposta da análise `id` falhou: o que ela trouxe continua gravado, e volta
+    /// depois do próximo turno que der certo. A falha do Claude (`passing`) não gasta uma das idas.
+    fn hold(&mut self, id: String, passing: bool) -> Res<()> {
+        if passing {
+            tasks::edit(&tasks::path(self.cfg, &id), |s| {
+                if let Some(w) = &mut s.espera {
+                    w.idas -= 1;
+                }
+                Ok(())
+            })?;
+        }
         self.held.push(id);
-        let kept =
-            "guardei o que a análise trouxe: respondo com ela quando o Claude voltar a responder";
+        let kept = "guardei o que a análise trouxe: respondo com ela depois da sua próxima mensagem que \
+                    der certo";
         self.note(Level::Warn, kept.to_string());
+        Ok(())
     }
 
     /// Os pedidos que esperam o operador, para a tela, quando mudam.
@@ -1926,7 +1936,7 @@ impl<'a> Chat<'a> {
         let done = self.open_turn(w);
         if let Err(e) = &done {
             match back {
-                Some(task) => self.hold(task),
+                Some(task) => self.hold(task, true)?,
                 None => {
                     let why = format!("não comecei: {}", plain_error(&e.to_string()));
                     requests::close(&self.c, n, requests::WAITS, &why)?;
@@ -2454,7 +2464,7 @@ impl<'a> Chat<'a> {
             }
         }
         match back {
-            Some(task) if out.error.is_some() => self.hold(task),
+            Some(task) if out.error.is_some() => self.hold(task, out.passing())?,
             // Fechando no meio dela, a resposta da análise volta quando o leme abrir (`analyses`).
             Some(task) if !(out.interrupted && CLOSING.load(Ordering::SeqCst)) => {
                 self.answered(&task)?;
@@ -8139,7 +8149,12 @@ pub mod tests {
             false,
         );
         until(&done);
-        until(&|o| matches!(o, Out::Done { error: Some(_), .. }));
+        let failed = |o: &Out| matches!(o, Out::Done { error: Some(_), .. });
+        until(&failed);
+        // Fora do ar de novo: a falha do Claude não gasta as idas dela.
+        itx.send(line("e agora?")).unwrap();
+        until(&done);
+        until(&failed);
         std::fs::remove_file(&down).unwrap();
         itx.send(line("voltou?")).unwrap();
         until(&done);
@@ -8153,8 +8168,8 @@ pub mod tests {
             all.unwrap().lines().map(String::from).collect::<Vec<_>>()
         };
         let prompts = seen();
-        // A volta que falhou (tentada duas vezes), a mensagem seguinte e a volta que deu certo.
-        assert_eq!(prompts.len(), 7);
+        // A volta que falhou (tentada duas vezes) e a mensagem seguinte, duas vezes, e a volta que deu certo.
+        assert_eq!(prompts.len(), 10);
         assert!(prompts[1].contains("2 mais 2"), "{}", prompts[1]);
         for want in [
             "acabou a análise do pedido 1",
@@ -8162,7 +8177,7 @@ pub mod tests {
             "li no meio: devagar: só o backend",
         ] {
             assert!(prompts[3].contains(want), "{want}: {}", prompts[3]);
-            assert!(prompts[6].contains(want), "{want}: {}", prompts[6]);
+            assert!(prompts[9].contains(want), "{want}: {}", prompts[9]);
         }
         let last = "devagar: investiga de novo";
         ask(last, study("DEMORA", last), true);
@@ -8180,7 +8195,7 @@ pub mod tests {
                 }
             )
         });
-        assert_eq!(seen().len(), 9, "a parada não volta ao cérebro");
+        assert_eq!(seen().len(), 12, "a parada não volta ao cérebro");
         assert!(tasks::all(&cfg).iter().all(|t| t.espera.is_none()));
         itx.send(In::Quit).unwrap();
         engine.join().unwrap().unwrap();
