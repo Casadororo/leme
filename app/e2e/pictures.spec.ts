@@ -519,6 +519,26 @@ test('a pesquisa sem conclusão: o cartão diz onde parou', async () => {
   }
 })
 
+test('a resposta que não chegou ao trabalho: a pergunta reaberta, com o motivo', async () => {
+  const demo = demoDir()
+  const { page, close } = await launch({ demo, scale: 2 })
+  try {
+    const box = page.getByLabel('mensagem')
+    await box.fill('começa um trabalho na loja para conferir a raiz')
+    await box.press('Enter')
+    const ask = page.locator('[data-testid^="pergunta-"]')
+    await expect(ask.getByRole('button', { name: 'Só as visíveis' })).toBeVisible({ timeout: 20_000 })
+    // Sem a pasta do repositório, ele não acorda.
+    fs.renameSync(path.join(demo, 'loja'), path.join(demo, 'loja-fora'))
+    await ask.getByRole('button', { name: 'Só as visíveis' }).click()
+    await expect(ask.locator('.lost')).toBeVisible({ timeout: 20_000 })
+    await shot(page, 'pergunta-nao-chegou.png')
+  } finally {
+    await close()
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
 test('o trabalho que precisa de você, respondido na conversa: a pergunta com as opções, e o fim com o PR', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {
