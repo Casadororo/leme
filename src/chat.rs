@@ -1690,8 +1690,11 @@ impl<'a> Chat<'a> {
         if pics {
             return Err("aqui só vai texto: mande a imagem na conversa principal".into());
         }
+        if text.is_empty() {
+            return Ok(());
+        }
         let (_, s) = tasks::by_id(self.cfg, id)?;
-        if s.task.kind != "pesquisa" || s.task.state == "rodando" || text.is_empty() {
+        if s.task.kind != "pesquisa" || s.task.state == "rodando" {
             return self.say_to(id, text);
         }
         self.out(Out::Mine {
@@ -2001,7 +2004,8 @@ impl<'a> Chat<'a> {
                 self.note(Level::Warn, format!("{e}. A sua mensagem era: {text}"));
             }
         }
-        self.tasks()
+        // A passada olha todas as tarefas: o aviso de outra não é desta conversa.
+        self.about("", |c| c.tasks())
     }
 
     /// A conversa de cada trabalho aberto, na principal e na ficha, quando mudou.
@@ -2067,16 +2071,13 @@ impl<'a> Chat<'a> {
         }
         let (cfg, tx) = (self.cfg.clone(), self.tx.clone());
         let (id, text) = (id.to_string(), text.to_string());
+        let ws = self.about.clone();
         std::thread::spawn(move || {
             let (level, text) = match tasks::tell(&cfg, &id, &text) {
                 Ok(line) => (Level::Dim, line),
                 Err(e) => (Level::Warn, e.to_string()),
             };
-            tx.send(Out::Note {
-                level,
-                text,
-                ws: id,
-            });
+            tx.send(Out::Note { level, text, ws });
         });
         true
     }
@@ -7105,6 +7106,223 @@ pub mod tests {
                 .iter()
                 .any(|o| matches!(o, Out::Note { text, .. }
             if text == "não há a tarefa «pesquisa:nada»"))
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A ficha ao lado: abre, conversa e fecha com um turno rodando na principal, e nada da principal se
+    /// mexe (a frente, o cartão das teclas, o que o `/mover` alcança). Tudo o que é dela vem com o id, e o
+    /// que se escreve nela é texto para o trabalho, nunca comando nem decisão.
+    #[test]
+    fn the_side_card_talks_without_touching_the_main_conversation() {
+        brain::tests::use_fake_claude();
+        let (cfg, ids) = card_ready("ficha", &["Um\n\nA."]);
+        for name in ["pedidos", "fretes"] {
+            let card = format!("# {name}\n\nA frente {name}.\n");
+            std::fs::write(fronts::cards_dir(&cfg).join(format!("{name}.md")), card).unwrap();
+        }
+        let mut a = tasks::tests::research("pesquisa:a", "pedidos");
+        a.task.state = "pronto".into();
+        a.task.ended_at = Some(time::now_ms());
+        a.task.title = "por que duplica?".into();
+        a.task.text = Some("O LOTE GRAVA ANTES DE CONFERIR.".into());
+        a.web = true;
+        tasks::save(&tasks::path(&cfg, "pesquisa:a"), &a).unwrap();
+        let mut job = tasks::tests::research("trabalho:b", "pedidos");
+        job.task.kind = "trabalho".into();
+        job.task.title = "listar a raiz".into();
+        job.task.state = "pronto".into();
+        job.task.ended_at = Some(time::now_ms());
+        job.task.text = Some("Listei.".into());
+        job.pergunta = Some("Liste a raiz.".into());
+        job.conversa = Some("s-b".into());
+        tasks::save(&tasks::path(&cfg, "trabalho:b"), &job).unwrap();
+        job.task.id = "trabalho:c".into();
+        job.conversa = None;
+        tasks::save(&tasks::path(&cfg, "trabalho:c"), &job).unwrap();
+        job.task.id = "merge:d".into();
+        job.task.kind = "merge".into();
+        tasks::save(&tasks::path(&cfg, "merge:d"), &job).unwrap();
+
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.keys = true;
+        r.tasks().unwrap();
+        r.say("@pedidos a tabela_pedidos duplicou?").unwrap();
+        r.wait(ids[0]).unwrap();
+        r.input(line("devagar: e o frete?")).unwrap();
+        r.near = Some(ids[0]);
+        (r.guard, r.covered) = (None, false);
+        unbusy(&rx);
+        let main = |r: &Chat| {
+            (
+                r.current.clone().map(|(ws, _)| ws),
+                r.opened.clone(),
+                r.last.clone(),
+                r.last_round.clone(),
+                r.near,
+                r.pending.clone(),
+                r.running.contains_key("pedidos"),
+            )
+        };
+        let before = main(&r);
+        assert_eq!(before.0.as_deref(), Some("pedidos"));
+        assert!(before.6);
+        let open = |id: &str| In::Open {
+            id: Some(id.into()),
+        };
+        let to = |id: &str, text: &str| In::Line {
+            text: text.into(),
+            images: None,
+            id: None,
+            task: Some(id.into()),
+        };
+
+        // A pesquisa que acabou: a ficha com a pergunta e o resultado, e uma conversa dela.
+        r.input(open("pesquisa:a")).unwrap();
+        let outs = unbusy(&rx);
+        assert!(
+            matches!(&outs[..], [Out::Side { id, task: Some(t), note: None }]
+                if id == "pesquisa:a" && t.question == "por que duplica?"
+                    && t.text == "O LOTE GRAVA ANTES DE CONFERIR." && t.back.is_empty()),
+            "{outs:#?}"
+        );
+        for text in ["/clear", "@fretes e o webhook?", "/mover fretes"] {
+            r.input(to("pesquisa:a", text)).unwrap();
+        }
+        // A caixa vazia não é o Enter do cartão.
+        let outs = unbusy(&rx);
+        r.input(to("pesquisa:a", "")).unwrap();
+        assert!(unbusy(&rx).is_empty());
+        assert_eq!(main(&r), before);
+        let mine: Vec<&str> = (outs.iter())
+            .filter_map(|o| match o {
+                Out::Mine { text, ws, .. } if ws == "pesquisa:a" => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(mine, ["/clear", "@fretes e o webhook?", "/mover fretes"]);
+        assert!(
+            outs.iter().any(|o| matches!(o, Out::Note { text, ws, .. }
+                if text.starts_with("na fila") && ws == "pesquisa:a")),
+            "{outs:#?}"
+        );
+        r.settle().unwrap();
+        let after = main(&r);
+        assert_eq!((&after.0, &after.1), (&before.0, &before.1));
+        assert_eq!(
+            (&after.2, after.4, &after.5),
+            (&before.2, before.4, &before.5)
+        );
+        let outs = unbusy(&rx);
+        assert!(
+            !outs.iter().any(
+                |o| matches!(o, Out::Route { ws, .. } | Out::Front { ws, .. }
+                if ws != "pedidos")
+            ),
+            "{outs:#?}"
+        );
+        let answered = |ws: &str| {
+            (outs.iter())
+                .filter(|o| {
+                    matches!(o, Out::Done { ws: of, contaminated, .. }
+                    if of == ws && *contaminated == (ws == "pesquisa:a"))
+                })
+                .count()
+        };
+        assert!(
+            answered("pesquisa:a") >= 1 && answered("pedidos") == 1,
+            "{outs:#?}"
+        );
+        let sent = std::fs::read_to_string(cfg.data_dir.join("cerebro/prompts.txt")).unwrap();
+        assert!(sent.contains("[leme · conversa da tarefa «por que duplica?»"));
+
+        // O trabalho: a conversa dele vem inteira ao abrir, e a mensagem vai na fila dele.
+        r.input(open("trabalho:b")).unwrap();
+        let outs = unbusy(&rx);
+        assert!(
+            matches!(&outs[..], [Out::Side { task: Some(_), note: None, .. }, Out::Talk { id, items }]
+                if id == "trabalho:b" && items.len() == 1),
+            "{outs:#?}"
+        );
+        r.input(to("trabalho:b", "x")).unwrap();
+        let outs = unbusy(&rx);
+        assert!(outs.iter().any(|o| matches!(o, Out::Talk { id, items }
+            if id == "trabalho:b" && items.last().is_some_and(|m| m.text == "x"))));
+        assert!(!outs.iter().any(|o| matches!(o, Out::Mine { .. })));
+        assert_eq!(r.pending, ids, "o x não recusa o cartão");
+        // Mudou no disco: a ficha vem de novo, e só ela.
+        tasks::edit(&tasks::path(&cfg, "trabalho:b"), |s| {
+            s.task.title = "listar tudo".into();
+            Ok(())
+        })
+        .unwrap();
+        r.tasks().unwrap();
+        r.tasks().unwrap();
+        let sides = |outs: &[Out]| {
+            outs.iter()
+                .filter(|o| matches!(o, Out::Side { .. }))
+                .count()
+        };
+        assert_eq!(sides(&unbusy(&rx)), 1);
+        // Aberta de novo (a tela recarregou), vem tudo outra vez.
+        r.input(open("trabalho:b")).unwrap();
+        assert_eq!(kinds(&unbusy(&rx)), ["side", "talk"]);
+
+        // O que dá para ler e não para conversar, e o que não abre: o motivo vai na ficha.
+        r.input(open("trabalho:c")).unwrap();
+        assert!(
+            matches!(&unbusy(&rx)[0], Out::Side { task: Some(_), note: Some(n), .. }
+            if n.contains("não chegou a começar"))
+        );
+        r.input(to("trabalho:c", "e agora?")).unwrap();
+        assert!(
+            unbusy(&rx)
+                .iter()
+                .any(|o| matches!(o, Out::Note { text, ws, .. }
+            if text.ends_with("A sua mensagem era: e agora?") && ws == "trabalho:c"))
+        );
+        // O que parou no aviso de abertura só tem as duas saídas, e a resposta delas é da ficha.
+        tasks::edit(&tasks::path(&cfg, "trabalho:c"), |s| {
+            s.task.state = tasks::ASKS.into();
+            Ok(())
+        })
+        .unwrap();
+        r.tasks().unwrap();
+        assert!(
+            unbusy(&rx)
+                .iter()
+                .any(|o| matches!(o, Out::Side { note: Some(n), .. }
+            if n.ends_with("dá para tentar de novo ou cancelar")))
+        );
+        r.input(to("trabalho:c", agents::RETRY)).unwrap();
+        let said = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(20)).ok())
+            .find_map(|o| match o {
+                Out::Note { text, ws, .. } => Some((text, ws)),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            said.0.contains("não sei começar") && said.1 == "trabalho:c",
+            "{said:?}"
+        );
+        for id in ["merge:d", "trabalho:nada", "../fora"] {
+            r.input(open(id)).unwrap();
+            let outs = unbusy(&rx);
+            assert!(
+                matches!(&outs[..], [Out::Side { id: of, task: None, note: Some(_) }] if of == id),
+                "{outs:#?}"
+            );
+            assert!(r.side.is_none());
+        }
+        r.input(In::Open { id: None }).unwrap();
+        r.tasks().unwrap();
+        let outs = unbusy(&rx);
+        assert!(
+            !outs
+                .iter()
+                .any(|o| matches!(o, Out::Side { .. } | Out::Talk { .. })),
+            "{outs:#?}"
         );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }

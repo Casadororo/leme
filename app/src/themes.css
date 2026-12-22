@@ -32,7 +32,7 @@
     --bg: #0e0f10; --bg2: #151618; --surface: #18191b; --surface2: #242629; --mine: #242629;
     --fg: #e7e7ea; --dim: #9b9da5; --line: #28292d; --edge: #6f727a;
     --accent: #6f9cf5; --accent-fg: #101216; --accent-soft: #1c2742; --prim: #ececee; --prim-fg: #18191b; --code: #ec8eb0;
-    --warn: #e7b065; --warn-soft: #2f2516; --warn-line: #5a4524; --warn-full: #d9962f; --warn-ink: #1c1408;
+    --warn: #e7b065; --warn-soft: #2f2516; --warn-line: #5a4524; --warn-full: #eb9c1c; --warn-ink: #1c1408;
     --ok: #7cc68c; --ok-soft: #1e3123; --ok-full: #57ad6d; --fail: #f2847b; --fail-soft: #3b2321;
     --shadow: none; --shadow-pop: 0 16px 40px rgb(0 0 0 / 50%);
     --scrim: rgb(0 0 0 / 60%);
