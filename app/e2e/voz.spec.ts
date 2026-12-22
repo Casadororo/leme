@@ -57,6 +57,7 @@ function installVoiceMocks() {
   const fakeVoices = [
     { name: 'Maria (pt-BR)', lang: 'pt-BR', localService: true, default: true, voiceURI: 'Maria' },
     { name: 'Alex (en-US)', lang: 'en-US', localService: true, default: false, voiceURI: 'Alex' },
+    { name: 'Nuvem (pt-BR)', lang: 'pt-BR', localService: false, default: false, voiceURI: 'Nuvem' },
   ] as unknown as SpeechSynthesisVoice[]
   const proto = Object.getPrototypeOf(window.speechSynthesis) as SpeechSynthesis
   proto.getVoices = () => fakeVoices
@@ -204,6 +205,13 @@ test('leitura das respostas: botão Ouvir/Parar (sistema e motor local) e leitur
     await expect(page.locator('.done')).toHaveCount(2, { timeout: 30_000 })
     await expect.poll(() => page.evaluate(() => (window as unknown as { __voice: { spoken: unknown[] } }).__voice.spoken.length)).toBe(1)
 
+    // A leitura automática e o botão da resposta têm o mesmo id: o botão dela diz «Parar» e para.
+    const tocando = page.getByTestId('ouvir').last()
+    await expect(tocando).toHaveText('Parar')
+    await tocando.click()
+    await expect(tocando).toHaveText('Ouvir')
+    expect(await page.evaluate(() => (window as unknown as { __voice: { spoken: unknown[] } }).__voice.spoken.length)).toBe(1)
+
     // Troca para motor local (`In::Speak` -> `Out::Speech` -> Web Audio): «Ouvir» toca o buffer WAV.
     const voz2 = await openVoiceSettings(page)
     await voz2.getByLabel('Motor de voz').selectOption('local')
@@ -230,6 +238,8 @@ test('Configurações › Voz persistem todas as opções em app.toml ao reabrir
 
       const voz = await openVoiceSettings(page)
       await expect(voz.getByTestId('voz-estado')).toContainText('Whisper base (demo)')
+      // A lista do sistema não oferece a voz que manda o texto para fora.
+      await expect(voz.getByLabel('Voz', { exact: true }).locator('option')).toHaveText(['Automática (pt-BR)', 'Maria (pt-BR) (pt-BR)', 'Alex (en-US) (en-US)'])
       await voz.getByRole('switch', { name: 'Ler respostas automaticamente' }).check()
       await voz.getByLabel('Motor de voz').selectOption('local')
       await voz.getByLabel('Voz', { exact: true }).selectOption('2')
