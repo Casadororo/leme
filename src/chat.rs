@@ -1978,7 +1978,8 @@ impl<'a> Chat<'a> {
                 self.note(Level::Warn, format!("{e}. A sua mensagem era: {text}"));
             }
         }
-        self.tasks()
+        // A passada olha todas as tarefas: o aviso de outra não é desta conversa.
+        self.about("", |c| c.tasks())
     }
 
     /// A conversa de cada trabalho aberto, na principal e na ficha, quando mudou.

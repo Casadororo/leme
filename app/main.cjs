@@ -59,7 +59,7 @@ let waiting = null
 // Os pedidos que esperam uma resposta do operador: estado, como a agenda.
 let asking = null
 // A conversa com o trabalho aberto, inteira a cada mudança: estado, como a agenda.
-let talk = null
+const talks = new Map()
 let rules = null
 // O estado dos motores locais de voz (STT/TTS): estado, como a agenda.
 let voiceStatus = null
@@ -107,7 +107,11 @@ function fromCore(line) {
   else if (o.t === 'agenda') agenda = o
   else if (o.t === 'waiting') waiting = o
   else if (o.t === 'asking') asking = o
-  else if (o.t === 'talk') talk = o
+  else if (o.t === 'talk') {
+    // Duas podem estar abertas, a da principal e a da ficha. A que mudou por último vai por último.
+    talks.delete(o.id)
+    talks.set(o.id, o)
+  }
   else if (o.t === 'rules') rules = o
   else if (o.t === 'voicestatus') voiceStatus = o
   else if (o.t === 'settings') {
@@ -233,7 +237,7 @@ function startCore() {
     agenda = null
     waiting = null
     asking = null
-    talk = null
+    talks.clear()
     voiceStatus = null
     settings = null // o «ligado» espera as deste núcleo
     toScreen({ t: 'fresh' })
@@ -511,7 +515,7 @@ const fromWindow = (e) => e.sender === win?.webContents
 ipcMain.on('leme:hello', (e) => {
   if (!fromWindow(e) || !up) return
   toScreen({ t: 'fresh' })
-  for (const o of [settings, voiceStatus, about, ...backlog, ...tasks.values(), agenda, waiting, asking, talk, rules]) if (o) toScreen(o)
+  for (const o of [settings, voiceStatus, about, ...backlog, ...tasks.values(), agenda, waiting, asking, ...talks.values(), rules]) if (o) toScreen(o)
   if (!replaying) toScreen({ t: 'live' })
 })
 ipcMain.on('leme:in', (e, i) => {
