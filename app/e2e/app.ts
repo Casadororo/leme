@@ -1,7 +1,7 @@
 // Sobe o app de verdade, headless, com o núcleo do `leme serve --demo` numa pasta nova (ou na que se
 // passar, para fechar e reabrir sobre os mesmos dados), e liga o Playwright à janela pelo CDP
 // (.claude/rules/app.md).
-import { chromium, type Page } from '@playwright/test'
+import { chromium, expect, type Page } from '@playwright/test'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import net from 'node:net'
@@ -25,17 +25,22 @@ function freePort(): Promise<number> {
 
 /** Apaga a pasta de um teste. No Windows ela continua presa por um instante depois que os processos que
  * a usavam morrem (medido: até alguns segundos), e o rmSync do Node 22 desiste no primeiro EBUSY: o
- * `maxRetries` dele não repete nesse erro. */
+ * `maxRetries` dele não repete nesse erro. Não lança: roda no `finally`, e o erro daqui esconderia o do
+ * teste; a falha entra no relato ao lado dele. */
 export async function removeDir(dir: string, limit = 15_000): Promise<void> {
-  const end = Date.now() + limit
+  const start = Date.now()
   for (;;) {
     try {
       fs.rmSync(dir, { recursive: true, force: true })
+      // Um processo que demora a morrer não passa em silêncio.
+      if (Date.now() - start > 2000) console.warn(`${dir}: só soltou depois de ${Date.now() - start} ms`)
       return
     } catch (e) {
       const { code, message } = e as NodeJS.ErrnoException
-      if (!['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(code ?? '')) throw e
-      if (Date.now() > end) throw new Error(`não apaguei ${dir} em ${limit / 1000} s, um processo ainda a usa: ${message}`, { cause: e })
+      if (!['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(code ?? '') || Date.now() - start > limit) {
+        expect.soft(false, `não apaguei ${dir} em ${Date.now() - start} ms: ${message}`).toBe(true)
+        return
+      }
       await new Promise((r) => setTimeout(r, 50))
     }
   }
