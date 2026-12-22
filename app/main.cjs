@@ -56,10 +56,22 @@ let settings = null
 let agenda = null
 // Os PRs que esperam o operador: estado, como a agenda.
 let waiting = null
+// Os pedidos que esperam uma resposta do operador: estado, como a agenda.
+let asking = null
 // A conversa com o trabalho aberto, inteira a cada mudança: estado, como a agenda.
 let talk = null
 // O estado dos motores locais de voz (STT/TTS): estado, como a agenda.
 let voiceStatus = null
+// As mensagens da caixa que o núcleo ainda não confirmou (`got`), na ordem. Com ele caído, elas esperam
+// o que sobe, que recebe todas de novo e ignora a que já tinha gravado (o `id`). As que sobram quando o
+// app fecha ficam no perfil até a próxima abertura.
+const unsent = new Map()
+const unsentFile = path.join(app.getPath('userData'), 'por-mandar.json')
+try {
+  for (const i of JSON.parse(fs.readFileSync(unsentFile, 'utf8'))) unsent.set(i.id, i)
+} catch {
+  // nada ficou por mandar
+}
 // O núcleo que sobe reenvia a conversa de antes e fecha com a linha de abertura (a nota `rule`): até
 // ela, nada é novo. A tela só toca som pelo que chega depois de `live` (`sound.ts`).
 let replaying = false
@@ -85,10 +97,12 @@ function fromCore(line) {
   } catch {
     return console.error(`leme: o núcleo escreveu fora do protocolo: ${line.slice(0, 200)}`)
   }
+  if (o.t === 'got') return unsent.delete(o.id)
   if (o.t === 'task') tasks.set(o.task.id, o)
   else if (o.t === 'taskgone') tasks.delete(o.id)
   else if (o.t === 'agenda') agenda = o
   else if (o.t === 'waiting') waiting = o
+  else if (o.t === 'asking') asking = o
   else if (o.t === 'talk') talk = o
   else if (o.t === 'voicestatus') voiceStatus = o
   else if (o.t === 'settings') {
@@ -156,6 +170,8 @@ function tell(changes) {
   toScreen(about)
 }
 
+const toCore = (i) => core.stdin.write(`${JSON.stringify(i)}\n`)
+
 function startCore() {
   const args = ['serve']
   if (demo) args.push('--demo', demo)
@@ -180,9 +196,11 @@ function startCore() {
     tasks.clear()
     agenda = null
     waiting = null
+    asking = null
     talk = null
     voiceStatus = null
     toScreen({ t: 'fresh' })
+    for (const i of unsent.values()) toCore(i)
   }
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
     if (core === child) fromCore(line)
@@ -443,11 +461,13 @@ const fromWindow = (e) => e.sender === win?.webContents
 ipcMain.on('leme:hello', (e) => {
   if (!fromWindow(e) || !up) return
   toScreen({ t: 'fresh' })
-  for (const o of [settings, voiceStatus, about, ...backlog, ...tasks.values(), agenda, waiting, talk]) if (o) toScreen(o)
+  for (const o of [settings, voiceStatus, about, ...backlog, ...tasks.values(), agenda, waiting, asking, talk]) if (o) toScreen(o)
   if (!replaying) toScreen({ t: 'live' })
 })
 ipcMain.on('leme:in', (e, i) => {
-  if (fromWindow(e) && up) core.stdin.write(`${JSON.stringify(i)}\n`)
+  if (!fromWindow(e)) return
+  if (i.t === 'line' && i.id) unsent.set(i.id, i)
+  if (up) toCore(i)
 })
 ipcMain.on('leme:notify', (e, n) => fromWindow(e) && notify(n))
 // Nenhum menu nativo na janela. As teclas que vinham dele (o zoom, a tela cheia, recarregar e fechar)
@@ -481,4 +501,6 @@ app.on('window-all-closed', () => app.quit())
 app.on('will-quit', () => {
   quitting = true
   core?.stdin.end()
+  if (unsent.size) fs.writeFileSync(unsentFile, JSON.stringify([...unsent.values()]), { mode: 0o600 })
+  else fs.rmSync(unsentFile, { force: true })
 })

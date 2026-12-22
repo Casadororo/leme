@@ -23,8 +23,7 @@ test('precisa de você, respondido na conversa: a opção leva a resposta e o tr
     await expect(block.locator('.now')).toHaveText('parado numa pergunta · responda logo abaixo ↓')
     // Parado na pergunta, nada gira.
     await expect(block.locator('.spin')).toHaveCount(0)
-    await expect(page.getByTestId('contador')).toHaveText('1 precisa de você')
-    await expect(page.getByTestId('contador')).toHaveClass(/has-att/)
+    await expect(page.getByTestId('espera')).toHaveText('1 precisa de você')
     await ask.getByRole('button', { name: 'Ficar com o primeiro' }).click()
     // Respondida: fica o registro, sem nota nenhuma do leme.
     await expect(ask.locator('header b')).toHaveText('Você respondeu')
@@ -34,7 +33,7 @@ test('precisa de você, respondido na conversa: a opção leva a resposta e o tr
     await expect(block.locator('.verb')).toHaveText('Pronto', { timeout: 30_000 })
     await expect(block.locator('.prs')).toContainText('acme/loja#91')
     await expect(block.locator('.diff')).toContainText('tests/importacao.rs')
-    await expect(page.getByTestId('contador')).not.toHaveClass(/has-att/)
+    await expect(page.getByTestId('espera')).toHaveCount(0)
   } finally {
     await close()
   }

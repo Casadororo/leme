@@ -451,6 +451,7 @@ pub fn open_at(path: &Path, ws: &str, message: &str) -> Res<()> {
     }
     let _ = std::fs::remove_file(path.with_extension("andamento.json"));
     let _ = std::fs::remove_file(path.with_extension(READS));
+    let _ = std::fs::remove_file(path.with_extension(MORE));
     let t = json!({"ws": ws, "at": time::now_ms(), "contaminado": false, "pedido": message,
         "nucleo": std::process::id()});
     std::fs::write(path, t.to_string())?;
@@ -462,8 +463,17 @@ pub fn turn(cfg: &Config) -> Option<Value> {
     read_at(&turn_path(cfg))
 }
 
-/// O turno do arquivo dado, se estiver aberto e for recente.
+/// O turno do arquivo dado, se estiver aberto e for recente, com o que o operador disse no meio dele.
 pub fn read_at(path: &Path) -> Option<Value> {
+    let mut t = raw_at(path)?;
+    if let Ok(more) = std::fs::read_to_string(path.with_extension(MORE)) {
+        t["pedido"] = format!("{}{more}", t["pedido"].as_str().unwrap_or_default()).into();
+    }
+    Some(t)
+}
+
+/// O turno como está no arquivo dele, para quem o regrava.
+fn raw_at(path: &Path) -> Option<Value> {
     let t: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
     let at = t["at"].as_i64()?;
     (time::now_ms() - at < TURN_MAX_MS).then_some(t)
@@ -486,7 +496,22 @@ pub fn close_at(path: &Path) -> Option<Value> {
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(path.with_extension("andamento.json"));
     let _ = std::fs::remove_file(path.with_extension(READS));
+    let _ = std::fs::remove_file(path.with_extension(MORE));
     t
+}
+
+/// Ao lado do turno, o que o operador disse com ele rodando: à parte e só de acréscimo, como o `READS`.
+const MORE: &str = "mais";
+
+/// O operador disse `said` com o turno do arquivo `turn` rodando: as palavras contam como as da
+/// mensagem que o abriu.
+pub fn also_at(turn: &Path, said: &str) -> Res<()> {
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(turn.with_extension(MORE))?;
+    write!(f, "\n\n{said}")?;
+    Ok(())
 }
 
 /// Ao lado do turno, as leituras do cérebro nele (uma linha por ferramenta). Fica num arquivo à
@@ -519,7 +544,7 @@ pub fn contaminate(cfg: &Config) -> Res<()> {
 
 /// Marca contaminado o turno do arquivo `path` (`turn_file`).
 pub fn contaminate_at(path: &Path) -> Res<()> {
-    if let Some(mut t) = read_at(path) {
+    if let Some(mut t) = raw_at(path) {
         t["contaminado"] = true.into();
         std::fs::write(path, t.to_string())?;
     }
@@ -530,7 +555,7 @@ pub fn contaminate_at(path: &Path) -> Res<()> {
 /// arquivo `path` ganha `forte` (`true`, ou o motivo da recusa do CLI), que a ferramenta
 /// `pensar_fundo` espera para voltar ao modelo.
 pub fn think_at(path: &Path, refused: Option<&str>) -> Res<()> {
-    if let Some(mut t) = read_at(path) {
+    if let Some(mut t) = raw_at(path) {
         t["forte"] = refused.map_or(json!(true), |e| json!(e));
         std::fs::write(path, t.to_string())?;
     }
@@ -556,7 +581,7 @@ pub fn push_turn(cfg: &Config, key: &str, v: &Value) -> Res<()> {
 /// O mesmo, no turno do arquivo `path` (`turn_file`): o núcleo põe nele as imagens do operador antes
 /// de mandar a mensagem ao cérebro.
 pub fn push_at(path: &Path, key: &str, v: &Value) -> Res<()> {
-    if let Some(mut t) = read_at(path) {
+    if let Some(mut t) = raw_at(path) {
         match t[key].as_array_mut() {
             Some(a) => a.push(v.clone()),
             None => t[key] = json!([v]),

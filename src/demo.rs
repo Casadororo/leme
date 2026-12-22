@@ -1118,6 +1118,10 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
     let re_deploy_id = regex::Regex::new(r"deploy de hoje[^\\]*?(agenda:[a-z0-9]+)").unwrap();
     let re_analise_id = regex::Regex::new(r"análise (s[0-9a-f]+)").unwrap();
     let re_trabalho_id = regex::Regex::new(r"trabalho:[a-z0-9]+").unwrap();
+    let re_told = regex::Regex::new(
+        r"\[leme · (?:cartões que esperam|trabalhos em curso|ficou sem destino|espera o operador|pedido )[^\]]*\]",
+    )
+    .unwrap();
     let stdin = std::io::stdin();
     let mut lines = stdin.lock().lines();
     while let Some(Ok(raw)) = lines.next() {
@@ -1147,10 +1151,16 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
         let line = line
             .split_once("[leme · formato")
             .map_or(line, |(before, _)| before);
-        // O aviso dos cartões que esperam cita o tipo deles («envio no Slack»), e não é pedido.
-        let line = line
-            .split_once("[leme · cartões que esperam")
-            .map_or(line, |(said, _)| said);
+        // O que o leme conta dos cartões, dos trabalhos e dos outros pedidos cita o assunto deles
+        // («envio no Slack»), e não é pedido.
+        let line = &*re_told.replace_all(line, "");
+        // A mensagem que chegou no meio do turno: o Claude Code a devolve quando o modelo a lê.
+        if let Some(uuid) = serde_json::from_str::<serde_json::Value>(&raw)
+            .ok()
+            .and_then(|v| v["uuid"].as_str().map(String::from))
+        {
+            demo_out(&json!({"type":"user","isReplay":true,"uuid":uuid}).to_string());
+        }
         n += 1;
         if line.contains(r#""type":"image""#) {
             let k = line.matches(r#""type":"image""#).count();
@@ -1159,6 +1169,13 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 &format!("Recebi {k} imagem(ns) junto com a mensagem e olhei antes de responder."),
             );
             end(15);
+        } else if line.contains("total está cortado") {
+            step(n, "recall");
+            say(
+                n,
+                "O total sai cortado porque a coluna da tela de pedidos tem largura fixa. Corrijo na acme/loja?",
+            );
+            end(9);
         } else if line.contains("guarda na memória") {
             step(n, "recall");
             step(n, "guardar_na_memoria");
@@ -2457,6 +2474,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
         .collect();
     screen.push(Out::Mine {
         text: "corrige o CI vermelho dos PRs de frete abertos hoje".into(),
+        id: None,
         images: vec![],
     });
     screen.push(Out::Route {

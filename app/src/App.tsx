@@ -1,5 +1,5 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type UIEvent } from 'react'
-import { empty, enterTarget, layout, nextCard, step, talkItems, type Chat, type Event, type Item, type Turn } from './chat'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type UIEvent } from 'react'
+import { empty, enterTarget, layout, nextCard, step, talkItems, waits, type Chat, type Event, type Item, type Turn } from './chat'
 import { connect, type AppInfo, type Core, type Link } from './core'
 import Dock from './Dock'
 import { ActionCard } from './ActionCard'
@@ -7,6 +7,7 @@ import { Icon, KIND_ICON } from './icons'
 import { render } from './markdown'
 import { notifier, type Goto } from './notify'
 import { ASKS, Ask, Batch, Block, Diff, FOLD, Notice, Notices, Plan, PrList, Said, SourceTiles, Wanted, css, ended, named, toldState, useTick } from './pieces'
+import type { Asking } from './protocol/Asking'
 import type { Choice } from './protocol/Choice'
 import type { Opened } from './protocol/Opened'
 import type { Settings } from './protocol/Settings'
@@ -192,8 +193,10 @@ export default function App() {
       if (!t.confirm) return decide(t.id, 'approve', undefined, true)
     }
     sent()
-    core.current?.send(images.length ? { t: 'line', text, images } : { t: 'line', text })
+    const id = crypto.randomUUID()
+    core.current?.send(images.length ? { t: 'line', text, images, id } : { t: 'line', text, id })
   }, [decide])
+  const dismiss = useCallback((id: string) => core.current?.send({ t: 'dismiss', id }), [])
   const answer = useCallback((id: string, text: string) => core.current?.send({ t: 'answer', id, text }), [])
   // Edita (com texto) ou tira (sem) a mensagem que a tarefa ainda não leu.
   const retell = useCallback((id: string, n: number, text?: string) => core.current?.send({ t: 'told', id, n, text }), [])
@@ -215,17 +218,21 @@ export default function App() {
   const back = useRef(false)
   useEffect(() => {
     if (!want) return
-    const id = want.k === 'card' ? `proposta-${want.id}` : want.k === 'question' ? `pergunta-${lastAsk.get(want.id)}` : `bloco-${want.id}`
+    // A conversa onde ele está: a principal, ou a da tarefa em que o cartão nasceu.
+    const home = want.k === 'card' ? Object.keys(chat.sides).find((t) => chat.sides[t].some((it) => it.k === 'card' && String(it.p.id) === want.id)) : undefined
+    const id = { card: `proposta-${want.id}`, question: `pergunta-${lastAsk.get(want.id)}`, request: `pedido-${want.id}` }[want.k as string] ?? `bloco-${want.id}`
     const el = document.querySelector(`.column [data-testid="${id}"]`) ?? (chat.task ? null : document.querySelector(`.work [data-testid="tarefa-${want.id}"]`))
-    if (!el && chat.task) {
-      if (!back.current) core.current?.send({ t: 'line', text: '/frente' })
+    if (!el && chat.task?.id !== home) {
+      if (!back.current) core.current?.send({ t: 'line', text: home ? `/abrir ${home}` : '/frente' })
       back.current = true
       return
     }
     back.current = false
     el?.scrollIntoView({ block: 'center' })
+    // A pergunta que já não está na conversa (o app reabriu, ou ela foi limpa) está na da própria tarefa.
+    if (!el && want.k === 'question') core.current?.send({ t: 'line', text: `/abrir ${want.id}` })
     setWant(null)
-  }, [want, lastAsk, chat.task])
+  }, [want, lastAsk, chat.task, chat.sides])
   // O bloco que terminou vira uma linha depois de FOLD: um relógio só, para o próximo que dobra.
   const [, bump] = useState(0)
   const now = Date.now()
@@ -244,8 +251,16 @@ export default function App() {
 
   const keyCard = nextCard(chat)
   const tasks = Object.values(chat.tasks)
-  const asks = tasks.filter((t) => t.state === ASKS).length
   const running = tasks.filter((t) => t.state === 'rodando').length
+  const run = running ? `${running} rodando` : 'nada rodando'
+  // O que espera o operador: cada clique leva ao seguinte.
+  const wait = waits(chat)
+  const needs = `${wait.length} ${wait.length === 1 ? 'precisa' : 'precisam'} de você`
+  const turnTo = useRef(0)
+  // O pedido que espera uma resposta e já não está na conversa (ela foi limpa, ou o app reabriu) volta no
+  // começo dela, que é onde o mais antigo fica.
+  const asked = new Map(chat.asking.map((a) => [a.id, a]))
+  const older = open ? [] : chat.asking.filter((a) => !chat.items.some((it) => it.k === 'mine' && it.id === a.id))
   return (
     <div className={`app ${closed && !doca ? 'closed' : ''} ${doca ? 'doca' : ''} ${doca && drawer ? 'with-drawer' : ''}`}>
       <header className="top">
@@ -261,26 +276,27 @@ export default function App() {
             ↔ {l.ws}
           </button>
         ))}
-        {(() => {
-          const count = (
-            <>
-              {(asks || running) > 0 && <i className="dot" />}
-              {asks ? `${asks} ${asks === 1 ? 'precisa' : 'precisam'} de você` : running ? `${running} rodando` : 'nada rodando'}
-            </>
-          )
-          const cls = `work-count ${asks ? 'has-att' : ''}`
-          return doca ? (
-            <button className={cls} data-testid="contador" aria-expanded={drawer} aria-label={`${asks ? `${asks} ${asks === 1 ? 'precisa' : 'precisam'} de você` : running ? `${running} rodando` : 'nada rodando'} · ${drawer ? 'fechar' : 'abrir'} o painel das tarefas (Ctrl+B)`} onClick={() => setDrawer(!drawer)}>
-              {count}
-            </button>
-          ) : (
-            <span className={cls} data-testid="contador">
-              {count}
+        {doca ? (
+          <button className="work-count" data-testid="contador" aria-expanded={drawer} aria-label={`${run} · ${drawer ? 'fechar' : 'abrir'} o painel das tarefas (Ctrl+B)`} onClick={() => setDrawer(!drawer)}>
+            {running > 0 && <i className="dot" />}
+            {run}
+          </button>
+        ) : (
+          (running > 0 || !wait.length) && (
+            <span className="work-count" data-testid="contador">
+              {running > 0 && <i className="dot" />}
+              {run}
             </span>
           )
-        })()}
+        )}
+        {wait.length > 0 && (
+          <button className="work-count has-att" data-testid="espera" title="Levar ao que espera" onClick={() => setWant(wait[turnTo.current++ % wait.length])}>
+            <i className="dot" />
+            {needs}
+          </button>
+        )}
         <span className="sr-only" role="status" data-testid="aviso-contador">
-          {asks > 0 ? `${asks} ${asks === 1 ? 'tarefa precisa' : 'tarefas precisam'} de você` : ''}
+          {wait.length > 0 ? needs : ''}
         </span>
         <span className={`link ${link}`} data-testid="link">
           {link}
@@ -296,6 +312,14 @@ export default function App() {
         <div className="talk" ref={column} onScroll={scroll}>
           <div className="column">
             {open && <TaskCard task={open} live={chat.tasks[open.id]} back={() => send('/frente')} />}
+            {older.map((a) => (
+              <Fragment key={a.id}>
+                <div className="mine">
+                  <p>{a.text}</p>
+                </div>
+                <Asked a={a} dismiss={dismiss} />
+              </Fragment>
+            ))}
             {rows.map((r, i) => {
               switch (r.k) {
                 case 'item':
@@ -309,6 +333,8 @@ export default function App() {
                       recall={recall}
                       invalid={invalid}
                       retell={retellOpen}
+                      asked={r.it.k === 'mine' && r.it.id ? asked.get(r.it.id) : undefined}
+                      dismiss={dismiss}
                       speakingId={speakingId}
                       speak={speakReply}
                     />
@@ -710,6 +736,18 @@ function ToldTools({ m, retell }: { m: Told; retell: (n: number, text?: string) 
   )
 }
 
+/** Debaixo da mensagem que espera o operador: o que o leme precisa saber dele. */
+function Asked({ a, dismiss }: { a: Asking; dismiss: (id: string) => void }) {
+  return (
+    <p className="told-tools asked" data-testid={`pedido-${a.id}`}>
+      <span>precisa de você: {a.note}</span>
+      <button className="link dim" onClick={() => dismiss(a.id)}>
+        já resolvi
+      </button>
+    </p>
+  )
+}
+
 /** Um item da conversa como veio do núcleo, desenhado de novo só quando ele muda. */
 const Entry = memo(function Entry({
   it,
@@ -719,6 +757,8 @@ const Entry = memo(function Entry({
   recall,
   invalid,
   retell,
+  asked,
+  dismiss,
   speakingId,
   speak,
 }: {
@@ -730,6 +770,9 @@ const Entry = memo(function Entry({
   recall: (refs: Memo[]) => void
   invalid: (memo: Memo, back: boolean) => void
   retell: (n: number, text?: string) => void
+  /** A mensagem espera uma resposta do operador. */
+  asked?: Asking
+  dismiss: (id: string) => void
   speakingId: string | null
   speak: (id: string, text: string) => void
 }) {
@@ -748,6 +791,7 @@ const Entry = memo(function Entry({
             {it.text && <p>{it.text}</p>}
           </div>
           {it.told && <ToldTools m={it.told} retell={retell} />}
+          {asked && <Asked a={asked} dismiss={dismiss} />}
         </>
       )
     case 'route':

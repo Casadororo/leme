@@ -26,6 +26,7 @@ const LOCKED: &str = "database is locked";
 /// `pr` guarda o que o vigia sabia de cada PR aberto na passada anterior (o CI, o conflito, o review
 /// pedido ao operador e o último review recebido), para avisar só o que mudou; `waiting` guarda os
 /// PRs parados por causa do operador na última passada (`watch::waiting`), que a tela mostra.
+/// `request` guarda cada mensagem do operador ao chegar e o destino dela (`requests.rs`).
 /// `invalid` guarda o «não vale mais» do operador: o fato (pelo id) e o trecho (a rodada, pelo id
 /// dela), com a hora; nada se apaga, e o registro `invalid` do log o refaz no `rebuild`.
 /// `synchronous = NORMAL`: no WAL, o commit não espera o disco com a escrita presa, e o banco não
@@ -68,6 +69,11 @@ CREATE TABLE IF NOT EXISTS proposal(
   status TEXT NOT NULL DEFAULT 'pendente'
     CHECK(status IN ('pendente','aprovada','recusada','expirada','feita','falhou')),
   decided_at INTEGER, result TEXT);
+CREATE TABLE IF NOT EXISTS request(
+  n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, ws TEXT NOT NULL, text TEXT NOT NULL,
+  images TEXT NOT NULL, deep INTEGER NOT NULL, at INTEGER NOT NULL, core INTEGER NOT NULL,
+  read_at INTEGER, fate TEXT, note TEXT, asked INTEGER NOT NULL DEFAULT 0,
+  tries INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS cursor(file TEXT PRIMARY KEY, offset INTEGER NOT NULL, line INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS pr(
   url TEXT PRIMARY KEY, ci TEXT, conflict INTEGER, asked INTEGER NOT NULL,
@@ -585,6 +591,10 @@ pub fn rebuild(db_path: &Path, log_dir: &Path, x: &Extractor) -> Res<(usize, usi
     {
         let _ = c.execute("INSERT OR IGNORE INTO cursor SELECT * FROM old.cursor", []);
         let _ = c.execute("INSERT OR IGNORE INTO pr SELECT * FROM old.pr", []);
+        let _ = c.execute(
+            "INSERT OR IGNORE INTO request SELECT * FROM old.request",
+            [],
+        );
         c.execute("DETACH DATABASE old", [])?;
     }
     c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;")?;

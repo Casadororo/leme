@@ -236,7 +236,7 @@ test('palavra a palavra: a resposta aparece enquanto é escrita, e o texto intei
   }
 })
 
-test('o chat nunca trava: outra frente vai na hora, a mesma frente espera na fila', async () => {
+test('o chat nunca trava: outra frente vai na hora, e a mesma frente entra na resposta em andamento', async () => {
   const { page, close } = await launch()
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
@@ -247,16 +247,16 @@ test('o chat nunca trava: outra frente vai na hora, a mesma frente espera na fil
     await say(page, '@fretes e a cotação dos correios?')
     await expect(page.locator('.route', { hasText: '→ fretes · pedida com @' })).toBeVisible()
     expect(await page.locator('.done').count()).toBe(0)
-    // Para a mesma frente, a mensagem espera na fila dela, e a tela diz.
+    // Para a mesma frente, a mensagem entra na resposta em andamento, e a tela diz.
     await say(page, '@pedidos e a importação em lote?')
-    await expect(page.getByText('na fila: vai quando o anterior terminar')).toBeVisible()
-    // As três terminam: a de fretes sem esperar pedidos, e a segunda de pedidos depois da primeira.
-    await expect(page.locator('.done')).toHaveCount(3, { timeout: 20_000 })
+    await expect(page.getByText(/^na fila: ela a lê na próxima pausa/)).toBeVisible()
+    // As duas de pedidos terminam numa resposta só; a de fretes, sem esperar por elas.
+    await expect(page.locator('.done')).toHaveCount(2, { timeout: 20_000 })
+    await expect(page.getByTestId('fila')).toHaveCount(0)
     const rows = await page.locator('.column > *').evaluateAll((els) => els.map((e) => `${e.className}|${e.textContent}`))
     const at = (want: string) => rows.findIndex((r) => r.startsWith(want))
-    // A de fretes começou antes de qualquer turno acabar; a segunda de pedidos, só depois do primeiro.
+    // A de fretes começou antes de qualquer turno acabar.
     expect(at('route|→ fretes · pedida com @')).toBeLessThan(at('done think|'))
-    expect(rows.slice(at('done think|')).filter((r) => r.startsWith('route|→ pedidos · pedida com @'))).toHaveLength(1)
     await expect(page.getByRole('button', { name: /^Parar/ })).toHaveCount(0)
   } finally {
     await close()

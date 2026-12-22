@@ -211,6 +211,16 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             "annotations": {"readOnlyHint": true, "openWorldHint": false},
         },
         {
+            "name": "destino",
+            "description": "Diz para onde foi um pedido do operador, pelo número que o leme deu a ele. Use quando houver mais de um pedido no turno, quando o leme listar um que ficou sem destino ou que esperava o operador, e quando um pedido ficar parado numa decisão dele. Uma chamada por pedido, antes de escrever a resposta. É registro do leme: não fale dele nem do número ao operador.",
+            "inputSchema": {"type": "object", "properties": {
+                "pedido": {"type": "integer", "description": "o número do pedido"},
+                "como": {"type": "string", "enum": crate::requests::FATES, "description": "respondido: a resposta já o resolve. trabalho: um trabalho, uma pesquisa ou uma análise está com ele. cartao: um cartão espera o Enter. seguido: foi a um trabalho que já rodava, ou corrige outro pedido. espera: falta uma decisão que só o operador toma"},
+                "nota": {"type": "string", "description": "em espera, a pergunta ao operador, numa frase"}},
+                "required": ["pedido", "como"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
+        },
+        {
             "name": "pensar_fundo",
             "description": "Passa o resto deste turno para um modelo mais forte, nesta mesma conversa e com tudo o que ela já tem. Custa várias vezes um turno seu: chame só quando o operador pede que pense melhor, ou corrige pela segunda vez a mesma coisa. O que exige rodar ou testar dentro de um repositório vai para uma análise (abrir_analise), não para esta. Volta na hora; o turno seguinte começa no modelo de sempre. Nunca para conversa simples, confirmação ou o que a memória responde. Não é a pesquisa: o aprofundar lê muito código fora da conversa; este pensa melhor aqui.",
             "inputSchema": {"type": "object", "properties": {
@@ -523,6 +533,10 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 );
             }
             return tasks::stop(cfg, args["id"].as_str().ok_or("falta id")?);
+        }
+        "destino" => {
+            let t = actions::require_turn(cfg)?;
+            return crate::requests::tool(&db::open(&cfg.db_path())?, &t, args);
         }
         "retirar_cartao" => {
             let id = args["id"].as_i64().ok_or("falta id")?;
@@ -973,6 +987,7 @@ mod tests {
                 "agenda",
                 "cancelar_agendada",
                 "tarefa",
+                "destino",
                 "pensar_fundo"
             ]
         );

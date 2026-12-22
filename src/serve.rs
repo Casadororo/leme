@@ -44,6 +44,7 @@ pub fn run(cfg: Config, watch: bool) -> Res<()> {
                 Err(e) => eprintln!("leme serve: mensagem inválida: {e}"),
             }
         }
+        chat::CLOSING.store(true, Ordering::SeqCst);
         STOP.store(true, Ordering::SeqCst);
         let _ = in_tx.send(In::Quit);
     });

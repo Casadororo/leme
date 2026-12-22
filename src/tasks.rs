@@ -1130,6 +1130,24 @@ pub fn head<'a>(tasks: impl Iterator<Item = &'a Task>) -> String {
     }
 }
 
+/// Os trabalhos em curso, para o cérebro: a correção de um deles vai a ele, e não a um trabalho novo.
+pub fn jobs_line(cfg: &Config) -> String {
+    let list: Vec<String> = all(cfg)
+        .iter()
+        .map(|s| &s.task)
+        .filter(|t| t.kind == "trabalho" && t.ended_at.is_none())
+        .map(|t| format!("«{}» ({}, {}) id {}", t.title, t.place, t.state, t.id))
+        .collect();
+    match list.is_empty() {
+        true => String::new(),
+        false => format!(
+            "\n[leme · trabalhos em curso: {}. O que o operador corrigir ou acrescentar num deles vai a \
+             ele com dizer_ao_trabalho, nunca a um trabalho novo]",
+            list.join("; ")
+        ),
+    }
+}
+
 /// As tarefas do `/tarefas` e do `leme tarefas`, como o painel as mostra: as que não acabaram e as
 /// que acabaram nas últimas 24 h, na ordem dele, com o cabeçalho. Com `pick` (o id, ou parte do
 /// título), o detalhe e o texto de uma.

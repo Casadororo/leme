@@ -10,8 +10,9 @@ import type { Settings } from './protocol/Settings'
 import type { Happened } from './sound'
 
 type Group = 'precisa' | 'terminou'
-/** Onde o clique leva: a pergunta (pelo id da tarefa), o cartão (pelo id dele) ou a tarefa. */
-export type Goto = { k: Happened['k']; id: string }
+/** Onde o clique leva: a pergunta (pelo id da tarefa), o cartão (pelo id dele), a tarefa ou o pedido que
+ * espera uma resposta. */
+export type Goto = { k: Happened['k'] | 'request'; id: string }
 /** O que a tela pede ao processo principal. */
 export type Notice = { group: Group; title: string; body: string; to: Goto }
 
