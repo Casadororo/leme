@@ -1393,7 +1393,7 @@ pub fn setup(dir: &Path) -> Res<()> {
     std::fs::write(
         conf.join("config.toml"),
         format!(
-            "config_dir = {}\nmodelo = \"sonnet\"\n",
+            "config_dir = {}\nfuso_horas = 0\nmodelo_sessao = \"sonnet\"\n",
             toml_str(&dir.join("claude"))
         ),
     )?;

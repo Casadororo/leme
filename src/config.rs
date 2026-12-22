@@ -300,7 +300,7 @@ impl Config {
                 s_days: num("s_dias").unwrap_or(14.0),
                 floor: num("piso_recencia").unwrap_or(FLOOR),
             },
-            tz_hours: num("fuso_horas").unwrap_or(0.0) as i64,
+            tz_hours: num("fuso_horas").map_or_else(platform::tz_hours, |h| h as i64),
             repos,
             extractor,
             // A sessão única: `modelo_sessao` e `esforco_sessao` (no `agy`, com o sufixo `_agy`),

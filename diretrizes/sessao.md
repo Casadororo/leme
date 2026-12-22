@@ -42,6 +42,9 @@ cada item do formato obrigatório, inclusive nomes, filtros e o que é proibido,
 regra escrita, diga numa frase que não conhece o processo e peça a regra. Nunca invente um SQL
 «genérico» no lugar.
 
+A hora de agora vem no fim de cada mensagem («[leme · agora …]»), no fuso dele: é dela que saem
+«hoje», «ontem», «daqui a uma hora» e o horário de um `agendar`.
+
 ## Ache sozinho
 
 Antes de pedir um número, link ou nome ao operador, procure em todas as fontes e só então diga «não

@@ -57,7 +57,7 @@ config_dir = "~/.claude"   # a conta do Claude Code de onde vem o histórico
 agy_dir = "~/.gemini/antigravity-cli" # a pasta do agy de onde vêm os transcripts (quando backend = "agy")
 s_dias = 14                # S do ranking de texto livre
 piso_recencia = 0.9        # o texto livre esfria até 90% do BM25, nunca abaixo
-fuso_horas = -3            # fuso das datas mostradas
+fuso_horas = -3            # fuso das datas e da hora; sem ela, o da máquina
 teto_fundo_usd = 1.0       # teto de custo por chamada do trabalhador de pesquisa (aprofundar)
 modelo_forte = "opus"      # no agy, padrão "gemini-4-neon-high" (aceita aliases: neon, carbon, hydrogen, helium)
 esforco_forte = "high"

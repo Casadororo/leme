@@ -65,7 +65,6 @@ pub fn save(cfg: &Config, pics: &[Pasted], now: i64) -> Res<Vec<String>> {
 /// As imagens de terceiros que um trabalhador trouxe (as de um fio do Slack: o tipo dito e o
 /// base64), com as mesmas conferências das coladas e o id `<origem>-<agora>-<i>.<ext>`. A que não
 /// passa fica de fora, com o motivo; acima de `MAX`, as do fim ficam de fora.
-#[cfg(test)]
 pub fn save_third_party(
     cfg: &Config,
     origin: &str,
@@ -147,6 +146,13 @@ pub fn content(text: &str, blocks: &[Value]) -> Value {
                 .collect(),
         ),
     }
+}
+
+/// Uma imagem guardada como conteúdo do resultado de uma ferramenta MCP, que o CLI passa ao modelo
+/// como imagem.
+pub fn mcp_block(cfg: &Config, id: &str) -> Res<Value> {
+    let (kind, data) = load(cfg, id)?;
+    Ok(json!({"type": "image", "data": data, "mimeType": kind}))
 }
 
 /// A referência que a rodada guarda no lugar do binário.

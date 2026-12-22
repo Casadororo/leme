@@ -145,6 +145,78 @@ pub fn detach(cmd: &mut Command) -> &mut Command {
     }
 }
 
+/// O fuso da máquina agora, em horas, para quando o `config.toml` não diz `fuso_horas`.
+// ponytail: fuso de meia hora arredonda, e o horário de verão é o de quando o leme subiu.
+pub fn tz_hours() -> i64 {
+    #[cfg(unix)]
+    let seconds = {
+        use core::ffi::{c_char, c_int, c_long};
+        #[repr(C)]
+        struct Tm {
+            fields: [c_int; 9],
+            gmtoff: c_long,
+            zone: *const c_char,
+        }
+        unsafe extern "C" {
+            fn time(t: *mut c_long) -> c_long;
+            fn tzset();
+            fn localtime_r(t: *const c_long, out: *mut Tm) -> *mut Tm;
+        }
+        let mut tm = Tm {
+            fields: [0; 9],
+            gmtoff: 0,
+            zone: std::ptr::null(),
+        };
+        // SAFETY: `tm` tem o desenho da `struct tm` do glibc, do musl e do macOS em 64 bits, e os
+        // ponteiros valem durante as chamadas.
+        unsafe {
+            tzset();
+            let now = time(std::ptr::null_mut());
+            if localtime_r(&now, &mut tm).is_null() {
+                return 0;
+            }
+        }
+        i64::from(tm.gmtoff)
+    };
+    #[cfg(windows)]
+    let seconds = {
+        #[repr(C)]
+        #[derive(Default)]
+        struct SystemTime {
+            year: u16,
+            month: u16,
+            weekday: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            millis: u16,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetLocalTime(out: *mut SystemTime);
+            fn GetSystemTime(out: *mut SystemTime);
+        }
+        let (mut local, mut utc) = (SystemTime::default(), SystemTime::default());
+        // SAFETY: as duas estruturas têm o desenho da SYSTEMTIME e são graváveis.
+        unsafe {
+            GetLocalTime(&mut local);
+            GetSystemTime(&mut utc);
+        }
+        let minutes = |t: &SystemTime| i64::from(t.hour) * 60 + i64::from(t.minute);
+        let date = |t: &SystemTime| (t.year, t.month, t.day);
+        let day = match date(&local).cmp(&date(&utc)) {
+            std::cmp::Ordering::Greater => 1440,
+            std::cmp::Ordering::Less => -1440,
+            std::cmp::Ordering::Equal => 0,
+        };
+        (minutes(&local) - minutes(&utc) + day) * 60
+    };
+    #[cfg(not(any(unix, windows)))]
+    let seconds = 0i64;
+    (seconds as f64 / 3600.0).round() as i64
+}
+
 /// Bytes aleatórios do sistema: `/dev/urandom` no Unix, `BCryptGenRandom` no Windows.
 pub fn random_bytes(buf: &mut [u8]) -> Res<()> {
     #[cfg(unix)]
@@ -448,6 +520,24 @@ fn resolve_windows(prog: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// O fuso é o da máquina: num processo com `TZ` cinco horas atrás de UTC, -5.
+    #[cfg(unix)]
+    #[test]
+    fn the_time_zone_is_the_machines() {
+        if std::env::var_os("LEME_TZ_PROBE").is_some() {
+            assert_eq!(tz_hours(), -5);
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "platform::tests::the_time_zone_is_the_machines"])
+            .env("TZ", "XXX5")
+            .env("LEME_TZ_PROBE", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+    }
 
     #[test]
     fn random_bytes_produces_non_zero_output() {

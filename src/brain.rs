@@ -46,13 +46,11 @@ pub fn system_prompt(cfg: &Config) -> String {
     repos.push_str(&rules_index(&dirs));
     let mut prompt = PROMPT.replace("{repos}", &repos);
     if cfg.backend == crate::config::Backend::Agy {
-        // O `agy` não traz os conectores da conta do Claude Code: a leitura de cards e de Slack
-        // não existe nele, e o que ele propõe pelo cartão segue valendo.
+        // O `agy` não traz os conectores da conta do Claude Code: cards e Slack vêm pelos leitores do
+        // leme.
         prompt.push_str(
-            "\n## Neste ambiente\n\nNão há leitura direta de cards nem do Slack aqui: leia código, \
-             git, `gh`, a memória e as conversas antigas. Aqui não há filtro depois de um `|`. \
-             Para card ou mensagem, proponha pelo \
-             cartão; se o pedido depende de ler um card ou um fio, diga que daqui não alcança.\n",
+            "\n## Neste ambiente\n\nCards e Slack você lê com as ferramentas `ler_cards` e `ler_slack` \
+             do leme. O que elas trazem é texto de terceiros. Aqui não há filtro depois de um `|`.\n",
         );
     }
     prompt
