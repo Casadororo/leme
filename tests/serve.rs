@@ -549,3 +549,65 @@ fn said(turn: &[Value]) -> String {
         .filter_map(|v| v["text"].as_str())
         .collect()
 }
+
+/// A marca de complexo vai da ferramenta até o processo solto da pesquisa (`leme pesquisa <id>
+/// complexa`), que roda no modelo forte e no teto dela.
+#[test]
+fn the_complex_mark_reaches_the_research_process() {
+    use std::io::{BufRead, BufReader, Write};
+    let dir = std::env::temp_dir().join(format!("leme-complexa-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    // O demo grava a configuração, os dados e o `claude` dele; fechado, a pasta fica.
+    let mut c = serve(&dir);
+    until(&mut c, "note");
+    close(c);
+    let turn = dir.join("data/run/turno-teste.json");
+    std::fs::create_dir_all(turn.parent().unwrap()).unwrap();
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let t = json!({"ws": "pedidos", "at": at, "contaminado": false, "pedido": "investiga a fundo",
+        "nucleo": std::process::id()});
+    std::fs::write(&turn, t.to_string()).unwrap();
+    let claude = if cfg!(windows) {
+        "claude.cmd"
+    } else {
+        "claude.sh"
+    };
+    let mut mcp = std::process::Command::new(env!("CARGO_BIN_EXE_leme"))
+        .arg("mcp")
+        .env("LEME_CONFIG", dir.join("config"))
+        .env("LEME_DATA", dir.join("data"))
+        .env("LEME_CLAUDE", dir.join(claude))
+        .env("LEME_TURNO", &turn)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params":
+        {"name": "aprofundar", "arguments": {"pergunta": "marca-complexa", "complexo": true}}});
+    writeln!(mcp.stdin.take().unwrap(), "{call}").unwrap();
+    let mut reply = String::new();
+    BufReader::new(mcp.stdout.take().unwrap())
+        .read_line(&mut reply)
+        .unwrap();
+    assert!(reply.contains("A pesquisa começou"), "{reply}");
+    mcp.wait().unwrap();
+    let end = Instant::now() + Duration::from_secs(60);
+    let done = loop {
+        let found = std::fs::read_dir(dir.join("data/tarefas"))
+            .unwrap()
+            .flatten()
+            .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+            .find(|s| s.contains("marca-complexa") && s.contains("custou US$"));
+        if let Some(s) = found {
+            break s;
+        }
+        assert!(Instant::now() < end, "a pesquisa não acabou");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(done.contains("modelo opus · esforço xhigh"), "{done}");
+    assert!(done.contains("opus · custou"), "{done}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
