@@ -222,7 +222,7 @@ fn now_line(text: &str) -> Option<String> {
 /// primeiro e até o teto.
 pub fn changed(dir: &Path) -> Option<Vec<tasks::Changed>> {
     let git = |args: &[&str]| {
-        crate::platform::program("git")
+        crate::git::git()
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -237,7 +237,7 @@ pub fn changed(dir: &Path) -> Option<Vec<tasks::Changed>> {
         .iter()
         .find_map(|r| git(&["merge-base", "HEAD", r]))
         .unwrap_or_else(|| "HEAD".into());
-    let diff = git(&["diff", "--numstat", &base])?;
+    let diff = git(&["diff", "--numstat", crate::git::STAY_OUT, &base])?;
     let n = |x: &str| x.parse().unwrap_or(0);
     let mut files: Vec<tasks::Changed> = diff
         .lines()
@@ -274,7 +274,7 @@ pub fn changed(dir: &Path) -> Option<Vec<tasks::Changed>> {
 /// sem repositório, nada: `None` deixa os que já se sabia.
 fn prs_of(cfg: &Config, s: &Saved, dir: &Path) -> Option<Vec<tasks::Pr>> {
     let repo = s.repos.first()?;
-    let out = crate::platform::program("git")
+    let out = crate::git::git()
         .arg("-C")
         .arg(dir)
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
@@ -374,10 +374,14 @@ pub fn launch_args(cfg: &Config, args: &Value, ws: &str) -> Res<Value> {
     }
     let name = s("nome").ok_or("falta nome")?;
     let text = s("briefing").or(s("texto")).ok_or("falta briefing")?;
-    // O modelo e o esforço do tipo da tarefa (`config::TASKS`), ou os que o operador pôs nas regras de
-    // trabalho, salvo o que ele forçou neste pedido.
+    // O modelo e o esforço do tipo da tarefa (`config::TASKS`), ou os do trabalho complexo; por cima
+    // deles, os que o operador pôs nas regras de trabalho; e, por cima de tudo, o que ele forçou neste
+    // pedido.
     let kind = s("tipo").unwrap_or("implementar");
-    let (model, effort) = cfg.task(kind);
+    let (model, effort) = cfg
+        .complex()
+        .filter(|_| args["complexo"] == true)
+        .unwrap_or_else(|| cfg.task(kind));
     let mine = crate::rules::model(cfg, kind);
     let (model, effort) = (
         mine.0.as_deref().unwrap_or(model),
@@ -499,6 +503,7 @@ fn cli(cfg: &Config, dir: &Path) -> Command {
     }
     cmd.env_remove("ENABLE_CLAUDEAI_MCP_SERVERS")
         .env_remove("DISABLE_AUTOUPDATER");
+    crate::git::unguard(&mut cmd);
     cmd.current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -560,16 +565,10 @@ fn own_flow(dir: &Path) -> bool {
     .any(|t| t.to_lowercase().contains("worktree"))
 }
 
-/// O git numa pasta, sem rodar programa do config dela: a saída, ou nada se falhou.
+/// O git numa pasta: a saída, ou nada se falhou.
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    crate::platform::program("git")
-        .args([
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-C",
-        ])
+    crate::git::git()
+        .arg("-C")
         .arg(dir)
         .args(args)
         .stdin(Stdio::null())
@@ -611,7 +610,8 @@ pub fn bg(
     prompt: &str,
 ) -> Command {
     let mut cmd = cli(cfg, dir);
-    cmd.args(["--bg", "--name", name, "--model", model]);
+    cmd.args(["--bg", "--name", name]);
+    brain::pick_model(&mut cmd, model);
     if !effort.is_empty() {
         cmd.args(["--effort", effort]);
     }
@@ -864,7 +864,7 @@ pub fn follow(cfg: &Config, agents: &[Agent]) {
     }
 }
 
-/// O fim de um trabalho: a última mensagem dele vira o texto da tarefa e um Haiku a resume em duas
+/// O fim de um trabalho: a última mensagem dele vira o texto da tarefa e um modelo leve a resume em duas
 /// linhas. Terminou bem, a tarefa fica `pronto`. O resultado é texto do trabalho, que pode ter lido a
 /// web, o Slack ou um card sem o leme saber: vai marcado como de terceiros (`web`), e o turno que o
 /// recebe fica contaminado.
@@ -921,7 +921,7 @@ fn end(cfg: &Config, path: &Path, a: &Agent) -> Res<()> {
     done
 }
 
-/// O resumo de duas linhas: um Haiku com esforço baixo e nenhuma ferramenta, que só lê a última
+/// O resumo de duas linhas: o modelo leve, sem ferramenta nenhuma, que só lê a última
 /// mensagem que vai no prompt. Sem ele (falhou, passou do teto), as duas primeiras frases do texto.
 fn summarize(cfg: &Config, path: &Path, title: &str, state: &str, text: Option<&str>) -> String {
     let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
@@ -942,7 +942,7 @@ fn summarize(cfg: &Config, path: &Path, title: &str, state: &str, text: Option<&
     );
     let kind = Kind {
         model: cfg.fast_model(),
-        effort: "low",
+        effort: cfg.fast_effort(),
         cap_usd: 0.1,
         deadline: Duration::from_secs(60),
         task: Some(path),
@@ -1594,8 +1594,10 @@ pub fn sweep(cfg: &Config) {
 /// Nada se perde se a cópia sair: nenhum arquivo mudado ou novo, e o último commit está no remoto.
 // ponytail: um merge com squash cuja branch já sumiu do remoto (`fetch --prune`) conta como não enviado,
 // e a cópia fica. Comparar com o head do PR resolve, se isso juntar cópias demais.
+// O git do leme não entra em submódulo (`git::STAY_OUT`), então a cópia que tem um nunca sai.
 fn sent(dir: &Path) -> bool {
-    git(dir, &["status", "--porcelain"]).is_some_and(|o| o.is_empty())
+    !dir.join(".gitmodules").exists()
+        && git(dir, &["status", "--porcelain"]).is_some_and(|o| o.is_empty())
         && git(dir, &["branch", "-r", "--contains", "HEAD"]).is_some_and(|o| !o.is_empty())
 }
 
@@ -1898,11 +1900,23 @@ mod tests {
             assert!(removed.contains(&k.to_string()), "{k} passou: {removed:?}");
         }
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+        // O Claude Code escolhe o Haiku sozinho em subagentes e tarefas de fundo: o apelido vai no
+        // Sonnet, a não ser que o operador tenha pedido o Haiku.
+        let small = |c: &Command| {
+            c.get_envs()
+                .find(|(k, _)| *k == "ANTHROPIC_DEFAULT_HAIKU_MODEL")
+                .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        assert_eq!(small(&cmd).as_deref(), Some("claude-sonnet-5-6"));
+        for haiku in ["haiku", "Haiku"] {
+            let asked = bg(&cfg, Path::new("/src/loja"), "x", haiku, "", "leia");
+            assert_eq!(small(&asked), None, "{haiku}");
+        }
     }
 
     /// O trabalho que o leme começa vira uma tarefa em `tarefas/`, que acompanha o estado dele pelo
     /// CLI; a pergunta vira «precisa de você» e a resposta o faz continuar na mesma conversa; no fim,
-    /// ganha a última mensagem e o resumo de um Haiku sem ferramenta nenhuma, uma vez; o que sai da
+    /// ganha a última mensagem e o resumo de um modelo leve sem ferramenta nenhuma, uma vez; o que sai da
     /// lista para; e parar é o `claude stop`.
     #[test]
     fn a_job_asks_gets_the_answer_and_ends() {
@@ -2003,7 +2017,7 @@ mod tests {
         follow(&cfg, &[agent("parado", answered - 5_000, None)]);
         assert_eq!(tasks::load(&path).unwrap().task.state, "rodando");
 
-        // No fim: a última mensagem inteira do transcript e o resumo do Haiku, uma vez.
+        // No fim: a última mensagem inteira do transcript e o resumo do modelo leve, uma vez.
         let slug: String = repo
             .display()
             .to_string()
@@ -2030,7 +2044,7 @@ mod tests {
         assert_eq!(worker.lines().count(), 1);
         assert!(
             worker.contains("--tools  --permission-prompts none")
-                && worker.contains("--model haiku --effort low")
+                && worker.contains("--model sonnet --effort medium")
                 && worker.contains("--strict-mcp-config"),
             "{worker}"
         );
@@ -2342,13 +2356,34 @@ mod tests {
         assert_eq!(pick(json!({})), ("sonnet".into(), "high".into()));
         assert_eq!(
             pick(json!({"tipo": "revisar"})),
-            ("haiku".into(), "high".into())
+            ("opus".into(), "high".into())
         );
         assert_eq!(
             pick(json!({"tipo": "entender", "modelo": "opus", "esforco": "max"})),
             ("opus".into(), "max".into())
         );
-
+        // O planejar e o trabalho complexo vão no Opus xhigh; o que o operador forçou ainda vence.
+        let opus = || ("opus".into(), "xhigh".into());
+        assert_eq!(pick(json!({"tipo": "planejar"})), opus());
+        assert_eq!(pick(json!({"complexo": true})), opus());
+        assert_eq!(
+            pick(json!({"complexo": true, "modelo": "sonnet"})),
+            ("sonnet".into(), "xhigh".into())
+        );
+        // A regra do operador vence a marca de complexo, que é do modelo; o pedido dele vence a regra.
+        let rule = |model: Option<&str>| crate::rules::RuleChange {
+            id: "implementar".into(),
+            model: model.map(String::from),
+            ..Default::default()
+        };
+        crate::rules::apply(&cfg, &rule(Some("sonnet"))).unwrap();
+        assert_eq!(
+            pick(json!({"complexo": true})),
+            ("sonnet".into(), "xhigh".into())
+        );
+        assert_eq!(pick(json!({"complexo": true, "modelo": "opus"})), opus());
+        crate::rules::apply(&cfg, &rule(None)).unwrap();
+        assert_eq!(pick(json!({"complexo": true})), opus());
         // Turno contaminado: mesmo pedido pelo operador, cartão.
         crate::actions::open_turn(&cfg, "pedidos", "Começa um trabalho na loja de novo").unwrap();
         crate::actions::contaminate(&cfg).unwrap();
@@ -2381,6 +2416,20 @@ mod tests {
             json!({"repo": "outra", "nome": "x", "briefing": "y", "ordem": "começa um trabalho na loja", "motivo": "z"}),
         );
         assert!(err && text.contains("acme/loja"), "{text}");
+
+        // Haiku que o operador não escreveu não sobe; o que ele escreveu, sobe.
+        let haiku = |said: &str| {
+            crate::actions::open_turn(&cfg, "pedidos", said).unwrap();
+            let mut a = ask("leitura", said);
+            a["modelo"] = "haiku".into();
+            call(a)
+        };
+        let (err, text) = haiku("faz a leitura do livro");
+        assert!(err && text.contains("Haiku só quando"), "{text}");
+        let (err, text) = haiku("faz a leitura do livro, mas não usa haiku");
+        assert!(err && text.contains("Haiku só quando"), "{text}");
+        let (err, text) = haiku("faz a leitura do livro no Haiku");
+        assert!(!err, "{text}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

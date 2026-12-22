@@ -477,8 +477,8 @@ pub fn run_dir(cfg: &Config) -> Res<std::path::PathBuf> {
     Ok(dir)
 }
 
-/// O `claude -p` stream-json comum a cérebros e trabalhadores: a conta do `config.toml`, sem git
-/// nem atualização, num grupo de processos próprio (o Ctrl+C do terminal vai só para o leme).
+/// O `claude -p` stream-json comum a cérebros e trabalhadores: a conta do `config.toml`, sem as
+/// instruções de git nem atualização, com o `git` que ele roda protegido (`git::guard`), num grupo de processos próprio (o Ctrl+C do terminal vai só para o leme).
 pub fn command(cfg: &Config, dir: &std::path::Path) -> Command {
     let mut cmd = claude(cfg);
     cmd.args([
@@ -497,6 +497,7 @@ pub fn command(cfg: &Config, dir: &std::path::Path) -> Command {
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::null());
+    crate::git::guard(&mut cmd);
     crate::platform::detach(&mut cmd);
     cmd
 }
@@ -517,7 +518,21 @@ pub fn claude_at(account: &std::path::Path) -> Command {
     } else {
         cmd.env("CLAUDE_CONFIG_DIR", account);
     }
+    // O Claude Code escolhe o Haiku sozinho em subagentes embutidos e tarefas de fundo: o apelido
+    // `haiku` passa a ser o Sonnet. Quem pede o Haiku pelo nome desfaz isso (`pick_model`).
+    cmd.env(SMALL_MODEL_VAR, crate::config::SMALL_MODEL);
     cmd
+}
+
+/// Para onde o Claude Code leva o apelido `haiku` e as tarefas de fundo.
+const SMALL_MODEL_VAR: &str = "ANTHROPIC_DEFAULT_HAIKU_MODEL";
+
+/// O `--model` de uma chamada. O Haiku pedido pelo nome (pelo operador) é o Haiku de verdade.
+pub fn pick_model(cmd: &mut Command, model: &str) {
+    cmd.args(["--model", model]);
+    if model.to_lowercase().contains("haiku") {
+        cmd.env_remove(SMALL_MODEL_VAR);
+    }
 }
 
 /// Sobe o processo e lê o stdout numa thread: cada linha JSON vira uma mensagem do canal.
@@ -598,7 +613,8 @@ impl Brain {
         if !dirs.is_empty() {
             cmd.arg("--add-dir").args(&dirs);
         }
-        cmd.args(["--model", model, "--effort", &cfg.effort])
+        pick_model(&mut cmd, model);
+        cmd.args(["--effort", &cfg.effort])
             .args(["--system-prompt", &system_prompt(cfg)])
             .args(match fork {
                 Some(source) => vec![
@@ -1612,7 +1628,7 @@ pub mod tests {
             asked,
             [
                 json!({"subtype": "set_model", "model": "opus"}),
-                json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "high"}}),
+                json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "xhigh"}}),
                 json!({"subtype": "set_model", "model": "sonnet"}),
                 json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "low"}}),
             ]

@@ -138,7 +138,7 @@ fn exec(v: &Verify, dir: &Path, text: &str) -> Res<String> {
         .collect();
     let log = dir.join("saida.txt");
     let file = std::fs::File::create(&log)?;
-    let mut child = crate::platform::program(&argv[0])
+    let mut child = crate::git::unguard(&mut crate::platform::program(&argv[0]))
         .args(&argv[1..])
         .envs(v.env.iter().map(|(k, x)| (k, x)))
         .current_dir(dir)

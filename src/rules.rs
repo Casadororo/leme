@@ -557,6 +557,16 @@ mod tests {
             .is_err()
         );
 
+        // A pesquisa no Opus que ele escolheu ganha o teto do Opus.
+        let cap = || cfg.for_research(false).deep.cap_usd;
+        assert_eq!(cap(), cfg.deep.cap_usd);
+        let opus = RuleChange {
+            model: Some("opus".into()),
+            ..change("entender")
+        };
+        apply(&cfg, &opus).unwrap();
+        assert_eq!(cap(), cfg.deep.complex_cap_usd);
+
         apply(&cfg, &change("implementar")).unwrap();
         assert_eq!(rule(&cfg, "implementar"), standard);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
