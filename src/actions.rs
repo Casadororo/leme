@@ -434,7 +434,7 @@ pub fn progress_path(cfg: &Config) -> PathBuf {
 
 /// O andamento do turno no arquivo `turn` (`turn_file`).
 pub fn progress_at(turn: &Path) -> Option<Value> {
-    serde_json::from_str(&std::fs::read_to_string(turn.with_extension("andamento.json")).ok()?).ok()
+    serde_json::from_str(&crate::platform::read(&turn.with_extension("andamento.json")).ok()?).ok()
 }
 
 /// Abre o turno do processo (o dos testes que propõem sem cérebro).
@@ -596,6 +596,10 @@ pub struct Proposal {
     /// O operador pediu a ação com as palavras dele no turno em que ela nasceu.
     pub asked: bool,
     pub status: String,
+    /// Quando nasceu: a hora do turno que a propôs (0: não se sabe).
+    pub at: i64,
+    /// Como terminou, com o texto que o cartão mostra.
+    pub result: String,
 }
 
 /// Grava uma proposta pendente. Recusa se não há turno aberto pelo operador. `asked`: o operador pediu
@@ -611,7 +615,8 @@ pub fn propose(
     let t = require_turn(cfg)?;
     let contaminated = t["contaminado"] == true;
     let ws = t["ws"].as_str().unwrap_or_default();
-    let pre = json!({"contaminado": contaminated, "turno": t["at"], "pedido": asked});
+    let pre =
+        json!({"contaminado": contaminated, "turno": t["at"], "pedido": asked, "espera": true});
     let tx = db::write(c)?;
     let id = db::next_id(&tx, "proposal")?;
     tx.execute(
@@ -630,7 +635,7 @@ pub fn propose(
 pub fn get(c: &Connection, id: i64) -> Res<Proposal> {
     c.query_row(
         "SELECT id, kind, args, args_hash, coalesce(rationale, ''), coalesce(preconditions, '{}'), status,
-                coalesce(ws, '')
+                coalesce(ws, ''), coalesce(result, '')
          FROM proposal WHERE id = ?1",
         [id],
         |r| {
@@ -645,6 +650,8 @@ pub fn get(c: &Connection, id: i64) -> Res<Proposal> {
                 contaminated: pre["contaminado"] == true,
                 asked: pre["pedido"] != false,
                 status: r.get(6)?,
+                at: pre["turno"].as_i64().unwrap_or(0),
+                result: r.get(8)?,
             })
         },
     )
@@ -664,6 +671,47 @@ pub fn pending_after(c: &Connection, after: i64, ws: &str) -> Res<Vec<i64>> {
     Ok(ids)
 }
 
+/// As que esperam a decisão, também as de antes de o leme fechar. Sem `espera`, a proposta é de uma
+/// versão que dizia na tela que o cartão expirou, e ele não volta.
+pub fn waiting(c: &Connection) -> Res<Vec<i64>> {
+    let ids = c
+        .prepare(
+            "SELECT id FROM proposal WHERE status = 'pendente'
+             AND json_extract(preconditions, '$.espera') = 1 ORDER BY id",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(ids)
+}
+
+/// O operador desistiu do cartão, ou o corrigiu e vem outro: só com as palavras dele no turno, e nunca
+/// num turno que leu texto de outras pessoas, que poderia pedir para sumir com um pedido dele. O cartão
+/// diz que foi o leme que o tirou, e por quais palavras.
+pub fn withdraw(c: &Connection, cfg: &Config, id: i64, order: &str) -> Res<String> {
+    let t = require_turn(cfg)?;
+    if !asked(t["pedido"].as_str().unwrap_or_default(), order) {
+        return Err(
+            "tirar um cartão é do operador: passe em ordem as palavras dele, literais, que desistem \
+             do pedido ou o corrigem; sem elas, o cartão fica."
+                .into(),
+        );
+    }
+    let p = get(c, id)?;
+    if t["contaminado"] == true {
+        return Err(format!(
+            "este turno leu texto de outras pessoas, e nele nenhum cartão sai: diga ao operador que o \
+             cartão «{}» (proposta {id}) continua esperando e que quem o recusa, se quiser, é ele.",
+            headline(&p)
+        )
+        .into());
+    }
+    let quote = order.trim_matches(|c: char| !c.is_alphanumeric());
+    let quote = crate::context::cut(&crate::redact::redact(quote), 80);
+    let why = format!("o leme tirou, porque você disse «{quote}»");
+    decide_as(c, cfg, id, "recusada", None, Some(&why))?;
+    Ok(format!("a proposta {id} saiu da espera: nada foi feito."))
+}
+
 pub fn last_id(c: &Connection) -> Res<i64> {
     Ok(
         c.query_row("SELECT coalesce(max(id), 0) FROM proposal", [], |r| {
@@ -672,11 +720,25 @@ pub fn last_id(c: &Connection) -> Res<i64> {
     )
 }
 
-/// `aprovada`, `recusada` ou `expirada`; só de uma pendente.
+/// `aprovada` ou `recusada`; só de uma pendente.
 pub fn decide(c: &Connection, cfg: &Config, id: i64, status: &str) -> Res<()> {
+    decide_as(c, cfg, id, status, None, None)
+}
+
+/// `hash`: só se os argumentos ainda são estes. `why`: o que o cartão diz de uma decisão que não foi do
+/// operador.
+fn decide_as(
+    c: &Connection,
+    cfg: &Config,
+    id: i64,
+    status: &str,
+    hash: Option<&str>,
+    why: Option<&str>,
+) -> Res<()> {
     let n = c.execute(
-        "UPDATE proposal SET status = ?2, decided_at = ?3 WHERE id = ?1 AND status = 'pendente'",
-        params![id, status, time::now_ms()],
+        "UPDATE proposal SET status = ?2, decided_at = ?3, result = coalesce(?5, '')
+         WHERE id = ?1 AND status = 'pendente' AND args_hash = coalesce(?4, args_hash)",
+        params![id, status, time::now_ms(), hash, why],
     )?;
     if n == 0 {
         return Err(format!("a proposta {id} não está pendente").into());
@@ -692,15 +754,26 @@ pub fn confirm(p: &Proposal) -> Option<&str> {
     (tier(&p.kind) == Tier::T3).then(|| p.args["alvo"].as_str().unwrap_or("?"))
 }
 
-/// Aprova: um T3 só com o nome do alvo digitado, igual (`.claude/rules/seguranca.md`).
-pub fn approve(c: &Connection, cfg: &Config, id: i64, typed: Option<&str>) -> Res<()> {
+/// Aprova: um T3 só com o nome do alvo digitado, igual (`.claude/rules/seguranca.md`). `seen` é o
+/// `args_hash` do cartão que a tela mostrou: com o cartão esperando por horas, outra janela do leme
+/// pode ter trocado o texto ou o destino, e a aprovação só vale para o que o operador viu.
+pub fn approve(
+    c: &Connection,
+    cfg: &Config,
+    id: i64,
+    typed: Option<&str>,
+    seen: Option<&str>,
+) -> Res<()> {
     let p = get(c, id)?;
+    if seen.is_some_and(|h| h != p.args_hash) {
+        return Err("o cartão mudou depois de você o ver: confira e aprove de novo".into());
+    }
     if let Some(name) = confirm(&p)
         && typed.map(str::trim) != Some(name)
     {
         return Err(format!("para aprovar, digite o nome do alvo: {name}").into());
     }
-    decide(c, cfg, id, "aprovada")
+    decide_as(c, cfg, id, "aprovada", Some(&p.args_hash), None)
 }
 
 /// O operador editou o texto: a proposta continua pendente e pede o Enter de novo. Um T3 não se
@@ -756,20 +829,52 @@ pub fn execute(
             None => ("falhou", e.to_string()),
         },
     };
-    c.execute(
-        "UPDATE proposal SET status = ?2, result = ?3 WHERE id = ?1",
-        params![id, status, result],
-    )?;
-    let t = match (status, &ran) {
-        ("pendente", _) => "cancelada",
-        ("aprovada", _) => "incerta",
+    let t = match status {
+        "pendente" => "cancelada",
+        "aprovada" => "incerta",
         _ => "resultado",
     };
-    log_action(
-        cfg,
-        json!({"t": t, "id": id, "at": time::now_ms(), "status": status, "resultado": result}),
-    )?;
-    ran
+    let kept = c
+        .execute(
+            "UPDATE proposal SET status = ?2, result = ?3 WHERE id = ?1",
+            params![id, status, result],
+        )
+        .map_err(Into::into)
+        .and_then(|_| {
+            log_action(
+                cfg,
+                json!({"t": t, "id": id, "at": time::now_ms(), "status": status, "resultado": result}),
+            )
+        });
+    // A escrita saiu e só o registro dela falhou: dizer «falhou» levaria a pedir de novo.
+    ran.map(|d| match kept {
+        Ok(()) => d,
+        Err(_) => Done {
+            said: format!("{} (o leme não conseguiu gravar o registro)", d.said),
+            ..d
+        },
+    })
+}
+
+/// O motivo de uma falha, para o cartão: um erro de arquivo do próprio leme vira frase, sem o texto do
+/// sistema (que fica no resultado da proposta e no log). Num envio e num card ele só acontece antes de
+/// o pedido ir ao trabalhador.
+pub fn why(kind: &str, e: &(dyn std::error::Error + 'static)) -> String {
+    let Some(io) = e.downcast_ref::<std::io::Error>() else {
+        return crate::db::say(&e.to_string());
+    };
+    let what = match io.kind() {
+        std::io::ErrorKind::StorageFull => "o disco está cheio",
+        std::io::ErrorKind::BrokenPipe => "o trabalhador fechou antes de receber o pedido",
+        std::io::ErrorKind::PermissionDenied => {
+            "o leme não tem permissão para gravar na pasta dele"
+        }
+        _ => "um arquivo de trabalho do leme não pôde ser gravado",
+    };
+    match kind {
+        "envio" | "card" => format!("{what}. Nada saiu"),
+        _ => what.into(),
+    }
 }
 
 /// A conferência que chegou depois do «feito»: vai para o resultado da proposta e para o log.
@@ -1024,6 +1129,30 @@ mod tests {
         );
         let many = "T\na\nb\nc";
         assert_eq!(summary(many, true), ("a b…".into(), false));
+    }
+
+    /// O envio saiu e só o registro dele falhou: continua feito, com o aviso, e nunca «falhou», que
+    /// ofereceria mandar de novo.
+    #[test]
+    fn a_send_that_went_out_is_never_a_failure() {
+        let cfg = config("saiu-sem-registro");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        let args = json!({"canal": "C1", "texto": "bom dia"});
+        open_turn(&cfg, "pedidos", "avisa o time").unwrap();
+        let id = propose(&c, &cfg, "envio", &args, "", true).unwrap();
+        decide(&c, &cfg, id, "aprovada").unwrap();
+        // No lugar do registro, uma pasta: nada se grava nele.
+        let log = cfg.data_dir.join("log/acoes.jsonl");
+        std::fs::remove_file(&log).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        let sent = execute(&c, &cfg, id, |_| Ok(Done::new("enviada", None))).unwrap();
+        assert_eq!(
+            sent.said,
+            "enviada (o leme não conseguiu gravar o registro)"
+        );
+        assert_eq!(get(&c, id).unwrap().status, "feita");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
     #[test]

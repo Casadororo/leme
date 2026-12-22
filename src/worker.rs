@@ -784,15 +784,12 @@ pub fn run_watched(
     // `nota`: a última frase da narração, a linha que muda enquanto ele roda; `plano` e `fontes`,
     // o bloco vivo da tarefa.
     let report = |out: &WorkerOut, note: &str| {
-        let tmp = progress.with_extension("novo");
         let mut v = json!({"model": kind.model, "since": since, "tools": out.tools,
             "plano": out.plan, "fontes": out.sources});
         if !note.is_empty() {
             v["nota"] = note.into();
         }
-        if std::fs::write(&tmp, v.to_string()).is_ok() {
-            let _ = std::fs::rename(&tmp, &progress);
-        }
+        let _ = crate::platform::replace(&progress, &v.to_string(), false);
     };
     let read_dirs: Vec<std::path::PathBuf> = dirs.iter().map(Into::into).collect();
     let mut out = WorkerOut::default();
@@ -1074,15 +1071,12 @@ fn run_watched_agy(
     );
     let since = time::now_ms();
     let report = |out: &WorkerOut, note: &str| {
-        let tmp = progress.with_extension("novo");
         let mut v = json!({"model": model, "since": since, "tools": out.tools,
             "plano": out.plan, "fontes": out.sources});
         if !note.is_empty() {
             v["nota"] = note.into();
         }
-        if std::fs::write(&tmp, v.to_string()).is_ok() {
-            let _ = std::fs::rename(&tmp, &progress);
-        }
+        let _ = crate::platform::replace(&progress, &v.to_string(), false);
     };
     let mut out = WorkerOut::default();
     report(&out, "");

@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type UIEvent } from 'react'
-import { empty, enterTarget, layout, step, type Chat, type Event, type Item, type Turn } from './chat'
+import { age, early, empty, keyFor, layout, nextAge, nextCard, step, waitingCards, type Chat, type Event, type Item, type Turn } from './chat'
 import { connect, type AppInfo, type Core, type Link } from './core'
 import Dock from './Dock'
 import { ActionCard } from './ActionCard'
@@ -52,6 +52,13 @@ export default function App() {
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null)
   const [speakingId, setSpeakingId] = useState<string | null>(null)
   const [voiceError, setVoiceError] = useState<string | null>(null)
+  // Por que a última tecla não decidiu o cartão, por uns segundos, no rodapé da caixa.
+  const [why, setWhy] = useState<string | null>(null)
+  useEffect(() => {
+    if (!why) return
+    const t = setTimeout(() => setWhy(null), 6000)
+    return () => clearTimeout(t)
+  }, [why])
   const [micToggleTick, setMicToggleTick] = useState(0)
   const core = useRef<Core | null>(null)
   const settings = useRef<Settings | null>(null)
@@ -273,25 +280,45 @@ export default function App() {
     core.current?.send({ t: 'decide', id, choice, text, enter })
   }, [])
   // O que se envia com o núcleo abrindo espera nele: até lá, a tela mostra a mensagem, e o núcleo a devolve
-  // quando a atende. Com o núcleo religando não há quem a guarde: `false` diz a quem enviou que ela fica na
-  // caixa.
+  // quando a atende. `false` diz a quem enviou que o texto fica na caixa, com o motivo no rodapé: o núcleo
+  // está religando e não há quem a guarde, ou a tecla não valeu.
   const linkNow = useRef(link)
   linkNow.current = link
-  const send = useCallback((text: string, images: Pasted[] = []) => {
+  const send = useCallback((text: string, images: Pasted[] = []): boolean => {
     if (linkNow.current === 'religando') return false
+    // As teclas da caixa (Enter vazio, `x`, `e`, a troca, o nome de um T3) decidem o cartão que as mostra,
+    // sempre pelo id dele: o núcleo não escolhe cartão nenhum pelo app. Como um cartão espera por quantas
+    // mensagens vierem, só vale o que está à vista: fora dela, a tecla leva até ele, e a seguinte decide.
+    const p = images.length ? null : nextCard(chatNow.current)
+    const key = p && keyFor(p, text)
+    if (p && key) {
+      const now = Date.now()
+      const seen = inView(`[data-testid="proposta-${p.id}"]`)
+      // O que se escreve no cartão só vale depois de salvo: decidir agora mandaria o texto de antes.
+      const draft = document.querySelector<HTMLElement>(`.column [data-testid="proposta-${p.id}"] [data-edicao]`)
+      const why = draft ? 'salve ou cancele a edição antes' : !seen ? 'este cartão ainda espera a sua decisão: tecle de novo para decidir' : early(chatNow.current, now) ? 'o cartão acabou de aparecer: leia e tecle de novo' : null
+      setWhy(why)
+      if (why) {
+        draft?.focus()
+        if (!seen) dispatch({ t: 'hold', now })
+        return !text.trim()
+      }
+      // Editar abre o texto no próprio cartão, como o botão.
+      if (key.choice === 'edit') document.querySelector<HTMLElement>(`.column [data-testid="proposta-${p.id}"] [data-key="e"]`)?.click()
+      // Sem o nome digitado, um T3 não roda: a tela não o marca, e o núcleo diz o que falta.
+      else if (p.confirm && !text.trim()) core.current?.send({ t: 'decide', id: p.id, choice: 'approve', enter: true })
+      else decide(p.id, key.choice, key.text, true)
+      return true
+    }
+    if (!text.trim() && !images.length) return true
+    setWhy(null)
     sent()
-    if (!live.current && (text.trim() || images.length)) {
+    if (!live.current) {
       const n = images.length
       setHeld((h) => [...h, { text: text.trim() || (n === 1 ? '1 imagem' : `${n} imagens`), pics: n > 0 }])
     }
-    // Enter na caixa vazia aprova o cartão que espera: ele também já se vê, e o núcleo recebe o id do
-    // cartão que a tela escolheu, para os dois decidirem o mesmo. Um que pede o nome digitado, ou
-    // nenhum, vai como a linha vazia, e o núcleo diz o que falta.
-    if (!text.trim() && !images.length) {
-      const t = enterTarget(chatNow.current, Date.now())
-      if (t && !t.confirm) return decide(t.id, 'approve', undefined, true)
-    }
     core.current?.send(images.length ? { t: 'line', text, images } : { t: 'line', text })
+    return true
   }, [decide])
   const answer = useCallback((id: string, text: string) => core.current?.send({ t: 'answer', id, text }), [])
   // Edita (com texto) ou tira (sem) a mensagem que a tarefa ainda não leu.
@@ -320,11 +347,13 @@ export default function App() {
     el?.scrollIntoView({ block: 'center' })
     setWant(null)
   }, [want, lastAsk, chat.task])
-  // O bloco que terminou vira uma linha depois de FOLD: um relógio só, para o próximo que dobra.
+  // O bloco que terminou vira uma linha depois de FOLD, e o cartão que espera diz de quando é: um relógio
+  // só, para o próximo que muda.
   const [, bump] = useState(0)
   const now = Date.now()
   const blocks = rows.flatMap((r) => (r.k === 'start' && r.es.length === 1 && r.es[0].task ? [chat.tasks[r.es[0].task]] : []))
-  const next = Math.min(...blocks.flatMap((t) => (t?.ended_at && now - t.ended_at <= FOLD ? [t.ended_at + FOLD - now] : [])))
+  const waiting = shown.flatMap((it) => (it.k === 'card' && it.decided === null && it.p.at ? [nextAge(it.p.at, now) - now] : []))
+  const next = Math.min(...waiting, ...blocks.flatMap((t) => (t?.ended_at && now - t.ended_at <= FOLD ? [t.ended_at + FOLD - now] : [])))
   useEffect(() => {
     if (!Number.isFinite(next)) return
     const t = setTimeout(() => bump((n) => n + 1), next + 100)
@@ -336,6 +365,7 @@ export default function App() {
   const said = rows.filter((r) => r.k !== 'item' || (r.it.k !== 'route' && r.it.k !== 'done')).length
   const { talk, sent, scroll, news, toEnd } = useReading(reading, shown, said + Object.keys({ ...chat.live, ...chat.partial }).length, chat.partial, chat.live)
 
+  const keyCard = nextCard(chat)
   const tasks = Object.values(chat.tasks)
   const asks = tasks.filter((t) => t.state === ASKS).length
   const running = tasks.filter((t) => t.state === 'rodando').length
@@ -388,7 +418,7 @@ export default function App() {
       <main className="main">
         <div className="talk" ref={talk} onScroll={scroll}>
           <div className="column">
-            {chat.task && <TaskCard task={chat.task} live={chat.tasks[chat.task.id]} back={() => send('/frente')} answer={answer} />}
+            {chat.task && <TaskCard task={chat.task} live={chat.tasks[chat.task.id]} cards={waitingCards(chat)} back={() => send('/frente')} answer={answer} />}
             {rows.map((r, i) => {
               switch (r.k) {
                 case 'item':
@@ -396,6 +426,8 @@ export default function App() {
                     <Entry
                       key={i}
                       it={r.it}
+                      keys={r.it.k === 'card' && r.it.p === keyCard}
+                      age={r.it.k === 'card' ? age(r.it.p.at, now) : null}
                       decide={decide}
                       send={send}
                       recall={recall}
@@ -435,6 +467,7 @@ export default function App() {
           chat={chat}
           away={link === 'religando'}
           send={send}
+          why={why}
           stop={stop}
           news={news}
           toEnd={toEnd}
@@ -686,7 +719,7 @@ const the = (kind: string) => (kind === 'pesquisa' ? 'à pesquisa' : kind === 't
 /** A conversa de uma tarefa: o que ela é, o pedido que o leme fez (fechado), o plano inteiro, as
  * fontes, os arquivos, os PRs e o resultado no tema de leitura. O estado e o texto seguem o painel: o
  * trabalho respondido volta a rodar e termina com a conversa aberta. */
-function TaskCard({ task, live, back, answer }: { task: Opened; live?: Task; back: () => void; answer: (id: string, text: string) => void }) {
+function TaskCard({ task, live, cards, back, answer }: { task: Opened; live?: Task; cards: number; back: () => void; answer: (id: string, text: string) => void }) {
   const state = live?.state ?? task.state
   const text = live?.text ?? task.text
   return (
@@ -694,6 +727,11 @@ function TaskCard({ task, live, back, answer }: { task: Opened; live?: Task; bac
       <button className="back" onClick={back}>
         ← conversa principal
       </button>
+      {cards > 0 && (
+        <p className="cards-wait" data-testid="cartoes-na-principal">
+          {cards === 1 ? '1 cartão espera' : `${cards} cartões esperam`} a sua decisão na conversa principal
+        </p>
+      )}
       <header>
         <span className="kind-ic">
           <Icon n={KIND_ICON[task.kind] ?? 'trabalho'} size={18} />
@@ -743,9 +781,25 @@ function TaskCard({ task, live, back, answer }: { task: Opened; live?: Task; bac
   )
 }
 
+/** O cartão inteiro está à vista na conversa? Se não, a conversa rola até ele. Num mais alto que a tela, o
+ * que conta são os botões, no fim dele. A folga é menor que a margem de dentro do cartão: um pixel cortado
+ * na borda não esconde nada, e não gasta uma tecla. */
+function inView(selector: string): boolean {
+  const el = document.querySelector(`.column ${selector}`)
+  const talk = el?.closest('.talk')?.getBoundingClientRect()
+  if (!el || !talk) return false
+  const box = el.getBoundingClientRect()
+  const tall = box.height > talk.height
+  if (box.bottom <= talk.bottom + 8 && (tall ? box.bottom > talk.top : box.top >= talk.top - 8)) return true
+  el.scrollIntoView({ block: tall ? 'end' : 'center' })
+  return false
+}
+
 /** Um item da conversa como veio do núcleo, desenhado de novo só quando ele muda. */
 const Entry = memo(function Entry({
   it,
+  keys,
+  age,
   decide,
   send,
   recall,
@@ -754,6 +808,10 @@ const Entry = memo(function Entry({
   speak,
 }: {
   it: Item
+  /** As teclas da caixa vazia decidem este cartão. */
+  keys: boolean
+  /** De quando é um cartão que não é de agora. */
+  age: string | null
   decide: (id: number, c: Choice, text?: string) => void
   send: (text: string) => void
   recall: (refs: Memo[]) => void
@@ -792,7 +850,7 @@ const Entry = memo(function Entry({
     case 'done':
       return <Think turn={it.turn} recall={recall} />
     case 'card':
-      return <ActionCard c={it} decide={decide} />
+      return <ActionCard c={it} decide={decide} keys={keys} age={age} />
     case 'event':
       return null
     case 'note':
@@ -896,6 +954,7 @@ function Composer({
   chat,
   away,
   send,
+  why,
   stop,
   news,
   toEnd,
@@ -912,7 +971,8 @@ function Composer({
   drawer: boolean
   chat: Chat
   away: boolean
-  send: (t: string, images?: Pasted[]) => unknown
+  send: (t: string, images?: Pasted[]) => boolean
+  why: string | null
   stop: () => void
   news: number
   toEnd: () => void
@@ -942,8 +1002,7 @@ function Composer({
 
   const go = () => {
     // Enter na caixa vazia também vai: é o Enter que aprova o cartão que espera.
-    const went = send(deep && !text.startsWith('/') ? `/fundo ${text}`.trimEnd() : text, pics.map(({ media_type, data }) => ({ media_type, data })))
-    if (went === false) return
+    if (!send(deep && !text.startsWith('/') ? `/fundo ${text}`.trimEnd() : text, pics.map(({ media_type, data }) => ({ media_type, data })))) return
     setText('')
     setPics([])
     setDeep(false)
@@ -1083,6 +1142,8 @@ function Composer({
   const key = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
       e.preventDefault()
+      // A tecla presa não decide: o primeiro Enter pode ter só levado até o cartão.
+      if (e.repeat) return
       go()
     } else if (e.key === 'Escape') {
       // Um Esc, uma coisa: com gravação aberta ele cancela a gravação; com a gaveta aberta ele só a fecha.
@@ -1198,7 +1259,10 @@ function Composer({
               <Icon n="fundo" size={13} />A fundo
             </button>
           )}
-          <span className="keys" role="status">{away ? 'reabrindo, envie em instantes' : 'Enter envia · Shift+Enter quebra a linha · o chat nunca trava'}</span>
+          {/* No lugar da dica, e não numa linha a mais: a caixa mais alta tiraria o cartão da vista. */}
+          <span className={`keys ${!away && why ? 'why' : ''}`} role="status" title={(!away && why) || undefined} data-testid="tecla">
+            {away ? 'reabrindo, envie em instantes' : (why ?? 'Enter envia · Shift+Enter quebra a linha · o chat nunca trava')}
+          </span>
           {chat.busy && (
             <button className="ghost" onClick={stop}>
               Parar <kbd>Esc</kbd>

@@ -20,7 +20,6 @@ use crate::{Res, actions, research, time};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::io::Write;
 use std::path::PathBuf;
 
 /// Quantas ordens ativas cabem: a agenda não cresce sem teto.
@@ -133,17 +132,7 @@ pub fn save(cfg: &Config, o: &Order) -> Res<()> {
     let d = dir(cfg);
     crate::platform::create_dir_private(&d)?;
     let path = path(cfg, &o.id);
-    let tmp = path.with_extension("tmp");
-    let mut f = crate::platform::open_private(
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true),
-        &tmp,
-    )?;
-    f.write_all(serde_json::to_string(o)?.as_bytes())?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, path)?;
+    crate::platform::replace(&path, &serde_json::to_string(o)?, true)?;
     Ok(())
 }
 
@@ -152,7 +141,7 @@ pub fn load(cfg: &Config, id: &str) -> Res<Order> {
         return Err(format!("não há a ordem «{id}»").into());
     }
     let text =
-        std::fs::read_to_string(path(cfg, id)).map_err(|_| format!("não há a ordem «{id}»"))?;
+        crate::platform::read(&path(cfg, id)).map_err(|_| format!("não há a ordem «{id}»"))?;
     Ok(serde_json::from_str(&text)?)
 }
 
@@ -172,7 +161,7 @@ pub fn all(cfg: &Config) -> Vec<Order> {
     paths.sort();
     paths
         .iter()
-        .filter_map(|p| serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok())
+        .filter_map(|p| serde_json::from_str(&crate::platform::read(p).ok()?).ok())
         .collect()
 }
 

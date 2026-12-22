@@ -564,9 +564,27 @@ um trabalho do leme que não acabou (~50 ms por leitura, sem modelo); cards só 
 
 **Nas duas telas,** a conversa continua ao reabrir: o núcleo grava o que mandou para a tela em
 `tela.jsonl` e, ao subir, manda de novo tudo desde o último `/clear` (até as últimas 200 mensagens do
-operador). Um cartão de uma execução anterior volta expirado e sem teclas, porque a aprovação só vale
-na execução em que a proposta nasceu. O `/clear` só limpa a tela: o log, o banco e as sessões dos
-cérebros ficam como estão.
+operador). O `/clear` só limpa a tela: o log, o banco e as sessões dos cérebros ficam como estão.
+
+**Um cartão espera até o operador decidir.** Nenhuma mensagem o expira, vários ficam abertos ao mesmo
+tempo, e nem fechar o leme, nem o `/clear`, nem o `leme rebuild` o tira: ao abrir, os que esperam vêm no
+fim da conversa, e um que não é de agora diz de quando é («de ontem às 14:10»). O que segura a aprovação
+não é o prazo, são estas quatro coisas:
+
+- **Só vale o que se viu:** a aprovação leva a impressão digital dos argumentos que a tela mostrou, e o
+  banco a recusa se outra janela trocou o texto ou o destino. O cartão volta com o texto novo.
+- **As pré-condições se conferem na hora de executar,** e não quando o cartão nasceu: o merge confere de
+  novo o commit, o CI e o conflito, e para se apareceu um aviso ruim que o cartão não mostrava.
+- **Uma tecla (Enter, `x`, `e`) nunca decide o que não foi lido.** Ela é de um cartão só, o primeiro que
+  chegou depois da última mensagem (se todos são de antes dela, o último); o que chega ao lado não a
+  toma, porque quem empilha pedidos apertaria o Enter do anterior no novo. No app ela vai com o número do
+  cartão, e fora da vista só leva até ele; na TUI, com mensagens ou outro cartão no meio, ela o traz de
+  volta. Um cartão que chega, muda, volta para perto ou ganha as teclas abre um intervalo de 1 s em que a
+  tecla não vale, a tecla presa nunca passa, e com o texto em edição nenhuma tecla decide. Toda tecla que
+  não valeu diz por quê, no rodapé da caixa (na TUI, numa nota).
+- **Uma correção não deixa dois:** cada mensagem diz ao cérebro quais cartões esperam (o número e o
+  tipo), e `retirar_cartao` tira o antigo, só com as palavras do operador naquele turno, que o cartão
+  cita. Num turno que leu texto de outras pessoas nenhum sai: o cérebro diz qual o operador pode recusar.
 
 **No app (fase 3):** à esquerda o chat, à direita as tarefas, na direção «Fio» do desenho aprovado
 (papel quente, uma cor só) com duas peças da «Doca»: o cartão do resultado com as fontes em blocos e

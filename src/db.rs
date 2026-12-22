@@ -525,7 +525,8 @@ pub fn regroup_log(id: &str, at: i64) -> String {
 
 /// Monta um banco novo só a partir do log e troca o antigo por ele: as rodadas, com as entidades
 /// reextraídas, e os fatos e eventos, com os mesmos ids. Devolve quantas rodadas, fatos e eventos
-/// entraram. Os cursores e o estado dos PRs do banco antigo são mantidos, se ele abrir; senão, o próximo ingest relê
+/// entraram. Os cursores, o estado dos PRs e as propostas (os cartões que esperam a decisão, e os números
+/// delas, que não recomeçam) do banco antigo são mantidos, se ele abrir; senão, o próximo ingest relê
 /// tudo e descarta o que já está no log, e o vigia volta 14 dias e pula o que já é fato.
 pub fn rebuild(db_path: &Path, log_dir: &Path, x: &Extractor) -> Res<(usize, usize, usize)> {
     let tmp = db_path.with_extension("db.novo");
@@ -585,6 +586,10 @@ pub fn rebuild(db_path: &Path, log_dir: &Path, x: &Extractor) -> Res<(usize, usi
     {
         let _ = c.execute("INSERT OR IGNORE INTO cursor SELECT * FROM old.cursor", []);
         let _ = c.execute("INSERT OR IGNORE INTO pr SELECT * FROM old.pr", []);
+        let _ = c.execute(
+            "INSERT OR IGNORE INTO proposal SELECT * FROM old.proposal",
+            [],
+        );
         c.execute("DETACH DATABASE old", [])?;
     }
     c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;")?;

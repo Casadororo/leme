@@ -10,6 +10,10 @@ import path from 'node:path'
 import electron from 'electron'
 
 const here = path.join(import.meta.dirname, '..')
+
+/** O operador lê o cartão: passa o intervalo em que uma tecla, logo depois de ele chegar, mudar ou ganhar
+ * as teclas, não decide (`ENTER_GUARD`). */
+export const reads = (page: Page) => page.waitForTimeout(1300)
 const win32 = process.platform === 'win32'
 
 function freePort(): Promise<number> {
