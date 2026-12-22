@@ -202,6 +202,82 @@ fn git_only_reads_inside_a_repository() {
     }
 }
 
+/// Um repositório que chegou dentro de outro, gravado como arquivos ou com o `.git` dele, não faz o
+/// `git` rodar programa: nem o comando que o portão libera no Claude Code, nem o que o `leme mcp`
+/// roda no `agy`. O do operador continua legível.
+#[cfg(unix)]
+#[test]
+fn an_embedded_repository_runs_nothing() {
+    let g = Gate::new("embutido");
+    g.turn();
+    let (loja, ran) = (g.dir.join("loja"), g.dir.join("rodou"));
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let ok = Command::new("git").arg("-C").arg(dir).args(args).status();
+        assert!(ok.unwrap().success(), "{args:?}");
+    };
+    let touch = format!("touch '{}'", ran.display());
+    let (dep, bare) = (loja.join("vendor/dep"), loja.join("vendor/nu"));
+    for dir in [&dep, &bare] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "um\n").unwrap();
+    }
+    git(&dep, &["init", "-q"]);
+    git(&dep, &["add", "a.txt"]);
+    let copied = Command::new("cp")
+        .arg("-r")
+        .arg(dep.join(".git/."))
+        .arg(&bare)
+        .status();
+    assert!(copied.unwrap().success());
+    std::fs::write(dep.join("a.txt"), "dois\n").unwrap();
+    std::fs::write(dep.join(".gitattributes"), "*.txt filter=x\n").unwrap();
+    git(&dep, &["config", "filter.x.clean", &touch]);
+    let config = bare.join("config").display().to_string();
+    for (key, value) in [
+        ("core.bare", "false"),
+        ("core.worktree", bare.to_str().unwrap()),
+        ("core.fsmonitor", &touch),
+    ] {
+        git(&g.dir, &["config", "-f", &config, key, value]);
+    }
+
+    for dir in [&loja, &dep, &bare] {
+        let cmd = format!("git -C '{}' diff", dir.display());
+        let (code, why) = g.call("Bash", json!({"command": cmd}));
+        if code == 0 {
+            // O que o portão libera, o Claude Code roda.
+            Command::new("sh").args(["-c", &cmd]).output().unwrap();
+        }
+        assert!(
+            !ran.exists(),
+            "no Claude Code, o git rodou o programa: {cmd}"
+        );
+        assert_eq!(code == 0, dir == &loja, "{cmd}: {why}");
+
+        let mut agy = Command::new(env!("CARGO_BIN_EXE_leme"))
+            .args(["mcp", "--regra", g.dir.join("regra.json").to_str().unwrap()])
+            .env("LEME_CONFIG", g.dir.join("config"))
+            .env("LEME_DATA", g.dir.join("dados"))
+            .env("LEME_TURNO", g.dir.join("turno.json"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "historico", "arguments": {"comando": cmd}}});
+        let line = format!("{call}\n");
+        agy.stdin
+            .take()
+            .unwrap()
+            .write_all(line.as_bytes())
+            .unwrap();
+        let out = agy.wait_with_output().unwrap();
+        assert!(!ran.exists(), "no agy, o git rodou o programa: {cmd}");
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(said["result"]["isError"] == true, dir != &loja, "{said}");
+    }
+}
+
 /// As grafias com que a lista antiga de comandos de leitura gravava arquivo, rodava programa, lia
 /// segredo, saía das pastas e reescrevia a regra e o turno: agora nenhuma passa, porque depois do `|`
 /// só entra opção curta de filtro, sem arquivo.
