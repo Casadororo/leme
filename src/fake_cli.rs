@@ -495,19 +495,6 @@ fn worker_mode(args: &[String], all: &str) {
         out("{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.04}");
         return;
     }
-    // O juiz de `order`: sim, salvo a mensagem que pede o não.
-    if line.contains("Você confere um pedido") {
-        let said = if line.contains("JUIZ_NAO") {
-            "NÃO"
-        } else {
-            "SIM"
-        };
-        out(&format!(
-            "{{\"type\":\"assistant\",\"message\":{{\"id\":\"w\",\"content\":[{{\"type\":\"text\",\"text\":\"{said}\"}}]}}}}"
-        ));
-        out("{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.001}");
-        return;
-    }
     if line.contains("RESPOSTA") {
         if line.contains("WEB") {
             out(
@@ -957,8 +944,12 @@ fn brain_mode(args: &[String], all: &str) {
                 ),
             );
         }
+        let tool = match line.contains("LEITURA_DO_SLACK") {
+            true => "mcp__claude_ai_Slack__slack_read_thread",
+            false => "mcp__leme__recall",
+        };
         out(&format!(
-            "{{\"type\":\"assistant\",\"message\":{{\"id\":\"m{n}\",\"usage\":{{\"cache_creation_input_tokens\":10,\"cache_read_input_tokens\":6000}},\"content\":[{{\"type\":\"tool_use\",\"name\":\"mcp__leme__recall\",\"input\":{{}}}}]}}}}"
+            "{{\"type\":\"assistant\",\"message\":{{\"id\":\"m{n}\",\"usage\":{{\"cache_creation_input_tokens\":10,\"cache_read_input_tokens\":6000}},\"content\":[{{\"type\":\"tool_use\",\"name\":\"{tool}\",\"input\":{{}}}}]}}}}"
         ));
         out(&format!(
             "{{\"type\":\"assistant\",\"message\":{{\"id\":\"m{n}b\",\"usage\":{{}},\"content\":[{{\"type\":\"text\",\"text\":\"resposta {n}\"}}]}}}}"

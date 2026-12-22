@@ -128,12 +128,14 @@ núcleo, com teste.
   cérebro manda só o texto, que vai num arquivo; texto que cita arquivo de segredo não roda, a saída
   volta redigida e o turno fica contaminado. A ferramenta de comandos continua só com o `git` e o `gh`
   de leitura.
-  - **Com texto de terceiros no turno, pede o Enter** (T1): o cartão mostra o comando e o texto exato.
+  - **Com texto de terceiros na conversa, pede o Enter** (T1): o cartão mostra o comando e o texto exato.
     A contaminação que só as próprias conferências trouxeram não conta, senão corrigir a consulta e
-    conferir de novo no mesmo turno pararia a cada vez; qualquer outra origem no turno volta a pedir.
+    conferir de novo pararia a cada vez; qualquer outra origem volta a pedir.
   - **O texto que o operador aprova é o que ele lê** (`actions::plain_text`): um caractere de controle,
-    fora a quebra de linha e a tabulação, ou um invisível do Unicode é recusado, na conferência e na
-    pergunta que vai à web.
+    fora a quebra de linha e a tabulação, ou um invisível do Unicode é recusado, na conferência, na
+    pergunta que vai à web, na mensagem do Slack, no card e no pedido de um trabalho. Vale ao propor, ao editar e de novo ao
+    executar. O U+FE0F e o U+200D passam só onde desenham um emoji; a bandeira feita de caracteres
+    invisíveis (Inglaterra, Escócia, Gales) é recusada.
   - **No `psql`, texto com `\` não roda:** ela abre os comandos do programa, e um deles roda o shell.
     Que a consulta só leia, quem garante é o usuário do banco (só `SELECT`, nunca superusuário), e não
     o `default_transaction_read_only`, que o próprio texto desliga.
@@ -147,22 +149,37 @@ núcleo, com teste.
 
   | Nível | Exemplos | Como roda |
   |:-|:-|:-|
-  | T0 descobrir | memória, conferência, ler código e docs, ler Slack, ler cards, aprofundar (o trabalhador de pesquisa, só dentro de um turno aberto pelo operador; com a web, só sem texto de terceiros neste turno nem no anterior) | direto |
-  | T1 interno e reversível | começar um trabalho num repositório; uma conferência ou uma pesquisa na web com texto de terceiros ao alcance | só pedido pelo operador (abaixo, «Quando a palavra do operador basta»); direto e cancelável, ou cartão + Enter. A ideia do leme não vira ação nem cartão: vira uma frase de oferta na resposta |
+  | T0 descobrir | memória, conferência, ler código e docs, ler Slack, ler cards, aprofundar (o trabalhador de pesquisa, só dentro de um turno aberto pelo operador; com a web, só com a conversa limpa ou com a pergunta ditada pelo operador) | direto |
+  | T1 interno e reversível | começar um trabalho num repositório; uma conferência ou uma pesquisa na web numa conversa contaminada | só pedido pelo operador (abaixo, «Quando a palavra do operador basta»); direto e cancelável, ou cartão + Enter com a conversa contaminada. A ideia do leme não vira ação nem cartão: vira uma frase de oferta na resposta |
   | T2 visível a outras pessoas | mensagem no Slack, abrir card, comentário em PR ou card | cartão com o texto e o destino exatos + Enter; editou, pede de novo |
   | T3 difícil de desfazer | merge, deploy, mover, arquivar ou decidir card, apagar | ordem explícita + o nome do alvo digitado (o núcleo recusa a aprovação sem ele, venha de onde vier) |
 
 - **Nada fora de um pedido:** o núcleo recusa ação ou proposta que não nasceu num turno aberto por
   mensagem do operador. Parado, o leme não sugere nada.
 - **Turno contaminado:** se entrou texto de terceiros no turno (Slack, a web que o aprofundar leu,
-  card alheio), qualquer saída para fora no mesmo turno pede Enter, mesmo a que rodaria direto. O texto
-  continua no contexto da sessão, então o turno **seguinte** da mesma frente herda a marca, e uma
-  pergunta só (`actions::outside`) vale para toda porta: trabalho, análise, conferência, pesquisa na web
-  (também a agendada) e a origem de um fato guardado. Tirar um cartão no turno seguinte passa pelo juiz
-  abaixo, porque corrigir o que saiu de uma leitura é o caso comum. Quem muda o turno o trava antes
-  (`actions::edit_turn`): o núcleo, o portão e o `leme mcp` o gravam ao mesmo tempo, e uma gravação
-  apagaria a marca da outra. O turno que passou do prazo (15 min) não recebe mais marca, então fecha como
-  quem leu.
+  card alheio), qualquer saída para fora no mesmo turno pede Enter, mesmo a que rodaria direto. Quem
+  muda o turno o trava antes (`actions::edit_turn`): o núcleo, o portão e o `leme mcp` o gravam ao mesmo
+  tempo, e uma gravação apagaria a marca da outra.
+- **A marca é da conversa, não só do turno** (`actions::Kept`, um arquivo por sessão em
+  `run/conversas/`): o texto continua no contexto do cérebro nos turnos seguintes, então o trabalho, a
+  conferência, a pesquisa na web e a ordem da agenda com a web continuam pedindo o Enter (`third_party`).
+  - **Dura enquanto o texto pode estar lá:** ao retomar a sessão, ao reabrir o app, na bifurcação do turno
+    ao lado e na sessão nova que leva as últimas trocas de uma marcada. A conversa resumida pelo Claude
+    Code (a compactação) continua marcada, porque o resumo é o modelo que escreve, com o texto à vista. Acaba
+    só numa conversa nova que não leva nada da marcada; o `/clear` só limpa a tela. **Na prática ela não
+    acaba sozinha:** toda conversa nova leva as últimas trocas, e a marca vem com elas. Sai só se o operador
+    marcar essas trocas como «não vale mais» e a conversa recomeçar.
+  - **Vai com a tarefa** (`limpa`, em `tasks::Saved` e na ordem da agenda): o pedido de uma pesquisa quem
+    escreve é o cérebro, então a conversa que abre a tarefa, a que recebe o resultado e o turno que a lê
+    ficam com a marca da conversa que a pediu. A pergunta de um trabalho conta como o resultado dele.
+  - **Na dúvida, marcada:** a sessão sem arquivo (a de antes desta versão) ou com o arquivo ilegível.
+  - **O que o operador ditou dispensa o Enter** na pesquisa e na ordem da agenda com a web
+    (`actions::dictated`): numa mensagem de uma linha, o texto é tudo o que vem depois de «pesquisa» (ou
+    «busca», «procura»), até o fim dela, e sai como ele o escreveu. A ordem é uma lista fechada, no começo da
+    frase, sem negação, dois-pontos nem aspas antes dela. Um pedaço da mensagem não conta, porque quem escolhe o trecho é o cérebro. O núcleo não distingue o
+    que ele digitou do que colou numa linha só. Não vale para o trabalho, a conferência nem
+    a análise, porque ali o texto é do cérebro.
+  - O aviso da tela e o «retirar» de um cartão continuam olhando só o que o próprio turno leu.
 - **Pré-condições** de uma proposta são conferidas de novo na hora de executar.
 - **Log de ações** só de acréscimo, com o que foi pedido, aprovado e feito.
 
@@ -174,23 +191,23 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
 - **A citação (`ordem`) é literal,** palavra inteira, e da mensagem deste turno.
 - **Sem negação nem adiamento** («não», «espera», «depois»): na abertura da mensagem, numa mensagem
   curta, ou logo antes do que foi citado, na mesma oração.
-- **Um «sim» curto** (menos de 8 caracteres citados) precisa de uma resposta anterior nesta frente, e
-  num trabalho a oferta tem de nomear o repositório.
-- **Sem texto de terceiros** neste turno nem no anterior. Se a sessão já leu algum antes, ou se a
-  mensagem leva a ela trocas de outra frente que ela não viu, um juiz (modelo rápido, sem ferramenta,
-  que vê só a mensagem e a resposta anterior) confirma que a mensagem pede aquilo. A análise não se
-  marca pela própria resposta: segui-la não pede Enter.
+- **Um «sim» curto** (menos de 8 caracteres citados), com qualquer palavra, precisa de uma resposta
+  anterior nesta frente, e num trabalho a oferta tem de nomear o repositório.
+- **Um trabalho, só com a conversa limpa** (`actions::third_party`): na marcada, o texto que iria a ele
+  pode ter saído do que outra pessoa escreveu, então vira cartão e o operador o lê. A análise não vira
+  cartão: na conversa marcada ela perde a web (abaixo, «Análise na pasta»).
 - **Na dúvida, cartão com Enter.** O leme nunca pede uma palavra certa nem explica esta conferência.
 - **O pedido que não começou é o cartão que espera** (a pasta fechada, uma falha do CLI), sem prazo e
   com os argumentos com que nasceu. **O núcleo nunca o começa sozinho:** ele só lembra ao modelo, a cada
   mensagem da frente, que o pedido espera. Se a mensagem diz que o impedimento saiu, o modelo chama
-  `comecar_trabalho`, e o pedido nascido limpo começa sem novo «sim», com as mesmas conferências acima (o
-  juiz também); o nascido de texto de terceiros, só com o Enter. Se ele desistiu, o modelo tira o cartão (`retirar_cartao`), e com ele o pedido.
+  `comecar_trabalho`, e o pedido nascido limpo começa sem novo «sim», com as mesmas conferências acima; o
+  nascido de texto de terceiros, ou numa conversa que o leu depois, só com o Enter. Se ele desistiu, o
+  modelo tira o cartão (`retirar_cartao`), e com ele o pedido.
 - **Um pedido, um trabalho:** quem começa pela mensagem tira o cartão antes, e só um dos dois vale. A
   mensagem que chega depois do Enter, com o trabalho começando ou no ar, não sobe o segundo. O mesmo pedido
   com outro nome volta ao modelo uma vez, para ele dizer se é o que espera, e um «sim» com outro nome nunca
-  começa o que está no cartão. Depois que o
-  CLI começou, nenhuma falha do leme vira erro: ele diz que começou e o que não conseguiu gravar.
+  começa o que está no cartão. Depois que o CLI começou, nenhuma falha do leme vira erro: ele diz que
+  começou e o que não conseguiu gravar.
 
 ## Liberar uma pasta (`src/trust.rs`)
 
@@ -209,8 +226,8 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
   só daquela sessão) e diz isso na resposta.
 - «Comecei» só se diz depois do primeiro passo da sessão. Parada antes dele, a linha diz o que falta
   e oferece tentar de novo ou cancelar: nos botões, ou com quaisquer palavras do operador, e o modelo diz
-  qual das duas elas pedem. Pela conversa, o núcleo confere como num começo (`order::way_out`): com texto
-  de terceiros neste turno ou no anterior, só o clique.
+  qual das duas elas pedem. Pela conversa, o núcleo confere como num começo (`order::way_out`): numa
+  conversa marcada, tentar de novo é só no clique, e cancelar também, no turno que leu.
 
 ## Executar uma ação aprovada
 
@@ -393,6 +410,11 @@ volta ao modelo:
     `GIT_CONFIG_PARAMETERS`: o `GIT_CONFIG_COUNT` de um `env` das configurações do Claude Code vence o do
     leme (medido numa sessão real). Um trabalho, uma análise e um comando do `[[verificar]]` rodam sem
     ele, com o `git` como o operador o configurou.
+- **O conteúdo cru de um objeto num formato** (`raw`, no `branch` e no `tag`) é recusado: não diz de que
+  arquivo veio, e um segredo sairia sem ser cortado.
+- **O corte diz o que cortou:** no lugar do diff de um arquivo de segredo vai o aviso com o nome dele. O nome
+  com acento, aspas ou caractere de controle, que o `git` e o GitHub escrevem entre aspas e em octal, é
+  decodificado antes da conferência.
 - **gh:** só `pr view|list|diff|checks`, `run list|view` e `issue view`, e `api` só em
   `repos/<um repositório da regra>/…`, só GET, sem `-f`, `-F`, `--raw-field` nem `--input`, com
   cabeçalho só `Accept`. O que muda o alcance se confere nas palavras cruas, porque quais opções levam
@@ -415,10 +437,10 @@ volta ao modelo:
   nenhum `git` nem `gh`. Um texto plantado num arquivo ou numa página faria a mesma sessão ler o
   código e mandá-lo para fora dentro de um endereço. O pedido (e a ordem da agenda) que junta a web
   com um repositório é recusado, e quem precisa dos dois lê o código na conversa e junta.
-- **Com texto de outra fonte no turno, a pesquisa na web pede o Enter** (T1): o cartão mostra a pergunta
-  inteira, porque ela sai da máquina e o que entrou no turno pode tê-la escrito. Aqui a saída de uma
-  conferência também conta. Sem a web, segue direta. A ordem da agenda com a web, nesse turno, é
-  recusada: ela iria à web a cada vez sem ninguém para ler.
+- **Com texto de outra fonte na conversa, a pesquisa na web pede o Enter** (T1): o cartão mostra a pergunta
+  inteira, porque ela sai da máquina e o que entrou na conversa pode tê-la escrito. Aqui a saída de uma
+  conferência também conta. Sem a web, ou com a pergunta que o operador ditou, segue direta. A ordem da
+  agenda com a web, nessa conversa, só com o texto ditado: ela vai à web a cada vez sem ninguém para ler.
 - Um teto de custo por chamada (`--max-budget-usd`) e um prazo; `/parar` e Ctrl+C o param.
 - Usou a web ou leu texto de outras pessoas no GitHub, o turno que recebe o resultado fica
   contaminado.
@@ -432,19 +454,25 @@ pontos sobre o pedido do operador, a resposta que contamina o turno e os tetos v
   as da pasta (as mesmas dos trabalhos) e os segredos negados no `--settings`. Nunca com uma flag que
   desliga as permissões.
 - Só num turno aberto pelo operador e com as palavras dele (`ordem`, conferida no núcleo, «Quando a
-  palavra do operador basta»): com texto de terceiros ao alcance, a análise só abre ou segue pelo
-  cartão com o texto exato que iria a ela. Analisar e testar localmente é T0, como a pesquisa; a
+  palavra do operador basta»): texto de terceiros não abre nem guia uma análise. Analisar e testar localmente é T0, como a pesquisa; a
   primeira mensagem diz a ela que não abre PR, não faz commit nem push e não manda mensagem, e o que
   sai para outras pessoas continua pelo cartão + Enter.
 - A resposta dela contamina o turno: ela lê conectores e a web.
+- **Aberta ou guiada de uma conversa contaminada, ela roda sem a web** (`--disallowedTools
+  WebSearch,WebFetch`, o arquivo `sem-web` na pasta de troca): o que vai a ela quem escreve é o cérebro, e
+  uma página ou uma busca levaria o código embora. Vale dali em diante, porque o texto fica na conversa
+  dela; a que já rodava com a web sobe de novo sem ela, na mesma conversa. Não há cartão. Os comandos e os
+  conectores dela seguem as permissões da conta e da pasta: um comando que fala com a rede não é fechado
+  por aqui.
 - Tetos de custo por análise (`--max-budget-usd`) e por dia, e um máximo de abertas, nas
   Configurações; um prazo por pedido, com o interrupt documentado e, depois, o fim do processo.
 
 ## Memória
 
-- Um fato guardado num turno com texto de terceiros ao alcance leva a fonte «a partir de …», e o
-  `recall` o devolve à parte, para conferir, e não como fato conferido pelo operador.
 - A origem de um fato (`operador`, `gh`, `git`, `cards`, `sessão`, `pesquisa`, `inferido`) é
   marcada pelo núcleo, nunca pelo modelo. Só o que o operador disse e o que `gh` e `git` confirmam
   é confiável.
+- O fato que o operador mandou guardar numa conversa com texto de terceiros diz «a partir de <fonte>, não
+  conferido», a não ser que o texto guardado seja o que ele ditou, tudo o que vem depois de
+  «guarda» ou «anota». O briefing de um trabalho e a ficha de uma entidade também dizem.
 - Nada se apaga: um fato se invalida (`valid_to`, `invalidated_by`).

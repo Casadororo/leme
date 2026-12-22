@@ -262,6 +262,7 @@ pub fn start(
         pergunta: Some(question.into()),
         repos: repos.iter().map(|r| r.to_string()).collect(),
         web,
+        limpa: !crate::actions::third_party(turn),
         nucleo: turn["nucleo"].as_u64().map(|n| n as u32),
         ..Saved::default()
     };

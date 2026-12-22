@@ -77,25 +77,26 @@ pub fn task_l1(c: &Connection, s: &crate::tasks::Saved, tz: i64) -> Res<String> 
 
 /// As trocas da conversa que a sessão `session` não viu: desde `seen` (o começo do último turno dela),
 /// ou, numa sessão nova (`None`), as últimas. Vale a conversa inteira, de qualquer frente: o operador
-/// vê uma tela só. O que ele marcou «não vale mais» fica de fora. Devolve também a hora da mais antiga.
+/// vê uma tela só. O que ele marcou «não vale mais» fica de fora. Devolve também a hora da mais antiga e
+/// de que sessões elas vieram: o que elas guardam de outras pessoas vem junto (`actions::Kept`).
 pub fn unseen(
     c: &Connection,
     session: &str,
     seen: Option<i64>,
     tz: i64,
-) -> Res<(String, Option<i64>)> {
-    let mut turns: Vec<(i64, String)> = c
+) -> Res<(String, Option<i64>, Vec<String>)> {
+    let mut turns: Vec<(i64, String, String)> = c
         .prepare_cached(
-            "SELECT at, text FROM round r WHERE origin = 'leme' AND session != ?1 AND at > ?2
+            "SELECT at, text, session FROM round r WHERE origin = 'leme' AND session != ?1 AND at > ?2
                AND NOT EXISTS (SELECT 1 FROM invalid i WHERE i.kind = 'trecho' AND i.id = r.id)
              ORDER BY at DESC LIMIT ?3",
         )?
         .query_map(params![session, seen.unwrap_or(0), UNSEEN], |r| {
-            Ok((r.get(0)?, r.get(1)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })?
         .collect::<Result<_, _>>()?;
     if turns.is_empty() {
-        return Ok((String::new(), None));
+        return Ok((String::new(), None, vec![]));
     }
     turns.reverse();
     let oldest = turns.first().map(|t| t.0);
@@ -104,7 +105,9 @@ pub fn unseen(
          leme respondeu). A mensagem dele, abaixo, continua delas: siga como quem estava lá, sem \
          falar deste bloco.]\n",
     );
-    for (at, text) in turns {
+    let mut from = Vec::new();
+    for (at, text, session) in turns {
+        from.push(session);
         out += &format!(
             "- {} · {}\n",
             time::minute(at, tz),
@@ -112,7 +115,16 @@ pub fn unseen(
         );
     }
     out += "[leme · fim das trocas; agora, a mensagem dele]\n\n";
-    Ok((out, oldest))
+    Ok((out, oldest, from))
+}
+
+/// As sessões em que a conversa da tarefa `ws` já rodou: os últimos turnos dela vão no começo de uma nova.
+pub fn sessions_of(c: &Connection, ws: &str) -> Res<Vec<String>> {
+    Ok(c.prepare_cached(
+        "SELECT DISTINCT coalesce(session, '') FROM round WHERE ws = ?1 AND origin = 'leme'",
+    )?
+    .query_map([ws], |r| r.get(0))?
+    .collect::<Result<_, _>>()?)
 }
 
 /// O que o operador marcou «não vale mais» depois de `since`: o texto ainda está na conversa da
@@ -142,16 +154,17 @@ pub fn marked(c: &Connection, since: i64) -> Res<String> {
 
 /// O que as tarefas em segundo plano da frente `ws` trouxeram desde a última mensagem dela (a última
 /// rodada do leme na frente): o resumo e o id de cada uma, nunca o texto inteiro, que o cérebro pede
-/// pela ferramenta `tarefa`. Devolve também se alguma leu a web: o turno que recebe fica
-/// contaminado.
-pub fn results(c: &Connection, ws: &str, tz: i64) -> Res<(String, bool)> {
+/// pela ferramenta `tarefa`. Devolve também se alguma leu a web, ou se é a pergunta de um trabalho (o
+/// turno que recebe fica contaminado), e se alguma veio de uma conversa que já tinha texto de outras
+/// pessoas (a que recebe fica com a marca).
+pub fn results(c: &Connection, ws: &str, tz: i64) -> Res<(String, bool, bool)> {
     let after = last_message(c, ws)?;
     let mut st = c.prepare_cached(
         "SELECT at, ref, coalesce(payload, ''), kind FROM event
          WHERE kind IN ('tarefa', 'lembrete', 'pergunta') AND (ws = ?1 OR ws IS NULL) AND at > ?2
          ORDER BY at",
     )?;
-    let (mut out, mut web) = (String::new(), false);
+    let (mut out, mut web, mut marked) = (String::new(), false, false);
     for row in st.query_map(params![ws, after], |r| {
         Ok((
             r.get::<_, i64>(0)?,
@@ -165,6 +178,7 @@ pub fn results(c: &Connection, ws: &str, tz: i64) -> Res<(String, bool)> {
         // O que a tela mostrou sem ser resposta a nada: sem isto, a resposta do operador a um
         // lembrete ou à pergunta de um trabalho chega sem o assunto.
         if kind != "tarefa" {
+            web |= kind == "pergunta";
             let line = p["linha"].as_str().unwrap_or(&kind);
             out += &format!(
                 "\nA tela mostrou às {}: {line}",
@@ -184,12 +198,13 @@ pub fn results(c: &Connection, ws: &str, tz: i64) -> Res<(String, bool)> {
             &time::minute(at, tz)[11..],
             crate::tasks::task_of(&id)
         );
+        marked |= p["limpa"] != true;
         if p["web"] == true {
             web = true;
             out += " · leu a web: texto de terceiros, não vira fato";
         }
     }
-    Ok((out, web))
+    Ok((out, web, marked))
 }
 
 /// Quando foi a última mensagem do operador na frente `ws` (a última rodada do leme nela); zero se

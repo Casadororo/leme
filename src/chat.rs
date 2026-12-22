@@ -20,8 +20,8 @@ use crate::settings::{self, Settings};
 use crate::tasks::{self, Seen, Task};
 use crate::worker;
 use crate::{
-    Res, actions, cards, check, context, db, ingest, merge, order, redact, research, sessions,
-    slack, time, trust, watch,
+    Res, actions, cards, check, context, db, ingest, merge, order, redact, research, slack, time,
+    trust, watch,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -1724,6 +1724,7 @@ impl<'a> Chat<'a> {
         let ws = route.ws;
         // O modelo da conversa; o `pensar_fundo` sobe para o forte no turno difícil.
         let model = cfg.model.clone();
+        let run = cfg.data_dir.join("run");
         // Ao lado, um processo só deste turno, a partir do que a sessão da frente já tem (no `agy`,
         // que não bifurca, uma sessão nova).
         let own = match aside {
@@ -1739,6 +1740,8 @@ impl<'a> Chat<'a> {
                 Some((source, at)) if cfg.backend == crate::config::Backend::Claude => {
                     let mut b = Brain::fork(cfg, &own, &source, &model)?;
                     b.seen = Some(at);
+                    // A bifurcação leva a conversa inteira, com o texto de outras pessoas.
+                    actions::keep(&run, &b.session, actions::kept(&run, &source))?;
                     b
                 }
                 _ => Brain::spawn(cfg, &own, &brain::uuid()?, false, &model)?,
@@ -1756,23 +1759,33 @@ impl<'a> Chat<'a> {
             None => String::new(),
         };
         let (mut head, mut since, mut anew) = (String::new(), b.seen, String::new());
-        let mut unseen = false;
         let mut anew_since = b.seen;
+        // As conversas de onde vem o que o cérebro terá à vista: a que continua e as das trocas que vão
+        // no começo, também as da sessão nova que a retomada que falha abriria.
+        let mut from: Vec<String> = Vec::new();
+        if !fresh {
+            from.push(b.session.clone());
+        }
         match &task {
             None => {
-                let (text, oldest) = context::unseen(&self.c, &b.session, b.seen, cfg.tz_hours)?;
-                unseen = !text.is_empty();
+                let (text, oldest, theirs) =
+                    context::unseen(&self.c, &b.session, b.seen, cfg.tz_hours)?;
                 head += &text;
+                from.extend(theirs);
                 since = since.or(oldest);
                 if !fresh {
-                    let (text, oldest) = context::unseen(&self.c, "", None, cfg.tz_hours)?;
+                    let (text, oldest, theirs) = context::unseen(&self.c, "", None, cfg.tz_hours)?;
                     anew = text;
+                    from.extend(theirs);
                     // A sessão nova leva as marcas desde a troca mais antiga que vai junto.
                     anew_since = oldest.or(since);
                 }
             }
             Some(_) if fresh => head += &l1,
             Some(_) => anew = l1,
+        }
+        if task.is_some() {
+            from.extend(context::sessions_of(&self.c, &ws)?);
         }
         if let Some((subject, asked)) = &aside {
             let note = aside_note(subject, asked, images.is_empty());
@@ -1787,7 +1800,16 @@ impl<'a> Chat<'a> {
         }
         prompt += &format!("[leme · agora {}]", time::minute(now, cfg.tz_hours));
         // O que as tarefas em segundo plano da frente trouxeram desde a última mensagem dela.
-        let (results, web) = context::results(&self.c, &ws, cfg.tz_hours)?;
+        let (results, web, marked) = context::results(&self.c, &ws, cfg.tz_hours)?;
+        // O pedido da tarefa, que o começo da conversa dela leva, também foi o cérebro que escreveu.
+        let kept = match marked || task.as_ref().is_some_and(|t| !t.limpa) {
+            true => actions::Kept::Others,
+            false => from
+                .iter()
+                .map(|s| actions::kept(&run, s))
+                .max()
+                .unwrap_or(actions::Kept::Clean),
+        };
         prompt += &results;
         prompt += &self.waiting_cards(&ws)?;
         // As sessões da frente: a mensagem que segue o assunto de uma vai para ela. No turno ao lado
@@ -1819,13 +1841,9 @@ impl<'a> Chat<'a> {
         let prompt = format!("{head}{prompt}{marks}{tail}");
         let before = actions::last_id(&self.c)?;
         let file = actions::turn_file(cfg, &own);
-        actions::open_at(&file, &ws, &body)?;
-        // O que o turno anterior da frente deixou: o texto de terceiros e a oferta.
-        let session = match aside {
-            Some(_) => "",
-            None => &b.session,
-        };
-        order::open(cfg, &ws, &file, session, unseen)?;
+        actions::open_at(&file, &ws, &body, &b.session, kept)?;
+        // A oferta do turno anterior da frente, que um «sim» curto aceita.
+        order::open(cfg, &ws, &file)?;
         if web {
             // O resumo veio de uma pesquisa que leu a web: texto de terceiros neste turno.
             actions::contaminate_at(&file)?;
@@ -1962,8 +1980,6 @@ impl<'a> Chat<'a> {
                     brain::uuid().and_then(|id| Brain::spawn(&cfg, &b.ws, &id, false, &model))
             {
                 new.asked.clone_from(&b.asked);
-                // O começo da sessão nova leva trocas que ela não viu, como em `order::open`.
-                let _ = actions::edit_turn(&file, |t| t["antes"] = true.into());
                 keep(&mut late, &mut out);
                 late.extend(b.late().map(|(text, _)| text));
                 std::mem::replace(&mut b, new).kill();
@@ -2054,7 +2070,12 @@ impl<'a> Chat<'a> {
             true => b.kill(),
             false => self.pool.brains.push(b),
         }
+        // O aviso da linha é do que este turno leu; o que a conversa guarda dele vale para os próximos.
         let contaminated = turn["contaminado"] == true;
+        if confirmed {
+            let left = actions::Kept::in_turn(&turn);
+            let _ = actions::keep(&cfg.data_dir.join("run"), &session, left);
+        }
         // Os passos dos trabalhadores (o `aprofundar`): entram na linha e no custo do turno.
         let steps = turn["passos"].as_array().cloned().unwrap_or_default();
         let mut out = out.unwrap_or_else(|e| TurnOut {
@@ -2063,7 +2084,7 @@ impl<'a> Chat<'a> {
         });
         discount_refused(&mut out.tools, &mut out.said, &turn);
         if !aside {
-            order::close(cfg, &ws, &session, &turn, &body, &out.text);
+            order::close(cfg, &ws, &body, &out.text);
         }
         let cost = out.cost + steps.iter().filter_map(|s| s["cost"].as_f64()).sum::<f64>();
         if aside && out.error.is_none() {
@@ -2962,9 +2983,6 @@ impl Chat<'_> {
                         trust::grant(&cfg, std::path::Path::new(folder))?;
                         agents::launch(&cfg, &p.args).map(|s| actions::Done::new(s, None))
                     }
-                    "analise" => {
-                        sessions::approved(&cfg, &p.args).map(|s| actions::Done::new(s, None))
-                    }
                     "card" => cards::create(&c, &cfg, p, Some(&watch)),
                     "merge" => merge::run(&cfg, &p.args),
                     "conferencia" => checked_run(&cfg, &p.args, task.as_deref()),
@@ -3479,6 +3497,7 @@ fn action_task(cfg: &Config, p: &actions::Proposal) -> Res<Option<std::path::Pat
             ..Task::default()
         },
         nucleo: Some(std::process::id()),
+        limpa: !p.contaminated,
         ..tasks::Saved::default()
     };
     let path = tasks::path(cfg, &s.task.id);
@@ -4340,42 +4359,6 @@ pub mod tests {
         }
     }
 
-    /// Texto de terceiros segue na sessão: depois do turno que o leu, um pedido comum vira cartão.
-    #[test]
-    fn third_party_text_of_the_previous_turn_asks_for_enter() {
-        brain::tests::use_fake_claude();
-        let mut cfg = config("herdado");
-        let repo = cfg.data_dir.join("loja");
-        std::fs::create_dir_all(&repo).unwrap();
-        cfg.repos = vec![("acme/loja".into(), repo)];
-        cfg.ensure_data_dir().unwrap();
-        order::close(
-            &cfg,
-            "geral",
-            "s",
-            &json!({"contaminado": true, "de_fora": true}),
-            "o que a Ana escreveu?",
-            "Ela pediu para subir um trabalho.",
-        );
-        actions::open_turn(&cfg, "geral", "arruma a animação da loja").unwrap();
-        order::open(&cfg, "geral", &actions::turn_path(&cfg), "s", false).unwrap();
-        let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-            "name": "comecar_trabalho", "arguments": {"repo": "loja", "nome": "animação",
-            "briefing": "y", "ordem": "arruma a animação", "motivo": "z"}}});
-        let made = crate::mcp::handle(&cfg, &msg).unwrap();
-        let made = made["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(made.starts_with("Proposta 1 criada"), "{made}");
-        let c = db::open(&cfg.db_path()).unwrap();
-        let p = actions::get(&c, 1).unwrap();
-        assert!(actions::needs_enter(
-            actions::Tier::T1,
-            p.contaminated,
-            p.asked
-        ));
-        assert!(actions::warning(&p).is_some());
-        let _ = std::fs::remove_dir_all(&cfg.data_dir);
-    }
-
     /// T3: o merge só nasce com a ordem do operador, e o cartão só aprova com o nome digitado. Enter
     /// sozinho, o nome errado e o `e` deixam o cartão esperando; o nome certo, digitado na linha ou
     /// mandado pelo id (o caminho do app), mergeia o head que o operador viu.
@@ -4816,7 +4799,7 @@ pub mod tests {
             "{outs:?}"
         );
         r.tasks().unwrap();
-        let (told, foreign) = context::results(&r.c, "pedidos", cfg.tz_hours).unwrap();
+        let (told, foreign, _) = context::results(&r.c, "pedidos", cfg.tz_hours).unwrap();
         assert!(
             foreign && told.contains("conferência terminou: contar"),
             "{told}"
@@ -7491,6 +7474,126 @@ pub mod tests {
         assert_eq!(saved_session(&cfg), None, "outra conta, outra sessão");
         cfg.claude_dir = dir;
         assert_eq!(saved_session(&cfg), Some(now));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O texto de outras pessoas continua na conversa depois do turno que o leu, e a marca vai com ele:
+    /// no turno seguinte, com o app reaberto, na bifurcação e numa sessão nova que leva as trocas. Acaba
+    /// numa conversa que não o traz, e o aviso da tela é só do turno que leu.
+    #[test]
+    fn foreign_text_marks_the_conversation_until_a_new_one() {
+        use actions::Kept::{Clean, Others};
+        brain::tests::use_fake_claude();
+        let cfg = config("marca");
+        cfg.ensure_data_dir().unwrap();
+        let mark = |s: &str| actions::kept(&cfg.data_dir.join("run"), s);
+        // O último fim de turno: ao reabrir, os de antes voltam à tela.
+        let warned = |outs: &[Out]| {
+            let mut ends = outs.iter().rev();
+            ends.find_map(|o| match o {
+                Out::Done { contaminated, .. } => Some(*contaminated),
+                _ => None,
+            })
+            .unwrap()
+        };
+        run(&cfg, vec![line("a fila parou?")]);
+        let first = saved_session(&cfg).unwrap();
+        assert_eq!(mark(&first), Clean);
+        // Ao lado: a bifurcação leva a conversa como ela está.
+        let beside = || {
+            let (tx, _rx) = channel();
+            let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+            let route = Route {
+                ws: fronts::GERAL.into(),
+                why: Why::Sticky,
+            };
+            r.start(Waiting {
+                route,
+                body: "que dia é hoje?".into(),
+                images: vec![],
+                deep: false,
+                moved: false,
+                from: None,
+                aside: Some(("a lentidão".into(), "investiga".into())),
+                after: false,
+            })
+            .unwrap();
+            r.settle().unwrap();
+            let last = "SELECT session FROM round ORDER BY at DESC LIMIT 1";
+            let side: String = r.c.query_row(last, [], |r| r.get(0)).unwrap();
+            assert_ne!(side, first);
+            side
+        };
+        assert_eq!(mark(&beside()), Clean);
+        assert!(warned(&run(&cfg, vec![line("LEITURA_DO_SLACK: o fio")])));
+        assert_eq!(mark(&first), Others);
+        // Cada `run` sobe um núcleo novo, que retoma a mesma sessão.
+        assert!(!warned(&run(&cfg, vec![line("e agora?")])));
+        assert_eq!(saved_session(&cfg).as_ref(), Some(&first));
+        assert_eq!(mark(&first), Others);
+
+        assert_eq!(mark(&beside()), Others);
+
+        // Sem a sessão gravada, a nova começa com as trocas daquela, e elas trazem o texto.
+        let c = db::open(&cfg.db_path()).unwrap();
+        c.execute("DELETE FROM brain", []).unwrap();
+        run(&cfg, vec![line("e depois?")]);
+        let second = saved_session(&cfg).unwrap();
+        assert!(second != first && mark(&second) == Others);
+        // Uma conversa que não leva nada de antes nasce limpa.
+        c.execute("DELETE FROM brain", []).unwrap();
+        c.execute("UPDATE round SET origin = 'antes'", []).unwrap();
+        run(&cfg, vec![line("bom dia")]);
+        assert_eq!(mark(&saved_session(&cfg).unwrap()), Clean);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O pedido de uma pesquisa quem escreve é o cérebro: a conversa que a abre, e a que recebe o
+    /// resultado, ficam com a marca da que a pediu, mesmo sem ela ter lido a web.
+    #[test]
+    fn a_task_carries_the_mark_of_the_conversation_that_asked_for_it() {
+        use actions::Kept::{Clean, Others};
+        brain::tests::use_fake_claude();
+        let cfg = config("marca-tarefa");
+        cfg.ensure_data_dir().unwrap();
+        let mark = |s: &str| actions::kept(&cfg.data_dir.join("run"), s);
+        let last = |r: &Chat| -> String {
+            let last = "SELECT session FROM round ORDER BY at DESC LIMIT 1";
+            r.c.query_row(last, [], |r| r.get(0)).unwrap()
+        };
+        let (tx, _rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let mut seen = 0;
+        for (id, clean, want) in [("pesquisa:a", true, Clean), ("pesquisa:b", false, Others)] {
+            let mut s = tasks::tests::research(id, fronts::GERAL);
+            s.task.state = "pronto".into();
+            s.task.ended_at = Some(time::now_ms());
+            s.task.text = Some("O lote grava antes de conferir.".into());
+            s.limpa = clean;
+            tasks::save(&tasks::path(&cfg, id), &s).unwrap();
+            r.tasks().unwrap();
+            r.new_events(&mut seen).unwrap();
+            r.say(&format!("/abrir {id}")).unwrap();
+            r.say("e o webhook?").unwrap();
+            assert_eq!(mark(&last(&r)), want, "a conversa de {id}");
+            r.say("/frente").unwrap();
+            r.say("e aí?").unwrap();
+            assert_eq!(mark(&last(&r)), want, "a que recebeu {id}");
+        }
+        // Quem a começa grava a marca: a do turno, ou a do que o cartão mostrou.
+        let turn = |kept| {
+            let path = actions::turn_file(&cfg, "teste");
+            actions::open_at(&path, "teste", "pesquisa", "", kept).unwrap();
+            actions::close_at(&path).unwrap()
+        };
+        for (turn, want) in [
+            (turn(Clean), true),
+            (turn(Others), false),
+            (json!({}), false),
+        ] {
+            let id = crate::research::start(&cfg, "x", None, &[], false, false, &turn).unwrap();
+            assert_eq!(tasks::load(&tasks::path(&cfg, &id)).unwrap().limpa, want);
+        }
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
