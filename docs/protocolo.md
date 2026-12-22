@@ -102,7 +102,7 @@ O agente parar não quer dizer que o pedido acabou.
 | rodando | em andamento | rodando |
 | parado | conferindo, ou esperando algo que passa sozinho | rodando, com uma linha: «conferindo», «espera a base liberar; tenta às 14:10» |
 | parado | completo | pronto |
-| parado | em parte, depois de o leme insistir | pronto em parte, com o que ficou de fora e por quê |
+| parado | em parte, depois de o leme insistir | «Pronto em parte», com o que ficou de fora e por quê |
 | parado | feito, com item sem como conferir | pronto, com a linha do que o leme não conferiu |
 | parado | precisa de você | precisa de você, com a pergunta |
 | caiu | falhou | falhou, com o motivo |
@@ -133,6 +133,10 @@ ordem. As permissões da sessão são as mesmas.
 **A volta para** depois de 2, ou antes, se a anterior não mudou nada (os mesmos itens faltando, os
 mesmos commits e arquivos). Aí o pedido fica «em parte» e a resposta diz o que falta.
 
+**A sua mensagem no meio** entra nas palavras do pedido e zera os dois tetos, porque muda o que se sabe.
+Depois do resultado, a conversa segue sem cobrança: uma pergunta se responde como hoje, e só uma vez em
+que o agente voltou a trabalhar passa pela conferência.
+
 **O impedimento que passa sozinho** (ambiente ocupado, CI rodando, limite de uso) não gasta volta: o leme
 espera o tempo dito, de 2 a 60 minutos, e tenta de novo, até 6 vezes. Depois disso, conta a você.
 
@@ -145,6 +149,7 @@ espera o tempo dito, de 2 a 60 minutos, e tenta de novo, até 6 vezes. Depois di
 | **Ausente mesmo assim** (o agente recusou ou caiu) | «sem entrega»: o revisor lê o texto final, e nada conta como feito sem ele ver |
 | **Repetido**: a mesma entrega duas vezes | o mesmo recibo, sem duplicar; se o conteúdo mudou, vale a última da vez |
 | **Atrasado**: chega de uma vez que já fechou | fica no registro e não muda o estado |
+| **A conferência não rodou** (limite de uso, teto, erro) | vale o que o próprio agente disse que falta; o resto chega marcado como não conferido |
 | **O leme fechou no meio** | ao abrir, retoma do arquivo: confere a entrega que chegou, ou a espera que venceu |
 | **Agente preso num pedido do próprio Claude Code** (permissão, servidor do projeto a aprovar) | o leme diz a você o que ele espera, e nunca aprova no seu lugar |
 
@@ -208,7 +213,7 @@ os hooks do Claude Code (<https://code.claude.com/docs/en/hooks>).
 
 ## A ordem de entrega
 
-1. Trabalhos: o pedido, a entrega, a cobrança, o revisor, a volta e a espera.
+1. Trabalhos: o pedido, a entrega, a cobrança, o revisor, a volta e a espera. **Feito.**
 2. A análise, a pesquisa e a conversa principal no mesmo contrato.
 3. O resto de receber vários pedidos seguidos: a mensagem que entra no meio do turno. O cartão que não
    expira com a mensagem seguinte vai antes, num PR à parte.

@@ -2484,6 +2484,8 @@ mod tests {
         assert_eq!(said, "comecei «listar» no acme/loja; ele aparece no painel");
         let s = tasks::all(&cfg).pop().unwrap();
         let path = tasks::path(&cfg, &s.task.id);
+        // Um trabalho de antes do contrato segue como era: o fim dele é a última mensagem.
+        contract::forget(&path);
         assert!(s.task.id.starts_with("trabalho:"), "{}", s.task.id);
         assert_eq!(
             (
@@ -2666,6 +2668,139 @@ mod tests {
             (back.task.state.as_str(), back.task.summary.as_deref()),
             ("parado", Some("parou a seu pedido"))
         );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Com o pedido em itens, parar não é acabar: o que passa sozinho espera no disco e volta; o que
+    /// falta volta ao trabalho em nome do leme; o fim chega conferido, item por item; e a decisão é do
+    /// operador, uma vez.
+    #[test]
+    fn a_job_is_checked_before_its_result_reaches_the_operator() {
+        crate::brain::tests::use_fake_claude();
+        let mut cfg = config("trabalho-contrato");
+        let repo = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(&repo).unwrap();
+        cfg.repos = vec![("acme/loja".into(), repo.clone())];
+        cfg.claude_dir = cfg.data_dir.join("claude");
+        cfg.ensure_data_dir().unwrap();
+        let args = json!({"repo": "loja", "nome": "fechamento", "briefing": "Revise e rode.",
+            "palavras": "revisa o export e roda a conferência",
+            "itens": [{"texto": "Revisar o export"}, {"texto": "Rodar a conferência"}]});
+        launch(&cfg, &launch_args(&cfg, &args, "pedidos").unwrap()).unwrap();
+        let s = tasks::all(&cfg).pop().unwrap();
+        let path = tasks::path(&cfg, &s.task.id);
+        let bg = || std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+        let resumes = || bg().matches("--resume").count();
+        assert!(
+            bg().contains(" --allowedTools mcp__leme_contrato -- Leia inteiro o briefing"),
+            "{}",
+            bg()
+        );
+        let brief = std::fs::read_to_string(s.briefing.as_deref().unwrap()).unwrap();
+        assert!(brief.contains("1. Revisar o export\n2. Rodar a conferência\n"));
+        assert_eq!(s.task.wanted.len(), 2);
+
+        let mut seen = Last::default();
+        let mut stop = |said: &str| {
+            let agent = Agent {
+                id: "1a2b3c4d".into(),
+                session: "s-c".into(),
+                cwd: repo.display().to_string(),
+                state: "pronto".into(),
+                alive: false,
+                last: Some(said.into()),
+                heard: Heard {
+                    worked: true,
+                    ..Heard::default()
+                },
+            };
+            for end in follow(&cfg, &[agent], &mut seen, time::now_ms() + 1) {
+                end.join().unwrap();
+            }
+            tasks::load(&path).unwrap()
+        };
+        let deliver = |two: Value, more: Value| {
+            let mut d = json!({"resposta": "O export troca o dia pelo mês.",
+                "itens": [{"id": 1, "estado": "feito", "prova": "src/export.rs"}, two]});
+            for (k, v) in more.as_object().unwrap() {
+                d[k] = v.clone();
+            }
+            let turn = contract::load(&path).unwrap().vez;
+            contract::deliver(&path, turn, &d).unwrap();
+        };
+        let reviews = || {
+            std::fs::read_to_string(cfg.data_dir.join("cerebro/revisor.txt"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let not_done = json!({"id": 2, "estado": "nao_feito", "falta": "a base está ocupada"});
+
+        // O que passa sozinho: espera, à vista e no disco, sem conferir nem acordar ninguém.
+        deliver(
+            not_done.clone(),
+            json!({"impedimento": {"o_que": "a base está ocupada", "passa_sozinho": true}}),
+        );
+        let s = stop("Entreguei.");
+        let line = s.task.progress.unwrap();
+        assert!(
+            line.starts_with("espera: a base está ocupada · tenta de novo às "),
+            "{line}"
+        );
+        assert_eq!((s.task.state.as_str(), resumes()), ("rodando", 0));
+        stop("Entreguei.");
+        assert_eq!((resumes(), reviews()), (0, 0));
+        contract::edit(&path, |c| c.espera.as_mut().unwrap().ate = 1).unwrap();
+        stop("Entreguei.");
+        assert_eq!((resumes(), reviews()), (1, 0), "venceu: tenta de novo");
+        assert!(bg().contains("--resume s-c O leme esperou"), "{}", bg());
+
+        // O que falta volta a ele, em nome do leme, e a conversa mostra.
+        deliver(not_done, json!({}));
+        let s = stop("Entreguei.");
+        assert_eq!((resumes(), reviews()), (2, 1));
+        assert!(
+            bg().contains("Item 2: Rodar a conferência") && bg().contains("não é autorização nova"),
+            "{}",
+            bg()
+        );
+        assert_eq!(s.task.state, "rodando");
+        assert_eq!(s.task.wanted[1].state, "falhou");
+        let told = tasks::told(&path);
+        assert_eq!(told.last().unwrap().from.as_deref(), Some("leme:2"));
+
+        // Tudo feito: o resultado chega conferido, com a resposta da entrega.
+        let done = json!({"id": 2, "estado": "feito", "prova": "a saída: 0 erros"});
+        deliver(done.clone(), json!({}));
+        let s = stop("Entreguei.");
+        assert_eq!(
+            (s.task.state.as_str(), s.task.text.as_deref()),
+            ("pronto", Some("O export troca o dia pelo mês."))
+        );
+        assert!(s.task.wanted.iter().all(|i| i.state == "feito"));
+        assert_eq!((resumes(), reviews()), (2, 2));
+
+        // Outro pedido depois do fim, e uma decisão que é do operador: a pergunta fica de pé.
+        resume(&cfg, &path, "O operador diz: publica", Some("publica")).unwrap();
+        assert_eq!(
+            contract::load(&path).unwrap().palavras,
+            ["revisa o export e roda a conferência", "publica"]
+        );
+        deliver(
+            done,
+            json!({"decisao": {"pergunta": "Publico hoje?", "recomendacao": "Sim, a loja está parada.",
+                "opcoes": [{"rotulo": "Publicar", "efeito": "sai agora"}, {"rotulo": "Esperar", "efeito": "sai amanhã"}]}}),
+        );
+        let s = stop("Entreguei.");
+        assert_eq!(s.task.state, ASKS);
+        assert_eq!(s.task.options, ["Publicar", "Esperar"]);
+        let asked = s.task.summary.unwrap();
+        assert!(
+            asked.starts_with("Publico hoje?\n\nRecomendação: Sim") && asked.contains("sai amanhã"),
+            "{asked}"
+        );
+        assert_eq!(stop("Entreguei.").task.state, ASKS);
+        assert_eq!(reviews(), 3, "a mesma vez não se confere de novo");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

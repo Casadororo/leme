@@ -741,7 +741,7 @@ pub fn settled(c: &Contract, r: &Review) -> Next {
     let (mut falta, mut sem_conferir) = (vec![], vec![]);
     for i in steps(c, Some(r)) {
         let line = match &i.note {
-            Some(n) => format!("{}: {n}", i.label),
+            Some(n) => format!("{}: {}", i.label, n.trim_start_matches("não conferi: ")),
             None => continue,
         };
         match i.state.as_str() {
@@ -1028,6 +1028,14 @@ mod tests {
         );
         assert!(ask(&p, &free).is_some());
         assert!(ask(&p, &free).is_none(), "a terceira solta");
+        // Depois do resultado, uma pergunta do operador é conversa: ninguém cobra entrega.
+        edit(&p, |c| {
+            c.pronta = true;
+            c.turn(Some("e o frete?"));
+        })
+        .unwrap();
+        assert!(ask(&p, &free).is_none());
+        edit(&p, |c| c.pronta = false).unwrap();
         let mut c = load(&p).unwrap();
         c.vez = 2;
         save(&p, &c).unwrap();
@@ -1117,7 +1125,7 @@ mod tests {
             next(&mut one, None, &all("confirmado", "sem_como_conferir"), "a"),
             Next::Done {
                 falta: vec![],
-                sem_conferir: vec!["Rodar a conferência (abri o arquivo)".into()]
+                sem_conferir: vec!["Rodar a conferência: abri o arquivo".into()]
             }
         );
         let Next::Return(said) = next(&mut one, None, &all("confirmado", "falta"), "a") else {
@@ -1195,7 +1203,12 @@ mod tests {
         );
         d.decisao = None;
         for _ in 0..WAITS {
-            assert_eq!(waits(&mut c, &d), Some(Next::Wait(60)));
+            assert_eq!(waits(&mut c, &d), Some(Next::Wait));
+            let until = c.espera.take().unwrap().ate - time::now_ms();
+            assert!(
+                (3_590_000..=3_600_000).contains(&until),
+                "no máximo 1 h: {until}"
+            );
         }
         assert_eq!(waits(&mut c, &d), None);
     }

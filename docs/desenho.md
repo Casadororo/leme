@@ -471,6 +471,16 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
 - **A pergunta** sai da última seção da mensagem do trabalho: o último parágrafo com «?», sem código,
   apêndice nem P.S.; sem «?», o que o CLI diz que falta (`needs`, em `jobs/<id>/state.json`) e, sem
   isso, a seção final. Inteira, como a mensagem.
+- **O pedido conferido** (`src/contract.rs`, `docs/protocolo.md`): o trabalho nasce com o pedido em itens
+  (`<id>.contrato.json`), uma ferramenta do leme para entregar (`mcp__leme_contrato__entregar`) e um hook
+  `Stop` que cobra a entrega. Quando ele para, o núcleo não leva o resultado direto: `agents::close`
+  espera o que passa sozinho, confere a entrega com um revisor que só lê (o modelo da pesquisa, até US$
+  0,40), devolve o que falta (até 2 vezes, e antes se nada mudou) e só então leva ao operador o resultado
+  ou a decisão que é dele. Enquanto isso a tarefa segue `rodando`, com a linha do que o leme faz. O que
+  ficou de fora termina em «pronto em parte» (o estado `sem conclusão`), com o item e o motivo. Tudo sai
+  do disco: com o app fechado no meio, a passada seguinte refaz. Um trabalho começado antes desta versão
+  não tem o pedido em itens e termina como antes. No AppImage, que se monta numa pasta que some com o
+  app, o servidor e o hook usam uma cópia do núcleo em `<dados>/bin/`.
 - **Os arquivos de um trabalho** são os dos commits que ele fez desde que começou (sem os que vieram do
   remoto ou de um merge) e os que estão por commitar e mudaram depois disso. A trava das dependências e
   o que o build gera ficam no fim da lista e fora do total. **Os PRs** são os que o pedido cita e os que

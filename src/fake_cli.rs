@@ -363,6 +363,27 @@ fn worker_mode(args: &[String], all: &str) {
         );
         return;
     }
+    // O revisor: falta o que a entrega diz que não fez; a decisão é do operador.
+    if line.contains("Você é o revisor do leme") {
+        append_line("revisor.txt", &line);
+        let (two, out_) = if line.contains("decisao\\\": {") {
+            ("falta", "operador")
+        } else if line.contains("nao_feito") {
+            ("falta", "volta")
+        } else {
+            ("confirmado", "completo")
+        };
+        let said = format!(
+            "{{\\\"itens\\\":[{{\\\"id\\\":1,\\\"estado\\\":\\\"confirmado\\\",\\\"conferi\\\":\\\"abri o export\\\"}},{{\\\"id\\\":2,\\\"estado\\\":\\\"{two}\\\",\\\"conferi\\\":\\\"nenhum comando dela\\\"}}],\\\"fora_dos_itens\\\":[],\\\"saida\\\":\\\"{out_}\\\"}}"
+        );
+        out(&format!(
+            "{{\"type\":\"assistant\",\"message\":{{\"id\":\"w\",\"content\":[{{\"type\":\"text\",\"text\":\"{said}\"}}]}}}}"
+        ));
+        out(&format!(
+            "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.08,\"result\":\"{said}\"}}"
+        ));
+        return;
+    }
     if line.contains("NARRA") {
         out(
             "{\"type\":\"assistant\",\"message\":{\"id\":\"n1\",\"content\":[{\"type\":\"text\",\"text\":\"Plano:\\n- Ler o PR\\n- Ler o commit do merge\\n- Conferir a rcb\\n\\nVou começar pelo histórico. Agora vou ler o PR.\"}]}}",
