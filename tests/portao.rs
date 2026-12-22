@@ -150,9 +150,9 @@ fn no_write_passes_without_the_card() {
         "cat /etc/passwd".into(),
         format!("cat {repo}/../fora"),
         format!("cat {repo}/.env.local"),
-        format!("git -C {repo} push"),
-        format!("git -C {repo} commit -m x"),
-        format!("git -C {repo} log | tee x"),
+        format!("git -C '{repo}' push"),
+        format!("git -C '{repo}' commit -m x"),
+        format!("git -C '{repo}' log | tee x"),
         "gh pr merge 1 -R acme/loja".into(),
         "gh pr comment 1 -R acme/loja -b x".into(),
         "gh api -X POST repos/acme/loja/issues".into(),
@@ -187,11 +187,11 @@ fn reads_pass_and_a_connector_read_taints_the_turn() {
     let repo = repo.display();
     let sessions = g.dir.join("sessoes");
     for cmd in [
-        format!("git -C {repo} log --oneline -5 | head -3"),
-        format!("git -C {repo} log -1 && gh pr list -R acme/loja"),
-        format!("grep -n 'a|b' {repo}/README.md | wc -l"),
-        format!("ls {repo} ; ls {}", sessions.display()),
-        format!("find {repo} -name '*.rs' | sort | uniq -c | head -5"),
+        format!("git -C '{repo}' log --oneline -5 | head -3"),
+        format!("git -C '{repo}' log -1 && gh pr list -R acme/loja"),
+        format!("grep -n 'a|b' '{repo}/README.md' | wc -l"),
+        format!("ls '{repo}' ; ls '{}'", sessions.display()),
+        format!("find '{repo}' -name '*.rs' | sort | uniq -c | head -5"),
         "echo oi".into(),
     ] {
         g.turn();
