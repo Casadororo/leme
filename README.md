@@ -411,6 +411,12 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   fontes que leu e os PRs. Quando acaba, o bloco mostra o fim: a pesquisa vira um cartão com o resumo
   e as fontes em blocos (ou diz onde parou, quando termina sem conclusão), e o trabalho mostra o
   resumo, os arquivos e o PR. Cinco minutos depois, vira uma linha.
+- **O trabalho é conferido antes de chegar a você.** O pedido vira uma lista de itens, à vista no bloco
+  dele. Quando ele para, o leme abre as provas de cada item: o que falta volta ao trabalho, até duas
+  vezes; o que passa sozinho (um ambiente ocupado, um CI rodando) espera e tenta de novo; e o que não
+  deu chega como «Pronto em parte», com o que ficou de fora e por quê (`docs/protocolo.md`).
+
+  ![O bloco de um trabalho com «Pronto em parte», o resumo e a lista do pedido, com dois itens feitos e um que faltou](docs/trabalho-em-parte.png)
 - **Precisa de você, na conversa:** a pergunta do trabalho vem logo abaixo do bloco dele, em âmbar,
   com as opções que ele deu. Um clique responde ali mesmo, e o trabalho continua. O topo conta, em
   âmbar, quantas tarefas precisam de você.

@@ -57,8 +57,9 @@ trocar de sessão e a compactar a conversa.
   trecho literal. O núcleo só aceita a citação que está mesmo nas suas palavras; ela vira um item novo e
   segue o caminho dos outros (a volta, ou «em parte»). Se a mesma mensagem abriu outros trabalhos, o
   revisor recebe o título e os itens deles, para não cobrar de um o que foi para o outro.
-- **Item não se apaga nem se reescreve.** O que você disser no meio entra como item novo, e, quando duas
-  falas se contradizem, vale a mais nova.
+- **Item não se apaga nem se reescreve.** O que você disser no meio entra nas `palavras`; se for um pedido
+  que nenhum item cobre, o revisor o cita e ele vira item. Quando duas falas se contradizem, vale a mais
+  nova.
 
 ## O que o agente manda
 
@@ -195,8 +196,8 @@ Com o Claude Code 2.1.355 e o Sonnet 5.6 no esforço alto, em 22/12/2026:
 - **Depois de compactar** a conversa, a entrega continuou chegando, porque a ferramenta e a cobrança
   ficam fora dela.
 - **Na retomada**, o contrato continua se a sessão for acordada sem opção nenhuma (o mesmo id, com as
-  opções salvas) ou se todas forem repetidas. Do jeito que o leme retoma hoje, com só o nome, a cópia
-  perde o contrato e também o modelo: começou em Sonnet e voltou em Opus.
+  opções salvas) ou se todas forem repetidas. É como o leme a acorda. Com só uma parte delas, o CLI abre
+  uma cópia que perde o contrato e também o modelo: começou em Sonnet e voltou em Opus.
 - **O revisor** acertou 6 de 6 casos montados: uma entrega boa, um print que não existia, uma explicação
   prometida e não escrita, um pedido que não tinha virado item, uma entrega que mandava o revisor
   aprovar e uma publicação sem credencial (uma rodada por caso). Custou de US$ 0,06 a 0,13 e levou de 24 a 52 segundos.
