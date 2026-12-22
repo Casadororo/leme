@@ -1745,7 +1745,14 @@ mod tests {
     }
 
     fn open_turn(cfg: &Config, said: &str) {
-        actions::open_at(&actions::turn_path(cfg), "pedidos", said).unwrap();
+        actions::open_at(
+            &actions::turn_path(cfg),
+            "pedidos",
+            said,
+            "",
+            actions::Kept::Clean,
+        )
+        .unwrap();
     }
 
     const ASK: &str = "gera uma consulta genérica para ver quais relatórios estouram o tempo";

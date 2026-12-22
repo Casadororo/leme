@@ -2780,10 +2780,10 @@ impl Chat<'_> {
                 self.decided(id, "recusada", format!("proposta {id} recusada"));
                 self.show_pending()?;
             }
-            (Choice::Edit, Some(t)) => match actions::edit_text(&self.c, self.cfg, id, t.trim()) {
-                Ok(()) => self.show(id)?,
-                Err(e) => self.note(Level::Warn, e.to_string()),
-            },
+            (Choice::Edit, Some(t)) => {
+                actions::edit_text(&self.c, self.cfg, id, t.trim())?;
+                self.show(id)?;
+            }
             (Choice::Edit, None) => {
                 self.editing = Some(id);
                 self.note(Level::Text, "texto novo, numa linha:");
@@ -7235,9 +7235,14 @@ pub mod tests {
         let cfg = config("marca");
         cfg.ensure_data_dir().unwrap();
         let mark = |s: &str| actions::kept(&cfg.data_dir.join("run"), s);
+        // O último fim de turno: ao reabrir, os de antes voltam à tela.
         let warned = |outs: &[Out]| {
-            outs.iter()
-                .any(|o| matches!(o, Out::Done { contaminated, .. } if *contaminated))
+            let mut ends = outs.iter().rev();
+            ends.find_map(|o| match o {
+                Out::Done { contaminated, .. } => Some(*contaminated),
+                _ => None,
+            })
+            .unwrap()
         };
         run(&cfg, vec![line("a fila parou?")]);
         let first = saved_session(&cfg).unwrap();

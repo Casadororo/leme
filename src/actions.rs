@@ -380,7 +380,7 @@ pub fn warning(p: &Proposal) -> Option<String> {
 
 /// O caractere que a tela não mostra: o de controle (o que um terminal obedece em vez de mostrar) e o
 /// invisível (o que muda a ordem das letras ou some).
-pub fn hidden(c: char) -> bool {
+pub fn invisible(c: char) -> bool {
     c.is_control() && !matches!(c, '\n' | '\t')
         || matches!(c,
             '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
@@ -417,12 +417,12 @@ fn draws_emoji(text: &[char], i: usize) -> bool {
     }
 }
 
-/// O texto que o operador aprova é o que ele lê: sem nada que a tela não mostra (`hidden`), fora o que
+/// O texto que o operador aprova é o que ele lê: sem nada que a tela não mostra (`invisible`), fora o que
 /// desenha um emoji. A quebra de linha do Windows vira a comum.
 pub fn plain_text(text: &str) -> Res<String> {
     let text = text.replace("\r\n", "\n");
     let chars: Vec<char> = text.chars().collect();
-    match (0..chars.len()).find(|&i| hidden(chars[i]) && !draws_emoji(&chars, i)) {
+    match (0..chars.len()).find(|&i| invisible(chars[i]) && !draws_emoji(&chars, i)) {
         Some(i) => Err(format!(
             "o texto tem um caractere que não aparece na tela (U+{:04X}): escreva sem ele",
             u32::from(chars[i])

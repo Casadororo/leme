@@ -867,7 +867,7 @@ fn remember(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         .filter(|s| !s.is_empty())
         .unwrap_or("mensagem do operador");
     let from = redact::redact(from).into_owned();
-    let tainted = actions::third_party(&t) && own.is_none();
+    let tainted = actions::third_party(t) && own.is_none();
     let source = match tainted {
         true => format!("a partir de {from}"),
         false => from,

@@ -200,7 +200,7 @@ fn thread_in(result: &str) -> Option<String> {
     let said = NAMED.replace_all(&words.join(" "), "$1$2").into_owned();
     let clean: String = said
         .chars()
-        .filter(|c| !crate::actions::hidden(*c))
+        .filter(|c| !crate::actions::invisible(*c))
         .collect();
     (!clean.is_empty()).then(|| crate::context::cut(&clean, 80))
 }

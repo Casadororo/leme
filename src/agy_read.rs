@@ -790,7 +790,7 @@ fn hidden_file(header: &str) -> String {
     let name: String = same
         .unwrap_or(names)
         .chars()
-        .filter(|c| !crate::actions::hidden(*c))
+        .filter(|c| !crate::actions::invisible(*c))
         .collect();
     format!("[diff de arquivo de segredo omitido: {name}]\n")
 }
@@ -1121,7 +1121,7 @@ mod tests {
         let secret = [
             ".env.produção",
             "id_rsa_é",
-            "app/.npmrc.ç",
+            "app/.env.ç",
             "é \"x\".pem",
             "um segredo/credentials é",
         ];
@@ -1267,8 +1267,8 @@ mod tests {
                 "app/id_rsa_é",
             ),
             (
-                "diff --cc \"a \\\"b\\\"/.npmrc.\\303\\247\"\n@@@ -1,1 -1,1 +1,2 @@@\n++isca\n",
-                "a \"b\"/.npmrc.ç",
+                "diff --cc \"a \\\"b\\\"/.env.\\303\\247\"\n@@@ -1,1 -1,1 +1,2 @@@\n++isca\n",
+                "a \"b\"/.env.ç",
             ),
             // Mudou de nome: os dois.
             (
