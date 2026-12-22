@@ -623,9 +623,51 @@ fn brain_mode(args: &[String], all: &str) {
         n += 1;
         append_line("prompts.txt", &line);
         // Como o CLI de verdade: retomar uma sessão que não existe devolve erro sem texto e sai.
-        if all.contains("--resume sumida") || line.contains("FALHA_DE_CLI") {
+        if all.contains("--resume sumida") {
+            out(
+                "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"errors\":[\"No conversation found with session ID: sumida\"]}",
+            );
+            std::process::exit(1);
+        }
+        if line.contains("FALHA_DE_CLI") {
             out("{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0}");
             std::process::exit(1);
+        }
+        // Uma falha passageira da API: sempre, ou só na primeira tentativa.
+        let once = line.contains("TROPECO") && !std::path::Path::new("tropecou").exists();
+        if once || line.contains("SOBRECARGA") {
+            let _ = fs::write("tropecou", "");
+            out(
+                "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"API Error: 529 Overloaded\"}",
+            );
+            continue;
+        }
+        // Um turno que o CLI abre sozinho (um comando em segundo plano que terminou).
+        let alone = |text: &str, origin: &str| {
+            out(&format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"z{n}\",\"usage\":{{}},\"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}]}}}}"
+            ));
+            out(&format!(
+                "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":{},\"result\":\"{text}\"{origin},\"usage\":{{}}}}",
+                total(n)
+            ));
+        };
+        // Ele está em andamento quando a mensagem chega: vem antes do eco dela, marcado.
+        if line.contains("NA_CORRIDA") {
+            alone(
+                "resposta atrasada",
+                ",\"origin\":{\"kind\":\"task-notification\"}",
+            );
+        }
+        if all.contains("--replay-user-messages") {
+            out("{\"type\":\"user\",\"isReplay\":true,\"message\":{\"content\":\"x\"}}");
+        }
+        // Termina o turno e, depois, abre outro sem ninguém pedir.
+        if line.contains("SEGUNDO_PLANO") {
+            alone("estou confirmando", "");
+            std::thread::sleep(Duration::from_millis(200));
+            alone("eram 406 commits", "");
+            continue;
         }
         // No turno ao lado de uma análise, o modelo diz de quem é a mensagem. O aviso dele cita o
         // pedido anterior, então só o turno de lá demora.
@@ -639,6 +681,17 @@ fn brain_mode(args: &[String], all: &str) {
             _ => None,
         };
         if let Some(whose) = whose {
+            // O turno ao lado que propõe: o teste cria o cartão no lugar do `leme mcp`, e só então
+            // o turno termina.
+            if line.contains("PROPOE_UM_CARTAO") {
+                let _ = fs::write("quer-cartao", "");
+                for _ in 0..200 {
+                    if std::path::Path::new("cartao-ok").exists() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
             out(&format!(
                 "{{\"type\":\"assistant\",\"message\":{{\"id\":\"q{n}\",\"usage\":{{}},\"content\":[{{\"type\":\"text\",\"text\":\"{whose}\"}}]}}}}"
             ));

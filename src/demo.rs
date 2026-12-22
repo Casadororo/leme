@@ -1129,7 +1129,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
             );
             say(
                 n,
-                "Comecei a pesquisa; ela aparece no painel, e o resultado chega na próxima mensagem desta frente.",
+                "Comecei a pesquisa; ela aparece no painel, e o resultado chega na sua próxima mensagem.",
             );
             end(12);
         } else if line.contains("só a Ana") {

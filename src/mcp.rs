@@ -125,7 +125,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "aprofundar",
-            "description": "Passa a pergunta a uma pesquisa com um modelo mais forte e mais tempo, só de leitura e sem memória: ela lê o código e os docs das pastas dos repositórios (e a web, se web for true) e escreve a resposta com as fontes (arquivo:linha, URL). Roda fora da conversa, no painel do operador: a ferramenta volta na hora, e o resultado chega numa próxima mensagem desta frente, com o resumo. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
+            "description": "Passa a pergunta a uma pesquisa com um modelo mais forte e mais tempo, só de leitura e sem memória: ela lê o código e os docs das pastas dos repositórios (e a web, se web for true) e escreve a resposta com as fontes (arquivo:linha, URL). Roda fora da conversa, no painel do operador: a ferramenta volta na hora, e o resultado chega numa próxima mensagem do operador, com o resumo. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
             "inputSchema": {"type": "object", "properties": {
                 "pergunta": {"type": "string", "description": "a pergunta completa, com o contexto que a memória e a conversa já trouxeram: a pesquisa não tem memória. Ela lê também o histórico (git) e os PRs, as issues e o CI no GitHub (gh), só leitura"},
                 "titulo": {"type": "string", "description": "o título que o operador vê no painel: curto (até 60 caracteres), de gente, o que a pesquisa quer saber, como «O aviso das settings que vencem é falso positivo?». Nunca o começo da pergunta"},
@@ -295,8 +295,8 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 &t,
             )?;
             return Ok(
-                "A pesquisa começou e aparece no painel do operador; o resultado chega numa \
-                       próxima mensagem desta frente. Diga que ela começou, sem o id, e responda o \
+                "A pesquisa começou e aparece no painel do operador; o resultado chega na \
+                       sua próxima mensagem. Diga que ela começou, sem o id, e responda o \
                        que já dá para responder; não espere por ela."
                     .into(),
             );

@@ -725,6 +725,33 @@ struct Ended {
     aside: bool,
 }
 
+/// A pausa antes de repetir na mesma sessão um turno que falhou sem rodar nada.
+const RETRY_PAUSE: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 3 });
+
+/// A falha do Claude Code em português comum; o que não se conhece vai como veio.
+fn plain_error(e: &str) -> String {
+    let lower = e.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
+    let said = if has(&["overloaded", "529"]) {
+        "o serviço do Claude está sobrecarregado agora"
+    } else if has(&["usage limit", "rate limit", "rate_limit", "429"]) {
+        "o limite de uso da conta foi atingido por agora"
+    } else if has(&[
+        "connection error",
+        "econn",
+        "enotfound",
+        "fetch failed",
+        "network",
+    ]) {
+        "não consegui falar com o Claude: confira a internet"
+    } else if has(&["authentication", "401", "please run /login"]) {
+        "a conta do Claude não está conectada: abra o `claude` e entre de novo"
+    } else {
+        return e.to_string();
+    };
+    format!("{said}. A conversa está guardada: mande a mensagem de novo daqui a pouco.")
+}
+
 /// O motor numa thread: cada entrada vira um `input`, uma por vez, e o turno de cada mensagem roda
 /// numa thread dele, então o motor nunca fica preso num turno: a próxima mensagem chega com o turno
 /// rodando, vai direto se for para outra frente e espera na fila se for para a mesma. Parado, mostra
@@ -813,6 +840,9 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
                     if looked.elapsed() >= EVENTS_EVERY {
                         looked = Instant::now();
                         if let Err(e) = chat.retry() {
+                            chat.note(Level::Warn, format!("erro: {e}"));
+                        }
+                        if let Err(e) = chat.late() {
                             chat.note(Level::Warn, format!("erro: {e}"));
                         }
                         if let Err(e) = chat.drain() {
@@ -1360,12 +1390,13 @@ impl<'a> Chat<'a> {
             after: false,
         };
         if self.running.contains_key(&ws) {
-            let ahead = 1 + self.queue.iter().filter(|q| q.route.ws == ws).count();
+            let now_waits = |q: &Waiting| q.route.ws == ws && !q.after;
+            let ahead = 1 + self.queue.iter().filter(|q| now_waits(q)).count();
             self.queue.push_back(w);
             self.queued();
             self.front(&ws);
             // Com o turno da frente esperando uma análise, ela nem chega a esperar.
-            if self.drain()? && !self.queue.iter().any(|q| q.route.ws == ws) {
+            if self.drain()? && !self.queue.iter().any(now_waits) {
                 return Ok(());
             }
             self.note(
@@ -1387,14 +1418,16 @@ impl<'a> Chat<'a> {
         let (mut i, mut started) = (0, false);
         while i < self.queue.len() {
             let ws = self.queue[i].route.ws.clone();
-            if !seen.insert(ws.clone()) {
+            // A que é «para depois» espera o turno acabar sem segurar as que vieram depois dela.
+            let later = self.queue[i].after && self.running.contains_key(&ws);
+            if later || !seen.insert(ws.clone()) {
                 i += 1;
                 continue;
             }
             let aside = match self.running.get(&ws) {
                 None => None,
                 Some((_, asked)) => {
-                    let subject = (!self.queue[i].after && !self.running.contains_key(&side(&ws)))
+                    let subject = (!self.running.contains_key(&side(&ws)))
                         .then(|| crate::sessions::waiting_on(self.cfg, &self.c, &ws))
                         .flatten();
                     match subject {
@@ -1519,6 +1552,7 @@ impl<'a> Chat<'a> {
             aside,
             after: _,
         } = w;
+        self.late()?;
         let now = time::now_ms();
         // «voltar» só quando a troca não foi pedida: o roteador, ou o cérebro com `[rota: x]`.
         let asked = matches!(route.why, Why::Explicit | Why::Moved | Why::Task);
@@ -1564,13 +1598,17 @@ impl<'a> Chat<'a> {
             None => String::new(),
         };
         let (mut head, mut since, mut anew) = (String::new(), b.seen, String::new());
+        let mut anew_since = b.seen;
         match &task {
             None => {
                 let (text, oldest) = context::unseen(&self.c, &b.session, b.seen, cfg.tz_hours)?;
                 head += &text;
                 since = since.or(oldest);
                 if !fresh {
-                    anew = context::unseen(&self.c, "", None, cfg.tz_hours)?.0;
+                    let (text, oldest) = context::unseen(&self.c, "", None, cfg.tz_hours)?;
+                    anew = text;
+                    // A sessão nova leva as marcas desde a troca mais antiga que vai junto.
+                    anew_since = oldest.or(since);
                 }
             }
             Some(_) if fresh => head += &l1,
@@ -1600,9 +1638,13 @@ impl<'a> Chat<'a> {
         if task.is_none() {
             prompt += &context::prs(&self.c, &ws, cfg.tz_hours)?;
         }
-        if let Some(since) = since {
-            prompt += &context::marked(&self.c, since)?;
-        }
+        let marked = |since: Option<i64>| match since {
+            Some(since) => context::marked(&self.c, since),
+            None => Ok(String::new()),
+        };
+        let (marks, anew_marks) = (marked(since)?, marked(anew_since)?);
+        // As marcas entram aqui, diferentes para a sessão que continua e para a nova.
+        let at = prompt.len();
         let web = web || task.is_some_and(|t| t.web);
         prompt += "\n";
         let after_thought = b.thought;
@@ -1611,8 +1653,9 @@ impl<'a> Chat<'a> {
             prompt += "\n";
         }
         prompt += FORMATO;
-        let anew = (!fresh).then(|| anew + &prompt);
-        let prompt = head + &prompt;
+        let tail = prompt.split_off(at);
+        let anew = (!fresh).then(|| format!("{anew}{prompt}{anew_marks}{tail}"));
+        let prompt = format!("{head}{prompt}{marks}{tail}");
         let before = actions::last_id(&self.c)?;
         let file = actions::turn_file(cfg, &own);
         actions::open_at(&file, &ws, &body)?;
@@ -1707,11 +1750,20 @@ impl<'a> Chat<'a> {
                 }
             };
             let mut out = b.turn(&prompt, &pics, &stop, &mut show);
-            // A sessão retomada não saiu do lugar (não existe mais, o processo morreu, o histórico não
-            // cabe): o mesmo turno vai numa sessão nova, sem o operador ver a troca.
+            let gone = |out: &Res<TurnOut>| out.as_ref().map_or(true, TurnOut::session_gone);
+            // Uma falha passageira (529, rede): a mesma sessão tenta mais uma vez.
+            if out.as_ref().is_ok_and(TurnOut::dead_end)
+                && !gone(&out)
+                && !stop.load(Ordering::SeqCst)
+            {
+                std::thread::sleep(RETRY_PAUSE);
+                out = b.turn(&prompt, &pics, &stop, &mut show);
+            }
+            // A sessão retomada não serve mais (não existe, o processo morreu, o histórico não cabe):
+            // o mesmo turno vai numa sessão nova, sem o operador ver a troca.
             let mut prompt = prompt;
             if let Some(anew) = anew
-                && out.as_ref().map_or(true, TurnOut::dead_end)
+                && gone(&out)
                 && !stop.load(Ordering::SeqCst)
                 && let Ok(new) =
                     brain::uuid().and_then(|id| Brain::spawn(&cfg, &b.ws, &id, false, &model))
@@ -1780,9 +1832,11 @@ impl<'a> Chat<'a> {
         // cortar o resto: a resposta já chegou, e os cartões do turno ainda aparecem. A sessão só se
         // grava depois de o CLI responder nela; a que falhou sem nunca responder não volta ao pool.
         let (session, turns) = (b.session.clone(), b.turns);
+        let asked_before = b.asked.clone();
         let confirmed = out.as_ref().is_ok_and(|o| o.confirmed);
         let lost = !confirmed && (b.seen.is_none() || out.as_ref().is_ok_and(TurnOut::dead_end));
         let mut b = b;
+        b.asked.clone_from(&body);
         let mut saved = Ok(());
         if !aside && confirmed {
             saved = brain::save(cfg, &self.c, &b, now);
@@ -1808,6 +1862,8 @@ impl<'a> Chat<'a> {
             let forward = said.starts_with(FOR_ANALYSIS);
             if forward || said.starts_with(AFTER) {
                 self.spent += cost;
+                // O que ele propôs antes de passar a mensagem adiante aparece assim mesmo.
+                self.take_cards(before, &ws)?;
                 // Sem conseguir entregar, ela espera na fila como a que é para depois: nada se perde.
                 let told = forward
                     .then(|| crate::sessions::tell_running(cfg, &self.c, &ws, &body))
@@ -1858,8 +1914,11 @@ impl<'a> Chat<'a> {
             memory,
             interrupted: out.interrupted,
             contaminated,
-            error: out.error.clone(),
+            error: out.error.as_deref().map(plain_error),
         });
+        if let Some(late) = &out.late {
+            self.continuation(&ws, &asked_before, &session, late)?;
+        }
         // O que o operador mandou guardar neste turno, uma linha por fato, depois da resposta.
         for g in turn["guardados"].as_array().into_iter().flatten() {
             if let (Some(id), Some(text)) = (g["id"].as_i64(), g["texto"].as_str()) {
@@ -1930,32 +1989,11 @@ impl<'a> Chat<'a> {
             {
                 l.2 = Some(r.id.clone());
             }
-            log.append(r.at, &r.to_log())?;
-            log.sync()?;
-            let indexed = db::write(&self.c).and_then(|tx| {
-                db::insert(&tx, &r, &cfg.extractor.extract(&r.text), &cfg.extractor)?;
-                Ok(tx.commit()?)
-            });
-            if let Err(e) = indexed {
-                // Está no log (a verdade); o `leme rebuild` a põe no banco.
-                let note = format!("não consegui guardar esta troca na memória: {e}");
-                self.note(Level::Warn, note);
-            }
+            self.keep(log, &r)?;
         } else {
             log.sync()?;
         }
-        // Um cartão por vez: o de um turno que acabou com outro já esperando vem quando aquele for
-        // decidido.
-        let waiting = !self.pending.is_empty();
-        // Com um turno ao lado, os dois olham a mesma frente: nenhum cartão entra duas vezes.
-        for id in actions::pending_after(&self.c, before, &ws)? {
-            if !self.pending.contains(&id) {
-                self.pending.push(id);
-            }
-        }
-        if !waiting {
-            self.show_pending()?;
-        }
+        self.take_cards(before, &ws)?;
         if let Some(to) = marker
             && !moved
             && to != ws
@@ -1972,6 +2010,85 @@ impl<'a> Chat<'a> {
             );
         }
         Ok(())
+    }
+
+    /// Grava a troca no log (a verdade) e no banco.
+    fn keep(&mut self, mut log: Log, r: &db::Round) -> Res<()> {
+        log.append(r.at, &r.to_log())?;
+        log.sync()?;
+        let cfg = self.cfg;
+        let indexed = db::write(&self.c).and_then(|tx| {
+            db::insert(&tx, r, &cfg.extractor.extract(&r.text), &cfg.extractor)?;
+            Ok(tx.commit()?)
+        });
+        if let Err(e) = indexed {
+            // Está no log; o `leme rebuild` a põe no banco.
+            let note = format!("não consegui guardar esta troca na memória: {e}");
+            self.note(Level::Warn, note);
+        }
+        Ok(())
+    }
+
+    /// O que um processo parado disse sem pergunta esperando aparece como continuação da pergunta
+    /// dele, na hora em que chega e antes de qualquer mensagem nova.
+    fn late(&mut self) -> Res<()> {
+        let found: Vec<_> = self
+            .pool
+            .brains
+            .iter_mut()
+            .filter_map(|b| {
+                let (text, cost) = b.late()?;
+                Some((b.ws.clone(), b.asked.clone(), b.session.clone(), text, cost))
+            })
+            .collect();
+        for (ws, asked, session, text, cost) in found {
+            self.spent += cost;
+            self.continuation(&ws, &asked, &session, &text)?;
+        }
+        Ok(())
+    }
+
+    /// Sem saber de qual pergunta é, o texto se descarta.
+    fn continuation(&mut self, ws: &str, asked: &str, session: &str, text: &str) -> Res<()> {
+        if asked.is_empty() {
+            return Ok(());
+        }
+        let line = asked.split_whitespace().collect::<Vec<_>>().join(" ");
+        let about = context::cut(&line, 80);
+        self.note(Level::Dim, format!("chegou depois, sobre «{about}»:"));
+        let text = redact::redact(text).into_owned();
+        self.out(Out::Text {
+            ws: ws.into(),
+            text: text.clone(),
+        });
+        let now = time::now_ms();
+        let r = db::Round {
+            id: format!("l{now}-c{}", session.get(..8).unwrap_or(session)),
+            at: now,
+            ws: ws.into(),
+            origin: "leme",
+            session: session.into(),
+            project: "leme".into(),
+            src: format!("leme/{ws}#depois"),
+            text: redact::redact(&format!("{asked}\n\n{text}")).into_owned(),
+        };
+        self.keep(Log::new(self.cfg.data_dir.join("log")), &r)
+    }
+
+    /// Os cartões propostos desde `before` entram na espera. Um por vez: o de um turno que acabou
+    /// com outro já esperando vem quando aquele for decidido.
+    fn take_cards(&mut self, before: i64, ws: &str) -> Res<()> {
+        let waiting = !self.pending.is_empty();
+        // Com um turno ao lado, os dois olham a mesma frente: nenhum cartão entra duas vezes.
+        for id in actions::pending_after(&self.c, before, ws)? {
+            if !self.pending.contains(&id) {
+                self.pending.push(id);
+            }
+        }
+        match waiting {
+            true => Ok(()),
+            false => self.show_pending(),
+        }
     }
 
     /// `/parar`, Ctrl+C, o botão de parar: cada turno rodando recebe o pedido de parar (e para os
@@ -6187,6 +6304,19 @@ pub mod tests {
 
         run(&cfg, vec![line("a tabela_pedidos duplicou?")]);
         let first = saved_session(&cfg).expect("respondeu: a sessão está gravada");
+        // Marcado entre essa troca e a última que a sessão antiga viu.
+        std::thread::sleep(Duration::from_millis(5));
+        db::open(&cfg.db_path())
+            .unwrap()
+            .execute_batch(&format!(
+                "INSERT INTO fact(id, kind, text, origin, recorded_at) \
+                 VALUES(99, 'decisão', 'o prazo é quinta', 'operador', 1); \
+                 INSERT INTO invalid(kind, id, at) VALUES('fato', '99', {});",
+                time::now_ms()
+            ))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        run(&cfg, vec![line("e a outra?")]);
         db::open(&cfg.db_path())
             .unwrap()
             .execute("UPDATE brain SET session = 'sumida-1'", [])
@@ -6214,8 +6344,12 @@ pub mod tests {
         let sent = std::fs::read_to_string(&prompts).unwrap();
         let anew = sent.lines().last().unwrap();
         assert!(
-            sent.lines().count() == 2 && anew.contains("a tabela_pedidos duplicou?"),
+            sent.lines().count() == 2 && anew.contains("e a outra?"),
             "a sessão nova leva a conversa: {sent}"
+        );
+        assert!(
+            anew.contains("NÃO VALE MAIS") && anew.contains("o prazo é quinta"),
+            "e o que foi marcado: {anew}"
         );
         let now = saved_session(&cfg).unwrap();
         assert!(now != "sumida-1" && now != first, "{now}");
@@ -6265,11 +6399,31 @@ pub mod tests {
         until(
             &|o| matches!(o, Out::Note { text, .. } if text.contains("próxima pausa da análise")),
         );
+        // O cartão que um turno ao lado propõe aparece, mesmo que ele passe a mensagem adiante.
+        itx.send(line("CORRIGE_A_ANALISE PROPOE_UM_CARTAO: avisa o time"))
+            .unwrap();
+        let work = brain::work_dir(&cfg).unwrap();
+        for _ in 0..200 {
+            if work.join("quer-cartao").exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        actions::open_turn(&cfg, fronts::GERAL, "avisa o time").unwrap();
+        let args = json!({"canal": "C1", "texto": "oi"});
+        let c = db::open(&cfg.db_path()).unwrap();
+        actions::propose(&c, &cfg, "envio", &args, "avisar", true).unwrap();
+        actions::close_turn(&cfg);
+        std::fs::write(work.join("cartao-ok"), "").unwrap();
+        until(&|o| matches!(o, Out::Proposal { .. }));
         itx.send(line("ESPERA_O_RESULTADO: resume o que ela achou"))
             .unwrap();
         until(
             &|o| matches!(o, Out::Queue { items } if items.iter().any(|q| q.text.contains("ESPERA"))),
         );
+        // A que ficou para depois não segura a seguinte.
+        itx.send(line("e que dia é hoje?")).unwrap();
+        until(&done);
         std::fs::remove_file(&vivo).unwrap();
         // O turno lento e, depois dele, o que esperava.
         until(&done);
@@ -6288,6 +6442,109 @@ pub mod tests {
             last.contains("ESPERA_O_RESULTADO") && !last.contains("continua rodando"),
             "{last}"
         );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O que chega sem mensagem esperando nunca vira a resposta da próxima: aparece como continuação
+    /// da pergunta que o originou, na tela e na memória.
+    #[test]
+    fn a_late_result_never_answers_the_next_message() {
+        brain::tests::use_fake_claude();
+        let cfg = config("atrasada");
+        cfg.ensure_data_dir().unwrap();
+        let ((itx, irx), (otx, orx)) = (channel(), channel());
+        let engine = {
+            let cfg = cfg.clone();
+            std::thread::spawn(move || core(&cfg, irx, otx).map_err(|e| e.to_string()))
+        };
+        let until = |want: &dyn Fn(&Out) -> bool| {
+            let mut got = Vec::new();
+            loop {
+                let o = orx.recv_timeout(Duration::from_secs(20)).expect("a saída");
+                let hit = want(&o);
+                got.push(o);
+                if hit {
+                    return format!("{got:?}");
+                }
+            }
+        };
+        let done = |o: &Out| matches!(o, Out::Done { .. });
+        let text = |want: &'static str| move |o: &Out| matches!(o, Out::Text { text, .. } if text.contains(want));
+        itx.send(line("SEGUNDO_PLANO: quantos commits?")).unwrap();
+        until(&done);
+        let late = until(&text("406"));
+        assert!(
+            late.contains("chegou depois, sobre «SEGUNDO_PLANO"),
+            "{late}"
+        );
+        itx.send(line("quanto é 2 mais 2?")).unwrap();
+        let next = until(&done);
+        assert!(
+            next.contains("resposta 2") && !next.contains("406"),
+            "{next}"
+        );
+        // O turno sozinho ainda em andamento quando a mensagem chega.
+        itx.send(line("NA_CORRIDA: e agora?")).unwrap();
+        let raced = until(&text("resposta atrasada"));
+        assert!(
+            raced.contains("resposta 3") && raced.contains("sobre «quanto é 2 mais 2?»"),
+            "{raced}"
+        );
+        itx.send(In::Quit).unwrap();
+        engine.join().unwrap().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        let rounds: Vec<String> = c
+            .prepare("SELECT text FROM round ORDER BY at, rowid")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let with = |q: &str, a: &str| rounds.iter().any(|r| r.contains(q) && r.contains(a));
+        assert!(with("quantos commits", "406"), "{rounds:?}");
+        assert!(with("2 mais 2", "resposta 2"), "{rounds:?}");
+        assert!(!with("2 mais 2", "406"), "{rounds:?}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Uma falha passageira não troca a sessão: tenta de novo na mesma e, sem conseguir, diz o que
+    /// houve em português.
+    #[test]
+    fn a_passing_failure_keeps_the_session() {
+        brain::tests::use_fake_claude();
+        let cfg = config("sobrecarga");
+        cfg.ensure_data_dir().unwrap();
+        run(&cfg, vec![line("oi")]);
+        let first = saved_session(&cfg).unwrap();
+        let prompts = brain::work_dir(&cfg).unwrap().join("prompts.txt");
+        // O último: a tela volta com o que os núcleos anteriores mostraram.
+        let error = |outs: &[Out]| {
+            outs.iter().rev().find_map(|o| match o {
+                Out::Done { error, .. } => Some(error.clone()),
+                _ => None,
+            })
+        };
+        std::fs::remove_file(&prompts).unwrap();
+        let outs = run(&cfg, vec![line("TROPECO: e agora?")]);
+        assert_eq!(error(&outs), Some(None), "{outs:#?}");
+        assert_eq!(
+            std::fs::read_to_string(&prompts).unwrap().lines().count(),
+            2
+        );
+        assert_eq!(saved_session(&cfg), Some(first.clone()));
+
+        std::fs::remove_file(&prompts).unwrap();
+        let outs = run(&cfg, vec![line("SOBRECARGA: de novo")]);
+        let said = error(&outs).flatten().expect("o erro aparece");
+        assert!(
+            said.contains("sobrecarregado") && !said.contains("529"),
+            "{said}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&prompts).unwrap().lines().count(),
+            2
+        );
+        assert_eq!(saved_session(&cfg), Some(first));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

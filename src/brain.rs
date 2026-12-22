@@ -255,13 +255,15 @@ pub(crate) const CONNECT_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 
 /// tela mostrar o tempo e o andamento.
 const TICK: Duration = Duration::from_secs(1);
 
+const GONE: &str = "saiu antes de responder: mande a mensagem de novo";
+
 /// O processo saiu (ou nem recebeu a mensagem) antes de responder.
 fn gone(backend: crate::config::Backend) -> String {
     let cli = match backend {
         crate::config::Backend::Claude => "o Claude Code",
         crate::config::Backend::Agy => "o agy",
     };
-    format!("{cli} saiu antes de responder: mande a mensagem de novo")
+    format!("{cli} {GONE}")
 }
 
 /// O que um turno mostra enquanto acontece.
@@ -305,12 +307,34 @@ pub struct TurnOut {
     pub thought: bool,
     /// O CLI confirmou a sessão (respondeu nela): só então o id dela se grava.
     pub confirmed: bool,
+    /// Resposta que chegou antes da deste turno, de um turno que o CLI abriu sozinho.
+    pub late: Option<String>,
 }
 
 impl TurnOut {
     /// O turno falhou sem responder nem rodar nada: repetir não faz nada em dobro.
     pub fn dead_end(&self) -> bool {
         self.error.is_some() && self.text.is_empty() && self.tools.is_empty() && !self.interrupted
+    }
+
+    /// A sessão não serve mais: não existe, o processo morreu ou o histórico não cabe (ou a API o
+    /// recusa). Uma falha passageira (529, rede, limite) não troca a sessão.
+    pub fn session_gone(&self) -> bool {
+        let Some(e) = &self.error else { return false };
+        let lower = e.to_lowercase();
+        self.dead_end()
+            && (e.ends_with(GONE)
+                || [
+                    "no conversation found",
+                    "conversation not found",
+                    "session not found",
+                    "too long",
+                    "context window",
+                    "context_length",
+                    "invalid_request_error",
+                ]
+                .iter()
+                .any(|m| lower.contains(m)))
     }
 }
 
@@ -323,6 +347,8 @@ pub struct Brain {
     /// Quando começou o último turno que o CLI confirmou nesta sessão; sem nenhum, ela é nova e leva
     /// as últimas trocas da conversa (`context::unseen`).
     pub seen: Option<i64>,
+    /// A última mensagem respondida neste processo: a uma resposta atrasada continua essa.
+    pub asked: String,
     backend: crate::config::Backend,
     /// A `run/` (os marcadores que o `/parar` alcança) e a pasta de onde ele sobe.
     run: std::path::PathBuf,
@@ -405,6 +431,8 @@ pub fn command(cfg: &Config, dir: &std::path::Path) -> Command {
     ])
     .current_dir(dir)
     .env("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", "1")
+    // Um comando em segundo plano termina depois do turno, e o CLI abre outro sozinho, sem pergunta.
+    .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
     .env("DISABLE_AUTOUPDATER", "1")
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
@@ -500,6 +528,8 @@ impl Brain {
         .arg(dir.join("mcp.json"))
         .args(["--allowedTools", &allowed])
         .args(["--permission-prompts", "none", "--include-partial-messages"])
+        // O eco da mensagem diz onde começa o turno dela (`Brain::turn`).
+        .arg("--replay-user-messages")
         .arg("--settings")
         .arg(settings(cfg, &dir, &work)?.to_string());
         // `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a vazia de onde ele
@@ -545,6 +575,7 @@ impl Brain {
             turns: 0,
             last_turn: time::now_ms(),
             seen: None,
+            asked: String::new(),
             backend: crate::config::Backend::Claude,
             run: dir,
             work,
@@ -671,6 +702,7 @@ impl Brain {
             turns: 0,
             last_turn: time::now_ms(),
             seen: None,
+            asked: String::new(),
             backend: crate::config::Backend::Agy,
             run: dir,
             work,
@@ -720,6 +752,30 @@ impl Brain {
         if connector || crate::worker::third_party_read(tool, input) {
             let _ = crate::actions::contaminate_at(&self.turn_file);
         }
+    }
+
+    /// O que o processo disse sem mensagem esperando: o turno que o CLI abre sozinho quando um
+    /// comando em segundo plano termina. Lido antes da próxima mensagem, nunca vira a resposta dela.
+    /// Devolve o texto e o que custou.
+    pub fn late(&mut self) -> Option<(String, f64)> {
+        if self.backend == crate::config::Backend::Agy {
+            return None;
+        }
+        let (mut said, mut cost) = (Vec::new(), 0.0);
+        while let Ok(v) = self.events.try_recv() {
+            if v["type"] != "result" {
+                continue;
+            }
+            let total = v["total_cost_usd"].as_f64().unwrap_or(self.spent);
+            cost += (total - self.spent).max(0.0);
+            self.spent = total.max(self.spent);
+            if v["is_error"] != true
+                && let Some(t) = v["result"].as_str().filter(|t| !t.trim().is_empty())
+            {
+                said.push(t.to_string());
+            }
+        }
+        (!said.is_empty()).then(|| (said.join("\n\n"), cost))
     }
 
     fn write(&mut self, v: &Value) -> Res<()> {
@@ -782,6 +838,8 @@ impl Brain {
         // Os pedaços do bloco de texto que ainda não chegou inteiro.
         let mut partial = String::new();
         let mut tick = Instant::now();
+        // O eco da mensagem chegou: dali em diante o que vem é a resposta dela.
+        let mut mine = false;
         // Os pedidos da troca para o modelo forte que o CLI ainda não respondeu, e a recusa, se houve.
         let (mut want, mut refused) = (Vec::<String>::new(), None::<String>);
         loop {
@@ -820,6 +878,7 @@ impl Brain {
                         show(Event::Delta(t));
                     }
                 }
+                Some("user") if v["isReplay"] == true => mine = true,
                 Some("control_response") => {
                     let r = &v["response"];
                     if let Some(i) = want.iter().position(|w| r["request_id"] == w.as_str()) {
@@ -885,6 +944,20 @@ impl Brain {
                             _ => {}
                         }
                     }
+                }
+                // O turno que o CLI abriu sozinho não responde esta mensagem.
+                Some("result")
+                    if !mine && v["origin"]["kind"].as_str().is_some_and(|k| k != "human") =>
+                {
+                    if v["is_error"] != true {
+                        out.late = v["result"].as_str().map(String::from);
+                    }
+                    out.text.clear();
+                    out.said.clear();
+                    out.tools.clear();
+                    out.first = Value::Null;
+                    partial.clear();
+                    last_id.clear();
                 }
                 Some("result") => {
                     // O `result` traz o custo do processo até aqui; o do turno é a diferença.

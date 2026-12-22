@@ -17,8 +17,7 @@ const PRS_SEEN: i64 = 3;
 /// As trocas que uma sessão nova (ou atrasada) recebe, e o teto de cada uma (~2 mil tokens no total).
 const UNSEEN: i64 = 6;
 const UNSEEN_MAX: usize = 1_500;
-/// Os «não vale mais» que uma mensagem leva, e o teto de cada um.
-const MARKED: i64 = 5;
+/// O teto de cada «não vale mais» que uma mensagem leva; vão todos.
 const MARKED_MAX: usize = 600;
 
 /// Os primeiros `max` caracteres, cortados num limite de caractere, com `…` se cortou.
@@ -124,9 +123,9 @@ pub fn marked(c: &Connection, since: i64) -> Res<String> {
             "SELECT CASE i.kind
                  WHEN 'fato' THEN (SELECT text FROM fact WHERE id = CAST(i.id AS INTEGER))
                  ELSE (SELECT text FROM round WHERE id = i.id) END
-             FROM invalid i WHERE i.at > ?1 ORDER BY i.at DESC LIMIT ?2",
+             FROM invalid i WHERE i.at > ?1 ORDER BY i.at DESC",
         )?
-        .query_map(params![since, MARKED], |r| r.get(0))?
+        .query_map(params![since], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     let mut out = String::new();
     for text in texts.into_iter().flatten() {
