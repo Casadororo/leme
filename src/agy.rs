@@ -246,9 +246,7 @@ pub fn hook_command(exe: &Path, rule: &Path) -> String {
     format!("{cmd} || printf '%s' '{deny}'")
 }
 
-/// Confere se um caminho aponta para um arquivo de segredo listado em `brain::SECRETS`
-/// (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `*credentials*`, `*secret*`,
-/// `.kamal/secrets*`, `tmp/local_secret.txt`).
+/// Confere se um caminho aponta para um arquivo de segredo listado em `brain::SECRETS`.
 pub fn is_secret_path(path: &str) -> bool {
     let norm = path.replace('\\', "/").to_ascii_lowercase();
     let norm = norm.trim_end_matches('/');
@@ -262,7 +260,20 @@ pub fn is_secret_path(path: &str) -> bool {
         return true;
     }
     let name = norm.rsplit('/').next().unwrap_or(norm);
-    name.starts_with(".env")
+    let below = |dir: &str| norm.starts_with(dir) || norm.contains(&format!("/{dir}"));
+    if [".git/config", ".git/modules/", ".kube/config"]
+        .into_iter()
+        .any(below)
+        || norm.split('/').any(|seg| seg == ".aws")
+    {
+        return true;
+    }
+    matches!(name, ".netrc" | "_netrc" | ".npmrc" | ".pypirc")
+        || name.ends_with(".p12")
+        || name.ends_with(".pfx")
+        || name.contains(".tfvars")
+        || name.contains("kubeconfig")
+        || name.starts_with(".env")
         || name.ends_with(".pem")
         || name.ends_with(".key")
         || name.starts_with("id_rsa")
@@ -679,16 +690,38 @@ mod tests {
             "/repo/.kamal/secrets.common",
             "/repo/tmp/local_secret.txt",
             "/repo/secrets/app.yaml",
+            "/home/u/.netrc",
+            "/home/u/_netrc",
+            "/repo/.npmrc",
+            "/home/u/.pypirc",
+            "/home/u/.aws/config",
+            "/repo/.git/config",
+            "/repo/.git/modules/lib/config",
+            "/repo/certs/loja.p12",
+            "/repo/certs/loja.pfx",
+            "/repo/infra/prod.tfvars",
+            "/repo/infra/prod.auto.tfvars.json",
+            "/repo/infra/kubeconfig-prod.yaml",
+            "/home/u/.kube/config",
         ] {
             assert!(is_secret_path(secret), "deveria bloquear: {secret}");
+            // A mesma lista vale no comando do histórico.
+            assert!(crate::history::secret(secret), "deveria bloquear: {secret}");
         }
         for safe in [
             "/repo/src/main.rs",
             "/repo/README.md",
             r"C:\repo\src\config.rs",
             "/repo/data/imagens/123-0.png",
+            "/repo/src/config",
+            "/repo/.github/workflows/ci.yml",
+            "/repo/.gitconfig.md",
         ] {
             assert!(!is_secret_path(safe), "não deveria bloquear: {safe}");
+            assert!(
+                !crate::history::secret(safe),
+                "não deveria bloquear: {safe}"
+            );
         }
     }
 

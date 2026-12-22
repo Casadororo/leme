@@ -312,8 +312,10 @@ pub fn create(cfg: &Config, args: &Value, ws: Option<String>, now: i64) -> Res<O
         .filter_map(|r| r.as_str().map(String::from))
         .collect();
     if kind == "pesquisa" {
-        // Um repositório que não existe falha agora.
-        research::dirs(cfg, &repos.iter().map(String::as_str).collect::<Vec<_>>())?;
+        // Um repositório que não existe, ou pedido junto com a web, falha agora.
+        let repos: Vec<&str> = repos.iter().map(String::as_str).collect();
+        research::only_one(&repos, args["web"] == true)?;
+        research::dirs(cfg, &repos)?;
     }
     let active = all(cfg).iter().filter(|o| o.state == ACTIVE).count();
     if active >= MAX {

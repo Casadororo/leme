@@ -2554,7 +2554,7 @@ mod tests {
         };
         assert_eq!(small(&cmd).as_deref(), Some("claude-sonnet-5-6"));
         for haiku in ["haiku", "Haiku"] {
-            let asked = bg(&cfg, Path::new("/src/loja"), "x", haiku, "", "leia", &[]);
+            let asked = bg(&cfg, Path::new("/src/loja"), "x", haiku, "", &[], "leia");
             assert_eq!(small(&asked), None, "{haiku}");
         }
     }

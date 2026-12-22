@@ -24,7 +24,7 @@ pub enum Tier {
 /// O nível de cada tipo de proposta; um tipo desconhecido vale o mais alto.
 pub fn tier(kind: &str) -> Tier {
     match kind {
-        "trabalho" => Tier::T1,
+        "trabalho" | "conferencia" | "pesquisa" => Tier::T1,
         "envio" | "card" => Tier::T2,
         _ => Tier::T3,
     }
@@ -180,6 +180,8 @@ pub fn verbs(kind: &str) -> (&'static str, &'static str, &'static str) {
         "card" => ("Criar", "Criando…", "Criado"),
         "trabalho" => ("Subir", "Subindo…", "Subiu"),
         "merge" => ("Mergear", "Mergeando…", "Mergeado"),
+        "conferencia" => ("Rodar", "Rodando…", "Rodou"),
+        "pesquisa" => ("Pesquisar", "Começando…", "Começou"),
         _ => ("Aprovar", "Executando…", "Feito"),
     }
 }
@@ -363,6 +365,43 @@ pub fn taint_warning(p: &Proposal) -> Option<&'static str> {
         .then_some("o leme leu mensagens de outras pessoas; confira antes de confirmar")
 }
 
+/// O aviso do cartão: o do turno contaminado ou, num envio, o do destino (`slack::warning`).
+pub fn warning(p: &Proposal) -> Option<String> {
+    match p.kind.as_str() {
+        "envio" => crate::slack::warning(&p.args),
+        "pesquisa" => Some(
+            "esta pergunta vai para buscadores e páginas da web, e o leme leu textos de outras fontes \
+             antes de escrevê-la: confira se não leva nada que não pode sair"
+                .into(),
+        ),
+        _ => taint_warning(p).map(String::from),
+    }
+}
+
+/// O texto que o operador aprova é o que ele lê: sem caractere de controle (o que um terminal obedece
+/// em vez de mostrar) nem invisível (o que muda a ordem das letras ou some da tela). A quebra de linha
+/// do Windows vira a comum.
+pub fn plain_text(text: &str) -> Res<String> {
+    let text = text.replace("\r\n", "\n");
+    let hidden = |c: char| {
+        c.is_control() && !matches!(c, '\n' | '\t')
+            || matches!(c,
+                '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+                | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+    };
+    match text.chars().find(|c| hidden(*c)) {
+        Some(c) => Err(format!(
+            "o texto tem um caractere que não aparece na tela (U+{:04X}): escreva sem ele",
+            u32::from(c)
+        )
+        .into()),
+        None => Ok(text),
+    }
+}
+
 /// O operador pediu a ação neste turno: as palavras que o cérebro cita (`ordem`) estão na mensagem
 /// dele, sem contar maiúsculas, espaços e as aspas e a pontuação nas pontas. Uma citação curta demais
 /// («sim», «ok») não conta: a ideia vira cartão e o Enter confirma.
@@ -464,7 +503,7 @@ pub fn turn(cfg: &Config) -> Option<Value> {
 
 /// O turno do arquivo dado, se estiver aberto e for recente.
 pub fn read_at(path: &Path) -> Option<Value> {
-    let t: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let t: Value = serde_json::from_str(&crate::platform::read(path).ok()?).ok()?;
     let at = t["at"].as_i64()?;
     (time::now_ms() - at < TURN_MAX_MS).then_some(t)
 }
@@ -482,11 +521,39 @@ pub fn close_turn(cfg: &Config) -> Option<Value> {
 
 /// Fecha o turno do arquivo dado (`turn_file`).
 pub fn close_at(path: &Path) -> Option<Value> {
+    let _held = path.exists().then(|| hold(path));
     let t = read_at(path);
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(path.with_extension("andamento.json"));
     let _ = std::fs::remove_file(path.with_extension(READS));
+    let _ = std::fs::remove_file(path.with_extension(LOCK));
     t
+}
+
+/// Ao lado do turno, a trava de quem o muda.
+const LOCK: &str = "trava";
+
+/// A trava do turno, solta quando o arquivo devolvido se fecha, ou com o fim do processo. Sem conseguir
+/// travar, quem chama segue assim mesmo.
+fn hold(path: &Path) -> Option<std::fs::File> {
+    let lock = std::fs::File::create(path.with_extension(LOCK)).ok()?;
+    lock.lock().ok()?;
+    Some(lock)
+}
+
+/// Muda o turno do arquivo `path`, se ele estiver aberto. O núcleo, o portão e o `leme mcp` o gravam ao
+/// mesmo tempo: sem a trava, a gravação de um apagaria a contaminação que o outro acabou de marcar. Quem
+/// só lê não trava, então o arquivo troca inteiro, e nunca aparece pela metade.
+fn edit_turn(path: &Path, change: impl FnOnce(&mut Value)) -> Res<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let _held = hold(path);
+    if let Some(mut t) = read_at(path) {
+        change(&mut t);
+        crate::platform::replace(path, &t.to_string(), false)?;
+    }
+    Ok(())
 }
 
 /// Ao lado do turno, as leituras do cérebro nele (uma linha por ferramenta). Fica num arquivo à
@@ -519,22 +586,38 @@ pub fn contaminate(cfg: &Config) -> Res<()> {
 
 /// Marca contaminado o turno do arquivo `path` (`turn_file`).
 pub fn contaminate_at(path: &Path) -> Res<()> {
-    if let Some(mut t) = read_at(path) {
+    edit_turn(path, |t| {
         t["contaminado"] = true.into();
-        std::fs::write(path, t.to_string())?;
-    }
-    Ok(())
+        // Com outra origem no turno, a conferência deixa de ser a única (`check_needs_enter`).
+        t["so_conferencia"] = false.into();
+    })
+}
+
+/// O que uma conferência devolveu é texto de terceiros (as linhas de um banco) e contamina o turno
+/// como qualquer outro; a marca à parte diz que nada mais o contaminou.
+pub fn contaminate_by_check(cfg: &Config) -> Res<()> {
+    edit_turn(&turn_path(cfg), |t| {
+        if t["contaminado"] != true {
+            t["contaminado"] = true.into();
+            t["so_conferencia"] = true.into();
+        }
+    })
+}
+
+/// A conferência pede o Enter quando entrou no turno texto de terceiros (Slack, card, web, conversa
+/// antiga): ele pode ter escrito a consulta. O que só as próprias conferências trouxeram não conta,
+/// senão corrigir a consulta e conferir de novo, no mesmo turno, pararia a cada vez.
+pub fn check_needs_enter(turn: &Value) -> bool {
+    turn["contaminado"] == true && turn["so_conferencia"] != true
 }
 
 /// O núcleo trocou o processo do cérebro para o modelo forte (`brain::Brain::turn`): o turno do
 /// arquivo `path` ganha `forte` (`true`, ou o motivo da recusa do CLI), que a ferramenta
 /// `pensar_fundo` espera para voltar ao modelo.
 pub fn think_at(path: &Path, refused: Option<&str>) -> Res<()> {
-    if let Some(mut t) = read_at(path) {
+    edit_turn(path, |t| {
         t["forte"] = refused.map_or(json!(true), |e| json!(e));
-        std::fs::write(path, t.to_string())?;
-    }
-    Ok(())
+    })
 }
 
 /// O passo de um trabalhador no turno (`aprofundar`): vai para o turno aberto, que a conversa lê ao
@@ -556,14 +639,10 @@ pub fn push_turn(cfg: &Config, key: &str, v: &Value) -> Res<()> {
 /// O mesmo, no turno do arquivo `path` (`turn_file`): o núcleo põe nele as imagens do operador antes
 /// de mandar a mensagem ao cérebro.
 pub fn push_at(path: &Path, key: &str, v: &Value) -> Res<()> {
-    if let Some(mut t) = read_at(path) {
-        match t[key].as_array_mut() {
-            Some(a) => a.push(v.clone()),
-            None => t[key] = json!([v]),
-        }
-        std::fs::write(path, t.to_string())?;
-    }
-    Ok(())
+    edit_turn(path, |t| match t[key].as_array_mut() {
+        Some(a) => a.push(v.clone()),
+        None => t[key] = json!([v]),
+    })
 }
 
 /// `log/acoes.jsonl`: o que foi proposto, decidido e feito; só acréscimo, 0600.
@@ -920,6 +999,8 @@ pub fn title(kind: &str) -> &str {
         "trabalho" => "trabalho num repositório",
         "card" => "card novo",
         "merge" => "merge de PR",
+        "conferencia" => "conferência",
+        "pesquisa" => "pesquisa na web",
         k => k,
     }
 }
@@ -961,6 +1042,12 @@ pub fn target(p: &Proposal) -> String {
             &sha[..sha.len().min(7)]
         );
     }
+    if p.kind == "conferencia" {
+        return p.args["nome"].as_str().unwrap_or("?").to_string();
+    }
+    if p.kind == "pesquisa" {
+        return "buscadores e páginas da web".into();
+    }
     crate::slack::place(&p.args)
 }
 
@@ -984,13 +1071,17 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
     if !p.rationale.is_empty() {
         out.push(format!("  por quê: {}", p.rationale));
     }
-    if let Some(w) = taint_warning(p) {
+    if let Some(w) = warning(p) {
         out.push(format!("  ⚠ {w}"));
     }
     out.push(if !needs_enter(t, p.contaminated, p.asked) {
         "roda direto".into()
     } else if p.kind == "trabalho" {
         "Enter começa · x recusa · e edita".into()
+    } else if p.kind == "conferencia" {
+        "Enter roda · x recusa · e edita".into()
+    } else if p.kind == "pesquisa" {
+        "Enter pesquisa · x recusa · e edita".into()
     } else if let Some(name) = confirm(p) {
         format!("digite {name} e Enter para aprovar · x recusa")
     } else if p.kind == "card" {
@@ -1245,6 +1336,32 @@ mod tests {
                 "decisao"
             ]
         );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Várias gravações do turno ao mesmo tempo: nenhuma apaga a outra, e a contaminação fica.
+    #[test]
+    fn side_by_side_changes_keep_the_taint() {
+        let cfg = config("turno-trava");
+        open_turn(&cfg, "pedidos", "x").unwrap();
+        let path = turn_path(&cfg);
+        std::thread::scope(|s| {
+            for n in 0..8 {
+                let path = &path;
+                s.spawn(move || {
+                    for i in 0..20 {
+                        push_at(path, "passos", &json!(n * 100 + i)).unwrap();
+                    }
+                });
+            }
+            s.spawn(|| contaminate_at(&path).unwrap());
+            // Quem só lê acha sempre o turno inteiro.
+            s.spawn(|| (0..500).for_each(|_| assert!(read_at(&path).is_some())));
+        });
+        let t = close_turn(&cfg).unwrap();
+        assert_eq!(t["contaminado"], true);
+        assert_eq!(t["passos"].as_array().unwrap().len(), 160);
+        assert!(!path.with_extension(LOCK).exists());
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

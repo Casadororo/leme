@@ -743,7 +743,7 @@ fn demo_rule_path(settings: &str) -> Option<PathBuf> {
     let v: Value = serde_json::from_str(&body).ok()?;
     let cmd = v["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str()?;
     let (_, after) = cmd.split_once(" portao ")?;
-    let after = after.trim();
+    let after = after.trim_end_matches(" || exit 2").trim();
     let inner = after
         .strip_prefix('\'')
         .and_then(|s| s.strip_suffix('\''))
@@ -799,6 +799,24 @@ fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
         }
         line = l;
         break;
+    }
+    // O leitor que confere de quem é o id do canal (`slack::resolve`): só os canais do demo existem.
+    if line.contains("Você confere um destino do Slack") {
+        let said = if line.contains("C0LOJA42") && line.contains("slack_read_thread") {
+            "Channel: #loja-suporte (C0LOJA42)\n\nTHREAD: [Ana Lima]\n> > Alguém viu pedido duplicado de novo hoje?\n\nNo thread messages\n"
+        } else if line.contains("C0LOJA42") {
+            "Channel: #loja-suporte (C0LOJA42)\n\n"
+        } else if line.contains("C0GERAL77") {
+            "Channel: #geral (C0GERAL77)\n\n"
+        } else {
+            "channel_not_found"
+        };
+        demo_out(
+            &json!({"type":"user","message":{"content":[{"type":"tool_result","content":said}]}})
+                .to_string(),
+        );
+        demo_out(r#"{"type":"result","is_error":false,"total_cost_usd":0.001,"result":"ok"}"#);
+        return Ok(());
     }
     let settings = args
         .windows(2)
@@ -1320,6 +1338,19 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
             say(
                 n,
                 "Propus o aviso abaixo no canal; nada sai sem a sua decisão.",
+            );
+            end(30);
+        } else if line.contains("canal trocado") {
+            // O nome é de um canal e o id, de outro: o cartão mostra o do id.
+            step(n, "propor_envio");
+            demo_mcp(
+                &exe,
+                "propor_envio",
+                json!({"canal":"C0GERAL77","canal_nome":"loja-suporte","texto":"A importação em lote parou de duplicar pedido.","motivo":"o time da loja pediu o aviso"}),
+            );
+            say(
+                n,
+                "Propus o aviso abaixo; confira o canal, porque o Slack diz outro nome.",
             );
             end(30);
         } else if line.contains("todo mundo") {
