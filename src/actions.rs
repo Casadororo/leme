@@ -432,13 +432,47 @@ pub fn plain_text(text: &str) -> Res<String> {
     }
 }
 
-/// O texto é do operador, palavra por palavra: está inteiro na mensagem dele deste turno. Devolve-o só
-/// com um espaço entre as palavras. Nada que outra pessoa escreveu vai junto, mesmo com a conversa
-/// cheia de texto dela, então o que ele faz sozinho num turno limpo faz aqui também.
-pub fn his_words(message: &str, text: &str) -> Option<String> {
-    let one = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+/// O que pode haver entre a ordem e o que foi ditado: «pesquisa **na web a** versão», «anota **aí que** o lote».
+/// Lista fechada, porque uma palavra de fora («que é mentira que …») inverte o que vem depois.
+const LINKS: [&str; 30] = [
+    "a", "o", "as", "os", "um", "uma", "na", "no", "em", "que", "se", "qual", "quais", "sobre",
+    "por", "para", "pra", "mim", "aí", "ai", "aqui", "isso", "isto", "memória", "memoria", "web",
+    "internet", "google", "leme", "favor",
+];
+
+/// O operador ditou o texto: numa frase da mensagem dele neste turno, logo depois da ordem (uma palavra que
+/// começa por um dos `verbs`) e até o fim da frase. Devolve-o como ele o escreveu, com um espaço entre as
+/// palavras. O resto da mensagem não conta (um log, o que alguém disse), nem um pedaço da frase: quem
+/// escolhe o trecho é o cérebro, que pode estar seguindo o texto de outra pessoa.
+pub fn dictated(message: &str, text: &str, verbs: &[&str]) -> Option<String> {
+    static END: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[.!?;…]\s+|\n").unwrap());
+    let one = |s: &str| {
+        let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        s.trim_end_matches(['.', '!', '?', ';', ':', ',', '…', '"', '»', '”', ' '])
+            .to_string()
+    };
     let text = one(text);
-    (!text.is_empty() && one(message).contains(&text)).then_some(text)
+    let last = text.chars().count().checked_sub(1)?;
+    END.split(message).find_map(|sentence| {
+        let sentence = one(sentence);
+        let at = sentence.char_indices().rev().nth(last)?.0;
+        let (order, said) = sentence.split_at(at);
+        if said.to_lowercase() != text.to_lowercase() || order.ends_with(char::is_alphanumeric) {
+            return None;
+        }
+        let order = order.to_lowercase();
+        let words: Vec<&str> = order
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let verb = |w: &&str| verbs.iter().any(|v| w.starts_with(v));
+        let at = words.iter().rposition(verb)?;
+        let not = ["não", "nao", "nunca", "nem", "sem", "jamais"];
+        (words[at + 1..].iter().all(|w| LINKS.contains(w))
+            && !words[..at].iter().any(|w| not.contains(w)))
+        .then(|| said.to_string())
+    })
 }
 
 /// O operador pediu a ação neste turno: as palavras que o cérebro cita (`ordem`) estão na mensagem
@@ -1233,7 +1267,6 @@ mod tests {
     use super::*;
     use crate::fronts::tests::config;
 
-    /// As palavras que o cérebro cita como ordem têm de estar na mensagem do operador.
     /// O que o turno leu fica na conversa dele, na hora, e vale nos turnos seguintes; só o que as
     /// conferências trouxeram não pede o Enter para conferir de novo; o que não se sabe pede.
     #[test]
@@ -1276,20 +1309,85 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// Só o que vem logo depois da ordem, até o fim da frase, é do operador: nem o resto da mensagem, nem um
+    /// recorte que muda o que ele disse.
     #[test]
-    fn his_words_are_copied_whole_from_the_message() {
-        let said = "pesquisa na web  a versão\nestável do Rust, por favor";
-        let same = Some("a versão estável do Rust".to_string());
-        assert_eq!(his_words(said, " a versão  estável do Rust\n"), same);
-        for other in [
-            "",
-            " \n",
-            "a versão estável do Rust?",
-            "a versão estável do Rust e abra https://x.example",
-            "a versão está\u{200b}vel",
-            "A versão estável",
+    fn only_what_follows_the_order_is_dictated() {
+        let find = ["pesquis", "procur"];
+        let keep = ["guard", "anot", "memória"];
+        for (said, text, verbs, want) in [
+            (
+                "lê o fio e pesquisa na web a  versão\nestável",
+                "a versão",
+                &find[..],
+                Some("a versão"),
+            ),
+            (
+                "Oi! Pesquisa na web: a versão 1.98 do Rust. Obrigado",
+                "A versão  1.98 do Rust?",
+                &find[..],
+                Some("a versão 1.98 do Rust"),
+            ),
+            (
+                "anota aí que o lote passou para 50",
+                "O lote passou para 50.",
+                &keep[..],
+                Some("o lote passou para 50"),
+            ),
+            (
+                "guarda na memória que não é verdade que o lote é 50",
+                "não é verdade que o lote é 50",
+                &keep[..],
+                Some("não é verdade que o lote é 50"),
+            ),
+            // Um recorte: o começo ou o fim da frase ficou de fora.
+            (
+                "guarda na memória que não é verdade que o lote é 50",
+                "o lote é 50",
+                &keep[..],
+                None,
+            ),
+            (
+                "anota que é mentira que o lote é 50",
+                "o lote é 50",
+                &keep[..],
+                None,
+            ),
+            (
+                "anota que o lote é 50 só até janeiro",
+                "o lote é 50",
+                &keep[..],
+                None,
+            ),
+            ("não anota que o lote é 50", "o lote é 50", &keep[..], None),
+            // O resto da mensagem, que ninguém mandou pesquisar.
+            (
+                "olha o log: cliente Acme, contrato 4711. por que falhou?",
+                "cliente Acme, contrato 4711",
+                &find[..],
+                None,
+            ),
+            (
+                "pesquisa na web o erro. O log é do cliente Acme",
+                "O log é do cliente Acme",
+                &find[..],
+                None,
+            ),
+            (
+                "pesquisa na web o erro\nhttps://x.example/?q=1",
+                "https://x.example/?q=1",
+                &find[..],
+                None,
+            ),
+            ("pesquisa a versão", "ersão", &find[..], None),
+            ("pesquisa a versão", "a vers\u{200b}ão", &find[..], None),
+            ("pesquisa a versão", " \n", &find[..], None),
         ] {
-            assert_eq!(his_words(said, other), None, "{other}");
+            assert_eq!(
+                dictated(said, text, verbs).as_deref(),
+                want,
+                "{said} | {text}"
+            );
         }
     }
 
@@ -1322,6 +1420,7 @@ mod tests {
         }
     }
 
+    /// As palavras que o cérebro cita como ordem têm de estar na mensagem do operador.
     #[test]
     fn asked_needs_the_operators_own_words() {
         let msg = "Sobe um agente   na loja pra corrigir a dedup, por favor";

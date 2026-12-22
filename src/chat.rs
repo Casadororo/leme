@@ -1732,8 +1732,6 @@ impl<'a> Chat<'a> {
         if task.is_some() {
             from.extend(context::sessions_of(&self.c, &ws)?);
         }
-        let before = from.iter().map(|s| actions::kept(&run, s)).max();
-        let kept = before.unwrap_or(actions::Kept::Clean);
         if let Some((subject, asked)) = &aside {
             let note = aside_note(subject, asked, images.is_empty());
             head += &note;
@@ -1747,7 +1745,16 @@ impl<'a> Chat<'a> {
         }
         prompt += &format!("[leme · agora {}]", time::minute(now, cfg.tz_hours));
         // O que as tarefas em segundo plano da frente trouxeram desde a última mensagem dela.
-        let (results, web) = context::results(&self.c, &ws, cfg.tz_hours)?;
+        let (results, web, marked) = context::results(&self.c, &ws, cfg.tz_hours)?;
+        // O pedido da tarefa, que o começo da conversa dela leva, também foi o cérebro que escreveu.
+        let kept = match marked || task.is_some_and(|t| !t.limpa) {
+            true => actions::Kept::Others,
+            false => from
+                .iter()
+                .map(|s| actions::kept(&run, s))
+                .max()
+                .unwrap_or(actions::Kept::Clean),
+        };
         prompt += &results;
         prompt += &self.waiting_cards();
         // As sessões da frente: a mensagem que segue o assunto de uma vai para ela. No turno ao lado
@@ -3374,6 +3381,7 @@ fn action_task(cfg: &Config, p: &actions::Proposal) -> Res<Option<std::path::Pat
             ..Task::default()
         },
         nucleo: Some(std::process::id()),
+        limpa: !p.contaminated,
         ..tasks::Saved::default()
     };
     let path = tasks::path(cfg, &s.task.id);
@@ -4566,7 +4574,7 @@ pub mod tests {
             "{outs:?}"
         );
         r.tasks().unwrap();
-        let (told, foreign) = context::results(&r.c, "pedidos", cfg.tz_hours).unwrap();
+        let (told, foreign, _) = context::results(&r.c, "pedidos", cfg.tz_hours).unwrap();
         assert!(
             foreign && told.contains("conferência terminou: contar"),
             "{told}"
@@ -7247,6 +7255,32 @@ pub mod tests {
         run(&cfg, vec![line("a fila parou?")]);
         let first = saved_session(&cfg).unwrap();
         assert_eq!(mark(&first), Clean);
+        // Ao lado: a bifurcação leva a conversa como ela está.
+        let beside = || {
+            let (tx, _rx) = channel();
+            let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+            let route = Route {
+                ws: fronts::GERAL.into(),
+                why: Why::Sticky,
+            };
+            r.start(Waiting {
+                route,
+                body: "que dia é hoje?".into(),
+                images: vec![],
+                deep: false,
+                moved: false,
+                from: None,
+                aside: Some(("a lentidão".into(), "investiga".into())),
+                after: false,
+            })
+            .unwrap();
+            r.settle().unwrap();
+            let last = "SELECT session FROM round ORDER BY at DESC LIMIT 1";
+            let side: String = r.c.query_row(last, [], |r| r.get(0)).unwrap();
+            assert_ne!(side, first);
+            side
+        };
+        assert_eq!(mark(&beside()), Clean);
         assert!(warned(&run(&cfg, vec![line("LEITURA_DO_SLACK: o fio")])));
         assert_eq!(mark(&first), Others);
         // Cada `run` sobe um núcleo novo, que retoma a mesma sessão.
@@ -7254,29 +7288,7 @@ pub mod tests {
         assert_eq!(saved_session(&cfg).as_ref(), Some(&first));
         assert_eq!(mark(&first), Others);
 
-        // Ao lado: a bifurcação leva a conversa, e a troca dela volta à principal.
-        let (tx, _rx) = channel();
-        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
-        let route = Route {
-            ws: fronts::GERAL.into(),
-            why: Why::Sticky,
-        };
-        r.start(Waiting {
-            route,
-            body: "que dia é hoje?".into(),
-            images: vec![],
-            deep: false,
-            moved: false,
-            from: None,
-            aside: Some(("a lentidão".into(), "investiga".into())),
-            after: false,
-        })
-        .unwrap();
-        r.settle().unwrap();
-        let last = "SELECT session FROM round ORDER BY at DESC LIMIT 1";
-        let side: String = r.c.query_row(last, [], |r| r.get(0)).unwrap();
-        assert!(side != first && mark(&side) == Others, "{side}");
-        drop(r);
+        assert_eq!(mark(&beside()), Others);
 
         // Sem a sessão gravada, a nova começa com as trocas daquela, e elas trazem o texto.
         let c = db::open(&cfg.db_path()).unwrap();
@@ -7289,6 +7301,55 @@ pub mod tests {
         c.execute("UPDATE round SET origin = 'antes'", []).unwrap();
         run(&cfg, vec![line("bom dia")]);
         assert_eq!(mark(&saved_session(&cfg).unwrap()), Clean);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O pedido de uma pesquisa quem escreve é o cérebro: a conversa que a abre, e a que recebe o
+    /// resultado, ficam com a marca da que a pediu, mesmo sem ela ter lido a web.
+    #[test]
+    fn a_task_carries_the_mark_of_the_conversation_that_asked_for_it() {
+        use actions::Kept::{Clean, Others};
+        brain::tests::use_fake_claude();
+        let cfg = config("marca-tarefa");
+        cfg.ensure_data_dir().unwrap();
+        let mark = |s: &str| actions::kept(&cfg.data_dir.join("run"), s);
+        let last = |r: &Chat| -> String {
+            let last = "SELECT session FROM round ORDER BY at DESC LIMIT 1";
+            r.c.query_row(last, [], |r| r.get(0)).unwrap()
+        };
+        let (tx, _rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let mut seen = 0;
+        for (id, clean, want) in [("pesquisa:a", true, Clean), ("pesquisa:b", false, Others)] {
+            let mut s = tasks::tests::research(id, fronts::GERAL);
+            s.task.state = "pronto".into();
+            s.task.ended_at = Some(time::now_ms());
+            s.task.text = Some("O lote grava antes de conferir.".into());
+            s.limpa = clean;
+            tasks::save(&tasks::path(&cfg, id), &s).unwrap();
+            r.tasks().unwrap();
+            r.new_events(&mut seen).unwrap();
+            r.say(&format!("/abrir {id}")).unwrap();
+            r.say("e o webhook?").unwrap();
+            assert_eq!(mark(&last(&r)), want, "a conversa de {id}");
+            r.say("/frente").unwrap();
+            r.say("e aí?").unwrap();
+            assert_eq!(mark(&last(&r)), want, "a que recebeu {id}");
+        }
+        // Quem a começa grava a marca: a do turno, ou a do que o cartão mostrou.
+        let turn = |kept| {
+            let path = actions::turn_file(&cfg, "teste");
+            actions::open_at(&path, "teste", "pesquisa", "", kept).unwrap();
+            actions::close_at(&path).unwrap()
+        };
+        for (turn, want) in [
+            (turn(Clean), true),
+            (turn(Others), false),
+            (json!({}), false),
+        ] {
+            let id = crate::research::start(&cfg, "x", None, &[], false, false, &turn).unwrap();
+            assert_eq!(tasks::load(&tasks::path(&cfg, &id)).unwrap().limpa, want);
+        }
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

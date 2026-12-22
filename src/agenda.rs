@@ -69,6 +69,8 @@ pub struct Order {
     pub until_found: bool,
     pub repos: Vec<String>,
     pub web: bool,
+    /// Como o `limpa` de uma tarefa (`tasks::Saved`), para a que ela cria.
+    pub limpa: bool,
     /// As palavras do operador que deram a ordem, literais.
     pub ordem: String,
     pub created_at: i64,
@@ -339,6 +341,7 @@ pub fn create(cfg: &Config, args: &Value, ws: Option<String>, now: i64) -> Res<O
         every,
         until_found: args["ate_achar"] == true,
         web: args["web"] == true,
+        limpa: args["limpa"] == true,
         repos,
         ordem: s("ordem").unwrap_or_default(),
         created_at: now,
@@ -993,6 +996,7 @@ fn found_task(
         pergunta: Some(o.text.clone()),
         repos: o.repos.clone(),
         web: step["web"] == true || step["terceiros"] == true,
+        limpa: o.limpa,
         ..Saved::default()
     };
     if let Some(why) = cut {

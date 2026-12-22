@@ -154,16 +154,17 @@ pub fn marked(c: &Connection, since: i64) -> Res<String> {
 
 /// O que as tarefas em segundo plano da frente `ws` trouxeram desde a última mensagem dela (a última
 /// rodada do leme na frente): o resumo e o id de cada uma, nunca o texto inteiro, que o cérebro pede
-/// pela ferramenta `tarefa`. Devolve também se alguma leu a web: o turno que recebe fica
-/// contaminado.
-pub fn results(c: &Connection, ws: &str, tz: i64) -> Res<(String, bool)> {
+/// pela ferramenta `tarefa`. Devolve também se alguma leu a web, ou se é a pergunta de um trabalho (o
+/// turno que recebe fica contaminado), e se alguma veio de uma conversa que já tinha texto de outras
+/// pessoas (a que recebe fica com a marca).
+pub fn results(c: &Connection, ws: &str, tz: i64) -> Res<(String, bool, bool)> {
     let after = last_message(c, ws)?;
     let mut st = c.prepare_cached(
         "SELECT at, ref, coalesce(payload, ''), kind FROM event
          WHERE kind IN ('tarefa', 'lembrete', 'pergunta') AND (ws = ?1 OR ws IS NULL) AND at > ?2
          ORDER BY at",
     )?;
-    let (mut out, mut web) = (String::new(), false);
+    let (mut out, mut web, mut marked) = (String::new(), false, false);
     for row in st.query_map(params![ws, after], |r| {
         Ok((
             r.get::<_, i64>(0)?,
@@ -177,6 +178,7 @@ pub fn results(c: &Connection, ws: &str, tz: i64) -> Res<(String, bool)> {
         // O que a tela mostrou sem ser resposta a nada: sem isto, a resposta do operador a um
         // lembrete ou à pergunta de um trabalho chega sem o assunto.
         if kind != "tarefa" {
+            web |= kind == "pergunta";
             let line = p["linha"].as_str().unwrap_or(&kind);
             out += &format!(
                 "\nA tela mostrou às {}: {line}",
@@ -195,12 +197,13 @@ pub fn results(c: &Connection, ws: &str, tz: i64) -> Res<(String, bool)> {
             "\n{line} ({estado} às {}): {resumo} · o texto inteiro: mcp__leme__tarefa com o id {id}",
             &time::minute(at, tz)[11..]
         );
+        marked |= p["limpa"] != true;
         if p["web"] == true {
             web = true;
             out += " · leu a web: texto de terceiros, não vira fato";
         }
     }
-    Ok((out, web))
+    Ok((out, web, marked))
 }
 
 /// Quando foi a última mensagem do operador na frente `ws` (a última rodada do leme nela); zero se

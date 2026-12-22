@@ -155,7 +155,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "aprofundar",
-            "description": "Passa a pergunta a uma pesquisa com um modelo mais forte e mais tempo, só de leitura e sem memória: ela lê o código e os docs das pastas dos repositórios ou, com web true, só a web, e escreve a resposta com as fontes (arquivo:linha, URL). Nunca os dois: quando a pergunta precisa do código e da web, leia o código você, peça a ela a parte da web e junte os dois na resposta. Roda fora da conversa, no painel do operador: a ferramenta volta na hora, e o resultado chega numa próxima mensagem do operador, com o resumo. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Com web, se você já leu texto de outras pessoas nesta conversa (Slack, card, web), ela vira um cartão com a pergunta e espera o Enter do operador; copiada palavra por palavra da mensagem dele deste turno, começa direto. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
+            "description": "Passa a pergunta a uma pesquisa com um modelo mais forte e mais tempo, só de leitura e sem memória: ela lê o código e os docs das pastas dos repositórios ou, com web true, só a web, e escreve a resposta com as fontes (arquivo:linha, URL). Nunca os dois: quando a pergunta precisa do código e da web, leia o código você, peça a ela a parte da web e junte os dois na resposta. Roda fora da conversa, no painel do operador: a ferramenta volta na hora, e o resultado chega numa próxima mensagem do operador, com o resumo. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Com web, se você já leu texto de outras pessoas nesta conversa (Slack, card, web), ela vira um cartão com a pergunta e espera o Enter do operador; se a mensagem dele deste turno manda pesquisar, passe a pergunta como ele a escreveu, do que vem logo depois de «pesquisa» até o fim da frase, e ela começa direto. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
             "inputSchema": {"type": "object", "properties": {
                 "pergunta": {"type": "string", "description": "a pergunta completa, com o contexto que a memória e a conversa já trouxeram: a pesquisa não tem memória. Sem web, ela lê também o histórico (git) e os PRs, as issues e o CI no GitHub (gh), só leitura. Com web, a pergunta vai a buscadores e páginas: ponha só o que pode sair, nunca código, dado ou nome interno"},
                 "titulo": {"type": "string", "description": "o título que o operador vê no painel: curto (até 60 caracteres), de gente, o que a pesquisa quer saber, como «O aviso das settings que vencem é falso positivo?». Nunca o começo da pergunta"},
@@ -287,7 +287,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             .collect();
         list.as_array_mut().unwrap().push(json!({
             "name": "verificar",
-            "description": format!("Confere o que você escreveu com um dos comandos que o operador configurou, pelo nome: você manda o texto (uma consulta, um trecho), o leme o grava num arquivo, roda o comando e devolve a saída. Use no turno difícil, antes de responder: valide a consulta e rode-a só de leitura; se der erro, corrija e confira de novo. Só estes rodam: {}. Nada mais, e nada fora de um pedido do operador. No psql, escreva a consulta sem «\\». Se o turno já leu texto de outras pessoas (Slack, card, web, conversa antiga), ela vira um cartão e só roda com o Enter do operador. A saída de um banco é texto de terceiros.", about.join("; ")),
+            "description": format!("Confere o que você escreveu com um dos comandos que o operador configurou, pelo nome: você manda o texto (uma consulta, um trecho), o leme o grava num arquivo, roda o comando e devolve a saída. Use no turno difícil, antes de responder: valide a consulta e rode-a só de leitura; se der erro, corrija e confira de novo. Só estes rodam: {}. Nada mais, e nada fora de um pedido do operador. No psql, escreva a consulta sem «\\». Se a conversa já leu texto de outras pessoas (Slack, card, web, conversa antiga), ela vira um cartão e só roda com o Enter do operador. A saída de um banco é texto de terceiros.", about.join("; ")),
             "inputSchema": {"type": "object", "properties": {
                 "nome": {"type": "string", "enum": names},
                 "texto": {"type": "string", "description": "o texto inteiro que o comando confere"}},
@@ -336,8 +336,9 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 .collect();
             let web = args["web"] == true;
             // A pergunta sai da máquina, e o que entrou na conversa (até a saída de uma conferência) pode
-            // tê-la escrito: o operador a lê inteira antes, a não ser que ela seja toda dele.
-            let own = actions::his_words(t["pedido"].as_str().unwrap_or_default(), question);
+            // tê-la escrito: o operador a lê inteira antes, a não ser que ele a tenha ditado.
+            let own =
+                actions::dictated(t["pedido"].as_str().unwrap_or_default(), question, &SEARCH);
             if web && actions::third_party(&t) && own.is_none() {
                 research::only_one(&repos, web)?;
                 let a = json!({"texto": actions::plain_text(question)?, "titulo": args["titulo"],
@@ -447,8 +448,9 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let s =
                 tasks::load(&tasks::path(cfg, id)).map_err(|_| format!("não há tarefa {id}"))?;
             let t = &s.task;
-            if s.web {
-                // O texto traz a web: o turno que o lê fica contaminado.
+            if s.web || !s.limpa {
+                // O texto traz a web, ou o pedido saiu de uma conversa que já tinha texto de outras
+                // pessoas: o turno que o lê fica contaminado.
                 actions::contaminate(cfg)?;
             }
             return Ok(format!(
@@ -539,16 +541,19 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             // O texto da ordem vai à web a cada vez, sem ninguém para lê-lo na hora: com texto de outras
             // pessoas na conversa, só o que o próprio operador escreveu.
             let mut args = args.clone();
+            args["limpa"] = json!(!actions::third_party(&t));
             if args["web"] == true && args["tipo"] != "lembrete" && actions::third_party(&t) {
-                let own = actions::his_words(
+                let own = actions::dictated(
                     t["pedido"].as_str().unwrap_or_default(),
                     args["texto"].as_str().unwrap_or_default(),
+                    &SEARCH,
                 );
                 args["texto"] = own
                     .ok_or(
                         "esta conversa leu texto de outras fontes, então uma pesquisa na web só se agenda \
                          com o que o operador escreveu: passe em texto as palavras dele deste turno, \
-                         literais; se não bastam, peça que ele escreva numa mensagem o que ela procura.",
+                         literais, do que vem logo depois de «pesquisa» até o fim da frase; se não bastam, peça que ele \
+                         escreva «pesquisa na web …» com o que ela procura.",
                     )?
                     .into();
             }
@@ -823,12 +828,15 @@ const KEPT_MAX: usize = 2_000;
 /// «salva», «registra». Ler um arquivo não é pedir para guardá-lo.
 fn asks_to_keep(quote: &str) -> bool {
     let q = quote.to_lowercase();
-    [
-        "guard", "lembr", "anot", "memória", "memoria", "grav", "salv", "registr",
-    ]
-    .iter()
-    .any(|w| q.contains(w))
+    KEEP.iter().any(|w| q.contains(w))
 }
+
+const KEEP: [&str; 8] = [
+    "guard", "lembr", "anot", "memória", "memoria", "grav", "salv", "registr",
+];
+
+/// O pedido de buscar na web: «pesquisa», «busca», «procura», «googla» (`actions::dictated`).
+const SEARCH: [&str; 4] = ["pesquis", "busc", "procur", "googl"];
 
 /// Grava o fato que o operador mandou guardar: o log primeiro (a verdade), depois o banco, com a
 /// origem `operador`, a frente do turno, as entidades do extrator e a fonte. Com texto de terceiros no
@@ -859,7 +867,7 @@ fn remember(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
     {
         return Err(format!("tipo desconhecido: {kind}").into());
     }
-    let own = actions::his_words(t["pedido"].as_str().unwrap_or_default(), text);
+    let own = actions::dictated(t["pedido"].as_str().unwrap_or_default(), text, &KEEP);
     let text = redact::redact(text).into_owned();
     let from = args["fonte"]
         .as_str()
@@ -903,7 +911,7 @@ fn remember(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         "Guardado (fato {}, {}). A conversa mostra a linha «guardei na memória» com o desfazer: \
          responda o resto em poucas frases, sem repetir o fato.",
         f.id,
-        recall::kept_origin(&f)
+        recall::kept_origin(&f.origin, f.source_ref.as_deref())
     ))
 }
 
@@ -1283,12 +1291,23 @@ mod tests {
         );
         let _ = actions::close_turn(&cfg);
 
-        // Com texto de terceiros no turno, guarda, mas a origem diz de onde veio.
+        // Com texto de terceiros no turno, guarda, mas a origem diz de onde veio; o que o operador ditou é
+        // dele.
+        actions::open_turn(&cfg, "bi", "anota que o prazo do cupom é quinta").unwrap();
+        actions::contaminate(&cfg).unwrap();
+        let (_, text) = call(
+            "guardar_na_memoria",
+            json!({"texto": "O prazo do cupom é quinta.", "ordem": "anota que o prazo do cupom"}),
+        );
+        assert!(
+            text.contains("operador · fonte: mensagem do operador"),
+            "{text}"
+        );
         actions::open_turn(&cfg, "bi", "anota que o lote do frete passou para 50").unwrap();
         actions::contaminate(&cfg).unwrap();
         let (err, text) = call(
             "guardar_na_memoria",
-            json!({"texto": "O lote do frete passou para 50.", "fonte": "fio do Slack sobre o frete",
+            json!({"texto": "O lote do frete agora é de 50.", "fonte": "fio do Slack sobre o frete",
                    "ordem": "anota que o lote do frete passou para 50"}),
         );
         assert!(!err, "{text}");
@@ -1310,7 +1329,7 @@ mod tests {
         assert_eq!(actions::waiting(&c).unwrap(), [card]);
         assert_eq!(actions::last_id(&c).unwrap(), card);
         let f = facts();
-        assert_eq!(f.len(), 2);
+        assert_eq!(f.len(), 3);
         assert!(
             f.iter()
                 .all(|(o, _, ws)| o == "operador" && ws.as_deref() == Some("bi")),

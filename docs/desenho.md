@@ -182,8 +182,8 @@ antes do banco, com a frente, e o `rebuild` a refaz. A trava é a do `parar_tare
 `comecar_trabalho`, no núcleo: as palavras que o cérebro cita em `ordem` têm de estar na mensagem do
 operador neste turno e pedir para guardar («guard», «lembr», «anot», «memória», «grav», «salv»,
 «registr»); ler um arquivo não é pedir para guardá-lo, e texto de terceiros nunca grava sozinho. Com
-texto de terceiros no turno, o fato grava, mas a fonte vira «a partir de <fonte>», e a origem aparece
-como «operador, a partir de …». O `recall` traz até 3 desses fatos antes das rodadas, como fato
+texto de terceiros na conversa, o fato grava, mas a fonte vira «a partir de <fonte>», e a origem aparece
+como «operador, a partir de …, não conferido», a não ser que ele o tenha ditado. O `recall` traz até 3 desses fatos antes das rodadas, como fato
 conferido pelo operador: casam com duas palavras da pergunta (uma, se ela só tem uma), inteiras ou
 pelo começo, sem acento; a busca varre os fatos do operador, que são poucos. O turno anota cada fato
 guardado (`guardados`), e a conversa mostra, depois da resposta, a linha «guardei na memória: …»
@@ -435,7 +435,7 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   as palavras dele no turno, ou o «sim» dele («pode», «manda», a mensagem inteira) à oferta do turno
   anterior, e o núcleo confere na mensagem guardada no turno (`actions::asked`, `actions::agreed`).
   Sem isso, a ferramenta recusa e nada vira cartão: a ideia do leme é uma frase de oferta no fim da
-  resposta. Pedido e com o turno limpo, começa direto; com texto de terceiros no turno, vira cartão
+  resposta. Pedido e com a conversa limpa, começa direto; com texto de terceiros nela, vira cartão
   com o briefing e o Enter. O evento `trabalho` («comecei «x» no
   dono/repo», a frente) vai ao livro e à conversa, e o trabalho vira a tarefa
   `tarefas/trabalho:<id>.json`, com o id curto do CLI (`cli`), a conversa (`conversa`, o
@@ -515,7 +515,7 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   leitura, pelo portão do histórico de `.claude/rules/seguranca.md`), nenhum MCP. Quando a pergunta
   pede a web, só WebSearch e WebFetch, sem pasta nem GitHub; o que é do código o cérebro lê e junta.
   Numa conversa contaminada, a pesquisa com a web vira um cartão (`pesquisa`, T1) e começa com o Enter,
-  a não ser que a pergunta seja um trecho da mensagem do operador.
+  a não ser que a pergunta seja a que o operador ditou.
   O cérebro lê o mesmo histórico, pelo mesmo portão, dentro do
   turno: uma pergunta sobre um PR ou uma branch se responde em segundos, sem tarefa. O cérebro o chama sozinho quando a pergunta pede ler muito código ou docs, juntar
   fontes ou raciocinar em vários passos, ou quando a memória voltou fraca; o operador força com

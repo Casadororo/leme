@@ -133,7 +133,7 @@ núcleo, com teste.
     conferir de novo pararia a cada vez; qualquer outra origem volta a pedir.
   - **O texto que o operador aprova é o que ele lê** (`actions::plain_text`): um caractere de controle,
     fora a quebra de linha e a tabulação, ou um invisível do Unicode é recusado, na conferência, na
-    pergunta que vai à web, na mensagem do Slack e no card. Vale ao propor, ao editar e de novo ao
+    pergunta que vai à web, na mensagem do Slack, no card e no pedido de um trabalho. Vale ao propor, ao editar e de novo ao
     executar. O U+FE0F e o U+200D passam só onde desenham um emoji; a bandeira feita de caracteres
     invisíveis (Inglaterra, Escócia, Gales) é recusada.
   - **No `psql`, texto com `\` não roda:** ela abre os comandos do programa, e um deles roda o shell.
@@ -149,7 +149,7 @@ núcleo, com teste.
 
   | Nível | Exemplos | Como roda |
   |:-|:-|:-|
-  | T0 descobrir | memória, conferência, ler código e docs, ler Slack, ler cards, aprofundar (o trabalhador de pesquisa, só dentro de um turno aberto pelo operador; com a web, só com a conversa limpa ou com as palavras do operador) | direto |
+  | T0 descobrir | memória, conferência, ler código e docs, ler Slack, ler cards, aprofundar (o trabalhador de pesquisa, só dentro de um turno aberto pelo operador; com a web, só com a conversa limpa ou com a pergunta ditada pelo operador) | direto |
   | T1 interno e reversível | começar um trabalho num repositório; uma conferência ou uma pesquisa na web numa conversa contaminada | só pedido pelo operador: as palavras dele no turno, ou o «sim» dele («pode», «manda», a mensagem inteira) à oferta do turno anterior; direto e cancelável, ou cartão + Enter com a conversa contaminada. A ideia do leme não vira ação nem cartão: vira uma frase de oferta na resposta |
   | T2 visível a outras pessoas | mensagem no Slack, abrir card, comentário em PR ou card | cartão com o texto e o destino exatos + Enter; editou, pede de novo |
   | T3 difícil de desfazer | merge, deploy, mover, arquivar ou decidir card, apagar | ordem explícita + o nome do alvo digitado (o núcleo recusa a aprovação sem ele, venha de onde vier) |
@@ -166,11 +166,18 @@ núcleo, com teste.
   - **Dura enquanto o texto pode estar lá:** ao retomar a sessão, ao reabrir o app, na bifurcação do turno
     ao lado e na sessão nova que leva as últimas trocas de uma marcada. A conversa resumida pelo Claude
     Code (a compactação) continua marcada, porque o resumo é o modelo que escreve, com o texto à vista. Acaba
-    só numa conversa nova que não leva nada da marcada; o `/clear` só limpa a tela.
+    só numa conversa nova que não leva nada da marcada; o `/clear` só limpa a tela. **Na prática ela não
+    acaba sozinha:** toda conversa nova leva as últimas trocas, e a marca vem com elas. Sai só se o operador
+    marcar essas trocas como «não vale mais» e a conversa recomeçar.
+  - **Vai com a tarefa** (`limpa`, em `tasks::Saved` e na ordem da agenda): o pedido de uma pesquisa quem
+    escreve é o cérebro, então a conversa que abre a tarefa, a que recebe o resultado e o turno que a lê
+    ficam com a marca da conversa que a pediu. A pergunta de um trabalho conta como o resultado dele.
   - **Na dúvida, marcada:** a sessão sem arquivo (a de antes desta versão) ou com o arquivo ilegível.
-  - **O que o operador escreveu dispensa o Enter** na pesquisa e na ordem da agenda com a web
-    (`actions::his_words`): o texto é um trecho literal da mensagem dele neste turno, e sai como ele o
-    escreveu. Não vale para o trabalho, a conferência nem a análise, porque ali o texto é do cérebro.
+  - **O que o operador ditou dispensa o Enter** na pesquisa e na ordem da agenda com a web
+    (`actions::dictated`): o texto vem logo depois de «pesquisa» (ou «busca», «procura») na mensagem dele
+    neste turno, vai até o fim da frase e sai como ele o escreveu. O resto da mensagem, um log colado por
+    exemplo, não conta, porque quem escolhe o trecho é o cérebro. Não vale para o trabalho, a conferência nem
+    a análise, porque ali o texto é do cérebro.
   - O aviso da tela e o «retirar» de um cartão continuam olhando só o que o próprio turno leu.
 - **Pré-condições** de uma proposta são conferidas de novo na hora de executar.
 - **Log de ações** só de acréscimo, com o que foi pedido, aprovado e feito.
@@ -385,9 +392,8 @@ volta ao modelo:
   com um repositório é recusado, e quem precisa dos dois lê o código na conversa e junta.
 - **Com texto de outra fonte na conversa, a pesquisa na web pede o Enter** (T1): o cartão mostra a pergunta
   inteira, porque ela sai da máquina e o que entrou na conversa pode tê-la escrito. Aqui a saída de uma
-  conferência também conta. Sem a web, ou com a pergunta copiada da mensagem do operador, segue direta. A
-  ordem da agenda com a web, nessa conversa, só com o texto copiado da mensagem dele: ela vai à web a
-  cada vez sem ninguém para ler.
+  conferência também conta. Sem a web, ou com a pergunta que o operador ditou, segue direta. A ordem da
+  agenda com a web, nessa conversa, só com o texto ditado: ela vai à web a cada vez sem ninguém para ler.
 - Um teto de custo por chamada (`--max-budget-usd`) e um prazo; `/parar` e Ctrl+C o param.
 - Usou a web ou leu texto de outras pessoas no GitHub, o turno que recebe o resultado fica
   contaminado.
@@ -420,5 +426,6 @@ pontos sobre o pedido do operador, a resposta que contamina o turno e os tetos v
   marcada pelo núcleo, nunca pelo modelo. Só o que o operador disse e o que `gh` e `git` confirmam
   é confiável.
 - O fato que o operador mandou guardar numa conversa com texto de terceiros diz «a partir de <fonte>, não
-  conferido», a não ser que o texto guardado seja o que ele escreveu.
+  conferido», a não ser que o texto guardado seja o que ele ditou, a frase inteira depois de «guarda» ou
+  «anota». O briefing de um trabalho e a ficha de uma entidade também dizem.
 - Nada se apaga: um fato se invalida (`valid_to`, `invalidated_by`).

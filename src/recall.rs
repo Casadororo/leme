@@ -327,11 +327,11 @@ pub fn kept(c: &Connection, text: &str, limit: usize) -> Res<Vec<Kept>> {
 /// De onde veio um fato guardado, como o `recall` e o contexto o mostram: «operador · fonte: …», ou
 /// «operador, a partir de …, não conferido» quando a conversa que o guardou tinha texto de terceiros e
 /// as palavras não são as do operador.
-pub fn kept_origin(f: &db::Fact) -> String {
-    match f.source_ref.as_deref() {
-        Some(s) if s.starts_with("a partir de ") => format!("operador, {s}, não conferido"),
-        Some(s) => format!("operador · fonte: {s}"),
-        None => "operador".into(),
+pub fn kept_origin(origin: &str, source: Option<&str>) -> String {
+    match source {
+        Some(s) if s.starts_with("a partir de ") => format!("{origin}, {s}, não conferido"),
+        Some(s) => format!("{origin} · fonte: {s}"),
+        None => origin.into(),
     }
 }
 
@@ -351,7 +351,7 @@ pub fn kept_text(cfg: &Config, kept: &[Kept]) -> String {
             ws.as_deref()
                 .map(|w| format!(" · frente {w}"))
                 .unwrap_or_default(),
-            kept_origin(f),
+            kept_origin(&f.origin, f.source_ref.as_deref()),
             f.text.split_whitespace().collect::<Vec<_>>().join(" ")
         ));
     }
@@ -566,7 +566,7 @@ pub fn entity_text(cfg: &Config, found: &Found) -> String {
                         "  {} · {} · {} · {}\n",
                         time::date(f.valid_from, cfg.tz_hours),
                         f.kind,
-                        f.origin,
+                        kept_origin(&f.origin, f.source_ref.as_deref()),
                         f.text
                     ));
                     if let Some(s) = seal {
