@@ -91,7 +91,7 @@ test('a tela de memória: as frentes e o cartão, os fatos com o selo e o histó
     await expect(dialog.getByTestId('fato-4')).toHaveCount(0)
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true })
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -136,6 +136,6 @@ test('o «lembrou N» abre o que pesou na resposta, e o que não vale mais sai d
     await expect(dialog.getByTestId('fato-4')).toBeVisible()
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true })
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })

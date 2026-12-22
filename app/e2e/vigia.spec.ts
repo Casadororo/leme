@@ -53,7 +53,7 @@ test('os PRs parados por causa do operador: uma linha que abre a lista, o painel
     await expect(page.getByTestId('grupo-esperam')).toHaveCount(0)
   } finally {
     await app.close()
-    fs.rmSync(demo, { recursive: true, force: true })
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -74,7 +74,7 @@ test('reabrir o leme não empilha os avisos antigos do vigia', async () => {
     await expect(app.page.locator('.column .event')).toHaveCount(0)
   } finally {
     await app.close()
-    fs.rmSync(demo, { recursive: true, force: true })
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 

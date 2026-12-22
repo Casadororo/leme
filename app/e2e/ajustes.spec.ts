@@ -220,12 +220,12 @@ test('a verificação ortográfica em português: a frase certa sem marca, a pal
       await expect.poll(() => menus(demo).length).toBe(n + 1)
       return menus(demo).at(-1)!
     }
-    // A palavra errada: o menu traz as sugestões do dicionário em português e «adicionar».
-    await expect
-      .poll(async () => (await right('pedidu')).word, { timeout: 30_000 })
-      .toBe('pedidu')
+    // A palavra errada: o menu traz as sugestões do dicionário em português e «adicionar». Sem aviso
+    // na tela não quer dizer baixado, e o inglês sozinho já marca a palavra: espera a sugestão que só
+    // o português dá.
+    await expect.poll(async () => (await right('pedidu')).items, { timeout: 30_000 }).toContain('pedido')
     const wrong = menus(demo).at(-1)!
-    expect(wrong.items).toContain('pedido')
+    expect(wrong.word).toBe('pedidu')
     expect(wrong.items).toContain('Adicionar ao dicionário')
     // Cada palavra de uma frase em português: nenhuma marcada.
     for (const word of 'a importação em lote grava antes de conferir a chave do pedido'.split(' ')) {
