@@ -396,7 +396,8 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
     segredos negados no `--settings`. As permissões são as da conta e as da pasta; nenhuma flag que
     as desliga.
   - **O pedido e a resposta** passam por arquivos 0600 na pasta 0700 `sessoes/<id>/`
-    (`pedido-<n>.json`, `resposta-<n>.json`); o dono bate o coração no `vivo` a cada segundo. A
+    (`pedido-<n>.json`, `resposta-<n>.json`); o dono bate o coração no `vivo` a cada segundo, e
+    com a marca atrasada (a máquina carregada) vale o processo dele, para não dar por morta quem trabalha. A
     primeira mensagem leva as palavras do operador, o briefing do cérebro, o cartão da frente e como
     trabalhar (analisar e testar localmente sem pedir; nada de PR, commit, push, mensagem, card ou
     ambiente de cliente; terminar com o resultado e o que não foi verificado). O que o operador diz
