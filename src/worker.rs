@@ -585,13 +585,12 @@ pub fn gate_main(rule_path: &Path) -> i32 {
         if decision.is_ok() && counts {
             decision = mark(&used_path, used, once);
         }
-        if decision.is_ok() {
-            if let Some(cmd) = cmd_for_taint
-                && crate::history::third_party(&cmd)
-                && let Some(turn) = std::env::var_os("LEME_TURNO")
-            {
-                let _ = crate::actions::contaminate_at(Path::new(&turn));
-            }
+        if decision.is_ok()
+            && let Some(cmd) = cmd_for_taint
+            && crate::history::third_party(&cmd)
+            && let Some(turn) = std::env::var_os("LEME_TURNO")
+        {
+            let _ = crate::actions::contaminate_at(Path::new(&turn));
         }
         if let Ok(mut log) = std::fs::OpenOptions::new()
             .create(true)
