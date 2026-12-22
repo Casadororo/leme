@@ -755,7 +755,8 @@ pub fn run_watched(
     if !dirs.is_empty() {
         cmd.arg("--add-dir").args(&dirs);
     }
-    cmd.args(["--model", kind.model, "--effort", kind.effort])
+    crate::brain::pick_model(&mut cmd, kind.model);
+    cmd.args(["--effort", kind.effort])
         .args(["--max-budget-usd", &kind.cap_usd.to_string()]);
     if kind.task.is_some() {
         // A tarefa recebe as mensagens do operador no meio (`tasks::tell`): o CLI devolve cada uma

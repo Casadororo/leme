@@ -16,6 +16,24 @@ const THINK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 
 
 const AGY_ANALYSIS: &str = "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela lê e procura no código e nos docs daquela pasta e lê o histórico (git e gh, só leitura). As instruções de lá não carregam sozinhas. Aqui ela não roda teste nem comando, não grava arquivo, não consulta banco e não lê Slack nem cards: leia você o que ela precisar e ponha no briefing. Use quando o pedido precisa de várias etapas de leitura dentro de um repositório: achar a causa de um erro, levantar onde algo é usado, escrever uma consulta ou um ajuste que o operador vai rodar. Não use para pergunta simples (responda você) nem para raciocínio difícil que não precisa do repositório (pensar_fundo). A ferramenta espera a resposta dela (de segundos a alguns minutos) e devolve o texto; você responde ao operador na sua voz. Não pede «pode»: só passe em ordem as palavras do operador neste turno.";
 
+/// O critério do trabalho e da pesquisa que vão no modelo forte (`Config::complex`).
+const COMPLEX: &str = "true quando for complexo: muitas partes que dependem umas das outras, risco alto (dinheiro, dados, segurança, produção), causa desconhecida ou desenho novo. Vai no modelo forte, que custa várias vezes mais: na dúvida, não marque.";
+
+/// O pedido do operador cita o Haiku sem negar: a negação só conta da última pontuação até
+/// «haiku» («não, usa o haiku» pede; «não usa haiku», não).
+fn asks_haiku(said: &str) -> bool {
+    let said = said.to_lowercase();
+    said.match_indices("haiku").any(|(i, _)| {
+        let clause = said[..i]
+            .rsplit(['.', ',', ';', ':', '!', '?', '\n', '—'])
+            .next();
+        !clause
+            .unwrap_or_default()
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| matches!(w, "não" | "nao" | "nunca" | "sem" | "nem" | "jamais"))
+    })
+}
+
 pub(crate) fn tools(cfg: &Config) -> Value {
     let ro = json!({"readOnlyHint": true, "openWorldHint": false});
     let mut repos = json!({"type": "string"});
@@ -101,7 +119,8 @@ pub(crate) fn tools(cfg: &Config) -> Value {
                 "briefing": {"type": "string", "description": "o que fazer: o pedido, o que entregar e em que formato, o que é proibido, o critério de parada. O trabalho não tem a memória nem a conversa: ponha aqui o que a memória e a conversa trouxeram."},
                 "ordem": {"type": "string", "description": "as palavras do operador, literais, que pediram o trabalho neste turno, ou o «sim» dele à sua oferta"},
                 "tipo": {"type": "string", "enum": ["entender", "planejar", "implementar", "revisar"], "description": "o tipo do trabalho, que escolhe o modelo e o esforço (padrão: implementar)"},
-                "modelo": {"type": "string", "description": "só quando o operador pediu outro modelo (opus, sonnet, haiku)"},
+                "complexo": {"type": "boolean", "description": COMPLEX},
+                "modelo": {"type": "string", "description": "só quando o operador pediu outro modelo; o leme recusa haiku que ele não escreveu no pedido"},
                 "esforco": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "só quando o operador pediu outro esforço"},
                 "motivo": {"type": "string"}},
                 "required": ["repo", "nome", "briefing", "ordem", "motivo"]},
@@ -141,7 +160,8 @@ pub(crate) fn tools(cfg: &Config) -> Value {
                 "pergunta": {"type": "string", "description": "a pergunta completa, com o contexto que a memória e a conversa já trouxeram: a pesquisa não tem memória. Ela lê também o histórico (git) e os PRs, as issues e o CI no GitHub (gh), só leitura"},
                 "titulo": {"type": "string", "description": "o título que o operador vê no painel: curto (até 60 caracteres), de gente, o que a pesquisa quer saber, como «O aviso das settings que vencem é falso positivo?». Nunca o começo da pergunta"},
                 "repos": {"type": "array", "items": repos, "description": "os repositórios que a pergunta envolve; vazio, todos. A pasta do leme vai sempre."},
-                "web": {"type": "boolean", "default": false, "description": "true só quando a pergunta pede a web (documentação pública, versão, notícia)"}},
+                "web": {"type": "boolean", "default": false, "description": "true só quando a pergunta pede a web (documentação pública, versão, notícia)"},
+                "complexo": {"type": "boolean", "description": COMPLEX}},
                 "required": ["pergunta"]},
             "annotations": {"readOnlyHint": true, "openWorldHint": true},
         },
@@ -225,8 +245,13 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         t["description"] = AGY_ANALYSIS.into();
     }
     // O `agy` não tem os conectores da conta: ele lê cards e Slack pelos leitores do leme. E não
-    // roda trabalho em segundo plano.
+    // roda trabalho em segundo plano, nem tem a marca de complexo.
     if cfg.backend == crate::config::Backend::Agy {
+        for t in list.as_array_mut().unwrap() {
+            if let Some(p) = t["inputSchema"]["properties"].as_object_mut() {
+                p.remove("complexo");
+            }
+        }
         list.as_array_mut()
             .unwrap()
             .retain(|t| t["name"] != "comecar_trabalho" && t["name"] != "dizer_ao_trabalho");
@@ -315,6 +340,7 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 args["titulo"].as_str(),
                 &repos,
                 args["web"] == true,
+                args["complexo"] == true,
                 &t,
             )?;
             return Ok(
@@ -556,6 +582,15 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                     "trabalho é do operador: passe em ordem as palavras dele, literais, que pediram o \
                      trabalho neste turno (ou o «sim» dele à sua oferta). Sem elas, nada começa e \
                      nada vira cartão: a ideia vai numa frase no fim da resposta."
+                        .into(),
+                );
+            }
+            // Haiku só quando o operador o escreveu.
+            let small = |m: &str| m.to_lowercase().contains("haiku");
+            if args["modelo"].as_str().is_some_and(small) && !asks_haiku(said) {
+                return Err(
+                    "Haiku só quando o operador escreve «haiku» no pedido deste turno: chame de novo \
+                     sem modelo, ou peça a ele que escreva o nome do modelo."
                         .into(),
                 );
             }
@@ -875,6 +910,25 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn haiku_is_asked_unless_the_same_clause_denies_it() {
+        for said in [
+            "não, usa o haiku",
+            "não sonnet, haiku",
+            "opus não, haiku",
+            "sem pressa, usa haiku",
+        ] {
+            assert!(asks_haiku(said), "{said}");
+        }
+        for said in [
+            "não usa haiku",
+            "não quero que você use o haiku",
+            "faz a leitura do livro",
+        ] {
+            assert!(!asks_haiku(said), "{said}");
+        }
+    }
+
+    #[test]
     fn speaks_mcp() {
         let cfg = Config {
             backend: crate::config::Backend::Claude,
@@ -930,6 +984,8 @@ mod tests {
         let listed = tools(&agy).to_string();
         assert!(!listed.contains("\"comecar_trabalho\""));
         assert!(!listed.contains("\"dizer_ao_trabalho\""));
+        assert!(!listed.contains("\"complexo\""));
+        assert!(tools(&cfg).to_string().contains("\"complexo\""));
         let list = handle(&cfg, &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
         let names: Vec<&str> = list["result"]["tools"]
             .as_array()
@@ -1286,7 +1342,7 @@ mod tests {
         actions::think_at(&actions::turn_path(&cfg), None).unwrap();
         let (err, text) = call();
         assert!(
-            !err && text.contains("modelo forte (opus, esforço high)"),
+            !err && text.contains("modelo forte (opus, esforço xhigh)"),
             "{text}"
         );
         actions::open_turn(&cfg, "pedidos", "escreve a consulta").unwrap();
