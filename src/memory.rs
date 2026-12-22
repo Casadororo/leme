@@ -254,7 +254,7 @@ fn front_cards(c: &Connection, cfg: &Config) -> Res<Vec<FrontCard>> {
     Ok(rows
         .into_iter()
         .map(|mut f| {
-            f.card = std::fs::read_to_string(dir.join(format!("{}.md", f.id))).unwrap_or_default();
+            f.card = crate::platform::read(&dir.join(format!("{}.md", f.id))).unwrap_or_default();
             f
         })
         .collect())
@@ -473,16 +473,14 @@ pub fn save_card(
     }
     let dir = fronts::cards_dir(cfg);
     let path = dir.join(format!("{ws}.md"));
-    if std::fs::read_to_string(&path).unwrap_or_default() != base {
+    if crate::platform::read(&path).unwrap_or_default() != base {
         return Ok(Some(
             "o cartão mudou fora desta tela: esta é a versão de agora, e o seu texto continua na caixa"
                 .into(),
         ));
     }
     std::fs::create_dir_all(&dir)?;
-    let tmp = dir.join(format!(".{ws}.md.novo"));
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, &path)?;
+    crate::platform::replace(&path, text, false)?;
     fronts::sync(c, cfg)?;
     Ok(None)
 }

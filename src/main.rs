@@ -293,9 +293,14 @@ fn run(args: &[String]) -> Res<()> {
         }
         "voz" => match o.words.first().map(String::as_str).unwrap_or("status") {
             "baixar" => {
+                let mut last = None;
                 let st = audio::download_models(&cfg, |s| {
-                    if let Some(m) = &s.message {
+                    // O andamento chega várias vezes por segundo: só a etapa nova sai.
+                    if let Some(m) = &s.message
+                        && last.as_ref() != Some(m)
+                    {
                         eprintln!("leme voz: {m}");
+                        last = Some(m.clone());
                     }
                 });
                 println!(

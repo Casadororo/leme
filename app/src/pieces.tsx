@@ -573,27 +573,35 @@ export function Batch({ list, open, line }: { list: (Task | Event)[]; open: (lin
 /** As respostas que o operador deu, pelo id do evento da pergunta: a pergunta respondida mostra o que
  * foi dito. */
 const answered = new Map<number, { text: string; at: number }>()
+/** O trabalho que recebe a resposta deixa de esperar em poucos segundos; passado isto, a pergunta reabre. */
+const NO_NEWS = 20_000
 
 /** A pergunta de um trabalho, na conversa: a pergunta inteira, as opções que ele deu e a caixa para
  * responder com as próprias palavras. Respondida (ou já não esperando), vira o registro do que se
  * disse; a resposta que não chegou a reabre, com o motivo. */
-export function Ask({ e, t, open, answer }: { e: Event; t?: Task; open: boolean; answer: (id: string, text: string) => void }) {
+export function Ask({ e, t, open, answer }: { e: Event; t?: Task; open: boolean; answer: (id: string, text: string) => boolean }) {
   const [text, setText] = useState('')
   const [sent, setSent] = useState(answered.get(e.id))
   // Aberta, a pergunta é a de agora, como as opções: nunca o texto de uma com as respostas de outra.
   const question = (open && t?.summary) || e.line.split('precisa de você: ').slice(1).join('precisa de você: ') || e.line
   const lost = t?.told.at(-1)
   useEffect(() => {
-    if (!sent || !lost || lost.at < sent.at) return
-    answered.delete(e.id)
-    setSent(undefined)
-  }, [sent, lost, e.id])
+    if (!sent || !open) return
+    const again = () => {
+      answered.delete(e.id)
+      setSent(undefined)
+    }
+    if (lost && lost.at >= sent.at) return again()
+    // Sem notícia dela, a resposta se perdeu no caminho.
+    const wait = setTimeout(again, Math.max(0, sent.at + NO_NEWS - Date.now()))
+    return () => clearTimeout(wait)
+  }, [sent, lost, open, e.id])
   const reply = (s: string) => {
     if (!t || !s.trim()) return
     const mine = { text: s.trim(), at: Date.now() }
+    if (!answer(t.id, mine.text)) return
     answered.set(e.id, mine)
     setSent(mine)
-    answer(t.id, mine.text)
   }
   const waiting = open && !sent
   return (

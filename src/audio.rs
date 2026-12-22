@@ -18,10 +18,12 @@
 use crate::config::Config;
 use crate::{platform, redact};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
+use std::time::Duration;
 
 /// Limite máximo de um WAV recebido para transcrição (15 MB ≈ 8 min a 16 kHz mono 16-bit).
 pub const MAX_WAV_BYTES: usize = 15 * 1024 * 1024;
@@ -45,6 +47,9 @@ const SUPERTONIC_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/dow
 /// carregado (`.claude/rules/dependencias.md`). Tirados de baixar uma vez cada arquivo das URLs acima.
 const WHISPER_SHA256: &str = "911b2083efd7c0dca2ac3b358b75222660dc09fb716d64fbfc417ba6c99ff3de";
 const SUPERTONIC_SHA256: &str = "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427";
+/// Tamanho de cada arquivo, em bytes: o total do download, dito antes de ele começar e na barra.
+const WHISPER_BYTES: u32 = 207_557_382;
+const SUPERTONIC_BYTES: u32 = 128_774_318;
 const SUPERTONIC_DIR: &str = "sherpa-onnx-supertonic-3-tts-int8-2026-05-11";
 
 /// O estado dos motores locais de voz, enviado à tela (Configurações › Voz) para mostrar se já
@@ -62,13 +67,71 @@ pub struct VoiceStatus {
     pub tts_local_engine: String,
     /// Se o download do runtime/modelos está rodando agora.
     pub downloading: bool,
-    /// Etapa atual do download ou erro/aviso legível.
+    /// Etapa atual do download ou erro/aviso, com o detalhe técnico (terminal e log).
     #[serde(default)]
     pub message: Option<String>,
+    /// Baixado o arquivo da vez, o download está conferindo e extraindo.
+    #[serde(default)]
+    pub installing: bool,
+    /// Bytes já baixados do download em andamento.
+    #[serde(default)]
+    pub done: u32,
+    /// Bytes do download em andamento; parado, o que falta baixar.
+    #[serde(default)]
+    pub total: u32,
+    /// Por que o último download falhou, em português simples (é o que a tela mostra).
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
-fn is_demo() -> bool {
-    std::env::var_os("LEME_DEMO").is_some_and(|v| !v.is_empty())
+/// O download em andamento (ou a falha do último) de uma pasta de modelos, neste processo.
+#[derive(Clone, Default)]
+struct Live {
+    downloading: bool,
+    installing: bool,
+    done: u32,
+    total: u32,
+    error: Option<String>,
+    /// O leme está fechando: o `curl` ou o `tar` da vez morre.
+    stop: bool,
+}
+
+static LIVE: Mutex<BTreeMap<PathBuf, Live>> = Mutex::new(BTreeMap::new());
+
+fn live(base: &Path) -> Live {
+    let map = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    map.get(base).cloned().unwrap_or_default()
+}
+
+fn set_live(base: &Path, change: impl FnOnce(&mut Live)) {
+    let mut map = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    change(map.entry(base.to_path_buf()).or_default());
+}
+
+/// Ao fechar o leme: o download em andamento para (o `curl` não fica baixando sozinho). O que estava
+/// pela metade continua na pasta de trabalho, que não conta como instalado e é apagada no próximo.
+pub fn stop_downloads() {
+    for l in LIVE.lock().unwrap_or_else(|e| e.into_inner()).values_mut() {
+        l.stop = true;
+    }
+    for _ in 0..40 {
+        let map = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        if !map.values().any(|l| l.downloading) {
+            break;
+        }
+        drop(map);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// O demo só vale dentro da pasta dele: com `LEME_DEMO` sobrando no ambiente, o `leme voz baixar`
+/// baixa de verdade, e nunca grava um motor de mentira na pasta real.
+fn is_demo(dir: &Path) -> bool {
+    std::env::var_os("LEME_DEMO").is_some_and(|demo| inside(dir, Path::new(&demo)))
+}
+
+fn inside(dir: &Path, root: &Path) -> bool {
+    matches!((dir.canonicalize(), root.canonicalize()), (Ok(d), Ok(r)) if d.starts_with(&r))
 }
 
 pub fn models_dir(cfg: &Config) -> PathBuf {
@@ -191,18 +254,9 @@ fn voice_commands(cfg: &Config) -> VoiceCommands {
     }
 }
 
-/// Estado atual dos motores locais de voz.
+/// Estado atual dos motores locais de voz, lido do disco na hora: o que o terminal instalou com o
+/// app aberto conta, e a pasta apagada também.
 pub fn status(cfg: &Config) -> VoiceStatus {
-    if is_demo() {
-        return VoiceStatus {
-            stt_ready: true,
-            tts_local_ready: true,
-            stt_engine: "Whisper base (demo)".into(),
-            tts_local_engine: "Supertonic-3 pt-BR (demo)".into(),
-            downloading: false,
-            message: None,
-        };
-    }
     let cmds = voice_commands(cfg);
     let base = models_dir(cfg);
     let has_rt = runtime_lib_dir(&base).is_some();
@@ -220,13 +274,23 @@ pub fn status(cfg: &Config) -> VoiceStatus {
     } else {
         (false, "não instalado".into())
     };
+    let now = live(&base);
+    let total = if now.downloading {
+        now.total
+    } else {
+        missing(&base).iter().map(|p| p.bytes).sum()
+    };
     VoiceStatus {
         stt_ready,
         tts_local_ready,
         stt_engine,
         tts_local_engine,
-        downloading: false,
+        downloading: now.downloading,
         message: None,
+        installing: now.installing,
+        done: now.done,
+        total,
+        error: now.error.filter(|_| !(stt_ready && tts_local_ready)),
     }
 }
 
@@ -261,7 +325,7 @@ pub fn transcribe(cfg: &Config, wav_b64: &str, lang: Option<&str>) -> (String, O
     if speech_regions(&pcm16k).is_empty() {
         return (String::new(), None);
     }
-    if is_demo() {
+    if is_demo(&cfg.data_dir) {
         let text = std::env::var("LEME_DEMO_TRANSCRIPT")
             .ok()
             .filter(|s| !s.trim().is_empty())
@@ -314,7 +378,7 @@ pub fn speak(
     let sid = voice
         .and_then(|v| v.trim().parse::<i32>().ok())
         .map_or(0, |n| n.clamp(0, 9));
-    if is_demo() {
+    if is_demo(&cfg.data_dir) {
         let chunks = split_chunks(trimmed, NEURAL_CHUNK_CHARS);
         return speak_chunks(&chunks, alive, |_| Ok(synth_demo_wav()), out);
     }
@@ -558,86 +622,154 @@ fn transcribe_in_chunks(
     Ok(if text == "A" { String::new() } else { text })
 }
 
-/// Baixa sob demanda o runtime oficial `k2-fsa/sherpa-onnx` v2.0.4 e os modelos offline (Whisper
-/// `base` int8 para STT + Supertonic-3 int8 pt-BR para TTS) em `data_dir/modelos/`.
-pub fn download_models(cfg: &Config, mut progress: impl FnMut(VoiceStatus)) -> VoiceStatus {
-    if is_demo() {
-        let s = status(cfg);
-        progress(s.clone());
-        return s;
+/// Um arquivo que falta baixar.
+struct Part {
+    sub: &'static str,
+    label: &'static str,
+    url: String,
+    sha256: &'static str,
+    bytes: u32,
+}
+
+/// O que falta na pasta de modelos, na ordem em que se baixa.
+fn missing(base: &Path) -> Vec<Part> {
+    let mut out = Vec::new();
+    if runtime_lib_dir(base).is_none()
+        && let Some((url, sha256, bytes)) = runtime_archive()
+    {
+        out.push(Part {
+            sub: "runtime",
+            label: "motor sherpa-onnx",
+            url,
+            sha256,
+            bytes,
+        });
     }
+    if find_whisper(base).is_none() {
+        out.push(Part {
+            sub: "whisper",
+            label: "modelo de transcrição Whisper base",
+            url: WHISPER_URL.into(),
+            sha256: WHISPER_SHA256,
+            bytes: WHISPER_BYTES,
+        });
+    }
+    if find_supertonic(base).is_none() {
+        out.push(Part {
+            sub: "supertonic",
+            label: "voz neural Supertonic-3 pt-BR",
+            url: SUPERTONIC_URL.into(),
+            sha256: SUPERTONIC_SHA256,
+            bytes: SUPERTONIC_BYTES,
+        });
+    }
+    out
+}
+
+/// Uma falha do download: o que a tela diz e o detalhe para o terminal.
+#[derive(Debug)]
+struct Fail {
+    plain: &'static str,
+    detail: String,
+}
+
+impl Fail {
+    fn new(plain: &'static str, detail: impl ToString) -> Fail {
+        Fail {
+            plain,
+            detail: detail.to_string(),
+        }
+    }
+}
+
+const NO_DISK: &str = "não consegui gravar os arquivos; confira se há espaço livre no disco";
+
+/// Baixa sob demanda o runtime oficial `k2-fsa/sherpa-onnx` v2.0.4 e os modelos offline (Whisper
+/// `base` int8 para STT + Supertonic-3 int8 pt-BR para TTS) em `data_dir/modelos/`. `progress` recebe
+/// o estado a cada passo e, enquanto baixa, algumas vezes por segundo.
+pub fn download_models(cfg: &Config, mut progress: impl FnMut(VoiceStatus)) -> VoiceStatus {
     let base = models_dir(cfg);
-    if let Err(e) = platform::create_dir_private(&base) {
+    // A falha de antes de começar: não é de um download, então não fica guardada.
+    let refuse = |plain: &str, detail: String, progress: &mut dyn FnMut(VoiceStatus)| {
         let mut s = status(cfg);
-        s.message = Some(format!("não criei a pasta de modelos: {e}"));
+        s.error = Some(plain.into());
+        s.message = Some(detail);
         progress(s.clone());
-        return s;
+        s
+    };
+    if let Err(e) = platform::create_dir_private(&base) {
+        let detail = format!("não criei a pasta de modelos: {e}");
+        return refuse(NO_DISK, detail, &mut progress);
     }
     // Trava de arquivo, que vale entre processos (o app e o `leme voz baixar`); solta ao sair.
     let _lock = match lock_models(&base) {
         Ok(lock) => lock,
-        Err(message) => {
-            let mut s = status(cfg);
-            s.message = Some(message);
+        // É o download deste processo, que já conta o andamento: nada a acrescentar.
+        Err(_) if live(&base).downloading => {
+            let s = status(cfg);
             progress(s.clone());
             return s;
+        }
+        Err(message) => {
+            let plain = "já há um download em andamento (no terminal ou em outra janela); espere ele terminar";
+            return refuse(plain, message, &mut progress);
         }
     };
     remove_leftovers(&base);
-    let emit = |msg: &str, progress: &mut dyn FnMut(VoiceStatus)| {
+    let parts = missing(&base);
+    if runtime_lib_dir(&base).is_none() && runtime_archive().is_none() {
+        let detail = "arquitetura sem binário pré-compilado do sherpa-onnx".into();
+        let plain = "o motor de voz não existe para o tipo de processador deste computador";
+        return refuse(plain, detail, &mut progress);
+    }
+    let emit = |msg: String, progress: &mut dyn FnMut(VoiceStatus)| {
         let mut s = status(cfg);
-        s.downloading = true;
-        s.message = Some(msg.into());
+        s.message = Some(msg);
         progress(s);
     };
-
-    if runtime_lib_dir(&base).is_none() {
-        let Some((url, sha)) = runtime_archive() else {
+    set_live(&base, |l| {
+        *l = Live {
+            downloading: true,
+            total: parts.iter().map(|p| p.bytes).sum(),
+            ..Live::default()
+        }
+    });
+    let mut before = 0u32;
+    for (i, part) in parts.iter().enumerate() {
+        let label = part.label;
+        let size = part.bytes.div_ceil(1_000_000);
+        let msg = format!("baixando {label} (~{size} MB)…");
+        set_live(&base, |l| l.installing = false);
+        emit(msg.clone(), &mut progress);
+        let staging = base.join(format!(".{}.tmp-{}", part.sub, std::process::id()));
+        // A tela diz «Baixando» até o último arquivo: «Instalando» aparece uma vez só.
+        let last = i + 1 == parts.len();
+        let result = get(&base, part, &staging, |got, downloaded| {
+            set_live(&base, |l| {
+                l.done = before + got.min(part.bytes);
+                l.installing = downloaded && last;
+            });
+            let msg = if downloaded {
+                format!("instalando {label}…")
+            } else {
+                msg.clone()
+            };
+            emit(msg, &mut progress);
+        });
+        if let Err(fail) = result {
+            set_live(&base, |l| {
+                l.downloading = false;
+                l.installing = false;
+                l.error = Some(fail.plain.into());
+            });
             let mut s = status(cfg);
-            s.message = Some("arquitetura sem binário pré-compilado do sherpa-onnx".into());
-            progress(s.clone());
-            return s;
-        };
-        emit("baixando motor sherpa-onnx (v2.0.4)…", &mut progress);
-        if let Err(e) = fetch_and_extract(&base, "runtime", &url, sha) {
-            let mut s = status(cfg);
-            s.message = Some(format!("falha ao baixar sherpa-onnx: {e}"));
+            s.message = Some(format!("falha ao baixar {label}: {}", fail.detail));
             progress(s.clone());
             return s;
         }
+        before += part.bytes;
     }
-
-    if find_whisper(&base).is_none() {
-        emit(
-            "baixando modelo de transcrição Whisper base (~207 MB)…",
-            &mut progress,
-        );
-        if let Err(e) = fetch_and_extract(&base, "whisper", WHISPER_URL, WHISPER_SHA256) {
-            let mut s = status(cfg);
-            s.message = Some(format!("falha ao baixar Whisper: {e}"));
-            progress(s.clone());
-            return s;
-        }
-        // Remove os pesos fp32 que não são usados para economizar ~278 MB em disco.
-        let extracted = base.join("whisper").join("sherpa-onnx-whisper-base");
-        for unused in ["base-encoder.onnx", "base-decoder.onnx"] {
-            let _ = std::fs::remove_file(extracted.join(unused));
-        }
-    }
-
-    if find_supertonic(&base).is_none() {
-        emit(
-            "baixando voz neural Supertonic-3 pt-BR (~129 MB)…",
-            &mut progress,
-        );
-        if let Err(e) = fetch_and_extract(&base, "supertonic", SUPERTONIC_URL, SUPERTONIC_SHA256) {
-            let mut s = status(cfg);
-            s.message = Some(format!("falha ao baixar Supertonic-3: {e}"));
-            progress(s.clone());
-            return s;
-        }
-    }
-
+    set_live(&base, |l| *l = Live::default());
     let mut done = status(cfg);
     done.message = Some("motores de voz prontos".into());
     progress(done.clone());
@@ -681,30 +813,35 @@ fn remove_leftovers(base: &Path) {
     }
 }
 
-/// A URL do runtime desta plataforma e o SHA-256 fixado dele.
-fn runtime_archive() -> Option<(String, &'static str)> {
-    let (name, sha) = match (std::env::consts::OS, std::env::consts::ARCH) {
+/// A URL do runtime desta plataforma, o SHA-256 fixado dele e o tamanho.
+fn runtime_archive() -> Option<(String, &'static str, u32)> {
+    let (name, sha, bytes) = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => (
             format!("sherpa-onnx-v{SHERPA_VERSION}-win-x64-shared-MT-Release-lib.tar.bz2"),
             "895a0160132486804490370626028fc97eac9c2fa3fcf6284b838ebbe4d15050",
+            8_720_908,
         ),
         ("windows", "aarch64") => (
             format!("sherpa-onnx-v{SHERPA_VERSION}-win-arm64-shared-MT-Release-lib.tar.bz2"),
             "e8da283ed187faa322fe2037822e1cb91f37a78d83e31adb1d1961b8ab52a528",
+            8_283_983,
         ),
         ("linux", "x86_64") => (
             format!("sherpa-onnx-v{SHERPA_VERSION}-linux-x64-shared-lib.tar.bz2"),
             "aa6c181dc00285bb56ad0c9d7dcce77e536d44e265f96cb87da29cc8761ab242",
+            10_803_890,
         ),
         ("linux", "aarch64") => (
             format!("sherpa-onnx-v{SHERPA_VERSION}-linux-aarch64-shared-cpu-lib.tar.bz2"),
             "1d2aa0aa974438cca101bb7cbf54995bf305ac0f6992d058f2b3fe29b5c2008c",
+            13_572_156,
         ),
         _ => return None,
     };
     Some((
         format!("https://github.com/k2-fsa/sherpa-onnx/releases/download/v{SHERPA_VERSION}/{name}"),
         sha,
+        bytes,
     ))
 }
 
@@ -796,30 +933,115 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
     Ok(h.iter().map(|x| format!("{x:08x}")).collect())
 }
 
-fn fetch_and_extract(base: &Path, sub: &str, url: &str, sha256: &str) -> Result<(), String> {
-    let staging = base.join(format!(".{sub}.tmp-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&staging);
-    platform::create_dir_private(&staging).map_err(|e| e.to_string())?;
+/// Roda o `curl` ou o `tar` até o fim, chamando `tick` enquanto isso; o leme fechando o mata.
+fn run(
+    base: &Path,
+    cmd: &mut std::process::Command,
+    mut tick: impl FnMut(),
+) -> std::io::Result<std::process::Output> {
+    platform::detach(cmd);
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    while child.try_wait()?.is_none() {
+        if live(base).stop {
+            let _ = child.kill();
+        }
+        tick();
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    child.wait_with_output()
+}
+
+fn said(out: &std::process::Output) -> String {
+    format!(
+        "({}) {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr).trim()
+    )
+}
+
+/// O motivo de cada saída do `curl` (`man curl`), sem jargão.
+fn curl_reason(code: Option<i32>) -> &'static str {
+    match code {
+        Some(5..=7) => "não consegui falar com o servidor; confira a internet",
+        Some(18 | 28 | 52 | 55 | 56 | 92) => {
+            "a conexão caiu no meio do download; confira a internet"
+        }
+        Some(22) => "o servidor recusou o download; tente de novo daqui a pouco",
+        Some(23) => NO_DISK,
+        Some(35 | 60) => "a conexão segura com o servidor falhou; a rede pode estar interceptando",
+        _ => "o download não terminou; confira a internet",
+    }
+}
+
+/// Baixa um arquivo para a pasta de trabalho e o instala. `tick` recebe os bytes já no disco e se o
+/// download já acabou. Deu errado em qualquer ponto, a pasta de trabalho é apagada aqui, e só aqui.
+fn get(
+    base: &Path,
+    part: &Part,
+    staging: &Path,
+    mut tick: impl FnMut(u32, bool),
+) -> Result<(), Fail> {
+    fetch(base, part, staging, |got| tick(got, false))
+        .and_then(|()| {
+            tick(part.bytes, true);
+            install(base, part, staging)
+        })
+        .inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(staging);
+        })
+}
+
+/// Baixa o arquivo para a pasta de trabalho, que não conta como instalado.
+fn fetch(base: &Path, part: &Part, staging: &Path, mut tick: impl FnMut(u32)) -> Result<(), Fail> {
+    platform::create_dir_private(staging).map_err(|e| Fail::new(NO_DISK, e))?;
+    if is_demo(base) {
+        return demo::fetch(part, tick);
+    }
     let archive = staging.join("archive.tar.bz2");
     let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
-
     let mut dl = platform::program(curl);
-    platform::detach(&mut dl);
-    let out = dl
-        .args(["-fsSL", "-o"])
+    // Uma conexão parada por um minuto é falha, não uma barra que nunca anda.
+    dl.args(["-fsSL", "--connect-timeout", "30"])
+        .args(["--speed-limit", "1", "--speed-time", "60", "-o"])
         .arg(&archive)
-        .arg(url)
-        .output()
-        .map_err(|e| format!("{curl}: {e}"))?;
+        .arg(&part.url);
+    let out = run(base, &mut dl, || {
+        let got = std::fs::metadata(&archive).map_or(0, |m| m.len());
+        tick(u32::try_from(got).unwrap_or(u32::MAX));
+    })
+    .map_err(|e| {
+        Fail::new(
+            "falta o programa curl neste computador",
+            format!("{curl}: {e}"),
+        )
+    })?;
     if !out.status.success() {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(format!(
-            "download falhou ({}): {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        let detail = format!("download falhou {}", said(&out));
+        return Err(Fail::new(curl_reason(out.status.code()), detail));
     }
-    install_archive(base, sub, &staging, &archive, sha256)
+    Ok(())
+}
+
+/// Instala o que o `fetch` deixou na pasta de trabalho.
+fn install(base: &Path, part: &Part, staging: &Path) -> Result<(), Fail> {
+    if is_demo(base) {
+        let _ = std::fs::remove_dir_all(staging);
+        return demo::install(base, part);
+    }
+    let archive = staging.join("archive.tar.bz2");
+    install_archive(base, part.sub, staging, &archive, part.sha256)?;
+    if part.sub == "whisper" {
+        // Remove os pesos fp32 que não são usados para economizar ~278 MB em disco.
+        let extracted = base.join("whisper").join("sherpa-onnx-whisper-base");
+        for unused in ["base-encoder.onnx", "base-decoder.onnx"] {
+            let _ = std::fs::remove_file(extracted.join(unused));
+        }
+    }
+    Ok(())
 }
 
 /// Confere o SHA-256 do arquivo baixado e só então o extrai e instala em `base/<sub>`. Hash
@@ -831,48 +1053,46 @@ fn install_archive(
     staging: &Path,
     archive: &Path,
     sha256: &str,
-) -> Result<(), String> {
-    let got = sha256_file(archive).map_err(|e| {
-        let _ = std::fs::remove_dir_all(staging);
-        format!("não consegui ler o arquivo baixado: {e}")
-    })?;
+) -> Result<(), Fail> {
+    let got = sha256_file(archive)
+        .map_err(|e| Fail::new(NO_DISK, format!("não consegui ler o arquivo baixado: {e}")))?;
     if !got.eq_ignore_ascii_case(sha256) {
-        let _ = std::fs::remove_dir_all(staging);
-        return Err(format!(
-            "o arquivo baixado não é o esperado (SHA-256 {got}, esperado {sha256}); apaguei e não instalei nada. Pode ser rede interceptada ou uma versão trocada no servidor"
+        let _ = std::fs::remove_file(archive);
+        return Err(Fail::new(
+            "o arquivo baixado não é o esperado; apaguei e não instalei nada",
+            format!(
+                "o arquivo baixado não é o esperado (SHA-256 {got}, esperado {sha256}); apaguei e não instalei nada. Pode ser rede interceptada ou uma versão trocada no servidor"
+            ),
         ));
     }
 
     let tar = if cfg!(windows) { "tar.exe" } else { "tar" };
     let dest = staging.join("out");
-    platform::create_dir_private(&dest).map_err(|e| e.to_string())?;
+    let disk = |e: std::io::Error| Fail::new(NO_DISK, e);
+    platform::create_dir_private(&dest).map_err(disk)?;
     let mut ex = platform::program(tar);
-    platform::detach(&mut ex);
-    let out = ex
-        .arg("-xf")
-        .arg(archive)
-        .arg("-C")
-        .arg(&dest)
-        .output()
-        .map_err(|e| format!("{tar}: {e}"))?;
+    ex.arg("-xf").arg(archive).arg("-C").arg(&dest);
+    let out = run(base, &mut ex, || {}).map_err(|e| {
+        Fail::new(
+            "falta o programa tar neste computador",
+            format!("{tar}: {e}"),
+        )
+    })?;
     let _ = std::fs::remove_file(archive);
     if !out.status.success() {
-        let _ = std::fs::remove_dir_all(staging);
-        return Err(format!(
-            "extração falhou ({}): {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        let plain = "não consegui abrir o arquivo baixado; confira se há espaço livre no disco";
+        let detail = format!("extração falhou {}", said(&out));
+        return Err(Fail::new(plain, detail));
     }
 
     let final_dir = base.join(sub);
-    std::fs::create_dir_all(&final_dir).map_err(|e| e.to_string())?;
-    let entries = std::fs::read_dir(&dest).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&final_dir).map_err(disk)?;
+    let entries = std::fs::read_dir(&dest).map_err(disk)?;
     for entry in entries.flatten() {
         let target = final_dir.join(entry.file_name());
         let _ = std::fs::remove_dir_all(&target);
         let _ = std::fs::remove_file(&target);
-        std::fs::rename(entry.path(), &target).map_err(|e| e.to_string())?;
+        std::fs::rename(entry.path(), &target).map_err(disk)?;
     }
     let _ = std::fs::remove_dir_all(staging);
     Ok(())
@@ -1173,6 +1393,75 @@ pub fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
         }
     }
     Ok(out)
+}
+
+/// Os arquivos que `status` procura, vazios: é o motor «instalado» do demo e dos testes.
+pub(crate) fn fake_engines(base: &Path) -> std::io::Result<()> {
+    let lib = if cfg!(windows) {
+        "sherpa-onnx-c-api.dll"
+    } else if cfg!(target_os = "linux") {
+        "libsherpa-onnx-c-api.so"
+    } else {
+        "libsherpa-onnx-c-api.dylib"
+    };
+    let files = [
+        format!("runtime/{lib}"),
+        "whisper/base-encoder.int8.onnx".into(),
+        "whisper/base-decoder.int8.onnx".into(),
+        "whisper/base-tokens.txt".into(),
+        "supertonic/duration_predictor.int8.onnx".into(),
+        "supertonic/text_encoder.int8.onnx".into(),
+        "supertonic/vector_estimator.int8.onnx".into(),
+        "supertonic/vocoder.int8.onnx".into(),
+        "supertonic/tts.json".into(),
+        "supertonic/unicode_indexer.bin".into(),
+        "supertonic/voice.bin".into(),
+    ];
+    for file in files {
+        let path = base.join(file);
+        std::fs::create_dir_all(path.parent().unwrap_or(base))?;
+        std::fs::write(path, b"")?;
+    }
+    Ok(())
+}
+
+/// O download de mentira do `--demo`: sem rede, com o mesmo andamento e os mesmos estados. Com
+/// `LEME_DEMO_VOZ=falha`, a primeira tentativa cai no meio.
+mod demo {
+    use super::{Fail, Part, Path, curl_reason, fake_engines};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    static FAILED: AtomicBool = AtomicBool::new(false);
+
+    pub fn fetch(part: &Part, mut tick: impl FnMut(u32)) -> Result<(), Fail> {
+        // ~4 s os três arquivos: dá tempo de ver a barra, fechar e reabrir.
+        let steps = (part.bytes / 10_000_000).max(2);
+        for i in 1..=steps {
+            std::thread::sleep(Duration::from_millis(110));
+            let fail = std::env::var("LEME_DEMO_VOZ").is_ok_and(|v| v == "falha");
+            if fail
+                && i > steps / 2
+                && part.sub != "runtime"
+                && !FAILED.swap(true, Ordering::SeqCst)
+            {
+                return Err(Fail {
+                    plain: curl_reason(Some(56)),
+                    detail: "demo: conexão derrubada".into(),
+                });
+            }
+            tick(part.bytes / steps * i);
+        }
+        Ok(())
+    }
+
+    pub fn install(base: &Path, part: &Part) -> Result<(), Fail> {
+        std::thread::sleep(Duration::from_millis(1_000));
+        if part.sub == "supertonic" {
+            fake_engines(base).map_err(|e| Fail::new(super::NO_DISK, e))?;
+        }
+        Ok(())
+    }
 }
 
 /// Carregador dinâmico sem crates para a API C oficial do `k2-fsa/sherpa-onnx` v2.0.4.
@@ -2111,10 +2400,10 @@ mod tests {
         let archive = staging.join("archive.tar.bz2");
         std::fs::write(&archive, b"nao e um runtime de verdade").unwrap();
         let err = install_archive(&base, "runtime", &staging, &archive, &"0".repeat(64))
-            .expect_err("hash errado deve ser recusado");
+            .expect_err("hash errado deve ser recusado")
+            .detail;
         assert!(err.contains("não é o esperado"), "{err}");
         assert!(!archive.exists(), "o baixado é apagado");
-        assert!(!staging.exists(), "a pasta de trabalho é apagada");
         assert!(!base.join("runtime").exists(), "nada é instalado");
         assert!(runtime_lib_dir(&base).is_none(), "nada para carregar");
         let _ = std::fs::remove_dir_all(&base);
@@ -2124,7 +2413,7 @@ mod tests {
     fn every_pinned_hash_is_a_sha256() {
         let ok = |h: &str| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit());
         assert!(ok(WHISPER_SHA256) && ok(SUPERTONIC_SHA256));
-        if let Some((_, sha)) = runtime_archive() {
+        if let Some((_, sha, _)) = runtime_archive() {
             assert!(ok(sha));
         }
     }
@@ -2156,7 +2445,7 @@ mod tests {
     fn a_second_download_is_refused_while_another_holds_the_lock() {
         let cfg = test_config("trava");
         let base = models_dir(&cfg);
-        fake_engines(&base);
+        fake_engines(&base).unwrap();
         // Outro processo (o app ou o `leme voz baixar`) com a trava na mão.
         let lock = std::fs::File::create(base.join(".lock")).unwrap();
         lock.try_lock().unwrap();
@@ -2186,46 +2475,6 @@ mod tests {
     /// está abrindo (entre o `fork` e o `exec`) tiver uma cópia do descritor.
     fn unlock(lock: std::fs::File) {
         lock.unlock().unwrap();
-    }
-
-    /// Os arquivos que `status` procura, vazios: nada a baixar, então o teste não usa a rede.
-    fn fake_engines(base: &Path) {
-        let lib = if cfg!(windows) {
-            "sherpa-onnx-c-api.dll"
-        } else if cfg!(target_os = "linux") {
-            "libsherpa-onnx-c-api.so"
-        } else {
-            "libsherpa-onnx-c-api.dylib"
-        };
-        let files = [
-            ("runtime", vec![lib]),
-            (
-                "whisper",
-                vec![
-                    "base-encoder.int8.onnx",
-                    "base-decoder.int8.onnx",
-                    "base-tokens.txt",
-                ],
-            ),
-            (
-                "supertonic",
-                vec![
-                    "duration_predictor.int8.onnx",
-                    "text_encoder.int8.onnx",
-                    "vector_estimator.int8.onnx",
-                    "vocoder.int8.onnx",
-                    "tts.json",
-                    "unicode_indexer.bin",
-                    "voice.bin",
-                ],
-            ),
-        ];
-        for (sub, names) in files {
-            std::fs::create_dir_all(base.join(sub)).unwrap();
-            for name in names {
-                std::fs::write(base.join(sub).join(name), b"").unwrap();
-            }
-        }
     }
 
     /// Um motor de mentira com o limite do Whisper: só lê os primeiros 30 s do que recebe, e ouve
@@ -2523,7 +2772,7 @@ mod tests {
     fn leftovers_of_a_broken_download_are_removed_under_the_lock() {
         let cfg = test_config("sobras");
         let base = models_dir(&cfg);
-        fake_engines(&base);
+        fake_engines(&base).unwrap();
         let leftovers = [base.join(".whisper.tmp-4242"), base.join(".runtime.tmp-7")];
         for dir in &leftovers {
             std::fs::create_dir_all(dir.join("out")).unwrap();
@@ -2552,6 +2801,88 @@ mod tests {
         assert!(theirs.iter().all(|d| d.exists()));
         assert!(find_whisper(&base).is_some() && base.join(".lock").exists());
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[test]
+    fn the_status_is_read_from_the_disk_at_each_call() {
+        let cfg = test_config("disco");
+        let base = models_dir(&cfg);
+        let missing_all = status(&cfg);
+        assert!(!missing_all.stt_ready && !missing_all.tts_local_ready);
+        let runtime = runtime_archive().map_or(0, |(_, _, bytes)| bytes);
+        assert_eq!(
+            missing_all.total,
+            runtime + WHISPER_BYTES + SUPERTONIC_BYTES
+        );
+        // Instalado por fora (o terminal) com o app aberto.
+        fake_engines(&base).unwrap();
+        let installed = status(&cfg);
+        assert!(installed.stt_ready && installed.tts_local_ready);
+        assert_eq!(installed.total, 0);
+        // A pasta apagada com o app aberto.
+        std::fs::remove_dir_all(&base).unwrap();
+        assert!(!status(&cfg).stt_ready);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[test]
+    fn a_download_cut_in_the_middle_is_not_an_installed_engine() {
+        let cfg = test_config("metade");
+        let base = models_dir(&cfg);
+        for sub in ["runtime", "whisper", "supertonic"] {
+            let out = base.join(format!(".{sub}.tmp-4242")).join("out");
+            fake_engines(&out).unwrap();
+        }
+        let st = status(&cfg);
+        assert!(!st.stt_ready && !st.tts_local_ready, "{st:?}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_download_that_fails_leaves_no_working_folder() {
+        let cfg = test_config("falhou");
+        let base = models_dir(&cfg);
+        std::fs::create_dir_all(&base).unwrap();
+        let file = cfg.data_dir.join("outro.tar.bz2");
+        std::fs::write(&file, b"nao e um runtime de verdade").unwrap();
+        let part = Part {
+            sub: "runtime",
+            label: "teste",
+            url: format!("file://{}", file.display()),
+            sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+            bytes: 27,
+        };
+        let staging = base.join(".runtime.tmp-1");
+        let err = get(&base, &part, &staging, |_, _| {}).expect_err("hash errado");
+        assert!(err.detail.contains("não é o esperado"), "{}", err.detail);
+        assert!(!staging.exists(), "a pasta de trabalho é apagada");
+        assert!(!base.join("runtime").exists(), "nada é instalado");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[test]
+    fn a_leftover_demo_variable_does_not_fake_the_real_folder() {
+        let cfg = test_config("fora-do-demo");
+        let base = models_dir(&cfg);
+        let demo = cfg.data_dir.with_file_name("demo");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir_all(&demo).unwrap();
+        assert!(inside(&base, cfg.data_dir.parent().unwrap()));
+        assert!(!inside(&base, &demo), "outra pasta de demo");
+        assert!(!inside(&base, Path::new("")));
+        let _ = std::fs::remove_dir_all(cfg.data_dir.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_the_leme_kills_the_download_in_progress() {
+        let base = test_config("fechando").data_dir;
+        set_live(&base, |l| l.stop = true);
+        let started = std::time::Instant::now();
+        let out = run(&base, std::process::Command::new("sleep").arg("30"), || {}).unwrap();
+        assert!(!out.status.success());
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

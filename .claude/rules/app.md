@@ -69,7 +69,7 @@ Toda sessão roda o app sem tela. Uma janela aberta no display atrapalha quem es
 
 - **Interface só com o Vite**, sem recompilar Rust: o `npm run dev` troca a tela na hora (HMR). A
   interface fala com o núcleo só pela ponte do preload, então ela roda dentro do Electron; aberta
-  num navegador comum, fica em «ligando».
+  num navegador comum, fica em «abrindo».
 - **Mudança no `main.cjs`** reinicia o Electron (~0,5 s). Mantenha o `main.cjs` pequeno.
 
 ## O que o `main.cjs` precisa ter (descoberto no protótipo)
@@ -110,6 +110,9 @@ if (devUrl) {
   enxerga a janela: `list_pages`, `take_snapshot`, `fill`, `click`, `wait_for`, `take_screenshot`.
   Na versão fixada, toda ferramenta de página pede o `pageId`, e o print fora da pasta temporária pede
   `--allow-unrestricted-paths`.
+- **Nos testes da ortografia**, os dicionários vêm desta máquina (`e2e/dicionarios.ts`), e não do
+  servidor do Google: os arquivos ficam em `~/.cache/leme-dicionarios`, no CI pelo `actions/cache`, e não
+  no repositório.
 - **No CI:** o job `app` roda os testes headless no `ubuntu-latest` e o job `windows` roda no
   `windows-latest`. Se o `--ozone-platform=headless` falhar no Linux, o fallback é `xvfb-run`, só no CI.
 - Toda tela nova ganha um caso no `pictures` e um teste e2e do caminho principal.

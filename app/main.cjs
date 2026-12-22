@@ -108,8 +108,8 @@ function fromCore(line) {
 
 // O tema e a verificação ortográfica, das configurações. O tema do sistema troca o
 // `prefers-color-scheme` da página, de onde o CSS tira as cores. Os dicionários (Hunspell) o Chromium
-// baixa do servidor do Google na primeira vez e guarda no perfil; sem rede, o idioma fica sem
-// marcação, e a tela de configurações diz isso.
+// baixa do servidor do Google na primeira vez e guarda no perfil; enquanto um não baixa, o idioma fica
+// sem marcação, e a tela de configurações diz isso.
 function apply(s) {
   if (!app.isReady()) return
   remember(s)
@@ -117,7 +117,38 @@ function apply(s) {
   const ses = session.defaultSession
   ses.setSpellCheckerEnabled(s.spellcheck)
   const known = new Set(ses.availableSpellCheckerLanguages)
-  ses.setSpellCheckerLanguages(s.languages.filter((l) => known.has(l)))
+  // Desligada, a lista vai vazia: qualquer outra religa o corretor.
+  ses.setSpellCheckerLanguages(s.spellcheck ? s.languages.filter((l) => known.has(l)) : [])
+}
+
+// O Chromium só tenta baixar um dicionário uma vez, e quem perdeu ficaria sem ele até reabrir o leme.
+// Então o leme tenta de novo: em 2 s, 4 s, 8 s… até 10 min, e na hora em que a rede volta. A mesma lista
+// de idiomas não conta como mudança; esvaziada e devolvida, ele baixa o que falta e relê o resto do disco.
+// Um download que começa e nunca termina não avisa nada: passados 10 min em «baixando», começa outro.
+let tries = 0
+let again
+let stuck
+function loadDictionaries() {
+  clearTimeout(again)
+  clearTimeout(stuck)
+  again = stuck = undefined
+  const ses = session.defaultSession
+  const languages = ses.getSpellCheckerLanguages()
+  ses.setSpellCheckerLanguages([])
+  ses.setSpellCheckerLanguages(languages)
+}
+function dictionary(l, state) {
+  // O que baixa e não se grava (disco cheio, pasta sem permissão) avisa «falhou» e logo «inicializado».
+  if (state === 'pronto' && about.dictionaries[l] === 'falhou') return
+  if (state === 'baixando') stuck ??= setTimeout(loadDictionaries, 600_000)
+  tell({ dictionaries: { ...about.dictionaries, [l]: state } })
+  if (state === 'falhou') again ??= setTimeout(loadDictionaries, Math.min(2000 * 2 ** tries++, 600_000))
+  // Um idioma que o corretor do Windows já cobre não baixa nada, e pode ficar sem estado.
+  else if (session.defaultSession.getSpellCheckerLanguages().every((x) => (about.dictionaries[x] ?? 'pronto') === 'pronto')) {
+    clearTimeout(stuck)
+    stuck = undefined
+    tries = 0
+  }
 }
 
 // A aparência da última vez (o tema claro/escuro e a cor de fundo que a tela mostrou), para a janela
@@ -182,6 +213,7 @@ function startCore() {
     waiting = null
     talk = null
     voiceStatus = null
+    settings = null // o «ligado» espera as deste núcleo
     toScreen({ t: 'fresh' })
   }
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
@@ -463,6 +495,11 @@ ipcMain.on('leme:in', (e, i) => {
   if (fromWindow(e) && up) core.stdin.write(`${JSON.stringify(i)}\n`)
 })
 ipcMain.on('leme:notify', (e, n) => fromWindow(e) && notify(n))
+ipcMain.on('leme:online', (e) => {
+  if (!fromWindow(e) || (!again && !stuck)) return
+  tries = 0
+  loadDictionaries()
+})
 // Nenhum menu nativo na janela. As teclas que vinham dele (o zoom, a tela cheia, recarregar e fechar)
 // a interface refaz (`main.tsx`): copiar, colar, desfazer e selecionar tudo o Chromium faz sozinho.
 Menu.setApplicationMenu(null)
@@ -479,10 +516,11 @@ app.whenReady().then(() => {
     callback((wc === win?.webContents && permission === 'fullscreen') || onlyMic(wc, permission, d.mediaTypes?.join()))
   })
   ses.setPermissionCheckHandler((wc, permission, _origin, d) => onlyMic(wc, permission, d.mediaType))
-  const dict = (state) => (_e, l) => tell({ dictionaries: { ...about.dictionaries, [l]: state } })
-  ses.on('spellcheck-dictionary-download-begin', dict('baixando'))
-  ses.on('spellcheck-dictionary-download-failure', dict('falhou'))
-  ses.on('spellcheck-dictionary-initialized', dict('pronto'))
+  ses.on('spellcheck-dictionary-download-begin', (_e, l) => dictionary(l, 'baixando'))
+  ses.on('spellcheck-dictionary-download-failure', (_e, l) => dictionary(l, 'falhou'))
+  ses.on('spellcheck-dictionary-initialized', (_e, l) => dictionary(l, 'pronto'))
+  // Só no demo: os testes servem os dicionários desta máquina (e2e/dicionarios.ts).
+  if (demo && process.env.LEME_DEMO_DICIONARIOS) ses.setSpellCheckerDictionaryDownloadURL(process.env.LEME_DEMO_DICIONARIOS)
   about.languages = ses.availableSpellCheckerLanguages
   if (settings) apply(settings.settings)
   shortcut()

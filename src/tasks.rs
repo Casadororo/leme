@@ -286,22 +286,9 @@ fn lock_file(task: &Path, name: &str) -> Res<std::fs::File> {
     .map_err(unsaved)
 }
 
-/// Grava ao lado e renomeia, para quem lê nunca pegar meio arquivo; 0600. Só com a trava: o nome do
-/// arquivo ao lado é fixo.
-fn replace(path: &Path, tmp: &str, body: &str) -> Res<()> {
-    let tmp = path.with_extension(tmp);
-    let mut f = crate::platform::open_private(
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true),
-        &tmp,
-    )
-    .map_err(unsaved)?;
-    f.write_all(body.as_bytes()).map_err(unsaved)?;
-    f.sync_all().map_err(unsaved)?;
-    std::fs::rename(&tmp, path).map_err(unsaved)?;
-    Ok(())
+/// Troca o arquivo inteiro (`platform::replace`), com a frase da tela em vez do erro do sistema.
+fn replace(path: &Path, body: &str) -> Res<()> {
+    crate::platform::replace(path, body, true).map_err(unsaved)
 }
 
 /// Grava a tarefa inteira, por cima do que houver: para quem a cria ou é o único a escrever nela. Quem
@@ -336,13 +323,13 @@ fn write(path: &Path, s: &Saved) -> Res<()> {
     red(&mut s.pergunta);
     red(&mut s.task.summary);
     red(&mut s.task.text);
-    replace(path, "tmp", &serde_json::to_string(&s)?)
+    replace(path, &serde_json::to_string(&s)?)
 }
 
 /// Lê a tarefa, com os nomes de antes trocados pelos de agora: os estados do painel de sessões
 /// (`atenção`, `esperando`, `feito`, `cancelado`, `inativo`) e o `agente`, que virou `trabalho`.
 pub fn load(path: &Path) -> Res<Saved> {
-    let mut s: Saved = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    let mut s: Saved = serde_json::from_str(&crate::platform::read(path)?)?;
     let t = &mut s.task;
     let state = match t.state.as_str() {
         "atenção" => ASKS,
@@ -402,7 +389,7 @@ pub fn told_path(task: &Path) -> PathBuf {
 
 /// As mensagens de uma tarefa; sem o arquivo, nenhuma.
 pub fn told(task: &Path) -> Vec<Told> {
-    std::fs::read_to_string(told_path(task))
+    crate::platform::read(&told_path(task))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
@@ -414,7 +401,7 @@ fn with_told<T>(task: &Path, f: impl FnOnce(&mut Vec<Told>) -> Res<T>) -> Res<T>
     let _held = lock(task, "dizer.trava")?;
     let mut list = told(task);
     let out = f(&mut list)?;
-    replace(&told_path(task), "novo", &serde_json::to_string(&list)?)?;
+    replace(&told_path(task), &serde_json::to_string(&list)?)?;
     Ok(out)
 }
 

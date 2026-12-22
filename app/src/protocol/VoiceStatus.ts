@@ -26,6 +26,22 @@ tts_local_engine: string,
  */
 downloading: boolean, 
 /**
- * Etapa atual do download ou erro/aviso legível.
+ * Etapa atual do download ou erro/aviso, com o detalhe técnico (terminal e log).
  */
-message: string | null, };
+message: string | null, 
+/**
+ * Baixado o arquivo da vez, o download está conferindo e extraindo.
+ */
+installing: boolean, 
+/**
+ * Bytes já baixados do download em andamento.
+ */
+done: number, 
+/**
+ * Bytes do download em andamento; parado, o que falta baixar.
+ */
+total: number, 
+/**
+ * Por que o último download falhou, em português simples (é o que a tela mostra).
+ */
+error: string | null, };

@@ -4,7 +4,8 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch, order, picture, removeDir } from './app'
+import { demoDir, killCore, launch, order, picture, removeDir } from './app'
+import { dictionaries } from './dicionarios'
 import { seedLongAsk } from './longo'
 
 const dir = process.env.LEME_PICTURES
@@ -557,7 +558,7 @@ test('o trabalho que precisa de você, respondido na conversa: a pergunta com as
   }
 })
 
-test('o app reaberto: a conversa anterior volta, com o cartão expirado', async () => {
+test('o app reaberto: a conversa anterior volta, com o cartão que ainda espera no fim', async () => {
   const demo = demoDir()
   try {
     const first = await launch({ demo })
@@ -574,9 +575,39 @@ test('o app reaberto: a conversa anterior volta, com o cartão expirado', async 
     }
     const { page, close } = await launch({ demo, scale: 2 })
     try {
-      await expect(page.getByTestId('proposta-1').getByTestId('decisao')).toHaveText(/expirou/)
+      await expect(page.getByTestId('proposta-1').getByRole('button', { name: /^Enviar/ })).toBeInViewport()
       await expect(page.locator('.event')).toHaveCount(1)
       await shot(page, 'app-reaberto.png')
+    } finally {
+      await close()
+    }
+  } finally {
+    await removeDir(demo)
+  }
+})
+
+// Três cartões esperando desde a véspera: cada um diz de quando é, e só o das teclas as mostra.
+test('vários cartões esperando', async () => {
+  const demo = demoDir()
+  try {
+    const first = await launch({ demo })
+    try {
+      const box = first.page.getByLabel('mensagem')
+      for (const text of ['responde no fio do time que a duplicação voltou por outro motivo', 'mergeia o acme/loja#32', 'cria um card para a dedup da importação']) {
+        await box.fill(text)
+        await box.press('Enter')
+      }
+      await expect(first.page.getByTestId('proposta-3')).toBeVisible()
+    } finally {
+      await first.close()
+    }
+    const { page, close } = await launch({ demo, scale: 2 })
+    try {
+      await expect(page.getByTestId('proposta-3')).toBeVisible()
+      await page.clock.setFixedTime(Date.now() + 24 * 3_600_000)
+      await page.reload()
+      await expect(page.getByTestId('idade')).toHaveText([/^de ontem às /, /^de ontem às /, /^de ontem às /])
+      await shot(page, 'cartoes-esperando.png')
     } finally {
       await close()
     }
@@ -605,7 +636,8 @@ test('o dia cheio', async () => {
 })
 
 test('as configurações, uma seção por print', async () => {
-  const { page, close } = await launch({ scale: 2, env: { XDG_SESSION_TYPE: 'x11' } })
+  const local = await dictionaries()
+  const { page, close } = await launch({ scale: 2, env: { XDG_SESSION_TYPE: 'x11', ...local.env } })
   try {
     const box = page.getByLabel('mensagem')
     await box.fill('a tabela_pedidos voltou a duplicar linha?')
@@ -640,6 +672,23 @@ test('as configurações, uma seção por print', async () => {
     }
   } finally {
     await close()
+    local.close()
+  }
+})
+
+test('as configurações com o dicionário que não baixou', async () => {
+  const local = await dictionaries()
+  local.up = false
+  const { page, close } = await launch({ scale: 2, env: local.env })
+  try {
+    await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Configurações' })
+    await dialog.getByRole('navigation').getByRole('button', { name: 'Editor', exact: true }).click()
+    await expect(dialog.locator('.langs li.warn small')).toHaveText([/^sem dicionário/, /^sem dicionário/])
+    await shot(page, 'configuracoes-editor-sem-dicionario.png')
+  } finally {
+    await close()
+    local.close()
   }
 })
 
@@ -968,5 +1017,81 @@ test('voz: configurações e microfone gravando, no claro e no escuro', async ()
     await page.keyboard.press('Escape')
   } finally {
     await close()
+  }
+})
+
+// O modal do motor de voz em cada estado, `voz-modal-<estado>-<claro|escuro>.png`: o demo começa sem o
+// motor e a primeira tentativa de baixar falha no meio.
+test('voz: o modal do motor em cada estado, no claro e no escuro', async () => {
+  test.setTimeout(150_000)
+  for (const [scheme, tom] of [
+    ['light', 'claro'],
+    ['dark', 'escuro'],
+  ] as const) {
+    const { page, close } = await launch({ scale: 2, env: { LEME_DEMO_VOZ: 'falha' } })
+    try {
+      await page.emulateMedia({ colorScheme: scheme })
+      const modal = page.getByTestId('modal-voz')
+      const snap = (name: string) => page.screenshot({ path: path.join(dir!, `${name}-${tom}.png`) })
+      const state = async (s: string) => {
+        await expect(modal).toHaveAttribute('data-state', s, { timeout: 30_000 })
+        await snap(`voz-modal-${s}`)
+      }
+
+      await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
+      const dialog = page.getByRole('dialog', { name: 'Configurações' })
+      await dialog.getByRole('navigation').getByRole('button', { name: 'Voz', exact: true }).click()
+      await expect(dialog.getByTestId('voz-estado')).toContainText('não instalado')
+      await snap('configuracoes-voz-sem-motor')
+      await page.keyboard.press('Escape')
+
+      await page.getByTestId('mic').click()
+      await state('ausente')
+      await modal.getByRole('button', { name: 'Baixar e instalar' }).click()
+      await expect.poll(() => modal.locator('progress').evaluate((p: HTMLProgressElement) => p.value)).toBeGreaterThan(60_000_000)
+      await snap('voz-modal-baixando')
+      await state('falhou')
+      await modal.getByRole('button', { name: 'Tentar de novo' }).click()
+      await state('instalando')
+      // Fechado, com a pessoa escrevendo: o fim chega numa linha, sem tirar o foco da caixa.
+      await modal.getByRole('button', { name: 'Fechar' }).click()
+      await page.getByLabel('mensagem').fill('a tabela_pedidos voltou a duplicar linha?')
+      await expect(page.getByTestId('voz-acabou')).toBeVisible({ timeout: 30_000 })
+      await snap('voz-linha-pronto')
+      await page.getByTestId('voz-acabou').getByRole('button', { name: 'Abrir' }).click()
+      await state('pronto')
+    } finally {
+      await close()
+    }
+  }
+})
+
+test('o leme abrindo: antes de o núcleo responder, com a mensagem já enviada', async () => {
+  const { page, close } = await launch({ scale: 2, env: { LEME_DEMO_LENTO_ABRIR: '8' }, until: 'abrindo' })
+  try {
+    const box = page.getByLabel('mensagem')
+    await box.fill('a tabela_pedidos voltou a duplicar linha?')
+    await box.press('Enter')
+    await expect(page.locator('.mine.held')).toHaveCount(1)
+    await page.screenshot({ path: path.join(dir!, 'app-abrindo.png') })
+  } finally {
+    await close()
+  }
+})
+
+test('o núcleo religando: o texto fica na caixa, e a linha abaixo dela diz por quê', async () => {
+  const demo = demoDir()
+  const { page, close } = await launch({ scale: 2, demo, env: { LEME_DEMO_LENTO_ABRIR: '3' } })
+  try {
+    const box = page.getByLabel('mensagem')
+    killCore(demo)
+    await expect(page.getByTestId('link')).toHaveText('religando')
+    await box.fill('e o webhook?')
+    await box.press('Enter')
+    await expect(page.locator('.keys')).toHaveText('reabrindo, envie em instantes')
+    await page.screenshot({ path: path.join(dir!, 'app-religando.png') })
+  } finally {
+    await close()
+    await removeDir(demo)
   }
 })
