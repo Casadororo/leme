@@ -234,6 +234,18 @@ rodar e recusa, com o motivo de volta ao modelo:
   `--upload-pack`; nenhum argumento absoluto, com `..` ou com nome de arquivo de segredo; `branch` e
   `tag` só listam; `ls-remote` só pelo nome do remoto. Nada de `fetch`, `checkout`, `reset` nem
   `push`: o estado remoto vem do `gh`.
+- **O repositório que veio dentro de outro** (num PR, numa dependência) tem um config que manda o `git`
+  executar programas. As duas camadas são uma função só para os dois backends (`src/git.rs`):
+  - **`git::check`, no portão e na busca do `agy`:** o repositório de uma pasta da regra, com os worktrees
+    e os submódulos dele, é do operador e passa. Outro só passa se fica dentro das pastas e se o
+    config dele, com os arquivos que inclui, não tem nada que execute um programa (`diff.external`,
+    `textconv`, `filter.*`, `gpg.*program`, `core.sshCommand`, `uploadpack`, `credential.helper`…) nem
+    leve a leitura para outra pasta (`core.worktree`). O repositório nu achado pelo caminho não passa.
+  - **`git::guard`, no ambiente** de todo `git` do leme e do `claude` do cérebro e dos trabalhadores:
+    `safe.bareRepository=explicit`, `fsmonitor`, hooks e assinatura desligados, sem `ext::`. Vai pelo
+    `GIT_CONFIG_PARAMETERS`: o `GIT_CONFIG_COUNT` de um `env` das configurações do Claude Code vence o do
+    leme (medido numa sessão real). Um trabalho, uma análise e um comando do `[[verificar]]` rodam sem
+    ele, com o `git` como o operador o configurou.
 - **gh:** só `pr view|list|diff|checks`, `run list|view` e `issue view`, e `api` só em
   `repos/<um repositório da regra>/…`, só GET, sem `-f`, `-F`, `--raw-field` nem `--input`, com
   cabeçalho só `Accept`. O que muda o alcance se confere nas palavras cruas, porque quais opções levam

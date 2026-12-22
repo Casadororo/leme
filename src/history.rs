@@ -10,6 +10,7 @@
 //!   abreviação: `--out` seria `--output`, que escreve arquivo). Nada de caminho absoluto, `..`, `~`
 //!   nem arquivo de segredo nos argumentos; `branch` e `tag` só listam; `ls-remote` só com o nome
 //!   do remoto. Nada de `fetch`, `checkout`, `reset` nem `push`: o estado remoto vem do `gh`.
+//!   O repositório de outra pessoa, dentro de uma das pastas, passa ainda por `git::check`.
 //! - **gh:** `pr view|list|diff|checks`, `run list|view` e `issue view` com `-R <um repositório da
 //!   regra>`, sem `--web`; `api` só com GET, sem `-f`, `-F` nem `--input`, e só em
 //!   `repos/<um repositório da regra>/…`.
@@ -356,14 +357,6 @@ fn plain(arg: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// O próprio git diz se a pasta está numa árvore de trabalho.
-pub(crate) fn work_tree(dir: &str) -> bool {
-    std::process::Command::new("git")
-        .args(["-C", dir, "rev-parse", "--is-inside-work-tree"])
-        .output()
-        .is_ok_and(|o| o.status.success() && o.stdout.starts_with(b"true"))
-}
-
 fn git(w: &[String], rule: &Value) -> Result<(), String> {
     let use_ = "use git -C <pasta> <subcomando> …";
     if w.len() < 4 || w[1] != "-C" {
@@ -377,9 +370,9 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
         return Err(format!("{} fica fora das pastas deste trabalhador", w[2]));
     }
     // Fora de um repositório o `git diff a b` vira `--no-index`: compara dois arquivos quaisquer e
-    // imprime um `.env` inteiro.
-    if std::path::Path::new(&w[2]).is_dir() && !work_tree(&w[2]) {
-        return Err(format!("{} não está num repositório git", w[2]));
+    // imprime um `.env` inteiro. E o config de um repositório que veio de fora executa programas.
+    if std::path::Path::new(&w[2]).is_dir() {
+        crate::git::check(&w[2], dirs)?;
     }
     let sub = GIT.iter().find(|g| g.sub == w[3]).ok_or_else(|| {
         let subs: Vec<&str> = GIT.iter().map(|g| g.sub).collect();

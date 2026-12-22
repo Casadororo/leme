@@ -247,7 +247,10 @@ impl Server {
         cmd.arg("-C")
             .arg(&dir)
             .args(["grep", "-n", "-I", "-z", "-E"]);
-        if !crate::history::work_tree(&dir.to_string_lossy()) {
+        let folders = self.rule["pastas"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        if crate::git::check(&dir.to_string_lossy(), folders).is_err() {
             cmd.arg("--no-index");
         }
         cmd.args(["-e", pattern, "--"]);
@@ -449,18 +452,11 @@ fn without_secrets(out: &str) -> String {
     kept
 }
 
-/// O `git` sem o que um repositório faria ele executar: um repositório sem árvore gravado dentro
-/// dele, o `fsmonitor` e os hooks do config. E sem o que o config dele mudaria na saída: a cor e as
+/// O `git` protegido (`git::guard`) e sem o que o config do repositório mudaria na saída: a cor e as
 /// colunas, que esconderiam da conferência o nome de cada arquivo achado.
 fn git() -> std::process::Command {
-    let mut cmd = crate::platform::program("git");
+    let mut cmd = crate::git::git();
     cmd.args([
-        "-c",
-        "safe.bareRepository=explicit",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.hooksPath=/dev/null",
         "-c",
         "color.ui=never",
         "-c",
@@ -482,9 +478,6 @@ fn run(mut cmd: std::process::Command) -> Res<(bool, String, String)> {
             ("GH_PAGER", "cat"),
             ("GH_PROMPT_DISABLED", "1"),
             ("GIT_TERMINAL_PROMPT", "0"),
-            ("GIT_OPTIONAL_LOCKS", "0"),
-            // Sem `ext::` e os outros transportes que são um comando.
-            ("GIT_ALLOW_PROTOCOL", "https:ssh:file:git"),
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
