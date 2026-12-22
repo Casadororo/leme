@@ -34,7 +34,7 @@ trabalho, revisa e faz o merge dos PRs, corta a release e instala. O trabalho em
    - **Um filho é uma sessão, nunca um subagente.** A sessão aparece no `claude agents`, e o operador
      entra nela e conversa. O subagente só ajuda quem o chamou (procura, lê, confere, revisa): não tem
      branch nem PR.
-   - **O modelo e o esforço vão sempre escritos:** Sonnet `high` por padrão, `medium` só para o que é
+   - **O modelo e o esforço vão sempre escritos,** no filho e no subagente: Sonnet `high` por padrão, `medium` só para o que é
      muito simples, e Opus `xhigh` para o complexo (arquitetura, segurança, mudança em várias partes).
      Revisar ou testar um PR é Opus `high`. Haiku, nunca.
 3. **Um pedido com várias partes independentes vira vários filhos em paralelo,** um por parte, e não
