@@ -71,8 +71,8 @@ núcleo, com teste.
   no lugar do operador.
 - Segredo nunca vai na linha de comando de um processo: `/proc/<pid>/cmdline` é legível por qualquer
   usuário da máquina.
-- Das permissões do Chromium, a janela só recebe o microfone, no pedido e na consulta: a câmera vem com o
-  mesmo nome e é recusada.
+- Das permissões do Chromium, a janela só recebe o microfone, no pedido e na consulta, e a tela cheia, no
+  pedido (o F11): a câmera vem com o mesmo nome do microfone e é recusada.
 - O app instalado ignora as variáveis de desenvolvimento (`VITE_DEV_URL`, `LEME_DEMO`): uma variável
   herdada do terminal não troca a página que fala com o núcleo, nem os dados. O demo do pacote só abre
   com `--leme-demo=<pasta>`. Teste: `app/e2e/app.spec.ts`.
