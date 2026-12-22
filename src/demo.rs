@@ -512,17 +512,20 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
     let id = format!("d0c0b00{}", count + 1);
     std::fs::write(jobs.join(format!("{id}.nome")), &name)?;
     let mut pwd = std::env::current_dir()?;
-    // Como o CLI: `--worktree <nome>` trabalha numa cópia do repositório, numa branch dela.
+    // Como o CLI: `--worktree <nome>` trabalha numa cópia do repositório, numa branch dela, e reaproveita
+    // a que já existe com o nome.
     if let Some(w) = args.windows(2).find(|w| w[0] == "--worktree") {
         let copy = pwd.join(".claude/worktrees").join(&w[1]);
-        let made = crate::platform::program("git")
-            .args(["worktree", "add", "-q", "-b"])
-            .arg(format!("worktree-{}", w[1]))
-            .arg(&copy)
-            .stdin(std::process::Stdio::null())
-            .output()?;
-        if !made.status.success() {
-            return Err("o git não criou a cópia do demo".into());
+        if !copy.exists() {
+            let made = crate::platform::program("git")
+                .args(["worktree", "add", "-q", "-b"])
+                .arg(format!("worktree-{}", w[1]))
+                .arg(&copy)
+                .stdin(std::process::Stdio::null())
+                .output()?;
+            if !made.status.success() {
+                return Err("o git não criou a cópia do demo".into());
+            }
         }
         pwd = copy;
     }
