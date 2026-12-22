@@ -182,12 +182,14 @@ export default function App() {
     if (choice === 'approve' || choice === 'refuse' || choice === 'cancel' || choice === 'retry') dispatch({ t: 'tap', id, choice, now: Date.now() })
     core.current?.send({ t: 'decide', id, choice, text, enter })
   }, [])
-  // O que se envia antes de o núcleo responder espera nele: até lá, a tela mostra a mensagem, e o núcleo a
-  // devolve quando a atende. A devolvida chega depois do `live`, que tira esta.
+  // O que se envia com o núcleo abrindo espera nele: até lá, a tela mostra a mensagem, e o núcleo a devolve
+  // quando a atende. A devolvida chega depois do `live`, que tira esta. Com o núcleo religando não há quem a
+  // guarde: `false` diz a quem enviou que ela fica na caixa.
   const [held, setHeld] = useState<string[]>([])
   const linkNow = useRef(link)
   linkNow.current = link
   const send = useCallback((text: string, images: Pasted[] = []) => {
+    if (linkNow.current === 'religando') return false
     sent()
     if (linkNow.current !== 'ligado' && (text.trim() || images.length)) {
       const n = images.length
@@ -342,6 +344,7 @@ export default function App() {
         {doca && <Dock tasks={chat.tasks} send={send} answer={answer} all={() => setDrawer(true)} drawer={drawer} />}
         <Composer
           chat={chat}
+          away={link === 'religando'}
           send={send}
           stop={stop}
           news={news}
@@ -780,6 +783,7 @@ function Think({ turn, recall }: { turn: Turn; recall: (refs: Memo[]) => void })
  * andamento. «A fundo» manda a mensagem como pesquisa (`/fundo`). */
 function Composer({
   chat,
+  away,
   send,
   stop,
   news,
@@ -794,7 +798,8 @@ function Composer({
 }: {
   drawer: boolean
   chat: Chat
-  send: (t: string, images?: Pasted[]) => void
+  away: boolean
+  send: (t: string, images?: Pasted[]) => unknown
   stop: () => void
   news: number
   toEnd: () => void
@@ -822,7 +827,8 @@ function Composer({
 
   const go = () => {
     // Enter na caixa vazia também vai: é o Enter que aprova o cartão que espera.
-    send(deep && !text.startsWith('/') ? `/fundo ${text}`.trimEnd() : text, pics.map(({ media_type, data }) => ({ media_type, data })))
+    const went = send(deep && !text.startsWith('/') ? `/fundo ${text}`.trimEnd() : text, pics.map(({ media_type, data }) => ({ media_type, data })))
+    if (went === false) return
     setText('')
     setPics([])
     setDeep(false)
@@ -922,8 +928,7 @@ function Composer({
       const c = chatRef.current
       const pendingCard = c.items.some((it) => it.k === 'card' && it.decided === null && it.run === null)
       const autoSend = c.settings?.voice.stt_auto_send === true && !pendingCard && !textRef.current.trim()
-      if (autoSend) {
-        send(deep && !clean.startsWith('/') ? `/fundo ${clean}` : clean)
+      if (autoSend && send(deep && !clean.startsWith('/') ? `/fundo ${clean}` : clean) !== false) {
         setDeep(false)
       } else {
         setText((prev) => (prev.trim() ? `${prev.trimEnd()} ${clean}` : clean))
@@ -1061,7 +1066,7 @@ function Composer({
               <Icon n="fundo" size={13} />A fundo
             </button>
           )}
-          <span className="keys">Enter envia · Shift+Enter quebra a linha · o chat nunca trava</span>
+          <span className="keys" role="status">{away ? 'reabrindo, envie em instantes' : 'Enter envia · Shift+Enter quebra a linha · o chat nunca trava'}</span>
           {chat.busy && (
             <button className="ghost" onClick={stop}>
               Parar <kbd>Esc</kbd>

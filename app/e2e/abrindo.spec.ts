@@ -3,7 +3,7 @@
 import { expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch } from './app'
+import { demoDir, killCore, launch } from './app'
 
 test('abrindo: a mensagem enviada antes de o núcleo responder aparece e é atendida, e o «ligado» já vem com as configurações', async () => {
   const demo = demoDir()
@@ -27,5 +27,30 @@ test('abrindo: a mensagem enviada antes de o núcleo responder aparece e é aten
     await expect(page.locator('.mine.held')).toHaveCount(0)
   } finally {
     await close()
+  }
+})
+
+test('o núcleo caiu: o Enter não envia, o texto fica na caixa e vai quando ele volta', async () => {
+  const demo = demoDir()
+  const { page, close } = await launch({ demo, env: { LEME_DEMO_LENTO_ABRIR: '3' } })
+  try {
+    const link = page.getByTestId('link')
+    const box = page.getByLabel('mensagem')
+    killCore(demo)
+    await expect(link).toHaveText('religando')
+    await box.fill('e o webhook?')
+    await box.press('Enter')
+    await expect(box).toHaveValue('e o webhook?')
+    await expect(page.locator('.keys')).toHaveText('reabrindo, envie em instantes')
+    await expect(page.locator('.mine')).toHaveCount(0)
+    await expect(link).toHaveText('ligado', { timeout: 30_000 })
+    await expect(page.locator('.keys')).toContainText('Enter envia')
+    await box.press('Enter')
+    await expect(box).toHaveValue('')
+    await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
+    await expect(page.locator('.mine')).toHaveCount(1)
+  } finally {
+    await close()
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
