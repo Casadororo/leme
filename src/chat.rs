@@ -1905,10 +1905,8 @@ impl<'a> Chat<'a> {
                 Ok(None) => continue,
                 // Uma que deu errado não segura as outras nem o painel.
                 Err(e) => {
-                    self.note(
-                        Level::Warn,
-                        format!("erro na análise «{}»: {e}", s.task.title),
-                    );
+                    let said = format!("erro na análise «{}»: {e}", s.task.title);
+                    self.about(ws, |c| c.note(Level::Warn, said));
                     continue;
                 }
             };
@@ -1958,13 +1956,12 @@ impl<'a> Chat<'a> {
     /// Não deu para responder com a análise `t`: ela não volta mais, e a tela diz.
     fn gave_up(&mut self, t: &tasks::Task) -> Res<()> {
         self.answered(&t.id)?;
-        self.note(
-            Level::Warn,
-            format!(
-                "a análise «{}» acabou, e não consegui responder com ela: peça de novo",
-                t.title
-            ),
+        let said = format!(
+            "a análise «{}» acabou, e não consegui responder com ela: peça de novo",
+            t.title
         );
+        let ws = t.ws.as_deref().unwrap_or_default();
+        self.about(ws, |c| c.note(Level::Warn, said));
         Ok(())
     }
 
@@ -2581,7 +2578,14 @@ impl<'a> Chat<'a> {
         }
         let ws = e.ws.clone();
         let done = self
-            .about(&ws, |c| c.finish_turn(e, &Vec::from(heard)))
+            .about(&ws, |c| match c.finish_turn(e, &Vec::from(heard)) {
+                // O erro de um turno da ficha se diz nela.
+                Err(e) if !c.about.is_empty() => {
+                    c.note(Level::Warn, format!("erro: {e}"));
+                    Ok(())
+                }
+                done => done,
+            })
             .and_then(|()| self.asking());
         self.drain();
         if self.running.is_empty() {
@@ -7346,6 +7350,26 @@ pub mod tests {
         // Aberta de novo (a tela recarregou), vem tudo outra vez.
         r.input(open("trabalho:b")).unwrap();
         assert_eq!(kinds(&unbusy(&rx)), ["side", "talk"]);
+        // O aviso de uma análise é da conversa que a pediu, mesmo que saia com o operador escrevendo na ficha.
+        for (id, ws) in [("analise:p", "pedidos"), ("analise:q", "pesquisa:a")] {
+            let mut s = tasks::tests::research(id, ws);
+            (s.task.title, s.task.started_at) = (id.into(), 0);
+            s.espera = Some(tasks::Awaited::default());
+            tasks::save(&tasks::path(&cfg, id), &s).unwrap();
+        }
+        r.input(to("trabalho:b", "e isto?")).unwrap();
+        let outs = unbusy(&rx);
+        let of = |id: &str| {
+            outs.iter().find_map(|o| match o {
+                Out::Note { text, ws, .. } if text.contains(id) => Some(ws.as_str()),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            (of("analise:p"), of("analise:q")),
+            (Some(""), Some("pesquisa:a")),
+            "{outs:#?}"
+        );
 
         // O que dá para ler e não para conversar, e o que não abre: o motivo vai na ficha.
         r.input(open("trabalho:c")).unwrap();

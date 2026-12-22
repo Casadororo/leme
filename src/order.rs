@@ -685,6 +685,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// A ligação de uma mensagem com o que nasceu dela é certa, ou não há: com duas que podem ter pedido, ou
+    /// com o turno cobrando um pedido de antes, ninguém adivinha.
+    #[test]
+    fn only_a_sure_message_is_the_one_that_asked() {
+        let fix = "arruma o frete da loja";
+        let t = |said: &[&str]| json!({"mensagens": said, "ids": ["a", "b", "c"], "cobra": false});
+        let one = |said: &[&str], quote: &str| asker(&t(said), quote);
+        assert_eq!(one(&[fix], fix).as_deref(), Some("a"));
+        assert_eq!(one(&["e o total?", fix], fix).as_deref(), Some("b"));
+        assert_eq!(one(&[fix], "").as_deref(), Some("a"), "é a única do turno");
+        assert_eq!(one(&["e o total?", fix], ""), None);
+        assert_eq!(one(&[fix, fix], fix), None);
+        let mut charged = t(&["e aí?"]);
+        charged["cobra"] = true.into();
+        assert_eq!(asker(&charged, fix), None, "pode ser do pedido de antes");
+        let old = json!({"mensagens": [fix]});
+        assert_eq!(asker(&old, fix), None, "o turno de um leme anterior");
+    }
+
     /// O pedido segurado é o cartão que espera: sem prazo, da frente dele, e uma palavra curta o começa
     /// só com a pasta aberta, uma vez, no lugar do cartão.
     #[test]

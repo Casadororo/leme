@@ -323,6 +323,14 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
     a um trabalho e o núcleo recusou espera o operador, e não conta como respondido. Com vários, quem diz é o cérebro,
     com a ferramenta `destino`; o que ficou de fora o próximo turno cobra, até duas vezes, e depois fica à
     vista, esperando o operador. A pergunta em que esse turno acaba não espera por isso: aparece já.
+  - **O recibo** (`Out::Fate`) diz à tela o destino e leva ao que nasceu da mensagem: um ou vários trabalhos,
+    uma pesquisa, uma análise, um cartão, uma ordem da agenda, ou o trabalho que já rodava e recebeu a
+    mensagem. A ligação (a tabela `born`) se grava quando a coisa nasce, com o uuid da mensagem, que também
+    vai na tarefa, no cartão e na ordem (`from`). Quem liga é o núcleo, e só quando é certo
+    (`order::asker`): a única mensagem do turno que traz as palavras citadas, ou a única do turno. Com mais de uma
+    possível, a coisa nasce sem `from` e a mensagem fica sem essa ligação, nunca com um palpite. A mensagem levada a outra
+    frente continua a mesma na tela, e a que destrava um pedido de antes («pronto, liberei») leva também ao que
+    nascer dele. O recibo muda enquanto o pedido anda, fica no histórico, e vale o último de cada mensagem.
   - **Fechar no meio não é desistir.** Ao abrir, o que ninguém leu e o que ele lia voltam à fila; o que
     derrubou o leme duas vezes, ou tem mais de 12 h, fica esperando o operador em vez de recomeçar. O núcleo
     de antes pode ainda estar saindo, então a volta se repete a cada passada. A que não chegou a começar (o

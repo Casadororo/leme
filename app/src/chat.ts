@@ -274,7 +274,8 @@ function apply(c: Chat, o: Action): Chat {
     case 'task':
       return { ...c, tasks: { ...c.tasks, [o.task.id]: o.task } }
     case 'side':
-      return c // a ficha ao lado: a tela de hoje não a abre (`In::Open`)
+    case 'fate':
+      return c // a ficha ao lado (`In::Open`) e o recibo de cada mensagem: a tela de hoje não os mostra
     case 'talk':
       return { ...c, talks: { ...c.talks, [o.id]: o.items } }
     case 'taskgone': {
