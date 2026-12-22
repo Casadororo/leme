@@ -176,10 +176,8 @@ function dictionary(l, state) {
 const looked = () => path.join(app.getPath('userData'), 'aparencia.json')
 let look = {}
 function remember(s) {
-  if (look.theme !== s.theme || look.palette !== s.palette || look.layout !== s.layout) {
+  if (look.theme !== s.theme) {
     look.theme = s.theme
-    look.palette = s.palette
-    look.layout = s.layout
     write()
   }
   clearTimeout(remember.t)
@@ -396,8 +394,6 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      // a última aparência, que o preload entrega à página antes da primeira pintura (`aparencia.js`)
-      additionalArguments: [`--leme-palette=${look.palette ?? ''}`, `--leme-layout=${look.layout ?? ''}`],
       ...(headless && win32 && { offscreen: true }),
       backgroundThrottling: false, // headless, os timers ficam lentos (HMR de 30 ms vira 400 ms)
     },
@@ -497,7 +493,7 @@ function update() {
       updater = require('electron-updater').autoUpdater
       updater.on('update-not-available', () => tell({ update: `em dia · procurou às ${hhmm()}` }))
       updater.on('update-available', (i) => tell({ update: `baixando a ${i.version}…` }))
-      updater.on('update-downloaded', (i) => tell({ update: `a ${i.version} entra quando você fechar o leme` }))
+      updater.on('update-downloaded', (i) => tell({ update: `a ${i.version} entra quando você fechar o leme`, ready: i.version }))
       updater.on('error', (e) => tell({ update: `a última procura falhou às ${hhmm()}: ${e.message}` }))
     }
     updater

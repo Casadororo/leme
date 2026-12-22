@@ -1,5 +1,6 @@
-// A caixa de mensagem: texto, imagens, microfone e «A fundo»; em cima dela, o que espera na fila.
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
+// A caixa de mensagem: texto, imagens, microfone e «A fundo»; em cima dela, o que se precisa saber antes de escrever, e
+// embaixo, por que a tecla não valeu. A da ficha fala com a tarefa aberta, só com texto.
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type RefObject } from 'react'
 import { keyFor, nextCard, type Chat } from './chat'
 import { Icon } from './icons'
 import { pick, type Picked } from './pictures'
@@ -10,20 +11,31 @@ import type { Told } from './protocol/Told'
 import type { Need } from './VoiceModal'
 import { MAX_RECORD_SECS, startRecording, type Recording } from './voice'
 
+/** A caixa cresce com o texto, até o teto do CSS. */
+function useGrow(text: string, on: unknown = null) {
+  const ref = useRef<HTMLTextAreaElement>(null)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    el.style.height = '0'
+    el.style.height = `${el.scrollHeight}px`
+  }, [text, on])
+  return ref
+}
+
+/** Quantas medidas do som a onda mostra, da mais velha à de agora. */
+const WAVE = 48
+
 /** A mensagem: Enter envia, com ou sem turno rodando (para outra frente vai direto; para a mesma,
  * espera na fila dela, que aparece acima da caixa); vazia, decide o cartão que espera, como na TUI.
- * Shift+Enter quebra a linha; Esc limpa o que se escreve ou, com a caixa vazia, para os turnos em
- * andamento. «A fundo» manda a mensagem como pesquisa (`/fundo`). */
+ * Shift+Enter quebra a linha. «A fundo» manda a mensagem como pesquisa (`/fundo`). */
 export default function Composer({
   chat,
-  away,
+  strip,
   send,
   why,
   stop,
-  news,
-  toEnd,
-  retell,
-  drawer,
+  clear,
   transcribe,
   onTranscriptRef,
   micToggleTick,
@@ -32,15 +44,15 @@ export default function Composer({
   clearVoiceError,
   withVoice,
 }: {
-  drawer: boolean
   chat: Chat
-  away: boolean
+  /** O núcleo abrindo ou religando, em palavras. */
+  strip: string | null
   send: (t: string, images?: Pasted[]) => boolean
+  /** Por que a tecla não decidiu o cartão. */
   why: string | null
   stop: () => void
-  news: number
-  toEnd: () => void
-  retell: (id: string, n: number, text?: string) => void
+  /** O Esc chegou à caixa: apaga o que se escreve. `false`: não havia nada. */
+  clear: RefObject<(() => boolean) | null>
   transcribe: (wav_b64: string) => void
   onTranscriptRef: { current: ((text: string, error: string | null) => void) | null }
   micToggleTick: number
@@ -54,30 +66,26 @@ export default function Composer({
   const [pics, setPics] = useState<Picked[]>([])
   const [recState, setRecState] = useState<'idle' | 'recording' | 'transcribing'>('idle')
   const [recSecs, setRecSecs] = useState(0)
-  const [recLevel, setRecLevel] = useState(0)
+  const [wave, setWave] = useState<number[]>([])
   const [micErr, setMicErr] = useState<string | null>(null)
   const recRef = useRef<Recording | null>(null)
-  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const inputRef = useGrow(text, recState)
   const file = useRef<HTMLInputElement>(null)
   const textRef = useRef(text)
   textRef.current = text
   const chatRef = useRef(chat)
   chatRef.current = chat
 
-  // Na conversa de um trabalho, a caixa fala com ele, em qualquer estado, e só com texto. Na de uma
-  // pesquisa que roda, diz a ela, na próxima pausa; a fila do que ela ainda não leu fica acima da caixa.
-  const live = chat.task ? chat.tasks[chat.task.id] : undefined
-  const job = chat.task?.kind === 'trabalho'
-  const telling = live?.state === 'rodando' && live.kind === 'pesquisa'
-  // O «A fundo» e as imagens são da conversa com o leme: aqui eles não vão, e esperam a volta a ela.
-  const plain = job || telling
-
   const go = () => {
     // Enter na caixa vazia também vai: é o Enter que aprova o cartão que espera.
-    if (!send(deep && !plain && !text.startsWith('/') ? `/fundo ${text}`.trimEnd() : text, job ? [] : pics.map(({ media_type, data }) => ({ media_type, data })))) return
+    if (!send(deep && !text.startsWith('/') ? `/fundo ${text}`.trimEnd() : text, pics.map(({ media_type, data }) => ({ media_type, data })))) return
     setText('')
-    if (!job) setPics([])
-    if (!plain) setDeep(false)
+    setPics([])
+    setDeep(false)
+  }
+  clear.current = () => {
+    setText('')
+    return !!text
   }
 
   const cancelRec = useCallback(() => {
@@ -85,7 +93,7 @@ export default function Composer({
     recRef.current = null
     setRecState('idle')
     setRecSecs(0)
-    setRecLevel(0)
+    setWave([])
   }, [])
 
   const finishRec = useCallback(async () => {
@@ -93,7 +101,7 @@ export default function Composer({
     if (!r) return
     recRef.current = null
     setRecState('transcribing')
-    setRecLevel(0)
+    setWave([])
     try {
       const { wav_b64 } = await r.stop()
       transcribe(wav_b64)
@@ -109,7 +117,7 @@ export default function Composer({
     if (recRef.current || opening.current) return
     opening.current = true
     try {
-      const r = await startRecording((lvl) => setRecLevel(lvl))
+      const r = await startRecording((lvl) => setWave((w) => [...w.slice(1 - WAVE), lvl]))
       recRef.current = r
       setRecSecs(0)
       setRecState('recording')
@@ -183,8 +191,8 @@ export default function Composer({
       const c = chatRef.current
       const card = nextCard(c)
       const autoSend = c.settings?.voice.stt_auto_send === true && !(card && keyFor(card, clean)) && !textRef.current.trim()
-      if (autoSend && send(deep && !plain && !clean.startsWith('/') ? `/fundo ${clean}` : clean) !== false) {
-        if (!plain) setDeep(false)
+      if (autoSend && send(deep && !clean.startsWith('/') ? `/fundo ${clean}` : clean)) {
+        setDeep(false)
       } else {
         setText((prev) => (prev.trim() ? `${prev.trimEnd()} ${clean}` : clean))
         requestAnimationFrame(() => inputRef.current?.focus())
@@ -193,10 +201,10 @@ export default function Composer({
     return () => {
       onTranscriptRef.current = null
     }
-  }, [onTranscriptRef, send, deep, plain])
+  }, [onTranscriptRef, send, deep, inputRef])
+
   // Ctrl+V, arrastar e soltar, ou o botão: cada imagem entra reduzida, na ordem em que veio.
   const add = async (files: ArrayLike<File>) => {
-    if (job) return // o trabalho só recebe texto
     const got = (await Promise.all(Array.from(files).map(pick))).filter((p): p is Picked => p !== null)
     if (got.length) setPics((ps) => [...ps, ...got].slice(0, 8))
   }
@@ -213,45 +221,40 @@ export default function Composer({
     void add(files)
   }
   const key = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       // A tecla presa não decide: o primeiro Enter pode ter só levado até o cartão.
       if (e.repeat) return
       go()
-    } else if (e.key === 'Escape') {
-      // Um Esc, uma coisa: com gravação aberta ele cancela a gravação; com a gaveta aberta ele só a fecha.
-      if (recState === 'recording') {
-        e.preventDefault()
-        return cancelRec()
-      }
-      if (drawer) return
-      if (chat.busy && !text) stop()
-      else setText('')
     }
   }
   const q = chat.queue
-  const hint = job ? 'Mensagem para o trabalho' : telling ? 'Dizer à pesquisa · vai na próxima pausa' : 'Mensagem para o leme'
+  const rec = recState !== 'idle'
+  const empty = !text.trim() && !pics.length
+  const err = micErr ?? voiceError
   return (
-    <footer className="composer">
-      {news > 0 && (
-        <button className="news" data-testid="novas" onClick={toEnd}>
-          {news} {news === 1 ? 'nova' : 'novas'} ↓
-        </button>
-      )}
-      {q.length > 0 && (
-        <p className="queue" data-testid="fila">
-          <Icon n="fila" size={13} />
-          {q.length} na fila · «{q[0].text}» vai na próxima pausa da resposta em andamento, ou logo que ela terminar
+    <footer className="caixa composer">
+      {strip && (
+        <p className="faixa entra" role="status">
+          <Icon n={strip.startsWith('Religando') ? 'ligar' : 'relogio'} size={15} />
+          {strip}
         </p>
       )}
-      {live && !job && <ToldQueue t={live} retell={retell} />}
-      <div className="box" onDragOver={(e) => e.preventDefault()} onDrop={drop}>
-        {pics.length > 0 && !job && (
-          <div className="thumbs" data-testid="na-caixa">
+      {q.length > 0 && (
+        <p className="faixa" data-testid="fila">
+          <Icon n="relogio" size={15} />
+          <span>
+            {q.length} na fila · «{q[0].text}» vai na próxima pausa da resposta, ou logo que ela terminar
+          </span>
+        </p>
+      )}
+      <div className={`caixa-dentro ${rec ? 'gravando' : ''}`} onDragOver={(e) => e.preventDefault()} onDrop={drop}>
+        {pics.length > 0 && (
+          <div className="anexos" data-testid="na-caixa">
             {pics.map((p, i) => (
-              <span key={p.url.slice(-40) + i} className="thumb">
+              <span key={p.url.slice(-40) + i} className="entra">
                 <img src={p.url} alt="" />
-                <button className="drop" aria-label={`Tirar a imagem ${i + 1}`} onClick={() => setPics((ps) => ps.filter((_, j) => j !== i))}>
+                <button className="tira" aria-label={`Tirar a imagem ${i + 1}`} onClick={() => setPics((ps) => ps.filter((_, j) => j !== i))}>
                   <Icon n="x" size={11} />
                 </button>
               </span>
@@ -259,57 +262,36 @@ export default function Composer({
           </div>
         )}
         {recState === 'recording' && (
-          <div className="rec-bar" data-testid="gravando">
-            <span className="rec-dot" aria-hidden="true" />
-            <span className="rec-time">
-              Gravando {Math.floor(recSecs / 60)}:{String(recSecs % 60).padStart(2, '0')}
+          <div className="grava entra" data-testid="gravando">
+            <span className="tempo">{`${Math.floor(recSecs / 60)}:${String(recSecs % 60).padStart(2, '0')}`}</span>
+            <span className="onda" aria-hidden>
+              {Array.from({ length: WAVE }, (_, i) => (
+                <i key={i} style={{ transform: `scaleY(${Math.max(0.06, wave[wave.length - WAVE + i] ?? 0)})` }} />
+              ))}
             </span>
-            <span className="rec-meter" aria-hidden="true">
-              <i style={{ width: `${Math.max(8, Math.round(recLevel * 100))}%` }} />
-            </span>
-            <button className="primary rec-act" data-testid="transcrever" onClick={() => void finishRec()}>
-              Transcrever
-            </button>
-            <button className="ghost rec-act" data-testid="cancelar-gravacao" onClick={cancelRec}>
-              Cancelar <kbd>Esc</kbd>
-            </button>
           </div>
         )}
         {recState === 'transcribing' && (
-          <div className="rec-bar" data-testid="transcrevendo">
-            <span className="spin" aria-hidden="true" />
-            <span>Transcrevendo…</span>
+          <div className="grava entra" data-testid="transcrevendo">
+            <span className="dim">Transcrevendo o que você disse</span>
           </div>
         )}
-        {voiceDone && (
-          <p className="voice-done" data-testid="voz-acabou">
-            {voiceDone.text}
-            <button className="ghost rec-act" onClick={voiceDone.open}>
-              Abrir
-            </button>
-          </p>
-        )}
-        {(micErr || voiceError) && (
-          <p className="voice-err" data-testid="erro-voz">
-            {micErr ?? voiceError}
-          </p>
-        )}
-        <textarea ref={inputRef} aria-label="mensagem" placeholder={hint} value={text} rows={1} onChange={(e) => setText(e.target.value)} onKeyDown={key} onPaste={paste} autoFocus />
-        <div className="tools">
-          {!job && <button className="ghost attach" aria-label="Anexar imagem" title="Anexar imagem (ou cole com Ctrl+V, ou arraste)" onClick={() => file.current?.click()}>
-            <Icon n="imagem" size={15} />
-          </button>}
-          <button
-            className={`ghost mic ${recState === 'recording' ? 'on' : ''}`}
-            data-testid="mic"
-            aria-label={recState === 'recording' ? 'Parar gravação' : 'Falar pelo microfone'}
-            aria-pressed={recState === 'recording'}
-            title={recState === 'recording' ? 'Parar e transcrever (Ctrl+Shift+M)' : 'Falar pelo microfone (Ctrl+Shift+M)'}
-            disabled={recState === 'transcribing'}
-            onClick={() => (recState === 'recording' ? void finishRec() : beginRec())}
-          >
-            <Icon n={recState === 'recording' ? 'parar' : 'microfone'} size={15} />
-          </button>
+        {/* Gravando, o que já se escreveu fica guardado e volta com a transcrição. */}
+        <textarea ref={inputRef} hidden={rec} aria-label="mensagem" placeholder="Peça, pergunte, corrija" value={text} rows={1} onChange={(e) => setText(e.target.value)} onKeyDown={key} onPaste={paste} autoFocus />
+        <div className="botoes">
+          {!rec && (
+            <>
+              <button className="icone" aria-label="Anexar imagem" title="Anexar imagem (ou cole com Ctrl+V, ou arraste)" onClick={() => file.current?.click()}>
+                <Icon n="imagem" size={18} />
+              </button>
+              <button className="icone" data-testid="mic" aria-label="Falar pelo microfone" title="Falar pelo microfone (Ctrl+Shift+M)" onClick={beginRec}>
+                <Icon n="mic" size={18} />
+              </button>
+              <button className={`fundo-b ${deep ? 'on' : ''}`} aria-pressed={deep} title="Pesquisa antes de responder" onClick={() => setDeep(!deep)}>
+                <Icon n="pesquisa" size={15} />A fundo
+              </button>
+            </>
+          )}
           <input
             ref={file}
             type="file"
@@ -322,25 +304,98 @@ export default function Composer({
               e.target.value = ''
             }}
           />
-          {!plain && (
-            <button className={`toggle ${deep ? 'on' : ''}`} aria-pressed={deep} onClick={() => setDeep(!deep)}>
-              <Icon n="fundo" size={13} />A fundo
+          <span className="cresce" />
+          {rec ? (
+            <>
+              <button className="ghost" data-testid="cancelar-gravacao" title="Cancelar (Esc)" disabled={recState !== 'recording'} onClick={cancelRec}>
+                Cancelar
+              </button>
+              <button className="primary" data-testid="transcrever" disabled={recState !== 'recording'} onClick={() => void finishRec()}>
+                Transcrever
+              </button>
+            </>
+          ) : chat.busy && empty ? (
+            // Com texto na caixa, ele vira o enviar: a mensagem entra na fila sem parar a resposta.
+            <button className="manda" aria-label="Parar" title="Parar a resposta (Esc)" onClick={stop}>
+              <Icon n="parar" size={14} />
+            </button>
+          ) : (
+            <button className="manda" aria-label="Enviar" title="Enviar (Enter)" onClick={go} disabled={empty}>
+              <Icon n="subir" size={17} />
             </button>
           )}
-          {/* No lugar da dica, e não numa linha a mais: a caixa mais alta tiraria o cartão da vista. */}
-          <span className={`keys ${!away && why ? 'why' : ''}`} role="status" title={(!away && why) || undefined} data-testid="tecla">
-            {away ? (chat.task ? 'reabrindo, envie em instantes' : 'reabrindo, o que você enviar espera por ele') : (why ?? 'Enter envia · Shift+Enter quebra a linha · o chat nunca trava')}
-          </span>
-          {chat.busy && (
-            <button className="ghost" onClick={stop}>
-              Parar <kbd>Esc</kbd>
-            </button>
-          )}
-          <button className="primary send" aria-label="Enviar" onClick={go} disabled={!text.trim() && (job || !pics.length)}>
-            <Icon n="envio" size={15} />
+        </div>
+      </div>
+      {voiceDone && (
+        <p className="sob" data-testid="voz-acabou">
+          {voiceDone.text}
+          <button className="link" onClick={voiceDone.open}>
+            Abrir
+          </button>
+        </p>
+      )}
+      {err && (
+        <p className="sob mal" data-testid="erro-voz">
+          {err}
+        </p>
+      )}
+      {/* O lugar da frase é fixo, no respiro sob a caixa: ela aparecer não empurra a conversa. */}
+      <p className="sob tecla" role="status" data-testid="tecla">
+        {why && <span className="entra">{why}</span>}
+      </p>
+    </footer>
+  )
+}
+
+/** A caixa da ficha: fala com a tarefa aberta. O rascunho é de cada tarefa, e fechar a ficha não o perde. */
+export function SideBox({
+  t,
+  off,
+  why,
+  drafts,
+  send,
+  retell,
+}: {
+  t: Task
+  /** Só leitura: a ficha diz por quê. */
+  off: boolean
+  why: string | null
+  drafts: Record<string, string>
+  send: (text: string) => boolean
+  retell: (id: string, n: number, text?: string) => boolean
+}) {
+  const [text, setText] = useState(drafts[t.id] ?? '')
+  drafts[t.id] = text
+  const ref = useGrow(text)
+  const go = () => send(text) && setText('')
+  return (
+    <footer className="caixa do-lado">
+      {t.kind !== 'trabalho' && <ToldQueue t={t} retell={retell} />}
+      <div className="caixa-dentro">
+        <textarea
+          ref={ref}
+          aria-label={`mensagem sobre ${t.title}`}
+          placeholder="Pergunte sobre isto"
+          disabled={off}
+          value={text}
+          rows={1}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter' || e.shiftKey || e.altKey || e.nativeEvent.isComposing) return
+            e.preventDefault()
+            if (!e.repeat) go()
+          }}
+        />
+        <div className="botoes">
+          <span className="cresce" />
+          <button className="manda" aria-label="Enviar sobre isto" title="Enviar (Enter)" onClick={go} disabled={off || !text.trim()}>
+            <Icon n="subir" size={17} />
           </button>
         </div>
       </div>
+      <p className="sob tecla" role="status" data-testid="tecla-ficha">
+        {why && <span className="entra">{why}</span>}
+      </p>
     </footer>
   )
 }
@@ -349,9 +404,8 @@ export default function Composer({
 const TOLD_SHOWN = 4
 
 /** O que o operador disse à tarefa e ela ainda não leu, acima da caixa: cada mensagem com o pé em que
- * está e, enquanto não foi entregue, «editar» e «tirar». Lida, ela sai daqui e fica na linha «você
- * disse» do bloco e do cartão. */
-function ToldQueue({ t, retell }: { t: Task; retell: (id: string, n: number, text?: string) => void }) {
+ * está e, enquanto não foi entregue, «editar» e «tirar». Lida, ela sai daqui. */
+function ToldQueue({ t, retell }: { t: Task; retell: (id: string, n: number, text?: string) => boolean }) {
   const unread = t.told.filter((m) => m.read === null)
   if (!unread.length) return null
   const shown = unread.slice(-TOLD_SHOWN)
@@ -381,9 +435,11 @@ function ToldRow({ m, over, save }: { m: Told; over: boolean; save: (text?: stri
           value={draft}
           autoFocus
           onChange={(e) => setDraft(e.target.value)}
+          className="campo"
           onKeyDown={(e) => {
-            if (e.key === 'Enter') done(true)
-            else if (e.key === 'Escape') done(false)
+            if (e.key !== 'Enter' && e.key !== 'Escape') return
+            e.preventDefault()
+            done(e.key === 'Enter')
           }}
         />
         <button className="primary" onClick={() => done(true)}>
@@ -397,7 +453,7 @@ function ToldRow({ m, over, save }: { m: Told; over: boolean; save: (text?: stri
   }
   return (
     <li className={`told-row ${cls}`} data-testid={`dito-${m.n}`}>
-      <Icon n="fila" size={13} />
+      <Icon n="relogio" size={13} />
       <span className="t-text">{m.text}</span>
       <span className="t-state">{say}</span>
       {open && (
