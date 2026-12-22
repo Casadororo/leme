@@ -17,18 +17,16 @@ pub fn cli() -> Command {
 }
 
 /// Monta um comando `agy` em modo `stream-json` multi-turno, com `--no-server` (para herdar
-/// exatamente o ambiente do processo, como `LEME_TURNO`, sem vazar entre frentes). Nunca passa
-/// `--dangerously-skip-permissions` nem `--mode`: o que roda é o `allow` do `--settings`
-/// (`history::agy_grants`), que o portão ainda estreita. Em `accept-edits` a escrita passaria em
-/// qualquer pasta, e em `auto` outro modelo decidiria.
+/// exatamente o ambiente do processo, como `LEME_TURNO`, sem vazar entre frentes). Sobe sempre numa
+/// pasta que o `write_session` preparou, nunca num repositório (o `agy` executa os hooks e os
+/// servidores MCP que achar na pasta de partida e nas de `--add-dir`), e com o agente do leme. Nunca
+/// passa `--dangerously-skip-permissions` nem `--mode`.
 pub fn stream_command(
     dir: &Path,
     model: &str,
     effort: &str,
     resume: Option<&str>,
-    add_dirs: &[PathBuf],
-    settings_path: Option<&Path>,
-    sandbox: bool,
+    settings_path: &Path,
 ) -> Command {
     let mut cmd = cli();
     cmd.args(["--model", model]);
@@ -41,19 +39,13 @@ pub fn stream_command(
         "stream-json",
         "--output-format",
         "stream-json",
+        "--agent",
+        AGENT,
     ]);
     if let Some(conv) = resume.filter(|s| !s.trim().is_empty()) {
         cmd.args(["--resume", conv]);
     }
-    if sandbox {
-        cmd.arg("--sandbox");
-    }
-    if let Some(settings) = settings_path {
-        cmd.arg("--settings").arg(settings);
-    }
-    for d in add_dirs {
-        cmd.arg("--add-dir").arg(d);
-    }
+    cmd.arg("--settings").arg(settings_path);
     cmd.current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -62,36 +54,128 @@ pub fn stream_command(
     cmd
 }
 
-/// O portão do trabalho e da análise: grava em `gate_dir` a regra, o plugin com o hook e o
-/// `--settings`. Devolve o caminho do `--settings`.
-pub fn write_work_gate(gate_dir: &Path, plugin_name: &str, rule: &Value) -> Res<PathBuf> {
-    std::fs::create_dir_all(gate_dir)?;
-    let rule_path = gate_dir.join("portao.json");
-    std::fs::write(&rule_path, rule.to_string())?;
-    write_gate_plugin(gate_dir, plugin_name, &std::env::current_exe()?, &rule_path)?;
-    let settings = gate_dir.join("settings.json");
-    write_settings(&settings, &crate::history::agy_grants(rule))?;
+/// O agente de toda sessão do leme.
+pub const AGENT: &str = "leme";
+
+/// Prepara a pasta de partida `ws` de uma sessão: grava a regra em `rule_path`, o plugin (o hook do
+/// portão, o `leme mcp` com a regra e, na conversa, a persona), o agente e o `--settings`, que volta.
+///
+/// O que o agente tem sai da regra. Nada de terminal nem de leitura nativa: quem pede `Read`, `Grep`,
+/// `Glob` ou `Bash` recebe as ferramentas do `leme mcp`. De nativo, só `search_web` (a pesquisa com
+/// web), `write_file` e `edit_file` (o trabalho em segundo plano) e, no trabalhador de um conector,
+/// `read_file`, que o `agy` prende aos arquivos dele (os parâmetros das ferramentas e o resultado
+/// grande). Sem uma ferramenta na lista, o `agy` nem a conhece, com o hook ou sem ele.
+pub fn write_session(
+    ws: &Path,
+    rule_path: &Path,
+    rule: &Value,
+    persona: Option<&str>,
+) -> Res<PathBuf> {
+    let exe = std::env::current_exe()?;
+    check_exe(&exe)?;
+    let list = |k: &str| -> Vec<&str> {
+        rule[k]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect()
+    };
+    let has = list("ferramentas");
+    let reads = has
+        .iter()
+        .any(|t| matches!(*t, "Read" | "Grep" | "Glob" | "Bash" | "mcp__leme__*"));
+    // Cada ferramenta de conector pelo nome, nunca o servidor inteiro.
+    let connectors: Vec<String> = has
+        .iter()
+        .filter_map(|t| t.strip_prefix("mcp__")?.split_once("__"))
+        .filter(|(server, _)| *server != "leme")
+        .map(|(server, tool)| format!("mcp({server}/{tool})"))
+        .collect();
+    let writes = list("escreve");
+
+    let mut tools = Vec::new();
+    if has.contains(&"WebSearch") {
+        tools.push("search_web");
+    }
+    if !connectors.is_empty() {
+        tools.push("read_file");
+    }
+    if !writes.is_empty() {
+        tools.extend(["write_file", "edit_file"]);
+    }
+
+    std::fs::create_dir_all(ws)?;
+    std::fs::write(rule_path, rule.to_string())?;
+    let plugin = ws.join(".agents").join("plugins").join("leme");
+    std::fs::create_dir_all(&plugin)?;
+    std::fs::write(
+        plugin.join("plugin.json"),
+        json!({"name": "leme"}).to_string(),
+    )?;
+    let hooks = json!({
+        "leme-gate": {
+            "PreToolUse": [{
+                "matcher": "*",
+                "hooks": [{"type": "command", "command": hook_command(&exe, rule_path)}]
+            }]
+        }
+    });
+    std::fs::write(plugin.join("hooks.json"), hooks.to_string())?;
+    if let Some(persona) = persona {
+        std::fs::create_dir_all(plugin.join("rules"))?;
+        std::fs::write(
+            plugin.join("rules").join("AGENTS.md"),
+            format!("{persona}{AGY_PERSONA}"),
+        )?;
+    }
+    if reads {
+        let mut env = serde_json::Map::new();
+        for k in [
+            "LEME_DATA",
+            "LEME_CONFIG",
+            "LEME_BACKEND",
+            "LEME_AGY",
+            "LEME_GH",
+        ] {
+            if let Ok(v) = std::env::var(k) {
+                env.insert(k.into(), Value::String(v));
+            }
+        }
+        let mut server = json!({"command": exe, "args": ["mcp", "--regra", rule_path]});
+        if !env.is_empty() {
+            server["env"] = Value::Object(env);
+        }
+        let mcp = json!({"mcpServers": {"leme": server}});
+        std::fs::write(plugin.join("mcp_config.json"), mcp.to_string())?;
+    }
+
+    let agents = ws.join(".agents").join("agents");
+    std::fs::create_dir_all(&agents)?;
+    let tools: String = match tools.is_empty() {
+        true => " []".into(),
+        false => tools.iter().map(|t| format!("\n  - {t}")).collect(),
+    };
+    std::fs::write(
+        agents.join(format!("{AGENT}.md")),
+        format!(
+            "---\nname: {AGENT}\ndescription: uma sessão do leme\nmainAgent: true\nsubagent: false\n\
+             tools:{tools}\n---\n\n# leme\n"
+        ),
+    )?;
+
+    let mut allow = connectors;
+    if reads {
+        allow.push("mcp(leme_leme/*)".into());
+    }
+    // A autorização de escrita não aceita aspas, nem em pasta com espaço.
+    allow.extend(writes.iter().map(|dir| format!("write_file({dir})")));
+    let settings = rule_path.with_extension("settings.json");
+    std::fs::write(
+        &settings,
+        json!({"permissions": {"allow": allow}}).to_string(),
+    )?;
     Ok(settings)
-}
-
-/// O agente da análise na pasta: só as quatro ferramentas que ela usa, então escrita e subagente nem
-/// existem para ela. O `agy` 1.6.1 não tem mais busca nem listagem (`grep_search`, `find_by_name` e
-/// `list_dir` são ignoradas), por isso o corpo manda listar pelo `git`.
-pub const ANALYSIS_AGENT: &str = "leme-analise";
-
-/// Grava o agente da análise na pasta do portão, que vai ao `agy` por `--add-dir`.
-pub fn write_analysis_agent(gate_dir: &Path) -> Res<()> {
-    let dir = gate_dir.join(".agents").join("agents");
-    std::fs::create_dir_all(&dir)?;
-    let agent = format!(
-        "---\nname: {ANALYSIS_AGENT}\ndescription: a análise na pasta que o leme abre\n\
-         mainAgent: true\nsubagent: false\ntools:\n  - read_file\n  - run_command\n  \
-         - manage_task\n  - search_web\n---\n\n# Análise do leme\n\nNão há busca por texto: liste \
-         os arquivos com git -C <raiz> ls-tree -r --name-only HEAD e leia com read_file. O terminal \
-         roda só git e gh de leitura.\n"
-    );
-    std::fs::write(dir.join(format!("{ANALYSIS_AGENT}.md")), agent)?;
-    Ok(())
 }
 
 /// Mensagem de usuário no formato NDJSON de entrada do `agy` (usa `"event"`, não `"type"`).
@@ -99,93 +183,18 @@ pub fn user_msg(text: &str) -> Value {
     json!({"event": "user", "message": {"role": "user", "content": text}})
 }
 
-/// O que a persona promete e o `agy` não faz.
-const AGY_PERSONA: &str = "\n\n## Neste provedor\n\nAqui não há busca por texto no código: liste os \
-arquivos com git -C <pasta> ls-tree -r --name-only HEAD e leia com read_file. A análise na pasta só \
-lê o código, os docs e o histórico (git e gh). Ela não roda teste nem outro comando, não grava \
-arquivo, não consulta banco e não lê Slack nem cards, mesmo que as seções acima digam o contrário: \
-não prometa isso ao operador, leia você o que ela precisar e ponha no briefing, e diga a ele o \
-comando quando algo precisar ser rodado.\n";
+/// Com o que se lê no `agy`, dito a quem recebe instruções escritas para o Claude Code.
+pub const TOOLS_NOTE: &str = "\n\nVocê não tem terminal nem leitura nativa: onde o texto diz Read, \
+Glob, Grep e Bash, use as ferramentas do leme ler_arquivo, listar_pasta, procurar_texto e historico \
+(um git ou gh de leitura por chamada).";
 
-/// Gera o plugin de workspace do cérebro em `<run_dir>/.agents/plugins/leme/`:
-/// `plugin.json`, `rules/AGENTS.md` (persona), `mcp_config.json` (`leme mcp`) e `hooks.json`
-/// (`PreToolUse` `"*"` → `leme portao <regra>`).
-pub fn write_brain_plugin(run_dir: &Path, exe: &Path, rule_path: &Path, persona: &str) -> Res<()> {
-    check_exe(exe)?;
-    let plugin = run_dir.join(".agents").join("plugins").join("leme");
-    std::fs::create_dir_all(plugin.join("rules"))?;
-    std::fs::write(
-        plugin.join("plugin.json"),
-        json!({"name": "leme"}).to_string(),
-    )?;
-    std::fs::write(
-        plugin.join("rules").join("AGENTS.md"),
-        format!("{persona}{AGY_PERSONA}"),
-    )?;
-
-    let mut mcp_env = serde_json::Map::new();
-    for k in [
-        "LEME_DATA",
-        "LEME_CONFIG",
-        "LEME_BACKEND",
-        "LEME_AGY",
-        "LEME_GH",
-    ] {
-        if let Ok(v) = std::env::var(k) {
-            mcp_env.insert(k.into(), Value::String(v));
-        }
-    }
-    let mut server = json!({
-        "command": exe,
-        "args": ["mcp"],
-    });
-    if !mcp_env.is_empty() {
-        server["env"] = Value::Object(mcp_env);
-    }
-    let mcp = json!({"mcpServers": {"leme": server}});
-    std::fs::write(plugin.join("mcp_config.json"), mcp.to_string())?;
-
-    let hook = hook_command(exe, rule_path);
-    let hooks = json!({
-        "leme-gate": {
-            "PreToolUse": [{
-                "matcher": "*",
-                "hooks": [{"type": "command", "command": hook}]
-            }]
-        }
-    });
-    std::fs::write(plugin.join("hooks.json"), hooks.to_string())?;
-    Ok(())
-}
-
-/// Gera um plugin leve só com o hook `PreToolUse` (`*` → `leme portao <regra>`) para trabalhadores
-/// estreitos (em `run/w-<id>/`) e sessões de análise (em `sessoes/<id>/gate/`, passado por
-/// `--add-dir` sem tocar na pasta do repositório).
-pub fn write_gate_plugin(
-    ws_dir: &Path,
-    plugin_name: &str,
-    exe: &Path,
-    rule_path: &Path,
-) -> Res<()> {
-    check_exe(exe)?;
-    let plugin = ws_dir.join(".agents").join("plugins").join(plugin_name);
-    std::fs::create_dir_all(&plugin)?;
-    std::fs::write(
-        plugin.join("plugin.json"),
-        json!({"name": plugin_name}).to_string(),
-    )?;
-    let hook = hook_command(exe, rule_path);
-    let hooks = json!({
-        format!("{plugin_name}-gate"): {
-            "PreToolUse": [{
-                "matcher": "*",
-                "hooks": [{"type": "command", "command": hook}]
-            }]
-        }
-    });
-    std::fs::write(plugin.join("hooks.json"), hooks.to_string())?;
-    Ok(())
-}
+/// O que a persona promete e o `agy` não faz, e com o que ele lê.
+const AGY_PERSONA: &str = "\n\n## Neste provedor\n\nVocê não tem terminal nem leitura nativa: \
+onde as seções acima dizem Read, Glob, Grep e Bash, use ler_arquivo, listar_pasta, procurar_texto e \
+historico (um git ou gh de leitura por chamada). A análise na pasta só lê o código, os docs e o \
+histórico. Ela não roda teste nem outro comando, não grava arquivo, não consulta banco e não lê Slack \
+nem cards, mesmo que as seções acima digam o contrário: não prometa isso ao operador, leia você o que \
+ela precisar e ponha no briefing, e diga a ele o comando quando algo precisar ser rodado.\n";
 
 /// O hook do `agy` libera a chamada quando o comando sai com código diferente de 0 (fail-open), e o
 /// Linux devolve `<caminho> (deleted)` em `current_exe` depois que o binário é trocado com o processo
@@ -215,16 +224,6 @@ pub fn hook_command(exe: &Path, rule: &Path) -> String {
     }
     let deny = json!({"decision": "deny", "reason": format!("{} o portão não rodou", crate::worker::BLOCKED)});
     format!("{cmd} || printf '%s' '{deny}'")
-}
-
-/// Escreve o `--settings` de uma sessão do `agy`, com o `allow` de `history::agy_grants` e os
-/// conectores pelo nome. O `deny` segura as formas diretas de push e merge também quando a
-/// configuração da própria pessoa as autoriza.
-pub fn write_settings(path: &Path, allow: &[String]) -> Res<()> {
-    let v = json!({"permissions": {"allow": allow,
-        "deny": ["command(git push)", "command(gh pr merge)"]}});
-    std::fs::write(path, v.to_string())?;
-    Ok(())
 }
 
 /// Confere se um caminho aponta para um arquivo de segredo listado em `brain::SECRETS`
@@ -266,98 +265,6 @@ pub fn usage_usd(u: &Value) -> f64 {
     (n("input_tokens") + n("output_tokens") + cached * 0.1) * USD_PER_MTOKEN / 1e6
 }
 
-/// Casa um nome com um padrão simples de `*`, `?` e um `{a,b}`, sem distinguir maiúscula.
-fn glob_match(pat: &str, name: &str) -> bool {
-    if let (Some(a), Some(b)) = (pat.find('{'), pat.find('}'))
-        && a < b
-    {
-        return pat[a + 1..b]
-            .split(',')
-            .any(|alt| glob_match(&format!("{}{}{}", &pat[..a], alt, &pat[b + 1..]), name));
-    }
-    fn go(p: &[u8], n: &[u8]) -> bool {
-        match p.first() {
-            None => n.is_empty(),
-            Some(b'*') => (0..=n.len()).any(|i| go(&p[1..], &n[i..])),
-            Some(b'?') => !n.is_empty() && go(&p[1..], &n[1..]),
-            Some(c) => n.first() == Some(c) && go(&p[1..], &n[1..]),
-        }
-    }
-    go(
-        pat.to_ascii_lowercase().as_bytes(),
-        name.to_ascii_lowercase().as_bytes(),
-    )
-}
-
-/// Quantas entradas a busca numa pasta confere antes de desistir e recusar.
-const WALK_MAX: usize = 100_000;
-
-/// A busca (`grep_search`) leria um arquivo de segredo? O hook não filtra o resultado, então numa
-/// pasta ele a percorre antes: passa se nenhum arquivo de segredo dentro dela casa com os `Includes`
-/// (sem `Includes`, se não há nenhum). Um `Includes` que o portão não sabe ler (exclusão `!`, classe
-/// `[…]`, escape `\`, chaves aninhadas) vale como «tudo».
-pub fn grep_reads_secret(raw_args: &Value) -> Result<(), String> {
-    let path = raw_args["SearchPath"]
-        .as_str()
-        .or_else(|| raw_args["path"].as_str())
-        .unwrap_or_default();
-    if is_secret_path(path) {
-        return Err(format!("{path} é arquivo de segredo"));
-    }
-    let incs: Vec<&str> = raw_args["Includes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    if let Some(inc) = incs.iter().find(|i| is_secret_path(i)) {
-        return Err(format!("{inc} é arquivo de segredo"));
-    }
-    let simple = incs
-        .iter()
-        .all(|i| !i.starts_with('!') && !i.contains(['[', '\\']) && i.matches('{').count() <= 1);
-    let searched = |name: &str| {
-        incs.is_empty()
-            || !simple
-            || incs
-                .iter()
-                .any(|i| glob_match(i.rsplit(['/', '\\']).next().unwrap_or(i), name))
-    };
-    let mut pending = vec![PathBuf::from(path)];
-    let mut seen = 0;
-    while let Some(dir) = pending.pop() {
-        // Arquivo solto ou pasta que não se lê: a busca não acha nada além do próprio `path`.
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            seen += 1;
-            if seen > WALK_MAX {
-                return Err(format!(
-                    "{path} é grande demais para conferir os segredos: busque numa pasta menor"
-                ));
-            }
-            let file = e.path();
-            let kind = e.file_type().ok();
-            if kind.is_some_and(|t| t.is_dir()) {
-                pending.push(file);
-            } else if searched(&e.file_name().to_string_lossy())
-                && (is_secret_path(&file.to_string_lossy())
-                    || (kind.is_some_and(|t| t.is_symlink())
-                        && std::fs::canonicalize(&file)
-                            .is_ok_and(|to| is_secret_path(&to.to_string_lossy()))))
-            {
-                return Err(format!(
-                    "a busca leria {}, que é arquivo de segredo: busque numa pasta menor ou passe \
-                     Includes que não o peguem (por exemplo *.rs)",
-                    file.display()
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Os arquivos que uma ferramenta de escrita diz mudar: todos os campos de caminho que ela trouxe.
 pub fn write_targets(raw_args: &Value) -> Vec<&str> {
     ["TargetFile", "AbsolutePath", "file_path", "Path", "path"]
@@ -372,6 +279,20 @@ pub fn write_targets(raw_args: &Value) -> Vec<&str> {
 /// Ferramentas de escrita, navegador e subagentes mantêm o nome original para que a allowlist do
 /// portão sempre as recuse.
 pub fn normalize_tool(raw_name: &str, raw_args: &Value) -> (String, Value) {
+    if let Some((server, tool, args)) = mcp_call(raw_name, raw_args) {
+        // As leituras do leme aparecem como as do Claude Code: passo, fonte e texto de terceiros.
+        let arg = |k: &str| args[k].as_str().unwrap_or_default();
+        return match (server.as_str(), tool.as_str()) {
+            ("leme", "ler_arquivo") => ("Read".into(), json!({"file_path": arg("caminho")})),
+            ("leme", "listar_pasta") => ("Glob".into(), json!({"path": arg("caminho")})),
+            ("leme", "procurar_texto") => (
+                "Grep".into(),
+                json!({"path": arg("caminho"), "pattern": arg("texto")}),
+            ),
+            ("leme", "historico") => ("Bash".into(), json!({"command": arg("comando")})),
+            _ => (format!("mcp__{server}__{tool}"), args),
+        };
+    }
     match raw_name {
         "read_file" | "view_file" => {
             let p = raw_args["Path"]
@@ -435,26 +356,37 @@ pub fn normalize_tool(raw_name: &str, raw_args: &Value) -> (String, Value) {
                 .unwrap_or_default();
             ("WebFetch".into(), json!({"url": u}))
         }
-        "call_mcp_tool" => {
-            let srv = raw_args["ServerName"].as_str().unwrap_or_default();
-            let tool = raw_args["ToolName"].as_str().unwrap_or_default();
-            let args = match raw_args.get("Arguments") {
-                Some(v) if !v.is_null() => v.clone(),
-                _ => json!({}),
-            };
-            let canonical_srv = match srv {
-                "leme" | "leme_leme" => "leme".to_string(),
-                other => crate::connectors::normalize(other),
-            };
-            let full = if canonical_srv.is_empty() || tool.is_empty() {
-                "call_mcp_tool".to_string()
-            } else {
-                format!("mcp__{canonical_srv}__{tool}")
-            };
-            (full, args)
-        }
         other => (other.to_string(), raw_args.clone()),
     }
+}
+
+/// (servidor, ferramenta, argumentos) de uma chamada MCP, nas duas formas do `agy`: direta, para as
+/// ferramentas do leme (`mcp_leme_leme_<ferramenta>`), ou por `call_mcp_tool`.
+pub fn mcp_call(raw_name: &str, raw_args: &Value) -> Option<(String, String, Value)> {
+    if let Some(tool) = raw_name.strip_prefix("mcp_leme_leme_") {
+        let mut args = raw_args.clone();
+        if let Some(a) = args.as_object_mut() {
+            // O `agy` acrescenta um resumo aos parâmetros de toda ferramenta.
+            a.remove("toolSummary");
+        }
+        return Some(("leme".into(), tool.into(), args));
+    }
+    if raw_name != "call_mcp_tool" {
+        return None;
+    }
+    let server = match raw_args["ServerName"].as_str().unwrap_or_default() {
+        "leme" | "leme_leme" => "leme".to_string(),
+        other => crate::connectors::normalize(other),
+    };
+    let tool = raw_args["ToolName"].as_str().unwrap_or_default();
+    if server.is_empty() || tool.is_empty() {
+        return None;
+    }
+    let args = match &raw_args["Arguments"] {
+        Value::Null => json!({}),
+        v => v.clone(),
+    };
+    Some((server, tool.into(), args))
 }
 
 /// Ferramentas de escrita do `agy` (usado só para rotular passos na análise na pasta, nunca para
@@ -639,9 +571,8 @@ pub fn parse_event(v: &Value) -> Option<AgyEvent> {
     }
 }
 
-/// Nota acrescentada à mensagem no modo `agy` quando há imagens anexadas: o `agy` lê arquivos de
-/// imagem nativamente via `read_file`, e a pasta `<dados>/imagens` entra em `--add-dir` e na regra
-/// do portão.
+/// Nota acrescentada à mensagem no modo `agy` quando há imagens anexadas: elas são vistas pelo
+/// `ler_arquivo`, com a pasta `<dados>/imagens` na regra da sessão.
 pub fn image_prompt_note(cfg: &Config, ids: &[String]) -> String {
     if ids.is_empty() {
         return String::new();
@@ -652,7 +583,7 @@ pub fn image_prompt_note(cfg: &Config, ids: &[String]) -> String {
         .map(|id| format!("- {}", dir.join(id).display()))
         .collect();
     format!(
-        "\n\n[leme · imagens anexadas: use read_file para ver cada uma:\n{}]",
+        "\n\n[leme · imagens anexadas: use ler_arquivo para ver cada uma:\n{}]",
         lines.join("\n")
     )
 }
@@ -669,11 +600,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let rule = dir.join("regra.json");
         for exe in ["/nada/leme (deleted)", "/nada/leme"] {
-            let err = write_gate_plugin(&dir, "p", Path::new(exe), &rule).unwrap_err();
+            let err = check_exe(Path::new(exe)).unwrap_err();
             assert!(err.to_string().contains("não existe mais"), "{err}");
-            write_brain_plugin(&dir, Path::new(exe), &rule, "").unwrap_err();
         }
-        assert!(!dir.join(".agents").exists());
         #[cfg(unix)]
         {
             let cmd = hook_command(Path::new("/nada/leme"), &rule);
@@ -696,8 +625,7 @@ mod tests {
             assert_eq!(v["decision"], "deny");
         }
         // A persona do cérebro avisa o que a análise não faz neste provedor.
-        let exe = std::env::current_exe().unwrap();
-        write_brain_plugin(&dir, &exe, &rule, "persona").unwrap();
+        write_session(&dir, &rule, &json!({}), Some("persona")).unwrap();
         let persona =
             std::fs::read_to_string(dir.join(".agents/plugins/leme/rules/AGENTS.md")).unwrap();
         assert!(

@@ -495,32 +495,22 @@ fn limit(v: &Value) -> Option<&'static str> {
 
 /// Sobe o processo da sessão na pasta do repositório, como uma sessão comum da conta: o ambiente
 /// do Claude Code em que o leme roda não passa, os conectores da conta ficam, e o modo de permissão
-/// é o da conta. No `agy`, injeta o portão (só leitura, `gate_agy_work`) via `--add-dir` numa pasta
-/// de controle em `sessoes/<id>/gate/`, sem tocar nos arquivos versionados do repositório.
+/// é o da conta. No `agy`, sobe numa pasta do leme (`sessoes/<id>/gate/`), nunca na do repositório,
+/// e a lê pelas ferramentas do `leme mcp`.
 fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
     if cfg.backend == crate::config::Backend::Agy {
         let gate_dir = folder(cfg, &s.id).join("gate");
         let images_dir = cfg.data_dir.join(crate::images::DIR);
         let _ = crate::platform::create_dir_private(&images_dir);
-        let rule = json!({"backend": "agy", "modo": "trabalho",
-            "pastas": [s.dir, images_dir.to_string_lossy()], "escreve": [], "raiz": s.dir,
-            "repos": [s.repo]});
-        let settings = crate::agy::write_work_gate(&gate_dir, "leme-sessao", &rule)?;
-        crate::agy::write_analysis_agent(&gate_dir)?;
-        let add_dirs = vec![gate_dir, images_dir];
+        let rule = json!({"backend": "agy", "ferramentas": ["Read", "Grep", "Glob", "Bash"],
+            "pastas": [s.dir, images_dir.to_string_lossy()], "repos": [s.repo]});
+        let settings =
+            crate::agy::write_session(&gate_dir, &gate_dir.join("portao.json"), &rule, None)?;
         let resume =
             (s.exchanges > 0 && !s.conversation.is_empty()).then_some(s.conversation.as_str());
         let model = cfg.resolve_model(&cfg.strong.model);
-        let mut cmd = crate::agy::stream_command(
-            Path::new(&s.dir),
-            &model,
-            &cfg.strong.effort,
-            resume,
-            &add_dirs,
-            Some(&settings),
-            false,
-        );
-        cmd.args(["--agent", crate::agy::ANALYSIS_AGENT]);
+        let cmd =
+            crate::agy::stream_command(&gate_dir, &model, &cfg.strong.effort, resume, &settings);
         let (child, stdin, events) = brain::start(cmd)?;
         return Ok(Live {
             backend: crate::config::Backend::Agy,
@@ -828,15 +818,14 @@ fn exchange_agy(
                 ok,
                 response,
                 error,
-                usage,
+                ..
             } => {
                 if !conversation_id.is_empty() {
                     live.conversation = conversation_id;
                 }
-                // Uma resposta por vez: com uma mensagem no meio vem outra, somada a esta.
-                let cost = turn_usd.max(crate::agy::usage_usd(&usage));
-                r.cost += cost;
-                live.spent += cost;
+                // O custo é o dos passos: o `usage` do `result` é o acumulado da conversa.
+                r.cost += turn_usd;
+                live.spent += turn_usd;
                 turn_usd = 0.0;
                 if ok && !response.trim().is_empty() {
                     r.text = response;
@@ -1185,9 +1174,9 @@ fn first_message(
     out += "\n## Como trabalhar\n\n";
     // No `agy` o portão só deixa ler: prometer teste aqui faria o leme prometê-lo ao operador.
     out += if backend == crate::config::Backend::Agy {
-        "- Ler o código e os docs desta pasta e o histórico (no terminal, só git -C na raiz e gh de \
-        leitura) você faz sem perguntar. Não há busca por texto: liste os arquivos com git -C <raiz> \
-        ls-tree -r --name-only HEAD e leia com read_file.\n\
+        "- Ler o código e os docs desta pasta e o histórico você faz sem perguntar, pelas ferramentas \
+        do leme: ler_arquivo, listar_pasta, procurar_texto e historico (git -C <pasta> … e gh de \
+        leitura, um por chamada), com o caminho absoluto. Você não tem terminal nem leitura nativa.\n\
         - Você não grava arquivo, não roda teste nem outro comando, não consulta banco e não lê \
         Slack nem cards. O que precisar rodar ou mudar vai no texto da resposta (o comando, o SQL, \
         o trecho), e o leme pergunta ao operador.\n"

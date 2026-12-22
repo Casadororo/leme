@@ -355,162 +355,37 @@ fn unsure(thing: &str, why: &str) -> String {
     )
 }
 
-/// Portão para o contrato `PreToolUse` do `agy` (`toolCall.name` / `toolCall.args`):
-/// - No modo `trabalho` (trabalho em segundo plano e análise na pasta), a lista de `gate_agy_work`.
-/// - No modo padrão (cérebro e trabalhadores estreitos), aplica allowlist rígida: bloqueia
-///   segredos, normaliza apenas ferramentas conhecidas (`read_file`/`view_file`, `grep_search`,
-///   `find_by_name`, `list_dir`, `run_command`, `search_web`, `read_url_content`, `call_mcp_tool`)
-///   e delega para `gate()`, recusando todo o resto (escrita, browser, subagente, MCP não listado).
+/// Portão para o contrato `PreToolUse` do `agy` (`toolCall.name` / `toolCall.args`). É a segunda
+/// barreira: a primeira é o agente do leme não ter a ferramenta (`agy::write_session`).
 pub fn gate_agy(rule: &Value, used: u64, raw_tool: &str, raw_args: &Value) -> Result<(), String> {
-    gate_agy_call(rule, used, raw_tool, raw_args)?;
-    if raw_tool == "run_command" {
-        let cmd = raw_args["CommandLine"]
-            .as_str()
-            .or_else(|| raw_args["command"].as_str())
-            .unwrap_or_default();
-        crate::history::agy_covers(cmd, rule)?;
+    let deny = |why: String| Err(format!("{BLOCKED} {why}"));
+    if let Some((server, tool, args)) = crate::agy::mcp_call(raw_tool, raw_args) {
+        // O `leme mcp` confere cada chamada no núcleo; o conector, o portão de sempre.
+        return match server.as_str() {
+            "leme" => Ok(()),
+            _ => gate(rule, used, &format!("mcp__{server}__{tool}"), &args),
+        };
     }
-    Ok(())
-}
-
-fn gate_agy_call(rule: &Value, used: u64, raw_tool: &str, raw_args: &Value) -> Result<(), String> {
-    if raw_tool.trim().is_empty() {
-        return Err(format!("{BLOCKED} chamada sem nome de ferramenta"));
-    }
-    let path_arg = |keys: &[&str]| -> Option<&str> {
-        keys.iter()
-            .find_map(|k| raw_args[*k].as_str())
-            .filter(|s| !s.is_empty())
-    };
-    one_target(rule, raw_tool, raw_args)?;
-    // O comando roda na pasta de `Cwd`: fora das pastas (e da que o agy sobe, `cwd`), não roda.
-    if raw_tool == "run_command"
-        && let Some(cwd) = path_arg(&["Cwd", "cwd"])
-    {
-        let mut dirs = rule["pastas"].as_array().cloned().unwrap_or_default();
-        dirs.push(rule["cwd"].clone());
-        if !inside(cwd, &dirs) {
-            return Err(format!(
-                "{BLOCKED} {cwd} fica fora das pastas: não rode de lá"
-            ));
-        }
-    }
-
-    if rule["modo"] == "trabalho" {
-        return gate_agy_work(rule, raw_tool, raw_args);
-    }
-
-    // Bloqueio explícito de segredos em leitura e busca antes mesmo de checar `pastas`.
-    match raw_tool {
-        "read_file" | "view_file" => {
-            let p = path_arg(&["Path", "AbsolutePath", "file_path"])
-                .ok_or_else(|| format!("{BLOCKED} {raw_tool} exige caminho absoluto"))?;
-            if crate::agy::is_secret_path(p) {
-                return Err(format!("{BLOCKED} {p} é arquivo de segredo"));
-            }
-        }
-        "grep_search" => {
-            path_arg(&["SearchPath", "path"])
-                .ok_or_else(|| format!("{BLOCKED} grep_search exige SearchPath"))?;
-            crate::agy::grep_reads_secret(raw_args).map_err(|e| format!("{BLOCKED} {e}"))?;
-        }
-        "find_by_name"
-            if rule["pastas"].is_array() && path_arg(&["SearchDirectory", "path"]).is_none() =>
-        {
-            return Err(format!("{BLOCKED} find_by_name exige SearchDirectory"));
-        }
-        "list_dir"
-            if rule["pastas"].is_array() && path_arg(&["DirectoryPath", "path"]).is_none() =>
-        {
-            return Err(format!("{BLOCKED} list_dir exige DirectoryPath"));
-        }
-        _ => {}
-    }
-
-    let (canonical, input) = crate::agy::normalize_tool(raw_tool, raw_args);
-    gate(rule, used, &canonical, &input)
-}
-
-/// O que vale nos dois modos, antes da lista de cada um. Um campo pode chegar com mais de um nome e o
-/// portão confere um, então dois valores diferentes não passam. E uma ligação simbólica não leva a
-/// leitura nem a busca a um segredo ou para fora das `pastas`.
-fn one_target(rule: &Value, raw_tool: &str, raw_args: &Value) -> Result<(), String> {
-    let keys: &[&str] = match raw_tool {
-        "read_file" | "view_file" => &["Path", "AbsolutePath", "file_path"],
-        "grep_search" => &["SearchPath", "path"],
-        "find_by_name" => &["SearchDirectory", "path"],
-        "list_dir" => &["DirectoryPath", "path"],
-        "run_command" => &["CommandLine", "command"],
-        _ => return Ok(()),
-    };
-    let mut given = keys
-        .iter()
-        .filter_map(|k| raw_args[*k].as_str())
-        .filter(|s| !s.is_empty());
-    let Some(first) = given.next() else {
-        return Ok(());
-    };
-    if given.any(|v| v != first) {
-        return Err(format!(
-            "{BLOCKED} {raw_tool} veio com dois valores para o mesmo campo"
-        ));
-    }
-    if raw_tool == "run_command" {
-        return Ok(());
-    }
-    let real = resolve(Path::new(first));
-    if crate::agy::is_secret_path(&real.to_string_lossy()) {
-        return Err(format!("{BLOCKED} {first} é arquivo de segredo"));
-    }
-    if let Some(dirs) = rule["pastas"].as_array()
-        && inside(first, dirs)
-        && !dirs
+    let list = |k: &str| rule[k].as_array().map(Vec::as_slice).unwrap_or_default();
+    let connector = || {
+        list("ferramentas")
             .iter()
             .filter_map(Value::as_str)
-            .any(|d| real.starts_with(resolve(Path::new(d))))
-    {
-        return Err(format!("{BLOCKED} {first} leva para fora das pastas"));
-    }
-    Ok(())
-}
-
-/// O portão do trabalho e da análise no `agy` (`"modo": "trabalho"`). É uma lista fechada, sem rede
-/// própria e sem executar código: lê as `pastas`, escreve só em `escreve` (o trabalho; a análise não
-/// tem), e o terminal é o mesmo `git` e `gh` de leitura do cérebro (`history::check`), com o `-C` na
-/// `raiz`. Teste, commit e push ficam com o operador: rodar o código que o próprio agente escreve é
-/// sair do portão, e o `agy` headless não tem a quem perguntar.
-fn gate_agy_work(rule: &Value, raw_tool: &str, raw_args: &Value) -> Result<(), String> {
-    let deny = |why: String| Err(format!("{BLOCKED} {why}"));
-    let list = |k: &str| rule[k].as_array().map(Vec::as_slice).unwrap_or_default();
-    let within = |keys: &[&str]| {
-        let p = keys
-            .iter()
-            .find_map(|k| raw_args[*k].as_str())
-            .unwrap_or("");
-        if inside(p, list("pastas")) {
-            Ok(p)
-        } else {
-            Err(format!(
-                "{BLOCKED} «{p}» fica fora das pastas deste trabalho"
-            ))
-        }
+            .any(|t| t.starts_with("mcp__") && !t.starts_with("mcp__leme__"))
     };
     match raw_tool {
-        "read_file" | "view_file" => {
-            let p = within(&["Path", "AbsolutePath", "file_path"])?;
-            if crate::agy::is_secret_path(p) {
-                return deny(format!("{p} é arquivo de segredo"));
-            }
+        "search_web" => gate(rule, used, "WebSearch", raw_args),
+        // O trabalhador de um conector lê os parâmetros das ferramentas e o resultado grande, que o
+        // `agy` grava na pasta dele; é só o que o `agy` deixa ler fora da pasta de partida.
+        "read_file"
+            if connector()
+                && raw_args["Path"]
+                    .as_str()
+                    .is_some_and(|p| p.replace('\\', "/").contains("/antigravity-cli/")) =>
+        {
             Ok(())
         }
-        "grep_search" => {
-            within(&["SearchPath", "path"])?;
-            crate::agy::grep_reads_secret(raw_args).or_else(deny)
-        }
-        "find_by_name" => within(&["SearchDirectory", "path"]).map(drop),
-        "list_dir" => within(&["DirectoryPath", "path"]).map(drop),
         // Andamento do próprio agente: nada sai nem muda.
-        "search_web" | "command_status" | "wait" | "wait_5_seconds" | "finish" => Ok(()),
         "manage_task"
             if matches!(
                 raw_args["Action"].as_str(),
@@ -519,29 +394,7 @@ fn gate_agy_work(rule: &Value, raw_tool: &str, raw_args: &Value) -> Result<(), S
         {
             Ok(())
         }
-        "run_command" => {
-            let cmd = raw_args["CommandLine"]
-                .as_str()
-                .or_else(|| raw_args["command"].as_str())
-                .unwrap_or_default();
-            let root = rule["raiz"].as_str().unwrap_or_default();
-            let history = json!({"pastas": [root], "repos": rule["repos"]});
-            crate::history::check(cmd, &history).map_err(|e| {
-                format!(
-                    "{e}. Aqui o terminal só lê o histórico: teste, commit e push ficam com o \
-                     operador"
-                )
-            })?;
-            // O `-C` é a raiz, nunca uma subpasta: um repositório forjado lá dentro traria um
-            // config que executa comando.
-            let words = crate::history::words(cmd)?;
-            if words[0] == "git" && !inside(root, &[json!(words[2])]) {
-                return deny(format!(
-                    "o git roda na raiz do repositório: git -C '{root}'"
-                ));
-            }
-            Ok(())
-        }
+        "list_resources" | "read_resource" if rule["ferramentas"].is_array() => Ok(()),
         t if crate::agy::is_write_tool(t) => {
             let targets = crate::agy::write_targets(raw_args);
             if targets.is_empty() {
@@ -552,8 +405,7 @@ fn gate_agy_work(rule: &Value, raw_tool: &str, raw_args: &Value) -> Result<(), S
                 .try_for_each(|p| writable(p, list("escreve")).or_else(deny))
         }
         t => deny(format!(
-            "{t} não roda aqui: o que sai para outras pessoas só sai pelo cartão e o Enter do \
-             operador"
+            "«{t}» não roda aqui: no agy, o que se usa são as ferramentas do leme"
         )),
     }
 }
@@ -1142,10 +994,9 @@ pub fn run_watched(
     Ok(out)
 }
 
-/// Trabalhador estreito rodando sobre o `agy`: sobe numa pasta isolada `run/w-<id>/` com seu
-/// próprio `.agents/plugins/leme-worker/{plugin.json, hooks.json}` apontando `PreToolUse` `"*"`
-/// para `leme portao <regra>`. Garante a mesma barreira de segurança e a marca `.usado` antes de
-/// qualquer escrita.
+/// Trabalhador estreito rodando sobre o `agy`: sobe numa pasta isolada `run/w-<id>/`, preparada por
+/// `agy::write_session` com o hook apontando para a regra dele, só com as ferramentas da sua ação.
+/// Garante a mesma barreira de segurança e a marca `.usado` antes de qualquer escrita.
 fn run_watched_agy(
     cfg: &Config,
     kind: &Kind,
@@ -1164,45 +1015,20 @@ fn run_watched_agy(
         obj.insert("backend".into(), Value::String("agy".into()));
     }
     let work_dir = dir.join(format!("w-{id_tag}"));
-    std::fs::create_dir_all(&work_dir)?;
-    agy_rule["cwd"] = work_dir.display().to_string().into();
-    std::fs::write(&rule_path, agy_rule.to_string())?;
+    let settings_path = crate::agy::write_session(&work_dir, &rule_path, &agy_rule, None)?;
     if let Some(w) = watch {
         w.arm(rule_path.with_extension("usado"));
     }
 
-    let exe = std::env::current_exe()?;
-    crate::agy::write_gate_plugin(&work_dir, "leme-worker", &exe, &rule_path)?;
-
-    let list = |k: &str| -> Vec<&str> {
-        rule[k]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect()
-    };
-    let dirs = list("pastas");
-    let mut allow = crate::history::agy_grants(rule);
-    // Cada ferramenta de conector pelo nome, nunca o servidor inteiro.
-    allow.extend(list("ferramentas").iter().filter_map(|t| {
-        let (server, tool) = t.strip_prefix("mcp__")?.split_once("__")?;
-        Some(format!("mcp({server}/{tool})"))
-    }));
-    let settings_path = stem.with_extension("settings.json");
-    crate::agy::write_settings(&settings_path, &allow)?;
-
-    let read_dirs: Vec<std::path::PathBuf> = dirs.iter().map(Into::into).collect();
+    let read_dirs: Vec<std::path::PathBuf> = rule["pastas"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(Into::into)
+        .collect();
     let model = cfg.resolve_model(kind.model);
-    let cmd = crate::agy::stream_command(
-        &work_dir,
-        &model,
-        kind.effort,
-        None,
-        &read_dirs,
-        Some(&settings_path),
-        false,
-    );
+    let cmd = crate::agy::stream_command(&work_dir, &model, kind.effort, None, &settings_path);
 
     let (alive, stop) = (stem.with_extension("vivo"), stem.with_extension("parar"));
     std::fs::write(&alive, "")?;
@@ -1225,7 +1051,11 @@ fn run_watched_agy(
     let mut out = WorkerOut::default();
     report(&out, "");
     let (mut child, mut stdin, rx) = start(cmd)?;
-    let msg = crate::agy::user_msg(prompt);
+    let reads = rule["ferramentas"]
+        .as_array()
+        .is_some_and(|t| t.iter().any(|t| t == "Read" || t == "Bash"));
+    let note = if reads { crate::agy::TOOLS_NOTE } else { "" };
+    let msg = crate::agy::user_msg(&format!("{prompt}{note}"));
     writeln!(stdin, "{msg}")?;
     stdin.flush()?;
 
@@ -1591,239 +1421,89 @@ mod tests {
     }
 
     #[test]
-    fn agy_gate_enforces_allowlist_secrets_paths_history_and_mcp() {
+    fn agy_gate_lets_only_the_leme_tools_through() {
         let dir = std::env::temp_dir().join(format!("leme-agy-gate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // O `git -C` só vale dentro de um repositório.
-        let init = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .arg(&dir)
-            .status()
-            .unwrap();
-        assert!(init.success());
         let dir_s = dir.to_string_lossy().to_string();
         let brain_rule = json!({
             "backend": "agy",
-            "ferramentas": ["Read", "Grep", "Glob", "Bash", "mcp__leme"],
+            "ferramentas": ["Read", "Grep", "Glob", "Bash", "mcp__leme__*"],
             "pastas": [dir_s],
             "repos": ["acme/loja"],
         });
+        let gate = |rule: &Value, tool: &str, args: Value| gate_agy(rule, 0, tool, &args);
+        let leme =
+            |tool: &str| json!({"ServerName": "leme_leme", "ToolName": tool, "Arguments": {}});
 
-        // Leitura/busca dentro da pasta liberada funciona.
-        assert_eq!(
-            gate_agy(
-                &brain_rule,
-                0,
-                "read_file",
-                &json!({"Path": format!("{dir_s}/src/main.rs")})
-            ),
-            Ok(())
-        );
-        assert_eq!(
-            gate_agy(
-                &brain_rule,
-                0,
-                "view_file",
-                &json!({"AbsolutePath": format!("{dir_s}/README.md")})
-            ),
-            Ok(())
-        );
-        assert_eq!(
-            gate_agy(
-                &brain_rule,
-                0,
-                "grep_search",
-                &json!({"SearchPath": dir_s, "Query": "fn main"})
-            ),
-            Ok(())
-        );
-        assert_eq!(
-            gate_agy(
-                &brain_rule,
-                0,
-                "find_by_name",
-                &json!({"SearchDirectory": dir_s, "Pattern": "*.rs"})
-            ),
-            Ok(())
-        );
-        assert_eq!(
-            gate_agy(&brain_rule, 0, "list_dir", &json!({"DirectoryPath": dir_s})),
-            Ok(())
-        );
-        // Uma pasta com `.env` dentro não se busca inteira no cérebro, nem com o agy.
-        std::fs::write(Path::new(&dir_s).join(".env"), "TOKEN=isca\n").unwrap();
-        let grep = |extra: Value| {
-            let mut args = json!({"SearchPath": dir_s, "Query": "TOKEN"});
-            args.as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
-            gate_agy(&brain_rule, 0, "grep_search", &args)
-        };
-        assert!(grep(json!({})).unwrap_err().contains("segredo"));
-        assert_eq!(grep(json!({"Includes": ["*.rs"]})), Ok(()));
-        // Segredos são sempre negados mesmo dentro da pasta liberada.
-        for bad_path in [
-            format!("{dir_s}/.env"),
-            format!("{dir_s}/.env.local"),
-            format!("{dir_s}/certs/prod.pem"),
-            format!("{dir_s}/id_rsa"),
-            format!("{dir_s}/google_credentials.json"),
-            format!("{dir_s}/tmp/local_secret.txt"),
-            format!("{dir_s}/.kamal/secrets"),
-        ] {
-            let err =
-                gate_agy(&brain_rule, 0, "read_file", &json!({"Path": bad_path})).unwrap_err();
-            assert!(err.contains("segredo"), "{bad_path}: {err}");
+        // As ferramentas do leme passam: quem confere o que elas fazem é o `leme mcp`.
+        for tool in ["ler_arquivo", "historico", "recall"] {
+            let name = format!("mcp_leme_leme_{tool}");
+            assert_eq!(gate(&brain_rule, &name, json!({})), Ok(()), "{tool}");
+            assert_eq!(gate(&brain_rule, "call_mcp_tool", leme(tool)), Ok(()));
         }
-        assert!(
-            gate_agy(
-                &brain_rule,
-                0,
-                "grep_search",
-                &json!({"SearchPath": dir_s, "Query": "KEY", "Includes": [".env*"]})
-            )
-            .unwrap_err()
-            .contains("segredo")
-        );
-        // Fora das pastas é bloqueado.
-        assert!(
-            gate_agy(&brain_rule, 0, "read_file", &json!({"Path": "/etc/passwd"}))
-                .unwrap_err()
-                .contains("fora das pastas")
-        );
-        assert!(
-            gate_agy(
-                &brain_rule,
-                0,
-                "list_dir",
-                &json!({"DirectoryPath": "/etc"})
-            )
-            .unwrap_err()
-            .contains("fora das pastas")
-        );
-        // Escrita, browser e subagente são bloqueados.
-        for forbidden in [
+        // Nenhuma ferramenta nativa, nem a de leitura.
+        let inside = json!({"Path": format!("{dir_s}/a.rs"), "SearchPath": dir_s, "Query": "x",
+            "DirectoryPath": dir_s, "CommandLine": format!("git -C '{dir_s}' log")});
+        for tool in [
+            "run_command",
+            "read_file",
+            "view_file",
+            "grep_search",
+            "find_by_name",
+            "list_dir",
+            "write_file",
             "write_to_file",
-            "replace_file_content",
-            "multi_replace_file_content",
-            "sed_file",
-            "browser_click_element",
+            "search_web",
             "invoke_subagent",
+            "read_url_content",
         ] {
-            let err = gate_agy(&brain_rule, 0, forbidden, &json!({})).unwrap_err();
-            assert!(err.starts_with(BLOCKED), "{forbidden}: {err}");
+            gate(&brain_rule, tool, inside.clone()).expect_err(tool);
         }
-        // `run_command` passa pelo `history::check`.
-        assert_eq!(
-            gate_agy(
-                &brain_rule,
-                0,
-                "run_command",
-                &json!({"CommandLine": format!("git -C '{dir_s}' log -1")})
-            ),
-            Ok(())
-        );
-        assert!(
-            gate_agy(
-                &brain_rule,
-                0,
-                "run_command",
-                &json!({"CommandLine": format!("git -C '{dir_s}' push")})
-            )
-            .is_err()
-        );
-        assert!(
-            gate_agy(
-                &brain_rule,
-                0,
-                "run_command",
-                &json!({"CommandLine": "echo hi; rm -rf /"})
-            )
-            .is_err()
-        );
-        // MCP do leme liberado; MCP alheio bloqueado.
-        assert_eq!(
-            gate_agy(
-                &brain_rule,
-                0,
-                "call_mcp_tool",
-                &json!({"ServerName": "leme_leme", "ToolName": "recall", "Arguments": {"texto": "x"}})
-            ),
-            Ok(())
-        );
-        assert!(
-            gate_agy(
-                &brain_rule,
-                0,
-                "call_mcp_tool",
-                &json!({"ServerName": "outro_srv", "ToolName": "delete_all", "Arguments": {}})
-            )
-            .is_err()
-        );
-        // Trabalhador de escrita MCP confere entrada exata e só uma vez.
+        let other = json!({"ServerName": "slack", "ToolName": "send", "Arguments": {}});
+        gate(&brain_rule, "call_mcp_tool", other).unwrap_err();
+
+        // A pesquisa só busca na web quando a regra pede.
+        let web = json!({"backend": "agy", "ferramentas": ["WebSearch"]});
+        assert_eq!(gate(&web, "search_web", json!({"query": "x"})), Ok(()));
+
+        // Trabalhador de escrita num conector: a entrada exata, uma vez. Só ele lê arquivo, e só o
+        // que o próprio `agy` guarda (o esquema da ferramenta).
         let writer_rule = json!({
             "backend": "agy",
             "ferramentas": ["mcp__cartoes__criar_card"],
             "entrada": {"board": "acme-loja", "body": "texto aprovado"}
         });
+        let card = |board: &str| {
+            json!({"ServerName": "cartoes", "ToolName": "criar_card",
+                "Arguments": {"board": board, "body": "texto aprovado"}})
+        };
         assert_eq!(
-            gate_agy(
-                &writer_rule,
-                0,
-                "call_mcp_tool",
-                &json!({"ServerName": "cartoes", "ToolName": "criar_card", "Arguments": {"board": "acme-loja", "body": "texto aprovado"}})
-            ),
+            gate(&writer_rule, "call_mcp_tool", card("acme-loja")),
             Ok(())
         );
         assert!(
-            gate_agy(
-                &writer_rule,
-                1,
-                "call_mcp_tool",
-                &json!({"ServerName": "cartoes", "ToolName": "criar_card", "Arguments": {"board": "acme-loja", "body": "texto aprovado"}})
-            )
-            .unwrap_err()
-            .contains("já rodou")
+            gate_agy(&writer_rule, 1, "call_mcp_tool", &card("acme-loja"))
+                .unwrap_err()
+                .contains("já rodou")
         );
         assert!(
-            gate_agy(
-                &writer_rule,
-                0,
-                "call_mcp_tool",
-                &json!({"ServerName": "cartoes", "ToolName": "criar_card", "Arguments": {"board": "outro", "body": "texto aprovado"}})
-            )
-            .unwrap_err()
-            .contains("«board»")
+            gate(&writer_rule, "call_mcp_tool", card("outro"))
+                .unwrap_err()
+                .contains("«board»")
         );
-        // A análise (`"modo": "trabalho"` sem `escreve`) lê, mas não escreve nem manda nada.
+        let schema = json!({"Path": "/home/u/.gemini/antigravity-cli/mcp/cartoes/criar_card.json"});
+        assert_eq!(gate(&writer_rule, "read_file", schema), Ok(()));
+        gate(&writer_rule, "read_file", inside.clone()).unwrap_err();
+
+        // A análise não escreve; o trabalho grava na pasta, mas nunca no que outro programa executa.
         let sess_rule = json!({"backend": "agy", "modo": "trabalho", "pastas": [dir_s],
             "escreve": [], "raiz": dir_s, "repos": []});
         let write = json!({"TargetFile": format!("{dir_s}/out.txt")});
-        for (tool, args) in [
-            ("write_to_file", write.clone()),
-            ("run_command", json!({"CommandLine": "git push"})),
-            (
-                "call_mcp_tool",
-                json!({"ServerName": "slack", "ToolName": "send", "Arguments": {}}),
-            ),
-        ] {
-            gate_agy(&sess_rule, 0, tool, &args).unwrap_err();
-        }
-        assert!(
-            gate_agy(
-                &sess_rule,
-                0,
-                "read_file",
-                &json!({"Path": format!("{dir_s}/.env")})
-            )
-            .unwrap_err()
-            .contains("segredo")
-        );
-        // Com `escreve`, o trabalho grava na pasta, mas nunca no que outro programa executa.
+        gate(&sess_rule, "write_to_file", write.clone()).unwrap_err();
         let mut job = sess_rule.clone();
         job["escreve"] = json!([dir_s]);
-        assert_eq!(gate_agy(&job, 0, "write_to_file", &write), Ok(()));
+        assert_eq!(gate(&job, "write_to_file", write), Ok(()));
         for bad in [
             ".git/config",
             "sub/.GIT./hooks/pre-commit",
@@ -1834,14 +1514,14 @@ mod tests {
             "../fora.txt",
         ] {
             let args = json!({"TargetFile": format!("{dir_s}/{bad}")});
-            assert!(gate_agy(&job, 0, "write_to_file", &args).is_err(), "{bad}");
+            assert!(gate(&job, "write_to_file", args).is_err(), "{bad}");
         }
         // Um link para fora da pasta não leva a escrita com ele.
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(std::env::temp_dir(), dir.join("atalho")).unwrap();
             let args = json!({"TargetFile": format!("{dir_s}/atalho/x.txt")});
-            gate_agy(&job, 0, "write_to_file", &args).unwrap_err();
+            gate(&job, "write_to_file", args).unwrap_err();
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1881,11 +1561,7 @@ mod tests {
             .expect("o --settings do trabalhador");
         let v: Value =
             serde_json::from_str(&std::fs::read_to_string(settings.path()).unwrap()).unwrap();
-        crate::brain::tests::only_reads(&v["permissions"]["allow"]);
-        assert_eq!(
-            v["permissions"]["deny"],
-            json!(["command(git push)", "command(gh pr merge)"])
-        );
+        crate::brain::tests::only_leme(&v);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

@@ -2,6 +2,7 @@ mod actions;
 mod agenda;
 mod agents;
 mod agy;
+mod agy_read;
 mod audio;
 mod brain;
 mod cards;
@@ -154,6 +155,15 @@ fn run(args: &[String]) -> Res<()> {
         return chat_cmd(rest);
     }
     let cfg = Config::load()?;
+    // O `leme mcp` de uma sessão do `agy` (`agy::write_session`).
+    if cmd == "mcp"
+        && let [flag, rule] = rest
+        && flag == "--regra"
+    {
+        platform::no_inherit_stdio();
+        let rule = serde_json::from_str(&std::fs::read_to_string(rule)?)?;
+        return mcp::serve(&cfg, Some(agy_read::Server::new(rule)));
+    }
     let o = opts(rest)?;
     let rank = recall::Rank {
         s_days: o.s_days.unwrap_or(cfg.rank.s_days),
@@ -227,7 +237,7 @@ fn run(args: &[String]) -> Res<()> {
         }
         "mcp" => {
             platform::no_inherit_stdio();
-            mcp::serve(&cfg)?;
+            mcp::serve(&cfg, None)?;
         }
         "trabalho" => {
             // A ordem do operador, digitada: T1 direto, como no chat quando ele pede.

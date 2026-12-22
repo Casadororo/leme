@@ -1665,7 +1665,7 @@ impl<'a> Chat<'a> {
         }
 
         // As imagens vão ao cérebro como blocos do stream-json (Claude) ou como caminhos em
-        // `<dados>/imagens/` para leitura via `read_file` (`agy`), e ficam no turno para a análise.
+        // `<dados>/imagens/` para leitura via `ler_arquivo` (`agy`), e ficam no turno para a análise.
         for id in &images {
             actions::push_at(&file, "imagens", &json!({"id": id, "origem": "operador"}))?;
         }

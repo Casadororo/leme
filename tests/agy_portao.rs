@@ -37,17 +37,10 @@ fn agy_portao_always_exits_zero_with_valid_json_decision() {
     let _ = std::fs::remove_dir_all(&dir);
     let repo = dir.join("loja");
     std::fs::create_dir_all(&repo).unwrap();
-    // O `git -C` só vale dentro de um repositório.
-    let init = Command::new("git")
-        .args(["init", "-q"])
-        .arg(&repo)
-        .status()
-        .unwrap();
-    assert!(init.success());
     let rule_path = dir.join("regra.json");
     let rule = json!({
         "backend": "agy",
-        "ferramentas": ["Read", "Grep", "Glob", "Bash", "mcp__leme"],
+        "ferramentas": ["Read", "Grep", "Glob", "Bash", "mcp__leme__*"],
         "pastas": [repo.to_string_lossy()],
         "repos": ["acme/loja"]
     });
@@ -64,88 +57,34 @@ fn agy_portao_always_exits_zero_with_valid_json_decision() {
         .to_string()
     };
 
-    // 1. Leitura válida dentro da pasta permitida -> allow, exit 0.
+    // 1. A ferramenta do leme -> allow, exit 0 (quem confere o que ela faz é o `leme mcp`).
     let (code, v) = run_gate(
         &rule_path,
         &hook(
-            "read_file",
-            json!({"Path": repo.join("src/main.rs").to_string_lossy()}),
+            "mcp_leme_leme_ler_arquivo",
+            json!({"caminho": repo.join("src/main.rs").to_string_lossy()}),
         ),
     );
     assert_eq!(code, 0);
     assert_eq!(v["decision"], "allow");
 
-    // 2. Leitura de `.env` dentro da pasta -> deny com motivo, exit 0.
-    let (code, v) = run_gate(
-        &rule_path,
-        &hook(
-            "read_file",
-            json!({"Path": repo.join(".env").to_string_lossy()}),
-        ),
-    );
-    assert_eq!(code, 0);
-    assert_eq!(v["decision"], "deny");
-    assert!(
-        v["reason"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("portão do leme:")
-    );
-
-    // 3. Ferramenta de escrita -> deny, exit 0.
-    let (code, v) = run_gate(
-        &rule_path,
-        &hook(
-            "write_to_file",
-            json!({"TargetFile": repo.join("x.txt").to_string_lossy()}),
-        ),
-    );
-    assert_eq!(code, 0);
-    assert_eq!(v["decision"], "deny");
-
-    // 4. `run_command` permitido (`git -C <repo> log -1`) vs negado (`git -C <repo> push`).
-    let (code, v) = run_gate(
-        &rule_path,
-        &hook(
+    // 2. Nenhuma ferramenta nativa, nem a que só lê -> deny com motivo, exit 0.
+    for (name, args) in [
+        ("read_file", json!({"Path": repo.join("src/main.rs")})),
+        ("write_to_file", json!({"TargetFile": repo.join("x.txt")})),
+        (
             "run_command",
             json!({"CommandLine": format!("git -C '{}' log -1", repo.display())}),
         ),
-    );
-    assert_eq!(code, 0);
-    assert_eq!(v["decision"], "allow");
-
-    let (code, v) = run_gate(
-        &rule_path,
-        &hook(
-            "run_command",
-            json!({"CommandLine": format!("git -C '{}' push", repo.display())}),
-        ),
-    );
-    assert_eq!(code, 0);
-    assert_eq!(v["decision"], "deny");
-
-    // A pasta de onde o comando roda conta: fora das pastas, recusa; e filtro nenhum no `agy`.
-    for (args, want) in [
-        (
-            json!({"CommandLine": format!("git -C '{}' log -1", repo.display()), "Cwd": "/"}),
-            "deny",
-        ),
-        (json!({"CommandLine": "cat etc/passwd", "Cwd": "/"}), "deny"),
-        (
-            json!({"CommandLine": format!("git -C '{}' log | head -1", repo.display())}),
-            "deny",
-        ),
-        (
-            json!({"CommandLine": format!("git -C '{}' log | sort -o x", repo.display())}),
-            "deny",
-        ),
-        (
-            json!({"CommandLine": format!("git -C '{}' log -1", repo.display()), "Cwd": repo}),
-            "allow",
-        ),
     ] {
-        let (code, v) = run_gate(&rule_path, &hook("run_command", args.clone()));
-        assert_eq!((code, v["decision"].as_str()), (0, Some(want)), "{args}");
+        let (code, v) = run_gate(&rule_path, &hook(name, args));
+        assert_eq!((code, v["decision"].as_str()), (0, Some("deny")), "{name}");
+        assert!(
+            v["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("portão do leme:")
+        );
     }
 
     // 5. MCP `leme_leme` liberado; MCP desconhecido negado.
@@ -180,13 +119,13 @@ fn agy_portao_always_exits_zero_with_valid_json_decision() {
             .contains("portão do leme:")
     );
 
-    // A contagem `.usado` contou exatamente as 3 chamadas liberadas.
+    // A contagem `.usado` contou exatamente as 2 chamadas liberadas.
     let used: u64 = std::fs::read_to_string(rule_path.with_extension("usado"))
         .unwrap()
         .trim()
         .parse()
         .unwrap();
-    assert_eq!(used, 4);
+    assert_eq!(used, 2);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

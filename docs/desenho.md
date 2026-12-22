@@ -30,24 +30,18 @@ dono da conversa, da memória e das ações; o Claude Code pensa e executa.
 5. **Uma conta, um provedor por vez.** Suporta `backend = "claude"` (padrão, Claude Code) e
    `backend = "agy"` (Google Antigravity CLI, modelos Gemini), pelo mesmo contrato: memória e
    ferramentas por MCP, cérebro quente por stream NDJSON, trabalhadores estreitos e portão
-   `PreToolUse` no núcleo. No `agy`, o cérebro e os trabalhadores usam o plugin de workspace
-   (`.agents/plugins/leme/`), `agy --input-format stream-json --output-format stream-json
-   --no-server`, e um hook `PreToolUse` (`*` → `leme portao <regra>`) com allowlist rígida que
-   sempre devolve exit `0` + JSON (`{"decision":"allow"}` / `{"decision":"deny","reason":…}`). Como
-   o `agy` ignora um hook que falha e não libera nada só pelo hook, o `--settings` de cada sessão
-   autoriza as leituras de `git` e `gh` pasta por pasta (`history::agy_grants`), e nunca vai
-   `--mode`; `pensar_fundo` escala o turno via `--resume <conversation_id> --model <modelo_forte>`.
-   Trabalhos em background (`leme _trabalho <id>`) e análises na pasta recebem o portão via
-   `--add-dir`, sem sujar o repositório, numa lista fechada (`gate_agy_work`): leem a pasta,
-   escrevem nela só no trabalho (nunca em `.git`, `.agents`, `.claude` nem em segredo) e o terminal
-   é o `git` e o `gh` de leitura. A análise sobe com um agente próprio (`--agent leme-analise`) que
-   só tem as ferramentas de ler. O `agy` 1.6.1 não tem busca nem listagem, então o código se lista
-   com `git ls-tree` e se lê arquivo por arquivo. Teste, commit e push ficam com o operador: o
-   `agy` headless não tem a quem perguntar, e rodar o código que o agente escreveu é sair do
-   portão. O `agy` informa tokens e não dólares, então o teto da análise (`per_session_usd`) vale
-   sobre uma estimativa (`agy::USD_PER_MTOKEN`). Numa versão do `agy` que ainda tenha a busca
-   (`grep_search`), o portão confere antes os arquivos da pasta e recusa a que leria um segredo.
-   Sem o executável do leme, o portão não sobe e o hook nega.
+   `PreToolUse` no núcleo. O `agy` ignora um hook que falha, então no `agy` a sessão só tem as
+   ferramentas do leme: sobe numa pasta do leme (nunca num repositório, nem com `--add-dir`), com um
+   agente próprio (`--agent leme`) sem terminal, leitura nem escrita nativos, e lê arquivo, procura
+   texto e vê o histórico pelo `leme mcp --regra <regra>`, que confere cada chamada no núcleo. O
+   `--settings` autoriza só essas ferramentas (`mcp(leme_leme/*)`), e o hook `PreToolUse`
+   (`*` → `leme portao <regra>`, sempre exit `0` + JSON) é a segunda barreira. `pensar_fundo` escala
+   o turno via `--resume <conversation_id> --model <modelo_forte>`. No trabalho em segundo plano
+   (`leme _trabalho <id>`) somam-se `write_file` e `edit_file`, só na pasta dele. Teste, commit e
+   push ficam com o operador: o `agy` headless não tem a quem perguntar, e rodar o código que o
+   agente escreveu é sair do portão. O `agy` informa tokens e não dólares, então o teto da análise
+   (`per_session_usd`) vale sobre uma estimativa (`agy::USD_PER_MTOKEN`). Sem o executável do leme,
+   o plugin não se grava.
 
 ## Arquitetura
 

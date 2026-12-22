@@ -1081,9 +1081,10 @@ pub fn run_agy_job(cfg: &Config, id: &str, resume_file: Option<&Path>) -> Res<()
         .then(|| dir.display().to_string())
         .into_iter()
         .collect();
-    let rule = json!({"backend": "agy", "modo": "trabalho", "pastas": read,
-        "escreve": write, "raiz": dir.to_string_lossy(), "repos": s.repos});
-    let settings = match crate::agy::write_work_gate(&gate_dir, "leme-trabalho", &rule) {
+    let rule = json!({"backend": "agy", "ferramentas": ["Read", "Grep", "Glob", "Bash"],
+        "pastas": read, "escreve": write, "repos": s.repos});
+    let rule_path = gate_dir.join("portao.json");
+    let settings = match crate::agy::write_session(&gate_dir, &rule_path, &rule, None) {
         Ok(x) => x,
         Err(e) => {
             s.pid = None;
@@ -1096,20 +1097,13 @@ pub fn run_agy_job(cfg: &Config, id: &str, resume_file: Option<&Path>) -> Res<()
             return Err(e);
         }
     };
-    let cmd = crate::agy::stream_command(
-        &dir,
-        &model,
-        effort,
-        resume_conv,
-        &[gate_dir],
-        Some(&settings),
-        false,
-    );
+    let cmd = crate::agy::stream_command(&gate_dir, &model, effort, resume_conv, &settings);
     let prompt = format!(
-        "{prompt}\n\nAqui você lê e edita arquivos da pasta e lê o histórico (git -C na raiz, gh de \
-         leitura). Não há busca por texto: liste os arquivos com git -C <raiz> ls-tree -r --name-only \
-         HEAD. Não roda teste nem outro comando e não faz commit nem push: no fim, diga o que o \
-         operador precisa rodar."
+        "{prompt}{}\n\nA pasta do repositório é {}: edite os arquivos dela com o caminho absoluto. \
+         Não roda teste nem outro comando e não faz commit nem push: no fim, diga o que o operador \
+         precisa rodar.",
+        crate::agy::TOOLS_NOTE,
+        dir.display()
     );
     let (mut child, mut stdin, rx) = match brain::start(cmd) {
         Ok(x) => x,
