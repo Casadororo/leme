@@ -4,7 +4,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch } from './app'
+import { demoDir, launch, removeDir } from './app'
 
 async function propose(page: Page) {
   await expect(page.getByTestId('link')).toHaveText('ligado')
@@ -44,6 +44,9 @@ test('criando: o clique recolhe o cartão, o botão vira «Criando…» e o rest
     const working = card.getByTestId('executando')
     await expect(working).toHaveText('Criando…', { timeout: 500 })
     await expect(working).toBeDisabled()
+    // O mesmo giro do passo do trabalho e da transcrição.
+    await expect(working.locator('.spin')).toHaveCSS('animation-duration', '1s')
+    await expect(working.locator('.spin')).toHaveCSS('animation-timing-function', 'steps(30)')
     await expect(card.getByRole('button', { name: /^Recusar/ })).toHaveCount(0)
     await expect(card.getByRole('button', { name: /^Editar/ })).toHaveCount(0)
     await expect(card.locator('blockquote')).toHaveCount(0)
@@ -96,7 +99,7 @@ test('depois da escrita não há cancelar; criado com o link, e a conferência c
     await expect.poll(() => fs.existsSync(path.join(demo, 'links-abertos.txt')) && fs.readFileSync(path.join(demo, 'links-abertos.txt'), 'utf8')).toContain('https://itens.example.test/c/42')
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -115,7 +118,7 @@ test('falhou: diz o motivo e «tentar de novo» roda de novo com o mesmo texto',
     await expect(card.getByTestId('decisao')).toHaveText('Criado', { timeout: 10_000 })
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -195,7 +198,7 @@ test('não sei se saiu: o escritor parou depois do portão; o cartão manda conf
     await expect(card.getByRole('button', { name: /^Criar/ })).toHaveCount(0)
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -231,6 +234,6 @@ test('um erro da ferramenta depois do portão: não sei se saiu, com o texto del
     await expect(card.getByTestId('tentar-de-novo')).toHaveCount(0)
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })

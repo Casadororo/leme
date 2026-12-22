@@ -5,7 +5,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch } from './app'
+import { demoDir, launch, removeDir } from './app'
 
 async function ask(page: Page, text: string, done: number) {
   const box = page.getByLabel('mensagem')
@@ -91,7 +91,7 @@ test('a tela de memória: as frentes e o cartão, os fatos com o selo e o histó
     await expect(dialog.getByTestId('fato-4')).toHaveCount(0)
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -136,6 +136,6 @@ test('o «lembrou N» abre o que pesou na resposta, e o que não vale mais sai d
     await expect(dialog.getByTestId('fato-4')).toBeVisible()
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })

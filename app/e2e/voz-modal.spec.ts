@@ -4,7 +4,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch } from './app'
+import { demoDir, launch, removeDir } from './app'
 import { installVoiceMocks } from './voice-mocks'
 
 const ENGINE = ['runtime/libsherpa-onnx-c-api.so', 'runtime/sherpa-onnx-c-api.dll', 'runtime/libsherpa-onnx-c-api.dylib', 'whisper/base-encoder.int8.onnx', 'whisper/base-decoder.int8.onnx', 'whisper/base-tokens.txt'].concat(
@@ -31,7 +31,7 @@ async function open(voz?: 'ausente' | 'falha') {
     demo,
     async close() {
       await app.close()
-      fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await removeDir(demo)
     },
   }
 }
