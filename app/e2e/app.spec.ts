@@ -40,14 +40,17 @@ test('o app instalado ignora o endereço de desenvolvimento do ambiente', async 
 })
 
 test('o app instalado ignora o LEME_DEMO do ambiente: abre o leme de verdade, e a pasta fica intacta', async () => {
-  // O leme de verdade, numa casa vazia, sem rede e sem claude. No Windows, só no CI: o Electron tira o
-  // perfil do sistema, e não do ambiente, e este teste usaria o de quem trabalha.
+  // O leme de verdade, numa casa vazia, sem rede e sem claude. No Windows, só no CI: fora do demo ele
+  // registra o atalho do sistema, e este teste o tomaria de quem trabalha.
   test.skip(!process.env.LEME_APP || (process.platform === 'win32' && !process.env.CI), 'só no app empacotado')
   const demo = demoDir()
   const home = demoDir()
   const at = (name: string) => path.join(home, name)
+  // No Windows, o Electron pede a pasta do perfil ao sistema, que a tira do USERPROFILE e falha se ela não existe.
+  const roaming = at('AppData/Roaming')
+  for (const d of [roaming, at('AppData/Local')]) fs.mkdirSync(d, { recursive: true })
   const env = {
-    ...{ HOME: home, USERPROFILE: home, APPDATA: at('roaming'), LOCALAPPDATA: at('local') },
+    ...{ HOME: home, USERPROFILE: home, APPDATA: roaming, LOCALAPPDATA: at('AppData/Local') },
     ...{ XDG_CONFIG_HOME: at('config'), XDG_DATA_HOME: at('data'), XDG_CACHE_HOME: at('cache'), XDG_SESSION_TYPE: 'wayland' },
     ...{ LEME_CONFIG: at('leme-config'), LEME_DATA: at('leme-data'), LEME_CLAUDE: at('sem-claude'), LEME_GH: at('sem-gh'), CLAUDE_CONFIG_DIR: at('claude') },
   }
@@ -55,6 +58,8 @@ test('o app instalado ignora o LEME_DEMO do ambiente: abre o leme de verdade, e 
     const { close } = await launch({ demo, demoFlag: false, env, flags: ['--proxy-server=127.0.0.1:9'] })
     try {
       expect(fs.readdirSync(demo)).toEqual([])
+      // O perfil também é o da casa temporária, e não o de quem trabalha.
+      expect(fs.existsSync(path.join(process.platform === 'win32' ? roaming : at('config'), 'leme-app'))).toBe(true)
       await expect.poll(() => fs.existsSync(at('leme-data'))).toBe(true)
     } finally {
       await close()
