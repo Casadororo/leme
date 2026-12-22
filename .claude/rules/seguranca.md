@@ -239,8 +239,14 @@ rodar e recusa, com o motivo de volta ao modelo:
   - **`git::check`, no portão e na busca do `agy`:** o repositório de uma pasta da regra, com os worktrees
     e os submódulos dele, é do operador e passa. Outro só passa se fica dentro das pastas e se o
     config dele, com os arquivos que inclui, não tem nada que execute um programa (`diff.external`,
-    `textconv`, `filter.*`, `gpg.*program`, `core.sshCommand`, `uploadpack`, `credential.helper`…) nem
-    leve a leitura para outra pasta (`core.worktree`). O repositório nu achado pelo caminho não passa.
+    `textconv`, `filter.*`, `gpg.*program`, `core.sshCommand`, `uploadpack`, `credential.helper`…). A raiz
+    dos arquivos, que o `core.worktree` pode mudar, também fica dentro das pastas. O worktree de um clone
+    que está fora delas passa quando o clone aponta de volta para ele. A recusa diz ao operador o que
+    fazer. O repositório nu achado pelo caminho não passa.
+  - **O `git` não entra em submódulo,** que tem o config dele, nem no clone do operador: o `guard` força
+    `diff.submodule=short`, e o `git diff` do modelo num repositório com submódulo só passa com
+    `--ignore-submodules=dirty` (ou `all`), porque o `.gitmodules` vence o config e só a linha de comando
+    vence os dois. O submódulo que mudou de commit continua aparecendo.
   - **`git::guard`, no ambiente** de todo `git` do leme e do `claude` do cérebro e dos trabalhadores:
     `safe.bareRepository=explicit`, `fsmonitor`, hooks e assinatura desligados, sem `ext::`. Vai pelo
     `GIT_CONFIG_PARAMETERS`: o `GIT_CONFIG_COUNT` de um `env` das configurações do Claude Code vence o do

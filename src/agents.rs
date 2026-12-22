@@ -234,7 +234,7 @@ pub fn changed(dir: &Path) -> Option<Vec<tasks::Changed>> {
         .iter()
         .find_map(|r| git(&["merge-base", "HEAD", r]))
         .unwrap_or_else(|| "HEAD".into());
-    let diff = git(&["diff", "--numstat", &base])?;
+    let diff = git(&["diff", "--numstat", crate::git::STAY_OUT, &base])?;
     let n = |x: &str| x.parse().unwrap_or(0);
     let mut files: Vec<tasks::Changed> = diff
         .lines()
