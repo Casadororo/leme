@@ -109,6 +109,70 @@ pub struct Kind<'a> {
     pub connector: &'a str,
 }
 
+/// A conta bateu o limite de uso: quando o CLI disse isso e a hora em que volta, se a disse.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limit {
+    pub at: i64,
+    pub resets: Option<i64>,
+}
+
+/// Quanto depois da volta se tenta de novo.
+const AFTER_RESET: i64 = if cfg!(test) { 0 } else { 60_000 };
+const NO_RESET: i64 = 30 * 60_000;
+/// Depois de tantas vezes no limite, o leme desiste: nada se repete sem fim.
+pub const MAX_LIMITS: u32 = if cfg!(test) { 2 } else { 48 };
+
+impl Limit {
+    /// Quando tentar de novo.
+    pub fn retry(&self) -> i64 {
+        self.resets
+            .filter(|r| *r > self.at)
+            .map_or(self.at + NO_RESET, |r| r + AFTER_RESET)
+    }
+
+    /// «o limite volta às 15:20», com a data se não for hoje; sem a hora, quando se tenta de novo.
+    pub fn back(&self, now: i64, tz: i64) -> String {
+        let m = time::minute(self.resets.unwrap_or_else(|| self.retry()), tz);
+        let when = if m[..10] == time::date(now, tz) {
+            format!("às {}", &m[11..])
+        } else {
+            format!("em {}/{} às {}", &m[8..10], &m[5..7], &m[11..])
+        };
+        match self.resets {
+            Some(_) => format!("o limite volta {when}"),
+            None => format!("tento de novo {when}"),
+        }
+    }
+}
+
+/// O texto de um erro do CLI diz que o limite de uso da conta acabou. Só vale para erro: a resposta
+/// do modelo pode citar as mesmas palavras.
+pub fn account_limit(said: &str) -> bool {
+    let s = said.to_lowercase();
+    // A sobrecarga do servidor diz «(not your usage limit)»: passa em instantes, e não é da conta.
+    if s.contains("not your usage limit") {
+        return false;
+    }
+    // «You've hit your Opus limit»: o nome do limite muda.
+    (s.contains("hit your ") && s.contains("limit"))
+        || s.contains("usage limit")
+        || (s.contains("limit reached") && !s.contains("context"))
+}
+
+/// A linha do limite na conversa, uma por período, seja o que for que parou.
+pub fn say_limit(cfg: &Config, c: &rusqlite::Connection, limit: Limit) -> Res<()> {
+    let now = time::now_ms();
+    let period = limit
+        .resets
+        .map_or_else(|| time::date(now, cfg.tz_hours), |r| r.to_string());
+    let line = format!(
+        "o limite de uso da conta acabou; {}. O que parou continua sozinho.",
+        limit.back(now, cfg.tz_hours)
+    );
+    tasks::once(cfg, c, "limite", &period, None, now, json!({"linha": line}))?;
+    Ok(())
+}
+
 #[derive(Default, Debug)]
 pub struct WorkerOut {
     /// A resposta final; parado no meio, a narração que ele tinha até ali.
@@ -134,6 +198,8 @@ pub struct WorkerOut {
     pub unproven: Option<String>,
     /// Passou do teto de custo e parou.
     pub capped: bool,
+    /// O limite de uso da conta o cortou.
+    pub limit: Option<Limit>,
     /// O operador o parou (`/parar`, Ctrl+C).
     pub stopped: bool,
     /// Leu texto livre de outras pessoas no GitHub (`history::third_party`).
@@ -991,6 +1057,8 @@ pub fn run_watched(
     // lido; `over`: o turno acabou com mensagem por ler, e o CLI abre outro para ela.
     let (mut open, mut told, mut over) = (0usize, tasks::Delivery::default(), None::<Instant>);
     let used = || passes(&rule_path.with_extension("usado"));
+    // O aviso do CLI de que a conta recusou: a hora da volta, se ele a disse.
+    let mut rejected: Option<Option<i64>> = None;
     loop {
         // A escrita passou pelo portão: daqui em diante não há cancelar.
         if let Some(w) = watch
@@ -1104,7 +1172,13 @@ pub fn run_watched(
                     out.results.push(text);
                 }
             }
-            Some("assistant") => {
+            Some("rate_limit_event") => {
+                let info = &v["rate_limit_info"];
+                let at = info["resetsAt"].as_i64().map(|s| s * 1000);
+                rejected = (info["status"] == "rejected").then_some(at);
+            }
+            // A mensagem que o CLI inventa para um erro não é resposta (como no cérebro).
+            Some("assistant") if v["message"]["model"] != "<synthetic>" => {
                 for b in &blocks {
                     if let Some(t) = b["text"].as_str() {
                         if !last.is_empty() {
@@ -1143,7 +1217,12 @@ pub fn run_watched(
                     out.capped = true;
                 } else if v["is_error"] == true && !out.stopped {
                     let why = v["result"].as_str().or(v["errors"][0].as_str());
-                    out.error = Some(why.unwrap_or("erro no trabalhador").into());
+                    let why = why.unwrap_or("erro no trabalhador");
+                    if rejected.is_some() || account_limit(why) {
+                        let (at, resets) = (time::now_ms(), rejected.flatten());
+                        out.limit = Some(Limit { at, resets });
+                    }
+                    out.error = Some(why.into());
                 }
                 // Com mensagem do operador por ler (entregue, ou ainda na fila), o CLI abre outro
                 // turno para ela: segue até ele acabar.

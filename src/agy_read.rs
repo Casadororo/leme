@@ -590,6 +590,7 @@ fn from_api(words: &[String]) -> bool {
     words.first().is_some_and(|w| w == "gh") && words.get(1).is_some_and(|w| w == "api")
 }
 
+/// No JSON da `api`, o nome do arquivo está no próprio objeto; no diff, o aviso o diz (`hidden_file`).
 const HIDDEN: &str = "[diff de arquivo de segredo omitido]";
 
 /// O JSON da `api` sem o diff dos arquivos de segredo; `None` quando a resposta não é JSON (um diff
@@ -698,28 +699,26 @@ const HEAD_LINES: &[&str] = &[
 
 impl Hide {
     /// A linha, o aviso no lugar do começo de um trecho de segredo, ou nada dentro dele.
-    fn pass<'a>(&mut self, line: &'a str) -> &'a str {
+    fn pass<'a>(&mut self, line: &'a str) -> std::borrow::Cow<'a, str> {
         let bare = without_color(line);
         if bare.starts_with("diff --") {
+            let names = unquoted(&bare);
             *self = Self {
-                secret: bare
-                    .split_whitespace()
-                    .any(|w| secret_file(w.trim_matches('"'))),
+                secret: names.split_whitespace().any(secret_file),
                 ..Self::default()
             };
-            return if self.secret {
-                "[diff de arquivo de segredo omitido]\n"
-            } else {
-                line
+            return match self.secret {
+                true => hidden_file(&names).into(),
+                false => line.into(),
             };
         }
         if !self.secret || bare.starts_with("commit ") {
             *self = Self::default();
-            return line;
+            return line.into();
         }
         let (old, new) = self.left;
         if self.rest {
-            return "";
+            return "".into();
         }
         if old + new > 0 {
             self.left = match bare.as_bytes().first() {
@@ -728,20 +727,72 @@ impl Hide {
                 Some(b'\\') => (old, new),
                 _ => (old.saturating_sub(1), new.saturating_sub(1)),
             };
-            return "";
+            return "".into();
         }
         if bare.starts_with("@@") || bare.starts_with("GIT binary patch") {
             match hunk(&bare) {
                 Some(left) => self.left = left,
                 None => self.rest = true,
             }
-            return "";
+            return "".into();
         }
         match HEAD_LINES.iter().any(|h| bare.starts_with(h)) {
-            true => "",
-            false => line,
+            true => "".into(),
+            false => line.into(),
         }
     }
+}
+
+/// O cabeçalho com os nomes como são. O git (e o GitHub) escreve entre aspas o nome com acento, aspas ou
+/// controle, cada byte em octal: `"a/.env.produ\303\247\303\243o"`.
+fn unquoted(line: &str) -> std::borrow::Cow<'_, str> {
+    if !line.contains('"') {
+        return line.into();
+    }
+    let mut out = Vec::with_capacity(line.len());
+    let mut rest = line.as_bytes();
+    while let Some((&b, tail)) = rest.split_first() {
+        rest = tail;
+        match (b, tail) {
+            (b'"', _) => {}
+            (
+                b'\\',
+                [
+                    a @ b'0'..=b'3',
+                    b @ b'0'..=b'7',
+                    c @ b'0'..=b'7',
+                    after @ ..,
+                ],
+            ) => {
+                out.push((a - b'0') << 6 | (b - b'0') << 3 | (c - b'0'));
+                rest = after;
+            }
+            // `\t`, `\n` e os outros de uma letra separam palavras; `\"` e `\\` são o próprio.
+            (b'\\', [c, after @ ..]) => {
+                out.push(if matches!(c, b'"' | b'\\') { *c } else { b' ' });
+                rest = after;
+            }
+            _ => out.push(b),
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned().into()
+}
+
+/// O aviso no lugar do trecho, com o nome do arquivo: quem lê sabe o que faltou, e se era mesmo segredo
+/// (`credentials_controller.rb` também some).
+fn hidden_file(header: &str) -> String {
+    let names = header.trim().splitn(3, ' ').nth(2).unwrap_or_default();
+    // `a/x b/x`: o mesmo nome dos dois lados se diz uma vez.
+    let same = names
+        .strip_prefix("a/")
+        .and_then(|n| n.get(..n.len().saturating_sub(3) / 2))
+        .filter(|n| names == format!("a/{n} b/{n}"));
+    let name: String = same
+        .unwrap_or(names)
+        .chars()
+        .filter(|c| !crate::actions::invisible(*c))
+        .collect();
+    format!("[diff de arquivo de segredo omitido: {name}]\n")
 }
 
 /// Quantas linhas de antes e de depois um `@@ -a,b +c,d @@` traz.
@@ -1061,6 +1112,48 @@ mod tests {
         (dir, sh)
     }
 
+    /// O arquivo de segredo com acento, aspas ou espaço no nome também some do diff do git de verdade, e o
+    /// arquivo comum com acento fica.
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_name_with_accents_is_hidden_too() {
+        let (dir, sh) = with_secrets("agy-acento");
+        let secret = [
+            ".env.produção",
+            "id_rsa_é",
+            "app/.env.ç",
+            "é \"x\".pem",
+            "um segredo/credentials é",
+        ];
+        for name in secret.iter().chain(&["app/preço.txt"]) {
+            std::fs::create_dir_all(dir.join(name).parent().unwrap()).unwrap();
+            let said = if name.contains("preço") {
+                "R$ 2"
+            } else {
+                "isca"
+            };
+            std::fs::write(dir.join(name), format!("{said}\n")).unwrap();
+        }
+        sh(&["add", "-A", "-f"]);
+        sh(&["commit", "-qm", "acentos"]);
+        for quoted in ["true", "false"] {
+            let set = format!("core.quotePath={quoted}");
+            let raw = sh(&["-c", &set, "show", "HEAD"]);
+            for from in ["git -C x show", "gh pr diff 1"] {
+                let words: Vec<String> = from.split(' ').map(String::from).collect();
+                let said = without_secrets(&words, &raw).unwrap();
+                assert!(!said.contains("isca") && said.contains("R$ 2"), "{said}");
+                for name in secret {
+                    assert!(
+                        said.contains(&format!("omitido: {name}]")),
+                        "{name}: {said}"
+                    );
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Cada nome de objeto que não diz de que arquivo é não se lê, em qualquer lado de um intervalo; o
     /// que diz se lê, e um texto com `:` não é objeto.
     #[test]
@@ -1114,9 +1207,9 @@ mod tests {
             ),
             ("", "ls-tree HEAD:.kube", "config"),
             ("", "diff HEAD~1 HEAD -- .kube app", "+frete dois"),
-            ("", "diff HEAD~1..HEAD", HIDDEN),
+            ("", "diff HEAD~1..HEAD", "omitido: .npmrc]"),
             // O `diff.relative` do repositório não tira a pasta do nome.
-            (".kube", "log -p", HIDDEN),
+            (".kube", "log -p", "omitido: .kube/config]"),
         ] {
             let said = ask(sub, cmd).unwrap();
             assert!(said.contains(has), "{cmd}: {said}");
@@ -1151,10 +1244,37 @@ mod tests {
         }
         // Com cor, num merge combinado e num binário, o segredo também some.
         let diff = words("gh pr diff 1");
-        for hidden in [
-            "\u{1b}[1;37mdiff --git a/.npmrc b/.npmrc\u{1b}[m\n\u{1b}[36m@@ -0,0 +1 @@\u{1b}[m\n\u{1b}[32m+isca\u{1b}[m\n",
-            "diff --cc .npmrc\nindex 1,2..3\n--- a/.npmrc\n+++ b/.npmrc\n@@@ -1,1 -1,1 +1,2 @@@\n- isca\n -isca\n++isca\n",
-            "diff --git a/k.p12 b/k.p12\nindex 1..2 100644\nGIT binary patch\nliteral 4\nLcisca\n\nliteral 0\nHcisca\n\n",
+        for (hidden, name) in [
+            (
+                "\u{1b}[1;37mdiff --git a/.npmrc b/.npmrc\u{1b}[m\n\u{1b}[36m@@ -0,0 +1 @@\u{1b}[m\n\u{1b}[32m+isca\u{1b}[m\n",
+                ".npmrc",
+            ),
+            (
+                "diff --cc .npmrc\nindex 1,2..3\n--- a/.npmrc\n+++ b/.npmrc\n@@@ -1,1 -1,1 +1,2 @@@\n- isca\n -isca\n++isca\n",
+                ".npmrc",
+            ),
+            (
+                "diff --git a/k.p12 b/k.p12\nindex 1..2 100644\nGIT binary patch\nliteral 4\nLcisca\n\nliteral 0\nHcisca\n\n",
+                "k.p12",
+            ),
+            // O git e o GitHub escrevem o nome com acento ou aspas em octal.
+            (
+                "diff --git \"a/.env.produ\\303\\247\\303\\243o\" \"b/.env.produ\\303\\247\\303\\243o\"\n@@ -0,0 +1 @@\n+isca\n",
+                ".env.produção",
+            ),
+            (
+                "diff --git \"a/app/id_rsa_\\303\\251\" \"b/app/id_rsa_\\303\\251\"\n@@ -0,0 +1 @@\n+isca\n",
+                "app/id_rsa_é",
+            ),
+            (
+                "diff --cc \"a \\\"b\\\"/.env.\\303\\247\"\n@@@ -1,1 -1,1 +1,2 @@@\n++isca\n",
+                "a \"b\"/.env.ç",
+            ),
+            // Mudou de nome: os dois.
+            (
+                "diff --git a/.env b/ambiente\nsimilarity index 90%\nrename from .env\nrename to ambiente\n@@ -1 +1 @@\n-isca\n+isca\n",
+                "a/.env b/ambiente",
+            ),
         ] {
             let said = without_secrets(
                 &diff,
@@ -1163,7 +1283,9 @@ mod tests {
             .unwrap();
             assert_eq!(
                 said,
-                format!("{HIDDEN}\ndiff --git a/x b/x\n@@ -1 +1 @@\n+y\n")
+                format!(
+                    "[diff de arquivo de segredo omitido: {name}]\ndiff --git a/x b/x\n@@ -1 +1 @@\n+y\n"
+                )
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -1196,7 +1318,8 @@ mod tests {
         assert!(without_secrets(&api, cut).is_err(), "{cut}");
         // Pedido como diff, é o corte de sempre.
         let diff = "diff --git a/.env b/.env\n@@ -0,0 +1 @@\n+isca\n";
-        assert_eq!(without_secrets(&api, diff).unwrap(), format!("{HIDDEN}\n"));
+        let said = without_secrets(&api, diff).unwrap();
+        assert_eq!(said, "[diff de arquivo de segredo omitido: .env]\n");
         // Todo `--jq` lê a resposta já sem diff.
         for cmd in ["-q .files", "--jq .files", "--jq=.files"] {
             let args = api_args(&words(&format!("api x {cmd}")));

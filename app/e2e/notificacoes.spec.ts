@@ -137,7 +137,10 @@ test('nunca pela conversa que volta ao recarregar ou quando o núcleo sobe de no
     })
     await say(page, 'abre um card no quadro da loja para a dedup em lote')
     await expect(page.locator('[data-testid^="proposta-"]')).toHaveCount(2)
+    // O trabalho de antes terminou nesta conversa, e o resultado dele é texto de fora: este vira cartão.
     await say(page, 'começa um trabalho na loja para contar os arquivos da raiz')
+    const card = page.locator('[data-testid^="proposta-"]').nth(2)
+    await card.getByRole('button', { name: /^Subir/ }).click()
     await expect.poll(() => notices(demo).length, { timeout: 20_000 }).toBe(1)
     expect(notices(demo)[0]).toMatchObject({ group: 'terminou', title: 'Pronto · contar os arquivos', body: COUNTED })
   } finally {

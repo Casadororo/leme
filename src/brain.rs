@@ -874,6 +874,8 @@ impl Brain {
         let connector = tool.starts_with("mcp__") && !tool.starts_with("mcp__leme__");
         if connector || crate::worker::third_party_read(tool, input) {
             let _ = crate::actions::contaminate_at(&self.turn_file);
+            // Também a conversa, para o que veio sem turno aberto (`late`).
+            let _ = crate::actions::keep(&self.run, &self.session, crate::actions::Kept::Others);
         }
     }
 
@@ -886,6 +888,11 @@ impl Brain {
         }
         let (mut said, mut cost) = (Vec::new(), 0.0);
         while let Ok(v) = self.events.try_recv() {
+            for b in v["message"]["content"].as_array().into_iter().flatten() {
+                if b["type"] == "tool_use" {
+                    self.taint(b["name"].as_str().unwrap_or_default(), &b["input"]);
+                }
+            }
             if v["type"] != "result" {
                 continue;
             }
@@ -1795,7 +1802,8 @@ pub mod tests {
         let mut pool = Pool::default();
         let (i, _) = pool.get(&cfg, &c, "pedidos", "sonnet").unwrap();
         let file = crate::actions::turn_file(&cfg, "pedidos");
-        crate::actions::open_at(&file, "pedidos", "DIFICIL: a consulta").unwrap();
+        let clean = crate::actions::Kept::Clean;
+        crate::actions::open_at(&file, "pedidos", "DIFICIL: a consulta", "", clean).unwrap();
         let stop = AtomicBool::new(false);
         let mut seen = Vec::new();
         let out = pool.brains[i]
@@ -2066,7 +2074,8 @@ pub mod tests {
 
         // Escala `pensar_fundo` via `--resume` no modelo forte e volta ao da frente depois.
         let turn_file = crate::actions::turn_file(&cfg, "pedidos");
-        crate::actions::open_at(&turn_file, "pedidos", "DIFICIL: a consulta").unwrap();
+        let clean = crate::actions::Kept::Clean;
+        crate::actions::open_at(&turn_file, "pedidos", "DIFICIL: a consulta", "", clean).unwrap();
         let mut seen = Vec::new();
         let out = pool.brains[i]
             .turn("DIFICIL: a consulta", &[], &stop, |e| seen.push(event(e)))

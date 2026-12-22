@@ -817,7 +817,9 @@ fn plain_error(e: &str) -> String {
     let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
     let said = if has(&["overloaded", "529"]) {
         "o serviço do Claude está sobrecarregado agora"
-    } else if has(&["usage limit", "rate limit", "rate_limit", "429"]) {
+    } else if has(&["usage limit", "rate limit", "rate_limit", "429"])
+        || crate::worker::account_limit(e)
+    {
         "o limite de uso da conta foi atingido por agora"
     } else if has(&[
         "connection error",
@@ -1927,6 +1929,7 @@ impl<'a> Chat<'a> {
         let model = cfg.model.clone();
         let (i, _) = self.pool.get(cfg, &self.c, &ws, &model)?;
         let mut b = self.pool.brains.swap_remove(i);
+        let run = cfg.data_dir.join("run");
         let fresh = b.seen.is_none();
         // A conversa de uma tarefa: o cérebro começa sabendo a pergunta e o resultado inteiro; o
         // resultado que leu a web contamina cada turno dela. A conversa principal leva só as trocas
@@ -1940,20 +1943,32 @@ impl<'a> Chat<'a> {
         };
         let (mut head, mut since, mut anew) = (String::new(), b.seen, String::new());
         let mut anew_since = b.seen;
+        // As conversas de onde vem o que o cérebro terá à vista: a que continua e as das trocas que vão
+        // no começo, também as da sessão nova que a retomada que falha abriria.
+        let mut from: Vec<String> = Vec::new();
+        if !fresh {
+            from.push(b.session.clone());
+        }
         match &task {
             None => {
-                let (text, oldest) = context::unseen(&self.c, &b.session, b.seen, cfg.tz_hours)?;
+                let (text, oldest, theirs) =
+                    context::unseen(&self.c, &b.session, b.seen, cfg.tz_hours)?;
                 head += &text;
+                from.extend(theirs);
                 since = since.or(oldest);
                 if !fresh {
-                    let (text, oldest) = context::unseen(&self.c, "", None, cfg.tz_hours)?;
+                    let (text, oldest, theirs) = context::unseen(&self.c, "", None, cfg.tz_hours)?;
                     anew = text;
+                    from.extend(theirs);
                     // A sessão nova leva as marcas desde a troca mais antiga que vai junto.
                     anew_since = oldest.or(since);
                 }
             }
             Some(_) if fresh => head += &l1,
             Some(_) => anew = l1,
+        }
+        if task.is_some() {
+            from.extend(context::sessions_of(&self.c, &ws)?);
         }
         let mut prompt = match &back {
             None => body.clone(),
@@ -1971,7 +1986,16 @@ impl<'a> Chat<'a> {
         }
         prompt += &format!("[leme · agora {}]", time::minute(now, cfg.tz_hours));
         // O que as tarefas em segundo plano da frente trouxeram desde a última mensagem dela.
-        let (results, web) = context::results(&self.c, &ws, cfg.tz_hours)?;
+        let (results, web, marked) = context::results(&self.c, &ws, cfg.tz_hours)?;
+        // O pedido da tarefa, que o começo da conversa dela leva, também foi o cérebro que escreveu.
+        let kept = match marked || task.as_ref().is_some_and(|t| !t.limpa) {
+            true => actions::Kept::Others,
+            false => from
+                .iter()
+                .map(|s| actions::kept(&run, s))
+                .max()
+                .unwrap_or(actions::Kept::Clean),
+        };
         prompt += &results;
         prompt += &self.waiting_cards();
         prompt += &tasks::jobs_line(cfg);
@@ -2008,7 +2032,7 @@ impl<'a> Chat<'a> {
         let prompt = format!("{head}{prompt}{marks}{tail}");
         let before = actions::last_id(&self.c)?;
         let file = actions::turn_file(cfg, &ws);
-        actions::open_at(&file, &ws, &body)?;
+        actions::open_at(&file, &ws, &body, &b.session, kept)?;
         if web || back.is_some() {
             // O resumo veio de uma pesquisa que leu a web, e a análise lê conectores e a web: texto de
             // terceiros neste turno.
@@ -2257,7 +2281,12 @@ impl<'a> Chat<'a> {
             true => b.kill(),
             false => self.pool.brains.push(b),
         }
+        // O aviso da linha é do que este turno leu; o que a conversa guarda dele vale para os próximos.
         let contaminated = turn["contaminado"] == true;
+        if confirmed {
+            let left = actions::Kept::in_turn(&turn);
+            let _ = actions::keep(&cfg.data_dir.join("run"), &session, left);
+        }
         // Os passos dos trabalhadores (o `aprofundar`): entram na linha e no custo do turno.
         let steps = turn["passos"].as_array().cloned().unwrap_or_default();
         let mut out = out.unwrap_or_else(|e| TurnOut {
@@ -3668,6 +3697,7 @@ fn action_task(cfg: &Config, p: &actions::Proposal) -> Res<Option<std::path::Pat
             ..Task::default()
         },
         nucleo: Some(std::process::id()),
+        limpa: !p.contaminated,
         ..tasks::Saved::default()
     };
     let path = tasks::path(cfg, &s.task.id);
@@ -4934,7 +4964,7 @@ pub mod tests {
             "{outs:?}"
         );
         r.tasks().unwrap();
-        let (told, foreign) = context::results(&r.c, "pedidos", cfg.tz_hours).unwrap();
+        let (told, foreign, _) = context::results(&r.c, "pedidos", cfg.tz_hours).unwrap();
         assert!(
             foreign && told.contains("conferência terminou: contar"),
             "{told}"
@@ -7822,6 +7852,98 @@ pub mod tests {
         let said = tool();
         std::fs::rename(&mine, &core)?;
         said
+    }
+
+    /// O texto de outras pessoas continua na conversa depois do turno que o leu, e a marca vai com ele:
+    /// no turno seguinte, com o app reaberto e numa sessão nova que leva as trocas. Acaba
+    /// numa conversa que não o traz, e o aviso da tela é só do turno que leu.
+    #[test]
+    fn foreign_text_marks_the_conversation_until_a_new_one() {
+        use actions::Kept::{Clean, Others};
+        brain::tests::use_fake_claude();
+        let cfg = config("marca");
+        cfg.ensure_data_dir().unwrap();
+        let mark = |s: &str| actions::kept(&cfg.data_dir.join("run"), s);
+        // O último fim de turno: ao reabrir, os de antes voltam à tela.
+        let warned = |outs: &[Out]| {
+            let mut ends = outs.iter().rev();
+            ends.find_map(|o| match o {
+                Out::Done { contaminated, .. } => Some(*contaminated),
+                _ => None,
+            })
+            .unwrap()
+        };
+        run(&cfg, vec![line("a fila parou?")]);
+        let first = saved_session(&cfg).unwrap();
+        assert_eq!(mark(&first), Clean);
+        assert!(warned(&run(&cfg, vec![line("LEITURA_DO_SLACK: o fio")])));
+        assert_eq!(mark(&first), Others);
+        // Cada `run` sobe um núcleo novo, que retoma a mesma sessão.
+        assert!(!warned(&run(&cfg, vec![line("e agora?")])));
+        assert_eq!(saved_session(&cfg).as_ref(), Some(&first));
+        assert_eq!(mark(&first), Others);
+
+        // Sem a sessão gravada, a nova começa com as trocas daquela, e elas trazem o texto.
+        let c = db::open(&cfg.db_path()).unwrap();
+        c.execute("DELETE FROM brain", []).unwrap();
+        run(&cfg, vec![line("e depois?")]);
+        let second = saved_session(&cfg).unwrap();
+        assert!(second != first && mark(&second) == Others);
+        // Uma conversa que não leva nada de antes nasce limpa.
+        c.execute("DELETE FROM brain", []).unwrap();
+        c.execute("UPDATE round SET origin = 'antes'", []).unwrap();
+        run(&cfg, vec![line("bom dia")]);
+        assert_eq!(mark(&saved_session(&cfg).unwrap()), Clean);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O pedido de uma pesquisa quem escreve é o cérebro: a conversa que a abre, e a que recebe o
+    /// resultado, ficam com a marca da que a pediu, mesmo sem ela ter lido a web.
+    #[test]
+    fn a_task_carries_the_mark_of_the_conversation_that_asked_for_it() {
+        use actions::Kept::{Clean, Others};
+        brain::tests::use_fake_claude();
+        let cfg = config("marca-tarefa");
+        cfg.ensure_data_dir().unwrap();
+        let mark = |s: &str| actions::kept(&cfg.data_dir.join("run"), s);
+        let last = |r: &Chat| -> String {
+            let last = "SELECT session FROM round ORDER BY at DESC LIMIT 1";
+            r.c.query_row(last, [], |r| r.get(0)).unwrap()
+        };
+        let (tx, _rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let mut seen = 0;
+        for (id, clean, want) in [("pesquisa:a", true, Clean), ("pesquisa:b", false, Others)] {
+            let mut s = tasks::tests::research(id, fronts::GERAL);
+            s.task.state = "pronto".into();
+            s.task.ended_at = Some(time::now_ms());
+            s.task.text = Some("O lote grava antes de conferir.".into());
+            s.limpa = clean;
+            tasks::save(&tasks::path(&cfg, id), &s).unwrap();
+            r.tasks().unwrap();
+            r.new_events(&mut seen).unwrap();
+            r.say(&format!("/abrir {id}")).unwrap();
+            r.say("e o webhook?").unwrap();
+            assert_eq!(mark(&last(&r)), want, "a conversa de {id}");
+            r.say("/frente").unwrap();
+            r.say("e aí?").unwrap();
+            assert_eq!(mark(&last(&r)), want, "a que recebeu {id}");
+        }
+        // Quem a começa grava a marca: a do turno, ou a do que o cartão mostrou.
+        let turn = |kept| {
+            let path = actions::turn_file(&cfg, "teste");
+            actions::open_at(&path, "teste", "pesquisa", "", kept).unwrap();
+            actions::close_at(&path).unwrap()
+        };
+        for (turn, want) in [
+            (turn(Clean), true),
+            (turn(Others), false),
+            (json!({}), false),
+        ] {
+            let id = crate::research::start(&cfg, "x", None, &[], false, false, &turn).unwrap();
+            assert_eq!(tasks::load(&tasks::path(&cfg, &id)).unwrap().limpa, want);
+        }
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
     /// A análise não segura a conversa: o turno que a pediu acaba, a mensagem seguinte é respondida com ela

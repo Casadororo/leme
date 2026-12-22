@@ -192,6 +192,15 @@ pub fn alive(folder: &Path) -> bool {
             .is_ok_and(|p| p.parse().is_ok_and(|pid| tasks::alive(pid, "leme")))
 }
 
+/// Na pasta de troca: a análise que recebeu o que o leme escreveu depois de ler texto de outras pessoas.
+/// Ela roda sem buscar nem abrir página na web, dali em diante, porque o texto fica na conversa dela.
+const NO_WEB: &str = "sem-web";
+
+/// Sem conseguir saber, sem web.
+fn no_web(folder: &Path) -> bool {
+    folder.join(NO_WEB).try_exists().unwrap_or(true)
+}
+
 /// Só toca a marca, sem regravar o processo: gravar esvazia o arquivo antes, e com o disco parado nesse meio
 /// (medido: 8 s) quem olha acharia a marca velha e sem processo nenhum.
 fn beat(folder: &Path) {
@@ -458,6 +467,8 @@ struct Live {
     /// `--max-budget-usd`: o gasto se estima pelos tokens (`agy::usage_usd`).
     budget: f64,
     asks: u32,
+    /// Sobe com a busca e a leitura de páginas da web (`NO_WEB`).
+    web: bool,
     /// A pasta do repositório: os caminhos da linha da caixa viva saem relativos a ela.
     dir: String,
 }
@@ -493,10 +504,7 @@ fn limit(v: &Value) -> Option<&'static str> {
     let said = v["result"].as_str().unwrap_or_default().to_lowercase();
     if sub.contains("budget") {
         Some("custo")
-    } else if said.contains("usage limit")
-        || said.contains("hit your limit")
-        || said.contains("limit reached")
-    {
+    } else if v["is_error"] == true && crate::worker::account_limit(&said) {
         Some("uso")
     } else {
         None
@@ -532,6 +540,7 @@ fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
             spent: 0.0,
             budget: (limits.per_session_usd - s.cost).max(0.01),
             asks: 0,
+            web: false,
             dir: s.dir.clone(),
         });
     }
@@ -545,6 +554,10 @@ fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
     cmd.env_remove("ENABLE_CLAUDEAI_MCP_SERVERS");
     crate::git::unguard(&mut cmd);
     let budget = (limits.per_session_usd - s.cost).max(0.01);
+    let web = !no_web(&folder(cfg, &s.id));
+    if !web {
+        cmd.args(["--disallowedTools", "WebSearch,WebFetch"]);
+    }
     brain::pick_model(&mut cmd, &cfg.strong.model);
     cmd.args([
         "-p",
@@ -581,6 +594,7 @@ fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
         spent: 0.0,
         budget: 0.0,
         asks: 0,
+        web,
         dir: s.dir.clone(),
     })
 }
@@ -954,13 +968,29 @@ pub fn run(cfg: &Config, id: &str, core: Option<u32>) -> Res<()> {
                 let pics = crate::images::blocks(cfg, &ids).unwrap_or_default();
                 crate::images::content(req["texto"].as_str().unwrap_or_default(), &pics)
             };
-            let mut reply = exchange(
-                &mut live,
-                content,
-                progress.as_deref(),
-                Some(&queue(&dir)),
-                &|| stop.exists() || orphan(),
-            );
+            // O pedido veio depois de o leme ler texto de outras pessoas: a mesma conversa, num processo
+            // sem a web.
+            let again = match live.web && no_web(&dir) {
+                true => {
+                    let _ = live.child.kill();
+                    let _ = live.child.wait();
+                    start(cfg, &s, &limits).map(|l| live = l)
+                }
+                false => Ok(()),
+            };
+            let mut reply = match again {
+                Err(e) => Reply {
+                    error: Some(format!("não retomei a análise sem a web: {e}")),
+                    ..Reply::default()
+                },
+                Ok(()) => exchange(
+                    &mut live,
+                    content,
+                    progress.as_deref(),
+                    Some(&queue(&dir)),
+                    &|| stop.exists() || orphan(),
+                ),
+            };
             let _ = std::fs::remove_file(&stop);
             if let Some(p) = &progress {
                 let _ = std::fs::remove_file(p);
@@ -1215,7 +1245,7 @@ fn carried(cfg: &Config, c: &Connection, s: &Session, ask: &str) -> Res<String> 
             |r| r.get(0),
         )
         .optional()?;
-    let (recent, _) = crate::context::unseen(c, "", None, cfg.tz_hours)?;
+    let (recent, ..) = crate::context::unseen(c, "", None, cfg.tz_hours)?;
     Ok(format!(
         "{}\n\nEsta análise «{}» já começou antes: siga de onde ela parou.\n\n{}\n\n{recent}",
         ask.trim(),
@@ -1332,8 +1362,14 @@ pub fn ask(cfg: &Config, args: &Value, open: bool) -> Res<String> {
         .into());
     }
     let dir = folder(cfg, &s.id);
+    make_folder(&dir)?;
+    // O que vai a ela quem escreve é o cérebro, que já leu texto de outras pessoas: sem a web, para uma
+    // página ou uma busca não levar nada embora.
+    if actions::third_party(&t) {
+        std::fs::write(dir.join(NO_WEB), "")?;
+    }
     // Trabalhando num pedido: o que o operador disse vai na próxima pausa dela, e a resposta que ela está
-    // fazendo já sai com isso.
+    // fazendo já sai com isso. São só as palavras dele; a marca acima vale do pedido seguinte em diante.
     if pending(cfg, &s.id) {
         tasks::queue_told(&queue(&dir), quote, &s.subject)?;
         let pics = match t["imagens"].as_array().is_some_and(|l| !l.is_empty()) {
@@ -1349,7 +1385,6 @@ pub fn ask(cfg: &Config, args: &Value, open: bool) -> Res<String> {
             s.subject
         ));
     }
-    make_folder(&dir)?;
     if !alive(&dir) {
         make_room(cfg, &c, &limits, &s.id)?;
         spawn_owner(cfg, &s.id, t["nucleo"].as_u64().map(|n| n as u32))?;
@@ -1366,7 +1401,8 @@ pub fn ask(cfg: &Config, args: &Value, open: bool) -> Res<String> {
         ordem: quote.to_string(),
         ..tasks::Awaited::default()
     };
-    let task = begin(cfg, &c, &s, t["nucleo"].as_u64(), wait)?;
+    let clean = !actions::third_party(&t);
+    let task = begin(cfg, &c, &s, t["nucleo"].as_u64(), wait, clean)?;
     put(
         &dir.join(format!("pedido-{n}.json")),
         &json!({"texto": text, "andamento": task.with_extension("andamento.json"), "imagens": pics}),
@@ -1487,7 +1523,8 @@ fn brought(cfg: &Config, s: &Session, reply: &Result<Reply, String>, at: i64) ->
         ),
     };
     // O que o operador disse enquanto ela trabalhava: o que ela leu, e o que chegou tarde.
-    let told = tasks::told(&queue(&folder(cfg, &s.id)));
+    let dir = folder(cfg, &s.id);
+    let told = tasks::told(&queue(&dir));
     let (read, late): (Vec<_>, Vec<_>) = told.iter().partition(|m| m.read.is_some());
     if !read.is_empty() {
         let said: Vec<&str> = read.iter().map(|m| m.text.as_str()).collect();
@@ -1517,6 +1554,10 @@ fn brought(cfg: &Config, s: &Session, reply: &Result<Reply, String>, at: i64) ->
             comma(today, 2),
             comma(limits.per_day_usd, 2)
         );
+    }
+    if no_web(&dir) {
+        out += "[leme · esta análise roda sem a web, porque a conversa já leu texto de outras pessoas. Se \
+                faltou algo da web, use aprofundar com web; não peça a ela]\n";
     }
     out += "Responda ao operador na sua voz, como o leme, direto: o que ela encontrou e entregou \
             (o SQL, os números, o caminho dos arquivos) e o que não foi verificado. Se a conversa já \
@@ -1582,6 +1623,7 @@ fn begin(
     s: &Session,
     core: Option<u64>,
     wait: tasks::Awaited,
+    clean: bool,
 ) -> Res<PathBuf> {
     let now = time::now_ms();
     let id = tasks::new_id("analise", now);
@@ -1599,6 +1641,7 @@ fn begin(
         },
         nucleo: core.map(|n| n as u32),
         espera: Some(wait),
+        limpa: clean,
         ..tasks::Saved::default()
     };
     let path = tasks::path(cfg, &id);
@@ -1760,7 +1803,14 @@ mod tests {
     }
 
     fn open_turn(cfg: &Config, said: &str) {
-        actions::open_at(&actions::turn_path(cfg), "pedidos", said).unwrap();
+        actions::open_at(
+            &actions::turn_path(cfg),
+            "pedidos",
+            said,
+            "",
+            actions::Kept::Clean,
+        )
+        .unwrap();
     }
 
     /// Pede e espera, no lugar do núcleo: o passo vai ao turno, que fica contaminado.
@@ -1997,11 +2047,21 @@ mod tests {
             limit(&json!({"subtype": "error_max_budget_usd"})),
             Some("custo")
         );
-        assert_eq!(
-            limit(&json!({"result": "Claude AI usage limit reached|1765"})),
-            Some("uso")
-        );
-        assert_eq!(limit(&json!({"result": "ok", "subtype": "success"})), None);
+        for (said, is_error, want) in [
+            ("Claude AI usage limit reached|1765", true, Some("uso")),
+            ("You've hit your Opus limit · resets 3pm", true, Some("uso")),
+            ("Context limit reached · /compact to continue", true, None),
+            (
+                "Server is temporarily limiting requests (not your usage limit)",
+                true,
+                None,
+            ),
+            // A resposta que só cita o limite não foi cortada por ele.
+            ("the usage limit resets at 3pm", false, None),
+        ] {
+            let v = json!({"result": said, "is_error": is_error});
+            assert_eq!(limit(&v), want, "{said}");
+        }
         let path = std::env::temp_dir().join(format!("leme-finish-{}.json", std::process::id()));
         let saved = || tasks::Saved {
             task: tasks::Task {
@@ -2293,6 +2353,55 @@ mod tests {
                 .to_string()
                 .contains("não conheço")
         );
+    }
+
+    /// O que o leme escreve depois de ler texto de outras pessoas vai a uma análise sem a web: a que já
+    /// estava aberta com ela volta sem, na mesma conversa, e continua assim.
+    #[test]
+    fn after_foreign_text_an_analysis_has_no_web() {
+        let cfg = config("sem-web");
+        let c = db::open(&cfg.db_path()).unwrap();
+        let opening = json!({"repositorio": "relatorios", "assunto": "relatórios lentos",
+            "briefing": "o relatório demora", "ordem": ASK});
+        let calls = || -> Vec<String> {
+            std::fs::read_to_string(cfg.repos[0].1.join("sessao-args.txt"))
+                .unwrap()
+                .lines()
+                .map(String::from)
+                .collect()
+        };
+        let off = "--disallowedTools WebSearch,WebFetch";
+        open_turn(&cfg, ASK);
+        assert!(!talk(&cfg, &opening, true).unwrap().contains("sem a web"));
+        assert!(calls().len() == 1 && !calls()[0].contains(off));
+        let s = open_ones(&c).unwrap().remove(0);
+        let said = "e o do mês passado?";
+        let next = json!({"analise": s.id, "mensagem": "o do mês passado", "ordem": said});
+        // Quem leu foi um turno anterior da conversa.
+        let before = actions::Kept::Others;
+        actions::open_at(&actions::turn_path(&cfg), "pedidos", said, "", before).unwrap();
+        let out = talk(&cfg, &next, false).unwrap();
+        assert!(
+            out.contains("respondi na pasta") && out.contains("roda sem a web"),
+            "{out}"
+        );
+        let two = calls();
+        assert!(
+            two.len() == 2
+                && two[1].contains(off)
+                && two[1].contains(&format!("--resume {}", s.conversation)),
+            "{two:?}"
+        );
+        // Com a conversa do leme limpa, o texto ainda está na da análise.
+        open_turn(&cfg, said);
+        assert!(talk(&cfg, &next, false).unwrap().contains("roda sem a web"));
+        assert_eq!(calls().len(), 2, "o mesmo processo");
+        // E a que nasce num turno que leu nasce sem ela.
+        open_turn(&cfg, ASK);
+        actions::contaminate(&cfg).unwrap();
+        talk(&cfg, &opening, true).unwrap();
+        assert!(calls()[2].contains(off) && calls()[2].contains("--session-id"));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
     #[test]
