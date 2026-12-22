@@ -75,7 +75,7 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
     await expect(card.getByTestId('conferencia')).toHaveText(/^conferido/)
     await expect(card.getByRole('button')).toHaveCount(0)
 
-    // As teclas da TUI valem aqui: `x` recusa o cartão que espera; outra mensagem o faria expirar.
+    // As teclas da TUI valem aqui: `x` recusa o cartão que espera.
     await say(page, 'responde no fio de novo')
     const second = page.getByTestId('proposta-2')
     await expect(second.getByRole('button', { name: /^Enviar/ })).toBeVisible()
@@ -91,7 +91,7 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
   }
 })
 
-test('fechar e reabrir: a conversa volta com o cartão expirado; o /clear limpa e continua limpo', async () => {
+test('o cartão espera: com mensagens no meio, outro cartão, fechar e reabrir; o Enter só decide o que está à vista', async () => {
   const demo = demoDir()
   try {
     let app = await launch({ demo })
@@ -102,7 +102,25 @@ test('fechar e reabrir: a conversa volta com o cartão expirado; o /clear limpa 
       await expect(reply(page)).toHaveText(FINAL)
       await expect(page.locator('.event')).toHaveCount(1)
       await say(page, 'responde no fio do time que voltou por outro motivo')
-      await expect(page.getByTestId('proposta-1').getByRole('button', { name: /^Enviar/ })).toBeVisible()
+      const send = (n: number) => page.getByTestId(`proposta-${n}`).getByRole('button', { name: /^Enviar/ })
+      await expect(send(1)).toBeVisible()
+      // Outro cartão, e uma mensagem depois dos dois: nenhum dos dois expira, e as teclas são do último.
+      await say(page, 'responde no fio de novo')
+      await expect(send(2)).toBeVisible()
+      await say(page, 'a tabela_pedidos voltou a duplicar?')
+      await expect(page.locator('.done')).toHaveCount(4)
+      await expect(send(1)).toHaveText('Enviar')
+      await expect(send(2)).toHaveText('Enviar Enter')
+      // Recusado o segundo pelo botão, as teclas passam ao primeiro, que está fora da vista: o Enter leva
+      // até ele e não decide; a tecla presa também não.
+      await page.getByTestId('proposta-2').getByRole('button', { name: /^Recusar/ }).click()
+      await expect(send(1)).toHaveText('Enviar Enter')
+      await page.waitForTimeout(1300) // o intervalo do Enter logo depois de uma decisão
+      await page.locator('.talk').evaluate((el) => (el.scrollTop = el.scrollHeight))
+      await expect(send(1)).not.toBeInViewport()
+      await page.getByLabel('mensagem').press('Enter')
+      await expect(send(1)).toBeInViewport()
+      await expect(send(1)).toBeEnabled()
     } finally {
       await app.close()
     }
@@ -111,21 +129,26 @@ test('fechar e reabrir: a conversa volta com o cartão expirado; o /clear limpa 
     try {
       const { page } = app
       await expect(page.getByTestId('link')).toHaveText('ligado')
-      await expect(page.locator('.mine')).toHaveText(['a tabela_pedidos voltou a duplicar?', 'responde no fio do time que voltou por outro motivo'])
-      await expect(page.getByText(/^Voltou, mas não pelo mesmo motivo/)).toBeVisible()
+      await expect(page.locator('.mine')).toHaveText([
+        'a tabela_pedidos voltou a duplicar?',
+        'responde no fio do time que voltou por outro motivo',
+        'responde no fio de novo',
+        'a tabela_pedidos voltou a duplicar?',
+      ])
+      await expect(page.getByText(/^Voltou, mas não pelo mesmo motivo/).first()).toBeVisible()
       await expect(page.locator('.done .warn')).toHaveCount(0)
-      // O cartão da execução anterior volta expirado, sem botões.
+      // O recusado volta recusado, e o que esperava continua esperando, com os botões, no fim da conversa.
+      await expect(page.getByTestId('proposta-2').getByTestId('decisao')).toHaveText('Recusado')
       const card = page.getByTestId('proposta-1')
-      await expect(card.getByTestId('decisao')).toHaveText('proposta 1 expirou: era de uma execução anterior, nada foi feito')
-      await expect(card.getByRole('button')).toHaveCount(0)
-      // Enter na caixa vazia não o envia: o núcleo lê as linhas em ordem, então quando o /custo
-      // responde, o Enter já passou.
-      await page.getByLabel('mensagem').press('Enter')
-      await say(page, '/custo')
-      await expect(page.getByText(/^nesta conversa: /)).toBeVisible()
-      await expect(page.getByText(/enviado/)).toHaveCount(0)
-      // O resumo da primeira abertura volta uma vez só; o /clear deixa a tela vazia.
+      await expect(card.getByRole('button', { name: /^Enviar/ })).toBeInViewport()
+      // O /clear limpa a conversa, e o cartão fica: limpar a tela não é decidir.
       await expect(page.locator('.event')).toHaveCount(1)
+      await say(page, '/clear')
+      await expect(page.locator('.column > *')).toHaveCount(1)
+      await page.getByLabel('mensagem').press('Enter')
+      await expect(card.getByTestId('decisao')).toHaveText('Enviado')
+      await expect(card.getByTestId('conferencia')).toHaveText(/^conferido/)
+      // Sem nada esperando, o /clear deixa a tela vazia.
       await say(page, '/clear')
       await expect(page.locator('.column > *')).toHaveCount(0)
     } finally {

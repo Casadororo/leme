@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type UIEvent } from 'react'
-import { empty, enterTarget, layout, step, type Chat, type Event, type Item, type Turn } from './chat'
+import { empty, enterTarget, layout, nextCard, step, type Chat, type Event, type Item, type Turn } from './chat'
 import { connect, type AppInfo, type Core, type Link } from './core'
 import Dock from './Dock'
 import { ActionCard } from './ActionCard'
@@ -182,14 +182,16 @@ export default function App() {
     core.current?.send({ t: 'decide', id, choice, text, enter })
   }, [])
   const send = useCallback((text: string, images: Pasted[] = []) => {
-    sent()
     // Enter na caixa vazia aprova o cartão que espera: ele também já se vê, e o núcleo recebe o id do
-    // cartão que a tela escolheu, para os dois decidirem o mesmo. Um que pede o nome digitado, ou
-    // nenhum, vai como a linha vazia, e o núcleo diz o que falta.
+    // cartão que a tela escolheu, para os dois decidirem o mesmo. Como ele espera por quantas mensagens
+    // vierem, só vale o que está à vista: fora dela, o Enter leva até ele, e o seguinte decide. Um que
+    // pede o nome digitado vai como a linha vazia, e o núcleo diz o que falta; sem nenhum, nada vai.
     if (!text.trim() && !images.length) {
       const t = enterTarget(chatNow.current, Date.now())
-      if (t && !t.confirm) return decide(t.id, 'approve', undefined, true)
+      if (!t || !inView(`[data-testid="proposta-${t.id}"]`)) return
+      if (!t.confirm) return decide(t.id, 'approve', undefined, true)
     }
+    sent()
     core.current?.send(images.length ? { t: 'line', text, images } : { t: 'line', text })
   }, [decide])
   const answer = useCallback((id: string, text: string) => core.current?.send({ t: 'answer', id, text }), [])
@@ -235,6 +237,7 @@ export default function App() {
   const said = rows.filter((r) => r.k !== 'item' || (r.it.k !== 'route' && r.it.k !== 'done')).length
   const { talk, sent, scroll, news, toEnd } = useReading(reading, shown, said + Object.keys({ ...chat.live, ...chat.partial }).length, chat.partial, chat.live)
 
+  const keyCard = nextCard(chat)
   const tasks = Object.values(chat.tasks)
   const asks = tasks.filter((t) => t.state === ASKS).length
   const running = tasks.filter((t) => t.state === 'rodando').length
@@ -295,6 +298,7 @@ export default function App() {
                     <Entry
                       key={i}
                       it={r.it}
+                      keys={r.it.k === 'card' && r.it.p === keyCard}
                       decide={decide}
                       send={send}
                       recall={recall}
@@ -614,9 +618,23 @@ function TaskCard({ task, live, back, answer }: { task: Opened; live?: Task; bac
   )
 }
 
+/** O cartão inteiro está à vista na conversa? Se não, a conversa rola até ele. Num mais alto que a tela, o
+ * que conta são os botões, no fim dele. */
+function inView(selector: string): boolean {
+  const el = document.querySelector(`.column ${selector}`)
+  const talk = el?.closest('.talk')?.getBoundingClientRect()
+  if (!el || !talk) return false
+  const box = el.getBoundingClientRect()
+  const tall = box.height > talk.height
+  if (box.bottom <= talk.bottom + 1 && (tall ? box.bottom > talk.top : box.top >= talk.top - 1)) return true
+  el.scrollIntoView({ block: tall ? 'end' : 'center' })
+  return false
+}
+
 /** Um item da conversa como veio do núcleo, desenhado de novo só quando ele muda. */
 const Entry = memo(function Entry({
   it,
+  keys,
   decide,
   send,
   recall,
@@ -625,6 +643,8 @@ const Entry = memo(function Entry({
   speak,
 }: {
   it: Item
+  /** As teclas da caixa vazia decidem este cartão. */
+  keys: boolean
   decide: (id: number, c: Choice, text?: string) => void
   send: (text: string) => void
   recall: (refs: Memo[]) => void
@@ -663,7 +683,7 @@ const Entry = memo(function Entry({
     case 'done':
       return <Think turn={it.turn} recall={recall} />
     case 'card':
-      return <ActionCard c={it} decide={decide} />
+      return <ActionCard c={it} decide={decide} keys={keys} />
     case 'event':
       return null
     case 'note':
@@ -939,6 +959,8 @@ function Composer({
   const key = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
       e.preventDefault()
+      // A tecla presa não decide: o primeiro Enter pode ter só levado até o cartão.
+      if (e.repeat && !text.trim() && !pics.length) return
       go()
     } else if (e.key === 'Escape') {
       // Um Esc, uma coisa: com gravação aberta ele cancela a gravação; com a gaveta aberta ele só a fecha.

@@ -136,6 +136,11 @@ núcleo, com teste.
 - **«Turno contaminado» não aparece na tela.** No cartão, só quando é a contaminação que faz uma ação T1
   pedir o Enter («o leme leu mensagens de outras pessoas; confira antes de confirmar»); em T2 e T3 o
   Enter é a regra. A regra de segurança é a mesma.
+- **O cartão espera até o operador decidir.** Mensagem nova, outro cartão, `/clear` e fechar o leme não o
+  expiram. Quem segura a aprovação é o núcleo: ela só vale para os argumentos que a tela mostrou (o
+  `args_hash` vai no próprio `UPDATE`), as pré-condições se conferem na hora de executar, o Enter da
+  caixa vazia só decide o cartão à vista, e o cérebro só tira um cartão (`retirar_cartao`) com as
+  palavras do operador no turno.
 - **Aprovar não espera o núcleo para se ver:** o clique ou a tecla recolhe o cartão na hora, e o núcleo
   confirma com `running`. O segundo clique ou Enter não faz nada (nem avisa), e o Enter da caixa vazia
   logo depois de uma decisão não decide a próxima proposta.
