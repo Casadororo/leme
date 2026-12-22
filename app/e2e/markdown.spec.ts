@@ -3,11 +3,17 @@
 import { expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { render } from '../src/markdown'
 import { demoDir, launch } from './app'
 
 /** Uma tag de verdade (não escapada) com `attr` no HTML. */
 const tagWith = (html: string, attr: string) => new RegExp(`<[a-z][^>]*\\s${attr}`, 'i').test(html)
+
+/** Tudo o que o render pode pôr na tela: as tags do markdown, só com os atributos que ele escreve. */
+const OURS =
+  /^<(\/?(p|h[1-6]|strong|em|del|code|pre|blockquote|[uo]l|li|table|thead|tbody|tr|t[hd])|\/(a|span)|br|hr|t[hd] align="(left|right|center)"|ol start="\d+"|code class="language-[^"<>]*"|span class="img"|input (checked="" )?disabled="" type="checkbox"|a href="(https?|mailto):[^"<>]*" title="[^"<>]*" target="_blank" rel="noopener noreferrer")>$/
+const foreign = (html: string) => (html.match(/<[^>]*>?/g) ?? []).filter((t) => !OURS.test(t))
 
 test.describe('render', () => {
   test('HTML cru sai escapado: <script> e onerror não viram tag', () => {
@@ -18,6 +24,15 @@ test.describe('render', () => {
     expect(tagWith(html, 'onclick')).toBe(false)
     expect(html).toContain('&#60;script&#62;alert(1)&#60;/script&#62;')
     expect(html).toContain('&#60;img src=x onerror=&#34;alert(2)&#34;&#62;')
+  })
+
+  test('HTML perto de outra tag, em qualquer lugar do markdown, sai escapado', () => {
+    const tags = ['pre', 'code', 'kbd', 'script', 'style', 'textarea', 'svg', 'a', 'b', 'x-y']
+    const before = ['', ...tags.flatMap((t) => [`<${t}>`, `<${t} a="b">`, `<${t}/>`, `</${t}>`, `<${t.toUpperCase()}>`])]
+    const inside = ['<u>x</u>', '<u/title=x>x', '<u/onclick="x">x</u>', '<u title="a<u/x>">x', '</p><u/x>x', '<u/x', '&lt;u/x&gt;', '&#60;u/x&#62;', '\\<u/x>']
+    const places = ['a X b', '# a X', '- a X\n- b X', '> a X', '| a X |\n|:-|\n| b X |', '**a X** b', '[a X](https://ex.dev)', '![a X](https://ex.dev/p.png)', 'a X\n\nb X']
+    const cases = before.flatMap((b) => inside.flatMap((i) => places.map((p) => p.replaceAll('X', `${b} ${i}`))))
+    expect(cases.filter((md) => foreign(render(md)).length)).toEqual([])
   })
 
   test('a imagem remota não vira <img>: fica o texto alternativo e o endereço, como texto', () => {
@@ -136,6 +151,50 @@ test('no app: a resposta em markdown, o link fora da janela, o cartão com o tex
 
     // Depois da resposta alta, a conversa continua seguindo o fim: o cartão fica à vista.
     await expect.poll(() => page.locator('.talk').evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight)).toBeLessThan(40)
+  } finally {
+    await close()
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('no app: o HTML de um texto aparece como texto, e a janela só roda o que é da interface', async () => {
+  const demo = demoDir()
+  const { page, close } = await launch({ demo })
+  try {
+    await page.getByRole('button', { name: 'Memória (Ctrl+M)' }).click()
+    const front = page.getByRole('dialog', { name: 'Memória' }).locator('[data-testid^="frente-"]').first()
+    await front.locator('summary').click()
+    await front.getByRole('button', { name: 'Editar o cartão' }).click()
+    await front.locator('textarea').fill('veja <code> <u/title=x>sublinhado')
+    await front.getByRole('button', { name: 'Salvar' }).click()
+    const card = front.locator('.m-card')
+    await expect(card).toHaveText('veja <code> <u/title=x>sublinhado')
+    await expect(card.locator('p > *')).toHaveCount(0)
+
+    // A interface vem do esquema próprio: um arquivo do disco não roda nela, nem um de fora de `dist/`.
+    expect(page.url()).toBe('leme://app/index.html')
+    const outside = path.join(demo, 'fora.js')
+    fs.writeFileSync(outside, '')
+    const run = (src: string) =>
+      page.evaluate(
+        (src) =>
+          new Promise<string>((done) => {
+            const s = Object.assign(document.createElement('script'), { src, onload: () => done('rodou'), onerror: () => done('barrado') })
+            document.head.append(s)
+          }),
+        src,
+      )
+    expect(await run('leme://app/aparencia.js')).toBe('rodou')
+    for (const src of [pathToFileURL(outside).href, 'leme://app/..%2fpreload.cjs', 'leme://outro/aparencia.js']) expect(await run(src), src).toBe('barrado')
+
+    // Sem clique, nada abre: a página que tenta navegar sozinha fica onde está. Por último, porque o
+    // Playwright espera essa navegação, que nunca termina, antes do próximo clique.
+    await page.evaluate(() => {
+      Object.assign(document.createElement('a'), { href: 'https://example.com/sozinha' }).click()
+      return new Promise((done) => setTimeout(done, 500))
+    })
+    expect(fs.existsSync(path.join(demo, 'links-abertos.txt'))).toBe(false)
+    expect(page.url()).toBe('leme://app/index.html')
   } finally {
     await close()
     fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
