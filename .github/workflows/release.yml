@@ -2,7 +2,8 @@ name: Release
 
 # A tag v* builds the Linux (.deb + AppImage) and Windows (NSIS + portable) packages, tests both
 # packaged apps end to end and publishes all assets with latest-linux.yml and latest.yml, which
-# electron-updater reads (.claude/rules/app.md). A PR that touches the packaging only builds and tests.
+# electron-updater reads (.claude/rules/app.md). A PR that touches the packaging only builds and tests
+# the Linux one.
 on:
   push:
     tags: ['v*']
@@ -14,8 +15,14 @@ on:
       - app/main.cjs
       - .github/workflows/release.yml
 
+# A new push to a PR cancels the old run. On main and on a tag each run is its own group: none waits, none is cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   package-linux:
+    timeout-minutes: 40
     # The oldest glibc we build on is the oldest one the core runs on.
     runs-on: ubuntu-22.04
     permissions:
@@ -53,6 +60,8 @@ jobs:
             app/release/latest-linux.yml
 
   package-windows:
+    if: github.ref_type == 'tag' # a PR packages only Linux
+    timeout-minutes: 60
     runs-on: windows-latest
     permissions:
       contents: read
@@ -95,6 +104,7 @@ jobs:
             app/release/latest.yml
 
   publish:
+    timeout-minutes: 10
     needs: [package-linux, package-windows]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest

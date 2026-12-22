@@ -113,8 +113,8 @@ if (devUrl) {
 - **Nos testes da ortografia**, os dicionários vêm desta máquina (`e2e/dicionarios.ts`), e não do
   servidor do Google: os arquivos ficam em `~/.cache/leme-dicionarios`, no CI pelo `actions/cache`, e não
   no repositório.
-- **No CI:** o job `app` roda os testes headless no `ubuntu-latest` e o job `windows` roda no
-  `windows-latest`. Se o `--ozone-platform=headless` falhar no Linux, o fallback é `xvfb-run`, só no CI.
+- **No CI:** o job `app` roda os testes headless no `ubuntu-latest`. O job `windows` roda no
+  `windows-latest` só na `main`, e o pacote do Windows só na tag: um PR não espera por eles. Se o `--ozone-platform=headless` falhar no Linux, o fallback é `xvfb-run`, só no CI.
 - Toda tela nova ganha um caso no `pictures` e um teste e2e do caminho principal.
 
 ## Desempenho
@@ -137,8 +137,8 @@ if (devUrl) {
 - **Release:** uma tag `v*` dispara o workflow que compila o núcleo e empacota no `ubuntu-22.04`
   (glibc mais antiga, roda em mais distros) e no `windows-latest` (NSIS + portátil), roda os testes e2e
   nos dois apps empacotados e só então anexa `.deb`, AppImage, `latest-linux.yml`, instalador NSIS,
-  portátil e `latest.yml` ao GitHub Release (`gh release create`). Um PR que mexe no pacote roda o
-  mesmo workflow sem publicar.
+  portátil e `latest.yml` ao GitHub Release (`gh release create`). Um PR que mexe no pacote empacota e testa só o
+  Linux, sem publicar.
 - **Atualização:** `electron-updater` lendo o GitHub Release, ao abrir e a cada 4 horas, só no pacote
   e nunca no demo. Quando `gh auth token` devolve um token, ele entra no ambiente (evita limite de taxa
   e suporta forks privados); em repositório público funciona também sem o `gh`, e o núcleo não herda o
