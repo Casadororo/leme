@@ -71,8 +71,8 @@ núcleo, com teste.
   no lugar do operador.
 - Segredo nunca vai na linha de comando de um processo: `/proc/<pid>/cmdline` é legível por qualquer
   usuário da máquina.
-- Das permissões do Chromium, a janela só recebe o microfone, no pedido e na consulta: a câmera vem com o
-  mesmo nome e é recusada.
+- Das permissões do Chromium, a janela só recebe o microfone, no pedido e na consulta, e a tela cheia, no
+  pedido (o F11): a câmera vem com o mesmo nome do microfone e é recusada.
 - O app instalado ignora as variáveis de desenvolvimento (`VITE_DEV_URL`, `LEME_DEMO`): uma variável
   herdada do terminal não troca a página que fala com o núcleo, nem os dados. O demo do pacote só abre
   com `--leme-demo=<pasta>`. Teste: `app/e2e/app.spec.ts`.
@@ -242,8 +242,39 @@ rodar e recusa, com o motivo de volta ao modelo:
   de opções pelo nome inteiro (o git aceita abreviação: `--out` seria o `--output`, que escreve
   arquivo). Nenhuma opção global (`-c`, `--git-dir`), nenhum `--no-index`, `--ext-diff` ou
   `--upload-pack`; nenhum argumento absoluto, com `..` ou com nome de arquivo de segredo; `branch` e
-  `tag` só listam; `ls-remote` só pelo nome do remoto. Nada de `fetch`, `checkout`, `reset` nem
+  `tag` só listam; `ls-remote` só com o nome de um remoto do repositório do operador. Nada de `fetch`, `checkout`, `reset` nem
   `push`: o estado remoto vem do `gh`.
+- **O repositório que veio dentro de outro** (num PR, numa dependência) tem um config que manda no `git`:
+  roda programa, fala com um servidor, grava arquivo. As duas camadas são uma função só para os dois backends (`src/git.rs`):
+  - **`git::check`, no portão e na busca do `agy`:** o repositório de uma pasta da regra, com os worktrees
+    e os submódulos dele, é do operador e passa. Outro só passa se fica dentro das pastas e se o
+    config dele só tem **o que está na lista do que é permitido** (`git::KNOWN`: o que clone, worktree,
+    submódulo e clone raso gravam). A lista nunca é do que é proibido: o `git` tem centenas de chaves, e
+    um teste põe cada uma que o `git` instalado conhece num repositório de fora e exige a recusa. O
+    repositório nu achado pelo caminho não passa. Na dúvida, recusa, e a recusa diz ao operador que ele
+    pode acrescentar a pasta nas configurações **só se confia nela**, porque isso libera o config dela.
+    Nenhuma exceção dispensa o resto da conferência:
+    - o clone de um worktree pode ficar fora das pastas, se foi ele que registrou o worktree;
+    - a raiz dos arquivos (`core.worktree`) tem de ser a do próprio repositório, como num submódulo;
+    - a pasta do git não tem ligação (fora os hooks, que não rodam) nem objetos emprestados de outro
+      clone (`alternates`);
+    - o que o `git` responde sobre o repositório só vale inteiro: um nome de pasta com quebra de linha
+      ou fora do UTF-8 é recusado;
+    - nenhum nome do índice é absoluto nem tem `..` (o `git` não os confere ao ler);
+    - `ls-remote` nele, nunca: o servidor quem escolhe é o repositório.
+  - **O endereço de um remoto não chega ao modelo,** nem no clone do operador, porque pode levar a
+    credencial: nada de `--get-url`, de `ls-remote` sem o nome, de `%(push:remotename)`,
+    `%(upstream:remotename)` nem `@{push}`; e o `ls-remote` é recusado quando o endereço traz só um
+    usuário, porque um erro do `git` o mostraria.
+  - **O `git` não entra em submódulo,** que tem o config dele, nem no clone do operador: o `guard` força
+    `diff.submodule=short`, e o `git diff` do modelo num repositório com submódulo só passa com
+    `--ignore-submodules=dirty` (ou `all`), porque o `.gitmodules` vence o config e só a linha de comando
+    vence os dois. O submódulo que mudou de commit continua aparecendo.
+  - **`git::guard`, no ambiente** de todo `git` do leme e do `claude` do cérebro e dos trabalhadores:
+    `safe.bareRepository=explicit`, `fsmonitor`, hooks e assinatura desligados, sem `ext::`. Vai pelo
+    `GIT_CONFIG_PARAMETERS`: o `GIT_CONFIG_COUNT` de um `env` das configurações do Claude Code vence o do
+    leme (medido numa sessão real). Um trabalho, uma análise e um comando do `[[verificar]]` rodam sem
+    ele, com o `git` como o operador o configurou.
 - **gh:** só `pr view|list|diff|checks`, `run list|view` e `issue view`, e `api` só em
   `repos/<um repositório da regra>/…`, só GET, sem `-f`, `-F`, `--raw-field` nem `--input`, com
   cabeçalho só `Accept`. O que muda o alcance se confere nas palavras cruas, porque quais opções levam

@@ -482,7 +482,10 @@ app.whenReady().then(() => {
   // Libera só o microfone, e só para a janela do leme, no pedido e na consulta (sem o segundo, o Electron
   // responde «liberado» a toda consulta). A câmera chega com o mesmo nome (`media`), e quem a separa é o tipo.
   const onlyMic = (wc, permission, kind) => wc === win?.webContents && permission === 'media' && kind === 'audio'
-  ses.setPermissionRequestHandler((wc, permission, callback, d) => callback(onlyMic(wc, permission, d.mediaTypes?.join())))
+  // A tela cheia (F11) só se pede.
+  ses.setPermissionRequestHandler((wc, permission, callback, d) => {
+    callback((wc === win?.webContents && permission === 'fullscreen') || onlyMic(wc, permission, d.mediaTypes?.join()))
+  })
   ses.setPermissionCheckHandler((wc, permission, _origin, d) => onlyMic(wc, permission, d.mediaType))
   ses.on('spellcheck-dictionary-download-begin', (_e, l) => dictionary(l, 'baixando'))
   ses.on('spellcheck-dictionary-download-failure', (_e, l) => dictionary(l, 'falhou'))
