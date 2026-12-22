@@ -355,9 +355,23 @@ fn unsure(thing: &str, why: &str) -> String {
     )
 }
 
+/// O caminho é um arquivo que o `agy` guardou: um esquema de ferramenta ou algo desta conversa.
+fn agy_own(path: &str, conversation: &str) -> bool {
+    let p = path.replace('\\', "/");
+    let mine =
+        !conversation.is_empty() && p.contains(&format!("/antigravity-cli/brain/{conversation}/"));
+    !p.contains("/../") && (mine || p.contains("/antigravity-cli/mcp/"))
+}
+
 /// Portão para o contrato `PreToolUse` do `agy` (`toolCall.name` / `toolCall.args`). É a segunda
 /// barreira: a primeira é o agente do leme não ter a ferramenta (`agy::write_session`).
-pub fn gate_agy(rule: &Value, used: u64, raw_tool: &str, raw_args: &Value) -> Result<(), String> {
+pub fn gate_agy(
+    rule: &Value,
+    used: u64,
+    conversation: &str,
+    raw_tool: &str,
+    raw_args: &Value,
+) -> Result<(), String> {
     let deny = |why: String| Err(format!("{BLOCKED} {why}"));
     if let Some((server, tool, args)) = crate::agy::mcp_call(raw_tool, raw_args) {
         // O `leme mcp` confere cada chamada no núcleo; o conector, o portão de sempre.
@@ -367,21 +381,14 @@ pub fn gate_agy(rule: &Value, used: u64, raw_tool: &str, raw_args: &Value) -> Re
         };
     }
     let list = |k: &str| rule[k].as_array().map(Vec::as_slice).unwrap_or_default();
-    let connector = || {
-        list("ferramentas")
-            .iter()
-            .filter_map(Value::as_str)
-            .any(|t| t.starts_with("mcp__") && !t.starts_with("mcp__leme__"))
-    };
     match raw_tool {
         "search_web" => gate(rule, used, "WebSearch", raw_args),
-        // O trabalhador de um conector lê os parâmetros das ferramentas e o resultado grande, que o
-        // `agy` grava na pasta dele; é só o que o `agy` deixa ler fora da pasta de partida.
+        // Só o que o `agy` guardou para esta conversa: os parâmetros das ferramentas e o resultado
+        // grande (a imagem). Sem autorização, ele leria o de qualquer conversa.
         "read_file"
-            if connector()
-                && raw_args["Path"]
-                    .as_str()
-                    .is_some_and(|p| p.replace('\\', "/").contains("/antigravity-cli/")) =>
+            if raw_args["Path"]
+                .as_str()
+                .is_some_and(|p| agy_own(p, conversation)) =>
         {
             Ok(())
         }
@@ -536,7 +543,8 @@ pub fn gate_main(rule_path: &Path) -> i32 {
                 let tc = &call["toolCall"];
                 let raw_tool = tc["name"].as_str().unwrap_or_default().to_string();
                 let raw_args = &tc["args"];
-                let decision = gate_agy(&rule, used, &raw_tool, raw_args);
+                let conversation = call["conversationId"].as_str().unwrap_or_default();
+                let decision = gate_agy(&rule, used, conversation, &raw_tool, raw_args);
                 let cmd = (raw_tool == "run_command").then(|| {
                     raw_args["CommandLine"]
                         .as_str()
@@ -1432,7 +1440,7 @@ mod tests {
             "pastas": [dir_s],
             "repos": ["acme/loja"],
         });
-        let gate = |rule: &Value, tool: &str, args: Value| gate_agy(rule, 0, tool, &args);
+        let gate = |rule: &Value, tool: &str, args: Value| gate_agy(rule, 0, "c1", tool, &args);
         let leme =
             |tool: &str| json!({"ServerName": "leme_leme", "ToolName": tool, "Arguments": {}});
 
@@ -1467,8 +1475,7 @@ mod tests {
         let web = json!({"backend": "agy", "ferramentas": ["WebSearch"]});
         assert_eq!(gate(&web, "search_web", json!({"query": "x"})), Ok(()));
 
-        // Trabalhador de escrita num conector: a entrada exata, uma vez. Só ele lê arquivo, e só o
-        // que o próprio `agy` guarda (o esquema da ferramenta).
+        // Trabalhador de escrita num conector: a entrada exata, uma vez.
         let writer_rule = json!({
             "backend": "agy",
             "ferramentas": ["mcp__cartoes__criar_card"],
@@ -1483,7 +1490,7 @@ mod tests {
             Ok(())
         );
         assert!(
-            gate_agy(&writer_rule, 1, "call_mcp_tool", &card("acme-loja"))
+            gate_agy(&writer_rule, 1, "c1", "call_mcp_tool", &card("acme-loja"))
                 .unwrap_err()
                 .contains("já rodou")
         );
@@ -1492,8 +1499,20 @@ mod tests {
                 .unwrap_err()
                 .contains("«board»")
         );
-        let schema = json!({"Path": "/home/u/.gemini/antigravity-cli/mcp/cartoes/criar_card.json"});
-        assert_eq!(gate(&writer_rule, "read_file", schema), Ok(()));
+        // De leitura nativa, só o que o próprio `agy` guardou.
+        for own in [
+            "/home/u/.gemini/antigravity-cli/mcp/cartoes/criar_card.json",
+            r"C:\Users\u\.gemini\antigravity-cli\brain\c1\.system_generated\steps\2\media_0.png",
+        ] {
+            assert_eq!(gate(&brain_rule, "read_file", json!({"Path": own})), Ok(()));
+        }
+        // Nem o de outra conversa, nem uma volta por «..».
+        for other in [
+            "/home/u/.gemini/antigravity-cli/brain/c2/.system_generated/logs/transcript.jsonl",
+            "/home/u/.gemini/antigravity-cli/mcp/../../../.ssh/config",
+        ] {
+            gate(&brain_rule, "read_file", json!({"Path": other})).unwrap_err();
+        }
         gate(&writer_rule, "read_file", inside.clone()).unwrap_err();
 
         // A análise não escreve; o trabalho grava na pasta, mas nunca no que outro programa executa.

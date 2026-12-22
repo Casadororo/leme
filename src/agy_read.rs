@@ -308,7 +308,8 @@ fn text_result(r: Result<String, String>) -> Value {
 /// O caminho que a regra deixa ler: numa das pastas, também depois de seguir as ligações, sem segredo,
 /// sem `.git` e sem os arquivos de senha que o `agy` protegia sozinho na leitura dele.
 fn allowed(path: &str, rule: &Value) -> Result<PathBuf, String> {
-    let outside = || format!("{path} fica fora das pastas desta sessão");
+    let outside =
+        || format!("{path} não se lê: fora das pastas desta sessão, ou arquivo de segredo");
     if !Path::new(path).is_absolute() || !crate::history::readable(path, rule) {
         return Err(outside());
     }

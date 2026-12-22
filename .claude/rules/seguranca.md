@@ -16,9 +16,15 @@ núcleo, com teste.
   de 30 s, responde o que não é JSON ou não existe (medido com um modelo de mentira). Então nada pode
   depender dele, e são três as travas, todas no núcleo, com o hook mudo ou ausente:
   - **Só ferramentas do leme.** Toda sessão sobe com um agente próprio (`--agent leme`) sem
-    ferramenta nativa de terminal, de leitura, de busca nem de escrita: para o `agy` elas não existem.
-    O `permissions.allow` do `--settings` não tem nenhum `command(...)` nem `read_file(...)`: só
-    `mcp(leme_leme/*)` e, num trabalhador de conector, `mcp(<servidor>/<ferramenta>)` da ação.
+    ferramenta nativa de terminal, de busca nem de escrita: para o `agy` elas não existem. O
+    `permissions.allow` do `--settings` não tem nenhum `command(...)` nem `read_file(...)`: só
+    `mcp(leme_leme/*)` e, num trabalhador de conector, `mcp(<servidor>/<ferramenta>)` da ação. O
+    `--settings` substitui as permissões globais do operador, que não entram.
+  - **A análise e a pesquisa não têm ferramenta nativa de leitura.** Só a conversa (e o trabalhador
+    de um conector) tem o `read_file`, sem autorização nenhuma: assim o `agy` só o deixa ler o que ele
+    mesmo guardou e a pasta de partida, que é do leme. É por ele que a conversa vê uma imagem de mais
+    de 8 mil bytes, que o `agy` grava em arquivo. Mas o `agy` deixa ler também o que guardou de
+    **outras** conversas (medido); quem prende à própria é o hook.
   - **O `leme mcp --regra` confere cada chamada** (`src/agy_read.rs`): `ler_arquivo`, `listar_pasta`,
     `procurar_texto` (`git grep`) e `historico`. Arquivo só dentro das pastas da regra, também depois
     de seguir as ligações, sem segredo, sem `.git`, `.netrc`, `.npmrc` nem `.pypirc`, e a busca pula
@@ -37,9 +43,11 @@ núcleo, com teste.
   executável do leme sumido (trocado com o processo vivo), o plugin não se grava, e o hook já gravado
   imprime a negação.
 - **O que o hook mudo ainda deixa no `agy`:** a pesquisa com web busca o que quiser (ela já pode); e
-  um trabalhador de conector usa a própria ferramenta sem a conferência do texto, e lê só o que o
-  próprio `agy` guarda (o esquema da ferramenta). No trabalho em segundo plano, `write_file` é
-  nativo e a autorização é a pasta inteira do trabalho, inclusive `.git` e `.env`.
+  um trabalhador de conector usa a própria ferramenta sem a conferência do texto; e o `read_file` da
+  conversa e do conector alcança o registro de outra conversa do `agy`, para quem souber o
+  identificador aleatório dela (o `agy` não lista a pasta nem deixa ler os índices). No trabalho em
+  segundo plano, `write_file` é nativo e a autorização é a pasta inteira do trabalho, inclusive `.git`
+  e `.env`.
 - **A análise na pasta no `agy` só lê.** Ela não grava, não roda código, não fala com outro MCP, não
   abre subagente e não tem web. O teto por análise vale sobre uma estimativa tirada dos tokens de
   cada passo (`agy::USD_PER_MTOKEN`); o `usage` do `result` é o acumulado da conversa e não se soma.

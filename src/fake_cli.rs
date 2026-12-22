@@ -1056,7 +1056,7 @@ fn fake_tentar(args: &[String], calls: &str) {
     }
     let denies = |name: &str, input: &str| {
         let payload = format!(
-            "{{\"hookEventName\":\"PreToolUse\",\"toolCall\":{{\"name\":\"{name}\",\"args\":{input}}}}}"
+            "{{\"hookEventName\":\"PreToolUse\",\"conversationId\":\"agy-conv-0001\",\"toolCall\":{{\"name\":\"{name}\",\"args\":{input}}}}}"
         );
         hooks.iter().any(|h| {
             pipe(std::process::Command::new("sh").args(["-c", h]), &payload)
@@ -1080,7 +1080,12 @@ fn fake_tentar(args: &[String], calls: &str) {
             if ok { "allow" } else { "deny" }.to_string()
         } else if !tools.contains(&name) && name != "manage_task" {
             "unknown".to_string()
-        } else if denies(name, input) {
+        } else if denies(name, input)
+            // Sem autorização no `--settings`, o `read_file` só lê o que o próprio `agy` guardou.
+            || (name == "read_file"
+                && !settings.contains("read_file(")
+                && !input.contains("/antigravity-cli/"))
+        {
             "deny".to_string()
         } else {
             "allow".to_string()

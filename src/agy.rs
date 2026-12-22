@@ -60,11 +60,13 @@ pub const AGENT: &str = "leme";
 /// Prepara a pasta de partida `ws` de uma sessão: grava a regra em `rule_path`, o plugin (o hook do
 /// portão, o `leme mcp` com a regra e, na conversa, a persona), o agente e o `--settings`, que volta.
 ///
-/// O que o agente tem sai da regra. Nada de terminal nem de leitura nativa: quem pede `Read`, `Grep`,
-/// `Glob` ou `Bash` recebe as ferramentas do `leme mcp`. De nativo, só `search_web` (a pesquisa com
-/// web), `write_file` e `edit_file` (o trabalho em segundo plano) e, no trabalhador de um conector,
-/// `read_file`, que o `agy` prende aos arquivos dele (os parâmetros das ferramentas e o resultado
-/// grande). Sem uma ferramenta na lista, o `agy` nem a conhece, com o hook ou sem ele.
+/// O que o agente tem sai da regra. Nada de terminal nem de leitura do repositório nativa: quem pede
+/// `Read`, `Grep`, `Glob` ou `Bash` recebe as ferramentas do `leme mcp`. De nativo, só `search_web` (a
+/// pesquisa com web), `write_file` e `edit_file` (o trabalho em segundo plano) e `read_file` sem
+/// autorização nenhuma, só na conversa e no trabalhador de um conector. Sem autorização, o `agy` o
+/// prende aos arquivos dele, mas não aos desta conversa (isso é o hook): por isso a análise e a
+/// pesquisa, que leem o que é de terceiros, não o têm. A conversa precisa dele porque o `agy` guarda
+/// em arquivo a imagem de mais de 8 mil bytes. Sem uma ferramenta na lista, o `agy` nem a conhece.
 pub fn write_session(
     ws: &Path,
     rule_path: &Path,
@@ -98,7 +100,7 @@ pub fn write_session(
     if has.contains(&"WebSearch") {
         tools.push("search_web");
     }
-    if !connectors.is_empty() {
+    if persona.is_some() || !connectors.is_empty() {
         tools.push("read_file");
     }
     if !writes.is_empty() {
@@ -186,12 +188,14 @@ pub fn user_msg(text: &str) -> Value {
 /// Com o que se lê no `agy`, dito a quem recebe instruções escritas para o Claude Code.
 pub const TOOLS_NOTE: &str = "\n\nVocê não tem terminal nem leitura nativa: onde o texto diz Read, \
 Glob, Grep e Bash, use as ferramentas do leme ler_arquivo, listar_pasta, procurar_texto e historico \
-(um git ou gh de leitura por chamada).";
+(um git ou gh de leitura por chamada). Uma imagem grande não abre aqui: se o resultado dela vier como \
+um arquivo, diga que não conseguiu vê-la.";
 
 /// O que a persona promete e o `agy` não faz, e com o que ele lê.
-const AGY_PERSONA: &str = "\n\n## Neste provedor\n\nVocê não tem terminal nem leitura nativa: \
-onde as seções acima dizem Read, Glob, Grep e Bash, use ler_arquivo, listar_pasta, procurar_texto e \
-historico (um git ou gh de leitura por chamada). A análise na pasta só lê o código, os docs e o \
+const AGY_PERSONA: &str = "\n\n## Neste provedor\n\nVocê não tem terminal: onde as seções acima \
+dizem Read, Glob, Grep e Bash, use ler_arquivo, listar_pasta, procurar_texto e historico (um git ou \
+gh de leitura por chamada). O read_file só abre o que o agy guardou num arquivo (uma imagem grande: \
+se ela não apareceu, abra o caminho que veio no resultado). A análise na pasta só lê o código, os docs e o \
 histórico. Ela não roda teste nem outro comando, não grava arquivo, não consulta banco e não lê Slack \
 nem cards, mesmo que as seções acima digam o contrário: não prometa isso ao operador, leia você o que \
 ela precisar e ponha no briefing, e diga a ele o comando quando algo precisar ser rodado.\n";
@@ -624,8 +628,16 @@ mod tests {
             println!("hook sem o executável: {v}");
             assert_eq!(v["decision"], "deny");
         }
-        // A persona do cérebro avisa o que a análise não faz neste provedor.
-        write_session(&dir, &rule, &json!({}), Some("persona")).unwrap();
+        // A persona do cérebro avisa o que a análise não faz neste provedor. Só a conversa tem o
+        // `read_file`, para a imagem que o `agy` guarda em arquivo.
+        let agent = dir.join(".agents/agents/leme.md");
+        let reading = json!({"ferramentas": ["mcp__leme__*"]});
+        write_session(&dir, &rule, &reading, None).unwrap();
+        let without = std::fs::read_to_string(&agent).unwrap();
+        assert!(without.contains("tools: []"), "{without}");
+        write_session(&dir, &rule, &reading, Some("persona")).unwrap();
+        let with = std::fs::read_to_string(&agent).unwrap();
+        assert!(with.contains("tools:\n  - read_file\n---"), "{with}");
         let persona =
             std::fs::read_to_string(dir.join(".agents/plugins/leme/rules/AGENTS.md")).unwrap();
         assert!(
