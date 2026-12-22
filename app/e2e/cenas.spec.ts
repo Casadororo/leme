@@ -10,6 +10,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { SCENES } from './cenas/cenas'
 import { comparaTudo, mede, nomeDaPagina, type Dif, type Pecas } from './cenas/comparador'
+import { comparaMovs, espia, gela, movs, noInstante, ritmo, termina, type DifMov, type Mov } from './cenas/filme'
 import { FORA } from './cenas/nucleo'
 import { Tocador, type Tema } from './cenas/tocador'
 
@@ -116,9 +117,119 @@ test.describe('fotos', () => {
     expect(paradas, 'cenas que pararam no meio').toEqual([])
   })
 
-  const nomeado = (p: Pecas): Pecas =>
-    Object.fromEntries(Object.entries(p).map(([k, n]) => [nomeDaPagina(k, { replies: t.nucleo.replies, writing: t.nucleo.writing, asks: t.nucleo.asks, ids: t.ids }), n]))
+  const nomeado = (p: Pecas): Pecas => Object.fromEntries(Object.entries(p).map(([k, n]) => [nome(k), n]))
 })
+
+const nome = (k: string) => nomeDaPagina(k, { replies: t.nucleo.replies, writing: t.nucleo.writing, asks: t.nucleo.asks, ids: t.ids })
+
+test.describe('filme', () => {
+  test.skip(!process.env.LEME_FOTOS || !process.env.LEME_PAGINA, 'só com LEME_FOTOS e LEME_PAGINA')
+  let chrome: Browser
+  test.beforeAll(async () => {
+    chrome = await chromium.launch({ channel: 'chrome', args: ['--mute-audio'] })
+    await t.page.addInitScript(espia)
+  })
+  test.afterAll(() => chrome?.close())
+
+  // Para cada instante do roteiro em que algo se move na página, uma folha com cinco quadros: em cima o app, embaixo ela.
+  test('os movimentos, quadro a quadro', async () => {
+    test.setTimeout(3_600_000)
+    const out = process.env.LEME_FOTOS!
+    fs.mkdirSync(out, { recursive: true })
+    const page = await chrome.newPage()
+    const mesa = await chrome.newPage()
+    await page.addInitScript(espia)
+    const size = { width: 1440, height: 900 }
+    const [tema] = asked('LEME_TEMAS', ['escuro']) as Tema[]
+    await page.setViewportSize(size)
+    await t.page.setViewportSize(size)
+    t.page.setDefaultTimeout(8000)
+    const all: (DifMov & { cena: string })[] = []
+    const linhas: string[] = []
+    for (const s of cenas) {
+      let em = s.key
+      try {
+        await t.cena(s, { tema })
+        await page.goto(`${pathToFileURL(process.env.LEME_PAGINA!)}?cena=${s.key}&tema=${tema}&barra=0&modo=auto`)
+        const pula = (at: number) => page.evaluate((x) => (window as unknown as { __pula: (t: number) => void }).__pula(x), at)
+        await pula(0)
+        await page.evaluate(() => document.fonts.ready)
+        const both = [t.page, page]
+        await Promise.all(both.map((p) => gela(p, true)))
+        let was = 0
+        for (const at of [...new Set(s.events.map((e) => e.at))].sort((a, b) => a - b)) {
+          em = `${s.key}-${at}`
+          await Promise.all([t.ate(at), pula(at)])
+          await page.waitForTimeout(90)
+          const now = (await movs(page)).filter((m) => m.jeito === 'voa' || m.jeito === 'anda').length
+          if (now > was) {
+            const fotos: string[] = []
+            for (const ms of [0, 80, 170, 280, 420]) {
+              await Promise.all(both.map((p) => noInstante(p, ms)))
+              for (const p of both) fotos.push((await p.screenshot({ animations: 'allow' })).toString('base64'))
+            }
+            fs.writeFileSync(path.join(out, `${em}.jpg`), Buffer.from((await tira(mesa, fotos)).split(',')[1], 'base64'))
+          }
+          was = now
+          await Promise.all(both.map((p) => termina(p)))
+        }
+        const named = (await movs(t.page)).map((m): Mov => ({ ...m, peca: m.peca && nome(m.peca) }))
+        const pagina = await movs(page)
+        const difs = comparaMovs(pagina, named)
+        all.push(...difs.map((d) => ({ ...d, cena: s.key })))
+        linhas.push(`| ${s.key} | ${pagina.length} | ${named.length} | ${difs.length} |`)
+      } catch (e) {
+        linhas.push(`| ${em} | parou | ${String((e as Error).message).split('\n')[0].slice(0, 160).replace(/\|/g, '/')} | |`)
+      }
+      console.log(linhas.at(-1))
+      const cell = (x: string) => x.replace(/\|/g, '/')
+      fs.writeFileSync(
+        path.join(out, 'movimentos.md'),
+        ['# Os movimentos do app e da página\n', '| cena | na página | no app | diferenças |', '|:-|-:|-:|-:|', ...linhas, '\n| cena | peça | jeito | em quê | página | app |', '|:-|:-|:-|:-|:-|:-|', ...all.map((d) => `| ${d.cena} | ${cell(d.peca)} | ${d.jeito} | ${d.que} | ${d.pagina} | ${d.app} |`)].join('\n'),
+      )
+    }
+  })
+
+  test('o ritmo: o tempo entre os quadros enquanto algo se move', async () => {
+    test.setTimeout(600_000)
+    await t.page.setViewportSize({ width: 1440, height: 900 })
+    for (const s of cenas) {
+      const zero = Date.now()
+      await t.cena(s, { zero, tema: 'escuro' })
+      await ritmo(t.page, true)
+      const start = Date.now()
+      for (const at of [...new Set(s.events.map((e) => e.at))].sort((a, b) => a - b)) {
+        await t.page.waitForTimeout(Math.max(0, start + at * 1000 - Date.now()))
+        await t.passo(at)
+      }
+      await t.page.waitForTimeout(600)
+      const f = (await ritmo(t.page, false)).sort((a, b) => a - b)
+      const q = (x: number) => (f[Math.min(f.length - 1, Math.floor(f.length * x))] ?? 0).toFixed(1)
+      console.log(`${s.key}: ${f.length} quadros, metade até ${q(0.5)} ms, 95% até ${q(0.95)} ms, o pior ${q(1)} ms`)
+    }
+  })
+})
+
+/** Cinco instantes em pé de igualdade: a fila de cima é o app, a de baixo a página, na metade do tamanho. */
+const tira = (mesa: Page, fotos: string[]) =>
+  mesa.evaluate(async (all) => {
+    const imgs = await Promise.all(
+      all.map(async (s) => {
+        const img = new Image()
+        img.src = `data:image/png;base64,${s}`
+        await img.decode()
+        return img
+      }),
+    )
+    const [w, h] = [imgs[0].width / 2, imgs[0].height / 2]
+    const c = document.createElement('canvas')
+    ;[c.width, c.height] = [(w + 8) * (imgs.length / 2), h * 2 + 8]
+    const g = c.getContext('2d')!
+    g.fillStyle = '#f0f'
+    g.fillRect(0, 0, c.width, c.height)
+    imgs.forEach((img, i) => g.drawImage(img, (w + 8) * Math.floor(i / 2), i % 2 ? h + 8 : 0, w, h))
+    return c.toDataURL('image/jpeg', 0.85)
+  }, fotos)
 
 /** As duas imagens e o que difere entre elas, lado a lado, e a parte dos pontos que difere. */
 const folha = (mesa: Page, app: Buffer, pagina: Buffer) =>
