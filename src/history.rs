@@ -576,6 +576,25 @@ fn search_in_scope(rule: &Value, query: &str) -> bool {
     })
 }
 
+/// O gh põe a busca entre parênteses antes do `repo:`: um parêntese sem par fecha o grupo e alcança
+/// outros repositórios, e uma aspa aberta engole o `repo:`. A barra invertida mudaria o que é aspa.
+fn closed(query: &str) -> bool {
+    let (mut depth, mut quoted) = (0i32, false);
+    for c in query.chars() {
+        match c {
+            '\\' => return false,
+            '"' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    depth == 0 && !quoted
+}
+
 /// A palavra é a opção, curta, longa ou longa com `=`.
 fn flag(word: &str, short: &str, long: &str) -> bool {
     word == short
@@ -663,6 +682,11 @@ fn gh(w: &[String], rule: &Value) -> Result<(), String> {
             None if matches!(before, "-S" | "--search") => Some(a.as_str()),
             None => None,
         };
+        if search.is_some_and(|q| !closed(q)) {
+            return Err(format!(
+                "{a}: parêntese sem par, aspa aberta ou \\ na busca leva o gh a outros repositórios"
+            ));
+        }
         if search.is_some_and(|q| !search_in_scope(rule, q)) {
             return Err(format!(
                 "{a}: a busca cita repo:, org: ou user: fora dos repositórios desta pergunta"
@@ -1121,6 +1145,7 @@ mod tests {
             "gh pr list -R acme/loja --search '-label:\"good first issue\"'",
             "gh pr list -R acme/loja --search env --json url --jq '.[].url'",
             "gh pr list -R acme/loja --search 'repo:acme/loja is:open'",
+            "gh pr list -R acme/loja --search '(is:open OR is:merged) \"fix (x\" in:title'",
             "gh pr list -R acme/loja --search='-label:wip org:ACME user:\"acme\"'",
             "gh run list -R acme/loja --branch chore/env-vars --json url --jq '.[].url'",
             "gh api 'repos/acme/loja/contents/app/frete.rb?ref=release' -H 'Accept: application/vnd.github.raw'",
@@ -1271,6 +1296,17 @@ mod tests {
                 "uma opção curta por vez",
             ),
             ("gh run list -R acme/loja -a --web", "--web"),
+            ("gh pr list -R acme/loja --search 'x) OR (y'", "parêntese"),
+            (
+                "gh pr list -R acme/loja --search='a \") (\" b) OR (c'",
+                "parêntese",
+            ),
+            ("gh pr list -R acme/loja -S 'frete (is:open'", "parêntese"),
+            ("gh pr list -R acme/loja --search 'x\"'", "parêntese"),
+            (
+                "gh pr list -R acme/loja --search 'x \\\") OR (y \\\"'",
+                "parêntese",
+            ),
             (
                 "gh pr list -R acme/loja --search 'repo:outra/privada'",
                 "fora dos repositórios",
