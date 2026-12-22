@@ -36,7 +36,7 @@ fn path(data_dir: &Path, file: &str) -> PathBuf {
 }
 
 fn load(data_dir: &Path, file: &str) -> Option<Vec<String>> {
-    serde_json::from_str(&std::fs::read_to_string(path(data_dir, file)).ok()?).ok()
+    serde_json::from_str(&crate::platform::read(&path(data_dir, file)).ok()?).ok()
 }
 
 /// O servidor de uma ferramenta de conector: `mcp__<servidor>__<ferramenta>` → `<servidor>`.

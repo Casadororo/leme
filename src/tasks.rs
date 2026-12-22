@@ -253,7 +253,7 @@ pub fn save(path: &Path, s: &Saved) -> Res<()> {
 /// Lê a tarefa, com os nomes de antes trocados pelos de agora: os estados do painel de sessões
 /// (`atenção`, `esperando`, `feito`, `cancelado`, `inativo`) e o `agente`, que virou `trabalho`.
 pub fn load(path: &Path) -> Res<Saved> {
-    let mut s: Saved = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    let mut s: Saved = serde_json::from_str(&crate::platform::read(path)?)?;
     let t = &mut s.task;
     let state = match t.state.as_str() {
         "atenção" => ASKS,

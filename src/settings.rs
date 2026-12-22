@@ -345,7 +345,7 @@ impl Settings {
 /// só dele, com o aviso no stderr: o resto do arquivo fica, e o próximo salvamento não o apaga.
 pub fn load(dir: &Path) -> Settings {
     let path = dir.join(FILE);
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Ok(text) = crate::platform::read(&path) else {
         return Settings::default();
     };
     let file = match toml::from_str::<toml::Table>(&text) {

@@ -868,7 +868,7 @@ fn next_request(folder: &Path) -> Option<(String, Value)> {
     found.sort();
     let n = found.into_iter().next()?;
     let path = folder.join(format!("pedido-{n}.json"));
-    let v = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+    let v = serde_json::from_str(&crate::platform::read(&path).ok()?).ok()?;
     let _ = std::fs::remove_file(&path);
     Some((n, v))
 }

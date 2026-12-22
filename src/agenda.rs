@@ -141,7 +141,7 @@ pub fn load(cfg: &Config, id: &str) -> Res<Order> {
         return Err(format!("não há a ordem «{id}»").into());
     }
     let text =
-        std::fs::read_to_string(path(cfg, id)).map_err(|_| format!("não há a ordem «{id}»"))?;
+        crate::platform::read(&path(cfg, id)).map_err(|_| format!("não há a ordem «{id}»"))?;
     Ok(serde_json::from_str(&text)?)
 }
 
@@ -161,7 +161,7 @@ pub fn all(cfg: &Config) -> Vec<Order> {
     paths.sort();
     paths
         .iter()
-        .filter_map(|p| serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok())
+        .filter_map(|p| serde_json::from_str(&crate::platform::read(&p).ok()?).ok())
         .collect()
 }
 
