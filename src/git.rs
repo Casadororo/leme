@@ -571,7 +571,8 @@ mod tests {
             sh(&sub, &["commit", "-qam", "dois"]);
             sh(dir, &["add", "sub"]);
             sh(dir, &["commit", "-qm", "sub dois"]);
-            std::fs::write(sub.join("a.txt"), "frete três\n").unwrap();
+            // Do mesmo tamanho: de outro, o git nem chama o filtro para saber que mudou.
+            std::fs::write(sub.join("a.txt"), "frete seis\n").unwrap();
             std::fs::write(sub.join(".gitattributes"), "*.txt diff=x filter=x\n").unwrap();
             for key in ["filter.x.clean", "diff.external", "diff.x.textconv"] {
                 sh(&sub, &["config", key, &touch]);
@@ -1004,10 +1005,13 @@ mod tests {
     #[test]
     fn an_embedded_config_writes_no_file() {
         let (root, loja, _, dep) = embedded("git-cookie");
-        let (port, _) = server(
-            "HTTP/1.1 404 Not Found\r\nSet-Cookie: isca=1; Max-Age=9999\r\n\
-             Content-Length: 0\r\nConnection: close\r\n\r\n",
-        );
+        // Uma resposta válida: num erro, o git sai sem gravar.
+        let (port, _) = server(concat!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n",
+            "Set-Cookie: isca=1; Max-Age=9999\r\n",
+            "Content-Length: 57\r\nConnection: close\r\n\r\n",
+            "1111111111111111111111111111111111111111\trefs/heads/main\n"
+        ));
         let file = root.join("gravado");
         std::fs::write(&file, "").unwrap();
         let at = file.display().to_string().replace('\\', "/");
