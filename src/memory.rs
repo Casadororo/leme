@@ -480,9 +480,7 @@ pub fn save_card(
         ));
     }
     std::fs::create_dir_all(&dir)?;
-    let tmp = dir.join(format!(".{ws}.md.novo"));
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, &path)?;
+    crate::platform::replace(&path, text, false)?;
     fronts::sync(c, cfg)?;
     Ok(None)
 }

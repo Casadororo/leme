@@ -246,17 +246,7 @@ pub fn save(path: &Path, s: &Saved) -> Res<()> {
     red(&mut s.pergunta);
     red(&mut s.task.summary);
     red(&mut s.task.text);
-    let tmp = path.with_extension("tmp");
-    let mut f = crate::platform::open_private(
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true),
-        &tmp,
-    )?;
-    f.write_all(serde_json::to_string(&s)?.as_bytes())?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, path)?;
+    crate::platform::replace(path, &serde_json::to_string(&s)?, true)?;
     Ok(())
 }
 
@@ -351,17 +341,7 @@ fn with_told<T>(task: &Path, f: impl FnOnce(&mut Vec<Told>) -> Res<T>) -> Res<T>
     let done = (|| {
         let mut list = told(task);
         let out = f(&mut list)?;
-        let path = told_path(task);
-        let tmp = path.with_extension("novo");
-        crate::platform::open_private(
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true),
-            &tmp,
-        )?
-        .write_all(serde_json::to_string(&list)?.as_bytes())?;
-        std::fs::rename(&tmp, &path)?;
+        crate::platform::replace(&told_path(task), &serde_json::to_string(&list)?, false)?;
         Ok(out)
     })();
     let _ = std::fs::remove_file(&lock);

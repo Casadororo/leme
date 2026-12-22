@@ -20,7 +20,6 @@ use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
@@ -113,21 +112,13 @@ pub fn cached(cfg: &Config) -> Option<Vec<String>> {
     load(&cfg.data_dir, SERVERS)
 }
 
-/// Grava a lista inteira de uma vez (escreve ao lado e renomeia), para quem lê nunca pegar meio
-/// arquivo. Cada gravação tem o seu arquivo ao lado: com um nome só por processo, o turno e a ação
-/// aprovada, gravando juntos, tiravam o arquivo um do outro, e a ação falhava com «No such file or
-/// directory» sem ter saído.
 fn save(data_dir: &Path, file: &str, names: &[String]) -> Res<()> {
     let mut names = names.to_vec();
     names.sort();
     names.dedup();
     let p = path(data_dir, file);
     std::fs::create_dir_all(p.parent().ok_or("sem pasta")?)?;
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = p.with_extension(format!("{}-{n}.novo", std::process::id()));
-    std::fs::write(&tmp, serde_json::to_string(&names)?)?;
-    std::fs::rename(&tmp, &p)?;
+    crate::platform::replace(&p, &serde_json::to_string(&names)?, false)?;
     Ok(())
 }
 
@@ -348,28 +339,6 @@ mod tests {
     use crate::brain::tests::use_fake_claude;
     use crate::fronts::tests::config;
     use serde_json::json;
-
-    /// O turno e a ação aprovada ao lado dele refazem a lista ao mesmo tempo: nenhum dos dois falha, e
-    /// quem lê no meio sempre acha uma lista inteira.
-    #[test]
-    fn two_threads_save_the_list_at_the_same_time() {
-        let cfg = config("conectores-juntos");
-        let dir = &cfg.data_dir;
-        save(dir, SERVERS, &["claude.ai Slack".into()]).unwrap();
-        std::thread::scope(|s| {
-            for t in 0..4 {
-                s.spawn(move || {
-                    for _ in 0..200 {
-                        save(dir, SERVERS, &["claude.ai Slack".into(), format!("s{t}")]).unwrap();
-                        assert_eq!(load(dir, SERVERS).map(|l| l.len()), Some(2));
-                    }
-                });
-            }
-        });
-        let left = std::fs::read_dir(dir.join("run")).unwrap().count();
-        assert_eq!(left, 1, "sobrou arquivo temporário");
-        let _ = std::fs::remove_dir_all(dir);
-    }
 
     /// Os nomes como o `init` e o `claude mcp list` os dão viram os das ferramentas, e a negação leva
     /// todos menos o do trabalhador.

@@ -2696,7 +2696,7 @@ impl Chat<'_> {
         let cfg = self.cfg.clone();
         let p = actions::get(&self.c, id)?;
         let task = action_task(&cfg, &p)?;
-        let cancel = actions::cancelable(&p.kind);
+        let (cancel, kind) = (actions::cancelable(&p.kind), p.kind.clone());
         // Com o trabalho desligado, tentar de novo só repetiria a recusa.
         let retry = !(p.kind == "trabalho" && agents::jobs_on(&cfg).is_err());
         let (tx, acting, acts, back) = (
@@ -2784,7 +2784,7 @@ impl Chat<'_> {
                         });
                     }
                     None => {
-                        let why = db::say(&e.to_string());
+                        let why = actions::why(&kind, e.as_ref());
                         end("falhou", &why, None);
                         tx.send(Out::Decided {
                             id,
@@ -5874,14 +5874,77 @@ pub mod tests {
         r.settle().unwrap();
         let outs = unbusy(&rx);
         let at = |want: &dyn Fn(&Out) -> bool| {
-            outs.iter()
-                .position(want)
-                .unwrap_or_else(|| panic!("não chegou o que se esperava: {outs:#?}"))
+            outs.iter().position(want).unwrap_or_else(|| {
+                panic!(
+                    "não chegou o que se esperava. No banco: {:?}. Na tela: {outs:#?}",
+                    result(&r.c, id)
+                )
+            })
         };
         let route = at(&|o| matches!(o, Out::Route { .. }));
         let decided = at(&|o| matches!(o, Out::Decided { status, .. } if status == "feita"));
         assert!(route < decided, "a conversa esperou o envio: {outs:#?}");
         assert_eq!(actions::get(&r.c, id).unwrap().status, "feita");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O resultado gravado de uma proposta, com o texto cru do sistema.
+    fn result(c: &Connection, id: i64) -> String {
+        c.query_row(
+            "SELECT status || ': ' || coalesce(result, '-') FROM proposal WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// Um arquivo do próprio leme que não se grava derruba o envio antes de ele sair: o cartão diz isso
+    /// em português, sem o erro do sistema (que fica no resultado da proposta), e o «tentar de novo»
+    /// envia.
+    #[test]
+    fn a_file_error_before_the_send_reads_plainly_and_can_be_retried() {
+        brain::tests::use_fake_claude();
+        let cfg = config("envio-sem-pasta");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        actions::open_turn(&cfg, "geral", "avisa o time").unwrap();
+        let args = json!({"canal": "C1", "texto": "a importação voltou"});
+        let id = actions::propose(&r.c, &cfg, "envio", &args, "avisar", true).unwrap();
+        actions::close_turn(&cfg);
+        r.pending = vec![id];
+        r.near = r.pending.last().copied();
+        let run = cfg.data_dir.join("run");
+        let _ = std::fs::remove_dir_all(&run);
+        std::fs::write(&run, "").unwrap();
+        r.decide(id, Choice::Approve, None).unwrap();
+        r.settle().unwrap();
+        let end = |rx: &Receiver<Out>| {
+            unbusy(rx)
+                .into_iter()
+                .find_map(|o| match o {
+                    Out::Decided {
+                        status,
+                        line,
+                        retry,
+                        ..
+                    } => Some((status, line, retry)),
+                    _ => None,
+                })
+                .expect("o fim da ação")
+        };
+        let line = "um arquivo de trabalho do leme não pôde ser gravado. Nada saiu";
+        assert_eq!(end(&rx), ("falhou".into(), line.into(), true));
+        assert!(
+            result(&r.c, id).contains("os error"),
+            "{}",
+            result(&r.c, id)
+        );
+
+        std::fs::remove_file(&run).unwrap();
+        r.decide(id, Choice::Retry, None).unwrap();
+        r.settle().unwrap();
+        assert_eq!(end(&rx).0, "feita");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

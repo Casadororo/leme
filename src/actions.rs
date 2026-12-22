@@ -802,20 +802,51 @@ pub fn execute(
             None => ("falhou", e.to_string()),
         },
     };
-    c.execute(
-        "UPDATE proposal SET status = ?2, result = ?3 WHERE id = ?1",
-        params![id, status, result],
-    )?;
-    let t = match (status, &ran) {
-        ("pendente", _) => "cancelada",
-        ("aprovada", _) => "incerta",
+    let t = match status {
+        "pendente" => "cancelada",
+        "aprovada" => "incerta",
         _ => "resultado",
     };
-    log_action(
-        cfg,
-        json!({"t": t, "id": id, "at": time::now_ms(), "status": status, "resultado": result}),
-    )?;
-    ran
+    let kept = c
+        .execute(
+            "UPDATE proposal SET status = ?2, result = ?3 WHERE id = ?1",
+            params![id, status, result],
+        )
+        .map_err(Into::into)
+        .and_then(|_| {
+            log_action(
+                cfg,
+                json!({"t": t, "id": id, "at": time::now_ms(), "status": status, "resultado": result}),
+            )
+        });
+    // A escrita saiu e só o registro dela falhou: dizer «falhou» levaria a pedir de novo.
+    ran.map(|d| match kept {
+        Ok(()) => d,
+        Err(_) => Done {
+            said: format!("{} (o leme não conseguiu gravar o registro)", d.said),
+            ..d
+        },
+    })
+}
+
+/// O motivo de uma falha, para o cartão: um erro de arquivo do próprio leme vira frase, sem o texto do
+/// sistema (que fica no resultado da proposta e no log). Num envio e num card ele só acontece antes de
+/// o pedido ir ao trabalhador.
+pub fn why(kind: &str, e: &(dyn std::error::Error + 'static)) -> String {
+    let Some(io) = e.downcast_ref::<std::io::Error>() else {
+        return crate::db::say(&e.to_string());
+    };
+    let what = match io.kind() {
+        std::io::ErrorKind::StorageFull => "o disco está cheio",
+        std::io::ErrorKind::PermissionDenied => {
+            "o leme não tem permissão para gravar na pasta dele"
+        }
+        _ => "um arquivo de trabalho do leme não pôde ser gravado",
+    };
+    match kind {
+        "envio" | "card" => format!("{what}. Nada saiu"),
+        _ => what.into(),
+    }
 }
 
 /// A conferência que chegou depois do «feito»: vai para o resultado da proposta e para o log.
@@ -1107,6 +1138,20 @@ mod tests {
         })
         .unwrap();
         assert_eq!(sent.said, "bom dia, time");
+
+        // Saiu, e só o registro falhou: continua feito, com o aviso, e nunca «falhou».
+        let kept = propose(&c, &cfg, "envio", &args, "", true).unwrap();
+        decide(&c, &cfg, kept, "aprovada").unwrap();
+        let log = cfg.data_dir.join("log/acoes.jsonl");
+        std::fs::rename(&log, log.with_extension("fora")).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        let sent = execute(&c, &cfg, kept, |_| Ok(Done::new("enviada", None))).unwrap();
+        assert_eq!(
+            sent.said,
+            "enviada (o leme não conseguiu gravar o registro)"
+        );
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::rename(log.with_extension("fora"), &log).unwrap();
         assert!(
             execute(&c, &cfg, id, |_| Ok(Done::new("", None))).is_err(),
             "feita não roda de novo"
