@@ -240,6 +240,10 @@ pub struct Saved {
     /// O pedido a uma análise que ainda não chegou ao operador: sai quando o leme responde com ele.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub espera: Option<Awaited>,
+    /// O trabalho: o leme já o encerrou e tirou a cópia (`agents::sweep`). Sem valor, ele começou
+    /// antes de o leme limpar o que abre, e fica como está.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limpo: Option<bool>,
 }
 
 /// O que o leme precisa para responder ao operador quando a análise acabar (`sessions::ended`).

@@ -494,3 +494,31 @@ de novo, e depois duas ordens vencidas gravadas à mão antes de abrir.
 - Com o núcleo fechado, um lembrete vencido 10 min antes e uma ordem de 5 em 5 minutos vencida 12 min
   antes viraram uma linha só ao abrir («com o leme fechado: o lembrete «revisar o PR do frete» era
   hoje às 16:41 · «CI da main» não rodou 3 vezes»); nenhuma rodou, e a ordem seguiu na próxima vez.
+
+
+## 10. O prompt da conversa retomada: o gravado ou o de agora
+
+Em 22/12, o Claude Code 2.1.356 direto, sem ferramentas do leme, no Sonnet com esforço médio e um prompt
+de ~11 mil tokens (o da conversa do leme) com uma palavra-chave no começo. A conversa nasce com «AZUL» e
+sobe de novo com «VERDE» no `--system-prompt`; a pergunta é qual é a palavra-chave.
+
+| a conversa nasceu | subiu de novo | respondeu |
+|:-|:-|:-|
+| sem a opção | `--resume`, sem a opção | AZUL |
+| sem a opção | `--resume`, com `--system-prompt-snapshot off` | VERDE |
+| sem a opção | `--resume --fork-session`, com `off` | VERDE |
+| com `off` | `--resume`, com `off` | VERDE |
+
+- **O cache continua valendo com `off`:** cada mensagem seguinte leu do cache tudo o que a anterior deixou
+  (11.806, 11.821, 11.837 e 11.853 tokens) e gravou só o novo (15, 16, 16 e 421), também depois de fechar
+  e retomar com o mesmo prompt. Sem a opção é igual (leu 11.389, 11.402 e 11.418; gravou 13, 16 e 420). O
+  prompt que mudou se grava de novo uma vez, na primeira mensagem depois da troca.
+- **No leme inteiro** (`leme serve --sem-vigia`, dados à parte, com o Slack da conta ligado): uma conversa nascida na versão anterior,
+  com uma pasta a mais no `repos.toml` antes de subir de novo. Na versão nova ela citou a pasta nova; na
+  anterior, não. A primeira mensagem depois da troca gravou o contexto de novo (30.170 tokens, US$ 0,12), e
+  as seguintes leram tudo do cache (30.170 e 30.356 lidos, 186 e 169 gravados, US$ 0,004 cada).
+- **Uma lista dita na conversa vence a do prompt novo.** Com «as regras que valem agora» trazendo Sonnet
+  numa mensagem antiga, e Opus no prompt de agora, a resposta foi Sonnet em 3 de 3. Por isso a conversa
+  retomada recebe a lista de regras de novo.
+- **Perguntar ao CLI se ele conhece a opção** (`claude --help`) leva 0,06 s, uma vez por processo da
+  conversa.

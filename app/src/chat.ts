@@ -9,6 +9,7 @@ import type { Opened } from './protocol/Opened'
 import type { Linked } from './protocol/Linked'
 import type { Out } from './protocol/Out'
 import type { Queued } from './protocol/Queued'
+import type { Rule } from './protocol/Rule'
 import type { Scheduled } from './protocol/Scheduled'
 import type { SessionRow } from './protocol/SessionRow'
 import type { Settings } from './protocol/Settings'
@@ -85,12 +86,14 @@ export type Chat = {
   waiting: Waiting[]
   /** Os pedidos que esperam uma resposta do operador, o mais antigo primeiro. */
   asking: Asking[]
+  /** As regras de trabalho que valem agora, as padrão e as do operador. */
+  rules: Rule[]
   /** Quando o operador decidiu, ou um cartão chegou, mudou ou ganhou as teclas: uma tecla logo depois não
    * decide nada (`early`). */
   tapAt: number
 }
 
-export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {}, talks: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], asking: [], tapAt: 0 }
+export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {}, talks: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], asking: [], rules: [], tapAt: 0 }
 
 const replyIds = new WeakMap<object, string>()
 let replies = 0
@@ -164,7 +167,7 @@ export function keyFor(p: Proposal, text: string): { choice: Choice; text?: stri
   const t = text.trim()
   if (!t) return { choice: 'approve' }
   if (t === 'x') return { choice: 'refuse' }
-  if (t === 'e' && !p.confirm) return { choice: 'edit' }
+  if (t === 'e' && p.editable) return { choice: 'edit' }
   if (p.confirm && t === p.confirm) return { choice: 'approve', text: t }
   if (p.swap && t.startsWith(`${p.swap.key} `)) return { choice: 'board', text: t.slice(p.swap.key.length).trim() }
   return null
@@ -234,7 +237,7 @@ function apply(c: Chat, o: Action): Chat {
   }
   switch (o.t) {
     case 'fresh':
-      return { ...empty, settings: c.settings }
+      return { ...empty, settings: c.settings, rules: c.rules }
     case 'hold':
       return { ...c, tapAt: o.now }
     case 'settings':
@@ -243,6 +246,8 @@ function apply(c: Chat, o: Action): Chat {
       return { ...c, agenda: o.items }
     case 'sessions':
       return { ...c, analyses: o.items }
+    case 'rules':
+      return { ...c, rules: o.rules }
     case 'waiting':
       return { ...c, waiting: o.items }
     case 'asking':

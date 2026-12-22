@@ -1170,12 +1170,13 @@ fn repo_dir(cfg: &Config, repo: &str) -> Res<(String, PathBuf)> {
 /// o que o leme já sabe (o briefing do cérebro: o fio, a memória, os links, o que já se tentou) e o
 /// cartão da frente.
 fn first_message(
+    cfg: &Config,
     c: &Connection,
     s: &Session,
     said: &str,
     briefing: &str,
-    backend: crate::config::Backend,
 ) -> Res<String> {
+    let backend = cfg.backend;
     let card: String = c
         .query_row(
             "SELECT coalesce(card_md, '') FROM ws WHERE id = ?1",
@@ -1230,6 +1231,7 @@ fn first_message(
         caminho (com a linha) e os componentes, as funções e as tabelas pelo nome, mesmo que um \
         estilo de resposta peça o contrário, porque o leme os leva ao card ou à resposta.\n\
         - O leme pode mandar mais mensagens nesta conversa: o operador continua o assunto com ele.\n";
+    out += &crate::rules::for_work(cfg, true);
     Ok(redact::redact(&out).into_owned())
 }
 
@@ -1319,11 +1321,11 @@ pub fn ask(cfg: &Config, args: &Value, open: bool) -> Res<String> {
             busy: false,
         };
         let text = first_message(
+            cfg,
             &c,
             &s,
             said,
             args["briefing"].as_str().ok_or("falta briefing")?,
-            cfg.backend,
         )?;
         save(&c, &s)?;
         (s, text)
@@ -1347,7 +1349,7 @@ pub fn ask(cfg: &Config, args: &Value, open: bool) -> Res<String> {
             && s.exchanges > 0
             && crate::agy::resumable(&s.conversation).is_none();
         let text = match old {
-            true => first_message(&c, &s, said, &carried(cfg, &c, &s, ask)?, cfg.backend)?,
+            true => first_message(cfg, &c, &s, said, &carried(cfg, &c, &s, ask)?)?,
             false => next_message(said, ask),
         };
         (s, text)
@@ -1892,7 +1894,7 @@ mod tests {
     /// No `agy` a análise só lê: o primeiro pedido não manda testar.
     #[test]
     fn the_agy_analysis_is_not_told_to_test() {
-        let cfg = config("agy-texto");
+        let mut cfg = config("agy-texto");
         let c = db::open(&cfg.db_path()).unwrap();
         let s = Session {
             id: "s1".into(),
@@ -1909,9 +1911,10 @@ mod tests {
             summarized: 0,
             busy: false,
         };
-        let told = |b| first_message(&c, &s, "investiga", "nada", b).unwrap();
-        assert!(told(crate::config::Backend::Claude).contains("testar localmente"));
-        let agy = told(crate::config::Backend::Agy);
+        let told = |cfg: &Config| first_message(cfg, &c, &s, "investiga", "nada").unwrap();
+        assert!(told(&cfg).contains("testar localmente"));
+        cfg.backend = crate::config::Backend::Agy;
+        let agy = told(&cfg);
         assert!(!agy.contains("testar localmente"), "{agy}");
         assert!(agy.contains("não roda teste nem outro comando"), "{agy}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);

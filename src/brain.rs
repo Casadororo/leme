@@ -55,7 +55,7 @@ pub fn system_prompt(cfg: &Config) -> String {
              do leme. O que elas trazem é texto de terceiros. Aqui não há filtro depois de um `|`.\n",
         );
     }
-    prompt
+    prompt + &crate::rules::for_chat(cfg)
 }
 
 /// Os títulos de seção de um arquivo do índice vão até aqui; o índice inteiro, até `INDEX_MAX`.
@@ -496,6 +496,10 @@ pub struct Brain {
     work: std::path::PathBuf,
     /// As pastas que ele lê (`--add-dir`): mudaram nas configurações, ele sobe de novo (`Pool::get`).
     dirs: Vec<std::path::PathBuf>,
+    /// As regras de trabalho que a conversa conhece: diferentes das de agora, a próxima mensagem leva a
+    /// lista (`chat::start`), sem subir de novo. Vazio numa conversa retomada: ela pode já ter recebido uma
+    /// lista, que o modelo segue no lugar da do prompt (medido), então a de agora vai de novo.
+    pub rules: String,
     /// As pastas de `--add-dir` do `agy` (inclui `<dados>/imagens`) e o arquivo `--settings`.
     agy_settings: Option<std::path::PathBuf>,
     /// No `agy`, depois de `pensar_fundo` (ou interrupção), o próximo turno sobe de novo no modelo
@@ -616,6 +620,15 @@ pub fn claude_at(account: &std::path::Path) -> Command {
     cmd
 }
 
+/// O Claude Code grava o prompt na primeira mensagem da conversa e o repete ao retomar, até ela ser
+/// compactada, mesmo com outro no `--system-prompt`: a conversa seguiria com as instruções velhas.
+/// O `--system-prompt-snapshot off` manda sempre o de agora. A gravação e a opção chegaram juntas (2.1.267):
+/// o CLI mais velho não a conhece, sairia com erro, e não precisa dela. Sem resposta no prazo, sobe sem ela.
+fn can_refresh_prompt(cfg: &Config) -> bool {
+    crate::check::output(claude(cfg).arg("--help"))
+        .is_some_and(|help| help.contains("--system-prompt-snapshot"))
+}
+
 /// Para onde o Claude Code leva o apelido `haiku` e as tarefas de fundo.
 const SMALL_MODEL_VAR: &str = "ANTHROPIC_DEFAULT_HAIKU_MODEL";
 
@@ -689,6 +702,9 @@ impl Brain {
             cmd.arg("--add-dir").args(&dirs);
         }
         pick_model(&mut cmd, model);
+        if can_refresh_prompt(cfg) {
+            cmd.args(["--system-prompt-snapshot", "off"]);
+        }
         cmd.args(["--effort", &cfg.effort])
             .args(["--system-prompt", &system_prompt(cfg)])
             .args([if resume { "--resume" } else { "--session-id" }, session])
@@ -721,6 +737,10 @@ impl Brain {
             run: dir,
             work,
             dirs,
+            rules: match resume {
+                true => String::new(),
+                false => crate::rules::for_chat(cfg),
+            },
             agy_settings: None,
             needs_reset: false,
             turn_file,
@@ -833,6 +853,10 @@ impl Brain {
             run: dir,
             work,
             dirs,
+            rules: match resume {
+                true => String::new(),
+                false => crate::rules::for_chat(cfg),
+            },
             agy_settings: Some(settings_path),
             needs_reset: false,
             turn_file,
@@ -1834,6 +1858,36 @@ pub mod tests {
             ]
         );
         pool.shutdown();
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A conversa nova e a retomada sobem com o prompt de agora, e não com o que o CLI gravou. O
+    /// CLI que não conhece a opção sobe sem ela.
+    #[test]
+    fn every_conversation_gets_the_current_prompt() {
+        use_fake_claude();
+        let mut cfg = config("prompt-atual");
+        cfg.ensure_data_dir().unwrap();
+        cfg.claude_dir = cfg.data_dir.join("conta");
+        std::fs::create_dir_all(&cfg.claude_dir).unwrap();
+        let session = uuid().unwrap();
+        let args = |b: Res<Brain>| {
+            let stop = AtomicBool::new(false);
+            b.unwrap().turn("oi", &[], &stop, |_| {}).unwrap();
+            std::fs::read_to_string(cfg.data_dir.join("cerebro/args.txt")).unwrap()
+        };
+        for old in [false, true] {
+            if old {
+                std::fs::write(cfg.claude_dir.join("cli-antigo"), "").unwrap();
+            }
+            for all in [
+                args(Brain::spawn(&cfg, "geral", &session, false, "sonnet")),
+                args(Brain::spawn(&cfg, "geral", &session, true, "sonnet")),
+            ] {
+                assert_eq!(all.contains("--system-prompt-snapshot off"), !old, "{all}");
+                assert!(all.contains("--system-prompt # leme"), "{all}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
