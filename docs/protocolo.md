@@ -46,6 +46,16 @@ trocar de sessão e a compactar a conversa.
 
 - **`palavras`** são as suas mensagens, literais. Quem grava é o núcleo. O revisor as lê junto com os
   itens, então um pedido que não virou item também é cobrado.
+- **Quem quebra o pedido em itens é o cérebro**, na mesma chamada que começa o trabalho (o `itens` do
+  `comecar_trabalho`). O núcleo grava a lista e a mostra no bloco da tarefa, então dá para ver na hora o
+  que ficou de fora.
+- **Lista vazia ou que não veio:** o núcleo não recusa nem inventa; o pedido vira um item só, com as suas
+  palavras inteiras, e a conferência é contra elas.
+- **Lista com menos itens que o pedido** é onde um pedido sumiria antes de existir, e contar itens não o
+  acha. Quem acha é o revisor: ele compara as `palavras` com os itens e, para o que ficou de fora, cita o
+  trecho literal. O núcleo só aceita a citação que está mesmo nas suas palavras; ela vira um item novo e
+  segue o caminho dos outros (a volta, ou «em parte»). Se a mesma mensagem abriu outros trabalhos, o
+  revisor recebe o título e os itens deles, para não cobrar de um o que foi para o outro.
 - **Item não se apaga nem se reescreve.** O que você disser no meio entra como item novo, e, quando duas
   falas se contradizem, vale a mais nova.
 
@@ -97,6 +107,7 @@ O agente parar não quer dizer que o pedido acabou.
 | parado | conferindo, ou esperando algo que passa sozinho | rodando, com uma linha: «conferindo», «espera a base liberar; tenta às 14:10» |
 | parado | completo | pronto |
 | parado | em parte, depois de o leme insistir | pronto em parte, com o que ficou de fora e por quê |
+| parado | feito, com item sem como conferir | pronto, com a linha do que o leme não conferiu |
 | parado | precisa de você | precisa de você, com a pergunta |
 | caiu | falhou | falhou, com o motivo |
 | parado por você | cancelado | parado |
@@ -108,9 +119,12 @@ Os nomes se traduzem para os dos padrões abertos A2A e MCP Tasks (`working`, `i
 
 Uma por entrega, nunca uma por passo. O revisor é uma sessão do leme que só lê (arquivos, `git` e `gh`),
 recebe as suas palavras, os itens e a entrega, e devolve, para cada item, `confirmado`, `falta` ou
-`sem_como_conferir`, e uma saída:
+`sem_como_conferir`, e uma saída (abaixo). O `sem_como_conferir` não conta como confirmado: o pedido não
+fecha como completo, e a resposta que chega a você diz, numa linha do leme, qual item ele não conferiu e
+por quê («não conferi se o e-mail chegou: o leme não lê essa caixa»). Também não gasta uma volta, porque
+o agente não tem como resolver. As saídas:
 
-- **completo**: a resposta chega a você.
+- **completo**: todo item confirmado, e a resposta chega a você.
 - **volta**: o agente consegue fazer o que falta. O leme devolve a ele só os itens que faltam e o que o
   revisor viu.
 - **você**: falta uma decisão, uma credencial ou uma autorização.
@@ -172,23 +186,26 @@ O mesmo contrato, com o que muda por ser ao vivo:
 Com o Claude Code 2.1.355 e o Sonnet 5.6 no esforço alto, em 22/12/2026:
 
 - **A ferramenta carregada de início** (`alwaysLoad`) tirou uma chamada: a vez caiu de 5,8 s para 4,2 a
-  4,8 s. O agente a chamou mesmo quando o pedido não a citava.
+  4,8 s (uma rodada de cada). O agente a chamou mesmo quando o pedido não a citava.
 - **A cobrança** funcionou nas duas formas, em `-p` e em segundo plano: com o pedido proibindo
   ferramentas, o agente ia parar sem entregar e entregou na primeira cobrança. Numa prova à parte ele
   recusou, e por isso «sem entrega» é um caso tratado.
 - **Depois de compactar** a conversa, a entrega continuou chegando, porque a ferramenta e a cobrança
   ficam fora dela.
-- **Na retomada**, o contrato só continua se as opções da sessão forem repetidas. Do jeito que o leme
-  retoma hoje, a cópia perde o contrato e também o modelo: começou em Sonnet e voltou em Opus.
+- **Na retomada**, o contrato continua se a sessão for acordada sem opção nenhuma (o mesmo id, com as
+  opções salvas) ou se todas forem repetidas. Do jeito que o leme retoma hoje, com só o nome, a cópia
+  perde o contrato e também o modelo: começou em Sonnet e voltou em Opus.
 - **O revisor** acertou 6 de 6 casos montados: uma entrega boa, um print que não existia, uma explicação
   prometida e não escrita, um pedido que não tinha virado item, uma entrega que mandava o revisor
-  aprovar e uma publicação sem credencial. Custou de US$ 0,06 a 0,13 e levou de 24 a 52 segundos.
+  aprovar e uma publicação sem credencial (uma rodada por caso). Custou de US$ 0,06 a 0,13 e levou de 24 a 52 segundos.
 
 Fontes: o harness de trabalho longo da Anthropic, onde o avaliador passou a rodar uma vez, no fim
 (<https://www.anthropic.com/engineering/harness-design-long-running-apps>), e a lista de itens que o
 agente não edita
-(<https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents>); o estudo MAST, com
-23,5% das falhas em encerrar cedo ou verificar mal (<https://arxiv.org/html/2503.13657v3>); o A2A
+(<https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents>); o estudo MAST, que
+mede três modos perto deste problema: encerrar cedo (6,2%), verificação ausente ou incompleta (8,2%) e
+verificação errada (9,1%) (<https://arxiv.org/html/2503.13657v3>; o artigo não deixa claro se a base são
+as execuções ou as falhas); o A2A
 (<https://a2a-protocol.org>), o MCP Tasks (<https://modelcontextprotocol.io/extensions/tasks/overview>) e
 os hooks do Claude Code (<https://code.claude.com/docs/en/hooks>).
 
@@ -196,5 +213,5 @@ os hooks do Claude Code (<https://code.claude.com/docs/en/hooks>).
 
 1. Trabalhos: o pedido, a entrega, a cobrança, o revisor, a volta e a espera.
 2. A análise, a pesquisa e a conversa principal no mesmo contrato.
-3. O resto de receber vários pedidos seguidos: a mensagem que entra no meio do turno e o cartão que não
-   expira com a mensagem seguinte.
+3. O resto de receber vários pedidos seguidos: a mensagem que entra no meio do turno. O cartão que não
+   expira com a mensagem seguinte vai antes, num PR à parte.
