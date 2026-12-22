@@ -173,6 +173,9 @@ pub enum Out {
         #[serde(default)]
         #[cfg_attr(test, ts(optional))]
         id: Option<String>,
+        /// O trabalho ou a pesquisa da ficha em que ela foi escrita; vazio, a conversa principal.
+        #[serde(default)]
+        ws: String,
     },
     /// A frente da mensagem, antes da resposta. `back` é a frente de onde a conversa saiu quando o
     /// roteador (ou o cérebro) a trocou sozinho: a tela oferece «voltar para <back>» (`/mover`).
@@ -388,6 +391,9 @@ pub enum Out {
     Note {
         level: Level,
         text: String,
+        /// O trabalho ou a pesquisa da ficha de que ele fala; vazio, a conversa principal.
+        #[serde(default)]
+        ws: String,
     },
     /// A frente da conversa mudou.
     Front {
@@ -398,9 +404,17 @@ pub enum Out {
         #[serde(default)]
         task: Option<Opened>,
     },
-    /// A conversa com o trabalho aberto, inteira e na ordem (`tasks::talk`): o que o operador disse e o
-    /// que ele respondeu. Vem ao abrir e sempre que muda; fica guardada com a tarefa, fora da
+    /// A ficha que a tela abriu ao lado (`In::Open`), e de novo quando muda. Sem `task`, ela não abre, e
+    /// `note` diz por quê; com os dois, dá para ler, mas não para conversar. Estado: não se grava em
     /// `tela.jsonl`.
+    Side {
+        id: String,
+        task: Option<Opened>,
+        note: Option<String>,
+    },
+    /// A conversa com o trabalho aberto (na principal ou na ficha), inteira e na ordem (`tasks::talk`): o
+    /// que o operador disse e o que ele respondeu. Vem ao abrir e sempre que muda; fica guardada com a
+    /// tarefa, fora da `tela.jsonl`.
     Talk {
         id: String,
         items: Vec<tasks::Told>,
@@ -544,8 +558,31 @@ pub struct Opened {
     pub question: String,
     /// O resultado inteiro.
     pub text: String,
-    /// A frente da conversa principal, para onde «← conversa principal» e `/frente` voltam.
+    /// A frente da conversa principal, para onde «← conversa principal» e `/frente` voltam; vazia na ficha
+    /// (`Out::Side`), que não sai dela.
     pub back: String,
+}
+
+impl Opened {
+    fn of(s: &tasks::Saved, back: String) -> Opened {
+        let t = &s.task;
+        let briefing = (s.briefing.as_ref()).and_then(|b| std::fs::read_to_string(b).ok());
+        Opened {
+            id: t.id.clone(),
+            kind: t.kind.clone(),
+            title: t.title.clone(),
+            state: t.state.clone(),
+            question: s.pergunta.clone().or(briefing).unwrap_or_default(),
+            // Rodando, ainda não há resultado: o cartão segue o painel.
+            text: match t.state.as_str() {
+                "rodando" => String::new(),
+                _ => (t.text.clone())
+                    .or(t.summary.clone())
+                    .unwrap_or_else(|| "(sem resultado)".into()),
+            },
+            back,
+        }
+    }
 }
 
 /// Uma mensagem na fila da frente dela.
@@ -580,6 +617,17 @@ pub enum In {
         /// novo não vira outro pedido.
         #[serde(default)]
         #[cfg_attr(test, ts(optional))]
+        id: Option<String>,
+        /// O trabalho ou a pesquisa da ficha (`Open`) a que a linha vai, em qualquer estado, sem trocar a
+        /// conversa. É sempre texto para ele: nem comando, nem `@frente`, nem decisão de cartão.
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional))]
+        task: Option<String>,
+    },
+    /// Abre ao lado a ficha de um trabalho ou de uma pesquisa (`Out::Side`), sem trocar a conversa; nulo a
+    /// fecha. Uma por vez. O núcleo não guarda qual estava aberta: a tela pede de novo ao recarregar.
+    Open {
+        #[serde(default)]
         id: Option<String>,
     },
     /// O pedido `id` (`Out::Asking`) já não espera nada do operador.
@@ -721,10 +769,14 @@ pub struct Chat<'a> {
     /// As análises cuja resposta não saiu porque o Claude falhou: voltam depois do próximo turno que der
     /// certo (`analyses`), e não a cada passada, que gastaria as tentativas em instantes.
     held: Vec<String>,
-    /// A conversa do trabalho aberto, como a tela já a tem.
-    talked: Option<(String, Vec<tasks::Told>)>,
+    /// A conversa de cada trabalho aberto (na principal e na ficha), como a tela já a tem.
+    talked: HashMap<String, Vec<tasks::Told>>,
     /// A tarefa aberta numa conversa própria (`/abrir`), e a frente para onde se volta.
     opened: Option<Opened>,
+    /// A ficha aberta ao lado (`In::Open`), como a tela já a tem.
+    side: Option<(String, Option<Out>)>,
+    /// De quem é o que o motor diz agora (`Note::ws`): a tarefa da ficha, ou vazio, a principal.
+    about: String,
     /// Quantas propostas aprovadas estão rodando, cada uma na sua thread.
     acting: Arc<AtomicUsize>,
     /// As propostas rodando, cada uma com o `Watch` que cancela até a escrita passar pelo portão.
@@ -907,6 +959,7 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
             "leme · {} · /ajuda",
             fronts::index_line(&fronts, time::now_ms())
         ),
+        ws: String::new(),
     });
     // Os pedidos que o leme não terminou antes de fechar voltam à fila, na ordem.
     if let Err(e) = chat.pick_up(true) {
@@ -917,6 +970,7 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
         chat.tx.show(Out::Note {
             level: Level::Warn,
             text,
+            ws: String::new(),
         });
     }
     // O que passou com o leme fechado vem logo abaixo da abertura, antes de qualquer mensagem.
@@ -1066,7 +1120,9 @@ impl<'a> Chat<'a> {
             tasks: Seen::default(),
             recorded: HashSet::new(),
             held: Vec::new(),
-            talked: None,
+            talked: HashMap::new(),
+            side: None,
+            about: String::new(),
             opened: None,
             acting: Arc::default(),
             acts: Arc::default(),
@@ -1089,7 +1145,12 @@ impl<'a> Chat<'a> {
     /// Devolve `true` para sair.
     pub fn input(&mut self, input: In) -> Res<bool> {
         match input {
-            In::Line { text, images, id } => {
+            In::Line {
+                text,
+                images,
+                id,
+                task,
+            } => {
                 let id = id.filter(|id| brain::is_uuid(id));
                 // Mandada de novo depois de uma queda do núcleo: já está gravada.
                 if let Some(id) = &id
@@ -1099,7 +1160,17 @@ impl<'a> Chat<'a> {
                     return Ok(false);
                 }
                 self.line_id = Some(id.clone().map_or_else(brain::uuid, Ok)?);
+                let pics = images.as_ref().is_some_and(|p| !p.is_empty());
                 let done = match images {
+                    _ if task.is_some() => {
+                        let task = task.unwrap_or_default();
+                        self.about(&task, |c| {
+                            if let Err(e) = c.aside(&task, text.trim(), pics) {
+                                c.note(Level::Warn, e.to_string());
+                            }
+                        });
+                        Ok(false)
+                    }
                     Some(pics) if !pics.is_empty() => {
                         self.pictures(text.trim_end(), &pics).map(|()| false)
                     }
@@ -1110,6 +1181,15 @@ impl<'a> Chat<'a> {
                     self.out(Out::Got { id });
                 }
                 done
+            }
+            In::Open { id } => {
+                if let Some(id) = &id {
+                    self.talked.remove(id);
+                }
+                self.side = id.map(|id| (id, None));
+                self.beside();
+                self.talk();
+                Ok(false)
             }
             In::Dismiss { id } => {
                 requests::dismiss(&self.c, &id)?;
@@ -1282,6 +1362,7 @@ impl<'a> Chat<'a> {
             text: line.into(),
             id: self.line_id.clone(),
             images: ids.clone(),
+            ws: String::new(),
         });
         self.near = None;
         self.send(text, None, deep, ids)
@@ -1295,6 +1376,7 @@ impl<'a> Chat<'a> {
                 text: line.into(),
                 id: self.line_id.clone(),
                 images: vec![],
+                ws: String::new(),
             });
         }
         if let Some(id) = self.editing.take() {
@@ -1597,11 +1679,68 @@ impl<'a> Chat<'a> {
             self.front(&route.ws);
             return Ok(());
         }
+        self.last = Some((body.clone(), images.clone()));
+        self.last_round = Some((route.ws.clone(), body.clone(), None));
+        self.enter(route, body, images, deep, moved, from)
+    }
+
+    /// Uma linha da ficha (`In::Line` com `task`): vai para aquele trabalho ou pesquisa, como ele estiver, e
+    /// a conversa principal, o cartão das teclas e o que o `/mover` alcança ficam como estão.
+    fn aside(&mut self, id: &str, text: &str, pics: bool) -> Res<()> {
+        if pics {
+            return Err("aqui só vai texto: mande a imagem na conversa principal".into());
+        }
+        if text.is_empty() {
+            return Ok(());
+        }
+        let (_, s) = tasks::by_id(self.cfg, id)?;
+        if s.task.kind != "pesquisa" || s.task.state == "rodando" {
+            return self.say_to(id, text);
+        }
+        self.out(Out::Mine {
+            text: text.into(),
+            id: self.line_id.clone(),
+            images: vec![],
+            ws: id.into(),
+        });
+        let route = Route {
+            ws: id.into(),
+            why: Why::Task,
+        };
+        self.enter(route, text.into(), vec![], false, false, None)
+    }
+
+    /// Roda `f` com o que ele disser marcado como da conversa `ws`, se ela é a de uma ficha.
+    fn about<T>(&mut self, ws: &str, f: impl FnOnce(&mut Self) -> T) -> T {
+        let ws = match self.is_side(ws) {
+            true => ws.to_string(),
+            false => String::new(),
+        };
+        let before = std::mem::replace(&mut self.about, ws);
+        let done = f(self);
+        self.about = before;
+        done
+    }
+
+    /// `ws` é a conversa de uma tarefa (o id leva `:`, que o nome de uma frente nunca tem), fora da
+    /// principal: só a ficha a mostra.
+    fn is_side(&self, ws: &str) -> bool {
+        ws.contains(':') && self.opened.as_ref().is_none_or(|o| o.id != ws)
+    }
+
+    /// Grava a mensagem e a põe a andar na conversa dela: agora, ou na fila do turno que roda ali.
+    fn enter(
+        &mut self,
+        route: Route,
+        body: String,
+        images: Vec<String>,
+        deep: bool,
+        moved: bool,
+        from: Option<String>,
+    ) -> Res<()> {
         // Gravada antes de tudo: daqui em diante ela não se perde.
         let id = self.line_id.take().map_or_else(brain::uuid, Ok)?;
         let n = requests::add(&self.c, &id, &route.ws, &body, &images, deep)?;
-        self.last = Some((body.clone(), images.clone()));
-        self.last_round = Some((route.ws.clone(), body.clone(), None));
         let ws = route.ws.clone();
         let w = Waiting {
             n,
@@ -1619,7 +1758,9 @@ impl<'a> Chat<'a> {
             let soon = self.offer(&w).unwrap_or(false);
             self.queue.push_back(w);
             self.queued();
-            self.front(&ws);
+            if !self.is_side(&ws) {
+                self.front(&ws);
+            }
             let ahead = self.queue.iter().filter(|q| q.route.ws == ws).count();
             self.note(
                 Level::Dim,
@@ -1645,9 +1786,12 @@ impl<'a> Chat<'a> {
         {
             let Some(w) = self.queue.remove(i) else { break };
             self.queued();
-            if let Err(e) = self.start(w) {
-                self.note(Level::Warn, format!("erro: {e}"));
-            }
+            let ws = w.route.ws.clone();
+            self.about(&ws, |c| {
+                if let Err(e) = c.start(w) {
+                    c.note(Level::Warn, format!("erro: {e}"));
+                }
+            });
         }
     }
 
@@ -1860,25 +2004,63 @@ impl<'a> Chat<'a> {
                 self.note(Level::Warn, format!("{e}. A sua mensagem era: {text}"));
             }
         }
-        self.tasks()
+        // A passada olha todas as tarefas: o aviso de outra não é desta conversa.
+        self.about("", |c| c.tasks())
     }
 
-    /// A conversa do trabalho aberto, quando mudou.
+    /// A conversa de cada trabalho aberto, na principal e na ficha, quando mudou.
     fn talk(&mut self) {
-        let open = self.opened.as_ref().filter(|o| o.kind == "trabalho");
-        let Some((id, path)) = open.map(|o| (o.id.clone(), tasks::path(self.cfg, &o.id))) else {
-            self.talked = None;
-            return;
-        };
-        let Ok(s) = tasks::load(&path) else {
-            return;
-        };
-        let now = Some((id.clone(), tasks::talk(&path, &s)));
-        if self.talked != now {
-            self.talked = now;
+        let mut ids: Vec<String> = (self.opened.iter().map(|o| &o.id))
+            .chain(self.side.iter().map(|(id, _)| id))
+            .cloned()
+            .collect();
+        ids.dedup();
+        self.talked.retain(|id, _| ids.contains(id));
+        for id in ids {
+            let Ok((path, s)) = tasks::by_id(self.cfg, &id) else {
+                continue;
+            };
+            if s.task.kind != "trabalho" {
+                continue;
+            }
             let items = tasks::talk(&path, &s);
-            self.out(Out::Talk { id, items });
+            if self.talked.get(&id) != Some(&items) {
+                self.talked.insert(id.clone(), items.clone());
+                self.out(Out::Talk { id, items });
+            }
         }
+    }
+
+    /// A ficha aberta ao lado, quando mudou. A que não abre se diz uma vez, e fecha.
+    fn beside(&mut self) {
+        let Some((id, sent)) = self.side.take() else {
+            return;
+        };
+        let (task, note) = match tasks::by_id(self.cfg, &id) {
+            Ok((_, s)) if s.task.kind == "trabalho" => {
+                let deaf = tasks::hears(self.cfg, &s).err().map(|e| e.to_string());
+                (Some(Opened::of(&s, String::new())), deaf)
+            }
+            Ok((_, s)) if s.task.kind == "pesquisa" => (Some(Opened::of(&s, String::new())), None),
+            Ok((_, s)) => {
+                let why = format!("«{}» não tem uma conversa para abrir", s.task.title);
+                (None, Some(why))
+            }
+            Err(_) => (
+                None,
+                Some("não achei este trabalho neste computador".into()),
+            ),
+        };
+        let open = task.is_some();
+        let now = Out::Side {
+            id: id.clone(),
+            task,
+            note,
+        };
+        if sent.as_ref() != Some(&now) {
+            self.out(now.clone());
+        }
+        self.side = open.then_some((id, Some(now)));
     }
 
     /// «Tentar de novo» ou «cancelar» num trabalho que não passou do aviso de abertura: numa thread,
@@ -1889,12 +2071,13 @@ impl<'a> Chat<'a> {
         }
         let (cfg, tx) = (self.cfg.clone(), self.tx.clone());
         let (id, text) = (id.to_string(), text.to_string());
+        let ws = self.about.clone();
         std::thread::spawn(move || {
             let (level, text) = match tasks::tell(&cfg, &id, &text) {
                 Ok(line) => (Level::Dim, line),
                 Err(e) => (Level::Warn, e.to_string()),
             };
-            tx.send(Out::Note { level, text });
+            tx.send(Out::Note { level, text, ws });
         });
         true
     }
@@ -2007,7 +2190,7 @@ impl<'a> Chat<'a> {
         let now = time::now_ms();
         // «voltar» só quando a troca não foi pedida: o roteador, ou o cérebro com `[rota: x]`.
         let asked = matches!(route.why, Why::Explicit | Why::Moved | Why::Task);
-        if back.is_none() {
+        if back.is_none() && !self.is_side(&route.ws) {
             self.route_line(&route, from.as_deref().filter(|_| !asked));
         }
         // A frente da tela muda com a mensagem, não com a da fila que começa depois.
@@ -2335,8 +2518,9 @@ impl<'a> Chat<'a> {
         if !heard.is_empty() {
             self.queued();
         }
+        let ws = e.ws.clone();
         let done = self
-            .finish_turn(e, &Vec::from(heard))
+            .about(&ws, |c| c.finish_turn(e, &Vec::from(heard)))
             .and_then(|()| self.asking());
         self.drain();
         if self.running.is_empty() {
@@ -2529,7 +2713,8 @@ impl<'a> Chat<'a> {
             (turn["recusadas"].as_array()).is_some_and(|l| l.iter().any(|r| r == t))
                 && !out.tools.iter().any(|done| done.ends_with(t))
         });
-        let to = match marker.filter(|to| !moved && *to != ws) {
+        // Na ficha, a mensagem é daquela tarefa: ele não a leva para a conversa principal.
+        let to = match marker.filter(|to| !moved && *to != ws && !self.is_side(&ws)) {
             Some(to) => fronts::sync(&self.c, cfg)?.into_iter().find(|f| f.id == to),
             None => None,
         };
@@ -2622,8 +2807,10 @@ impl<'a> Chat<'a> {
             return Ok(());
         }
         let line = asked.split_whitespace().collect::<Vec<_>>().join(" ");
-        let about = context::cut(&line, 80);
-        self.note(Level::Dim, format!("chegou depois, sobre «{about}»:"));
+        let what = context::cut(&line, 80);
+        self.about(ws, |c| {
+            c.note(Level::Dim, format!("chegou depois, sobre «{what}»:"))
+        });
         let text = redact::redact(text).into_owned();
         self.out(Out::Text {
             ws: ws.into(),
@@ -2808,7 +2995,9 @@ impl<'a> Chat<'a> {
             // Na conversa do trabalho, falando com ele agora: a resposta dele já está à vista, e uma
             // linha a cada fim na conversa principal seria ruído. A pergunta sempre vai: é nela que se
             // responde de lá.
-            let talking = self.opened.as_ref().is_some_and(|o| o.id == s.task.id)
+            let open = self.opened.as_ref().is_some_and(|o| o.id == s.task.id)
+                || self.side.as_ref().is_some_and(|(id, _)| *id == s.task.id);
+            let talking = open
                 && told
                     .iter()
                     .any(|m| m.from.is_none() && now - m.at < TALKING_MS);
@@ -2885,6 +3074,7 @@ impl<'a> Chat<'a> {
         for id in gone {
             self.out(Out::TaskGone { id });
         }
+        self.beside();
         self.talk();
         Ok(())
     }
@@ -2995,6 +3185,7 @@ impl Chat<'_> {
         self.out(Out::Note {
             level,
             text: db::say(&text.into()),
+            ws: self.about.clone(),
         });
     }
 
@@ -3067,10 +3258,12 @@ impl Chat<'_> {
             self.note(Level::Text, "diga a tarefa: /abrir <id>");
             return Ok(());
         }
-        let path = tasks::path(self.cfg, id);
-        let Ok(s) = tasks::load(&path) else {
-            self.note(Level::Text, format!("não há a tarefa «{id}»"));
-            return Ok(());
+        let s = match tasks::by_id(self.cfg, id) {
+            Ok((_, s)) => s,
+            Err(e) => {
+                self.note(Level::Text, e.to_string());
+                return Ok(());
+            }
         };
         if s.task.state == "rodando" && !matches!(s.task.kind.as_str(), "pesquisa" | "trabalho") {
             self.note(
@@ -3082,10 +3275,6 @@ impl Chat<'_> {
             );
             return Ok(());
         }
-        let briefing = s
-            .briefing
-            .as_ref()
-            .and_then(|b| std::fs::read_to_string(b).ok());
         let back = match &self.opened {
             Some(o) => o.back.clone(),
             None => self
@@ -3093,27 +3282,10 @@ impl Chat<'_> {
                 .as_ref()
                 .map_or(fronts::GERAL.to_string(), |(w, _)| w.clone()),
         };
-        let t = &s.task;
-        self.opened = Some(Opened {
-            id: t.id.clone(),
-            kind: t.kind.clone(),
-            title: t.title.clone(),
-            state: t.state.clone(),
-            question: s.pergunta.clone().or(briefing).unwrap_or_default(),
-            // Rodando, ainda não há resultado: o cartão segue o painel.
-            text: match t.state.as_str() {
-                "rodando" => String::new(),
-                _ => t
-                    .text
-                    .clone()
-                    .or(t.summary.clone())
-                    .unwrap_or_else(|| "(sem resultado)".into()),
-            },
-            back,
-        });
+        self.opened = Some(Opened::of(&s, back));
         self.current = Some((id.to_string(), time::now_ms()));
         self.front(id);
-        self.talked = None;
+        self.talked.remove(id);
         self.talk();
         Ok(())
     }
@@ -3628,6 +3800,7 @@ impl Screen {
                 | Out::Got { .. }
                 | Out::Asking { .. }
                 | Out::Front { .. }
+                | Out::Side { .. }
                 | Out::Talk { .. }
                 | Out::Task { .. }
                 | Out::TaskGone { .. }
@@ -4880,6 +5053,7 @@ pub mod tests {
                 Out::Note {
                     level: Level::Warn,
                     text,
+                    ..
                 } => Some(text),
                 _ => None,
             })
@@ -5569,7 +5743,7 @@ pub mod tests {
         r.input(board("quadro de dados")).unwrap();
         let shown: Vec<Out> = rx.try_iter().collect();
         assert!(
-            matches!(shown.last(), Some(Out::Note { level: Level::Warn, text }) if text.contains("não é o slug")),
+            matches!(shown.last(), Some(Out::Note { level: Level::Warn, text, .. }) if text.contains("não é o slug")),
             "{shown:?}"
         );
         r.guard = None;
@@ -5700,6 +5874,7 @@ pub mod tests {
                 text: "oi".into(),
                 images: None,
                 id: None,
+                task: None,
             }
         );
         assert!(serde_json::from_str::<In>(r#"{"t":"apagar"}"#).is_err());
@@ -5856,6 +6031,7 @@ pub mod tests {
             text: text.into(),
             images: None,
             id: None,
+            task: None,
         }
     }
 
@@ -6125,7 +6301,8 @@ pub mod tests {
             Out::Mine {
                 text: "a tabela_pedidos duplicou? senha=[redigido]".into(),
                 id: None,
-                images: vec![]
+                images: vec![],
+                ws: String::new(),
             }
         );
         assert!(matches!(
@@ -6530,6 +6707,7 @@ pub mod tests {
             text: "PERGUNTA olha esse print".into(),
             images: None,
             id: Some(id.clone()),
+            task: None,
         };
         // A mesma linha de novo, como a tela a manda depois de uma queda, não vira outro pedido.
         let outs = run(&cfg, vec![ask.clone(), ask]);
@@ -6930,6 +7108,223 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// A ficha ao lado: abre, conversa e fecha com um turno rodando na principal, e nada da principal se
+    /// mexe (a frente, o cartão das teclas, o que o `/mover` alcança). Tudo o que é dela vem com o id, e o
+    /// que se escreve nela é texto para o trabalho, nunca comando nem decisão.
+    #[test]
+    fn the_side_card_talks_without_touching_the_main_conversation() {
+        brain::tests::use_fake_claude();
+        let (cfg, ids) = card_ready("ficha", &["Um\n\nA."]);
+        for name in ["pedidos", "fretes"] {
+            let card = format!("# {name}\n\nA frente {name}.\n");
+            std::fs::write(fronts::cards_dir(&cfg).join(format!("{name}.md")), card).unwrap();
+        }
+        let mut a = tasks::tests::research("pesquisa:a", "pedidos");
+        a.task.state = "pronto".into();
+        a.task.ended_at = Some(time::now_ms());
+        a.task.title = "por que duplica?".into();
+        a.task.text = Some("O LOTE GRAVA ANTES DE CONFERIR.".into());
+        a.web = true;
+        tasks::save(&tasks::path(&cfg, "pesquisa:a"), &a).unwrap();
+        let mut job = tasks::tests::research("trabalho:b", "pedidos");
+        job.task.kind = "trabalho".into();
+        job.task.title = "listar a raiz".into();
+        job.task.state = "pronto".into();
+        job.task.ended_at = Some(time::now_ms());
+        job.task.text = Some("Listei.".into());
+        job.pergunta = Some("Liste a raiz.".into());
+        job.conversa = Some("s-b".into());
+        tasks::save(&tasks::path(&cfg, "trabalho:b"), &job).unwrap();
+        job.task.id = "trabalho:c".into();
+        job.conversa = None;
+        tasks::save(&tasks::path(&cfg, "trabalho:c"), &job).unwrap();
+        job.task.id = "merge:d".into();
+        job.task.kind = "merge".into();
+        tasks::save(&tasks::path(&cfg, "merge:d"), &job).unwrap();
+
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.keys = true;
+        r.tasks().unwrap();
+        r.say("@pedidos a tabela_pedidos duplicou?").unwrap();
+        r.wait(ids[0]).unwrap();
+        r.input(line("devagar: e o frete?")).unwrap();
+        r.near = Some(ids[0]);
+        (r.guard, r.covered) = (None, false);
+        unbusy(&rx);
+        let main = |r: &Chat| {
+            (
+                r.current.clone().map(|(ws, _)| ws),
+                r.opened.clone(),
+                r.last.clone(),
+                r.last_round.clone(),
+                r.near,
+                r.pending.clone(),
+                r.running.contains_key("pedidos"),
+            )
+        };
+        let before = main(&r);
+        assert_eq!(before.0.as_deref(), Some("pedidos"));
+        assert!(before.6);
+        let open = |id: &str| In::Open {
+            id: Some(id.into()),
+        };
+        let to = |id: &str, text: &str| In::Line {
+            text: text.into(),
+            images: None,
+            id: None,
+            task: Some(id.into()),
+        };
+
+        // A pesquisa que acabou: a ficha com a pergunta e o resultado, e uma conversa dela.
+        r.input(open("pesquisa:a")).unwrap();
+        let outs = unbusy(&rx);
+        assert!(
+            matches!(&outs[..], [Out::Side { id, task: Some(t), note: None }]
+                if id == "pesquisa:a" && t.question == "por que duplica?"
+                    && t.text == "O LOTE GRAVA ANTES DE CONFERIR." && t.back.is_empty()),
+            "{outs:#?}"
+        );
+        for text in ["/clear", "@fretes e o webhook?", "/mover fretes"] {
+            r.input(to("pesquisa:a", text)).unwrap();
+        }
+        // A caixa vazia não é o Enter do cartão.
+        let outs = unbusy(&rx);
+        r.input(to("pesquisa:a", "")).unwrap();
+        assert!(unbusy(&rx).is_empty());
+        assert_eq!(main(&r), before);
+        let mine: Vec<&str> = (outs.iter())
+            .filter_map(|o| match o {
+                Out::Mine { text, ws, .. } if ws == "pesquisa:a" => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(mine, ["/clear", "@fretes e o webhook?", "/mover fretes"]);
+        assert!(
+            outs.iter().any(|o| matches!(o, Out::Note { text, ws, .. }
+                if text.starts_with("na fila") && ws == "pesquisa:a")),
+            "{outs:#?}"
+        );
+        r.settle().unwrap();
+        let after = main(&r);
+        assert_eq!((&after.0, &after.1), (&before.0, &before.1));
+        assert_eq!(
+            (&after.2, after.4, &after.5),
+            (&before.2, before.4, &before.5)
+        );
+        let outs = unbusy(&rx);
+        assert!(
+            !outs.iter().any(
+                |o| matches!(o, Out::Route { ws, .. } | Out::Front { ws, .. }
+                if ws != "pedidos")
+            ),
+            "{outs:#?}"
+        );
+        let answered = |ws: &str| {
+            (outs.iter())
+                .filter(|o| {
+                    matches!(o, Out::Done { ws: of, contaminated, .. }
+                    if of == ws && *contaminated == (ws == "pesquisa:a"))
+                })
+                .count()
+        };
+        assert!(
+            answered("pesquisa:a") >= 1 && answered("pedidos") == 1,
+            "{outs:#?}"
+        );
+        let sent = std::fs::read_to_string(cfg.data_dir.join("cerebro/prompts.txt")).unwrap();
+        assert!(sent.contains("[leme · conversa da tarefa «por que duplica?»"));
+
+        // O trabalho: a conversa dele vem inteira ao abrir, e a mensagem vai na fila dele.
+        r.input(open("trabalho:b")).unwrap();
+        let outs = unbusy(&rx);
+        assert!(
+            matches!(&outs[..], [Out::Side { task: Some(_), note: None, .. }, Out::Talk { id, items }]
+                if id == "trabalho:b" && items.len() == 1),
+            "{outs:#?}"
+        );
+        r.input(to("trabalho:b", "x")).unwrap();
+        let outs = unbusy(&rx);
+        assert!(outs.iter().any(|o| matches!(o, Out::Talk { id, items }
+            if id == "trabalho:b" && items.last().is_some_and(|m| m.text == "x"))));
+        assert!(!outs.iter().any(|o| matches!(o, Out::Mine { .. })));
+        assert_eq!(r.pending, ids, "o x não recusa o cartão");
+        // Mudou no disco: a ficha vem de novo, e só ela.
+        tasks::edit(&tasks::path(&cfg, "trabalho:b"), |s| {
+            s.task.title = "listar tudo".into();
+            Ok(())
+        })
+        .unwrap();
+        r.tasks().unwrap();
+        r.tasks().unwrap();
+        let sides = |outs: &[Out]| {
+            outs.iter()
+                .filter(|o| matches!(o, Out::Side { .. }))
+                .count()
+        };
+        assert_eq!(sides(&unbusy(&rx)), 1);
+        // Aberta de novo (a tela recarregou), vem tudo outra vez.
+        r.input(open("trabalho:b")).unwrap();
+        assert_eq!(kinds(&unbusy(&rx)), ["side", "talk"]);
+
+        // O que dá para ler e não para conversar, e o que não abre: o motivo vai na ficha.
+        r.input(open("trabalho:c")).unwrap();
+        assert!(
+            matches!(&unbusy(&rx)[0], Out::Side { task: Some(_), note: Some(n), .. }
+            if n.contains("não chegou a começar"))
+        );
+        r.input(to("trabalho:c", "e agora?")).unwrap();
+        assert!(
+            unbusy(&rx)
+                .iter()
+                .any(|o| matches!(o, Out::Note { text, ws, .. }
+            if text.ends_with("A sua mensagem era: e agora?") && ws == "trabalho:c"))
+        );
+        // O que parou no aviso de abertura só tem as duas saídas, e a resposta delas é da ficha.
+        tasks::edit(&tasks::path(&cfg, "trabalho:c"), |s| {
+            s.task.state = tasks::ASKS.into();
+            Ok(())
+        })
+        .unwrap();
+        r.tasks().unwrap();
+        assert!(
+            unbusy(&rx)
+                .iter()
+                .any(|o| matches!(o, Out::Side { note: Some(n), .. }
+            if n.ends_with("dá para tentar de novo ou cancelar")))
+        );
+        r.input(to("trabalho:c", agents::RETRY)).unwrap();
+        let said = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(20)).ok())
+            .find_map(|o| match o {
+                Out::Note { text, ws, .. } => Some((text, ws)),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            said.0.contains("não sei começar") && said.1 == "trabalho:c",
+            "{said:?}"
+        );
+        for id in ["merge:d", "trabalho:nada", "../fora"] {
+            r.input(open(id)).unwrap();
+            let outs = unbusy(&rx);
+            assert!(
+                matches!(&outs[..], [Out::Side { id: of, task: None, note: Some(_) }] if of == id),
+                "{outs:#?}"
+            );
+            assert!(r.side.is_none());
+        }
+        r.input(In::Open { id: None }).unwrap();
+        r.tasks().unwrap();
+        let outs = unbusy(&rx);
+        assert!(
+            !outs
+                .iter()
+                .any(|o| matches!(o, Out::Side { .. } | Out::Talk { .. })),
+            "{outs:#?}"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// Aprovar não prende a conversa: o envio roda na thread dele, e a mensagem seguinte começa
     /// antes de ele terminar. Com a execução no motor, a rota só saía depois do envio.
     /// O trabalho que para esperando o operador: o painel o mostra «precisa de você» com a pergunta e
@@ -7075,7 +7470,7 @@ pub mod tests {
         .unwrap();
         assert!(
             unbusy(&rx).iter().any(
-                |o| matches!(o, Out::Note { level: Level::Warn, text } if text.starts_with("não há a tarefa «../fora»"))
+                |o| matches!(o, Out::Note { level: Level::Warn, text, .. } if text.starts_with("não há a tarefa «../fora»"))
             ),
             "um id que não é de tarefa não sai da pasta"
         );
@@ -7917,6 +8312,7 @@ pub mod tests {
             Out::Note {
                 level: Level::Warn,
                 text,
+                ..
             } => Some(text),
             _ => None,
         });
@@ -7951,6 +8347,7 @@ pub mod tests {
                 text: format!("m{i}"),
                 id: None,
                 images: vec![],
+                ws: String::new(),
             });
             s.send(Out::Busy { busy: true });
             s.send(Out::Steps {
@@ -7978,6 +8375,7 @@ pub mod tests {
             text: "m5".into(),
             id: None,
             images: vec![],
+            ws: String::new(),
         });
 
         let texts: Vec<String> = saved(&path, 3)

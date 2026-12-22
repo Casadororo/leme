@@ -27,7 +27,11 @@ export type Out = { "t": "mine", text: string, images: Array<string>,
 /**
  * O uuid da mensagem: é por ele que a tela acha a que espera o operador (`Asking`).
  */
-id?: string, } | { "t": "route", ws: string, why: string, line: string, back: string | null, } | { "t": "steps", ws: string, tools: Array<string>, line: string, } | { "t": "text", ws: string, text: string, 
+id?: string, 
+/**
+ * O trabalho ou a pesquisa da ficha em que ela foi escrita; vazio, a conversa principal.
+ */
+ws: string, } | { "t": "route", ws: string, why: string, line: string, back: string | null, } | { "t": "steps", ws: string, tools: Array<string>, line: string, } | { "t": "text", ws: string, text: string, 
 /**
  * Só uma frase de andamento antes de uma ferramenta: a tela a mostra mais apagada, sem
  * «Ouvir».
@@ -146,7 +150,11 @@ task: string | null,
 /**
  * O que o «ver» abre, uma linha por item (os PRs que mudaram); vazio, não há «ver».
  */
-detail: Array<string>, } | { "t": "remembered", ws: string, id: number, text: string, } | { "t": "asking", items: Array<Asking>, } | { "t": "got", id: string, } | { "t": "queue", items: Array<Queued>, } | { "t": "note", level: Level, text: string, } | { "t": "front", ws: string, 
+detail: Array<string>, } | { "t": "remembered", ws: string, id: number, text: string, } | { "t": "asking", items: Array<Asking>, } | { "t": "got", id: string, } | { "t": "queue", items: Array<Queued>, } | { "t": "note", level: Level, text: string, 
+/**
+ * O trabalho ou a pesquisa da ficha de que ele fala; vazio, a conversa principal.
+ */
+ws: string, } | { "t": "front", ws: string, 
 /**
  * As frentes ligadas a ela no `links.toml`, para os chips.
  */
@@ -154,7 +162,7 @@ links: Array<Linked>,
 /**
  * A conversa de uma tarefa (`/abrir`): o resultado é o cartão dela, e `/frente` volta.
  */
-task: Opened | null, } | { "t": "talk", id: string, items: Array<Told>, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "settings", settings: Settings, } | { "t": "rules", rules: Array<Rule>, } | { "t": "agenda", items: Array<Scheduled>, } | { "t": "sessions", items: Array<SessionRow>, } | { "t": "waiting", items: Array<Waiting>, } | { "t": "image", id: string, data: string, } | { "t": "clear" } | { "t": "quit" } | { "t": "memory", memory: Memory, } | { "t": "transcript", text: string, error: string | null, } | { "t": "speech", 
+task: Opened | null, } | { "t": "side", id: string, task: Opened | null, note: string | null, } | { "t": "talk", id: string, items: Array<Told>, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "settings", settings: Settings, } | { "t": "rules", rules: Array<Rule>, } | { "t": "agenda", items: Array<Scheduled>, } | { "t": "sessions", items: Array<SessionRow>, } | { "t": "waiting", items: Array<Waiting>, } | { "t": "image", id: string, data: string, } | { "t": "clear" } | { "t": "quit" } | { "t": "memory", memory: Memory, } | { "t": "transcript", text: string, error: string | null, } | { "t": "speech", 
 /**
  * O id do pedido (`In::Speak`) a que o áudio responde: a tela ignora o de um pedido velho.
  */

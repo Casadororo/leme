@@ -273,6 +273,8 @@ function apply(c: Chat, o: Action): Chat {
       return { ...c, live: without(c.live, o.ws), partial: { ...c.partial, [o.ws]: (c.partial[o.ws] ?? '') + o.text } }
     case 'task':
       return { ...c, tasks: { ...c.tasks, [o.task.id]: o.task } }
+    case 'side':
+      return c // a ficha ao lado: a tela de hoje não a abre (`In::Open`)
     case 'talk':
       return { ...c, talks: { ...c.talks, [o.id]: o.items } }
     case 'taskgone': {
@@ -289,7 +291,7 @@ function apply(c: Chat, o: Action): Chat {
     case 'mine':
       // O «← conversa principal» manda `/frente`: sair da conversa da tarefa não é uma fala nela.
       if (c.task && o.text === '/frente') return c
-      return add({ k: 'mine', text: o.text, images: o.images ?? [], id: o.id })
+      return add({ k: 'mine', text: o.text, images: o.images ?? [], id: o.id }, o.ws || undefined)
     case 'image':
       return c // a imagem vai direto às miniaturas (`pictures.tsx`), não à conversa
     case 'memory':
@@ -311,7 +313,7 @@ function apply(c: Chat, o: Action): Chat {
     case 'event':
       return { ...c, items: [...c.items, { k: 'event', e: o }] }
     case 'note':
-      return add({ k: 'note', level: o.level, text: o.text })
+      return add({ k: 'note', level: o.level, text: o.text }, o.ws || undefined)
     case 'remembered':
       return add({ k: 'kept', id: o.id, text: o.text }, o.ws)
     case 'tap': {

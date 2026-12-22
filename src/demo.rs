@@ -2504,6 +2504,29 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
                 });
             }
         }
+        // O trabalho que acabou ainda conversa: a sessão dele existe, terminada.
+        if let Some(n) = id.strip_prefix("trabalho:d") {
+            let cli = format!("c0ffeed{n}");
+            let pasta = demo.join("repos/acme/loja").display().to_string();
+            for (ext, text) in [
+                ("nome", title.to_string()),
+                ("pasta", pasta.clone()),
+                ("inicio", ago(mins + 12).to_string()),
+                ("fim", ago(*mins).to_string()),
+            ] {
+                std::fs::write(bg.join(format!("{cli}.{ext}")), text)?;
+            }
+            let session = format!("{cli}-0000-4000-8000-000000000000");
+            let slug = pasta.replace(|ch: char| !ch.is_ascii_alphanumeric(), "-");
+            let folder = demo.join("claude/projects").join(slug);
+            std::fs::create_dir_all(&folder)?;
+            let said = json!({"type": "assistant", "timestamp": time::iso(ago(*mins)), "uuid": format!("{cli}-fim"),
+                "sessionId": session, "message": {"stop_reason": "end_turn",
+                "content": [{"type": "text", "text": s.task.text}]}});
+            std::fs::write(folder.join(format!("{session}.jsonl")), format!("{said}\n"))?;
+            s.conversa = Some(session);
+            (s.cli, s.pasta, s.pergunta) = (Some(cli), Some(pasta), Some(title.to_string()));
+        }
         tasks::save(&tasks::path(cfg, id), &s)?;
         tasks::record_end(cfg, &c, &s)?;
     }
@@ -2641,6 +2664,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
         text: "corrige o CI vermelho dos PRs de frete abertos hoje".into(),
         id: None,
         images: vec![],
+        ws: String::new(),
     });
     screen.push(Out::Route {
         ws: "geral".into(),
