@@ -21,15 +21,16 @@ Vale para o trabalho num repositório, a análise, a pesquisa e a conversa princ
 
 | Canal | O que leva | Quem usa |
 |:-|:-|:-|
-| Ferramentas do leme (MCP) | tudo o que o leme precisa saber: andamento, entrega, pergunta | o núcleo |
-| Texto livre, ao vivo | o que se lê enquanto o agente trabalha | você |
+| Ferramenta do leme (MCP) | o que decide o estado do pedido: a entrega, o impedimento, a pergunta | o núcleo |
+| Texto livre, ao vivo | o que se lê enquanto o agente trabalha, com o plano e o passo de agora | você |
 
 Os dois saem na mesma vez, e um não atrasa o outro (medido: o texto começa em ~5 s, a entrega chega em
-~7 s). O núcleo nunca tira um estado do texto livre, salvo quando a entrega falta.
+~7 s). O núcleo nunca tira o estado de um item do texto livre, salvo quando a entrega falta. O plano («Plano:»,
+«Passo 2:») continua vindo dele, como hoje: é andamento, e não resultado.
 
 ## O pedido
 
-O núcleo o cria antes de o agente subir e o guarda com a tarefa, então ele sobrevive a fechar o app, a
+O núcleo o cria antes de o agente subir e o guarda ao lado da tarefa, então ele sobrevive a fechar o app, a
 trocar de sessão e a compactar a conversa.
 
 ```json
@@ -61,13 +62,8 @@ trocar de sessão e a compactar a conversa.
 
 ## O que o agente manda
 
-Duas ferramentas. O núcleo põe em cada mensagem a versão, a tarefa, o número da vez e um id; o agente
-não os escreve.
-
-**`andamento`**, quando muda de passo: os passos do plano, cada um `feito`, `agora`, `depois` ou
-`falhou`, e uma linha do que faz agora.
-
-**`entregar`**, uma vez, sempre que vai parar:
+Uma ferramenta, a **`entregar`**, uma vez, sempre que vai parar. O núcleo põe a versão, o número da vez e
+um id; o agente não os escreve.
 
 ```json
 {
@@ -118,7 +114,8 @@ Os nomes se traduzem para os dos padrões abertos A2A e MCP Tasks (`working`, `i
 ## A conferência
 
 Uma por entrega, nunca uma por passo. O revisor é uma sessão do leme que só lê (arquivos, `git` e `gh`),
-recebe as suas palavras, os itens e a entrega, e devolve, para cada item, `confirmado`, `falta` ou
+recebe as suas palavras, os itens, a entrega e os comandos que o leme viu o agente rodar (com o fim da
+saída de cada um, e não o que ele diz que rodou), e devolve, para cada item, `confirmado`, `falta` ou
 `sem_como_conferir`, e uma saída (abaixo). O `sem_como_conferir` não conta como confirmado: o pedido não
 fecha como completo, e a resposta que chega a você diz, numa linha do leme, qual item ele não conferiu e
 por quê («não conferi se o e-mail chegou: o leme não lê essa caixa»). Também não gasta uma volta, porque
