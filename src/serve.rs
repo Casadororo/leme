@@ -23,7 +23,7 @@ pub fn run(cfg: Config, watch: bool) -> Res<()> {
     let (out_tx, out_rx) = channel::<Out>();
     static QUIT: AtomicBool = AtomicBool::new(false);
     std::thread::spawn(move || {
-        if let Err(e) = chat::core(cfg, in_rx, out_tx) {
+        if let Err(e) = chat::core(cfg, in_rx, out_tx, false) {
             eprintln!("leme serve: o motor parou: {e}");
         }
     });

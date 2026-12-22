@@ -187,6 +187,11 @@ impl Screen {
         while let Some(left) = end.checked_duration_since(Instant::now()) {
             let v = self.core.rx.recv_timeout(left).ok()?;
             self.all.push(v.clone());
+            // Um cartão por número, como na tela: o que volta a aparecer troca o de antes, e o decidido
+            // sai.
+            if v["t"] == "proposal" || v["t"] == "decided" {
+                self.cards.retain(|c| c["id"] != v["id"]);
+            }
             if v["t"] == "proposal" {
                 self.cards.push_back(v.clone());
             }
@@ -195,6 +200,51 @@ impl Screen {
             }
         }
         None
+    }
+
+    /// Uma decisão que não chegou em 40 s: se ela só atrasou ou se perdeu, e onde a ação parou, para a
+    /// falha se explicar no log do CI.
+    fn lost(&mut self, dir: &Path, what: &str, id: &Value) -> String {
+        let (from, t0) = (self.all.len(), Instant::now());
+        let late = self.until(Duration::from_secs(120), |v| {
+            v["t"] == "decided" && v["id"] == *id
+        });
+        let late = match late {
+            Some(v) => format!(
+                "chegou {:.0} s depois disso: {v}",
+                t0.elapsed().as_secs_f64()
+            ),
+            None => "nem 120 s depois disso".into(),
+        };
+        let row = rusqlite::Connection::open(dir.join("data/leme.db")).and_then(|c| {
+            c.query_row(
+                "SELECT kind || ' ' || status || ' ' || coalesce(result, '-') FROM proposal WHERE id = ?1",
+                [id.as_i64()],
+                |r| r.get::<_, String>(0),
+            )
+        });
+        let log = std::fs::read_to_string(dir.join("data/log/acoes.jsonl")).unwrap_or_default();
+        let log: Vec<&str> = log
+            .lines()
+            .filter(|l| serde_json::from_str::<Value>(l).is_ok_and(|v| v["id"] == *id))
+            .collect();
+        let run: Vec<String> = std::fs::read_dir(dir.join("data/run"))
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.contains("vivo") || n.contains("usado"))
+            .collect();
+        let seen: Vec<String> = self.all[from.saturating_sub(25)..]
+            .iter()
+            .filter(|v| v["t"] != "partial" && v["t"] != "steps")
+            .map(|v| v.to_string().chars().take(200).collect())
+            .collect();
+        format!(
+            "a decisão {what} não chegou em 40 s; {late}\nno banco: {row:?}\nno log de ações:\n{}\n\
+             trabalhadores: {run:?}\nna tela:\n{}",
+            log.join("\n"),
+            seen.join("\n")
+        )
     }
 
     /// O próximo cartão: um que já veio, ou o que vier em `wait`.
@@ -360,7 +410,7 @@ fn the_first_ingest_never_locks_the_chat_the_brains_or_the_watcher() {
                 Some(d) if approve && d["status"] == "feita" => approved += 1,
                 Some(d) if !approve && d["status"] == "recusada" => refused += 1,
                 Some(d) => problems.push(format!("a decisão {choice} de {id} deu {d}")),
-                None => problems.push(format!("a decisão {choice} de {id} não chegou em 40 s")),
+                None => problems.push(screen.lost(&dir, &format!("{choice} de {id}"), &id)),
             }
         }
     }

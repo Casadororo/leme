@@ -4,9 +4,10 @@
 
 use crate::Res;
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A pasta pessoal do operador: `HOME` primeiro (testes e Unix), com fallback para `USERPROFILE` no
 /// Windows.
@@ -66,6 +67,51 @@ pub fn open_private(opts: &mut OpenOptions, path: &Path) -> io::Result<File> {
     #[cfg(not(unix))]
     {
         opts.open(path)
+    }
+}
+
+/// Troca o arquivo inteiro de uma vez (0600): escreve ao lado e renomeia, para quem lê nunca pegar meio
+/// arquivo. Cada gravação tem o seu arquivo ao lado: com um nome fixo, ou um só por processo, duas
+/// threads gravando juntas tiravam o arquivo uma da outra, e a segunda falhava com «No such file or
+/// directory». `sync` só no que não pode voltar ao que era depois de uma queda da máquina.
+pub fn replace(path: &Path, text: &str, sync: bool) -> io::Result<()> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("{}-{n}.novo", std::process::id()));
+    let write = || {
+        let mut f = open_private(
+            OpenOptions::new().write(true).create(true).truncate(true),
+            &tmp,
+        )?;
+        f.write_all(text.as_bytes())?;
+        if sync {
+            f.sync_all()?;
+        }
+        drop(f);
+        patient(|| std::fs::rename(&tmp, path))
+    };
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Lê um arquivo que o `replace` grava: no instante da troca, o Windows pode negar o acesso a ele.
+pub fn read(path: &Path) -> io::Result<String> {
+    patient(|| std::fs::read_to_string(path))
+}
+
+/// No Windows, um arquivo que outro abriu ou está trocando neste instante responde «Access is denied»
+/// (5) ou «being used by another process» (32): tenta de novo por até 200 ms. No Unix, uma vez só.
+fn patient<T>(mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut left = if cfg!(windows) { 40 } else { 0 };
+    loop {
+        match f() {
+            Err(e) if left > 0 && matches!(e.raw_os_error(), Some(5 | 32)) => {
+                left -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            done => return done,
+        }
     }
 }
 
@@ -520,6 +566,32 @@ fn resolve_windows(prog: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// O turno e a ação aprovada ao lado dele gravam o mesmo arquivo juntos: nenhum dos dois falha, quem
+    /// lê no meio sempre acha um arquivo inteiro, e não sobra nada ao lado.
+    #[test]
+    fn two_threads_replace_the_same_file() {
+        let dir = std::env::temp_dir().join(format!("leme-juntos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("lista.json");
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    for _ in 0..200 {
+                        replace(&path, "[\"inteira\"]", false).unwrap();
+                        assert_eq!(read(&path).unwrap(), "[\"inteira\"]");
+                    }
+                });
+            }
+        });
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "sobrou arquivo ao lado"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// O fuso é o da máquina: num processo com `TZ` cinco horas atrás de UTC, -5.
     #[cfg(unix)]
