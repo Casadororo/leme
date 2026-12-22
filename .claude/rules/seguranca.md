@@ -267,10 +267,15 @@ volta ao modelo:
   - **`git::check`, no portão e na busca do `agy`:** o repositório de uma pasta da regra, com os worktrees
     e os submódulos dele, é do operador e passa. Outro só passa se fica dentro das pastas e se o
     config dele, com os arquivos que inclui, não tem nada que execute um programa (`diff.external`,
-    `textconv`, `filter.*`, `gpg.*program`, `core.sshCommand`, `uploadpack`, `credential.helper`…). A raiz
-    dos arquivos, que o `core.worktree` pode mudar, também fica dentro das pastas. O worktree de um clone
-    que está fora delas passa quando o clone aponta de volta para ele. A recusa diz ao operador o que
-    fazer. O repositório nu achado pelo caminho não passa.
+    `textconv`, `filter.*`, `gpg.*program`, `core.sshCommand`, `uploadpack`, `credential.helper`…). O repositório
+    nu achado pelo caminho não passa. Na dúvida, recusa, e a recusa diz ao operador o que fazer
+    (acrescentar a pasta nas configurações). Nenhuma exceção dispensa o resto da conferência:
+    - o clone de um worktree pode ficar fora das pastas, se foi ele que registrou o worktree;
+    - a raiz dos arquivos (`core.worktree`) tem de ser a do próprio repositório, como num submódulo;
+    - a pasta do git não tem ligação (fora os hooks, que não rodam) nem objetos emprestados de outro
+      clone (`alternates`);
+    - o que o `git` responde sobre o repositório só vale inteiro: um nome de pasta com quebra de linha
+      ou fora do UTF-8 é recusado.
   - **O `git` não entra em submódulo,** que tem o config dele, nem no clone do operador: o `guard` força
     `diff.submodule=short`, e o `git diff` do modelo num repositório com submódulo só passa com
     `--ignore-submodules=dirty` (ou `all`), porque o `.gitmodules` vence o config e só a linha de comando
