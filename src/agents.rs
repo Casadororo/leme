@@ -141,6 +141,8 @@ pub struct Heard {
     asked: Option<i64>,
     waits: bool,
     worked: bool,
+    /// O operador já falou com ele, além do briefing.
+    talked: bool,
 }
 
 impl Heard {
@@ -186,15 +188,17 @@ impl Heard {
             }
             // A primeira é o briefing, que não é conversa.
             self.waits = self.asked.is_some();
+            self.talked |= self.waits;
             self.asked = Some(p.at);
             self.worked = false;
         } else if his {
             let over = raw.contains(r#""stop_reason":"end_turn""#);
-            // A mensagem que fecha a vez pode citar os passos («falta o Passo 3: …») sem estar neles.
-            if !over || self.plan.is_empty() {
+            // A resposta ao operador, que fecha a vez, pode citar os passos («falta o Passo 3: …») sem
+            // estar neles.
+            if !(over && self.talked) || self.plan.is_empty() {
                 let before = self.plan.clone();
                 tasks::narrate(&mut self.plan, &p.text);
-                if self.plan != before || tasks::on_plan(&p.text) {
+                if self.plan != before || (!over && tasks::on_plan(&p.text)) {
                     self.planned = p.at;
                 }
             }
@@ -2398,14 +2402,14 @@ mod tests {
         h.read();
         assert_eq!(states(&h), ["feito", "agora", "depois"]);
         assert_eq!((h.planned, h.said.len(), h.asked), (3_000, 0, Some(1_000)));
-        // O mesmo passo dito de novo conta; a mensagem que fecha a vez só cita os passos.
+        // O mesmo passo dito de novo, trabalhando, também é falar do plano.
         append(&path, &tool_line("a2b", 3_100, "**Passo 2:** ainda nela."));
+        h.read();
+        assert_eq!(h.planned, 3_100);
         append(
             &path,
-            &said_line("assistant", "a2c", 3_200, "Passo 3: falta."),
+            &said_line("assistant", "a2c", 3_200, "A chave mudou."),
         );
-        h.read();
-        assert_eq!((h.planned, states(&h)[2].as_str()), (3_100, "depois"));
 
         // Parar a sessão grava um aviso como se fosse do operador: não é prova de que ele leu nada.
         let stop = "[Request interrupted by user]";
@@ -2421,11 +2425,15 @@ mod tests {
         );
         h.read();
         let said: Vec<(&str, i64)> = h.said.iter().map(|m| (m.text.as_str(), m.at)).collect();
-        assert_eq!(
-            said,
-            [("Passo 2: mudando a chave.", 3_000), ("O Sonnet.", 5_000)]
+        assert_eq!(said, [("A chave mudou.", 3_200), ("O Sonnet.", 5_000)]);
+        // Na resposta que fecha a vez, os passos são só citados.
+        append(
+            &path,
+            &said_line("assistant", "a5", 7_000, "Passo 3: falta."),
         );
-        assert_eq!(h.end.unwrap().0.text, "Sigo com o passo 2.");
+        h.read();
+        assert_eq!((h.planned, states(&h)[2].as_str()), (3_100, "depois"));
+        assert_eq!(h.end.unwrap().0.text, "Passo 3: falta.");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -3420,7 +3428,7 @@ mod tests {
         );
         assert_eq!(s.task.plan, plan);
         assert_eq!(s.task.text.as_deref(), Some("Passa nos três casos."));
-        assert_eq!(texts(falta).len(), words.len() + 6);
+        assert_eq!(texts(falta).len(), words.len() + 7);
 
         // Mandado seguir, ele diz em que passo está, ainda que seja o mesmo, e aí o fim é o do trabalho.
         tasks::tell(&cfg, &id, "então segue").unwrap();

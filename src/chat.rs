@@ -6761,11 +6761,14 @@ pub mod tests {
             let told = t.told.into_iter();
             told.map(|m| (m.text, m.error)).collect::<Vec<_>>()
         };
+        let [first, second] = ["e agora?", "e o lote?"].map(String::from);
+        tasks::tell(&cfg, "trabalho:s", &second).unwrap();
         let t = panel(&mut r, &rx).unwrap();
-        assert_eq!(going(t), [("e agora?".to_string(), None)]);
-        tasks::mark_told(&path, &[2], time::now_ms(), Some("caiu")).unwrap();
+        assert_eq!(going(t), [(first, None), (second.clone(), None)]);
+        tasks::mark_told(&path, &[2], time::now_ms(), None).unwrap();
+        tasks::mark_told(&path, &[3], time::now_ms(), Some("caiu")).unwrap();
         let t = panel(&mut r, &rx).unwrap();
-        assert_eq!(going(t), [("e agora?".to_string(), Some("caiu".into()))]);
+        assert_eq!(going(t), [(second, Some("caiu".to_string()))]);
 
         // Com um cartão esperando perto, as teclas são dele, e não do trabalho.
         actions::open_turn(&cfg, "geral", "avisa o time").unwrap();
@@ -6775,7 +6778,7 @@ pub mod tests {
         read(&mut r, id);
         r.say("x").unwrap();
         assert_eq!(actions::get(&r.c, id).unwrap().status, "recusada");
-        assert_eq!(tasks::told(&path).last().unwrap().text, "e agora?");
+        assert_eq!(tasks::told(&path).last().unwrap().text, "e o lote?");
         // Sem cartão, é uma mensagem como outra.
         r.say("x").unwrap();
         assert_eq!(tasks::told(&path).last().unwrap().text, "x");
