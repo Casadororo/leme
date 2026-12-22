@@ -5054,6 +5054,32 @@ pub mod tests {
             .collect()
     }
 
+    /// Como `run`, uma mensagem por vez: cada uma só vai com a resposta da anterior na tela, então nenhuma
+    /// entra no turno da outra.
+    fn run_in_turns(cfg: &Config, said: &[&str]) -> Vec<Out> {
+        let ((itx, irx), (otx, orx)) = (channel(), channel());
+        let mut outs = Vec::new();
+        let engine = {
+            let cfg = cfg.clone();
+            std::thread::spawn(move || core(&cfg, irx, otx).map_err(|e| e.to_string()))
+        };
+        for text in said {
+            itx.send(line(text)).unwrap();
+            while !matches!(outs.last(), Some(Out::Done { .. })) {
+                outs.push(
+                    orx.recv_timeout(Duration::from_secs(60))
+                        .expect("o fim do turno"),
+                );
+            }
+            outs.push(Out::Busy { busy: false });
+        }
+        itx.send(In::Quit).unwrap();
+        engine.join().unwrap().unwrap();
+        outs.extend(orx.try_iter());
+        outs.retain(|o| !matches!(o, Out::Busy { .. }));
+        outs
+    }
+
     pub fn line(text: &str) -> In {
         In::Line {
             text: text.into(),
@@ -7389,7 +7415,7 @@ pub mod tests {
         let cfg = config("dois-atrasados");
         cfg.ensure_data_dir().unwrap();
         // Num núcleo só: a resposta atrasada continua a pergunta anterior do mesmo processo.
-        let outs = run(&cfg, vec![line("oi"), line("DOIS_ATRASADOS: e agora?")]);
+        let outs = run_in_turns(&cfg, &["oi", "DOIS_ATRASADOS: e agora?"]);
         assert!(
             outs.iter().any(|o| matches!(o, Out::Text { text, .. }
                 if text.contains("primeiro atrasado") && text.contains("segundo atrasado"))),
@@ -7461,7 +7487,7 @@ pub mod tests {
         ] {
             let cfg = config(name);
             cfg.ensure_data_dir().unwrap();
-            let outs = run(&cfg, vec![line("oi"), line(said)]);
+            let outs = run_in_turns(&cfg, &["oi", said]);
             assert!(
                 outs.iter().any(|o| matches!(o, Out::Text { text, .. }
                     if text == "resposta atrasada\n\nresposta atrasada")),

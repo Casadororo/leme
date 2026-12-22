@@ -833,8 +833,9 @@ fn brain_mode(args: &[String], all: &str) {
         }
         // Uma ferramenta que espera a próxima mensagem do operador, como o CLI a entrega no meio do
         // turno: o eco com o uuid, o resultado da ferramenta e uma resposta só. `DEPOIS_DO_FIM`: o turno
-        // acaba antes, e o CLI abre outro para ela.
-        if line.contains("NO_MEIO") {
+        // acaba antes, e o CLI abre outro para ela. O turno que cobra um pedido repete as palavras dele, e
+        // não espera nada.
+        if line.contains("NO_MEIO") && !line.contains("ficou sem destino") {
             out(&format!(
                 "{{\"type\":\"assistant\",\"message\":{{\"id\":\"n{n}\",\"usage\":{{}},\"content\":[{{\"type\":\"tool_use\",\"id\":\"u1\",\"name\":\"mcp__leme__recall\",\"input\":{{}}}}]}}}}"
             ));

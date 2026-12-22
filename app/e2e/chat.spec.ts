@@ -249,7 +249,7 @@ test('o chat nunca trava: outra frente vai na hora, e a mesma frente entra na re
     expect(await page.locator('.done').count()).toBe(0)
     // Para a mesma frente, a mensagem entra na resposta em andamento, e a tela diz.
     await say(page, '@pedidos e a importação em lote?')
-    await expect(page.getByText(/^na fila: ela a lê na próxima pausa/)).toBeVisible()
+    await expect(page.getByText(/^na fila: ele a lê na próxima pausa/)).toBeVisible()
     // As duas de pedidos terminam numa resposta só; a de fretes, sem esperar por elas.
     await expect(page.locator('.done')).toHaveCount(2, { timeout: 20_000 })
     await expect(page.getByTestId('fila')).toHaveCount(0)
