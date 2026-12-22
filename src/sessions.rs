@@ -1828,11 +1828,11 @@ mod tests {
         let mut sid = None;
         for _ in 0..200 {
             std::thread::sleep(Duration::from_millis(20));
-            // O banco ocupado pela gravação da outra linha (acontece no Windows): tenta de novo.
-            sid = db::open(&cfg.db_path())
-                .and_then(|c| open_ones(&c))
-                .ok()
-                .and_then(|l| l.into_iter().find(|s| s.busy))
+            let c = db::open(&cfg.db_path()).unwrap();
+            sid = open_ones(&c)
+                .unwrap()
+                .into_iter()
+                .find(|s| s.busy)
                 .map(|s| s.id);
             if sid.is_some() {
                 break;

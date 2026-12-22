@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Quanto uma conexão espera o banco ocupado por outra antes de desistir. Nenhuma transação do leme
 /// segura a escrita perto disso: o ingest grava em lotes, e o que é lento (rede, modelo, varrer o
@@ -215,8 +215,19 @@ impl Event {
 /// Toda conexão ao banco nasce aqui (ou em `open_ro`), com a espera do leme e o modo WAL.
 pub fn open(path: &Path) -> Res<Connection> {
     let c = waiting(Connection::open(path)?)?;
-    c.execute_batch(SCHEMA)?;
-    Ok(c)
+    // Enquanto o arquivo não está em WAL (o banco novo, o que o `rebuild` deixa), o `journal_mode`
+    // pede a escrita de dentro de uma leitura, e o SQLite devolve ocupado sem chamar a espera: outro
+    // processo abrindo junto derrubava esta abertura. O schema se repete sem efeito.
+    let start = Instant::now();
+    loop {
+        match c.execute_batch(SCHEMA) {
+            Err(e) if busy(&e) && start.elapsed() < WAIT => std::thread::sleep(POLL),
+            done => {
+                done?;
+                return Ok(c);
+            }
+        }
+    }
 }
 
 pub fn open_ro(path: &Path) -> Res<Connection> {
@@ -579,6 +590,22 @@ pub fn rebuild(db_path: &Path, log_dir: &Path, x: &Extractor) -> Res<(usize, usi
 mod tests {
     use super::*;
     use crate::fronts::tests::config;
+
+    /// O banco novo (e o que o `rebuild` deixa) ainda não está em WAL: a abertura que encontra outra
+    /// conexão com a escrita espera por ela, em vez de devolver «database is locked».
+    #[test]
+    fn open_waits_for_the_writer_of_a_database_not_yet_in_wal() {
+        let cfg = config("db-sem-wal");
+        cfg.ensure_data_dir().unwrap();
+        let path = cfg.db_path();
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let opening = std::thread::spawn(move || open(&path).map(drop).map_err(|e| e.to_string()));
+        // Se a abertura atrasar mais que isto, o teste passa sem provar; falhar à toa ele não falha.
+        std::thread::sleep(Duration::from_millis(200));
+        other.execute_batch("COMMIT").unwrap();
+        assert_eq!(opening.join().unwrap(), Ok(()));
+    }
 
     /// Quatro processos gravando eventos ao mesmo tempo: nenhum id se repete, nenhum evento some.
     #[test]
