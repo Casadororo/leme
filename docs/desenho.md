@@ -457,11 +457,16 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   escrever numa conversa em background, então o leme a para (`claude stop <id curto>`) e a acorda com
   a mensagem (`claude --bg --resume <conversa> <texto>`), **sem nenhuma outra opção**. Medido no Claude
   Code 2.1.355: assim ela volta com o mesmo id, o mesmo modelo e o mesmo esforço, em ~0,6 s; com
-  qualquer opção, até o `--name`, o CLI abre uma cópia com outro id e o modelo padrão da conta. Rodando,
+  qualquer opção, até o `--name`, o CLI abre uma cópia com outro id e o modelo padrão da conta. A cópia
+  também sai quando se retoma antes de o processo de antes fechar, o que leva ~2 s depois do `stop`, com
+  ele já fora da lista; o leme espera por isso. Rodando,
   a hora é a pausa: o fim do transcript sem `tool_use` sem `tool_result` (fora dos subagentes).
   Mandada e parada logo em seguida, a mensagem some do CLI; por isso ela só fica `read` quando aparece
   no transcript, a seguinte espera a anterior chegar e ser respondida, e a que não aparece em 2 min
   volta ao operador com «tentar de novo». O texto cru do erro vai para o stderr, nunca para a tela.
+- **Quando a vez dele acabou:** o CLI às vezes deixa `working` em quem já respondeu. O que decide é o
+  processo ocioso (`status: idle`; com algo em segundo plano, ele diz `busy`) e a última mensagem fechada
+  depois da do operador: aí o trabalho está pronto, ou esperando, se ela termina numa pergunta.
 - **O que a lista diz no meio disso não vale:** enquanto leva a mensagem, a tarefa fica `acordando`, e a
   lista pedida antes de o trabalho acordar é ignorada. A hora de começo que o CLI dá não entra na
   conta: a da sessão que continua é a de antes.

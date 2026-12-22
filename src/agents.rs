@@ -58,6 +58,8 @@ pub struct Agent {
     pub state: String,
     /// O processo dela está vivo.
     pub alive: bool,
+    /// O processo está aí sem fazer nada, nem em segundo plano (com algo rodando, o CLI diz `busy`).
+    pub idle: bool,
     /// A última mensagem na sessão, inteira e redigida.
     pub last: Option<String>,
     /// O que mais o transcript dela diz.
@@ -112,6 +114,7 @@ fn parse(cfg: &Config, raw: &[Value], last: &mut Last, ours: &HashSet<String>) -
                 cwd: cwd.into(),
                 state: state(s("state"), s("status")).into(),
                 alive: v.get("pid").is_some(),
+                idle: s("status") == Some("idle"),
                 last: heard.end.as_ref().map(|(m, _)| m.text.clone()),
                 heard,
             })
@@ -141,6 +144,12 @@ pub struct Heard {
 }
 
 impl Heard {
+    /// Ele já respondeu, depois de `since`, à última mensagem, e fechou a vez.
+    fn answered(&self, since: i64) -> bool {
+        let end = self.end.as_ref();
+        !self.waits && end.is_some_and(|(m, over)| *over && m.at >= since)
+    }
+
     fn read(&mut self) {
         let Ok(mut f) = std::fs::File::open(&self.path) else {
             return;
@@ -908,6 +917,21 @@ pub fn follow(
         if a.state == "parado" && s.task.state == ASKS {
             continue;
         }
+        let since = s.respondido.unwrap_or(0);
+        // O CLI às vezes deixa `working` em quem respondeu e não faz mais nada (medido no Claude Code
+        // 2.1.355): a vez acabou, e a mensagem diz se ele espera o operador.
+        let over;
+        let a = if a.state == "rodando" && a.idle && a.heard.answered(since) {
+            let asks = a.last.as_deref().is_some_and(looks_like_question);
+            let state = if asks { ASKS } else { "pronto" };
+            over = Agent {
+                state: state.into(),
+                ..a.clone()
+            };
+            &over
+        } else {
+            a
+        };
         let running = a.state == "rodando";
         // Com contrato, parar não é acabar: o leme confere antes de levar ao operador (`close`).
         let ours = contract::load(&path).ok();
@@ -930,7 +954,6 @@ pub fn follow(
             said.extend(a.heard.end.iter().map(|(m, _)| m.clone()));
         }
         failed(&id, tasks::heard(&path, &said));
-        let since = s.respondido.unwrap_or(0);
         let done = update(&path, &s, |s| {
             s.conversa = Some(a.session.clone());
             s.pasta = Some(a.cwd.clone());
@@ -1395,8 +1418,9 @@ fn wake(cfg: &Config, s: &Saved, text: &str) -> Res<Option<String>> {
         return Err("o trabalho não chegou a começar: peça de novo".into());
     };
     let dir = folder(cfg, s);
+    let pid = pid_of(cfg, &dir, cli_id);
     let _ = cli(cfg, &dir).args(["stop", cli_id]).output();
-    settle(cfg, &dir, cli_id);
+    pid.inspect(|p| settle(*p));
     let out = cli(cfg, &dir)
         .args(["--bg", "--resume", conversa, text])
         .output();
@@ -1562,23 +1586,21 @@ fn short_ids(said: &str) -> impl Iterator<Item = &str> {
         .filter(|w| w.len() == 8)
 }
 
-/// Depois do `claude stop`, espera (até 10 s) o CLI dar o trabalho por parado: retomar uma conversa
-/// que ainda roda abre uma cópia dela, com outro id (medido no Claude Code 2.1.348, com o `--resume`
-/// logo depois do `stop`). Sem a lista, segue.
-fn settle(cfg: &Config, dir: &Path, id: &str) {
+/// O processo de um trabalho, enquanto ele tem um.
+fn pid_of(cfg: &Config, dir: &Path, id: &str) -> Option<u32> {
+    let out = cli(cfg, dir).args(["agents", "--json", "--all"]).output();
+    let raw: Vec<Value> = serde_json::from_slice(&out.ok()?.stdout).ok()?;
+    let pid = raw.iter().find(|v| v["id"] == id)?["pid"].as_u64()?;
+    u32::try_from(pid).ok()
+}
+
+/// Depois do `claude stop`, espera (até 10 s) o processo dele fechar: ele sai da lista em 60 ms, mas
+/// leva ~2 s para acabar, e retomar a conversa antes disso abre uma cópia dela, com outro id e sem as
+/// opções (medido no Claude Code 2.1.355).
+fn settle(pid: u32) {
     let until = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < until {
-        let Ok(o) = cli(cfg, dir).args(["agents", "--json", "--all"]).output() else {
-            return;
-        };
-        let Ok(raw) = serde_json::from_slice::<Vec<Value>>(&o.stdout) else {
-            return;
-        };
-        let running = raw.iter().any(|v| v["id"] == id && v.get("pid").is_some());
-        if !running {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(300));
+    while tasks::alive(pid, "claude") && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -2143,6 +2165,20 @@ mod tests {
         );
     }
 
+    /// Retomar espera o processo de antes fechar de verdade, e não só sair da lista do CLI.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn waking_waits_for_the_old_process_to_exit() {
+        let mut old = Command::new("sh")
+            .args(["-c", "sleep 0.5; true", "claude"])
+            .spawn()
+            .unwrap();
+        let began = Instant::now();
+        settle(old.id());
+        assert!(began.elapsed() >= Duration::from_millis(400), "não esperou");
+        old.wait().unwrap();
+    }
+
     /// Os PRs que um texto cita: o link, `dono/repo#n` e o número depois de «PR»; um `#12` solto pode
     /// ser um card.
     #[test]
@@ -2516,6 +2552,7 @@ mod tests {
                 cwd: repo.display().to_string(),
                 state: state.into(),
                 alive: matches!(state, "rodando" | ASKS),
+                idle: false,
                 last: last.map(String::from),
                 heard: Heard {
                     end: end.map(|m| (m, true)),
@@ -3093,7 +3130,9 @@ mod tests {
             &said_line("assistant", "a3", time::now_ms(), "Passa nos três casos."),
         );
         deliver(&cfg, &mut last);
-        let s = pass(&mut last, copy, "s-2", json!({"state": "done"}));
+        // O CLI o deixa em `working`, mas ocioso: ele já respondeu, então acabou.
+        let idle = json!({"state": "working", "status": "idle", "pid": 1});
+        let s = pass(&mut last, copy, "s-2", idle);
         assert_eq!(s.task.state, "pronto");
 
         // O app reaberto: outra leitura do começo, a mesma conversa.

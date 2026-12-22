@@ -311,7 +311,12 @@ fn demo_tell(demo_dir: &Path, jobs: &Path, id: &str, msg: &str) {
     } else if let Some(tid) = msg.strip_prefix("BACK:") {
         json!({"type":"user","sessionId":id,"message":{"content":[{"type":"tool_result","tool_use_id":tid,"content":"ok"}]}})
     } else {
-        json!({"type":"assistant","timestamp":at,"uuid":format!("{id}-{uuid}"),"sessionId":conversation,"message":{"stop_reason":"end_turn","content":[{"type":"text","text":msg}]}})
+        // Só a fala que fecha a vez é resposta; a do meio («MEIO:») é narração.
+        let (stop, msg) = match msg.strip_prefix("MEIO:") {
+            Some(m) => ("tool_use", m),
+            None => ("end_turn", msg),
+        };
+        json!({"type":"assistant","timestamp":at,"uuid":format!("{id}-{uuid}"),"sessionId":conversation,"message":{"stop_reason":stop,"content":[{"type":"text","text":msg}]}})
     };
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
@@ -578,7 +583,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
                 ),
                 (1500, "TOOL:t1".into()),
                 (14000, "BACK:t1".into()),
-                (14100, "Os testes do backend passaram.".into()),
+                (14100, "MEIO:Os testes do backend passaram.".into()),
             ],
         );
     } else if name.contains("conferir") {
