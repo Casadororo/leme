@@ -126,7 +126,7 @@ test('o trabalho que bate no limite da conta antes de responder diz por que espe
     notice.quotaLimits = { status: 'rejected', resetsAt: Math.round(at / 1000) + 3_600 }
     fs.appendFileSync(transcript, line('user', 'u1', at, `O operador diz: ${text}`) + JSON.stringify(notice) + '\n')
     await expect(job.locator('.state')).toHaveText('rodando', { timeout: 20_000 })
-    await job.getByRole('button').first().click()
+    await job.getByRole('button', { name: 'abrir' }).click()
     await expect(page.locator('.column > .mine')).toHaveText([text])
     await expect(page.getByTestId('escrevendo')).toHaveText(/^parou no limite de uso da conta; o limite volta .*, e continuo sozinho$/)
     await expect(page.locator('.column').getByText('hit your 5-hour limit')).toHaveCount(0)

@@ -408,6 +408,44 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   turno, e `total`, o do processo). Os registros sem `total`, de antes de 15/12/2026, trazem em
   `cost` o total do processo.
 
+## As regras de trabalho
+
+Como o operador quer os trabalhos, as análises e as pesquisas que o leme abre. As padrão vêm no código
+(`rules::STANDARD`): um trabalho por PR, cada trabalho na sua cópia dentro do repositório, modelo e
+esforço ditos por tipo, e o leme limpa o que abriu. O operador muda, desliga, acrescenta e volta ao
+padrão pela conversa ou em Configurações › Regras.
+
+- **Onde fica.** `regras.toml` guarda só a diferença: o id de uma padrão com o texto dele, as
+  desligadas, as regras só dele e o modelo e o esforço que ele escolheu por tipo. Uma versão nova
+  troca as padrão sem tocar nas dele. Se o arquivo não se lê, valem as padrão no texto, nenhuma troca
+  grava por cima, e o núcleo não limpa nem escolhe a cópia sozinho.
+- **Onde entra.** No prompt da conversa (`rules::for_chat`), com o id de cada uma, e no briefing de todo
+  trabalho, análise e pesquisa (`rules::for_work`): a análise e a pesquisa, que só leem, levam os
+  modelos e as que são só do operador, e a pesquisa na web, nenhuma, porque o texto dele pode ter nome
+  interno. O processo da conversa que já está de pé recebe a lista na mensagem seguinte à mudança, uma
+  vez, sem subir de novo. A conversa retomada a recebe na primeira mensagem de cada processo, porque o
+  Claude Code grava o prompt na primeira mensagem dela e o repete ao retomar, com as regras de quando ela
+  nasceu.
+- **O que o núcleo garante, no texto padrão.** O modelo e o esforço vão na linha de comando. A cópia: o
+  trabalho sobe com `claude --bg --worktree <nome>`, que a cria em `.claude/worktrees/<nome>` a partir
+  da branch principal do remoto, e a pasta entra no `.git/info/exclude`. O repositório que fala de
+  worktree nas instruções dele segue o jeito dele. A limpeza (`agents::sweep`, a cada 10 min): o
+  trabalho que acabou, com o PR mergeado ou fechado, ou um dia depois sem PR, sai com `claude rm`, e
+  com ele a cópia e a branch local, só se não há arquivo sem commit e o último commit está no remoto. O
+  estado dos PRs vem do número de cada um, porque a pasta pode estar na branch de outro, e a sessão que
+  o operador pôs para rodar de novo fica.
+  A conversa dele fica no disco, e o operador ainda escreve a ele: a cópia volta ao mesmo lugar, no
+  estado de agora da principal do remoto, e o trabalho acorda nela, nunca na pasta do operador. A
+  mensagem que chega durante a limpeza espera por ela. Um trabalho de antes desta versão fica como está.
+- **Com o texto do operador,** o núcleo sai do caminho nessas duas, porque não sabe o que o texto pede,
+  e quem segue a regra é o trabalho. A tela diz isso ao lado da regra. O briefing tira das diretrizes o
+  que diria o contrário e avisa que a regra dele vence.
+- **Desligar guarda o texto** (`desligadas`): ligar de novo o traz de volta, e só «voltar ao padrão» o
+  apaga.
+- **Só o operador muda.** Na tela, direto; pela conversa, `mudar_regra` exige as palavras dele no turno
+  e vira sempre um cartão com Enter, porque a regra fica valendo e vai em todo briefing. Uma regra não afrouxa nada: os níveis, o Enter e os portões estão no
+  código, e o texto dela nunca os alcança.
+
 ## Rota
 
 Há uma conversa só («geral»). `@frente` no começo da mensagem leva a uma frente que existe, e ela
@@ -890,7 +928,8 @@ antes de invalidar.
   repos.toml                     repositório → pasta
   links.toml                     ligações entre frentes tiradas do código ([[ligacao]] frentes,
                                  porque); viram chips ao lado da frente atual
-  persona.local.md               (sem uso: o prompt é diretrizes/sessao.md)
+  regras.toml                    o que o operador mudou nas regras de trabalho, e só isso; as padrão
+                                 ficam no código (`src/rules.rs`); o núcleo lê e grava; 0600
   app.toml                       as configurações do app (tema, leitura, ortografia, sons,
                                  notificações, os tetos da agenda, painel), que o núcleo lê e
                                  grava; 0600

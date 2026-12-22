@@ -58,6 +58,7 @@ let agenda = null
 let waiting = null
 // A conversa com o trabalho aberto, inteira a cada mudança: estado, como a agenda.
 let talk = null
+let rules = null
 // O estado dos motores locais de voz (STT/TTS): estado, como a agenda.
 let voiceStatus = null
 // O núcleo que sobe reenvia a conversa de antes e fecha com a linha de abertura (a nota `rule`): até
@@ -90,6 +91,7 @@ function fromCore(line) {
   else if (o.t === 'agenda') agenda = o
   else if (o.t === 'waiting') waiting = o
   else if (o.t === 'talk') talk = o
+  else if (o.t === 'rules') rules = o
   else if (o.t === 'voicestatus') voiceStatus = o
   else if (o.t === 'settings') {
     settings = o
@@ -488,7 +490,7 @@ const fromWindow = (e) => e.sender === win?.webContents
 ipcMain.on('leme:hello', (e) => {
   if (!fromWindow(e) || !up) return
   toScreen({ t: 'fresh' })
-  for (const o of [settings, voiceStatus, about, ...backlog, ...tasks.values(), agenda, waiting, talk]) if (o) toScreen(o)
+  for (const o of [settings, voiceStatus, about, ...backlog, ...tasks.values(), agenda, waiting, talk, rules]) if (o) toScreen(o)
   if (!replaying) toScreen({ t: 'live' })
 })
 ipcMain.on('leme:in', (e, i) => {

@@ -45,7 +45,7 @@ fn view(cfg: &Config, repo: &str, n: u64) -> Res<Value> {
             "--repo",
             repo,
             "--json",
-            "state,headRefOid,title,isDraft,statusCheckRollup,reviewDecision,latestReviews,mergeable,additions,deletions,changedFiles",
+            "state,headRefOid,title,isDraft,statusCheckRollup,reviewDecision,latestReviews,reviewRequests,mergeable,additions,deletions,changedFiles",
         ],
     )?;
     Ok(serde_json::from_str(&out)?)
