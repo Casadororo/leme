@@ -633,6 +633,15 @@ fn brain_mode(args: &[String], all: &str) {
             out("{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0}");
             std::process::exit(1);
         }
+        // Um 400 que o leme não conhece: do histórico guardado (só a sessão retomada) ou do pedido.
+        if line.contains("PEDIDO_RECUSADO")
+            || (line.contains("HISTORICO_RECUSADO") && all.contains("--resume"))
+        {
+            out(
+                "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"API Error: 400 due to tool use concurrency issues.\"}",
+            );
+            continue;
+        }
         // Uma falha passageira da API: sempre, ou só na primeira tentativa.
         let once = line.contains("TROPECO") && !std::path::Path::new("tropecou").exists();
         if once || line.contains("SOBRECARGA") {

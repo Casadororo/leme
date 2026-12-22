@@ -1872,7 +1872,13 @@ impl<'a> Chat<'a> {
                 match told {
                     Some(line) => self.note(Level::Dim, line),
                     None => {
-                        self.queue.push_front(Waiting {
+                        // Depois das que já esperam: saem na ordem em que chegaram.
+                        let at = self
+                            .queue
+                            .iter()
+                            .rposition(|q| q.after && q.route.ws == ws)
+                            .map_or(0, |i| i + 1);
+                        let waiting = Waiting {
                             route: Route {
                                 ws: ws.clone(),
                                 why: Why::Sticky,
@@ -1884,7 +1890,8 @@ impl<'a> Chat<'a> {
                             from: None,
                             aside: None,
                             after: true,
-                        });
+                        };
+                        self.queue.insert(at, waiting);
                         self.queued();
                     }
                 }
@@ -6421,11 +6428,14 @@ pub mod tests {
         until(
             &|o| matches!(o, Out::Queue { items } if items.iter().any(|q| q.text.contains("ESPERA"))),
         );
+        itx.send(line("ESPERA_O_RESULTADO: e então avisa o time"))
+            .unwrap();
         // A que ficou para depois não segura a seguinte.
         itx.send(line("e que dia é hoje?")).unwrap();
         until(&done);
         std::fs::remove_file(&vivo).unwrap();
-        // O turno lento e, depois dele, o que esperava.
+        // O turno lento e, depois dele, os dois que esperavam.
+        until(&done);
         until(&done);
         until(&done);
         itx.send(In::Quit).unwrap();
@@ -6437,9 +6447,15 @@ pub mod tests {
         );
         let prompts =
             std::fs::read_to_string(brain::work_dir(&cfg).unwrap().join("prompts.txt")).unwrap();
-        let last = prompts.lines().last().unwrap();
+        // Na ordem em que chegaram.
+        let mut lines = prompts.lines().rev();
+        let (last, before) = (lines.next().unwrap(), lines.next().unwrap());
         assert!(
-            last.contains("ESPERA_O_RESULTADO") && !last.contains("continua rodando"),
+            before.contains("resume o que ela achou") && !before.contains("continua rodando"),
+            "{before}"
+        );
+        assert!(
+            last.contains("e então avisa o time") && !last.contains("continua rodando"),
             "{last}"
         );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
@@ -6507,6 +6523,34 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// O erro da última resposta na tela, que volta com o que os núcleos anteriores mostraram.
+    fn last_error(outs: &[Out]) -> Option<Option<String>> {
+        outs.iter().rev().find_map(|o| match o {
+            Out::Done { error, .. } => Some(error.clone()),
+            _ => None,
+        })
+    }
+
+    /// Um 400 que o leme não conhece sobre o histórico não prende a conversa: ela segue em sessão
+    /// nova. Se a nova também o recebe, a antiga continua gravada.
+    #[test]
+    fn a_refused_history_does_not_trap_the_conversation() {
+        brain::tests::use_fake_claude();
+        let cfg = config("recusada");
+        cfg.ensure_data_dir().unwrap();
+        run(&cfg, vec![line("oi")]);
+        let first = saved_session(&cfg).unwrap();
+        let outs = run(&cfg, vec![line("HISTORICO_RECUSADO: e agora?")]);
+        assert_eq!(last_error(&outs), Some(None), "{outs:#?}");
+        let second = saved_session(&cfg).unwrap();
+        assert_ne!(second, first);
+
+        let outs = run(&cfg, vec![line("PEDIDO_RECUSADO: e isto?")]);
+        assert!(last_error(&outs).flatten().is_some(), "{outs:#?}");
+        assert_eq!(saved_session(&cfg), Some(second));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// Uma falha passageira não troca a sessão: tenta de novo na mesma e, sem conseguir, diz o que
     /// houve em português.
     #[test]
@@ -6517,16 +6561,9 @@ pub mod tests {
         run(&cfg, vec![line("oi")]);
         let first = saved_session(&cfg).unwrap();
         let prompts = brain::work_dir(&cfg).unwrap().join("prompts.txt");
-        // O último: a tela volta com o que os núcleos anteriores mostraram.
-        let error = |outs: &[Out]| {
-            outs.iter().rev().find_map(|o| match o {
-                Out::Done { error, .. } => Some(error.clone()),
-                _ => None,
-            })
-        };
         std::fs::remove_file(&prompts).unwrap();
         let outs = run(&cfg, vec![line("TROPECO: e agora?")]);
-        assert_eq!(error(&outs), Some(None), "{outs:#?}");
+        assert_eq!(last_error(&outs), Some(None), "{outs:#?}");
         assert_eq!(
             std::fs::read_to_string(&prompts).unwrap().lines().count(),
             2
@@ -6535,7 +6572,7 @@ pub mod tests {
 
         std::fs::remove_file(&prompts).unwrap();
         let outs = run(&cfg, vec![line("SOBRECARGA: de novo")]);
-        let said = error(&outs).flatten().expect("o erro aparece");
+        let said = last_error(&outs).flatten().expect("o erro aparece");
         assert!(
             said.contains("sobrecarregado") && !said.contains("529"),
             "{said}"

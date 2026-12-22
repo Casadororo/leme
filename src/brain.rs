@@ -332,6 +332,9 @@ impl TurnOut {
                     "context window",
                     "context_length",
                     "invalid_request_error",
+                    // Um 400 sobre o histórico guardado tem muitos textos; se não for dele, a sessão
+                    // nova falha igual e a antiga continua gravada.
+                    "api error: 400",
                 ]
                 .iter()
                 .any(|m| lower.contains(m)))
