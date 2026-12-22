@@ -209,6 +209,17 @@ quadro, não chega ao cérebro na hora certa. A capacidade tira as duas coisas d
 Portão: o operador ensina uma ferramenta nova ao leme sem tocar no código. Os cards funcionam como
 capacidade, e um card pedido sem o número sai em uma ou duas leituras.
 
+## Pendências do `agy`
+
+Achadas na segunda revisão do #92 e deixadas para depois:
+
+- Com o hook quebrado, a conversa lê, pelo `read_file`, o que o `agy` guardou de outras conversas.
+- O trabalhador que dá título à pesquisa (`tools: []`) ainda enxerga as ferramentas MCP globais do
+  `agy`; o portão as nega, e sem autorização o `agy` também.
+- Um FIFO dentro do repositório prende o `ler_arquivo`; `gh pr checks --watch` para nos 60 s.
+- O config do repositório ainda pode fazer o `historico` rodar um programa por `filter.*`,
+  `core.sshCommand` ou `core.gitProxy`; e `log -S`/`-G` diz se um segredo versionado tem um trecho.
+
 ## Fora do plano
 
 O polo Gemini (até haver como testar), e-mail, várias contas.

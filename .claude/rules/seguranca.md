@@ -28,13 +28,22 @@ núcleo, com teste.
   - **O `leme mcp --regra` confere cada chamada** (`src/agy_read.rs`): `ler_arquivo`, `listar_pasta`,
     `procurar_texto` (`git grep`) e `historico`. Arquivo só dentro das pastas da regra, também depois
     de seguir as ligações, sem segredo, sem `.git`, `.netrc`, `.npmrc` nem `.pypirc`, e a busca pula
-    cada um deles. O `historico` passa pela mesma conferência da conversa no Claude Code
+    cada um deles. O segredo versionado também não sai do histórico: o trecho dele some do diff
+    (`log -p`, `show`, `diff`, `gh pr diff`), `revisão:caminho` de um segredo é recusado, e um
+    conteúdo pedido pelo id também, porque o id não diz o arquivo. O config do repositório não muda
+    a saída (cor e colunas desligadas) nem faz o `git` rodar `diff.external`, driver de diff,
+    `textconv`, hook, `ext::` ou o `uploadpack` do remoto. O `continuar` leva a marca de texto de
+    terceiros do resultado cortado. O `historico` passa pela mesma conferência da conversa no Claude Code
     (`history::check_read`), um comando por chamada, e quem executa é o leme, sem shell. A análise e
     os trabalhadores têm só essas; a conversa, também as ferramentas do leme (memória, propostas).
   - **A sessão sobe numa pasta do leme, sem `--add-dir`.** O `agy` executa os hooks e os servidores
     MCP de `.agents/` da pasta de partida e de toda pasta acrescentada, e lê o `AGENTS.md` delas como
     instrução. Nenhum repositório é uma das duas, então nada disso roda nem chega ao modelo. Em
     troca, as instruções do repositório não carregam sozinhas na análise.
+  - **Só se retoma conversa desta versão.** A sessão que um leme anterior criou no `agy` nasceu na
+    pasta do repositório, com o agente padrão, e o `--resume` traria os dois de volta. O id que o
+    leme grava leva a marca `agy::MARK`; sem ela, a conversa segue numa sessão nova com as últimas
+    trocas, e a análise, com o último resumo dela.
 - **O hook é a segunda barreira:** `leme portao <regra>` em toda ferramenta (`matcher: "*"`), que
   recusa o que não é ferramenta do leme nem o que a regra daquela sessão pede (a web só na pesquisa
   com web; o conector aprovado, com os argumentos conferidos). Ele **sempre** sai com código `0` e
@@ -43,7 +52,8 @@ núcleo, com teste.
   executável do leme sumido (trocado com o processo vivo), o plugin não se grava, e o hook já gravado
   imprime a negação.
 - **O que o hook mudo ainda deixa no `agy`:** a pesquisa com web busca o que quiser (ela já pode); e
-  um trabalhador de conector usa a própria ferramenta sem a conferência do texto; e o `read_file` da
+  um trabalhador de leitura de um conector usa a própria ferramenta sem a conferência dos argumentos (a
+  escrita tem a trava própria, em «Executar uma ação aprovada»); e o `read_file` da
   conversa e do conector alcança o registro de outra conversa do `agy`, para quem souber o
   identificador aleatório dela (o `agy` não lista a pasta nem deixa ler os índices). No trabalho em
   segundo plano, `write_file` é nativo e a autorização é a pasta inteira do trabalho, inclusive `.git`
@@ -134,6 +144,16 @@ núcleo, com teste.
   conferir no destino, e **nada a refaz em silêncio** (nem «tentar de novo»): um card ou uma mensagem
   em dobro é o pior resultado. «Tentar de novo» só existe para a falha de antes da escrita, e um T3 pede
   o nome digitado outra vez.
+- **No `agy`, a escrita só é autorizada com o hook respondendo.** A autorização de enviar ou criar
+  vale mesmo com o hook mudo, e só ele confere o destino, o texto e a vez única. Então, antes de cada
+  escrita, o leme abre o `agy` com o mesmo plugin e nenhuma autorização, e o modelo chama uma leitura
+  que o portão tem de negar. Sem a recusa do hook vista no stream (ausente, mudo, lento, lixo, erro,
+  modelo que não chamou, prazo), nada é autorizado, e o cartão diz que não enviou e por quê. A prova
+  vale só para aquele envio.
+- **«Feita» só com a marca do portão.** No `agy`, a marca conta só a chamada ao conector, e uma
+  escrita vista no stream sem a marca (o hook falhou depois da prova) é `incerta`: a tela diz que
+  pode ter saído e onde conferir, sem «tentar de novo». O merge quem faz é o leme, pelo `gh`, com o
+  head conferido: não passa pelo `agy`.
 - **O link do que a ação criou** vem do que a ferramenta ou o escritor devolveu, nunca do leitor, e só
   vale `http(s)`; o rótulo é o dito ao propor (limpo pelo núcleo), o da configuração ou o host.
 - **O que o corte esconde se diz.** O núcleo põe ao lado de «ver tudo» o que o resumo não mostra («mais 2

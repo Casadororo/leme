@@ -34,7 +34,9 @@ dono da conversa, da memória e das ações; o Claude Code pensa e executa.
    ferramentas do leme: sobe numa pasta do leme (nunca num repositório, nem com `--add-dir`), com um
    agente próprio (`--agent leme`) sem terminal, leitura nem escrita nativos (só a conversa tem o
    `read_file`, sem autorização, para a imagem que o `agy` guarda em arquivo), e lê arquivo, procura
-   texto e vê o histórico pelo `leme mcp --regra <regra>`, que confere cada chamada no núcleo. O
+   texto e vê o histórico pelo `leme mcp --regra <regra>`, que confere cada chamada no núcleo.
+   Só se retoma a conversa que esta versão criou, e uma escrita aprovada (mensagem, card) só é
+   autorizada depois de o hook recusar uma chamada de teste. O
    `--settings` autoriza só essas ferramentas (`mcp(leme_leme/*)`), e o hook `PreToolUse`
    (`*` → `leme portao <regra>`, sempre exit `0` + JSON) é a segunda barreira. `pensar_fundo` escala
    o turno via `--resume <conversation_id> --model <modelo_forte>`. No trabalho em segundo plano
