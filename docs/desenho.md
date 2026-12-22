@@ -39,10 +39,9 @@ dono da conversa, da memória e das ações; o Claude Code pensa e executa.
    autorizada depois de o hook recusar uma chamada de teste. O
    `--settings` autoriza só essas ferramentas (`mcp(leme_leme/*)`), e o hook `PreToolUse`
    (`*` → `leme portao <regra>`, sempre exit `0` + JSON) é a segunda barreira. `pensar_fundo` escala
-   o turno via `--resume <conversation_id> --model <modelo_forte>`. No trabalho em segundo plano
-   (`leme _trabalho <id>`) somam-se `write_file` e `edit_file`, só na pasta dele. Teste, commit e
-   push ficam com o operador: o `agy` headless não tem a quem perguntar, e rodar o código que o
-   agente escreveu é sair do portão. O `agy` informa tokens e não dólares, então o teto da análise
+   o turno via `--resume <conversation_id> --model <modelo_forte>`. Com o `agy`, o trabalho em
+   segundo plano está desligado (`agents::jobs_on`; o código dele fica, para religar pelas condições
+   de `docs/plano.md`). Teste, commit e push ficam com o operador. O `agy` informa tokens e não dólares, então o teto da análise
    (`per_session_usd`) vale sobre uma estimativa (`agy::USD_PER_MTOKEN`). Sem o executável do leme,
    o plugin não se grava.
 
