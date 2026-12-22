@@ -60,6 +60,23 @@ impl Gate {
 
     /// O código de saída (0 libera, 2 bloqueia) e o motivo.
     fn call(&self, tool: &str, input: Value) -> (i32, String) {
+        let out = self.run(tool, input);
+        (
+            out.status.code().unwrap(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    /// O código de saída e o JSON que o portão respondeu.
+    fn said(&self, tool: &str, input: Value) -> (i32, Value) {
+        let out = self.run(tool, input);
+        (
+            out.status.code().unwrap(),
+            serde_json::from_slice(&out.stdout).unwrap_or_default(),
+        )
+    }
+
+    fn run(&self, tool: &str, input: Value) -> std::process::Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_leme"))
             .args(["portao", self.dir.join("regra.json").to_str().unwrap()])
             .env("LEME_TURNO", self.dir.join("turno.json"))
@@ -75,11 +92,7 @@ impl Gate {
             .unwrap()
             .write_all(call.to_string().as_bytes())
             .unwrap();
-        let out = child.wait_with_output().unwrap();
-        (
-            out.status.code().unwrap(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        )
+        child.wait_with_output().unwrap()
     }
 
     /// O comando que o portão põe no lugar do que o modelo pediu.
@@ -541,6 +554,61 @@ fn a_versioned_secret_never_leaves_the_history() {
         assert!(!out.status.success(), "{args:?}");
         assert!(out.stdout.is_empty(), "{args:?}");
     }
+}
+
+/// Sem conseguir decidir no prazo (aqui, a chamada nunca chega inteira), a resposta é não, nos dois
+/// backends: um hook que passa do prazo deles não bloqueia nada.
+#[test]
+fn a_gate_that_cannot_decide_refuses() {
+    let g = Gate::new("prazo");
+    let start = std::time::Instant::now();
+    let held: Vec<_> = [json!({}), json!({"backend": "agy"})]
+        .into_iter()
+        .enumerate()
+        .map(|(i, rule)| {
+            let path = g.dir.join(format!("prazo-{i}.json"));
+            std::fs::write(&path, rule.to_string()).unwrap();
+            let mut child = Command::new(env!("CARGO_BIN_EXE_leme"))
+                .args(["portao", path.to_str().unwrap()])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            // Aberto até o fim: o portão fica esperando.
+            (child.stdin.take(), child)
+        })
+        .collect();
+    let mut said = held.into_iter().map(|(stdin, child)| {
+        let out = child.wait_with_output().unwrap();
+        drop(stdin);
+        out
+    });
+    let (claude, agy) = (said.next().unwrap(), said.next().unwrap());
+    assert!(start.elapsed().as_secs() < 25, "{:?}", start.elapsed());
+    assert_eq!(claude.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&claude.stderr).contains("não respondeu a tempo"));
+    assert_eq!(agy.status.code(), Some(0));
+    let v: Value = serde_json::from_slice(&agy.stdout).unwrap();
+    assert_eq!(v["decision"], "deny", "{v}");
+}
+
+/// A permissão da escrita aprovada vem só da resposta do portão: ela não está no `--allowedTools`, e
+/// com ele calado o Claude Code a nega. O que não foi aprovado não ganha nada.
+#[test]
+fn only_the_gate_gives_the_approved_write_its_permission() {
+    let g = Gate::new("permissao");
+    g.turn();
+    let send = "mcp__claude_ai_Slack__slack_send_message";
+    let input = json!({"channel_id": "C0LOJA42", "message": "oi"});
+    let rule = json!({"ferramentas": [send], "entrada": input});
+    std::fs::write(g.dir.join("regra.json"), rule.to_string()).unwrap();
+    let other = json!({"channel_id": "C0OUTRO", "message": "oi"});
+    assert_eq!(g.said(send, other), (2, Value::Null));
+    let (code, said) = g.said(send, input.clone());
+    assert_eq!(code, 0);
+    assert_eq!(said["hookSpecificOutput"]["permissionDecision"], "allow");
+    assert_eq!(g.said(send, input), (2, Value::Null));
 }
 
 /// Uma ação aprovada roda uma vez, mesmo com as chamadas chegando ao mesmo tempo ao portão.

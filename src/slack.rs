@@ -446,7 +446,8 @@ pub mod tests {
             calls[0]
         );
         assert!(
-            calls[0].contains(&format!("--allowedTools {} --settings", full(SEND))),
+            // A permissão do envio vem só da resposta do portão.
+            !calls[0].contains("--allowedTools"),
             "{}",
             calls[0]
         );

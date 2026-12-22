@@ -548,7 +548,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   - **Leitura:** as pastas que o leme lê além das dos repositórios, uma ficha por pasta, e o campo
     que acrescenta outra (`~/notas`). O índice de cada uma vai com a conversa, e o leme procura nelas
     antes de dizer que não sabe; os arquivos de segredo continuam negados, e a sua pasta pessoal
-    inteira não entra;
+    inteira não entra. Acrescente só uma pasta em que você confia, porque o leme passa a aceitar as
+    configurações que vieram nela;
 
     ![A seção Leitura das configurações: «Pastas que o leme lê», a frase que explica, as fichas ~/notas e ~/base-de-conhecimento e o campo para acrescentar outra](docs/configuracoes-leitura.png)
   - **Editor:** a verificação ortográfica da caixa de mensagem, ligada, e os idiomas dela, português

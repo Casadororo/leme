@@ -634,7 +634,7 @@ fn demo_rule_path(settings: &str) -> Option<PathBuf> {
     let v: Value = serde_json::from_str(&body).ok()?;
     let cmd = v["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str()?;
     let (_, after) = cmd.split_once(" portao ")?;
-    let after = after.trim();
+    let after = after.trim_end_matches(" || exit 2").trim();
     let inner = after
         .strip_prefix('\'')
         .and_then(|s| s.strip_suffix('\''))

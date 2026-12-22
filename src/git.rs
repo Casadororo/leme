@@ -13,7 +13,8 @@
 use crate::worker::inside;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 const CONFIG: &[(&str, &str)] = &[
     ("safe.bareRepository", "explicit"),
@@ -53,6 +54,8 @@ const KNOWN: &[&str] = &[
     "branch.*.vscode-merge-base",
     "core.bare",
     "core.filemode",
+    // O do husky. O [`guard`] o anula: nenhum hook roda.
+    "core.hookspath",
     "core.ignorecase",
     "core.logallrefupdates",
     "core.precomposeunicode",
@@ -65,6 +68,8 @@ const KNOWN: &[&str] = &[
     "gk.maintenancelastrun",
     "lfs.repositoryformatversion",
     "remote.*.fetch",
+    // Do `gh`; o `git` não a lê.
+    "remote.*.gh-resolved",
     "remote.*.url",
     "submodule.*.active",
     "submodule.*.url",
@@ -112,9 +117,29 @@ pub fn git() -> Command {
     cmd
 }
 
+/// O que o `git` responde na conferência, ou nada se ele falha ou passa do prazo: um arquivo especial
+/// no lugar do `HEAD` ou do config o faria esperar para sempre.
 fn said(dir: &str, args: &[&str]) -> Option<Vec<u8>> {
-    let out = git().args(["-C", dir]).args(args).output().ok()?;
-    out.status.success().then_some(out.stdout)
+    let mut child = git()
+        .args(["-C", dir])
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut from = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut from, &mut out);
+        let _ = tx.send(out);
+    });
+    let out = rx.recv_timeout(Duration::from_secs(5));
+    if out.is_err() {
+        let _ = child.kill();
+    }
+    child.wait().ok()?.success().then_some(out.ok()?)
 }
 
 /// Um nome fora do UTF-8 trocado por outro seria o nome de outra pasta: aqui ele não vale.
@@ -160,15 +185,20 @@ fn repo(dir: &str) -> Option<Repo> {
 /// É um worktree que o clone registrou? A pasta do git dele fica dentro da do clone e aponta de volta:
 /// só quem escreve no clone põe isso lá.
 fn linked(r: &Repo) -> bool {
-    let back = std::fs::read_to_string(r.own.join("gitdir")).unwrap_or_default();
+    let back = r.own.join("gitdir");
+    if !back.is_file() {
+        return false;
+    }
+    let back = std::fs::read_to_string(back).unwrap_or_default();
     let back = std::fs::canonicalize(r.own.join(back.trim())).ok();
     r.own.parent() == Some(&r.common.join("worktrees"))
         && back.is_some_and(|b| std::fs::canonicalize(r.top.join(".git")).is_ok_and(|g| g == b))
 }
 
 /// A pasta do git guarda tudo nela? Uma ligação ou os objetos emprestados de outro clone trariam um
-/// histórico que o operador não liberou. Os hooks não contam: não rodam nem são lidos. Grande demais
-/// para conferir, não: o portão tem prazo.
+/// histórico que o operador não liberou, e um arquivo especial (um FIFO) faria o `git` esperar para
+/// sempre. Os hooks não contam: não rodam nem são lidos. Grande demais para conferir, não: o portão tem
+/// prazo.
 fn closed(git: &Path) -> bool {
     let (mut dirs, mut left) = (vec![git.to_path_buf()], 200_000);
     while let Some(dir) = dirs.pop() {
@@ -183,7 +213,7 @@ fn closed(git: &Path) -> bool {
                 continue;
             }
             left -= 1;
-            if kind.is_symlink() || left == 0 {
+            if !(kind.is_file() || kind.is_dir()) || left == 0 {
                 return false;
             }
             if kind.is_dir() {
@@ -220,6 +250,20 @@ fn shape(key: &str) -> String {
         None => format!("{section}.{rest}"),
     };
     shape.to_ascii_lowercase()
+}
+
+/// As chaves que o config do repositório de `dir` traz e não estão em [`KNOWN`].
+fn strange(dir: &str) -> Option<Vec<String>> {
+    let args = ["config", "--list", "--show-scope", "--name-only", "-z"];
+    let list = ask(dir, &args)?;
+    let words: Vec<&str> = list.split('\0').collect();
+    let theirs = words
+        .as_chunks()
+        .0
+        .iter()
+        .filter(|[scope, _]| !matches!(*scope, "system" | "global" | "command"))
+        .map(|[_, key]| shape(key));
+    Some(theirs.filter(|k| !KNOWN.contains(&k.as_str())).collect())
 }
 
 /// A recusa, e o que o operador pode fazer. Acrescentar a pasta é confiar em tudo o que ela traz.
@@ -303,22 +347,15 @@ pub fn check(dir: &str, folders: &[Value]) -> Result<(), String> {
     }
     if !closed(&r.common) || !(r.own.starts_with(&r.common) || closed(&r.own)) {
         return refuse(
-            &format!("o repositório de {dir} guarda parte do histórico fora dele"),
+            &format!(
+                "o repositório de {dir} guarda parte do histórico fora dele, ou tem um arquivo especial"
+            ),
             &r.top,
         );
     }
-    let list = ask(
-        dir,
-        &["config", "--list", "--show-scope", "--name-only", "-z"],
-    )
-    .ok_or_else(|| format!("não consegui conferir o config do repositório de {dir}"))?;
-    let words: Vec<&str> = list.split('\0').collect();
-    let strange = words.as_chunks().0.iter().find_map(|[scope, key]| {
-        let shape = shape(key);
-        let theirs = !matches!(*scope, "system" | "global" | "command");
-        (theirs && !KNOWN.contains(&shape.as_str())).then_some(shape)
-    });
-    if let Some(key) = strange {
+    let strange = strange(dir)
+        .ok_or_else(|| format!("não consegui conferir o config do repositório de {dir}"))?;
+    if let Some(key) = strange.first() {
         return refuse(
             &format!(
                 "o repositório de {dir} traz uma configuração do git fora do comum («{key}»), que pode \
@@ -780,6 +817,78 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Um FIFO na pasta do git faria a conferência ou o `git` esperar para sempre.
+    #[cfg(unix)]
+    #[test]
+    fn a_special_file_in_the_git_folder_is_refused() {
+        let (root, loja, _, dep) = embedded("git-especial");
+        let fifo = |at: PathBuf| {
+            let _ = std::fs::remove_file(&at);
+            assert!(Command::new("mkfifo").arg(at).status().unwrap().success());
+        };
+        let copied = |name: &str| {
+            let to = loja.join("vendor").join(name);
+            copy(&dep, &to);
+            to
+        };
+        for (i, at) in ["index", "packed-refs", "info/attributes", "refs/x"]
+            .iter()
+            .enumerate()
+        {
+            let x = copied(&format!("f{i}"));
+            fifo(x.join(".git").join(at));
+            refused(&x, &loja, "arquivo especial");
+        }
+        let tree = loja.join("vendor/wt");
+        let at = tree.to_str().unwrap();
+        sh(&dep, &["worktree", "add", "-q", "--detach", at]);
+        assert_eq!(check(at, &[json!(loja)]), Ok(()));
+        // O config hostil que a conferência travada não chegaria a ler.
+        sh(&dep, &["config", "filter.x.clean", "true"]);
+        fifo(dep.join(".git/worktrees/wt/gitdir"));
+        refused(&tree, &loja, "arquivo especial");
+        // Aqui quem espera é o `git`, e ele tem prazo.
+        let x = copied("head");
+        fifo(x.join(".git/HEAD"));
+        refused(&x, &loja, "não está num repositório");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// O `core.hooksPath` de um repositório de fora (o do husky) é aceito porque nenhum hook roda.
+    #[cfg(unix)]
+    #[test]
+    fn an_embedded_hooks_path_is_accepted_and_runs_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, loja, _, dep) = embedded("git-husky");
+        let ran = root.join("rodou");
+        let hook = dep.join(".husky/post-index-change");
+        std::fs::create_dir_all(dep.join(".husky")).unwrap();
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        sh(&dep, &["config", "core.hooksPath", ".husky"]);
+        // O arquivo com outra data: o `git diff` atualiza o índice, e isso chama o hook.
+        let touch = || {
+            let f = std::fs::File::options().write(true).open(dep.join("a.txt"));
+            let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+            f.unwrap().set_modified(old).unwrap();
+        };
+        touch();
+        sh(&dep, &["diff"]);
+        assert!(ran.exists(), "a isca não está armada");
+        std::fs::remove_file(&ran).unwrap();
+
+        let rule = json!({"ferramentas": ["Bash"], "pastas": [loja], "repos": []});
+        for cmd in ["diff", "show", "log -p", "branch", "tag"] {
+            let asked = format!("git -C '{}' {cmd}", dep.display());
+            assert_eq!(crate::history::check(&asked, &rule), Ok(()));
+            touch();
+            let words: Vec<&str> = cmd.split(' ').collect();
+            assert!(ask(dep.to_str().unwrap(), &words).is_some(), "{cmd}");
+            assert!(!ran.exists(), "{cmd}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Um repositório com um programa no config e a pasta do git chamada `name`, ao lado de uma ligação
     /// para a do operador com o nome que se leria no lugar, não passa por ela.
     #[cfg(unix)]
@@ -889,38 +998,24 @@ mod tests {
         let one = |k: &str| keys.iter().any(|x| x.eq_ignore_ascii_case(k));
         assert!(one("http.proxy") && one("remote.x.promisor") && one("include.path"));
 
+        // Todas juntas, e cada uma tem de ser citada: uma por vez, o Windows leva mais de um minuto.
         let (root, loja, _, dep) = embedded("git-chaves");
-        let chunk = keys.len().div_ceil(8);
-        let (mut passed, mut by_key) = (Vec::new(), 0);
-        std::thread::scope(|s| {
-            let all: Vec<_> = keys
-                .chunks(chunk)
-                .enumerate()
-                .map(|(i, keys)| {
-                    let (dir, loja) = (loja.join(format!("vendor/d{i}")), &loja);
-                    copy(&dep, &dir);
-                    s.spawn(move || {
-                        let config = dir.join(".git/config");
-                        let clean = std::fs::read_to_string(&config).unwrap();
-                        let mut said = Vec::new();
-                        for key in keys {
-                            std::fs::write(&config, clean.clone() + &entry(key, "1")).unwrap();
-                            said.push((key, check(dir.to_str().unwrap(), &[json!(loja)])));
-                        }
-                        said
-                    })
-                })
-                .collect();
-            for (key, said) in all.into_iter().flat_map(|t| t.join().unwrap()) {
-                match said {
-                    Ok(()) => passed.push(key),
-                    Err(why) => by_key += usize::from(why.contains(&format!("«{}»", shape(key)))),
-                }
-            }
-        });
+        let (dir, config) = (dep.to_str().unwrap(), dep.join(".git/config"));
+        let clean = std::fs::read_to_string(&config).unwrap();
+        // Esta tem um nome que o próprio `git` não aceita, e estraga o arquivo inteiro: vai sozinha.
+        let broken = ["gitweb.remote_heads"];
+        keys.retain(|k| !broken.contains(&k.as_str()));
+        let all: String = keys.iter().map(|k| entry(k, "1")).collect();
+        std::fs::write(&config, clean.clone() + &all).unwrap();
+        let said = strange(dir).unwrap();
+        let passed: Vec<_> = keys.iter().filter(|k| !said.contains(&shape(k))).collect();
         assert!(passed.is_empty(), "passaram: {passed:?}");
-        // Recusada pela lista, e não porque o `git` não abriu o repositório com aquele valor.
-        assert!(by_key * 100 > keys.len() * 95, "{by_key} de {}", keys.len());
+        for key in broken.into_iter().chain(["alias.x", "http.proxy"]) {
+            std::fs::write(&config, clean.clone() + &entry(key, "1")).unwrap();
+            assert!(check(dir, &[json!(loja)]).is_err(), "{key}");
+        }
+        std::fs::write(&config, clean).unwrap();
+        assert_eq!(check(dir, &[json!(loja)]), Ok(()));
         let _ = std::fs::remove_dir_all(&root);
     }
 

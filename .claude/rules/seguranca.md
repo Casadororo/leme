@@ -99,7 +99,20 @@ núcleo, com teste.
 - **O portão cobre toda ferramenta:** um hook `PreToolUse` com matcher `.*` (`leme portao`) só deixa
   passar as de leitura, as do leme e os comandos de leitura do histórico; qualquer outra, de qualquer
   conector, é recusada (`tests/portao.rs`). Leitura de conector contamina o turno, pelo hook e pelo
-  núcleo ao ver a chamada: um hook que não roda não bloqueia no CLI, e o turno não fica limpo.
+  núcleo ao ver a chamada, porque o hook pode não rodar.
+- **O portão não falha aberto.** No Claude Code, só o código 2 de um hook bloqueia. Com outro código, um
+  pânico, a morte por sinal, o executável sumido, uma saída que não é JSON ou o prazo estourado, a
+  ferramenta roda como se não houvesse portão (medido em sessões reais, 2.1.355). Então, em toda sessão
+  com portão (`worker::hook`):
+  - toda saída do hook que não é 0 vira 2 (`|| exit 2`);
+  - o portão responde «não» sozinho em 10 s, contados do começo dele, e também quando entra em pânico; o
+    prazo do hook na configuração é de 60 s. No `agy`, o mesmo «não», em JSON, antes dos 30 s dele;
+  - a sessão só abre se o portão recusar uma pergunta de teste;
+  - **o portão não é a única trava.** A ferramenta de comandos só tem permissão para o `leme _ler`, que
+    confere sozinho. A escrita aprovada (mensagem, card) não está no `--allowedTools`: a permissão dela
+    vem só da resposta do portão, e sem resposta o Claude Code a nega. O Read, o Grep e o Glob ficam nas
+    pastas da sessão pelo `--restricted`, com os segredos negados no `--settings`. Sem o portão, sobra a
+    leitura de um conector ou da web sem a conferência dos argumentos.
 - **Só os conectores que ela lê conectam:** os outros da conta saem por `deniedMcpServers` e por
   `permissions.deny`. Sem leitura de conector configurada, `--strict-mcp-config` e
   `ENABLE_CLAUDEAI_MCP_SERVERS=false`.
@@ -267,22 +280,22 @@ volta ao modelo:
   - **`git::check`, no portão e na busca do `agy`:** o repositório de uma pasta da regra, com os worktrees
     e os submódulos dele, é do operador e passa. Outro só passa se fica dentro das pastas e se o
     config dele só tem **o que está na lista do que é permitido** (`git::KNOWN`: o que clone, worktree,
-    submódulo e clone raso gravam). A lista nunca é do que é proibido: o `git` tem centenas de chaves, e
+    submódulo e clone raso gravam, e o `core.hooksPath` do husky, que o `guard` anula). A lista nunca é do que é proibido: o `git` tem centenas de chaves, e
     um teste põe cada uma que o `git` instalado conhece num repositório de fora e exige a recusa. O
     repositório nu achado pelo caminho não passa. Na dúvida, recusa, e a recusa diz ao operador que ele
     pode acrescentar a pasta nas configurações **só se confia nela**, porque isso libera o config dela.
     Nenhuma exceção dispensa o resto da conferência:
     - o clone de um worktree pode ficar fora das pastas, se foi ele que registrou o worktree;
     - a raiz dos arquivos (`core.worktree`) tem de ser a do próprio repositório, como num submódulo;
-    - a pasta do git não tem ligação (fora os hooks, que não rodam) nem objetos emprestados de outro
-      clone (`alternates`);
+    - a pasta do git não tem ligação (fora os hooks, que não rodam), arquivo especial (um FIFO faria a
+      conferência esperar para sempre) nem objetos emprestados de outro clone (`alternates`);
     - o que o `git` responde sobre o repositório só vale inteiro: um nome de pasta com quebra de linha
       ou fora do UTF-8 é recusado;
     - nenhum nome do índice é absoluto nem tem `..` (o `git` não os confere ao ler);
     - `ls-remote` nele, nunca: o servidor quem escolhe é o repositório.
   - **O endereço de um remoto não chega ao modelo,** nem no clone do operador, porque pode levar a
-    credencial: nada de `--get-url`, de `ls-remote` sem o nome, de `%(push:remotename)`,
-    `%(upstream:remotename)` nem `@{push}`; e o `ls-remote` é recusado quando o endereço traz só um
+    credencial: nada de `--get-url`, de `ls-remote` sem o nome, do campo `remotename` num
+    formato de `branch` ou `tag` nem de `@{push}`; e o `ls-remote` é recusado quando o endereço traz só um
     usuário, porque um erro do `git` o mostraria.
   - **O `git` não entra em submódulo,** que tem o config dele, nem no clone do operador: o `guard` força
     `diff.submodule=short`, e o `git diff` do modelo num repositório com submódulo só passa com

@@ -131,7 +131,7 @@ fn extract_rule_from_settings(settings_path: &str) -> Option<String> {
     let text = fs::read_to_string(settings_path).ok()?;
     let cmd = extract_json_str(&text, "command")?;
     let (_, after) = cmd.split_once(" portao ")?;
-    let after = after.trim();
+    let after = after.trim_end_matches(" || exit 2").trim();
     if let Some(inner) = after.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
         Some(inner.replace(r"'\''", "'"))
     } else if let Some(inner) = after.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {

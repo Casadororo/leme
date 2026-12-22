@@ -412,10 +412,11 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
             subs.join(", ")
         )
     })?;
-    // O endereço de um remoto pode levar a credencial, e estas duas grafias o mostram.
+    // O endereço de um remoto pode levar a credencial, e estas duas grafias o mostram: o campo
+    // `remotename` de um formato, sozinho ou depois de outra opção, e o `@{push}`.
     let shown = |a: &&String| {
         let a = a.to_ascii_lowercase();
-        a.contains(":remotename") || a.contains("@{push")
+        sub.lists && a.contains("remotename") || a.contains("@{push")
     };
     if let Some(a) = w[4..].iter().find(shown) {
         return Err(format!(
@@ -1284,6 +1285,14 @@ mod tests {
             ("git -C /src/loja ls-remote --heads", "pelo nome"),
             (
                 "git -C /src/loja branch --format='%(push:remotename)'",
+                "credencial",
+            ),
+            (
+                "git -C /src/loja branch --format='%(push:nobracket,remotename)'",
+                "credencial",
+            ),
+            (
+                "git -C /src/loja branch --format '%(upstream:remotename,short)'",
                 "credencial",
             ),
             ("git -C /src/loja log 'main@{push}..'", "credencial"),
