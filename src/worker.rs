@@ -898,12 +898,11 @@ pub fn run_watched(
         &builtin.join(","),
         "--permission-prompts",
         "none",
-    ])
-    .arg("--settings")
-    .arg(&settings_path);
+    ]);
     if !allowed.is_empty() {
         cmd.args(["--allowedTools", &allowed.join(",")]);
     }
+    cmd.arg("--settings").arg(&settings_path);
     // `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a `run/` e estas.
     if !dirs.is_empty() {
         cmd.arg("--add-dir").args(&dirs);

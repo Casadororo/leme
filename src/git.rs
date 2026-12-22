@@ -1002,12 +1002,20 @@ mod tests {
         let (root, loja, _, dep) = embedded("git-chaves");
         let (dir, config) = (dep.to_str().unwrap(), dep.join(".git/config"));
         let clean = std::fs::read_to_string(&config).unwrap();
-        // Esta tem um nome que o próprio `git` não aceita, e estraga o arquivo inteiro: vai sozinha.
-        let broken = ["gitweb.remote_heads"];
+        // Com uma destas, o próprio `git` não abre o repositório (a primeira, pelo nome; a segunda, com
+        // esse valor): vão sozinhas.
+        let broken = ["gitweb.remote_heads", "extensions.compatObjectFormat"];
         keys.retain(|k| !broken.contains(&k.as_str()));
         let all: String = keys.iter().map(|k| entry(k, "1")).collect();
         std::fs::write(&config, clean.clone() + &all).unwrap();
-        let said = strange(dir).unwrap();
+        let said = strange(dir).unwrap_or_else(|| {
+            let alone = |k: &&String| {
+                std::fs::write(&config, clean.clone() + &entry(k, "1")).unwrap();
+                strange(dir).is_none()
+            };
+            let more: Vec<_> = keys.iter().filter(alone).collect();
+            panic!("o git também não abre o repositório com {more:?}: ponha em `broken`");
+        });
         let passed: Vec<_> = keys.iter().filter(|k| !said.contains(&shape(k))).collect();
         assert!(passed.is_empty(), "passaram: {passed:?}");
         for key in broken.into_iter().chain(["alias.x", "http.proxy"]) {
