@@ -397,7 +397,7 @@ pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
             let capped = step["capped"] == true;
             t.state = if step["stopped"] == true {
                 "parado"
-            } else if capped || summary.starts_with(tasks::INCONCLUSIVE) {
+            } else if capped || step["limit"] == true || summary.starts_with(tasks::INCONCLUSIVE) {
                 tasks::OPEN
             } else {
                 "pronto"
@@ -411,6 +411,10 @@ pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
                 );
             }
             if step["limit"] == true {
+                // Sem texto na última parte, o resumo é o do que as anteriores acharam.
+                if summary.is_empty() {
+                    summary = tasks::summary(&had);
+                }
                 summary = format!("Parou no limite de uso da conta e está incompleta. {summary}");
             }
             tasks::finish(&mut plan, t.state == "pronto");
@@ -788,6 +792,21 @@ mod tests {
             said.contains("o limite de uso da conta acabou; o limite volta às "),
             "{said}"
         );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O limite que não passa: depois do máximo, a pesquisa desiste sem virar «pronto».
+    #[test]
+    fn a_research_that_never_gets_past_the_limit_is_not_ready() {
+        let (cfg, _) = setup("pesquisa-sempre-limite");
+        cfg.ensure_data_dir().unwrap();
+        let mut s = tasks::tests::research("pesquisa:s", "pedidos");
+        s.pergunta = Some("LIMITE SEMPRE: leia tudo".into());
+        tasks::save(&tasks::path(&cfg, "pesquisa:s"), &s).unwrap();
+        run_task(&cfg, "pesquisa:s").unwrap();
+        let s = tasks::load(&tasks::path(&cfg, "pesquisa:s")).unwrap();
+        assert_eq!(s.task.state, tasks::OPEN);
+        assert!(s.task.text.unwrap().contains("achei metade"));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

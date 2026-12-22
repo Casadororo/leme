@@ -471,7 +471,9 @@ fn worker_mode(args: &[String], all: &str) {
         );
         return;
     }
-    if line.contains("LIMITE") && !line.contains("Você já tinha começado") {
+    if line.contains("LIMITE")
+        && (line.contains("SEMPRE") || !line.contains("Você já tinha começado"))
+    {
         out(
             "{\"type\":\"assistant\",\"message\":{\"id\":\"w\",\"content\":[{\"type\":\"text\",\"text\":\"achei metade\"}]}}",
         );

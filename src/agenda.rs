@@ -631,7 +631,11 @@ pub fn tick(cfg: &Config, c: &Connection, now: i64, since: i64, busy: bool) -> R
             }
             continue;
         }
-        let o = update(cfg, &o.id, |o| o.next = follow)?;
+        let o = update(cfg, &o.id, |o| {
+            o.next = follow;
+            // A vez começa: o que o limite segurou já não está esperando.
+            o.last_said.take_if(|said| said == LIMITED);
+        })?;
         busy = true;
         out.start = Some(o);
     }

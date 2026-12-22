@@ -120,7 +120,7 @@ pub struct Limit {
 const AFTER_RESET: i64 = if cfg!(test) { 0 } else { 60_000 };
 const NO_RESET: i64 = 30 * 60_000;
 /// Depois de tantas vezes no limite, o leme desiste: nada se repete sem fim.
-pub const MAX_LIMITS: u32 = 48;
+pub const MAX_LIMITS: u32 = if cfg!(test) { 2 } else { 48 };
 
 impl Limit {
     /// Quando tentar de novo.

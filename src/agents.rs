@@ -1575,7 +1575,7 @@ mod tests {
         let ours = HashSet::from(["1a2b3c4d".to_string()]);
         let see = || {
             let raw = json!({"id": "1a2b3c4d", "cwd": repo.display().to_string(),
-                "sessionId": "s-l", "state": "done"});
+                "sessionId": "s-l", "state": "blocked"});
             follow(&cfg, &parse(&cfg, &[raw], &mut Last::default(), &ours));
         };
         // O `started_at` da lista é 0: depois de retomado, a sessão de antes não vale mais.
