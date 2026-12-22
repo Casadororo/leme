@@ -11,6 +11,11 @@ const md = new Marked({
   gfm: true,
   // Uma quebra de linha é uma quebra de linha, como na tela de antes e no Obsidian.
   breaks: true,
+  // Depois de certas tags no meio da linha, o marked dá o texto seguinte por já escapado e o devolve
+  // cru. Aqui nada vem escapado: todo texto passa pelo escape dele.
+  walkTokens: (t) => {
+    if ('escaped' in t) t.escaped = false
+  },
   renderer: {
     html: ({ text }) => esc(text),
     link({ href, title, tokens }) {
