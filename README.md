@@ -825,7 +825,8 @@ npm --prefix app run dev:window             # a janela de verdade, só quando vo
 - **Teto de custo** por vez (US$ 0,30) e por dia (US$ 3,00, todas as ordens somadas), em Configurações
   › Agenda. Passou do teto por vez, a ordem para
   de se repetir, diz o motivo numa linha e guarda o que achou, marcado como incompleto; no teto do
-  dia, nenhuma roda até amanhã, e o leme avisa uma vez.
+  dia, nenhuma roda até amanhã (a de uma vez só fica para o dia seguinte, à mesma hora), e o leme
+  avisa uma vez.
 - Roda uma de cada vez, e com o app e a TUI abertos juntos, só um dos núcleos roda cada vez.
 
 ![A conversa ao abrir: logo abaixo da linha de abertura, em laranja, «com o leme fechado: o lembrete «revisar o PR do frete» era hoje às 19:25»; depois, a ordem de toda segunda, a pergunta «o que está agendado?» e a resposta «Tem 1 ordem agendada: estão no painel, embaixo, com a próxima vez de cada uma»; no fim, a linha âmbar com o relógio «19:35 · lembrete: conferir a versão no ar». À direita, «Agendado 1» com «PRs parados»](docs/agenda-conversa.png)

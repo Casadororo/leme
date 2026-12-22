@@ -31,6 +31,8 @@ pub const MIN_EVERY: i64 = 5;
 const CLOSED_GRACE_MS: i64 = 60_000;
 /// Falhas seguidas (sem conclusão, teto, erro) até a ordem parar sozinha.
 const FAILS: u32 = 3;
+/// A de uma vez só que o teto do dia segurou volta depois disto: no dia seguinte, à mesma hora.
+const TOMORROW_MS: i64 = 86_400_000;
 /// Os dias da semana como o cérebro os passa, e por extenso; 0 é domingo.
 pub const DAYS: [&str; 7] = ["dom", "seg", "ter", "qua", "qui", "sex", "sab"];
 const DAY_NAMES: [&str; 7] = [
@@ -606,16 +608,33 @@ pub fn tick(cfg: &Config, c: &Connection, now: i64, since: i64, busy: bool) -> R
         let left = set.agenda.per_day_usd - spent_today(cfg, now);
         let follow = after(&o, next.max(now), tz);
         if left < 0.01 {
-            // O teto do dia: a vez passa sem rodar.
+            // O teto do dia: a vez passa sem rodar; a de uma vez só fica para amanhã.
             day_ceiling(cfg, c, now, set.agenda.per_day_usd)?;
-            update(cfg, &o.id, |o| {
-                o.next = follow;
+            let once = o.every.is_none() && o.days.is_empty();
+            let o = update(cfg, &o.id, |o| {
+                o.next = if once {
+                    Some(next + TOMORROW_MS)
+                } else {
+                    follow
+                };
                 o.last_at = Some(now);
                 o.last_said = Some("não rodou: teto do dia".into());
-                if follow.is_none() {
+                if o.next.is_none() {
                     end(o, "acabou", now);
                 }
             })?;
+            if o.next.is_none() {
+                let line = format!("a ordem «{}» acabou: não rodou, pelo teto do dia", o.title);
+                tasks::once(
+                    cfg,
+                    c,
+                    "agenda",
+                    &format!("fim:{}", o.id),
+                    o.ws.clone(),
+                    now,
+                    json!({"linha": line}),
+                )?;
+            }
             continue;
         }
         let o = update(cfg, &o.id, |o| o.next = follow)?;
@@ -639,8 +658,8 @@ fn day_ceiling(cfg: &Config, c: &Connection, now: i64, per_day: f64) -> Res<()> 
         None,
         now,
         json!({"linha": format!(
-            "as ordens agendadas pararam no teto de hoje (US$ {}); voltam amanhã. O teto muda em \
-             Configurações › Agenda.",
+            "as ordens agendadas pararam no teto de hoje (US$ {}); nenhuma roda mais hoje. O teto \
+             muda em Configurações › Agenda.",
             comma(per_day)
         )}),
     )?;
@@ -802,7 +821,6 @@ pub fn finish(cfg: &Config, c: &Connection, r: Ran) -> Res<()> {
     o.last_at = Some(now);
     let repeats = o.every.is_some() || !o.days.is_empty();
     let per_day = crate::settings::load(&cfg.conf_dir).agenda.per_day_usd;
-    let mut day_cut = false;
     let failed = match r.out {
         Err(e) => Some(e),
         Ok((text, mut step, mut plan, sources)) => {
@@ -816,19 +834,35 @@ pub fn finish(cfg: &Config, c: &Connection, r: Ran) -> Res<()> {
                 o.last_said = Some("parou no meio".into());
                 None
             } else if step["capped"] == true {
-                day_cut = r.day;
                 let limit = if r.day {
                     format!("no teto de hoje (US$ {})", comma(per_day))
                 } else {
                     format!("no limite de US$ {} por vez", comma(r.cap))
                 };
-                let stops = !r.day && repeats;
-                let why = format!(
-                    "a ordem «{}» parou {limit}{}. O que achou está incompleto. O limite muda em \
-                     Configurações › Agenda.",
-                    o.title,
-                    if stops { " e não roda mais" } else { "" }
-                );
+                // Pelo teto por vez, a ordem para; pelo do dia, a de uma vez só fica para amanhã.
+                if !r.day {
+                    o.state = "parou".into();
+                    o.why = Some(format!("parou {limit}"));
+                    o.next = None;
+                    o.ended_at = Some(now);
+                } else if !repeats {
+                    o.next = Some(r.started + TOMORROW_MS);
+                }
+                // A causa do teto do dia vai na linha dele (`day_ceiling`), e não nesta.
+                let why = match (r.day, o.next) {
+                    (false, _) => format!(
+                        "a ordem «{}» parou {limit} e não roda mais. O que achou está incompleto. O \
+                         limite muda em Configurações › Agenda.",
+                        o.title
+                    ),
+                    (true, Some(_)) => {
+                        format!("a ordem «{}»: o que achou está incompleto.", o.title)
+                    }
+                    (true, None) => format!(
+                        "a ordem «{}»: o que achou está incompleto, e ela não roda mais.",
+                        o.title
+                    ),
+                };
                 o.last_said = Some(CUT.into());
                 tasks::finish(&mut plan, false);
                 let summary = format!("Parou {limit} e está incompleta. {summary}");
@@ -836,12 +870,6 @@ pub fn finish(cfg: &Config, c: &Connection, r: Ran) -> Res<()> {
                 found_task(
                     cfg, &o, r.started, now, cut, text, summary, &step, plan, sources,
                 )?;
-                if !r.day {
-                    o.state = "parou".into();
-                    o.why = Some(format!("parou {limit}"));
-                    o.next = None;
-                    o.ended_at = Some(now);
-                }
                 None
             } else if summary.starts_with(tasks::INCONCLUSIVE) {
                 Some(summary)
@@ -897,8 +925,9 @@ pub fn finish(cfg: &Config, c: &Connection, r: Ran) -> Res<()> {
         }
     }
     save(cfg, &o)?;
-    // Chegou ao teto do dia nesta vez: o aviso sai agora, sem esperar a próxima.
-    if day_cut || per_day - spent_today(cfg, now) < 0.01 {
+    // Chegou ao teto do dia nesta vez: o aviso sai agora, sem esperar a próxima. Vale o gasto de
+    // hoje, e não o `r.day`: a vez que atravessa a meia-noite não gasta o dia novo.
+    if per_day - spent_today(cfg, now) < 0.01 {
         day_ceiling(cfg, c, now, per_day)?;
     }
     if let Some(l) = line {
@@ -1360,29 +1389,86 @@ mod tests {
         assert!(t.start.is_none());
     }
 
-    /// Cortada porque o dia acabou: avisa o teto do dia na hora, uma vez, e a ordem segue para
-    /// amanhã.
+    /// Uma ordem com o dia já gasto em `spent`, que vence agora: de uma vez só ou de 15 em 15 min.
+    fn due(name: &str, once: bool, spent: f64) -> (Config, Connection, Order, i64) {
+        let c = cfg(name);
+        c.ensure_data_dir().unwrap();
+        let db = crate::db::open(&c.db_path()).unwrap();
+        let mut o = every(&c);
+        let now = time::now_ms();
+        (o.day, o.spent, o.next) = (time::date(now, -3), spent, Some(now));
+        if once {
+            (o.every, o.until) = (None, None);
+        }
+        save(&c, &o).unwrap();
+        (c, db, o, now)
+    }
+
+    fn starts(c: &Config, db: &Connection, now: i64) -> bool {
+        tick(c, db, now, now - 1000, false).unwrap().start.is_some()
+    }
+
+    /// Cortada porque o dia acabou: o teto do dia é dito na hora, a linha da ordem não repete a
+    /// causa, e a de uma vez só roda no dia seguinte.
     #[test]
     fn reaching_the_day_ceiling_is_said_at_once() {
-        let c = cfg("agenda-teto-do-dia");
-        c.ensure_data_dir().unwrap();
-        let db = crate::db::open(&c.db_path()).unwrap();
-        let o = every(&c);
+        let (c, db, o, now) = due("agenda-teto-do-dia", true, 2.9);
+        assert!(starts(&c, &db, now));
         finish(&c, &db, cut_run(&o.id, 0.1, true)).unwrap();
         let said = lines(&db, "agenda");
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert!(
-            said[0].contains("teto de hoje (US$ 3,00)")
-                && said[0].contains("Configurações › Agenda"),
-            "{said:?}"
+        assert_eq!(
+            said,
+            [
+                "as ordens agendadas pararam no teto de hoje (US$ 3,00); nenhuma roda mais hoje. O \
+                 teto muda em Configurações › Agenda."
+            ]
         );
-        assert_eq!(load(&c, &o.id).unwrap().state, ACTIVE);
+        tasks::record_end(&c, &db, &only_task(&c)).unwrap();
+        assert_eq!(
+            lines(&db, "tarefa"),
+            ["a ordem «deploy»: o que achou está incompleto."]
+        );
+        let after = load(&c, &o.id).unwrap();
+        assert_eq!(after.state, ACTIVE);
+        let morning = after.next.unwrap();
+        assert!(morning >= now + TOMORROW_MS);
+        assert!(starts(&c, &db, morning + 100));
+    }
 
-        // A vez que termina inteira e gasta o que faltava do dia também avisa.
-        let c = cfg("agenda-teto-inteira");
-        c.ensure_data_dir().unwrap();
-        let db = crate::db::open(&c.db_path()).unwrap();
-        let o = every(&c);
+    /// A de uma vez só que vence com o teto já cheio não se perde: roda no dia seguinte.
+    #[test]
+    fn a_single_run_held_by_the_day_ceiling_runs_the_next_day() {
+        let (c, db, o, now) = due("agenda-teto-cheio", true, 3.0);
+        assert!(!starts(&c, &db, now));
+        let after = load(&c, &o.id).unwrap();
+        assert_eq!(
+            (after.state.as_str(), after.next),
+            (ACTIVE, Some(now + TOMORROW_MS))
+        );
+        assert!(starts(&c, &db, now + TOMORROW_MS + 100));
+    }
+
+    /// Cortada pelo dia na última vez dela: a linha diz que não roda mais.
+    #[test]
+    fn a_day_cut_without_a_next_time_says_it_does_not_run_again() {
+        let (c, db, mut o, now) = due("agenda-teto-ultima", false, 2.9);
+        o.until = Some(now + 1000);
+        save(&c, &o).unwrap();
+        assert!(starts(&c, &db, now));
+        finish(&c, &db, cut_run(&o.id, 0.1, true)).unwrap();
+        tasks::record_end(&c, &db, &only_task(&c)).unwrap();
+        assert_eq!(
+            lines(&db, "tarefa"),
+            ["a ordem «deploy»: o que achou está incompleto, e ela não roda mais."]
+        );
+        assert_eq!(load(&c, &o.id).unwrap().state, "acabou");
+    }
+
+    /// A vez que termina inteira e gasta o que faltava do dia também avisa.
+    #[test]
+    fn a_whole_run_that_spends_the_day_says_so() {
+        let (c, db, o, now) = due("agenda-teto-inteira", false, 0.0);
+        assert!(starts(&c, &db, now));
         let mut r = cut_run(&o.id, 3.0, false);
         if let Ok((_, step, ..)) = &mut r.out {
             step["capped"] = false.into();
