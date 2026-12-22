@@ -84,11 +84,14 @@ fn throwaway(project: &str, data: &str) -> bool {
             && w[1].bytes().all(|b| b.is_ascii_hexdigit())
             && w[2] == "tmp"
     };
+    let hidden = Path::new(data)
+        .iter()
+        .any(|c| c.to_string_lossy().starts_with('.'));
     let temp = std::env::temp_dir(); // vazia com `TMPDIR=`, e todo caminho começa com o vazio
     (!temp.as_os_str().is_empty() && p.starts_with(temp))
         || p.starts_with("/tmp")
         || p.starts_with("/var/tmp")
-        || (data.contains("/.") && project.starts_with(&format!("{data}-")))
+        || (hidden && project.starts_with(&format!("{data}-")))
         || parts.windows(3).any(job)
 }
 
@@ -885,6 +888,12 @@ mod tests {
         ] {
             assert!(!throwaway(kept, data), "{kept}");
         }
+        // No Windows, a pasta padrão mistura as duas barras.
+        #[cfg(windows)]
+        assert!(throwaway(
+            r"C:\Users\ana\.local/share/leme-prova\run",
+            r"C:\Users\ana\.local/share/leme"
+        ));
         // Com os dados numa pasta à vista, a vizinha pode ser um repositório.
         assert!(!throwaway("/home/ana/src/leme-app", "/home/ana/src/leme"));
     }
