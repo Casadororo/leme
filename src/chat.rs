@@ -1768,9 +1768,7 @@ impl<'a> Chat<'a> {
             // Duas falhas seguidas que não são passageiras: a sessão retomada não serve mais (não
             // existe, o processo morreu, a API recusa o histórico). O mesmo turno vai numa sessão
             // nova, sem o operador ver a troca; ela só se grava se responder.
-            let broken = out
-                .as_ref()
-                .map_or(true, |o| o.dead_end() && !o.passing());
+            let broken = out.as_ref().map_or(true, |o| o.dead_end() && !o.passing());
             let mut prompt = prompt;
             if let Some(anew) = anew
                 && broken

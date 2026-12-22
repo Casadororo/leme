@@ -458,7 +458,10 @@ mod tests {
             ["AS", "IA", &"E".repeat(16)].concat(),
             format!("https://hooks.slack.com/services/T000/B000/{v}{v}"),
             format!("Cookie: _sessao={v}; tema=escuro"),
-            format!("{}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,0F1E\n\n{body}", key("BEGIN")),
+            format!(
+                "{}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,0F1E\n\n{body}",
+                key("BEGIN")
+            ),
             format!("{}\n> {body}\n{}", key("BEGIN"), key("END")),
         ];
         let ase = "E".repeat(16);
