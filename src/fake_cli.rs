@@ -633,33 +633,6 @@ fn brain_mode(args: &[String], all: &str) {
             out("{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0}");
             std::process::exit(1);
         }
-        // Um 400 que o leme não conhece: do histórico guardado (só a sessão retomada) ou do pedido.
-        if line.contains("PEDIDO_RECUSADO")
-            || (line.contains("HISTORICO_RECUSADO") && all.contains("--resume"))
-        {
-            out(
-                "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"API Error: 400 due to tool use concurrency issues.\"}",
-            );
-            continue;
-        }
-        // Uma falha que o leme não conhece: sempre na sessão retomada, ou só na primeira tentativa.
-        let stumbled = line.contains("SOLUCO") && !std::path::Path::new("soluçou").exists();
-        if stumbled || (line.contains("SESSAO_QUEBRADA") && all.contains("--resume")) {
-            let _ = fs::write("soluçou", "");
-            out(
-                "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"Request too large (max 20MB). Try with a smaller file.\"}",
-            );
-            continue;
-        }
-        // Uma falha passageira da API: sempre, ou só na primeira tentativa.
-        let once = line.contains("TROPECO") && !std::path::Path::new("tropecou").exists();
-        if once || line.contains("SOBRECARGA") {
-            let _ = fs::write("tropecou", "");
-            out(
-                "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"API Error: 529 Overloaded\"}",
-            );
-            continue;
-        }
         // Um turno que o CLI abre sozinho (um comando em segundo plano que terminou).
         let alone = |text: &str, origin: &str| {
             out(&format!(
@@ -682,6 +655,55 @@ fn brain_mode(args: &[String], all: &str) {
             for text in ["primeiro atrasado", "segundo atrasado"] {
                 alone(text, ",\"origin\":{\"kind\":\"task-notification\"}");
             }
+        }
+        // Um turno automático em andamento quando chega a mensagem que vai falhar: nas duas primeiras
+        // vezes que ela chega.
+        let came = std::fs::read("atrasou").map_or(0, |v| v.len());
+        if line.contains("ATRASADO_E_CAI") && came < 2 {
+            let _ = fs::write("atrasou", "x".repeat(came + 1));
+            alone(
+                "resposta atrasada",
+                ",\"origin\":{\"kind\":\"task-notification\"}",
+            );
+            if line.contains("DUAS_SEGUIDAS") {
+                out(
+                    "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"Request too large (max 20MB).\"}",
+                );
+                continue;
+            }
+        }
+        // O processo cai no meio da conversa, uma vez.
+        if line.contains("MORRE_UMA_VEZ") && !std::path::Path::new("morreu").exists() {
+            let _ = fs::write("morreu", "");
+            out("{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0}");
+            std::process::exit(1);
+        }
+        // Um 400 que o leme não conhece: do histórico guardado (só a sessão retomada) ou do pedido.
+        if line.contains("PEDIDO_RECUSADO")
+            || (line.contains("HISTORICO_RECUSADO") && all.contains("--resume"))
+        {
+            out(
+                "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"API Error: 400 due to tool use concurrency issues.\"}",
+            );
+            continue;
+        }
+        // Uma falha passageira da API: sempre, ou só na primeira tentativa.
+        let once = line.contains("TROPECO") && !std::path::Path::new("tropecou").exists();
+        if once || line.contains("SOBRECARGA") {
+            let _ = fs::write("tropecou", "");
+            out(
+                "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"API Error: 529 Overloaded\"}",
+            );
+            continue;
+        }
+        // Uma falha que o leme não conhece: sempre na sessão retomada, ou só na primeira tentativa.
+        let stumbled = line.contains("SOLUCO") && !std::path::Path::new("soluçou").exists();
+        if stumbled || (line.contains("SESSAO_QUEBRADA") && all.contains("--resume")) {
+            let _ = fs::write("soluçou", "");
+            out(
+                "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"Request too large (max 20MB). Try with a smaller file.\"}",
+            );
+            continue;
         }
         if all.contains("--replay-user-messages") {
             out("{\"type\":\"user\",\"isReplay\":true,\"message\":{\"content\":\"x\"}}");

@@ -1750,9 +1750,18 @@ impl<'a> Chat<'a> {
                 }
             };
             let mut out = b.turn(&prompt, &pics, &stop, &mut show);
+            let passed = out.as_ref().is_ok_and(|o| o.dead_end() && o.passing());
+            // O que chegou atrasado numa tentativa não se perde com a repetição dela.
+            let mut late = Vec::new();
+            let keep = |late: &mut Vec<String>, out: &mut Res<TurnOut>| {
+                if let Ok(o) = out {
+                    late.extend(o.late.take());
+                }
+            };
             // Falhou sem responder nem rodar nada: a mesma sessão tenta mais uma vez.
             if out.as_ref().is_ok_and(TurnOut::dead_end) && !stop.load(Ordering::SeqCst) {
                 std::thread::sleep(RETRY_PAUSE);
+                keep(&mut late, &mut out);
                 out = b.turn(&prompt, &pics, &stop, &mut show);
                 // O processo tinha saído, e não houve segunda tentativa: a sessão retomada volta
                 // num processo novo.
@@ -1761,24 +1770,40 @@ impl<'a> Chat<'a> {
                     && let Ok(mut again) = Brain::spawn(&cfg, &b.ws, &b.session, true, &model)
                 {
                     again.seen = b.seen;
+                    again.asked.clone_from(&b.asked);
+                    keep(&mut late, &mut out);
+                    late.extend(b.late().map(|(text, _)| text));
                     std::mem::replace(&mut b, again).kill();
                     out = b.turn(&prompt, &pics, &stop, &mut show);
                 }
             }
-            // Duas falhas seguidas que não são passageiras: a sessão retomada não serve mais (não
+            // Duas falhas seguidas, nenhuma passageira: a sessão retomada não serve mais (não
             // existe, o processo morreu, a API recusa o histórico). O mesmo turno vai numa sessão
             // nova, sem o operador ver a troca; ela só se grava se responder.
-            let broken = out.as_ref().map_or(true, |o| o.dead_end() && !o.passing());
+            let broken = !passed && out.as_ref().map_or(true, |o| o.dead_end() && !o.passing());
             let mut prompt = prompt;
             if let Some(anew) = anew
                 && broken
                 && !stop.load(Ordering::SeqCst)
-                && let Ok(new) =
+                && let Ok(mut new) =
                     brain::uuid().and_then(|id| Brain::spawn(&cfg, &b.ws, &id, false, &model))
             {
+                new.asked.clone_from(&b.asked);
+                keep(&mut late, &mut out);
+                late.extend(b.late().map(|(text, _)| text));
                 std::mem::replace(&mut b, new).kill();
                 out = b.turn(&anew, &pics, &stop, &mut show);
                 prompt = anew;
+            }
+            if !late.is_empty() {
+                // Um erro sem resultado vira um resultado com o erro, que também leva o atrasado.
+                let mut o = out.unwrap_or_else(|e| TurnOut {
+                    error: Some(e.to_string()),
+                    ..TurnOut::default()
+                });
+                late.extend(o.late.take());
+                o.late = Some(late.join("\n\n"));
+                out = Ok(o);
             }
             let turn = actions::close_at(&file).unwrap_or_default();
             let _ = ended.send(Ended {
@@ -6505,7 +6530,7 @@ pub mod tests {
         itx.send(line("quanto é 2 mais 2?")).unwrap();
         let next = until(&done);
         assert!(
-            next.contains("resposta 2") && !next.contains("406"),
+            next.contains("resposta 2") && !next.contains("406 commits"),
             "{next}"
         );
         // O turno sozinho ainda em andamento quando a mensagem chega.
@@ -6633,5 +6658,50 @@ pub mod tests {
         );
         assert_eq!(saved_session(&cfg), Some(first));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Só duas falhas que não passam trocam a sessão: uma passageira e outra desconhecida, não.
+    #[test]
+    fn a_passing_failure_does_not_count_towards_a_new_session() {
+        brain::tests::use_fake_claude();
+        let cfg = config("tropeco-e-outra");
+        cfg.ensure_data_dir().unwrap();
+        run(&cfg, vec![line("oi")]);
+        let first = saved_session(&cfg).unwrap();
+        let prompts = brain::work_dir(&cfg).unwrap().join("prompts.txt");
+        std::fs::remove_file(&prompts).unwrap();
+        run(&cfg, vec![line("TROPECO SESSAO_QUEBRADA: e agora?")]);
+        let sent = std::fs::read_to_string(&prompts).unwrap();
+        assert_eq!(sent.lines().count(), 2, "{sent}");
+        assert_eq!(saved_session(&cfg), Some(first));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A resposta atrasada que chegou numa tentativa que falhou aparece mesmo assim, com a pergunta
+    /// dela: na repetição na mesma sessão, no processo novo e na sessão nova.
+    #[test]
+    fn a_late_reply_survives_every_retry() {
+        brain::tests::use_fake_claude();
+        for (name, said) in [
+            ("atrasada-mesma", "ATRASADO_E_CAI TROPECO"),
+            ("atrasada-processo", "ATRASADO_E_CAI MORRE_UMA_VEZ"),
+            ("atrasada-sessao", "ATRASADO_E_CAI DUAS_SEGUIDAS"),
+        ] {
+            let cfg = config(name);
+            cfg.ensure_data_dir().unwrap();
+            let outs = run(&cfg, vec![line("oi"), line(said)]);
+            assert!(
+                outs.iter().any(|o| matches!(o, Out::Text { text, .. }
+                    if text == "resposta atrasada\n\nresposta atrasada")),
+                "{name}: {outs:#?}"
+            );
+            assert!(
+                outs.iter().any(|o| matches!(o, Out::Note { text, .. }
+                    if text.contains("sobre «oi»"))),
+                "{name}: {outs:#?}"
+            );
+            assert_eq!(last_error(&outs), Some(None), "{name}: {outs:#?}");
+            let _ = std::fs::remove_dir_all(&cfg.data_dir);
+        }
     }
 }
