@@ -37,11 +37,12 @@ button.link.dim { color: var(--dim); }
 .link.more { font-size: 12.5px; }
 
 /* ---- animação: só o que está acontecendo, e só à vista ----
- * Um giro só, o mesmo em todo lugar: 12 posições por volta de 1 s. Medido no pacote, com GPU e três
- * giros, em % de um núcleo: ~4,0 (com 8 posições em 1,6 s eram ~3,2; com 24, ~5,6; contínuo, ~10).
- * Os giros andam na mesma fase (main.tsx): fora de fase, cada um redesenha a tela no próprio instante
- * e o custo quase dobra. Fora da vista a animação sai (e não só pausa), para voltar na mesma fase. */
-.spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid currentColor; border-top-color: transparent; display: inline-block; animation: rot 1s steps(12) infinite; flex: none; }
+ * Um giro só, o mesmo em todo lugar: 24 posições por volta de 1 s (com 12, um salto de 30° ainda
+ * parecia aos trancos). Medido no pacote, com GPU e três giros, em % de um núcleo: ~5,6 (com 8
+ * posições em 1,6 s eram ~3,2; contínuo, ~10). O custo só existe com algo rodando e à vista.
+ * Os giros andam na mesma fase (main.tsx): fora de fase, cada um redesenha a tela no próprio instante.
+ * Fora da vista a animação sai (e não só pausa), para voltar na mesma fase. */
+.spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid currentColor; border-top-color: transparent; display: inline-block; animation: rot 1s steps(24) infinite; flex: none; }
 @keyframes rot { to { transform: rotate(360deg); } }
 [data-off] .spin, [data-hidden] .spin { animation: none; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

@@ -89,7 +89,7 @@ test('a animação só anda à vista: para com a janela minimizada ou escondida 
     expect(await state()).toBe('rot')
     await expect.poll(start).toBe(0)
     await expect(spin).toHaveCSS('animation-duration', '1s')
-    await expect(spin).toHaveCSS('animation-timing-function', 'steps(12)')
+    await expect(spin).toHaveCSS('animation-timing-function', 'steps(24)')
     // A janela minimizada ou escondida pausa tudo, pelos eventos dela no processo principal: com
     // `backgroundThrottling` desligado, a página sozinha nunca se vê escondida.
     const window = "require('electron').BrowserWindow.getAllWindows()[0]"
