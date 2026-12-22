@@ -271,10 +271,12 @@ pub fn transcribe(cfg: &Config, wav_b64: &str, lang: Option<&str>) -> (String, O
     let cmds = voice_commands(cfg);
     if !cmds.stt.is_empty() {
         return match run_stt_cmd(cfg, &cmds.stt, &wav, &lang) {
-            Ok(text) => (
-                redact::redact(&without_sound_notes(&text)).into_owned(),
-                None,
-            ),
+            Ok(text) => {
+                // O que o motor do operador devolve volta como veio; só some quando não há fala.
+                let text = text.trim();
+                let text = if is_only_sound_notes(text) { "" } else { text };
+                (redact::redact(text).into_owned(), None)
+            }
             Err(e) => (String::new(), Some(e)),
         };
     }
@@ -381,18 +383,19 @@ fn split_chunks(s: &str, max: usize) -> Vec<&str> {
 
 /// Onde há fala num áudio a 16 kHz. Um quadro de 30 ms tem som se passa do chiado do próprio áudio
 /// (ou de -70 dBFS, numa sala muda); som com menos de 2 s entre si é o mesmo trecho, com 1 s de
-/// folga nas pontas; um trecho sem 120 ms seguidos acima de -60 dBFS é estalo ou resto de ruído, não
-/// fala. Silêncio longo e ruído constante ficam de fora. Os limites são folgados de propósito: melhor
+/// folga nas pontas; um trecho sem 120 ms seguidos acima de -64 dBFS é estalo ou resto de ruído, e um
+/// de volume quase sempre igual é só ruído. Silêncio longo e ruído constante ficam de fora. Os limites são folgados de propósito: melhor
 /// sobrar silêncio do que engolir uma voz baixa.
 /// ponytail: mede volume, não reconhece voz (um barulho irregular e alto passa); o passo seguinte
 /// é o VAD do sherpa-onnx, que pede mais um modelo baixado.
 fn speech_regions(pcm16k: &[f32]) -> Vec<std::ops::Range<usize>> {
     const FRAME: usize = 480;
     const MIN_LEVEL: f32 = 0.0003;
-    const VOICE_LEVEL: f32 = 0.001;
+    const VOICE_LEVEL: f32 = 0.0006;
     const RUN: usize = 4;
     const GAP: usize = 2 * 16_000 / FRAME;
     const PAD: usize = 16_000;
+    const FLAT_FROM: usize = 12_000 / FRAME;
     let level: Vec<f32> = pcm16k
         .chunks(FRAME)
         .map(|f| (f.iter().map(|s| s * s).sum::<f32>() / f.len() as f32).sqrt())
@@ -428,6 +431,23 @@ fn speech_regions(pcm16k: &[f32]) -> Vec<std::ops::Range<usize>> {
     found
         .into_iter()
         .filter(|&(_, _, best)| best >= RUN)
+        // Um trecho plano por dentro é só ruído: o que abre depois de um microfone mudo passa do
+        // limite, mas não varia como a fala. Medido: ruído grave (de ventilador) chega a 1,9 vez o
+        // seu quadro baixo; fala passa de 2 vezes. Só a partir de 0,75 s: numa palavra curta e
+        // fraca, o que passa do chiado também varia pouco.
+        .filter(|&(first, last, _)| {
+            if last - first < FLAT_FROM {
+                return true;
+            }
+            let mut own: Vec<f32> = level[first..=last]
+                .iter()
+                .copied()
+                .filter(|&v| v > MIN_LEVEL)
+                .collect();
+            own.sort_by(f32::total_cmp);
+            own.last()
+                .is_some_and(|&top| top > own[own.len() / 10] * 2.0)
+        })
         .map(|(first, last, _)| {
             (first * FRAME).saturating_sub(PAD)..((last + 1) * FRAME + PAD).min(pcm16k.len())
         })
@@ -462,6 +482,37 @@ fn without_sound_notes(text: &str) -> String {
         plain.split_whitespace().collect::<Vec<_>>().join(" ")
     } else {
         String::new()
+    }
+}
+
+/// Se o texto é só anotação de som, sem fala: cada par de colchetes, parênteses ou asteriscos traz
+/// uma palavra de som, e fora deles não sobra letra nem número. Vale para a saída do `comando_stt`,
+/// onde «[o anexo]» ou «(ver anexo)» podem ser o que a pessoa ditou.
+fn is_only_sound_notes(text: &str) -> bool {
+    const SOUNDS: &str = " música musica music som sons ruído ruídos barulho riso risos risada \
+        risadas aplauso aplausos silêncio silencio silence suspiro tosse inaudível blank_audio \
+        applause laughter noise ";
+    let mut rest = text;
+    loop {
+        rest = rest.trim_start_matches(|c: char| !c.is_alphanumeric() && !"[(*".contains(c));
+        let close = match rest.chars().next() {
+            None => return true,
+            Some('[') => ']',
+            Some('(') => ')',
+            Some('*') => '*',
+            Some(_) => return false,
+        };
+        let Some((inside, after)) = rest[1..].split_once(close) else {
+            return false;
+        };
+        let is_sound = inside
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|word| !word.is_empty() && SOUNDS.contains(&format!(" {word} ")));
+        if !is_sound {
+            return false;
+        }
+        rest = after;
     }
 }
 
@@ -607,13 +658,20 @@ fn lock_models(base: &Path) -> Result<std::fs::File, String> {
     }
 }
 
-/// Apaga as pastas `.<nome>.tmp-<pid>` de um download interrompido (até ~200 MB cada). Só com a
-/// trava na mão: sem ela, podem ser de um download em andamento.
+/// Apaga as pastas `.<nome>.tmp-<pid>` de um download interrompido (até ~200 MB cada), e só elas:
+/// o que mais houver na pasta é do operador. Só com a trava na mão: sem ela, podem ser de um
+/// download em andamento.
 fn remove_leftovers(base: &Path) {
     for entry in std::fs::read_dir(base).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with('.') && name.contains(".tmp-") {
+        let ours = [".runtime.tmp-", ".whisper.tmp-", ".supertonic.tmp-"]
+            .iter()
+            .any(|prefix| {
+                name.strip_prefix(prefix)
+                    .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+            });
+        if ours {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -1944,10 +2002,9 @@ mod tests {
                 "#!/bin/sh\necho 'token ghp_123456789012345678901234567890123456 ok'\n",
             )
             .unwrap();
-            platform::set_executable(&p).unwrap();
             p
         };
-        let toml_cmd = serde_json::to_string(&script.to_string_lossy().into_owned()).unwrap();
+        let toml_cmd = run_script(&script);
         std::fs::write(
             cfg.conf_dir.join("config.toml"),
             format!("[voz]\ncomando_stt = [{toml_cmd}, \"{{wav}}\"]\n"),
@@ -1965,6 +2022,49 @@ mod tests {
             .map(|rd| rd.count())
             .unwrap_or(0);
         assert_eq!(leftovers, 0);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+        let _ = std::fs::remove_dir_all(&cfg.conf_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_operator_command_output_is_only_emptied_when_it_is_all_sound_notes() {
+        let cfg = test_config("notas");
+        std::fs::create_dir_all(&cfg.conf_dir).unwrap();
+        let said = cfg.conf_dir.join("stt.txt");
+        let path = serde_json::to_string(&said.to_string_lossy().into_owned()).unwrap();
+        std::fs::write(
+            cfg.conf_dir.join("config.toml"),
+            format!("[voz]\ncomando_stt = [\"cat\", {path}]\n"),
+        )
+        .unwrap();
+        let wav_b64 = base64_encode(&synth_demo_wav());
+        let heard = |output: &str| {
+            std::fs::write(&said, output).unwrap();
+            let (text, err) = transcribe(&cfg, &wav_b64, Some("pt"));
+            assert!(err.is_none(), "{err:?}");
+            text
+        };
+        for kept in [
+            "corrija items[0] e items[1]",
+            "marque [x] na lista",
+            "veja [o anexo] e responda",
+            "linha um\nlinha dois",
+            "(ver anexo)",
+            "[o anexo]",
+            "[Música] oi",
+        ] {
+            assert_eq!(heard(&format!(" {kept} \n")), kept);
+        }
+        for dropped in [
+            "[Música]",
+            "[SOM DE FUNDO] [Música]",
+            "(música) *risos*.",
+            "[BLANK_AUDIO]",
+            "♪ ♪",
+        ] {
+            assert_eq!(heard(dropped), "", "{dropped}");
+        }
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
         let _ = std::fs::remove_dir_all(&cfg.conf_dir);
     }
@@ -2060,10 +2160,28 @@ mod tests {
         let msg = st.message.unwrap_or_default();
         assert!(msg.contains("já há um download"), "{msg}");
         assert!(!st.downloading, "o botão da tela volta a valer");
-        drop(lock);
+        unlock(lock);
         let st = download_models(&cfg, |_| {});
         assert_eq!(st.message.as_deref(), Some("motores de voz prontos"));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O começo da lista de `comando_stt`/`comando_tts` que roda o script do teste. No Unix ele vai
+    /// pelo `sh`: executar um arquivo recém-escrito dá «Text file busy» quando outro teste está
+    /// abrindo um programa nesse instante.
+    fn run_script(script: &Path) -> String {
+        let path = serde_json::to_string(&script.to_string_lossy().into_owned()).unwrap();
+        if cfg!(windows) {
+            path
+        } else {
+            format!("\"sh\", {path}")
+        }
+    }
+
+    /// Solta a trava de verdade: só fechar o arquivo não basta enquanto o filho que outro teste
+    /// está abrindo (entre o `fork` e o `exec`) tiver uma cópia do descritor.
+    fn unlock(lock: std::fs::File) {
+        lock.unlock().unwrap();
     }
 
     /// Os arquivos que `status` procura, vazios: nada a baixar, então o teste não usa a rede.
@@ -2160,10 +2278,9 @@ mod tests {
                 fixture.display()
             );
             std::fs::write(&p, body).unwrap();
-            platform::set_executable(&p).unwrap();
             p
         };
-        let cmd = serde_json::to_string(&script.to_string_lossy().into_owned()).unwrap();
+        let cmd = run_script(&script);
         std::fs::write(
             cfg.conf_dir.join("config.toml"),
             format!("[voz]\ncomando_tts = [{cmd}, \"{{wav}}\"]\n"),
@@ -2240,13 +2357,29 @@ mod tests {
             .collect()
     }
 
-    /// Uma «palavra»: 0,2 s de onda no volume dado e 0,1 s de pausa.
+    /// Uma «palavra»: 0,24 s de onda que ataca na metade do volume e sobe, como uma sílaba, e a
+    /// pausa. Volume sempre igual é o que o filtro toma por ruído.
     fn word(volume: f32) -> Vec<f32> {
-        let mut w: Vec<f32> = (0..3_200)
-            .map(|i| if i % 40 < 20 { volume } else { -volume })
+        let mut w: Vec<f32> = (0..3_840)
+            .map(|i| {
+                let v = if i < 960 { volume * 0.5 } else { volume };
+                if i % 40 < 20 { v } else { -v }
+            })
             .collect();
         w.resize(4_800, 0.0);
         w
+    }
+
+    /// Ruído grave (de ventilador): o chiado passado por um filtro de um polo.
+    fn fan(secs: usize, amplitude: f32) -> Vec<f32> {
+        let mut last = 0.0;
+        noise(secs, amplitude * 4.0)
+            .into_iter()
+            .map(|s| {
+                last = 0.95 * last + 0.05 * s;
+                last
+            })
+            .collect()
     }
 
     /// Quantas amostras chegaram ao motor, e o texto do ditado com um motor que sempre «ouve» algo.
@@ -2280,6 +2413,37 @@ mod tests {
     }
 
     #[test]
+    fn noise_after_a_muted_microphone_never_reaches_the_engine() {
+        let nothing = (0, String::new());
+        for secs in [1, 2, 5, 70] {
+            for amplitude in [0.001, 0.005, 0.05] {
+                for (kind, after) in [
+                    ("chiado", noise(secs, amplitude)),
+                    ("ventilador", fan(secs, amplitude)),
+                ] {
+                    // O fone sem fio abre mudo, e só depois vem o ruído da sala.
+                    let pcm = [vec![0.0; 8_000], after].concat();
+                    let got = dictate(&pcm, "A");
+                    assert_eq!(got, nothing, "{kind} de {secs} s a {amplitude}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn speech_just_above_the_noise_survives_a_muted_opening() {
+        // Microfone mudo, ruído da sala e uma voz só um pouco acima dele.
+        let mut room = noise(3, 0.01);
+        let said = [word(0.012), word(0.012), word(0.012)].concat();
+        for (s, w) in room[16_000..].iter_mut().zip(&said) {
+            *s += w;
+        }
+        let (samples, text) = dictate(&[vec![0.0; 8_000], room].concat(), "oi");
+        assert_eq!(text, "oi");
+        assert!(samples >= said.len(), "{samples}");
+    }
+
+    #[test]
     fn a_minute_of_quiet_between_two_dictations_stays_out() {
         let pcm: Vec<f32> = [word(0.2), word(0.2), noise(60, 0.001), word(0.2)].concat();
         let (samples, text) = dictate(&pcm, "fala");
@@ -2292,7 +2456,8 @@ mod tests {
     #[test]
     fn quiet_speech_still_reaches_the_engine() {
         // Fala a -48 dBFS numa sala quase muda, e fala baixa sobre um ruído bem mais fraco que ela.
-        for (volume, room) in [(0.004, 0.0), (0.004, 0.0005), (0.03, 0.01)] {
+        // O primeiro é o microfone com o ganho quase no chão (-62 dBFS).
+        for (volume, room) in [(0.0008, 0.0), (0.004, 0.0), (0.004, 0.0005), (0.03, 0.01)] {
             let mut pcm = noise(3, room);
             let said = [word(volume), word(volume), word(volume)].concat();
             for (s, w) in pcm[16_000..].iter_mut().zip(&said) {
@@ -2344,14 +2509,27 @@ mod tests {
             std::fs::create_dir_all(dir.join("out")).unwrap();
             std::fs::write(dir.join("archive.tar.bz2"), b"meio arquivo").unwrap();
         }
+        // Pastas do operador, parecidas com as do leme: ficam sempre.
+        let theirs = [
+            ".meu.tmp-guardado",
+            ".whisper.tmp-copia",
+            ".whisper.tmp-",
+            ".runtime.tmp-7b",
+            "whisper.tmp-7",
+        ]
+        .map(|name| base.join(name));
+        for dir in &theirs {
+            std::fs::create_dir_all(dir).unwrap();
+        }
         // Com a trava em outra mão, são de um download em andamento: ficam.
         let lock = std::fs::File::create(base.join(".lock")).unwrap();
         lock.try_lock().unwrap();
         download_models(&cfg, |_| {});
         assert!(leftovers.iter().all(|d| d.exists()));
-        drop(lock);
+        unlock(lock);
         download_models(&cfg, |_| {});
         assert!(leftovers.iter().all(|d| !d.exists()));
+        assert!(theirs.iter().all(|d| d.exists()));
         assert!(find_whisper(&base).is_some() && base.join(".lock").exists());
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
@@ -2473,17 +2651,6 @@ mod tests {
             let scaled: Vec<f32> = pcm.iter().map(|s| s * gain).collect();
             parse_wav(&encode_wav(&scaled, 16_000)).unwrap().1
         };
-        // Ruído grave (de ventilador): o branco passado por um filtro de um polo.
-        let fan = |secs: usize, amplitude: f32| {
-            let mut last = 0.0;
-            noise(secs, amplitude * 4.0)
-                .into_iter()
-                .map(|s| {
-                    last = 0.95 * last + 0.05 * s;
-                    last
-                })
-                .collect::<Vec<f32>>()
-        };
         let text = |pcm: &[f32]| sherpa::transcribe(&base, pcm, "pt").expect("transcribe");
         let mut failed = Vec::new();
         let mut check = |name: String, got: String, ok: bool| {
@@ -2531,6 +2698,31 @@ mod tests {
         let got = text(&noisy);
         let ok = whole(&got);
         check("fala sobre ruído de ventilador".into(), got, ok);
+
+        // O microfone que abre mudo e depois só tem ruído.
+        for secs in [1.4f32, 1.8, 2.3, 5.0, 20.0] {
+            for amplitude in [0.002, 0.01, 0.05] {
+                for (kind, mut after) in [
+                    ("chiado", noise(20, amplitude)),
+                    ("ventilador", fan(20, amplitude)),
+                ] {
+                    after.truncate((secs * 16_000.0) as usize);
+                    let got = text(&[vec![0.0; 8_000], after].concat());
+                    let ok = got.is_empty();
+                    check(format!("mudo e {kind} {amplitude} por {secs} s"), got, ok);
+                }
+            }
+        }
+        // Voz muito baixa, com o ganho do microfone quase no chão: aqui só se cobra que o filtro
+        // entregue o áudio. O que o modelo escreve nesse volume varia (um «Sim» já saiu «A»).
+        let yes = say("Sim.");
+        for (name, pcm) in [("frase", &frete), ("sim", &yes)] {
+            for dbfs in [-56.0, -57.0] {
+                let quiet = at(pcm, dbfs);
+                let kept = !speech_regions(&quiet).is_empty();
+                check(format!("{name} com pico a {dbfs} dBFS"), text(&quiet), kept);
+            }
+        }
 
         let bank = say("E por último, não apague o banco de dados.");
         for (name, quiet) in [

@@ -509,8 +509,10 @@ fn serve_demo_transcribes_and_speaks_without_persisting_audio() {
 fn sound_wav_b64() -> String {
     let samples: Vec<i16> = (0..16_000)
         .map(|i| match i {
-            4_800..11_200 if i % 40 < 20 => 6_000,
-            4_800..11_200 => -6_000,
+            4_800..11_200 => {
+                let volume = if i < 6_720 { 2_500 } else { 6_000 };
+                if i % 40 < 20 { volume } else { -volume }
+            }
             _ => 0,
         })
         .collect();

@@ -31,7 +31,8 @@ function installVoiceMocks() {
     const gain = ctx.createGain()
     // Sílabas, como uma voz: um tom contínuo o núcleo trata como ruído.
     for (let i = 0; i < 200; i++) {
-      gain.gain.setValueAtTime(w.__voice.mute ? 0 : 0.25, ctx.currentTime + i * 0.3)
+      gain.gain.setValueAtTime(w.__voice.mute ? 0 : 0.1, ctx.currentTime + i * 0.3)
+      gain.gain.setValueAtTime(w.__voice.mute ? 0 : 0.25, ctx.currentTime + i * 0.3 + 0.06)
       gain.gain.setValueAtTime(0, ctx.currentTime + i * 0.3 + 0.2)
     }
     await ctx.resume()
