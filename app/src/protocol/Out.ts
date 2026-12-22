@@ -125,7 +125,11 @@ link: Link | null,
 /**
  * Falhou antes de escrever: o cartão oferece «tentar de novo».
  */
-retry: boolean, } | { "t": "checked", id: number, line: string, ok: boolean, } | { "t": "event", id: number, at: number, ws: string | null, kind: string, reference: string, line: string, 
+retry: boolean, 
+/**
+ * A conferência (`Checked`) ainda vem; sem ela, `line` é tudo o que há a dizer.
+ */
+check: boolean, } | { "t": "checked", id: number, line: string, ok: boolean, } | { "t": "event", id: number, at: number, ws: string | null, kind: string, reference: string, line: string, 
 /**
  * A linha que «abrir» manda ao núcleo (o fim de uma tarefa); sem ela, não há «abrir».
  */

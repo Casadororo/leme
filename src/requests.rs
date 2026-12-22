@@ -110,6 +110,11 @@ pub fn add(
     Ok(c.last_insert_rowid())
 }
 
+/// Quando a mensagem `n` chegou.
+pub fn came(c: &Connection, n: i64) -> Res<i64> {
+    Ok(c.query_row("SELECT at FROM request WHERE n = ?1", [n], |r| r.get(0))?)
+}
+
 /// O cérebro leu a mensagem `n`. Devolve se ele já a tinha lido antes.
 pub fn read(c: &Connection, n: i64) -> Res<bool> {
     let new = c.execute(
@@ -119,11 +124,12 @@ pub fn read(c: &Connection, n: i64) -> Res<bool> {
     Ok(new == 0)
 }
 
-/// O pedido da frente `ws` a que a análise responde: o que tem as palavras `said`, ou o último.
-pub fn asked_with(c: &Connection, ws: &str, said: &str) -> Res<Option<Request>> {
+/// O pedido da frente `ws` a que responde a análise que começou em `began`: o que tem as palavras `said`
+/// (só um «sim», às vezes), ou o último. O que chegou depois dela é outro assunto.
+pub fn asked_with(c: &Connection, ws: &str, said: &str, began: i64) -> Res<Option<Request>> {
     let mut l = list(c, "n > (SELECT max(n) - 200 FROM request)")?;
-    l.retain(|r| r.ws == ws);
-    let at = l.iter().rposition(|r| crate::actions::asked(&r.text, said));
+    l.retain(|r| r.ws == ws && r.at <= began);
+    let at = l.iter().rposition(|r| crate::order::quotes(&r.text, said));
     Ok(at.map(|i| l.swap_remove(i)).or_else(|| l.pop()))
 }
 
@@ -395,6 +401,30 @@ mod tests {
         settle(&c, &[g, h], &[], WAITS, "Corrijo as duas?").unwrap();
         assert_eq!(fates()[5..], [None, Some(WAITS.into())]);
         assert_eq!(waiting(&c).unwrap()[2].note, "Corrijo as duas?");
+    }
+
+    /// A análise que um «sim» abriu responde ao «sim», e não ao que chegou depois nem à pergunta que espera
+    /// o operador; a pontuação da citação não conta.
+    #[test]
+    fn an_analysis_finds_the_request_that_opened_it() {
+        let c = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let new = |text: &str, at: i64| {
+            let n = add(&c, text, "geral", text, &[], false).unwrap();
+            c.execute("UPDATE request SET at = ?2 WHERE n = ?1", [n, at])
+                .unwrap();
+            n
+        };
+        let long = new("arruma, na loja, o frete", 10);
+        let yes = new("sim", 20);
+        let later = new("arruma o total, sim?", 40);
+        let find = |said: &str, began: i64| {
+            let r = asked_with(&c, "geral", said, began).unwrap();
+            r.unwrap().n
+        };
+        assert_eq!(find("sim", 30), yes);
+        assert_eq!(find("arruma na loja o frete", 30), long);
+        assert_eq!(find("palavras de ninguém", 30), yes, "o último de antes");
+        assert_eq!(find("arruma o total", 50), later);
     }
 
     /// O pedido que o leme lia quando fechou volta sozinho duas vezes; na terceira, espera o operador.

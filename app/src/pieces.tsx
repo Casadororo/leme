@@ -460,7 +460,7 @@ export function Block({ t, open, stop, now, line }: { t: Task; open: (line: stri
           {t.progress}
         </p>
       )}
-      {t.state === ASKS && <p className="now">parado numa pergunta · responda logo abaixo ↓</p>}
+      {t.state === ASKS && <p className="now">{t.open ? 'parado numa pergunta · responda logo abaixo ↓' : 'parado antes de começar · escolha logo abaixo ↓'}</p>}
       {/* Parado na pergunta, o que não chegou se diz nela, logo abaixo. */}
       {t.state !== ASKS && <Said told={t.kind === 'trabalho' ? t.told.filter((m) => m.error) : t.told} over={!live} />}
       {live && <Steps plan={t.plan} focus moving={t.state === 'rodando'} />}
@@ -649,19 +649,22 @@ export function Ask({ e, t, open, answer }: { e: Event; t?: Task; open: boolean;
               {o}
             </button>
           ))}
-          <input
-            aria-label="resposta"
-            placeholder="ou responda com as suas palavras"
-            value={text}
-            onChange={(x) => setText(x.target.value)}
-            onKeyDown={(x) => x.key === 'Enter' && reply(text)}
-          />
+          {/* Sem conversa para abrir (parou antes de começar), não há a quem escrever: só as opções. */}
+          {t?.open && (
+            <input
+              aria-label="resposta"
+              placeholder="ou responda com as suas palavras"
+              value={text}
+              onChange={(x) => setText(x.target.value)}
+              onKeyDown={(x) => x.key === 'Enter' && reply(text)}
+            />
+          )}
         </div>
       ) : (
         <p className="a">
           <Icon n="check" size={13} />
           {said ? `${said} · ` : ''}
-          {open ? 'entregando…' : 'o trabalho continuou'}
+          {open ? 'entregando…' : t?.state === 'parado' ? 'o trabalho parou' : 'o trabalho continuou'}
         </p>
       )}
     </section>

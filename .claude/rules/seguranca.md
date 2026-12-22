@@ -150,7 +150,7 @@ núcleo, com teste.
   | Nível | Exemplos | Como roda |
   |:-|:-|:-|
   | T0 descobrir | memória, conferência, ler código e docs, ler Slack, ler cards, aprofundar (o trabalhador de pesquisa, só dentro de um turno aberto pelo operador; com a web, só com a conversa limpa ou com a pergunta ditada pelo operador) | direto |
-  | T1 interno e reversível | começar um trabalho num repositório; mudar uma regra de trabalho (com as palavras dele, sem valer o «sim», e sempre cartão + Enter); uma conferência ou uma pesquisa na web numa conversa contaminada | só pedido pelo operador: as palavras dele no turno, ou o «sim» dele («pode», «manda», a mensagem inteira) à oferta do turno anterior; direto e cancelável, ou cartão + Enter com a conversa contaminada. A ideia do leme não vira ação nem cartão: vira uma frase de oferta na resposta |
+  | T1 interno e reversível | começar um trabalho num repositório; mudar uma regra de trabalho (com as palavras dele, sem valer o «sim», e sempre cartão + Enter); uma conferência ou uma pesquisa na web numa conversa contaminada | só pedido pelo operador (abaixo, «Quando a palavra do operador basta»); direto e cancelável, ou cartão + Enter com a conversa contaminada. A ideia do leme não vira ação nem cartão: vira uma frase de oferta na resposta |
   | T2 visível a outras pessoas | mensagem no Slack, abrir card, comentário em PR ou card | cartão com o texto e o destino exatos + Enter; editou, pede de novo |
   | T3 difícil de desfazer | merge, deploy, mover, arquivar ou decidir card, apagar | ordem explícita + o nome do alvo digitado (o núcleo recusa a aprovação sem ele, venha de onde vier) |
 
@@ -182,6 +182,57 @@ núcleo, com teste.
   - O aviso da tela e o «retirar» de um cartão continuam olhando só o que o próprio turno leu.
 - **Pré-condições** de uma proposta são conferidas de novo na hora de executar.
 - **Log de ações** só de acréscimo, com o que foi pedido, aprovado e feito.
+
+## Quando a palavra do operador basta (`src/order.rs`)
+
+Vale para o que roda sem cartão: começar um trabalho e abrir ou seguir uma análise. Quem entende a
+frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de palavras:
+
+- **A citação (`ordem`) é literal,** palavra inteira, e da mensagem deste turno.
+- **Sem negação nem adiamento** («não», «espera», «depois»): na abertura da mensagem, numa mensagem
+  curta, ou logo antes do que foi citado, na mesma oração.
+- **Cada mensagem do turno se confere inteira,** também a que chega com ele rodando. Um «não» curto
+  ou um «espera» que chega depois do pedido segura o trabalho num cartão, e a análise não abre.
+- **Um «sim» curto** (menos de 8 caracteres citados), com qualquer palavra, precisa de uma resposta
+  anterior nesta frente. Se ela ofereceu algo, quem lê é o modelo; o núcleo exige, num trabalho, que ela
+  nomeie o repositório. O que já estava na fila quando ela saiu não a responde. Numa conversa marcada, o «sim» curto não abre nem segue uma análise.
+- **Um trabalho, só com a conversa limpa** (`actions::third_party`): na marcada, o texto que iria a ele
+  pode ter saído do que outra pessoa escreveu, então vira cartão e o operador o lê. A análise não vira
+  cartão: na conversa marcada ela perde a web (abaixo, «Análise na pasta»).
+- **Na dúvida, cartão com Enter.** O leme nunca pede uma palavra certa nem explica esta conferência.
+- **O pedido que não começou é o cartão que espera** (a pasta fechada, uma falha do CLI), sem prazo e
+  com os argumentos com que nasceu. **O núcleo nunca o começa sozinho:** ele só lembra ao modelo, a cada
+  mensagem da frente, que o pedido espera. Se a mensagem diz que o impedimento saiu, o modelo chama
+  `comecar_trabalho`, e o pedido nascido limpo começa sem novo «sim», com as mesmas conferências acima; o
+  nascido de texto de terceiros, ou numa conversa que o leu depois, só com o Enter. Se ele desistiu, o
+  modelo tira o cartão (`retirar_cartao`), e com ele o pedido.
+- **Um pedido, um trabalho:** quem começa pela mensagem tira o cartão antes, e só um dos dois vale. A
+  mensagem que chega depois do Enter, com o trabalho começando ou no ar, não sobe o segundo. O mesmo pedido
+  com outro nome volta ao modelo uma vez, para ele dizer se é o que espera, e um «sim» com outro nome nunca
+  começa o que está no cartão. Depois que o CLI começou, nenhuma falha do leme vira erro: ele diz que
+  começou e o que não conseguiu gravar.
+
+## Liberar uma pasta (`src/trust.rs`)
+
+- O CLI não abre trabalho numa pasta sem a confiança respondida. O leme mostra um cartão que diz o
+  que liberar significa, e **só o Enter daquele cartão** grava a marca. Só para uma pasta do
+  `repos.toml` que é um repositório git e não é a pasta pessoal nem uma acima dela.
+- A escrita muda só `projects[<pasta>].hasTrustDialogAccepted` no `.claude.json` da conta, com o
+  mesmo diretório de trava do CLI (`<arquivo>.lock`), relendo sob a trava e trocando o arquivo por
+  inteiro (temporário + rename). É um formato interno do CLI (o 2.1.355 não tem comando nem flag para
+  isso): se ele mudar, o trabalho volta a ser recusado e a mensagem de sempre aparece.
+
+## O que o projeto pede e ninguém aprovou
+
+- Um servidor MCP do `.mcp.json` sem resposta faz o `claude --bg` parar num diálogo que ninguém vê. O
+  leme **nunca aprova**: começa o trabalho sem o servidor (`disabledMcpjsonServers` no `--settings`,
+  só daquela sessão) e diz isso na resposta.
+- «Comecei» só se diz depois do primeiro passo da sessão. Parada antes dele, a linha diz o que falta
+  e oferece tentar de novo ou cancelar: nos botões, ou com quaisquer palavras do operador, e o modelo diz
+  qual das duas elas pedem. Pela conversa, o núcleo confere como num começo (`order::way_out`): numa
+  conversa marcada, tentar de novo é só no clique, e cancelar também, no turno que leu. Desistir, daqui
+  ou de um cartão, aceita uma palavra só («esquece»), se ela é a mensagem inteira: nada roda, e a tela diz
+  quem tirou e por quais palavras.
 
 ## Executar uma ação aprovada
 
@@ -407,13 +458,13 @@ pontos sobre o pedido do operador, a resposta que contamina o turno e os tetos v
 - Uma sessão do Claude Code na pasta de um repositório do `repos.toml`, com as permissões da conta e
   as da pasta (as mesmas dos trabalhos) e os segredos negados no `--settings`. Nunca com uma flag que
   desliga as permissões.
-- Só num turno aberto pelo operador e com as palavras dele (`ordem`, conferida no núcleo): texto de
-  terceiros não abre nem guia uma análise. Analisar e testar localmente é T0, como a pesquisa; a
+- Só num turno aberto pelo operador e com as palavras dele (`ordem`, conferida no núcleo, «Quando a
+  palavra do operador basta»): texto de terceiros não abre nem guia uma análise. Analisar e testar localmente é T0, como a pesquisa; a
   primeira mensagem diz a ela que não abre PR, não faz commit nem push e não manda mensagem, e o que
   sai para outras pessoas continua pelo cartão + Enter.
 - A resposta dela contamina o turno: ela lê conectores e a web. Ela não segura a conversa: chega num
   turno do mesmo pedido, aberto pelo núcleo quando ela acaba, com as palavras do operador que a pediram, e
-  por isso toda saída dele pede o Enter.
+  por isso toda saída dele pede o Enter. Outra análise ele ainda abre, sem a web e nos tetos de sempre.
 - **Aberta ou guiada de uma conversa contaminada, ela roda sem a web** (`--disallowedTools
   WebSearch,WebFetch`, o arquivo `sem-web` na pasta de troca): o que vai a ela quem escreve é o cérebro, e
   uma página ou uma busca levaria o código embora. Vale dali em diante, porque o texto fica na conversa

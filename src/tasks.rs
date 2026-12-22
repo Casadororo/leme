@@ -518,6 +518,11 @@ fn by_id(cfg: &Config, id: &str) -> Res<(PathBuf, Saved)> {
     Ok((path, s))
 }
 
+/// O trabalho `id` parou antes de começar (`agents::unborn`).
+pub fn stuck(cfg: &Config, id: &str) -> bool {
+    by_id(cfg, id).is_ok_and(|(_, s)| crate::agents::unborn(&s))
+}
+
 /// Diz algo a uma pesquisa que roda ou a um trabalho: a mensagem entra na fila dele e vai na próxima
 /// pausa (`worker::run`, `agents::deliver`), sem parar o que ele já fez. O trabalho parado também a
 /// recebe, na pergunta ou depois do fim: ela o acorda.
@@ -527,6 +532,17 @@ pub fn tell(cfg: &Config, id: &str, text: &str) -> Res<String> {
     match t.kind.as_str() {
         "trabalho" => {
             crate::agents::jobs_on(cfg)?;
+            if crate::agents::unborn(&s) {
+                return match text.trim() {
+                    crate::agents::RETRY => crate::agents::retry(cfg, &path),
+                    crate::agents::GIVE_UP => crate::agents::stop(cfg, &path),
+                    _ => Err(format!(
+                        "«{}» ainda não começou, então não há a quem responder: dá para tentar de novo ou cancelar",
+                        t.title
+                    )
+                    .into()),
+                };
+            }
             if t.state != "rodando" && s.conversa.is_none() {
                 return Err(format!("«{}» não chegou a começar: peça de novo", t.title).into());
             }
@@ -1090,7 +1106,10 @@ pub fn record_start(cfg: &Config, c: &Connection, s: &Saved, verb: &str) -> Res<
 /// «abrir» leva à conversa da tarefa, onde se responde.
 pub fn record_question(cfg: &Config, c: &Connection, s: &Saved) -> Res<bool> {
     let t = &s.task;
-    let question = t.summary.as_deref().unwrap_or("quer saber como seguir");
+    let question = t
+        .summary
+        .as_deref()
+        .unwrap_or("parou sem dizer o que falta; dá para tentar de novo ou cancelar");
     let payload = json!({"linha": format!("«{}» precisa de você: {question}", t.title),
         "tarefa": t.id});
     let reference = format!("{}#{}", t.id, s.respostas);

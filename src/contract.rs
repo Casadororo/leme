@@ -332,7 +332,7 @@ pub fn edit<T>(task: &Path, f: impl FnOnce(&mut Contract) -> T) -> Res<T> {
 
 /// O que entra na sessão do agente: o servidor da `entregar`, o hook que a cobra e a permissão dela, em
 /// arquivos ao lado da tarefa, porque a sessão guarda o caminho deles e os relê quando acorda.
-pub fn session_args(cfg: &Config, task: &Path) -> Res<Vec<String>> {
+pub fn session_args(cfg: &Config, task: &Path, off: &[String]) -> Res<Vec<String>> {
     let exe = lasting_exe(cfg)?;
     let (mcp, settings) = (
         task.with_extension("mcp.json"),
@@ -342,7 +342,10 @@ pub fn session_args(cfg: &Config, task: &Path) -> Res<Vec<String>> {
         "args": ["contrato", "servir", task]}}});
     let hook = json!({"type": "command", "timeout": 30,
         "command": platform::hook_command(&exe, "contrato cobrar", task)});
-    let rules = json!({"hooks": {"Stop": [{"hooks": [hook]}]}});
+    let mut rules = json!({"hooks": {"Stop": [{"hooks": [hook]}]}});
+    if !off.is_empty() {
+        rules["disabledMcpjsonServers"] = json!(off);
+    }
     platform::replace(&mcp, &server.to_string(), false)?;
     platform::replace(&settings, &rules.to_string(), false)?;
     let arg = |p: PathBuf| p.to_string_lossy().into_owned();
