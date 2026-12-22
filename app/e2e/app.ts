@@ -321,3 +321,18 @@ export function order(demo: string, o: { id: string; kind: string; title: string
   const full = { ...o, text: o.title, start: o.next, created_at: o.next - 60_000, state: 'ativa' }
   fs.writeFileSync(path.join(dir, `${safeFileName(o.id)}.json`), JSON.stringify(full), { mode: 0o600 })
 }
+
+/** Antes de abrir o app: a pasta da loja ainda não está liberada na conta do demo. */
+export function closed(demo: string) {
+  fs.mkdirSync(path.join(demo, 'claude'), { recursive: true })
+  fs.writeFileSync(path.join(demo, 'claude/.claude.json'), '{"projects":{}}')
+}
+
+/** Antes de abrir o app: o primeiro trabalho do demo para num aviso de abertura do CLI. */
+export function stuck(demo: string) {
+  const id = 'd0c0b001'
+  fs.mkdirSync(path.join(demo, 'claude/jobs', id), { recursive: true })
+  fs.writeFileSync(path.join(demo, 'claude/jobs', id, 'state.json'), '{"state":"working","tempo":"blocked","needs":"open this session to continue setup"}')
+  fs.mkdirSync(path.join(demo, 'bg'), { recursive: true })
+  fs.writeFileSync(path.join(demo, 'bg', `${id}.pergunta`), '0')
+}

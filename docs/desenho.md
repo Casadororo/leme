@@ -456,14 +456,18 @@ padrão pela conversa ou em Configurações › Regras.
   trabalho sobe com `claude --bg --worktree <nome>`, que a cria em `.claude/worktrees/<nome>` a partir
   da branch principal do remoto, e a pasta entra no `.git/info/exclude`. O repositório que fala de
   worktree nas instruções dele segue o jeito dele. A limpeza (`agents::sweep`, a cada 10 min): o
-  trabalho que acabou, com o PR mergeado ou fechado, ou um dia depois sem PR, sai com `claude rm`, e
+  trabalho que acabou, com o PR mergeado ou fechado, ou um dia depois sem PR (ou com um que já estava
+  fechado quando se soube dele, porque pode ser só uma citação), sai com `claude rm`, e
   com ele a cópia e a branch local, só se não há arquivo sem commit e o último commit está no remoto. O
   estado dos PRs vem do número de cada um, porque a pasta pode estar na branch de outro, e a sessão que
   o operador pôs para rodar de novo fica.
-  A conversa dele fica no disco, e o operador ainda escreve a ele: a cópia volta ao mesmo lugar, no
-  estado de agora da principal do remoto, e o trabalho acorda nela, nunca na pasta do operador. A
-  mensagem que chega durante a limpeza espera por ela. A sessão que já saiu volta com a ferramenta da entrega e
-  a cobrança dela, que o CLI não guarda. Um trabalho de antes desta versão fica como está.
+  A conversa dele fica no disco, e o operador ainda escreve a ele: a cópia que o leme pediu volta ao mesmo
+  lugar, a partir da principal do remoto, e o trabalho acorda nela. Se o git não a cria, ele não acorda, e
+  a mensagem volta com o motivo. A exceção é o trabalho que criou a própria cópia, do jeito do
+  repositório: ele acorda na pasta em que começou, a do operador, com o aviso de criar outra cópia antes de
+  mudar algo. A mensagem que chega durante a limpeza espera por ela, e só um núcleo limpa cada trabalho.
+  A sessão que já saiu volta com a ferramenta da entrega e a cobrança dela, que o CLI não guarda. Um trabalho
+  de antes desta versão fica como está.
 - **Com o texto do operador,** o núcleo sai do caminho nessas duas, porque não sabe o que o texto pede,
   e quem segue a regra é o trabalho. A tela diz isso ao lado da regra. O briefing tira das diretrizes o
   que diria o contrário e avisa que a regra dele vence.
@@ -497,11 +501,12 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   (`tipo`: entender, planejar, implementar, revisar; padrão implementar), pela tabela medida na fase
   4 (`config::TASKS`, `docs/medidas.md`, seção 6) com o `[tarefas.<tipo>]` do `config.toml` por
   cima, ou do que o operador pediu. É T1 e só começa pedido pelo operador: o cérebro cita em `ordem`
-  as palavras dele no turno, ou o «sim» dele («pode», «manda», a mensagem inteira) à oferta do turno
-  anterior, e o núcleo confere na mensagem guardada no turno (`actions::asked`, `actions::agreed`).
-  Sem isso, a ferramenta recusa e nada vira cartão: a ideia do leme é uma frase de oferta no fim da
-  resposta. Pedido e com a conversa limpa, começa direto; com texto de terceiros nela, vira cartão
-  com o briefing e o Enter. O evento `trabalho` («comecei «x» no
+  as palavras dele no turno, e o núcleo confere (`order::work`; as condições estão em
+  `.claude/rules/seguranca.md`, «Quando a palavra do operador basta»). Sem isso, a ferramenta recusa e
+  nada vira cartão: a ideia do leme é uma frase de oferta no fim da resposta. Com texto de
+  terceiros na conversa, vira cartão com o briefing e o Enter. O que um impedimento de fora segura (a pasta fechada, o
+  CLI que falhou) também fica num cartão, que é o pedido esperando: o núcleo o lembra ao cérebro a cada
+  mensagem (`order::reminder`), e só o cérebro, ou o Enter, o começa. O evento `trabalho` («comecei «x» no
   dono/repo», a frente) vai ao livro e à conversa, e o trabalho vira a tarefa
   `tarefas/trabalho:<id>.json`, com o id curto do CLI (`cli`), a conversa (`conversa`, o
   `sessionId`) e a pasta guardados só no arquivo. O vigia (`agents::watch`, uma thread do núcleo, no
@@ -851,6 +856,14 @@ as perguntas sobre o resultado. A próxima mensagem da conversa leva o resultado
   ocupa a coluna do chat, com o cartão no topo (que segue o estado do painel): o pedido que o leme
   fez, fechado; o plano, que se recolhe quando ela para ou acaba; as fontes; os arquivos numa linha que
   abre a lista; os PRs; e o resultado no tema de leitura das respostas (no trabalho, a conversa). Na TUI, o cartão entra na conversa com o título.
+- **A mesma conversa ao lado da principal** (`In::Open`, a ficha): o núcleo manda o cartão da tarefa
+  (`Out::Side`) e, no trabalho, a conversa dele, e os manda de novo quando mudam; a tela pede outra vez
+  ao recarregar. A linha escrita ali (`In::Line` com `task`) vai a ela em qualquer estado: ao trabalho,
+  à pesquisa que ainda roda ou a um turno do cérebro na frente dela, quando a pesquisa acabou. É sempre
+  texto: nem comando, nem `@frente`, nem decisão de cartão. A conversa principal não se mexe (a frente,
+  o turno que roda nela, o cartão que tem as teclas, o que o `/mover` alcança), e tudo o que é da ficha
+  vem com o id da tarefa em `ws`, também os avisos. O que não dá para abrir, ou só dá para ler, vem com o
+  motivo escrito para a pessoa.
 
 **A agenda (fase 5, `src/agenda.rs`):** uma ordem que o operador deu na conversa e que roda sozinha
 na hora marcada ou a cada intervalo. O cérebro a grava pela ferramenta `agendar`, com as palavras do

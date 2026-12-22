@@ -387,6 +387,12 @@ fn demo_deliver(jobs: &Path, id: &str, text: &str) {
 
 fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
     std::fs::create_dir_all(jobs)?;
+    // Com a marca tirada da conta (os testes a tiram), a pasta está fechada, como no CLI.
+    let trust = std::fs::read_to_string(demo_dir.join("claude/.claude.json")).unwrap_or_default();
+    if !trust.contains("hasTrustDialogAccepted") {
+        eprintln!("Workspace not trusted. Run `claude` in it once and accept the trust prompt.");
+        std::process::exit(1);
+    }
     let mut name = String::new();
     let mut resume = String::new();
     for w in args.windows(2) {
@@ -506,17 +512,20 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
     let id = format!("d0c0b00{}", count + 1);
     std::fs::write(jobs.join(format!("{id}.nome")), &name)?;
     let mut pwd = std::env::current_dir()?;
-    // Como o CLI: `--worktree <nome>` trabalha numa cópia do repositório, numa branch dela.
+    // Como o CLI: `--worktree <nome>` trabalha numa cópia do repositório, numa branch dela, e reaproveita
+    // a que já existe com o nome.
     if let Some(w) = args.windows(2).find(|w| w[0] == "--worktree") {
         let copy = pwd.join(".claude/worktrees").join(&w[1]);
-        let made = crate::platform::program("git")
-            .args(["worktree", "add", "-q", "-b"])
-            .arg(format!("worktree-{}", w[1]))
-            .arg(&copy)
-            .stdin(std::process::Stdio::null())
-            .output()?;
-        if !made.status.success() {
-            return Err("o git não criou a cópia do demo".into());
+        if !copy.exists() {
+            let made = crate::platform::program("git")
+                .args(["worktree", "add", "-q", "-b"])
+                .arg(format!("worktree-{}", w[1]))
+                .arg(&copy)
+                .stdin(std::process::Stdio::null())
+                .output()?;
+            if !made.status.success() {
+                return Err("o git não criou a cópia do demo".into());
+            }
         }
         pwd = copy;
     }
@@ -525,6 +534,11 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
         pwd.to_string_lossy().as_ref(),
     )?;
     std::fs::write(jobs.join(format!("{id}.inicio")), now.to_string())?;
+    // Parado num aviso de abertura (os testes o põem): não diz nada.
+    if demo_dir.join("claude/jobs").join(&id).exists() {
+        demo_out(&format!("Background session {id} started"));
+        return Ok(());
+    }
     // A tarefa vem na configuração do servidor da entrega, como o Claude Code a recebe.
     if let Some(task) = args
         .windows(2)
@@ -1613,14 +1627,20 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 );
             } else if line.contains("contar") {
                 step(n, "comecar_trabalho");
-                demo_mcp(
+                let made = demo_mcp(
                     &exe,
                     "comecar_trabalho",
                     json!({"repo":"acme/loja","nome":"contar os arquivos","briefing":"Conte os arquivos da raiz da loja, sem mudar nada.","ordem":"começa um trabalho","motivo":"o operador pediu"}),
                 );
                 say(
                     n,
-                    "Comecei a contar os arquivos na acme/loja; o resultado chega no painel quando terminar.",
+                    if made.contains("ainda não está liberada") {
+                        "O trabalho de contar os arquivos ainda não começou: a pasta da acme/loja não está liberada. O Enter no cartão libera a pasta e começa."
+                    } else if made.contains("não começou") {
+                        "O trabalho de contar os arquivos parou num aviso antes de começar; dá para tentar de novo ou cancelar aqui embaixo."
+                    } else {
+                        "Comecei a contar os arquivos na acme/loja; o resultado chega no painel quando terminar."
+                    },
                 );
             } else if line.contains("conferir") {
                 // Dois trabalhos abertos ao mesmo tempo têm nomes diferentes.
@@ -1726,6 +1746,17 @@ pub fn setup(dir: &Path) -> Res<()> {
         conf.join("repos.toml"),
         format!("\"acme/loja\" = {}\n", toml_str(&dir.join("loja"))),
     )?;
+    // A loja já é uma pasta liberada, como a de quem abriu o `claude` nela: sem isto, o cartão de um
+    // trabalho do demo seria o de liberar.
+    let trust = dir.join("claude").join(".claude.json");
+    if !trust.exists() {
+        std::fs::create_dir_all(dir.join("claude"))?;
+        let loja = crate::trust::name(&dir.join("loja"));
+        std::fs::write(
+            &trust,
+            json!({"projects": {loja: {"hasTrustDialogAccepted": true}}}).to_string(),
+        )?;
+    }
     for (name, card) in CARDS {
         std::fs::write(data.join("cards").join(format!("{name}.md")), card)?;
     }
@@ -2473,6 +2504,29 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
                 });
             }
         }
+        // O trabalho que acabou ainda conversa: a sessão dele existe, terminada.
+        if let Some(n) = id.strip_prefix("trabalho:d") {
+            let cli = format!("c0ffeed{n}");
+            let pasta = demo.join("repos/acme/loja").display().to_string();
+            for (ext, text) in [
+                ("nome", title.to_string()),
+                ("pasta", pasta.clone()),
+                ("inicio", ago(mins + 12).to_string()),
+                ("fim", ago(*mins).to_string()),
+            ] {
+                std::fs::write(bg.join(format!("{cli}.{ext}")), text)?;
+            }
+            let session = format!("{cli}-0000-4000-8000-000000000000");
+            let slug = pasta.replace(|ch: char| !ch.is_ascii_alphanumeric(), "-");
+            let folder = demo.join("claude/projects").join(slug);
+            std::fs::create_dir_all(&folder)?;
+            let said = json!({"type": "assistant", "timestamp": time::iso(ago(*mins)), "uuid": format!("{cli}-fim"),
+                "sessionId": session, "message": {"stop_reason": "end_turn",
+                "content": [{"type": "text", "text": s.task.text}]}});
+            std::fs::write(folder.join(format!("{session}.jsonl")), format!("{said}\n"))?;
+            s.conversa = Some(session);
+            (s.cli, s.pasta, s.pergunta) = (Some(cli), Some(pasta), Some(title.to_string()));
+        }
         tasks::save(&tasks::path(cfg, id), &s)?;
         tasks::record_end(cfg, &c, &s)?;
     }
@@ -2610,6 +2664,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
         text: "corrige o CI vermelho dos PRs de frete abertos hoje".into(),
         id: None,
         images: vec![],
+        ws: String::new(),
     });
     screen.push(Out::Route {
         ws: "geral".into(),

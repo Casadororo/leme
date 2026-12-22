@@ -508,7 +508,7 @@ fn next(list: &[Told]) -> u32 {
 }
 
 /// A tarefa de um id que veio de fora (a tela, o cérebro): nada de caminho.
-fn by_id(cfg: &Config, id: &str) -> Res<(PathBuf, Saved)> {
+pub fn by_id(cfg: &Config, id: &str) -> Res<(PathBuf, Saved)> {
     let missing = || format!("não há a tarefa «{id}»");
     if id.is_empty() || id.contains(['/', '.', '\\']) {
         return Err(missing().into());
@@ -516,6 +516,11 @@ fn by_id(cfg: &Config, id: &str) -> Res<(PathBuf, Saved)> {
     let path = path(cfg, id);
     let s = load(&path).map_err(|_| missing())?;
     Ok((path, s))
+}
+
+/// O trabalho `id` parou antes de começar (`agents::unborn`).
+pub fn stuck(cfg: &Config, id: &str) -> bool {
+    by_id(cfg, id).is_ok_and(|(_, s)| crate::agents::unborn(&s))
 }
 
 /// Diz algo a uma pesquisa que roda ou a um trabalho: a mensagem entra na fila dele e vai na próxima
@@ -527,8 +532,14 @@ pub fn tell(cfg: &Config, id: &str, text: &str) -> Res<String> {
     match t.kind.as_str() {
         "trabalho" => {
             crate::agents::jobs_on(cfg)?;
-            if t.state != "rodando" && s.conversa.is_none() {
-                return Err(format!("«{}» não chegou a começar: peça de novo", t.title).into());
+            match text.trim() {
+                crate::agents::RETRY if crate::agents::unborn(&s) => {
+                    return crate::agents::retry(cfg, &path);
+                }
+                crate::agents::GIVE_UP if crate::agents::unborn(&s) => {
+                    return crate::agents::stop(cfg, &path);
+                }
+                _ => hears(cfg, &s)?,
             }
             queue_told(&path, text, &t.title)?;
             Ok(format!("a mensagem foi para «{}»", t.title))
@@ -542,6 +553,22 @@ pub fn tell(cfg: &Config, id: &str, text: &str) -> Res<String> {
         }
         _ => Err(format!("«{}» não recebe mensagem", t.title).into()),
     }
+}
+
+/// Um trabalho ainda recebe mensagem; o erro diz por que não.
+pub fn hears(cfg: &Config, s: &Saved) -> Res<()> {
+    crate::agents::jobs_on(cfg)?;
+    let title = &s.task.title;
+    if crate::agents::unborn(s) {
+        return Err(format!(
+            "«{title}» ainda não começou, então não há a quem responder: dá para tentar de novo ou cancelar"
+        )
+        .into());
+    }
+    if s.task.state != "rodando" && s.conversa.is_none() {
+        return Err(format!("«{title}» não chegou a começar: peça de novo").into());
+    }
+    Ok(())
 }
 
 /// Põe a mensagem na fila de `task` (a de uma tarefa, ou a de uma sessão na pasta), redigida, até
@@ -1090,7 +1117,10 @@ pub fn record_start(cfg: &Config, c: &Connection, s: &Saved, verb: &str) -> Res<
 /// «abrir» leva à conversa da tarefa, onde se responde.
 pub fn record_question(cfg: &Config, c: &Connection, s: &Saved) -> Res<bool> {
     let t = &s.task;
-    let question = t.summary.as_deref().unwrap_or("quer saber como seguir");
+    let question = t
+        .summary
+        .as_deref()
+        .unwrap_or("parou sem dizer o que falta; dá para tentar de novo ou cancelar");
     let payload = json!({"linha": format!("«{}» precisa de você: {question}", t.title),
         "tarefa": t.id});
     let reference = format!("{}#{}", t.id, s.respostas);

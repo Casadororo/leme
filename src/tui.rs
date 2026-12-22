@@ -256,6 +256,7 @@ impl App {
             | Out::TaskGone { .. }
             | Out::Queue { .. }
             | Out::Got { .. }
+            | Out::Side { .. }
             | Out::Asking { .. }
             | Out::Settings { .. }
             | Out::Memory { .. }
@@ -382,7 +383,7 @@ impl App {
             Out::Checked { line, ok, .. } => {
                 vec![(if ok { Kind::Dim } else { Kind::Warn }, line)]
             }
-            Out::Note { level, text } => {
+            Out::Note { level, text, .. } => {
                 let kind = match level {
                     Level::Text => Kind::Text,
                     Level::Dim | Level::Rule => Kind::Dim,
@@ -835,6 +836,7 @@ fn screen(cfg: &Config, history: Vec<String>, lines: Sender<In>, outs: Receiver<
                                 text,
                                 images: None,
                                 id: None,
+                                task: None,
                             })
                             .is_err()
                         {
@@ -935,6 +937,7 @@ mod tests {
             text: "um\ndois".into(),
             id: None,
             images: vec![],
+            ws: String::new(),
         });
         assert_eq!(app.lines.last().unwrap().0, Kind::Mine);
         // A linha vazia vai vazia (decide o cartão), com ou sem turno rodando; só espaços não vai. Com
@@ -1199,8 +1202,7 @@ mod tests {
             Out::Mine {
                 text: "responde no fio do time que a duplicação voltou por outro motivo".into(),
 id: None,
-                images: vec![]
-            },
+                images: vec![], ws: String::new(), },
             Out::Route {
                 ws: "pedidos".into(),
                 why: "continua".into(),
@@ -1367,6 +1369,7 @@ id: None,
             text: "e a fila?".into(),
             id: None,
             images: vec![],
+            ws: String::new(),
         });
         app.out(Out::Busy { busy: true });
         app.out(Out::Steps {
@@ -1536,8 +1539,7 @@ id: None,
             Out::Mine {
                 text: "/fundo por que a importação em lote duplica pedido e o webhook não?".into(),
 id: None,
-                images: vec![]
-            },
+                images: vec![], ws: String::new(), },
             Out::Route {
                 ws: "pedidos".into(),
                 why: "continua".into(),
@@ -1564,8 +1566,7 @@ id: None,
             Out::Mine {
                 text: "/custo".into(),
 id: None,
-                images: vec![]
-            },
+                images: vec![], ws: String::new(), },
         ];
         outs.extend(
             chat::cost_lines(&records, 0.456)
@@ -1573,6 +1574,7 @@ id: None,
                 .map(|text| Out::Note {
                     level: chat::Level::Text,
                     text,
+                    ws: String::new(),
                 }),
         );
         for o in outs {
@@ -1596,6 +1598,7 @@ id: None,
                 text: "a tabela_pedidos voltou a duplicar linha?".into(),
                 id: None,
                 images: vec![],
+                ws: String::new(),
             },
             route("pedidos", "por tabela:tabela_pedidos"),
             Out::Busy { busy: true },
@@ -1603,12 +1606,14 @@ id: None,
                 text: "@fretes a cotação já usa a tabela_fretes?".into(),
                 id: None,
                 images: vec![],
+                ws: String::new(),
             },
             route("fretes", "pedida com @"),
             Out::Mine {
                 text: "@pedidos e a importação em lote?".into(),
                 id: None,
                 images: vec![],
+                ws: String::new(),
             },
             Out::Front {
                 ws: "pedidos".into(),
@@ -1618,6 +1623,7 @@ id: None,
             Out::Note {
                 level: Level::Dim,
                 text: "na fila de pedidos: vai quando o turno de lá terminar".into(),
+                ws: String::new(),
             },
             Out::Steps {
                 ws: "fretes".into(),
@@ -1717,8 +1723,7 @@ id: None,
             Out::Mine {
                 text: "a tabela_pedidos voltou a duplicar linha?".into(),
 id: None,
-                images: vec![]
-            },
+                images: vec![], ws: String::new(), },
             Out::Route {
                 ws: "pedidos".into(),
                 why: "por tabela:tabela_pedidos".into(),
