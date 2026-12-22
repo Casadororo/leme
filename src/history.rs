@@ -412,7 +412,18 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
             subs.join(", ")
         )
     })?;
-    let (mut loose, mut listing, mut paths, mut stays_out) = (false, false, false, false);
+    // O endereço de um remoto pode levar a credencial, e estas duas grafias o mostram.
+    let shown = |a: &&String| {
+        let a = a.to_ascii_lowercase();
+        a.contains(":remotename") || a.contains("@{push")
+    };
+    if let Some(a) = w[4..].iter().find(shown) {
+        return Err(format!(
+            "{a} pode mostrar o endereço do remoto, com a credencial: use @{{upstream}}"
+        ));
+    }
+    let (mut listing, mut paths, mut stays_out) = (false, false, false);
+    let mut loose: Option<&str> = None;
     for a in &w[4..] {
         if paths {
             plain(a)?;
@@ -453,14 +464,21 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
                     "{a}: o ls-remote só lê o remoto pelo nome (origin)"
                 ));
             }
-            loose = true;
+            loose = loose.or(Some(a));
         }
     }
-    if sub.lists && loose && !listing {
+    if sub.lists && loose.is_some() && !listing {
         return Err(format!(
             "git {} com um nome cria; para listar, use --list <padrão>",
             sub.sub
         ));
+    }
+    if sub.sub == "ls-remote" {
+        // Sem o nome, o git escreve o endereço inteiro.
+        let name = loose.ok_or("diga o remoto pelo nome: git -C <pasta> ls-remote origin")?;
+        if real {
+            crate::git::check_remote(&w[2], name, dirs)?;
+        }
     }
     if real && sub.sub == "diff" && !stays_out && crate::git::has_submodules(&w[2]) {
         return Err(format!(
@@ -1260,6 +1278,15 @@ mod tests {
                 "--upload-pack",
             ),
             ("git -C /src/loja ls-remote ext::sh", "pelo nome"),
+            // O endereço do remoto pode levar a credencial.
+            ("git -C /src/loja ls-remote --get-url origin", "--get-url"),
+            ("git -C /src/loja ls-remote", "pelo nome"),
+            ("git -C /src/loja ls-remote --heads", "pelo nome"),
+            (
+                "git -C /src/loja branch --format='%(push:remotename)'",
+                "credencial",
+            ),
+            ("git -C /src/loja log 'main@{push}..'", "credencial"),
             (
                 "git -C /src/loja ls-remote https://x.example/r",
                 "pelo nome",
