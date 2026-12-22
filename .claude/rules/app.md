@@ -69,7 +69,7 @@ Toda sessão roda o app sem tela. Uma janela aberta no display atrapalha quem es
 
 - **Interface só com o Vite**, sem recompilar Rust: o `npm run dev` troca a tela na hora (HMR). A
   interface fala com o núcleo só pela ponte do preload, então ela roda dentro do Electron; aberta
-  num navegador comum, fica em «ligando».
+  num navegador comum, fica em «abrindo».
 - **Mudança no `main.cjs`** reinicia o Electron (~0,5 s). Mantenha o `main.cjs` pequeno.
 
 ## O que o `main.cjs` precisa ter (descoberto no protótipo)

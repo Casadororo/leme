@@ -32,7 +32,7 @@ export default function App() {
   const [chat, dispatch] = useReducer(step, empty)
   const chatNow = useRef(chat)
   chatNow.current = chat
-  const [link, setLink] = useState<Link>('ligando')
+  const [link, setLink] = useState<Link>('abrindo')
   const [app, setApp] = useState<AppInfo | null>(null)
   const [setting, setSetting] = useState(false)
   // A tela de memória aberta (com as lembranças da resposta, se veio do «lembrou N») e a última lista
@@ -111,6 +111,7 @@ export default function App() {
         dispatch({ t: 'fresh' })
       },
       live: () => {
+        setHeld([])
         ear.live()
         autoVoice.live()
       },
@@ -181,8 +182,17 @@ export default function App() {
     if (choice === 'approve' || choice === 'refuse' || choice === 'cancel' || choice === 'retry') dispatch({ t: 'tap', id, choice, now: Date.now() })
     core.current?.send({ t: 'decide', id, choice, text, enter })
   }, [])
+  // O que se envia antes de o núcleo responder espera nele: até lá, a tela mostra a mensagem, e o núcleo a
+  // devolve quando a atende. A devolvida chega depois do `live`, que tira esta.
+  const [held, setHeld] = useState<string[]>([])
+  const linkNow = useRef(link)
+  linkNow.current = link
   const send = useCallback((text: string, images: Pasted[] = []) => {
     sent()
+    if (linkNow.current !== 'ligado' && (text.trim() || images.length)) {
+      const n = images.length
+      setHeld((h) => [...h, text.trim() || (n === 1 ? '1 imagem' : `${n} imagens`)])
+    }
     // Enter na caixa vazia aprova o cartão que espera: ele também já se vê, e o núcleo recebe o id do
     // cartão que a tela escolheu, para os dois decidirem o mesmo. Um que pede o nome digitado, ou
     // nenhum, vai como a linha vazia, e o núcleo diz o que falta.
@@ -320,6 +330,11 @@ export default function App() {
                   return <Notice key={i} e={r.e} open={send} />
               }
             })}
+            {held.map((text, i) => (
+              <div className="mine held" key={i}>
+                <p>{text}</p>
+              </div>
+            ))}
             <Going chat={chat} />
           </div>
         </div>

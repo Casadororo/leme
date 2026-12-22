@@ -149,7 +149,7 @@ export function again(demo: string, env: Record<string, string> = {}): Promise<n
  * escuro, para os prints de cada tela nos dois temas. `click()` clica na última notificação pedida: no
  * demo nenhuma sai na área de trabalho, o processo principal anota o pedido em notificacoes.txt e clica
  * na última quando `<demo>/clicar-notificacao` muda (`main.cjs`). */
-export async function launch(opts: { scale?: number; demo?: string; env?: Record<string, string> } = {}): Promise<{ page: Page; click(): void; close(): Promise<void> }> {
+export async function launch(opts: { scale?: number; demo?: string; env?: Record<string, string>; until?: 'abrindo' } = {}): Promise<{ page: Page; click(): void; close(): Promise<void> }> {
   for (const [app, demo] of open) {
     killApp(app)
     kill(demo)
@@ -171,7 +171,7 @@ export async function launch(opts: { scale?: number; demo?: string; env?: Record
         const page = browser.contexts().flatMap((c) => c.pages()).find((p) => !p.url().startsWith('devtools'))
         if (page) {
           // Antes de ligar ao núcleo, a interface descarta o que se digita: o teste espera o «ligado».
-          await page.getByTestId('link').getByText('ligado', { exact: true }).waitFor({ timeout: 30_000 })
+          await page.getByTestId('link').getByText(opts.until ?? 'ligado', { exact: true }).waitFor({ timeout: 30_000 })
           // Sem LEME_SCHEME, o tema é o da janela (o das configurações): o Playwright, ao se ligar, fixa o
           // claro na página.
           const scheme = process.env.LEME_SCHEME

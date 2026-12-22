@@ -175,6 +175,7 @@ function startCore() {
     agenda = null
     waiting = null
     voiceStatus = null
+    settings = null // o «ligado» espera as deste núcleo
     toScreen({ t: 'fresh' })
   }
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
