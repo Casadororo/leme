@@ -406,6 +406,24 @@ test('o trabalho que terminou: pronto no painel com o resumo, aberto com a últi
   }
 })
 
+test('o trabalho conferido: o resultado em parte, com os itens, e a conversa com o que o leme devolveu', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('começa um trabalho para a conferência do fechamento')
+    await box.press('Enter')
+    const block = page.locator('[data-testid^="bloco-trabalho:"]')
+    await expect(block.locator('.verb')).toHaveText('Pronto em parte', { timeout: 45_000 })
+    await shot(page, 'trabalho-em-parte.png')
+    await block.getByRole('button', { name: 'abrir a conversa do trabalho' }).click()
+    await expect(page.locator('.text').last()).toContainText('O que ficou de fora:')
+    await shot(page, 'trabalho-em-parte-conversa.png')
+  } finally {
+    await close()
+  }
+})
+
 test('a pesquisa: rodando no painel enquanto a conversa segue, e pronta com o resumo', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {

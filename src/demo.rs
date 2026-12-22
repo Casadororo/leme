@@ -1000,6 +1000,8 @@ fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
         "SIM card #42"
     } else if line.contains("resume para o painel") && line.contains("acme/loja#91") {
         "A importação confere a chave antes de gravar; o teste do lote com chave repetida passa, e o acme/loja#91 está aberto."
+    } else if line.contains("resume para o painel") && line.contains("homologação") {
+        "Revisou o export e achou a data em mês/dia/ano. A conferência do fechamento não rodou: a base de homologação está ocupada."
     } else if line.contains("resume para o painel") && line.contains("Anotado") {
         "Conferiu só as pastas visíveis da raiz (README.md, src/ e docs/), como pedido, sem mudar nada."
     } else if line.contains("resume para o painel") {

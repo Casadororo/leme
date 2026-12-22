@@ -9,7 +9,7 @@
 // fina que ainda conta, em âmbar, o que precisa de você.
 import { useEffect, useRef, useState } from 'react'
 import { Icon } from './icons'
-import { ASKS, TaskButtons, css, ended, rank, sub } from './pieces'
+import { ASKS, TaskButtons, css, ended, named, rank, sub } from './pieces'
 import type { Scheduled } from './protocol/Scheduled'
 import type { SessionRow } from './protocol/SessionRow'
 import type { Task } from './protocol/Task'
@@ -298,7 +298,7 @@ function Row({ t, on, toggle, rich, grouped, send, answer }: RowProps) {
       <button aria-expanded={on} onClick={toggle}>
         <span className="dot" aria-hidden />
         <span className="title">{t.title}</span>
-        <span className="state">{t.state}</span>
+        <span className="state">{named(t.kind, t.state)}</span>
       </button>
       {full && <p className="where">{[t.kind, t.place, t.ws, t.since].filter(Boolean).join(' · ')}</p>}
       {t.progress && !ended(t) && !asks && <p className="progress">{t.progress}</p>}

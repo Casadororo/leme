@@ -721,7 +721,7 @@ export function Notices({ list, tasks, open }: { list: Event[]; tasks: Record<st
                 {t ? (
                   <>
                     <b>{t.title}</b>
-                    <span>{t.summary ?? t.state}</span>
+                    <span>{t.summary ?? named(t.kind, t.state)}</span>
                   </>
                 ) : (
                   <span>{e.line}</span>
