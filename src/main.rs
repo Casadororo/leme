@@ -145,7 +145,8 @@ fn run(args: &[String]) -> Res<()> {
     if cmd == "pesquisa" {
         // A pesquisa em segundo plano que o `aprofundar` sobe (`research::start`).
         let id = rest.first().ok_or("pesquisa <id>")?;
-        return research::run_task(&Config::load()?, id);
+        let complex = rest.get(1).is_some_and(|a| a == research::COMPLEX);
+        return research::run_task(&Config::load()?.for_research(complex), id);
     }
     if cmd == "_trabalho" {
         // O trabalho em segundo plano no `agy` (`agents::launch` / `agents::answer`).
