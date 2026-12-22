@@ -114,3 +114,14 @@ button.resto { justify-self: start; align-self: flex-start; min-height: 28px; ma
 .switch::before { content: ''; position: absolute; width: 16px; height: 16px; border-radius: 50%; background: #fff; top: 2px; left: 2px; transition: transform .15s; }
 .switch:checked { background: var(--prim); }
 .switch:checked::before { transform: translateX(14px); background: var(--prim-fg); }
+
+/* O campo de uma linha: a busca, a resposta livre, o nome que se digita. */
+.campo { width: 100%; height: 32px; border: 1px solid var(--edge); border-radius: var(--r-b); background: var(--surface); padding: 0 11px; font-size: var(--t-s); }
+.campo::placeholder { color: var(--dim); }
+/* Uma linha do leme sobre o que aconteceu; o aviso, em âmbar. */
+.nota { font-size: var(--t-s); color: var(--dim); overflow-wrap: anywhere; }
+.nota.aviso { color: var(--fg); background: var(--warn-soft); border-radius: var(--r-b); padding: 7px 11px; }
+/* O retrato de uma peça que voa de uma casa à outra; o que sai da lateral ou chega nela passa por baixo dos painéis. */
+.voo { position: absolute; z-index: 40; pointer-events: none; }
+.voo.anda { background: var(--surface); border-radius: 8px; }
+.voo.sob { z-index: 5; }

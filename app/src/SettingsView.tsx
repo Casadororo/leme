@@ -1,7 +1,7 @@
 // A tela de configurações, no desenho do Obsidian: as seções à esquerda e, à direita, uma linha por
 // configuração, com o nome em negrito, uma frase que explica e o controle à direita. Só aparece o que
 // existe. Quem guarda é o núcleo (`app.toml`): cada troca vai a ele inteira, e a tela mostra o que ele
-// devolve. Abre pela engrenagem do topo ou Ctrl+, e fecha com Esc.
+// devolve. Abre por «Todas as configurações», no painel delas, e fecha com Esc.
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import type { AppInfo } from './core'
 import { Icon } from './icons'
@@ -18,7 +18,6 @@ import type { VoiceStatus } from './protocol/VoiceStatus'
 import Rules from './Rules'
 import type { Need } from './VoiceModal'
 import { play, type Kind } from './sound'
-import { LAYOUTS, PALETTES } from './themes'
 import { observeSystemVoices } from './voice'
 import './settings.css'
 
@@ -136,40 +135,9 @@ export default function SettingsView({ s, app, voiceStatus, speaking, testVoice,
           </button>
         </header>
         {at === 'Aparência' && (
-          <>
-            <Row name="Disposição" says="Fio: o painel das tarefas fica à direita da conversa. Doca: o trabalho que roda vira ladrilhos acima da caixa de mensagem, e o painel abre numa gaveta.">
-              <div className="palettes" role="radiogroup" aria-label="Disposição">
-                {LAYOUTS.map(([l, n]) => (
-                  <button key={l} role="radio" aria-checked={s.layout === l} className="palette" onClick={() => change({ ...s, layout: l })}>
-                    <span className={`wire ${l}`} aria-hidden="true">
-                      <i />
-                      <i />
-                      <i />
-                    </span>
-                    {n}
-                  </button>
-                ))}
-              </div>
-            </Row>
-            <Row name="Cores" says="O jeito de colorir a tela. Vale para o claro e para o escuro.">
-              <div className="palettes" role="radiogroup" aria-label="Cores">
-                {PALETTES.map(([p, n]) => (
-                  <button key={p} role="radio" aria-checked={s.palette === p} className="palette" onClick={() => change({ ...s, palette: p })}>
-                    <span className="swatch" data-palette={p} aria-hidden="true">
-                      <i />
-                      <i />
-                      <i />
-                      <i />
-                    </span>
-                    {n}
-                  </button>
-                ))}
-              </div>
-            </Row>
-            <Row name="Claro ou escuro" says="Claro, escuro ou o do sistema, que acompanha o sistema quando ele troca.">
-              <Choose label="Claro ou escuro" value={s.theme} list={THEMES} pick={(theme) => change({ ...s, theme })} />
-            </Row>
-          </>
+          <Row name="Claro ou escuro" says="Claro, escuro ou o do sistema, que acompanha o sistema quando ele troca.">
+            <Choose label="Claro ou escuro" value={s.theme} list={THEMES} pick={(theme) => change({ ...s, theme })} />
+          </Row>
         )}
         {at === 'Conversa' && (
           <Row name="Modo de leitura" says={READING.find(([r]) => r === s.reading)?.[2] ?? ''}>

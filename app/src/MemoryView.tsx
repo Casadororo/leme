@@ -1,11 +1,11 @@
-// A tela «Memória», no desenho das configurações: as seções à esquerda (as frentes com o cartão, os
-// fatos com o selo, as entidades e, aberta pelo «lembrou N», o que pesou numa resposta) e uma busca
-// no topo. Quem lista, busca, confere e grava é o núcleo (`memory.rs`): a tela pede e mostra o que
-// ele devolve. Abre pelo ícone do topo ou Ctrl+M e fecha com Esc.
-import { useEffect, useRef, useState } from 'react'
+// O painel da memória: a busca em cima, o que pesou numa resposta (aberto pelo «lembrou N»), o que mais o leme sabe e,
+// fechadas, as frentes com o cartão delas e as entidades. Quem lista, busca, confere e grava é o núcleo (`memory.rs`):
+// o painel pede e mostra o que ele devolve.
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Icon } from './icons'
-import { useBackdrop } from './SettingsView'
 import { render } from './markdown'
+import Panel from './Panel'
+import type { EntityRow } from './protocol/EntityRow'
 import type { Excerpt } from './protocol/Excerpt'
 import type { FactRow } from './protocol/FactRow'
 import type { FrontCard } from './protocol/FrontCard'
@@ -13,338 +13,304 @@ import type { Memo } from './protocol/Memo'
 import type { Memory } from './protocol/Memory'
 import './memory.css'
 
-const SECTIONS = ['Frentes', 'Fatos', 'Entidades'] as const
-const TURN = 'Desta resposta'
-type Section = (typeof SECTIONS)[number] | typeof TURN
-
 type Props = {
   m: Memory | null
-  /** As lembranças da resposta cujo «lembrou N» abriu a tela; sem elas, a tela abre nas frentes. */
+  /** As lembranças da resposta cujo «lembrou N» abriu o painel. */
   refs: Memo[] | null
   ask: (query: string, refs?: Memo[]) => void
   invalid: (memo: Memo, back: boolean) => void
   card: (ws: string, text: string, base: string) => void
   close: () => void
+  /** Quem fecha o painel por fora (Esc, Ctrl+M) pergunta aqui antes: com um cartão editado sem salvar, ele fica e diz por quê. */
+  held: RefObject<(() => boolean) | null>
 }
 
 type Mark = (id: string, dirty: boolean) => void
 
-export default function MemoryView({ m, refs, ask, invalid, card, close }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  const [at, setAt] = useState<Section>(refs ? TURN : 'Frentes')
+export default function MemoryView({ m, refs, ask, invalid, card, close, held }: Props) {
   const [query, setQuery] = useState('')
-  // Os cartões abertos para edição e ainda sem salvar: fechar a tela não os perde calado.
   const unsaved = useRef(new Set<string>())
-  const [held, setHeld] = useState(false)
-  // Fecha pelo diálogo (que devolve o foco a quem o abriu) e pelo estado do app, que não espera o
-  // evento `close`: um Ctrl+M logo depois ainda acharia a tela aberta.
-  const leave = () => {
-    if (unsaved.current.size > 0) return setHeld(true)
-    dialog.current?.close()
-    close()
+  const [warn, setWarn] = useState(false)
+  // As duas listas do painel vêm em respostas separadas: a do turno e a inteira.
+  const last = useRef<{ turn: Memory | null; all: Memory | null }>({ turn: null, all: null })
+  if (m?.turn) last.current.turn = m
+  else if (m && m.query === '') last.current.all = m
+  const holds = () => {
+    if (unsaved.current.size === 0) return false
+    setWarn(true)
+    return true
   }
+  useEffect(() => {
+    held.current = holds
+    return () => {
+      held.current = null
+    }
+  }, [])
   const mark = (id: string, dirty: boolean) => {
     if (dirty) unsaved.current.add(id)
     else unsaved.current.delete(id)
-    if (unsaved.current.size === 0) setHeld(false)
+    if (unsaved.current.size === 0) setWarn(false)
   }
-  const backdrop = useBackdrop(leave)
-  useEffect(() => {
-    dialog.current?.showModal()
-  }, [])
+  /** As duas listas de novo. A do turno por último: é ela que o núcleo atualiza quando os selos chegam. */
+  const both = () => {
+    ask('')
+    if (refs) ask('', refs)
+  }
+  useEffect(both, [refs])
   // A busca vai ao núcleo um pouco depois de parar de digitar.
   const typed = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const go = (q: string) => (clearTimeout(typed.current), q.trim() ? ask(q) : both())
   const search = (q: string) => {
-    if (unsaved.current.size > 0) return setHeld(true)
+    if (holds()) return
     setQuery(q)
     clearTimeout(typed.current)
-    typed.current = setTimeout(() => ask(q), 250)
+    typed.current = setTimeout(() => go(q), 250)
   }
-  const go = (s: Section) => {
-    if (unsaved.current.size > 0) return setHeld(true)
-    setAt(s)
-    setQuery('')
-    ask('', s === TURN ? (refs ?? undefined) : undefined)
+  const pick = (q: string) => {
+    if (holds()) return
+    setQuery(q)
+    go(q)
   }
   const searching = query.trim() !== ''
-  // A lista que chegou é a que esta seção pediu? Até a nova chegar, a tela espera.
-  const ready = m !== null && m.turn === (at === TURN && !searching) && m.query === query.trim()
-  const title = searching ? `Busca: «${query.trim()}»` : at
+  const drop = (memo: Memo, back: boolean) => {
+    invalid(memo, back)
+    if (!searching && refs) both()
+  }
+  const found = searching && m && !m.turn && m.query === query.trim() ? m : null
+  const { turn, all } = last.current
+  const weighed = refs ? turn : null
+  const rest = all?.facts.filter((f) => !weighed?.facts.some((x) => x.id === f.id)) ?? []
+  const note = m?.note ?? null
   return (
-    // O Esc e o X fecham pelo estado do app, e não pelo diálogo: fechado só no navegador, um Ctrl+M
-    // logo depois ainda acharia a tela aberta.
-    <dialog
-      ref={dialog}
-      className="settings memory"
-      aria-label="Memória"
-      data-testid="memoria"
-      onCancel={(e) => (e.preventDefault(), leave())}
-      // O Esc segura o `cancel` uma vez só por gesto: no segundo, o Chrome fecha mesmo. Se há cartão por
-      // salvar, a tela reabre.
-      onClose={() => (unsaved.current.size > 0 ? (dialog.current?.showModal(), setHeld(true)) : close())}
-      {...backdrop}
-    >
-      <nav>
-        <p className="s-title">Memória</p>
+    <Panel
+      title="Memória"
+      testid="memoria"
+      close={() => !holds() && close()}
+      head={
         <input
           type="search"
-          className="m-search"
+          className="campo"
           aria-label="Buscar na memória"
           placeholder="Buscar: texto, pr:215, tabela:…"
           value={query}
           onChange={(e) => search(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && (clearTimeout(typed.current), ask(query))}
+          onKeyDown={(e) => e.key === 'Enter' && go(query)}
         />
-        {refs && (
-          <button aria-current={at === TURN && !searching ? 'page' : undefined} onClick={() => go(TURN)}>
-            {TURN}
-          </button>
-        )}
-        {SECTIONS.map((x) => (
-          <button key={x} aria-current={x === at && !searching ? 'page' : undefined} onClick={() => go(x)}>
-            {x}
-          </button>
-        ))}
-      </nav>
-      <section className="s-body" data-testid={`memoria-${searching ? 'busca' : at}`}>
-        <header>
-          <h2>{title}</h2>
-          <button className="ghost s-close" aria-label="Fechar" onClick={leave}>
-            <Icon n="x" size={16} />
-          </button>
-        </header>
-        {held && (
-          <p className="m-note held" role="status">
-            Há um cartão editado sem salvar. Salve ou cancele a edição antes de fechar.
-          </p>
-        )}
-        {m?.note && (
-          <p className="m-note" role="status">
-            {m.note}
-          </p>
-        )}
-        {!ready ? (
-          <p className="m-empty">…</p>
-        ) : searching ? (
-          <Found m={m} invalid={invalid} card={card} pick={search} mark={mark} />
-        ) : at === TURN ? (
-          <>
-            <p className="m-lead">O que a memória trouxe para esta resposta. O que não vale mais sai das próximas, e fica no histórico.</p>
-            <Facts list={m.facts} invalid={invalid} />
-            <Excerpts list={m.excerpts} invalid={invalid} />
-            {m.facts.length + m.excerpts.length === 0 && <p className="m-empty">Nada desta resposta está mais na memória.</p>}
-          </>
-        ) : at === 'Frentes' ? (
-          <Fronts list={m.fronts} note={m.note} card={card} mark={mark} />
-        ) : at === 'Fatos' ? (
-          <>
-            <Count shown={m.facts.length} total={m.facts_total} what="fatos" />
-            <Facts list={m.facts} invalid={invalid} />
-            {m.facts.length === 0 && <p className="m-empty">Nenhum fato ainda: eles nascem dos merges e do que você confirma.</p>}
-          </>
+      }
+    >
+      {warn && (
+        <p className="nota aviso presa" role="status">
+          Há um cartão editado sem salvar. Salve ou cancele a edição antes de sair.
+        </p>
+      )}
+      {note && (
+        <p className="nota aviso" role="status">
+          {note}
+        </p>
+      )}
+      {searching ? (
+        !found ? (
+          <p className="vazio">…</p>
         ) : (
-          <>
-            <Count shown={m.entities.length} total={m.entities_total} what="entidades" />
-            <Entities m={m} pick={search} />
-          </>
-        )}
-      </section>
-    </dialog>
+          <Found m={found} drop={drop} card={card} pick={pick} mark={mark} />
+        )
+      ) : !all || (refs && !turn) ? (
+        <p className="vazio">…</p>
+      ) : (
+        <>
+          {weighed && (
+            <>
+              <h3>Pesou nesta resposta</h3>
+              <Facts facts={weighed.facts} excerpts={weighed.excerpts} drop={drop} />
+              {weighed.facts.length + weighed.excerpts.length === 0 && <p className="vazio">Nada desta resposta está mais na memória.</p>}
+            </>
+          )}
+          <h3>{weighed ? 'Também sei' : 'O que eu sei'}</h3>
+          <Facts facts={rest} excerpts={[]} drop={drop} />
+          <Count shown={all.facts.length} total={all.facts_total} what="fatos" />
+          {all.facts.length === 0 && <p className="vazio">Nenhum fato ainda: eles nascem dos merges e do que você confirma.</p>}
+          <Group name="Frentes" n={all.fronts.length}>
+            <Fronts list={all.fronts} note={note} card={card} mark={mark} />
+          </Group>
+          <Group name="Entidades" n={all.entities_total}>
+            <Entities list={all.entities} pick={pick} />
+            <Count shown={all.entities.length} total={all.entities_total} what="entidades" />
+          </Group>
+        </>
+      )}
+    </Panel>
+  )
+}
+
+/** Uma lista fechada, com quantas coisas ela tem. */
+function Group({ name, n, children }: { name: string; n: number; children: ReactNode }) {
+  if (n === 0) return null
+  return (
+    <details className="grupo">
+      <summary>
+        <h3>
+          {name} <span>{n}</span>
+        </h3>
+        <Icon n="baixo" size={13} />
+      </summary>
+      {children}
+    </details>
   )
 }
 
 /** «mostrando 50 de 91», quando a lista bateu no teto. */
-function Count({ shown, total, what }: { shown: number; total: number; what: string }) {
-  if (total <= shown) return null
-  return (
-    <p className="m-lead">
+const Count = ({ shown, total, what }: { shown: number; total: number; what: string }) =>
+  total > shown ? (
+    <p className="vazio">
       Mostrando {shown} de {total} {what}: busque para achar os outros.
     </p>
-  )
-}
+  ) : null
 
 /** O resultado da busca: os fatos, os trechos, as entidades e as frentes que casam. */
-function Found({ m, invalid, card, pick, mark }: { m: Memory; invalid: Props['invalid']; card: Props['card']; pick: (q: string) => void; mark: Mark }) {
-  const none = m.facts.length + m.excerpts.length + m.entities.length + m.fronts.length === 0
-  if (none) return <p className="m-empty">Nada na memória com isso.</p>
+function Found({ m, drop, card, pick, mark }: { m: Memory; drop: Props['invalid']; card: Props['card']; pick: (q: string) => void; mark: Mark }) {
+  if (m.facts.length + m.excerpts.length + m.entities.length + m.fronts.length === 0) return <p className="vazio">Nada na memória com isso.</p>
   return (
     <>
       {m.facts.length > 0 && <h3>Fatos</h3>}
+      <Facts facts={m.facts} excerpts={[]} drop={drop} />
       <Count shown={m.facts.length} total={m.facts_total} what="fatos" />
-      <Facts list={m.facts} invalid={invalid} />
-      {m.excerpts.length > 0 && <h3>Trechos</h3>}
-      <Excerpts list={m.excerpts} invalid={invalid} />
+      {m.excerpts.length > 0 && <h3>Trechos de conversa</h3>}
+      <Facts facts={[]} excerpts={m.excerpts} drop={drop} />
       {m.entities.length > 0 && <h3>Entidades</h3>}
-      <Entities m={m} pick={pick} />
+      <Entities list={m.entities} pick={pick} />
       {m.fronts.length > 0 && <h3>Frentes</h3>}
       <Fronts list={m.fronts} note={m.note} card={card} mark={mark} />
     </>
   )
 }
 
-/** O selo da conferência: verde quando confere, âmbar quando o arquivo mudou; sem selo, a fonte não
- * se confere (ou ainda não foi). */
-function Seal({ f }: { f: FactRow }) {
-  if (!f.seal) return <span className="seal none">sem selo</span>
-  return (
-    <span className={`seal ${f.seal.includes('⚠') ? 'warn' : 'ok'}`} title={f.checked ? `conferido em ${f.checked}` : undefined}>
-      {f.seal}
-    </span>
+/** Os fatos e os trechos, um embaixo do outro: o texto, de onde veio e o botão que o tira ou o traz de volta. O que não
+ * vale mais fica na lista, riscado. */
+function Facts({ facts, excerpts, drop }: { facts: FactRow[]; excerpts: Excerpt[]; drop: Props['invalid'] }) {
+  if (facts.length + excerpts.length === 0) return null
+  const act = (memo: Memo, gone: boolean) => (
+    <button className="ghost" onClick={() => drop(memo, gone)}>
+      {gone ? 'Vale de novo' : 'Não vale mais'}
+    </button>
   )
-}
-
-function Facts({ list, invalid }: { list: FactRow[]; invalid: Props['invalid'] }) {
-  if (list.length === 0) return null
   return (
-    <ul className="m-list">
-      {list.map((f) => {
-        const memo = { kind: 'fato', id: String(f.id) }
-        return (
-          <li key={f.id} className={`m-item ${f.gone ? 'gone' : ''}`} data-testid={`fato-${f.id}`}>
-            <p className="m-text">{f.text}</p>
-            <p className="m-meta">
-              <span>{f.kind}</span>
-              <span>{f.date}</span>
-              <span>{f.origin}</span>
-              {f.source &&
-                (f.link ? (
-                  <a href={f.link} target="_blank" rel="noreferrer" className="m-src">
-                    {f.source}
-                  </a>
-                ) : (
-                  <span className="m-src">{f.source}</span>
-                ))}
-            </p>
-            <div className="m-state">
-              {f.gone ? <span className="m-gone">não vale mais desde {f.gone}</span> : <Seal f={f} />}
-              {!f.gone ? (
-                <button className="ghost m-act" onClick={() => invalid(memo, false)}>
-                  Não vale mais
-                </button>
+    <ul className="fatos">
+      {facts.map((f) => (
+        <li key={f.id} className={f.gone ? 'fora' : ''} data-testid={`fato-${f.id}`}>
+          <span className="fato">{f.text}</span>
+          <span className="dim">
+            {f.gone ? (
+              `não vale mais desde ${f.gone}`
+            ) : (
+              <>
+                {f.origin}, {f.date}
+                {f.seal && (
+                  <span className={`selo ${f.seal.includes('⚠') ? 'velho' : 'ok'}`} title={f.checked ? `conferido em ${f.checked}` : undefined}>
+                    {f.seal}
+                  </span>
+                )}
+              </>
+            )}
+            {f.source &&
+              (f.link ? (
+                <a href={f.link} target="_blank" rel="noreferrer">
+                  {f.source}
+                </a>
               ) : (
-                f.back && (
-                  <button className="ghost m-act" onClick={() => invalid(memo, true)}>
-                    Vale de novo
-                  </button>
-                )
-              )}
-            </div>
-          </li>
-        )
-      })}
-    </ul>
-  )
-}
-
-function Excerpts({ list, invalid }: { list: Excerpt[]; invalid: Props['invalid'] }) {
-  if (list.length === 0) return null
-  return (
-    <ul className="m-list">
-      {list.map((e) => {
-        const memo = { kind: 'trecho', id: e.id }
-        return (
-          <li key={e.id} className={`m-item excerpt ${e.gone ? 'gone' : ''}`} data-testid={`trecho-${e.id}`}>
-            <p className="m-text">{e.text}</p>
-            <p className="m-meta">
-              <span>trecho</span>
-              <span>{e.date}</span>
-              <span>{e.origin}</span>
-              {e.repo && <span className="m-src">{e.repo}</span>}
-            </p>
-            <div className="m-state">
-              {e.gone && <span className="m-gone">não vale mais desde {e.gone}</span>}
-              <button className="ghost m-act" onClick={() => invalid(memo, !!e.gone)}>
-                {e.gone ? 'Vale de novo' : 'Não vale mais'}
-              </button>
-            </div>
-          </li>
-        )
-      })}
-    </ul>
-  )
-}
-
-/** As entidades: a chave, quantas vezes apareceu, quando por último e quantos fatos tem; o clique
- * busca por ela. */
-function Entities({ m, pick }: { m: Memory; pick: (q: string) => void }) {
-  if (m.entities.length === 0) return null
-  return (
-    <ul className="m-list m-ents">
-      {m.entities.map((e) => (
-        <li key={e.id}>
-          <button className="m-ent" onClick={() => pick(e.id)}>
-            <code>{e.id}</code>
-            <span>
-              {e.uses} {e.uses === 1 ? 'menção' : 'menções'} · última {e.last}
-              {e.facts > 0 && ` · ${e.facts} ${e.facts === 1 ? 'fato' : 'fatos'}`}
-            </span>
-          </button>
+                <span className="fonte" title={f.source}>
+                  {f.source}
+                </span>
+              ))}
+          </span>
+          {(!f.gone || f.back) && act({ kind: 'fato', id: String(f.id) }, !!f.gone)}
+        </li>
+      ))}
+      {excerpts.map((e) => (
+        <li key={e.id} className={e.gone ? 'fora' : ''} data-testid={`trecho-${e.id}`}>
+          <span className="fato">{e.text}</span>
+          <span className="dim">{e.gone ? `não vale mais desde ${e.gone}` : [`${e.origin}, ${e.date}`, e.repo].filter(Boolean).join(' · ')}</span>
+          {act({ kind: 'trecho', id: e.id }, !!e.gone)}
         </li>
       ))}
     </ul>
   )
 }
 
-function Fronts({ list, note, card, mark }: { list: FrontCard[]; note: string | null; card: Props['card']; mark: Mark }) {
-  return (
-    <ul className="m-list">
-      {list.map((f) => (
-        <Front key={f.id} f={f} note={note} card={card} mark={mark} />
-      ))}
-    </ul>
-  )
-}
+/** As entidades: a chave, quantas vezes apareceu e quando por último; o clique busca por ela. */
+const Entities = ({ list, pick }: { list: EntityRow[]; pick: (q: string) => void }) => (
+  <ul className="entidades">
+    {list.map((e) => (
+      <li key={e.id}>
+        <button className="ghost" onClick={() => pick(e.id)}>
+          <code>{e.id}</code>
+          <span>
+            {e.uses} {e.uses === 1 ? 'menção' : 'menções'} · {e.last}
+            {e.facts > 0 && ` · ${e.facts} ${e.facts === 1 ? 'fato' : 'fatos'}`}
+          </span>
+        </button>
+      </li>
+    ))}
+  </ul>
+)
 
-/** Uma frente: o nome, o estado e o cartão, que abre para ler e se edita ali. O cartão que mudou fora
- * da tela no meio da edição não se perde: o núcleo recusa e avisa, o texto fica na caixa, e salvar de
- * novo grava por cima da versão nova. */
+const Fronts = ({ list, note, card, mark }: { list: FrontCard[]; note: string | null; card: Props['card']; mark: Mark }) => (
+  <ul className="frentes">
+    {list.map((f) => (
+      <Front key={f.id} f={f} note={note} card={card} mark={mark} />
+    ))}
+  </ul>
+)
+
+/** Uma frente: o nome, o estado e o cartão, que abre para ler e se edita ali. O cartão que mudou fora da tela no meio da
+ * edição não se perde: o núcleo recusa e avisa, o texto fica na caixa, e salvar de novo grava por cima da versão nova. */
 function Front({ f, note, card, mark }: { f: FrontCard; note: string | null; card: Props['card']; mark: Mark }) {
   const [draft, setDraft] = useState<string | null>(null)
   const [base, setBase] = useState(f.card)
   const [open, setOpen] = useState(false)
-  // O cartão que voltou igual ao texto da caixa foi gravado; com o aviso, a caixa fica, e o próximo
-  // «Salvar» parte da versão de agora.
+  // O cartão que voltou igual ao texto da caixa foi gravado; com o aviso, a caixa fica, e o próximo «Salvar» parte da
+  // versão de agora.
   useEffect(() => {
     if (draft === null) return
     if (f.card === draft) setDraft(null)
     else if (note) setBase(f.card)
   }, [f.card, note])
-  // Sem salvar: o texto da caixa difere do que se abriu. Ao sair da tela (ou da seção), deixa de contar.
+  // Sem salvar: o texto da caixa difere do que se abriu. Ao sair do painel, deixa de contar.
   useEffect(() => {
     mark(f.id, draft !== null && draft !== base)
     return () => mark(f.id, false)
   }, [draft, base])
-  const edit = () => {
-    setBase(f.card)
-    setDraft(f.card)
-    setOpen(true)
-  }
   return (
-    <li className="m-item m-front" data-testid={`frente-${f.id}`}>
+    <li data-testid={`frente-${f.id}`}>
       <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
         <summary>
           <b>{f.name}</b>
-          <span className="m-meta">
-            <span>{f.state}</span>
-            <span>{f.ago}</span>
+          <span className="dim">
+            {f.state} · {f.ago}
           </span>
         </summary>
         {draft === null ? (
           <>
-            {f.card.trim() ? <div className="m-card md" dangerouslySetInnerHTML={{ __html: render(f.card) }} /> : <p className="m-empty">Sem cartão ainda.</p>}
-            <button className="ghost m-act" onClick={edit}>
-              <Icon n="editar" size={13} /> Editar o cartão
+            {f.card.trim() ? <div className="cartao-frente md" dangerouslySetInnerHTML={{ __html: render(f.card) }} /> : <p className="vazio">Sem cartão ainda.</p>}
+            <button
+              className="ghost"
+              onClick={() => {
+                setBase(f.card)
+                setDraft(f.card)
+              }}
+            >
+              <Icon n="editar" size={13} />
+              Editar o cartão
             </button>
           </>
         ) : (
-          <div className="m-edit">
-            <textarea aria-label={`Cartão de ${f.name}`} value={draft} onChange={(e) => setDraft(e.target.value)} rows={14} spellCheck />
-            <div className="m-edit-bar">
-              <button className="ghost" onClick={() => setDraft(null)}>
-                Cancelar
-              </button>
+          <div className="edita">
+            <textarea aria-label={`Cartão de ${f.name}`} value={draft} onChange={(e) => setDraft(e.target.value)} rows={14} spellCheck autoFocus />
+            <div className="acoes">
               <button className="primary" disabled={draft === base} onClick={() => card(f.id, draft, base)}>
                 Salvar
+              </button>
+              <button className="ghost" onClick={() => setDraft(null)}>
+                Cancelar
               </button>
             </div>
           </div>
