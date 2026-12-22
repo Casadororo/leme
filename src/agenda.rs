@@ -454,13 +454,9 @@ pub fn when(o: &Order, now: i64, tz: i64) -> String {
 /// O `when` do recibo da mensagem que a pediu: ele se lê dias depois, então o que não é do dia dela leva a
 /// data.
 pub fn promised(o: &Order, tz: i64) -> String {
-    let when = when(o, o.created_at, tz);
-    let date = time::date(o.next.unwrap_or(o.start), tz);
-    when.replacen(
-        "amanhã às",
-        &format!("amanhã, {}/{}, às", &date[8..10], &date[5..7]),
-        1,
-    )
+    let date = time::date(o.created_at + time::DAY_MS, tz);
+    let tomorrow = format!("amanhã, {}/{}, ", &date[8..10], &date[5..7]);
+    when(o, o.created_at, tz).replace("amanhã ", &tomorrow)
 }
 
 /// A ordem no painel.
@@ -1135,6 +1131,13 @@ mod tests {
         assert_eq!(after(&o, NOW + 45 * 60_000, -3), Some(NOW + 60 * 60_000));
         assert_eq!(after(&o, NOW + 60 * 60_000, -3), None);
         assert_eq!(when(&o, NOW, -3), "a cada 15 min até achar ou 16:00");
+        // No recibo, que se lê dias depois, o «amanhã» leva a data, também o do prazo.
+        let mut late = o.clone();
+        (late.until_found, late.until) = (false, Some(at("2026-12-17", "18:00")));
+        assert_eq!(
+            promised(&late, -3),
+            "a cada 15 min até amanhã, 17/12, 18:00"
+        );
         let o = create(&c, &json!({"texto": "x", "cada_min": 60}), None, NOW).unwrap();
         assert_eq!(o.until, Some(at("2026-12-17", "00:00") - 1));
         assert_eq!(when(&o, NOW, -3), "a cada 1 h até 23:59");
