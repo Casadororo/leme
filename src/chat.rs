@@ -4882,7 +4882,7 @@ pub mod tests {
             ]
         );
         assert_eq!(
-            after[2],
+            after[3],
             Out::Mine {
                 text: "e agora?".into(),
                 images: vec![]
