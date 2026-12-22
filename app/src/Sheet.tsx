@@ -1,0 +1,112 @@
+// A ficha: um trabalho ou uma pesquisa aberta ao lado, sem tirar a conversa da tela. O que é, o que faz agora ou a que
+// conclusão chegou, os passos, as fontes, os arquivos e os PRs; embaixo, a conversa sobre ela e a caixa que fala com
+// ela. O custo e o modelo ficam na última linha, e só aqui.
+import { useState, type ReactNode } from 'react'
+import { Files, Now, Parts, Prs, Sources, Steps } from './details'
+import { Icon } from './icons'
+import { Fold, Mark } from './Mark'
+import { ASKS, Summary, count, ended, named } from './pieces'
+import type { Opened } from './protocol/Opened'
+import type { Task } from './protocol/Task'
+import Scroll from './Scroll'
+import { elapsed, look, share } from './tasks'
+import './sheet.css'
+
+type Props = {
+  t: Task
+  /** O que o núcleo abriu dela: o pedido e o resultado inteiros. Até ele chegar, a ficha mostra o que já sabe. */
+  opened: Opened | null
+  /** Por que não abriu, ou por que só se lê. */
+  note: string | null
+  /** A pergunta que espera a pessoa. */
+  ask: ReactNode
+  /** A conversa sobre ela. */
+  talk: ReactNode
+  /** Há conversa: a ficha abre no fim dela. */
+  talked: boolean
+  /** A caixa que fala com ela. */
+  box: ReactNode
+  close: () => void
+  stop: (line: string) => void
+}
+
+export default function Sheet({ t, opened, note, ask, talk, talked, box, close, stop }: Props) {
+  const over = ended(t)
+  const asks = t.state === ASKS
+  const time = elapsed((t.ended_at ?? Date.now()) - t.started_at)
+  // O trabalho responde na conversa embaixo; a pesquisa, com o texto dela.
+  const result = over && t.kind !== 'trabalho' ? (opened?.text || t.text) : null
+  const brief = opened?.question && opened.question !== t.title ? opened.question : null
+  const foot = [t.cost !== null && `US$ ${t.cost.toFixed(2).replace('.', ',')}`, `${over ? 'levou' : 'há'} ${time}`, ...t.detail].filter(Boolean)
+  return (
+    <aside className="ficha" aria-label={t.title} data-testid="ficha" data-m="ficha">
+      <button className="icone fecha" aria-label="Fechar" title="Fechar (Esc)" onClick={close}>
+        <Icon n="x" size={16} />
+      </button>
+      <header className="topo-detalhe">
+        <Mark look={look(t)} share={share(t)} size={22} />
+        <div>
+          <h2>{t.title}</h2>
+          <p className="dim">{[t.place, t.state === 'pronto' || !over ? `${over ? 'levou' : 'há'} ${time}` : `${named(t.kind, t.state)} em ${time}`].filter(Boolean).join(' · ')}</p>
+        </div>
+        {t.stop && !over && (
+          <button className="parar" aria-label={`parar ${t.title}`} onClick={() => stop(t.stop!)}>
+            <Icon n="parar" size={12} />
+            Parar
+          </button>
+        )}
+      </header>
+      <Scroll k={t.id} top={!talked}>
+        <article className="detalhe" data-m={`d:${t.id}`} data-home="detalhe">
+          {note && (
+            <p className="nota aviso" role="status">
+              {note}
+            </p>
+          )}
+          {!talked && ask}
+          {!over && !asks && (
+            <p className="forte">
+              <Now text={t.progress ?? 'começando'} />
+            </p>
+          )}
+          {over && !result && t.summary && <Summary className="forte" text={t.summary} />}
+          <Parts list={t.wanted} />
+          {result && <Summary className="" text={result} />}
+          {!over && <Steps plan={t.plan} />}
+          <Sources list={t.sources} />
+          <Files list={t.files} />
+          <Prs list={t.prs} />
+          {over && t.plan.length > 0 && (
+            <More label={`Como foi: ${t.plan.filter((s) => s.state === 'feito').length} de ${count(t.plan.length, 'passo')}`}>
+              <Steps plan={t.plan.map((s) => (s.state === 'depois' || s.state === 'agora' ? { ...s, state: 'depois', note: s.note ?? 'não feito' } : s))} />
+            </More>
+          )}
+          {brief && (
+            <More label="O que eu pedi a quem fez">
+              <p className="brief">{brief}</p>
+            </More>
+          )}
+          <p className="pe" data-testid="custo">
+            {foot.join(' · ')}
+          </p>
+        </article>
+        {talk}
+        {talked && ask}
+      </Scroll>
+      {box}
+    </aside>
+  )
+}
+
+function More({ label, children }: { label: string; children: ReactNode }) {
+  const [on, set] = useState(false)
+  return (
+    <div className="mais-disto">
+      <button className="ghost pedido" aria-expanded={on} onClick={() => set(!on)}>
+        <Icon n={on ? 'baixo' : 'seta'} size={13} />
+        {label}
+      </button>
+      <Fold on={on}>{children}</Fold>
+    </div>
+  )
+}
