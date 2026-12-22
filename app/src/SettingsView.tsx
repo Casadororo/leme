@@ -55,7 +55,7 @@ const NOTICES: [Exclude<keyof Notifications, 'unfocused_only'>, string, string][
 
 const DICT: Record<string, string> = {
   baixando: 'baixando o dicionário…',
-  falhou: 'o dicionário não baixou (sem rede?): sem marcação até baixar',
+  falhou: 'sem dicionário: não marca erros. O leme tenta baixar de novo sozinho.',
 }
 
 const names = new Intl.DisplayNames(['pt-BR'], { type: 'language' })

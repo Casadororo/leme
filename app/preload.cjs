@@ -23,3 +23,6 @@ contextBridge.exposeInMainWorld('leme', {
   // O título, o texto, o grupo e o alvo do clique (`notify.ts`).
   notify: (n) => ipcRenderer.send('leme:notify', n),
 })
+
+// A rede voltou: o processo principal não recebe esse aviso, e com ele baixa o dicionário que faltou.
+window.addEventListener('online', () => ipcRenderer.send('leme:online'))
