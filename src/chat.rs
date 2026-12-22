@@ -794,7 +794,9 @@ fn plain_error(e: &str) -> String {
     let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
     let said = if has(&["overloaded", "529"]) {
         "o serviço do Claude está sobrecarregado agora"
-    } else if has(&["usage limit", "rate limit", "rate_limit", "429"]) {
+    } else if has(&["usage limit", "rate limit", "rate_limit", "429"])
+        || crate::worker::account_limit(e)
+    {
         "o limite de uso da conta foi atingido por agora"
     } else if has(&[
         "connection error",

@@ -338,7 +338,57 @@ pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
             Some(t)
         })
     });
-    let done = ask_full(cfg, &question, &repos, s.web, Some(&path));
+    let mut done = ask_full(cfg, &question, &repos, s.web, Some(&path));
+    // No limite da conta, a pesquisa espera a volta e continua, sem o operador pedir. O que as
+    // partes anteriores leram, gastaram e acharam vale para o resultado.
+    let (mut had, mut read, mut spent, mut web) = (String::new(), Vec::new(), 0.0, false);
+    let mut limits = 0;
+    while let Ok((partial, step, _, sources)) = &mut done
+        && step["limit"] == true
+        && step["stopped"] != true
+        && limits < worker::MAX_LIMITS
+    {
+        limits += 1;
+        let now = time::now_ms();
+        let limit = worker::Limit {
+            at: now,
+            resets: step["resets_at"].as_i64(),
+        };
+        worker::say_limit(cfg, &crate::db::open(&cfg.db_path())?, limit)?;
+        let note = format!(
+            "parou no limite de uso da conta; {}, e continuo sozinho",
+            limit.back(now, cfg.tz_hours)
+        );
+        let progress = json!({"nota": note, "since": s.task.started_at}).to_string();
+        crate::platform::replace(&path.with_extension("andamento.json"), &progress, false)?;
+        step["at"] = now.into();
+        step["ws"] = s.task.ws.clone().into();
+        step["tarefa"] = id.into();
+        actions::record_step(cfg, step)?;
+        web |= step["web"] == true || step["terceiros"] == true;
+        spent += step["cost"].as_f64().unwrap_or(0.0);
+        read.append(sources);
+        had = [had.as_str(), partial.as_str()].join("\n\n").trim().into();
+        partial.clear();
+        while time::now_ms() < limit.retry() && !stop.exists() {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        if stop.exists() {
+            // Parada na espera: fica o que ela tinha, e o custo já foi ao log.
+            step["stopped"] = true.into();
+            step["cost"] = 0.0.into();
+            break;
+        }
+        let again = if had.is_empty() {
+            question.clone()
+        } else {
+            format!(
+                "{question}\n\nVocê já tinha começado e parou no limite de uso da conta. Continue \
+                 daí e responda a pergunta inteira. O que tinha até ali:\n{had}"
+            )
+        };
+        done = ask_full(cfg, &again, &repos, s.web, Some(&path));
+    }
     if let Some(t) = naming.and_then(|h| h.join().ok().flatten()) {
         s.task.title = t;
     }
@@ -350,7 +400,7 @@ pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
             let capped = step["capped"] == true;
             t.state = if step["stopped"] == true {
                 "parado"
-            } else if capped || summary.starts_with(tasks::INCONCLUSIVE) {
+            } else if capped || step["limit"] == true || summary.starts_with(tasks::INCONCLUSIVE) {
                 tasks::OPEN
             } else {
                 "pronto"
@@ -363,21 +413,37 @@ pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
                     comma(cfg.deep.cap_usd, 2)
                 );
             }
+            if step["limit"] == true {
+                // Sem texto na última parte, o resumo é o do que as anteriores acharam.
+                if summary.is_empty() {
+                    summary = tasks::summary(&had);
+                }
+                summary = format!("Parou no limite de uso da conta e está incompleta. {summary}");
+            }
             tasks::finish(&mut plan, t.state == "pronto");
             t.plan = plan;
-            t.sources = sources;
-            t.cost = step["cost"].as_f64();
+            for source in sources {
+                tasks::add_source(&mut read, source);
+            }
+            t.sources = read;
+            spent += step["cost"].as_f64().unwrap_or(0.0);
+            t.cost = Some(spent);
             t.summary = Some(summary);
-            t.text = Some(text);
+            // Sem resposta inteira, o que as partes anteriores acharam vai junto.
+            t.text = Some(if t.state == "pronto" {
+                text
+            } else {
+                [had.as_str(), text.as_str()].join("\n\n").trim().into()
+            });
             t.detail.push(format!(
                 "{} · custou US$ {} em {} s",
                 step["model"].as_str().unwrap_or("?"),
-                comma(step["cost"].as_f64().unwrap_or(0.0), 2),
+                comma(spent, 2),
                 comma(step["secs"].as_f64().unwrap_or(0.0), 0)
             ));
             // Leu a web ou texto de outras pessoas no GitHub: quem receber o resultado fica
             // contaminado.
-            s.web = step["web"] == true || step["terceiros"] == true;
+            s.web = web || step["web"] == true || step["terceiros"] == true;
             // O custo vai para o log do mês (o `/custo` e o `/hoje` o somam), com a frente.
             step["at"] = time::now_ms().into();
             step["ws"] = t.ws.clone().into();
@@ -387,6 +453,8 @@ pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
         Err(e) => {
             t.state = "falhou".into();
             t.summary = Some(e.to_string());
+            t.text = (!had.is_empty()).then_some(had);
+            s.web = web;
         }
     }
     tasks::save(&path, &s)?;
@@ -406,7 +474,11 @@ pub fn ask(
     web: bool,
     task: Option<&Path>,
 ) -> Res<(String, Value)> {
-    ask_full(cfg, question, repos, web, task).map(|(text, step, ..)| (text, step))
+    let (text, step, ..) = ask_full(cfg, question, repos, web, task)?;
+    if step["limit"] == true {
+        return Err("o limite de uso da conta acabou: peça de novo quando ele voltar".into());
+    }
+    Ok((text, step))
 }
 
 /// O `ask` com o plano e as fontes de quem pesquisou, para a tarefa.
@@ -441,9 +513,16 @@ pub fn ask_full(
         &rule(&dirs, &names, web),
     )?;
     let used_web = out.tools.iter().any(|t| WEB.contains(&t.as_str()));
-    let step = json!({"t": "fundo", "model": kind.model, "secs": out.secs, "cost": out.cost,
+    let mut step = json!({"t": "fundo", "model": kind.model, "secs": out.secs, "cost": out.cost,
         "capped": out.capped, "stopped": out.stopped, "web": used_web,
         "terceiros": out.third_party});
+    // No limite da conta, o texto é só o que o trabalhador tinha (vazio, se nada): quem chamou
+    // decide quando tentar de novo.
+    if let Some(l) = out.limit {
+        step["limit"] = true.into();
+        step["resets_at"] = l.resets.into();
+        return Ok((out.text, step, out.plan, out.sources));
+    }
     // O texto é a resposta: o modelo, o tempo e o custo ficam no passo e no detalhe da tarefa.
     let mut notes = Vec::new();
     if out.capped {
@@ -690,6 +769,47 @@ mod tests {
             "Parou no limite de US$ 1,00 e está incompleta. achei metade"
         );
         assert!(s.task.text.unwrap().ends_with("achei metade"));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Cortada pelo limite da conta, a pesquisa não é «pronto»: diz que parou, espera a volta e
+    /// continua do que tinha.
+    #[test]
+    fn a_research_cut_by_the_account_limit_waits_and_continues() {
+        let (cfg, _) = setup("pesquisa-limite");
+        cfg.ensure_data_dir().unwrap();
+        let mut s = tasks::tests::research("pesquisa:l", "pedidos");
+        s.pergunta = Some("LIMITE: leia tudo".into());
+        tasks::save(&tasks::path(&cfg, "pesquisa:l"), &s).unwrap();
+        run_task(&cfg, "pesquisa:l").unwrap();
+        let s = tasks::load(&tasks::path(&cfg, "pesquisa:l")).unwrap();
+        assert_eq!(s.task.state, "pronto");
+        assert!(s.task.text.unwrap().ends_with("Terminei."));
+        let db = crate::db::open(&cfg.db_path()).unwrap();
+        let said: String = db
+            .query_row("SELECT payload FROM event WHERE kind = 'limite'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(
+            said.contains("o limite de uso da conta acabou; o limite volta às "),
+            "{said}"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O limite que não passa: depois do máximo, a pesquisa desiste sem virar «pronto».
+    #[test]
+    fn a_research_that_never_gets_past_the_limit_is_not_ready() {
+        let (cfg, _) = setup("pesquisa-sempre-limite");
+        cfg.ensure_data_dir().unwrap();
+        let mut s = tasks::tests::research("pesquisa:s", "pedidos");
+        s.pergunta = Some("LIMITE SEMPRE: leia tudo".into());
+        tasks::save(&tasks::path(&cfg, "pesquisa:s"), &s).unwrap();
+        run_task(&cfg, "pesquisa:s").unwrap();
+        let s = tasks::load(&tasks::path(&cfg, "pesquisa:s")).unwrap();
+        assert_eq!(s.task.state, tasks::OPEN);
+        assert!(s.task.text.unwrap().contains("achei metade"));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

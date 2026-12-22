@@ -492,10 +492,7 @@ fn limit(v: &Value) -> Option<&'static str> {
     let said = v["result"].as_str().unwrap_or_default().to_lowercase();
     if sub.contains("budget") {
         Some("custo")
-    } else if said.contains("usage limit")
-        || said.contains("hit your limit")
-        || said.contains("limit reached")
-    {
+    } else if v["is_error"] == true && crate::worker::account_limit(&said) {
         Some("uso")
     } else {
         None
@@ -1933,11 +1930,21 @@ mod tests {
             limit(&json!({"subtype": "error_max_budget_usd"})),
             Some("custo")
         );
-        assert_eq!(
-            limit(&json!({"result": "Claude AI usage limit reached|1765"})),
-            Some("uso")
-        );
-        assert_eq!(limit(&json!({"result": "ok", "subtype": "success"})), None);
+        for (said, is_error, want) in [
+            ("Claude AI usage limit reached|1765", true, Some("uso")),
+            ("You've hit your Opus limit · resets 3pm", true, Some("uso")),
+            ("Context limit reached · /compact to continue", true, None),
+            (
+                "Server is temporarily limiting requests (not your usage limit)",
+                true,
+                None,
+            ),
+            // A resposta que só cita o limite não foi cortada por ele.
+            ("the usage limit resets at 3pm", false, None),
+        ] {
+            let v = json!({"result": said, "is_error": is_error});
+            assert_eq!(limit(&v), want, "{said}");
+        }
         let path = std::env::temp_dir().join(format!("leme-finish-{}.json", std::process::id()));
         let saved = || tasks::Saved {
             task: tasks::Task {

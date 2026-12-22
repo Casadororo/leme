@@ -212,6 +212,9 @@ pub struct Saved {
     /// sessão antes dela não vale mais.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub respostas: u32,
+    /// Quantas vezes o leme esperou o limite de uso da conta voltar para retomar o trabalho.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub limites: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub respondido: Option<i64>,
     /// Até quando o que o CLI lista da sessão não vale: enquanto o leme leva uma mensagem ao trabalho

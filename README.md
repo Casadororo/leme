@@ -875,6 +875,10 @@ npm --prefix app run dev:window             # a janela de verdade, só quando vo
   dia, nenhuma roda até amanhã (a de uma vez só fica para o dia seguinte, à mesma hora), e o leme
   avisa uma vez.
 - Roda uma de cada vez, e com o app e a TUI abertos juntos, só um dos núcleos roda cada vez.
+- **Acabou o limite de uso da conta:** nada conta como feito. O leme diz numa linha que o limite
+  acabou e quando volta, e segue sozinho quando ele volta: a ordem roda de novo, a pesquisa continua
+  do que tinha e o trabalho num repositório retoma a mesma conversa. Com o leme fechado na hora, o
+  trabalho retoma ao abrir; a pesquisa para.
 
 ![A conversa ao abrir: logo abaixo da linha de abertura, em laranja, «com o leme fechado: o lembrete «revisar o PR do frete» era hoje às 19:25»; depois, a ordem de toda segunda, a pergunta «o que está agendado?» e a resposta «Tem 1 ordem agendada: estão no painel, embaixo, com a próxima vez de cada uma»; no fim, a linha âmbar com o relógio «19:35 · lembrete: conferir a versão no ar». À direita, «Agendado 1» com «PRs parados»](docs/agenda-conversa.png)
 
