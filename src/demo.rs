@@ -998,6 +998,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
             .split_once("[leme · formato")
             .map_or(line, |(before, _)| before);
         n += 1;
+        demo_out(r#"{"type":"user","isReplay":true,"message":{"role":"user","content":"dito"}}"#);
         if line.contains(r#""type":"image""#) {
             let k = line.matches(r#""type":"image""#).count();
             say(
@@ -1005,6 +1006,17 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 &format!("Recebi {k} imagem(ns) junto com a mensagem e olhei antes de responder."),
             );
             end(15);
+        } else if line.contains("dez leituras") {
+            // Uma frase antes de cada leitura: as dez viram um parágrafo só, e nada some.
+            for i in 1..=10 {
+                say(n, &format!("Vou ver o ponto {i}."));
+                step(n, "recall");
+            }
+            say(
+                n,
+                "Li os dez pontos: a duplicação está na importação em lote.",
+            );
+            end(21);
         } else if line.contains("passo a passo") || line.contains("até eu parar") {
             // Texto, ferramentas, a resposta antes de uma que grava, e o fim: tudo fica na tela.
             say(n, "Vou ver o PR da importação.");

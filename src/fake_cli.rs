@@ -643,6 +643,17 @@ fn brain_mode(args: &[String], all: &str) {
                 total(n)
             ));
         };
+        // O turno sozinho escreve e usa uma ferramenta antes do eco da mensagem.
+        if line.contains("SOZINHO_ANTES") {
+            delta("resposta atrasada");
+            out(&format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"s{n}\",\"usage\":{{}},\"content\":[{{\"type\":\"text\",\"text\":\"resposta atrasada\"}},{{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{{}}}}]}}}}"
+            ));
+            alone(
+                "resposta atrasada",
+                ",\"origin\":{\"kind\":\"task-notification\"}",
+            );
+        }
         // Ele está em andamento quando a mensagem chega: vem antes do eco dela, marcado.
         if line.contains("NA_CORRIDA") {
             alone(

@@ -178,6 +178,10 @@ impl App {
         let lines: Vec<(Kind, String)> = match o {
             // Os passos entram embaixo do texto, que já chegou inteiro antes deles.
             Out::Steps { ws, line, .. } => {
+                // Um bloco só de quebras de linha não vira texto: sem isto, ele tapava os passos.
+                if self.partial.get(&ws).is_some_and(|p| p.trim().is_empty()) {
+                    self.partial.remove(&ws);
+                }
                 self.live.insert(ws, line);
                 return;
             }
@@ -1378,6 +1382,18 @@ mod tests {
         app.out(Out::Busy { busy: false });
         assert!(app.partial.is_empty());
         assert!(!text(&screen(&mut app, 40, 8)).iter().any(|r| r == "sobrou"));
+        // Um bloco só de quebras de linha não tapa os passos.
+        app.out(Out::Partial {
+            ws: String::new(),
+            text: "\n\n".into(),
+        });
+        app.out(Out::Steps {
+            ws: String::new(),
+            tools: vec![],
+            line: "leu o PR".into(),
+        });
+        let rows = text(&screen(&mut app, 40, 8));
+        assert!(rows.iter().any(|r| r.contains("leu o PR")), "{rows:#?}");
     }
 
     fn color(c: Color, default: &str) -> String {

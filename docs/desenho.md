@@ -284,8 +284,8 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   pedaços da entrada de uma ferramenta (`input_json_delta`) não aparecem. **O que apareceu como
   texto fica:** o bloco escrito antes de uma ferramenta vai inteiro à tela e a `tela.jsonl`
   (`Out::Text`), na ordem, e os passos entram embaixo. Uma linha curta antes de uma ferramenta que
-  só lê («vou ler o card») sai apagada, não entra na leitura automática nem na memória; o resto é
-  resposta. O hub do `leme serve` não guarda os pedaços para quem liga depois. Interrompido no meio
+  só lê («vou ler o card») sai apagada e menor, e várias seguidas viram um parágrafo; é só
+  aparência: a leitura automática e a memória levam tudo. O hub do `leme serve` não guarda os pedaços para quem liga depois. Interrompido no meio
   de um bloco, o que já tinha chegado vira o texto do turno.
 - **O formato do leme:** `diretrizes/sessao.md` diz como responder (uma a três frases, sem títulos sem pedido de
   análise, sem contar o caminho) e que esse formato vence qualquer outro. A conta do operador pode

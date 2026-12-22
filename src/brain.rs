@@ -318,10 +318,12 @@ pub struct TurnOut {
     pub late: Option<String>,
 }
 
-/// Uma frase só e curta antes de uma ferramenta que lê («Vou ver o card.») é andamento. Antes de uma
-/// que grava, propõe ou começa algo, o texto costuma ser a resposta.
+/// Uma frase só e curta antes de uma ferramenta que lê («Vou ver o card.») é andamento, e só muda a
+/// aparência. Antes de uma que grava, propõe ou começa algo, o texto costuma ser a resposta.
 fn passing_remark(text: &str, tool: &str) -> bool {
-    const ACTS: [&str; 10] = [
+    const ACTS: [&str; 12] = [
+        "aprofundar",
+        "abrir_analise",
         "guardar_na_memoria",
         "propor_envio",
         "propor_merge",
@@ -339,20 +341,15 @@ fn passing_remark(text: &str, tool: &str) -> bool {
 }
 
 impl TurnOut {
-    /// A resposta do turno para quem a guarda: o que ficou na tela sem as frases de andamento, ou
-    /// elas, quando não há mais nada.
+    /// A resposta do turno para quem a guarda: tudo o que ficou na tela.
     pub fn reply(&self) -> String {
-        let all = self
-            .before
+        self.before
             .iter()
-            .map(|(t, remark)| (t.trim(), *remark))
-            .chain([(self.text.trim(), false)])
-            .filter(|(t, _)| !t.is_empty());
-        let mut kept: Vec<&str> = all.clone().filter(|b| !b.1).map(|b| b.0).collect();
-        if kept.is_empty() {
-            kept = all.map(|b| b.0).collect();
-        }
-        kept.join("\n\n")
+            .map(|(t, _)| t.trim())
+            .chain([self.text.trim()])
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     /// Fecha o bloco escrito antes de uma ferramenta: ele fica na resposta e vai à tela inteiro.
@@ -960,7 +957,10 @@ impl Brain {
                         && let Some(t) = e["delta"]["text"].as_str()
                     {
                         partial.push_str(t);
-                        show(Event::Delta(t));
+                        // Antes do eco, é um turno que o CLI abriu sozinho: não vai à tela.
+                        if mine {
+                            show(Event::Delta(t));
+                        }
                     }
                 }
                 Some("user") if v["isReplay"] == true => mine = true,
@@ -1010,7 +1010,11 @@ impl Brain {
                             Some("tool_use") => {
                                 let name = b["name"].as_str().unwrap_or("?");
                                 let block = std::mem::take(&mut out.text);
-                                out.said_before(block, name, &mut show);
+                                out.said_before(block, name, &mut |e: Event| {
+                                    if mine {
+                                        show(e)
+                                    }
+                                });
                                 if name == THINK && !out.thought {
                                     let strong = self.strong.clone();
                                     want = self.switch(&strong.model, &strong.effort)?;
@@ -1074,7 +1078,7 @@ impl Brain {
             }
             out.text.push_str(&partial);
         }
-        if !out.text.is_empty() {
+        if !out.text.trim().is_empty() {
             show(Event::Text(&out.text));
         }
         out.secs = t0.elapsed().as_secs_f64();
@@ -1244,7 +1248,7 @@ impl Brain {
             }
             out.text.push_str(&partial);
         }
-        if !out.text.is_empty() {
+        if !out.text.trim().is_empty() {
             show(Event::Text(&out.text));
         }
         out.secs = t0.elapsed().as_secs_f64();
@@ -1412,17 +1416,18 @@ pub mod tests {
         }
     }
 
-    /// Palavra a palavra: os pedaços de texto chegam antes e depois de uma ferramenta, e os da entrada
-    /// da ferramenta não aparecem. O texto de antes da ferramenta é narração: vira um passo e não
-    /// entra na resposta guardada, que é só o de depois da última ferramenta. Interrompido no meio de
-    /// um bloco, o que já tinha chegado dele vira o texto do turno.
-    /// O índice das regras no prompt: os títulos de cada arquivo de instruções e os de
-    /// `.claude/rules/`, sem o texto das seções; título dentro de bloco de código não conta, e o
-    /// arquivo igual a outro não repete.
     #[test]
     fn only_a_short_line_before_a_reading_tool_is_a_passing_remark() {
         assert!(passing_remark("Vou ver o card.", "Read"));
         assert!(passing_remark("Vou procurar.", "mcp__leme__recall"));
+        assert!(!passing_remark(
+            "Fica na importação.",
+            "mcp__leme__aprofundar"
+        ));
+        assert!(!passing_remark(
+            "Fica na importação.",
+            "mcp__leme__abrir_analise"
+        ));
         // Antes de gravar ou propor, é a resposta; comprido ou em parágrafos, também.
         assert!(!passing_remark(
             "Fica na importação.",
@@ -1434,12 +1439,13 @@ pub mod tests {
         ));
         assert!(!passing_remark("Primeiro.\n\nSegundo.", "Read"));
         assert!(!passing_remark(&"a".repeat(141), "Read"));
-        // Só com andamento, ele é a resposta guardada.
+        // A frase de andamento é só aparência: fica na resposta guardada.
         let out = TurnOut {
-            before: vec![("Vou ver o card.".into(), true)],
+            before: vec![("Sim, o #31 entrou ontem às 22h10.".into(), true)],
+            text: "Pronto.".into(),
             ..TurnOut::default()
         };
-        assert_eq!(out.reply(), "Vou ver o card.");
+        assert_eq!(out.reply(), "Sim, o #31 entrou ontem às 22h10.\n\nPronto.");
     }
 
     #[test]
@@ -1503,6 +1509,9 @@ pub mod tests {
         }
     }
 
+    /// O índice das regras no prompt: os títulos de cada arquivo de instruções e os de
+    /// `.claude/rules/`, sem o texto das seções; título dentro de bloco de código não conta, e o
+    /// arquivo igual a outro não repete.
     #[test]
     fn the_prompt_indexes_the_rules_without_their_text() {
         let cfg = config("indice-regras");
@@ -1537,8 +1546,11 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// Palavra a palavra: os pedaços de texto chegam antes e depois de uma ferramenta, e os da entrada
+    /// da ferramenta não aparecem. O texto de antes da ferramenta vai inteiro à tela e fica na resposta
+    /// guardada. Interrompido no meio de um bloco, o que já tinha chegado dele vira o texto do turno.
     #[test]
-    fn the_narration_before_a_tool_is_not_the_reply() {
+    fn the_text_before_a_tool_is_shown_and_kept() {
         let cfg = config("parciais");
         use_fake_claude();
         let c = crate::db::open(&cfg.db_path()).unwrap();
@@ -1563,7 +1575,7 @@ pub mod tests {
         assert_eq!(out.text, "Depois.");
         assert_eq!(out.before, [("Antes da busca.".to_string(), true)]);
         assert_eq!(out.said, ["consultou a memória"]);
-        assert_eq!(out.reply(), "Depois.");
+        assert_eq!(out.reply(), "Antes da busca.\n\nDepois.");
 
         let mut seen = Vec::new();
         let out = pool.brains[i]
@@ -1579,6 +1591,26 @@ pub mod tests {
         assert_eq!(seen, ["~Meia ", "~resposta", "Meia resposta"]);
         let args = std::fs::read_to_string(cfg.data_dir.join("cerebro/args.txt")).unwrap();
         assert!(args.contains("--include-partial-messages"), "{args}");
+        pool.shutdown();
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O turno que o CLI abre sozinho, antes do eco da mensagem, não vai à tela.
+    #[test]
+    fn a_turn_the_cli_opened_alone_stays_off_the_screen() {
+        let cfg = config("sozinho-antes");
+        use_fake_claude();
+        let c = crate::db::open(&cfg.db_path()).unwrap();
+        let mut pool = Pool::default();
+        let (i, _) = pool.get(&cfg, &c, "geral", "sonnet").unwrap();
+        let stop = AtomicBool::new(false);
+        let mut seen = Vec::new();
+        let out = pool.brains[i]
+            .turn("SOZINHO_ANTES: oi", &[], &stop, |e| seen.push(event(e)))
+            .unwrap();
+        assert!(!seen.iter().any(|s| s.contains("atrasada")), "{seen:?}");
+        assert_eq!(out.late.as_deref(), Some("resposta atrasada"));
+        assert!(out.before.is_empty(), "{out:?}");
         pool.shutdown();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
@@ -1916,7 +1948,7 @@ pub mod tests {
         assert_eq!(out.text, "Depois.");
         assert_eq!(out.before, [("Antes da busca.".to_string(), true)]);
         assert_eq!(out.said, ["consultou a memória"]);
-        assert_eq!(out.reply(), "Depois.");
+        assert_eq!(out.reply(), "Antes da busca.\n\nDepois.");
         assert_eq!(out.first["cache_read_input_tokens"], 6000);
         assert_eq!(pool.brains[i].session, "agy-conv-0001");
 

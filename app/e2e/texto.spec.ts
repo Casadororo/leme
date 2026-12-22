@@ -2,6 +2,7 @@
 // inteiro, e a conversa recarregada ou reaberta é a mesma que passou.
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
+import { empty, step, type Action } from '../src/chat'
 import { autoVoiceListener } from '../src/voice'
 import type { Out } from '../src/protocol/Out'
 import type { Settings } from '../src/protocol/Settings'
@@ -37,7 +38,7 @@ function watch(page: Page) {
         // texto de cima ainda está sendo revelado; subir é algo que sumiu acima, e o primeiro não se mexe.
         const top = Math.round(b.getBoundingClientRect().top - column.getBoundingClientRect().top)
         const by = places[i] === undefined ? 0 : top - places[i]
-        if (by < -1 || (i === 0 && by > 1)) w.moved.push(`${i}: ${places[i]} → ${top}`)
+        if (by < -1 || (i === 0 && by > 1)) w.moved.push(`${i}: ${places[i]} → ${top} ${b.className} ${b.textContent!.slice(0, 20)} | ${Array.from(column.querySelectorAll<HTMLElement>(':scope > *, .going > *')).map((e) => `${e.className || e.tagName}:${e.offsetHeight}`).join(' ')}`)
         places[i] = top
       })
     }).observe(document.body, { childList: true, subtree: true, characterData: true })
@@ -107,7 +108,37 @@ test('interromper no meio deixa na tela o que já tinha passado', async () => {
   }
 })
 
-test('a leitura automática lê a resposta sem a frase de andamento; sozinha, lê a frase', () => {
+test('dez leituras com uma frase antes de cada: um parágrafo de andamento só, e nada some', async () => {
+  const { page, close } = await launch()
+  const all = Array.from({ length: 10 }, (_, i) => `Vou ver o ponto ${i + 1}.`).join(' ')
+  const check = async () => {
+    // Um aviso que chega no meio do turno separa o parágrafo; fora isso, é um só.
+    const remarks = page.locator('.column > .text.remark')
+    expect((await remarks.allTextContents()).map((t) => t.trim()).join(' ')).toBe(all)
+    expect(await remarks.count()).toBeLessThanOrEqual(2)
+    await expect(page.locator('.column > .text:not(.note)').last()).toHaveText('Li os dez pontos: a duplicação está na importação em lote.')
+    await expect(page.getByTestId('ouvir')).toHaveCount(1)
+  }
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await watch(page)
+    await say(page, 'faz as dez leituras')
+    await expect(page.locator('.done')).toHaveCount(1, { timeout: 15_000 })
+    await check()
+    expect((await gone(page)).lost).toEqual([])
+    await page.reload()
+    await check()
+  } finally {
+    await close()
+  }
+})
+
+test('um bloco só de quebras de linha não tapa os passos', () => {
+  const blank = step(empty, { t: 'partial', ws: 'geral', text: '\n\n' } as Action)
+  expect(step(blank, { t: 'steps', ws: 'geral', tools: ['leu'], line: 'leu' } as Action).partial).toEqual({})
+})
+
+test('a leitura automática lê tudo o que ficou na tela, a frase de andamento também', () => {
   const read: string[] = []
   const ear = autoVoiceListener(
     () => ({ voice: { tts_auto: true } }) as unknown as Settings,
@@ -117,5 +148,5 @@ test('a leitura automática lê a resposta sem a frase de andamento; sozinha, l�
   const done = { t: 'done', ws: 'geral', interrupted: false } as unknown as Out
   ear.live()
   for (const o of [text('Vou ver.', true), text('Achei.', false), text('Guardei.', false), done, text('Vou ver.', true), done]) ear.hear(o)
-  expect(read).toEqual(['Achei.\n\nGuardei.', 'Vou ver.'])
+  expect(read).toEqual(['Vou ver.\n\nAchei.\n\nGuardei.', 'Vou ver.'])
 })

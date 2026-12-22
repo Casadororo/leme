@@ -1943,7 +1943,8 @@ impl<'a> Chat<'a> {
             }
             // O turno ao lado não escreveu ao vivo: os blocos dele vão agora.
             let before = out.before.iter().map(|(t, brief)| (t.as_str(), *brief));
-            for (text, brief) in before.chain([(out.text.as_str(), false)]) {
+            let blocks = before.chain([(out.text.as_str(), false)]);
+            for (text, brief) in blocks.filter(|(t, _)| !t.trim().is_empty()) {
                 self.out(Out::Text {
                     ws: ws.clone(),
                     text: text.into(),
@@ -5878,7 +5879,7 @@ pub mod tests {
         let round: String =
             r.c.query_row("SELECT text FROM round", [], |x| x.get(0))
                 .unwrap();
-        assert_eq!(round, "escreve parcial\n\nDepois.");
+        assert_eq!(round, "escreve parcial\n\nAntes da busca.\n\nDepois.");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -5894,7 +5895,7 @@ pub mod tests {
     }
 
     /// Várias ferramentas seguidas e uma resposta antes da última delas: tudo o que foi escrito fica
-    /// na conversa reaberta e na memória (menos a frase de andamento).
+    /// na conversa reaberta e na memória.
     #[test]
     fn an_answer_written_before_the_last_tool_is_not_lost() {
         brain::tests::use_fake_claude();
@@ -5916,7 +5917,10 @@ pub mod tests {
         let round: String =
             r.c.query_row("SELECT text FROM round", [], |x| x.get(0))
                 .unwrap();
-        assert_eq!(round, "VARIAS\n\nA dedup fica na importação.\n\nPronto.");
+        assert_eq!(
+            round,
+            "VARIAS\n\nA dedup fica na importação.\n\nVou ver o card.\n\nPronto."
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

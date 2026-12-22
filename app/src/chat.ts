@@ -156,7 +156,8 @@ export function step(c: Chat, o: Action): Chat {
       return { ...c, waiting: o.items }
     case 'steps':
       // Os passos entram embaixo do texto: o de antes da ferramenta já chegou inteiro e é da conversa.
-      return { ...c, live: { ...c.live, [o.ws]: { line: o.line, tools: o.tools, since: c.live[o.ws]?.since ?? Date.now() } } }
+      // Um bloco só de quebras de linha não vira texto: sem isto, ele tapava os passos.
+      return { ...c, partial: c.partial[o.ws]?.trim() ? c.partial : without(c.partial, o.ws), live: { ...c.live, [o.ws]: { line: o.line, tools: o.tools, since: c.live[o.ws]?.since ?? Date.now() } } }
     case 'front':
       return { ...c, front: o.ws, links: o.links, task: o.task ?? null }
     case 'busy':
@@ -251,7 +252,8 @@ export const START = ['trabalho', 'pesquisa', 'analise']
 export type Row = { k: 'item'; it: Item } | { k: 'start'; es: Event[] } | { k: 'ask'; e: Event } | { k: 'events'; es: Event[] } | { k: 'day'; e: Event }
 
 /** O que a conversa mostra dos eventos: o começo de uma tarefa vira o bloco dela (e o fim dela some,
- * porque o bloco já o mostra), começos seguidos viram um lote, avisos seguidos viram uma linha só. */
+ * porque o bloco já o mostra), começos seguidos viram um lote, avisos seguidos viram uma linha só.
+ * Frases de andamento seguidas viram um parágrafo só. */
 export function layout(items: Item[]): Row[] {
   const started = new Set(items.flatMap((it) => (it.k === 'event' && START.includes(it.e.kind) && it.e.task ? [it.e.task] : [])))
   // O fim de uma ação cujo cartão está à vista na conversa não se repete: o cartão já tem o link.
@@ -284,7 +286,9 @@ export function layout(items: Item[]): Row[] {
       open.add(it.ws)
     }
     if (it.k !== 'event') {
-      rows.push({ k: 'item', it })
+      const last = rows.at(-1)
+      if (it.k === 'text' && it.brief && last?.k === 'item' && last.it.k === 'text' && last.it.brief) last.it = { ...last.it, text: `${last.it.text.trim()} ${it.text.trim()}` }
+      else rows.push({ k: 'item', it })
       if (it.k === 'done') {
         open.delete(it.turn.ws)
         flush(it.turn.ws)
