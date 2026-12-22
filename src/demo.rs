@@ -2267,6 +2267,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
                 Some(title),
                 &["acme/loja"],
                 false,
+                false,
                 &turn,
             )?;
         } else {

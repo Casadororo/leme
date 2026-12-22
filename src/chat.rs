@@ -5143,7 +5143,7 @@ pub mod tests {
             tasks::save(&tasks::path(&cfg, &s.task.id), s).unwrap();
         }
         // A narração da que roda é a linha ao vivo dela.
-        let progress = json!({"model": "haiku", "since": now, "tools": ["Bash"],
+        let progress = json!({"model": "sonnet", "since": now, "tools": ["Bash"],
             "nota": "Agora vou ler o PR no GitHub"});
         let aside = tasks::path(&cfg, "pesquisa:c").with_extension("andamento.json");
         std::fs::write(aside, progress.to_string()).unwrap();
@@ -5884,7 +5884,7 @@ pub mod tests {
             "lembrou 1 · leu 1 fio no Slack · 45 s · leu 2 arquivos · buscou 1 vez no código"
         );
         assert_eq!(
-            working(&[], &json!({"model": "haiku", "since": 0}), 0),
+            working(&[], &json!({"model": "sonnet", "since": 0}), 0),
             "lendo · 0 s"
         );
 
