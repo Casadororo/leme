@@ -23,6 +23,24 @@ function freePort(): Promise<number> {
   })
 }
 
+/** Apaga a pasta de um teste. No Windows ela continua presa por um instante depois que os processos que
+ * a usavam morrem (medido: até alguns segundos), e o rmSync do Node 22 desiste no primeiro EBUSY: o
+ * `maxRetries` dele não repete nesse erro. */
+export async function removeDir(dir: string, limit = 15_000): Promise<void> {
+  const end = Date.now() + limit
+  for (;;) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true })
+      return
+    } catch (e) {
+      const { code, message } = e as NodeJS.ErrnoException
+      if (!['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(code ?? '')) throw e
+      if (Date.now() > end) throw new Error(`não apaguei ${dir} em ${limit / 1000} s, um processo ainda a usa: ${message}`, { cause: e })
+      await new Promise((r) => setTimeout(r, 50))
+    }
+  }
+}
+
 /** Os apps abertos e ainda não fechados, e as pastas de demo de cada um. Um teste que estoura o tempo
  * não chega ao `close()`: o app dele morre quando o próximo abre, e todos morrem com o worker. */
 const open = new Map<ChildProcess, string>()
@@ -192,7 +210,7 @@ export async function launch(opts: { scale?: number; demo?: string; env?: Record
               if (win32) kill(demo)
               if (!opts.demo) {
                 kill(demo)
-                fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+                await removeDir(demo)
               }
             },
           }
