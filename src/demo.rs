@@ -1633,6 +1633,8 @@ fn memory(cfg: &Config) -> Res<()> {
 /// lugar do merge, o que mudou nos PRs abertos (`prs_later`); com `LEME_DEMO_RESUMO`, o resumo do dia
 /// de quem abre o leme fechado desde ontem.
 pub fn events_later(cfg: &Config) {
+    // `LEME_DEMO_LENTO_ABRIR` (segundos): o núcleo demora a responder, como num disco lento.
+    env_sleep("LEME_DEMO_LENTO_ABRIR");
     if let Err(e) = memory(cfg) {
         eprintln!("leme serve: a memória do demo falhou: {e}");
     }

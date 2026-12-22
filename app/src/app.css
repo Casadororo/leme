@@ -79,6 +79,7 @@ button.link.dim { color: var(--dim); }
 /* ---- a conversa ---- */
 .mine { align-self: flex-end; max-width: 78%; background: var(--mine); padding: 8px 14px; border-radius: 16px 16px 4px 16px; margin-top: 14px; white-space: pre-wrap; }
 .mine p { margin: 0; }
+.mine.held { opacity: 0.6; }
 .mine .thumbs { justify-content: flex-end; }
 .mine .thumbs + p { margin-top: 8px; }
 /* As imagens da mensagem: miniaturas na caixa e na conversa, e a imagem grande num diálogo. */

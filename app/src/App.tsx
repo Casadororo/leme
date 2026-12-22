@@ -42,7 +42,7 @@ export default function App() {
   const [chat, dispatch] = useReducer(step, empty)
   const chatNow = useRef(chat)
   chatNow.current = chat
-  const [link, setLink] = useState<Link>('ligando')
+  const [link, setLink] = useState<Link>('abrindo')
   const [app, setApp] = useState<AppInfo | null>(null)
   const [setting, setSetting] = useState(false)
   // A tela de memória aberta (com as lembranças da resposta, se veio do «lembrou N») e a última lista
@@ -144,6 +144,8 @@ export default function App() {
   const unsaved = useRef(0)
   // O alvo do clique numa notificação, até a conversa o mostrar.
   const [want, setWant] = useState<Goto | null>(null)
+  const [held, setHeld] = useState<{ text: string; pics: boolean }[]>([])
+  const live = useRef(false) // o que o núcleo manda já é novo, e não a conversa de antes
   useEffect(() => {
     const ear = listener(
       () => settings.current,
@@ -180,15 +182,26 @@ export default function App() {
         ear.hear(o)
         autoVoice.hear(o)
         dispatch(o)
+        // O núcleo devolve cada mensagem que esperava, na ordem em que foi enviada: ela sai da espera no
+        // mesmo quadro em que entra na conversa. A imagem recusada volta como aviso, e sai também. Antes do
+        // `live`, o `mine` é da conversa de antes.
+        if (live.current && (o.t === 'mine' || (o.t === 'note' && o.level === 'warn'))) {
+          setHeld((h) => (h.length && (o.t === 'mine' || h[0].pics) ? h.slice(1) : h))
+        }
       },
-      link: setLink,
+      link: (l) => {
+        if (l === 'religando') setHeld([]) // o núcleo que as guardava morreu
+        setLink(l)
+      },
       fresh: () => {
+        live.current = false
         unsaved.current = 0
         ear.fresh()
         autoVoice.fresh()
         dispatch({ t: 'fresh' })
       },
       live: () => {
+        live.current = true
         ear.live()
         autoVoice.live()
       },
@@ -259,8 +272,18 @@ export default function App() {
     if (choice === 'approve' || choice === 'refuse' || choice === 'cancel' || choice === 'retry') dispatch({ t: 'tap', id, choice, now: Date.now() })
     core.current?.send({ t: 'decide', id, choice, text, enter })
   }, [])
+  // O que se envia com o núcleo abrindo espera nele: até lá, a tela mostra a mensagem, e o núcleo a devolve
+  // quando a atende. Com o núcleo religando não há quem a guarde: `false` diz a quem enviou que ela fica na
+  // caixa.
+  const linkNow = useRef(link)
+  linkNow.current = link
   const send = useCallback((text: string, images: Pasted[] = []) => {
+    if (linkNow.current === 'religando') return false
     sent()
+    if (!live.current && (text.trim() || images.length)) {
+      const n = images.length
+      setHeld((h) => [...h, { text: text.trim() || (n === 1 ? '1 imagem' : `${n} imagens`), pics: n > 0 }])
+    }
     // Enter na caixa vazia aprova o cartão que espera: ele também já se vê, e o núcleo recebe o id do
     // cartão que a tela escolheu, para os dois decidirem o mesmo. Um que pede o nome digitado, ou
     // nenhum, vai como a linha vazia, e o núcleo diz o que falta.
@@ -398,6 +421,11 @@ export default function App() {
                   return <Notice key={i} e={r.e} open={send} />
               }
             })}
+            {held.map(({ text }, i) => (
+              <div className="mine held" key={i}>
+                <p>{text}</p>
+              </div>
+            ))}
             <Going chat={chat} />
           </div>
         </div>
@@ -405,6 +433,7 @@ export default function App() {
         {doca && <Dock tasks={chat.tasks} send={send} answer={answer} all={() => setDrawer(true)} drawer={drawer} />}
         <Composer
           chat={chat}
+          away={link === 'religando'}
           send={send}
           stop={stop}
           news={news}
@@ -865,6 +894,7 @@ function Think({ turn, recall }: { turn: Turn; recall: (refs: Memo[]) => void })
  * andamento. «A fundo» manda a mensagem como pesquisa (`/fundo`). */
 function Composer({
   chat,
+  away,
   send,
   stop,
   news,
@@ -881,7 +911,8 @@ function Composer({
 }: {
   drawer: boolean
   chat: Chat
-  send: (t: string, images?: Pasted[]) => void
+  away: boolean
+  send: (t: string, images?: Pasted[]) => unknown
   stop: () => void
   news: number
   toEnd: () => void
@@ -911,7 +942,8 @@ function Composer({
 
   const go = () => {
     // Enter na caixa vazia também vai: é o Enter que aprova o cartão que espera.
-    send(deep && !text.startsWith('/') ? `/fundo ${text}`.trimEnd() : text, pics.map(({ media_type, data }) => ({ media_type, data })))
+    const went = send(deep && !text.startsWith('/') ? `/fundo ${text}`.trimEnd() : text, pics.map(({ media_type, data }) => ({ media_type, data })))
+    if (went === false) return
     setText('')
     setPics([])
     setDeep(false)
@@ -1020,8 +1052,7 @@ function Composer({
       const c = chatRef.current
       const pendingCard = c.items.some((it) => it.k === 'card' && it.decided === null && it.run === null)
       const autoSend = c.settings?.voice.stt_auto_send === true && !pendingCard && !textRef.current.trim()
-      if (autoSend) {
-        send(deep && !clean.startsWith('/') ? `/fundo ${clean}` : clean)
+      if (autoSend && send(deep && !clean.startsWith('/') ? `/fundo ${clean}` : clean) !== false) {
         setDeep(false)
       } else {
         setText((prev) => (prev.trim() ? `${prev.trimEnd()} ${clean}` : clean))
@@ -1167,7 +1198,7 @@ function Composer({
               <Icon n="fundo" size={13} />A fundo
             </button>
           )}
-          <span className="keys">Enter envia · Shift+Enter quebra a linha · o chat nunca trava</span>
+          <span className="keys" role="status">{away ? 'reabrindo, envie em instantes' : 'Enter envia · Shift+Enter quebra a linha · o chat nunca trava'}</span>
           {chat.busy && (
             <button className="ghost" onClick={stop}>
               Parar <kbd>Esc</kbd>
