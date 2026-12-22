@@ -55,9 +55,11 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    fn finish(&self, mut r: Round) -> Option<(Round, Vec<String>)> {
+    /// `born` é a pasta em que a conversa nasceu: a de trabalho pode passar por uma temporária no
+    /// meio (um checkout descartável) sem deixar de ser trabalho.
+    fn finish(&self, mut r: Round, born: &str) -> Option<(Round, Vec<String>)> {
         if Path::new(&r.project).starts_with(&self.skip)
-            || throwaway(&r.project, &self.skip)
+            || throwaway(born, &self.skip)
             || r.text.trim().is_empty()
         {
             return None;
@@ -69,8 +71,10 @@ impl Ctx<'_> {
 }
 
 /// Pasta descartável: a temporária do sistema, a de um job do Claude Code (`jobs/<id>/tmp`) e as
-/// vizinhas da pasta de dados com o nome dela (`<dados>-<algo>`), onde o leme é testado. O que roda
-/// ali é juiz, sonda e prova: não é o trabalho de ninguém, e na memória só tira o lugar do que é.
+/// vizinhas da pasta de dados com o nome dela (`<dados>-<algo>`), onde o leme é testado; só quando os
+/// dados estão numa pasta oculta, como no padrão, porque fora dela a vizinha pode ser um repositório.
+/// O que roda ali é juiz, sonda e prova: não é o trabalho de ninguém, e na memória só tira o lugar do
+/// que é.
 fn throwaway(project: &str, data: &str) -> bool {
     let p = Path::new(project);
     let parts: Vec<_> = p.iter().filter_map(|c| c.to_str()).collect();
@@ -80,10 +84,11 @@ fn throwaway(project: &str, data: &str) -> bool {
             && w[1].bytes().all(|b| b.is_ascii_hexdigit())
             && w[2] == "tmp"
     };
-    p.starts_with(std::env::temp_dir())
+    let temp = std::env::temp_dir(); // vazia com `TMPDIR=`, e todo caminho começa com o vazio
+    (!temp.as_os_str().is_empty() && p.starts_with(temp))
         || p.starts_with("/tmp")
         || p.starts_with("/var/tmp")
-        || project.starts_with(&format!("{data}-"))
+        || (data.contains("/.") && project.starts_with(&format!("{data}-")))
         || parts.windows(3).any(job)
 }
 
@@ -425,7 +430,8 @@ fn agy_transcript(
     let close = |o: Option<(Round, u64)>, last: u64, rounds: &mut Vec<_>| {
         if let Some((mut r, first)) = o {
             r.src = format!("{rel}:{first}-{last}");
-            rounds.extend(ctx.finish(r));
+            let born = r.project.clone();
+            rounds.extend(ctx.finish(r, &born));
         }
     };
     loop {
@@ -649,9 +655,23 @@ pub fn conversation(
     Ok(out)
 }
 
+/// A pasta em que a conversa nasceu: o primeiro `cwd` do transcript, que vem nas primeiras linhas.
+fn born(path: &Path) -> Res<String> {
+    Ok(BufReader::new(File::open(path)?)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .take(200)
+        .find_map(|l| {
+            let v: Value = serde_json::from_slice(&l).ok()?;
+            Some(v["cwd"].as_str()?.to_string())
+        })
+        .unwrap_or_default())
+}
+
 /// Lê um transcript a partir do cursor. Uma rodada é um prompt e a prosa até o prompt seguinte.
 /// O cursor só passa de uma rodada fechada; a última fica aberta até o arquivo parar (`idle`).
 fn transcript(path: &Path, rel: &str, cur: (u64, u64), idle: bool, ctx: &Ctx) -> Res<Parsed> {
+    let born = born(path)?;
     let mut f = File::open(path)?;
     let (mut off, mut line) = if cur.0 > f.metadata()?.len() {
         (0, 0)
@@ -667,7 +687,7 @@ fn transcript(path: &Path, rel: &str, cur: (u64, u64), idle: bool, ctx: &Ctx) ->
     let close = |o: Option<(Round, u64)>, last: u64, rounds: &mut Vec<_>| {
         if let Some((mut r, first)) = o {
             r.src = format!("{rel}:{first}-{last}");
-            rounds.extend(ctx.finish(r));
+            rounds.extend(ctx.finish(r, &born));
         }
     };
     loop {
@@ -765,16 +785,18 @@ fn history(path: &Path, cur: (u64, u64), sessions: &HashSet<String>, ctx: &Ctx) 
                 text.push_str(c);
             }
         }
-        rounds.extend(ctx.finish(Round {
+        let project = v["project"].as_str().unwrap_or_default();
+        let r = Round {
             ws: String::new(),
             id: format!("h{at}-{}", session.get(..8).unwrap_or(session)),
             at,
             origin: "operador",
             session: session.to_string(),
-            project: v["project"].as_str().unwrap_or_default().to_string(),
+            project: project.to_string(),
             src: format!("history.jsonl:{line}"),
             text,
-        }));
+        };
+        rounds.extend(ctx.finish(r, project));
     }
     Ok(Parsed {
         rel: "history.jsonl".into(),
@@ -863,6 +885,42 @@ mod tests {
         ] {
             assert!(!throwaway(kept, data), "{kept}");
         }
+        // Com os dados numa pasta à vista, a vizinha pode ser um repositório.
+        assert!(!throwaway("/home/ana/src/leme-app", "/home/ana/src/leme"));
+    }
+
+    /// Vale a pasta em que a conversa nasceu, também quando a leitura continua do meio: a de trabalho
+    /// que passa por um checkout temporário entra inteira, e a que nasceu num não entra.
+    #[test]
+    fn the_folder_a_conversation_was_born_in_decides() {
+        let (root, cfg) = setup("nasceu");
+        let job = "/home/ana/.claude/jobs/ab12cd34/tmp/wt";
+        let work = root.join("claude/projects/-src-loja/s1.jsonl");
+        let proof = root.join("claude/projects/-src-loja/s2.jsonl");
+        let at = |line: String, dir: &str| line.replace("/src/loja", dir);
+        let ask = |id: &str, min: u32| {
+            let ts = format!("2026-12-20T10:{min:02}:00Z");
+            user(id, &ts, "arruma a importação".into())
+        };
+        let moved = ask("w1", 0) + &at(ask("w2", 1), job) + &at(ask("w3", 2), job);
+        std::fs::write(&work, &moved).unwrap();
+        let born = at(ask("p1", 0), job) + &ask("p2", 1) + &ask("p3", 2);
+        std::fs::write(&proof, &born).unwrap();
+        // A última rodada de cada uma fica aberta até o arquivo parar.
+        assert_eq!(ingest(&cfg).unwrap().new_rounds, 2);
+        std::fs::write(&work, moved + &at(ask("w4", 3), job)).unwrap();
+        std::fs::write(&proof, born + &ask("p4", 3)).unwrap();
+        assert_eq!(ingest(&cfg).unwrap().new_rounds, 1);
+        let conn = db::open(&cfg.db_path()).unwrap();
+        let ids: Vec<String> = conn
+            .prepare("SELECT id FROM round ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(ids, ["w1", "w2", "w3"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A conversa antiga sai só com os pedidos e as respostas, redigida, e sem a rodada que o
