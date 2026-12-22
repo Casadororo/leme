@@ -997,6 +997,10 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
         let line = line
             .split_once("[leme · formato")
             .map_or(line, |(before, _)| before);
+        // O aviso dos cartões que esperam cita o tipo deles («envio no Slack»), e não é pedido.
+        let line = line
+            .split_once("[leme · cartões que esperam")
+            .map_or(line, |(said, _)| said);
         n += 1;
         if line.contains(r#""type":"image""#) {
             let k = line.matches(r#""type":"image""#).count();

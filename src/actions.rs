@@ -1104,6 +1104,30 @@ mod tests {
         assert_eq!(summary(many, true), ("a b…".into(), false));
     }
 
+    /// O envio saiu e só o registro dele falhou: continua feito, com o aviso, e nunca «falhou», que
+    /// ofereceria mandar de novo.
+    #[test]
+    fn a_send_that_went_out_is_never_a_failure() {
+        let cfg = config("saiu-sem-registro");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        let args = json!({"canal": "C1", "texto": "bom dia"});
+        open_turn(&cfg, "pedidos", "avisa o time").unwrap();
+        let id = propose(&c, &cfg, "envio", &args, "", true).unwrap();
+        decide(&c, &cfg, id, "aprovada").unwrap();
+        // No lugar do registro, uma pasta: nada se grava nele.
+        let log = cfg.data_dir.join("log/acoes.jsonl");
+        std::fs::remove_file(&log).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        let sent = execute(&c, &cfg, id, |_| Ok(Done::new("enviada", None))).unwrap();
+        assert_eq!(
+            sent.said,
+            "enviada (o leme não conseguiu gravar o registro)"
+        );
+        assert_eq!(get(&c, id).unwrap().status, "feita");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     #[test]
     fn proposals_need_a_turn_and_keep_what_was_approved() {
         let cfg = config("actions");
@@ -1144,22 +1168,8 @@ mod tests {
             "feita não roda de novo"
         );
 
-        open_turn(&cfg, "pedidos", "avisa o time").unwrap();
-        // Saiu, e só o registro falhou: continua feito, com o aviso, e nunca «falhou».
-        let kept = propose(&c, &cfg, "envio", &args, "", true).unwrap();
-        decide(&c, &cfg, kept, "aprovada").unwrap();
-        let log = cfg.data_dir.join("log/acoes.jsonl");
-        std::fs::rename(&log, log.with_extension("fora")).unwrap();
-        std::fs::create_dir(&log).unwrap();
-        let sent = execute(&c, &cfg, kept, |_| Ok(Done::new("enviada", None))).unwrap();
-        assert_eq!(
-            sent.said,
-            "enviada (o leme não conseguiu gravar o registro)"
-        );
-        std::fs::remove_dir(&log).unwrap();
-        std::fs::rename(log.with_extension("fora"), &log).unwrap();
-
         // Argumentos trocados depois da aprovação não rodam.
+        open_turn(&cfg, "pedidos", "avisa o time").unwrap();
         let id = propose(&c, &cfg, "envio", &args, "", true).unwrap();
         decide(&c, &cfg, id, "aprovada").unwrap();
         c.execute(
