@@ -160,7 +160,12 @@ impl Server {
             while !text.is_char_boundary(end) {
                 end -= 1;
             }
-            let end = text[..end].rfind('\n').map_or(end, |i| i + 1);
+            // Só corta na quebra de linha da segunda metade: a marca de terceiros na frente do resto
+            // daria uma página só com ela, e o `continuar` não sairia do lugar.
+            let end = text[..end]
+                .rfind('\n')
+                .filter(|i| *i > PAGE / 2)
+                .map_or(end, |i| i + 1);
             self.rest = text[end..].to_string();
             self.third = third;
             b["text"] = format!(
@@ -376,8 +381,9 @@ fn no_secret_object(dir: &str, words: &[String]) -> Res<()> {
         if word.starts_with('-') {
             continue;
         }
-        if let Some((_, path)) = word.split_once(':') {
-            if secret_file(path) {
+        if word.contains(':') {
+            // Toda parte depois do primeiro `:`: em `:0:.npmrc` o caminho é a última.
+            if word.split(':').skip(1).any(secret_file) {
                 return Err(format!("{word} é arquivo de segredo: o leme não lê").into());
             }
             continue;
@@ -578,6 +584,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// Com texto de terceiros no turno, uma linha maior que a página chega inteira: a marca que o
+    /// `continuar` põe na frente do resto não pode virar a página toda.
+    #[test]
+    fn a_third_party_line_longer_than_the_page_still_ends() {
+        let cfg = crate::fronts::tests::config("agy-linha");
+        let dir = std::env::temp_dir().join(format!("leme-agy-linha-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("minificado.js");
+        std::fs::write(&file, "z".repeat(20_000)).unwrap();
+        crate::actions::open_turn(&cfg, "pedidos", "leia o arquivo").unwrap();
+        crate::actions::contaminate(&cfg).unwrap();
+        let mut server = Server::new(json!({"ferramentas": ["Read"], "pastas": [dir]}));
+        let mut call = |name: &str, args: Value| {
+            let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": name, "arguments": args}});
+            server.handle(&cfg, &msg).unwrap()["result"].take()["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let mut text = call("ler_arquivo", json!({"caminho": file}));
+        let mut got = 0;
+        for _ in 0..5 {
+            got += text.matches('z').count();
+            if !text.contains("\n[cortado: ") {
+                break;
+            }
+            text = call("continuar", json!({}));
+        }
+        assert_eq!(got, 20_000, "{}", text.len());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// Um repositório com config hostil não esconde o que a busca acha, não roda programa pelo
     /// `historico` e não entrega o segredo versionado.
     #[cfg(unix)]
@@ -649,6 +689,9 @@ mod tests {
             "show HEAD --color=always",
             "show HEAD:.npmrc",
             "cat-file -p HEAD:.env",
+            "show :0:.npmrc",
+            "cat-file -p :0:.npmrc",
+            "show :0:a.txt :0:.npmrc",
             &format!("cat-file -p {blob}"),
             &format!("show {blob}"),
             "ls-remote f",
