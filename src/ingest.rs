@@ -56,13 +56,35 @@ struct Ctx<'a> {
 
 impl Ctx<'_> {
     fn finish(&self, mut r: Round) -> Option<(Round, Vec<String>)> {
-        if Path::new(&r.project).starts_with(&self.skip) || r.text.trim().is_empty() {
+        if Path::new(&r.project).starts_with(&self.skip)
+            || throwaway(&r.project, &self.skip)
+            || r.text.trim().is_empty()
+        {
             return None;
         }
         r.text = redact(&r.text).into_owned();
         let ents = self.x.extract(&r.text);
         Some((r, ents))
     }
+}
+
+/// Pasta descartável: a temporária do sistema, a de um job do Claude Code (`jobs/<id>/tmp`) e as
+/// vizinhas da pasta de dados com o nome dela (`<dados>-<algo>`), onde o leme é testado. O que roda
+/// ali é juiz, sonda e prova: não é o trabalho de ninguém, e na memória só tira o lugar do que é.
+fn throwaway(project: &str, data: &str) -> bool {
+    let p = Path::new(project);
+    let parts: Vec<_> = p.iter().filter_map(|c| c.to_str()).collect();
+    let job = |w: &[&str]| {
+        w[0] == "jobs"
+            && w[1].len() == 8
+            && w[1].bytes().all(|b| b.is_ascii_hexdigit())
+            && w[2] == "tmp"
+    };
+    p.starts_with(std::env::temp_dir())
+        || p.starts_with("/tmp")
+        || p.starts_with("/var/tmp")
+        || project.starts_with(&format!("{data}-"))
+        || parts.windows(3).any(job)
 }
 
 pub fn ingest(cfg: &Config) -> Res<Stats> {
@@ -815,6 +837,32 @@ mod tests {
             links: Vec::new(),
         };
         (root, cfg)
+    }
+
+    #[test]
+    fn throwaway_folders_stay_out_of_the_memory() {
+        let data = "/home/ana/.local/share/leme";
+        let temp = std::env::temp_dir().join("prova");
+        for gone in [
+            temp.to_str().unwrap(),
+            "/tmp",
+            "/var/tmp/x",
+            "/home/ana/.claude/jobs/ab12cd34/tmp",
+            "/home/ana/.claude-2/jobs/ab12cd34/tmp/eval/data/run",
+            "/home/ana/.local/share/leme-prova/run",
+        ] {
+            assert!(throwaway(gone, data), "{gone}");
+        }
+        for kept in [
+            "/home/ana/src/loja",
+            "/home/ana/src/tmp/loja",
+            "/home/ana/src/jobs/tmp",
+            "/home/ana/src/jobs/relatorio/tmp",
+            "/home/ana/tmpfiles",
+            "",
+        ] {
+            assert!(!throwaway(kept, data), "{kept}");
+        }
     }
 
     /// A conversa antiga sai só com os pedidos e as respostas, redigida, e sem a rodada que o
