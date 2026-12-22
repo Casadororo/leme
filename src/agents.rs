@@ -910,8 +910,14 @@ fn resume(cfg: &Config, path: &Path, text: &str, answering: bool) -> Res<()> {
     // O nome de novo: a cópia que o CLI abre (abaixo) ganharia um nome dado por ele, e o trabalho
     // sairia do «leme · …» na lista do `claude agents` (medido no Claude Code 2.1.350).
     let name = format!("{PREFIX}{}", s.task.title);
+    // Um texto que começa com «-» (a opção que o trabalho escreveu, uma lista) o CLI leria como uma
+    // opção dele.
+    let text = match text.trim_start().starts_with('-') {
+        true => format!("Resposta:\n{text}"),
+        false => text.to_string(),
+    };
     let out = cli(cfg, &dir)
-        .args(["--bg", "--name", &name, "--resume", &conversa, text])
+        .args(["--bg", "--name", &name, "--resume", &conversa, &text])
         .output();
     match out {
         Ok(o) if o.status.success() => {
@@ -1850,6 +1856,16 @@ mod tests {
         assert_eq!(payload["linha"], "trabalho terminou: listar");
         let line: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(line["linha"], "comecei «listar» no acme/loja");
+
+        // A opção que começa com «-» chega como mensagem: sozinha, o CLI a leria como opção dele.
+        let mut dash = tasks::load(&path).unwrap();
+        dash.task.id = "trabalho:traco".into();
+        dash.task.state = ASKS.into();
+        let dash_path = tasks::path(&cfg, "trabalho:traco");
+        tasks::save(&dash_path, &dash).unwrap();
+        answer(&cfg, &dash_path, "--model outro").unwrap();
+        let said = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+        assert!(said.contains(" s-fim Resposta:\n--model outro"), "{said}");
 
         // A conversa ainda rodava e o CLI a continuou numa cópia: o leme segue o id da cópia.
         let mut copy = tasks::load(&path).unwrap();

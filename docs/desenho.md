@@ -356,7 +356,10 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   (`verify.rs`): manda o nome e o texto (a consulta), o `leme mcp` grava o texto num arquivo novo
   0600 dentro de uma pasta 0700 da `run/`, troca `{arquivo}` no comando por ele, roda com o prazo e
   devolve a saída redigida e com teto; a pasta some no fim. Nome fora da lista, texto que cita um
-  arquivo de segredo (`.env`, chave) e chamada fora de um turno do operador são recusados. A ferramenta
+  arquivo de segredo (`.env`, chave), texto com `\` para o `psql` e chamada fora de um turno do
+  operador são recusados. Com texto de terceiros no turno, ela vira um cartão (`conferencia`, T1) e
+  roda com o Enter; a saída vira o resultado de uma tarefa, que a mensagem seguinte leva ao cérebro. A
+  ferramenta
   de comandos do cérebro continua só com o `git` e o `gh` de leitura: a consulta tem `;`, `<` e `>`, que
   o portão do histórico recusa, e o cérebro não escreve arquivo. O que volta de um banco pode ser
   texto de outras pessoas: o turno fica contaminado.
@@ -507,8 +510,10 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   `modelo_fundo` e `esforco_fundo` do `config.toml` trocam; marcada como complexa pelo cérebro, o
   modelo forte), sem memória e sem escrita: Read, Grep e Glob nas pastas dos
   repositórios que a pergunta envolve e na do leme, o histórico delas e o GitHub (`git` e `gh` só de
-  leitura, pelo portão do histórico de `.claude/rules/seguranca.md`), WebSearch e WebFetch só quando
-  a pergunta pede a web, nenhum MCP. O cérebro lê o mesmo histórico, pelo mesmo portão, dentro do
+  leitura, pelo portão do histórico de `.claude/rules/seguranca.md`), nenhum MCP. Quando a pergunta
+  pede a web, só WebSearch e WebFetch, sem pasta nem GitHub; o que é do código o cérebro lê e junta.
+  Num turno contaminado, a pesquisa com a web vira um cartão (`pesquisa`, T1) e começa com o Enter.
+  O cérebro lê o mesmo histórico, pelo mesmo portão, dentro do
   turno: uma pergunta sobre um PR ou uma branch se responde em segundos, sem tarefa. O cérebro o chama sozinho quando a pergunta pede ler muito código ou docs, juntar
   fontes ou raciocinar em vários passos, ou quando a memória voltou fraca; o operador força com
   `/fundo`. Um teto de custo por chamada (`teto_fundo_usd`, padrão US$ 1, e US$ 6 na complexa, pelo
@@ -767,7 +772,10 @@ operador em `ordem` (como o T1, o núcleo confere que estão na mensagem do turn
   pedido» vale: a novidade é uma tarefa, e o que fazer com ela é um turno do operador.
 - **Teto:** por vez e por dia, em `app.toml` (`[agenda]`, `per_run_usd` 0,30 e `per_day_usd` 3,00). A
   vez roda com o menor entre o teto da vez e o que sobra do dia; no teto do dia, nenhuma roda até
-  amanhã, e o evento `agenda` avisa uma vez. Três vezes seguidas sem conclusão, a ordem para
+  amanhã (a de uma vez só fica para o dia seguinte, à mesma hora), e o evento `agenda` avisa uma vez,
+  já na vez que o alcança. Passou do teto da vez, a ordem
+  para na primeira (repetir só gastaria de novo), o que achou vira uma tarefa «sem conclusão» e o
+  evento `tarefa` diz a causa e onde o limite muda. Três vezes seguidas sem conclusão, a ordem para
   (`parou`), com uma linha.
 - **Com o leme fechado, nada roda:** ao subir, o que venceu antes do núcleo (mais de 60 s antes) vira
   uma nota só, logo abaixo da abertura («com o leme fechado: …»), e cada ordem passa à próxima vez

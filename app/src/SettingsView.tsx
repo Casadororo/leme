@@ -312,7 +312,7 @@ function Folders({ s, change }: { s: Settings; change: (s: Settings) => void }) 
     <Row
       wide
       name="Pastas que o leme lê"
-      says="Além das pastas dos repositórios, o leme lê estas para responder: o índice de cada uma vai com a conversa, e ele procura nelas antes de dizer que não sabe. Os arquivos de segredo (.env, chaves, credenciais) continuam fora, e a sua pasta pessoal inteira não entra."
+      says="Além das pastas dos repositórios, o leme lê estas para responder: o índice de cada uma vai com a conversa, e ele procura nelas antes de dizer que não sabe. Os arquivos de segredo (.env, chaves, credenciais) continuam fora, e a sua pasta pessoal inteira não entra. Acrescente só uma pasta em que você confia: o leme passa a aceitar as configurações que vieram nela."
     >
       <div className="folders">
         <ul data-testid="pastas">
