@@ -276,7 +276,8 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   terceiros e deixa o turno contaminado.
 - Dali em diante, na mesma conversa, começar um trabalho, conferir uma consulta e pesquisar na web viram
   um cartão que espera o seu Enter: o texto das outras pessoas continua lá e pode ter escrito o pedido.
-  Uma pesquisa que você dita («pesquisa na web a versão do Rust») começa direto.
+  Uma pesquisa que você dita («pesquisa na web a versão do Rust») começa direto. A conversa nova leva as
+  últimas trocas da anterior, então isso segue valendo nela, mesmo depois do `/clear`.
 - Para mandar uma mensagem, o cérebro só propõe (`propor_envio`). O leme recusa a proposta que não
   nasceu num turno aberto por uma mensagem sua. A proposta vira um cartão com o destino e o texto
   exatos: Enter envia, `x` recusa, `e` edita (e o cartão pede o Enter de novo). O cartão espera até você

@@ -562,11 +562,14 @@ pub fn entity_text(cfg: &Config, found: &Found) -> String {
             if !e.facts.is_empty() {
                 facts.push_str("fatos:\n");
                 for (f, seal) in &e.facts {
+                    let source = f.source_ref.as_deref();
+                    let source = source.filter(|s| s.starts_with("a partir de "));
                     facts.push_str(&format!(
                         "  {} · {} · {} · {}\n",
                         time::date(f.valid_from, cfg.tz_hours),
                         f.kind,
-                        kept_origin(&f.origin, f.source_ref.as_deref()),
+                        // A fonte só entra quando diz que o fato não foi conferido.
+                        kept_origin(&f.origin, source),
                         f.text
                     ));
                     if let Some(s) = seal {

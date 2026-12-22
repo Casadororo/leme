@@ -155,7 +155,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "aprofundar",
-            "description": "Passa a pergunta a uma pesquisa com um modelo mais forte e mais tempo, só de leitura e sem memória: ela lê o código e os docs das pastas dos repositórios ou, com web true, só a web, e escreve a resposta com as fontes (arquivo:linha, URL). Nunca os dois: quando a pergunta precisa do código e da web, leia o código você, peça a ela a parte da web e junte os dois na resposta. Roda fora da conversa, no painel do operador: a ferramenta volta na hora, e o resultado chega numa próxima mensagem do operador, com o resumo. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Com web, se você já leu texto de outras pessoas nesta conversa (Slack, card, web), ela vira um cartão com a pergunta e espera o Enter do operador; se a mensagem dele deste turno manda pesquisar, passe a pergunta como ele a escreveu, do que vem logo depois de «pesquisa» até o fim da frase, e ela começa direto. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
+            "description": "Passa a pergunta a uma pesquisa com um modelo mais forte e mais tempo, só de leitura e sem memória: ela lê o código e os docs das pastas dos repositórios ou, com web true, só a web, e escreve a resposta com as fontes (arquivo:linha, URL). Nunca os dois: quando a pergunta precisa do código e da web, leia o código você, peça a ela a parte da web e junte os dois na resposta. Roda fora da conversa, no painel do operador: a ferramenta volta na hora, e o resultado chega numa próxima mensagem do operador, com o resumo. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Com web, se você já leu texto de outras pessoas nesta conversa (Slack, card, web), ela vira um cartão com a pergunta e espera o Enter do operador; se a mensagem dele deste turno acaba com a ordem de pesquisar, passe a pergunta como ele a escreveu, tudo o que vem depois de «pesquisa» até o fim da mensagem, e ela começa direto. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
             "inputSchema": {"type": "object", "properties": {
                 "pergunta": {"type": "string", "description": "a pergunta completa, com o contexto que a memória e a conversa já trouxeram: a pesquisa não tem memória. Sem web, ela lê também o histórico (git) e os PRs, as issues e o CI no GitHub (gh), só leitura. Com web, a pergunta vai a buscadores e páginas: ponha só o que pode sair, nunca código, dado ou nome interno"},
                 "titulo": {"type": "string", "description": "o título que o operador vê no painel: curto (até 60 caracteres), de gente, o que a pesquisa quer saber, como «O aviso das settings que vencem é falso positivo?». Nunca o começo da pergunta"},
@@ -337,8 +337,7 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let web = args["web"] == true;
             // A pergunta sai da máquina, e o que entrou na conversa (até a saída de uma conferência) pode
             // tê-la escrito: o operador a lê inteira antes, a não ser que ele a tenha ditado.
-            let own =
-                actions::dictated(t["pedido"].as_str().unwrap_or_default(), question, &SEARCH);
+            let own = actions::dictated(t["pedido"].as_str().unwrap_or_default(), question, SEARCH);
             if web && actions::third_party(&t) && own.is_none() {
                 research::only_one(&repos, web)?;
                 let a = json!({"texto": actions::plain_text(question)?, "titulo": args["titulo"],
@@ -546,13 +545,13 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 let own = actions::dictated(
                     t["pedido"].as_str().unwrap_or_default(),
                     args["texto"].as_str().unwrap_or_default(),
-                    &SEARCH,
+                    SEARCH,
                 );
                 args["texto"] = own
                     .ok_or(
                         "esta conversa leu texto de outras fontes, então uma pesquisa na web só se agenda \
                          com o que o operador escreveu: passe em texto as palavras dele deste turno, \
-                         literais, do que vem logo depois de «pesquisa» até o fim da frase; se não bastam, peça que ele \
+                         literais, tudo o que vem depois de «pesquisa» até o fim da mensagem; se não bastam, peça que ele \
                          escreva «pesquisa na web …» com o que ela procura.",
                     )?
                     .into();
@@ -828,15 +827,16 @@ const KEPT_MAX: usize = 2_000;
 /// «salva», «registra». Ler um arquivo não é pedir para guardá-lo.
 fn asks_to_keep(quote: &str) -> bool {
     let q = quote.to_lowercase();
-    KEEP.iter().any(|w| q.contains(w))
+    [
+        "guard", "lembr", "anot", "memória", "memoria", "grav", "salv", "registr",
+    ]
+    .iter()
+    .any(|w| q.contains(w))
 }
 
-const KEEP: [&str; 8] = [
-    "guard", "lembr", "anot", "memória", "memoria", "grav", "salv", "registr",
-];
-
-/// O pedido de buscar na web: «pesquisa», «busca», «procura», «googla» (`actions::dictated`).
-const SEARCH: [&str; 4] = ["pesquis", "busc", "procur", "googl"];
+/// As ordens que ditam o que guardar e o que buscar na web (`actions::dictated`).
+const KEEP: &str = "guarda|guarde|anota|anote|grava|grave|salva|salve|registra|registre";
+const SEARCH: &str = "pesquisa|pesquise|busca|busque|procura|procure";
 
 /// Grava o fato que o operador mandou guardar: o log primeiro (a verdade), depois o banco, com a
 /// origem `operador`, a frente do turno, as entidades do extrator e a fonte. Com texto de terceiros no
@@ -867,7 +867,7 @@ fn remember(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
     {
         return Err(format!("tipo desconhecido: {kind}").into());
     }
-    let own = actions::dictated(t["pedido"].as_str().unwrap_or_default(), text, &KEEP);
+    let own = actions::dictated(t["pedido"].as_str().unwrap_or_default(), text, KEEP);
     let text = redact::redact(text).into_owned();
     let from = args["fonte"]
         .as_str()

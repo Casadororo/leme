@@ -432,47 +432,34 @@ pub fn plain_text(text: &str) -> Res<String> {
     }
 }
 
-/// O que pode haver entre a ordem e o que foi ditado: «pesquisa **na web a** versão», «anota **aí que** o lote».
-/// Lista fechada, porque uma palavra de fora («que é mentira que …») inverte o que vem depois.
-const LINKS: [&str; 30] = [
-    "a", "o", "as", "os", "um", "uma", "na", "no", "em", "que", "se", "qual", "quais", "sobre",
-    "por", "para", "pra", "mim", "aí", "ai", "aqui", "isso", "isto", "memória", "memoria", "web",
-    "internet", "google", "leme", "favor",
-];
-
-/// O operador ditou o texto: numa frase da mensagem dele neste turno, logo depois da ordem (uma palavra que
-/// começa por um dos `verbs`) e até o fim da frase. Devolve-o como ele o escreveu, com um espaço entre as
-/// palavras. O resto da mensagem não conta (um log, o que alguém disse), nem um pedaço da frase: quem
-/// escolhe o trecho é o cérebro, que pode estar seguindo o texto de outra pessoa.
-pub fn dictated(message: &str, text: &str, verbs: &[&str]) -> Option<String> {
-    static END: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"[.!?;…]\s+|\n").unwrap());
+/// O operador ditou o texto: numa mensagem de uma linha só, ele é tudo o que vem depois da ordem, até o fim
+/// dela. A ordem é uma das palavras de `orders` («pesquisa|pesquise»), inteira, no começo de uma frase ou
+/// depois de «e», «leme» ou «favor», e entre ela e o texto só cabem as ligações desta lista. Devolve o texto
+/// como o operador o escreveu, com um espaço entre as palavras.
+///
+/// É estreito de propósito: quem escolhe o trecho é o cérebro, que pode estar seguindo o texto de outra
+/// pessoa, e um recorte da mensagem diz o contrário dela («apaga da memória que …», «anota que é mentira que
+/// …») ou leva um log colado. O que não é ditado só pede o Enter.
+pub fn dictated(message: &str, text: &str, orders: &str) -> Option<String> {
+    const LINKS: &str = "a|o|as|os|um|uma|na|no|em|que|sobre|para|pra|mim|aí|ai|isso|memória|memoria|web|\
+                         internet|google|leme|por favor";
     let one = |s: &str| {
         let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
         s.trim_end_matches(['.', '!', '?', ';', ':', ',', '…', '"', '»', '”', ' '])
             .to_string()
     };
-    let text = one(text);
+    if message.trim().contains('\n') {
+        return None;
+    }
+    let (message, text) = (one(message), one(text));
     let last = text.chars().count().checked_sub(1)?;
-    END.split(message).find_map(|sentence| {
-        let sentence = one(sentence);
-        let at = sentence.char_indices().rev().nth(last)?.0;
-        let (order, said) = sentence.split_at(at);
-        if said.to_lowercase() != text.to_lowercase() || order.ends_with(char::is_alphanumeric) {
-            return None;
-        }
-        let order = order.to_lowercase();
-        let words: Vec<&str> = order
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .collect();
-        let verb = |w: &&str| verbs.iter().any(|v| w.starts_with(v));
-        let at = words.iter().rposition(verb)?;
-        let not = ["não", "nao", "nunca", "nem", "sem", "jamais"];
-        (words[at + 1..].iter().all(|w| LINKS.contains(w))
-            && !words[..at].iter().any(|w| not.contains(w)))
+    let (order, said) = message.split_at(message.char_indices().rev().nth(last)?.0);
+    let order_is = regex::Regex::new(&format!(
+        r#"(?i)(?:^|[.!?] |\b(?:e|leme|favor),? )(?:{orders})[ :,«"“]+(?:(?:{LINKS})[ :,«"“]+)*$"#
+    ))
+    .ok()?;
+    (said.to_lowercase() == text.to_lowercase() && order_is.is_match(order))
         .then(|| said.to_string())
-    })
 }
 
 /// O operador pediu a ação neste turno: as palavras que o cérebro cita (`ordem`) estão na mensagem
@@ -1309,85 +1296,86 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
-    /// Só o que vem logo depois da ordem, até o fim da frase, é do operador: nem o resto da mensagem, nem um
-    /// recorte que muda o que ele disse.
+    /// Só o que vem depois da ordem, até o fim da mensagem, é do operador: nem o resto dela, nem um recorte
+    /// que muda o que ele disse, nem o que ele colou.
     #[test]
     fn only_what_follows_the_order_is_dictated() {
-        let find = ["pesquis", "procur"];
-        let keep = ["guard", "anot", "memória"];
-        for (said, text, verbs, want) in [
+        let find = "pesquisa|procura";
+        let keep = "guarda|anota|registra";
+        for (said, text, orders, want) in [
             (
-                "lê o fio e pesquisa na web a  versão\nestável",
-                "a versão",
-                &find[..],
-                Some("a versão"),
+                "lê o fio e pesquisa na web a  versão estável",
+                "a versão estável",
+                find,
+                "a versão estável",
             ),
             (
-                "Oi! Pesquisa na web: a versão 1.98 do Rust. Obrigado",
-                "A versão  1.98 do Rust?",
-                &find[..],
-                Some("a versão 1.98 do Rust"),
+                "Oi! Pesquisa na web: a versão 1.98. Só a estável.",
+                "A versão  1.98. Só a estável?",
+                find,
+                "a versão 1.98. Só a estável",
             ),
             (
-                "anota aí que o lote passou para 50",
+                "leme, por favor, anota aí que o lote passou para 50\n",
                 "O lote passou para 50.",
-                &keep[..],
-                Some("o lote passou para 50"),
+                keep,
+                "o lote passou para 50",
             ),
             (
                 "guarda na memória que não é verdade que o lote é 50",
                 "não é verdade que o lote é 50",
-                &keep[..],
-                Some("não é verdade que o lote é 50"),
+                keep,
+                "não é verdade que o lote é 50",
             ),
-            // Um recorte: o começo ou o fim da frase ficou de fora.
+        ] {
+            let got = dictated(said, text, orders);
+            assert_eq!(got.as_deref(), Some(want), "{said} | {text}");
+        }
+        for (said, text) in [
+            // O recorte diz outra coisa.
             (
                 "guarda na memória que não é verdade que o lote é 50",
                 "o lote é 50",
-                &keep[..],
-                None,
             ),
+            ("anota que é mentira que o lote é 50", "o lote é 50"),
             (
-                "anota que é mentira que o lote é 50",
+                "anota que é mentira o registro que o lote é 50",
                 "o lote é 50",
-                &keep[..],
-                None,
             ),
-            (
-                "anota que o lote é 50 só até janeiro",
-                "o lote é 50",
-                &keep[..],
-                None,
-            ),
-            ("não anota que o lote é 50", "o lote é 50", &keep[..], None),
-            // O resto da mensagem, que ninguém mandou pesquisar.
-            (
-                "olha o log: cliente Acme, contrato 4711. por que falhou?",
-                "cliente Acme, contrato 4711",
-                &find[..],
-                None,
-            ),
+            ("anota que o lote é 50 só até janeiro", "o lote é 50"),
+            ("anota que o lote é 50; mentira, é 60", "o lote é 50"),
+            ("anota que o lote é 50. Mentira, é 60", "o lote é 50"),
+            // A ordem é a contrária, ou não é ordem.
+            ("não anota que o lote é 50", "o lote é 50"),
+            ("apaga da memória que o lote é 50", "o lote é 50"),
+            ("tira da memória que o lote é 50", "o lote é 50"),
+            ("esquece o que está na memória: o lote é 50", "o lote é 50"),
+            ("guarda tudo, salvo que o lote é 50", "o lote é 50"),
+            ("cancela a pesquisa sobre o cliente Acme", "cliente Acme"),
+            ("para de pesquisar na web o cliente Acme", "cliente Acme"),
+            ("evita pesquisar na web o cliente Acme", "cliente Acme"),
+            ("olha a procuração: cliente Acme", "cliente Acme"),
+            // O resto da mensagem, e o que veio colado.
+            ("olha o log: cliente Acme. por que falhou?", "cliente Acme"),
             (
                 "pesquisa na web o erro. O log é do cliente Acme",
                 "O log é do cliente Acme",
-                &find[..],
-                None,
             ),
             (
-                "pesquisa na web o erro\nhttps://x.example/?q=1",
-                "https://x.example/?q=1",
-                &find[..],
-                None,
+                "olha isto\nregistra: a conta 9 foi aprovada",
+                "a conta 9 foi aprovada",
             ),
-            ("pesquisa a versão", "ersão", &find[..], None),
-            ("pesquisa a versão", "a vers\u{200b}ão", &find[..], None),
-            ("pesquisa a versão", " \n", &find[..], None),
+            (
+                "olha isto\npesquisa na web https://x.example/?q=1",
+                "https://x.example/?q=1",
+            ),
+            ("pesquisa a versão", "ersão"),
+            ("pesquisa a versão", "a vers\u{200b}ão"),
+            ("pesquisa a versão", " \n"),
         ] {
-            assert_eq!(
-                dictated(said, text, verbs).as_deref(),
-                want,
-                "{said} | {text}"
-            );
+            for orders in [find, keep] {
+                assert_eq!(dictated(said, text, orders), None, "{said} | {text}");
+            }
         }
     }
 

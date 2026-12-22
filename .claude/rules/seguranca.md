@@ -174,9 +174,10 @@ núcleo, com teste.
     ficam com a marca da conversa que a pediu. A pergunta de um trabalho conta como o resultado dele.
   - **Na dúvida, marcada:** a sessão sem arquivo (a de antes desta versão) ou com o arquivo ilegível.
   - **O que o operador ditou dispensa o Enter** na pesquisa e na ordem da agenda com a web
-    (`actions::dictated`): o texto vem logo depois de «pesquisa» (ou «busca», «procura») na mensagem dele
-    neste turno, vai até o fim da frase e sai como ele o escreveu. O resto da mensagem, um log colado por
-    exemplo, não conta, porque quem escolhe o trecho é o cérebro. Não vale para o trabalho, a conferência nem
+    (`actions::dictated`): numa mensagem de uma linha, o texto é tudo o que vem depois de «pesquisa» (ou
+    «busca», «procura»), até o fim dela, e sai como ele o escreveu. A ordem é uma lista fechada, no começo da
+    frase. Um pedaço da mensagem não conta, porque quem escolhe o trecho é o cérebro. O núcleo não distingue o
+    que ele digitou do que colou numa linha só. Não vale para o trabalho, a conferência nem
     a análise, porque ali o texto é do cérebro.
   - O aviso da tela e o «retirar» de um cartão continuam olhando só o que o próprio turno leu.
 - **Pré-condições** de uma proposta são conferidas de novo na hora de executar.
@@ -426,6 +427,6 @@ pontos sobre o pedido do operador, a resposta que contamina o turno e os tetos v
   marcada pelo núcleo, nunca pelo modelo. Só o que o operador disse e o que `gh` e `git` confirmam
   é confiável.
 - O fato que o operador mandou guardar numa conversa com texto de terceiros diz «a partir de <fonte>, não
-  conferido», a não ser que o texto guardado seja o que ele ditou, a frase inteira depois de «guarda» ou
-  «anota». O briefing de um trabalho e a ficha de uma entidade também dizem.
+  conferido», a não ser que o texto guardado seja o que ele ditou, tudo o que vem depois de
+  «guarda» ou «anota». O briefing de um trabalho e a ficha de uma entidade também dizem.
 - Nada se apaga: um fato se invalida (`valid_to`, `invalidated_by`).
