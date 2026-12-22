@@ -37,8 +37,7 @@ dono da conversa, da memória e das ações; o Claude Code pensa e executa.
    o `agy` ignora um hook que falha e não libera nada só pelo hook, o `--settings` de cada sessão
    autoriza as leituras de `git` e `gh` pasta por pasta (`history::agy_grants`), e nunca vai
    `--mode`; `pensar_fundo` escala o turno via `--resume <conversation_id> --model <modelo_forte>`.
-   Com o `agy`, o trabalho em background está desligado (`agents::jobs_on`); o portão dele fica no
-   código. Trabalhos (`leme _trabalho <id>`) e análises na pasta recebem o portão via
+   Trabalhos em background (`leme _trabalho <id>`) e análises na pasta recebem o portão via
    `--add-dir`, sem sujar o repositório, numa lista fechada (`gate_agy_work`): leem a pasta,
    escrevem nela só no trabalho (nunca em `.git`, `.agents`, `.claude` nem em segredo) e o terminal
    é o `git` e o `gh` de leitura. A análise sobe com um agente próprio (`--agent leme-analise`) que

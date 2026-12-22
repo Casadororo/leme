@@ -105,9 +105,7 @@ arquivos com git -C <pasta> ls-tree -r --name-only HEAD e leia com read_file. A 
 lê o código, os docs e o histórico (git e gh). Ela não roda teste nem outro comando, não grava \
 arquivo, não consulta banco e não lê Slack nem cards, mesmo que as seções acima digam o contrário: \
 não prometa isso ao operador, leia você o que ela precisar e ponha no briefing, e diga a ele o \
-comando quando algo precisar ser rodado. O trabalho em segundo plano está desligado neste provedor: \
-não há comecar_trabalho. Se o operador pedir um, diga isso em uma frase simples e ofereça o que dá: \
-ler, explicar ou redigir aqui no chat, ou uma análise no repositório.\n";
+comando quando algo precisar ser rodado.\n";
 
 /// Gera o plugin de workspace do cérebro em `<run_dir>/.agents/plugins/leme/`:
 /// `plugin.json`, `rules/AGENTS.md` (persona), `mcp_config.json` (`leme mcp`) e `hooks.json`

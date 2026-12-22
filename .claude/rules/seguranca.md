@@ -39,9 +39,6 @@ núcleo, com teste.
   segredo, e buscar na web (o `agy` não pede autorização para nenhum dos dois); um `git log
   --output=` que grava um arquivo; no trabalho, gravar em qualquer lugar do repositório; e um
   trabalhador de conector usar a própria ferramenta sem a conferência do texto.
-- **Com o `agy`, o trabalho em segundo plano está desligado** (`agents::jobs_on`): começar, executar
-  uma proposta e retomar são recusados, e o cérebro nem vê a ferramenta. O chat e as análises
-  seguem.
 - **A análise na pasta no `agy` só lê.** O plugin do portão e o agente da análise (`leme-analise`,
   só com `read_file`, `run_command`, `manage_task` e `search_web`) entram por `--add-dir`, sem tocar
   em arquivos do repositório. O `agy` 1.6.1 não tem busca nem listagem: ela lista os arquivos com
