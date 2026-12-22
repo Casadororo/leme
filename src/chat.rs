@@ -1914,14 +1914,7 @@ impl<'a> Chat<'a> {
             };
             let asked = requests::asked_with(&self.c, ws, &w.ordem, s.task.started_at)?;
             let (Some(r), true) = (asked, w.idas < requests::RETRIES) else {
-                self.answered(&s.task.id)?;
-                self.note(
-                    Level::Warn,
-                    format!(
-                        "a análise «{}» acabou, e não consegui responder com ela: peça de novo",
-                        s.task.title
-                    ),
-                );
+                self.gave_up(&s.task)?;
                 continue;
             };
             tasks::edit(&path, |s| {
@@ -1962,12 +1955,45 @@ impl<'a> Chat<'a> {
         })
     }
 
-    /// O turno que traria a resposta da análise `id` falhou: o que ela trouxe continua gravado.
-    fn hold(&mut self, id: String) {
+    /// Não deu para responder com a análise `t`: ela não volta mais, e a tela diz.
+    fn gave_up(&mut self, t: &tasks::Task) -> Res<()> {
+        self.answered(&t.id)?;
+        self.note(
+            Level::Warn,
+            format!(
+                "a análise «{}» acabou, e não consegui responder com ela: peça de novo",
+                t.title
+            ),
+        );
+        Ok(())
+    }
+
+    /// A ida da análise `id` que não conta: a falha foi do Claude, ou o leme fechou antes de ela responder.
+    /// A que derruba o leme não passa por aqui, e por isso não volta para sempre.
+    fn unspent(&self, id: &str) -> Res<()> {
+        tasks::edit(&tasks::path(self.cfg, id), |s| {
+            if let Some(w) = &mut s.espera {
+                w.idas -= 1;
+            }
+            Ok(())
+        })
+    }
+
+    /// O turno que traria a resposta da análise `id` falhou: o que ela trouxe continua gravado, e volta
+    /// depois do próximo turno que der certo. Gastas as idas dela, não volta.
+    fn hold(&mut self, id: String, passing: bool) -> Res<()> {
+        if passing {
+            self.unspent(&id)?;
+        }
+        let s = tasks::load(&tasks::path(self.cfg, &id))?;
+        if s.espera.is_some_and(|w| w.idas >= requests::RETRIES) {
+            return self.gave_up(&s.task);
+        }
         self.held.push(id);
-        let kept =
-            "guardei o que a análise trouxe: respondo com ela quando o Claude voltar a responder";
+        let kept = "guardei o que a análise trouxe: respondo com ela depois da sua próxima mensagem que \
+                    der certo";
         self.note(Level::Warn, kept.to_string());
+        Ok(())
     }
 
     /// Os pedidos que esperam o operador, para a tela, quando mudam.
@@ -2034,7 +2060,8 @@ impl<'a> Chat<'a> {
                 self.note(Level::Warn, format!("{e}. A sua mensagem era: {text}"));
             }
         }
-        self.tasks()
+        // A passada olha todas as tarefas: o aviso de outra não é desta conversa.
+        self.about("", |c| c.tasks())
     }
 
     /// A conversa de cada trabalho aberto, na principal e na ficha, quando mudou.
@@ -2190,7 +2217,7 @@ impl<'a> Chat<'a> {
         let done = self.open_turn(w);
         if let Err(e) = &done {
             match back {
-                Some(task) => self.hold(task),
+                Some(task) => self.hold(task, true)?,
                 None => {
                     let why = format!("não comecei: {}", plain_error(&e.to_string()));
                     requests::close(&self.c, n, requests::WAITS, &why)?;
@@ -2730,13 +2757,16 @@ impl<'a> Chat<'a> {
             }
         }
         match back {
-            Some(task) if out.error.is_some() => self.hold(task),
+            Some(task) if out.error.is_some() => self.hold(task, out.passing())?,
             // Fechando no meio dela, a resposta da análise volta quando o leme abrir (`analyses`).
-            Some(task) if !(out.interrupted && CLOSING.load(Ordering::SeqCst)) => {
+            Some(task) if out.interrupted && CLOSING.load(Ordering::SeqCst) => {
+                self.unspent(&task)?
+            }
+            Some(task) => {
                 self.answered(&task)?;
                 requests::reopen(&self.c, n)?;
             }
-            _ => {}
+            None => {}
         }
         let card = !actions::pending_after(&self.c, before, &ws)?.is_empty();
         // Ele tentou passar o pedido a um trabalho, e o núcleo não deixou.
@@ -2962,7 +2992,14 @@ impl<'a> Chat<'a> {
         }
         // Fechando, a fila fica gravada e volta quando o leme abrir; parar é desistir dela.
         if closing {
-            self.queue.clear();
+            for b in std::mem::take(&mut self.queue)
+                .into_iter()
+                .filter_map(|w| w.back)
+            {
+                if let Err(e) = self.unspent(&b.task) {
+                    eprintln!("leme: não devolvi a ida da análise {}: {e}", b.task);
+                }
+            }
             return;
         }
         let (gone, read) = std::mem::take(&mut self.queue)
@@ -8783,7 +8820,12 @@ pub mod tests {
             false,
         );
         until(&done);
-        until(&|o| matches!(o, Out::Done { error: Some(_), .. }));
+        let failed = |o: &Out| matches!(o, Out::Done { error: Some(_), .. });
+        until(&failed);
+        // Fora do ar de novo: a falha do Claude não gasta as idas dela.
+        itx.send(line("e agora?")).unwrap();
+        until(&done);
+        until(&failed);
         std::fs::remove_file(&down).unwrap();
         itx.send(line("voltou?")).unwrap();
         until(&done);
@@ -8797,8 +8839,8 @@ pub mod tests {
             all.unwrap().lines().map(String::from).collect::<Vec<_>>()
         };
         let prompts = seen();
-        // A volta que falhou (tentada duas vezes), a mensagem seguinte e a volta que deu certo.
-        assert_eq!(prompts.len(), 7);
+        // A volta que falhou (tentada duas vezes) e a mensagem seguinte, duas vezes, e a volta que deu certo.
+        assert_eq!(prompts.len(), 10);
         assert!(prompts[1].contains("2 mais 2"), "{}", prompts[1]);
         for want in [
             "acabou a análise do pedido 1",
@@ -8806,7 +8848,7 @@ pub mod tests {
             "li no meio: devagar: só o backend",
         ] {
             assert!(prompts[3].contains(want), "{want}: {}", prompts[3]);
-            assert!(prompts[6].contains(want), "{want}: {}", prompts[6]);
+            assert!(prompts[9].contains(want), "{want}: {}", prompts[9]);
         }
         let last = "devagar: investiga de novo";
         ask(last, study("DEMORA", last), true);
@@ -8824,7 +8866,18 @@ pub mod tests {
                 }
             )
         });
-        assert_eq!(seen().len(), 9, "a parada não volta ao cérebro");
+        assert_eq!(seen().len(), 12, "a parada não volta ao cérebro");
+        assert!(tasks::all(&cfg).iter().all(|t| t.espera.is_none()));
+        // Recusada duas vezes, ela não volta mais, e a tela não promete que volta.
+        std::fs::write(&down, "400").unwrap();
+        let said = |want: &str| {
+            until(&|o| matches!(o, Out::Note { text, .. } if text.contains(want)));
+        };
+        let refused = "devagar: investiga mais uma vez";
+        ask(refused, study("x", refused), true);
+        said("guardei o que a análise trouxe");
+        itx.send(line("e amanhã?")).unwrap();
+        said("não consegui responder com ela: peça de novo");
         assert!(tasks::all(&cfg).iter().all(|t| t.espera.is_none()));
         itx.send(In::Quit).unwrap();
         engine.join().unwrap().unwrap();
