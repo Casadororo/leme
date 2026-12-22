@@ -454,11 +454,11 @@ if (!app.isPackaged) fs.watchFile(coreBin, { interval: 200 }, restartCore)
 app.whenReady().then(() => {
   protocol.handle('leme', serveScreen)
   const ses = session.defaultSession
-  // Libera só o microfone, e só para a janela do leme. A câmera chega no mesmo pedido (`media`), e quem
-  // a separa é o `mediaTypes`.
-  ses.setPermissionRequestHandler((wc, permission, callback, details) => {
-    callback(wc === win?.webContents && permission === 'media' && details.mediaTypes?.join() === 'audio')
-  })
+  // Libera só o microfone, e só para a janela do leme, no pedido e na consulta (sem o segundo, o Electron
+  // responde «liberado» a toda consulta). A câmera chega com o mesmo nome (`media`), e quem a separa é o tipo.
+  const onlyMic = (wc, permission, kind) => wc === win?.webContents && permission === 'media' && kind === 'audio'
+  ses.setPermissionRequestHandler((wc, permission, callback, d) => callback(onlyMic(wc, permission, d.mediaTypes?.join())))
+  ses.setPermissionCheckHandler((wc, permission, _origin, d) => onlyMic(wc, permission, d.mediaType))
   const dict = (state) => (_e, l) => tell({ dictionaries: { ...about.dictionaries, [l]: state } })
   ses.on('spellcheck-dictionary-download-begin', dict('baixando'))
   ses.on('spellcheck-dictionary-download-failure', dict('falhou'))

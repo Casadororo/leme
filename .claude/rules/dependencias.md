@@ -14,8 +14,9 @@ compilada no binário é revisável no diff.
 - **Travado é travado:** todo PR que mexe no `Cargo.lock` ou no `package-lock.json` diz no corpo o que
   entrou e por quê.
 - **Aviso de segurança num pacote que outro traz:** primeiro a versão nova de quem o traz; sem ela, a
-  versão corrigida nos `overrides` do `app/package.json`, exata, até quem o traz se atualizar. O CI roda
-  o `npm audit` (job `audit`): nenhum aviso no que vai no app, nenhum alto nas ferramentas de build.
+  versão corrigida nos `overrides` do `app/package.json`, exata, até quem o traz se atualizar. O workflow
+  `audit` roda o `npm audit` uma vez por dia e no PR que muda os pacotes do app: nenhum aviso no que vai
+  no app, nenhum alto nas ferramentas de build.
 - **Nenhuma ferramenta externa instalada e nenhum serviço:** nada de Postgres, Redis, Docker, banco
   vetorial, servidor MCP de terceiros como dependência do leme, pacote global de npm ou pip. O banco
   é SQLite embutido (`rusqlite` com `bundled`). O `chrome-devtools-mcp` do `.mcp.json` é ferramenta de
