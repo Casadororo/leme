@@ -404,7 +404,7 @@ fn with_told<T>(task: &Path, f: impl FnOnce(&mut Vec<Told>) -> Res<T>) -> Res<T>
 /// ordem em que foram ditas.
 // ponytail: a conversa inteira num arquivo só, regravado a cada resposta; milhares pedem um .jsonl.
 pub fn heard(task: &Path, replies: &[Told]) -> Res<()> {
-    let new = |list: &[Told], r: &Told| !list.iter().any(|m| m.from == r.from);
+    let new = |list: &[Told], r: &Told| !list.iter().any(|m| source(m) == source(r));
     let known = told(task);
     if !replies.iter().any(|r| new(&known, r)) {
         return Ok(());
@@ -421,6 +421,27 @@ pub fn heard(task: &Path, replies: &[Told]) -> Res<()> {
         list.sort_by_key(|m| m.at);
         Ok(())
     })
+}
+
+/// O fim de uma vez que o leme conferiu, no lugar da fala do trabalho com o mesmo id (`from`): a entrega
+/// é a resposta, e «entreguei» não entra na conversa ao lado dela.
+pub fn heard_as(task: &Path, reply: Told) -> Res<()> {
+    with_told(task, |list| {
+        let n = match list.iter().position(|m| source(m) == source(&reply)) {
+            Some(i) => list.remove(i).n,
+            None => next(list),
+        };
+        list.push(Told { n, ..reply });
+        list.sort_by_key(|m| m.at);
+        Ok(())
+    })
+}
+
+/// De que fala do trabalho uma mensagem veio; a linha que o leme pôs no lugar dela leva `leme:` antes.
+fn source(m: &Told) -> Option<&str> {
+    m.from
+        .as_deref()
+        .map(|f| f.strip_prefix("leme:").unwrap_or(f))
 }
 
 /// A conversa com um trabalho, na ordem: o que o operador disse e o que ele respondeu. A de um

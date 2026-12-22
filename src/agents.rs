@@ -950,7 +950,8 @@ pub fn follow(
                 && !(c.pronta && only_answered(&s, a))
         });
         let mut said = a.heard.said.clone();
-        if !running {
+        // Com contrato, quem leva o fim da vez à conversa é a conferência (`close`).
+        if !running && closes.is_none() {
             said.extend(a.heard.end.iter().map(|(m, _)| m.clone()));
         }
         failed(&id, tasks::heard(&path, &said));
@@ -1164,6 +1165,24 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         })
     };
     let wanted = contract::steps(&c, review.as_ref());
+    // O que entra na conversa fica no lugar da última fala dele nesta vez.
+    let source = (a.heard.end.as_ref())
+        .and_then(|(m, _)| m.from.clone())
+        .unwrap_or_else(|| format!("vez-{turn}"));
+    let tell = |from: String, text: String| {
+        let at = time::now_ms();
+        tasks::heard_as(
+            path,
+            Told {
+                text,
+                at,
+                sent: Some(at),
+                read: Some(at),
+                from: Some(from),
+                ..Told::default()
+            },
+        )
+    };
     let answer = d.map_or(said, |d| d.resposta.as_str()).trim();
     let (missing, unseen) = match next {
         Next::Wait => {
@@ -1180,7 +1199,7 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
                 Some(h) => format!("O leme esperou ({}) e pediu para tentar de novo.", h.porque),
                 None => format!("O leme conferiu e devolveu o que falta:\n{}", open(&wanted)),
             };
-            tasks::heard(path, &[told(format!("leme:{turn}"), note)])?;
+            tell(format!("leme:{source}"), note)?;
             update(path, seen, |s| s.task.wanted = wanted.clone())?;
             let Err(e) = resume(cfg, path, &text, None) else {
                 return Ok(());
@@ -1196,7 +1215,7 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
             }
         }
         Next::Ask(q) => {
-            tasks::heard(path, &[told(format!("entrega:{turn}"), answer.into())])?;
+            tell(source, answer.into())?;
             update(path, seen, |s| {
                 s.web = true;
                 let t = &mut s.task;
@@ -1232,23 +1251,13 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         tasks::OPEN
     };
     let summary = summarize(cfg, path, &s.task.title, state, Some(&text));
-    tasks::heard(path, &[told(format!("entrega:{turn}"), text.clone())])?;
+    tell(source, text.clone())?;
     finish(cfg, path, seen, &s, state, summary, |t| {
         t.text = Some(text);
         t.wanted = wanted;
     })?;
     (c.fechada, c.pronta) = (turn, true);
     keep(&c).map(|_| ())
-}
-
-/// Uma linha da conversa de um trabalho que não veio do transcript dele: a entrega, ou o próprio leme.
-fn told(from: String, text: String) -> Told {
-    Told {
-        text,
-        at: time::now_ms(),
-        from: Some(from),
-        ..Told::default()
-    }
 }
 
 /// Os itens que faltam, um por linha.
@@ -2746,6 +2755,7 @@ mod tests {
                 cwd: repo.display().to_string(),
                 state: "pronto".into(),
                 alive: false,
+                idle: false,
                 last: Some(said.into()),
                 heard: Heard {
                     worked: true,
@@ -2805,7 +2815,7 @@ mod tests {
         assert_eq!(s.task.state, "rodando");
         assert_eq!(s.task.wanted[1].state, "falhou");
         let told = tasks::told(&path);
-        assert_eq!(told.last().unwrap().from.as_deref(), Some("leme:2"));
+        assert_eq!(told.last().unwrap().from.as_deref(), Some("leme:vez-2"));
 
         // Tudo feito: o resultado chega conferido, com a resposta da entrega.
         let done = json!({"id": 2, "estado": "feito", "prova": "a saída: 0 erros"});
@@ -3222,9 +3232,8 @@ mod tests {
         assert_eq!(text, "comecei «listar» no acme/loja; ele aparece no painel");
         let bg = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
         assert!(
-            bg.starts_with(
-                "--bg --name leme · listar --model sonnet --effort high Leia inteiro o briefing em "
-            ),
+            bg.starts_with("--bg --name leme · listar --model sonnet --effort high --mcp-config ")
+                && bg.contains(" --allowedTools mcp__leme_contrato -- Leia inteiro o briefing em "),
             "{bg}"
         );
         let (ws, payload): (String, String) = c
