@@ -62,7 +62,7 @@ test('o bloco vivo tem teto: um passo de agora, a linha do que falta e altura m√
     const block = page.locator('[data-testid^="bloco-trabalho:"]')
     await expect(block.locator('.diff')).toContainText('src/importacao.rs', { timeout: 30_000 })
     // Os passos do plano; os itens do pedido s√£o outra lista, recolhida numa linha.
-    const steps = block.getByTestId('passos')
+    const steps = block.locator('.steps.focus')
     await expect(steps.locator('li.depois')).toHaveText(/^\d depois: /)
     await expect(steps.locator('li.agora')).toHaveCount(1)
     expect(await steps.locator('li').count()).toBeLessThanOrEqual(4)
