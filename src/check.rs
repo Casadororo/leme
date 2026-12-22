@@ -28,7 +28,7 @@ pub fn run(prog: &str, args: &[&str]) -> Option<String> {
         "gh" => std::env::var("LEME_GH").unwrap_or_else(|_| prog.into()),
         _ => prog.into(),
     };
-    let mut child = crate::platform::program(&prog)
+    let mut child = crate::git::guard(&mut crate::platform::program(&prog))
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
