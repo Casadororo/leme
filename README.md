@@ -346,8 +346,6 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   abre nem guia uma análise), e sem pedir «pode»: analisar e testar localmente é como pesquisar. A
   análise não abre PR, não faz commit nem push e não manda mensagem; mudar código para um PR continua
   sendo um trabalho, e o que sai para outras pessoas continua pedindo o seu Enter.
-- Com `backend = "agy"`, o trabalho em segundo plano está desligado: o leme avisa e segue com o chat
-  e as análises.
 - Com `backend = "agy"`, a análise só lê: o código, os docs, a busca por texto e o histórico (git e
   gh), por ferramentas do próprio leme. Ela sobe numa pasta do leme, e não na do repositório, porque
   o `agy` executaria os hooks e os servidores que o repositório trouxesse; por isso as instruções, as
