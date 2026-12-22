@@ -44,14 +44,10 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await say(page, 'a tabela_pedidos voltou a duplicar?')
     await expect(page.locator('.mine').last()).toHaveText('a tabela_pedidos voltou a duplicar?')
-    const route = page.locator('.route').last()
-    // Uma conversa só: citar a tabela de um assunto não troca de frente.
-    await expect(route).toHaveText('→ geral · continua')
     await expect(reply(page)).toHaveText(FINAL)
+    // Uma conversa só: citar a tabela de um assunto não troca de frente, e a de sempre não se anuncia.
     await expect(page.getByTestId('front')).toHaveText('geral')
-    // A rota vem antes da resposta.
-    const order = await page.locator('.column > *').evaluateAll((els) => els.map((e) => e.className))
-    expect(order.indexOf('route')).toBeLessThan(order.indexOf('text md'))
+    await expect(page.locator('.route')).toHaveCount(0)
 
     // Os passos dobram numa linha que abre com um clique.
     const steps = page.locator('.done summary').last()
@@ -89,7 +85,7 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
     // Recarregar a interface traz a conversa de volta do núcleo.
     await page.reload()
     await expect(page.getByTestId('proposta-1').getByTestId('decisao')).toHaveText('Enviado')
-    await expect(page.locator('.route')).toHaveCount(3)
+    await expect(page.locator('.done')).toHaveCount(3)
   } finally {
     await close()
   }
@@ -230,7 +226,7 @@ test('o chat nunca trava: outra frente vai na hora, a mesma frente espera na fil
     expect(await page.locator('.done').count()).toBe(0)
     // Para a mesma frente, a mensagem espera na fila dela, e a tela diz.
     await say(page, '@pedidos e a importação em lote?')
-    await expect(page.getByText('na fila de pedidos: vai quando o turno de lá terminar')).toBeVisible()
+    await expect(page.getByText('na fila: vai quando o anterior terminar')).toBeVisible()
     // As três terminam: a de fretes sem esperar pedidos, e a segunda de pedidos depois da primeira.
     await expect(page.locator('.done')).toHaveCount(3, { timeout: 20_000 })
     const rows = await page.locator('.column > *').evaluateAll((els) => els.map((e) => `${e.className}|${e.textContent}`))
@@ -252,8 +248,8 @@ test('uma conversa só: assunto novo não troca de frente sozinho; só o @frente
     await expect(page.locator('.done')).toHaveCount(1)
     // Nem a tabela de outro assunto, nem «outro assunto» dito com todas as letras, trocam a conversa.
     await say(page, 'outro assunto: a cotação da tabela_fretes atrasou')
-    await expect(page.locator('.route').last()).toHaveText('→ geral · continua')
     await expect(page.locator('.done')).toHaveCount(2)
+    await expect(page.locator('.route')).toHaveCount(0)
     await expect(page.getByTestId('voltar')).toHaveCount(0)
     await expect(page.getByTestId('front')).toHaveText('geral')
     // Quem quer separar pede a frente, e ela segue nas mensagens seguintes.

@@ -98,7 +98,7 @@ test('duas frentes ao mesmo tempo, e uma mensagem na fila da que está rodando',
     await box.press('Enter')
     await box.fill('@pedidos e a importação em lote?')
     await box.press('Enter')
-    await expect(page.getByText(/^na fila de pedidos/)).toBeVisible()
+    await expect(page.getByText(/^na fila: /)).toBeVisible()
     await expect(page.getByTestId('partial')).toHaveCount(2)
     await box.fill('e o prazo de entrega?')
     await page.screenshot({ path: path.join(dir!, 'app-duas-frentes.png') })
