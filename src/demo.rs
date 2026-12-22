@@ -1349,10 +1349,15 @@ pub fn setup(dir: &Path) -> Res<()> {
     let (conf, data) = (dir.join("config"), dir.join("data"));
     std::fs::create_dir_all(&conf)?;
     std::fs::create_dir_all(data.join("cards"))?;
+    // `LEME_DEMO_FUSO`: o `fuso_horas` do demo, com que um teste fixa a hora que o núcleo vê.
+    let tz: i64 = std::env::var("LEME_DEMO_FUSO")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     std::fs::write(
         conf.join("config.toml"),
         format!(
-            "config_dir = {}\nmodelo = \"sonnet\"\n",
+            "config_dir = {}\nmodelo = \"sonnet\"\nfuso_horas = {tz}\n",
             toml_str(&dir.join("claude"))
         ),
     )?;
