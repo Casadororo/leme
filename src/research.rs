@@ -336,12 +336,16 @@ pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
         })
     });
     let mut done = ask_full(cfg, &question, &repos, s.web, Some(&path));
-    // No limite da conta, a pesquisa espera a volta e continua, sem o operador pedir.
-    let mut had = String::new();
-    while let Ok((partial, step, ..)) = &mut done
+    // No limite da conta, a pesquisa espera a volta e continua, sem o operador pedir. O que as
+    // partes anteriores leram, gastaram e acharam vale para o resultado.
+    let (mut had, mut read, mut spent, mut web) = (String::new(), Vec::new(), 0.0, false);
+    let mut limits = 0;
+    while let Ok((partial, step, _, sources)) = &mut done
         && step["limit"] == true
         && step["stopped"] != true
+        && limits < worker::MAX_LIMITS
     {
+        limits += 1;
         let now = time::now_ms();
         let limit = worker::Limit {
             at: now,
@@ -358,7 +362,11 @@ pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
         step["ws"] = s.task.ws.clone().into();
         step["tarefa"] = id.into();
         actions::record_step(cfg, step)?;
+        web |= step["web"] == true || step["terceiros"] == true;
+        spent += step["cost"].as_f64().unwrap_or(0.0);
+        read.append(sources);
         had = [had.as_str(), partial.as_str()].join("\n\n").trim().into();
+        partial.clear();
         while time::now_ms() < limit.retry() && !stop.exists() {
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -366,7 +374,6 @@ pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
             // Parada na espera: fica o que ela tinha, e o custo já foi ao log.
             step["stopped"] = true.into();
             step["cost"] = 0.0.into();
-            partial.clone_from(&had);
             break;
         }
         let again = if had.is_empty() {
@@ -408,19 +415,28 @@ pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
             }
             tasks::finish(&mut plan, t.state == "pronto");
             t.plan = plan;
-            t.sources = sources;
-            t.cost = step["cost"].as_f64();
+            for source in sources {
+                tasks::add_source(&mut read, source);
+            }
+            t.sources = read;
+            spent += step["cost"].as_f64().unwrap_or(0.0);
+            t.cost = Some(spent);
             t.summary = Some(summary);
-            t.text = Some(text);
+            // Sem resposta inteira, o que as partes anteriores acharam vai junto.
+            t.text = Some(if t.state == "pronto" {
+                text
+            } else {
+                [had.as_str(), text.as_str()].join("\n\n").trim().into()
+            });
             t.detail.push(format!(
                 "{} · custou US$ {} em {} s",
                 step["model"].as_str().unwrap_or("?"),
-                comma(step["cost"].as_f64().unwrap_or(0.0), 2),
+                comma(spent, 2),
                 comma(step["secs"].as_f64().unwrap_or(0.0), 0)
             ));
             // Leu a web ou texto de outras pessoas no GitHub: quem receber o resultado fica
             // contaminado.
-            s.web = step["web"] == true || step["terceiros"] == true;
+            s.web = web || step["web"] == true || step["terceiros"] == true;
             // O custo vai para o log do mês (o `/custo` e o `/hoje` o somam), com a frente.
             step["at"] = time::now_ms().into();
             step["ws"] = t.ws.clone().into();
@@ -430,6 +446,8 @@ pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
         Err(e) => {
             t.state = "falhou".into();
             t.summary = Some(e.to_string());
+            t.text = (!had.is_empty()).then_some(had);
+            s.web = web;
         }
     }
     tasks::save(&path, &s)?;

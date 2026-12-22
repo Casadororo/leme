@@ -118,8 +118,9 @@ pub struct Limit {
 
 /// Quanto depois da volta se tenta de novo.
 const AFTER_RESET: i64 = if cfg!(test) { 0 } else { 60_000 };
-// ponytail: sem a hora da volta, tenta a cada 30 min sem máximo; a recusa não custa nada.
 const NO_RESET: i64 = 30 * 60_000;
+/// Depois de tantas vezes no limite, o leme desiste: nada se repete sem fim.
+pub const MAX_LIMITS: u32 = 48;
 
 impl Limit {
     /// Quando tentar de novo.
@@ -148,6 +149,10 @@ impl Limit {
 /// do modelo pode citar as mesmas palavras.
 pub fn account_limit(said: &str) -> bool {
     let s = said.to_lowercase();
+    // A sobrecarga do servidor diz «(not your usage limit)»: passa em instantes, e não é da conta.
+    if s.contains("not your usage limit") {
+        return false;
+    }
     // «You've hit your Opus limit»: o nome do limite muda.
     (s.contains("hit your ") && s.contains("limit"))
         || s.contains("usage limit")
@@ -1159,9 +1164,10 @@ pub fn run_watched(
                     out.results.push(text);
                 }
             }
-            Some("rate_limit_event") if v["rate_limit_info"]["status"] == "rejected" => {
-                let at = v["rate_limit_info"]["resetsAt"].as_i64();
-                rejected = Some(at.map(|s| s * 1000));
+            Some("rate_limit_event") => {
+                let info = &v["rate_limit_info"];
+                let at = info["resetsAt"].as_i64().map(|s| s * 1000);
+                rejected = (info["status"] == "rejected").then_some(at);
             }
             // A mensagem que o CLI inventa para um erro não é resposta (como no cérebro).
             Some("assistant") if v["message"]["model"] != "<synthetic>" => {

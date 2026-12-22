@@ -329,7 +329,16 @@ fn limit_at(path: &Path, len: u64) -> Option<Limit> {
         .rsplit(|b| *b == b'\n')
         .filter_map(|l| serde_json::from_slice::<Value>(l).ok())
         .find(|v| {
-            matches!(v["type"].as_str(), Some("user" | "assistant")) && v["isSidechain"] != true
+            // Depois do aviso, o CLI ainda grava o que não é conversa: o fim de uma tarefa em segundo
+            // plano, um recado de outra sessão e o «No response requested.» que ele inventa.
+            let said = v["message"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default();
+            let noise = v["isSidechain"] == true
+                || v["isMeta"] == true
+                || v["origin"]["kind"] == "task-notification"
+                || (v["message"]["model"] == "<synthetic>" && !worker::account_limit(said));
+            matches!(v["type"].as_str(), Some("user" | "assistant")) && !noise
         })?;
     let said = v["message"]["content"][0]["text"].as_str()?;
     if v["message"]["model"] != "<synthetic>" || !worker::account_limit(said) {
@@ -733,7 +742,10 @@ pub fn follow(cfg: &Config, agents: &[Agent]) {
             .iter()
             .find(|a| a.id == cli && s.respondido.is_none_or(|t| a.started_at >= t));
         let done = match a {
-            Some(a @ Agent { limit: Some(l), .. }) => wait_limit(cfg, &path, &s, a, *l, now),
+            // Rodando, ele já voltou a trabalhar: o aviso no fim da conversa é passado.
+            Some(a @ Agent { limit: Some(l), .. }) if a.state != "rodando" => {
+                wait_limit(cfg, &path, &s, a, *l, now)
+            }
             Some(a) if tasks::ENDED.contains(&a.state.as_str()) => end(cfg, &path, a),
             Some(a) => update(&path, &s, |s| {
                 s.conversa = Some(a.session.clone());
@@ -790,24 +802,42 @@ fn wait_limit(cfg: &Config, path: &Path, s: &Saved, a: &Agent, limit: Limit, now
         (t.state, t.progress, t.summary) = ("rodando".into(), Some(note), None);
         t.options.clear();
     })?;
-    worker::say_limit(cfg, &db::open(&cfg.db_path())?, limit)?;
+    if now < limit.retry() {
+        return worker::say_limit(cfg, &db::open(&cfg.db_path())?, limit);
+    }
+    // Parado pelo operador enquanto isto corria, nada se retoma.
+    let mut s = tasks::load(path)?;
+    if tasks::ENDED.contains(&s.task.state.as_str()) {
+        return Ok(());
+    }
     // O app e a TUI veem o mesmo limite: só quem cria o arquivo retoma.
     let lock = path.with_extension(format!("limite-{}", limit.at));
-    if now < limit.retry()
-        || crate::platform::open_private(
-            std::fs::OpenOptions::new().write(true).create_new(true),
-            &lock,
-        )
-        .is_err()
+    if crate::platform::open_private(
+        std::fs::OpenOptions::new().write(true).create_new(true),
+        &lock,
+    )
+    .is_err()
     {
         return Ok(());
     }
-    if let Err(e) = resume(cfg, path, BACK, false) {
+    s.limites += 1;
+    tasks::save(path, &s)?;
+    let failed = if s.limites > worker::MAX_LIMITS {
+        Some(format!(
+            "o limite de uso da conta o cortou {} vezes: parei de retomar",
+            s.limites
+        ))
+    } else {
+        resume(cfg, path, BACK, false)
+            .err()
+            .map(|e| format!("o limite voltou, mas não consegui continuar: {e}"))
+    };
+    if let Some(why) = failed {
         let mut s = tasks::load(path)?;
         s.task.state = "parado".into();
         s.task.ended_at = Some(now);
         s.task.progress = None;
-        s.task.summary = Some(format!("o limite voltou, mas não consegui continuar: {e}"));
+        s.task.summary = Some(why);
         tasks::save(path, &s)?;
     }
     Ok(())
@@ -975,10 +1005,17 @@ fn resume(cfg: &Config, path: &Path, text: &str, answering: bool) -> Res<()> {
     s.respostas += u32::from(answering);
     s.task.state = "rodando".into();
     s.task.summary = None;
-    s.task.progress = Some(format!("seguindo com {mine}"));
+    s.task.progress = Some(match text == BACK {
+        true => "o limite voltou; continuando".into(),
+        false => format!("seguindo com {mine}"),
+    });
     tasks::save(path, &s)?;
     let _ = cli(cfg, &dir).args(["stop", &cli_id]).output();
     settle(cfg, &dir, &cli_id);
+    // O operador o parou enquanto o CLI fechava: não se retoma.
+    if tasks::ENDED.contains(&tasks::load(path)?.task.state.as_str()) {
+        return Ok(());
+    }
     // O nome de novo: a cópia que o CLI abre (abaixo) ganharia um nome dado por ele, e o trabalho
     // sairia do «leme · …» na lista do `claude agents` (medido no Claude Code 2.1.350).
     let name = format!("{PREFIX}{}", s.task.title);
@@ -1531,7 +1568,9 @@ mod tests {
                     "text": "You've hit your 5-hour limit · resets 3:20pm (America/Sao_Paulo)"}]},
                 "error": "rate_limit", "isApiErrorMessage": true, "apiErrorStatus": 429,
                 "quotaLimits": {"status": "rejected", "resetsAt": resets}});
-            std::fs::write(folder.join("s-l.jsonl"), format!("{v}\n")).unwrap();
+            let after = json!({"type": "user", "origin": {"kind": "task-notification"},
+                "message": {"content": "<task-notification>fim</task-notification>"}});
+            std::fs::write(folder.join("s-l.jsonl"), format!("{v}\n{after}\n")).unwrap();
         };
         let ours = HashSet::from(["1a2b3c4d".to_string()]);
         let see = || {

@@ -1884,6 +1884,11 @@ mod tests {
             ("Claude AI usage limit reached|1765", true, Some("uso")),
             ("You've hit your Opus limit · resets 3pm", true, Some("uso")),
             ("Context limit reached · /compact to continue", true, None),
+            (
+                "Server is temporarily limiting requests (not your usage limit)",
+                true,
+                None,
+            ),
             // A resposta que só cita o limite não foi cortada por ele.
             ("the usage limit resets at 3pm", false, None),
         ] {

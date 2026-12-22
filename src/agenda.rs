@@ -86,6 +86,8 @@ pub struct Order {
     pub last_said: Option<String>,
     pub runs: u32,
     pub fails: u32,
+    /// Vezes seguidas cortadas pelo limite de uso da conta.
+    pub limits: u32,
     /// O dia (`AAAA-MM-DD`) e quanto ela gastou nele.
     pub day: String,
     pub spent: f64,
@@ -542,7 +544,8 @@ pub fn tick(cfg: &Config, c: &Connection, now: i64, since: i64, busy: bool) -> R
         }
         // Um minuto de folga: o leme que reabre logo (a atualização, o núcleo que reinicia) ainda roda
         // a vez que acabou de vencer.
-        if next < since - CLOSED_GRACE_MS {
+        // A que o limite da conta segurou não se perde: roda ao abrir.
+        if next < since - CLOSED_GRACE_MS && o.last_said.as_deref() != Some(LIMITED) {
             // Passou com o leme fechado: conta as vezes e segue da próxima depois de agora.
             let mut n = 0;
             let mut t = Some(next);
@@ -833,6 +836,15 @@ pub fn finish(cfg: &Config, c: &Connection, r: Ran) -> Res<()> {
                 worker::say_limit(cfg, c, limit)?;
                 o.last_said = Some(LIMITED.into());
                 o.next = Some(limit.retry());
+                o.limits += 1;
+                if o.limits >= worker::MAX_LIMITS {
+                    let why = format!("o limite de uso da conta a cortou {} vezes", o.limits);
+                    line = Some(format!("a ordem «{}» parou: {why}", o.title));
+                    o.state = "parou".into();
+                    o.why = Some(why);
+                    o.next = None;
+                    o.ended_at = Some(now);
+                }
                 if !text.is_empty() {
                     tasks::finish(&mut plan, false);
                     let summary =
@@ -887,7 +899,7 @@ pub fn finish(cfg: &Config, c: &Connection, r: Ran) -> Res<()> {
             } else if summary.starts_with(tasks::INCONCLUSIVE) {
                 Some(summary)
             } else {
-                o.fails = 0;
+                (o.fails, o.limits) = (0, 0);
                 o.last = Some(summary.clone());
                 o.last_said = Some(
                     if found {
@@ -1483,27 +1495,34 @@ mod tests {
     /// novo quando o limite volta.
     #[test]
     fn a_run_cut_by_the_account_limit_runs_again_when_it_returns() {
-        let (c, db, o, now) = due("agenda-limite", true, 0.0);
+        crate::brain::tests::use_fake_claude();
+        let (mut c, db, mut o, now) = due("agenda-limite", true, 0.0);
+        let repo = c.data_dir.join("loja");
+        std::fs::create_dir_all(&repo).unwrap();
+        c.repos = vec![("acme/loja".into(), repo)];
+        (o.text, o.repos) = ("LIMITE: a versão subiu?".into(), vec!["acme/loja".into()]);
+        save(&c, &o).unwrap();
         assert!(starts(&c, &db, now));
-        let resets = now + 3_600_000;
-        let mut r = cut_run(&o.id, 0.1, false);
-        if let Ok((text, step, ..)) = &mut r.out {
-            text.clear();
-            step["capped"] = false.into();
-            step["limit"] = true.into();
-            step["resets_at"] = resets.into();
-        }
-        finish(&c, &db, r).unwrap();
+        // Pela saída do CLI, do worker ao fim da vez.
+        let set = crate::settings::load(&c.conf_dir);
+        finish(&c, &db, run(&c, &load(&c, &o.id).unwrap(), &set)).unwrap();
         let after = load(&c, &o.id).unwrap();
         assert_eq!(
-            (after.state.as_str(), after.next, after.fails),
-            (ACTIVE, Some(resets), 0)
+            (after.state.as_str(), after.fails, after.limits),
+            (ACTIVE, 0, 1)
         );
         assert_eq!(after.last_said.as_deref(), Some(LIMITED));
-        assert!(tasks::all(&c).is_empty());
         assert_eq!(lines(&db, "limite").len(), 1);
         assert!(lines(&db, "agenda").is_empty());
-        assert!(starts(&c, &db, resets + 100));
+        tasks::record_end(&c, &db, &only_task(&c)).unwrap();
+        assert_eq!(
+            lines(&db, "tarefa"),
+            ["a ordem «deploy»: o que achou está incompleto."]
+        );
+        // O leme fechado na hora da volta não a perde: roda ao abrir.
+        let back = after.next.unwrap();
+        let later = back + 3_600_000;
+        assert!(tick(&c, &db, later, later, false).unwrap().start.is_some());
     }
 
     /// A vez que termina inteira e gasta o que faltava do dia também avisa.
