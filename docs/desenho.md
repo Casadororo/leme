@@ -497,11 +497,12 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   (`tipo`: entender, planejar, implementar, revisar; padrão implementar), pela tabela medida na fase
   4 (`config::TASKS`, `docs/medidas.md`, seção 6) com o `[tarefas.<tipo>]` do `config.toml` por
   cima, ou do que o operador pediu. É T1 e só começa pedido pelo operador: o cérebro cita em `ordem`
-  as palavras dele no turno, ou o «sim» dele («pode», «manda», a mensagem inteira) à oferta do turno
-  anterior, e o núcleo confere na mensagem guardada no turno (`actions::asked`, `actions::agreed`).
-  Sem isso, a ferramenta recusa e nada vira cartão: a ideia do leme é uma frase de oferta no fim da
-  resposta. Pedido e com a conversa limpa, começa direto; com texto de terceiros nela, vira cartão
-  com o briefing e o Enter. O evento `trabalho` («comecei «x» no
+  as palavras dele no turno, e o núcleo confere (`order::work`; as condições estão em
+  `.claude/rules/seguranca.md`, «Quando a palavra do operador basta»). Sem isso, a ferramenta recusa e
+  nada vira cartão: a ideia do leme é uma frase de oferta no fim da resposta. Com texto de
+  terceiros na conversa, vira cartão com o briefing e o Enter. O que um impedimento de fora segura (a pasta fechada, o
+  CLI que falhou) também fica num cartão, que é o pedido esperando: o núcleo o lembra ao cérebro a cada
+  mensagem (`order::reminder`), e só o cérebro, ou o Enter, o começa. O evento `trabalho` («comecei «x» no
   dono/repo», a frente) vai ao livro e à conversa, e o trabalho vira a tarefa
   `tarefas/trabalho:<id>.json`, com o id curto do CLI (`cli`), a conversa (`conversa`, o
   `sessionId`) e a pasta guardados só no arquivo. O vigia (`agents::watch`, uma thread do núcleo, no

@@ -254,7 +254,7 @@ function Line({ c, status }: { c: Card; status: string }) {
         {decided?.link && <OpenLink l={decided.link} />}
         {done && (
           <span className={`checked ${checked ? (checked.ok ? 'ok' : 'bad') : 'wait'}`} data-testid="conferencia">
-            {checked ? checked.line : 'conferindo…'}
+            {checked ? checked.line : decided?.check ? 'conferindo…' : decided?.line.replace(/^✓ /, '')}
           </span>
         )}
       </div>

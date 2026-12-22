@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
-import { is, launch, openRow, row, say } from './app'
+import fs from 'node:fs'
+import { asks, closed, demoDir, is, launch, openRow, removeDir, row, say, stuck } from './app'
 
 const block = '[data-testid^="bloco-trabalho:"]'
 
@@ -60,6 +61,48 @@ test('o trabalho que terminou: pronto na barra, e um resultado só na conversa, 
     await expect(result.getByRole('button', { name: 'Abrir' })).toHaveCount(0)
   } finally {
     await close()
+  }
+})
+
+test('a pasta fechada: o cartão diz o que liberar significa, e o Enter dele libera e começa', async () => {
+  const demo = demoDir()
+  closed(demo)
+  const { page, close } = await launch({ demo })
+  try {
+    await say(page, 'começa um trabalho na loja para contar os arquivos da raiz')
+    const card = page.locator('[data-testid^="proposta-"]')
+    await expect(card).toContainText('Liberar deixa o leme trabalhar')
+    await expect(row(page, 'trabalho')).toHaveCount(0)
+    await card.getByRole('button', { name: /^Liberar e começar/ }).click()
+    await expect(row(page, 'trabalho').locator('b')).toHaveText('contar os arquivos', { timeout: 20_000 })
+    await expect(row(page, 'trabalho')).toHaveCount(1)
+    // Um trabalho não tem conferência atrás: o cartão diz o que aconteceu, e não «conferindo…» para sempre.
+    await expect(card.getByTestId('conferencia')).toHaveText(/^comecei «contar os arquivos»/)
+  } finally {
+    await close()
+    await removeDir(demo)
+  }
+})
+
+test('o trabalho que parou antes de começar: só «tentar de novo» e «cancelar», e o primeiro o começa', async () => {
+  const demo = demoDir()
+  stuck(demo)
+  const { page, close } = await launch({ demo })
+  try {
+    await say(page, 'começa um trabalho na loja para contar os arquivos da raiz')
+    const ask = page.locator('[data-testid^="pergunta-"]')
+    await expect(ask.locator('.q')).toHaveText(/^Parou antes de começar: .*num terminal\.\s*$/, { timeout: 20_000 })
+    await expect(ask.getByRole('button')).toHaveText(['tentar de novo', 'cancelar'])
+    await expect(ask.getByRole('textbox')).toHaveCount(0)
+    await expect(page.getByTestId('rodape')).not.toContainText('subiu')
+    await expect(asks(page)).toHaveCount(1)
+    await expect(page.getByRole('button', { name: /^(Abrir|parar .*)$/ })).toHaveCount(0)
+    await ask.getByRole('button', { name: 'tentar de novo' }).click()
+    await is(row(page, 'trabalho'), 'pronto', 30_000)
+    expect(fs.readdirSync(`${demo}/bg`).filter((f) => f.endsWith('.nome'))).toHaveLength(2)
+  } finally {
+    await close()
+    await removeDir(demo)
   }
 })
 
