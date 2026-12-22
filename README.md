@@ -274,6 +274,9 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 
 - O modelo lê o Slack direto, pelo conector da conta, com as imagens do fio. O que volta é texto de
   terceiros e deixa o turno contaminado.
+- Dali em diante, na mesma conversa, começar um trabalho, conferir uma consulta e pesquisar na web viram
+  um cartão que espera o seu Enter: o texto das outras pessoas continua lá e pode ter escrito o pedido.
+  Uma pesquisa com as suas palavras, copiadas da mensagem, começa direto.
 - Para mandar uma mensagem, o cérebro só propõe (`propor_envio`). O leme recusa a proposta que não
   nasceu num turno aberto por uma mensagem sua. A proposta vira um cartão com o destino e o texto
   exatos: Enter envia, `x` recusa, `e` edita (e o cartão pede o Enter de novo). O cartão espera até você

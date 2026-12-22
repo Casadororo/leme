@@ -2182,6 +2182,22 @@ mod tests {
             "Enter começa · x recusa · e edita"
         );
 
+        // Uma mensagem comum depois dele, na mesma conversa: o texto continua lá, e ainda é cartão.
+        let path = crate::actions::turn_path(&cfg);
+        let run = path.parent().unwrap();
+        let open = |said: &str| {
+            let before = crate::actions::kept(run, "s1");
+            crate::actions::open_at(&path, "pedidos", said, "s1", before).unwrap();
+        };
+        crate::actions::keep(run, "s1", crate::actions::Kept::Clean).unwrap();
+        open("lê o fio do time");
+        crate::actions::contaminate(&cfg).unwrap();
+        crate::actions::close_turn(&cfg);
+        open("Começa um trabalho na loja agora");
+        let (_, text) = call(ask("listar agora", "começa um trabalho na loja"));
+        assert!(text.starts_with("Proposta 4 criada"), "{text}");
+        assert_eq!(crate::actions::get(&c, 4).unwrap().status, "pendente");
+
         // A pasta que o CLI não libera: a mensagem diz o que fazer, e o briefing não fica.
         crate::actions::open_turn(&cfg, "pedidos", "começa um trabalho na loja: recusa").unwrap();
         let (err, text) = call(ask("recusa", "começa um trabalho na loja"));
@@ -2197,7 +2213,7 @@ mod tests {
             .unwrap()
             .count();
         assert_eq!(briefs, 2, "só o briefing dos trabalhos que começaram");
-        assert_eq!(crate::actions::get(&c, 4).unwrap().status, "falhou");
+        assert_eq!(crate::actions::get(&c, 5).unwrap().status, "falhou");
         let (err, text) = call(
             json!({"repo": "outra", "nome": "x", "briefing": "y", "ordem": "começa um trabalho na loja", "motivo": "z"}),
         );

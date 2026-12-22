@@ -312,7 +312,8 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   (`run/turno-<pid>-<frente>.json`) e põe o caminho em `LEME_TURNO` no ambiente do cérebro daquela
   frente; o `leme mcp` que o cérebro sobe o herda. Dois turnos ao mesmo tempo (de frentes diferentes,
   ou do app e da TUI abertos juntos) não abrem, contaminam nem fecham o turno um do outro, e um
-  `leme mcp` de fora não acha turno nenhum.
+  `leme mcp` de fora não acha turno nenhum. O que a conversa guarda de um turno para o outro fica por
+  sessão, em `run/conversas/<sessão>`: o turno nasce sabendo se ela já leu texto de outras pessoas.
 
 - O `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a `run/` e as do
   `--add-dir`. A negação de segredos (`.claude/rules/seguranca.md`) é uma regra de permissão do
@@ -357,7 +358,7 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   0600 dentro de uma pasta 0700 da `run/`, troca `{arquivo}` no comando por ele, roda com o prazo e
   devolve a saída redigida e com teto; a pasta some no fim. Nome fora da lista, texto que cita um
   arquivo de segredo (`.env`, chave), texto com `\` para o `psql` e chamada fora de um turno do
-  operador são recusados. Com texto de terceiros no turno, ela vira um cartão (`conferencia`, T1) e
+  operador são recusados. Com texto de terceiros na conversa, ela vira um cartão (`conferencia`, T1) e
   roda com o Enter; a saída vira o resultado de uma tarefa, que a mensagem seguinte leva ao cérebro. A
   ferramenta
   de comandos do cérebro continua só com o `git` e o `gh` de leitura: a consulta tem `;`, `<` e `>`, que
@@ -397,7 +398,8 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
     mesmo tempo; para abrir mais uma, a parada há mais tempo para, e se todas trabalham a chamada é
     recusada.
   - **Segurança:** só num turno aberto pelo operador e com as palavras dele (`actions::asked`); a
-    resposta da análise contamina o turno, porque ela lê conectores e a web.
+    resposta da análise contamina o turno, porque ela lê conectores e a web. Aberta ou guiada de uma
+    conversa contaminada, ela roda sem a web dali em diante.
 - Medidor de cache: um salto em `cache_creation` acende o alerta «cache quebrou» (flags, MCP ou
   versão mudaram).
 - **O custo do turno:** o `total_cost_usd` do `result` soma todos os turnos do processo e recomeça do
@@ -512,7 +514,8 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   repositórios que a pergunta envolve e na do leme, o histórico delas e o GitHub (`git` e `gh` só de
   leitura, pelo portão do histórico de `.claude/rules/seguranca.md`), nenhum MCP. Quando a pergunta
   pede a web, só WebSearch e WebFetch, sem pasta nem GitHub; o que é do código o cérebro lê e junta.
-  Num turno contaminado, a pesquisa com a web vira um cartão (`pesquisa`, T1) e começa com o Enter.
+  Numa conversa contaminada, a pesquisa com a web vira um cartão (`pesquisa`, T1) e começa com o Enter,
+  a não ser que a pergunta seja um trecho da mensagem do operador.
   O cérebro lê o mesmo histórico, pelo mesmo portão, dentro do
   turno: uma pergunta sobre um PR ou uma branch se responde em segundos, sem tarefa. O cérebro o chama sozinho quando a pergunta pede ler muito código ou docs, juntar
   fontes ou raciocinar em vários passos, ou quando a memória voltou fraca; o operador força com

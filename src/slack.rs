@@ -105,7 +105,8 @@ pub fn read(cfg: &Config, request: &str) -> Res<(String, Vec<String>)> {
     Ok((text, ids))
 }
 
-/// A entrada do envio aprovado: canal (id), texto e, se for resposta, o fio.
+/// A entrada do envio aprovado: canal (id), texto e, se for resposta, o fio. Vale ao propor e de novo ao
+/// enviar: um texto com o que a tela não mostra não passa em nenhum dos dois.
 pub fn approved(args: &Value) -> Res<Value> {
     let canal = args["canal"]
         .as_str()
@@ -115,7 +116,7 @@ pub fn approved(args: &Value) -> Res<Value> {
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or("falta o texto")?;
-    let mut input = json!({"channel_id": canal, "message": texto});
+    let mut input = json!({"channel_id": canal, "message": crate::actions::plain_text(texto)?});
     if let Some(fio) = args["fio"].as_str().filter(|s| !s.is_empty()) {
         input["thread_ts"] = fio.into();
     }
@@ -197,7 +198,10 @@ fn thread_in(result: &str) -> Option<String> {
         .flat_map(str::split_whitespace)
         .collect();
     let said = NAMED.replace_all(&words.join(" "), "$1$2").into_owned();
-    let clean: String = said.chars().filter(|c| !c.is_control()).collect();
+    let clean: String = said
+        .chars()
+        .filter(|c| !crate::actions::hidden(*c))
+        .collect();
     (!clean.is_empty()).then(|| crate::context::cut(&clean, 80))
 }
 
@@ -585,6 +589,10 @@ pub mod tests {
             json!({"channel_id": "C1", "message": "o texto aprovado", "thread_ts": "1.2"})
         );
         assert!(approved(&json!({"canal": "C1"})).is_err());
+        // Na hora de enviar, de novo: nem o texto que mudou depois de proposto sai com o que não se vê.
+        let unseen = json!({"canal": "C1", "texto": "oi\u{e0041}"});
+        let e = send(&cfg, &unseen, None).unwrap_err().to_string();
+        assert!(e.contains("não aparece na tela"), "{e}");
         // Sobe com o conector do Slack e mais nenhum: os outros da conta vão negados.
         let settings = calls[1].split("--settings ").nth(1).unwrap();
         let settings: Value = serde_json::from_str(

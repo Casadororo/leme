@@ -884,8 +884,12 @@ fn brain_mode(args: &[String], all: &str) {
                 ),
             );
         }
+        let tool = match line.contains("LEITURA_DO_SLACK") {
+            true => "mcp__claude_ai_Slack__slack_read_thread",
+            false => "mcp__leme__recall",
+        };
         out(&format!(
-            "{{\"type\":\"assistant\",\"message\":{{\"id\":\"m{n}\",\"usage\":{{\"cache_creation_input_tokens\":10,\"cache_read_input_tokens\":6000}},\"content\":[{{\"type\":\"tool_use\",\"name\":\"mcp__leme__recall\",\"input\":{{}}}}]}}}}"
+            "{{\"type\":\"assistant\",\"message\":{{\"id\":\"m{n}\",\"usage\":{{\"cache_creation_input_tokens\":10,\"cache_read_input_tokens\":6000}},\"content\":[{{\"type\":\"tool_use\",\"name\":\"{tool}\",\"input\":{{}}}}]}}}}"
         ));
         out(&format!(
             "{{\"type\":\"assistant\",\"message\":{{\"id\":\"m{n}b\",\"usage\":{{}},\"content\":[{{\"type\":\"text\",\"text\":\"resposta {n}\"}}]}}}}"
