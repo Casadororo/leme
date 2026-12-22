@@ -26,7 +26,7 @@ pub const STANDARD: [(&str, &str, &str); 3] = [
         "pr",
         "Um trabalho por PR",
         "O que termina num PR é um trabalho próprio, um por PR. Ele pode usar ajudantes para procurar, \
-         ler e conferir, mas a mudança, o commit e o PR são dele. Quando o seu pedido inclui o merge, é \
+         ler e conferir, mas a mudança, o commit e o PR são dele. Quando o pedido inclui o merge, é \
          ele que o faz, depois de uma revisão de quem não viu o trabalho e com o CI verde. Num \
          repositório de equipe, vale a regra de lá.",
     ),

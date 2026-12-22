@@ -30,7 +30,7 @@ export default function Rules({ rules, change }: { rules: Rule[]; change: Change
   const own = rules.filter((r) => r.standard === null)
   return (
     <>
-      <p className="r-intro">Valem para todo trabalho, análise e pesquisa que o leme abre. Mude aqui ou diga na conversa («a partir de agora…»).</p>
+      <p className="r-intro">Dizem como o leme faz os trabalhos que abre. Mude aqui, ou diga na conversa («a partir de agora…») e confirme o cartão.</p>
       {rules
         .filter((r) => r.model === null && r.standard !== null)
         .map((r) => (
@@ -54,6 +54,7 @@ export default function Rules({ rules, change }: { rules: Rule[]; change: Change
         </div>
       ))}
       <h3 className="r-group">Suas regras</h3>
+      <p className="r-intro">Vão em todo trabalho, e também nas análises e nas pesquisas no código. A pesquisa na web não as recebe.</p>
       {own.map((r) => (
         <div className="setting wide" key={r.id} data-testid={`regra-${r.id}`}>
           <Words r={r} change={change} label="Regra sua" />
