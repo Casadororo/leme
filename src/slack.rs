@@ -8,10 +8,10 @@ use crate::worker::{self, Kind};
 use serde_json::{Value, json};
 use std::time::Duration;
 
-/// O leitor e o enviador: Haiku, esforço baixo, até US$ 0,25 e 3 min por chamada.
+/// O leitor e o enviador: o modelo leve (`Config::fast_model`), até US$ 0,25 e 3 min por chamada.
 const KIND: Kind = Kind {
-    model: "haiku",
-    effort: "low",
+    model: "sonnet",
+    effort: "medium",
     cap_usd: 0.25,
     deadline: Duration::from_secs(180),
     task: None,
@@ -45,9 +45,10 @@ pub fn reading() -> Vec<String> {
     READ.iter().map(|t| full(t)).collect()
 }
 
-fn kind(cfg: &Config) -> Kind<'_> {
+pub(crate) fn kind(cfg: &Config) -> Kind<'_> {
     Kind {
         model: cfg.fast_model(),
+        effort: cfg.fast_effort(),
         ..KIND
     }
 }

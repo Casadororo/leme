@@ -59,7 +59,7 @@ você ─ app desktop (Electron + React/TS; no terminal, a TUI do leme chat)
      vigias (gh, claude agents --json) e conferência (gh, git)
           │
           ├─ a sessão: claude -p stream-json (ou agy), no máx. 5 quentes com os @frente
-          └─ trabalhadores: claude --bg na pasta certa · Haiku com 1 ferramenta (cards)
+          └─ trabalhadores: claude --bg na pasta certa · Sonnet com 1 ferramenta (cards)
                             · Slack enviador · pesquisa (aprofundar)
 ```
 
@@ -341,7 +341,7 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   segunda vez a mesma coisa, o modelo chama `pensar_fundo`. A primeira correção se resolve no modelo
   de sempre: o modelo forte custa várias vezes o turno. Ao ver a chamada no stream, o núcleo manda ao mesmo processo os pedidos de controle
   `set_model` (o `modelo_forte`, padrão Opus) e `apply_flag_settings` com o `effortLevel`
-  (`esforco_forte`, padrão alto); a ferramenta, no `leme mcp`, só volta quando o turno ganha a marca
+  (`esforco_forte`, padrão xhigh); a ferramenta, no `leme mcp`, só volta quando o turno ganha a marca
   `forte` (o CLI aceitou), então a próxima chamada do mesmo turno já sai no modelo forte, com a
   conversa inteira. No fim do turno, o processo volta ao modelo e ao esforço da frente, e a mensagem
   seguinte leva a linha `chat::THOUGHT`: o cérebro decide se o fio continua difícil e pensa a fundo de
@@ -438,7 +438,7 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   app e na TUI; `agents::refresh` no `leme tarefas`) relê a lista do CLI a cada 3 s só enquanto há
   um trabalho que não acabou, acha os do leme pelo id curto e copia para a tarefa o estado, a linha
   ao vivo e, quando ele para numa pergunta, a pergunta. Quando acaba, grava o resultado: a última
-  mensagem como texto e um resumo de duas linhas de um Haiku com esforço baixo e nenhuma ferramenta
+  mensagem como texto e um resumo de duas linhas de um Sonnet com esforço médio e nenhuma ferramenta
   (`--tools ""`), que só lê a mensagem no prompt. Um arquivo `<id>.fim` criado só uma vez garante um
   resumo só com o app e a TUI abertos. O resultado vai como texto de terceiros (o trabalho pode ter
   lido a web, o Slack ou um card), então o turno que o recebe fica contaminado. O trabalho que
@@ -479,7 +479,7 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   alternativa). Sem um quadro claro, ele pergunta numa frase. A coluna só vai quando ele pede uma;
   sem ela, o card nasce na coluna de entrada do quadro. O operador troca o quadro no cartão antes do
   Enter (`q <quadro>`, ou o botão «Trocar quadro» no app): a proposta continua pendente, sem a
-  coluna, e pede o Enter de novo. Dois `claude -p` Haiku pelo `worker::run`, como no Slack: o
+  coluna, e pede o Enter de novo. Dois `claude -p` Sonnet com esforço médio pelo `worker::run`, como no Slack: o
   escritor só com a ferramenta de criar do conector de cards da conta, e o portão só deixa passar o
   quadro e o texto aprovados, uma vez; o leitor só com a de ler, que relê o card criado e confere o
   quadro e o texto. O card criado (o quadro, o título e o motivo) e a troca de quadro (como do
@@ -503,18 +503,20 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   mensagem); o núcleo só aprova com o nome do PR digitado (`dono/repo#n`), venha a aprovação da TUI,
   do app ou de uma linha; e, na hora, confere de novo que o PR está aberto e no mesmo head. Depois do
   merge, relê o PR e só diz «mergeado e conferido» com ele `MERGED`. Um T3 não se edita.
-- **Pesquisa (`aprofundar`):** um `claude -p` com o modelo da tarefa «entender» (Haiku e alto;
-  `modelo_fundo` e `esforco_fundo` do `config.toml` trocam), sem memória e sem escrita: Read, Grep e Glob nas pastas dos
+- **Pesquisa (`aprofundar`):** um `claude -p` com o modelo da tarefa «entender» (Sonnet e alto;
+  `modelo_fundo` e `esforco_fundo` do `config.toml` trocam; marcada como complexa pelo cérebro, o
+  modelo forte), sem memória e sem escrita: Read, Grep e Glob nas pastas dos
   repositórios que a pergunta envolve e na do leme, o histórico delas e o GitHub (`git` e `gh` só de
   leitura, pelo portão do histórico de `.claude/rules/seguranca.md`), WebSearch e WebFetch só quando
   a pergunta pede a web, nenhum MCP. O cérebro lê o mesmo histórico, pelo mesmo portão, dentro do
   turno: uma pergunta sobre um PR ou uma branch se responde em segundos, sem tarefa. O cérebro o chama sozinho quando a pergunta pede ler muito código ou docs, juntar
   fontes ou raciocinar em vários passos, ou quando a memória voltou fraca; o operador força com
-  `/fundo`. Um teto de custo por chamada (`teto_fundo_usd`, padrão US$ 1, pelo `--max-budget-usd`):
+  `/fundo`. Um teto de custo por chamada (`teto_fundo_usd`, padrão US$ 1, e US$ 6 na complexa, pelo
+  `--max-budget-usd`):
   passou dele, o trabalhador para e o resultado diz o que ele tinha. **Roda em segundo plano (fase
   4.1):** o `leme mcp` grava a tarefa em `tarefas/<id>.json` e sobe `leme pesquisa <id>`, solto do
   cérebro, e a ferramenta volta na hora; o turno fecha. O título da tarefa é o que o cérebro
-  passa em `titulo`; sem ele, um Haiku sem ferramentas o gera ao lado da pesquisa, nunca o começo da
+  passa em `titulo`; sem ele, um Sonnet com esforço médio e sem ferramentas o gera ao lado da pesquisa, nunca o começo da
   pergunta. O processo grava o andamento ao lado da tarefa: a narração do trabalhador entre uma
   ferramenta e outra («agora vou ler o PR») é a linha ao vivo dela. No fim, grava o estado (`pronto`,
   `parado` com o que tinha, `falhou`), o texto (só a resposta final, o `result` do fim ou a última
