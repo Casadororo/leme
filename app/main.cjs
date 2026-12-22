@@ -4,12 +4,13 @@
 // O núcleo fala só pelos tubos dele, uma mensagem JSON por linha: o stdin leva o que a tela manda
 // (`In`) e o stdout traz o que ele responde (`Out`). Sem porta e sem token, só este processo fala com
 // ele; a tela fala com este processo pelo IPC do Electron (preload.cjs).
-const { app, BrowserWindow, Menu, Notification, globalShortcut, ipcMain, nativeTheme, session, shell } = require('electron')
+const { app, BrowserWindow, Menu, Notification, globalShortcut, ipcMain, nativeTheme, net, protocol, session, shell } = require('electron')
 const { execFile, spawn } = require('node:child_process')
 const { EventEmitter } = require('node:events')
 const fs = require('node:fs')
 const path = require('node:path')
 const readline = require('node:readline')
+const { pathToFileURL } = require('node:url')
 
 const win32 = process.platform === 'win32'
 const devUrl = process.env.VITE_DEV_URL
@@ -21,6 +22,9 @@ app.setPath('userData', demo ? path.join(demo, 'electron') : path.join(app.getPa
 if (win32) app.setAppUserModelId('dev.leme.app')
 // No Linux, o Chromium só expõe vozes em `window.speechSynthesis` com o speech-dispatcher ligado.
 if (process.platform === 'linux' && !demo) app.commandLine.appendSwitch('enable-speech-dispatcher')
+// A interface vem de um esquema próprio, `leme://app/`, e não de `file://`: ali o `'self'` da CSP
+// (vite.config.ts) valeria para qualquer arquivo do disco. `secure` é o que o microfone exige.
+protocol.registerSchemesAsPrivileged([{ scheme: 'leme', privileges: { standard: true, secure: true } }])
 // Um leme só por perfil: abrir de novo (`leme-app --mostrar`, o atalho do sistema no Wayland) acorda o
 // que está aberto (`second-instance`) e sai antes de subir outro núcleo. Fora do pacote e do demo não,
 // porque o `npm run dev` divide o perfil com o leme instalado e traria a janela de quem trabalha.
@@ -302,6 +306,15 @@ function contextMenu(_e, p) {
   Menu.buildFromTemplate(items).popup({ window: win })
 }
 
+// O `leme://app/` só serve o que está em `dist/`.
+function serveScreen(req) {
+  const { host, pathname } = new URL(req.url)
+  const dist = path.join(__dirname, 'dist')
+  const file = path.resolve(dist, `.${decodeURIComponent(pathname)}`)
+  if (host !== 'app' || !file.startsWith(dist + path.sep)) return new Response(null, { status: 404 })
+  return net.fetch(pathToFileURL(file).href)
+}
+
 function createWindow() {
   try {
     look = JSON.parse(fs.readFileSync(looked(), 'utf8'))
@@ -351,21 +364,19 @@ function createWindow() {
   for (const e of ['restore', 'show']) win.on(e, away(false))
   // O demo (os testes, os prints) não toca som na máquina de quem trabalha.
   if (demo) win.webContents.setAudioMuted(true)
-  // A janela nunca sai da interface: nem janela nova, nem navegação.
+  // A janela nunca sai da interface: nem janela nova, nem navegação. Só o clique num link (que pede uma
+  // janela nova) abre um endereço no navegador; uma página que tenta navegar sozinha não abre nada.
   win.webContents.setWindowOpenHandler(({ url }) => {
     openOutside(url)
     return { action: 'deny' }
   })
-  win.webContents.on('will-navigate', (e) => {
-    e.preventDefault()
-    openOutside(e.url)
-  })
+  win.webContents.on('will-navigate', (e) => e.preventDefault())
   if (devUrl) {
     // o Electron pode subir antes do Vite: tente de novo até ele responder
     win.webContents.on('did-fail-load', () => setTimeout(() => win.loadURL(devUrl), 200))
     win.loadURL(devUrl)
   } else {
-    win.loadFile(path.join(__dirname, 'dist/index.html'))
+    win.loadURL('leme://app/index.html')
   }
 }
 
@@ -442,6 +453,7 @@ Menu.setApplicationMenu(null)
 startCore()
 if (!app.isPackaged) fs.watchFile(coreBin, { interval: 200 }, restartCore)
 app.whenReady().then(() => {
+  protocol.handle('leme', serveScreen)
   const ses = session.defaultSession
   // Libera apenas o microfone ('media') para a própria janela do leme; todas as demais permissões
   // (câmera/geolocalização/etc. ou outras origens) ficam negadas.
