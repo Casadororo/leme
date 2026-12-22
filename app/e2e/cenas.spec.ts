@@ -43,6 +43,8 @@ async function parada(page: Page) {
     .poll(
       async () => {
         const now = await page.evaluate(() => {
+          // Gravando, a onda e o relógio não param nunca.
+          if (document.querySelector('[data-testid=transcrever]')) return 'gravando'
           const moving = document.getAnimations().some((a) => a.playState === 'running' && a.effect?.getComputedTiming().endTime !== Infinity)
           const at = Array.from(document.querySelectorAll('[data-m], .caixa-dentro, .escreve')).map((e) => [e.getBoundingClientRect()].map((r) => [r.x, r.y, r.width, r.height].map(Math.round)))
           return moving ? null : JSON.stringify([document.body.innerText, at])
@@ -68,6 +70,13 @@ test.describe('fotos', () => {
     const page = await chrome.newPage()
     const mesa = await chrome.newPage()
     const all: (Dif & { em: string })[] = []
+    // Uma cena que para não leva as outras: fica anotada, com o motivo, e a rodada segue.
+    const paradas: string[] = []
+    const grava = () => {
+      fs.writeFileSync(path.join(out, 'diferencas.json'), JSON.stringify(all, null, 1))
+      fs.writeFileSync(path.join(out, 'diferencas.md'), relato(all, paradas))
+    }
+    t.page.setDefaultTimeout(8000)
     for (const tema of asked('LEME_TEMAS', ['claro', 'escuro']) as Tema[])
       for (const w of asked('LEME_MEDIDAS', ['1440', '1920', '900'])) {
         const size = { width: Number(w), height: ALTURA[w] ?? 900 }
@@ -76,27 +85,35 @@ test.describe('fotos', () => {
         await page.setViewportSize(size)
         await t.page.setViewportSize(size)
         for (const s of cenas) {
-          await t.cena(s, { tema })
-          for (const [at, name] of s.shots) {
-            const em = `${s.key}-${at}`
-            await t.ate(at)
-            await parada(t.page)
-            await t.page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
-            const app = nomeado(await mede(t.page))
-            await page.goto(`${pathToFileURL(process.env.LEME_PAGINA!)}?cena=${s.key}&tema=${tema}&barra=0&modo=auto&t=${at}`)
-            await page.evaluate(() => document.fonts.ready)
-            await parada(page)
-            const pagina = await mede(page)
-            all.push(...comparaTudo(pagina, app).map((d) => ({ ...d, em: `${em} (${name}), ${tema} ${w}` })))
-            const shot = (p: Page) => p.screenshot({ animations: 'disabled' })
-            const { url, part } = await folha(mesa, await shot(t.page), await shot(page))
-            fs.writeFileSync(path.join(dir, `${em}.png`), Buffer.from(url.split(',')[1], 'base64'))
-            console.log(`${tema} ${w} ${em}: ${(part * 100).toFixed(1)}% dos pontos`)
+          let em = s.key
+          try {
+            await t.cena(s, { tema })
+            for (const [at, name] of s.shots) {
+              em = `${s.key}-${at}`
+              await t.ate(at)
+              await parada(t.page)
+              await t.page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+              const app = nomeado(await mede(t.page))
+              await page.goto(`${pathToFileURL(process.env.LEME_PAGINA!)}?cena=${s.key}&tema=${tema}&barra=0&modo=auto&t=${at}`)
+              await page.evaluate(() => document.fonts.ready)
+              await parada(page)
+              const pagina = await mede(page)
+              all.push(...comparaTudo(pagina, app).map((d) => ({ ...d, em: `${em} (${name}), ${tema} ${w}` })))
+              const shot = (p: Page) => p.screenshot({ animations: 'disabled' })
+              const { url, part } = await folha(mesa, await shot(t.page), await shot(page))
+              fs.writeFileSync(path.join(dir, `${em}.png`), Buffer.from(url.split(',')[1], 'base64'))
+              console.log(`${tema} ${w} ${em}: ${(part * 100).toFixed(1)}% dos pontos`)
+            }
+          } catch (e) {
+            const why = String((e as Error).message).replace(/\x1b\[\d+m/g, '').split('\n').filter(Boolean).slice(0, 3).join(' ')
+            paradas.push(`${em}, ${tema} ${w}: ${why}`)
+            console.log(`${tema} ${w} ${em}: PAROU. ${why}`)
+            await t.page.screenshot({ path: path.join(dir, `${em}-parou.png`), animations: 'disabled' }).catch(() => {})
           }
+          grava()
         }
       }
-    fs.writeFileSync(path.join(out, 'diferencas.json'), JSON.stringify(all, null, 1))
-    fs.writeFileSync(path.join(out, 'diferencas.md'), relato(all))
+    expect(paradas, 'cenas que pararam no meio').toEqual([])
   })
 
   const nomeado = (p: Pecas): Pecas =>
@@ -139,7 +156,7 @@ const folha = (mesa: Page, app: Buffer, pagina: Buffer) =>
   )
 
 /** As diferenças iguais, uma vez só, com quantas vezes apareceram e a primeira cena em que se vê. */
-function relato(all: (Dif & { em: string })[]): string {
+function relato(all: (Dif & { em: string })[], paradas: string[]): string {
   const groups = new Map<string, { d: Dif & { em: string }; n: number }>()
   for (const d of all) {
     const key = [d.onde.replace(/ «.*/, d.que === 'texto' || / no app$/.test(d.que) ? '$&' : ''), d.que, d.pagina, d.app].join('|')
@@ -153,6 +170,7 @@ function relato(all: (Dif & { em: string })[]): string {
     `# O que difere entre o app e a página\n\n${all.length} diferenças, ${rows.length} distintas.\n`,
     '| peça | em quê | página | app | vezes | onde ver |\n|:-|:-|:-|:-|-:|:-|',
     ...rows.map(({ d, n }) => `| ${cell(d.onde)} | ${d.que} | ${cell(d.pagina)} | ${cell(d.app)} | ${n} | ${d.em}, ${d.peca} |`),
+    ...(paradas.length ? ['\n## Cenas que pararam no meio\n', ...paradas.map((p) => `- ${p}`)] : []),
     '\n## Fora da comparação, porque o núcleo não tem o dado\n',
     ...Object.entries(FORA).map(([k, v]) => `- ${k}: ${v}`),
   ].join('\n')

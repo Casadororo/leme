@@ -11,7 +11,7 @@ import { launch, removeDir, demoDir } from '../app'
 import { installVoiceMocks } from '../voice-mocks'
 import { blank, replay, type Item, type Proposal, type Scene, type World } from './engine'
 import { IMAGENS } from './imagens'
-import { memory, Nucleo, taskId } from './nucleo'
+import { memory, Nucleo, taskId, voice } from './nucleo'
 
 export type Tema = 'claro' | 'escuro'
 
@@ -94,7 +94,8 @@ export class Tocador {
       const t = Object.values(w.tasks).find((x) => taskId(x) === id)
       const task = t && { id, kind: t.kind, title: t.title, state: t.state, question: t.brief ?? t.title, text: t.result ?? '', back: '' }
       this.send([{ t: 'side', id: id ?? '', task: task ?? null, note: null } as unknown as Out, ...(id ? [{ t: 'talk', id, items: [] } as Out] : [])])
-    } else if (i.t === 'image') this.send([{ t: 'image', id: i.id, data: IMAGENS[i.id]?.url ?? '' }])
+    } else if (i.t === 'voicecheck') this.send([{ t: 'voicestatus', status: voice(w), asked: i.id } as Out])
+    else if (i.t === 'image') this.send([{ t: 'image', id: i.id, data: IMAGENS[i.id]?.url ?? '' }])
     else if (i.t === 'memory') this.send([{ t: 'memory', memory: memory(w.facts, i.query, i.refs) }])
     else if (i.t === 'invalid') {
       const f = w.facts.find((x) => Number(x.id.replace(/\D/g, '')) === Number(i.memo.id))

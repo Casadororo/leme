@@ -71,7 +71,7 @@ export function settings(theme: Settings['theme']): Settings {
 
 /** Quanto o motor de voz tem, na conta da tela. */
 const VOICE = 480_000_000
-function voice(w: World): VoiceStatus {
+export function voice(w: World): VoiceStatus {
   const s = w.voice?.state
   const ready = !(s === 'precisa' || s === 'baixando' || s === 'instalando')
   return {
