@@ -200,6 +200,61 @@ test('não sei se saiu: o escritor parou depois do portão; o cartão manda conf
   }
 })
 
+test('com o texto ou o quadro em edição, a tecla não decide: nada sai, o foco volta ao que se escrevia e o rodapé diz por quê', async () => {
+  const { page, close } = await launch()
+  try {
+    const { card, box } = await propose(page)
+    const why = page.getByTestId('tecla')
+    await reads(page)
+    await card.getByRole('button', { name: /^Editar/ }).click()
+    const draft = card.getByLabel('texto da proposta')
+    await draft.fill('Dedup do lote, com a chave conferida')
+    for (const key of ['', 'x']) {
+      await box.fill(key)
+      await box.press('Enter')
+      await expect(why).toHaveText('salve ou cancele a edição antes')
+      await expect(draft).toBeFocused()
+    }
+    await expect(draft).toHaveValue('Dedup do lote, com a chave conferida')
+    await expect(card.getByTestId('executando')).toHaveCount(0)
+    await expect(card.getByTestId('decisao')).toHaveCount(0)
+    await box.fill('')
+    await card.getByRole('button', { name: 'Cancelar' }).click()
+    await card.getByRole('button', { name: /^Trocar quadro/ }).click()
+    await card.locator('input[data-edicao]').fill('acme-dados')
+    await box.press('Enter')
+    await expect(card.locator('input[data-edicao]')).toBeFocused()
+    await expect(card.getByTestId('decisao')).toHaveCount(0)
+    // Salvo, o Enter vale para o que está na tela.
+    await card.locator('input[data-edicao]').press('Enter')
+    await expect(card.locator('.to')).toHaveText('acme-dados · coluna de entrada')
+    await reads(page)
+    await box.press('Enter')
+    await expect(card.getByTestId('decisao')).toHaveText('Criado')
+  } finally {
+    await close()
+  }
+})
+
+test('o Enter cedo demais diz por quê, e quem insiste passa assim que dá tempo de ler', async () => {
+  const { page, close } = await launch()
+  try {
+    const { card, box } = await propose(page)
+    await box.press('Enter')
+    await expect(page.getByTestId('tecla')).toHaveText('o cartão acabou de aparecer: leia e tecle de novo')
+    await expect(card.getByTestId('executando')).toHaveCount(0)
+    // Uma tecla a cada 0,4 s, sem parar: se cada uma recomeçasse a contagem, nenhuma decidiria.
+    for (let i = 0; i < 5; i++) {
+      await page.waitForTimeout(400)
+      await box.press('Enter')
+    }
+    await expect(card.getByTestId('decisao')).toHaveText('Criado', { timeout: 5000 })
+    await expect(page.getByTestId('tecla')).toHaveText(/^Enter envia/)
+  } finally {
+    await close()
+  }
+})
+
 test('Enter na caixa vazia decide o cartão que a tela marcou, e o que o núcleo recusa volta ao normal', async () => {
   const { page, close } = await launch()
   try {

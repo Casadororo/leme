@@ -736,7 +736,7 @@ fn decide_as(
     why: Option<&str>,
 ) -> Res<()> {
     let n = c.execute(
-        "UPDATE proposal SET status = ?2, decided_at = ?3, result = coalesce(?5, result)
+        "UPDATE proposal SET status = ?2, decided_at = ?3, result = coalesce(?5, '')
          WHERE id = ?1 AND status = 'pendente' AND args_hash = coalesce(?4, args_hash)",
         params![id, status, time::now_ms(), hash, why],
     )?;

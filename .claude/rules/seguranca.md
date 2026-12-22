@@ -158,7 +158,10 @@ núcleo, com teste.
   - O app manda sempre o id desse cartão, também no `x` e no merge, e só com ele à vista; senão a tecla
     só leva até ele. O núcleo não escolhe cartão pelo app: da caixa dele vêm só mensagens e comandos.
   - Um cartão que chega, muda, volta para perto ou ganha as teclas abre um intervalo (`ENTER_GUARD`) em
-    que a tecla não vale, e cada tecla ignorada o renova: a tecla presa nunca passa.
+    que a tecla não vale, e a tela diz por quê. A tecla presa nunca passa: o app ignora a repetição, e na
+    TUI, que não a distingue, cada tecla ignorada renova o intervalo.
+  - Com o texto ou o quadro em edição no cartão, a tecla não decide: ela levaria o que está gravado, e não
+    o que se escreve. O foco volta à edição, com «salve ou cancele a edição antes».
 - **Aprovar não espera o núcleo para se ver:** o clique ou a tecla recolhe o cartão na hora, e o núcleo
   confirma com `running`. O segundo clique ou Enter não faz nada (nem avisa).
 - **Cancelar vale até o portão liberar a escrita.** Antes, o trabalhador para e a proposta volta a

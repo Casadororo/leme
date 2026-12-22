@@ -42,6 +42,13 @@ export default function App() {
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null)
   const [speakingId, setSpeakingId] = useState<string | null>(null)
   const [voiceError, setVoiceError] = useState<string | null>(null)
+  // Por que a última tecla não decidiu o cartão, por uns segundos, no rodapé da caixa.
+  const [held, setHeld] = useState<string | null>(null)
+  useEffect(() => {
+    if (!held) return
+    const t = setTimeout(() => setHeld(null), 6000)
+    return () => clearTimeout(t)
+  }, [held])
   const [micToggleTick, setMicToggleTick] = useState(0)
   const core = useRef<Core | null>(null)
   const settings = useRef<Settings | null>(null)
@@ -181,7 +188,7 @@ export default function App() {
     if (choice === 'approve' || choice === 'refuse' || choice === 'cancel' || choice === 'retry') dispatch({ t: 'tap', id, choice, now: Date.now() })
     core.current?.send({ t: 'decide', id, choice, text, enter })
   }, [])
-  // `false`: a tecla foi apertada antes da hora, e a caixa fica como está.
+  // `false`: a tecla não valeu, e a caixa fica como está, com o motivo no rodapé.
   const send = useCallback((text: string, images: Pasted[] = []): boolean => {
     // As teclas da caixa (Enter vazio, `x`, `e`, a troca, o nome de um T3) decidem o cartão que as mostra,
     // sempre pelo id dele: o núcleo não escolhe cartão nenhum pelo app. Como um cartão espera por quantas
@@ -191,8 +198,13 @@ export default function App() {
     if (p && key) {
       const now = Date.now()
       const seen = inView(`[data-testid="proposta-${p.id}"]`)
-      if (!seen || early(chatNow.current, now)) {
-        dispatch({ t: 'hold', now })
+      // O que se escreve no cartão só vale depois de salvo: decidir agora mandaria o texto de antes.
+      const draft = document.querySelector<HTMLElement>(`.column [data-testid="proposta-${p.id}"] [data-edicao]`)
+      const why = draft ? 'salve ou cancele a edição antes' : !seen ? 'este cartão ainda espera a sua decisão: tecle de novo para decidir' : early(chatNow.current, now) ? 'o cartão acabou de aparecer: leia e tecle de novo' : null
+      setHeld(why)
+      if (why) {
+        draft?.focus()
+        if (!seen) dispatch({ t: 'hold', now })
         return !text.trim()
       }
       // Editar abre o texto no próprio cartão, como o botão.
@@ -203,6 +215,7 @@ export default function App() {
       return true
     }
     if (!text.trim() && !images.length) return true
+    setHeld(null)
     sent()
     core.current?.send(images.length ? { t: 'line', text, images } : { t: 'line', text })
     return true
@@ -348,6 +361,7 @@ export default function App() {
         <Composer
           chat={chat}
           send={send}
+          held={held}
           stop={stop}
           news={news}
           toEnd={toEnd}
@@ -640,14 +654,15 @@ function TaskCard({ task, live, cards, back, answer }: { task: Opened; live?: Ta
 }
 
 /** O cartão inteiro está à vista na conversa? Se não, a conversa rola até ele. Num mais alto que a tela, o
- * que conta são os botões, no fim dele. */
+ * que conta são os botões, no fim dele. A folga é menor que a margem de dentro do cartão: um pixel cortado
+ * na borda não esconde nada, e não gasta uma tecla. */
 function inView(selector: string): boolean {
   const el = document.querySelector(`.column ${selector}`)
   const talk = el?.closest('.talk')?.getBoundingClientRect()
   if (!el || !talk) return false
   const box = el.getBoundingClientRect()
   const tall = box.height > talk.height
-  if (box.bottom <= talk.bottom + 1 && (tall ? box.bottom > talk.top : box.top >= talk.top - 1)) return true
+  if (box.bottom <= talk.bottom + 8 && (tall ? box.bottom > talk.top : box.top >= talk.top - 8)) return true
   el.scrollIntoView({ block: tall ? 'end' : 'center' })
   return false
 }
@@ -810,6 +825,7 @@ function Think({ turn, recall }: { turn: Turn; recall: (refs: Memo[]) => void })
 function Composer({
   chat,
   send,
+  held,
   stop,
   news,
   toEnd,
@@ -824,6 +840,7 @@ function Composer({
   drawer: boolean
   chat: Chat
   send: (t: string, images?: Pasted[]) => boolean
+  held: string | null
   stop: () => void
   news: number
   toEnd: () => void
@@ -984,7 +1001,7 @@ function Composer({
     if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
       e.preventDefault()
       // A tecla presa não decide: o primeiro Enter pode ter só levado até o cartão.
-      if (e.repeat && !text.trim() && !pics.length) return
+      if (e.repeat) return
       go()
     } else if (e.key === 'Escape') {
       // Um Esc, uma coisa: com gravação aberta ele cancela a gravação; com a gaveta aberta ele só a fecha.
@@ -1092,7 +1109,10 @@ function Composer({
               <Icon n="fundo" size={13} />A fundo
             </button>
           )}
-          <span className="keys">Enter envia · Shift+Enter quebra a linha · o chat nunca trava</span>
+          {/* No lugar da dica, e não numa linha a mais: a caixa mais alta tiraria o cartão da vista. */}
+          <span className={`keys ${held ? 'held' : ''}`} role="status" title={held ?? undefined} data-testid="tecla">
+            {held ?? 'Enter envia · Shift+Enter quebra a linha · o chat nunca trava'}
+          </span>
           {chat.busy && (
             <button className="ghost" onClick={stop}>
               Parar <kbd>Esc</kbd>

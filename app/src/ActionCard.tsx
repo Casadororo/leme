@@ -92,7 +92,7 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: (id: num
           {draft === null ? (
             <blockquote className="exact">{p.text}</blockquote>
           ) : (
-            <textarea className="exact" aria-label="texto da proposta" autoFocus value={draft} rows={2} onChange={(e) => setDraft(e.target.value)} />
+            <textarea className="exact" aria-label="texto da proposta" data-edicao autoFocus value={draft} rows={2} onChange={(e) => setDraft(e.target.value)} />
           )}
           {p.detail && (
             <details className="ids">
@@ -148,6 +148,7 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: (id: num
               className="confirm"
               aria-label={p.swap?.hint ?? 'novo valor'}
               placeholder={p.swap?.hint}
+              data-edicao
               autoFocus
               value={swap}
               onChange={(e) => setSwap(e.target.value)}

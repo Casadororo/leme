@@ -126,6 +126,7 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
     // Antes de dar tempo de ler, a tecla não vale, e fica na caixa.
     await say(page, 'x')
     await expect(page.getByLabel('mensagem')).toHaveValue('x')
+    await expect(page.getByTestId('tecla')).toHaveText('o cartão acabou de aparecer: leia e tecle de novo')
     await reads(page)
     await page.getByLabel('mensagem').press('Enter')
     await expect(second.getByTestId('decisao')).toHaveText('Recusado')
@@ -176,6 +177,7 @@ test('o cartão espera: com mensagens no meio, outro cartão, fechar e reabrir; 
       }
       await page.keyboard.up('Enter')
       await expect(send(1)).toBeInViewport()
+      await expect(page.getByTestId('tecla')).toHaveText('este cartão ainda espera a sua decisão: tecle de novo para decidir')
       await expect(send(1)).toHaveText('Enviar Enter')
       // Dois toques rápidos também não: o primeiro só leva até ele.
       await reads(page)

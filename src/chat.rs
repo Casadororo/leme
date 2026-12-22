@@ -687,6 +687,9 @@ pub struct Chat<'a> {
     /// Quando o operador decidiu, ou um cartão chegou, mudou ou voltou para perto: uma tecla logo depois
     /// não decide nada, porque foi apertada antes de ele ver o que está ali (`early`).
     guard: Option<Instant>,
+    /// O aviso de que a tecla não valeu já saiu para o cartão que está perto da caixa: a tecla presa
+    /// repete, e o aviso não.
+    warned: bool,
     /// O que a tela de memória pediu por último (para mandar de novo depois de uma troca), e a vez
     /// do pedido: a conferência dos selos que acaba depois de outro pedido não manda a lista velha.
     memory: Option<memory::Ask>,
@@ -974,6 +977,7 @@ impl<'a> Chat<'a> {
             acts: Arc::default(),
             back: std::sync::mpsc::channel(),
             guard: None,
+            warned: false,
             memory: None,
             asked: Arc::default(),
             agenda: Vec::new(),
@@ -1167,7 +1171,7 @@ impl<'a> Chat<'a> {
         }
         let key = matches!(line, "" | "x" | "e");
         if key && (line.is_empty() || !self.pending.is_empty()) && self.early() {
-            if !line.is_empty() {
+            if !self.pending.is_empty() && !std::mem::replace(&mut self.warned, true) {
                 self.note(
                     Level::Dim,
                     "o cartão acabou de aparecer: leia e tecle de novo",
@@ -2623,6 +2627,7 @@ impl Chat<'_> {
         self.covered = near.is_some_and(|n| n != id);
         self.near = near.or(Some(id));
         self.guard = Some(Instant::now());
+        self.warned = false;
         self.seen.insert(id, p.args_hash.clone());
         let mut card = card_out(&p)?;
         // Um que não é de agora diz de quando é. O app faz a conta dele (`at`), que muda com o relógio.
@@ -4173,6 +4178,7 @@ pub mod tests {
         let _ = rx.try_iter().count();
 
         read(&mut r, d);
+        let _ = rx.try_iter().count();
         let edit = In::Decide {
             id: d,
             choice: Choice::Edit,
@@ -4208,19 +4214,22 @@ pub mod tests {
         );
         let outs: Vec<Out> = rx.try_iter().collect();
         // A segunda aprovação do cartão já recusado não diz nada; o cartão aprovado roda («executando»,
-        // e a escrita passou pelo portão), volta «feita» com o link e a conferência chega atrás.
+        // e a escrita passou pelo portão), volta «feita» com o link e a conferência chega atrás. O que
+        // ainda espera (o terceiro) volta para perto antes de a ação subir.
         assert_eq!(
             kinds(&outs),
-            ["proposal", "running", "running", "decided", "checked"]
+            [
+                "proposal", "proposal", "running", "running", "decided", "checked"
+            ]
         );
         assert!(
-            matches!(&outs[3], Out::Decided { status, line, link: Some(l), .. }
+            matches!(&outs[4], Out::Decided { status, line, link: Some(l), .. }
                 if status == "feita" && line.starts_with("✓ mensagem enviada") && l.url == "https://x/p1"),
             "{:?}",
-            outs[3]
+            outs[4]
         );
-        assert!(matches!(&outs[1], Out::Running { cancel: true, .. }));
-        assert!(matches!(&outs[2], Out::Running { cancel: false, .. }));
+        assert!(matches!(&outs[2], Out::Running { cancel: true, .. }));
+        assert!(matches!(&outs[3], Out::Running { cancel: false, .. }));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -4295,10 +4304,11 @@ pub mod tests {
         r.settle().unwrap();
         assert_eq!(r.pending, [ids[1]], "a próxima continua esperando");
         assert_eq!(actions::get(&r.c, ids[1]).unwrap().status, "pendente");
-        let outs: Vec<Out> = rx.try_iter().collect();
+        let (notes, outs): (Vec<Out>, Vec<Out>) =
+            rx.try_iter().partition(|o| matches!(o, Out::Note { .. }));
         assert!(
-            !outs.iter().any(|o| matches!(o, Out::Note { .. })),
-            "nada de «não está esperando decisão»: {outs:?}"
+            matches!(&notes[..], [Out::Note { text, .. }] if text.contains("acabou de aparecer")),
+            "o segundo Enter diz por que não valeu, e nada de «não está esperando decisão»: {notes:?}"
         );
         assert_eq!(
             kinds(&outs),
@@ -4962,10 +4972,22 @@ pub mod tests {
         r.input(approve(ids[0])).unwrap();
         r.settle().unwrap();
         assert_eq!([status(ids[0]), status(ids[1])], ["feita", "pendente"]);
-        // O que se decide em outra janela sai da espera desta.
+        // O que se decide em outra janela sai da espera desta, como decisão do operador, mesmo que o cartão
+        // guarde o motivo de um cancelamento.
+        other
+            .execute(
+                "UPDATE proposal SET result = 'cancelado antes de escrever' WHERE id = ?1",
+                [ids[1]],
+            )
+            .unwrap();
         actions::decide(&other, &cfg, ids[1], "recusada").unwrap();
+        let _ = rx.try_iter().count();
         r.input(approve(ids[1])).unwrap();
         assert_eq!(status(ids[1]), "recusada");
+        assert!(
+            rx.try_iter()
+                .any(|o| matches!(o, Out::Decided { status, .. } if status == "recusada"))
+        );
         assert!(r.pending.is_empty());
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
@@ -4990,8 +5012,14 @@ pub mod tests {
         };
         let hold = |r: &mut Chat| press(r, "");
         r.wait(ids[0]).unwrap();
+        let _ = rx.try_iter().count();
         hold(&mut r);
         assert_eq!(status(), waiting, "acabou de chegar");
+        let said: Vec<Out> = rx.try_iter().collect();
+        assert!(
+            matches!(&said[..], [Out::Note { text, .. }] if text.contains("leia e tecle de novo")),
+            "o motivo, uma vez só: {said:?}"
+        );
         r.guard = None;
         r.say("e no frete?").unwrap();
         hold(&mut r);

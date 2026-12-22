@@ -580,7 +580,8 @@ não é o prazo, são estas quatro coisas:
   toma, porque quem empilha pedidos apertaria o Enter do anterior no novo. No app ela vai com o número do
   cartão, e fora da vista só leva até ele; na TUI, com mensagens ou outro cartão no meio, ela o traz de
   volta. Um cartão que chega, muda, volta para perto ou ganha as teclas abre um intervalo de 1 s em que a
-  tecla não vale, e a tecla presa o renova.
+  tecla não vale, a tecla presa nunca passa, e com o texto em edição nenhuma tecla decide. Toda tecla que
+  não valeu diz por quê, no rodapé da caixa (na TUI, numa nota).
 - **Uma correção não deixa dois:** cada mensagem diz ao cérebro quais cartões esperam (o número e o
   tipo), e `retirar_cartao` tira o antigo, só com as palavras do operador naquele turno, que o cartão
   cita. Num turno que leu texto de outras pessoas nenhum sai: o cérebro diz qual o operador pode recusar.

@@ -279,7 +279,7 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   exatos: Enter envia, `x` recusa, `e` edita (e o cartão pede o Enter de novo). O cartão espera até você
   decidir: dá para conversar no meio e ter vários abertos. As teclas são de um por vez, o que as mostra,
   e o que chega depois não as toma. Se ele não está à vista, a tecla só o traz de volta, e logo depois de
-  um cartão aparecer ou mudar ela não vale. Se você corrige o pedido, o leme tira o cartão antigo e diz
+  um cartão aparecer ou mudar, ou com o texto dele em edição, ela não vale: o rodapé da caixa diz por quê. Se você corrige o pedido, o leme tira o cartão antigo e diz
   por quê; depois de ler mensagens de outras pessoas ele não tira nenhum, e quem recusa é você.
 - No Enter, o leme confere de novo que a proposta está aprovada e com o texto que você viu. Então o
   enviador, outro trabalhador que só pode chamar o envio do Slack, uma vez, manda a mensagem com a
@@ -467,6 +467,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   não apaga nem contamina o turno da TUI, e os cartões de cada um saem certos.
 
 ![O app reaberto: a conversa da execução anterior com as respostas e as linhas do pensamento e, no fim, o cartão de envio que ainda espera, com os botões; depois, a linha de abertura do núcleo](docs/app-reaberto.png)
+
+![Três cartões que esperam desde a véspera, um envio no Slack, um merge e um card: cada um diz «de ontem às 15:58», e só o primeiro mostra as teclas nos botões](docs/cartoes-esperando.png)
 
 ### A memória à vista: ver e corrigir
 
