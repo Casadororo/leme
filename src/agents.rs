@@ -641,7 +641,8 @@ fn cli(cfg: &Config, dir: &Path) -> Command {
 }
 
 /// O `claude --bg` de um trabalho: a pasta do repositório, o nome, o modelo, o esforço (vazio: o da
-/// conta) e o prompt curto que manda ler o briefing. Só essas flags: o modo de permissão fica o
+/// conta), a entrega ao leme (`more`, de `contract::session_args`: a ferramenta dela e o hook que a
+/// cobra) e o prompt curto que manda ler o briefing. Só essas flags: o modo de permissão fica o
 /// padrão da conta, nunca `--dangerously-skip-permissions`, `--permission-mode` ou
 /// `--allow-dangerously-skip-permissions`.
 pub fn bg(
