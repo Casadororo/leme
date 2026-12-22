@@ -119,8 +119,19 @@ test('microfone: gravar, cancelar com Esc soltando as tracks, e transcrever pree
     await page.keyboard.press('Control+Shift+M')
     await expect(page.getByTestId('gravando')).toBeVisible()
     await page.waitForTimeout(700)
+    // O giro da transcrição é o mesmo dos outros lugares. A barra some em instantes: anota-se ao aparecer.
+    await page.evaluate(() =>
+      new MutationObserver((_, o) => {
+        const spin = document.querySelector('[data-testid=transcrevendo] .spin')
+        if (!spin) return
+        const css = getComputedStyle(spin)
+        document.body.dataset.giro = `${css.animationName} ${css.animationDuration} ${css.animationTimingFunction}`
+        o.disconnect()
+      }).observe(document.body, { childList: true, subtree: true }),
+    )
     await page.getByTestId('transcrever').click()
     await expect(page.getByLabel('mensagem')).toHaveValue('qual é o estado do PR do frete?')
+    await expect(page.locator('body')).toHaveAttribute('data-giro', 'rot 1s steps(30)')
     await expect(page.getByLabel('mensagem')).toBeFocused()
     await expect(page.locator('.mine')).toHaveCount(0)
   } finally {
