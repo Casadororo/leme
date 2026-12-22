@@ -927,7 +927,8 @@ mod tests {
     fn server(reply: &'static str) -> (u16, std::sync::Arc<std::sync::Mutex<String>>) {
         use std::io::{Read, Write};
         let at = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let (port, log) = (at.local_addr().unwrap().port(), std::sync::Arc::default());
+        let port = at.local_addr().unwrap().port();
+        let log = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
         let heard = std::sync::Arc::clone(&log);
         std::thread::spawn(move || {
             for mut c in at.incoming().flatten() {
