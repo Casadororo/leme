@@ -330,13 +330,14 @@ impl TurnOut {
         // O código do erro é só o que vem logo depois de «api error:»: o resto do texto cita números
         // («messages.429.content») e palavras do pedido. Um 400 é o pedido recusado, e nunca passa.
         if let Some((_, rest)) = lower.split_once("api error:") {
-            let code: String = rest
-                .trim_start()
-                .chars()
-                .take_while(char::is_ascii_digit)
-                .collect();
+            let rest = rest.trim_start();
+            // O 429 vem como «Request rejected (429) · …».
+            let code = rest.strip_prefix("request rejected (").unwrap_or(rest);
+            let code: String = code.chars().take_while(char::is_ascii_digit).collect();
             if let Ok(code) = code.parse::<u16>() {
-                return matches!(code, 401 | 403 | 408 | 429 | 500..=599);
+                // O limite de gasto vem como 400, mas é da conta, e não do pedido.
+                return matches!(code, 401 | 402 | 403 | 407 | 408 | 429 | 500..=599)
+                    || rest.starts_with("400 you have reached your specified ");
             }
         }
         // «You've hit your Opus limit»: o nome do limite muda.
@@ -371,6 +372,8 @@ impl TurnOut {
             "fetch failed",
             "socket hang up",
             "network",
+            // Página de login de Wi-Fi ou resposta cortada no meio.
+            "empty or malformed response",
             // Login e crédito.
             "authentication",
             "unauthenticated",
@@ -381,6 +384,7 @@ impl TurnOut {
             "credit balance",
             "billing",
             "has been disabled",
+            "disabled organization",
         ]
         .iter()
         .any(|m| lower.contains(m))
@@ -1407,6 +1411,23 @@ pub mod tests {
             "API Error: Unable to connect to API (EPROTO)",
             "You've hit your Opus limit · resets 3pm",
             "Your organization has been disabled.",
+            // Medidos no Claude Code 2.1.355 contra uma API falsa local.
+            "API Error: Request rejected (429) · Too many requests",
+            "API Error: Request rejected (429) · Number of concurrent connections has exceeded your limit",
+            "API Error: Request rejected (429) · Your request volume increased too sharply. Please ramp up gradually.",
+            "API Error: API returned an empty or malformed response (HTTP 200) — check for a proxy or gateway intercepting the request. Response: content-type html, body is an HTML page",
+            "API Error: 402 There is an issue with your billing.",
+            "API Error: 407 Proxy Authentication Required",
+            "Your ANTHROPIC_API_KEY belongs to a disabled organization · Unset the environment variable to use your subscription instead",
+            "API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.",
+            "API Error: 400 You have reached your specified workspace API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.",
+            "Credit balance is too low",
+            "Invalid API key · Fix external API key",
+            "API Error: 403 Request not allowed",
+            "API Error: 500 Internal server error. This is a server-side issue, usually temporary",
+            "API Error: 503 upstream connect error. This is a server-side issue, usually temporary",
+            "API Error: 529 Overloaded. This is a server-side issue, usually temporary",
+            "API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)",
         ] {
             assert!(out(e).passing(), "{e}");
         }
@@ -1423,6 +1444,8 @@ pub mod tests {
             "API Error: 400 messages.529.content.0: invalid",
             "API Error: 400 {\"error\":{\"message\":\"tool_use ids must be unique: timeout_1\"}}",
             "API Error: 413 request_too_large at line 429",
+            "API Error: 400 messages.0: \"You have reached your specified API usage limits\" is not valid",
+            "API Error: Request rejected as unprocessable by the model (too many or oversized images)",
         ] {
             assert!(!out(e).passing(), "{e}");
         }
