@@ -516,18 +516,18 @@ pub fn claude_at(account: &std::path::Path) -> Command {
     }
     // O Claude Code escolhe o Haiku sozinho em subagentes embutidos e tarefas de fundo: o apelido
     // `haiku` passa a ser o Sonnet. Quem pede o Haiku pelo nome desfaz isso (`pick_model`).
-    cmd.env(SMALL_MODEL, "claude-sonnet-5-6");
+    cmd.env(SMALL_MODEL_VAR, crate::config::SMALL_MODEL);
     cmd
 }
 
 /// Para onde o Claude Code leva o apelido `haiku` e as tarefas de fundo.
-const SMALL_MODEL: &str = "ANTHROPIC_DEFAULT_HAIKU_MODEL";
+const SMALL_MODEL_VAR: &str = "ANTHROPIC_DEFAULT_HAIKU_MODEL";
 
 /// O `--model` de uma chamada. O Haiku pedido pelo nome (pelo operador) é o Haiku de verdade.
 pub fn pick_model(cmd: &mut Command, model: &str) {
     cmd.args(["--model", model]);
-    if model.contains("haiku") {
-        cmd.env_remove(SMALL_MODEL);
+    if model.to_lowercase().contains("haiku") {
+        cmd.env_remove(SMALL_MODEL_VAR);
     }
 }
 

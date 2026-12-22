@@ -19,19 +19,18 @@ const AGY_ANALYSIS: &str = "Abre uma análise na pasta de um repositório e pass
 /// O critério do trabalho e da pesquisa que vão no modelo forte (`Config::complex`).
 const COMPLEX: &str = "true quando for complexo: muitas partes que dependem umas das outras, risco alto (dinheiro, dados, segurança, produção), causa desconhecida ou desenho novo. Vai no modelo forte, que custa várias vezes mais: na dúvida, não marque.";
 
-/// O pedido do operador cita o Haiku sem negar («usa o haiku», e não «não usa haiku»).
-// ponytail: olha só as três palavras antes; uma negação mais longe passa.
+/// O pedido do operador cita o Haiku sem negar: a negação só conta da última pontuação até
+/// «haiku» («não, usa o haiku» pede; «não usa haiku», não).
 fn asks_haiku(said: &str) -> bool {
     let said = said.to_lowercase();
-    let words: Vec<&str> = said
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect();
-    words.iter().enumerate().any(|(i, w)| {
-        w.contains("haiku")
-            && !words[i.saturating_sub(3)..i]
-                .iter()
-                .any(|p| matches!(*p, "não" | "nao" | "nunca" | "sem" | "nem" | "jamais"))
+    said.match_indices("haiku").any(|(i, _)| {
+        let clause = said[..i]
+            .rsplit(['.', ',', ';', ':', '!', '?', '\n', '—'])
+            .next();
+        !clause
+            .unwrap_or_default()
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| matches!(w, "não" | "nao" | "nunca" | "sem" | "nem" | "jamais"))
     })
 }
 
@@ -895,6 +894,25 @@ mod tests {
     use super::*;
     use crate::entities::Extractor;
     use std::path::Path;
+
+    #[test]
+    fn haiku_is_asked_unless_the_same_clause_denies_it() {
+        for said in [
+            "não, usa o haiku",
+            "não sonnet, haiku",
+            "opus não, haiku",
+            "sem pressa, usa haiku",
+        ] {
+            assert!(asks_haiku(said), "{said}");
+        }
+        for said in [
+            "não usa haiku",
+            "não quero que você use o haiku",
+            "faz a leitura do livro",
+        ] {
+            assert!(!asks_haiku(said), "{said}");
+        }
+    }
 
     #[test]
     fn speaks_mcp() {

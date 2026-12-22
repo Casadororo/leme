@@ -1691,8 +1691,10 @@ mod tests {
                 .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
         };
         assert_eq!(small(&cmd).as_deref(), Some("claude-sonnet-5-6"));
-        let asked = bg(&cfg, Path::new("/src/loja"), "x", "haiku", "", "leia");
-        assert_eq!(small(&asked), None);
+        for haiku in ["haiku", "Haiku"] {
+            let asked = bg(&cfg, Path::new("/src/loja"), "x", haiku, "", "leia");
+            assert_eq!(small(&asked), None, "{haiku}");
+        }
     }
 
     /// O trabalho que o leme começa vira uma tarefa em `tarefas/`, que acompanha o estado dele pelo

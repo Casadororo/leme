@@ -336,8 +336,7 @@ pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
             // Cortada no teto, o que ela achou fica, e nunca passa por resultado pronto.
             if capped {
                 summary = format!(
-                    "Parou no limite de US$ {} e está incompleta (o limite é teto_fundo_usd, no \
-                     config.toml). {summary}",
+                    "Parou no limite de US$ {} e está incompleta. {summary}",
                     comma(cfg.deep.cap_usd, 2)
                 );
             }
@@ -645,11 +644,10 @@ mod tests {
         let s = tasks::load(&tasks::path(&cfg, "pesquisa:c")).unwrap();
         assert_eq!(s.task.state, tasks::OPEN);
         let summary = s.task.summary.unwrap();
-        assert!(
-            summary.starts_with("Parou no limite de US$ 1,00 e está incompleta"),
-            "{summary}"
+        assert_eq!(
+            summary,
+            "Parou no limite de US$ 1,00 e está incompleta. achei metade"
         );
-        assert!(summary.contains("teto_fundo_usd"), "{summary}");
         assert!(s.task.text.unwrap().ends_with("achei metade"));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }

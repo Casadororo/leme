@@ -39,6 +39,11 @@ pub const TASKS: [(&str, &str, &str); 4] = [
     ("revisar", "opus", "high"),
 ];
 
+/// O que entra no lugar do Haiku que o Claude Code escolheria sozinho (`brain::claude_at`). É o nome
+/// inteiro, e não o apelido `sonnet`, porque a documentação (model-config) exige: «Each value must be
+/// a full model name». Saiu um Sonnet novo, é só esta linha.
+pub const SMALL_MODEL: &str = "claude-sonnet-5-6";
+
 /// O teto da pesquisa complexa quando o `config.toml` não escreve `teto_fundo_usd`: o dobro da mais
 /// cara medida no Opus xhigh, US$ 2,97 (22/12, `docs/medidas.md`, seção 6).
 const COMPLEX_CAP_USD: f64 = 6.0;
