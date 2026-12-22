@@ -374,6 +374,10 @@ pub fn warning(p: &Proposal) -> Option<String> {
         return taint_warning(p).map(String::from);
     }
     let folder = p.args["pasta"].as_str().unwrap_or("?");
+    // Debaixo da pasta pessoal, o caminho se lê a partir de «~».
+    let folder = crate::platform::home_dir()
+        .and_then(|home| Path::new(folder).strip_prefix(home).ok())
+        .map_or(folder.to_string(), |rest| format!("~/{}", rest.display()));
     let mut out = format!(
         "Liberar deixa o leme trabalhar em {folder}: ele lê, muda e roda o que está nessa pasta, e \
          as configurações do projeto passam a valer. Libere só uma pasta sua ou em que você confia."

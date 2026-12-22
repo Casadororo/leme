@@ -18,6 +18,8 @@ use std::time::Duration;
 pub const HELD_MS: i64 = 2 * 3_600_000;
 /// A citação deste tamanho em diante é um pedido; menor, é a resposta a uma oferta.
 const ORDER_CHARS: usize = 8;
+/// A mensagem deste tamanho em palavras, ou menor, é um aceite («pode sim, toca ficha aí»).
+const ACCEPT_WORDS: usize = 6;
 
 fn file(cfg: &Config, what: &str, ws: &str) -> PathBuf {
     cfg.data_dir.join("run").join(format!(
@@ -252,8 +254,11 @@ pub fn verdict(
         || (own_analysis.is_some() && t["herdado"] == true && !tainted(t, "herdado", own_analysis));
     if tainted(t, "contaminado", own_analysis)
         || tainted(t, "herdado", own_analysis)
-        // O aceite curto («toca ficha») aceita a oferta: ela também tem de estar limpa.
-        || (held.is_none() && !offered && (answer || (offer.is_object() && cited.len() <= 3)))
+        // O aceite curto («toca ficha») aceita a oferta: ela também tem de estar limpa. Curta é a
+        // mensagem, não só a citação: o modelo pode citar três palavras de um pedido inteiro.
+        || (held.is_none()
+            && !offered
+            && (answer || (offer.is_object() && cited.len() <= 3 && said.len() <= ACCEPT_WORDS)))
         || held.as_ref().is_some_and(|h| !h.clean)
     {
         return Verdict::Card { tainted: true };
@@ -393,6 +398,8 @@ fn card(
         return Ok(id);
     }
     let id = propose_card(cfg, c, kind, &a, rationale, tainted)?;
+    // Um cartão não é trabalho começado: a linha do turno não o conta.
+    actions::push_turn(cfg, "recusadas", &"comecar_trabalho".into())?;
     hold(
         cfg,
         &ws,
@@ -639,6 +646,29 @@ mod tests {
         assert_eq!(to(&t, "s2"), Verdict::Card { tainted: true });
         t["de_fora"] = true.into();
         assert_eq!(to(&t, "s1"), Verdict::Card { tainted: true });
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Numa sessão que já leu texto de terceiros, quem diz se a mensagem pede aquilo é um juiz sem
+    /// o que ela leu; e o pedido inteiro, citado em três palavras, não é um aceite curto.
+    #[test]
+    fn after_outside_text_a_judge_without_it_confirms_the_order() {
+        crate::brain::tests::use_fake_claude();
+        let cfg = config("ordem-juiz");
+        let go = |t: &Value| verdict(&cfg, t, "tenta otimizar a animação", "loja", "x", None);
+        let mut t = turn("tenta otimizar a animação da loja");
+        t["antes"] = true.into();
+        assert_eq!(go(&t), Verdict::Go);
+        let mut no = turn("tenta otimizar a animação da loja JUIZ_NAO");
+        no["antes"] = true.into();
+        assert_eq!(go(&no), Verdict::Card { tainted: true });
+
+        let mut long = turn("investiga na loja por que a importação em lote está lenta");
+        long["oferta"] = json!({"resposta": "Voltou.", "limpa": false});
+        assert_eq!(
+            verdict(&cfg, &long, "investiga na loja", "loja", "x", None),
+            Verdict::Go
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

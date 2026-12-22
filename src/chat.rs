@@ -1462,12 +1462,17 @@ impl<'a> Chat<'a> {
         };
         // Parado num aviso de antes do primeiro passo: a resposta não chega a conversa nenhuma, e o
         // que há é começar de novo ou cancelar.
-        if [agents::RETRY, agents::GIVE_UP].contains(&text)
-            && s.cli
-                .as_deref()
-                .is_some_and(|id| agents::never_started(&self.cfg.claude_dir, id))
+        if s.cli
+            .as_deref()
+            .is_some_and(|id| agents::never_started(&self.cfg.claude_dir, id))
         {
-            return self.unstick(path, text == agents::RETRY);
+            if [agents::RETRY, agents::GIVE_UP].contains(&text) {
+                return self.unstick(path, text == agents::RETRY);
+            }
+            return self.note(
+                Level::Warn,
+                "ele ainda não começou, então não há a quem responder: tente de novo ou cancele",
+            );
         }
         let title = s.task.title;
         let (cfg, tx, text) = (self.cfg.clone(), self.tx.clone(), text.to_string());
@@ -3119,7 +3124,10 @@ fn card_out(c: &Connection, id: i64) -> Res<Out> {
         warn: actions::warning(&p),
         swap: actions::swap(&p),
         cancelable: actions::cancelable(&p.kind),
-        tier_label: actions::tier_words(t).into(),
+        tier_label: match p.kind.as_str() {
+            "liberar" => "muda a sua configuração".into(),
+            _ => actions::tier_words(t).into(),
+        },
         opens: p.args["rotulo"].as_str().and_then(actions::clean_label),
         open: t == actions::Tier::T3 || hidden.as_ref().is_some_and(|h| h.1),
         hides: hidden.map(|h| h.0),

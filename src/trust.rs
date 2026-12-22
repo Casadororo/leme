@@ -37,7 +37,7 @@ pub fn file(cfg: &Config) -> Option<PathBuf> {
 }
 
 /// O nome da pasta como o CLI o escreve: o caminho real, com `/`.
-fn name(dir: &Path) -> String {
+pub(crate) fn name(dir: &Path) -> String {
     let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let s = real.to_string_lossy();
     match cfg!(windows) {

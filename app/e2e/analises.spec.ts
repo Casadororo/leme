@@ -54,7 +54,9 @@ test('a análise na pasta: o passo, o painel, parar por falta de vaga, retomar e
     await expect.poll(saved).toContain('idle_min = 15')
     await settings.getByRole('button', { name: 'Fechar' }).click()
 
+    // O turno anterior trouxe a resposta de uma análise: a segunda pede o Enter do cartão.
     await ask(page, 'investiga na loja por que o webhook repete', 2)
+    await page.locator('[data-testid^="proposta-"]').getByRole('button', { name: /^Analisar/ }).click()
     const hook = panel.locator('.sched', { hasText: 'webhook repetido' })
     await expect(hook).toContainText('ativa · agora')
     await expect(slow).toContainText('parada agora · US$ 0,24', { timeout: 15_000 })
@@ -129,12 +131,16 @@ test('a análise que roda: a caixa viva, a linha que troca no lugar, o recolhido
     await expect(page.locator('.app')).not.toContainText(/claude code|sessão|sessões|opus|sonnet/i)
 
     // O seguimento na mesma análise: a caixa de novo, com o mesmo assunto, sem virar outra análise.
+    // Um turno no meio, sem texto de fora: logo depois da resposta, abrir pediria o Enter do cartão.
+    await box.fill('oi')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(2, { timeout: 30_000 })
     await box.fill('investiga na loja por que a importação em lote está lenta, e confere de novo')
     await box.press('Enter')
     await expect(live).toBeVisible({ timeout: 15_000 })
     await expect(live).toContainText('importação lenta')
     await expect(page.locator('.folded.analysis')).toHaveCount(3, { timeout: 40_000 })
-    await expect(page.locator('.done')).toHaveCount(2, { timeout: 30_000 })
+    await expect(page.locator('.done')).toHaveCount(3, { timeout: 30_000 })
     await expect(page.getByTestId('analises').locator('.sched')).toHaveCount(2)
   } finally {
     await first.close()

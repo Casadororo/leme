@@ -1272,6 +1272,9 @@ pub fn talk(cfg: &Config, args: &Value, open: bool) -> Res<String> {
                 .ok_or("falta o texto para a análise")?;
             let card = json!({"repo": repo.rsplit('/').next(), "nome": subject, "texto": text,
                 "frente": ws, "pedido": said, "abrir": open, "chamada": args});
+            // Um cartão não é análise feita: a linha do turno não a conta.
+            let tool = if open { "abrir_analise" } else { "seguir_analise" };
+            actions::push_turn(cfg, "recusadas", &tool.into())?;
             order::analysis_card(cfg, &card, args["motivo"].as_str().unwrap_or_default(), tainted)
         }
     }

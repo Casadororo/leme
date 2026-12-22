@@ -441,6 +441,19 @@ fn worker_mode(args: &[String], all: &str) {
         out("{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.04}");
         return;
     }
+    // O juiz de `order`: sim, salvo a mensagem que pede o não.
+    if line.contains("Você confere um pedido") {
+        let said = if line.contains("JUIZ_NAO") {
+            "NÃO"
+        } else {
+            "SIM"
+        };
+        out(&format!(
+            "{{\"type\":\"assistant\",\"message\":{{\"id\":\"w\",\"content\":[{{\"type\":\"text\",\"text\":\"{said}\"}}]}}}}"
+        ));
+        out("{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.001}");
+        return;
+    }
     if line.contains("RESPOSTA") {
         if line.contains("WEB") {
             out(

@@ -1416,6 +1416,17 @@ pub fn setup(dir: &Path) -> Res<()> {
         conf.join("repos.toml"),
         format!("\"acme/loja\" = {}\n", toml_str(&dir.join("loja"))),
     )?;
+    // A loja já é uma pasta liberada, como a de quem abriu o `claude` nela: sem isto, o cartão de um
+    // trabalho do demo seria o de liberar.
+    let trust = dir.join("claude").join(".claude.json");
+    if !trust.exists() {
+        std::fs::create_dir_all(dir.join("claude"))?;
+        let loja = crate::trust::name(&dir.join("loja"));
+        std::fs::write(
+            &trust,
+            json!({"projects": {loja: {"hasTrustDialogAccepted": true}}}).to_string(),
+        )?;
+    }
     for (name, card) in CARDS {
         std::fs::write(data.join("cards").join(format!("{name}.md")), card)?;
     }
