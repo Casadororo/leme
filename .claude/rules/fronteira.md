@@ -9,8 +9,7 @@ os dados nunca saem da máquina.
   canal; URLs internas; nomes de tabela, de engine, de pasta de um projeto real; nomes de pessoas.
 - **Vai em `~/.config/leme/`:** `config.toml` (a conta e o modelo), `entities.toml` (os padrões de
   entidade da org: tabelas, engines, URLs de board, card, chamado e chat), `repos.toml` (repositório
-  → pasta), `links.toml` (ligações entre frentes), `cards.toml` (o conector de cards)
-  e `persona.local.md` (o que se soma à persona).
+  → pasta), `links.toml` (ligações entre frentes) e `cards.toml` (o conector de cards).
 - **No código, só o que vale para qualquer um:** URL de PR e de issue do GitHub, nome de branch,
   caminho de arquivo, SHA de commit. Um padrão da org entra como exemplo genérico nos testes
   (`acme/loja`, `tabela_pedidos`), nunca o real.

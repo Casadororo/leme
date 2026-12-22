@@ -237,8 +237,8 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 - **Um cartão de uma execução anterior volta expirado**, sem as teclas: a aprovação só vale na
   execução em que a proposta nasceu. Enter na linha vazia não o envia.
 - **`/clear` limpa a tela, e só ela**: grava a marca em `tela.jsonl`, e reabrir continua vazio. O log,
-  o banco e as sessões dos cérebros não mudam, então o cérebro de cada frente continua lembrando da
-  conversa, e a memória continua achando tudo pelo `recall`.
+  o banco e a sessão do modelo não mudam, então ele continua lembrando da conversa, e a memória
+  continua achando tudo pelo `recall`.
 - A linha de estado, entre a conversa e a mensagem, mostra a frente atual e o que as teclas fazem
   naquele momento.
 - A edição segue o prompt do Claude Code: Alt+Backspace ou Ctrl+W apagam a palavra antes do cursor,
@@ -648,8 +648,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   com o nome `leme · <nome>`, que segue o `CLAUDE.md` daquela pasta, inclusive o fluxo de worktree;
   na tela, é «trabalho», na frente em que nasceu, com o bloco vivo dele na conversa.
 - Quando ele termina, a tarefa fica «pronto» com um resumo de duas linhas, o bloco dele na conversa
-  mostra o resumo, os arquivos e o PR, e o clique no painel mostra a última mensagem dele inteira. O cérebro da frente
-  recebe o resumo na próxima mensagem. O resumo é de um Haiku sem ferramenta nenhuma, que só lê a
+  mostra o resumo, os arquivos e o PR, e o clique no painel mostra a última mensagem dele inteira. A conversa recebe o
+  resumo na próxima mensagem. O resumo é de um Haiku sem ferramenta nenhuma, que só lê a
   última mensagem.
 - O leme acompanha os trabalhos que começou a cada 3 s, no app e na TUI, só enquanto há um que não
   acabou (~50 ms por leitura, nenhuma chamada ao modelo).

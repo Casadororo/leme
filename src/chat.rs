@@ -122,6 +122,27 @@ teclas: Shift+Enter, Alt+Enter ou \\ e Enter quebram a linha · ↑↓ históric
 /// Onde o `cargo test` grava os tipos do protocolo para o app, a partir de `bindings/` na raiz do
 /// pacote (o ts-rs resolve de lá, de qualquer pasta onde o teste rode). Os ids e os milissegundos
 /// viram `number`: cabem em 2^53.
+/// O `modelo` e o `esforco` soltos de um `config.toml` antigo não valem mais para a conversa: o
+/// operador que os tinha fica sabendo, em vez de achar que mudou o modelo.
+fn old_keys(cfg: &Config) -> Option<String> {
+    let text = std::fs::read_to_string(cfg.conf_dir.join("config.toml")).ok()?;
+    let table: toml::Table = text.parse().ok()?;
+    let found: Vec<&str> = ["modelo", "esforco"]
+        .into_iter()
+        .filter(|k| table.contains_key(*k))
+        .collect();
+    let agy = match cfg.backend {
+        crate::config::Backend::Agy => "_agy",
+        crate::config::Backend::Claude => "",
+    };
+    (!found.is_empty()).then(|| {
+        format!(
+            "o config.toml tem «{}», que não vale mais para a conversa: use modelo_sessao{agy} e esforco_sessao{agy}",
+            found.join("» e «")
+        )
+    })
+}
+
 #[cfg(test)]
 pub(crate) const PROTOCOL: &str = "../app/src/protocol/";
 
@@ -732,6 +753,12 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
             fronts::index_line(&fronts, time::now_ms())
         ),
     });
+    if let Some(text) = old_keys(cfg) {
+        chat.tx.show(Out::Note {
+            level: Level::Warn,
+            text,
+        });
+    }
     // O que passou com o leme fechado vem logo abaixo da abertura, antes de qualquer mensagem.
     if let Err(e) = chat.agenda() {
         chat.note(Level::Warn, format!("erro na agenda: {e}"));
@@ -6117,5 +6144,25 @@ pub mod tests {
                 assert!(!s.contains(raw), "vazou «{raw}» em «{s}»");
             }
         }
+    }
+    /// A chave antiga de modelo se avisa; a de agora, não.
+    #[test]
+    fn the_old_model_keys_are_told() {
+        let cfg = config("chaves-antigas");
+        std::fs::create_dir_all(&cfg.conf_dir).unwrap();
+        let file = cfg.conf_dir.join("config.toml");
+        std::fs::write(
+            &file,
+            "modelo_sessao = \"sonnet\"\n[tarefas.implementar]\nmodelo = \"opus\"\n",
+        )
+        .unwrap();
+        assert_eq!(old_keys(&cfg), None);
+        std::fs::write(&file, "modelo = \"opus\"\nesforco = \"low\"\n").unwrap();
+        let told = old_keys(&cfg).unwrap();
+        assert!(
+            told.contains("«modelo» e «esforco»") && told.contains("modelo_sessao"),
+            "{told}"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

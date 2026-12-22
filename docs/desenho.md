@@ -287,7 +287,7 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   `--safe-mode` o tira junto com o MCP do leme (`docs/medidas.md`, seção 8). Por isso o núcleo
   fecha cada mensagem à sessão com uma linha de formato (`chat::FORMATO`), perto da pergunta. A flag não muda custo nem cache
   (`docs/medidas.md`, seção 5): a primeira palavra chega em ~1 s em vez de no fim da resposta.
-- **O chat nunca trava (fase 4.1):** cada turno roda numa thread do núcleo, com o cérebro da frente
+- **O chat nunca trava (fase 4.1):** cada turno roda numa thread do núcleo, com o processo do modelo
   fora do pool enquanto roda; o motor segue recebendo mensagens. Uma mensagem para outra frente
   começa na hora, e turnos de frentes diferentes andam juntos; uma para a frente que já tem turno
   rodando espera na fila dela (a tela diz «na fila») e vai no mesmo cérebro quando o turno de
@@ -316,7 +316,7 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   ele tem (o token do `gh` em `~/.config/gh` não tem nome de segredo). A negação de segredos vale
   nelas: conferido com isca, o Claude Code nega o Read de `.env` e de `.env.local` numa pasta do
   `--add-dir` fora da `run/`, e a busca não traz o conteúdo deles. As pastas também entram na regra do
-  portão do histórico (`git -C` só de leitura). Mudou a lista, o cérebro de cada frente sobe de novo
+  portão do histórico (`git -C` só de leitura). Mudou a lista, o cérebro sobe de novo
   na mesma sessão, pelo `--resume`, no turno seguinte (`Pool::get` compara as pastas).
 - A conversa é sempre retomada (`--resume`), mesmo dias depois; a compactação é a do CLI. No máximo 5
   processos quentes (LRU). Perto de 55 min parado, o processo morre e a sessão fica persistida
