@@ -9,7 +9,8 @@ import os from 'node:os'
 import path from 'node:path'
 import electron from 'electron'
 
-const here = path.join(import.meta.dirname, '..')
+// `LEME_APP_DIR`: os mesmos testes sobre o app de outra cópia do repositório (as cenas de `cenas.spec.ts`).
+const here = process.env.LEME_APP_DIR ?? path.join(import.meta.dirname, '..')
 
 /** O operador lê o cartão: passa o intervalo em que uma tecla, logo depois de ele chegar, mudar ou ganhar
  * as teclas, não decide (`ENTER_GUARD`). */

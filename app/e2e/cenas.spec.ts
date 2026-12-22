@@ -1,0 +1,159 @@
+// As cenas da página do visual, tocadas no app de verdade (`cenas/tocador.ts`), e a comparação dos dois.
+//
+//   LEME_PAGINA=<prototipo.html> LEME_FOTOS=<pasta nova> npm --prefix app run test:e2e -- cenas -g fotos
+//
+// `LEME_FOTOS` recebe, para cada instante, uma folha com o app, a página e a diferença, e o `diferencas.md`, com o que
+// difere peça por peça. `LEME_CENAS`, `LEME_MEDIDAS` (1440,1920,900) e `LEME_TEMAS` (claro,escuro) escolhem um pedaço.
+import { chromium, expect, test, type Browser, type Page } from '@playwright/test'
+import fs from 'node:fs'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { SCENES } from './cenas/cenas'
+import { comparaTudo, mede, nomeDaPagina, type Dif, type Pecas } from './cenas/comparador'
+import { FORA } from './cenas/nucleo'
+import { Tocador, type Tema } from './cenas/tocador'
+
+const asked = (name: string, all: string[]) => process.env[name]?.split(',') ?? all
+const cenas = SCENES.filter((s) => asked('LEME_CENAS', SCENES.map((x) => x.key)).includes(s.key))
+const ALTURA: Record<string, number> = { 1440: 900, 1920: 1080, 900: 800 }
+
+test.skip(process.platform === 'win32' || !!process.env.LEME_APP, 'as cenas trocam o núcleo, e o app instalado só sobe o dele')
+
+let t: Tocador
+test.beforeAll(async () => void (t = await Tocador.abre()))
+test.afterAll(() => t?.fecha())
+
+test('cada cena vai até o fim sem erro na tela', async () => {
+  test.setTimeout(240_000)
+  const erros: string[] = []
+  t.page.on('pageerror', (e) => erros.push(e.message))
+  for (const s of cenas) {
+    await t.cena(s, { hands: false })
+    await t.ate(s.end)
+    await expect(t.page.getByTestId('link')).toHaveText('ligado')
+    expect(erros, s.key).toEqual([])
+  }
+})
+
+/** Espera a tela parar: nenhum movimento, e nada muda de lugar nem de texto. */
+async function parada(page: Page) {
+  let was = ''
+  let same = 0
+  await expect
+    .poll(
+      async () => {
+        const now = await page.evaluate(() => {
+          const moving = document.getAnimations().some((a) => a.playState === 'running' && a.effect?.getComputedTiming().endTime !== Infinity)
+          const at = Array.from(document.querySelectorAll('[data-m], .caixa-dentro, .escreve')).map((e) => [e.getBoundingClientRect()].map((r) => [r.x, r.y, r.width, r.height].map(Math.round)))
+          return moving ? null : JSON.stringify([document.body.innerText, at])
+        })
+        same = now !== null && now === was ? same + 1 : 0
+        was = now ?? ''
+        return same
+      },
+      { intervals: [120], timeout: 15_000 },
+    )
+    .toBeGreaterThan(4)
+}
+
+test.describe('fotos', () => {
+  test.skip(!process.env.LEME_FOTOS || !process.env.LEME_PAGINA, 'só com LEME_FOTOS e LEME_PAGINA')
+  let chrome: Browser
+  test.beforeAll(async () => void (chrome = await chromium.launch({ channel: 'chrome', args: ['--mute-audio'] })))
+  test.afterAll(() => chrome?.close())
+
+  test('o app e a página, no mesmo instante', async () => {
+    test.setTimeout(3_600_000)
+    const out = process.env.LEME_FOTOS!
+    const page = await chrome.newPage()
+    const mesa = await chrome.newPage()
+    const all: (Dif & { em: string })[] = []
+    for (const tema of asked('LEME_TEMAS', ['claro', 'escuro']) as Tema[])
+      for (const w of asked('LEME_MEDIDAS', ['1440', '1920', '900'])) {
+        const size = { width: Number(w), height: ALTURA[w] ?? 900 }
+        const dir = path.join(out, `${tema}-${w}`)
+        fs.mkdirSync(dir, { recursive: true })
+        await page.setViewportSize(size)
+        await t.page.setViewportSize(size)
+        for (const s of cenas) {
+          await t.cena(s, { tema })
+          for (const [at, name] of s.shots) {
+            const em = `${s.key}-${at}`
+            await t.ate(at)
+            await parada(t.page)
+            await t.page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+            const app = nomeado(await mede(t.page))
+            await page.goto(`${pathToFileURL(process.env.LEME_PAGINA!)}?cena=${s.key}&tema=${tema}&barra=0&modo=auto&t=${at}`)
+            await page.evaluate(() => document.fonts.ready)
+            await parada(page)
+            const pagina = await mede(page)
+            all.push(...comparaTudo(pagina, app).map((d) => ({ ...d, em: `${em} (${name}), ${tema} ${w}` })))
+            const shot = (p: Page) => p.screenshot({ animations: 'disabled' })
+            const { url, part } = await folha(mesa, await shot(t.page), await shot(page))
+            fs.writeFileSync(path.join(dir, `${em}.png`), Buffer.from(url.split(',')[1], 'base64'))
+            console.log(`${tema} ${w} ${em}: ${(part * 100).toFixed(1)}% dos pontos`)
+          }
+        }
+      }
+    fs.writeFileSync(path.join(out, 'diferencas.json'), JSON.stringify(all, null, 1))
+    fs.writeFileSync(path.join(out, 'diferencas.md'), relato(all))
+  })
+
+  const nomeado = (p: Pecas): Pecas =>
+    Object.fromEntries(Object.entries(p).map(([k, n]) => [nomeDaPagina(k, { replies: t.nucleo.replies, writing: t.nucleo.writing, asks: t.nucleo.asks, ids: t.ids }), n]))
+})
+
+/** As duas imagens e o que difere entre elas, lado a lado, e a parte dos pontos que difere. */
+const folha = (mesa: Page, app: Buffer, pagina: Buffer) =>
+  mesa.evaluate(
+    async ([a, b]) => {
+      const [x, y] = await Promise.all(
+        [a, b].map(async (s) => {
+          const img = new Image()
+          img.src = `data:image/png;base64,${s}`
+          await img.decode()
+          return img
+        }),
+      )
+      const [w, h] = [x.width, x.height]
+      const c = document.createElement('canvas')
+      ;[c.width, c.height] = [w * 3 + 40, h]
+      const g = c.getContext('2d', { willReadFrequently: true })!
+      g.fillStyle = '#f0f'
+      g.fillRect(0, 0, c.width, h)
+      g.drawImage(x, 0, 0)
+      g.drawImage(y, w + 20, 0)
+      const [p, q] = [g.getImageData(0, 0, w, h), g.getImageData(w + 20, 0, w, h)]
+      let n = 0
+      for (let i = 0; i < p.data.length; i += 4) {
+        const d = Math.max(...[0, 1, 2].map((k) => Math.abs(p.data[i + k] - q.data[i + k])))
+        if (d > 16) n++
+        const [r, gb] = d > 16 ? [230, 20] : [255, 255]
+        // O que é igual fica apagado; o que difere, em vermelho.
+        for (let k = 0; k < 3; k++) q.data[i + k] = d > 16 ? (k ? gb : r) : 200 + q.data[i + k] * 0.2
+      }
+      g.putImageData(q, w * 2 + 40, 0)
+      return { url: c.toDataURL('image/png'), part: n / (w * h) }
+    },
+    [app.toString('base64'), pagina.toString('base64')],
+  )
+
+/** As diferenças iguais, uma vez só, com quantas vezes apareceram e a primeira cena em que se vê. */
+function relato(all: (Dif & { em: string })[]): string {
+  const groups = new Map<string, { d: Dif & { em: string }; n: number }>()
+  for (const d of all) {
+    const key = [d.onde.replace(/ «.*/, d.que === 'texto' || / no app$/.test(d.que) ? '$&' : ''), d.que, d.pagina, d.app].join('|')
+    const g = groups.get(key)
+    if (g) g.n++
+    else groups.set(key, { d, n: 1 })
+  }
+  const rows = [...groups.values()].sort((a, b) => a.d.onde.localeCompare(b.d.onde) || b.n - a.n)
+  const cell = (s: string) => s.replace(/\|/g, '\\|').slice(0, 120)
+  return [
+    `# O que difere entre o app e a página\n\n${all.length} diferenças, ${rows.length} distintas.\n`,
+    '| peça | em quê | página | app | vezes | onde ver |\n|:-|:-|:-|:-|-:|:-|',
+    ...rows.map(({ d, n }) => `| ${cell(d.onde)} | ${d.que} | ${cell(d.pagina)} | ${cell(d.app)} | ${n} | ${d.em}, ${d.peca} |`),
+    '\n## Fora da comparação, porque o núcleo não tem o dado\n',
+    ...Object.entries(FORA).map(([k, v]) => `- ${k}: ${v}`),
+  ].join('\n')
+}
