@@ -44,6 +44,9 @@ test('criando: o clique recolhe o cartão, o botão vira «Criando…» e o rest
     const working = card.getByTestId('executando')
     await expect(working).toHaveText('Criando…', { timeout: 500 })
     await expect(working).toBeDisabled()
+    // O mesmo giro do passo do trabalho e da transcrição.
+    await expect(working.locator('.spin')).toHaveCSS('animation-duration', '1s')
+    await expect(working.locator('.spin')).toHaveCSS('animation-timing-function', 'steps(12)')
     await expect(card.getByRole('button', { name: /^Recusar/ })).toHaveCount(0)
     await expect(card.getByRole('button', { name: /^Editar/ })).toHaveCount(0)
     await expect(card.locator('blockquote')).toHaveCount(0)

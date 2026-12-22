@@ -344,6 +344,11 @@ function createWindow() {
     fs.writeFileSync(path.join(demo, 'janela.txt'), `${JSON.stringify({ frame, menu: Menu.getApplicationMenu() !== null })}\n`)
   }
   win.webContents.on('context-menu', contextMenu)
+  // Com `backgroundThrottling` desligado a página nunca se vê escondida (`document.hidden` fica falso):
+  // quem sabe que a janela sumiu é este processo, e o CSS para o giro por `data-hidden`.
+  const away = (on) => () => win.webContents.executeJavaScript(`document.documentElement.toggleAttribute('data-hidden', ${on})`).catch(() => {})
+  for (const e of ['minimize', 'hide']) win.on(e, away(true))
+  for (const e of ['restore', 'show']) win.on(e, away(false))
   // O demo (os testes, os prints) não toca som na máquina de quem trabalha.
   if (demo) win.webContents.setAudioMuted(true)
   // A janela nunca sai da interface: nem janela nova, nem navegação.

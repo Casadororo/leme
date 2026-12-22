@@ -4,10 +4,16 @@ import './themes.css'
 import './app.css'
 import './doca.css'
 
-// Com a janela escondida, nenhuma animação anda (o CSS as pausa com `data-hidden`).
+// Com a janela escondida, nenhuma animação anda (o CSS as tira com `data-hidden`).
 const hidden = () => document.documentElement.toggleAttribute('data-hidden', document.hidden)
 document.addEventListener('visibilitychange', hidden)
 hidden()
+
+// Todo giro começa na origem do relógio da página, e assim anda junto com os outros: um quadro
+// redesenha todos.
+document.addEventListener('animationstart', (e) => {
+  if (e.animationName === 'rot') for (const a of (e.target as Element).getAnimations()) a.startTime = 0
+})
 
 // Sem a barra de menu (main.cjs), as teclas que vinham dela: o zoom, a tela cheia, recarregar e
 // fechar (Ctrl+Q também, porque a janela é uma só). Copiar, colar, desfazer e selecionar tudo o

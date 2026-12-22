@@ -145,11 +145,28 @@ export function again(demo: string, env: Record<string, string> = {}): Promise<n
   })
 }
 
+/** Roda uma expressão no processo principal, pelo `--inspect`: o que só ele faz, como minimizar. */
+async function inMain(port: number, expression: string): Promise<void> {
+  const [{ webSocketDebuggerUrl }] = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as { webSocketDebuggerUrl: string }[]
+  const ws = new WebSocket(webSocketDebuggerUrl)
+  await new Promise((resolve, reject) => {
+    ws.onopen = resolve
+    ws.onerror = reject
+  })
+  const reply = new Promise<MessageEvent>((resolve) => (ws.onmessage = resolve))
+  ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, includeCommandLineAPI: true } }))
+  const { result } = JSON.parse(String((await reply).data))
+  ws.close()
+  if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description)
+}
+
 /** `env` soma variáveis ao núcleo (`LEME_DEMO_DIA=cheio`); `LEME_SCHEME=dark` abre toda janela no tema
  * escuro, para os prints de cada tela nos dois temas. `click()` clica na última notificação pedida: no
  * demo nenhuma sai na área de trabalho, o processo principal anota o pedido em notificacoes.txt e clica
  * na última quando `<demo>/clicar-notificacao` muda (`main.cjs`). */
-export async function launch(opts: { scale?: number; demo?: string; env?: Record<string, string> } = {}): Promise<{ page: Page; click(): void; close(): Promise<void> }> {
+export async function launch(
+  opts: { scale?: number; demo?: string; env?: Record<string, string>; inspect?: boolean } = {},
+): Promise<{ page: Page; click(): void; main(expression: string): Promise<void>; close(): Promise<void> }> {
   for (const [app, demo] of open) {
     killApp(app)
     kill(demo)
@@ -160,6 +177,8 @@ export async function launch(opts: { scale?: number; demo?: string; env?: Record
   const cdp = await freePort()
   const flags = [`--remote-debugging-port=${cdp}`]
   if (opts.scale) flags.push(`--force-device-scale-factor=${opts.scale}`)
+  const inspect = opts.inspect ? await freePort() : 0
+  if (inspect) flags.push(`--inspect=${inspect}`)
   const app = start(appEnv(demo, opts.env), flags)
   open.set(app, demo)
   let clicks = 0
@@ -179,6 +198,7 @@ export async function launch(opts: { scale?: number; demo?: string; env?: Record
           return {
             page,
             click: () => fs.writeFileSync(path.join(demo, 'clicar-notificacao'), `${++clicks}\n`),
+            main: (expression: string) => inMain(inspect, expression),
             async close() {
               await browser.close()
               if (app.exitCode === null && app.signalCode === null) {
