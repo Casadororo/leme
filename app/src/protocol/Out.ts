@@ -26,7 +26,12 @@ export type Out = { "t": "mine", text: string, images: Array<string>,
 /**
  * O uuid da mensagem: é por ele que a tela acha a que espera o operador (`Asking`).
  */
-id?: string, } | { "t": "route", ws: string, why: string, line: string, back: string | null, } | { "t": "steps", ws: string, tools: Array<string>, line: string, } | { "t": "text", ws: string, text: string, } | { "t": "partial", ws: string, text: string, } | { "t": "done", ws: string, 
+id?: string, } | { "t": "route", ws: string, why: string, line: string, back: string | null, } | { "t": "steps", ws: string, tools: Array<string>, line: string, } | { "t": "text", ws: string, text: string, 
+/**
+ * Só uma frase de andamento antes de uma ferramenta: a tela a mostra mais apagada, sem
+ * «Ouvir».
+ */
+brief: boolean, } | { "t": "partial", ws: string, text: string, } | { "t": "done", ws: string, 
 /**
  * Cada passo em palavras de trabalho (`said`), até `tasks::MAX_LIST`.
  */

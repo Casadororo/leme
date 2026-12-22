@@ -180,9 +180,12 @@ impl App {
     /// O que o núcleo manda vira linhas; a linha dos passos de uma frente some com o texto dela.
     pub fn out(&mut self, o: Out) {
         let lines: Vec<(Kind, String)> = match o {
-            // Uma ferramenta: o texto que estava sendo escrito era narração e sai da tela.
+            // Os passos entram embaixo do texto, que já chegou inteiro antes deles.
             Out::Steps { ws, line, .. } => {
-                self.partial.remove(&ws);
+                // Um bloco só de quebras de linha não vira texto: sem isto, ele tapava os passos.
+                if self.partial.get(&ws).is_some_and(|p| p.trim().is_empty()) {
+                    self.partial.remove(&ws);
+                }
                 self.live.insert(ws, line);
                 return;
             }
@@ -311,11 +314,11 @@ impl App {
                     .map(|l| (Kind::Dim, l))
                     .collect()
             }
-            Out::Text { ws, text } => {
+            Out::Text { ws, text, brief } => {
                 self.partial.remove(&ws);
                 self.live.remove(&ws);
                 let mut v = self.switch(ws);
-                v.push((Kind::Md, text));
+                v.push((if brief { Kind::Dim } else { Kind::Md }, text));
                 v
             }
             Out::Done {
@@ -1060,6 +1063,7 @@ mod tests {
             app.out(Out::Text {
                 ws: String::new(),
                 text: format!("linha {i}"),
+                brief: false,
             });
         }
         press(&mut app, KeyCode::PageUp);
@@ -1214,8 +1218,8 @@ id: None,
             },
             Out::Text {
                 ws: "pedidos".into(),
-                text: "Li o fio: perguntaram se era o mesmo erro da semana passada. Propus a resposta abaixo; nada sai sem o seu Enter.".into(),
-            },
+                text: "Li o fio: perguntaram se era o mesmo erro da semana passada. Propus a resposta abaixo; nada sai sem o seu Enter.".into(), brief: false,
+},
             Out::Done {
                 work: String::new(),
                 ws: "pedidos".into(),
@@ -1387,6 +1391,7 @@ id: None,
         app.out(Out::Text {
             ws: String::new(),
             text: "A **fila** voltou a andar.".into(),
+            brief: false,
         });
         let rows = text(&screen(&mut app, 40, 8));
         assert_eq!(
@@ -1396,10 +1401,15 @@ id: None,
             1,
             "{rows:#?}"
         );
-        // O texto que vem antes de uma ferramenta era narração: sai da tela com os passos dela.
+        // O texto de antes de uma ferramenta chega inteiro e fica; os passos entram embaixo.
         app.out(Out::Partial {
             ws: String::new(),
             text: "Vou ler o card.".into(),
+        });
+        app.out(Out::Text {
+            ws: String::new(),
+            text: "Vou ler o card.".into(),
+            brief: true,
         });
         app.out(Out::Steps {
             ws: String::new(),
@@ -1407,8 +1417,9 @@ id: None,
             line: "leu os cards".into(),
         });
         let rows = text(&screen(&mut app, 40, 8));
-        assert!(!rows.iter().any(|r| r.contains("Vou ler")), "{rows:#?}");
-        assert!(rows.iter().any(|r| r.contains("leu os cards")), "{rows:#?}");
+        let at = |s: &str| rows.iter().position(|r| r.contains(s));
+        assert!(at("Vou ler o card.") < at("leu os cards"), "{rows:#?}");
+        assert!(at("Vou ler o card.").is_some(), "{rows:#?}");
         app.out(Out::Partial {
             ws: String::new(),
             text: "sobrou".into(),
@@ -1416,6 +1427,18 @@ id: None,
         app.out(Out::Busy { busy: false });
         assert!(app.partial.is_empty());
         assert!(!text(&screen(&mut app, 40, 8)).iter().any(|r| r == "sobrou"));
+        // Um bloco só de quebras de linha não tapa os passos.
+        app.out(Out::Partial {
+            ws: String::new(),
+            text: "\n\n".into(),
+        });
+        app.out(Out::Steps {
+            ws: String::new(),
+            tools: vec![],
+            line: "leu o PR".into(),
+        });
+        let rows = text(&screen(&mut app, 40, 8));
+        assert!(rows.iter().any(|r| r.contains("leu o PR")), "{rows:#?}");
     }
 
     fn color(c: Color, default: &str) -> String {
@@ -1521,8 +1544,8 @@ id: None,
             },
             Out::Text {
                 ws: "pedidos".into(),
-                text: "A importação grava antes de conferir a chave: o lote abre uma transação por arquivo e só checa o número do pedido no commit (src/importacao.rs:40-58). O webhook confere a chave antes de gravar desde a acme/loja#12 (src/webhook.rs:22).".into(),
-            },
+                text: "A importação grava antes de conferir a chave: o lote abre uma transação por arquivo e só checa o número do pedido no commit (src/importacao.rs:40-58). O webhook confere a chave antes de gravar desde a acme/loja#12 (src/webhook.rs:22).".into(), brief: false,
+},
             Out::Done {
                 work: String::new(),
                 ws: "pedidos".into(),
@@ -1626,6 +1649,7 @@ id: None,
         app.out(Out::Text {
             ws: "pedidos".into(),
             text: "Voltou, mas não pelo mesmo motivo.".into(),
+            brief: false,
         });
         assert_eq!(
             app.lines[app.lines.len() - 2..],
@@ -1701,8 +1725,8 @@ id: None,
             },
             Out::Text {
                 ws: "pedidos".into(),
-                text: "Voltou, mas **não pelo mesmo motivo**: a dedup da acme/loja#12 trata o reenvio do webhook, e o caso de hoje é a *importação em lote*.\n\n### Onde está\n\n| PR | o quê | estado |\n|:-|:-|:-|\n| acme/loja#12 | dedup do webhook | mergeado ✓ |\n| acme/loja#31 | dedup da importação | aberto |\n\n### O que falta\n\n- [x] o webhook confere a chave desde 18/11\n- [ ] a importação grava antes de conferir (`src/importacao.rs:40-58`)\n\n```rust\nif existe(&chave)? { return Ok(()); }\n```\n\n> A correção é conferir a chave na mesma transação do lote.\n\nMais no [desenho da importação](https://example.com/loja/importacao).".into(),
-            },
+                text: "Voltou, mas **não pelo mesmo motivo**: a dedup da acme/loja#12 trata o reenvio do webhook, e o caso de hoje é a *importação em lote*.\n\n### Onde está\n\n| PR | o quê | estado |\n|:-|:-|:-|\n| acme/loja#12 | dedup do webhook | mergeado ✓ |\n| acme/loja#31 | dedup da importação | aberto |\n\n### O que falta\n\n- [x] o webhook confere a chave desde 18/11\n- [ ] a importação grava antes de conferir (`src/importacao.rs:40-58`)\n\n```rust\nif existe(&chave)? { return Ok(()); }\n```\n\n> A correção é conferir a chave na mesma transação do lote.\n\nMais no [desenho da importação](https://example.com/loja/importacao).".into(), brief: false,
+},
             Out::Done {
                 work: String::new(),
                 ws: "pedidos".into(),

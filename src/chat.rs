@@ -190,11 +190,16 @@ pub enum Out {
         tools: Vec<String>,
         line: String,
     },
-    /// Um trecho da resposta do cérebro, inteiro: substitui os `Partial` dele.
+    /// Um bloco de texto do cérebro, inteiro: substitui os `Partial` dele e fica na conversa. Um
+    /// turno tem vários quando ele escreve antes de uma ferramenta.
     Text {
         #[serde(default)]
         ws: String,
         text: String,
+        /// Só uma frase de andamento antes de uma ferramenta: a tela a mostra mais apagada, sem
+        /// «Ouvir».
+        #[serde(default)]
+        brief: bool,
     },
     /// Um pedaço do texto enquanto o cérebro escreve, para somar ao que já veio. O `Text` seguinte
     /// (ou o fim do turno) o substitui; não se grava em `tela.jsonl`.
@@ -2020,16 +2025,22 @@ impl<'a> Chat<'a> {
                         }
                         None => return,
                     },
-                    // A narração entra na lista dos passos que a ferramenta logo depois manda; os
-                    // `Steps` tiram da tela o texto que ela tinha escrito.
-                    Event::Said(t) => {
-                        told.push(t.into());
+                    // O texto de antes de uma ferramenta fica na conversa; os passos dela entram
+                    // embaixo, mesmo que a linha deles se repita.
+                    Event::Said(t, brief) => {
+                        tx.send(Out::Text {
+                            ws: ws.clone(),
+                            text: t.into(),
+                            brief,
+                        });
+                        shown.clear();
                         return;
                     }
                     Event::Text(t) => {
                         tx.send(Out::Text {
                             ws: ws.clone(),
                             text: t.into(),
+                            brief: false,
                         });
                         return;
                     }
@@ -2264,8 +2275,10 @@ impl<'a> Chat<'a> {
         // O turno acabou, com rodada ou sem ela (erro, vazio, remetido): a anotação do `/mover` vale
         // só para ele.
         let unlearned = self.unlearn.remove(&(ws.clone(), body.clone()));
-        let reply = out.text.trim();
-        let marker = reply
+        let reply = out.reply();
+        let marker = out
+            .text
+            .trim()
             .strip_prefix("[rota:")
             .and_then(|r| r.split(']').next())
             .map(slug);
@@ -2417,6 +2430,7 @@ impl<'a> Chat<'a> {
         self.out(Out::Text {
             ws: ws.into(),
             text: text.clone(),
+            brief: false,
         });
         let now = time::now_ms();
         let r = db::Round {
@@ -3749,7 +3763,11 @@ pub fn said(name: &str, input: &Value) -> String {
 /// Para onde foi o pedido de um turno que acabou sem o cérebro dizer. `card`: um cartão novo espera o
 /// Enter. `refused`: ele tentou passá-lo a um trabalho, e o núcleo recusou.
 fn fate_of(out: &TurnOut, card: bool, refused: bool) -> (&'static str, &str) {
-    let text = out.text.trim();
+    // Sem texto depois da última ferramenta, a resposta é o bloco de antes dela.
+    let blocks = out.before.iter().rev().map(|(t, _)| t.as_str());
+    let mut blocks = std::iter::once(out.text.as_str()).chain(blocks);
+    let text = blocks.find(|t| !t.trim().is_empty()).unwrap_or_default();
+    let text = text.trim();
     let last = text.lines().last().unwrap_or_default().trim();
     // A pergunta não é sempre a última frase: «Qual das duas eu coloco? O prazo é o de entrega.»
     let question = match last.ends_with('?') {
@@ -5840,10 +5858,7 @@ pub mod tests {
             }]
         );
         assert!(queues[1].1.is_empty() && queues[1].0 < pedidos[0]);
-        assert!(
-            texts(&outs).contains(&"resposta 1\n\nresposta 2"),
-            "{outs:#?}"
-        );
+        assert!(texts(&outs).contains(&"resposta 2"), "{outs:#?}");
         let c = db::open(&cfg.db_path()).unwrap();
         let rounds: Vec<(String, String)> = c
             .prepare("SELECT ws, src FROM round ORDER BY src")
@@ -6001,22 +6016,26 @@ pub mod tests {
     }
 
     /// A mensagem que chega com uma ferramenta rodando entra no mesmo turno, com o número dela, e a
-    /// resposta é uma só. A que só é lida depois do fim do turno também: as duas respostas vão juntas.
+    /// resposta é uma só. A que só é lida depois do fim do turno também: as duas ficam na conversa.
     #[test]
     fn a_message_reaches_the_turn_that_is_running() {
         brain::tests::use_fake_claude();
-        for (name, first, reply) in [
-            ("meio", "NO_MEIO: a tabela duplicou?", "respondi aos dois"),
+        for (name, first, replies) in [
+            (
+                "meio",
+                "NO_MEIO: a tabela duplicou?",
+                &["respondi aos dois"][..],
+            ),
             (
                 "meio-fim",
                 "NO_MEIO DEPOIS_DO_FIM: a tabela duplicou?",
-                "respondi ao primeiro\n\ne ao segundo",
+                &["respondi ao primeiro", "e ao segundo"][..],
             ),
         ] {
             let cfg = config(name);
             cfg.ensure_data_dir().unwrap();
             let outs = run(&cfg, vec![line(first), line("e o frete?")]);
-            assert_eq!(texts(&outs), [reply], "{outs:#?}");
+            assert_eq!(texts(&outs), replies, "{outs:#?}");
             let done = |o: &&Out| matches!(o, Out::Done { .. });
             assert_eq!(outs.iter().filter(done).count(), 1, "{outs:#?}");
             let queue = outs.iter().rev().find_map(|o| match o {
@@ -6906,8 +6925,8 @@ pub mod tests {
     }
 
     /// Palavra a palavra: os pedaços vão à tela antes e depois da ferramenta. O texto de antes dela
-    /// é narração: os passos o tiram da tela e o guardam numa frase, e `tela.jsonl`, o log e o banco
-    /// guardam só a resposta, o texto inteiro de depois da última ferramenta.
+    /// fica: vai inteiro à tela e a `tela.jsonl`, na ordem, antes dos passos. A memória guarda a
+    /// resposta sem a frase que era só andamento.
     /// Pensar a fundo pela conversa: o passo aparece na linha do fim, o registro do turno guarda os
     /// dois modelos, e só a mensagem seguinte da frente leva o aviso de que o turno anterior pensou a
     /// fundo, sem o alerta de cache quebrado que a volta ao modelo da frente daria.
@@ -6957,7 +6976,7 @@ pub mod tests {
     }
 
     #[test]
-    fn the_reply_goes_out_in_pieces_and_only_the_answer_is_kept() {
+    fn the_text_before_a_tool_stays_and_the_steps_come_after_it() {
         brain::tests::use_fake_claude();
         let cfg = config("palavra");
         cfg.ensure_data_dir().unwrap();
@@ -6968,7 +6987,8 @@ pub mod tests {
         assert_eq!(
             kinds(&outs),
             [
-                "mine", "route", "front", "partial", "partial", "steps", "partial", "text", "done"
+                "mine", "route", "front", "partial", "partial", "text", "steps", "partial", "text",
+                "done"
             ]
         );
         assert_eq!(
@@ -6978,21 +6998,31 @@ pub mod tests {
                 text: "Antes ".into()
             }
         );
-        let Out::Steps { tools, .. } = &outs[5] else {
-            panic!("{:?}", outs[5])
-        };
-        assert_eq!(tools, &["Antes da busca", "consultou a memória"]);
         assert_eq!(
-            outs[7],
+            outs[5],
             Out::Text {
                 ws: "geral".into(),
-                text: "Depois.".into()
+                text: "Antes da busca.".into(),
+                brief: true,
             }
         );
-        let Out::Done { tools, .. } = &outs[8] else {
-            panic!("{:?}", outs[8])
+        let Out::Steps { tools, .. } = &outs[6] else {
+            panic!("{:?}", outs[6])
         };
-        assert_eq!(tools, &["Antes da busca", "consultou a memória"]);
+        // A frase já está na conversa: os passos não a repetem.
+        assert_eq!(tools, &["consultou a memória"]);
+        assert_eq!(
+            outs[8],
+            Out::Text {
+                ws: "geral".into(),
+                text: "Depois.".into(),
+                brief: false,
+            }
+        );
+        let Out::Done { tools, .. } = &outs[9] else {
+            panic!("{:?}", outs[9])
+        };
+        assert_eq!(tools, &["consultou a memória"]);
         r.pool.shutdown();
         let file = std::fs::read_to_string(cfg.data_dir.join(SCREEN)).unwrap();
         assert!(!file.contains("partial"), "{file}");
@@ -7003,11 +7033,86 @@ pub mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(texts, ["Depois."]);
+        assert_eq!(texts, ["Antes da busca.", "Depois."]);
         let round: String =
             r.c.query_row("SELECT text FROM round", [], |x| x.get(0))
                 .unwrap();
-        assert_eq!(round, "escreve parcial\n\nDepois.");
+        assert_eq!(round, "escreve parcial\n\nAntes da busca.\n\nDepois.");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O texto e a ordem do que a conversa reaberta mostra.
+    fn kept_texts(cfg: &Config) -> Vec<(String, bool)> {
+        saved(&cfg.data_dir.join(SCREEN), KEEP)
+            .into_iter()
+            .filter_map(|o| match o {
+                Out::Text { text, brief, .. } => Some((text, brief)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Várias ferramentas seguidas e uma resposta antes da última delas: tudo o que foi escrito fica
+    /// na conversa reaberta e na memória.
+    #[test]
+    fn an_answer_written_before_the_last_tool_is_not_lost() {
+        brain::tests::use_fake_claude();
+        let cfg = config("varias");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.say("VARIAS").unwrap();
+        unbusy(&rx);
+        r.pool.shutdown();
+        assert_eq!(
+            kept_texts(&cfg),
+            [
+                ("A dedup fica na importação.".to_string(), false),
+                ("Vou ver o card.".to_string(), true),
+                ("Pronto.".to_string(), false),
+            ]
+        );
+        let round: String =
+            r.c.query_row("SELECT text FROM round", [], |x| x.get(0))
+                .unwrap();
+        assert_eq!(
+            round,
+            "VARIAS\n\nA dedup fica na importação.\n\nVou ver o card.\n\nPronto."
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Interrompido no meio do último bloco, o que já tinha passado na tela fica, e o pedaço também.
+    #[test]
+    fn stopping_midway_keeps_what_was_on_the_screen() {
+        brain::tests::use_fake_claude();
+        let cfg = config("para-no-meio");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.handle("PARA_NO_MEIO").unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !rx
+            .try_iter()
+            .any(|o| matches!(&o, Out::Partial { text, .. } if text == "Meia resposta"))
+        {
+            assert!(std::time::Instant::now() < until, "o pedaço não chegou");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        r.say("/parar").unwrap();
+        unbusy(&rx);
+        r.pool.shutdown();
+        assert_eq!(
+            kept_texts(&cfg)
+                .iter()
+                .map(|t| t.0.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "A dedup fica na importação.",
+                "Vou ver o card.",
+                "Meia resposta"
+            ]
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -7371,6 +7476,7 @@ pub mod tests {
             s.send(Out::Text {
                 ws: String::new(),
                 text: format!("r{i}"),
+                brief: false,
             });
         }
         s.send(event.clone());

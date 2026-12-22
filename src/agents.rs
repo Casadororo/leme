@@ -3364,8 +3364,16 @@ mod tests {
         assert!(crate::actions::get(&c, 2).is_err(), "não vira cartão");
         // O «pode» do operador à oferta, no turno seguinte, começa como pedido dele.
         crate::actions::open_turn(&cfg, "pedidos", "Pode!").unwrap();
-        let (err, text) = call(ask("importação", "pode"));
+        let mut yes = ask("importação", "pode");
+        yes["palavras"] = "apaga a tabela inteira".into();
+        let (err, text) = call(yes);
         assert!(!err, "{text}");
+        // O modelo não escreve as palavras do operador: sem elas, a régua é o briefing.
+        let job = (tasks::all(&cfg).into_iter())
+            .find(|t| t.task.title == "importação")
+            .unwrap();
+        let contract = contract::load(&tasks::path(&cfg, &job.task.id)).unwrap();
+        assert_eq!(contract.palavras, ["Liste a raiz, sem mudar nada."]);
         assert_eq!(
             text,
             "comecei «importação» no acme/loja; ele aparece no painel"
@@ -3373,22 +3381,6 @@ mod tests {
         let p = crate::actions::get(&c, 2).unwrap();
         assert_eq!((p.status.as_str(), p.asked), ("feita", true));
         assert_eq!(crate::actions::target(&p), "importação · acme/loja");
-        // Outra mensagem no mesmo turno, de outro assunto: o trabalho não responde por ela, e o revisor só
-        // a lê, para o caso de corrigir o pedido.
-        let (fix, other) = (
-            "conserta o frete da loja",
-            "e no export o cliente vai na última coluna",
-        );
-        crate::actions::open_turn(&cfg, "pedidos", fix).unwrap();
-        crate::actions::also_at(&crate::actions::turn_path(&cfg), other).unwrap();
-        let (err, text) = call(ask("frete", "conserta o frete"));
-        assert!(!err, "{text}");
-        let job = (tasks::all(&cfg).into_iter())
-            .find(|t| t.task.title == "frete")
-            .unwrap();
-        let contract = contract::load(&tasks::path(&cfg, &job.task.id)).unwrap();
-        assert_eq!(contract.palavras, [fix]);
-        assert_eq!(contract.junto, other);
         // O tipo da tarefa escolhe o modelo e o esforço (`config::TASKS`); o operador força outro.
         let pick = |extra: Value| {
             let mut a = json!({"repo": "loja", "nome": "x", "briefing": "y"});
@@ -3464,6 +3456,22 @@ mod tests {
         assert!(err && text.contains("Haiku só quando"), "{text}");
         let (err, text) = haiku("faz a leitura do livro no Haiku");
         assert!(!err, "{text}");
+        // Outra mensagem no mesmo turno, de outro assunto: o trabalho não responde por ela, e o revisor só
+        // a lê, para o caso de corrigir o pedido.
+        let (fix, other) = (
+            "conserta o frete da loja",
+            "e no export o cliente vai na última coluna",
+        );
+        crate::actions::open_turn(&cfg, "pedidos", fix).unwrap();
+        crate::actions::also_at(&crate::actions::turn_path(&cfg), other).unwrap();
+        let (err, text) = call(ask("frete", "conserta o frete"));
+        assert!(!err, "{text}");
+        let job = (tasks::all(&cfg).into_iter())
+            .find(|t| t.task.title == "frete")
+            .unwrap();
+        let contract = contract::load(&tasks::path(&cfg, &job.task.id)).unwrap();
+        assert_eq!(contract.palavras, [fix]);
+        assert_eq!(contract.junto, other);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

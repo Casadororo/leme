@@ -1174,13 +1174,11 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
         // O que o leme conta dos cartões, dos trabalhos e dos outros pedidos cita o assunto deles
         // («envio no Slack»), e não é pedido.
         let line = &*re_told.replace_all(line, "");
-        // A mensagem que chegou no meio do turno: o Claude Code a devolve quando o modelo a lê.
-        if let Some(uuid) = serde_json::from_str::<serde_json::Value>(&raw)
-            .ok()
-            .and_then(|v| v["uuid"].as_str().map(String::from))
-        {
-            demo_out(&json!({"type":"user","isReplay":true,"uuid":uuid}).to_string());
-        }
+        // O Claude Code devolve a mensagem quando o modelo a lê, com o uuid da que chegou no meio.
+        let uuid = serde_json::from_str::<serde_json::Value>(&raw).map(|v| v["uuid"].clone());
+        demo_out(
+            &json!({"type":"user","isReplay":true,"uuid":uuid.unwrap_or_default()}).to_string(),
+        );
         n += 1;
         if line.contains("acabou a análise do pedido") {
             if line.contains("confere de novo") && !std::mem::replace(&mut checked, true) {
@@ -1224,6 +1222,36 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 "O total sai cortado porque a coluna da tela de pedidos tem largura fixa. Corrijo na acme/loja?",
             );
             end(9);
+        } else if line.contains("dez leituras") {
+            // Uma frase antes de cada leitura: as dez viram um parágrafo só, e nada some.
+            for i in 1..=10 {
+                say(n, &format!("Vou ver o ponto {i}."));
+                step(n, "recall");
+            }
+            say(
+                n,
+                "Li os dez pontos: a duplicação está na importação em lote.",
+            );
+            end(21);
+        } else if line.contains("passo a passo") || line.contains("até eu parar") {
+            // Texto, ferramentas, a resposta antes de uma que grava, e o fim: tudo fica na tela.
+            say(n, "Vou ver o PR da importação.");
+            step(n, "recall");
+            step(n, "entity");
+            step(n, "recall");
+            if line.contains("até eu parar") {
+                demo_out(
+                    &json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"A duplicação voltou pela"}}}).to_string(),
+                );
+                continue;
+            }
+            say(
+                n,
+                "A duplicação voltou pela importação em lote, e não pelo webhook: o lote grava sem conferir a chave.\n\nA correção está no acme/loja#31, que entrou ontem à noite.",
+            );
+            step(n, "guardar_na_memoria");
+            say(n, "Guardei isso para a próxima vez.");
+            end(21);
         } else if line.contains("guarda na memória") {
             step(n, "recall");
             step(n, "guardar_na_memoria");
@@ -2581,6 +2609,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
     screen.push(Out::Text {
         ws: "geral".into(),
         text: "Subi 4 trabalhos, um por PR com CI vermelho. Daqui eu só aviso o que terminar ou precisar de você; o resto fica no painel.".into(),
+        brief: false,
     });
     screen.extend((1..=4).filter_map(|i| event(&format!("trabalho:w{i:02}"))));
     let lines: String = screen

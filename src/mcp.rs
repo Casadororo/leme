@@ -665,10 +665,8 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             // O que a conferência usa de régua são as palavras dele, gravadas pelo núcleo; o «sim» a uma
             // oferta não diz nada, e aí vale o briefing.
             let mut args = args.clone();
-            if !own.is_empty() {
-                args["palavras"] = own.join("\n\n").into();
-                args["junto"] = rest.join("\n\n").into();
-            }
+            args["palavras"] = (!own.is_empty()).then(|| own.join("\n\n")).into();
+            args["junto"] = rest.join("\n\n").into();
             let a = agents::launch_args(cfg, &args, t["ws"].as_str().unwrap_or_default())?;
             let rationale = args["motivo"].as_str().unwrap_or_default();
             let c = db::open(&cfg.db_path())?;
