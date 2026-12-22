@@ -20,7 +20,12 @@ import type { Waiting } from "./Waiting";
  * lê de volta ao reabrir: um campo novo leva `#[serde(default)]`, para as linhas antigas continuarem
  * lidas (a que não se lê fica fora da tela).
  */
-export type Out = { "t": "mine", text: string, images: Array<string>, } | { "t": "route", ws: string, why: string, line: string, back: string | null, } | { "t": "steps", ws: string, tools: Array<string>, line: string, } | { "t": "text", ws: string, text: string, } | { "t": "partial", ws: string, text: string, } | { "t": "done", ws: string, 
+export type Out = { "t": "mine", text: string, images: Array<string>, } | { "t": "route", ws: string, why: string, line: string, back: string | null, } | { "t": "steps", ws: string, tools: Array<string>, line: string, } | { "t": "text", ws: string, text: string, 
+/**
+ * Só uma frase de andamento antes de uma ferramenta: a tela a mostra mais apagada, sem
+ * «Ouvir».
+ */
+brief: boolean, } | { "t": "partial", ws: string, text: string, } | { "t": "done", ws: string, 
 /**
  * Cada passo em palavras de trabalho (`said`), até `tasks::MAX_LIST`.
  */
@@ -33,7 +38,15 @@ work: string, secs: number, cost: number, deep: Array<Deep>,
  * As lembranças que pesaram na resposta (o que a memória trouxe ao cérebro e os fatos do fim
  * da mensagem): o «lembrou N» as abre na tela de memória.
  */
-memory: Array<Memo>, interrupted: boolean, contaminated: boolean, error: string | null, } | { "t": "proposal", id: number, kind: string, title: string, tier: string, to: string, text: string, rationale: string, contaminated: boolean, needs_enter: boolean, lines: Array<string>, 
+memory: Array<Memo>, interrupted: boolean, contaminated: boolean, error: string | null, } | { "t": "proposal", id: number, 
+/**
+ * A frente que o propôs: com uma tarefa aberta, o cartão de outra frente vai para a principal.
+ */
+ws: string, 
+/**
+ * Quando nasceu (0: não se sabe): um que não é de agora diz de quando é.
+ */
+at: number, kind: string, title: string, tier: string, to: string, text: string, rationale: string, contaminated: boolean, needs_enter: boolean, lines: Array<string>, 
 /**
  * T3: o nome que o operador digita para aprovar.
  */
@@ -134,4 +147,8 @@ id: number, wav_b64: string, error: string | null,
 /**
  * Ainda vêm trechos deste pedido depois deste.
  */
-more: boolean, } | { "t": "voicestatus", status: VoiceStatus, };
+more: boolean, } | { "t": "voicestatus", status: VoiceStatus, 
+/**
+ * Responde a um `In::VoiceCheck`, com o id dele.
+ */
+asked?: number, };

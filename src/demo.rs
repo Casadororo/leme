@@ -968,6 +968,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
     let re_deploy_id = regex::Regex::new(r"deploy de hoje[^\\]*?(agenda:[a-z0-9]+)").unwrap();
     let re_analise_id = regex::Regex::new(r"análise (s[0-9a-f]+)").unwrap();
     let re_trabalho_id = regex::Regex::new(r"trabalho:[a-z0-9]+").unwrap();
+    let re_waiting = regex::Regex::new(r"decisão do operador: (\d+)").unwrap();
     let stdin = std::io::stdin();
     let mut lines = stdin.lock().lines();
     while let Some(Ok(raw)) = lines.next() {
@@ -997,7 +998,12 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
         let line = line
             .split_once("[leme · formato")
             .map_or(line, |(before, _)| before);
+        // O aviso dos cartões que esperam cita o tipo deles («envio no Slack»), e não é pedido.
+        let line = line
+            .split_once("[leme · cartões que esperam")
+            .map_or(line, |(said, _)| said);
         n += 1;
+        demo_out(r#"{"type":"user","isReplay":true,"message":{"role":"user","content":"dito"}}"#);
         if line.contains(r#""type":"image""#) {
             let k = line.matches(r#""type":"image""#).count();
             say(
@@ -1005,6 +1011,36 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 &format!("Recebi {k} imagem(ns) junto com a mensagem e olhei antes de responder."),
             );
             end(15);
+        } else if line.contains("dez leituras") {
+            // Uma frase antes de cada leitura: as dez viram um parágrafo só, e nada some.
+            for i in 1..=10 {
+                say(n, &format!("Vou ver o ponto {i}."));
+                step(n, "recall");
+            }
+            say(
+                n,
+                "Li os dez pontos: a duplicação está na importação em lote.",
+            );
+            end(21);
+        } else if line.contains("passo a passo") || line.contains("até eu parar") {
+            // Texto, ferramentas, a resposta antes de uma que grava, e o fim: tudo fica na tela.
+            say(n, "Vou ver o PR da importação.");
+            step(n, "recall");
+            step(n, "entity");
+            step(n, "recall");
+            if line.contains("até eu parar") {
+                demo_out(
+                    &json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"A duplicação voltou pela"}}}).to_string(),
+                );
+                continue;
+            }
+            say(
+                n,
+                "A duplicação voltou pela importação em lote, e não pelo webhook: o lote grava sem conferir a chave.\n\nA correção está no acme/loja#31, que entrou ontem à noite.",
+            );
+            step(n, "guardar_na_memoria");
+            say(n, "Guardei isso para a próxima vez.");
+            end(21);
         } else if line.contains("guarda na memória") {
             step(n, "recall");
             step(n, "guardar_na_memoria");
@@ -1132,6 +1168,29 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 "Comecei a pesquisa; ela aparece no painel, e o resultado chega na sua próxima mensagem.",
             );
             end(12);
+        } else if line.contains("na verdade, manda assim") {
+            // A correção: tira o cartão que o núcleo disse que espera e propõe o outro no lugar.
+            let old: i64 = re_waiting
+                .captures(&raw)
+                .and_then(|c| c[1].parse().ok())
+                .unwrap_or(0);
+            step(n, "retirar_cartao");
+            demo_mcp(
+                &exe,
+                "retirar_cartao",
+                json!({"id":old,"ordem":"na verdade, manda assim"}),
+            );
+            step(n, "propor_envio");
+            demo_mcp(
+                &exe,
+                "propor_envio",
+                json!({"canal":"C0LOJA42","fio":"1765800000.000100","canal_nome":"loja-suporte","fio_inicio":"Alguém viu pedido duplicado de novo hoje?","texto":"Foi a importação em lote; o PR acme/loja#31 corrige.","motivo":"o operador pediu o texto mais curto"}),
+            );
+            say(
+                n,
+                "Troquei o texto: o cartão antigo saiu, e o novo espera a sua decisão.",
+            );
+            end(20);
         } else if line.contains("só a Ana") {
             step(n, "propor_envio");
             demo_mcp(
@@ -1419,6 +1478,10 @@ pub fn setup(dir: &Path) -> Res<()> {
     for (name, card) in CARDS {
         std::fs::write(data.join("cards").join(format!("{name}.md")), card)?;
     }
+    // O motor de voz «instalado» são arquivos vazios; `LEME_DEMO_VOZ=ausente` (ou `falha`) começa sem.
+    if std::env::var_os("LEME_DEMO_VOZ").is_none() {
+        crate::audio::fake_engines(&data.join("modelos"))?;
+    }
     let exe = std::env::current_exe()?;
     let dir_str = dir.to_string_lossy().into_owned();
     let claude = platform::write_wrapper(&dir, "claude", &exe, &["_demo-claude", &dir_str])?;
@@ -1629,6 +1692,8 @@ fn memory(cfg: &Config) -> Res<()> {
 /// lugar do merge, o que mudou nos PRs abertos (`prs_later`); com `LEME_DEMO_RESUMO`, o resumo do dia
 /// de quem abre o leme fechado desde ontem.
 pub fn events_later(cfg: &Config) {
+    // `LEME_DEMO_LENTO_ABRIR` (segundos): o núcleo demora a responder, como num disco lento.
+    env_sleep("LEME_DEMO_LENTO_ABRIR");
     if let Err(e) = memory(cfg) {
         eprintln!("leme serve: a memória do demo falhou: {e}");
     }
@@ -2325,6 +2390,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
     screen.push(Out::Text {
         ws: "geral".into(),
         text: "Subi 4 trabalhos, um por PR com CI vermelho. Daqui eu só aviso o que terminar ou precisar de você; o resto fica no painel.".into(),
+        brief: false,
     });
     screen.extend((1..=4).filter_map(|i| event(&format!("trabalho:w{i:02}"))));
     let lines: String = screen

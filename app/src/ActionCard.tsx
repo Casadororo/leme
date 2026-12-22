@@ -7,11 +7,11 @@ import { useState } from 'react'
 import { Icon, KIND_ICON } from './icons'
 import { OpenLink } from './pieces'
 import type { Choice } from './protocol/Choice'
-import type { Item } from './chat'
+import type { Card } from './chat'
 
-type Card = Extract<Item, { k: 'card' }>
-
-export function ActionCard({ c, decide }: { c: Card; decide: (id: number, choice: Choice, text?: string) => void }) {
+/** `keys`: as teclas da caixa vazia decidem este cartão (`nextCard`); com vários esperando, os outros não
+ * as mostram. `age`: de quando ele é, se não é de agora. */
+export function ActionCard({ c, decide, keys, age }: { c: Card; decide: (id: number, choice: Choice, text?: string) => void; keys: boolean; age: string | null }) {
   const { p, decided, run, tap } = c
   const [open, setOpen] = useState(p.open)
   const [draft, setDraft] = useState<string | null>(null)
@@ -42,6 +42,11 @@ export function ActionCard({ c, decide }: { c: Card; decide: (id: number, choice
           <Icon n={KIND_ICON[p.kind] ?? 'envio'} size={14} />
         </span>
         <strong>{p.title}</strong>
+        {waiting && age && (
+          <span className="age" data-testid="idade">
+            {age}
+          </span>
+        )}
         <span className="tier">{p.tier_label}</span>
       </header>
       <p className="to-line">
@@ -87,7 +92,7 @@ export function ActionCard({ c, decide }: { c: Card; decide: (id: number, choice
           {draft === null ? (
             <blockquote className="exact">{p.text}</blockquote>
           ) : (
-            <textarea className="exact" aria-label="texto da proposta" value={draft} rows={2} onChange={(e) => setDraft(e.target.value)} />
+            <textarea className="exact" aria-label="texto da proposta" data-edicao autoFocus value={draft} rows={2} onChange={(e) => setDraft(e.target.value)} />
           )}
           {p.detail && (
             <details className="ids">
@@ -143,6 +148,7 @@ export function ActionCard({ c, decide }: { c: Card; decide: (id: number, choice
               className="confirm"
               aria-label={p.swap?.hint ?? 'novo valor'}
               placeholder={p.swap?.hint}
+              data-edicao
               autoFocus
               value={swap}
               onChange={(e) => setSwap(e.target.value)}
@@ -167,7 +173,7 @@ export function ActionCard({ c, decide }: { c: Card; decide: (id: number, choice
               />
             )}
             <button className="primary" disabled={!named} onClick={approve}>
-              {p.verb} <kbd>Enter</kbd>
+              {p.verb} {keys && <kbd>Enter</kbd>}
             </button>
             {more && (
               <button className="ghost" data-testid="ver-tudo" aria-expanded={expanded} onClick={() => setOpen(!open)}>
@@ -181,12 +187,13 @@ export function ActionCard({ c, decide }: { c: Card; decide: (id: number, choice
             )}
             {!p.confirm && (
               <button
+                data-key="e"
                 onClick={() => {
                   setOpen(true)
                   setDraft(p.text)
                 }}
               >
-                Editar <kbd>e</kbd>
+                Editar {keys && <kbd>e</kbd>}
               </button>
             )}
             {p.swap && (
@@ -196,11 +203,11 @@ export function ActionCard({ c, decide }: { c: Card; decide: (id: number, choice
                   setSwap('')
                 }}
               >
-                {p.swap.label} <kbd>{p.swap.key}</kbd>
+                {p.swap.label} {keys && <kbd>{p.swap.key}</kbd>}
               </button>
             )}
             <button className="ghost" onClick={() => decide(p.id, 'refuse')}>
-              Recusar <kbd>x</kbd>
+              Recusar {keys && <kbd>x</kbd>}
             </button>
             {c.edited && <span className="edited">editado · pede o Enter de novo</span>}
             {p.confirm && <span className="hint">Enter sozinho não aprova</span>}
