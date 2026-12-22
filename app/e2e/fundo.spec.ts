@@ -20,7 +20,7 @@ test('o /fundo roda fora da conversa: a conversa segue, a pesquisa fica pronta c
     await expect(task.locator('.state')).toHaveText('rodando')
     // A linha ao vivo é a narração da pesquisa, sem nome de modelo.
     await expect(task.locator('.progress')).toContainText(/Vou procurar|Agora vou comparar/)
-    await expect(task.locator('.progress')).not.toContainText('haiku')
+    await expect(task.locator('.progress')).not.toContainText('sonnet')
     await expect(task.getByRole('button', { name: 'parar' })).toBeVisible()
 
     // Com a pesquisa rodando, outra frente conversa.

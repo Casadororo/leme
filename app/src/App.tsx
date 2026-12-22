@@ -604,8 +604,8 @@ function TaskCard({ task, live, back }: { task: Opened; live?: Task; back: () =>
   )
 }
 
-/** O fim da mensagem do trabalho que se vê junto das opções, em caracteres: a pergunta que ficou antes dele
- * se repete ali. */
+/** Quanto texto cabe entre a pergunta e as opções, em caracteres, para as duas se verem juntas: a que ficou
+ * mais longe se repete ali. */
 const LONG = 600
 
 /** O fim da conversa com um trabalho: o que ele faz agora, «escrevendo…» enquanto a última mensagem não
@@ -623,10 +623,11 @@ function Answering({ t, talk, answer }: { t?: Task; talk: Told[]; answer: (id: s
   }
   if (t?.state !== ASKS || mine) return null
   const asked = t.summary ?? ''
+  const near = (said: string) => said.includes(asked) && said.length - said.lastIndexOf(asked) - asked.length < LONG
   const said = last?.from ? last.text : ''
   return (
     <div className="asked" data-testid="responda">
-      {asked && !said.slice(-LONG).includes(asked) && <Markdown text={asked} className="q" />}
+      {asked && !near(said) && <Markdown text={asked} className="q" />}
       {t.options.length > 0 && (
         <p className="opts">
           {t.options.map((o, i) => (

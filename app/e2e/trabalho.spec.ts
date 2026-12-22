@@ -47,7 +47,7 @@ test('o trabalho que terminou: pronto no painel com o resumo, e uma linha na con
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await say(page, 'começa um trabalho na loja para contar os arquivos da raiz')
-    // O demo termina o trabalho em 3 s; o leme lê o fim, o Haiku resume e a tarefa fica pronta.
+    // O demo termina o trabalho em 3 s; o leme lê o fim, o modelo leve resume e a tarefa fica pronta.
     const job = jobs(page)
     await expect(job.locator('.title')).toHaveText('contar os arquivos')
     await expect(job.locator('.state')).toHaveText('pronto', { timeout: 30_000 })

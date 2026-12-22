@@ -179,6 +179,8 @@ export function step(c: Chat, o: Action): Chat {
     case 'clear':
       return { ...c, items: [], live: {}, partial: {} }
     case 'mine':
+      // O «← conversa principal» manda `/frente`: sair da conversa da tarefa não é uma fala nela.
+      if (c.task && o.text === '/frente') return c
       return add({ k: 'mine', text: o.text, images: o.images ?? [] })
     case 'image':
       return c // a imagem vai direto às miniaturas (`pictures.tsx`), não à conversa
