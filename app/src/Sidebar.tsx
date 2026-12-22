@@ -81,10 +81,10 @@ export default function Sidebar({ tasks, needs, agenda, analyses, prs, front, li
           <Helm size={19} />
           <span>leme</span>
         </span>
+        <Front front={front} links={links} send={send} />
         <button className="icone" aria-label={wide ? 'estreitar a barra' : 'alargar a barra'} aria-pressed={wide} title={`${wide ? 'Estreitar' : 'Alargar'} (Ctrl+B)`} onClick={widen}>
           <Icon n="painel" size={16} />
         </button>
-        <Front front={front} links={links} send={send} />
       </header>
       <div className="rola" data-rola>
         {needs.length > 0 && (
@@ -168,7 +168,7 @@ function Row({ t, on, now, more, sum, open, send }: { t: Task; on: boolean; now:
         {more && !over && <Now text={t.progress ?? 'começando'} />}
         {sum && over && <span className="agora">{sub(t)}</span>}
       </div>
-      {!over && <span className="tempo">{elapsed(now - t.started_at)}</span>}
+      <span className="tempo">{!over && elapsed(now - t.started_at)}</span>
       {!over && t.stop && (
         <button className="parar" aria-label={`parar ${t.title}`} title="Parar" onClick={() => send(t.stop!)}>
           <Icon n="parar" size={12} />

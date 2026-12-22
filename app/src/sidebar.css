@@ -1,10 +1,11 @@
 /* A barra ao lado: 288 px, 420 larga, e só os ícones na janela estreita, onde a larga passa por cima da folha. */
 .lateral { width: 288px; flex: none; display: flex; flex-direction: column; min-height: 0; transition: width .3s var(--ease); }
 .lateral.larga { width: 420px; }
-.lateral > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: 14px 10px 8px 18px; }
+.lateral > header { display: flex; align-items: center; gap: 6px; padding: 14px 10px 8px 18px; }
+.lateral > header > .icone { margin-left: auto; }
 .marca-leme { display: inline-flex; align-items: center; gap: 8px; font-weight: 650; }
-/* A frente da conversa, sob o nome, quando não é a de sempre. */
-button.frente { min-height: 20px; margin: 1px 0 0 20px; padding: 0 7px; gap: 4px; border: 0; border-radius: 6px; background: none; color: var(--dim); font-size: var(--t-xs); max-width: 220px; anchor-name: --frente; }
+/* A frente da conversa, ao lado do nome, quando não é a de sempre. */
+button.frente { min-height: 22px; min-width: 0; margin-top: 1px; padding: 0 7px; gap: 4px; border: 0; border-radius: 6px; background: none; color: var(--dim); font-size: var(--t-xs); anchor-name: --frente; }
 button.frente:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 6%, transparent); }
 .frente > span { overflow: hidden; text-overflow: ellipsis; }
 .menu { position-anchor: --frente; position-area: bottom span-right; inset: auto; margin: 4px 0 0; min-width: 220px; max-width: 340px; padding: 5px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); color: var(--fg); box-shadow: var(--shadow-pop); }
@@ -24,11 +25,11 @@ button.frente:hover { color: var(--fg); background: color-mix(in srgb, var(--fg)
 .item.escolhido { background: color-mix(in srgb, var(--fg) 8%, transparent); }
 .item > .marca { margin-top: 1.5px; }
 .item > .ponto { margin: 6px 4px 0; }
-.item b { display: block; font-weight: 450; font-size: var(--t-s); line-height: 19px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item b { font-weight: 450; font-size: var(--t-s); line-height: 19px; }
 .item .tempo { line-height: 19px; }
 .item .agora { font-size: var(--t-xs); line-height: 17px; }
-/* A linha aberta e a que espera você dizem tudo: o nome e a frase quebram, até um teto. */
-.item:is(.tudo, .espera) :is(b, .agora, .agora > span) { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+/* O nome quebra, e, na linha aberta e na que espera você, a frase também, até um teto. */
+.item b, .item:is(.tudo, .espera) :is(.agora, .agora > span) { overflow: hidden; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .lateral:not(.larga) .item.tudo .agora { min-height: 34px; }
 .item:is(.r-pronto, .r-cancelado) b { color: var(--dim); }
 .item.espera { background: var(--warn-soft); }

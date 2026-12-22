@@ -121,6 +121,9 @@ export type Action = Out | { t: 'fresh' } | { t: 'tap'; id: number; choice: Choi
 /** O mesmo intervalo do núcleo (`ENTER_GUARD`), com folga para a ida e a volta. */
 export const ENTER_GUARD = 1200
 
+/** O nome da proposta já é a primeira linha do texto dela (um card): quem a apresenta diz o verbo, e não o nome duas vezes. */
+export const headed = (p: Proposal) => p.text.startsWith(p.title)
+
 /** O cartão que espera a decisão, com os botões à mostra. */
 const waits = (it: Item): it is Card => it.k === 'card' && it.decided === null && it.run === null && it.tap === null
 
@@ -307,8 +310,10 @@ function apply(c: Chat, o: Action): Chat {
       const next = answer(o.ws, { k: 'done', turn: o })
       return { ...next, spoke: without(next.spoke, o.ws) }
     }
-    case 'event':
-      return { ...c, items: [...c.items, { k: 'event', e: o }] }
+    case 'event': {
+      const at = START.includes(o.kind) || o.kind === 'pergunta' || o.kind === 'resumo' ? c.items.length : above(c)
+      return { ...c, items: [...c.items.slice(0, at), { k: 'event', e: o }, ...c.items.slice(at)] }
+    }
     case 'note':
       return add({ k: 'note', level: o.level, text: o.text }, o.ws)
     case 'remembered':
@@ -349,65 +354,57 @@ function apply(c: Chat, o: Action): Chat {
   }
 }
 
-/** O evento do começo de uma tarefa: a conversa põe o bloco dela nesse lugar. */
+/** Onde entra o que chega de um trabalho: acima do que espera o operador, com a resposta que o propôs. Assim a pergunta e
+ * o cartão ficam sempre junto da caixa. */
+function above(c: Chat): number {
+  let at = c.items.length
+  for (let i = at - 1; i >= 0; i--) {
+    const it = c.items[i]
+    if (waits(it) || (it.k === 'event' && it.e.kind === 'pergunta' && it.e.task && c.tasks[it.e.task]?.state === ASKS)) at = i
+    else if (it.k === 'text' && at === i + 1 && c.items[at]?.k === 'card') at = i
+    else if (it.k !== 'done') break
+  }
+  return at
+}
+
+/** O evento do começo de uma tarefa. */
 export const START = ['trabalho', 'pesquisa', 'analise']
 
-/** Uma linha da conversa: um item como veio, ou os eventos que a tela junta (o bloco de uma tarefa,
- * o lote de várias, a pergunta, os avisos seguidos), ou o resumo do dia, que fica sozinho. */
-export type Row = { k: 'item'; it: Item } | { k: 'start'; es: Event[] } | { k: 'ask'; e: Event } | { k: 'events'; es: Event[] } | { k: 'day'; e: Event }
+/** Uma linha da conversa: um item como veio, ou os eventos que a tela junta: o começo de uma tarefa (que só diz algo se
+ * uma mensagem não chegou a ela, ou se é uma análise), as que terminaram em seguida, a pergunta e os outros avisos. */
+export type Row = { k: 'item'; it: Item } | { k: 'start'; e: Event } | { k: 'ends'; es: Event[] } | { k: 'ask'; e: Event } | { k: 'events'; es: Event[] }
 
-/** O que a conversa mostra dos eventos: o começo de uma tarefa vira o bloco dela (e o fim dela some,
- * porque o bloco já o mostra), começos seguidos viram um lote, avisos seguidos viram uma linha só.
- * Frases de andamento seguidas viram um parágrafo só. */
+/** O que a conversa mostra dos eventos. O resultado de uma tarefa entra quando ela acaba, e não onde ela começou; o de
+ * uma análise fica no lugar dela. Frases de andamento seguidas viram um parágrafo só. */
 export function layout(items: Item[]): Row[] {
-  const started = new Set(items.flatMap((it) => (it.k === 'event' && START.includes(it.e.kind) && it.e.task ? [it.e.task] : [])))
+  const seen = (kinds: string[]) => new Set(items.flatMap((it) => (it.k === 'event' && kinds.includes(it.e.kind) && it.e.task ? [it.e.task] : [])))
+  const [analyses, over] = [seen(['analise']), seen(['tarefa'])]
   // O fim de uma ação cujo cartão está à vista na conversa não se repete: o cartão já tem o link.
   const shownLinks = new Set(items.flatMap((it) => (it.k === 'card' && it.decided?.link ? [it.decided.link.url] : [])))
   const rows: Row[] = []
-  const add = (e: Event) => {
-    const last = rows.at(-1)
-    if (e.kind === 'pergunta') rows.push({ k: 'ask', e })
-    else if (e.kind === 'resumo') rows.push({ k: 'day', e })
-    else {
-      const k = START.includes(e.kind) && e.task ? 'start' : 'events'
-      // O lembrete fica numa linha só dele, nunca no meio dos avisos seguidos.
-      const alone = (x: Event) => x.kind === 'lembrete' || x.kind === 'analise'
-      if (last?.k === k && !alone(e) && !last.es.some(alone)) last.es.push(e)
-      else rows.push({ k, es: [e] })
-    }
-  }
-  // A tarefa que o cérebro começa no meio da resposta chega antes do texto dela: o bloco espera o
-  // fim do turno daquela frente e entra logo depois da resposta que o começou.
-  const open = new Set<string>()
-  const held = new Map<string, Event[]>()
-  const flush = (ws: string) => {
-    held.get(ws)?.forEach(add)
-    held.delete(ws)
-  }
+  let before: Item | undefined
   for (const it of items) {
-    // Uma rota nova da frente fecha o turno anterior dela, mesmo sem o fim (uma execução cortada).
-    if (it.k === 'route') {
-      flush(it.ws)
-      open.add(it.ws)
-    }
+    const last = rows.at(-1)
+    const same = before?.k === it.k
+    before = it
     if (it.k !== 'event') {
-      const last = rows.at(-1)
-      if (it.k === 'text' && it.brief && last?.k === 'item' && last.it.k === 'text' && last.it.brief) last.it = { ...last.it, text: `${last.it.text.trim()} ${it.text.trim()}` }
-      else rows.push({ k: 'item', it })
-      if (it.k === 'done') {
-        open.delete(it.turn.ws)
-        flush(it.turn.ws)
-      }
+      if (same && it.k === 'text' && it.brief && last?.k === 'item' && last.it.k === 'text' && last.it.brief) last.it = { ...last.it, text: `${last.it.text.trim()} ${it.text.trim()}` }
+      // A frente fica na barra: a conversa só diz a que ela trocou sozinha, para se poder voltar.
+      else if (it.k !== 'route' || it.back) rows.push({ k: 'item', it })
       continue
     }
-    const e = it.e
-    if (e.kind === 'tarefa' && e.task && started.has(e.task)) continue
-    if (e.kind === 'tarefa' && e.link && shownLinks.has(e.link.url)) continue
-    // A análise roda dentro do turno: a caixa dela entra na hora, antes da resposta.
-    if (START.includes(e.kind) && e.kind !== 'analise' && e.ws && open.has(e.ws)) held.set(e.ws, [...(held.get(e.ws) ?? []), e])
-    else add(e)
+    const { e } = it
+    if (e.kind === 'pergunta') rows.push({ k: 'ask', e })
+    else if (START.includes(e.kind) && e.task) {
+      if (e.kind === 'analise' || !over.has(e.task)) rows.push({ k: 'start', e })
+    } else if (e.kind === 'tarefa') {
+      if ((e.task && analyses.has(e.task)) || (e.link && shownLinks.has(e.link.url))) continue
+      if (last?.k === 'ends') last.es.push(e)
+      else rows.push({ k: 'ends', es: [e] })
+      // O lembrete e o resumo do dia ficam numa linha só deles, nunca no meio dos avisos seguidos.
+    } else if (last?.k === 'events' && ![e, ...last.es].some((x) => x.kind === 'lembrete' || x.kind === 'resumo')) last.es.push(e)
+    else rows.push({ k: 'events', es: [e] })
   }
-  for (const ws of [...held.keys()]) flush(ws)
   return rows
 }
 

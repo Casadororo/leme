@@ -12,7 +12,8 @@
 .detalhe .forte { font-size: 15px; }
 .detalhe .forte .agora { font-size: inherit; color: var(--fg); white-space: normal; }
 .detalhe .passos li { font-size: var(--t-s); }
-.detalhe .pedido { align-self: flex-start; margin-left: -10px; }
+.extras { padding-bottom: 16px; }
+.extras > div:first-child { display: flex; flex-wrap: wrap; margin-left: -10px; }
 .detalhe .brief { color: var(--dim); font-size: var(--t-s); border-left: 2px solid var(--line); padding-left: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .detalhe .dobra > div > * { margin-top: 6px; }
 .detalhe .pe { font-size: var(--t-xs); color: var(--dim); overflow-wrap: anywhere; }

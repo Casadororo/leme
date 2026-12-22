@@ -309,7 +309,7 @@ export default function Composer({
             </button>
           ) : (
             <button className="manda" aria-label="Enviar" title="Enviar (Enter)" onClick={go} disabled={empty}>
-              <Icon n="subir" size={17} />
+              <Icon n="subir" size={18} />
             </button>
           )}
         </div>
@@ -375,7 +375,7 @@ export function SideBox({
         <div className="botoes">
           <span className="cresce" />
           <button className="manda" aria-label="Enviar sobre isto" title="Enviar (Enter)" onClick={go} disabled={off || !text.trim()}>
-            <Icon n="subir" size={17} />
+            <Icon n="subir" size={18} />
           </button>
         </div>
       </div>

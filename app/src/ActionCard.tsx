@@ -3,7 +3,7 @@
 // o feito («Criado»), o que se pode trocar e o link do que a ação criou. Nasce pequeno (o título, o destino e um resumo
 // cortado do próprio texto pelo núcleo), e «ver tudo» abre o resto; decidido, vira uma linha.
 import { useEffect, useState } from 'react'
-import type { Card } from './chat'
+import { headed, type Card } from './chat'
 import { Icon, KIND_ICON } from './icons'
 import { Fold } from './Mark'
 import { OpenLink } from './pieces'
@@ -43,7 +43,7 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
   const approve = () => named && decide(p.id, 'approve', p.confirm ? typed.trim() : undefined)
   const saveSwap = () => swap?.trim() && (decide(p.id, 'board', swap.trim()), setSwap(null))
   // O nome de um card já é a primeira linha do texto dele, e o resumo vem sem ela.
-  const headed = p.text.startsWith(p.title)
+  const titled = headed(p)
   const editing = waiting && (draft !== null || swap !== null)
   const expanded = waiting && (open || editing)
   // O núcleo diz quais avisos são ruins; a tela só os pinta. O que é ruim fica à vista, recolhido ou aberto.
@@ -55,7 +55,7 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
         <span className="selo">
           <Icon n={KIND_ICON[p.kind] ?? 'envio'} size={16} />
         </span>
-        <span className="dim">{headed ? `${p.verb} em` : p.title}</span>
+        <span className="dim">{titled ? p.verb : p.title}</span>
         <To to={p.to} />
         {waiting && age && (
           <span className="dim" data-testid="idade">
@@ -67,18 +67,18 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
       {draft !== null && waiting ? (
         <textarea className="edita" aria-label="texto da proposta" data-edicao autoFocus value={draft} rows={2} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && (e.preventDefault(), setDraft(null))} />
       ) : expanded ? (
-        <blockquote className="cartao-texto exact">{p.text}</blockquote>
+        <blockquote className="cartao-texto exact">{paragraphs(p.text)}</blockquote>
       ) : (
-        (p.summary || headed) && (
+        (p.summary || titled) && (
           <div className="cartao-texto">
-            {headed && <b>{p.title}</b>}
+            {titled && <b>{p.title}</b>}
             <p className="resumo" data-testid="resumo-do-cartao">
               {p.summary}
             </p>
           </div>
         )
       )}
-      {expanded && (
+      {expanded && (p.rationale || p.alt || p.opens) && (
         <div className="porques">
           {p.rationale && <p className="porque why">Por quê: {p.rationale}</p>}
           {p.alt && <p className="porque alt">Outra opção: {p.alt}</p>}
@@ -89,7 +89,8 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
         <ul className="provas checks">
           {checks.map((x) => (
             <li key={x} className={p.bad.includes(x) ? 'bad' : ''}>
-              <Icon n={p.bad.includes(x) ? 'alerta' : 'check'} size={13} />
+              {/* O tamanho da mudança é uma medida, e não algo que passou. */}
+              {!/^\d+ arquivos?\b/.test(x) && <Icon n={p.bad.includes(x) ? 'alerta' : 'check'} size={13} />}
               {x}
             </li>
           ))}
@@ -200,6 +201,10 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
   )
 }
 
+/** O texto exato, com cada parágrafo no lugar dele: as linhas em branco continuam no texto (quem copia leva o que vai
+ * sair), e o respiro entre os parágrafos é o da folha. */
+const paragraphs = (text: string) => text.split(/(\n{2,})/).map((x, i) => (i % 2 ? x : <p key={i}>{x}</p>))
+
 /** O destino: o lugar em destaque, e o resto (o fio, o quadro) ao lado. */
 function To({ to }: { to: string }) {
   const [place, ...rest] = to.split(' · ')
@@ -263,7 +268,7 @@ function Line({ c, status }: { c: Card; status: string }) {
           <p className="dim">
             {p.title} · <span className="to">{p.to}</span>
           </p>
-          <p className="exact">{p.text}</p>
+          <div className="exact">{paragraphs(p.text)}</div>
         </div>
       </Fold>
     </div>

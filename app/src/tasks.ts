@@ -1,6 +1,6 @@
 // O que a lateral e a ficha dizem de uma tarefa, tirado do que o núcleo mandou: o sinal, quanto do plano já foi, há
 // quanto tempo, e quais aparecem. Nenhuma regra de produto: o estado é o do núcleo.
-import { needs, type Chat } from './chat'
+import { headed, needs, type Chat } from './chat'
 import type { Goto } from './notify'
 import { ASKS, ended } from './pieces'
 import type { Task } from './protocol/Task'
@@ -63,7 +63,8 @@ export function asked(c: Chat): Need[] {
   return needs(c)
     .flatMap((to): Need[] => {
       if (to.k === 'question') return c.tasks[to.id] ? [{ to, title: c.tasks[to.id].title, what: 'pergunta', t: c.tasks[to.id] }] : []
-      if (to.k === 'card') return cards.has(to.id) ? [{ to, title: cards.get(to.id)!.title, what: cards.get(to.id)!.to }] : []
+      const p = to.k === 'card' && cards.get(to.id)
+      if (p) return [{ to, title: headed(p) ? p.verb : p.title, what: p.to.split(' · ')[0] }]
       const a = c.asking.find((x) => x.id === to.id)
       return a ? [{ to, title: a.text, what: a.note }] : []
     })

@@ -1,6 +1,6 @@
 // A ficha: um trabalho ou uma pesquisa aberta ao lado, sem tirar a conversa da tela. O que é, o que faz agora ou a que
 // conclusão chegou, os passos, as fontes, os arquivos e os PRs; embaixo, a conversa sobre ela e a caixa que fala com
-// ela. O custo e o modelo ficam na última linha, e só aqui.
+// ela. O pedido, os passos dados, o modelo e o custo ficam recolhidos numa linha só, e só aqui.
 import { useState, type ReactNode } from 'react'
 import { Files, Now, Parts, Prs, Sources, Steps } from './details'
 import { Icon } from './icons'
@@ -37,6 +37,7 @@ export default function Sheet({ t, opened, note, ask, talk, talked, box, close, 
   // O trabalho responde na conversa embaixo; a pesquisa, com o texto dela.
   const result = over && t.kind !== 'trabalho' ? (opened?.text || t.text) : null
   const brief = opened?.question && opened.question !== t.title ? opened.question : null
+  const steps = over && t.plan.length > 0
   // O tempo já está no topo; o custo, a pesquisa pronta o diz nos próprios detalhes.
   const foot = [...t.detail, t.cost !== null && !t.detail.some((d) => d.includes('custou')) && `custou US$ ${t.cost.toFixed(2).replace('.', ',')}`].filter(Boolean)
   return (
@@ -48,7 +49,10 @@ export default function Sheet({ t, opened, note, ask, talk, talked, box, close, 
         <Mark look={look(t)} share={share(t)} size={22} />
         <div>
           <h2>{t.title}</h2>
-          <p className="dim">{[t.place, t.state === 'pronto' || !over ? `${over ? 'levou' : 'há'} ${time}` : `${named(t.kind, t.state)} em ${time}`].filter(Boolean).join(' · ')}</p>
+          <p className="dim">
+            {[t.place, `${over ? 'levou' : 'há'} ${time}`].filter(Boolean).join(' · ')}
+            <span className="sr-only">, {named(t.kind, t.state)}</span>
+          </p>
         </div>
         {t.stop && !over && (
           <button className="parar" aria-label={`parar ${t.title}`} onClick={() => stop(t.stop!)}>
@@ -74,24 +78,26 @@ export default function Sheet({ t, opened, note, ask, talk, talked, box, close, 
           <Parts list={t.wanted} />
           {result && <Summary className="" text={result} />}
           {!over && <Steps plan={t.plan} />}
-          <Sources list={t.sources} />
+          {/* O resultado que já lista as fontes não as repete. */}
+          {!/fontes/i.test(result ?? '') && <Sources list={t.sources} />}
           <Files list={t.files} />
           <Prs list={t.prs} />
-          {over && t.plan.length > 0 && (
-            <More label={`Como foi: ${t.plan.filter((s) => s.state === 'feito').length} de ${count(t.plan.length, 'passo')}`}>
-              <Steps plan={t.plan.map((s) => (s.state === 'depois' || s.state === 'agora' ? { ...s, state: 'depois', note: s.note ?? 'não feito' } : s))} />
-            </More>
-          )}
-          {brief && (
-            <More label="O que eu pedi a quem fez">
-              <p className="brief">{brief}</p>
-            </More>
-          )}
-          {foot.length > 0 && (
-            <p className="pe" data-testid="custo">
-              {foot.join(' · ')}
-            </p>
-          )}
+          <Extras
+            list={[
+              brief && ['O que eu pedi a quem fez', <p className="brief">{brief}</p>],
+              (steps || foot.length > 0) && [
+                steps ? `Como foi: ${t.plan.filter((s) => s.state === 'feito').length} de ${count(t.plan.length, 'passo')}` : 'Modelo e custo',
+                <>
+                  {steps && <Steps plan={t.plan.map((s) => (s.state === 'depois' || s.state === 'agora' ? { ...s, state: 'depois', note: s.note ?? 'não feito' } : s))} />}
+                  {foot.length > 0 && (
+                    <p className="pe" data-testid="custo">
+                      {foot.join(' · ')}
+                    </p>
+                  )}
+                </>,
+              ],
+            ]}
+          />
         </article>
         {talk}
         {talked && ask}
@@ -101,15 +107,30 @@ export default function Sheet({ t, opened, note, ask, talk, talked, box, close, 
   )
 }
 
-function More({ label, children }: { label: string; children: ReactNode }) {
-  const [on, set] = useState(false)
+/** O que se abre no lugar, um botão ao lado do outro e o conteúdo embaixo. */
+function Extras({ list }: { list: (false | null | '' | [string, ReactNode])[] }) {
+  const [on, set] = useState<Record<number, boolean>>({})
   return (
-    <div className="mais-disto">
-      <button className="ghost pedido" aria-expanded={on} onClick={() => set(!on)}>
-        <Icon n={on ? 'baixo' : 'seta'} size={13} />
-        {label}
-      </button>
-      <Fold on={on}>{children}</Fold>
+    <div className="extras">
+      <div>
+        {list.map(
+          (x, i) =>
+            x && (
+              <button key={i} className="ghost pedido" aria-expanded={!!on[i]} onClick={() => set({ ...on, [i]: !on[i] })}>
+                <Icon n={on[i] ? 'baixo' : 'seta'} size={13} />
+                {x[0]}
+              </button>
+            ),
+        )}
+      </div>
+      {list.map(
+        (x, i) =>
+          x && (
+            <Fold key={i} on={!!on[i]}>
+              {x[1]}
+            </Fold>
+          ),
+      )}
     </div>
   )
 }

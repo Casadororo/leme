@@ -11,14 +11,11 @@ import { elapsed, look, share } from './tasks'
 
 type Open = (line: string) => void
 
-/** Depois de quanto tempo um resultado vira uma linha. */
-export const FOLD = 5 * 60_000
-
 /** O que você disse a ela e não chegou: a única notícia de uma tarefa que ainda anda. */
 const lost = (t: Task) => (ended(t) ? undefined : t.told.find((m) => m.error))
 
-/** A tarefa no lugar em que ela começou: o resultado quando acaba e, minutos depois, uma linha, que o clique abre. */
-export function Block({ t, opened, open, now, folded = false }: { t: Task; opened: string | null; open: Open; now: number; /** Num grupo, os que terminaram bem já nascem recolhidos. */ folded?: boolean }) {
+/** O resultado de uma tarefa, e, quando a conversa segue, uma linha, que o clique abre. */
+export function Block({ t, opened, open, last }: { t: Task; opened: string | null; open: Open; /** É a última coisa da conversa. */ last: boolean }) {
   const [on, setOn] = useState<boolean | null>(null)
   const id = `bloco-${t.id}`
   if (!ended(t)) {
@@ -41,8 +38,8 @@ export function Block({ t, opened, open, now, folded = false }: { t: Task; opene
       </p>
     )
   }
-  const fresh = t.ended_at === null || now - t.ended_at <= FOLD
-  if (!(on ?? (fresh && (!folded || t.state !== 'pronto')))) {
+  const part = look(t) === 'parte'
+  if (!(on ?? (last || part))) {
     return (
       <button className={`linha r-${look(t)}`} data-testid={id} data-m={`t:${t.id}`} data-home="conversa" aria-expanded={false} onClick={() => setOn(true)}>
         <Mark look={look(t)} share={share(t)} size={18} />
@@ -52,7 +49,6 @@ export function Block({ t, opened, open, now, folded = false }: { t: Task; opene
       </button>
     )
   }
-  const part = look(t) === 'parte'
   return (
     <section className={`resultado r-${look(t)}`} data-testid={id} data-m={`t:${t.id}`} data-home="conversa" aria-label={t.title}>
       <header>
@@ -66,7 +62,7 @@ export function Block({ t, opened, open, now, folded = false }: { t: Task; opene
       <div className="acoes">
         {t.link && <OpenLink l={t.link} />}
         {t.open && opened !== t.id && <button onClick={() => open(t.open!)}>Abrir</button>}
-        {(!fresh || folded) && (
+        {!last && (
           <button className="ghost" onClick={() => setOn(false)}>
             Recolher
           </button>
@@ -76,15 +72,14 @@ export function Block({ t, opened, open, now, folded = false }: { t: Task; opene
   )
 }
 
-/** Quantas tarefas de um pedido aparecem sem o «N prontos antes». */
+/** Quantas terminadas seguidas aparecem sem o «N prontos antes». */
 const MANY = 4
 
-/** As tarefas que um pedido só começou, juntas: uma linha cada. */
-export function Batch({ list, opened, open, now }: { list: (Task | Event)[]; opened: string | null; open: Open; now: number }) {
+/** As que terminaram uma atrás da outra: uma linha cada, e só a que é a última coisa da conversa já nasce aberta. */
+export function Batch({ es, tasks, last, opened, open }: { es: Event[]; tasks: Record<string, Task>; last: boolean; opened: string | null; open: Open }) {
   const [all, setAll] = useState(false)
-  const tasks = list.filter((x): x is Task => 'state' in x && (ended(x) || !!lost(x))).sort((a, b) => (a.ended_at ?? Infinity) - (b.ended_at ?? Infinity))
-  if (tasks.length === 0) return null
-  const hide = tasks.length > MANY && !all ? tasks.length - MANY + 1 : 0
+  const hide = es.length > MANY && !all ? es.length - MANY + 1 : 0
+  const of = (e: Event) => (e.task ? tasks[e.task] : undefined)
   return (
     <div className="prontos" data-testid="lote">
       {hide > 0 && (
@@ -93,12 +88,14 @@ export function Batch({ list, opened, open, now }: { list: (Task | Event)[]; ope
             <Icon n="mais" size={14} />
           </span>
           <b>{hide} prontos antes</b>
-          <span>{tasks.slice(0, hide).map((t) => t.title).join(', ')}</span>
+          <span>{es.slice(0, hide).map((e) => of(e)?.title ?? e.line).join(', ')}</span>
         </button>
       )}
-      {tasks.slice(hide).map((t) => (
-        <Block key={t.id} t={t} opened={opened} open={open} now={now} folded />
-      ))}
+      {es.slice(hide).map((e) => {
+        const t = of(e)
+        // A que já saiu da barra (terminou há mais de um dia) fica com a linha que o núcleo escreveu.
+        return t ? <Block key={e.id} t={t} opened={opened} open={open} last={last && es.length === 1} /> : <Notice key={e.id} e={e} open={open} />
+      })}
     </div>
   )
 }
@@ -150,8 +147,9 @@ export function Ask({ e, t, open, answer, go }: { e: Event; t?: Task; open: bool
         </span>
         {said}
       </div>
-      <span className="recibo">
-        <Icon n={open ? 'relogio' : 'check'} size={13} />
+      {/* Entregue, não precisa dizer mais nada a quem vê: o trabalho anda na barra. */}
+      <span className={open || t?.state === 'parado' ? 'recibo' : 'sr-only'}>
+        <Icon n={open ? 'relogio' : 'x'} size={13} />
         {open ? 'entregando' : t?.state === 'parado' ? 'o trabalho parou' : 'o trabalho continuou'}
       </span>
     </div>
@@ -246,52 +244,38 @@ export function Notice({ e, open }: { e: Event; open: Open }) {
   )
 }
 
-/** Avisos seguidos numa linha só («3 terminaram: 2 trabalhos e 1 pesquisa · ver»), que abre na lista. */
-export function Notices({ list, tasks, open }: { list: Event[]; tasks: Record<string, Task>; open: Open }) {
+/** Avisos seguidos numa linha só («3 avisos · ver»), que abre na lista. */
+export function Notices({ list, open }: { list: Event[]; open: Open }) {
   const [shown, setShown] = useState(false)
-  const ends = list.every((e) => e.kind === 'tarefa')
-  const kinds = tally(list, (e) => (e.task ? (tasks[e.task]?.kind ?? kindOf(e.task)) : e.kind))
-  const head = ends ? `${list.length} terminaram: ${and(kinds.map(([k, n]) => count(n, k)))}` : `${list.length} avisos`
   return (
     <div className="aviso" data-testid="avisos">
       <p className="event">
-        <Icon n="check" size={14} />
-        <b>{head}</b>
-        <span className="evnames">{list.map((e) => (e.task && tasks[e.task]?.title) || '').filter(Boolean).join(' · ')}</span>
+        <Icon n="sino" size={14} />
+        <b>{list.length} avisos</b>
+        <span className="evnames">{list.map((e) => e.line).join(' · ')}</span>
         <button className="link" aria-expanded={shown} onClick={() => setShown(!shown)}>
           {shown ? 'fechar' : 'ver'}
         </button>
       </p>
       {shown && (
         <ul className="evlist">
-          {list.map((e) => {
-            const t = e.task ? tasks[e.task] : undefined
-            return [
-              <li key={e.id}>
-                <Icon n={KIND_ICON[t?.kind ?? ''] ?? 'check'} size={14} />
-                {t ? (
-                  <>
-                    <b>{t.title}</b>
-                    <span>{t.summary ?? named(t.kind, t.state)}</span>
-                  </>
-                ) : (
-                  <span>{e.line}</span>
-                )}
-                {e.open && (
-                  <button className="link" onClick={() => open(e.open!)}>
-                    abrir
-                  </button>
-                )}
-                {e.link && <OpenLink l={e.link} />}
-              </li>,
-              // O detalhe de um aviso (os PRs que mudaram) vem logo abaixo dele, recuado.
-              ...e.detail.map((d) => (
-                <li key={`${e.id}:${d}`} className="sub">
-                  <span>{d}</span>
-                </li>
-              )),
-            ]
-          })}
+          {list.map((e) => [
+            <li key={e.id}>
+              <span>{e.line}</span>
+              {e.open && (
+                <button className="link" onClick={() => open(e.open!)}>
+                  abrir
+                </button>
+              )}
+              {e.link && <OpenLink l={e.link} />}
+            </li>,
+            // O detalhe de um aviso (os PRs que mudaram) vem logo abaixo dele, recuado.
+            ...e.detail.map((d) => (
+              <li key={`${e.id}:${d}`} className="sub">
+                <span>{d}</span>
+              </li>
+            )),
+          ])}
         </ul>
       )}
     </div>

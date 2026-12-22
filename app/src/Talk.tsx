@@ -6,14 +6,14 @@ import { age, layout, nextAge, type Chat, type Item, type Proposal, type Row, ty
 import { Icon } from './icons'
 import { Fold, Helm } from './Mark'
 import { render } from './markdown'
-import { ASKS } from './pieces'
+import { ASKS, ended } from './pieces'
 import { Thumb } from './pictures'
 import type { Asking } from './protocol/Asking'
 import type { Choice } from './protocol/Choice'
 import type { Memo } from './protocol/Memo'
 import type { Task } from './protocol/Task'
 import type { Told } from './protocol/Told'
-import { Ask, Batch, Block, FOLD, Notice, Notices, Question } from './Results'
+import { Ask, Batch, Block, Notice, Notices, Question } from './Results'
 
 /** Quando a janela abriu: a divisa entre a conversa de antes e a de agora. */
 const OPENED = new Date(performance.timeOrigin).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
@@ -36,13 +36,11 @@ export function useRows(items: Item[], tasks: Record<string, Task>) {
   const list = useMemo(() => layout(items), [items])
   const lastAsk = useMemo(() => new Map(list.flatMap((r) => (r.k === 'ask' && r.e.task ? [[r.e.task, r.e.id] as const] : []))), [list])
   const said = list.filter((r) => r.k !== 'item' || (r.it.k !== 'route' && r.it.k !== 'done')).length
-  // O bloco que terminou vira uma linha depois de FOLD, e o cartão que espera diz de quando é: um relógio só, para o
-  // próximo que muda.
+  // O cartão que espera diz de quando é: um relógio só, para o próximo que muda.
   const [, bump] = useState(0)
   const now = Date.now()
-  const blocks = list.flatMap((r) => (r.k === 'start' && r.es.length === 1 && r.es[0].task ? [tasks[r.es[0].task]] : []))
   const waiting = items.flatMap((it) => (it.k === 'card' && it.decided === null && it.p.at ? [nextAge(it.p.at, now) - now] : []))
-  const next = Math.min(...waiting, ...blocks.flatMap((t) => (t?.ended_at && now - t.ended_at <= FOLD ? [t.ended_at + FOLD - now] : [])))
+  const next = Math.min(...waiting)
   useEffect(() => {
     if (!Number.isFinite(next)) return
     const t = setTimeout(() => bump((n) => n + 1), next + 100)
@@ -51,8 +49,23 @@ export function useRows(items: Item[], tasks: Record<string, Task>) {
   return { list, lastAsk, said, now }
 }
 
+/** Quem é a linha, onde quer que ela esteja. */
+function rowKey(r: Row): string | null {
+  if (r.k !== 'item') return `e:${r.k === 'ends' || r.k === 'events' ? r.es[0].id : r.e.id}`
+  const { it } = r
+  return it.k === 'card' ? `c:${it.p.id}` : it.k === 'text' ? it.id : it.k === 'kept' ? `k:${it.id}` : it.k === 'mine' && it.id ? it.id : null
+}
+
 export function Rows({ rows: { list, lastAsk, now }, tasks, opened = null, keyCard, asked, speaking, does }: { rows: ReturnType<typeof useRows>; tasks: Record<string, Task>; /** A ficha aberta: o resultado dela não oferece abri-la. */ opened?: string | null; /** O cartão que as teclas da caixa vazia decidem. */ keyCard: Proposal | null; /** As mensagens que esperam uma resposta do operador. */ asked: Map<string, Asking>; speaking: string | null; does: Does }) {
+  // Um resultado entra acima do que espera: a linha segue a mesma (com o que se digitou nela), seja qual for a posição.
+  const keys = new Set<string>()
+  // O que vem depois e não conta: outra que terminou, uma nota, o fim do turno e o começo de uma que ainda anda.
+  const passes = (r: Row) => r.k === 'ends' || (r.k === 'item' && (r.it.k === 'note' || r.it.k === 'done')) || (r.k === 'start' && !!r.e.task && !!tasks[r.e.task] && !ended(tasks[r.e.task]))
+  const last = (i: number) => list.slice(i + 1).every(passes)
   return list.map((r: Row, i) => {
+    let key = rowKey(r) ?? `${i}`
+    if (keys.has(key)) key = `${key}:${i}`
+    keys.add(key)
     switch (r.k) {
       case 'item': {
         const { it } = r
@@ -61,23 +74,21 @@ export function Rows({ rows: { list, lastAsk, now }, tasks, opened = null, keyCa
         if (it.k === 'done' && before?.k === 'item' && before.it.k === 'text') return null
         const turn = it.k === 'text' && after?.k === 'item' && after.it.k === 'done' ? after.it.turn : undefined
         return (
-          <Entry key={i} it={it} turn={turn} keys={it.k === 'card' && it.p === keyCard} age={it.k === 'card' ? age(it.p.at, now) : null} asked={it.k === 'mine' && it.id ? asked.get(it.id) : undefined} speaking={it.k === 'text' && it.id === speaking} does={does} />
+          <Entry key={key} it={it} turn={turn} keys={it.k === 'card' && it.p === keyCard} age={it.k === 'card' ? age(it.p.at, now) : null} asked={it.k === 'mine' && it.id ? asked.get(it.id) : undefined} speaking={it.k === 'text' && it.id === speaking} does={does} />
         )
       }
       case 'start': {
-        const ts = r.es.map((e) => (e.task && tasks[e.task]) || e)
-        if (ts.length > 1) return <Batch key={i} list={ts} opened={opened} open={does.send} now={now} />
-        const t = ts[0]
-        return 'state' in t ? <Block key={i} t={t} opened={opened} open={does.send} now={now} /> : <Notice key={i} e={t} open={does.send} />
+        const t = r.e.task ? tasks[r.e.task] : undefined
+        return t ? <Block key={key} t={t} opened={opened} open={does.send} last={last(i)} /> : <Notice key={key} e={r.e} open={does.send} />
       }
+      case 'ends':
+        return <Batch key={key} es={r.es} tasks={tasks} last={last(i)} opened={opened} open={does.send} />
       case 'ask': {
         const t = r.e.task ? tasks[r.e.task] : undefined
-        return <Ask key={i} e={r.e} t={t} open={t?.state === ASKS && lastAsk.get(t.id) === r.e.id} answer={does.answer} go={does.send} />
+        return <Ask key={key} e={r.e} t={t} open={t?.state === ASKS && lastAsk.get(t.id) === r.e.id} answer={does.answer} go={does.send} />
       }
       case 'events':
-        return r.es.length === 1 ? <Notice key={i} e={r.es[0]} open={does.send} /> : <Notices key={i} list={r.es} tasks={tasks} open={does.send} />
-      case 'day':
-        return <Notice key={i} e={r.e} open={does.send} />
+        return r.es.length === 1 ? <Notice key={key} e={r.es[0]} open={does.send} /> : <Notices key={key} list={r.es} open={does.send} />
     }
   })
 }
@@ -210,7 +221,7 @@ function Foot({ turn, recall, children }: { turn: Turn; recall: (refs: Memo[]) =
             {turn.tools.map((t, i) => (
               <li key={i}>{t}</li>
             ))}
-            <li>{`${turn.secs.toFixed(1).replace('.', ',')} s · US$ ${turn.cost.toFixed(2).replace('.', ',')}`}</li>
+            <li>{[turn.ws !== 'geral' && turn.ws, `${turn.secs.toFixed(1).replace('.', ',')} s`, `US$ ${turn.cost.toFixed(2).replace('.', ',')}`].filter(Boolean).join(' · ')}</li>
           </ol>
         </Fold>
       )}
@@ -315,6 +326,8 @@ export const Markdown = memo(function Markdown({ text, className = 'text', testI
 
 /** O que o operador disse, à direita. Embaixo, o que o leme fez com isso ou precisa saber. */
 export function Mine({ id, images = [], text, held, children }: { id?: string | null; images?: string[]; text: string; /** Espera o núcleo que sobe. */ held?: boolean; children?: ReactNode }) {
+  // «@fretes …»: a frente a que a mensagem foi.
+  const at = text.match(/^@[\p{L}\w-]+/u)?.[0] ?? ''
   return (
     <div className="minha" data-m={id ?? undefined} data-home="conversa" data-from="caixa">
       <div className={`mine balao ${held ? 'held' : ''}`}>
@@ -325,7 +338,12 @@ export function Mine({ id, images = [], text, held, children }: { id?: string | 
             ))}
           </div>
         )}
-        {text && <p>{text}</p>}
+        {text && (
+          <p>
+            {at && <b className="arroba">{at}</b>}
+            {text.slice(at.length)}
+          </p>
+        )}
       </div>
       {children}
     </div>
@@ -344,16 +362,14 @@ export const Entry = memo(function Entry({ it, turn, keys, age, asked, speaking,
       )
     case 'route':
       // A conversa trocou de frente sem o operador pedir: a linha se destaca e oferece voltar.
-      return it.back ? (
+      return (
         <p className="nota route switched">
           {it.line}
           <button className="link" data-testid="voltar" onClick={() => does.send(`/mover ${it.back}`)}>
             voltar para {it.back}
           </button>
         </p>
-      ) : it.line ? (
-        <p className="nota route">{it.line}</p>
-      ) : null // a conversa de sempre não se anuncia
+      )
     case 'text':
       return <Reply id={it.id} text={it.text} brief={it.brief} turn={turn} speaking={speaking} does={does} />
     case 'done':
