@@ -557,7 +557,7 @@ pub fn launch_args(cfg: &Config, args: &Value, ws: &str) -> Res<Value> {
         "repo": full, "pasta": dir, "nome": name.chars().take(60).collect::<String>(),
         "texto": text, "tipo": kind, "modelo": s("modelo").unwrap_or(model),
         "esforco": s("esforco").unwrap_or(effort), "frente": ws, "palavras": words,
-        "itens": args["itens"],
+        "junto": s("junto").unwrap_or_default(), "itens": args["itens"],
     }))
 }
 
@@ -710,7 +710,9 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
         crate::config::Backend::Claude => {
             crate::platform::create_dir_private(&tasks::dir(cfg))?;
             let words = args["palavras"].as_str().unwrap_or(s("texto"));
-            contract::save(&path, &Contract::new(words, &args["itens"]))?;
+            let mut contract = Contract::new(words, &args["itens"]);
+            contract.junto = s("junto").into();
+            contract::save(&path, &contract)?;
             Some(contract::load(&path)?)
         }
         crate::config::Backend::Agy => None,
@@ -3371,6 +3373,22 @@ mod tests {
         let p = crate::actions::get(&c, 2).unwrap();
         assert_eq!((p.status.as_str(), p.asked), ("feita", true));
         assert_eq!(crate::actions::target(&p), "importação · acme/loja");
+        // Outra mensagem no mesmo turno, de outro assunto: o trabalho não responde por ela, e o revisor só
+        // a lê, para o caso de corrigir o pedido.
+        let (fix, other) = (
+            "conserta o frete da loja",
+            "e no export o cliente vai na última coluna",
+        );
+        crate::actions::open_turn(&cfg, "pedidos", fix).unwrap();
+        crate::actions::also_at(&crate::actions::turn_path(&cfg), other).unwrap();
+        let (err, text) = call(ask("frete", "conserta o frete"));
+        assert!(!err, "{text}");
+        let job = (tasks::all(&cfg).into_iter())
+            .find(|t| t.task.title == "frete")
+            .unwrap();
+        let contract = contract::load(&tasks::path(&cfg, &job.task.id)).unwrap();
+        assert_eq!(contract.palavras, [fix]);
+        assert_eq!(contract.junto, other);
         // O tipo da tarefa escolhe o modelo e o esforço (`config::TASKS`); o operador força outro.
         let pick = |extra: Value| {
             let mut a = json!({"repo": "loja", "nome": "x", "briefing": "y"});

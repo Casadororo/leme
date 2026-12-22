@@ -502,12 +502,16 @@ pub fn turn(cfg: &Config) -> Option<Value> {
     read_at(&turn_path(cfg))
 }
 
-/// O turno do arquivo dado, se estiver aberto e for recente, com o que o operador disse no meio dele.
+/// O turno do arquivo dado, se estiver aberto e for recente, com o que o operador disse no meio dele:
+/// `mensagens` são as dele, uma a uma, e `pedido`, todas juntas.
 pub fn read_at(path: &Path) -> Option<Value> {
     let mut t = raw_at(path)?;
-    if let Ok(more) = std::fs::read_to_string(path.with_extension(MORE)) {
-        t["pedido"] = format!("{}{more}", t["pedido"].as_str().unwrap_or_default()).into();
-    }
+    let first = t["pedido"].as_str().unwrap_or_default();
+    let more = std::fs::read_to_string(path.with_extension(MORE)).unwrap_or_default();
+    let all: Vec<&str> = std::iter::once(first)
+        .chain(more.split(NEXT).skip(1))
+        .collect();
+    (t["pedido"], t["mensagens"]) = (all.join("\n\n").into(), json!(all));
     Some(t)
 }
 
@@ -569,6 +573,8 @@ fn edit_turn(path: &Path, change: impl FnOnce(&mut Value)) -> Res<()> {
 
 /// Ao lado do turno, o que o operador disse com ele rodando: à parte e só de acréscimo, como o `READS`.
 const MORE: &str = "mais";
+/// Separa uma mensagem da outra nele (o caractere «record separator»): a mensagem pode ter linha em branco.
+const NEXT: char = '\u{1e}';
 
 /// O operador disse `said` com o turno do arquivo `turn` rodando: as palavras contam como as da
 /// mensagem que o abriu.
@@ -577,7 +583,7 @@ pub fn also_at(turn: &Path, said: &str) -> Res<()> {
         .create(true)
         .append(true)
         .open(turn.with_extension(MORE))?;
-    write!(f, "\n\n{said}")?;
+    write!(f, "{NEXT}{}", said.replace(NEXT, " "))?;
     Ok(())
 }
 

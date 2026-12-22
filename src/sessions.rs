@@ -181,11 +181,15 @@ pub fn folder(cfg: &Config, id: &str) -> PathBuf {
     cfg.data_dir.join("sessoes").join(id)
 }
 
-/// O dono da sessão está vivo: marcou nos últimos segundos.
+/// O dono da sessão está vivo: marcou nos últimos segundos, ou o processo dele ainda roda. Com a máquina
+/// carregada, ou voltando da suspensão, a marca atrasa, e o leme daria por morta a análise que trabalha.
 pub fn alive(folder: &Path) -> bool {
-    std::fs::metadata(folder.join("vivo"))
+    let mark = folder.join("vivo");
+    std::fs::metadata(&mark)
         .and_then(|m| m.modified())
         .is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_millis() < BEAT_MS))
+        || std::fs::read_to_string(&mark)
+            .is_ok_and(|p| p.parse().is_ok_and(|pid| tasks::alive(pid, "leme")))
 }
 
 fn beat(folder: &Path) {
@@ -1779,6 +1783,29 @@ mod tests {
         assert!(out.contains("respondi na pasta"), "{out}");
         let c = db::open(&cfg.db_path()).unwrap();
         assert_eq!(open_ones(&c).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A marca atrasada (a máquina carregada, a volta da suspensão) não mata o dono cujo processo roda; a de
+    /// um processo que não existe mais, sim.
+    #[test]
+    fn a_late_mark_does_not_bury_an_owner_that_runs() {
+        let cfg = config("atrasada");
+        let dir = folder(&cfg, "s1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mark = |pid: u32| {
+            std::fs::write(dir.join("vivo"), pid.to_string()).unwrap();
+            let old = std::time::SystemTime::now() - Duration::from_secs(60);
+            let f = std::fs::File::options()
+                .write(true)
+                .open(dir.join("vivo"))
+                .unwrap();
+            f.set_modified(old).unwrap();
+        };
+        mark(std::process::id());
+        assert!(alive(&dir));
+        mark(u32::MAX - 1);
+        assert!(!alive(&dir));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

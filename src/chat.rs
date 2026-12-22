@@ -682,8 +682,7 @@ pub struct Chat<'a> {
     /// novo sozinhas, e só para aquilo.
     retry: Vec<Approval>,
     editing: Option<i64>,
-    /// Os turnos rodando, um por frente (e um ao lado dela, `side`, enquanto ela espera uma análise):
-    /// o pedido de parar de cada um e a mensagem que o abriu.
+    /// Os turnos rodando, um por frente.
     running: HashMap<String, Running>,
     /// As mensagens que esperam o turno da frente delas, na ordem em que chegaram: ele as lê na próxima
     /// pausa (`brain::Inbox`), ou elas começam quando ele termina.
@@ -2317,21 +2316,33 @@ impl<'a> Chat<'a> {
             self.answered(&task)?;
             requests::reopen(&self.c, n)?;
         }
-        self.settle_requests(n, heard, &charged, before, &out, marker.is_some())?;
-        if let Some(to) = marker
-            && !moved
-            && to != ws
-            && fronts::sync(&self.c, cfg)?.iter().any(|f| f.id == to)
-        {
-            return self.send(
-                &body,
-                Some(Route {
-                    ws: to,
+        let card = !actions::pending_after(&self.c, before, &ws)?.is_empty();
+        // Ele tentou passar o pedido a um trabalho, e o núcleo não deixou.
+        let refused = ["comecar_trabalho", "dizer_ao_trabalho"].iter().any(|t| {
+            (turn["recusadas"].as_array()).is_some_and(|l| l.iter().any(|r| r == t))
+                && !out.tools.iter().any(|done| done.ends_with(t))
+        });
+        let to = match marker.filter(|to| !moved && *to != ws) {
+            Some(to) => fronts::sync(&self.c, cfg)?.into_iter().find(|f| f.id == to),
+            None => None,
+        };
+        let fate = match &to {
+            Some(_) => ("seguido", ""),
+            None => fate_of(&out, card, refused),
+        };
+        self.settle_requests(n, heard, &charged, &out, fate)?;
+        // As que ele leu no meio seguem com a que abriu o turno: ele não respondeu nenhuma.
+        if let Some(to) = to {
+            let own = std::iter::once((&body, deep, &images));
+            for (text, deep, images) in
+                own.chain(heard.iter().map(|w| (&w.body, w.deep, &w.images)))
+            {
+                let route = Route {
+                    ws: to.id.clone(),
                     why: Why::Brain,
-                }),
-                deep,
-                images,
-            );
+                };
+                self.send(text, Some(route), deep, images.clone())?;
+            }
         }
         Ok(())
     }
@@ -2342,9 +2353,8 @@ impl<'a> Chat<'a> {
         n: i64,
         heard: &[Waiting],
         charged: &[i64],
-        before: i64,
         out: &TurnOut,
-        moved: bool,
+        (fate, note): (&str, &str),
     ) -> Res<()> {
         for w in heard {
             requests::read(&self.c, w.n)?;
@@ -2353,12 +2363,6 @@ impl<'a> Chat<'a> {
         if out.interrupted && CLOSING.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let card = actions::waiting(&self.c)?.iter().any(|id| *id > before);
-        let (fate, note) = if moved {
-            ("seguido", "")
-        } else {
-            fate_of(out, card)
-        };
         let own: Vec<i64> = std::iter::once(n)
             .chain(heard.iter().map(|w| w.n))
             .collect();
@@ -3721,12 +3725,13 @@ pub fn said(name: &str, input: &Value) -> String {
         "comecar_trabalho" => "subiu um trabalho".into(),
         "aprofundar" => "iniciou uma pesquisa".into(),
         "tarefa" => "leu o resultado de uma tarefa".into(),
-        "abrir_analise" => format!(
-            "trabalhou numa análise no {}",
-            norm_input["repositorio"]
-                .as_str()
-                .map_or("repositório", |r| r.rsplit('/').next().unwrap_or(r))
-        ),
+        "abrir_analise" => match norm_input["repositorio"].as_str() {
+            Some(r) => format!(
+                "trabalhou numa análise no {}",
+                r.rsplit('/').next().unwrap_or(r)
+            ),
+            None => "trabalhou numa análise".into(),
+        },
         "seguir_analise" => "seguiu na análise".into(),
         "parar_tarefa" => "parou uma tarefa".into(),
         "retirar_cartao" => "tirou um cartão".into(),
@@ -3742,9 +3747,15 @@ pub fn said(name: &str, input: &Value) -> String {
 }
 
 /// Para onde foi o pedido de um turno que acabou sem o cérebro dizer. `card`: um cartão novo espera o
-/// Enter.
-fn fate_of(out: &TurnOut, card: bool) -> (&'static str, &str) {
-    let question = out.text.trim().lines().last().unwrap_or_default().trim();
+/// Enter. `refused`: ele tentou passá-lo a um trabalho, e o núcleo recusou.
+fn fate_of(out: &TurnOut, card: bool, refused: bool) -> (&'static str, &str) {
+    let text = out.text.trim();
+    let last = text.lines().last().unwrap_or_default().trim();
+    // A pergunta não é sempre a última frase: «Qual das duas eu coloco? O prazo é o de entrega.»
+    let question = match last.ends_with('?') {
+        true => last,
+        false => last.rfind("? ").map_or("", |i| &last[..=i]),
+    };
     // Um trabalho ou uma análise está com o pedido: a resposta vem dele.
     let mut tools = out.tools.iter();
     let started = tools.any(|t| t.ends_with("comecar_trabalho") || t.ends_with("_analise"));
@@ -3753,7 +3764,8 @@ fn fate_of(out: &TurnOut, card: bool) -> (&'static str, &str) {
         _ if out.interrupted => ("parado", ""),
         _ if card => ("cartao", ""),
         _ if started => ("trabalho", ""),
-        _ if question.ends_with('?') => (requests::WAITS, question),
+        _ if !question.is_empty() => (requests::WAITS, question),
+        _ if refused => (requests::WAITS, text.lines().next().unwrap_or_default()),
         _ => ("respondido", ""),
     }
 }
@@ -4120,28 +4132,49 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
-    /// O trabalho recusado não é um trabalho começado: o pedido fica com quem a resposta pergunta.
+    /// A análise recusada não é uma análise aberta: o pedido espera quem a resposta pergunta.
     #[test]
-    fn a_refused_job_leaves_the_request_waiting() {
+    fn a_refused_analysis_leaves_the_request_waiting() {
         let turn = |refused: Value| {
             let mut out = TurnOut {
                 text: "Não comecei.\n\nEm qual repositório?".into(),
-                tools: vec!["mcp__leme__comecar_trabalho".into()],
+                tools: vec!["mcp__leme__abrir_analise".into()],
                 ..TurnOut::default()
             };
-            let mut lines = vec!["começou o trabalho «frete»".to_string()];
+            let mut lines = vec![said("abrir_analise", &json!({"repositorio": "acme/loja"}))];
             discount_refused(&mut out.tools, &mut lines, &json!({"recusadas": refused}));
             (out, lines)
         };
-        let (out, lines) = turn(json!(["comecar_trabalho"]));
+        let (out, lines) = turn(json!(["abrir_analise"]));
         assert_eq!(
-            fate_of(&out, false),
+            fate_of(&out, false, false),
             (requests::WAITS, "Em qual repositório?")
         );
         assert!(lines.is_empty(), "{lines:?}");
         let (out, _) = turn(json!([]));
-        assert_eq!(fate_of(&out, false).0, "trabalho");
-        assert_eq!(fate_of(&out, true).0, "cartao");
+        assert_eq!(fate_of(&out, false, false).0, "trabalho");
+        assert_eq!(fate_of(&out, true, false).0, "cartao");
+    }
+
+    /// O pedido espera o operador também quando a pergunta não é a última frase, e quando o núcleo não
+    /// deixou passá-lo a um trabalho.
+    #[test]
+    fn a_question_before_the_end_and_a_refused_relay_wait_for_the_operator() {
+        let said = |text: &str| TurnOut {
+            text: text.into(),
+            ..TurnOut::default()
+        };
+        let choice = said("As opções:\n\nQual das duas eu coloco? O prazo é o de entrega.");
+        assert_eq!(
+            fate_of(&choice, false, false),
+            (requests::WAITS, "Qual das duas eu coloco?")
+        );
+        let stuck = said("Não consegui passar isso ao trabalho.\n\nO export ficou pronto.");
+        assert_eq!(
+            fate_of(&stuck, false, true),
+            (requests::WAITS, "Não consegui passar isso ao trabalho.")
+        );
+        assert_eq!(fate_of(&stuck, false, false).0, "respondido");
     }
 
     #[test]

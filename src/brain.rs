@@ -922,9 +922,9 @@ impl Brain {
         let mut mine = false;
         // Os pedidos da troca para o modelo forte que o CLI ainda não respondeu, e a recusa, se houve.
         let (mut want, mut refused) = (Vec::<String>::new(), None::<String>);
-        // As ferramentas que rodam (o id e o nome); as mensagens do meio que foram e ainda não voltaram
+        // O id das ferramentas que rodam; as mensagens do meio que foram e ainda não voltaram
         // lidas; o turno que acabou com uma delas por ler (o CLI abre outro), e o que ele tinha respondido.
-        let mut open = Vec::<(String, String)>::new();
+        let mut open = Vec::<String>::new();
         let mut sent = Vec::<Extra>::new();
         let (mut over, mut before) = (None::<Instant>, String::new());
         loop {
@@ -991,7 +991,7 @@ impl Brain {
                 }
                 Some("user") => {
                     for b in v["message"]["content"].as_array().into_iter().flatten() {
-                        open.retain(|(id, _)| b["tool_use_id"] != id.as_str());
+                        open.retain(|id| b["tool_use_id"] != id.as_str());
                     }
                 }
                 Some("control_response") => {
@@ -1048,8 +1048,7 @@ impl Brain {
                                     out.said.push(line);
                                 }
                                 let name = b["name"].as_str().unwrap_or("?");
-                                let id = b["id"].as_str().unwrap_or_default();
-                                open.push((id.into(), name.into()));
+                                open.push(b["id"].as_str().unwrap_or_default().into());
                                 if name == THINK && !out.thought {
                                     let strong = self.strong.clone();
                                     want = self.switch(&strong.model, &strong.effort)?;

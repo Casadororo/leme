@@ -46,7 +46,10 @@ trocar de sessão e a compactar a conversa.
 ```
 
 - **`palavras`** são as suas mensagens, literais. Quem grava é o núcleo. O revisor as lê junto com os
-  itens, então um pedido que não virou item também é cobrado.
+  itens, então um pedido que não virou item também é cobrado. Com várias mensagens no mesmo turno, entra a
+  que pediu o trabalho; as outras vão ao revisor à parte (`junto`), para o caso de corrigirem o pedido, e
+  nada delas vira item. Na prova com o Claude Code, o trabalho do e-mail foi cobrado pela coluna do export,
+  que chegou no meio e já estava com outro trabalho.
 - **Quem quebra o pedido em itens é o cérebro**, na mesma chamada que começa o trabalho (o `itens` do
   `comecar_trabalho`). O núcleo grava a lista e a mostra no bloco da tarefa, então dá para ver na hora o
   que ficou de fora.

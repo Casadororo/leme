@@ -311,7 +311,8 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
     recebe mensagem no meio, ela espera o turno acabar.
   - **O destino.** Cada pedido termina com um: respondido, seguido, virou trabalho ou cartão, ou `espera`
     (o operador decide). Com um pedido só no turno, o núcleo tira o destino do próprio turno (propôs um
-    cartão, começou um trabalho, terminou com uma pergunta, respondeu). Com vários, quem diz é o cérebro,
+    cartão, começou um trabalho, perguntou no último parágrafo, respondeu). O pedido que o cérebro tentou passar
+    a um trabalho e o núcleo recusou espera o operador, e não conta como respondido. Com vários, quem diz é o cérebro,
     com a ferramenta `destino`; o que ficou de fora o próximo turno cobra, até duas vezes, e depois fica à
     vista, esperando o operador.
   - **Fechar no meio não é desistir.** Ao abrir, o que ninguém leu e o que ele lia voltam à fila; o que

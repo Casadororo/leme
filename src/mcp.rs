@@ -14,6 +14,11 @@ use std::time::{Duration, Instant};
 /// milissegundos).
 const THINK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
 
+/// O fim da recusa de um trabalho sem ordem: o «pode» à pergunta basta, e ninguém reescreve o pedido.
+const OFFER: &str = "Se a mensagem dele é curta demais para citar («aqui tb»), não peça que ele a reescreva: \
+                     termine com uma pergunta de sim ou não («Corrijo também na tela de pagamento?»), e o \
+                     «pode» dele começa um trabalho.";
+
 const AGY_ANALYSIS: &str = "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela lê e procura no código e nos docs daquela pasta e lê o histórico (git e gh, só leitura). As instruções de lá não carregam sozinhas. Aqui ela não roda teste nem comando, não grava arquivo, não consulta banco e não lê Slack nem cards: leia você o que ela precisar e ponha no briefing. Use quando o pedido precisa de várias etapas de leitura dentro de um repositório: achar a causa de um erro, levantar onde algo é usado, escrever uma consulta ou um ajuste que o operador vai rodar. Não use para pergunta simples (responda você) nem para raciocínio difícil que não precisa do repositório (pensar_fundo). Ela roda fora da conversa: a ferramenta volta na hora, e quando ela acaba o leme abre outro turno do mesmo pedido com o resultado, em que você responde ao operador na sua voz. Não pede «pode»: só passe em ordem as palavras do operador neste turno.";
 
 /// O critério do trabalho e da pesquisa que vão no modelo forte (`Config::complex`).
@@ -611,11 +616,11 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let t = actions::require_turn(cfg)?;
             let text = args["texto"].as_str().unwrap_or_default();
             if !actions::asked(t["pedido"].as_str().unwrap_or_default(), text) {
-                return Err(
-                    "o que vai à tarefa é do operador: passe em texto as palavras dele, literais, \
-                     que mandaram dizer; sem elas, nada vai."
-                        .into(),
-                );
+                return Err(format!(
+                    "o que vai à tarefa é do operador: passe em texto as palavras dele, literais, que \
+                     mandaram dizer; sem elas, ou com menos de 8 letras, nada vai. {OFFER}"
+                )
+                .into());
             }
             let id = args["id"].as_str().ok_or("falta id")?;
             let line = tasks::tell(cfg, id, text)?;
@@ -632,21 +637,25 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             // do turno anterior; a ideia do leme nunca vira cartão. Direto com o turno limpo; com
             // texto de terceiros no turno, cartão e Enter (`.claude/rules/seguranca.md`).
             let t = actions::require_turn(cfg)?;
-            let (said, quote) = (
-                t["pedido"].as_str().unwrap_or_default(),
-                args["ordem"].as_str().unwrap_or_default(),
-            );
-            if !actions::asked(said, quote) && !actions::agreed(said, quote) {
-                return Err(
+            let quote = args["ordem"].as_str().unwrap_or_default();
+            let said: Vec<&str> = (t["mensagens"].as_array().into_iter().flatten())
+                .filter_map(Value::as_str)
+                .collect();
+            // Só a mensagem que pediu o trabalho é a régua dele: a que chegou no mesmo turno pode ser de
+            // outro assunto, e o revisor a cobraria de quem não tem nada com ela.
+            let (own, rest): (Vec<&str>, Vec<&str>) =
+                said.iter().partition(|m| actions::asked(m, quote));
+            if own.is_empty() && !said.iter().any(|m| actions::agreed(m, quote)) {
+                return Err(format!(
                     "trabalho é do operador: passe em ordem as palavras dele, literais, que pediram o \
-                     trabalho neste turno (ou o «sim» dele à sua oferta). Sem elas, nada começa e \
-                     nada vira cartão: a ideia vai numa frase no fim da resposta."
-                        .into(),
-                );
+                     trabalho neste turno (ou o «sim» dele à sua oferta). Sem elas, nada começa e nada \
+                     vira cartão. {OFFER}"
+                )
+                .into());
             }
             // Haiku só quando o operador o escreveu.
             let small = |m: &str| m.to_lowercase().contains("haiku");
-            if args["modelo"].as_str().is_some_and(small) && !asks_haiku(said) {
+            if args["modelo"].as_str().is_some_and(small) && !said.iter().any(|m| asks_haiku(m)) {
                 return Err(
                     "Haiku só quando o operador escreve «haiku» no pedido deste turno: chame de novo \
                      sem modelo, ou peça a ele que escreva o nome do modelo."
@@ -656,10 +665,10 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             // O que a conferência usa de régua são as palavras dele, gravadas pelo núcleo; o «sim» a uma
             // oferta não diz nada, e aí vale o briefing.
             let mut args = args.clone();
-            args["palavras"] = match actions::asked(said, quote) {
-                true => said.into(),
-                false => Value::Null,
-            };
+            if !own.is_empty() {
+                args["palavras"] = own.join("\n\n").into();
+                args["junto"] = rest.join("\n\n").into();
+            }
             let a = agents::launch_args(cfg, &args, t["ws"].as_str().unwrap_or_default())?;
             let rationale = args["motivo"].as_str().unwrap_or_default();
             let c = db::open(&cfg.db_path())?;
