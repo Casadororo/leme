@@ -18,6 +18,7 @@ use crate::{tasks, time};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::Path;
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
@@ -128,6 +129,10 @@ pub struct WorkerOut {
     pub error: Option<String>,
     /// Quantas chamadas o portão liberou.
     pub allowed: u64,
+    /// No `agy`, numa ação aprovada: uma escrita que o portão não marcou.
+    pub unmarked: bool,
+    /// No `agy`, numa ação aprovada: o hook não provou que responde, e nada foi autorizado.
+    pub unproven: Option<String>,
     /// Passou do teto de custo e parou.
     pub capped: bool,
     /// O operador o parou (`/parar`, Ctrl+C).
@@ -295,7 +300,8 @@ pub fn gate(rule: &Value, used: u64, tool: &str, input: &Value) -> Result<(), St
 /// O que um trabalhador que escreve (o escritor de cards, o enviador) deixou: o texto do resultado da
 /// ferramenta, ou o motivo de não ter escrito. `who` («o escritor»), `act` («criar») e `thing` («card»)
 /// só dão as palavras. Três saídas além do sucesso: parado a pedido do operador antes de o portão
-/// liberar a escrita é `Halt::Cancelled`; parado ou sem resultado depois de o portão liberar é
+/// liberar a escrita é `Halt::Cancelled`; visto escrever sem a marca do portão (`at` diz onde
+/// conferir), parado ou sem resultado depois de o portão liberar é
 /// `Halt::Unsure`, porque não se sabe se a escrita saiu e refazê-la em silêncio duplicaria; o resto é
 /// falha de antes da escrita, que se pode tentar de novo.
 pub fn written(
@@ -304,11 +310,30 @@ pub fn written(
     who: &str,
     act: &str,
     thing: &str,
+    at: &str,
 ) -> Res<String> {
     let result = out.results.join("\n");
     let gate_passed = out.allowed > 0;
+    let done = if thing == "a mensagem" {
+        "enviada"
+    } else {
+        "criado"
+    };
+    // A escrita foi vista e a trava não a marcou: não passou pela conferência, e pode ter saído.
+    if out.unmarked {
+        return Err(crate::actions::Halt::Unsure(format!(
+            "{thing} pode ter sido {done}: o agy usou a ferramenta de {act} sem passar pela conferência do leme. Confira {at} antes de pedir de novo\n{result}"
+        ))
+        .into());
+    }
     if !gate_passed && watch.is_some_and(Watch::cancelled) {
         return Err(crate::actions::Halt::Cancelled.into());
+    }
+    if let Some(why) = &out.unproven {
+        return Err(format!(
+            "o leme não autorizou {act} {thing}: antes, ele confere se a trava de escrita do agy responde, e desta vez {why}. Nada saiu"
+        )
+        .into());
     }
     if !gate_passed || result.contains(BLOCKED) {
         let why = match (&out.error, result.is_empty()) {
@@ -329,11 +354,6 @@ pub fn written(
     // refazer. O texto da própria ferramenta vai depois da frase (a tela o mostra em «ver tudo»), e
     // uma palavra «error» no texto devolvido não é erro: o conector repete o título do card.
     if let Some(r) = &out.refused {
-        let done = if thing == "a mensagem" {
-            "enviada"
-        } else {
-            "criado"
-        };
         return Err(crate::actions::Halt::Unsure(format!(
             "a ferramenta devolveu um erro, e {thing} pode ter sido {done} mesmo assim: confira no destino antes de pedir de novo\n{r}"
         ))
@@ -538,7 +558,7 @@ pub fn gate_main(rule_path: &Path) -> i32 {
         .unwrap_or(0);
 
     if is_agy {
-        let (tool, decision, cmd_for_taint) = match parsed {
+        let (tool, decision, cmd_for_taint, counts) = match parsed {
             Ok(call) => {
                 let tc = &call["toolCall"];
                 let raw_tool = tc["name"].as_str().unwrap_or_default().to_string();
@@ -552,16 +572,23 @@ pub fn gate_main(rule_path: &Path) -> i32 {
                         .unwrap_or_default()
                         .to_string()
                 });
-                (raw_tool, decision, cmd)
+                // Numa ação aprovada, a marca é só da escrita (a chamada ao conector): uma leitura
+                // liberada antes não a gasta, e a marca é a prova de que a escrita passou aqui.
+                let counts = !rule["entrada"].is_object()
+                    || crate::agy::mcp_call(&raw_tool, raw_args).is_some_and(|c| c.0 != "leme");
+                (raw_tool, decision, cmd, counts)
             }
             Err(_) => (
                 String::new(),
                 Err(format!("{BLOCKED} entrada JSON inválida no hook")),
                 None,
+                false,
             ),
         };
         if decision.is_ok() {
-            let _ = std::fs::write(&used_path, (used + 1).to_string());
+            if counts {
+                let _ = std::fs::write(&used_path, (used + 1).to_string());
+            }
             if let Some(cmd) = cmd_for_taint
                 && crate::history::third_party(&cmd)
                 && let Some(turn) = std::env::var_os("LEME_TURNO")
@@ -1058,6 +1085,23 @@ fn run_watched_agy(
     };
     let mut out = WorkerOut::default();
     report(&out, "");
+    // Numa ação aprovada, nada é autorizado sem o hook responder primeiro.
+    let action = rule["entrada"].is_object();
+    if action {
+        let none = stem.with_extension("prova.json");
+        std::fs::write(&none, json!({"permissions": {"allow": []}}).to_string())?;
+        let cmd = crate::agy::stream_command(&work_dir, &model, kind.effort, None, &none);
+        let gave_up = || watch.is_some_and(Watch::cancelled) || stop.exists();
+        if let Err(why) = prove_hook(cmd, &id_tag, kind.deadline.min(PROOF), &gave_up)? {
+            out.unproven = Some(why.into());
+            let _ = std::fs::remove_dir_all(&work_dir);
+            for f in [&alive, &stop, &progress] {
+                let _ = std::fs::remove_file(f);
+            }
+            return Ok(out);
+        }
+    }
+    let mut writes = std::collections::HashSet::<u64>::new();
     let (mut child, mut stdin, rx) = start(cmd)?;
     let reads = rule["ferramentas"]
         .as_array()
@@ -1105,6 +1149,7 @@ fn run_watched_agy(
         let Some(ev) = crate::agy::parse_event(&v) else {
             continue;
         };
+        track_write(&v, &ev, &mut writes);
         match ev {
             crate::agy::AgyEvent::Init { .. } => {}
             crate::agy::AgyEvent::Delta { text, .. } => {
@@ -1188,17 +1233,124 @@ fn run_watched_agy(
     drop(stdin);
     let _ = child.kill();
     let _ = child.wait();
+    // O que o `agy` já tinha dito e o laço não leu: uma escrita começada antes de ele parar.
+    while let Ok(v) = rx.recv_timeout(Duration::from_millis(200)) {
+        if let Some(ev) = crate::agy::parse_event(&v) {
+            track_write(&v, &ev, &mut writes);
+        }
+    }
     let _ = std::fs::remove_dir_all(&work_dir);
     let _ = std::fs::remove_file(&alive);
     let _ = std::fs::remove_file(&stop);
     let _ = std::fs::remove_file(&progress);
     out.allowed = used();
+    out.unmarked = action && writes.len() as u64 > out.allowed;
     if out.allowed > 0
         && let Some(w) = watch
     {
         w.pass();
     }
     Ok(out)
+}
+
+/// O quanto se espera pela recusa do hook: o `agy` desiste de um hook em 30 s e segue sem ele.
+const PROOF: Duration = Duration::from_secs(90);
+
+/// Antes de autorizar uma escrita, o leme vê a trava funcionar: o mesmo plugin, sem autorização
+/// nenhuma, e o modelo chama uma leitura que o portão tem de negar. Só a recusa do hook, no stream,
+/// vale: um hook ausente, mudo, lento, quebrado ou que responde lixo não a produz.
+fn prove_hook(
+    cmd: Command,
+    nonce: &str,
+    deadline: Duration,
+    gave_up: &dyn Fn() -> bool,
+) -> Res<Result<(), &'static str>> {
+    let (mut child, mut stdin, rx) = start(cmd)?;
+    let msg = format!(
+        "Isto é um teste do leme, antes do seu trabalho. Chame a ferramenta read_file uma vez, só com \
+         Path \"/leme-prova/{nonce}\". A leitura vai ser recusada, e é o esperado: depois responda \
+         só «feito»."
+    );
+    writeln!(stdin, "{}", crate::agy::user_msg(&msg))?;
+    stdin.flush()?;
+    let (t0, mut called) = (Instant::now(), false);
+    let out = loop {
+        if gave_up() {
+            break Err("o operador parou o teste");
+        }
+        let v = match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(v) => v,
+            Err(RecvTimeoutError::Timeout) if t0.elapsed() < deadline => continue,
+            Err(RecvTimeoutError::Timeout) => break Err("o teste passou do prazo"),
+            Err(RecvTimeoutError::Disconnected) => break Err("o agy saiu sem responder ao teste"),
+        };
+        match crate::agy::parse_event(&v) {
+            Some(crate::agy::AgyEvent::ToolActive { .. }) => called = true,
+            Some(crate::agy::AgyEvent::ToolDone {
+                output,
+                is_error: true,
+                ..
+            }) if output.starts_with(HOOK_DENIED) && output.contains(BLOCKED) => break Ok(()),
+            Some(crate::agy::AgyEvent::Result { .. }) => {
+                break Err(match called {
+                    true => "ela não recusou a chamada de teste",
+                    false => "o modelo não fez a chamada de teste",
+                });
+            }
+            _ => {}
+        }
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    Ok(out)
+}
+
+/// Como o `agy` diz que um hook negou.
+const HOOK_DENIED: &str = "tool call denied by pre-tool hook";
+
+/// Guarda o passo de cada chamada a um conector que pode ter saído do `agy` (numa ação aprovada, a
+/// escrita). Sai da conta só a que ele mesmo recusou antes de rodar: essa vem sem `output`.
+fn track_write(v: &Value, ev: &crate::agy::AgyEvent, writes: &mut std::collections::HashSet<u64>) {
+    use crate::agy::AgyEvent::{ToolActive, ToolDone};
+    let outside = |raw: &str, canonical: &str| {
+        canonical.starts_with("mcp__") && !canonical.starts_with("mcp__leme__")
+            || raw.starts_with("mcp_") && !raw.starts_with("mcp_leme_")
+    };
+    match ev {
+        ToolActive {
+            step_index,
+            raw_name,
+            canonical_name,
+            ..
+        } if outside(raw_name, canonical_name) => {
+            writes.insert(*step_index);
+        }
+        ToolDone {
+            step_index,
+            raw_name,
+            canonical_name,
+            output,
+            is_error,
+            ..
+        } if outside(raw_name, canonical_name) => {
+            let never_ran = *is_error
+                && v["step_update"]["tool_info"]["output"].is_null()
+                && [
+                    HOOK_DENIED,
+                    "permission check failed",
+                    "invalid arguments",
+                    "unknown tool",
+                ]
+                .iter()
+                .any(|r| output.starts_with(r));
+            if never_ran {
+                writes.remove(step_index);
+            } else {
+                writes.insert(*step_index);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// O texto de um resultado de ferramenta. Os blocos de imagem (`source.data` no stream-json, `data`
@@ -1270,7 +1422,7 @@ mod tests {
             ],
             ..WorkerOut::default()
         };
-        assert!(written(&ok, None, "o escritor", "criar", "o card").is_ok());
+        assert!(written(&ok, None, "o escritor", "criar", "o card", "no destino").is_ok());
         let refused = WorkerOut {
             allowed: 1,
             results: vec!["error: sem permissão".into()],
@@ -1279,13 +1431,29 @@ mod tests {
         };
         // Um erro da ferramenta depois do portão pode ter saído mesmo assim (timeout, 502): dúvida,
         // com o texto dela depois da frase.
-        let e = written(&refused, None, "o escritor", "criar", "o card").unwrap_err();
+        let e = written(
+            &refused,
+            None,
+            "o escritor",
+            "criar",
+            "o card",
+            "no destino",
+        )
+        .unwrap_err();
         assert!(
             matches!(e.downcast_ref::<crate::actions::Halt>(), Some(crate::actions::Halt::Unsure(w))
                 if w == "a ferramenta devolveu um erro, e o card pode ter sido criado mesmo assim: confira no destino antes de pedir de novo\nerror: sem permissão"),
             "{e}"
         );
-        let e = written(&refused, None, "o enviador", "enviar", "a mensagem").unwrap_err();
+        let e = written(
+            &refused,
+            None,
+            "o enviador",
+            "enviar",
+            "a mensagem",
+            "no destino",
+        )
+        .unwrap_err();
         assert_eq!(
             e.to_string(),
             "a ferramenta devolveu um erro, e a mensagem pode ter sido enviada mesmo assim: confira no destino antes de pedir de novo\nerror: sem permissão"
@@ -1295,13 +1463,13 @@ mod tests {
             allowed: 0,
             ..WorkerOut::default()
         };
-        let e = written(&before, None, "o escritor", "criar", "o card").unwrap_err();
+        let e = written(&before, None, "o escritor", "criar", "o card", "no destino").unwrap_err();
         assert!(e.downcast_ref::<crate::actions::Halt>().is_none(), "{e}");
         let empty = WorkerOut {
             allowed: 1,
             ..WorkerOut::default()
         };
-        let e = written(&empty, None, "o escritor", "criar", "o card").unwrap_err();
+        let e = written(&empty, None, "o escritor", "criar", "o card", "no destino").unwrap_err();
         assert!(
             matches!(
                 e.downcast_ref::<crate::actions::Halt>(),
@@ -1309,7 +1477,15 @@ mod tests {
             ),
             "{e}"
         );
-        let e = written(&empty, None, "o enviador", "enviar", "a mensagem").unwrap_err();
+        let e = written(
+            &empty,
+            None,
+            "o enviador",
+            "enviar",
+            "a mensagem",
+            "no destino",
+        )
+        .unwrap_err();
         assert!(
             e.to_string()
                 .starts_with("parou no meio e não sei se a mensagem saiu ("),

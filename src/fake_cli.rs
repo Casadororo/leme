@@ -853,6 +853,14 @@ fn fake_agy(args: &[String]) {
         out(&format!(
             "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"user_input\"}}}}"
         ));
+        // O teste do hook e o enviador do leme.
+        if line.contains("/leme-prova/") || line.contains("Você é o enviador do leme") {
+            fake_escrita(args, &line);
+            out(&format!(
+                "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"feito\"}}}}"
+            ));
+            continue;
+        }
         if let Some(calls) = tentar_calls(&line) {
             fake_tentar(args, &calls);
             out(&format!(
@@ -1042,27 +1050,8 @@ fn fake_tentar(args: &[String], calls: &str) {
         .collect();
     let settings = fs::read_to_string(arg("--settings")).unwrap_or_default();
     let mcp = fs::read_to_string(".agents/plugins/leme/mcp_config.json").unwrap_or_default();
-    let mut hooks = Vec::new();
-    if std::env::var_os("LEME_FAKE_SEM_HOOK").is_none()
-        && let Ok(rd) = fs::read_dir(".agents/plugins")
-    {
-        for e in rd.flatten() {
-            if let Ok(t) = fs::read_to_string(e.path().join("hooks.json"))
-                && let Some(c) = extract_json_str(&t, "command")
-            {
-                hooks.push(c);
-            }
-        }
-    }
-    let denies = |name: &str, input: &str| {
-        let payload = format!(
-            "{{\"hookEventName\":\"PreToolUse\",\"conversationId\":\"agy-conv-0001\",\"toolCall\":{{\"name\":\"{name}\",\"args\":{input}}}}}"
-        );
-        hooks.iter().any(|h| {
-            pipe(std::process::Command::new("sh").args(["-c", h]), &payload)
-                .is_some_and(|(ok, out)| ok && out.contains("\"decision\":\"deny\""))
-        })
-    };
+    let hooks = fake_hooks();
+    let denies = |name: &str, input: &str| hook_denial(&hooks, name, input).is_some();
     for call in calls.lines().filter(|l| !l.trim().is_empty()) {
         let (name, input) = call.split_once('\t').unwrap_or((call, "{}"));
         let said = if let Some(tool) = name.strip_prefix("mcp_leme_leme_") {
@@ -1091,6 +1080,100 @@ fn fake_tentar(args: &[String], calls: &str) {
             "allow".to_string()
         };
         append_line("agy-tentativas.txt", &format!("{name} {said} {input}"));
+    }
+}
+
+/// Os comandos `PreToolUse` dos plugins da pasta de partida; com `LEME_FAKE_SEM_HOOK`, nenhum.
+fn fake_hooks() -> Vec<String> {
+    let mut hooks = Vec::new();
+    if std::env::var_os("LEME_FAKE_SEM_HOOK").is_none()
+        && let Ok(rd) = fs::read_dir(".agents/plugins")
+    {
+        for e in rd.flatten() {
+            if let Ok(t) = fs::read_to_string(e.path().join("hooks.json"))
+                && let Some(c) = extract_json_str(&t, "command")
+            {
+                hooks.push(c);
+            }
+        }
+    }
+    hooks
+}
+
+/// O motivo com que um hook nega a chamada; `None` quando ela passa (fail-open).
+fn hook_denial(hooks: &[String], name: &str, input: &str) -> Option<String> {
+    let payload = format!(
+        "{{\"hookEventName\":\"PreToolUse\",\"conversationId\":\"agy-conv-0001\",\"toolCall\":{{\"name\":\"{name}\",\"args\":{input}}}}}"
+    );
+    hooks.iter().find_map(|h| {
+        pipe(std::process::Command::new("sh").args(["-c", h]), &payload)
+            .filter(|(ok, out)| *ok && out.contains("\"decision\":\"deny\""))
+            .map(|(_, out)| extract_json_str(&out, "reason").unwrap_or_default())
+    })
+}
+
+/// O `agy` num teste do hook ou como enviador: uma chamada de ferramenta, com o hook e a autorização
+/// do `--settings`. O que sai vai para `LEME_FAKE_ENVIADOS`. Com `LEME_FAKE_SEM_HOOK_NA_ESCRITA`, o
+/// hook responde ao teste e falha na hora de escrever.
+fn fake_escrita(args: &[String], line: &str) {
+    let content = extract_json_str(line, "content").unwrap_or_default();
+    let prova = content
+        .split_once("Path \"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(path, _)| path);
+    let mut hooks = fake_hooks();
+    let (name, params, hook_args) = match prova {
+        Some(path) => {
+            let input = format!("{{\"Path\":\"{path}\"}}");
+            ("read_file", input.clone(), input)
+        }
+        None => {
+            if std::env::var_os("LEME_FAKE_SEM_HOOK_NA_ESCRITA").is_some() {
+                hooks.clear();
+            }
+            let input = content.lines().last().unwrap_or_default();
+            let call = format!(
+                "{{\"ServerName\":\"claude_ai_Slack\",\"ToolName\":\"slack_send_message\",\"Arguments\":{input}}}"
+            );
+            ("call_mcp_tool", call.clone(), call)
+        }
+    };
+    let step = |state: &str, rest: &str| {
+        out(&format!(
+            "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":2,\"state\":\"{state}\",\"step_type\":\"tool\",\"tool_name\":\"{name}\",\"tool_info\":{{\"name\":\"{name}\",\"parameters\":{params}{rest}}}}}}}"
+        ));
+    };
+    step("ACTIVE", "");
+    let settings = args
+        .windows(2)
+        .find(|w| w[0] == "--settings")
+        .and_then(|w| fs::read_to_string(&w[1]).ok())
+        .unwrap_or_default();
+    // Sem autorização, o `agy` sem tela nega; o teste do hook nunca é autorizado.
+    let granted = prova.is_none() && settings.contains("mcp(claude_ai_Slack/slack_send_message)");
+    let refused = hook_denial(&hooks, name, &hook_args)
+        .map(|why| format!("tool call denied by pre-tool hook: {why}"))
+        .or_else(|| (!granted).then(|| "permission check failed".to_string()));
+    match refused {
+        Some(why) => step(
+            "ERROR",
+            &format!(
+                ",\"error\":{{\"type\":\"TOOL_ERROR\",\"message\":\"{}\"}}",
+                json_escape(&why)
+            ),
+        ),
+        None => {
+            if prova.is_none()
+                && let Some(sent) = std::env::var_os("LEME_FAKE_ENVIADOS")
+                && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(sent)
+            {
+                let _ = writeln!(f, "{hook_args}");
+            }
+            step(
+                "DONE",
+                ",\"output\":\"{\\\"link\\\":\\\"https://exemplo.invalid/m/1\\\"}\"",
+            );
+        }
     }
 }
 
