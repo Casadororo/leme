@@ -42,6 +42,8 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
 
   const approve = () => named && decide(p.id, 'approve', p.confirm ? typed.trim() : undefined)
   const saveSwap = () => swap?.trim() && (decide(p.id, 'board', swap.trim()), setSwap(null))
+  // O nome de um card já é a primeira linha do texto dele, e o resumo vem sem ela.
+  const headed = p.text.startsWith(p.title)
   const editing = waiting && (draft !== null || swap !== null)
   const expanded = waiting && (open || editing)
   // O núcleo diz quais avisos são ruins; a tela só os pinta. O que é ruim fica à vista, recolhido ou aberto.
@@ -53,8 +55,8 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
         <span className="selo">
           <Icon n={KIND_ICON[p.kind] ?? 'envio'} size={16} />
         </span>
-        <span className="dim">{p.title}</span>
-        <b className="to">{p.to}</b>
+        <span className="dim">{headed ? `${p.verb} em` : p.title}</span>
+        <To to={p.to} />
         {waiting && age && (
           <span className="dim" data-testid="idade">
             {age}
@@ -67,18 +69,21 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
       ) : expanded ? (
         <blockquote className="cartao-texto exact">{p.text}</blockquote>
       ) : (
-        p.summary && (
-          <p className="cartao-texto resumo" data-testid="resumo-do-cartao">
-            {p.summary}
-          </p>
+        (p.summary || headed) && (
+          <div className="cartao-texto">
+            {headed && <b>{p.title}</b>}
+            <p className="resumo" data-testid="resumo-do-cartao">
+              {p.summary}
+            </p>
+          </div>
         )
       )}
       {expanded && (
-        <>
-          {p.rationale && <p className="porque why">{p.rationale}</p>}
+        <div className="porques">
+          {p.rationale && <p className="porque why">Por quê: {p.rationale}</p>}
           {p.alt && <p className="porque alt">Outra opção: {p.alt}</p>}
-          {p.opens && <p className="porque opens">Depois, um botão «Abrir no {p.opens}».</p>}
-        </>
+          {p.opens && <p className="porque opens">Depois: botão «Abrir no {p.opens}»</p>}
+        </div>
       )}
       {checks.length > 0 && (
         <ul className="provas checks">
@@ -195,6 +200,17 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
   )
 }
 
+/** O destino: o lugar em destaque, e o resto (o fio, o quadro) ao lado. */
+function To({ to }: { to: string }) {
+  const [place, ...rest] = to.split(' · ')
+  return (
+    <span className="to">
+      <b>{place}</b>
+      {rest.length > 0 && <span className="dim"> {rest.join(' · ')}</span>}
+    </span>
+  )
+}
+
 /** O que falhou antes de escrever, com o motivo, ou a parada em dúvida, que nunca se refaz sozinha: a frase primeiro, e o
  * texto da própria ferramenta (um timeout, um 502) guardado embaixo. */
 function Trouble({ c }: { c: Card }) {
@@ -228,8 +244,11 @@ function Line({ c, status }: { c: Card; status: string }) {
           <span className={`sinal-linha ${done ? 'ok' : ''}`}>
             <Icon n={done ? 'check' : status === 'expirada' ? 'relogio' : 'x'} size={14} />
           </span>
-          <b data-testid="decisao">{done ? p.done : status === 'recusada' ? 'Recusado' : decided?.line}</b>
-          <span className="to">{p.to}</span>
+          <b>
+            <span data-testid="decisao">{done ? p.done : status === 'recusada' ? 'Recusado' : decided?.line}</span>
+            {done && ` em ${p.to.split(' · ')[0]}`}
+          </b>
+          <span>{done ? p.summary.split('\n')[0] : `${p.title} · ${p.to}`}</span>
           <Icon n="baixo" size={14} className="abre" />
         </button>
         {decided?.link && <OpenLink l={decided.link} />}
@@ -241,7 +260,9 @@ function Line({ c, status }: { c: Card; status: string }) {
       </div>
       <Fold on={on}>
         <div className="cartao-texto">
-          <p className="dim">{p.title}</p>
+          <p className="dim">
+            {p.title} · <span className="to">{p.to}</span>
+          </p>
           <p className="exact">{p.text}</p>
         </div>
       </Fold>

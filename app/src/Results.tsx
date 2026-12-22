@@ -1,5 +1,5 @@
-// O que uma tarefa deixa na conversa: a linha dela enquanto anda (o detalhe está na barra e na ficha), o resultado
-// quando acaba, a pergunta que espera uma resposta e os avisos.
+// O que uma tarefa deixa na conversa: o resultado quando acaba, a pergunta que espera uma resposta e os avisos. O que
+// anda está na barra e na ficha.
 import { useEffect, useState } from 'react'
 import type { Event } from './chat'
 import { Files, Parts, Prs } from './details'
@@ -14,18 +14,21 @@ type Open = (line: string) => void
 /** Depois de quanto tempo um resultado vira uma linha. */
 export const FOLD = 5 * 60_000
 
-/** A tarefa no lugar em que ela começou: uma linha enquanto anda, o resultado quando acaba e, minutos depois, uma
- * linha outra vez, que o clique abre. */
+/** O que você disse a ela e não chegou: a única notícia de uma tarefa que ainda anda. */
+const lost = (t: Task) => (ended(t) ? undefined : t.told.find((m) => m.error))
+
+/** A tarefa no lugar em que ela começou: o resultado quando acaba e, minutos depois, uma linha, que o clique abre. */
 export function Block({ t, open, now, folded = false }: { t: Task; open: Open; now: number; /** Num grupo, os que terminaram bem já nascem recolhidos. */ folded?: boolean }) {
   const [on, setOn] = useState<boolean | null>(null)
   const id = `bloco-${t.id}`
   if (!ended(t)) {
-    const lost = t.told.find((m) => m.error)
+    const m = lost(t)
+    if (!m) return null
     return (
       <button className={`linha r-${look(t)}`} data-testid={id} onClick={() => open(t.open!)} disabled={!t.open}>
         <Mark look={look(t)} share={share(t)} size={18} />
         <b>{t.title}</b>
-        <span className={lost ? 'mal' : ''}>{lost ? `«${lost.text}» ${toldState(lost, false)[1]}` : t.state !== ASKS ? sub(t) : t.open ? 'espera a sua resposta' : 'parado antes de começar'}</span>
+        <span className="mal">{`«${m.text}» ${toldState(m, false)[1]}`}</span>
       </button>
     )
   }
@@ -73,28 +76,29 @@ export function Block({ t, open, now, folded = false }: { t: Task; open: Open; n
   )
 }
 
-/** Quantas tarefas de um pedido aparecem antes do «mais N». */
+/** Quantas tarefas de um pedido aparecem sem o «N prontos antes». */
 const MANY = 4
 
 /** As tarefas que um pedido só começou, juntas: uma linha cada. */
 export function Batch({ list, open, now }: { list: (Task | Event)[]; open: Open; now: number }) {
   const [all, setAll] = useState(false)
-  const tasks = list.filter((x): x is Task => 'state' in x)
+  const tasks = list.filter((x): x is Task => 'state' in x && (ended(x) || !!lost(x))).sort((a, b) => (a.ended_at ?? Infinity) - (b.ended_at ?? Infinity))
+  if (tasks.length === 0) return null
   const hide = tasks.length > MANY && !all ? tasks.length - MANY + 1 : 0
   return (
     <div className="prontos" data-testid="lote">
-      {tasks.slice(0, tasks.length - hide).map((t) => (
-        <Block key={t.id} t={t} open={open} now={now} folded />
-      ))}
       {hide > 0 && (
         <button className="linha" onClick={() => setAll(true)}>
           <span className="sinal-linha">
             <Icon n="mais" size={14} />
           </span>
-          <b>mais {hide}</b>
-          <span>{tasks.slice(-hide).map((t) => t.title).join(', ')}</span>
+          <b>{hide} prontos antes</b>
+          <span>{tasks.slice(0, hide).map((t) => t.title).join(', ')}</span>
         </button>
       )}
+      {tasks.slice(hide).map((t) => (
+        <Block key={t.id} t={t} open={open} now={now} folded />
+      ))}
     </div>
   )
 }

@@ -177,9 +177,9 @@ pub fn link_from(text: &str, args: &Value, fallback: &str) -> Option<Link> {
 pub fn verbs(kind: &str) -> (&'static str, &'static str, &'static str) {
     match kind {
         "envio" => ("Enviar", "Enviando…", "Enviado"),
-        "card" => ("Criar", "Criando…", "Criado"),
+        "card" => ("Criar card", "Criando…", "Card criado"),
         "trabalho" => ("Subir", "Subindo…", "Subiu"),
-        "merge" => ("Mergear", "Mergeando…", "Mergeado"),
+        "merge" => ("Fazer merge", "Fazendo merge…", "Merge feito"),
         "regra" => ("Mudar", "Mudando…", "Mudou"),
         "conferencia" => ("Rodar", "Rodando…", "Rodou"),
         "pesquisa" => ("Pesquisar", "Começando…", "Começou"),
@@ -1233,13 +1233,13 @@ pub fn retry(c: &Connection, cfg: &Config, id: i64) -> Res<Proposal> {
 /// O nome do tipo de proposta, para pessoas.
 pub fn title(kind: &str) -> &str {
     match kind {
-        "envio" => "envio no Slack",
-        "trabalho" => "trabalho num repositório",
-        "card" => "card novo",
-        "merge" => "merge de PR",
-        "regra" => "mudança numa regra de trabalho",
-        "conferencia" => "conferência",
-        "pesquisa" => "pesquisa na web",
+        "envio" => "Enviar no Slack",
+        "trabalho" => "Começar um trabalho",
+        "card" => "Criar um card",
+        "merge" => "Fazer merge",
+        "regra" => "Mudar uma regra de trabalho",
+        "conferencia" => "Rodar uma conferência",
+        "pesquisa" => "Pesquisar na web",
         k => k,
     }
 }
@@ -1690,7 +1690,7 @@ mod tests {
         let p = get(&c, id).unwrap();
         assert!(p.contaminated && p.status == "pendente");
         let card = card_lines(&p);
-        assert_eq!(card[0], "proposta 1 · envio no Slack · T2");
+        assert_eq!(card[0], "proposta 1 · Enviar no Slack · T2");
         assert!(card.contains(&"  │ bom dia".to_string()));
         // O Enter de um T2 é a regra: o aviso de turno contaminado não aparece (o texto de terceiros
         // não é o que o pede).

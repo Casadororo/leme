@@ -5,10 +5,10 @@
 .fatos .fato { overflow-wrap: anywhere; transition: color .2s; }
 .fatos .dim { grid-row: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 1px 8px; font-size: var(--t-xs); }
 .fatos .fonte { max-width: 26ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.fatos button { grid-row: 1 / 3; grid-column: 2; min-height: 28px; border-color: var(--line); }
+.fatos button.ghost { grid-row: 1 / 3; grid-column: 2; min-height: 28px; border-color: var(--line); }
 .fatos .fora .fato { color: var(--dim); text-decoration: line-through; }
-.selo.ok { color: var(--ok); }
-.selo.velho { color: var(--warn); }
+.fatos .ok { color: var(--ok); }
+.fatos .velho { color: var(--warn); }
 
 .grupo { border-top: 1px solid var(--line); padding-top: 4px; }
 .grupo > summary { display: flex; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; list-style: none; color: var(--dim); }

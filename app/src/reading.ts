@@ -60,6 +60,14 @@ export function useReading(mode: string, shown: Item[], count: number, partial: 
   useLayoutEffect(() => {
     const el = talk.current
     if (!el) return
+    // A conversa recomeça (o núcleo religou, `/clear`): volta a seguir o fim. O navegador leva a rolagem ao alto quando
+    // ela esvazia, e isso não é o operador rolando para cima.
+    if (shown.length === 0) {
+      follow.current = true
+      lastTop.current = 0
+      seen.current = 0
+      return setNews(0)
+    }
     if (jump.current !== null && mine > jump.current) {
       jump.current = null
       return end()

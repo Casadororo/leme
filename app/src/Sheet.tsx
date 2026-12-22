@@ -37,7 +37,8 @@ export default function Sheet({ t, opened, note, ask, talk, talked, box, close, 
   // O trabalho responde na conversa embaixo; a pesquisa, com o texto dela.
   const result = over && t.kind !== 'trabalho' ? (opened?.text || t.text) : null
   const brief = opened?.question && opened.question !== t.title ? opened.question : null
-  const foot = [t.cost !== null && `US$ ${t.cost.toFixed(2).replace('.', ',')}`, `${over ? 'levou' : 'há'} ${time}`, ...t.detail].filter(Boolean)
+  // O tempo já está no topo; o custo, a pesquisa pronta o diz nos próprios detalhes.
+  const foot = [...t.detail, t.cost !== null && !t.detail.some((d) => d.includes('custou')) && `custou US$ ${t.cost.toFixed(2).replace('.', ',')}`].filter(Boolean)
   return (
     <aside className="ficha" aria-label={t.title} data-testid="ficha" data-m="ficha">
       <button className="icone fecha" aria-label="Fechar" title="Fechar (Esc)" onClick={close}>
@@ -86,9 +87,11 @@ export default function Sheet({ t, opened, note, ask, talk, talked, box, close, 
               <p className="brief">{brief}</p>
             </More>
           )}
-          <p className="pe" data-testid="custo">
-            {foot.join(' · ')}
-          </p>
+          {foot.length > 0 && (
+            <p className="pe" data-testid="custo">
+              {foot.join(' · ')}
+            </p>
+          )}
         </article>
         {talk}
         {talked && ask}

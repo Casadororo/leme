@@ -205,7 +205,7 @@ function Facts({ facts, excerpts, drop }: { facts: FactRow[]; excerpts: Excerpt[
               <>
                 {f.origin}, {f.date}
                 {f.seal && (
-                  <span className={`selo ${f.seal.includes('⚠') ? 'velho' : 'ok'}`} title={f.checked ? `conferido em ${f.checked}` : undefined}>
+                  <span className={f.seal.includes('⚠') ? 'velho' : 'ok'} title={f.checked ? `conferido em ${f.checked}` : undefined}>
                     {f.seal}
                   </span>
                 )}

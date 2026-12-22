@@ -5853,7 +5853,7 @@ pub mod tests {
         assert_eq!(r.pending, ids, "nenhuma mensagem decide nem expira");
         assert!(
             r.last_prompt
-                .contains(&format!("{} (card novo); {} (card novo)", ids[0], ids[1])),
+                .contains(&format!("{} (Criar um card); {} (Criar um card)", ids[0], ids[1])),
             "o cérebro sabe o que espera: {}",
             r.last_prompt
         );
