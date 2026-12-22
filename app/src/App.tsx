@@ -79,6 +79,8 @@ export default function App() {
   const unsaved = useRef(0)
   // O alvo do clique numa notificação, até a conversa o mostrar.
   const [want, setWant] = useState<Goto | null>(null)
+  const [held, setHeld] = useState<{ text: string; pics: boolean }[]>([])
+  const live = useRef(false) // o que o núcleo manda já é novo, e não a conversa de antes
   useEffect(() => {
     const ear = listener(
       () => settings.current,
@@ -102,16 +104,26 @@ export default function App() {
         ear.hear(o)
         autoVoice.hear(o)
         dispatch(o)
+        // O núcleo devolve cada mensagem que esperava, na ordem em que foi enviada: ela sai da espera no
+        // mesmo quadro em que entra na conversa. A imagem recusada volta como aviso, e sai também. Antes do
+        // `live`, o `mine` é da conversa de antes.
+        if (live.current && (o.t === 'mine' || (o.t === 'note' && o.level === 'warn'))) {
+          setHeld((h) => (h.length && (o.t === 'mine' || h[0].pics) ? h.slice(1) : h))
+        }
       },
-      link: setLink,
+      link: (l) => {
+        if (l === 'religando') setHeld([]) // o núcleo que as guardava morreu
+        setLink(l)
+      },
       fresh: () => {
+        live.current = false
         unsaved.current = 0
         ear.fresh()
         autoVoice.fresh()
         dispatch({ t: 'fresh' })
       },
       live: () => {
-        setHeld([])
+        live.current = true
         ear.live()
         autoVoice.live()
       },
@@ -183,17 +195,16 @@ export default function App() {
     core.current?.send({ t: 'decide', id, choice, text, enter })
   }, [])
   // O que se envia com o núcleo abrindo espera nele: até lá, a tela mostra a mensagem, e o núcleo a devolve
-  // quando a atende. A devolvida chega depois do `live`, que tira esta. Com o núcleo religando não há quem a
-  // guarde: `false` diz a quem enviou que ela fica na caixa.
-  const [held, setHeld] = useState<string[]>([])
+  // quando a atende. Com o núcleo religando não há quem a guarde: `false` diz a quem enviou que ela fica na
+  // caixa.
   const linkNow = useRef(link)
   linkNow.current = link
   const send = useCallback((text: string, images: Pasted[] = []) => {
     if (linkNow.current === 'religando') return false
     sent()
-    if (linkNow.current !== 'ligado' && (text.trim() || images.length)) {
+    if (!live.current && (text.trim() || images.length)) {
       const n = images.length
-      setHeld((h) => [...h, text.trim() || (n === 1 ? '1 imagem' : `${n} imagens`)])
+      setHeld((h) => [...h, { text: text.trim() || (n === 1 ? '1 imagem' : `${n} imagens`), pics: n > 0 }])
     }
     // Enter na caixa vazia aprova o cartão que espera: ele também já se vê, e o núcleo recebe o id do
     // cartão que a tela escolheu, para os dois decidirem o mesmo. Um que pede o nome digitado, ou
@@ -332,7 +343,7 @@ export default function App() {
                   return <Notice key={i} e={r.e} open={send} />
               }
             })}
-            {held.map((text, i) => (
+            {held.map(({ text }, i) => (
               <div className="mine held" key={i}>
                 <p>{text}</p>
               </div>

@@ -171,7 +171,7 @@ export async function launch(opts: { scale?: number; demo?: string; env?: Record
       for (;;) {
         const page = browser.contexts().flatMap((c) => c.pages()).find((p) => !p.url().startsWith('devtools'))
         if (page) {
-          // Antes de ligar ao núcleo, a interface descarta o que se digita: o teste espera o «ligado».
+          // «ligado» é o núcleo respondendo, com as configurações: daí em diante a tela está inteira.
           await page.getByTestId('link').getByText(opts.until ?? 'ligado', { exact: true }).waitFor({ timeout: 30_000 })
           // Sem LEME_SCHEME, o tema é o da janela (o das configurações): o Playwright, ao se ligar, fixa o
           // claro na página.

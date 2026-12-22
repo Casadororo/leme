@@ -13,6 +13,17 @@ test('abrindo: a mensagem enviada antes de o núcleo responder aparece e é aten
   try {
     const box = page.getByLabel('mensagem')
     await box.fill('a tabela_pedidos voltou a duplicar?')
+    // Do envio à resposta, nenhum quadro sem a mensagem.
+    await page.evaluate(() => {
+      const w = window as unknown as { gap: boolean }
+      let seen = false
+      w.gap = false
+      new MutationObserver(() => {
+        const here = [...document.querySelectorAll('.mine')].some((e) => e.textContent?.includes('voltou a duplicar'))
+        if (seen && !here) w.gap = true
+        seen ||= here
+      }).observe(document.body, { childList: true, subtree: true })
+    })
     await box.press('Enter')
     const mine = page.locator('.mine')
     await expect(mine).toHaveText(['a tabela_pedidos voltou a duplicar?'], { timeout: 2000 })
@@ -24,6 +35,24 @@ test('abrindo: a mensagem enviada antes de o núcleo responder aparece e é aten
     await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
     // Uma vez só: a que o núcleo devolveu tomou o lugar da que esperava.
     await expect(mine).toHaveText(['a tabela_pedidos voltou a duplicar?'])
+    await expect(page.locator('.mine.held')).toHaveCount(0)
+    expect(await page.evaluate(() => (window as unknown as { gap: boolean }).gap)).toBe(false)
+  } finally {
+    await close()
+  }
+})
+
+test('abrindo: o comando com imagem que o núcleo recusa sai da espera com o aviso dele', async () => {
+  const { page, close } = await launch({ env: { LEME_DEMO_LENTO_ABRIR: '5' }, until: 'abrindo' })
+  try {
+    const box = page.getByLabel('mensagem')
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+    await page.locator('input[type=file]').setInputFiles({ name: 'a.png', mimeType: 'image/png', buffer: png })
+    await expect(page.locator('.composer img')).toHaveCount(1)
+    await box.fill('/agenda')
+    await box.press('Enter')
+    await expect(page.locator('.mine.held')).toHaveCount(1)
+    await expect(page.getByText('só uma mensagem ou o /fundo levam imagem')).toBeVisible({ timeout: 30_000 })
     await expect(page.locator('.mine.held')).toHaveCount(0)
   } finally {
     await close()

@@ -942,3 +942,20 @@ test('o leme abrindo: antes de o núcleo responder, com a mensagem já enviada',
     await close()
   }
 })
+
+test('o núcleo religando: o texto fica na caixa, e a linha abaixo dela diz por quê', async () => {
+  const demo = demoDir()
+  const { page, close } = await launch({ scale: 2, demo, env: { LEME_DEMO_LENTO_ABRIR: '3' } })
+  try {
+    const box = page.getByLabel('mensagem')
+    killCore(demo)
+    await expect(page.getByTestId('link')).toHaveText('religando')
+    await box.fill('e o webhook?')
+    await box.press('Enter')
+    await expect(page.locator('.keys')).toHaveText('reabrindo, envie em instantes')
+    await page.screenshot({ path: path.join(dir!, 'app-religando.png') })
+  } finally {
+    await close()
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
