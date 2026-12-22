@@ -887,9 +887,28 @@ pub fn approve(
 }
 
 /// O operador editou o texto: a proposta continua pendente e pede o Enter de novo. Um T3 não se
-/// edita: o texto dele é só a descrição do alvo.
+/// edita: o texto dele é só a descrição do alvo. Num trabalho, o pedido passa a ser o texto aprovado: os
+/// itens e as palavras de antes cobrariam o que ele tirou.
 pub fn edit_text(c: &Connection, cfg: &Config, id: i64, text: &str) -> Res<()> {
-    edit(c, cfg, id, |a| a["texto"] = text.into())
+    edit(c, cfg, id, |a| {
+        a["texto"] = text.into();
+        if a["itens"].is_array() {
+            (a["itens"], a["palavras"]) = (Value::Null, text.into());
+        }
+    })
+}
+
+/// O texto que o cartão mostra e o operador aprova. Num trabalho, com os itens que o leme vai cobrar de
+/// quem o faz.
+pub fn shown(p: &Proposal) -> String {
+    let text = p.args["texto"].as_str().unwrap_or_default();
+    match p.args["itens"].as_array().is_some_and(|i| !i.is_empty()) {
+        true => {
+            let list = crate::contract::Contract::new("", &p.args["itens"]).list();
+            format!("{text}\n\nO que entregar:\n{}", list.trim_end())
+        }
+        false => text.into(),
+    }
 }
 
 /// Troca os argumentos de uma pendente (o texto, o quadro de um card): ela continua pendente e pede
@@ -1096,7 +1115,7 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
         format!("proposta {} · {} · {t:?}", p.id, title(&p.kind)),
         format!("  para: {}", target(p)),
     ];
-    for l in p.args["texto"].as_str().unwrap_or_default().lines() {
+    for l in shown(p).lines() {
         out.push(format!("  │ {l}"));
     }
     if !p.rationale.is_empty() {

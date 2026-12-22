@@ -3545,7 +3545,7 @@ fn age(at: i64, now: i64, tz: i64) -> Option<String> {
 fn card_out(p: &actions::Proposal) -> Res<Out> {
     let id = p.id;
     let t = actions::tier(&p.kind);
-    let text: String = p.args["texto"].as_str().unwrap_or_default().into();
+    let text = actions::shown(p);
     let (summary, whole) = actions::summary(&text, p.kind == "card");
     let hidden = actions::hidden(&text, p.kind == "card", &summary, whole);
     let checks: Vec<String> = serde_json::from_value(p.args["checks"].clone()).unwrap_or_default();

@@ -414,6 +414,15 @@ fn worker_mode(args: &[String], all: &str) {
     // O revisor: falta o que a entrega diz que não fez; a decisão é do operador.
     if line.contains("Você é o revisor do leme") {
         append_line("revisor.txt", &line);
+        if line.contains("REVISOR_NO_LIMITE") {
+            out(
+                "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0.0,\"result\":\"You've hit your limit · resets 3pm\"}",
+            );
+            return;
+        }
+        if line.contains("REVISOR_LENTO") {
+            std::thread::sleep(Duration::from_millis(1_500));
+        }
         let (two, out_) = if line.contains("decisao\\\": {") {
             ("falta", "operador")
         } else if line.contains("nao_feito") {

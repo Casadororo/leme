@@ -920,10 +920,19 @@ pub fn follow(
         if s.acordando.is_some_and(|t| t >= now) {
             continue;
         }
-        let a = agents
-            .iter()
-            .find(|a| a.id == cli)
-            .filter(|a| a.alive || a.state != "rodando");
+        // Com contrato, parar não é acabar: o leme confere antes de levar ao operador (`close`).
+        let ours = contract::load(&path).ok();
+        let delivered =
+            (ours.as_ref()).is_some_and(|c| contract::delivered(&path, c.vez).is_some());
+        let a = agents.iter().find(|a| a.id == cli);
+        // O processo morreu e o CLI ficou em `working`: a entrega e a espera estão no disco, e valem.
+        let left = delivered || ours.as_ref().is_some_and(|c| c.espera.is_some());
+        let dead = a.filter(|a| left && !a.alive && a.state == "rodando");
+        let dead = dead.map(|a| Agent {
+            state: "pronto".into(),
+            ..a.clone()
+        });
+        let a = (dead.as_ref()).or(a.filter(|a| a.alive || a.state != "rodando"));
         let Some(a) = a else {
             if now - *last.gone.entry(id.clone()).or_insert(now) > GONE_MS {
                 let done = update(&path, &s, |s| {
@@ -958,8 +967,6 @@ pub fn follow(
             a
         };
         let running = a.state == "rodando";
-        // Com contrato, parar não é acabar: o leme confere antes de levar ao operador (`close`).
-        let ours = contract::load(&path).ok();
         if ours.as_ref().is_some_and(|c| c.fechada >= c.vez) {
             if !running {
                 continue;
@@ -968,12 +975,12 @@ pub fn follow(
             failed(&id, contract::edit(&path, |c| c.fechada = c.vez - 1));
         }
         // Quem entrega voltou ao trabalho, ainda que não diga em que passo está.
-        let delivered =
-            (ours.as_ref()).is_some_and(|c| contract::delivered(&path, c.vez).is_some());
         let back = delivered || a.heard.planned >= since;
         let closes = ours.filter(|c| {
             !running
-                && (a.state == "pronto" || delivered || limited(a))
+                && (a.state == "pronto"
+                    || delivered
+                    || at_limit(a.last.as_deref().unwrap_or_default()))
                 && !(c.pronta && only_answered(&s, a.heard.worked, back))
         });
         let mut said = a.heard.said.clone();
@@ -983,6 +990,10 @@ pub fn follow(
         }
         failed(&id, tasks::heard(&path, &said));
         let done = update(&path, &s, |s| {
+            // A conferência acabou de gravar a pergunta: esta leitura é de antes, e a esconderia.
+            if closes.is_some() && s.task.state == ASKS {
+                return;
+            }
             s.conversa = Some(a.session.clone());
             s.pasta = Some(a.cwd.clone());
             hear(s, a, since, back);
@@ -1126,9 +1137,11 @@ fn finish(
     })
 }
 
-/// O CLI parou o trabalho pelo limite de uso da conta: passa sozinho, na hora da renovação.
-fn limited(a: &Agent) -> bool {
-    let said = a.last.as_deref().unwrap_or_default().to_lowercase();
+/// O CLI parou pelo limite de uso da conta: passa sozinho, na hora da renovação.
+const LIMIT: &str = "o limite de uso da conta";
+
+fn at_limit(said: &str) -> bool {
+    let said = said.to_lowercase();
     // Só a mensagem do próprio CLI, que é curta: um texto do trabalho pode falar de limite.
     said.len() < 300
         && (said.contains("usage limit") || said.contains("hit your ") && said.contains("limit"))
@@ -1155,12 +1168,14 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     let said = a.last.as_deref().unwrap_or_default();
     let dir = folder(cfg, &s);
     let mut review = None;
-    let waited = c.espera.take();
+    // Quem esperava era a conferência, e não o trabalho: ela roda agora, sem o acordar.
+    let theirs = d.is_none_or(|d| d.passing().is_some());
+    let waited = c.espera.take().filter(|_| theirs);
     let next = if let Some(h) = &waited {
         Next::Return(contract::again(h))
     } else if let Some(wait) = match d {
         Some(d) => contract::waits(&mut c, d),
-        None if limited(a) => contract::hold(&mut c, "o limite de uso da conta", 60),
+        None if at_limit(said) => contract::hold(&mut c, LIMIT, 60),
         None => None,
     } {
         wait
@@ -1187,17 +1202,28 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
             ran: &ran,
             others: &others(cfg, &s, &c),
         };
-        let r = match contract::review(cfg, &case) {
-            Ok((r, _)) => r,
-            Err(e) => {
-                eprintln!("leme: não conferi o trabalho {}: {e}", s.task.id);
-                contract::unreviewed(&c, d, &e.to_string())
-            }
+        let checked = contract::review(cfg, &case).map_err(|e| e.to_string());
+        let wait = match &checked {
+            Err(e) if at_limit(e) => contract::hold(&mut c, LIMIT, 60),
+            _ => None,
         };
-        let next = contract::next(&mut c, d, &r, &snapshot(&dir));
-        review = Some(r);
-        next
+        wait.unwrap_or_else(|| {
+            let r = checked.map(|(r, _)| r).unwrap_or_else(|e| {
+                eprintln!("leme: não conferi o trabalho {}: {e}", s.task.id);
+                contract::unreviewed(&c, d, &e)
+            });
+            let next = contract::next(&mut c, d, &r, &snapshot(&dir));
+            review = Some(r);
+            next
+        })
     };
+    // O operador o parou ou falou com ele durante a conferência: este fim não vale mais.
+    let ours = |now: &Saved| {
+        !tasks::ENDED.contains(&now.task.state.as_str()) && now.respondido == seen.respondido
+    };
+    if !ours(&tasks::load(path)?) {
+        return Ok(());
+    }
     // O operador falou enquanto isso: vale a vez nova, e este fim não.
     let keep = |c: &Contract| {
         contract::edit(path, |now| {
@@ -1228,6 +1254,8 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         )
     };
     let answer = d.map_or(said, |d| d.resposta.as_str()).trim();
+    let back;
+    let mut seen = seen;
     let (missing, unseen) = match next {
         Next::Wait => {
             if keep(&c)? {
@@ -1243,11 +1271,22 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
                 Some(h) => format!("O leme esperou ({}) e pediu para tentar de novo.", h.porque),
                 None => format!("O leme conferiu e devolveu o que falta:\n{}", open(&wanted)),
             };
-            tell(format!("leme:{source}"), note)?;
+            // Sem entrega nesta vez, o que ele escreveu é a resposta, e fica na conversa ao lado da nota.
+            let from = match d.is_some() || waited.is_some() {
+                true => source.clone(),
+                false => format!("vez-{turn}"),
+            };
+            tell(format!("leme:{from}"), note)?;
             update(path, seen, |s| s.task.wanted = wanted.clone())?;
             let Err(e) = resume(cfg, path, &text, None) else {
                 return Ok(());
             };
+            // Parado no meio disso, fica parado; senão, o que vem abaixo vale para a tarefa de agora.
+            back = tasks::load(path)?;
+            if !ours(&back) {
+                return Ok(());
+            }
+            seen = &back;
             eprintln!("leme: o trabalho {} não voltou: {e}", s.task.id);
             let r = review.unwrap_or_else(|| contract::unreviewed(&c, d, "ele não voltou"));
             match contract::settled(&c, &r) {
@@ -1409,13 +1448,17 @@ fn folder(cfg: &Config, s: &Saved) -> PathBuf {
 /// numa pergunta ou já acabado. A tarefa fica `acordando` enquanto isso, e ninguém mais mexe nela; se
 /// não deu, ela volta a ser o que era, e o erro diz o que fazer, nunca o cru do sistema.
 ///
-/// `words`: o que o operador disse, que entra no pedido; sem elas, quem fala é o leme.
+/// `words`: o que o operador disse, que entra no pedido; sem elas, quem fala é o leme, e só com quem ainda
+/// trabalha: quem acabou ou o operador parou, só ele acorda.
 fn resume(cfg: &Config, path: &Path, text: &str, words: Option<&str>) -> Res<()> {
     jobs_on(cfg)?;
     let now = time::now_ms();
     let (before, s) = tasks::edit(path, |s| {
         if s.acordando.is_some_and(|t| t > now) {
             return Err("o trabalho está recebendo outra mensagem".into());
+        }
+        if words.is_none() && tasks::ENDED.contains(&s.task.state.as_str()) {
+            return Err("o trabalho já parou".into());
         }
         let before = s.clone();
         s.respostas += u32::from(s.task.state == ASKS);
@@ -2906,13 +2949,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
-    /// Com o pedido em itens, parar não é acabar: o que passa sozinho espera no disco e volta; o que
-    /// falta volta ao trabalho em nome do leme; o fim chega conferido, item por item; e a decisão é do
-    /// operador, uma vez.
-    #[test]
-    fn a_job_is_checked_before_its_result_reaches_the_operator() {
+    /// Um trabalho começado com um pedido de dois itens: a configuração, a pasta e a tarefa dele.
+    fn contract_job(name: &str) -> (Config, PathBuf, PathBuf) {
         crate::brain::tests::use_fake_claude();
-        let mut cfg = config("trabalho-contrato");
+        let mut cfg = config(name);
         let repo = cfg.data_dir.join("loja");
         std::fs::create_dir_all(&repo).unwrap();
         cfg.repos = vec![("acme/loja".into(), repo.clone())];
@@ -2922,8 +2962,158 @@ mod tests {
             "palavras": "revisa o export e roda a conferência",
             "itens": [{"texto": "Revisar o export"}, {"texto": "Rodar a conferência"}]});
         launch(&cfg, &launch_args(&cfg, &args, "pedidos").unwrap()).unwrap();
-        let s = tasks::all(&cfg).pop().unwrap();
-        let path = tasks::path(&cfg, &s.task.id);
+        let id = tasks::all(&cfg).pop().unwrap().task.id;
+        let path = tasks::path(&cfg, &id);
+        (cfg, repo, path)
+    }
+
+    /// O trabalho como o CLI o lista quando a vez dele acaba, com a última mensagem.
+    fn ended(repo: &Path, said: &str) -> Agent {
+        Agent {
+            id: "1a2b3c4d".into(),
+            session: "s-c".into(),
+            cwd: repo.display().to_string(),
+            state: "pronto".into(),
+            alive: false,
+            idle: false,
+            last: Some(said.into()),
+            heard: Heard {
+                worked: true,
+                ..Heard::default()
+            },
+        }
+    }
+
+    /// O que dá errado em volta da conferência nunca chega como feito, e nada acorda quem o operador
+    /// parou.
+    #[test]
+    fn a_check_that_fails_or_comes_late_never_says_done_nor_wakes_a_stopped_job() {
+        let pass =
+            |cfg: &Config, a: Agent| follow(cfg, &[a], &mut Last::default(), time::now_ms() + 1);
+        let stop = |cfg: &Config, path: &Path, a: Agent| {
+            for end in pass(cfg, a) {
+                end.join().unwrap();
+            }
+            tasks::load(path).unwrap()
+        };
+        let resumes = |repo: &Path| {
+            let bg = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+            bg.matches("--resume").count()
+        };
+        let deliver = |path: &Path, said: &str, two: Value| {
+            let turn = contract::load(path).unwrap().vez;
+            let d = json!({"resposta": said,
+                "itens": [{"id": 1, "estado": "feito", "prova": "src/export.rs"}, two]});
+            contract::deliver(path, turn, &d).unwrap();
+        };
+        let done = json!({"id": 2, "estado": "feito", "prova": "a saída"});
+        let not_done = json!({"id": 2, "estado": "nao_feito", "falta": "a base está ocupada"});
+        let expire = |path: &Path| {
+            contract::edit(path, |c| c.espera.as_mut().unwrap().ate = 1).unwrap();
+        };
+
+        // O operador para o trabalho com a conferência rodando: ele fica parado, e nada volta a ele.
+        let (cfg, repo, path) = contract_job("conferencia-parada");
+        deliver(&path, "REVISOR_LENTO", not_done.clone());
+        let ends = pass(&cfg, ended(&repo, "Entreguei."));
+        while !cfg.data_dir.join("cerebro/revisor.txt").exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        super::stop(&cfg, &path).unwrap();
+        ends.into_iter().for_each(|e| e.join().unwrap());
+        assert_eq!(tasks::load(&path).unwrap().task.state, "parado");
+        assert_eq!(resumes(&repo), 0);
+        assert!(resume(&cfg, &path, "O leme conferiu", None).is_err());
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+
+        // O limite pega só a conferência: ela espera e roda de novo, sem acordar o trabalho.
+        let (cfg, repo, path) = contract_job("conferencia-no-limite");
+        deliver(&path, "REVISOR_NO_LIMITE", done.clone());
+        let s = stop(&cfg, &path, ended(&repo, "Entreguei."));
+        let line = s.task.progress.unwrap();
+        assert!(
+            line.starts_with("espera: o limite de uso da conta"),
+            "{line}"
+        );
+        expire(&path);
+        deliver(&path, "Rodei as duas.", done.clone());
+        let s = stop(&cfg, &path, ended(&repo, "Entreguei."));
+        assert_eq!((s.task.state.as_str(), resumes(&repo)), ("pronto", 0));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+
+        // O limite pega o trabalho sem entrega, e as esperas acabam: nada conta como feito.
+        let (cfg, repo, path) = contract_job("trabalho-no-limite");
+        contract::edit(&path, |c| (c.esperas, c.voltas) = (99, 99)).unwrap();
+        contract::edit(&path, |c| c.palavras.push("REVISOR_NO_LIMITE".into())).unwrap();
+        let s = stop(
+            &cfg,
+            &path,
+            ended(&repo, "You've hit your limit · resets 3pm"),
+        );
+        assert_eq!(s.task.state, tasks::OPEN);
+        assert!(s.task.wanted.iter().all(|i| i.state == "falhou"));
+        let text = s.task.text.unwrap();
+        assert!(text.contains("o trabalho parou sem entregar"), "{text}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+
+        // Chegou em parte, e o operador só pergunta: a resposta chega, e o trabalho não recomeça.
+        let (cfg, repo, path) = contract_job("pergunta-depois");
+        contract::edit(&path, |c| c.voltas = 99).unwrap();
+        deliver(&path, "Revisei o export.", not_done.clone());
+        let s = stop(&cfg, &path, ended(&repo, "Entreguei."));
+        assert_eq!(s.task.state, tasks::OPEN);
+        resume(
+            &cfg,
+            &path,
+            "O operador diz: por quê?",
+            Some("por que nao_feito?"),
+        )
+        .unwrap();
+        let s = stop(&cfg, &path, ended(&repo, "Porque a base estava ocupada."));
+        assert_eq!((s.task.state.as_str(), resumes(&repo)), (tasks::OPEN, 1));
+        let said = tasks::told(&path).last().unwrap().text.clone();
+        assert!(said.starts_with("Porque a base estava ocupada."), "{said}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+
+        // O processo morreu com a espera gravada e o CLI em `working`: ela continua, e volta na hora. O
+        // trabalho que não acorda chega dizendo o que faltou, e não fica rodando para sempre.
+        let (cfg, repo, path) = contract_job("espera-sem-processo");
+        contract::edit(&path, |c| {
+            contract::hold(c, "recusa do CI", 30);
+        })
+        .unwrap();
+        let dead = || Agent {
+            state: "rodando".into(),
+            ..ended(&repo, "Esperando o CI.")
+        };
+        let s = stop(&cfg, &path, dead());
+        assert!(s.task.progress.unwrap().starts_with("espera: recusa do CI"));
+        expire(&path);
+        let s = stop(&cfg, &path, dead());
+        assert_eq!(s.task.state, tasks::OPEN, "{:?}", s.task);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+
+        // Uma leitura de antes não esconde a pergunta que a conferência acabou de gravar.
+        let (cfg, repo, path) = contract_job("pergunta-atrasada");
+        deliver(&path, "Rodei as duas.", done);
+        tasks::edit(&path, |s| {
+            s.task.state = ASKS.into();
+            Ok(())
+        })
+        .unwrap();
+        let _held = tasks::try_lock(&path, "fim").unwrap().unwrap();
+        let s = stop(&cfg, &path, ended(&repo, "Entreguei."));
+        assert_eq!(s.task.state, ASKS);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Com o pedido em itens, parar não é acabar: o que passa sozinho espera no disco e volta; o que
+    /// falta volta ao trabalho em nome do leme; o fim chega conferido, item por item; e a decisão é do
+    /// operador, uma vez.
+    #[test]
+    fn a_job_is_checked_before_its_result_reaches_the_operator() {
+        let (cfg, repo, path) = contract_job("trabalho-contrato");
+        let s = tasks::load(&path).unwrap();
         let bg = || std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
         let resumes = || bg().matches("--resume").count();
         assert!(
@@ -2937,20 +3127,7 @@ mod tests {
 
         let mut seen = Last::default();
         let mut stop = |said: &str| {
-            let agent = Agent {
-                id: "1a2b3c4d".into(),
-                session: "s-c".into(),
-                cwd: repo.display().to_string(),
-                state: "pronto".into(),
-                alive: false,
-                idle: false,
-                last: Some(said.into()),
-                heard: Heard {
-                    worked: true,
-                    ..Heard::default()
-                },
-            };
-            for end in follow(&cfg, &[agent], &mut seen, time::now_ms() + 1) {
+            for end in follow(&cfg, &[ended(&repo, said)], &mut seen, time::now_ms() + 1) {
                 end.join().unwrap();
             }
             tasks::load(&path).unwrap()

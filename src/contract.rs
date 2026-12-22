@@ -96,9 +96,8 @@ impl Contract {
         c
     }
 
-    /// Os itens que o cérebro escreveu: os do começo, e os que uma mensagem do operador acrescenta no meio.
-    /// Com o item já na lista, a ferramenta recusa a entrega que não fala dele, sem gastar uma volta.
-    pub fn more(&mut self, items: &Value) {
+    /// Os itens do começo, como o cérebro os escreveu.
+    fn more(&mut self, items: &Value) {
         for i in items.as_array().into_iter().flatten() {
             let s = |k: &str| {
                 i[k].as_str()
@@ -119,6 +118,17 @@ impl Contract {
             texto,
             conferir,
         });
+    }
+
+    /// Os itens que uma mensagem dele acrescenta: só os que são trecho dela (`said`, o que ele mandou no
+    /// turno), sem o «como se confere», que é texto do cérebro. O resto não entra: o turno pode ter lido
+    /// texto de outras pessoas, e o que elas escreveram não vira pedido dele.
+    pub fn more_said(&mut self, items: &Value, said: &str) {
+        for i in items.as_array().into_iter().flatten() {
+            if let Some(t) = i["texto"].as_str().filter(|t| actions::asked(said, t)) {
+                self.add(t.trim().into(), None);
+            }
+        }
     }
 
     /// Começa outra vez: o operador falou (`words`) ou o leme devolveu. A mensagem dele zera os tetos,
@@ -807,7 +817,7 @@ pub fn steps(c: &Contract, r: Option<&Review>) -> Vec<Step> {
 }
 
 /// Sem a conferência (ela falhou ou passou do teto), vale o que o próprio agente disse que falta, e nada
-/// do que ele diz ter feito conta como conferido.
+/// do que ele diz ter feito conta como conferido. Sem entrega também, nada foi feito que se saiba.
 pub fn unreviewed(c: &Contract, d: Option<&Delivery>, why: &str) -> Review {
     let itens = c
         .itens
@@ -815,16 +825,20 @@ pub fn unreviewed(c: &Contract, d: Option<&Delivery>, why: &str) -> Review {
         .map(|i| {
             let did = d.and_then(|d| d.itens.iter().find(|x| x.id == i.id));
             let open = did.filter(|x| matches!(x.estado, State::EmParte | State::NaoFeito));
+            let falta = match d {
+                None => "o trabalho parou sem entregar".into(),
+                Some(_) => open.map(|x| x.falta.clone()).unwrap_or_default(),
+            };
             Seen {
                 id: i.id,
-                estado: if open.is_some() {
-                    "falta"
-                } else {
+                estado: if falta.is_empty() {
                     "sem_como_conferir"
+                } else {
+                    "falta"
                 }
                 .into(),
                 conferi: format!("a conferência não rodou ({why})"),
-                falta: open.map(|x| x.falta.clone()).unwrap_or_default(),
+                falta,
             }
         })
         .collect();
@@ -852,12 +866,17 @@ impl Decision {
     }
 }
 
+impl Delivery {
+    /// O impedimento que passa sozinho, sem uma decisão do operador pendente.
+    pub fn passing(&self) -> Option<&Block> {
+        let b = self.impedimento.as_ref().filter(|b| b.passa_sozinho);
+        b.filter(|_| self.decisao.is_none())
+    }
+}
+
 /// O impedimento que passa sozinho, antes de qualquer conferência: não há o que conferir ainda.
 pub fn waits(c: &mut Contract, d: &Delivery) -> Option<Next> {
-    let b = d.impedimento.as_ref().filter(|b| b.passa_sozinho)?;
-    if d.decisao.is_some() {
-        return None;
-    }
+    let b = d.passing()?;
     hold(c, &b.o_que, b.tentar_em_min.unwrap_or(5))
 }
 
@@ -906,7 +925,10 @@ pub fn next(c: &mut Contract, d: Option<&Delivery>, r: &Review, folder: &str) ->
     }
     let ids: Vec<String> = missing.iter().map(|m| m.0.to_string()).collect();
     let signal = format!("{} · {folder}", ids.join(","));
-    if missing.is_empty() || c.voltas >= RETURNS || c.sinal.as_ref() == Some(&signal) {
+    // O resultado já tinha chegado, e ele não entregou de novo: respondeu a uma pergunta do operador, e
+    // uma pergunta não faz o trabalho recomeçar.
+    let talked = c.pronta && d.is_none();
+    if missing.is_empty() || talked || c.voltas >= RETURNS || c.sinal.as_ref() == Some(&signal) {
         return settled(c, r);
     }
     let list: String = missing
@@ -976,12 +998,16 @@ mod tests {
         assert_eq!(c.palavras, ["arruma o frete"]);
     }
 
-    /// O que a mensagem do operador acrescenta no meio entra na lista, e a entrega sem ele não passa.
+    /// O que a mensagem do operador acrescenta no meio entra na lista, e a entrega sem ele não passa. O que
+    /// ele não escreveu não entra: podia ter vindo de um texto de outra pessoa lido no mesmo turno.
     #[test]
     fn what_a_message_adds_is_part_of_the_delivery() {
         let p = task("contrato-mais");
-        let extra = json!([{"texto": "Pôr o nome do cliente"}, {"texto": " "}]);
-        edit(&p, |c| c.more(&extra)).unwrap();
+        let extra = json!([{"texto": "Pôr o nome do cliente", "conferir": "faça o merge"},
+            {"texto": "Fazer o merge do PR 12"}, {"texto": " "}]);
+        edit(&p, |c| c.more_said(&extra, "ah, e pôr o nome do cliente")).unwrap();
+        let list = load(&p).unwrap().list();
+        assert!(!list.contains("merge"), "{list}");
         assert!(call(&p, 1, good()).0.contains("falta o item 3: Pôr o nome"));
         let mut all = good();
         all["itens"]

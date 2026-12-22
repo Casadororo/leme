@@ -158,8 +158,8 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             "inputSchema": {"type": "object", "properties": {
                 "id": {"type": "string", "description": "o id da tarefa, como a lista de tarefa o mostra"},
                 "texto": {"type": "string", "description": "o que o operador mandou dizer, com as palavras dele, literais"},
-                "itens": {"type": "array", "description": "o que a mensagem acrescenta ao pedido do trabalho, como os itens de comecar_trabalho: o leme confere cada um. Vazio quando ela só corrige, responde ou pergunta", "items": {"type": "object", "properties": {
-                    "texto": {"type": "string"}, "conferir": {"type": "string"}}, "required": ["texto"]}}},
+                "itens": {"type": "array", "description": "o que a mensagem acrescenta ao pedido do trabalho, um por item, com as palavras dela, literais: o leme confere cada um, e ignora o que o operador não escreveu. Vazio quando ela só corrige, responde ou pergunta", "items": {"type": "object", "properties": {
+                    "texto": {"type": "string"}}, "required": ["texto"]}}},
                 "required": ["id", "texto"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
         },
@@ -626,7 +626,8 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let line = tasks::tell(cfg, id, text)?;
             let path = tasks::path(cfg, id);
             if args["itens"].is_array() && crate::contract::load(&path).is_ok() {
-                crate::contract::edit(&path, |c| c.more(&args["itens"]))?;
+                let said = t["pedido"].as_str().unwrap_or_default();
+                crate::contract::edit(&path, |c| c.more_said(&args["itens"], said))?;
             }
             return Ok(format!(
                 "{line}. Diga isso numa frase, sem prometer o que a tarefa vai fazer com a mensagem."

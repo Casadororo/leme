@@ -175,7 +175,8 @@ export function Plan({ plan, state }: { plan: Step[]; state: string }) {
 export function Wanted({ list }: { list: Step[] }) {
   if (list.length === 0) return null
   const n = `${list.length} ${list.length === 1 ? 'item' : 'itens'}`
-  const done = list.filter((s) => s.state === 'feito').length
+  // O que veio com uma nota («não conferi») não conta como feito: o leme não viu.
+  const done = list.filter((s) => s.state === 'feito' && !s.note).length
   const left = list.some((s) => s.state === 'falhou')
   return (
     <details className="plan" data-testid="pedido" open={left}>
