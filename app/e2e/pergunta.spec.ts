@@ -77,9 +77,10 @@ test('a pergunta no fim de uma mensagem longa aparece inteira, e o que a branch 
     await expect(job.locator('.summary')).toHaveText(ASKED)
     await expect(page.locator('[data-testid^="pergunta-"] .q')).toHaveText(ASKED)
     await job.getByRole('button', { name: 'responder' }).click()
-    // A mensagem inteira, e a pergunta de novo no fim dela, junto das opções.
+    // A mensagem inteira, com a pergunta logo acima das opções: ela não se repete.
+    await expect(page.locator('.column > .text').first()).toContainText(ASKED)
     await expect(page.locator('.column > .text').first()).toContainText('P.S. O teste do frete também falha')
-    await expect(page.getByTestId('responda').locator('.q')).toHaveText(ASKED)
+    await expect(page.getByTestId('responda').locator('.q')).toHaveCount(0)
     await expect(page.getByTestId('responda').getByRole('button')).toHaveText(['Criar o índice já', 'Limpar antes'])
     // Ele só leu: nenhum arquivo. O plano é uma linha.
     await expect(page.getByTestId('arquivos')).toHaveCount(0)
