@@ -6,6 +6,9 @@
 //!   executaria com nome fixo. Vai em todo `git` do leme e no `claude` do cérebro e dos trabalhadores.
 //! - [`check`], antes de o comando do modelo rodar: um repositório que não é o de uma pasta do
 //!   operador não pode ter no config nada que execute um programa.
+//!
+//! O submódulo é mais um repositório, com o config dele, também dentro de um clone do operador: o
+//! `git` não entra nele ([`STAY_OUT`]).
 
 use crate::worker::inside;
 use serde_json::Value;
@@ -17,7 +20,14 @@ const CONFIG: &[(&str, &str)] = &[
     ("core.fsmonitor", "false"),
     ("core.hooksPath", "/dev/null"),
     ("log.showSignature", "false"),
+    ("diff.ignoreSubmodules", "dirty"),
+    ("diff.submodule", "short"),
+    ("submodule.recurse", "false"),
 ];
+/// A opção que todo `git diff` leva num repositório com submódulo. O [`guard`] não basta: o `ignore`
+/// do `.gitmodules`, que vem com o repositório, vence o config, e só a linha de comando vence os dois.
+/// O submódulo que mudou de commit continua aparecendo.
+pub const STAY_OUT: &str = "--ignore-submodules=dirty";
 const ENV: &[(&str, &str)] = &[
     // Sem `ext::` e os outros transportes que são um comando.
     ("GIT_ALLOW_PROTOCOL", "https:ssh:file:git"),
@@ -28,8 +38,7 @@ const ENV: &[(&str, &str)] = &[
 /// já ter o dela, e o `env` das configurações do Claude Code vence o ambiente que o leme passa.
 const PARAMS: &str = "GIT_CONFIG_PARAMETERS";
 
-/// O fim do nome das chaves de config que executam um programa numa leitura ou, `worktree`, levam a
-/// leitura para outra pasta.
+/// O fim do nome das chaves de config que executam um programa numa leitura.
 const RUNS: &[&str] = &[
     "alternaterefscommand",
     "askpass",
@@ -46,7 +55,6 @@ const RUNS: &[&str] = &[
     "textconv",
     "uploadpack",
     "vcs",
-    "worktree",
 ];
 
 fn params() -> String {
@@ -95,8 +103,17 @@ fn ask(dir: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// A pasta do git e a comum (a do clone, num worktree), se `dir` está numa árvore de trabalho.
-fn dirs(dir: &str) -> Option<(PathBuf, PathBuf)> {
+/// O repositório de uma pasta, se ela está numa árvore de trabalho.
+struct Repo {
+    /// A pasta do git.
+    own: PathBuf,
+    /// A do clone, num worktree; senão, a mesma.
+    common: PathBuf,
+    /// A raiz dos arquivos, que o `core.worktree` pode pôr noutro lugar.
+    top: PathBuf,
+}
+
+fn repo(dir: &str) -> Option<Repo> {
     let out = ask(
         dir,
         &[
@@ -104,6 +121,7 @@ fn dirs(dir: &str) -> Option<(PathBuf, PathBuf)> {
             "--is-inside-work-tree",
             "--git-dir",
             "--git-common-dir",
+            "--show-toplevel",
         ],
     )?;
     let mut lines = out.lines();
@@ -111,19 +129,37 @@ fn dirs(dir: &str) -> Option<(PathBuf, PathBuf)> {
         return None;
     }
     let mut real = || std::fs::canonicalize(Path::new(dir).join(lines.next()?)).ok();
-    Some((real()?, real()?))
+    Some(Repo {
+        own: real()?,
+        common: real()?,
+        top: real()?,
+    })
+}
+
+/// O worktree e o clone dele apontam um para o outro? O lado do clone só quem escreve no clone põe lá:
+/// um `.git` que veio de fora e aponta para o clone de alguém não tem a volta.
+fn linked(r: &Repo) -> bool {
+    let back = std::fs::read_to_string(r.own.join("gitdir")).unwrap_or_default();
+    let back = std::fs::canonicalize(r.own.join(back.trim())).ok();
+    back.is_some_and(|b| std::fs::canonicalize(r.top.join(".git")).is_ok_and(|g| g == b))
+}
+
+/// O repositório de `dir` tem submódulo registrado? Sem conseguir saber, sim.
+pub fn has_submodules(dir: &str) -> bool {
+    ask(dir, &["ls-files", "-s", "-z", "--full-name", ":/"])
+        .is_none_or(|l| l.split('\0').any(|e| e.starts_with("160000 ")))
 }
 
 /// O modelo pode ler o repositório de `dir`? O de uma pasta da regra, com os worktrees e os
 /// submódulos dele, é do operador. Outro, que pode ter vindo num PR ou numa dependência, só dentro
 /// das pastas e sem nada no config que execute um programa.
 pub fn check(dir: &str, folders: &[Value]) -> Result<(), String> {
-    let (own, common) = dirs(dir).ok_or_else(|| format!("{dir} não está num repositório git"))?;
+    let r = repo(dir).ok_or_else(|| format!("{dir} não está num repositório git"))?;
     let mine = folders
         .iter()
         .filter(|f| inside(dir, std::slice::from_ref(f)))
-        .filter_map(|f| dirs(f.as_str()?))
-        .any(|(_, theirs)| own.starts_with(theirs));
+        .filter_map(|f| repo(f.as_str()?))
+        .any(|f| r.own.starts_with(f.common));
     if mine {
         return Ok(());
     }
@@ -133,7 +169,11 @@ pub fn check(dir: &str, folders: &[Value]) -> Result<(), String> {
             .filter_map(|f| std::fs::canonicalize(f.as_str()?).ok())
             .any(|f| p.starts_with(f))
     };
-    if !within(&own) || !within(&common) {
+    // O worktree de um clone que fica fora das pastas: o config é o do clone, que é do operador.
+    if within(&r.top) && !within(&r.own) && !within(&r.common) && linked(&r) {
+        return Ok(());
+    }
+    if ![&r.top, &r.own, &r.common].into_iter().all(|p| within(p)) {
         return Err(format!(
             "o repositório de {dir} fica fora das pastas desta sessão"
         ));
@@ -151,9 +191,11 @@ pub fn check(dir: &str, folders: &[Value]) -> Result<(), String> {
     match runs {
         // Só o fim da chave: o meio é texto de quem escreveu o config.
         Some(key) => Err(format!(
-            "o repositório de {dir} não é o de uma pasta do operador, e o config dele ({key}) faria \
-             o git executar um programa ou ler outra pasta. Leia os arquivos com as ferramentas de \
-             leitura; se o repositório é do operador, ele pode pôr a pasta nas configurações do leme"
+            "o config do repositório de {dir} ({key}) faria o git executar um programa, e o leme não \
+             sabe se esse repositório é do operador. Leia os arquivos com as ferramentas de leitura e \
+             diga ao operador: se o repositório é dele, basta acrescentar {} em Configurações, \
+             «Pastas que o leme lê»",
+            r.top.display()
         )),
         None => Ok(()),
     }
@@ -317,7 +359,10 @@ mod tests {
             format!("[diff]\nexternal = \"{touch}\"\n"),
         )
         .unwrap();
-        for (key, value) in [("include.path", "../mais"), ("core.worktree", "../../..")] {
+        for (key, value) in [
+            ("include.path", "../mais"),
+            ("core.worktree", "../../../.."),
+        ] {
             sh(&dep, &["config", key, value]);
             assert!(read(&dep, "diff").is_err(), "{key}");
             let config = dep.join(".git/config");
@@ -347,5 +392,158 @@ mod tests {
         assert!(!ran.exists(), "o config do repositório rodou um programa");
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("leme-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    /// O `git` não entra no submódulo, que tem o config dele: nem no clone do operador, nem num
+    /// repositório que veio dentro de outro, nem na conta das linhas de um trabalho.
+    #[test]
+    fn a_submodule_runs_nothing() {
+        let cfg = crate::fronts::tests::config("git-submodulo");
+        let root = folder("git-submodulo");
+        let ran = root.join("rodou");
+        let touch = format!("touch '{}'", ran.display().to_string().replace('\\', "/"));
+        let loja = root.join("loja");
+        let dep = loja.join("vendor/dep");
+        let rule = json!({"ferramentas": ["Read", "Bash"], "pastas": [loja], "repos": []});
+        let mut agy = crate::agy_read::Server::new(rule.clone());
+        for dir in [&loja, &dep] {
+            repo(dir);
+            let sub = dir.join("sub");
+            repo(&sub);
+            let modules = dir.join(".gitmodules");
+            let modules = modules.to_str().unwrap();
+            for (key, value) in [("path", "sub"), ("url", "./sub"), ("ignore", "none")] {
+                let key = format!("submodule.sub.{key}");
+                sh(&root, &["config", "-f", modules, &key, value]);
+            }
+            sh(dir, &["add", ".gitmodules", "sub"]);
+            sh(dir, &["commit", "-qm", "sub"]);
+            // Um commit novo no submódulo, registrado, e um arquivo dele mudado depois.
+            std::fs::write(sub.join("a.txt"), "frete dois\n").unwrap();
+            sh(&sub, &["commit", "-qam", "dois"]);
+            sh(dir, &["add", "sub"]);
+            sh(dir, &["commit", "-qm", "sub dois"]);
+            std::fs::write(sub.join("a.txt"), "frete três\n").unwrap();
+            std::fs::write(sub.join(".gitattributes"), "*.txt diff=x filter=x\n").unwrap();
+            for key in ["filter.x.clean", "diff.external", "diff.x.textconv"] {
+                sh(&sub, &["config", key, &touch]);
+            }
+            for (key, value) in [
+                ("diff.submodule", "diff"),
+                ("diff.ignoreSubmodules", "none"),
+                ("submodule.sub.ignore", "none"),
+                ("submodule.recurse", "true"),
+            ] {
+                sh(dir, &["config", key, value]);
+            }
+            #[cfg(unix)]
+            for cmd in ["diff", "show"] {
+                let _ = Command::new("git").arg("-C").arg(dir).arg(cmd).output();
+                assert!(ran.exists(), "a isca não está armada: {cmd}");
+                std::fs::remove_file(&ran).unwrap();
+            }
+
+            let mut passed = Vec::new();
+            for cmd in [
+                "diff",
+                "diff --stat",
+                "diff --numstat HEAD",
+                "diff HEAD~1",
+                "diff --ignore-submodules=none",
+                "diff --ignore-submodules=dirty",
+                "diff --ignore-submodules=dirty HEAD~1",
+                "diff --ignore-submodules=all",
+                "show",
+                "log -p",
+            ] {
+                let command = format!("git -C '{}' {cmd}", dir.display());
+                let gate = crate::history::check(&command, &rule);
+                let asked = json!({"id": 1, "method": "tools/call",
+                    "params": {"name": "historico", "arguments": {"comando": command}}});
+                let said = agy.handle(&cfg, &asked).unwrap();
+                assert!(!ran.exists(), "no agy, rodou um programa: {command}");
+                assert_eq!(
+                    said["result"]["isError"] == true,
+                    gate.is_err(),
+                    "{command}"
+                );
+                match gate {
+                    // O Claude Code roda o comando como veio, com o ambiente do `guard`.
+                    Ok(()) => {
+                        let words = crate::history::words_in(&command, true).unwrap();
+                        let out = git().args(&words[1..]).output().unwrap();
+                        assert!(
+                            !ran.exists(),
+                            "no Claude Code, rodou um programa: {command}"
+                        );
+                        passed.push((cmd, String::from_utf8_lossy(&out.stdout).into_owned()));
+                    }
+                    Err(why) => assert!(why.contains("--ignore-submodules=dirty"), "{why}"),
+                }
+            }
+            let names: Vec<_> = passed.iter().map(|(cmd, _)| *cmd).collect();
+            assert_eq!(
+                names,
+                [
+                    "diff --ignore-submodules=dirty",
+                    "diff --ignore-submodules=dirty HEAD~1",
+                    "diff --ignore-submodules=all",
+                    "show",
+                    "log -p"
+                ]
+            );
+            // O commit novo do submódulo continua à vista.
+            assert!(passed[1].1.contains("+Subproject commit"), "{passed:?}");
+            assert!(passed[3].1.contains("+Subproject commit"), "{passed:?}");
+
+            crate::agents::changed(dir).unwrap();
+            assert!(!ran.exists(), "a conta das linhas rodou um programa");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A pasta liberada que contém os clones, em vez de ser um: o submódulo, com o `core.worktree` que
+    /// o próprio `git` grava, e o worktree de um clone de fora são uso comum. Um programa no config
+    /// ainda é recusado, e a recusa diz o que o operador faz.
+    #[test]
+    fn a_folder_of_clones_stays_readable() {
+        let root = folder("git-clones");
+        let (all, fora) = (root.join("clones"), root.join("fora"));
+        let loja = all.join("loja");
+        repo(&loja);
+        repo(&fora);
+        let from = fora.to_str().unwrap();
+        sh(&loja, &["submodule", "--quiet", "add", from, "sub"]);
+        let tree = all.join("x");
+        let at = tree.to_str().unwrap();
+        sh(&fora, &["worktree", "add", "-q", "--detach", at]);
+        // O config do clone de fora é o do operador.
+        sh(&fora, &["config", "core.sshCommand", "ssh -i chave"]);
+        let folders = [json!(all)];
+        let ok = |dir: &Path| check(dir.to_str().unwrap(), &folders);
+        for dir in [&loja, &loja.join("sub"), &tree] {
+            assert_eq!(ok(dir), Ok(()), "{}", dir.display());
+        }
+        // Um `.git` que aponta para o clone de fora, sem que o clone aponte de volta.
+        let fake = all.join("falso");
+        std::fs::create_dir_all(&fake).unwrap();
+        std::fs::copy(tree.join(".git"), fake.join(".git")).unwrap();
+        assert!(ok(&fake).unwrap_err().contains("fora das pastas"));
+
+        sh(&loja, &["config", "core.sshCommand", "ssh -i chave"]);
+        let why = ok(&loja).unwrap_err();
+        assert!(why.contains("«Pastas que o leme lê»"), "{why}");
+        // Feito o que a recusa diz, passa.
+        let both = [json!(all), json!(loja)];
+        assert_eq!(check(loja.to_str().unwrap(), &both), Ok(()));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

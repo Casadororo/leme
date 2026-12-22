@@ -333,7 +333,7 @@ fn reading(words: &[String], rule: &Value) -> Res<std::process::Command> {
         Some("gh") => {
             let prog = std::env::var("LEME_GH").unwrap_or_else(|_| "gh".into());
             let mut cmd = crate::platform::program(&prog);
-            cmd.args(&words[1..]);
+            crate::git::guard(&mut cmd).args(&words[1..]);
             cmd
         }
         _ => return Err("só git e gh de leitura".into()),

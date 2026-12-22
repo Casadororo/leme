@@ -170,6 +170,7 @@ const DIFF: &[&str] = &[
     "relative",
     "histogram",
     "minimal",
+    "ignore-submodules",
 ];
 const LOG: &[&str] = &[
     "oneline",
@@ -409,7 +410,7 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
             subs.join(", ")
         )
     })?;
-    let (mut loose, mut listing, mut paths) = (false, false, false);
+    let (mut loose, mut listing, mut paths, mut stays_out) = (false, false, false, false);
     for a in &w[4..] {
         if paths {
             plain(a)?;
@@ -425,6 +426,13 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
                     sub.sub
                 ));
             }
+            // Só os valores que deixam o git fora do submódulo.
+            if name == "ignore-submodules"
+                && ![crate::git::STAY_OUT, "--ignore-submodules=all"].contains(&a.as_str())
+            {
+                return Err(format!("{a}: aqui, só {}", crate::git::STAY_OUT));
+            }
+            stays_out |= name == "ignore-submodules";
             listing |= LISTING.contains(&name);
         } else if let Some(short) = a.strip_prefix('-').filter(|s| !s.is_empty()) {
             let digits = short.chars().all(|c| c.is_ascii_digit());
@@ -450,6 +458,13 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
         return Err(format!(
             "git {} com um nome cria; para listar, use --list <padrão>",
             sub.sub
+        ));
+    }
+    if sub.sub == "diff" && !stays_out && crate::git::has_submodules(&w[2]) {
+        return Err(format!(
+            "este repositório tem submódulo, e o git diff rodaria o que o config dele manda: \
+             acrescente {}",
+            crate::git::STAY_OUT
         ));
     }
     Ok(())
