@@ -18,13 +18,16 @@ type Props = {
   then: { label: string; go: () => void } | null
   install: () => void
   close: () => void
+  /** O modal voltou sozinho, no fim do download: o Enter que estava a caminho só o fecha. */
+  unasked?: boolean
 }
 
-export default function VoiceModal({ status, need, then, install, close }: Props) {
+export default function VoiceModal({ status, need, then, install, close, unasked }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     dialog.current?.showModal()
-  }, [])
+    if (unasked) dialog.current?.querySelector<HTMLElement>('.voice-acts button:last-child')?.focus()
+  }, [unasked])
   const shut = () => dialog.current?.close()
   const backdrop = useBackdrop(shut)
   const state = status.downloading ? (status.installing ? 'instalando' : 'baixando') : voiceReady(status, need) ? 'pronto' : status.error ? 'falhou' : 'ausente'
@@ -41,7 +44,8 @@ export default function VoiceModal({ status, need, then, install, close }: Props
         <h2>{title}</h2>
         {state === 'ausente' && (
           <p>
-            Ele transforma a sua fala em texto e lê as respostas em voz alta, roda no seu computador e o download tem {mb(status.total)} MB.
+            Ele transforma a sua fala em texto e lê as respostas em voz alta, no seu computador. O download tem {mb(status.total)} MB e leva alguns minutos, conforme a
+            internet. A sua voz não sai do computador.
           </p>
         )}
         {(state === 'baixando' || state === 'instalando') && (

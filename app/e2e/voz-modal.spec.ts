@@ -48,6 +48,7 @@ test('sem o motor, o microfone e o atalho abrem o modal sem abrir o microfone; �
     await expect(modal(page)).toHaveAttribute('data-state', 'ausente')
     // O tamanho muda um pouco por sistema (a parte que roda o motor é de cada um).
     await expect(modal(page)).toContainText(/34\d MB/)
+    await expect(modal(page)).toContainText('A sua voz não sai do computador.')
     await expect(modal(page)).not.toContainText(/whisper|sherpa|supertonic|STT|TTS/i)
     await button(page, 'Agora não').click()
     await expect(modal(page)).toBeHidden()
@@ -114,6 +115,37 @@ test('falha: diz o motivo em português e «Tentar de novo» termina', async () 
   }
 })
 
+test('com o modal fechado, a falha o reabre; escrevendo, o fim vem numa linha sem tirar o foco da caixa', async () => {
+  const { page, close } = await open('falha')
+  try {
+    const box = page.getByLabel('mensagem')
+    await page.getByTestId('mic').click()
+    await button(page, 'Baixar e instalar').click()
+    await button(page, 'Fechar').click()
+    await expect(modal(page)).toBeHidden()
+    await expect(modal(page)).toHaveAttribute('data-state', 'falhou', { timeout: 30_000 })
+    await expect(button(page, 'Agora não')).toBeFocused()
+
+    await button(page, 'Tentar de novo').click()
+    await button(page, 'Fechar').click()
+    await expect(modal(page)).toBeHidden()
+    await box.fill('rascunho')
+    const line = page.getByTestId('voz-acabou')
+    await expect(line).toContainText('O motor de voz está instalado.', { timeout: 30_000 })
+    await expect(modal(page)).toBeHidden()
+    await expect(box).toBeFocused()
+
+    await line.getByRole('button', { name: 'Abrir' }).click()
+    await expect(line).toBeHidden()
+    await expect(modal(page)).toHaveAttribute('data-state', 'pronto')
+    expect((await voice(page)).opened).toBe(0)
+    await button(page, 'Gravar agora').click()
+    await expect(page.getByTestId('gravando')).toBeVisible()
+  } finally {
+    await close()
+  }
+})
+
 test('o estado é o da hora do clique: instalado por fora grava direto, pasta apagada mostra o modal', async () => {
   const { page, demo, close } = await open('ausente')
   try {
@@ -172,7 +204,11 @@ test('configurações e «Ouvir» offline passam pelo modal; a leitura automáti
     await expect(modal(page)).toHaveAttribute('data-state', 'ausente')
     await expect(auto).not.toBeChecked()
     await button(page, 'Baixar e instalar').click()
+    // Fechado no meio, o modal volta no fim, com o foco em «Fechar», e a opção ainda liga por ele.
+    await button(page, 'Fechar').click()
+    await expect(modal(page)).toBeHidden()
     await expect(modal(page)).toHaveAttribute('data-state', 'pronto', { timeout: 30_000 })
+    await expect(button(page, 'Fechar')).toBeFocused()
     await button(page, 'Ligar agora').click()
     await expect(auto).toBeChecked()
     await expect.poll(toml).toContain('stt_auto_send = true')

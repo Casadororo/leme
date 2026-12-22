@@ -29,6 +29,15 @@ import { WaitLine } from './Waiting'
 /** O botão de aprovar diz a ação que o Enter faz. */
 /** O que cada nível quer dizer para quem aprova. */
 
+type VoiceAsk = { id: number; need: Need; then: { label: string; go: () => void } | null; unasked?: boolean }
+
+/** Escrevendo num campo ou com o microfone em uso: um modal que abre sozinho roubaria o foco. */
+const busy = () => {
+  const at = document.activeElement
+  if (at?.matches('textarea, input[type=text], input[type=search], input[type=number], input:not([type])') && (at as HTMLInputElement).value) return true
+  return !!document.querySelector('[data-testid="gravando"], [data-testid="transcrevendo"]')
+}
+
 export default function App() {
   const [chat, dispatch] = useReducer(step, empty)
   const chatNow = useRef(chat)
@@ -60,7 +69,11 @@ export default function App() {
     )
   }
   // O modal do motor de voz, aberto: do que o clique precisava e o que fazer depois de instalado.
-  const [voiceAsk, setVoiceAsk] = useState<{ id: number; need: Need; then: { label: string; go: () => void } | null } | null>(null)
+  const [voiceAsk, setVoiceAsk] = useState<VoiceAsk | null>(null)
+  // O pedido cujo modal foi fechado com o download rodando: quando ele acabar, o modal volta, ou,
+  // com o operador escrevendo ou gravando, uma linha com o botão.
+  const voiceWait = useRef<VoiceAsk | null>(null)
+  const [voiceDone, setVoiceDone] = useState<VoiceAsk | null>(null)
   const checks = useRef(new Map<number, (s: VoiceStatus) => void>())
   const checkId = useRef(0)
   const checkVoice = useCallback((answer: (s: VoiceStatus) => void) => {
@@ -73,6 +86,7 @@ export default function App() {
   const withVoice = useCallback(
     (need: Need, label: string | null, go: () => void) =>
       checkVoice((s) => {
+        setVoiceDone(null)
         if (!voiceReady(s, need)) return setVoiceAsk({ id: checkId.current, need, then: label ? { label, go } : null })
         setVoiceAsk(null)
         go()
@@ -80,6 +94,19 @@ export default function App() {
     [checkVoice],
   )
   const refreshVoice = useCallback(() => checkVoice(() => {}), [checkVoice])
+  const openVoice = useCallback((ask: VoiceAsk, unasked: boolean) => {
+    setVoiceDone(null)
+    setVoiceAsk({ ...ask, id: ++checkId.current, unasked })
+  }, [])
+  useEffect(() => {
+    const ask = voiceWait.current
+    // Sem pronto nem falha, o download ainda nem começou no núcleo: continua esperando.
+    if (!ask || !voiceStatus || voiceStatus.downloading || !(voiceReady(voiceStatus, ask.need) || voiceStatus.error)) return
+    voiceWait.current = null
+    if (voiceAsk) return
+    if (busy()) setVoiceDone(ask)
+    else openVoice(ask, true)
+  }, [voiceStatus, voiceAsk, openVoice])
   const setupVoice = useCallback(() => {
     // A barra aparece no clique; o núcleo confirma logo em seguida.
     setVoiceStatus((s) => s && { ...s, downloading: true, installing: false, done: 0, error: null })
@@ -390,6 +417,11 @@ export default function App() {
           voiceError={voiceError}
           clearVoiceError={() => setVoiceError(null)}
           withVoice={withVoice}
+          voiceDone={
+            voiceDone && voiceStatus
+              ? { text: voiceReady(voiceStatus, voiceDone.need) ? 'O motor de voz está instalado.' : 'Não deu para instalar o motor de voz.', open: () => openVoice(voiceDone, false) }
+              : null
+          }
         />
       </main>
       {(!doca || drawer) && (
@@ -412,7 +444,19 @@ export default function App() {
         />
       )}
       {/* O aviso de fechamento do <dialog> chega um quadro depois: cada pedido tem o seu modal (`key`), e fechar só apaga o próprio pedido, nunca um mais novo. */}
-      {voiceAsk && voiceStatus && <VoiceModal key={voiceAsk.id} status={voiceStatus} {...voiceAsk} install={setupVoice} close={() => setVoiceAsk((now) => (now === voiceAsk ? null : now))} />}
+      {voiceAsk && voiceStatus && (
+        <VoiceModal
+          key={voiceAsk.id}
+          status={voiceStatus}
+          {...voiceAsk}
+          install={setupVoice}
+          close={() => {
+            // Um pedido sem «o que fazer depois» não apaga o que a pessoa queria ligar.
+            voiceWait.current = voiceStatus.downloading ? (voiceAsk.then ? voiceAsk : (voiceWait.current ?? voiceAsk)) : null
+            setVoiceAsk((now) => (now === voiceAsk ? null : now))
+          }}
+        />
+      )}
     </div>
   )
 }
@@ -831,6 +875,7 @@ function Composer({
   onTranscriptRef,
   micToggleTick,
   voiceError,
+  voiceDone,
   clearVoiceError,
   withVoice,
 }: {
@@ -845,6 +890,7 @@ function Composer({
   onTranscriptRef: { current: ((text: string, error: string | null) => void) | null }
   micToggleTick: number
   voiceError: string | null
+  voiceDone: { text: string; open: () => void } | null
   clearVoiceError: () => void
   withVoice: (need: Need, label: string | null, go: () => void) => void
 }) {
@@ -1074,6 +1120,14 @@ function Composer({
             <span className="spin" aria-hidden="true" />
             <span>Transcrevendo…</span>
           </div>
+        )}
+        {voiceDone && (
+          <p className="voice-done" data-testid="voz-acabou">
+            {voiceDone.text}
+            <button className="ghost rec-act" onClick={voiceDone.open}>
+              Abrir
+            </button>
+          </p>
         )}
         {(micErr || voiceError) && (
           <p className="voice-err" data-testid="erro-voz">

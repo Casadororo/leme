@@ -963,6 +963,12 @@ test('voz: o modal do motor em cada estado, no claro e no escuro', async () => {
       await state('falhou')
       await modal.getByRole('button', { name: 'Tentar de novo' }).click()
       await state('instalando')
+      // Fechado, com a pessoa escrevendo: o fim chega numa linha, sem tirar o foco da caixa.
+      await modal.getByRole('button', { name: 'Fechar' }).click()
+      await page.getByLabel('mensagem').fill('a tabela_pedidos voltou a duplicar linha?')
+      await expect(page.getByTestId('voz-acabou')).toBeVisible({ timeout: 30_000 })
+      await snap('voz-linha-pronto')
+      await page.getByTestId('voz-acabou').getByRole('button', { name: 'Abrir' }).click()
       await state('pronto')
     } finally {
       await close()

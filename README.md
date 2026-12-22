@@ -610,6 +610,8 @@ voz offline escolhida) ou ligar nas configurações uma opção que depende dele
 tamanho do download (cerca de 347 MB no Linux x64) e o botão «Baixar e instalar»; o microfone nem é
 aberto. O andamento aparece no próprio modal, fechar não para o download, e no fim o modal oferece
 «Gravar agora» ou «Ouvir»: nada grava sozinho. Se falhar, ele diz o motivo e oferece «Tentar de novo».
+Com o modal fechado, ele volta sozinho no fim; se você estiver escrevendo ou gravando, vem uma linha
+com o botão «Abrir», sem tirar o foco.
 O estado é conferido no disco a cada clique, e fechar o leme no meio não deixa um motor pela metade.
 
 Pelo terminal, o mesmo se faz com `leme voz baixar` (`leme voz status` mostra o estado); os arquivos

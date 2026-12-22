@@ -124,8 +124,14 @@ pub fn stop_downloads() {
     }
 }
 
-fn is_demo() -> bool {
-    std::env::var_os("LEME_DEMO").is_some_and(|v| !v.is_empty())
+/// O demo só vale dentro da pasta dele: com `LEME_DEMO` sobrando no ambiente, o `leme voz baixar`
+/// baixa de verdade, e nunca grava um motor de mentira na pasta real.
+fn is_demo(dir: &Path) -> bool {
+    std::env::var_os("LEME_DEMO").is_some_and(|demo| inside(dir, Path::new(&demo)))
+}
+
+fn inside(dir: &Path, root: &Path) -> bool {
+    matches!((dir.canonicalize(), root.canonicalize()), (Ok(d), Ok(r)) if d.starts_with(&r))
 }
 
 pub fn models_dir(cfg: &Config) -> PathBuf {
@@ -319,7 +325,7 @@ pub fn transcribe(cfg: &Config, wav_b64: &str, lang: Option<&str>) -> (String, O
     if speech_regions(&pcm16k).is_empty() {
         return (String::new(), None);
     }
-    if is_demo() {
+    if is_demo(&cfg.data_dir) {
         let text = std::env::var("LEME_DEMO_TRANSCRIPT")
             .ok()
             .filter(|s| !s.trim().is_empty())
@@ -372,7 +378,7 @@ pub fn speak(
     let sid = voice
         .and_then(|v| v.trim().parse::<i32>().ok())
         .map_or(0, |n| n.clamp(0, 9));
-    if is_demo() {
+    if is_demo(&cfg.data_dir) {
         let chunks = split_chunks(trimmed, NEURAL_CHUNK_CHARS);
         return speak_chunks(&chunks, alive, |_| Ok(synth_demo_wav()), out);
     }
@@ -729,23 +735,26 @@ pub fn download_models(cfg: &Config, mut progress: impl FnMut(VoiceStatus)) -> V
         }
     });
     let mut before = 0u32;
-    for part in &parts {
+    for (i, part) in parts.iter().enumerate() {
         let label = part.label;
         let size = part.bytes.div_ceil(1_000_000);
         let msg = format!("baixando {label} (~{size} MB)…");
         set_live(&base, |l| l.installing = false);
         emit(msg.clone(), &mut progress);
-        let result = fetch(&base, part, |got| {
-            set_live(&base, |l| l.done = before + got.min(part.bytes));
-            emit(msg.clone(), &mut progress);
-        })
-        .and_then(|staging| {
+        let staging = base.join(format!(".{}.tmp-{}", part.sub, std::process::id()));
+        // A tela diz «Baixando» até o último arquivo: «Instalando» aparece uma vez só.
+        let last = i + 1 == parts.len();
+        let result = get(&base, part, &staging, |got, downloaded| {
             set_live(&base, |l| {
-                l.installing = true;
-                l.done = before + part.bytes;
+                l.done = before + got.min(part.bytes);
+                l.installing = downloaded && last;
             });
-            emit(format!("instalando {label}…"), &mut progress);
-            install(&base, part, &staging)
+            let msg = if downloaded {
+                format!("instalando {label}…")
+            } else {
+                msg.clone()
+            };
+            emit(msg, &mut progress);
         });
         if let Err(fail) = result {
             set_live(&base, |l| {
@@ -968,17 +977,29 @@ fn curl_reason(code: Option<i32>) -> &'static str {
     }
 }
 
-/// Baixa o arquivo para uma pasta de trabalho, que não conta como instalado, e a devolve. `tick`
-/// recebe os bytes já no disco.
-fn fetch(base: &Path, part: &Part, mut tick: impl FnMut(u32)) -> Result<PathBuf, Fail> {
-    let staging = base.join(format!(".{}.tmp-{}", part.sub, std::process::id()));
-    let _ = std::fs::remove_dir_all(&staging);
-    platform::create_dir_private(&staging).map_err(|e| Fail::new(NO_DISK, e))?;
-    if is_demo() {
-        demo::fetch(part, tick).inspect_err(|_| {
-            let _ = std::fs::remove_dir_all(&staging);
-        })?;
-        return Ok(staging);
+/// Baixa um arquivo para a pasta de trabalho e o instala. `tick` recebe os bytes já no disco e se o
+/// download já acabou. Deu errado em qualquer ponto, a pasta de trabalho é apagada aqui, e só aqui.
+fn get(
+    base: &Path,
+    part: &Part,
+    staging: &Path,
+    mut tick: impl FnMut(u32, bool),
+) -> Result<(), Fail> {
+    fetch(base, part, staging, |got| tick(got, false))
+        .and_then(|()| {
+            tick(part.bytes, true);
+            install(base, part, staging)
+        })
+        .inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(staging);
+        })
+}
+
+/// Baixa o arquivo para a pasta de trabalho, que não conta como instalado.
+fn fetch(base: &Path, part: &Part, staging: &Path, mut tick: impl FnMut(u32)) -> Result<(), Fail> {
+    platform::create_dir_private(staging).map_err(|e| Fail::new(NO_DISK, e))?;
+    if is_demo(base) {
+        return demo::fetch(part, tick);
     }
     let archive = staging.join("archive.tar.bz2");
     let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
@@ -993,23 +1014,21 @@ fn fetch(base: &Path, part: &Part, mut tick: impl FnMut(u32)) -> Result<PathBuf,
         tick(u32::try_from(got).unwrap_or(u32::MAX));
     })
     .map_err(|e| {
-        let _ = std::fs::remove_dir_all(&staging);
         Fail::new(
             "falta o programa curl neste computador",
             format!("{curl}: {e}"),
         )
     })?;
     if !out.status.success() {
-        let _ = std::fs::remove_dir_all(&staging);
         let detail = format!("download falhou {}", said(&out));
         return Err(Fail::new(curl_reason(out.status.code()), detail));
     }
-    Ok(staging)
+    Ok(())
 }
 
 /// Instala o que o `fetch` deixou na pasta de trabalho.
 fn install(base: &Path, part: &Part, staging: &Path) -> Result<(), Fail> {
-    if is_demo() {
+    if is_demo(base) {
         let _ = std::fs::remove_dir_all(staging);
         return demo::install(base, part);
     }
@@ -1035,12 +1054,10 @@ fn install_archive(
     archive: &Path,
     sha256: &str,
 ) -> Result<(), Fail> {
-    let got = sha256_file(archive).map_err(|e| {
-        let _ = std::fs::remove_dir_all(staging);
-        Fail::new(NO_DISK, format!("não consegui ler o arquivo baixado: {e}"))
-    })?;
+    let got = sha256_file(archive)
+        .map_err(|e| Fail::new(NO_DISK, format!("não consegui ler o arquivo baixado: {e}")))?;
     if !got.eq_ignore_ascii_case(sha256) {
-        let _ = std::fs::remove_dir_all(staging);
+        let _ = std::fs::remove_file(archive);
         return Err(Fail::new(
             "o arquivo baixado não é o esperado; apaguei e não instalei nada",
             format!(
@@ -1063,7 +1080,6 @@ fn install_archive(
     })?;
     let _ = std::fs::remove_file(archive);
     if !out.status.success() {
-        let _ = std::fs::remove_dir_all(staging);
         let plain = "não consegui abrir o arquivo baixado; confira se há espaço livre no disco";
         let detail = format!("extração falhou {}", said(&out));
         return Err(Fail::new(plain, detail));
@@ -2388,7 +2404,6 @@ mod tests {
             .detail;
         assert!(err.contains("não é o esperado"), "{err}");
         assert!(!archive.exists(), "o baixado é apagado");
-        assert!(!staging.exists(), "a pasta de trabalho é apagada");
         assert!(!base.join("runtime").exists(), "nada é instalado");
         assert!(runtime_lib_dir(&base).is_none(), "nada para carregar");
         let _ = std::fs::remove_dir_all(&base);
@@ -2821,6 +2836,42 @@ mod tests {
         let st = status(&cfg);
         assert!(!st.stt_ready && !st.tts_local_ready, "{st:?}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_download_that_fails_leaves_no_working_folder() {
+        let cfg = test_config("falhou");
+        let base = models_dir(&cfg);
+        std::fs::create_dir_all(&base).unwrap();
+        let file = cfg.data_dir.join("outro.tar.bz2");
+        std::fs::write(&file, b"nao e um runtime de verdade").unwrap();
+        let part = Part {
+            sub: "runtime",
+            label: "teste",
+            url: format!("file://{}", file.display()),
+            sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+            bytes: 27,
+        };
+        let staging = base.join(".runtime.tmp-1");
+        let err = get(&base, &part, &staging, |_, _| {}).expect_err("hash errado");
+        assert!(err.detail.contains("não é o esperado"), "{}", err.detail);
+        assert!(!staging.exists(), "a pasta de trabalho é apagada");
+        assert!(!base.join("runtime").exists(), "nada é instalado");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[test]
+    fn a_leftover_demo_variable_does_not_fake_the_real_folder() {
+        let cfg = test_config("fora-do-demo");
+        let base = models_dir(&cfg);
+        let demo = cfg.data_dir.with_file_name("demo");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir_all(&demo).unwrap();
+        assert!(inside(&base, cfg.data_dir.parent().unwrap()));
+        assert!(!inside(&base, &demo), "outra pasta de demo");
+        assert!(!inside(&base, Path::new("")));
+        let _ = std::fs::remove_dir_all(cfg.data_dir.parent().unwrap());
     }
 
     #[cfg(unix)]
