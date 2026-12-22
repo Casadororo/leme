@@ -5669,6 +5669,9 @@ pub mod tests {
         let repo = cfg.data_dir.join("loja");
         std::fs::create_dir_all(&repo).unwrap();
         cfg.repos = vec![("acme/loja".into(), repo)];
+        // É sempre por volta do meio-dia para o leme: perto da meia-noite a ordem sem «até» acaba
+        // na primeira vez, e o que venceu há 2 minutos já não é de «hoje».
+        cfg.tz_hours = 12 - time::now_ms() / 3_600_000 % 24;
         let said = "de 15 em 15 minutos confere a versão no ar e me chama quando subir";
         actions::open_turn(&cfg, "deploy", said).unwrap();
         let call = |args: Value| {
@@ -5788,7 +5791,7 @@ pub mod tests {
 
         // O lembrete que vence agora: uma linha na conversa, uma vez.
         let now = time::now_ms();
-        let hour = time::minute(now + 120_000, 0)[11..].to_string();
+        let hour = time::minute(now + 120_000, cfg.tz_hours)[11..].to_string();
         let rem = agenda::create(
             &cfg,
             &json!({"tipo": "lembrete", "texto": "conferir a versão no ar",
