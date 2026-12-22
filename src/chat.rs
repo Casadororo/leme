@@ -887,7 +887,7 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
                 Err(RecvTimeoutError::Timeout) => {
                     if looked.elapsed() >= EVENTS_EVERY {
                         looked = Instant::now();
-                        if let Err(e) = chat.settled().and_then(|()| chat.retry()) {
+                        if let Err(e) = chat.retry() {
                             chat.note(Level::Warn, format!("erro: {e}"));
                         }
                         if let Err(e) = chat.late() {
@@ -2473,8 +2473,8 @@ impl Chat<'_> {
         });
     }
 
-    /// As aprovações guardadas com o banco ocupado vão de novo; a que deixou de esperar decisão
-    /// sai da lista.
+    /// Os cartões que se decidiram fora daqui saem da espera, e as aprovações guardadas com o banco ocupado
+    /// vão de novo; a que deixou de esperar decisão sai da lista.
     fn retry(&mut self) -> Res<()> {
         self.settled()?;
         self.retry.retain(|r| self.pending.contains(&r.id));
@@ -4065,6 +4065,7 @@ pub mod tests {
             matches!(rx.try_iter().last(), Some(Out::Proposal { confirm: Some(c), .. }) if c == "acme/loja#12")
         );
 
+        r.guard = None;
         r.handle("").unwrap();
         r.input(In::Decide {
             id: 1,
@@ -4151,6 +4152,7 @@ pub mod tests {
             matches!(shown.last(), Some(Out::Proposal { id, text, needs_enter: true, .. }) if *id == a && text == "oi, time"),
             "{shown:?}"
         );
+        r.guard = None;
         r.say("").unwrap();
         assert_eq!(actions::get(&r.c, a).unwrap().status, "feita");
         let texts: Vec<Value> = slack::tests::rules(&cfg)
@@ -4638,6 +4640,7 @@ pub mod tests {
             matches!(shown.last(), Some(Out::Note { level: Level::Warn, text }) if text.contains("não é o slug")),
             "{shown:?}"
         );
+        r.guard = None;
         r.say("").unwrap();
         r.settle().unwrap();
         assert_eq!(actions::get(&r.c, p.id).unwrap().status, "feita");
@@ -4928,6 +4931,7 @@ pub mod tests {
         );
         // Com mensagens no meio, a tecla só traz o cartão de volta; a seguinte decide.
         let _ = rx.try_iter().count();
+        r.guard = None;
         r.say("x").unwrap();
         assert_eq!([status(ids[0]), status(ids[1])], ["pendente", "pendente"]);
         assert_eq!(
@@ -4979,7 +4983,12 @@ pub mod tests {
         let waiting = ["pendente"; 3];
         let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
-        let hold = |r: &mut Chat| (0..5).for_each(|_| drop(r.handle("").unwrap()));
+        let press = |r: &mut Chat, key: &str| {
+            for _ in 0..5 {
+                r.handle(key).unwrap();
+            }
+        };
+        let hold = |r: &mut Chat| press(r, "");
         r.wait(ids[0]).unwrap();
         hold(&mut r);
         assert_eq!(status(), waiting, "acabou de chegar");
@@ -5001,7 +5010,7 @@ pub mod tests {
         .unwrap();
         r.guard = None;
         for key in ["x", "e"] {
-            (0..5).for_each(|_| drop(r.handle(key).unwrap()));
+            press(&mut r, key);
             assert_eq!((status(), r.editing), (waiting.map(String::from), None));
             r.show(ids[1]).unwrap();
             r.guard = None;
@@ -5168,9 +5177,17 @@ pub mod tests {
             kinds(&run(&cfg, vec![])),
             ["settings", "voicestatus", "proposal", "note", "quit"]
         );
-        // O Enter desta execução vale para o cartão que nasceu na outra.
+        // O Enter desta execução vale para o cartão que nasceu na outra, depois de dar tempo de o ler.
         run(&cfg, vec![line("")]);
         let c = db::open(&cfg.db_path()).unwrap();
+        assert_eq!(actions::get(&c, id).unwrap().status, "pendente");
+        let (itx, irx) = channel();
+        std::thread::scope(|s| {
+            s.spawn(|| core(&cfg, irx, channel().0, true).unwrap());
+            std::thread::sleep(ENTER_GUARD * 3);
+            itx.send(line("")).unwrap();
+            itx.send(In::Quit).unwrap();
+        });
         assert_eq!(actions::get(&c, id).unwrap().status, "feita");
 
         let log = cfg.data_dir.join("log");

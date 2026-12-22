@@ -227,8 +227,15 @@ function apply(c: Chat, o: Action): Chat {
     case 'steps':
       // Uma ferramenta: o texto que estava sendo escrito era narração e sai da tela; ela fica nos passos.
       return { ...c, partial: without(c.partial, o.ws), live: { ...c.live, [o.ws]: { line: o.line, tools: o.tools, since: c.live[o.ws]?.since ?? Date.now() } } }
-    case 'front':
-      return { ...c, front: o.ws, links: o.links, task: o.task ?? null }
+    case 'front': {
+      const next = { ...c, front: o.ws, links: o.links, task: o.task ?? null }
+      if (!c.task || c.task.id === next.task?.id) return next
+      // Ao sair da conversa de uma tarefa, o cartão dela que ainda espera vem para a principal: numa
+      // conversa fechada, nada diria que ele espera.
+      const side = c.sides[c.task.id] ?? []
+      if (!side.some(waits)) return next
+      return { ...next, items: [...c.items, ...side.filter(waits)], sides: { ...c.sides, [c.task.id]: side.filter((it) => !waits(it)) } }
+    }
     case 'busy':
       return o.busy ? { ...c, busy: true } : { ...c, busy: false, live: {}, partial: {} }
     case 'partial':

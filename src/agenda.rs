@@ -161,7 +161,7 @@ pub fn all(cfg: &Config) -> Vec<Order> {
     paths.sort();
     paths
         .iter()
-        .filter_map(|p| serde_json::from_str(&crate::platform::read(&p).ok()?).ok())
+        .filter_map(|p| serde_json::from_str(&crate::platform::read(p).ok()?).ok())
         .collect()
 }
 

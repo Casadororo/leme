@@ -39,6 +39,7 @@ test('criando: o clique recolhe o cartão, o botão vira «Criando…» e o rest
   const { page, close } = await launch({ env: { LEME_DEMO_LENTO_ANTES: '4' } })
   try {
     const { card, box } = await propose(page)
+    await reads(page)
     await box.press('Enter')
     // Na hora, sem esperar o núcleo.
     const working = card.getByTestId('executando')

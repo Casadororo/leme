@@ -48,7 +48,10 @@ test('o cartão que chega não toma as teclas, e o de outra frente vai para a co
   // Com uma tarefa aberta, o cartão dela fica nela, e o das outras espera na principal, contado.
   const task = { id: 'trabalho:1' } as unknown as Chat['task']
   const open = run({ ...empty, task }, card(4, 'pedidos'), card(5, 'trabalho:1'))
-  expect([key(open), waitingCards(open), key({ ...open, task: null })]).toEqual([5, 1, 4])
+  expect([key(open), waitingCards(open)]).toEqual([5, 1])
+  // Ao voltar à principal, o que ainda espera na tarefa vem junto.
+  const back = run(open, { t: 'front', ws: 'geral', links: [], task: null })
+  expect([key(back), waitingCards(back), back.sides['trabalho:1'].length]).toEqual([4, 2, 0])
   // O que cada texto da caixa pede ao cartão.
   const merge = { ...card(6), confirm: 'acme/loja#32' }
   const board = { ...card(7), swap: { label: 'Trocar quadro', key: 'q', hint: '' } }
@@ -287,8 +290,8 @@ test('uma correção termina com um cartão só, e o antigo diz que foi o leme q
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await say(page, 'responde no fio do time que voltou por outro motivo')
-    const send = page.getByRole('button', { name: /^Enviar/ })
-    await expect(page.getByTestId('proposta-1').getByRole('button', { name: /^Enviar/ })).toBeVisible()
+    const send = page.locator('[data-testid^="proposta-"] footer').getByRole('button', { name: /^Enviar/ })
+    await expect(send).toHaveCount(1)
     await say(page, 'na verdade, manda assim: foi a importação, o PR corrige')
     await expect(page.getByTestId('proposta-1').getByTestId('decisao')).toHaveText('o leme tirou, porque você disse «na verdade, manda assim»')
     await expect(page.getByTestId('proposta-2')).toContainText('Foi a importação em lote')
