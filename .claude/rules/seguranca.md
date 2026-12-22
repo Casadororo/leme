@@ -77,6 +77,11 @@ núcleo, com teste.
   com `--leme-demo=<pasta>`. Teste: `app/e2e/app.spec.ts`.
 - A interface não recebe nada que abra o núcleo por fora: o preload expõe só mandar e receber as
   mensagens, e o processo principal aceita mensagem só da janela do leme.
+- **O texto do modelo nunca vira HTML ativo.** Ele repete texto de terceiros, e a janela fala com o
+  núcleo. São três travas, e nenhuma depende da outra: `markdown.ts` escapa todo texto e só escreve as tags
+  do markdown (todo `dangerouslySetInnerHTML` passa por ele); a janela não navega, e só o clique num
+  link abre um endereço, no navegador; e a interface vem de `leme://app/`, que só serve `dist/`, então o
+  `'self'` da CSP não alcança um arquivo do disco. Teste: `app/e2e/markdown.spec.ts`.
 - Teste: o núcleo não tem socket de rede aberto, e nada que não seja protocolo sai no stdout dele
   (`tests/serve.rs`).
 
