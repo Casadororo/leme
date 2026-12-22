@@ -455,7 +455,11 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   trabalho (`from`, o uuid da linha no transcript). Das falas dele entram a primeira depois de cada
   mensagem e a que fechou a vez; o resto é narração, que fica na linha ao vivo. O app a recebe inteira a
   cada mudança (`Out::Talk`). Quem já tinha acabado (pronto, parado ou com falha) e só responde, sem
-  mexer em nada, volta ao estado em que estava, com o plano e o resultado de antes. O «A fundo» e as
+  usar ferramenta, volta ao estado em que estava, com o plano e o resultado de antes. Parado no meio do
+  plano, ler um arquivo para responder também é só responder: ele voltou ao trabalho quando diz em que
+  passo está («Passo N: …») antes de usar uma ferramenta, o que o leme pede a ele ao acordá-lo. Citar os
+  passos na mensagem que fecha a vez não conta. O núcleo que cai e volta reabre a conversa que estava
+  aberta, para o texto que ficou na caixa ir ao mesmo trabalho. O «A fundo» e as
   imagens da caixa não vão ao trabalho: esperam a volta à conversa principal. A ferramenta
   `dizer_ao_trabalho` do cérebro põe a mensagem na mesma fila, só com as palavras do operador no turno
   (`actions::asked`).
@@ -470,7 +474,8 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   Mandada e parada logo em seguida, a mensagem some do CLI; por isso ela só fica `read` quando aparece
   no transcript, a seguinte espera a anterior chegar e ser respondida, e a que não aparece em 2 min
   volta ao operador com «tentar de novo». Se era a resposta a uma pergunta, a pergunta reabre na
-  conversa principal com o motivo e as opções. O texto cru do erro vai para o stderr, nunca para a tela.
+  conversa principal com o motivo e as opções; enquanto a resposta está na fila, a pergunta diz
+  «entregando…» e não aceita outra. O texto cru do erro vai para o stderr, nunca para a tela.
 - **Quando a vez dele acabou:** o CLI às vezes deixa `working` em quem já respondeu. O que decide é o
   processo ocioso (`status: idle`; com algo em segundo plano, ele diz `busy`) e a última mensagem fechada
   depois da do operador: aí o trabalho está pronto, ou esperando, se ela termina numa pergunta.
