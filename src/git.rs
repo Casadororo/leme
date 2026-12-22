@@ -839,6 +839,8 @@ mod tests {
             fifo(x.join(".git").join(at));
             refused(&x, &loja, "arquivo especial");
         }
+        // Antes do próximo FIFO, que travaria a cópia.
+        let head = copied("head");
         let tree = loja.join("vendor/wt");
         let at = tree.to_str().unwrap();
         sh(&dep, &["worktree", "add", "-q", "--detach", at]);
@@ -848,9 +850,8 @@ mod tests {
         fifo(dep.join(".git/worktrees/wt/gitdir"));
         refused(&tree, &loja, "arquivo especial");
         // Aqui quem espera é o `git`, e ele tem prazo.
-        let x = copied("head");
-        fifo(x.join(".git/HEAD"));
-        refused(&x, &loja, "não está num repositório");
+        fifo(head.join(".git/HEAD"));
+        refused(&head, &loja, "não está num repositório");
         let _ = std::fs::remove_dir_all(&root);
     }
 
