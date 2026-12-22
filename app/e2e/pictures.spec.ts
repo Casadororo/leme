@@ -4,7 +4,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, killCore, launch, order, picture } from './app'
+import { demoDir, killCore, launch, order, picture, removeDir } from './app'
 
 const dir = process.env.LEME_PICTURES
 
@@ -342,7 +342,7 @@ for (const [name, file, text] of [
       await shot(page, text)
     } finally {
       await close()
-      fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await removeDir(demo)
     }
   })
 }
@@ -540,7 +540,7 @@ test('o app reaberto: a conversa anterior volta, com o cartão expirado', async 
       await close()
     }
   } finally {
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -820,7 +820,7 @@ test('a agenda na conversa: o que passou fechado, a pergunta e o lembrete na hor
     await shot(page, 'agenda-conversa.png')
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -845,7 +845,7 @@ test('a análise na pasta: o passo, a resposta e o painel', async () => {
     await shot(page, 'analise.png')
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -956,6 +956,6 @@ test('o núcleo religando: o texto fica na caixa, e a linha abaixo dela diz por 
     await page.screenshot({ path: path.join(dir!, 'app-religando.png') })
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })

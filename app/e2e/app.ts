@@ -1,7 +1,7 @@
 // Sobe o app de verdade, headless, com o núcleo do `leme serve --demo` numa pasta nova (ou na que se
 // passar, para fechar e reabrir sobre os mesmos dados), e liga o Playwright à janela pelo CDP
 // (.claude/rules/app.md).
-import { chromium, type Page } from '@playwright/test'
+import { chromium, expect, type Page } from '@playwright/test'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import net from 'node:net'
@@ -21,6 +21,29 @@ function freePort(): Promise<number> {
       s.close(() => resolve(port))
     })
   })
+}
+
+/** Apaga a pasta de um teste. No Windows ela continua presa por um instante depois que os processos que
+ * a usavam morrem (medido: até alguns segundos), e o rmSync do Node 22 desiste no primeiro EBUSY: o
+ * `maxRetries` dele não repete nesse erro. Não lança: roda no `finally`, e o erro daqui esconderia o do
+ * teste; a falha entra no relato ao lado dele. */
+export async function removeDir(dir: string, limit = 15_000): Promise<void> {
+  const start = Date.now()
+  for (;;) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true })
+      // Um processo que demora a morrer não passa em silêncio.
+      if (Date.now() - start > 2000) console.warn(`${dir}: só soltou depois de ${Date.now() - start} ms`)
+      return
+    } catch (e) {
+      const { code, message } = e as NodeJS.ErrnoException
+      if (!['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(code ?? '') || Date.now() - start > limit) {
+        expect.soft(false, `não apaguei ${dir} em ${Date.now() - start} ms: ${message}`).toBe(true)
+        return
+      }
+      await new Promise((r) => setTimeout(r, 50))
+    }
+  }
 }
 
 /** Os apps abertos e ainda não fechados, e as pastas de demo de cada um. Um teste que estoura o tempo
@@ -192,7 +215,7 @@ export async function launch(opts: { scale?: number; demo?: string; env?: Record
               if (win32) kill(demo)
               if (!opts.demo) {
                 kill(demo)
-                fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+                await removeDir(demo)
               }
             },
           }

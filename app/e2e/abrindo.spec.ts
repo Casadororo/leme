@@ -3,7 +3,7 @@
 import { expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, killCore, launch } from './app'
+import { demoDir, killCore, launch, removeDir } from './app'
 
 test('abrindo: a mensagem enviada antes de o núcleo responder aparece e é atendida, e o «ligado» já vem com as configurações', async () => {
   const demo = demoDir()
@@ -80,6 +80,6 @@ test('o núcleo caiu: o Enter não envia, o texto fica na caixa e vai quando ele
     await expect(page.locator('.mine')).toHaveCount(1)
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
