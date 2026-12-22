@@ -291,7 +291,8 @@ pub fn changed(dir: &Path, since: i64) -> Option<Vec<tasks::Changed>> {
     let remote = ["origin/HEAD", "origin/main", "origin/master"]
         .into_iter()
         .find(|r| git(&["rev-parse", "--verify", "--quiet", r]).is_some());
-    let after = format!("--since=@{}", since / 1000);
+    // O git data o commit em segundos inteiros: o do segundo em que ele começou é de antes dele.
+    let after = format!("--since=@{}", since / 1000 + 1);
     let mut log = vec![
         "log",
         "--no-merges",
@@ -1885,7 +1886,9 @@ mod tests {
             .args(["-c", "sleep 0.5; true", "claude"])
             .spawn()
             .unwrap();
+        // Recém-criado, ele passa ~0,1 ms sem linha de comando em `/proc`.
         let began = Instant::now();
+        while !tasks::alive(old.id(), "claude") && began.elapsed() < Duration::from_secs(5) {}
         settle(old.id());
         assert!(began.elapsed() >= Duration::from_millis(400), "não esperou");
         old.wait().unwrap();
@@ -1997,7 +2000,7 @@ mod tests {
         let dir = cfg.data_dir.join("loja");
         std::fs::create_dir_all(dir.join("src")).unwrap();
         let git = |args: &[&str]| {
-            let ok = Command::new("git")
+            let out = Command::new("git")
                 .arg("-C")
                 .arg(&dir)
                 .args([
@@ -2010,10 +2013,9 @@ mod tests {
                 ])
                 .args(args)
                 .output()
-                .unwrap()
-                .status
-                .success();
-            assert!(ok, "git {args:?}");
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
         };
         let old = |file: &str, body: &str| {
             std::fs::write(dir.join(file), body).unwrap();
@@ -2037,7 +2039,9 @@ mod tests {
         git(&["commit", "-qm", "da branch"]);
         old("velho.rs", "1\n2\n3\n");
         old("rascunho.txt", "de antes\n");
-        std::thread::sleep(Duration::from_millis(1_100));
+        // O trabalho começou no mesmo segundo do último commit, que o git só data em segundos.
+        let head = git(&["log", "-1", "--format=%ct"]).parse::<i64>().unwrap();
+        assert_eq!(list(head * 1000 + 999), [], "o commit de antes dele");
         let since = time::now_ms();
         assert_eq!(list(since), [], "só leu: nada mudou");
 
