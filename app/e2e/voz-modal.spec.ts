@@ -46,7 +46,8 @@ test('sem o motor, o microfone e o atalho abrem o modal sem abrir o microfone; Â
   try {
     await page.getByTestId('mic').click()
     await expect(modal(page)).toHaveAttribute('data-state', 'ausente')
-    await expect(modal(page)).toContainText('347 MB')
+    // O tamanho muda um pouco por sistema (a parte que roda o motor Ã© de cada um).
+    await expect(modal(page)).toContainText(/34\d MB/)
     await expect(modal(page)).not.toContainText(/whisper|sherpa|supertonic|STT|TTS/i)
     await button(page, 'Agora nÃ£o').click()
     await expect(modal(page)).toBeHidden()
@@ -68,7 +69,7 @@ test('baixar: andamento, fechar no meio, reabrir no mesmo download, instalar e Â
     await page.getByTestId('mic').click()
     await button(page, 'Baixar e instalar').click()
     await expect.poll(() => value(page)).toBeGreaterThan(30_000_000)
-    await expect(page.getByTestId('andamento-voz')).toContainText('de 347 MB')
+    await expect(page.getByTestId('andamento-voz')).toContainText(/de 34\d MB/)
     const before = await value(page)
     await button(page, 'Fechar').click()
     await expect(modal(page)).toBeHidden()

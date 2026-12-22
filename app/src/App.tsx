@@ -60,7 +60,7 @@ export default function App() {
     )
   }
   // O modal do motor de voz, aberto: do que o clique precisava e o que fazer depois de instalado.
-  const [voiceAsk, setVoiceAsk] = useState<{ need: Need; then: { label: string; go: () => void } | null } | null>(null)
+  const [voiceAsk, setVoiceAsk] = useState<{ id: number; need: Need; then: { label: string; go: () => void } | null } | null>(null)
   const checks = useRef(new Map<number, (s: VoiceStatus) => void>())
   const checkId = useRef(0)
   const checkVoice = useCallback((answer: (s: VoiceStatus) => void) => {
@@ -73,7 +73,7 @@ export default function App() {
   const withVoice = useCallback(
     (need: Need, label: string | null, go: () => void) =>
       checkVoice((s) => {
-        if (!voiceReady(s, need)) return setVoiceAsk({ need, then: label ? { label, go } : null })
+        if (!voiceReady(s, need)) return setVoiceAsk({ id: checkId.current, need, then: label ? { label, go } : null })
         setVoiceAsk(null)
         go()
       }),
@@ -411,7 +411,8 @@ export default function App() {
           close={() => setSetting(false)}
         />
       )}
-      {voiceAsk && voiceStatus && <VoiceModal status={voiceStatus} {...voiceAsk} install={setupVoice} close={() => setVoiceAsk(null)} />}
+      {/* `key`: o aviso de fechamento do <dialog> chega um quadro depois; sem um modal novo a cada pedido, ele apagaria o que acabou de abrir. */}
+      {voiceAsk && voiceStatus && <VoiceModal key={voiceAsk.id} status={voiceStatus} {...voiceAsk} install={setupVoice} close={() => setVoiceAsk(null)} />}
     </div>
   )
 }
