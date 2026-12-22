@@ -235,7 +235,7 @@ pub fn check_exe(exe: &Path) -> Res<()> {
 /// impressa se o portão não rodar (executável sumido, pânico), porque o `agy` trata falha do hook
 /// como liberação.
 pub fn hook_command(exe: &Path, rule: &Path) -> String {
-    let cmd = crate::platform::hook_command(exe, rule);
+    let cmd = crate::platform::hook_command(exe, "portao", rule);
     if cfg!(windows) {
         // No `cmd`, o `echo` imprime o JSON como está; sem acento, que a página de código estragaria.
         return format!(

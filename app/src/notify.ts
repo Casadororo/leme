@@ -5,19 +5,19 @@
 // voltar à janela: uma notificação à vista por grupo, que a seguinte do grupo substitui. Quem a mostra
 // é o processo principal (o `Notification` do Electron), e o clique traz a janela para a frente no
 // primeiro do grupo (`Goto`).
-import { and, count } from './pieces'
+import { and, count, verb } from './pieces'
 import type { Settings } from './protocol/Settings'
 import type { Happened } from './sound'
 
 type Group = 'precisa' | 'terminou'
-/** Onde o clique leva: a pergunta (pelo id da tarefa), o cartão (pelo id dele) ou a tarefa. */
-export type Goto = { k: Happened['k']; id: string }
+/** Onde o clique leva: a pergunta (pelo id da tarefa), o cartão (pelo id dele), a tarefa ou o pedido que
+ * espera uma resposta. */
+export type Goto = { k: Happened['k'] | 'request'; id: string }
 /** O que a tela pede ao processo principal. */
 export type Notice = { group: Group; title: string; body: string; to: Goto }
 
 /** Quantos nomes a notificação de um grupo lista; o resto entra só na conta. */
 const NAMES = 3
-const VERB: Record<string, string> = { pronto: 'Pronto', 'sem conclusão': 'Sem conclusão', falhou: 'Falhou' }
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 const name = (h: Happened) => (h.k === 'card' ? h.p.title : h.k === 'agenda' ? h.title : h.task.title)
@@ -27,7 +27,7 @@ function one(h: Happened): [string, string] {
   if (h.k === 'question') return [`Precisa de você · ${h.task.title}`, h.task.summary ?? 'quer saber como seguir']
   if (h.k === 'card') return [`Espera o seu Enter · ${h.p.title}`, h.p.text]
   if (h.k === 'agenda') return [h.title, h.text]
-  return [`${VERB[h.task.state] ?? h.task.state} · ${h.task.title}`, h.task.summary ?? '']
+  return [`${verb(h.task)} · ${h.task.title}`, h.task.summary ?? '']
 }
 
 /** O que se juntou num grupo: quantos, de que tipo, os primeiros nomes e o primeiro, que é onde o

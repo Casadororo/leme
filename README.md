@@ -362,14 +362,15 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 
 ### A análise na pasta de um repositório
 
-![Duas análises na loja: «investiga na loja por que o webhook repete» e «investiga na loja por que a importação em lote está lenta», cada uma respondida pelo leme na voz dele, com «trabalhou numa análise no loja (1 s · US$ 0,12)» na linha do pensamento. À direita, a seção «Análises 2» do painel: «importação lenta», loja · frente geral, ativa · agora · US$ 0,12, com «encerrar»; e «webhook repetido», parada agora · US$ 0,24, com «retomar» e «encerrar»](docs/analise.png)
+![Duas análises na loja: «investiga na loja por que o webhook repete» e «investiga na loja por que a importação em lote está lenta», cada uma com duas respostas do leme: a de que abriu a análise e, quando ela acaba («análise «importação lenta» no loja · 5 s · US$ 0,12»), a do que ela achou. À direita, a seção «Análises 2» do painel: «importação lenta», loja · frente geral, ativa · agora · US$ 0,12, com «encerrar»; e «webhook repetido», parada agora · US$ 0,24, com «retomar» e «encerrar»](docs/analise.png)
 
 - Um pedido de várias etapas dentro de um repositório do `repos.toml` (seguir um procedimento de lá,
   ler o schema e os dados, rodar e testar localmente, iterar) vira uma **análise na pasta**: o leme
   abre o Claude Code na pasta do repositório, com as instruções, as regras, os procedimentos e os
-  conectores daquela pasta, conversa com ele por trás e responde na voz dele. Você continua falando
-  só com o leme; na linha do pensamento aparece «trabalhou numa análise no <repositório>», com o
-  tempo e o custo.
+  conectores daquela pasta e conversa com ele por trás. Ele diz que começou, e a conversa segue livre:
+  quando a análise acaba, ele responde na voz dele. Você continua falando só com o leme; na linha do
+  pensamento aparece «trabalhou numa análise no <repositório>», com o tempo e o custo. Quem para a
+  análise não recebe resposta dela.
 - Quem decide abrir é o cérebro, só com as suas palavras no turno (texto de Slack, card ou web não
   abre nem guia uma análise), e sem pedir «pode»: analisar e testar localmente é como pesquisar. A
   análise não abre PR, não faz commit nem push e não manda mensagem; mudar código para um PR continua
@@ -438,11 +439,26 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   fontes que leu e os PRs. Quando acaba, o bloco mostra o fim: a pesquisa vira um cartão com o resumo
   e as fontes em blocos (ou diz onde parou, quando termina sem conclusão), e o trabalho mostra o
   resumo, os arquivos e o PR. Cinco minutos depois, vira uma linha.
+- **O trabalho é conferido antes de chegar a você.** O pedido vira uma lista de itens, à vista no bloco
+  dele. Quando ele para, o leme abre as provas de cada item: o que falta volta ao trabalho, até duas
+  vezes; o que passa sozinho (um ambiente ocupado, um CI rodando) espera e tenta de novo; e o que não
+  deu chega como «Pronto em parte», com o que ficou de fora e por quê (`docs/protocolo.md`).
+
+  ![O bloco de um trabalho com «Pronto em parte», o resumo e a lista do pedido, com dois itens feitos e um que faltou](docs/trabalho-em-parte.png)
 - **Precisa de você, na conversa:** a pergunta do trabalho vem logo abaixo do bloco dele, em âmbar,
   com as opções que ele deu. Um clique responde ali mesmo, e o trabalho continua. O topo conta, em
   âmbar, quantas tarefas precisam de você.
-- **A caixa de mensagem** tem o «A fundo» (manda a pergunta como pesquisa, o `/fundo`) e, acima, a
-  fila: a mensagem para uma frente que ainda responde espera ali, à vista, até a vez dela.
+- **Várias mensagens seguidas.** Mande a segunda sem esperar a primeira: ela entra na resposta em
+  andamento, na próxima pausa do leme, e ele responde as duas. A que ele não chegou a ler espera acima da
+  caixa, à vista, e vai em seguida. Cada mensagem se grava ao chegar e só sai da conta quando tem um
+  destino: respondida, virou um trabalho ou um cartão, ou espera você. Fechar o app no meio não perde
+  nenhuma: ao abrir, ele segue com as que ficaram.
+- **O que espera você fica marcado.** Uma pergunta que o leme fez e você não respondeu aparece embaixo da
+  sua mensagem («precisa de você», com «já resolvi»), e o topo conta quantas são, junto das tarefas e
+  dos cartões. Cada clique no «precisam de você» do topo leva à seguinte.
+
+  ![A conversa com o pedido «olha esse print, o total está cortado» e, embaixo dele, a linha «precisa de você · já resolvi»; a resposta do leme termina em «Corrijo na acme/loja?». Mais abaixo, um cartão de envio no Slack espera a decisão, e o topo soma os dois: «2 precisam de você»](docs/pedido-espera.png)
+- **A caixa de mensagem** tem o «A fundo» (manda a pergunta como pesquisa, o `/fundo`).
 - **A resposta em markdown, num tema de leitura** no estilo do Obsidian: uma coluna de ~70
   caracteres, entrelinha 1,6, a fonte sem serifa do sistema na prosa e a monoespaçada no código,
   títulos em tamanhos e pesos distintos, um violeta discreto nos links e títulos, código com fundo

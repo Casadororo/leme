@@ -181,11 +181,15 @@ pub fn folder(cfg: &Config, id: &str) -> PathBuf {
     cfg.data_dir.join("sessoes").join(id)
 }
 
-/// O dono da sessão está vivo: marcou nos últimos segundos.
+/// O dono da sessão está vivo: marcou nos últimos segundos, ou o processo dele ainda roda. Com a máquina
+/// carregada, ou voltando da suspensão, a marca atrasa, e o leme daria por morta a análise que trabalha.
 pub fn alive(folder: &Path) -> bool {
-    std::fs::metadata(folder.join("vivo"))
+    let mark = folder.join("vivo");
+    std::fs::metadata(&mark)
         .and_then(|m| m.modified())
         .is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_millis() < BEAT_MS))
+        || std::fs::read_to_string(&mark)
+            .is_ok_and(|p| p.parse().is_ok_and(|pid| tasks::alive(pid, "leme")))
 }
 
 /// Na pasta de troca: a análise que recebeu o que o leme escreveu depois de ler texto de outras pessoas.
@@ -197,8 +201,15 @@ fn no_web(folder: &Path) -> bool {
     folder.join(NO_WEB).try_exists().unwrap_or(true)
 }
 
+/// Só toca a marca, sem regravar o processo: gravar esvazia o arquivo antes, e com o disco parado nesse meio
+/// (medido: 8 s) quem olha acharia a marca velha e sem processo nenhum.
 fn beat(folder: &Path) {
-    let _ = std::fs::write(folder.join("vivo"), std::process::id().to_string());
+    let mark = folder.join("vivo");
+    let touched = (std::fs::File::options().write(true).open(&mark))
+        .and_then(|f| f.set_modified(std::time::SystemTime::now()));
+    if touched.is_err() {
+        let _ = std::fs::write(mark, std::process::id().to_string());
+    }
 }
 
 /// O coração do dono: uma thread que bate o `vivo` a cada quinto de `BEAT_MS`, porque o dono passa
@@ -217,7 +228,8 @@ impl Heart {
         let thread = std::thread::spawn(move || {
             let every = Duration::from_millis((BEAT_MS / 5) as u64);
             let mut last = Instant::now();
-            beat(&folder);
+            // A marca de um dono que caiu traz o processo dele.
+            let _ = std::fs::write(folder.join("vivo"), std::process::id().to_string());
             while flag.load(Ordering::Relaxed) {
                 std::thread::sleep(POLL);
                 if last.elapsed() >= every && flag.load(Ordering::Relaxed) {
@@ -911,7 +923,7 @@ pub fn run(cfg: &Config, id: &str, core: Option<u32>) -> Res<()> {
     if alive(&dir) {
         return Ok(());
     }
-    beat(&dir);
+    std::fs::write(dir.join("vivo"), std::process::id().to_string())?;
     let limits = settings::load(&cfg.conf_dir).sessions;
     let mut live = match start(cfg, &s, &limits) {
         Ok(l) => l,
@@ -1122,7 +1134,7 @@ fn make_room(cfg: &Config, c: &Connection, limits: &SessionLimits, keep: &str) -
         return Ok(());
     }
     live.sort_by_key(|s| s.last_at);
-    let Some(old) = live.iter().find(|s| !s.busy) else {
+    let Some(old) = live.iter().find(|s| !s.busy && !pending(cfg, &s.id)) else {
         return Err(format!(
             "já há {} análises trabalhando, o máximo das Configurações: espere uma terminar ou \
              peça ao operador para encerrar uma no painel",
@@ -1255,11 +1267,10 @@ fn next_message(said: &str, text: &str) -> String {
 }
 
 /// `abrir_sessao` e `falar_sessao`: só num turno aberto pelo operador e com as palavras dele (nunca
-/// por texto de terceiros), nos tetos das Configurações. Abre ou retoma a sessão, manda a mensagem,
-/// espera a resposta (o `/parar` do turno a interrompe), grava o passo no turno e devolve o texto
-/// ao cérebro, que responde ao operador. A resposta pode trazer texto de terceiros (o Slack, um card,
-/// a web que a sessão leu): o turno fica contaminado.
-pub fn talk(cfg: &Config, args: &Value, open: bool) -> Res<String> {
+/// por texto de terceiros), nos tetos das Configurações. Abre ou retoma a sessão, manda a mensagem e
+/// volta na hora: a conversa não espera por ela. Quando ela acaba (`ended`), o leme abre um turno do
+/// mesmo pedido e responde ao operador.
+pub fn ask(cfg: &Config, args: &Value, open: bool) -> Res<String> {
     let t = actions::require_turn(cfg)?;
     let said = t["pedido"].as_str().unwrap_or_default();
     let quote = args["ordem"].as_str().unwrap_or_default();
@@ -1284,7 +1295,7 @@ pub fn talk(cfg: &Config, args: &Value, open: bool) -> Res<String> {
         )
         .into());
     }
-    let (mut s, text) = if open {
+    let (s, text) = if open {
         let (repo, dir) = repo_dir(
             cfg,
             args["repositorio"].as_str().ok_or("falta repositorio")?,
@@ -1352,13 +1363,6 @@ pub fn talk(cfg: &Config, args: &Value, open: bool) -> Res<String> {
         )
         .into());
     }
-    if s.busy {
-        return Err(format!(
-            "a análise «{}» está trabalhando num pedido; espere a resposta dela",
-            s.subject
-        )
-        .into());
-    }
     let dir = folder(cfg, &s.id);
     make_folder(&dir)?;
     // O que vai a ela quem escreve é o cérebro, que já leu texto de outras pessoas: sem a web, para uma
@@ -1366,50 +1370,163 @@ pub fn talk(cfg: &Config, args: &Value, open: bool) -> Res<String> {
     if actions::third_party(&t) {
         std::fs::write(dir.join(NO_WEB), "")?;
     }
+    // Trabalhando num pedido: o que o operador disse vai na próxima pausa dela, e a resposta que ela está
+    // fazendo já sai com isso. São só as palavras dele; a marca acima vale do pedido seguinte em diante.
+    if pending(cfg, &s.id) {
+        tasks::queue_told(&queue(&dir), quote, &s.subject)?;
+        let pics = match t["imagens"].as_array().is_some_and(|l| !l.is_empty()) {
+            true => {
+                " As imagens deste turno não vão a ela agora, só as palavras: se ela precisa delas, \
+                      diga isso a ele, e mande-as com seguir_analise quando ela acabar."
+            }
+            false => "",
+        };
+        return Ok(format!(
+            "a análise «{}» está trabalhando e lê na próxima pausa as palavras do operador («{quote}»). \
+             Diga isso a ele numa frase.{pics}",
+            s.subject
+        ));
+    }
     if !alive(&dir) {
         make_room(cfg, &c, &limits, &s.id)?;
         spawn_owner(cfg, &s.id, t["nucleo"].as_u64().map(|n| n as u32))?;
     }
     let (pics, note) = turn_images(cfg, &t, &s.id)?;
     let text = text + &note;
+    let n = format!("{:020}", time::now_ms());
+    let _ = std::fs::remove_file(tasks::told_path(&queue(&dir)));
     // A caixa viva da conversa nasce já, antes do primeiro passo; o dono da sessão grava o andamento
     // dela ao lado.
-    let (task, saved) = begin(cfg, &c, &s, t["nucleo"].as_u64())?;
-    let n = format!("{:020}", time::now_ms());
+    let wait = tasks::Awaited {
+        sessao: s.id.clone(),
+        n: n.clone(),
+        ordem: quote.to_string(),
+        ..tasks::Awaited::default()
+    };
+    let clean = !actions::third_party(&t);
+    let task = begin(cfg, &c, &s, t["nucleo"].as_u64(), wait, clean)?;
     put(
         &dir.join(format!("pedido-{n}.json")),
         &json!({"texto": text, "andamento": task.with_extension("andamento.json"), "imagens": pics}),
     )?;
-    let _ = std::fs::remove_file(tasks::told_path(&queue(&dir)));
-    let waited = wait(cfg, &dir, &n, &s.id, &s.ws, &task);
-    finish(&task, saved, waited.as_ref().map_err(|e| e.to_string()));
-    let reply = waited?;
-    let at = time::now_ms();
-    // O que o operador disse enquanto ela trabalhava: o que ela leu, e o que chegou tarde.
-    let told = tasks::told(&queue(&dir));
-    let _ = std::fs::remove_file(tasks::told_path(&queue(&dir)));
-    s = load(&c, &s.id)?.unwrap_or(s);
-    actions::record_step(cfg, &step(&s, &reply, at, false))?;
-    actions::contaminate(cfg)?;
-    if let Some(e) = &reply.error
-        && reply.text.trim().is_empty()
-    {
-        return Err(format!("a análise «{}» não respondeu: {e}", s.subject).into());
+    Ok(format!(
+        "a análise {} «{}» começou no {} e roda fora da conversa. Quando ela acabar, o leme abre outro \
+         turno deste mesmo pedido com o resultado, e é nele que você responde. Se não há mais nada a \
+         fazer agora, termine com uma frase que diga o que ela vai ver. Não espere por ela, não diga \
+         quando ela acaba e não refaça aqui o que ela vai fazer.",
+        s.id, s.subject, s.repo
+    ))
+}
+
+/// Algum pedido à sessão `id` ainda não teve resposta.
+fn pending(cfg: &Config, id: &str) -> bool {
+    tasks::all(cfg)
+        .iter()
+        .any(|t| t.task.state == "rodando" && t.espera.as_ref().is_some_and(|w| w.sessao == id))
+}
+
+/// O fim do pedido a uma análise (a tarefa `saved`, no arquivo `path`), se ele já acabou: fecha a caixa
+/// viva, registra o custo e devolve o que o cérebro lê no turno que responde ao operador, com o passo
+/// dela. A que o operador parou não volta: ele não quer mais. O «parar» da caixa (`<tarefa>.parar`) vira
+/// o interrupt da sessão.
+pub fn ended(
+    cfg: &Config,
+    c: &Connection,
+    path: &Path,
+    saved: &tasks::Saved,
+) -> Res<Option<(String, Value)>> {
+    let Some(w) = &saved.espera else {
+        return Ok(None);
+    };
+    // Já tinha acabado: o leme fechou antes de responder com ela.
+    if let Some(back) = &w.volta {
+        return Ok(Some(back.clone()));
     }
-    let mut out = format!(
-        "[análise {} «{}» no {} · {} · US$ {}{}]\n\n{}\n\n",
-        s.id,
-        s.subject,
-        s.repo,
-        duration(reply.secs),
-        comma(reply.cost, 2),
-        if reply.stopped {
-            " · interrompida"
-        } else {
-            ""
-        },
-        reply.text.trim()
-    );
+    let dir = folder(cfg, &w.sessao);
+    let answer = dir.join(format!("resposta-{}.json", w.n));
+    let (parar, parado) = (path.with_extension("parar"), path.with_extension("parado"));
+    let reply = match std::fs::read_to_string(&answer) {
+        Ok(t) => serde_json::from_str::<Reply>(&t).map_err(|e| e.to_string()),
+        Err(_) => {
+            if std::fs::rename(&parar, &parado).is_ok() {
+                std::fs::write(dir.join("interromper"), "")?;
+            }
+            let age = (time::now_ms() - saved.task.started_at).max(0) as u128;
+            // O dono tem uns segundos para subir; depois, sem ele, a resposta não vem. O prazo é dele: a
+            // hora do relógio, aqui, contaria também a máquina suspensa.
+            if age > BEAT_MS * 2 && !alive(&dir) {
+                Err("ela parou no meio".to_string())
+            } else {
+                return Ok(None);
+            }
+        }
+    };
+    let _ = std::fs::remove_file(dir.join("interromper"));
+    let stopped = std::fs::remove_file(&parado).is_ok() | std::fs::remove_file(&parar).is_ok();
+    let Some(s) = load(c, &w.sessao)? else {
+        // O banco foi refeito sem ela (`leme rebuild`): não há a quem perguntar de novo.
+        let mut saved = saved.clone();
+        saved.espera = None;
+        finish(path, saved, Err("o registro dela sumiu".into()));
+        return Err("o registro dela sumiu; peça de novo".into());
+    };
+    let at = time::now_ms();
+    let step = match &reply {
+        Ok(r) => {
+            log_step(cfg, &s, r, at, false)?;
+            step(&s, r, at, false)
+        }
+        Err(_) => Value::Null,
+    };
+    let text = brought(cfg, &s, &reply, at);
+    let mut saved = saved.clone();
+    saved.nucleo = Some(std::process::id());
+    if stopped {
+        saved.espera = None;
+    } else if let Some(w) = &mut saved.espera {
+        w.volta = Some((text.clone(), step.clone()));
+    }
+    finish(path, saved, reply.as_ref().map_err(Clone::clone));
+    let _ = std::fs::remove_file(&answer);
+    let _ = std::fs::remove_file(tasks::told_path(&queue(&dir)));
+    Ok((!stopped).then_some((text, step)))
+}
+
+/// O que a análise trouxe, como o cérebro o lê: a resposta dela, o que o operador lhe disse no meio e o
+/// que ele precisa saber dos tetos.
+fn brought(cfg: &Config, s: &Session, reply: &Result<Reply, String>, at: i64) -> String {
+    let limits = settings::load(&cfg.conf_dir).sessions;
+    let why = match reply {
+        Ok(r) if r.text.trim().is_empty() => r.error.clone(),
+        Ok(_) => None,
+        Err(e) => Some(e.clone()),
+    };
+    let mut out = match (reply, why) {
+        (Ok(reply), None) => format!(
+            "[análise {} «{}» no {} · {} · US$ {}{}]\n\n{}\n\n",
+            s.id,
+            s.subject,
+            s.repo,
+            duration(reply.secs),
+            comma(reply.cost, 2),
+            if reply.stopped {
+                " · interrompida"
+            } else {
+                ""
+            },
+            reply.text.trim()
+        ),
+        (_, why) => format!(
+            "[a análise {} «{}» não respondeu: {}. O que ela já tinha feito continua nela, e \
+             seguir_analise a retoma]\n\n",
+            s.id,
+            s.subject,
+            why.unwrap_or_else(|| "sem texto".into())
+        ),
+    };
+    // O que o operador disse enquanto ela trabalhava: o que ela leu, e o que chegou tarde.
+    let dir = folder(cfg, &s.id);
+    let told = tasks::told(&queue(&dir));
     let (read, late): (Vec<_>, Vec<_>) = told.iter().partition(|m| m.read.is_some());
     if !read.is_empty() {
         let said: Vec<&str> = read.iter().map(|m| m.text.as_str()).collect();
@@ -1445,16 +1562,17 @@ pub fn talk(cfg: &Config, args: &Value, open: bool) -> Res<String> {
                 faltou algo da web, use aprofundar com web; não peça a ela]\n";
     }
     out += "Responda ao operador na sua voz, como o leme, direto: o que ela encontrou e entregou \
-            (o SQL, os números, o caminho dos arquivos) e o que não foi verificado. Não cole a \
-            resposta dela inteira e não fale de como ela roda. Se ela deixou sem conferir algo que dá \
-            para conferir, peça a ela com seguir_analise antes de responder.";
+            (o SQL, os números, o caminho dos arquivos) e o que não foi verificado. Se a conversa já \
+            foi para outro assunto, comece dizendo de qual pedido é a resposta. Não cole a resposta \
+            dela inteira e não fale de como ela roda. Se ela deixou sem conferir algo que dá para \
+            conferir, peça a ela com seguir_analise.";
     out += if cfg.backend == crate::config::Backend::Agy {
         " Neste provedor o leme não muda código: a mudança vai escrita na resposta, para o \
          operador aplicar."
     } else {
         " Mudar código para um PR é trabalho (comecar_trabalho), com o pedido do operador."
     };
-    Ok(out)
+    out
 }
 
 /// As imagens do turno que ainda não foram a esta análise (as que o operador colou e as de um fio do
@@ -1498,39 +1616,6 @@ fn turn_images(cfg: &Config, t: &Value, session: &str) -> Res<(Vec<String>, Stri
     Ok((ids, note))
 }
 
-/// Espera a resposta do pedido `n`. O `/parar` do turno (`worker::stop_all`, pelo `.vivo` na `run/`)
-/// vira o interrupt da sessão, que devolve o que tinha. O marcador leva a frente que espera: a
-/// mensagem do operador a ela vai para a sessão (`tell_running`).
-fn wait(cfg: &Config, dir: &Path, n: &str, id: &str, ws: &str, task: &Path) -> Res<Reply> {
-    let run = brain::run_dir(cfg)?;
-    let marker = run.join(format!("sessao-{id}.vivo"));
-    std::fs::write(&marker, ws)?;
-    let answer = dir.join(format!("resposta-{n}.json"));
-    let t0 = Instant::now();
-    let out = loop {
-        std::thread::sleep(POLL);
-        if let Ok(s) = std::fs::read_to_string(&answer) {
-            let _ = std::fs::remove_file(&answer);
-            break serde_json::from_str::<Reply>(&s).map_err(|e| e.to_string().into());
-        }
-        // O «parar» do turno (o marcador) e o da caixa viva (`<tarefa>.parar`) param só este pedido.
-        if std::fs::remove_file(marker.with_extension("parar")).is_ok()
-            || std::fs::remove_file(task.with_extension("parar")).is_ok()
-        {
-            let _ = std::fs::write(dir.join("interromper"), "");
-        }
-        // O dono tem uns segundos para subir; depois, sem ele, a resposta não vem.
-        if t0.elapsed().as_millis() > BEAT_MS * 2 && !alive(dir) {
-            break Err("a análise parou sem responder".into());
-        }
-        if t0.elapsed() > DEADLINE + GRACE + Duration::from_secs(30) {
-            break Err("a análise não respondeu a tempo".into());
-        }
-    };
-    let _ = std::fs::remove_file(&marker);
-    out
-}
-
 /// A caixa viva de um pedido à análise: uma tarefa `analise` (o assunto, o repositório e o começo),
 /// com o evento de começo que põe o bloco na conversa, no lugar em que o pedido começou. O pedido
 /// seguinte da mesma análise abre outra, com o mesmo assunto.
@@ -1539,7 +1624,9 @@ fn begin(
     c: &Connection,
     s: &Session,
     core: Option<u64>,
-) -> Res<(PathBuf, tasks::Saved)> {
+    wait: tasks::Awaited,
+    clean: bool,
+) -> Res<PathBuf> {
     let now = time::now_ms();
     let id = tasks::new_id("analise", now);
     let saved = tasks::Saved {
@@ -1555,14 +1642,14 @@ fn begin(
             ..tasks::Task::default()
         },
         nucleo: core.map(|n| n as u32),
-        // Quem espera a resposta (o `leme mcp` do turno): se ele morre, ninguém fecha a caixa.
-        pid: Some(std::process::id()),
+        espera: Some(wait),
+        limpa: clean,
         ..tasks::Saved::default()
     };
     let path = tasks::path(cfg, &id);
     tasks::save(&path, &saved)?;
     tasks::record_start(cfg, c, &saved, "comecei a análise")?;
-    Ok((path, saved))
+    Ok(path)
 }
 
 /// Fecha a caixa viva: o custo, o estado do pedido (`pronto`, `parado` ou `falhou`) e, quando não foi
@@ -1617,7 +1704,9 @@ pub fn prompt_line(cfg: &Config, c: &Connection, ws: &str, now: i64) -> Res<Stri
         .filter(|s| s.ws == ws)
         .take(5)
         .map(|s| {
-            let state = if alive(&folder(cfg, &s.id)) {
+            let state = if pending(cfg, &s.id) {
+                "trabalhando agora".to_string()
+            } else if alive(&folder(cfg, &s.id)) {
                 "ativa".to_string()
             } else {
                 format!("parada {}", ago(now, s.last_at))
@@ -1633,34 +1722,6 @@ pub fn prompt_line(cfg: &Config, c: &Connection, ws: &str, now: i64) -> Res<Stri
          com seguir_analise; assunto novo que pede várias etapas num repositório, abrir_analise]\n",
         list.join("; ")
     ))
-}
-
-/// A sessão que o turno da frente `ws` está esperando agora: o id e o assunto.
-pub fn waiting_on(cfg: &Config, c: &Connection, ws: &str) -> Option<(String, String)> {
-    let run = cfg.data_dir.join("run");
-    let id = std::fs::read_dir(&run).ok()?.flatten().find_map(|e| {
-        let name = e.file_name().to_string_lossy().into_owned();
-        let id = name
-            .strip_prefix("sessao-")?
-            .strip_suffix(".vivo")?
-            .to_string();
-        (std::fs::read_to_string(e.path()).ok()? == ws).then_some(id)
-    })?;
-    let subject = load(c, &id)
-        .ok()
-        .flatten()
-        .map_or(id.clone(), |s| s.subject);
-    Some((id, subject))
-}
-
-/// Uma mensagem do operador que é sobre a análise que a frente espera: vai para a sessão, na próxima
-/// pausa (`tasks::Delivery`). Sem sessão trabalhando para a frente, nada.
-pub fn tell_running(cfg: &Config, c: &Connection, ws: &str, text: &str) -> Option<Res<String>> {
-    let (id, subject) = waiting_on(cfg, c, ws)?;
-    Some(
-        tasks::queue_told(&queue(&folder(cfg, &id)), text, &subject)
-            .map(|()| format!("vai na próxima pausa da análise «{subject}»")),
-    )
 }
 
 /// As sessões no painel, a mais recente primeiro.
@@ -1754,6 +1815,28 @@ mod tests {
         .unwrap();
     }
 
+    /// Pede e espera, no lugar do núcleo: o passo vai ao turno, que fica contaminado.
+    fn talk(cfg: &Config, args: &Value, open: bool) -> Res<String> {
+        let old: Vec<String> = tasks::all(cfg).into_iter().map(|t| t.task.id).collect();
+        ask(cfg, args, open)?;
+        let c = db::open(&cfg.db_path())?;
+        loop {
+            let new = tasks::all(cfg)
+                .into_iter()
+                .find(|t| t.task.kind == "analise" && !old.contains(&t.task.id))
+                .unwrap();
+            if new.espera.is_none() {
+                return Ok("parada".into());
+            }
+            if let Some((text, step)) = ended(cfg, &c, &tasks::path(cfg, &new.task.id), &new)? {
+                actions::push_turn(cfg, "passos", &step)?;
+                actions::contaminate(cfg)?;
+                return Ok(text);
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
     const ASK: &str = "gera uma consulta genérica para ver quais relatórios estouram o tempo";
 
     /// Um pedido que leva mais que a janela do coração (2 s contra 1,5 s nos testes): o dono segue
@@ -1770,6 +1853,41 @@ mod tests {
         assert!(out.contains("respondi na pasta"), "{out}");
         let c = db::open(&cfg.db_path()).unwrap();
         assert_eq!(open_ones(&c).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A marca atrasada (a máquina carregada, a volta da suspensão) não mata o dono cujo processo roda; a de
+    /// um processo que não existe mais, sim.
+    #[test]
+    fn a_late_mark_does_not_bury_an_owner_that_runs() {
+        let cfg = config("atrasada");
+        let dir = folder(&cfg, "s1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mark = |pid: u32| {
+            std::fs::write(dir.join("vivo"), pid.to_string()).unwrap();
+            let old = std::time::SystemTime::now() - Duration::from_secs(60);
+            let f = std::fs::File::options()
+                .write(true)
+                .open(dir.join("vivo"))
+                .unwrap();
+            f.set_modified(old).unwrap();
+        };
+        mark(std::process::id());
+        assert!(alive(&dir));
+        // A batida nunca deixa a marca sem o processo, nem por um instante.
+        let beats = {
+            let dir = dir.clone();
+            std::thread::spawn(move || (0..5_000).for_each(|_| beat(&dir)))
+        };
+        while !beats.is_finished() {
+            assert!(
+                !std::fs::read_to_string(dir.join("vivo"))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        mark(u32::MAX - 1);
+        assert!(!alive(&dir));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -1989,10 +2107,10 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// Uma análise ocupada recusa o segundo pedido antes de abrir caixa: o «parar» de uma caixa nunca
-    /// alcança outro pedido, porque não há dois ao mesmo tempo na mesma análise.
+    /// A análise ocupada lê a mensagem na próxima pausa, sem abrir outra caixa: o «parar» de uma caixa
+    /// nunca alcança outro pedido, porque não há dois ao mesmo tempo na mesma análise.
     #[test]
-    fn a_busy_analysis_refuses_a_second_request_without_a_second_box() {
+    fn a_busy_analysis_reads_the_message_without_a_second_box() {
         let cfg = config("ocupada");
         let said = "investiga no relatorios por que demora";
         open_turn(&cfg, said);
@@ -2015,21 +2133,18 @@ mod tests {
                 break;
             }
         }
-        let err = talk(
+        let out = ask(
             &cfg,
             &json!({"analise": sid.unwrap(), "mensagem": "outra?", "ordem": said}),
             false,
         )
-        .unwrap_err();
-        assert!(
-            err.to_string().contains("está trabalhando num pedido"),
-            "{err}"
-        );
+        .unwrap();
+        assert!(out.contains("lê na próxima pausa"), "{out}");
         let boxes = tasks::all(&cfg)
             .into_iter()
             .filter(|t| t.task.kind == "analise")
             .count();
-        assert_eq!(boxes, 1, "o pedido recusado não abre caixa");
+        assert_eq!(boxes, 1, "a mensagem no meio não abre caixa");
         run.join().unwrap();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
@@ -2135,7 +2250,8 @@ mod tests {
         let id = id.unwrap();
         assert!(tasks::stop(&cfg, &id).unwrap().contains("parar"));
         let out = run.join().unwrap();
-        assert!(out.contains("interrompida"), "{out}");
+        // Quem para não quer a resposta: ela não volta ao cérebro.
+        assert_eq!(out, "parada");
         let t = tasks::load(&tasks::path(&cfg, &id)).unwrap().task;
         assert_eq!(t.state, "parado");
         let c = db::open(&cfg.db_path()).unwrap();
@@ -2475,17 +2591,19 @@ mod tests {
         open_turn(&cfg, said);
         let args =
             json!({"repositorio": "relatorios", "assunto": "meio", "briefing": "x", "ordem": said});
-        // Sem sessão trabalhando para a frente, a mensagem segue o caminho de sempre.
-        assert!(tell_running(&cfg, &c, "pedidos", "só os de novembro").is_none());
         let talking = {
             let cfg = cfg.clone();
             std::thread::spawn(move || talk(&cfg, &args, true).map_err(|e| e.to_string()))
         };
-        // Enquanto ela roda a ferramenta, o operador escreve à frente: vai para a sessão.
+        // Enquanto ela roda a ferramenta, o que o operador diz vai para ela.
         let t0 = Instant::now();
-        let line = loop {
-            if let Some(r) = tell_running(&cfg, &c, "pedidos", "só os de novembro") {
-                break r.unwrap();
+        let s = loop {
+            if let Some(s) = open_ones(&c)
+                .unwrap()
+                .pop()
+                .filter(|s| pending(&cfg, &s.id))
+            {
+                break s;
             }
             assert!(
                 t0.elapsed() < Duration::from_secs(10),
@@ -2493,9 +2611,9 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         };
-        assert_eq!(line, "vai na próxima pausa da análise «meio»");
-        // Outra frente não manda nada a ela.
-        assert!(tell_running(&cfg, &c, "fretes", "x").is_none());
+        actions::also_at(&actions::turn_path(&cfg), "só os de novembro").unwrap();
+        let next = json!({"analise": s.id, "mensagem": "x", "ordem": "só os de novembro"});
+        ask(&cfg, &next, false).unwrap();
         let out = talking.join().unwrap().unwrap();
         // Ela leu na pausa (o eco), seguiu com isso, e o cérebro fica sabendo.
         assert!(out.contains("li no meio: só os de novembro"), "{out}");

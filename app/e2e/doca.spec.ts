@@ -339,10 +339,10 @@ test('o contador diz quantos precisam de você a quem usa leitor de tela, e avis
   const { page, close } = await launch({ demo: docaDemo(), env: { LEME_DEMO_DIA: 'cheio' } })
   try {
     await ready(page)
-    await expect(page.getByRole('button', { name: /^1 precisa de você · abrir o painel das tarefas/ })).toBeVisible()
+    await expect(page.getByRole('button', { name: '1 precisa de você' })).toBeVisible()
     const note = page.getByTestId('aviso-contador')
     await expect(note).toHaveAttribute('role', 'status')
-    await expect(note).toHaveText('1 tarefa precisa de você')
+    await expect(note).toHaveText('1 precisa de você')
   } finally {
     await close()
   }
@@ -381,7 +381,7 @@ test('com 3 e com 6 perguntas entre 12 trabalhos: as que pedem você ficam à vi
     const { page, close } = await launch({ demo: docaDemo(), env: { LEME_DEMO_DIA: 'cheio', LEME_DEMO_PEDEM: String(n) } })
     try {
       await ready(page)
-      await expect(page.getByTestId('contador')).toHaveText(`${n} precisam de você`)
+      await expect(page.getByTestId('espera')).toHaveText(`${n} precisam de você`)
       await expect(page.locator('[data-testid^="ladrilho-"].precisa-de-voce')).toHaveCount(Math.min(n, 4))
       // A fileira começa no começo: o primeiro ladrilho está inteiro dentro da conversa.
       expect(await page.locator('.dock-row').evaluate((el) => el.scrollLeft)).toBe(0)

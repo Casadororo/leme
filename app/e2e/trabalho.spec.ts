@@ -67,3 +67,28 @@ test('o trabalho que terminou: pronto no painel com o resumo, e uma linha na con
     await close()
   }
 })
+
+test('o pedido conferido: o leme devolve o que falta e só então traz o resultado, em parte, com o que ficou de fora', async () => {
+  const { page, close } = await launch()
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await say(page, 'começa um trabalho para a conferência do fechamento')
+    const block = page.locator('[data-testid^="bloco-trabalho:"]')
+    // O pedido em itens, desde o começo.
+    await expect(block.getByTestId('pedido').locator('summary')).toHaveText('pedido · 3 itens')
+    // O trabalho parou, e o leme cuida: ninguém precisa do operador, e nada termina ainda.
+    await expect(block.locator('.verb')).toHaveText('Pronto em parte', { timeout: 45_000 })
+    const items = block.getByTestId('pedido')
+    await expect(items.locator('summary')).toHaveText('pedido · 2 de 3 itens feitos')
+    await expect(items.locator('li').nth(1)).toContainText('a base de homologação está ocupada')
+    await expect(jobs(page).locator('.state')).toHaveText('pronto em parte')
+    await expect(page.locator('.event').filter({ hasText: 'trabalho terminou' })).toHaveCount(0)
+    // Na conversa dele: o que o leme devolveu, uma vez, e o resultado com o que ficou de fora.
+    await block.getByRole('button', { name: 'abrir a conversa do trabalho' }).click()
+    await expect(page.locator('.note').filter({ hasText: 'O leme conferiu e devolveu o que falta' })).toHaveCount(1)
+    await expect(page.locator('.text').last()).toContainText('O que ficou de fora:')
+    await expect(page.getByTestId('tarefa-aberta').locator('.state-pill')).toHaveText('pronto em parte')
+  } finally {
+    await close()
+  }
+})

@@ -28,7 +28,7 @@ test('o trabalho que precisa de você: a pergunta no painel, a resposta pela con
     await expect(ask.locator('header b')).toHaveText('Precisa de você')
     await expect(ask.locator('.q')).toHaveText('Confiro também as pastas ocultas (.git e .claude) ou só as visíveis?')
     await expect(ask.getByRole('button')).toHaveText(['Só as visíveis', 'Incluir as ocultas'])
-    await expect(page.getByTestId('contador')).toHaveText('1 precisa de você')
+    await expect(page.getByTestId('espera')).toHaveText('1 precisa de você')
 
     // «responder» abre a conversa da tarefa, com o pedido e a pergunta.
     await job.getByRole('button', { name: 'responder' }).click()

@@ -69,6 +69,11 @@ stop: string | null,
  */
 plan: Array<Step>, 
 /**
+ * O pedido do trabalho em itens (`contract.rs`), e como cada um ficou depois da conferência do
+ * leme: `depois`, `feito` ou `falhou`, com o que falta ou o que não deu para conferir.
+ */
+wanted: Array<Step>, 
+/**
  * O que a pesquisa leu, na ordem.
  */
 sources: Array<Source>, 
