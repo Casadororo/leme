@@ -346,6 +346,8 @@ pub struct Extra {
     pub id: String,
     /// As palavras do operador, que entram no turno (`actions::also_at`).
     pub said: String,
+    /// As imagens dela, que ficam no turno para a análise.
+    pub images: Vec<String>,
     /// O conteúdo da mensagem, com o aviso do leme e as imagens.
     pub content: Value,
 }
@@ -978,6 +980,10 @@ impl Brain {
                 && let Some(m) = self.next_extra()
             {
                 crate::actions::also_at(&self.turn_file, &m.said)?;
+                for id in &m.images {
+                    let im = json!({"id": id, "origem": "operador"});
+                    crate::actions::push_at(&self.turn_file, "imagens", &im)?;
+                }
                 self.write(&json!({"type": "user", "uuid": m.id,
                     "message": {"role": "user", "content": m.content}}))?;
                 sent.push(m);

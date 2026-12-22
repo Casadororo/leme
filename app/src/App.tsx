@@ -1326,7 +1326,7 @@ function Composer({
       {q.length > 0 && (
         <p className="queue" data-testid="fila">
           <Icon n="fila" size={13} />
-          {q.length} na fila · «{q[0].text}» sai quando a resposta em andamento terminar
+          {q.length} na fila · «{q[0].text}» vai na próxima pausa da resposta em andamento, ou logo que ela terminar
         </p>
       )}
       {live && !job && <ToldQueue t={live} retell={retell} />}

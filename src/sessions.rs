@@ -1328,9 +1328,16 @@ pub fn ask(cfg: &Config, args: &Value, open: bool) -> Res<String> {
     // fazendo já sai com isso.
     if pending(cfg, &s.id) {
         tasks::queue_told(&queue(&dir), quote, &s.subject)?;
+        let pics = match t["imagens"].as_array().is_some_and(|l| !l.is_empty()) {
+            true => {
+                " As imagens deste turno não vão a ela agora, só as palavras: se ela precisa delas, \
+                      diga isso a ele, e mande-as com seguir_analise quando ela acabar."
+            }
+            false => "",
+        };
         return Ok(format!(
             "a análise «{}» está trabalhando e lê na próxima pausa as palavras do operador («{quote}»). \
-             Diga isso a ele numa frase.",
+             Diga isso a ele numa frase.{pics}",
             s.subject
         ));
     }
@@ -1399,11 +1406,10 @@ pub fn ended(
                 std::fs::write(dir.join("interromper"), "")?;
             }
             let age = (time::now_ms() - saved.task.started_at).max(0) as u128;
-            // O dono tem uns segundos para subir; depois, sem ele, a resposta não vem.
+            // O dono tem uns segundos para subir; depois, sem ele, a resposta não vem. O prazo é dele: a
+            // hora do relógio, aqui, contaria também a máquina suspensa.
             if age > BEAT_MS * 2 && !alive(&dir) {
                 Err("ela parou no meio".to_string())
-            } else if age > (DEADLINE + GRACE + Duration::from_secs(30)).as_millis() {
-                Err("ela passou do prazo".to_string())
             } else {
                 return Ok(None);
             }
@@ -1412,7 +1418,11 @@ pub fn ended(
     let _ = std::fs::remove_file(dir.join("interromper"));
     let stopped = std::fs::remove_file(&parado).is_ok() | std::fs::remove_file(&parar).is_ok();
     let Some(s) = load(c, &w.sessao)? else {
-        return Err(format!("não há análise {}", w.sessao).into());
+        // O banco foi refeito sem ela (`leme rebuild`): não há a quem perguntar de novo.
+        let mut saved = saved.clone();
+        saved.espera = None;
+        finish(path, saved, Err("o registro dela sumiu".into()));
+        return Err("o registro dela sumiu; peça de novo".into());
     };
     let at = time::now_ms();
     let step = match &reply {

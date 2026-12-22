@@ -960,6 +960,9 @@ fn brain_mode(args: &[String], all: &str) {
                 alone("e ao segundo", "");
             } else {
                 out(&echo);
+                if line.contains("E_DEMORA") {
+                    std::thread::sleep(Duration::from_secs(4));
+                }
                 out(result);
                 alone("respondi aos dois", "");
             }

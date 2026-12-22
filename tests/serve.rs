@@ -247,10 +247,11 @@ fn closing_in_the_middle_loses_no_request() {
     let mut s = open();
     s.send(line(1, "a tabela_pedidos voltou a duplicar?"));
     until(&mut s, "steps");
-    close(s);
-
+    // Reaberto na hora, com o núcleo de antes ainda saindo.
+    let old = std::thread::spawn(move || close(s));
     let mut s = open();
     let back = until(&mut s, "done");
+    old.join().unwrap();
     assert!(
         format!("{back:?}").contains("1 pedido ficou por responder"),
         "{back:?}"

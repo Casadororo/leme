@@ -150,7 +150,10 @@ pub fn close(c: &Connection, n: i64, fate: &str, note: &str) -> Res<bool> {
 /// fechou também, para ser conferido (`read`). O velho demais, e o que já voltou `RETRIES` vezes, fica
 /// esperando o operador. O que um turno
 /// inteiro já tratou sem dizer o destino (`asked`) não volta: o próximo turno o cobra.
-pub fn left(c: &Connection) -> Res<Vec<Request>> {
+///
+/// `opening`: o leme acaba de abrir, e o que está com o número deste processo é de um que já saiu. Depois,
+/// é o que ele mesmo atende, e só conta o de um núcleo que ainda fechava quando este abriu.
+pub fn left(c: &Connection, opening: bool) -> Res<Vec<Request>> {
     let gone: Vec<i64> = c
         .prepare("SELECT DISTINCT core FROM request WHERE fate IS NULL AND asked = 0")?
         .query_map([], |r| r.get(0))?
@@ -159,24 +162,23 @@ pub fn left(c: &Connection) -> Res<Vec<Request>> {
     let mut back = Vec::new();
     for core in gone {
         let pid = u32::try_from(core).unwrap_or(0);
-        if pid != me && tasks::alive(pid, "leme") {
+        if (pid == me && !opening) || (pid != me && tasks::alive(pid, "leme")) {
             continue;
         }
-        back.extend(list(
-            c,
-            &format!("fate IS NULL AND asked = 0 AND core = {core}"),
-        )?);
-        c.execute(
+        // Numa gravação só: com o app e a TUI abertos, um dos dois fica com eles.
+        let sql = format!(
             "UPDATE request SET core = ?1, tries = tries + (read_at IS NOT NULL)
-             WHERE fate IS NULL AND core = ?2",
-            params![me, core],
-        )?;
+             WHERE fate IS NULL AND asked = 0 AND core = ?2 RETURNING {COLUMNS}"
+        );
+        let mut take = c.prepare(&sql)?;
+        let taken = take.query_map(params![me, core], row)?;
+        back.extend(taken.collect::<Result<Vec<_>, _>>()?);
     }
     back.sort_by_key(|r| r.n);
     let now = time::now_ms();
     let (fresh, old): (Vec<_>, Vec<_>) = back
         .into_iter()
-        .partition(|r| now - r.at < FRESH_MS && r.tries < RETRIES);
+        .partition(|r| now - r.at < FRESH_MS && r.tries <= RETRIES);
     for r in old {
         close(c, r.n, WAITS, "o leme fechou antes de responder")?;
     }
@@ -207,8 +209,9 @@ pub fn dismiss(c: &Connection, id: &str) -> Res<()> {
 
 /// O fim de um turno: cada pedido dele (`own`) que o cérebro não disse para onde foi. Com um só, o próprio
 /// fim do turno o diz (`fate`). Com vários, um cartão ou uma resposta não diz qual ficou de fora, então o
-/// próximo turno da frente os cobra, como estes cobraram os de antes (`charged`), até `ASKS` vezes. Um turno
-/// que parou no meio não cobrou nada.
+/// próximo turno da frente os cobra, como estes cobraram os de antes (`charged`), até `ASKS` vezes. A
+/// pergunta do leme não espera por isso: fica à vista no último deles. Um turno que parou no meio não cobrou
+/// nada.
 pub fn settle(c: &Connection, own: &[i64], charged: &[i64], fate: &str, note: &str) -> Res<()> {
     let cut = matches!(fate, "seguido" | "falhou" | "parado");
     let ask: Vec<i64> = match (cut, own) {
@@ -218,7 +221,17 @@ pub fn settle(c: &Connection, own: &[i64], charged: &[i64], fate: &str, note: &s
             }
             charged.iter().filter(|_| !cut).copied().collect()
         }
-        _ => own.iter().chain(charged).copied().collect(),
+        _ => {
+            if fate == WAITS {
+                c.execute(
+                    "UPDATE request SET fate = ?1, note = ?2
+                     WHERE n = (SELECT max(n) FROM request
+                                WHERE fate IS NULL AND n IN (SELECT value FROM json_each(?3)))",
+                    params![fate, redact::redact(note), json!(own).to_string()],
+                )?;
+            }
+            own.iter().chain(charged).copied().collect()
+        }
     };
     for n in ask {
         c.execute(
@@ -377,6 +390,11 @@ mod tests {
         assert_eq!(fates()[..2], [None, None]);
         settle(&c, &[new("f")], &[a, b], "respondido", "").unwrap();
         assert_eq!(waiting(&c).unwrap().len(), 2);
+        // A pergunta do leme aparece já, no último que ficou sem destino.
+        let (g, h) = (new("g"), new("h"));
+        settle(&c, &[g, h], &[], WAITS, "Corrijo as duas?").unwrap();
+        assert_eq!(fates()[5..], [None, Some(WAITS.into())]);
+        assert_eq!(waiting(&c).unwrap()[2].note, "Corrijo as duas?");
     }
 
     /// O pedido que o leme lia quando fechou volta sozinho duas vezes; na terceira, espera o operador.
@@ -386,7 +404,7 @@ mod tests {
         let n = add(&c, "a", "geral", "conserta o total", &[], false).unwrap();
         for back in [1, 1, 0] {
             read(&c, n).unwrap();
-            assert_eq!(left(&c).unwrap().len(), back);
+            assert_eq!(left(&c, true).unwrap().len(), back);
         }
         assert_eq!(waiting(&c).unwrap().len(), 1);
     }
