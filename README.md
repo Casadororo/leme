@@ -603,6 +603,24 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   «Adicionar ao dicionário». O que vinha do menu virou atalho: Ctrl+= e Ctrl+- (zoom), Ctrl+0 (o
   tamanho normal), F11 (tela cheia), Ctrl+R (recarregar), Ctrl+W ou Ctrl+Q (fechar).
 
+### Voz
+
+O microfone (Ctrl+Shift+M) e a leitura em voz alta offline usam um motor de voz que roda no seu
+computador e não vem no pacote. Sem ele, clicar no microfone, usar o atalho, clicar em «Ouvir» (com a
+voz offline escolhida) ou ligar nas configurações uma opção que depende dele abre um modal com o
+tamanho do download (cerca de 347 MB no Linux x64) e o botão «Baixar e instalar»; o microfone nem é
+aberto. O andamento aparece no próprio modal, fechar não para o download, e no fim o modal oferece
+«Gravar agora» ou «Ouvir»: nada grava sozinho. Se falhar, ele diz o motivo e oferece «Tentar de novo».
+Com o modal fechado, ele volta sozinho no fim; se você estiver escrevendo ou gravando, vem uma linha
+com o botão «Abrir», sem tirar o foco.
+O estado é conferido no disco a cada clique, e fechar o leme no meio não deixa um motor pela metade.
+
+Pelo terminal, o mesmo se faz com `leme voz baixar` (`leme voz status` mostra o estado); os arquivos
+ficam em `modelos/`, dentro da pasta de dados. Quem prefere o próprio motor põe os comandos em `[voz]`
+no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o modal.
+
+![O modal do motor de voz baixando: a barra, «73 de 347 MB» e o botão «Fechar»](docs/voz-modal-baixando.png)
+
 ### O dia cheio: nada cresce sem teto
 
 ![O demo num dia cheio: no topo da conversa, uma linha só para quatro avisos («4 terminaram: 3 trabalhos e 1 pesquisa», com os nomes e «ver»); o pedido «corrige o CI vermelho dos PRs de frete abertos hoje» virou um bloco «4 trabalhos», uma linha por trabalho e o que precisa de você primeiro; abaixo, a pergunta desse trabalho em âmbar, com as opções «Atualizar a fixture» e «Corrigir o cálculo» e a caixa para responder. No topo, «1 precisa de você» em âmbar; à direita, o painel em grupos: «Precisa de você» com a pergunta e as opções, e «Rodando 13» por frente, 2 de cada e «+3 em pedidos»](docs/dia-cheio.png)

@@ -949,6 +949,52 @@ test('voz: configurações e microfone gravando, no claro e no escuro', async ()
   }
 })
 
+// O modal do motor de voz em cada estado, `voz-modal-<estado>-<claro|escuro>.png`: o demo começa sem o
+// motor e a primeira tentativa de baixar falha no meio.
+test('voz: o modal do motor em cada estado, no claro e no escuro', async () => {
+  test.setTimeout(150_000)
+  for (const [scheme, tom] of [
+    ['light', 'claro'],
+    ['dark', 'escuro'],
+  ] as const) {
+    const { page, close } = await launch({ scale: 2, env: { LEME_DEMO_VOZ: 'falha' } })
+    try {
+      await page.emulateMedia({ colorScheme: scheme })
+      const modal = page.getByTestId('modal-voz')
+      const snap = (name: string) => page.screenshot({ path: path.join(dir!, `${name}-${tom}.png`) })
+      const state = async (s: string) => {
+        await expect(modal).toHaveAttribute('data-state', s, { timeout: 30_000 })
+        await snap(`voz-modal-${s}`)
+      }
+
+      await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
+      const dialog = page.getByRole('dialog', { name: 'Configurações' })
+      await dialog.getByRole('navigation').getByRole('button', { name: 'Voz', exact: true }).click()
+      await expect(dialog.getByTestId('voz-estado')).toContainText('não instalado')
+      await snap('configuracoes-voz-sem-motor')
+      await page.keyboard.press('Escape')
+
+      await page.getByTestId('mic').click()
+      await state('ausente')
+      await modal.getByRole('button', { name: 'Baixar e instalar' }).click()
+      await expect.poll(() => modal.locator('progress').evaluate((p: HTMLProgressElement) => p.value)).toBeGreaterThan(60_000_000)
+      await snap('voz-modal-baixando')
+      await state('falhou')
+      await modal.getByRole('button', { name: 'Tentar de novo' }).click()
+      await state('instalando')
+      // Fechado, com a pessoa escrevendo: o fim chega numa linha, sem tirar o foco da caixa.
+      await modal.getByRole('button', { name: 'Fechar' }).click()
+      await page.getByLabel('mensagem').fill('a tabela_pedidos voltou a duplicar linha?')
+      await expect(page.getByTestId('voz-acabou')).toBeVisible({ timeout: 30_000 })
+      await snap('voz-linha-pronto')
+      await page.getByTestId('voz-acabou').getByRole('button', { name: 'Abrir' }).click()
+      await state('pronto')
+    } finally {
+      await close()
+    }
+  }
+})
+
 test('o leme abrindo: antes de o núcleo responder, com a mensagem já enviada', async () => {
   const { page, close } = await launch({ scale: 2, env: { LEME_DEMO_LENTO_ABRIR: '8' }, until: 'abrindo' })
   try {

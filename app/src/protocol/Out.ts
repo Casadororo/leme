@@ -134,4 +134,8 @@ id: number, wav_b64: string, error: string | null,
 /**
  * Ainda vêm trechos deste pedido depois deste.
  */
-more: boolean, } | { "t": "voicestatus", status: VoiceStatus, };
+more: boolean, } | { "t": "voicestatus", status: VoiceStatus, 
+/**
+ * Responde a um `In::VoiceCheck`, com o id dele.
+ */
+asked?: number, };
