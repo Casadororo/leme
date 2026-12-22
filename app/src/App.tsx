@@ -534,10 +534,10 @@ function Reply({ id, text, brief, speaking, speak }: { id: string; text: string;
   const k = key(text)
   const from = k ? revealed.get(k) : undefined
   // A frase de andamento fica mais apagada e sem o «Ouvir»; só enquanto é lida aparece o «Parar».
-  if (brief && !speaking) return <Markdown text={text} className="text brief" />
+  if (brief && !speaking) return <Markdown text={text} className="text remark" />
   return (
     <>
-      {from === undefined || from >= text.length ? <Markdown text={text} className={brief ? 'text brief' : 'text'} /> : <Paced text={text} from={from} />}
+      {from === undefined || from >= text.length ? <Markdown text={text} className={brief ? 'text remark' : 'text'} /> : <Paced text={text} from={from} />}
       <div className="reply-tools">
         <button
           className={`ghost listen ${speaking ? 'on' : ''}`}

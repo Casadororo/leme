@@ -281,12 +281,12 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   tokens de cache.
 - **Palavra a palavra:** com `--include-partial-messages`, o texto chega aos pedaços
   (`text_delta`) antes do bloco inteiro. O núcleo manda cada pedaço à tela (`Out::Partial`); os
-  pedaços da entrada de uma ferramenta (`input_json_delta`) não aparecem. O texto que vem antes de
-  uma ferramenta («vou ler o card») é narração: a ferramenta seguinte o tira da tela (`Out::Steps`)
-  e a última frase dele vira um passo do pensamento. A resposta é só o texto depois da última
-  ferramenta, e chega inteira no fim do turno (`Out::Text`), substituindo os pedaços. O log, o banco
-  e `tela.jsonl` guardam só a resposta, e o hub do `leme serve` não guarda os pedaços para quem liga
-  depois. Interrompido no meio de um bloco, o que já tinha chegado vira o texto do turno.
+  pedaços da entrada de uma ferramenta (`input_json_delta`) não aparecem. **O que apareceu como
+  texto fica:** o bloco escrito antes de uma ferramenta vai inteiro à tela e a `tela.jsonl`
+  (`Out::Text`), na ordem, e os passos entram embaixo. Uma linha curta antes de uma ferramenta que
+  só lê («vou ler o card») sai apagada, não entra na leitura automática nem na memória; o resto é
+  resposta. O hub do `leme serve` não guarda os pedaços para quem liga depois. Interrompido no meio
+  de um bloco, o que já tinha chegado vira o texto do turno.
 - **O formato do leme:** `diretrizes/sessao.md` diz como responder (uma a três frases, sem títulos sem pedido de
   análise, sem contar o caminho) e que esse formato vence qualquer outro. A conta do operador pode
   forçar um estilo de resposta no Claude Code (um plugin ligado pelas configurações gerenciadas da

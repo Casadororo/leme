@@ -56,7 +56,7 @@ test('texto, ferramentas, texto: nada some nem muda de lugar, e a conversa recar
   const same = async (page: Page) => {
     await expect(texts(page)).toHaveText([INTRO, ANSWER, LAST])
     // Só a frase de andamento é mais apagada, e só ela não tem «Ouvir».
-    await expect(page.locator('.column > .text.brief')).toHaveText([INTRO])
+    await expect(page.locator('.column > .text.remark')).toHaveText([INTRO])
     await expect(page.getByTestId('ouvir')).toHaveCount(2)
     // A frase não se repete nos passos.
     await page.locator('.done summary').last().click()
