@@ -58,6 +58,11 @@ pub fn entry() {
     match role_of(&argv0).as_str() {
         "gh" => fake_gh(&rest),
         "verify" => fake_verify(&rest),
+        // Um portão que recusa dizendo o que veio no lugar da regra.
+        "portao" => {
+            eprintln!("{}", rest.get(1).map_or("", String::as_str));
+            std::process::exit(2);
+        }
         "agy" => fake_agy(&rest),
         _ => fake_claude(&rest),
     }
@@ -131,7 +136,7 @@ fn extract_rule_from_settings(settings_path: &str) -> Option<String> {
     let text = fs::read_to_string(settings_path).ok()?;
     let cmd = extract_json_str(&text, "command")?;
     let (_, after) = cmd.split_once(" portao ")?;
-    let after = after.trim();
+    let after = after.trim_end_matches(" || exit 2").trim();
     if let Some(inner) = after.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
         Some(inner.replace(r"'\''", "'"))
     } else if let Some(inner) = after.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
@@ -335,6 +340,44 @@ fn worker_mode(args: &[String], all: &str) {
     out(&format!(
         "{{\"type\":\"system\",\"subtype\":\"init\",\"mcp_servers\":[{servers},{{\"name\":\"claude.ai Novo\",\"status\":\"needs-auth\"}}],\"tools\":[\"mcp__claude_ai_Slack__slack_send_message\",\"mcp__claude_ai_Slack__slack_read_thread\"]}}"
     ));
+    // O leitor que confere de quem é um id (`slack::resolve`).
+    if line.contains("Você confere um destino do Slack") {
+        let thread = if line.contains("slack_read_thread") {
+            "THREAD: [Ana Silva <ana@example.test>]\n> > Alguém viu <@U0BIA|Bia>\n> >\n> > pedido duplicado?\n\n> Bia:\n> > eu vi\n"
+        } else {
+            ""
+        };
+        let channel = |id: &str, name: &str| {
+            line.contains(id)
+                .then(|| format!("Channel: #{name} ({id})\n\n{thread}"))
+        };
+        let person = Some("ana.silva (Ana Silva)\nLoja\n".to_string());
+        // O fio `1.404` não existe; no `C0ERRO404`, um erro com cara de cabeçalho; o `C0LENTO99` demora.
+        if line.contains("C0LENTO99") {
+            std::thread::sleep(Duration::from_secs(20));
+        }
+        let said = channel("C0LOJA42", "loja-suporte")
+            .or_else(|| channel("C0FINANCAS", "financas"))
+            .or_else(|| channel("C0ERRO404", "loja-suporte"))
+            .or_else(|| person.filter(|_| line.contains("U0ANASILVA")))
+            .filter(|_| !line.contains("1.404"));
+        let esc = |s: &str| {
+            s.replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "\\n")
+        };
+        let said = said.map_or("channel_not_found".into(), |s| {
+            esc(&format!("{{\"messages\":\"{}\"}}", esc(&s)))
+        });
+        let failed = line.contains("C0ERRO404");
+        out(&format!(
+            "{{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"is_error\":{failed},\"content\":\"{said}\"}}]}}}}"
+        ));
+        out(
+            "{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.001,\"result\":\"#loja-suporte\"}",
+        );
+        return;
+    }
     append_line("args-worker.txt", all);
     let settings = args
         .windows(2)

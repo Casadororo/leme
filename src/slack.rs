@@ -122,29 +122,188 @@ pub fn approved(args: &Value) -> Res<Value> {
     Ok(input)
 }
 
-/// O destino como o operador o lê: o nome do canal e o começo da mensagem do fio, que o cérebro leu
-/// no mesmo turno (`canal_nome`, `fio_inicio`); sem eles, o id do canal e o do fio. Os ids ficam no
-/// detalhe do cartão (`detail`).
+/// Onde o núcleo grava o nome que `resolve` leu; o que o modelo mandar aqui é jogado fora
+/// (`checked`).
+const REAL: &str = "destino_real";
+/// O mesmo, com o começo da mensagem-mãe do fio.
+pub const THREAD: &str = "fio_real";
+/// Quanto o cartão espera a conferência do destino; depois disso ele sai com «não conferido».
+const CHECK: Duration = Duration::from_secs(20);
+
+/// De quem é o id, lido no Slack pelo leme (`#canal`, ou `@pessoa (Nome)`), e o começo do fio, se for
+/// resposta. Um leitor faz uma chamada só, com a entrada que o portão confere, e os dois saem do
+/// resultado da ferramenta, nunca da resposta dele. A leitura do canal pede as mensagens de depois do
+/// ano 2100: volta o cabeçalho, sem texto de ninguém. `None` se não deu para saber em `limit`; de uma
+/// conversa direta (`D…`) o Slack não diz o nome.
+fn resolve(cfg: &Config, id: &str, fio: &str, limit: Duration) -> Option<(String, Option<String>)> {
+    let real = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit();
+    if id.len() < 8 || !id.chars().all(real) {
+        return None;
+    }
+    let (tool, input) = match id.as_bytes()[0] {
+        b'C' | b'G' if !fio.is_empty() => (
+            "slack_read_thread",
+            json!({"channel_id": id, "message_ts": fio, "limit": 1, "response_format": "concise"}),
+        ),
+        b'C' | b'G' => (
+            "slack_read_channel",
+            json!({"channel_id": id, "oldest": "4102444800", "response_format": "concise"}),
+        ),
+        b'U' | b'W' => (
+            "slack_read_user_profile",
+            json!({"user_id": id, "response_format": "concise"}),
+        ),
+        _ => return None,
+    };
+    let prompt = format!(
+        "Você confere um destino do Slack para o leme. Chame {tool} uma única vez, com exatamente \
+         estes argumentos e nenhum outro, e responda só «ok»:\n{input}"
+    );
+    let rule = json!({"ferramentas": [full(tool)], "entrada": input});
+    let cfg = cfg.clone();
+    let out = worker::in_time(limit, move || {
+        let kind = Kind {
+            deadline: limit,
+            ..kind(&cfg)
+        };
+        worker::run(&cfg, &kind, &prompt, &rule).ok()
+    })??;
+    // Um erro da ferramenta também é texto, e podia parecer um cabeçalho.
+    if out.refused.is_some() {
+        return None;
+    }
+    out.results
+        .iter()
+        .find_map(|r| Some((name_in(r, id)?, thread_in(r))))
+}
+
+/// O texto que a ferramenta devolveu, fora do JSON.
+fn text_in(result: &str) -> String {
+    let v: Value = serde_json::from_str(result).unwrap_or_default();
+    let text = v["messages"].as_str().or(v["result"].as_str());
+    text.unwrap_or(result).to_string()
+}
+
+/// O começo da mensagem-mãe no que a leitura do fio devolveu: depois do cabeçalho do canal,
+/// «THREAD: [Autor]» e o texto dela, cada linha com «> > » na frente.
+fn thread_in(result: &str) -> Option<String> {
+    static NAMED: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"<([@#])[A-Z0-9]+\|([^>]*)>").unwrap());
+    let text = text_in(result);
+    let mut lines = text.lines().skip(1).skip_while(|l| l.trim().is_empty());
+    lines.next()?.strip_prefix("THREAD: ")?;
+    let words: Vec<&str> = lines
+        .map_while(|l| l.strip_prefix("> >"))
+        .flat_map(str::split_whitespace)
+        .collect();
+    let said = NAMED.replace_all(&words.join(" "), "$1$2").into_owned();
+    let clean: String = said.chars().filter(|c| !c.is_control()).collect();
+    (!clean.is_empty()).then(|| crate::context::cut(&clean, 80))
+}
+
+/// O nome no começo do que a ferramenta devolveu: «Channel: #loja (C…)», com o mesmo id, ou, no
+/// perfil, «ana.silva (Ana Silva)».
+fn name_in(result: &str, id: &str) -> Option<String> {
+    if result.contains(worker::BLOCKED) {
+        return None;
+    }
+    let text = text_in(result);
+    let line = text.lines().next()?.trim();
+    let name = if id.starts_with(['U', 'W']) {
+        let (handle, name) = line.strip_suffix(')')?.split_once(" (")?;
+        format!("@{} ({name})", handle.trim_start_matches('@'))
+    } else {
+        let name = line.strip_prefix("Channel: ")?;
+        let name = name.strip_suffix(&format!(" ({id})"))?;
+        name.starts_with('#').then(|| name.to_string())?
+    };
+    let clean: String = name.chars().filter(|c| !c.is_control()).collect();
+    Some(crate::context::cut(&clean, 80))
+}
+
+/// Os argumentos do envio com o destino e o fio conferidos pelo leme, ou sem eles, que é o que o
+/// cartão diz.
+pub fn checked(cfg: &Config, mut args: Value) -> Value {
+    let s = |k: &str| args[k].as_str().unwrap_or_default().trim();
+    let real = resolve(cfg, s("canal"), s("fio"), CHECK);
+    if let Some(a) = args.as_object_mut() {
+        a.remove(REAL);
+        a.remove(THREAD);
+        if let Some((name, start)) = real {
+            a.insert(REAL.into(), name.into());
+            a.extend(start.map(|s| (THREAD.to_string(), s.into())));
+        }
+    }
+    args
+}
+
+/// O que o cartão avisa do destino: o leme não conseguiu conferir o id ou o fio, ou o id é de outro
+/// lugar que o nome dito pelo modelo.
+pub fn warning(args: &Value) -> Option<String> {
+    let Some(real) = args[REAL].as_str() else {
+        return Some(
+            "não consegui conferir no Slack de quem é este id: confira o destino antes de confirmar"
+                .into(),
+        );
+    };
+    let said = args["canal_nome"].as_str().unwrap_or_default().trim();
+    let words = |s: &str| -> Vec<String> {
+        s.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(String::from)
+            .collect()
+    };
+    let (is, was) = (words(real), words(said));
+    // O nome de uma pessoa se diz de vários jeitos; o de um canal, de um só.
+    let same = match real.starts_with('@') {
+        true => was.iter().all(|w| is.contains(w)),
+        false => was.is_empty() || is == was,
+    };
+    if !same {
+        return Some(format!(
+            "o leme chamou este destino de «{}», mas o id é de {real}: confira o destino antes de confirmar",
+            crate::context::cut(said, 48)
+        ));
+    }
+    let fio = args["fio"].as_str().is_some_and(|f| !f.is_empty());
+    (fio && args[THREAD].is_null()).then(|| {
+        "não consegui conferir no Slack em que fio esta resposta entra: confira antes de confirmar"
+            .into()
+    })
+}
+
+/// O destino como o operador o lê: o nome que o Slack deu ao id e o começo do fio (`checked`). Sem
+/// conferir, o que o modelo disse (`canal_nome`, `fio_inicio`) vai com «não conferido» ao lado. Os ids
+/// ficam no detalhe do cartão (`detail`).
 pub fn place(args: &Value) -> String {
     let s = |k: &str| args[k].as_str().map(str::trim).filter(|v| !v.is_empty());
-    let canal = match (s("canal_nome"), s("canal")) {
-        (Some(n), _) if n.starts_with(['#', '@']) => n.to_string(),
-        (Some(n), _) => format!("#{n}"),
-        (None, c) => c.unwrap_or("?").to_string(),
+    let id = s("canal").unwrap_or("?");
+    let canal = match (s(REAL), s("canal_nome")) {
+        (Some(real), _) => real.to_string(),
+        (None, Some(n)) if n.starts_with(['#', '@']) => format!("{n} (id {id}, não conferido)"),
+        (None, Some(n)) => format!("#{n} (id {id}, não conferido)"),
+        (None, None) => format!("{id} (não conferido)"),
     };
-    match (s("fio"), s("fio_inicio")) {
-        (Some(_), Some(start)) => format!("{canal} · no fio «{}»", crate::context::cut(start, 48)),
-        (Some(_), None) if s("canal_nome").is_some() => format!("{canal} · num fio"),
-        (Some(fio), None) => format!("{canal} · no fio {fio}"),
-        (None, _) => canal,
+    let start = |s: &str| crate::context::cut(s, 48);
+    match (s("fio"), s(THREAD), s("fio_inicio")) {
+        (None, ..) => canal,
+        (Some(_), Some(real), _) => format!("{canal} · no fio «{}»", start(real)),
+        (Some(_), None, Some(said)) => {
+            format!("{canal} · no fio «{}» (não conferido)", start(said))
+        }
+        (Some(_), None, None) if s("canal_nome").or(s(REAL)).is_some() => {
+            format!("{canal} · num fio (não conferido)")
+        }
+        (Some(fio), None, None) => format!("{canal} · no fio {fio}"),
     }
 }
 
 /// Os identificadores do destino, para o detalhe do cartão, quando o nome os tirou da linha.
 pub fn ids(args: &Value) -> Option<String> {
-    args["canal_nome"]
-        .as_str()
-        .filter(|n| !n.trim().is_empty())?;
+    [REAL, "canal_nome"]
+        .iter()
+        .find(|k| args[**k].as_str().is_some_and(|n| !n.trim().is_empty()))?;
     let canal = args["canal"].as_str().unwrap_or("?");
     Some(match args["fio"].as_str().filter(|f| !f.is_empty()) {
         Some(fio) => format!("canal {canal} · fio {fio}"),
@@ -221,11 +380,128 @@ pub mod tests {
             .collect()
     }
 
+    /// O cartão mostra de quem é o id, lido no Slack, e não o nome que o modelo deu: com os dois
+    /// diferentes, o real e o aviso. Sem conseguir conferir, o nome vai com o id ao lado e o aviso.
+    /// O leitor só pode fazer a chamada daquele id.
+    #[test]
+    fn the_card_shows_whose_the_id_is_not_the_name_the_model_gave() {
+        use_fake_claude();
+        let cfg = config("slack-destino");
+        // O `destino_real` que o modelo mandar não vale nada.
+        let ask = |canal: &str, nome: &str| {
+            checked(
+                &cfg,
+                json!({"canal": canal, "canal_nome": nome, "texto": "oi", "destino_real": "#loja-suporte"}),
+            )
+        };
+        let lied = ask("C0FINANCAS", "loja-suporte");
+        assert_eq!(place(&lied), "#financas");
+        assert_eq!(
+            warning(&lied).unwrap(),
+            "o leme chamou este destino de «loja-suporte», mas o id é de #financas: confira o destino antes de confirmar"
+        );
+        assert_eq!(ids(&lied).as_deref(), Some("canal C0FINANCAS"));
+        let right = ask("C0LOJA42", "#loja-suporte");
+        assert_eq!(
+            (place(&right).as_str(), warning(&right)),
+            ("#loja-suporte", None)
+        );
+        let person = ask("U0ANASILVA", "@Ana");
+        assert_eq!(
+            (place(&person).as_str(), warning(&person)),
+            ("@ana.silva (Ana Silva)", None)
+        );
+        assert!(
+            warning(&ask("U0ANASILVA", "@Bruno"))
+                .unwrap()
+                .contains("@ana.silva")
+        );
+        // O canal que não existe, a conversa direta e o que nem é um id: não dá para conferir.
+        for id in ["C0SUMIU99", "D0CONVERSA1", "#loja-suporte", "C1"] {
+            let a = ask(id, "loja-suporte");
+            assert_eq!(place(&a), format!("#loja-suporte (id {id}, não conferido)"));
+            assert!(warning(&a).unwrap().contains("não consegui conferir"));
+        }
+        let seen = rules(&cfg);
+        assert_eq!(seen.len(), 5, "só os ids viram chamada: {seen:?}");
+        for r in &seen {
+            assert_eq!(r["ferramentas"].as_array().unwrap().len(), 1, "{r}");
+            assert!(r["entrada"].is_object(), "{r}");
+        }
+        // O nome vem do cabeçalho com o mesmo id, nunca de uma mensagem nem de outro canal.
+        let head = |s: &str| name_in(s, "C0LOJA42");
+        assert_eq!(
+            head(r##"{"messages":"Channel: #geral (C0LOJA42)\n\n","pagination_info":"x"}"##),
+            Some("#geral".into())
+        );
+        assert_eq!(head("Channel: #geral (C0OUTRO99)\n"), None);
+        assert_eq!(head("oi\nChannel: #geral (C0LOJA42)\n"), None);
+        assert_eq!(head("Channel: DM (C0LOJA42)\n"), None);
+        // Um erro da ferramenta com cara de cabeçalho não confere nada.
+        assert!(warning(&ask("C0ERRO404", "loja-suporte")).is_some());
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O começo do fio no cartão é o que o Slack mostrou, e não o que o modelo disse, lido na mesma
+    /// chamada do canal. Sem ler, o do modelo vai com «não conferido» e o aviso.
+    #[test]
+    fn the_card_shows_the_real_start_of_the_thread() {
+        use_fake_claude();
+        let cfg = config("slack-fio");
+        let ask = |canal: &str, fio: &str| {
+            checked(
+                &cfg,
+                json!({"canal": canal, "canal_nome": "loja-suporte", "fio": fio, "texto": "oi",
+                    "fio_inicio": "o fio que o modelo disse", "fio_real": "inventado"}),
+            )
+        };
+        let read = ask("C0LOJA42", "1765800000.000100");
+        assert_eq!(
+            place(&read),
+            "#loja-suporte · no fio «Alguém viu @Bia pedido duplicado?»"
+        );
+        assert_eq!(warning(&read), None);
+        let sent: Vec<Value> = rules(&cfg).iter().map(|r| r["entrada"].clone()).collect();
+        assert_eq!(
+            sent,
+            [
+                json!({"channel_id": "C0LOJA42", "message_ts": "1765800000.000100", "limit": 1,
+                    "response_format": "concise"})
+            ]
+        );
+        let gone = ask("C0LOJA42", "1.404");
+        assert_eq!(
+            place(&gone),
+            "#loja-suporte (id C0LOJA42, não conferido) · no fio «o fio que o modelo disse» (não conferido)"
+        );
+        assert!(warning(&gone).unwrap().contains("não consegui conferir"));
+        // De uma pessoa, o Slack diz o nome, mas não o fio.
+        let person =
+            json!({"canal": "U0ANASILVA", "canal_nome": "Ana", "fio": "1.2", "texto": "oi"});
+        let person = checked(&cfg, person);
+        assert_eq!(
+            place(&person),
+            "@ana.silva (Ana Silva) · num fio (não conferido)"
+        );
+        assert!(warning(&person).unwrap().contains("em que fio"));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O Slack que não responde não segura o cartão: passado o prazo, ele sai sem a conferência.
+    #[test]
+    fn a_slow_destination_check_gives_up() {
+        use_fake_claude();
+        let cfg = config("slack-lento");
+        let t0 = std::time::Instant::now();
+        assert_eq!(resolve(&cfg, "C0LENTO99", "", Duration::from_secs(1)), None);
+        assert!(t0.elapsed() < Duration::from_secs(10), "{:?}", t0.elapsed());
+    }
+
     /// O destino se lê pelo nome do canal e pelo começo do fio; os ids ficam só no detalhe.
     #[test]
     fn the_destination_reads_by_name() {
         let named = json!({"canal": "C0LOJA42", "fio": "1765800000.000100",
-            "canal_nome": "loja-suporte", "fio_inicio": "Alguém viu pedido duplicado de novo hoje?"});
+            "destino_real": "#loja-suporte", "fio_real": "Alguém viu pedido duplicado de novo hoje?"});
         assert_eq!(
             place(&named),
             "#loja-suporte · no fio «Alguém viu pedido duplicado de novo hoje?»"
@@ -235,13 +511,13 @@ pub mod tests {
             Some("canal C0LOJA42 · fio 1765800000.000100")
         );
         let person = json!({"canal": "D1", "canal_nome": "@ana"});
-        assert_eq!(place(&person), "@ana");
+        assert_eq!(place(&person), "@ana (id D1, não conferido)");
         assert_eq!(ids(&person).as_deref(), Some("canal D1"));
-        let no_start = json!({"canal": "C1", "fio": "1.2", "canal_nome": "#geral"});
-        assert_eq!(place(&no_start), "#geral · num fio");
+        let no_start = json!({"canal": "C1", "fio": "1.2", "destino_real": "#geral"});
+        assert_eq!(place(&no_start), "#geral · num fio (não conferido)");
         // Sem o nome, o id: é o que se tem.
         let bare = json!({"canal": "C1", "fio": "1.2"});
-        assert_eq!(place(&bare), "C1 · no fio 1.2");
+        assert_eq!(place(&bare), "C1 (não conferido) · no fio 1.2");
         assert_eq!(ids(&bare), None, "a linha já mostra os ids");
     }
 
@@ -276,7 +552,10 @@ pub mod tests {
         let cfg = config("slack");
         let args = json!({"canal": "C1", "texto": "o texto aprovado", "fio": "1.2"});
         let done = send(&cfg, &args, None).unwrap();
-        assert_eq!(done.said, "mensagem enviada em C1 · no fio 1.2");
+        assert_eq!(
+            done.said,
+            "mensagem enviada em C1 (não conferido) · no fio 1.2"
+        );
         assert_eq!(done.link.as_ref().unwrap().url, "https://x/p1");
         assert!(done.check.unwrap()().starts_with("conferido"));
         let calls = std::fs::read_to_string(cfg.data_dir.join("cerebro/args-worker.txt")).unwrap();
@@ -287,7 +566,8 @@ pub mod tests {
             calls[0]
         );
         assert!(
-            calls[0].contains(&format!("--allowedTools {} --settings", full(SEND))),
+            // A permissão do envio vem só da resposta do portão.
+            !calls[0].contains("--allowedTools"),
             "{}",
             calls[0]
         );

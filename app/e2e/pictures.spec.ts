@@ -289,6 +289,20 @@ test('o cartão de um card novo, com o texto, o quadro que o leme escolheu e o p
   }
 })
 
+test('o envio com o nome de um canal e o id de outro: o cartão mostra o do id e avisa', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('avisa no canal trocado que o lote voltou')
+    await box.press('Enter')
+    await expect(page.getByTestId('proposta-1').getByRole('button', { name: /^Enviar/ })).toBeVisible()
+    await shot(page, 'envio-destino.png')
+  } finally {
+    await close()
+  }
+})
+
 // O cartão de ação em cada pé: recolhido, aberto, criando (o botão girando, os outros desligados) e
 // criado, com o link e a conferência que segue atrás.
 test('o cartão de ação: recolhido, aberto, criando e criado com o link', async () => {

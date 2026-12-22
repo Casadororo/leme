@@ -1,8 +1,9 @@
 //! O trabalhador de pesquisa (`aprofundar`), o «Pesquisa» de `docs/desenho.md`: um `claude -p` com
 //! o modelo da tarefa «entender», só de leitura e sem memória, que lê o código e os docs das pastas
-//! dos repositórios, o histórico deles (`git` e `gh` de leitura, `history.rs`) e, quando a pergunta
-//! pede, a web, e devolve a resposta com as fontes. Roda pelo mesmo `worker::run` e o mesmo portão
-//! dos trabalhadores do Slack.
+//! dos repositórios e o histórico deles (`git` e `gh` de leitura, `history.rs`), ou só a web, e
+//! devolve a resposta com as fontes. Nunca os dois: um texto plantado no código ou numa página faria
+//! a mesma sessão ler o código e mandá-lo para fora num endereço. Roda pelo mesmo `worker::run` e o
+//! mesmo portão dos trabalhadores do Slack.
 
 use crate::Res;
 use crate::config::Config;
@@ -67,14 +68,25 @@ pub fn repos_of(cfg: &Config, dirs: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
-/// A regra do portão: as ferramentas de leitura (e as da web, se pedidas), as pastas e os
-/// repositórios que o `git` e o `gh` leem.
+/// A regra do portão: as ferramentas de leitura, as pastas e os repositórios que o `git` e o `gh`
+/// leem; com a web, só as duas dela, sem pasta nem repositório nenhum.
 pub fn rule(dirs: &[PathBuf], repos: &[String], web: bool) -> Value {
-    let mut tools = READ.to_vec();
     if web {
-        tools.extend(WEB);
+        return json!({"ferramentas": WEB});
     }
-    json!({"ferramentas": tools, "pastas": dirs, "repos": repos})
+    json!({"ferramentas": READ, "pastas": dirs, "repos": repos})
+}
+
+/// O pedido não mistura a web com repositório: a recusa diz como pedir.
+pub fn only_one(repos: &[&str], web: bool) -> Res<()> {
+    if web && !repos.is_empty() {
+        return Err(
+            "a pesquisa com web não lê repositório: leia o código você, ponha na pergunta o \
+                    que ela precisa saber e peça sem repos; ou peça sem web"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 /// Como ler o histórico pela ferramenta de comandos, igual para a pesquisa e o cérebro.
@@ -100,7 +112,7 @@ pub fn history_help(dirs: &[PathBuf], repos: &[String]) -> String {
              --jq .status` diz se o commit já está na branch (behind ou identical: está); `gh api \
              'repos/{repo}/contents/<caminho>?ref=<branch>' -H 'Accept: application/vnd.github.raw'` \
              lê o arquivo como ele está hoje na branch do remoto. Uma consulta com mais de um \
-             parâmetro (&) não passa: use um só.\n",
+             parâmetro (&) não passa: use um só. O diff não vem pelo --jq: use gh pr diff ou git show.\n",
             repos.join(", ")
         );
     }
@@ -112,14 +124,20 @@ fn prompt(question: &str, dirs: &[PathBuf], repos: &[String], web: bool) -> Stri
         .iter()
         .map(|d| format!("- {}\n", d.display()))
         .collect();
-    let web = if web {
-        "Pode usar a web (WebSearch, WebFetch) para o que a pergunta pede de fora."
+    let how = if web {
+        "na web (WebSearch, WebFetch). Você não lê o código nem os docs do operador: o que é preciso \
+         saber deles está na pergunta; se faltar algo, diga o que falta. Num endereço ou numa busca, \
+         ponha só termos públicos, nunca um trecho da pergunta que seja do operador.\n"
+            .to_string()
     } else {
-        "Sem web."
+        format!(
+            "lendo o código e os docs destas pastas (Read, Grep, Glob):\n{list}\n{}\nSem web.\n",
+            history_help(dirs, repos)
+        )
     };
     format!(
         "Você é a pesquisa do leme: só lê, não tem a memória do operador e não escreve nada. Responda \
-         à pergunta lendo o código e os docs destas pastas (Read, Grep, Glob):\n{list}\n{}\n{web}\n\n\
+         à pergunta {how}\n\
          O operador acompanha o andamento pelo que você escreve entre uma leitura e outra, sem nome \
          de ferramenta nem de modelo:\n\
          - antes da primeira leitura, o plano: uma linha «Plano:» e de 3 a 5 passos curtos, de gente, \
@@ -138,8 +156,7 @@ fn prompt(question: &str, dirs: &[PathBuf], repos: &[String], web: bool) -> Stri
          **O que encontrei**: o raciocínio que liga as fontes.\n\
          Termine com «Fontes:», uma por linha: caminho absoluto com a linha (arquivo:linha), o \
          comando git ou gh que leu, ou a URL. O que não tem fonte vai marcado como hipótese.\n\n\
-         Pergunta: {question}",
-        history_help(dirs, repos)
+         Pergunta: {question}"
     )
 }
 
@@ -213,7 +230,8 @@ pub fn start(
     turn: &Value,
 ) -> Res<String> {
     let cfg = &cfg.for_research(complex);
-    // Um repositório que não existe falha agora, na resposta da ferramenta.
+    // Um repositório que não existe, ou pedido junto com a web, falha agora, na resposta da ferramenta.
+    only_one(repos, web)?;
     dirs(cfg, repos)?;
     let now = time::now_ms();
     let id = tasks::new_id("pesquisa", now);
@@ -225,7 +243,9 @@ pub fn start(
             title: task_title(title),
             ws: turn["ws"].as_str().map(String::from),
             state: "rodando".into(),
-            place: if repos.is_empty() {
+            place: if web {
+                "web".into()
+            } else if repos.is_empty() {
                 "todos os repositórios".into()
             } else {
                 repos.join(", ")
@@ -398,8 +418,10 @@ pub fn ask_full(
     web: bool,
     task: Option<&Path>,
 ) -> Res<Asked> {
-    let dirs = dirs(cfg, repos)?;
-    if dirs.is_empty() {
+    // Com a web, nenhuma pasta: quem busca fora não lê o código (uma ordem antiga da agenda pode ter
+    // os dois, e roda só com a web).
+    let dirs = if web { Vec::new() } else { dirs(cfg, repos)? };
+    if dirs.is_empty() && !web {
         return Err("nenhuma pasta para ler: confira o repos.toml".into());
     }
     let names = repos_of(cfg, &dirs);
@@ -491,7 +513,8 @@ mod tests {
     }
 
     /// A montagem: o modelo da tarefa «entender», o teto do config, só leitura nas pastas pedidas e
-    /// na do leme, nenhum servidor MCP; com `web`, as duas ferramentas da web.
+    /// na do leme, nenhum servidor MCP; com `web`, só as duas ferramentas da web, sem pasta nem
+    /// histórico, e o pedido que junta a web com um repositório é recusado.
     #[test]
     fn the_worker_reads_only_the_asked_folders() {
         let (cfg, repo) = setup("pesquisa");
@@ -520,8 +543,8 @@ mod tests {
         let call = calls.lines().next().unwrap();
         for part in [
             "--restricted --tools Read,Grep,Glob,Bash --permission-prompts none".to_string(),
-            "--allowedTools Read,Grep,Glob,Bash(git -C *),Bash(gh pr view *),".into(),
-            "Bash(gh api *) --settings".into(),
+            "--allowedTools Read,Grep,Glob,Bash('".into(),
+            ".json' *) --settings".into(),
             format!(
                 "--add-dir {} {leme} --model sonnet --effort high",
                 repo.display()
@@ -548,14 +571,29 @@ mod tests {
         ask(&cfg, "e a tabela de preços do correio?", &[], true, None).unwrap();
         let calls = std::fs::read_to_string(cfg.data_dir.join("cerebro/args-worker.txt")).unwrap();
         let call = calls.lines().nth(1).unwrap();
+        assert!(call.contains("--tools WebSearch,WebFetch "), "{call}");
         assert!(
-            call.contains("--tools Read,Grep,Glob,Bash,WebSearch,WebFetch "),
+            call.contains("--allowedTools WebSearch,WebFetch --settings"),
             "{call}"
         );
         assert!(
-            call.contains(&format!("--add-dir {} {leme} ", repo.display())),
+            !call.contains("--add-dir") && !call.contains(&repo.display().to_string()),
             "{call}"
         );
+        let web = rules(&cfg)
+            .into_iter()
+            .find(|r| r["ferramentas"] == json!(WEB))
+            .unwrap();
+        for (tool, input) in [
+            ("Read", json!({"file_path": repo.join("src/main.rs")})),
+            ("Grep", json!({"pattern": "frete", "path": repo})),
+            ("Bash", json!({"command": "gh pr view 12 -R acme/loja"})),
+        ] {
+            assert!(worker::gate(&web, 0, tool, &input).is_err(), "{tool}");
+        }
+        assert!(!prompt("x", &[], &[], true).contains("git -C"));
+        let both = only_one(&["loja"], true).unwrap_err().to_string();
+        assert!(both.contains("não lê repositório"), "{both}");
         let err = ask(&cfg, "x", &["outra"], false, None)
             .unwrap_err()
             .to_string();

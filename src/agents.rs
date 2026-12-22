@@ -2527,6 +2527,23 @@ mod tests {
         let line: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(line["linha"], "comecei «listar» no acme/loja");
 
+        // A opção que começa com «-» chega como mensagem: sozinha, o CLI a leria como opção dele.
+        let mut dash = tasks::load(&path).unwrap();
+        dash.task.id = "trabalho:traco".into();
+        dash.task.state = ASKS.into();
+        let dash_path = tasks::path(&cfg, "trabalho:traco");
+        tasks::save(&dash_path, &dash).unwrap();
+        let words = [Told {
+            text: "--model outro".into(),
+            ..Told::default()
+        }];
+        resume(&cfg, &dash_path, &super::said(&cfg, &dash, &words)).unwrap();
+        let args = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+        assert!(
+            args.contains(" s-fim O operador diz: --model outro"),
+            "{args}"
+        );
+
         // A conversa ainda rodava e o CLI a continuou numa cópia: o leme segue o id da cópia.
         let mut copy = tasks::load(&path).unwrap();
         copy.task.id = "trabalho:copia".into();

@@ -520,7 +520,8 @@ pub mod tests {
         let calls = std::fs::read_to_string(cfg.data_dir.join("cerebro/args-worker.txt")).unwrap();
         let calls: Vec<&str> = calls.lines().collect();
         assert!(
-            calls[0].contains("--allowedTools mcp__cartoes__criar_card --settings"),
+            // A permissão da escrita vem só da resposta do portão.
+            !calls[0].contains("--allowedTools"),
             "{}",
             calls[0]
         );

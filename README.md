@@ -296,8 +296,12 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   decisão do operador; `modelo_fundo` e `esforco_fundo` trocam), só de leitura e sem memória. A
   pergunta que o cérebro marca como complexa (muitas partes, risco alto, causa desconhecida ou
   desenho novo) vai no modelo forte (Opus, xhigh). Ele lê as pastas dos repositórios
-  que a pergunta envolve e a do leme, e a web só quando o cérebro pede, e devolve a resposta com as
-  fontes (`arquivo:linha`, URL), que o cérebro usa para responder.
+  que a pergunta envolve e a do leme ou, quando o cérebro pede, só a web, e devolve a resposta com as
+  fontes (`arquivo:linha`, URL), que o cérebro usa para responder. Quem busca na web não lê o seu
+  código: se a pergunta precisa dos dois, o cérebro lê o código e junta os dois na resposta.
+- Se o turno já leu texto de outra fonte (Slack, card, web, a saída de uma conferência), a pesquisa na
+  web vira um cartão com a pergunta inteira, e só começa com o seu Enter. A que lê só o seu código
+  começa na hora.
 - `/fundo <pergunta>` força: a mensagem vai ao cérebro com a ordem de aprofundar.
 - A pesquisa roda fora da conversa, como tarefa do painel (acima), e o passo dobra na linha do
   turno com o tempo e o custo dela; o custo do fim da linha é o do turno inteiro
@@ -328,15 +332,29 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   [[verificar]]
   nome = "consulta_leitura"
   sobre = "roda a consulta no banco local, só leitura, com 30 s de teto"
-  comando = ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", "loja_dev", "-f", "{arquivo}"]
+  comando = ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-U", "leme_leitura", "-d", "loja_dev", "-f", "{arquivo}"]
   extensao = "sql"
   prazo_s = 40               # padrão 30 s
   ambiente = { PGOPTIONS = "-c default_transaction_read_only=on -c statement_timeout=30000" }
   ```
 
-  Só os nomes da lista rodam, só num turno aberto por uma mensagem sua, e a saída volta redigida.
-  Quem garante que o comando só lê é você: um usuário do banco só de leitura, ou o
-  `default_transaction_read_only` como acima.
+  Só os nomes da lista rodam, só num turno aberto por uma mensagem sua, e a saída volta redigida. Se
+  o turno já leu texto de outras pessoas (Slack, card, web, conversa antiga), a conferência vira um
+  cartão com o texto exato, e só roda com o seu Enter.
+- **Quem garante que o comando só lê é o usuário do banco.** Crie um que só tem `SELECT` e não é
+  superusuário, como o `leme_leitura` do exemplo. O `default_transaction_read_only` ajuda contra um
+  engano, mas não garante nada: a própria consulta pode desligá-lo.
+
+  ```sql
+  CREATE ROLE leme_leitura LOGIN NOSUPERUSER PASSWORD '…';
+  GRANT USAGE ON SCHEMA public TO leme_leitura;
+  GRANT SELECT ON ALL TABLES IN SCHEMA public TO leme_leitura;
+  REVOKE CREATE ON SCHEMA public FROM PUBLIC;  -- só antes do PostgreSQL 15
+  ```
+
+  Num comando com `psql`, o leme recusa um texto com `\`, porque ela abre os comandos do próprio
+  programa, e um deles roda o shell. Outros clientes, como o `mysql` e o `sqlite3`, têm comandos
+  parecidos que o leme não conhece: use a opção deles que os desliga.
 
 ### A análise na pasta de um repositório
 
@@ -541,7 +559,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   - **Leitura:** as pastas que o leme lê além das dos repositórios, uma ficha por pasta, e o campo
     que acrescenta outra (`~/notas`). O índice de cada uma vai com a conversa, e o leme procura nelas
     antes de dizer que não sabe; os arquivos de segredo continuam negados, e a sua pasta pessoal
-    inteira não entra;
+    inteira não entra. Acrescente só uma pasta em que você confia, porque o leme passa a aceitar as
+    configurações que vieram nela;
 
     ![A seção Leitura das configurações: «Pastas que o leme lê», a frase que explica, as fichas ~/notas e ~/base-de-conhecimento e o campo para acrescentar outra](docs/configuracoes-leitura.png)
   - **Editor:** a verificação ortográfica da caixa de mensagem, ligada, e os idiomas dela, português
@@ -832,6 +851,8 @@ npm --prefix app run dev:window             # a janela de verdade, só quando vo
 - **A ordem guardada nunca aprova nada:** ela só lê. O que sai para outras pessoas continua pedindo o
   Enter (ou o nome digitado) num turno seu. Por isso uma ordem roda a pesquisa, e nunca um trabalho
   num repositório: achou algo para corrigir, você pede o trabalho a partir da tarefa.
+- **Uma ordem que busca na web** não se agenda num turno que já leu texto de outra fonte. Mande só o
+  pedido, numa mensagem à parte.
 - **Lembrete**, no mesmo agendador: «me lembra de conferir a versão no ar às 17:30». Na hora, uma linha
   âmbar na conversa («lembrete: conferir a versão no ar»), o som e a notificação do sistema de
   «precisa de você» (Configurações › Notificações, «A agenda chama você»).
