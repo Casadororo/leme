@@ -621,6 +621,33 @@ fn brain_mode(args: &[String], all: &str) {
             continue;
         }
         n += 1;
+        append_line("prompts.txt", &line);
+        // Como o CLI de verdade: retomar uma sessão que não existe devolve erro sem texto e sai.
+        if all.contains("--resume sumida") || line.contains("FALHA_DE_CLI") {
+            out("{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0}");
+            std::process::exit(1);
+        }
+        // No turno ao lado de uma análise, o modelo diz de quem é a mensagem. O aviso dele cita o
+        // pedido anterior, então só o turno de lá demora.
+        let aside = line.contains("continua rodando");
+        if line.contains("DEMORADO") && !aside {
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        let whose = match () {
+            _ if aside && line.contains("CORRIGE_A_ANALISE") => Some("[para a análise]"),
+            _ if aside && line.contains("ESPERA_O_RESULTADO") => Some("[depois]"),
+            _ => None,
+        };
+        if let Some(whose) = whose {
+            out(&format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"q{n}\",\"usage\":{{}},\"content\":[{{\"type\":\"text\",\"text\":\"{whose}\"}}]}}}}"
+            ));
+            out(&format!(
+                "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":{},\"usage\":{{\"output_tokens\":5}}}}",
+                total(n)
+            ));
+            continue;
+        }
         if line.contains("parcial") {
             delta("Antes ");
             delta("da busca.");

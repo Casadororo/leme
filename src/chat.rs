@@ -1808,12 +1808,13 @@ impl<'a> Chat<'a> {
             let forward = said.starts_with(FOR_ANALYSIS);
             if forward || said.starts_with(AFTER) {
                 self.spent += cost;
+                // Sem conseguir entregar, ela espera na fila como a que é para depois: nada se perde.
                 let told = forward
                     .then(|| crate::sessions::tell_running(cfg, &self.c, &ws, &body))
-                    .flatten();
+                    .flatten()
+                    .and_then(Result::ok);
                 match told {
-                    Some(Ok(line)) => self.note(Level::Dim, line),
-                    Some(Err(e)) => self.note(Level::Warn, e.to_string()),
+                    Some(line) => self.note(Level::Dim, line),
                     None => {
                         self.queue.push_front(Waiting {
                             route: Route {
@@ -6165,6 +6166,127 @@ pub mod tests {
         assert!(
             told.contains("«modelo» e «esforco»") && told.contains("modelo_sessao"),
             "{told}"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+    fn saved_session(cfg: &Config) -> Option<String> {
+        let c = db::open(&cfg.db_path()).unwrap();
+        brain::saved(cfg, &c, fronts::GERAL).unwrap().map(|s| s.0)
+    }
+
+    /// A sessão gravada que não existe mais não trava a conversa: o turno vai numa sessão nova, que
+    /// começa com as últimas trocas, sem o operador ver a troca. E o id só se grava depois de o CLI
+    /// responder nele, numa linha por conta.
+    #[test]
+    fn a_lost_session_starts_again_with_the_last_rounds() {
+        brain::tests::use_fake_claude();
+        let mut cfg = config("sessao-sumida");
+        cfg.ensure_data_dir().unwrap();
+        run(&cfg, vec![line("FALHA_DE_CLI: oi")]);
+        assert_eq!(saved_session(&cfg), None, "sem resposta, nada se grava");
+
+        run(&cfg, vec![line("a tabela_pedidos duplicou?")]);
+        let first = saved_session(&cfg).expect("respondeu: a sessão está gravada");
+        db::open(&cfg.db_path())
+            .unwrap()
+            .execute("UPDATE brain SET session = 'sumida-1'", [])
+            .unwrap();
+        let prompts = brain::work_dir(&cfg).unwrap().join("prompts.txt");
+        std::fs::remove_file(&prompts).unwrap();
+        let outs = run(&cfg, vec![line("e agora?")]);
+        let notes: Vec<&Out> = outs
+            .iter()
+            .filter(|o| {
+                matches!(
+                    o,
+                    Out::Note {
+                        level: Level::Warn,
+                        ..
+                    }
+                )
+            })
+            .collect();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(
+            outs.iter().any(|o| matches!(o, Out::Done { .. })),
+            "{outs:#?}"
+        );
+        let sent = std::fs::read_to_string(&prompts).unwrap();
+        let anew = sent.lines().last().unwrap();
+        assert!(
+            sent.lines().count() == 2 && anew.contains("a tabela_pedidos duplicou?"),
+            "a sessão nova leva a conversa: {sent}"
+        );
+        let now = saved_session(&cfg).unwrap();
+        assert!(now != "sumida-1" && now != first, "{now}");
+
+        let dir = cfg.claude_dir.clone();
+        cfg.claude_dir = dir.join("outra-conta");
+        assert_eq!(saved_session(&cfg), None, "outra conta, outra sessão");
+        cfg.claude_dir = dir;
+        assert_eq!(saved_session(&cfg), Some(now));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Com o turno esperando uma análise, a mensagem não espera por ela: o outro assunto é respondido
+    /// na hora, o que a corrige vai para ela e o que depende do resultado vai para a fila, sem a
+    /// marca do modelo aparecer na tela.
+    #[test]
+    fn while_an_analysis_runs_the_model_says_whose_the_message_is() {
+        brain::tests::use_fake_claude();
+        let cfg = config("ao-lado");
+        cfg.ensure_data_dir().unwrap();
+        let ((itx, irx), (otx, orx)) = (channel(), channel());
+        let engine = {
+            let cfg = cfg.clone();
+            std::thread::spawn(move || core(&cfg, irx, otx).map_err(|e| e.to_string()))
+        };
+        let mut outs: Vec<Out> = Vec::new();
+        let mut until = |want: &dyn Fn(&Out) -> bool| loop {
+            let o = orx.recv_timeout(Duration::from_secs(20)).expect("a saída");
+            let hit = want(&o);
+            outs.push(o);
+            if hit {
+                break;
+            }
+        };
+        let done = |o: &Out| matches!(o, Out::Done { .. });
+        itx.send(line("DEMORADO: investiga a lentidão")).unwrap();
+        until(&|o| matches!(o, Out::Busy { busy: true }));
+        // A marca da análise que o turno da conversa espera.
+        let vivo = cfg.data_dir.join("run/sessao-a1.vivo");
+        std::fs::create_dir_all(cfg.data_dir.join("run")).unwrap();
+        std::fs::write(&vivo, fronts::GERAL).unwrap();
+        std::fs::create_dir_all(crate::sessions::folder(&cfg, "a1")).unwrap();
+
+        itx.send(line("quanto é 2 mais 2?")).unwrap();
+        until(&done);
+        itx.send(line("CORRIGE_A_ANALISE: só o backend")).unwrap();
+        until(
+            &|o| matches!(o, Out::Note { text, .. } if text.contains("próxima pausa da análise")),
+        );
+        itx.send(line("ESPERA_O_RESULTADO: resume o que ela achou"))
+            .unwrap();
+        until(
+            &|o| matches!(o, Out::Queue { items } if items.iter().any(|q| q.text.contains("ESPERA"))),
+        );
+        std::fs::remove_file(&vivo).unwrap();
+        // O turno lento e, depois dele, o que esperava.
+        until(&done);
+        until(&done);
+        itx.send(In::Quit).unwrap();
+        engine.join().unwrap().unwrap();
+        let shown = format!("{outs:?}");
+        assert!(
+            !shown.contains("[para a análise]") && !shown.contains("[depois]"),
+            "{shown}"
+        );
+        let prompts =
+            std::fs::read_to_string(brain::work_dir(&cfg).unwrap().join("prompts.txt")).unwrap();
+        let last = prompts.lines().last().unwrap();
+        assert!(
+            last.contains("ESPERA_O_RESULTADO") && !last.contains("continua rodando"),
+            "{last}"
         );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
