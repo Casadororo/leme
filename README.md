@@ -673,7 +673,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ![O trabalho «conferir a raiz» precisa de você: o bloco dele diz «parado numa pergunta · responda logo abaixo», e logo abaixo, em âmbar, vem a pergunta «Confiro também as pastas ocultas (.git e .claude) ou só as visíveis?» com as opções e uma caixa para responder com as suas palavras; no topo, «1 precisa de você» em âmbar, e no painel a mesma pergunta com as opções e os botões responder e parar](docs/pergunta.png)
 
-![Um trabalho que muda a loja para numa pergunta: o bloco mostra «2 de 4 passos feitos», o passo de agora, o que falta, os dois arquivos que ele mudou com as linhas a mais e a menos e o PR; abaixo, em âmbar, a pergunta com as opções «Ficar com o primeiro» e «Ficar com o último»](docs/pergunta-na-conversa.png)
+![Um trabalho que muda a loja para numa pergunta: o bloco mostra «2 de 4 passos feitos», o passo de agora, o que falta, a linha recolhida «2 arquivos · +4 −0» do que ele mudou e o PR; abaixo, em âmbar, a pergunta com as opções «Ficar com o primeiro» e «Ficar com o último»](docs/pergunta-na-conversa.png)
 
 ![O mesmo trabalho depois do clique em «Ficar com o primeiro»: a pergunta virou «Você respondeu», com «Ficar com o primeiro · o trabalho continuou», e o bloco virou «Pronto», com o resumo, os arquivos e o PR](docs/pergunta-respondida-na-conversa.png)
 
