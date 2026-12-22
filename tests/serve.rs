@@ -454,10 +454,18 @@ fn serve_demo_transcribes_and_speaks_without_persisting_audio() {
     assert_eq!(vs["status"]["stt_ready"], true);
     assert_eq!(vs["status"]["tts_local_ready"], true);
 
-    // Um WAV PCM 16-bit mono mínimo válido (16 kHz, 4 amostras) em base64.
-    const MINI_WAV_B64: &str =
+    // Um WAV só de silêncio não vira texto: a tela diz que não ouviu fala e não envia nada.
+    const SILENT_WAV_B64: &str =
         "UklGRiwAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQgAAAAAAAAAAAAAAAA=";
-    c.send(json!({"t": "transcribe", "wav_b64": MINI_WAV_B64, "lang": "pt"}));
+    c.send(json!({"t": "transcribe", "wav_b64": SILENT_WAV_B64, "lang": "pt"}));
+    let quiet = until(&mut c, "transcript").pop().unwrap();
+    assert_eq!(
+        (&quiet["text"], &quiet["error"]),
+        (&json!(""), &Value::Null),
+        "{quiet}"
+    );
+
+    c.send(json!({"t": "transcribe", "wav_b64": sound_wav_b64(), "lang": "pt"}));
     let tr = until(&mut c, "transcript").pop().unwrap();
     assert_eq!(tr["error"], Value::Null, "{tr}");
     assert_eq!(tr["text"], "qual é o estado do PR do frete?");
@@ -495,6 +503,41 @@ fn serve_demo_transcribes_and_speaks_without_persisting_audio() {
     assert!(!saved.contains("UklGR"), "{saved}");
     close(c);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Um WAV PCM 16-bit mono a 16 kHz com 0,4 s de som entre dois silêncios, em base64.
+fn sound_wav_b64() -> String {
+    let samples: Vec<i16> = (0..16_000)
+        .map(|i| match i {
+            4_800..11_200 if i % 40 < 20 => 6_000,
+            4_800..11_200 => -6_000,
+            _ => 0,
+        })
+        .collect();
+    let size = samples.len() as u32 * 2;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + size).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend([1u16, 1].iter().flat_map(|v| v.to_le_bytes()));
+    wav.extend([16_000u32, 32_000].iter().flat_map(|v| v.to_le_bytes()));
+    wav.extend([2u16, 16].iter().flat_map(|v| v.to_le_bytes()));
+    wav.extend(b"data");
+    wav.extend(size.to_le_bytes());
+    wav.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
+    const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    wav.chunks(3)
+        .flat_map(|c| {
+            let n = c
+                .iter()
+                .enumerate()
+                .fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
+            (0..4).map(move |i| match i <= c.len() {
+                true => ABC[(n >> (18 - 6 * i)) as usize & 63] as char,
+                false => '=',
+            })
+        })
+        .collect()
 }
 
 /// O texto das respostas de um turno.
