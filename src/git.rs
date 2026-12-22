@@ -679,37 +679,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Um repositório com a pasta do git chamada `name`, ao lado de uma ligação para a do operador
-    /// com o nome que se leria no lugar, não responde por ela.
+    /// Um repositório com um programa no config e a pasta do git chamada `name`, ao lado de uma ligação
+    /// para a do operador com o nome que se leria no lugar, não passa por ela.
     #[cfg(unix)]
-    fn name_is_refused(test: &str, name: &[u8], other: &str) {
+    fn name_is_refused(test: &str, name: &[u8], other: &str, why: &str) {
         use std::os::unix::{ffi::OsStrExt, fs::symlink};
         let (root, loja, _, dep) = embedded(test);
+        sh(&dep, &["config", "filter.x.clean", "true"]);
         let x = loja.join("vendor/x");
         std::fs::create_dir_all(x.join("b")).unwrap();
         let git = x.join(std::ffi::OsStr::from_bytes(name));
         copy(&dep.join(".git"), &git);
         symlink(loja.join(".git"), x.join(other)).unwrap();
         std::fs::write(x.join(".git"), [b"gitdir: ", name, b"/."].concat()).unwrap();
-        refused(&x, &loja, "não está num repositório");
+        refused(&x, &loja, why);
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
     #[test]
     fn a_name_with_a_line_break_does_not_pass_for_another() {
-        name_is_refused("git-nome-linha", b"a\nb", "a");
+        name_is_refused("git-nome-linha", b"a\nb", "a", "não está num repositório");
     }
 
     #[cfg(unix)]
     #[test]
     fn a_name_with_a_carriage_return_does_not_pass_for_another() {
-        name_is_refused("git-nome-retorno", b"a\r", "a");
+        // Aqui o leme acha o repositório certo, e o config dele é que é recusado.
+        name_is_refused("git-nome-retorno", b"a\r", "a", "executar um programa");
     }
 
     #[cfg(unix)]
     #[test]
     fn a_name_outside_utf8_does_not_pass_for_another() {
-        name_is_refused("git-nome-utf8", b"a\xff", "a\u{fffd}");
+        name_is_refused(
+            "git-nome-utf8",
+            b"a\xff",
+            "a\u{fffd}",
+            "não está num repositório",
+        );
     }
 }
