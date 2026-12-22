@@ -24,8 +24,9 @@ pub enum Tier {
 /// O nível de cada tipo de proposta; um tipo desconhecido vale o mais alto.
 pub fn tier(kind: &str) -> Tier {
     match kind {
-        "trabalho" => Tier::T1,
-        "envio" | "card" => Tier::T2,
+        "trabalho" | "analise" => Tier::T1,
+        // Liberar a pasta de um repositório e começar: sempre o Enter daquele cartão.
+        "envio" | "card" | "liberar" => Tier::T2,
         _ => Tier::T3,
     }
 }
@@ -179,6 +180,8 @@ pub fn verbs(kind: &str) -> (&'static str, &'static str, &'static str) {
         "envio" => ("Enviar", "Enviando…", "Enviado"),
         "card" => ("Criar", "Criando…", "Criado"),
         "trabalho" => ("Subir", "Subindo…", "Subiu"),
+        "liberar" => ("Liberar e começar", "Liberando…", "Começou"),
+        "analise" => ("Analisar", "Analisando…", "Analisou"),
         "merge" => ("Mergear", "Mergeando…", "Mergeado"),
         _ => ("Aprovar", "Executando…", "Feito"),
     }
@@ -363,6 +366,24 @@ pub fn taint_warning(p: &Proposal) -> Option<&'static str> {
         .then_some("o leme leu mensagens de outras pessoas; confira antes de confirmar")
 }
 
+/// O que o cartão diz à vista: num de liberar, o que liberar significa (e o aviso de terceiros, se for
+/// o caso); nos outros, o aviso de turno contaminado.
+pub fn warning(p: &Proposal) -> Option<String> {
+    let taint = "o leme leu mensagens de outras pessoas; confira antes de confirmar";
+    if p.kind != "liberar" {
+        return taint_warning(p).map(String::from);
+    }
+    let folder = p.args["pasta"].as_str().unwrap_or("?");
+    let mut out = format!(
+        "Liberar deixa o leme trabalhar em {folder}: ele lê, muda e roda o que está nessa pasta, e \
+         as configurações do projeto passam a valer. Libere só uma pasta sua ou em que você confia."
+    );
+    if p.contaminated {
+        out = format!("{out} Atenção: {taint}.");
+    }
+    Some(out)
+}
+
 /// O operador pediu a ação neste turno: as palavras que o cérebro cita (`ordem`) estão na mensagem
 /// dele, sem contar maiúsculas, espaços e as aspas e a pontuação nas pontas. Uma citação curta demais
 /// («sim», «ok») não conta: a ideia vira cartão e o Enter confirma.
@@ -375,29 +396,6 @@ pub fn asked(message: &str, quote: &str) -> bool {
     };
     let quote = norm(quote.trim_matches(|c: char| !c.is_alphanumeric()));
     quote.chars().count() >= 8 && norm(message).contains(&quote)
-}
-
-/// As palavras de um «sim» do operador: a mensagem que só tem estas (até 4) aceita a oferta que o
-/// leme fez no turno anterior.
-const YES: &[&str] = &[
-    "sim", "pode", "manda", "vai", "faz", "faça", "faca", "ok", "beleza", "bora", "ser", "ver",
-    "fazer", "mandar", "isso", "lá", "la", "fechado", "claro", "por", "favor", "s",
-];
-
-/// O operador aceitou a oferta do leme: a mensagem dele, inteira, é um «sim» («pode», «manda», «sim,
-/// pode»), e o cérebro a cita em `ordem`. Vale só para começar um trabalho (T1): o que atinge outras
-/// pessoas continua com o Enter e o nome digitado.
-pub fn agreed(message: &str, quote: &str) -> bool {
-    let words = |s: &str| -> Vec<String> {
-        s.split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .map(str::to_lowercase)
-            .collect()
-    };
-    let said = words(message);
-    (1..=4).contains(&said.len())
-        && said.iter().all(|w| YES.contains(&w.as_str()))
-        && words(quote) == said
 }
 
 /// O arquivo do turno aberto, como o `leme mcp` o acha: o núcleo põe o caminho em `LEME_TURNO` no
@@ -517,10 +515,24 @@ pub fn contaminate(cfg: &Config) -> Res<()> {
     contaminate_at(&turn_path(cfg))
 }
 
+/// A resposta da análise `id` entrou no turno: é texto de terceiros, que a própria análise já viu.
+pub fn contaminate_by_analysis(cfg: &Config, id: &str) -> Res<()> {
+    let path = turn_path(cfg);
+    if let Some(mut t) = read_at(&path) {
+        t["contaminado"] = true.into();
+        let mut seen = t["analises"].as_array().cloned().unwrap_or_default();
+        seen.push(id.into());
+        t["analises"] = seen.into();
+        std::fs::write(&path, t.to_string())?;
+    }
+    Ok(())
+}
+
 /// Marca contaminado o turno do arquivo `path` (`turn_file`).
 pub fn contaminate_at(path: &Path) -> Res<()> {
     if let Some(mut t) = read_at(path) {
         t["contaminado"] = true.into();
+        t["de_fora"] = true.into();
         std::fs::write(path, t.to_string())?;
     }
     Ok(())
@@ -551,6 +563,16 @@ pub fn record_step(cfg: &Config, step: &Value) -> Res<()> {
 /// fechar o turno. Sem turno aberto, nada.
 pub fn push_turn(cfg: &Config, key: &str, v: &Value) -> Res<()> {
     push_at(&turn_path(cfg), key, v)
+}
+
+/// Liga a marca `key` do turno aberto.
+pub fn flag_turn(cfg: &Config, key: &str) -> Res<()> {
+    let path = turn_path(cfg);
+    if let Some(mut t) = read_at(&path) {
+        t[key] = true.into();
+        std::fs::write(&path, t.to_string())?;
+    }
+    Ok(())
 }
 
 /// O mesmo, no turno do arquivo `path` (`turn_file`): o núcleo põe nele as imagens do operador antes
@@ -609,7 +631,11 @@ pub fn propose(
     asked: bool,
 ) -> Res<i64> {
     let t = require_turn(cfg)?;
-    let contaminated = t["contaminado"] == true;
+    // O texto de terceiros do turno anterior segue no contexto da sessão.
+    // `cartao`: a conferência da ordem pediu o Enter por causa dele (`order`).
+    let contaminated = ["contaminado", "herdado", "cartao"]
+        .iter()
+        .any(|k| t[*k] == true);
     let ws = t["ws"].as_str().unwrap_or_default();
     let pre = json!({"contaminado": contaminated, "turno": t["at"], "pedido": asked});
     let tx = db::write(c)?;
@@ -808,11 +834,33 @@ pub fn retry(c: &Connection, cfg: &Config, id: i64) -> Res<Proposal> {
     get(c, id)
 }
 
+/// A proposta do pedido guardado, cujo impedimento saiu: volta a valer sem novo Enter, mesmo que a
+/// mensagem que diz isso tenha expirado o cartão. A recusada, nunca; um T3, nunca.
+pub fn revive(c: &Connection, cfg: &Config, id: i64) -> Res<bool> {
+    if tier(&get(c, id)?.kind) == Tier::T3 {
+        return Ok(false);
+    }
+    let n = c.execute(
+        "UPDATE proposal SET status = 'aprovada', result = NULL
+         WHERE id = ?1 AND status IN ('pendente', 'expirada', 'falhou')",
+        [id],
+    )?;
+    if n == 1 {
+        log_action(
+            cfg,
+            json!({"t": "pedido-guardado", "id": id, "at": time::now_ms(), "status": "aprovada"}),
+        )?;
+    }
+    Ok(n == 1)
+}
+
 /// O nome do tipo de proposta, para pessoas.
 pub fn title(kind: &str) -> &str {
     match kind {
         "envio" => "envio no Slack",
         "trabalho" => "trabalho num repositório",
+        "liberar" => "liberar a pasta e começar",
+        "analise" => "análise num repositório",
         "card" => "card novo",
         "merge" => "merge de PR",
         k => k,
@@ -841,7 +889,7 @@ pub fn swap(p: &Proposal) -> Option<crate::chat::Swap> {
 
 /// O destino: o canal e, se for resposta, o fio; o nome e o repositório do trabalho.
 pub fn target(p: &Proposal) -> String {
-    if p.kind == "trabalho" {
+    if matches!(p.kind.as_str(), "trabalho" | "liberar" | "analise") {
         let s = |k: &str| p.args[k].as_str().unwrap_or("?");
         return format!("{} · {}", s("nome"), s("repo"));
     }
@@ -879,13 +927,15 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
     if !p.rationale.is_empty() {
         out.push(format!("  por quê: {}", p.rationale));
     }
-    if let Some(w) = taint_warning(p) {
+    if let Some(w) = warning(p) {
         out.push(format!("  ⚠ {w}"));
     }
     out.push(if !needs_enter(t, p.contaminated, p.asked) {
         "roda direto".into()
-    } else if p.kind == "trabalho" {
+    } else if matches!(p.kind.as_str(), "trabalho" | "analise") {
         "Enter começa · x recusa · e edita".into()
+    } else if p.kind == "liberar" {
+        "Enter libera e começa · x recusa · e edita".into()
     } else if let Some(name) = confirm(p) {
         format!("digite {name} e Enter para aprovar · x recusa")
     } else if p.kind == "card" {
@@ -1089,12 +1139,6 @@ mod tests {
         );
         assert_eq!(tier("trabalho"), Tier::T1);
         assert_eq!(tier("desconhecida"), Tier::T3);
-        // O «sim» à oferta do turno anterior: a mensagem inteira, citada; nada além dele.
-        assert!(agreed("pode", "pode") && agreed("Sim, pode!", "sim pode"));
-        assert!(agreed("manda ver", "manda ver"));
-        assert!(!agreed("pode", "") && !agreed("não pode", "pode"));
-        assert!(!agreed("pode tirar o card da fila", "pode"));
-        assert!(!agreed("sim", "pode") && !asked("pode", "pode"));
         let log = std::fs::read_to_string(cfg.data_dir.join("log/acoes.jsonl")).unwrap();
         let kinds: Vec<String> = log
             .lines()

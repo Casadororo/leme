@@ -266,7 +266,13 @@ fn fake_claude(args: &[String]) {
             out("note: session 1a2b3c4d is still running; continuing it in a copy, 9f8e7d6c");
             return;
         }
-        if all.contains("recusa") {
+        // Com o arquivo `fechada` na pasta, ela só abre depois da marca de confiança na conta.
+        let closed = Path::new("fechada").exists()
+            && !std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|d| {
+                std::fs::read_to_string(Path::new(&d).join(".claude.json"))
+                    .is_ok_and(|t| t.contains("hasTrustDialogAccepted"))
+            });
+        if all.contains("recusa") || closed {
             let pwd = std::env::current_dir().unwrap_or_default();
             eprintln!(
                 "Workspace not trusted. Run `claude` in {} once and accept the trust prompt, then retry.",

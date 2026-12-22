@@ -4,7 +4,7 @@
 
 use crate::config::Config;
 use crate::{
-    Res, actions, agenda, agents, cards, db, memory, merge, recall, redact, research, slack, tasks,
+    Res, actions, agenda, cards, db, memory, merge, recall, redact, research, slack, tasks,
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 /// milissegundos).
 const THINK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
 
-const AGY_ANALYSIS: &str = "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela lê e procura no código e nos docs daquela pasta e lê o histórico (git e gh, só leitura). As instruções de lá não carregam sozinhas. Aqui ela não roda teste nem comando, não grava arquivo, não consulta banco e não lê Slack nem cards: leia você o que ela precisar e ponha no briefing. Use quando o pedido precisa de várias etapas de leitura dentro de um repositório: achar a causa de um erro, levantar onde algo é usado, escrever uma consulta ou um ajuste que o operador vai rodar. Não use para pergunta simples (responda você) nem para raciocínio difícil que não precisa do repositório (pensar_fundo). A ferramenta espera a resposta dela (de segundos a alguns minutos) e devolve o texto; você responde ao operador na sua voz. Não pede «pode»: só passe em ordem as palavras do operador neste turno.";
+const AGY_ANALYSIS: &str = "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela lê e procura no código e nos docs daquela pasta e lê o histórico (git e gh, só leitura). As instruções de lá não carregam sozinhas. Aqui ela não roda teste nem comando, não grava arquivo, não consulta banco e não lê Slack nem cards: leia você o que ela precisar e ponha no briefing. Use quando o pedido precisa de várias etapas de leitura dentro de um repositório: achar a causa de um erro, levantar onde algo é usado, escrever uma consulta ou um ajuste que o operador vai rodar. Não use para pergunta simples (responda você) nem para raciocínio difícil que não precisa do repositório (pensar_fundo). A ferramenta espera a resposta dela (de segundos a alguns minutos) e devolve o texto; você responde ao operador na sua voz. Não peça confirmação: só passe em ordem as palavras do operador neste turno.";
 
 pub(crate) fn tools(cfg: &Config) -> Value {
     let ro = json!({"readOnlyHint": true, "openWorldHint": false});
@@ -94,12 +94,12 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "comecar_trabalho",
-            "description": "Começa um trabalho de várias etapas na pasta de um repositório, que roda sozinho fora da conversa: código e PR, uma investigação longa, um lote. Nunca para ler ou pesquisar: isso você faz com as suas leituras (código, git, gh) ou com o aprofundar. O leme grava o briefing com o contexto da frente e as rotinas de trabalho, e o trabalho segue as regras do repositório. Só quando o operador pediu: passe em ordem as palavras dele neste turno, literais, ou o «sim» dele («pode», «manda») à oferta que você fez no turno anterior; o trabalho começa na hora e aparece no painel. Ideia sua nunca chama esta ferramenta: vai numa frase no fim da resposta. Se o trabalho precisar do operador, a pergunta aparece no painel e ele responde pela conversa da tarefa.",
+            "description": "Começa um trabalho de várias etapas na pasta de um repositório, que roda sozinho fora da conversa: código e PR, uma investigação longa, um lote. Nunca para ler ou pesquisar: isso você faz com as suas leituras (código, git, gh) ou com o aprofundar. O leme grava o briefing com o contexto da frente e as rotinas de trabalho, e o trabalho segue as regras do repositório. Só quando o operador pediu: passe em ordem as palavras dele neste turno, literais, ou as palavras com que ele aceitou a oferta que você fez no turno anterior, quaisquer que sejam; o trabalho começa na hora e aparece no painel, ou aparece um cartão que ele confirma com Enter. Um pedido dele que não começou (a pasta ainda fechada, uma falha de fora) fica guardado: quando ele disser que resolveu, chame de novo com as palavras dele, sem perguntar outra vez. Nunca peça a ele uma palavra certa nem explique regra de confirmação. Ideia sua nunca chama esta ferramenta: vai numa frase no fim da resposta. Se o trabalho precisar do operador, a pergunta aparece no painel e ele responde pela conversa da tarefa.",
             "inputSchema": {"type": "object", "properties": {
                 "repo": repos,
                 "nome": {"type": "string", "description": "nome curto do trabalho, como aparece no painel"},
                 "briefing": {"type": "string", "description": "o que fazer: o pedido, o que entregar e em que formato, o que é proibido, o critério de parada. O trabalho não tem a memória nem a conversa: ponha aqui o que a memória e a conversa trouxeram."},
-                "ordem": {"type": "string", "description": "as palavras do operador, literais, que pediram o trabalho neste turno, ou o «sim» dele à sua oferta"},
+                "ordem": {"type": "string", "description": "as palavras do operador neste turno, literais, que pediram o trabalho ou aceitaram a sua oferta"},
                 "tipo": {"type": "string", "enum": ["entender", "planejar", "implementar", "revisar"], "description": "o tipo do trabalho, que escolhe o modelo e o esforço (padrão: implementar)"},
                 "modelo": {"type": "string", "description": "só quando o operador pediu outro modelo (opus, sonnet, haiku)"},
                 "esforco": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "só quando o operador pediu outro esforço"},
@@ -138,7 +138,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "abrir_analise",
-            "description": "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela trabalha lá como o operador trabalharia, com as instruções, as regras, os procedimentos e os conectores daquela pasta; lê código e dados, roda comandos, testa localmente e itera. Use só quando o pedido exige rodar ou testar algo dentro de um repositório: rodar uma consulta no banco local, medir um relatório lento com dados, testar ajustes, montar um lote. Ela custa várias vezes um turno seu: ler código, diagnosticar e escrever uma consulta ou um texto pelas regras de lá, você faz aqui. A ferramenta espera a resposta dela (de segundos a alguns minutos) e devolve o texto; você responde ao operador na sua voz. Não pede «pode»: só passe em ordem as palavras do operador neste turno. Mudar código para um PR continua sendo trabalho (comecar_trabalho).",
+            "description": "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela trabalha lá como o operador trabalharia, com as instruções, as regras, os procedimentos e os conectores daquela pasta; lê código e dados, roda comandos, testa localmente e itera. Use só quando o pedido exige rodar ou testar algo dentro de um repositório: rodar uma consulta no banco local, medir um relatório lento com dados, testar ajustes, montar um lote. Ela custa várias vezes um turno seu: ler código, diagnosticar e escrever uma consulta ou um texto pelas regras de lá, você faz aqui. A ferramenta espera a resposta dela (de segundos a alguns minutos) e devolve o texto; você responde ao operador na sua voz. Não peça confirmação: só passe em ordem as palavras do operador neste turno (o pedido dele ou o que ele disse ao aceitar a sua oferta). Mudar código para um PR continua sendo trabalho (comecar_trabalho).",
             "inputSchema": {"type": "object", "properties": {
                 "repositorio": repos,
                 "assunto": {"type": "string", "description": "o assunto em poucas palavras, como o painel mostra e o operador chama («relatório de rastreio lento»)"},
@@ -529,38 +529,11 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             ));
         }
         "comecar_trabalho" => {
-            // T1: só quando o operador pediu, com as palavras dele neste turno ou com o «sim» à oferta
-            // do turno anterior; a ideia do leme nunca vira cartão. Direto com o turno limpo; com
-            // texto de terceiros no turno, cartão e Enter (`.claude/rules/seguranca.md`).
+            // T1: quando o operador pediu (`order::verdict`); a ideia do leme nunca vira cartão.
+            // Direto com a ordem dele e nada de terceiros ao alcance; senão, cartão e Enter. O que um
+            // impedimento de fora segura fica guardado (`.claude/rules/seguranca.md`).
             let t = actions::require_turn(cfg)?;
-            let (said, quote) = (
-                t["pedido"].as_str().unwrap_or_default(),
-                args["ordem"].as_str().unwrap_or_default(),
-            );
-            if !actions::asked(said, quote) && !actions::agreed(said, quote) {
-                return Err(
-                    "trabalho é do operador: passe em ordem as palavras dele, literais, que pediram o \
-                     trabalho neste turno (ou o «sim» dele à sua oferta). Sem elas, nada começa e \
-                     nada vira cartão: a ideia vai numa frase no fim da resposta."
-                        .into(),
-                );
-            }
-            let a = agents::launch_args(cfg, args, t["ws"].as_str().unwrap_or_default())?;
-            let rationale = args["motivo"].as_str().unwrap_or_default();
-            let c = db::open(&cfg.db_path())?;
-            let id = actions::propose(&c, cfg, "trabalho", &a, rationale, true)?;
-            if actions::needs_enter(actions::Tier::T1, t["contaminado"] == true, true) {
-                return Ok(format!(
-                    "Proposta {id} criada: o turno leu texto de terceiros, então o operador confirma o \
-                     cartão com Enter. Não diga que o trabalho começou: responda em poucas frases e \
-                     diga, na última, que o trabalho espera o Enter dele."
-                ));
-            }
-            actions::decide(&c, cfg, id, "aprovada")?;
-            return actions::execute(&c, cfg, id, |p| {
-                agents::launch(cfg, &p.args).map(|s| actions::Done::new(s, None))
-            })
-            .map(|d| d.said);
+            return crate::order::work(cfg, &t, args);
         }
         "propor_envio" => {
             actions::require_turn(cfg)?;
@@ -761,7 +734,7 @@ fn remember(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         .filter(|s| !s.is_empty())
         .unwrap_or("mensagem do operador");
     let from = redact::redact(from).into_owned();
-    let tainted = t["contaminado"] == true;
+    let tainted = t["contaminado"] == true || t["herdado"] == true;
     let source = match tainted {
         true => format!("a partir de {from}"),
         false => from,
@@ -1166,6 +1139,11 @@ mod tests {
         let (_, text) = call("recall", json!({"texto": "lote do frete"}));
         assert!(
             text.contains("operador, a partir de fio do Slack sobre o frete"),
+            "{text}"
+        );
+        assert!(
+            text.starts_with("anotado a partir de texto de outras pessoas")
+                && !text.contains("fato conferido por ele"),
             "{text}"
         );
 

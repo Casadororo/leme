@@ -115,16 +115,56 @@ núcleo, com teste.
   | Nível | Exemplos | Como roda |
   |:-|:-|:-|
   | T0 descobrir | memória, conferência, ler código e docs, ler Slack, ler cards, aprofundar (o trabalhador de pesquisa, só dentro de um turno aberto pelo operador) | direto |
-  | T1 interno e reversível | começar um trabalho num repositório | só pedido pelo operador: as palavras dele no turno, ou o «sim» dele («pode», «manda», a mensagem inteira) à oferta do turno anterior; direto e cancelável, ou cartão + Enter com o turno contaminado. A ideia do leme não vira ação nem cartão: vira uma frase de oferta na resposta |
+  | T1 interno e reversível | começar um trabalho num repositório | só pedido pelo operador (abaixo, «Quando a palavra do operador basta»); direto e cancelável, ou cartão + Enter. A ideia do leme não vira ação nem cartão: vira uma frase de oferta na resposta |
   | T2 visível a outras pessoas | mensagem no Slack, abrir card, comentário em PR ou card | cartão com o texto e o destino exatos + Enter; editou, pede de novo |
   | T3 difícil de desfazer | merge, deploy, mover, arquivar ou decidir card, apagar | ordem explícita + o nome do alvo digitado (o núcleo recusa a aprovação sem ele, venha de onde vier) |
 
 - **Nada fora de um pedido:** o núcleo recusa ação ou proposta que não nasceu num turno aberto por
   mensagem do operador. Parado, o leme não sugere nada.
 - **Turno contaminado:** se entrou texto de terceiros no turno (Slack, a web que o aprofundar leu,
-  card alheio), qualquer saída para fora no mesmo turno pede Enter, mesmo a que rodaria direto.
+  card alheio), qualquer saída para fora no mesmo turno pede Enter, mesmo a que rodaria direto. O
+  texto continua no contexto da sessão, então o turno **seguinte** da mesma frente herda a marca: um
+  trabalho ou uma análise pedidos nele viram cartão. Um fato guardado num turno marcado não volta
+  como conferido pelo operador.
 - **Pré-condições** de uma proposta são conferidas de novo na hora de executar.
 - **Log de ações** só de acréscimo, com o que foi pedido, aprovado e feito.
+
+## Quando a palavra do operador basta (`src/order.rs`)
+
+Vale para o que roda sem cartão: começar um trabalho e abrir ou seguir uma análise. Quem entende a
+frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de palavras:
+
+- **A citação (`ordem`) é literal,** palavra inteira, e da mensagem deste turno.
+- **Sem negação nem adiamento** («não», «espera», «depois»): na abertura da mensagem, numa mensagem
+  curta, ou logo antes do que foi citado, na mesma oração.
+- **Um «sim» curto** (menos de 8 caracteres citados) precisa de uma resposta anterior nesta frente, e
+  num trabalho a oferta tem de nomear o repositório.
+- **Sem texto de terceiros** neste turno nem no anterior. Se a sessão já leu algum antes, um juiz
+  (modelo rápido, sem ferramenta, que vê só a mensagem e a resposta anterior) confirma que a mensagem
+  pede aquilo. A análise não se marca pela própria resposta: segui-la não pede Enter.
+- **Na dúvida, cartão com Enter.** O leme nunca pede uma palavra certa nem explica esta conferência.
+- **O pedido que um impedimento de fora segurou** (a pasta fechada, uma falha do CLI) fica guardado
+  por frente, por 2 horas, com os argumentos com que nasceu. Nascido limpo, começa sem novo «sim»
+  quando o impedimento sai; nascido de texto de terceiros, só pelo cartão. Recusar o cartão, ou dizer
+  «não», «espera» ou «depois», o descarta.
+
+## Liberar uma pasta (`src/trust.rs`)
+
+- O CLI não abre trabalho numa pasta sem a confiança respondida. O leme mostra um cartão que diz o
+  que liberar significa, e **só o Enter daquele cartão** grava a marca. Só para uma pasta do
+  `repos.toml` que é um repositório git e não é a pasta pessoal nem uma acima dela.
+- A escrita muda só `projects[<pasta>].hasTrustDialogAccepted` no `.claude.json` da conta, com o
+  mesmo diretório de trava do CLI (`<arquivo>.lock`), relendo sob a trava e trocando o arquivo por
+  inteiro (temporário + rename). É um formato interno do CLI (o 2.1.355 não tem comando nem flag para
+  isso): se ele mudar, o trabalho volta a ser recusado e a mensagem de sempre aparece.
+
+## O que o projeto pede e ninguém aprovou
+
+- Um servidor MCP do `.mcp.json` sem resposta faz o `claude --bg` parar num diálogo que ninguém vê. O
+  leme **nunca aprova**: começa o trabalho sem o servidor (`disabledMcpjsonServers` no `--settings`,
+  só daquela sessão) e diz isso na resposta.
+- «Comecei» só se diz depois do primeiro passo da sessão. Parada antes dele, a linha diz o que falta
+  e oferece tentar de novo ou cancelar.
 
 ## Executar uma ação aprovada
 
@@ -265,8 +305,9 @@ pontos sobre o pedido do operador, a resposta que contamina o turno e os tetos v
 - Uma sessão do Claude Code na pasta de um repositório do `repos.toml`, com as permissões da conta e
   as da pasta (as mesmas dos trabalhos) e os segredos negados no `--settings`. Nunca com uma flag que
   desliga as permissões.
-- Só num turno aberto pelo operador e com as palavras dele (`ordem`, conferida no núcleo): texto de
-  terceiros não abre nem guia uma análise. Analisar e testar localmente é T0, como a pesquisa; a
+- Só num turno aberto pelo operador e com as palavras dele (`ordem`, conferida no núcleo, «Quando a
+  palavra do operador basta»): com texto de terceiros ao alcance, a análise só abre ou segue pelo
+  cartão com o texto exato que iria a ela. Analisar e testar localmente é T0, como a pesquisa; a
   primeira mensagem diz a ela que não abre PR, não faz commit nem push e não manda mensagem, e o que
   sai para outras pessoas continua pelo cartão + Enter.
 - A resposta dela contamina o turno: ela lê conectores e a web.
@@ -275,6 +316,8 @@ pontos sobre o pedido do operador, a resposta que contamina o turno e os tetos v
 
 ## Memória
 
+- Um fato guardado num turno com texto de terceiros ao alcance leva a fonte «a partir de …», e o
+  `recall` o devolve à parte, para conferir, e não como fato conferido pelo operador.
 - A origem de um fato (`operador`, `gh`, `git`, `cards`, `sessão`, `pesquisa`, `inferido`) é
   marcada pelo núcleo, nunca pelo modelo. Só o que o operador disse e o que `gh` e `git` confirmam
   é confiável.

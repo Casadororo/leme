@@ -89,15 +89,21 @@ fn parse(cfg: &Config, raw: &[Value], last: &mut Last, ours: &HashSet<String>) -
             let s = |k: &str| v[k].as_str();
             let (id, cwd) = (s("id")?, s("cwd")?);
             let session = s("sessionId").unwrap_or_default();
-            let (said, plan) = match ours.contains(id) {
+            let (mut said, plan) = match ours.contains(id) {
                 true => last.get(&cfg.claude_dir, cwd, session),
                 false => (None, vec![]),
             };
+            let state = state(s("state"), s("status"));
+            // Parado sem ter dito nada: a linha diz o que o CLI espera, e nunca finge uma pergunta.
+            if state == ASKS && said.is_none() && ours.contains(id) {
+                let needs = job_needs(&cfg.claude_dir, id).unwrap_or_default().0;
+                said = Some(stuck_text(&needs));
+            }
             Some(Agent {
                 id: id.into(),
                 session: session.into(),
                 cwd: cwd.into(),
-                state: state(s("state"), s("status")).into(),
+                state: state.into(),
                 started_at: v["startedAt"].as_i64().unwrap_or(0),
                 last: said,
                 plan,
@@ -482,6 +488,84 @@ fn cli(cfg: &Config, dir: &Path) -> Command {
     cmd
 }
 
+/// O CLI recusou a pasta porque ninguém respondeu à pergunta de confiança nela.
+#[derive(Debug)]
+pub struct Untrusted(pub String);
+
+impl std::fmt::Display for Untrusted {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "a pasta {} ainda não está liberada, e o trabalho não começou. Abra `claude` nessa \
+             pasta uma vez, aceite a pergunta de confiança e me avise.",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for Untrusted {}
+
+/// Os servidores MCP do projeto (`.mcp.json` da pasta) que ninguém aprovou nem recusou: com um deles,
+/// o `--bg` nasce parado num diálogo que ninguém vê (medido no 2.1.355). O leme não aprova: começa o
+/// trabalho sem eles (`disabledMcpjsonServers` no `--settings`).
+pub fn unapproved_mcp(cfg: &Config, dir: &Path) -> Vec<String> {
+    let read = |p: PathBuf| -> Value {
+        std::fs::read_to_string(p)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    };
+    let project = read(dir.join(".mcp.json"));
+    let Some(servers) = project["mcpServers"].as_object() else {
+        return vec![];
+    };
+    let account = crate::trust::file(cfg).map(read).unwrap_or_default();
+    let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let settings = [
+        read(cfg.claude_dir.join("settings.json")),
+        read(dir.join(".claude/settings.json")),
+        read(dir.join(".claude/settings.local.json")),
+        account["projects"][real.to_string_lossy().as_ref()].clone(),
+    ];
+    if settings
+        .iter()
+        .any(|s| s["enableAllProjectMcpServers"] == true)
+    {
+        return vec![];
+    }
+    let answered = |name: &str| {
+        ["enabledMcpjsonServers", "disabledMcpjsonServers"]
+            .iter()
+            .any(|k| {
+                settings.iter().any(|s| {
+                    s[*k]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|v| v == name))
+                })
+            })
+    };
+    servers.keys().filter(|n| !answered(n)).cloned().collect()
+}
+
+/// O `--settings` de um trabalho na pasta `dir`, e a frase do que ficou de fora.
+fn without_unapproved(cfg: &Config, dir: &Path) -> (Option<String>, String) {
+    let off = unapproved_mcp(cfg, dir);
+    if off.is_empty() {
+        return (None, String::new());
+    }
+    let settings = json!({"disabledMcpjsonServers": off}).to_string();
+    let names = off.join("», «");
+    let said = match off.len() {
+        1 => format!(
+            ". O servidor «{names}» do projeto ainda não foi aprovado, então ele trabalha sem ele"
+        ),
+        _ => format!(
+            ". Os servidores «{names}» do projeto ainda não foram aprovados, então ele trabalha sem eles"
+        ),
+    };
+    (Some(settings), said)
+}
+
 /// O `claude --bg` de um trabalho: a pasta do repositório, o nome, o modelo, o esforço (vazio: o da
 /// conta) e o prompt curto que manda ler o briefing. Só essas flags: o modo de permissão fica o
 /// padrão da conta, nunca `--dangerously-skip-permissions`, `--permission-mode` ou
@@ -492,12 +576,16 @@ pub fn bg(
     name: &str,
     model: &str,
     effort: &str,
+    settings: Option<&str>,
     prompt: &str,
 ) -> Command {
     let mut cmd = cli(cfg, dir);
     cmd.args(["--bg", "--name", name, "--model", model]);
     if !effort.is_empty() {
         cmd.args(["--effort", effort]);
+    }
+    if let Some(s) = settings {
+        cmd.args(["--settings", s]);
     }
     cmd.arg(prompt);
     cmd
@@ -567,12 +655,14 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
         spawn_agy_worker(&id, None)?;
         return Ok(format!("{line}; ele aparece no painel"));
     }
+    let (settings, without) = without_unapproved(cfg, Path::new(s("pasta")));
     let out = bg(
         cfg,
         Path::new(s("pasta")),
         &format!("{PREFIX}{}", s("nome")),
         s("modelo"),
         s("esforco"),
+        settings.as_deref(),
         &prompt,
     )
     .output()
@@ -584,10 +674,31 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
     );
     if !out.status.success() {
         let _ = std::fs::remove_file(&file);
-        return Err(refused(s("pasta"), said.trim()).into());
+        return Err(refused(s("pasta"), said.trim()));
     }
+    crate::order::release(cfg, s("frente"), s("repo"));
     let cli_id = short_ids(&said).next().map(String::from);
-    let line = format!("comecei «{}» no {}", s("nome"), s("repo"));
+    // «Comecei» só depois de começar: o `--bg` volta antes do primeiro passo.
+    let birth = cli_id
+        .as_deref()
+        .map_or(Birth::Unknown, |id| first_step(cfg, id, FIRST_STEP));
+    let line = match birth {
+        Birth::Started | Birth::Unknown => format!("comecei «{}» no {}", s("nome"), s("repo")),
+        Birth::Stuck => format!(
+            "«{}» no {} não começou: parou num aviso antes do primeiro passo",
+            s("nome"),
+            s("repo")
+        ),
+        Birth::Slow => format!(
+            "pedi «{}» no {}, que ainda está abrindo",
+            s("nome"),
+            s("repo")
+        ),
+    };
+    let tail = match birth {
+        Birth::Stuck => "; o painel diz o que dá para fazer",
+        _ => "; ele aparece no painel",
+    };
     let ws = Some(s("frente"))
         .filter(|w| !w.is_empty())
         .map(String::from);
@@ -628,10 +739,12 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
         repos: vec![s("repo").into()],
         cli: Some(cli_id),
         pasta: Some(s("pasta").into()),
+        modelo: Some(s("modelo").into()),
+        esforco: Some(s("esforco").into()),
         ..Saved::default()
     };
     tasks::save(&tasks::path(cfg, &task.task.id), &task)?;
-    Ok(format!("{line}; ele aparece no painel"))
+    Ok(format!("{line}{tail}{without}"))
 }
 
 /// O que dizer ao operador quando o `claude --bg` recusa. A recusa comum é a da pasta que o Claude
@@ -639,15 +752,143 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
 /// nunca se abriu o `claude` é recusado. O trabalho não começa de outra pasta: ele precisa da do
 /// repositório para seguir o CLAUDE.md de lá. Só aqui o nome do programa aparece, porque o operador
 /// precisa abri-lo uma vez.
-fn refused(dir: &str, said: &str) -> String {
+fn refused(dir: &str, said: &str) -> Box<dyn std::error::Error> {
     if said.contains("Workspace not trusted") {
-        format!(
-            "a pasta {dir} ainda não está liberada, e o trabalho não começou. Abra `claude` nessa \
-             pasta uma vez, aceite a pergunta de confiança e peça de novo."
-        )
+        Untrusted(dir.into()).into()
     } else {
-        format!("o trabalho não começou: {said}")
+        format!("o trabalho não começou: {said}").into()
     }
+}
+
+/// Quanto esperar o primeiro passo antes de dizer que ainda está abrindo (um começo comum: ~10 s).
+const FIRST_STEP: Duration = Duration::from_secs(20);
+
+/// Como nasceu uma sessão em segundo plano.
+#[derive(Debug, PartialEq)]
+pub enum Birth {
+    Started,
+    /// Parada num diálogo, antes do primeiro passo.
+    Stuck,
+    Slow,
+    /// O CLI não deixa ver (sem o arquivo do job).
+    Unknown,
+}
+
+/// O `state.json` do job, que o CLI grava em `<conta>/jobs/<id>/`.
+fn job(claude_dir: &Path, id: &str) -> Option<Value> {
+    let path = claude_dir.join("jobs").join(id).join("state.json");
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+/// A conversa dele já existe: passou dos diálogos de abertura.
+fn has_started(v: &Value) -> bool {
+    v["linkScanPath"].is_string() || v["firstTerminalAt"].is_string() || v["state"] == "done"
+}
+
+/// O que o CLI diz que falta a um job parado (`needs`, `detail`); o `claude agents --json` não traz.
+pub fn job_needs(claude_dir: &Path, id: &str) -> Option<(String, String)> {
+    let v = job(claude_dir, id)?;
+    let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+    (v["tempo"] == "blocked").then(|| (s("needs"), s("detail")))
+}
+
+/// Parado num aviso de antes do primeiro passo: a resposta não chega a conversa nenhuma.
+pub fn never_started(claude_dir: &Path, id: &str) -> bool {
+    job(claude_dir, id).is_some_and(|v| v["tempo"] == "blocked" && !has_started(&v))
+}
+
+fn first_step(cfg: &Config, id: &str, wait: Duration) -> Birth {
+    if !cfg.claude_dir.join("jobs").is_dir() {
+        return Birth::Unknown;
+    }
+    let until = Instant::now() + wait;
+    loop {
+        if let Some(v) = job(&cfg.claude_dir, id) {
+            if has_started(&v) {
+                return Birth::Started;
+            }
+            if v["tempo"] == "blocked" {
+                return Birth::Stuck;
+            }
+        }
+        if Instant::now() >= until {
+            return Birth::Slow;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// As duas saídas de um trabalho que não passou do aviso de abertura (os botões do cartão).
+pub const RETRY: &str = "tentar de novo";
+pub const GIVE_UP: &str = "cancelar";
+
+/// A linha, em português, do que segura um trabalho antes do primeiro passo, com o que dá para fazer
+/// dali mesmo. `needs` é o do CLI, em inglês; o que não se reconhece não vira pergunta inventada.
+pub fn stuck_text(needs: &str) -> String {
+    let why = if needs.contains("MCP server") {
+        let name = needs
+            .split_once('(')
+            .and_then(|(_, r)| r.split_once(')'))
+            .map_or(String::new(), |(n, _)| format!(" «{n}»"));
+        format!("o projeto quer ligar o servidor{name}, que você ainda não aprovou")
+    } else if needs.contains("continue setup") {
+        "o Claude Code abriu um aviso antes de começar, que só se responde num terminal".into()
+    } else {
+        "ele não disse o que falta".into()
+    };
+    format!("Parou antes de começar: {why}.\n\n- {RETRY}\n- {GIVE_UP}")
+}
+
+/// Começa de novo um trabalho que não passou do aviso de abertura: outra sessão, com o mesmo
+/// briefing, sem os servidores do projeto que ninguém aprovou.
+pub fn retry(cfg: &Config, path: &Path) -> Res<String> {
+    jobs_on(cfg)?;
+    let mut s = tasks::load(path)?;
+    let (Some(old), Some(file)) = (s.cli.clone(), s.briefing.clone()) else {
+        return Err(format!("não sei começar «{}» de novo", s.task.title).into());
+    };
+    let dir = folder(cfg, &s);
+    let _ = cli(cfg, &dir).args(["stop", &old]).output();
+    let (settings, without) = without_unapproved(cfg, &dir);
+    let prompt = format!(
+        "Leia inteiro o briefing em {file} e siga-o: ele traz o pedido, o contexto e como trabalhar."
+    );
+    let (model, effort) = cfg.task("implementar");
+    let asked = time::now_ms();
+    let out = bg(
+        cfg,
+        &dir,
+        &format!("{PREFIX}{}", s.task.title),
+        s.modelo.as_deref().unwrap_or(model),
+        s.esforco.as_deref().unwrap_or(effort),
+        settings.as_deref(),
+        &prompt,
+    )
+    .output()?;
+    let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        return Err(refused(&dir.display().to_string(), said.trim()));
+    }
+    let new = short_ids(&said)
+        .next()
+        .ok_or("não entendi a resposta do CLI")?;
+    s.cli = Some(new.into());
+    s.conversa = None;
+    s.respondido = Some(asked);
+    s.respostas += 1;
+    s.task.state = "rodando".into();
+    s.task.summary = None;
+    s.task.text = None;
+    s.task.options.clear();
+    s.task.progress = Some("começando de novo".into());
+    let title = s.task.title.clone();
+    tasks::save(path, &s)?;
+    let birth = first_step(cfg, new, FIRST_STEP);
+    Ok(match birth {
+        Birth::Started | Birth::Unknown => format!("comecei «{title}» de novo{without}"),
+        Birth::Stuck => format!("«{title}» parou outra vez antes do primeiro passo"),
+        Birth::Slow => format!("pedi «{title}» de novo, e ele ainda está abrindo"),
+    })
 }
 
 /// Grava um evento no log (a verdade) e no banco.
@@ -1647,6 +1888,7 @@ mod tests {
             "leme · dedup",
             "opus",
             "high",
+            None,
             "Leia o briefing",
         );
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
@@ -2014,6 +2256,84 @@ mod tests {
     /// anterior) e o turno limpo, começa na hora (T1), com o briefing em arquivo e o evento na frente;
     /// a ideia do leme é recusada sem cartão; o turno contaminado vira cartão; a pasta que o CLI não
     /// libera volta com o que fazer.
+    /// «Comecei» só com o primeiro passo dado; parado num aviso, a resposta e a linha dizem; o
+    /// servidor do projeto que ninguém aprovou fica de fora, e a resposta diz.
+    #[test]
+    fn started_is_said_only_after_the_first_step_and_unapproved_servers_stay_out() {
+        crate::brain::tests::use_fake_claude();
+        let mut cfg = config("bg-nasce");
+        cfg.claude_dir = cfg.data_dir.join("conta");
+        let repo = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(
+            repo.join(".mcp.json"),
+            r#"{"mcpServers":{"ja-aprovado":{},"leme-app":{}}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(repo.join(".claude")).unwrap();
+        std::fs::write(
+            repo.join(".claude/settings.local.json"),
+            r#"{"enabledMcpjsonServers":["ja-aprovado"]}"#,
+        )
+        .unwrap();
+        cfg.repos = vec![("acme/loja".into(), repo.clone())];
+        cfg.ensure_data_dir().unwrap();
+        assert_eq!(unapproved_mcp(&cfg, &repo), ["leme-app"]);
+
+        let job = cfg.claude_dir.join("jobs/1a2b3c4d");
+        std::fs::create_dir_all(&job).unwrap();
+        let state = |s: &str| std::fs::write(job.join("state.json"), s).unwrap();
+        let args = launch_args(
+            &cfg,
+            &json!({"repo": "loja", "nome": "x", "briefing": "y"}),
+            "geral",
+        )
+        .unwrap();
+        state(r#"{"state":"working","tempo":"active","linkScanPath":"/x.jsonl"}"#);
+        assert_eq!(
+            launch(&cfg, &args).unwrap(),
+            "comecei «x» no acme/loja; ele aparece no painel. O servidor «leme-app» do projeto ainda \
+             não foi aprovado, então ele trabalha sem ele"
+        );
+        let bg = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+        assert!(
+            bg.contains(r#"--settings {"disabledMcpjsonServers":["leme-app"]} Leia"#),
+            "{bg}"
+        );
+
+        state(
+            r#"{"state":"working","tempo":"blocked","needs":"open this session to continue setup"}"#,
+        );
+        let said = launch(&cfg, &args).unwrap();
+        assert!(
+            said.starts_with("«x» no acme/loja não começou: parou num aviso"),
+            "{said}"
+        );
+        assert!(never_started(&cfg.claude_dir, "1a2b3c4d"));
+        assert_eq!(
+            job_needs(&cfg.claude_dir, "1a2b3c4d").unwrap().0,
+            "open this session to continue setup"
+        );
+        for (needs, part) in [
+            (
+                "approve 1 new project MCP server (leme-app) — attach to respond",
+                "quer ligar o servidor «leme-app», que você ainda não aprovou",
+            ),
+            (
+                "open this session to continue setup",
+                "só se responde num terminal",
+            ),
+            ("", "não disse o que falta"),
+        ] {
+            let text = stuck_text(needs);
+            assert!(
+                text.contains(part) && text.ends_with("\n- tentar de novo\n- cancelar"),
+                "{text}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     #[test]
     fn comecar_trabalho_runs_when_asked_and_never_on_its_own() {
         crate::brain::tests::use_fake_claude();
@@ -2094,10 +2414,19 @@ mod tests {
 
         // A ideia é do leme: nada começa e nada vira cartão; ela vai numa frase da resposta.
         let (err, text) = call(ask("importação", ""));
-        assert!(err && text.contains("trabalho é do operador"), "{text}");
+        assert!(err && text.contains("não comecei"), "{text}");
         assert!(crate::actions::get(&c, 2).is_err(), "não vira cartão");
         // O «pode» do operador à oferta, no turno seguinte, começa como pedido dele.
+        crate::order::close(
+            &cfg,
+            "pedidos",
+            "s",
+            &json!({}),
+            "o que há?",
+            "Quer que eu arrume a importação na loja?",
+        );
         crate::actions::open_turn(&cfg, "pedidos", "Pode!").unwrap();
+        crate::order::open(&cfg, "pedidos", &crate::actions::turn_path(&cfg), "s");
         let (err, text) = call(ask("importação", "pode"));
         assert!(!err, "{text}");
         assert_eq!(

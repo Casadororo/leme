@@ -909,7 +909,10 @@ pub fn record_start(cfg: &Config, c: &Connection, s: &Saved, verb: &str) -> Res<
 /// «abrir» leva à conversa da tarefa, onde se responde.
 pub fn record_question(cfg: &Config, c: &Connection, s: &Saved) -> Res<bool> {
     let t = &s.task;
-    let question = t.summary.as_deref().unwrap_or("quer saber como seguir");
+    let question = t
+        .summary
+        .as_deref()
+        .unwrap_or("parou sem dizer o que falta; dá para tentar de novo ou cancelar");
     let payload = json!({"linha": format!("«{}» precisa de você: {question}", t.title),
         "tarefa": t.id});
     let reference = format!("{}#{}", t.id, s.respostas);

@@ -336,11 +336,29 @@ pub fn kept_origin(f: &db::Fact) -> String {
 
 /// Os fatos guardados pelo operador, para o cérebro, antes das rodadas do `recall`.
 pub fn kept_text(cfg: &Config, kept: &[Kept]) -> String {
-    if kept.is_empty() {
+    // O que foi anotado com texto de terceiros ao alcance volta, mas não como conferido por ele.
+    let (second_hand, own): (Vec<&Kept>, Vec<&Kept>) = kept.iter().partition(|(f, _)| {
+        f.source_ref
+            .as_deref()
+            .is_some_and(|s| s.starts_with("a partir de "))
+    });
+    block(
+        cfg,
+        "guardado pelo operador (vale como fato conferido por ele):",
+        &own,
+    ) + &block(
+        cfg,
+        "anotado a partir de texto de outras pessoas (confira antes de tratar como fato):",
+        &second_hand,
+    )
+}
+
+fn block(cfg: &Config, title: &str, facts: &[&Kept]) -> String {
+    if facts.is_empty() {
         return String::new();
     }
-    let mut out = String::from("guardado pelo operador (vale como fato conferido por ele):\n");
-    for (f, ws) in kept {
+    let mut out = format!("{title}\n");
+    for (f, ws) in facts.iter().copied() {
         out.push_str(&format!(
             "- {} · {}{} · {}\n  {}\n",
             time::date(f.valid_from, cfg.tz_hours),

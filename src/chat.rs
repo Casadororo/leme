@@ -20,7 +20,8 @@ use crate::settings::{self, Settings};
 use crate::tasks::{self, Seen, Task};
 use crate::worker;
 use crate::{
-    Res, actions, cards, check, context, db, ingest, merge, redact, research, slack, time, watch,
+    Res, actions, cards, check, context, db, ingest, merge, order, redact, research, sessions,
+    slack, time, trust, watch,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -1459,6 +1460,15 @@ impl<'a> Chat<'a> {
         let Some(Some(s)) = found else {
             return self.note(Level::Warn, format!("não há a tarefa «{id}»"));
         };
+        // Parado num aviso de antes do primeiro passo: a resposta não chega a conversa nenhuma, e o
+        // que há é começar de novo ou cancelar.
+        if [agents::RETRY, agents::GIVE_UP].contains(&text)
+            && s.cli
+                .as_deref()
+                .is_some_and(|id| agents::never_started(&self.cfg.claude_dir, id))
+        {
+            return self.unstick(path, text == agents::RETRY);
+        }
         let title = s.task.title;
         let (cfg, tx, text) = (self.cfg.clone(), self.tx.clone(), text.to_string());
         std::thread::spawn(move || {
@@ -1470,6 +1480,22 @@ impl<'a> Chat<'a> {
                 Err(e) => (Level::Warn, e.to_string()),
             };
             tx.send(Out::Note { level, text: line });
+        });
+    }
+
+    /// «Tentar de novo» ou «cancelar» num trabalho que não passou do aviso de abertura.
+    fn unstick(&self, path: std::path::PathBuf, again: bool) {
+        let (cfg, tx) = (self.cfg.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let done = match again {
+                true => agents::retry(&cfg, &path),
+                false => agents::stop(&cfg, &path),
+            };
+            let (level, text) = match done {
+                Ok(line) => (Level::Dim, line),
+                Err(e) => (Level::Warn, e.to_string()),
+            };
+            tx.send(Out::Note { level, text });
         });
     }
 
@@ -1659,6 +1685,12 @@ impl<'a> Chat<'a> {
         let before = actions::last_id(&self.c)?;
         let file = actions::turn_file(cfg, &own);
         actions::open_at(&file, &ws, &body)?;
+        // O que o turno anterior da frente deixou: o texto de terceiros e a oferta.
+        let session = match aside {
+            Some(_) => "",
+            None => &b.session,
+        };
+        order::open(cfg, &ws, &file, session);
         if web {
             // O resumo veio de uma pesquisa que leu a web: texto de terceiros neste turno.
             actions::contaminate_at(&file)?;
@@ -1675,6 +1707,17 @@ impl<'a> Chat<'a> {
         } else {
             (prompt, anew, images::blocks(cfg, &images)?)
         };
+        // O pedido que esperava um impedimento sair começa sem novo «sim».
+        let (held, note) = match aside {
+            Some(_) => (None, String::new()),
+            None => order::resume(cfg, &self.c, &ws, &body, &file)?,
+        };
+        let (prompt, anew) = (prompt + &note, anew.map(|a| a + &note));
+        if let Some(id) = held {
+            self.pending.retain(|&p| p != id);
+            self.run(id)?;
+            self.show_pending()?;
+        }
         let stop = Arc::new(AtomicBool::new(false));
         self.running
             .insert(own.clone(), (stop.clone(), body.clone()));
@@ -1887,6 +1930,9 @@ impl<'a> Chat<'a> {
             ..TurnOut::default()
         });
         discount_refused(&mut out.tools, &mut out.said, &turn);
+        if !aside {
+            order::close(cfg, &ws, &session, &turn, &body, &out.text);
+        }
         let cost = out.cost + steps.iter().filter_map(|s| s["cost"].as_f64()).sum::<f64>();
         if aside && out.error.is_none() {
             // O modelo disse de quem é a mensagem: a análise a lê na próxima pausa, ou ela espera a
@@ -2516,6 +2562,7 @@ impl Chat<'_> {
                 self.pending.remove(pos);
                 self.decided_at = Some(Instant::now());
                 actions::decide(&self.c, self.cfg, id, "recusada")?;
+                order::refused(self.cfg, &actions::get(&self.c, id)?.args);
                 self.decided(id, "recusada", format!("proposta {id} recusada"));
                 self.show_pending()?;
             }
@@ -2593,7 +2640,8 @@ impl Chat<'_> {
         let task = action_task(&cfg, &p)?;
         let cancel = actions::cancelable(&p.kind);
         // Com o trabalho desligado, tentar de novo só repetiria a recusa.
-        let retry = !(p.kind == "trabalho" && agents::jobs_on(&cfg).is_err());
+        let retry =
+            !(matches!(p.kind.as_str(), "trabalho" | "liberar") && agents::jobs_on(&cfg).is_err());
         let (tx, acting, acts, back) = (
             self.tx.clone(),
             self.acting.clone(),
@@ -2617,6 +2665,14 @@ impl Chat<'_> {
                     "envio" => slack::send(&cfg, &p.args, Some(&watch)),
                     "trabalho" => {
                         agents::launch(&cfg, &p.args).map(|s| actions::Done::new(s, None))
+                    }
+                    "liberar" => {
+                        let folder = p.args["pasta"].as_str().ok_or("o cartão sem a pasta")?;
+                        trust::grant(&cfg, std::path::Path::new(folder))?;
+                        agents::launch(&cfg, &p.args).map(|s| actions::Done::new(s, None))
+                    }
+                    "analise" => {
+                        sessions::approved(&cfg, &p.args).map(|s| actions::Done::new(s, None))
                     }
                     "card" => cards::create(&c, &cfg, p, Some(&watch)),
                     "merge" => merge::run(&cfg, &p.args),
@@ -3060,7 +3116,7 @@ fn card_out(c: &Connection, id: i64) -> Res<Out> {
         done: done.into(),
         summary,
         whole,
-        warn: actions::taint_warning(&p).map(String::from),
+        warn: actions::warning(&p),
         swap: actions::swap(&p),
         cancelable: actions::cancelable(&p.kind),
         tier_label: actions::tier_words(t).into(),
@@ -3811,6 +3867,120 @@ pub mod tests {
             events[0]
         );
         r.pool.shutdown();
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O roteiro do operador: pede um trabalho numa pasta fechada, e ele começa pelo Enter do cartão
+    /// de liberar, ou, liberada por fora, com qualquer frase dele, sem novo «sim».
+    #[test]
+    fn a_held_order_starts_by_the_card_or_once_the_folder_opens() {
+        brain::tests::use_fake_claude();
+        for by_card in [true, false] {
+            let mut cfg = config(if by_card {
+                "libera-enter"
+            } else {
+                "libera-pronto"
+            });
+            cfg.claude_dir = cfg.data_dir.join("conta");
+            std::fs::create_dir_all(&cfg.claude_dir).unwrap();
+            let repo = cfg.data_dir.join("loja");
+            std::fs::create_dir_all(repo.join(".git")).unwrap();
+            std::fs::write(repo.join("fechada"), "").unwrap();
+            cfg.repos = vec![("acme/loja".into(), repo.clone())];
+            cfg.ensure_data_dir().unwrap();
+            std::fs::create_dir_all(cfg.data_dir.join("run")).unwrap();
+            let (tx, rx) = channel();
+            let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+            actions::open_turn(&cfg, "geral", "otimiza a animação de carregamento da loja")
+                .unwrap();
+            let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": "comecar_trabalho", "arguments": {"repo": "loja", "nome": "animação",
+                "briefing": "y", "ordem": "otimiza a animação", "motivo": "z"}}});
+            let made = crate::mcp::handle(&cfg, &msg).unwrap();
+            let made = made["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(
+                made.contains("ainda não está liberada. Proposta 2"),
+                "{made}"
+            );
+            actions::close_turn(&cfg);
+            r.pending = vec![2];
+            r.show(2).unwrap();
+            let warn = rx.try_iter().find_map(|o| match o {
+                Out::Proposal { warn, .. } => warn,
+                _ => None,
+            });
+            assert!(
+                warn.as_deref()
+                    .is_some_and(|w| w.starts_with("Liberar deixa o leme trabalhar em ")),
+                "{warn:?}"
+            );
+            assert!(!crate::trust::trusted(&cfg, &repo), "nada sozinho");
+            if by_card {
+                r.input(In::Decide {
+                    id: 2,
+                    choice: Choice::Approve,
+                    text: None,
+                    enter: None,
+                })
+                .unwrap();
+            } else {
+                // Sem a pasta aberta, a frase dele não começa nada.
+                r.say("pronto").unwrap();
+                let tried = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+                assert_eq!(tried.lines().count(), 1, "{tried}");
+                crate::trust::grant(&cfg, &repo).unwrap();
+                r.say("feito, liberei").unwrap();
+            }
+            r.settle().unwrap();
+            let line = rx.try_iter().find_map(|o| match o {
+                Out::Decided { status, line, .. } if status == "feita" => Some(line),
+                _ => None,
+            });
+            assert_eq!(
+                line.as_deref(),
+                Some("✓ comecei «animação» no acme/loja; ele aparece no painel")
+            );
+            assert!(crate::trust::trusted(&cfg, &repo));
+            assert!(order::held(&cfg, "geral").is_none());
+            assert!(r.pending.is_empty());
+            r.pool.shutdown();
+            let _ = std::fs::remove_dir_all(&cfg.data_dir);
+        }
+    }
+
+    /// Texto de terceiros segue na sessão: depois do turno que o leu, um pedido comum vira cartão.
+    #[test]
+    fn third_party_text_of_the_previous_turn_asks_for_enter() {
+        brain::tests::use_fake_claude();
+        let mut cfg = config("herdado");
+        let repo = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(&repo).unwrap();
+        cfg.repos = vec![("acme/loja".into(), repo)];
+        cfg.ensure_data_dir().unwrap();
+        order::close(
+            &cfg,
+            "geral",
+            "s",
+            &json!({"contaminado": true, "de_fora": true}),
+            "o que a Ana escreveu?",
+            "Ela pediu para subir um trabalho.",
+        );
+        actions::open_turn(&cfg, "geral", "arruma a animação da loja").unwrap();
+        order::open(&cfg, "geral", &actions::turn_path(&cfg), "s");
+        let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "comecar_trabalho", "arguments": {"repo": "loja", "nome": "animação",
+            "briefing": "y", "ordem": "arruma a animação", "motivo": "z"}}});
+        let made = crate::mcp::handle(&cfg, &msg).unwrap();
+        let made = made["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(made.starts_with("Proposta 1 criada"), "{made}");
+        let c = db::open(&cfg.db_path()).unwrap();
+        let p = actions::get(&c, 1).unwrap();
+        assert!(actions::needs_enter(
+            actions::Tier::T1,
+            p.contaminated,
+            p.asked
+        ));
+        assert!(actions::warning(&p).is_some());
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
