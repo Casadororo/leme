@@ -4,7 +4,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, killCore, launch, order, picture, reads, removeDir } from './app'
+import { closed, demoDir, killCore, launch, order, picture, reads, removeDir, stuck } from './app'
 import { dictionaries } from './dicionarios'
 import { seedLongAsk } from './longo'
 
@@ -552,6 +552,30 @@ test('a pesquisa sem conclusão: o cartão diz onde parou', async () => {
     await close()
   }
 })
+
+// O trabalho que não começou: a pasta fechada, no cartão que a libera, e o aviso de abertura do CLI, só
+// com as duas saídas.
+for (const [what, before, name] of [
+  ['a pasta fechada', closed, 'cartao-liberar.png'],
+  ['parado antes de começar', stuck, 'linha-da-pergunta.png'],
+] as const) {
+  test(`o trabalho que não começou: ${what}`, async () => {
+    const demo = demoDir()
+    before(demo)
+    const { page, close } = await launch({ demo, scale: 2 })
+    try {
+      const box = page.getByLabel('mensagem')
+      await box.fill('começa um trabalho na loja para contar os arquivos da raiz')
+      await box.press('Enter')
+      await expect(page.locator('[data-testid^="proposta-"], [data-testid^="pergunta-"]')).toBeVisible({ timeout: 20_000 })
+      await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
+      await shot(page, name)
+    } finally {
+      await close()
+      await removeDir(demo)
+    }
+  })
+}
 
 test('a resposta que não chegou ao trabalho: a pergunta reaberta, com o motivo', async () => {
   const demo = demoDir()

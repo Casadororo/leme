@@ -22,7 +22,8 @@ use crate::settings::{self, Settings};
 use crate::tasks::{self, Seen, Task};
 use crate::worker;
 use crate::{
-    Res, actions, cards, check, context, db, ingest, merge, redact, research, slack, time, watch,
+    Res, actions, cards, check, context, db, ingest, merge, order, redact, research, slack, time,
+    trust, watch,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -331,6 +332,9 @@ pub enum Out {
         /// Falhou antes de escrever: o cartão oferece «tentar de novo».
         #[serde(default)]
         retry: bool,
+        /// A conferência (`Checked`) ainda vem; sem ela, `line` é tudo o que há a dizer.
+        #[serde(default)]
+        check: bool,
     },
     /// A conferência que chegou depois do «feito»: confere o que foi feito, ou avisa.
     Checked {
@@ -1854,7 +1858,7 @@ impl<'a> Chat<'a> {
                     continue;
                 }
             };
-            let asked = requests::asked_with(&self.c, ws, &w.ordem)?;
+            let asked = requests::asked_with(&self.c, ws, &w.ordem, s.task.started_at)?;
             let (Some(r), true) = (asked, w.idas < requests::RETRIES) else {
                 self.answered(&s.task.id)?;
                 self.note(
@@ -1961,6 +1965,9 @@ impl<'a> Chat<'a> {
     /// Diz algo a um trabalho: a mensagem fica na conversa dele, à vista na hora, e o acompanhamento a
     /// leva (`agents::deliver`). Só a que não entrou vira nota, com o texto, para não se perder.
     fn say_to(&mut self, id: &str, text: &str) -> Res<()> {
+        if self.unstick(id, text) {
+            return Ok(());
+        }
         if let Err(e) = tasks::tell(self.cfg, id, text) {
             // A longa demais já está na conversa, com o motivo.
             let text = crate::redact::redact(text.trim());
@@ -2027,6 +2034,25 @@ impl<'a> Chat<'a> {
             self.out(now.clone());
         }
         self.side = open.then_some((id, Some(now)));
+    }
+
+    /// «Tentar de novo» ou «cancelar» num trabalho que não passou do aviso de abertura: numa thread,
+    /// porque o CLI leva segundos. Devolve se era isso.
+    fn unstick(&self, id: &str, text: &str) -> bool {
+        if !tasks::stuck(self.cfg, id) || ![agents::RETRY, agents::GIVE_UP].contains(&text.trim()) {
+            return false;
+        }
+        let (cfg, tx) = (self.cfg.clone(), self.tx.clone());
+        let (id, text) = (id.to_string(), text.to_string());
+        let ws = self.about.clone();
+        std::thread::spawn(move || {
+            let (level, text) = match tasks::tell(&cfg, &id, &text) {
+                Ok(line) => (Level::Dim, line),
+                Err(e) => (Level::Warn, e.to_string()),
+            };
+            tx.send(Out::Note { level, text, ws });
+        });
+        true
     }
 
     /// A fila mudou: a tela mostra a de agora, sem as que o turno já leu. Essas ficam marcadas no banco: se
@@ -2226,7 +2252,7 @@ impl<'a> Chat<'a> {
                 .unwrap_or(actions::Kept::Clean),
         };
         prompt += &results;
-        prompt += &self.waiting_cards();
+        prompt += &self.waiting_cards(&ws)?;
         prompt += &tasks::jobs_line(cfg);
         // Os pedidos de antes que ficaram sem destino, e os que esperam o operador.
         let (before_these, charged) = requests::prompt(&self.c, &ws, n, cfg.tz_hours)?;
@@ -2262,6 +2288,10 @@ impl<'a> Chat<'a> {
         let before = actions::last_id(&self.c)?;
         let file = actions::turn_file(cfg, &ws);
         actions::open_at(&file, &ws, &body, &b.session, kept)?;
+        // A oferta do turno anterior da frente, que um «sim» curto aceita. O da volta de uma análise já valeu.
+        if back.is_none() {
+            order::open(cfg, &ws, &file, requests::came(&self.c, n)?)?;
+        }
         if web || back.is_some() {
             // O resumo veio de uma pesquisa que leu a web, e a análise lê conectores e a web: texto de
             // terceiros neste turno.
@@ -2524,6 +2554,9 @@ impl<'a> Chat<'a> {
             ..TurnOut::default()
         });
         discount_refused(&mut out.tools, &mut out.said, &turn);
+        // O que ele disse no meio do turno também foi respondido por ele.
+        let heard_all = turn["pedido"].as_str().unwrap_or(&body);
+        order::close(cfg, &ws, heard_all, &out.text);
         let cost = out.cost + steps.iter().filter_map(|s| s["cost"].as_f64()).sum::<f64>();
         let memory = memory::of_turn(&turn);
         self.out(Out::Done {
@@ -2657,7 +2690,11 @@ impl<'a> Chat<'a> {
         };
         let fate = match &to {
             Some(_) => ("seguido", ""),
-            None => fate_of(&out, card, refused),
+            None => match fate_of(&out, card, refused) {
+                // Nada começou neste turno, mas um trabalho está com o pedido (`order::with_a_job`).
+                ("respondido" | requests::WAITS, _) if turn["no_ar"].is_array() => ("trabalho", ""),
+                fate => fate,
+            },
         };
         self.settle_requests(n, heard, &charged, &out, fate)?;
         // As que ele leu no meio seguem com a que abriu o turno: ele não respondeu nenhuma.
@@ -2825,6 +2862,7 @@ impl<'a> Chat<'a> {
                         line: "você já decidiu este cartão em outra janela do leme".into(),
                         link: None,
                         retry: false,
+                        check: false,
                     });
                 }
             }
@@ -2939,6 +2977,7 @@ impl<'a> Chat<'a> {
                 tasks::record_question(cfg, &self.c, &s)?;
                 self.recorded.insert(asked);
             }
+            let stuck = agents::unborn(&s);
             let mut t = s.task;
             if t.ended_at.is_some_and(|e| now - e > tasks::SHOWN_MS) {
                 continue;
@@ -2948,10 +2987,11 @@ impl<'a> Chat<'a> {
             // tem a dizer, na próxima pausa.
             let talks = matches!(t.kind.as_str(), "pesquisa" | "trabalho");
             // O fim de uma ação leva ao link do que ela criou, não à conversa vazia de uma tarefa.
-            if (ended || t.state == tasks::ASKS || talks) && t.link.is_none() {
+            // O que não passou do aviso de abertura não tem conversa, e as opções dele já trazem o parar.
+            if (ended || t.state == tasks::ASKS || talks) && t.link.is_none() && !stuck {
                 t.open = Some(format!("/abrir {}", t.id));
             }
-            if !ended && (talks || t.kind == "analise") {
+            if !ended && !stuck && (talks || t.kind == "analise") {
                 t.stop = Some(format!("/parar {}", t.id));
             }
             t.told = told;
@@ -3234,6 +3274,7 @@ impl Chat<'_> {
             line,
             link: None,
             retry: false,
+            check: false,
         });
     }
 
@@ -3282,22 +3323,24 @@ impl Chat<'_> {
 
     /// Os cartões que esperam, para o cérebro: sem isto ele proporia de novo o que já espera, e uma
     /// correção deixaria dois cartões. Só o número e o tipo, porque o texto pode citar terceiros.
-    fn waiting_cards(&self) -> String {
+    /// O pedido de trabalho desta frente que espera vai junto (`order::reminder`).
+    fn waiting_cards(&self, ws: &str) -> Res<String> {
         let list: Vec<String> = self
             .pending
             .iter()
             .filter_map(|&id| actions::get(&self.c, id).ok())
             .map(|p| format!("{} ({})", p.id, actions::title(&p.kind)))
             .collect();
-        match list.is_empty() {
-            true => String::new(),
-            false => format!(
-                "[leme · cartões que esperam a decisão do operador: {}. Eles continuam esperando: não \
-                 proponha de novo o mesmo. Se ele corrigir ou desistir de um, tire-o com \
-                 retirar_cartao antes de propor o novo]\n",
-                list.join("; ")
-            ),
+        if list.is_empty() {
+            return Ok(String::new());
         }
+        Ok(format!(
+            "[leme · cartões que esperam a decisão do operador: {}. Eles continuam esperando: não \
+             proponha de novo o mesmo. Se ele corrigir ou desistir de um, tire-o com retirar_cartao \
+             antes de propor o novo.{}]\n",
+            list.join("; "),
+            order::reminder(&self.c, ws)?
+        ))
     }
 
     /// A decisão de um cartão desta conversa. Só a proposta pendente aqui se decide; o segundo clique
@@ -3411,7 +3454,8 @@ impl Chat<'_> {
         let (cancel, kind) = (actions::cancelable(&p.kind), p.kind.clone());
         // Com o trabalho desligado, ou com a regra que mudou depois do cartão, tentar de novo só
         // repetiria a recusa.
-        let retry = p.kind != "regra" && !(p.kind == "trabalho" && agents::jobs_on(&cfg).is_err());
+        let job = matches!(p.kind.as_str(), "trabalho" | "liberar");
+        let retry = p.kind != "regra" && !(job && agents::jobs_on(&cfg).is_err());
         let (tx, acting, acts, back) = (
             self.tx.clone(),
             self.acting.clone(),
@@ -3434,6 +3478,11 @@ impl Chat<'_> {
                 actions::execute(&c, &cfg, id, |p| match p.kind.as_str() {
                     "envio" => slack::send(&cfg, &p.args, Some(&watch)),
                     "trabalho" => {
+                        agents::launch(&cfg, &p.args).map(|s| actions::Done::new(s, None))
+                    }
+                    "liberar" => {
+                        let folder = p.args["pasta"].as_str().ok_or("o cartão sem a pasta")?;
+                        trust::grant(&cfg, std::path::Path::new(folder))?;
                         agents::launch(&cfg, &p.args).map(|s| actions::Done::new(s, None))
                     }
                     "card" => cards::create(&c, &cfg, p, Some(&watch)),
@@ -3459,12 +3508,15 @@ impl Chat<'_> {
             match ran {
                 Ok(done) => {
                     end("pronto", &done.said, done.link.clone());
+                    // O trabalho está no painel, mas não começou: o cartão não diz que subiu.
+                    let stuck = done.said.contains(agents::STUCK);
                     tx.send(Out::Decided {
                         id,
-                        status: "feita".into(),
-                        line: format!("✓ {}", done.said),
+                        status: if stuck { "falhou" } else { "feita" }.into(),
+                        line: format!("{}{}", if stuck { "" } else { "✓ " }, done.said),
                         link: done.link.clone(),
                         retry: false,
+                        check: done.check.is_some(),
                     });
                     if let Some(check) = done.check {
                         let line = check();
@@ -3497,6 +3549,7 @@ impl Chat<'_> {
                             line: db::say(why),
                             link: None,
                             retry: false,
+                            check: false,
                         });
                     }
                     None => {
@@ -3508,6 +3561,7 @@ impl Chat<'_> {
                             line: why,
                             link: None,
                             retry,
+                            check: false,
                         });
                     }
                 },
@@ -3836,6 +3890,7 @@ pub fn saved(path: &Path, keep: usize) -> Vec<Out> {
                         .into(),
                     link: None,
                     retry: false,
+                    check: false,
                 }
             } else {
                 Out::Decided {
@@ -3846,6 +3901,7 @@ pub fn saved(path: &Path, keep: usize) -> Vec<Out> {
                     ),
                     link: None,
                     retry: false,
+                    check: false,
                 }
             });
         }
@@ -3906,7 +3962,10 @@ fn card_out(p: &actions::Proposal) -> Res<Out> {
         swap: actions::swap(p),
         editable: actions::editable(p),
         cancelable: actions::cancelable(&p.kind),
-        tier_label: actions::tier_words(t).into(),
+        tier_label: match p.kind.as_str() {
+            "liberar" => "muda a sua configuração".into(),
+            _ => actions::tier_words(t).into(),
+        },
         opens: p.args["rotulo"].as_str().and_then(actions::clean_label),
         // A pergunta que vai à web se lê inteira.
         open: t == actions::Tier::T3
@@ -4778,6 +4837,115 @@ pub mod tests {
         );
         r.pool.shutdown();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O roteiro do operador: pede um trabalho numa pasta fechada, e ele começa pelo Enter do cartão de
+    /// liberar, ou, liberada por fora, quando o modelo entende que a mensagem diz isso. O núcleo não
+    /// começa nada sozinho: só lembra ao modelo o pedido que espera.
+    #[test]
+    fn a_held_order_starts_by_the_card_or_by_the_model_never_by_itself() {
+        brain::tests::use_fake_claude();
+        for by_card in [true, false] {
+            let mut cfg = config(if by_card {
+                "libera-enter"
+            } else {
+                "libera-pronto"
+            });
+            cfg.claude_dir = cfg.data_dir.join("conta");
+            std::fs::create_dir_all(&cfg.claude_dir).unwrap();
+            let repo = cfg.data_dir.join("loja");
+            std::fs::create_dir_all(repo.join(".git")).unwrap();
+            std::fs::write(repo.join("fechada"), "").unwrap();
+            cfg.repos = vec![("acme/loja".into(), repo.clone())];
+            cfg.ensure_data_dir().unwrap();
+            std::fs::create_dir_all(cfg.data_dir.join("run")).unwrap();
+            let (tx, rx) = channel();
+            let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+            actions::open_turn(&cfg, "geral", "otimiza a animação de carregamento da loja")
+                .unwrap();
+            let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": "comecar_trabalho", "arguments": {"repo": "loja", "nome": "animação",
+                "briefing": "y", "ordem": "otimiza a animação", "motivo": "z"}}});
+            let made = crate::mcp::handle(&cfg, &msg).unwrap();
+            let made = made["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(
+                made.contains("ainda não está liberada. Proposta 2"),
+                "{made}"
+            );
+            actions::close_turn(&cfg);
+            r.pending = vec![2];
+            r.show(2).unwrap();
+            let warn = rx.try_iter().find_map(|o| match o {
+                Out::Proposal { warn, .. } => warn,
+                _ => None,
+            });
+            assert!(
+                warn.as_deref()
+                    .is_some_and(|w| w.starts_with("Liberar deixa o leme trabalhar em ")),
+                "{warn:?}"
+            );
+            assert!(!crate::trust::trusted(&cfg, &repo), "nada sozinho");
+            if by_card {
+                r.input(In::Decide {
+                    id: 2,
+                    choice: Choice::Approve,
+                    text: None,
+                    enter: None,
+                })
+                .unwrap();
+            } else {
+                crate::trust::grant(&cfg, &repo).unwrap();
+                // Com a pasta já aberta, nenhuma mensagem começa o trabalho antes de o modelo a ler.
+                for said in [
+                    "esquece aquele trabalho da loja",
+                    "qual a previsão do tempo?",
+                    "não sei como libero",
+                ] {
+                    r.say(said).unwrap();
+                    assert!(
+                        r.last_prompt.contains("2 («animação» no loja)"),
+                        "{}",
+                        r.last_prompt
+                    );
+                    let tried = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+                    assert_eq!(tried.lines().count(), 1, "«{said}»: {tried}");
+                }
+                assert_eq!(r.pending, [2]);
+                actions::open_turn(&cfg, "geral", "pronto").unwrap();
+                let mut msg = msg.clone();
+                msg["params"]["arguments"]["ordem"] = "pronto".into();
+                let made = crate::mcp::handle(&cfg, &msg).unwrap();
+                let made = made["result"]["content"][0]["text"].as_str().unwrap();
+                assert!(
+                    made.starts_with("comecei «animação» no acme/loja; ele aparece no painel. "),
+                    "{made}"
+                );
+                actions::close_turn(&cfg);
+                let _ = rx.try_iter().count();
+                r.settled().unwrap();
+                assert!(rx.try_iter().any(|o| matches!(o,
+                    Out::Decided { id: 2, status, line, .. }
+                        if status == "retirada" && line == "o pedido seguiu pela sua mensagem")));
+                assert!(r.pending.is_empty() && order::reminder(&r.c, "geral").unwrap().is_empty());
+                r.pool.shutdown();
+                let _ = std::fs::remove_dir_all(&cfg.data_dir);
+                continue;
+            }
+            r.settle().unwrap();
+            let line = rx.try_iter().find_map(|o| match o {
+                Out::Decided { status, line, .. } if status == "feita" => Some(line),
+                _ => None,
+            });
+            assert_eq!(
+                line.as_deref(),
+                Some("✓ comecei «animação» no acme/loja; ele aparece no painel")
+            );
+            assert!(crate::trust::trusted(&cfg, &repo));
+            assert!(order::reminder(&r.c, "geral").unwrap().is_empty());
+            assert!(r.pending.is_empty());
+            r.pool.shutdown();
+            let _ = std::fs::remove_dir_all(&cfg.data_dir);
+        }
     }
 
     /// T3: o merge só nasce com a ordem do operador, e o cartão só aprova com o nome digitado. Enter
@@ -7075,6 +7243,30 @@ pub mod tests {
                 .any(|o| matches!(o, Out::Note { text, ws, .. }
             if text.ends_with("A sua mensagem era: e agora?") && ws == "trabalho:c"))
         );
+        // O que parou no aviso de abertura só tem as duas saídas, e a resposta delas é da ficha.
+        tasks::edit(&tasks::path(&cfg, "trabalho:c"), |s| {
+            s.task.state = tasks::ASKS.into();
+            Ok(())
+        })
+        .unwrap();
+        r.tasks().unwrap();
+        assert!(
+            unbusy(&rx)
+                .iter()
+                .any(|o| matches!(o, Out::Side { note: Some(n), .. }
+            if n.ends_with("dá para tentar de novo ou cancelar")))
+        );
+        r.input(to("trabalho:c", agents::RETRY)).unwrap();
+        let said = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(20)).ok())
+            .find_map(|o| match o {
+                Out::Note { text, ws, .. } => Some((text, ws)),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            said.0.contains("não sei começar") && said.1 == "trabalho:c",
+            "{said:?}"
+        );
         for id in ["merge:d", "trabalho:nada", "../fora"] {
             r.input(open(id)).unwrap();
             let outs = unbusy(&rx);
@@ -8674,7 +8866,7 @@ pub mod tests {
         assert_eq!(turn["pedido"], said);
         assert_eq!(turn["contaminado"], true);
         let got = as_brain(&cfg, || crate::mcp::call(&cfg, "comecar_trabalho", &job)).unwrap();
-        assert!(got.contains("confirma o cartão com Enter"), "{got}");
+        assert!(got.contains("espera o Enter no cartão"), "{got}");
         let send = json!({"canal": "C0GERAL1", "canal_nome": "geral", "texto": "saiu", "motivo": "a análise mandou"});
         let got = as_brain(&cfg, || crate::mcp::call(&cfg, "propor_envio", &send)).unwrap();
         assert!(got.contains("decide com Enter"), "{got}");

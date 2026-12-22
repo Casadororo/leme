@@ -821,6 +821,83 @@ fn cli(cfg: &Config, dir: &Path) -> Command {
     cmd
 }
 
+/// O CLI recusou a pasta porque ninguém respondeu à pergunta de confiança nela.
+#[derive(Debug)]
+pub struct Untrusted(pub String);
+
+impl std::fmt::Display for Untrusted {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "a pasta {} ainda não está liberada, e o trabalho não começou. Abra `claude` nessa \
+             pasta uma vez, aceite a pergunta de confiança e me avise.",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for Untrusted {}
+
+/// Os servidores MCP do projeto (`.mcp.json` da pasta) que ninguém aprovou nem recusou: com um deles,
+/// o `--bg` nasce parado num diálogo que ninguém vê (medido no 2.1.355). O leme não aprova: começa o
+/// trabalho sem eles (`disabledMcpjsonServers` no `--settings`).
+pub fn unapproved_mcp(cfg: &Config, dir: &Path) -> Vec<String> {
+    let read = |p: PathBuf| -> Value {
+        std::fs::read_to_string(p)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    };
+    let project = read(dir.join(".mcp.json"));
+    let Some(servers) = project["mcpServers"].as_object() else {
+        return vec![];
+    };
+    let account = crate::trust::file(cfg).map(read).unwrap_or_default();
+    let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let settings = [
+        read(cfg.claude_dir.join("settings.json")),
+        read(dir.join(".claude/settings.json")),
+        read(dir.join(".claude/settings.local.json")),
+        account["projects"][real.to_string_lossy().as_ref()].clone(),
+    ];
+    if settings
+        .iter()
+        .any(|s| s["enableAllProjectMcpServers"] == true)
+    {
+        return vec![];
+    }
+    let answered = |name: &str| {
+        ["enabledMcpjsonServers", "disabledMcpjsonServers"]
+            .iter()
+            .any(|k| {
+                settings.iter().any(|s| {
+                    s[*k]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|v| v == name))
+                })
+            })
+    };
+    servers.keys().filter(|n| !answered(n)).cloned().collect()
+}
+
+/// Os servidores que um trabalho na pasta `dir` não leva, e a frase que diz isso.
+fn without_unapproved(cfg: &Config, dir: &Path) -> (Vec<String>, String) {
+    let off = unapproved_mcp(cfg, dir);
+    if off.is_empty() {
+        return (off, String::new());
+    }
+    let names = off.join("», «");
+    let said = match off.len() {
+        1 => format!(
+            ". O servidor «{names}» do projeto ainda não foi aprovado, então ele trabalha sem ele"
+        ),
+        _ => format!(
+            ". Os servidores «{names}» do projeto ainda não foram aprovados, então ele trabalha sem eles"
+        ),
+    };
+    (off, said)
+}
+
 /// Onde ficam as cópias dos trabalhos, dentro do repositório: a pasta que o próprio CLI usa.
 const COPIES: &str = ".claude/worktrees";
 
@@ -904,6 +981,24 @@ fn ignore_copies(dir: &Path) {
             .open(file)
             .and_then(|mut f| f.write_all(format!("\n{COPIES}/\n").as_bytes()));
     }
+}
+
+/// As opções com que um trabalho nasce: a cópia dele (`copy_of`), a entrega ao leme e os servidores do
+/// projeto que ficam de fora (`off`).
+fn start_args(
+    cfg: &Config,
+    path: &Path,
+    copy: Option<&str>,
+    dir: &Path,
+    off: &[String],
+) -> Res<Vec<String>> {
+    let mut more = vec![];
+    if let Some(c) = copy {
+        ignore_copies(dir);
+        more = vec!["--worktree".into(), c.into()];
+    }
+    more.extend(contract::session_args(cfg, path, off)?);
+    Ok(more)
 }
 
 /// O `claude --bg` de um trabalho: a pasta do repositório, o nome, o modelo, o esforço (vazio: o da conta),
@@ -1020,14 +1115,8 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
         spawn_agy_worker(&id, None)?;
         return Ok(format!("{line}; ele aparece no painel"));
     }
-    if copy.is_some() {
-        ignore_copies(dir);
-    }
-    let mut more: Vec<String> = copy
-        .iter()
-        .flat_map(|c| ["--worktree".into(), c.clone()])
-        .collect();
-    more.extend(contract::session_args(cfg, &path)?);
+    let (off, without) = without_unapproved(cfg, dir);
+    let more = start_args(cfg, &path, copy.as_deref(), dir, &off)?;
     let out = bg(
         cfg,
         dir,
@@ -1047,35 +1136,20 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
     if !out.status.success() {
         let _ = std::fs::remove_file(&file);
         contract::forget(&path);
-        return Err(refused(s("pasta"), said.trim()).into());
+        return Err(refused(s("pasta"), said.trim()));
     }
+    // Daqui em diante o trabalho está no ar: ele se grava antes de esperar o primeiro passo, para não
+    // ficar sem dono se o leme fechar, e uma gravação que falha não vira erro, que mandaria pedir outro.
     let cli_id = short_ids(&said).next().map(String::from);
-    let line = format!("comecei «{}» no {}", s("nome"), s("repo"));
     let ws = Some(s("frente"))
         .filter(|w| !w.is_empty())
         .map(String::from);
-    let event = db::Event {
-        id: 0,
-        ws: ws.clone(),
-        at: now,
-        kind: "trabalho".into(),
-        ref_: id.clone(),
-        payload: json!({"linha": line, "nome": s("nome"), "repo": s("repo"), "pasta": s("pasta"),
-            "modelo": s("modelo"), "briefing": file, "cli": cli_id}),
-    };
-    record(cfg, &c, event)?;
-    let Some(cli_id) = cli_id else {
-        return Ok(format!(
-            "{line}, mas não consigo acompanhá-lo: o leme não entendeu a resposta do CLI ({})",
-            said.trim()
-        ));
-    };
     let task = Saved {
         task: Task {
-            id,
+            id: id.clone(),
             kind: "trabalho".into(),
             title: s("nome").into(),
-            ws,
+            ws: ws.clone(),
             state: "rodando".into(),
             place: cfg.project_name(s("pasta")),
             started_at: now,
@@ -1089,13 +1163,61 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
         pergunta: Some(s("texto").into()),
         briefing: Some(file.display().to_string()),
         repos: vec![s("repo").into()],
-        cli: Some(cli_id),
+        cli: cli_id.clone(),
         pasta: Some(s("pasta").into()),
+        modelo: Some(s("modelo").into()),
+        esforco: Some(s("esforco").into()),
         limpo: Some(false),
         ..Saved::default()
     };
-    tasks::save(&path, &task)?;
-    Ok(format!("{line}; ele aparece no painel"))
+    let mut kept = match cli_id {
+        Some(_) => tasks::save(&path, &task),
+        None => Ok(()),
+    };
+    kept = kept.and(crate::actions::started(&c, cfg, args));
+    // «Comecei» só depois de começar: o `--bg` volta antes do primeiro passo.
+    let birth = cli_id
+        .as_deref()
+        .map_or(Birth::Unknown, |id| first_step(cfg, id, FIRST_STEP));
+    kept = kept.and(match birth {
+        Birth::Stuck => crate::order::not_started(cfg),
+        Birth::Slow => crate::order::with_a_job(cfg),
+        _ => Ok(()),
+    });
+    let line = match birth {
+        Birth::Started | Birth::Unknown => format!("comecei «{}» no {}", s("nome"), s("repo")),
+        Birth::Stuck => format!("«{}» no {} {STUCK}", s("nome"), s("repo")),
+        Birth::Slow => format!(
+            "pedi «{}» no {}, que ainda está abrindo",
+            s("nome"),
+            s("repo")
+        ),
+    };
+    let event = db::Event {
+        id: 0,
+        ws,
+        at: now,
+        kind: "trabalho".into(),
+        ref_: id,
+        payload: json!({"linha": line, "nome": s("nome"), "repo": s("repo"), "pasta": s("pasta"),
+            "modelo": s("modelo"), "briefing": file, "cli": cli_id}),
+    };
+    kept = kept.and(record(cfg, &c, event));
+    if cli_id.is_none() {
+        return Ok(format!(
+            "{line}, mas não consigo acompanhá-lo: o leme não entendeu a resposta do CLI ({})",
+            said.trim()
+        ));
+    }
+    let tail = match (kept, birth) {
+        (Err(e), _) => {
+            eprintln!("leme: não gravei o registro de «{}»: {e}", s("nome"));
+            "; não consegui gravar o registro dele, então ele pode não aparecer no painel"
+        }
+        (Ok(()), Birth::Stuck) => "; o painel diz o que dá para fazer",
+        (Ok(()), _) => "; ele aparece no painel",
+    };
+    Ok(format!("{line}{tail}{without}"))
 }
 
 /// O que dizer ao operador quando o `claude --bg` recusa. A recusa comum é a da pasta que o Claude
@@ -1103,15 +1225,146 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
 /// nunca se abriu o `claude` é recusado. O trabalho não começa de outra pasta: ele precisa da do
 /// repositório para seguir o CLAUDE.md de lá. Só aqui o nome do programa aparece, porque o operador
 /// precisa abri-lo uma vez.
-fn refused(dir: &str, said: &str) -> String {
+fn refused(dir: &str, said: &str) -> Box<dyn std::error::Error> {
     if said.contains("Workspace not trusted") {
-        format!(
-            "a pasta {dir} ainda não está liberada, e o trabalho não começou. Abra `claude` nessa \
-             pasta uma vez, aceite a pergunta de confiança e peça de novo."
-        )
+        Untrusted(dir.into()).into()
     } else {
-        format!("o trabalho não começou: {said}")
+        format!("o trabalho não começou: {said}").into()
     }
+}
+
+/// Quanto esperar o primeiro passo antes de dizer que ainda está abrindo (um começo comum: ~10 s).
+const FIRST_STEP: Duration = Duration::from_secs(20);
+
+/// O que `launch` diz do trabalho que ficou no painel sem começar (`Birth::Stuck`).
+pub const STUCK: &str = "não começou: parou num aviso antes do primeiro passo";
+
+/// Como nasceu uma sessão em segundo plano.
+#[derive(Debug, PartialEq)]
+pub enum Birth {
+    Started,
+    /// Parada num diálogo, antes do primeiro passo.
+    Stuck,
+    Slow,
+    /// O CLI não deixa ver (sem o arquivo do job).
+    Unknown,
+}
+
+/// O `state.json` do job, que o CLI grava em `<conta>/jobs/<id>/`.
+fn job(claude_dir: &Path, id: &str) -> Option<Value> {
+    let path = claude_dir.join("jobs").join(id).join("state.json");
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+/// A conversa dele já existe: passou dos diálogos de abertura.
+fn has_started(v: &Value) -> bool {
+    v["linkScanPath"].is_string() || v["firstTerminalAt"].is_string() || v["state"] == "done"
+}
+
+/// Parado num aviso de antes do primeiro passo: a resposta não chega a conversa nenhuma.
+pub fn never_started(claude_dir: &Path, id: &str) -> bool {
+    job(claude_dir, id).is_some_and(|v| v["tempo"] == "blocked" && !has_started(&v))
+}
+
+fn first_step(cfg: &Config, id: &str, wait: Duration) -> Birth {
+    if !cfg.claude_dir.join("jobs").is_dir() {
+        return Birth::Unknown;
+    }
+    let until = Instant::now() + wait;
+    loop {
+        if let Some(v) = job(&cfg.claude_dir, id) {
+            if has_started(&v) {
+                return Birth::Started;
+            }
+            if v["tempo"] == "blocked" {
+                return Birth::Stuck;
+            }
+        }
+        if Instant::now() >= until {
+            return Birth::Slow;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// As duas saídas de um trabalho que não passou do aviso de abertura (os botões do cartão).
+pub const RETRY: &str = "tentar de novo";
+pub const GIVE_UP: &str = "cancelar";
+
+/// A linha, em português, do que segura um trabalho antes do primeiro passo.
+/// `needs` é o do CLI, em inglês; o que não se reconhece não vira pergunta inventada.
+fn stuck_text(needs: &str) -> String {
+    let why = if needs.contains("MCP server") {
+        let name = needs
+            .split_once('(')
+            .and_then(|(_, r)| r.split_once(')'))
+            .map_or(String::new(), |(n, _)| format!(" «{n}»"));
+        format!("o projeto quer ligar o servidor{name}, que você ainda não aprovou")
+    } else if needs.contains("continue setup") {
+        "o Claude Code abriu um aviso que só se responde num terminal".into()
+    } else {
+        "ele não disse o que falta".into()
+    };
+    format!("Parou antes de começar: {why}.")
+}
+
+/// Não passou do aviso de abertura (`follow`): não há conversa a quem responder, só começar de novo ou
+/// cancelar.
+pub fn unborn(s: &Saved) -> bool {
+    s.task.state == ASKS && s.conversa.is_none()
+}
+
+/// Começa de novo um trabalho que não passou do aviso de abertura: outra sessão, com o mesmo briefing,
+/// sem os servidores do projeto que ninguém aprovou. O segundo clique acha o trabalho já começando.
+pub fn retry(cfg: &Config, path: &Path) -> Res<String> {
+    jobs_on(cfg)?;
+    let title = tasks::load(path)?.task.title;
+    let without = waking(
+        cfg,
+        path,
+        None,
+        |s| match unborn(s) {
+            true => Ok(()),
+            false => Err(format!("«{title}» já está começando de novo").into()),
+        },
+        |s, _| rebirth(cfg, path, s),
+    )?;
+    Ok(format!("pedi «{title}» de novo{without}"))
+}
+
+/// A sessão nova de `retry`: o id dela, e o que dizer dos servidores que ficaram de fora.
+fn rebirth(cfg: &Config, path: &Path, s: &Saved) -> Res<(Option<String>, String)> {
+    let (Some(old), Some(file)) = (&s.cli, &s.briefing) else {
+        return Err(format!("não sei começar «{}» de novo", s.task.title).into());
+    };
+    // Do repositório, com o nome da cópia de antes: o CLI a reaproveita, ou a cria se não chegou a isso.
+    let repo = cfg.repos.iter().find(|(k, _)| s.repos.first() == Some(k));
+    let dir = repo.map_or_else(|| folder(cfg, s), |(_, d)| d.clone());
+    let _ = cli(cfg, &dir).args(["stop", old]).output();
+    let (off, without) = without_unapproved(cfg, &dir);
+    let copy = copy_of(cfg, &dir, &s.task.title, s.task.started_at);
+    let prompt = format!(
+        "Leia inteiro o briefing em {file} e siga-o: ele traz o pedido, o contexto e como trabalhar."
+    );
+    let (model, effort) = cfg.task("implementar");
+    let out = bg(
+        cfg,
+        &dir,
+        &format!("{PREFIX}{}", s.task.title),
+        s.modelo.as_deref().unwrap_or(model),
+        s.esforco.as_deref().unwrap_or(effort),
+        &start_args(cfg, path, copy.as_deref(), &dir, &off)?,
+        &prompt,
+    )
+    .output()?;
+    let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        return Err(refused(&dir.display().to_string(), said.trim()));
+    }
+    let new = short_ids(&said)
+        .next()
+        .ok_or("não entendi a resposta do CLI")?;
+    Ok((Some(new.into()), without))
 }
 
 /// Grava um evento no log (a verdade) e no banco.
@@ -1192,8 +1445,10 @@ pub fn follow(
                     s.task.state = "parado".into();
                     s.task.ended_at = Some(now);
                     s.task.progress = None;
-                    s.task.summary =
-                        Some("parou sem terminar; escreva a ele para continuar".into());
+                    s.task.summary = Some(match s.conversa {
+                        Some(_) => "parou sem terminar; escreva a ele para continuar".into(),
+                        None => "parou antes de começar; peça de novo".into(),
+                    });
                 });
                 failed(&id, done);
             }
@@ -1234,6 +1489,10 @@ pub fn follow(
             a
         };
         let running = a.state == "rodando";
+        // Sem a pasta dos jobs, o CLI não deixa ver; com ela, o arquivo que falta é o que ainda abre.
+        let born = !cfg.claude_dir.join("jobs").is_dir()
+            || job(&cfg.claude_dir, &a.id).is_some_and(|v| has_started(&v));
+        let stuck = a.state == ASKS && never_started(&cfg.claude_dir, &a.id);
         if ours.as_ref().is_some_and(|c| c.fechada >= c.vez) {
             if !running {
                 continue;
@@ -1259,7 +1518,13 @@ pub fn follow(
             if closes.is_some() && s.task.state == ASKS {
                 return;
             }
-            s.conversa = Some(a.session.clone());
+            // A sessão que roda e não passou da abertura ainda não tem conversa (`unborn`); a que o leme
+            // acordou já tinha.
+            if !stuck && (born || !running || s.conversa.is_some()) {
+                s.conversa = Some(a.session.clone());
+            } else if stuck && s.respondido.is_none() {
+                s.conversa = None;
+            }
             s.pasta = Some(a.cwd.clone());
             hear(s, a, since, back);
             let t = &mut s.task;
@@ -1269,10 +1534,21 @@ pub fn follow(
                 t.progress = Some(c.line(cfg.tz_hours));
             } else if a.state == ASKS {
                 let text = a.last.as_deref().unwrap_or_default();
+                let needs = job_needs(&cfg.claude_dir, &a.id);
                 t.state = ASKS.into();
-                let asked = question(text, job_needs(&cfg.claude_dir, &a.id));
-                t.summary = Some(asked).filter(|q| !q.is_empty());
-                t.options = options(text);
+                (t.summary, t.options) = if stuck {
+                    let why = stuck_text(&needs.unwrap_or_default().0);
+                    // A conversa acordada que parou no aviso continua recebendo a resposta.
+                    let out = [RETRY, GIVE_UP].map(String::from);
+                    (
+                        Some(why),
+                        out.into_iter().filter(|_| s.conversa.is_none()).collect(),
+                    )
+                } else {
+                    let asked = Some(question(text, needs)).filter(|q| !q.is_empty());
+                    let mute = || "Parou sem dizer o que falta.".to_string();
+                    (Some(asked.unwrap_or_else(mute)), options(text))
+                };
             } else if running {
                 t.state = a.state.clone();
                 // O progresso é o que ele diz que está fazendo, desde a última mensagem.
@@ -1337,8 +1613,7 @@ fn only_answered(s: &Saved, worked: bool, planned: bool) -> bool {
 /// O que o CLI diz que falta para uma sessão parada seguir (`needs`), e o porquê (`detail`), quando ela
 /// espera alguém. Fica no estado dela, em `<config>/jobs/<id>/state.json`; sem ele, nada.
 pub fn job_needs(claude_dir: &Path, id: &str) -> Option<(String, String)> {
-    let body = std::fs::read_to_string(claude_dir.join("jobs").join(id).join("state.json")).ok()?;
-    let v: Value = serde_json::from_str(&body).ok()?;
+    let v = job(claude_dir, id)?;
     let s = |k: &str| redact::redact(v[k].as_str().unwrap_or_default().trim()).into_owned();
     (v["tempo"] == "blocked").then(|| (s("needs"), s("detail")))
 }
@@ -1791,13 +2066,53 @@ fn folder(cfg: &Config, s: &Saved) -> PathBuf {
 /// trabalha: quem acabou ou o operador parou, só ele acorda.
 fn resume(cfg: &Config, path: &Path, text: &str, words: Option<&str>) -> Res<()> {
     jobs_on(cfg)?;
+    waking(
+        cfg,
+        path,
+        text.starts_with(BACK)
+            .then_some("o limite voltou; continuando"),
+        |s| match words.is_none() && tasks::ENDED.contains(&s.task.state.as_str()) {
+            true => Err("o trabalho já parou".into()),
+            false => Ok(()),
+        },
+        |s, swept| {
+            // A vez sobe antes de ele acordar: o servidor da entrega a lê ao subir.
+            let asked = contract::load(path).ok();
+            if asked.is_some() {
+                contract::edit(path, |c| c.turn(words))?;
+            }
+            // A sessão que a limpeza tirou não guarda mais as opções do começo: a entrega e a cobrança
+            // vão de novo.
+            let more = match asked.is_some() && swept {
+                true => contract::session_args(cfg, path, &unapproved_mcp(cfg, &folder(cfg, s))),
+                false => Ok(vec![]),
+            };
+            let woke = more.and_then(|more| match cfg.backend {
+                crate::config::Backend::Agy => wake_agy(path, s, text),
+                crate::config::Backend::Claude => wake(cfg, s, text, &more),
+            });
+            if let (Err(_), Some(was)) = (&woke, asked) {
+                contract::edit(path, |c| *c = was)?;
+            }
+            Ok((woke?, ()))
+        },
+    )
+}
+
+/// Marca a tarefa `acordando` e chama `wake`, que recebe se a limpeza já tinha tirado a sessão e devolve o
+/// id que o trabalho tem agora. `ready` recusa, com a trava, a tarefa que não é para acordar.
+fn waking<T>(
+    cfg: &Config,
+    path: &Path,
+    progress: Option<&str>,
+    ready: impl FnOnce(&Saved) -> Res<()>,
+    wake: impl FnOnce(&Saved, bool) -> Res<(Option<String>, T)>,
+) -> Res<T> {
     let now = time::now_ms();
     let (before, s) = tasks::edit(path, |s| {
+        ready(s)?;
         if s.acordando.is_some_and(|t| t > now) {
             return Err("o trabalho está recebendo outra mensagem".into());
-        }
-        if words.is_none() && tasks::ENDED.contains(&s.task.state.as_str()) {
-            return Err("o trabalho já parou".into());
         }
         let before = s.clone();
         s.respostas += u32::from(s.task.state == ASKS);
@@ -1812,32 +2127,15 @@ fn resume(cfg: &Config, path: &Path, text: &str, words: Option<&str>) -> Res<()>
         s.limpo = s.limpo.map(|_| false);
         s.task.state = "rodando".into();
         s.task.ended_at = None;
-        let back = text.starts_with(BACK);
-        s.task.progress = back.then(|| "o limite voltou; continuando".into());
+        s.task.progress = progress.map(String::from);
         s.task.options.clear();
         Ok((before, s.clone()))
     })?;
-    // A vez sobe antes de ele acordar: o servidor da entrega a lê ao subir.
-    let asked = contract::load(path).ok();
-    if asked.is_some() {
-        contract::edit(path, |c| c.turn(words))?;
-    }
-    // A sessão que a limpeza tirou não guarda mais as opções do começo: a entrega e a cobrança vão de novo.
-    let more = match asked.is_some() && before.limpo == Some(true) {
-        true => contract::session_args(cfg, path),
-        false => Ok(vec![]),
-    };
-    let woke = more.and_then(|more| match cfg.backend {
-        crate::config::Backend::Agy => wake_agy(path, &s, text),
-        crate::config::Backend::Claude => wake(cfg, &s, text, &more),
-    });
-    if let (Err(_), Some(was)) = (&woke, asked) {
-        contract::edit(path, |c| *c = was)?;
-    }
-    let id = woke.as_ref().ok().cloned();
+    let woke = wake(&s, before.limpo == Some(true));
+    let id = woke.as_ref().ok().map(|(id, _)| id.clone());
     let after = tasks::edit(path, |s| {
-        match id {
-            Some(id) => s.cli = id,
+        match &id {
+            Some(id) => s.cli = id.clone(),
             // Parado no meio disso, fica parado.
             None if s.task.state == "rodando" => *s = before,
             None => {}
@@ -1847,10 +2145,10 @@ fn resume(cfg: &Config, path: &Path, text: &str, words: Option<&str>) -> Res<()>
         Ok(s.clone())
     })?;
     // O operador mandou parar enquanto ele acordava: quem acordou para de novo.
-    if let (Ok(Some(id)), "parado") = (&woke, after.task.state.as_str()) {
+    if let (Some(Some(id)), "parado") = (&id, after.task.state.as_str()) {
         let _ = cli(cfg, &folder(cfg, &after)).args(["stop", id]).output();
     }
-    woke.map(|_| ())
+    woke.map(|(_, said)| said)
 }
 
 /// A cópia que a limpeza tirou volta ao mesmo lugar, quando o operador escreve ao trabalho: é pela pasta
@@ -4327,6 +4625,264 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// «Comecei» só com o primeiro passo dado; parado num aviso, a resposta e a linha dizem; o
+    /// servidor do projeto que ninguém aprovou fica de fora, e a resposta diz.
+    #[test]
+    fn started_is_said_only_after_the_first_step_and_unapproved_servers_stay_out() {
+        crate::brain::tests::use_fake_claude();
+        let mut cfg = config("bg-nasce");
+        cfg.claude_dir = cfg.data_dir.join("conta");
+        let repo = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(
+            repo.join(".mcp.json"),
+            r#"{"mcpServers":{"ja-aprovado":{},"leme-app":{}}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(repo.join(".claude")).unwrap();
+        std::fs::write(
+            repo.join(".claude/settings.local.json"),
+            r#"{"enabledMcpjsonServers":["ja-aprovado"]}"#,
+        )
+        .unwrap();
+        cfg.repos = vec![("acme/loja".into(), repo.clone())];
+        cfg.ensure_data_dir().unwrap();
+        assert_eq!(unapproved_mcp(&cfg, &repo), ["leme-app"]);
+
+        let job = cfg.claude_dir.join("jobs/1a2b3c4d");
+        std::fs::create_dir_all(&job).unwrap();
+        let state = |s: &str| std::fs::write(job.join("state.json"), s).unwrap();
+        let args = launch_args(
+            &cfg,
+            &json!({"repo": "loja", "nome": "x", "briefing": "y"}),
+            "geral",
+        )
+        .unwrap();
+        state(r#"{"state":"working","tempo":"active","linkScanPath":"/x.jsonl"}"#);
+        assert_eq!(
+            launch(&cfg, &args).unwrap(),
+            "comecei «x» no acme/loja; ele aparece no painel. O servidor «leme-app» do projeto ainda \
+             não foi aprovado, então ele trabalha sem ele"
+        );
+        let bg = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+        // Um `--settings` só: o da entrega leva também o que fica de fora.
+        assert_eq!(bg.matches("--settings").count(), 1, "{bg}");
+        let file = bg.split("--settings ").nth(1).unwrap();
+        let file = std::fs::read_to_string(file.split(' ').next().unwrap()).unwrap();
+        let file: Value = serde_json::from_str(&file).unwrap();
+        assert_eq!(file["disabledMcpjsonServers"], json!(["leme-app"]));
+        assert!(file["hooks"]["Stop"].is_array(), "{file}");
+
+        state(
+            r#"{"state":"working","tempo":"blocked","needs":"open this session to continue setup"}"#,
+        );
+        let said = launch(&cfg, &args).unwrap();
+        assert!(
+            said.starts_with("«x» no acme/loja não começou: parou num aviso"),
+            "{said}"
+        );
+        assert!(never_started(&cfg.claude_dir, "1a2b3c4d"));
+        assert_eq!(
+            job_needs(&cfg.claude_dir, "1a2b3c4d").unwrap().0,
+            "open this session to continue setup"
+        );
+        for (needs, part) in [
+            (
+                "approve 1 new project MCP server (leme-app) — attach to respond",
+                "quer ligar o servidor «leme-app», que você ainda não aprovou",
+            ),
+            (
+                "open this session to continue setup",
+                "só se responde num terminal",
+            ),
+            ("", "não disse o que falta"),
+        ] {
+            let text = stuck_text(needs);
+            assert!(text.contains(part), "{text}");
+        }
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O aviso de abertura só tem duas saídas, e dois cliques em «tentar de novo» sobem uma sessão; a
+    /// parada que não se explica não oferece nenhuma das duas.
+    #[test]
+    fn a_job_stuck_before_its_first_step_starts_again_only_once() {
+        crate::brain::tests::use_fake_claude();
+        let mut cfg = config("bg-de-novo");
+        cfg.claude_dir = cfg.data_dir.join("conta");
+        let state = cfg.claude_dir.join("jobs/1a2b3c4d/state.json");
+        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+        let repo = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(&repo).unwrap();
+        cfg.repos = vec![("acme/loja".into(), repo.clone())];
+        cfg.ensure_data_dir().unwrap();
+        db::open(&cfg.db_path()).unwrap();
+        let setup = r#"{"state":"working","tempo":"blocked","needs":"open this session to continue setup"}"#;
+        std::fs::write(&state, setup).unwrap();
+        let a = json!({"repo": "loja", "nome": "x", "briefing": "y"});
+        launch(&cfg, &launch_args(&cfg, &a, "geral").unwrap()).unwrap();
+        let id = tasks::all(&cfg)[0].task.id.clone();
+        let path = tasks::path(&cfg, &id);
+        let blocked = Agent {
+            id: "1a2b3c4d".into(),
+            session: "s".into(),
+            cwd: repo.display().to_string(),
+            state: ASKS.into(),
+            alive: true,
+            idle: false,
+            last: None,
+            heard: Heard::default(),
+        };
+        let look = || {
+            follow(
+                &cfg,
+                std::slice::from_ref(&blocked),
+                &mut Last::default(),
+                i64::MAX,
+            );
+            tasks::load(&path).unwrap()
+        };
+        let s = look();
+        assert!(unborn(&s));
+        assert_eq!(s.task.options, [RETRY, GIVE_UP]);
+        assert!(
+            s.task
+                .summary
+                .unwrap()
+                .starts_with("Parou antes de começar: ")
+        );
+        let said = tasks::tell(&cfg, &id, "e aí?").unwrap_err().to_string();
+        assert!(said.contains("não há a quem responder"), "{said}");
+        assert!(tasks::told(&path).is_empty(), "nada fica na fila");
+
+        // O operador diz do jeito dele, e o modelo diz qual das duas saídas é: a frase tem de ser dele.
+        std::fs::write(repo.join("fechada"), "").unwrap();
+        crate::actions::open_turn(&cfg, "geral", "Tenta!").unwrap();
+        let say = |text: &str, parado: Option<&str>| {
+            let a = json!({"id": id, "texto": text, "parado": parado});
+            let said = crate::mcp::call(&cfg, "dizer_ao_trabalho", &a);
+            said.unwrap_err().to_string()
+        };
+        assert!(say("tenta", None).contains("não há a quem responder"));
+        assert!(say("cancela", Some(GIVE_UP)).contains("é do operador"));
+        assert!(say("tenta", Some(RETRY)).contains("não está liberada"));
+
+        // Com texto de terceiros no turno, nenhuma das duas saídas; antes dele, na conversa, tentar de novo
+        // também não, nem com um «não».
+        std::fs::remove_file(repo.join("fechada")).unwrap();
+        let turn = crate::actions::turn_path(&cfg);
+        let log = repo.join("args-bg.txt");
+        let bgs = || std::fs::read_to_string(&log).unwrap().lines().count();
+        let before = bgs();
+        crate::actions::open_turn(&cfg, "geral", "não quero cancelar o trabalho").unwrap();
+        assert!(say("quero cancelar", Some(GIVE_UP)).contains("não pede isso"));
+        crate::actions::open_turn(&cfg, "geral", "vê se vale tentar de novo").unwrap();
+        crate::actions::contaminate(&cfg).unwrap();
+        assert!(say("vê se vale", Some(GIVE_UP)).contains("só vale pelo clique"));
+        crate::actions::edit_turn(&turn, |t| {
+            (t["contaminado"], t["herdado"]) = (false.into(), "terceiros".into())
+        })
+        .unwrap();
+        for (text, way) in [("vê se vale", Some(RETRY)), (RETRY, None)] {
+            assert!(say(text, way).contains("só vale pelo clique"));
+        }
+        crate::actions::open_turn(&cfg, "geral", "não tenta de novo ainda, vou ver").unwrap();
+        assert!(say("tenta de novo ainda", Some(RETRY)).contains("não pede isso"));
+        assert_eq!(bgs(), before);
+        assert!(unborn(&tasks::load(&path).unwrap()));
+        std::fs::write(repo.join("fechada"), "").unwrap();
+
+        // O CLI recusa: volta a esperar, com as duas saídas.
+        assert!(tasks::tell(&cfg, &id, RETRY).is_err());
+        let s = tasks::load(&path).unwrap();
+        assert!(unborn(&s) && s.task.options == [RETRY, GIVE_UP]);
+        std::fs::remove_file(repo.join("fechada")).unwrap();
+
+        let before = bgs();
+        let click = || tasks::tell(&cfg, &id, RETRY).is_ok();
+        let both = std::thread::scope(|t| {
+            let (a, b) = (t.spawn(click), t.spawn(click));
+            [a.join().unwrap(), b.join().unwrap()]
+        });
+        assert_eq!(bgs() - before, 1, "{both:?}");
+        assert_eq!(tasks::load(&path).unwrap().task.state, "rodando");
+
+        // A nova tentativa apareceu rodando e travou no mesmo aviso: as duas saídas continuam valendo.
+        let opening = r#"{"state":"working","tempo":"active"}"#;
+        std::fs::write(&state, opening).unwrap();
+        let running = Agent {
+            state: "rodando".into(),
+            ..blocked.clone()
+        };
+        follow(&cfg, &[running], &mut Last::default(), i64::MAX);
+        assert_eq!(tasks::load(&path).unwrap().conversa, None);
+        std::fs::write(&state, setup).unwrap();
+        assert!(unborn(&look()));
+
+        // Passou da abertura e parou sem uma palavra: a conversa existe, e responder leva a ela.
+        std::fs::write(&state, r#"{"tempo":"blocked","linkScanPath":"/x.jsonl"}"#).unwrap();
+        let s = look();
+        assert_eq!(
+            s.task.summary.as_deref(),
+            Some("Parou sem dizer o que falta.")
+        );
+        assert!(s.task.options.is_empty() && !unborn(&s));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[test]
+    fn a_started_job_is_kept_before_its_first_step_and_never_an_error() {
+        crate::brain::tests::use_fake_claude();
+        let mut cfg = config("bg-no-ar");
+        cfg.claude_dir = cfg.data_dir.join("conta");
+        let state = cfg.claude_dir.join("jobs/1a2b3c4d/state.json");
+        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+        let repo = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(&repo).unwrap();
+        cfg.repos = vec![("acme/loja".into(), repo.clone())];
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        let args = |name: &str| {
+            let a = json!({"repo": "loja", "nome": name, "briefing": "y"});
+            launch_args(&cfg, &a, "geral").unwrap()
+        };
+        // Sem o primeiro passo, o começo ainda espera, e o trabalho já tem dono.
+        std::thread::scope(|t| {
+            let start = t.spawn(|| launch(&cfg, &args("animação")).map_err(|e| e.to_string()));
+            let until = Instant::now() + Duration::from_secs(15);
+            while tasks::all(&cfg).is_empty() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!start.is_finished(), "ainda espera o primeiro passo");
+            assert_eq!(tasks::all(&cfg)[0].cli.as_deref(), Some("1a2b3c4d"));
+            std::fs::write(&state, r#"{"linkScanPath": "x"}"#).unwrap();
+            assert_eq!(
+                start.join().unwrap().unwrap(),
+                "comecei «animação» no acme/loja; ele aparece no painel"
+            );
+        });
+        // O evento não se grava: ele começou, e pedir de novo subiria outro.
+        c.execute_batch(
+            "CREATE TRIGGER cheio BEFORE INSERT ON event BEGIN SELECT RAISE(FAIL, 'cheio'); END",
+        )
+        .unwrap();
+        crate::actions::open_turn(&cfg, "geral", "arruma o frete da loja").unwrap();
+        let said = crate::order::work(
+            &cfg,
+            &crate::actions::turn(&cfg).unwrap(),
+            &json!({"repo": "loja", "nome": "frete", "briefing": "y", "ordem": "arruma o frete"}),
+        )
+        .unwrap();
+        assert!(
+            said.starts_with("comecei «frete» no acme/loja; não consegui gravar o registro"),
+            "{said}"
+        );
+        assert!(crate::actions::waiting(&c).unwrap().is_empty());
+        let bg = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+        assert_eq!(bg.lines().count(), 2, "{bg}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// O cérebro pede um trabalho: com as palavras do operador (ou o «pode» dele à oferta do turno
     /// anterior) e o turno limpo, começa na hora (T1), com o briefing em arquivo e o evento na frente;
     /// a ideia do leme é recusada sem cartão; o turno contaminado vira cartão; a pasta que o CLI não
@@ -4410,10 +4966,17 @@ mod tests {
 
         // A ideia é do leme: nada começa e nada vira cartão; ela vai numa frase da resposta.
         let (err, text) = call(ask("importação", ""));
-        assert!(err && text.contains("trabalho é do operador"), "{text}");
+        assert!(err && text.contains("não comecei"), "{text}");
         assert!(crate::actions::get(&c, 2).is_err(), "não vira cartão");
         // O «pode» do operador à oferta, no turno seguinte, começa como pedido dele.
+        crate::order::close(
+            &cfg,
+            "pedidos",
+            "o que há?",
+            "Quer que eu arrume a importação na loja?",
+        );
         crate::actions::open_turn(&cfg, "pedidos", "Pode!").unwrap();
+        crate::order::open(&cfg, "pedidos", &crate::actions::turn_path(&cfg), i64::MAX).unwrap();
         let mut yes = ask("importação", "pode");
         yes["palavras"] = "apaga a tabela inteira".into();
         let (err, text) = call(yes);
@@ -4485,6 +5048,7 @@ mod tests {
                 .unwrap(),
             "Enter começa · x recusa · e edita"
         );
+        crate::actions::decide(&c, &cfg, 3, "recusada").unwrap();
 
         // Uma mensagem comum depois dele, na mesma conversa: o texto continua lá, e ainda é cartão.
         let path = crate::actions::turn_path(&cfg);
@@ -4501,6 +5065,7 @@ mod tests {
         let (_, text) = call(ask("listar agora", "começa um trabalho na loja"));
         assert!(text.starts_with("Proposta 4 criada"), "{text}");
         assert_eq!(crate::actions::get(&c, 4).unwrap().status, "pendente");
+        crate::actions::decide(&c, &cfg, 4, "recusada").unwrap();
 
         // O que a tela não mostra não entra no cartão nem no briefing.
         let (err, text) = call(ask("listar\u{e0061} tudo", "começa um trabalho na loja"));
@@ -4543,6 +5108,7 @@ mod tests {
             .count();
         assert_eq!(briefs, 2, "só o briefing dos trabalhos que começaram");
         assert_eq!(crate::actions::get(&c, 5).unwrap().status, "falhou");
+        crate::actions::decide(&c, &cfg, 6, "recusada").unwrap();
         let (err, text) = call(
             json!({"repo": "outra", "nome": "x", "briefing": "y", "ordem": "começa um trabalho na loja", "motivo": "z"}),
         );
