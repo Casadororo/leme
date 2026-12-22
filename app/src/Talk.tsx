@@ -2,7 +2,7 @@
 // fazer com cada mensagem.
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ActionCard } from './ActionCard'
-import { age, layout, nextAge, type Chat, type Item, type Proposal, type Row, type Turn } from './chat'
+import { age, layout, nextAge, replyId, tail, type Chat, type Item, type Proposal, type Row, type Turn } from './chat'
 import { Icon } from './icons'
 import { Fold, Helm } from './Mark'
 import { render } from './markdown'
@@ -16,7 +16,11 @@ import type { Told } from './protocol/Told'
 import { Ask, Batch, Block, Notice, Notices, Question } from './Results'
 
 /** Quando a janela abriu: a divisa entre a conversa de antes e a de agora. */
-const OPENED = new Date(performance.timeOrigin).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+const OPENED = new Date(performance.timeOrigin)
+const opened = () => {
+  const day = OPENED.toDateString() === new Date().toDateString() ? 'hoje' : OPENED.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })
+  return `reaberto ${day} às ${OPENED.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
+}
 
 /** O que se faz com uma peça da conversa. */
 export type Does = {
@@ -30,8 +34,8 @@ export type Does = {
   speak: (id: string, text: string) => void
 }
 
-/** As linhas de uma conversa, com o que se conta delas: a última pergunta de cada tarefa (a que ainda espera) e
- * quantas são coisa que se lê (a rota e o fim do turno não), para o «N novas». */
+/** As linhas de uma conversa, com o que se conta delas: a última pergunta de cada tarefa (a que ainda espera), quantas são
+ * coisa que se lê (a rota e o fim do turno não), para o «N novas», e o que está sendo escrito no lugar em que vai ficar. */
 export function useRows(items: Item[], tasks: Record<string, Task>) {
   const list = useMemo(() => layout(items), [items])
   const lastAsk = useMemo(() => new Map(list.flatMap((r) => (r.k === 'ask' && r.e.task ? [[r.e.task, r.e.id] as const] : []))), [list])
@@ -56,13 +60,16 @@ function rowKey(r: Row): string | null {
   return it.k === 'card' ? `c:${it.p.id}` : it.k === 'text' ? it.id : it.k === 'kept' ? `k:${it.id}` : it.k === 'mine' && it.id ? it.id : null
 }
 
-export function Rows({ rows: { list, lastAsk, now }, tasks, opened = null, keyCard, asked, speaking, does }: { rows: ReturnType<typeof useRows>; tasks: Record<string, Task>; /** A ficha aberta: o resultado dela não oferece abri-la. */ opened?: string | null; /** O cartão que as teclas da caixa vazia decidem. */ keyCard: Proposal | null; /** As mensagens que esperam uma resposta do operador. */ asked: Map<string, Asking>; speaking: string | null; does: Does }) {
+export function Rows({ rows: { list, lastAsk, now }, going, tasks, opened = null, keyCard, asked, speaking, does }: { rows: ReturnType<typeof useRows>; /** O que se escreve agora: na principal, tudo menos o da ficha (`not`); na dela, só o dela (`only`). */ going: Omit<Parameters<typeof Going>[0], 'at'>; tasks: Record<string, Task>; /** A ficha aberta: o resultado dela não oferece abri-la. */ opened?: string | null; /** O cartão que as teclas da caixa vazia decidem. */ keyCard: Proposal | null; /** As mensagens que esperam uma resposta do operador. */ asked: Map<string, Asking>; speaking: string | null; does: Does }) {
   // Um resultado entra acima do que espera: a linha segue a mesma (com o que se digitou nela), seja qual for a posição.
   const keys = new Set<string>()
   // O que vem depois e não conta: outra que terminou, uma nota, o fim do turno e o começo de uma que ainda anda.
   const passes = (r: Row) => r.k === 'ends' || (r.k === 'item' && (r.it.k === 'note' || r.it.k === 'done')) || (r.k === 'start' && !!r.e.task && !!tasks[r.e.task] && !ended(tasks[r.e.task]))
   const last = (i: number) => list.slice(i + 1).every(passes)
-  return list.map((r: Row, i) => {
+  // Uma resposta termina acima do cartão que ela propôs: é lá que ela cresce.
+  const cards = list.length - tail(list.map((r) => (r.k === 'item' ? r.it : ({ k: 'note' } as Item))))
+  const own = new Set(list.slice(list.length - cards).flatMap((r) => (r.k === 'item' && r.it.k === 'card' ? [r.it.p.ws ?? ''] : [])))
+  const drawn = list.map((r: Row, i) => {
     let key = rowKey(r) ?? `${i}`
     if (keys.has(key)) key = `${key}:${i}`
     keys.add(key)
@@ -91,23 +98,26 @@ export function Rows({ rows: { list, lastAsk, now }, tasks, opened = null, keyCa
         return r.es.length === 1 ? <Notice key={key} e={r.es[0]} open={does.send} /> : <Notices key={key} list={r.es} open={does.send} />
     }
   })
+  // Uma lista só: o cartão decidido, que deixa de esperar, continua a mesma peça.
+  if (cards) drawn.splice(drawn.length - cards, 0, <Going key="acima" {...going} at={(ws) => own.has(ws)} />)
+  return [...drawn, <Going key="fim" {...going} at={(ws) => !own.has(ws)} />]
 }
 
 /** O pensamento do turno em andamento, por frente: «Pensando», o relógio e os últimos passos em
  * palavras de trabalho, embaixo do que o turno já escreveu; quando o texto seguinte começa, ele toma o
  * lugar dos passos. Com mais de uma frente (ou uma que
- * não é a do último turno mostrado), o nome dela vem antes. `only`: só o da conversa da ficha; `not`: menos o dela. */
-export function Going({ chat, only, not }: { chat: Chat; only?: string; not?: string | null }) {
+ * não é a do último turno mostrado), o nome dela vem antes. */
+function Going({ chat, only, not, at }: { chat: Chat; only?: string; not?: string | null; /** As frentes deste lugar da conversa. */ at: (ws: string) => boolean }) {
   const all = [...new Set([...Object.keys(chat.partial), ...Object.keys(chat.live)])]
-  const going = all.filter((ws) => (only ? ws === only : ws !== not)).sort()
+  const going = all.filter((ws) => (only ? ws === only : ws !== not) && at(ws)).sort()
   // Enquanto a análise de uma frente roda, a caixa dela mostra o que se faz: o «Pensando» não repete.
   const analyzing = new Set(Object.values(chat.tasks).flatMap((t) => (t.kind === 'analise' && t.state === 'rodando' ? [t.ws ?? ''] : [])))
-  if (going.length === 0) return chat.busy && !only && all.length === 0 && analyzing.size === 0 ? <Thinking /> : null
+  if (going.length === 0) return chat.busy && !only && all.length === 0 && analyzing.size === 0 && at('') ? <div className="resposta" data-m="v:" data-home="conversa"><Thinking /></div> : null
   return going.map((ws) => {
     const live = chat.live[ws]
     if (!chat.partial[ws] && live && analyzing.has(ws)) return null
     return (
-      <div key={ws} className="resposta escreve">
+      <div key={ws} className="resposta escreve" data-m={`v:${ws}`} data-era="v:" data-home="conversa">
         {!only && (going.length > 1 || ws !== chat.turnWs) && <p className="de-onde">{ws}</p>}
         {chat.partial[ws] || !live ? <Paced text={chat.partial[ws] ?? ''} testId="partial" /> : <Thinking tools={live.tools.length ? live.tools : [live.line]} />}
       </div>
@@ -161,11 +171,11 @@ function Paced({ text, from = 0, testId }: { text: string; from?: number; testId
 
 /** Uma resposta inteira: continua de onde o texto que crescia parou, ou aparece de uma vez (a que veio do histórico, ou
  * curta). No rodapé, o que o turno fez (os passos abrem embaixo), o que a memória trouxe e o «Ouvir». */
-function Reply({ id, text, brief, turn, speaking, does }: { id: string; text: string; brief?: boolean; turn?: Turn; speaking: boolean; does: Does }) {
+function Reply({ id, ws, text, brief, turn, speaking, does }: { id: string; /** A frente que a escreveu. */ ws?: string; text: string; brief?: boolean; turn?: Turn; speaking: boolean; does: Does }) {
   const k = key(text)
   const from = k ? revealed.get(k) : undefined
   return (
-    <div className="resposta" data-m={id} data-home="conversa">
+    <div className="resposta" data-m={id} data-era={`v:${ws}`} data-home="conversa">
       {/* A frase de andamento antes de uma ferramenta fica mais apagada e sem o «Ouvir». */}
       {brief || from === undefined || from >= text.length ? <Markdown text={text} className={brief ? 'text remark' : 'text'} /> : <Paced text={text} from={from} />}
       {turn ? (
@@ -355,7 +365,7 @@ export const Entry = memo(function Entry({ it, turn, keys, age, asked, speaking,
   switch (it.k) {
     case 'mine':
       return (
-        <Mine id={it.id} images={it.images} text={it.text}>
+        <Mine id={it.id ?? (it.told ? `dito:${it.told.n}` : replyId(it))} images={it.images} text={it.text}>
           {it.told && <ToldTools m={it.told} retell={does.retell} />}
           {asked && <Asked a={asked} replied dismiss={does.dismiss} />}
         </Mine>
@@ -363,7 +373,7 @@ export const Entry = memo(function Entry({ it, turn, keys, age, asked, speaking,
     case 'route':
       // A conversa trocou de frente sem o operador pedir: a linha se destaca e oferece voltar.
       return (
-        <p className="nota route switched">
+        <p className="nota route switched" data-m={replyId(it)} data-home="conversa">
           {it.line}
           <button className="link" data-testid="voltar" onClick={() => does.send(`/mover ${it.back}`)}>
             voltar para {it.back}
@@ -371,11 +381,11 @@ export const Entry = memo(function Entry({ it, turn, keys, age, asked, speaking,
         </p>
       )
     case 'text':
-      return <Reply id={it.id} text={it.text} brief={it.brief} turn={turn} speaking={speaking} does={does} />
+      return <Reply id={it.id} ws={it.ws} text={it.text} brief={it.brief} turn={turn} speaking={speaking} does={does} />
     case 'done':
       // O turno que acabou sem uma resposta escrita: só o rodapé.
       return (
-        <div className="resposta">
+        <div className="resposta" data-m={replyId(it)} data-era={`v:${it.turn.ws}`} data-home="conversa">
           <Foot turn={it.turn} recall={does.recall} />
         </div>
       )
@@ -384,7 +394,7 @@ export const Entry = memo(function Entry({ it, turn, keys, age, asked, speaking,
     case 'event':
       return null
     case 'note':
-      return it.level === 'rule' ? <p className="divisa">reaberto às {OPENED}</p> : <p className={`nota ${it.level}`}>{it.text}</p>
+      return it.level === 'rule' ? <p className="divisa" data-m="divisa" data-home="conversa">{opened()}</p> : <p className={`nota ${it.level}`} data-m={replyId(it)} data-home="conversa">{it.text}</p>
     case 'kept':
       return <Kept id={it.id} text={it.text} invalid={does.invalid} />
   }
@@ -396,7 +406,7 @@ export const Entry = memo(function Entry({ it, turn, keys, age, asked, speaking,
 function Kept({ id, text, invalid }: { id: number; text: string; invalid: (memo: Memo, back: boolean) => void }) {
   const [undone, setUndone] = useState(false)
   return (
-    <p className="nota guardado" data-testid="guardado">
+    <p className="nota guardado" data-testid="guardado" data-m={`k:${id}`} data-home="conversa">
       <Icon n="memoria" size={14} />
       <span>
         {undone ? 'Desfeito: ' : 'Guardei na memória: '}

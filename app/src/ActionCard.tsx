@@ -1,18 +1,22 @@
 // O cartão de uma ação que o leme prepara (um card, uma mensagem, um merge, um trabalho). Um componente só: ele não
 // pergunta o tipo da ação. O que muda vem do núcleo no protocolo: o verbo («Criar»), o verbo em andamento («Criando…»),
-// o feito («Criado»), o que se pode trocar e o link do que a ação criou. Nasce pequeno (o título, o destino e um resumo
-// cortado do próprio texto pelo núcleo), e «ver tudo» abre o resto; decidido, vira uma linha.
-import { useEffect, useState } from 'react'
-import { headed, type Card } from './chat'
+// o feito («Criado»), o que se pode trocar e o link do que a ação criou. O texto exato está sempre à vista: um comprido
+// demais rola dentro do cartão, que diz que ele continua; decidido, vira uma linha.
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { headed, type Card, type Proposal } from './chat'
 import { Icon, KIND_ICON } from './icons'
 import { Fold } from './Mark'
 import { OpenLink } from './pieces'
+import { Moves } from './Mover'
 import type { Choice } from './protocol/Choice'
 
 type Decide = (id: number, choice: Choice, text?: string) => void
 
 /** Quanto o «Enviado» fica no botão antes de o cartão virar uma linha. */
 const SETTLE = 1300
+
+/** Até que altura o texto do cartão aparece inteiro. */
+const TALL = 320
 
 /** `keys`: as teclas da caixa vazia decidem este cartão (`nextCard`); com vários esperando, os outros não
  * as mostram. `age`: de quando ele é, se não é de agora. */
@@ -26,29 +30,31 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
   const [typed, setTyped] = useState('')
   const named = !p.confirm || typed.trim() === p.confirm
   const waiting = decided === null && run === null && tap === null
-  // O botão apertado, na hora: o cartão recolhe e mostra o andamento sem esperar o núcleo.
+  // O botão apertado, na hora: ele mostra o andamento sem esperar o núcleo.
   const busy = tap === 'retry' || (decided === null && (run !== null || tap === 'approve'))
   const refused = decided === null && tap === 'refuse'
   const status = refused ? 'recusada' : busy ? 'rodando' : (decided?.status ?? 'pendente')
   const done = status === 'feita'
   const trouble = status === 'falhou' || status === 'incerta'
   const [settled, settle] = useState(done)
+  const moves = useContext(Moves)
   useEffect(() => {
     if (!done || settled) return
-    const t = setTimeout(() => settle(true), SETTLE)
+    const t = setTimeout(() => (settle(true), moves()), SETTLE)
     return () => clearTimeout(t)
-  }, [done, settled])
+  }, [done, settled, moves])
+  const text = useRef<HTMLQuoteElement>(null)
+  const [long, setLong] = useState(false)
+  useLayoutEffect(() => setLong((text.current?.scrollHeight ?? 0) > TALL + 1))
   if ((done && settled) || (!waiting && !busy && !done && !trouble)) return <Line c={c} status={status} />
 
   const approve = () => named && decide(p.id, 'approve', p.confirm ? typed.trim() : undefined)
   const saveSwap = () => swap?.trim() && (decide(p.id, 'board', swap.trim()), setSwap(null))
-  // O nome de um card já é a primeira linha do texto dele, e o resumo vem sem ela.
+  // O nome de um card já é a primeira linha do texto dele.
   const titled = headed(p)
   const editing = waiting && (draft !== null || swap !== null)
   const expanded = waiting && (open || editing)
-  // O núcleo diz quais avisos são ruins; a tela só os pinta. O que é ruim fica à vista, recolhido ou aberto.
-  const checks = p.checks.filter((x) => expanded || (waiting && p.bad.includes(x)))
-  const more = !p.whole || !!p.rationale || !!p.alt || !!p.detail || !!p.opens || p.checks.some((x) => !p.bad.includes(x))
+  const more = long || !!p.alt || !!p.detail || !!p.opens
   return (
     <section className={`cartao proposal k-${p.kind} ${p.tier.toLowerCase()} ${status} ${expanded ? 'aberto' : 'recolhido'}`} data-testid={`proposta-${p.id}`} data-m={`c:${p.id}`} data-home="conversa" aria-label={p.title}>
       <header>
@@ -66,28 +72,21 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
       </header>
       {draft !== null && waiting ? (
         <textarea className="edita" aria-label="texto da proposta" data-edicao autoFocus value={draft} rows={2} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && (e.preventDefault(), setDraft(null))} />
-      ) : expanded ? (
-        <blockquote className="cartao-texto exact">{paragraphs(p.text)}</blockquote>
       ) : (
-        (p.summary || titled) && (
-          <div className="cartao-texto">
-            {titled && <b>{p.title}</b>}
-            <p className="resumo" data-testid="resumo-do-cartao">
-              {p.summary}
-            </p>
-          </div>
-        )
+        <blockquote ref={text} className={`cartao-texto exact ${titled ? 'com-nome' : ''}`} data-testid="texto-do-cartao" style={expanded ? undefined : { maxHeight: TALL }}>
+          {paragraphs(p.text)}
+        </blockquote>
       )}
-      {expanded && (p.rationale || p.alt || p.opens) && (
+      {waiting && (p.rationale || expanded) && (p.rationale || p.alt || p.opens) && (
         <div className="porques">
           {p.rationale && <p className="porque why">Por quê: {p.rationale}</p>}
-          {p.alt && <p className="porque alt">Outra opção: {p.alt}</p>}
-          {p.opens && <p className="porque opens">Depois: botão «Abrir no {p.opens}»</p>}
+          {expanded && p.alt && <p className="porque alt">Outra opção: {p.alt}</p>}
+          {expanded && p.opens && <p className="porque opens">Depois: botão «Abrir no {p.opens}»</p>}
         </div>
       )}
-      {checks.length > 0 && (
+      {p.checks.length > 0 && (
         <ul className="provas checks">
-          {checks.map((x) => (
+          {p.checks.map((x) => (
             <li key={x} className={p.bad.includes(x) ? 'bad' : ''}>
               {/* O tamanho da mudança é uma medida, e não algo que passou. */}
               {!/^\d+ arquivos?\b/.test(x) && <Icon n={p.bad.includes(x) ? 'alerta' : 'check'} size={13} />}
@@ -161,13 +160,13 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
               Recusar
             </button>
             {more && (
-              <button className="ghost" data-testid="ver-tudo" aria-expanded={expanded} onClick={() => setOpen(!open)}>
+              <button className="ghost" data-testid="ver-tudo" aria-expanded={expanded} onClick={() => (setOpen(!open), moves())}>
                 {expanded ? 'Recolher' : 'Ver tudo'}
               </button>
             )}
-            {!expanded && p.hides && (
+            {!expanded && long && (
               <span className="porque" data-testid="o-que-esconde">
-                {p.hides}
+                {continues(p.hides)}
               </span>
             )}
             {c.edited && <span className="porque aviso">Texto trocado: confirme de novo.</span>}
@@ -205,13 +204,19 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
  * sair), e o respiro entre os parágrafos é o da folha. */
 const paragraphs = (text: string) => text.split(/(\n{2,})/).map((x, i) => (i % 2 ? x : <p key={i}>{x}</p>))
 
+/** O que dizer de um texto que rola: que ele continua, e os links e as menções que ele tem, porque podem estar embaixo. */
+const continues = (hides: string | null | undefined) => {
+  const has = (hides ?? '').replace(/^(mais \d+ linhas?|o texto continua)(, )?/, '')
+  return has ? `o texto continua e tem: ${has}` : 'o texto continua'
+}
+
 /** O destino: o lugar em destaque, e o resto (o fio, o quadro) ao lado. */
 function To({ to }: { to: string }) {
   const [place, ...rest] = to.split(' · ')
   return (
     <span className="to">
       <b>{place}</b>
-      {rest.length > 0 && <span className="dim"> {rest.join(' · ')}</span>}
+      {rest.length > 0 && <span className="dim">{rest.join(' · ')}</span>}
     </span>
   )
 }
@@ -236,32 +241,47 @@ function Trouble({ c }: { c: Card }) {
   )
 }
 
+/** O que a linha diz do que foi feito: o quê e onde. Um tipo sem frase própria diz o feito e o começo do texto. */
+function told(p: Proposal): [string, string] {
+  const place = p.to.split(' · ')[0]
+  switch (p.kind) {
+    case 'envio':
+      return [`${p.done} em ${place}`, p.text]
+    case 'card':
+      return [p.done, p.to]
+    case 'trabalho':
+      return ['Trabalho começou', `em ${place}`]
+    case 'merge':
+      return [place, 'entrou']
+    default:
+      return [p.done, p.summary.split('\n')[0]]
+  }
+}
+
 /** O cartão decidido: o feito, com o link do que ele criou e a conferência que chega atrás, ou a linha do que não foi
  * adiante. O clique mostra o texto que saiu. */
 function Line({ c, status }: { c: Card; status: string }) {
   const { p, decided, checked } = c
   const [on, setOn] = useState(false)
   const done = status === 'feita'
+  const [what, where] = done ? told(p) : [p.title, status === 'recusada' ? 'recusado' : (decided?.line ?? '')]
   return (
     <div className={`cartao-linha proposal ${status}`} data-testid={`proposta-${p.id}`} data-m={`c:${p.id}`} data-home="conversa">
       <div className="linha-com">
-        <button className="linha" aria-expanded={on} onClick={() => setOn(!on)}>
+        <button className={`linha ${done && p.kind === 'envio' ? 'de-envio' : ''}`} data-testid="decisao" aria-expanded={on} onClick={() => setOn(!on)}>
           <span className={`sinal-linha ${done ? 'ok' : ''}`}>
             <Icon n={done ? 'check' : status === 'expirada' ? 'relogio' : 'x'} size={14} />
           </span>
-          <b>
-            <span data-testid="decisao">{done ? p.done : status === 'recusada' ? 'Recusado' : decided?.line}</span>
-            {done && ` em ${p.to.split(' · ')[0]}`}
-          </b>
-          <span>{done ? p.summary.split('\n')[0] : `${p.title} · ${p.to}`}</span>
+          <b>{what}</b>
+          <span>{where}</span>
+          {done && (
+            <em className={`checked ${checked ? (checked.ok ? 'ok' : 'bad') : 'wait'}`} data-testid="conferencia">
+              {checked ? checked.line : decided?.check ? 'conferindo…' : decided?.line.replace(/^✓ /, '')}
+            </em>
+          )}
           <Icon n="baixo" size={14} className="abre" />
         </button>
         {decided?.link && <OpenLink l={decided.link} />}
-        {done && (
-          <span className={`checked ${checked ? (checked.ok ? 'ok' : 'bad') : 'wait'}`} data-testid="conferencia">
-            {checked ? checked.line : decided?.check ? 'conferindo…' : decided?.line.replace(/^✓ /, '')}
-          </span>
-        )}
       </div>
       <Fold on={on}>
         <div className="cartao-texto">

@@ -4,7 +4,7 @@ import { Icon } from './icons'
 import Panel from './Panel'
 import type { Settings } from './protocol/Settings'
 import type { Voice } from './protocol/Voice'
-import type { Need } from './VoiceModal'
+import type { Need } from './VoiceCard'
 
 type Props = {
   s: Settings

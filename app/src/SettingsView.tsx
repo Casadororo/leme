@@ -16,7 +16,7 @@ import type { Tone } from './protocol/Tone'
 import type { Voice } from './protocol/Voice'
 import type { VoiceStatus } from './protocol/VoiceStatus'
 import Rules from './Rules'
-import type { Need } from './VoiceModal'
+import type { Need } from './VoiceCard'
 import { play, type Kind } from './sound'
 import { observeSystemVoices } from './voice'
 import './settings.css'
@@ -89,6 +89,8 @@ type Props = {
   s: Settings
   app: AppInfo | null
   voiceStatus: VoiceStatus | null
+  /** O cartão do motor de voz, quando algo precisa dele. */
+  motor: ReactNode
   speaking: boolean
   testVoice: (v: Voice) => void
   stopVoice: () => void
@@ -101,7 +103,7 @@ type Props = {
   close: () => void
 }
 
-export default function SettingsView({ s, app, voiceStatus, speaking, testVoice, stopVoice, withVoice, refreshVoice, patchVoice, change, rules, changeRule, close }: Props) {
+export default function SettingsView({ s, app, voiceStatus, motor, speaking, testVoice, stopVoice, withVoice, refreshVoice, patchVoice, change, rules, changeRule, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [at, setAt] = useState<Section>('Aparência')
   useEffect(() => {
@@ -179,6 +181,7 @@ export default function SettingsView({ s, app, voiceStatus, speaking, testVoice,
             </Row>
           </>
         )}
+        {motor}
       </section>
     </dialog>
   )
@@ -550,7 +553,7 @@ function VoiceSection({
         ]
   const currentVoice = voiceOptions.some(([id]) => id === v.tts_voice) ? v.tts_voice : voiceOptions[0][0]
   const needsDownload = status ? !status.stt_ready || !status.tts_local_ready : false
-  // Uma opção que depende do motor só liga com ele pronto; sem ele, o modal oferece baixar e ligar.
+  // Uma opção que depende do motor só liga com ele pronto; sem ele, o cartão oferece baixar e ligar.
   const needing = (need: Need, part: Partial<Voice>) => withVoice(need, 'Ligar agora', () => patchVoice(part))
   const engine = !status ? '' : status.downloading ? 'baixando' : needsDownload ? 'não instalado' : status.stt_engine === 'comando local' && status.tts_local_engine === 'comando local' ? 'o seu comando' : 'instalado'
 

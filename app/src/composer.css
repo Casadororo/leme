@@ -14,12 +14,21 @@ button.manda:hover { background: color-mix(in srgb, var(--prim) 88%, var(--fg));
 button.manda:disabled { background: var(--surface2); border-color: var(--surface2); color: var(--dim); opacity: 1; }
 .anexos { display: flex; gap: 8px; flex-wrap: wrap; }
 .anexos > span { position: relative; }
-.anexos img { display: block; height: 60px; width: auto; max-width: 200px; object-fit: cover; border: 1px solid var(--line); border-radius: 9px; }
+.anexos img { display: block; height: 62px; width: auto; max-width: 200px; object-fit: cover; border: 1px solid var(--line); border-radius: 9px; }
 button.tira { position: absolute; top: -7px; right: -7px; width: 20px; min-height: 20px; padding: 0; border-radius: 50%; }
 .grava { display: flex; align-items: center; gap: 14px; height: 40px; }
 .grava .tempo { font-size: var(--t); color: var(--fg); }
 .onda { flex: 1; display: flex; align-items: center; gap: 3px; height: 36px; overflow: hidden; }
 .onda i { flex: 1; max-width: 5px; height: 100%; border-radius: 3px; background: var(--accent); transition: transform .09s linear; }
+
+/* O motor de voz: o que falta baixar, o andamento e o fim. */
+.motor { display: flex; align-items: center; gap: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 14px 16px; box-shadow: var(--shadow-pop); }
+.motor > div:nth-child(2) { flex: 1; min-width: 0; }
+.motor b { font-weight: var(--strong); }
+.motor p { font-size: var(--t-s); }
+.motor p.mal { color: var(--fail); }
+.trilha { height: 5px; border-radius: 3px; background: var(--surface2); margin-top: 9px; overflow: hidden; }
+.trilha i { display: block; height: 100%; background: var(--accent); transform-origin: left; transition: transform .12s linear; }
 
 /* O que se precisa saber antes de escrever, em cima da caixa. */
 .faixa { display: flex; align-items: center; gap: 8px; font-size: var(--t-s); color: var(--dim); min-width: 0; }

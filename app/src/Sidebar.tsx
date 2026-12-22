@@ -160,7 +160,7 @@ function Row({ t, on, now, more, sum, open, send }: { t: Task; on: boolean; now:
   const over = ended(t)
   const said = t.told.some((m) => m.error)
   return (
-    <article className={`item r-${look(t)} ${on ? 'escolhido' : ''} ${more ?? ''}`} data-testid={`tarefa-${t.id}`} data-m={`l:${t.id}`} data-home="lateral" data-sec={over ? 'hoje' : 'anda'}>
+    <article className={`item r-${look(t)} ${on ? 'escolhido' : ''} ${more === 'tudo' ? 'tudo' : ''}`} data-testid={`tarefa-${t.id}`} data-m={`l:${t.id}`} data-home="lateral" data-sec={over ? 'hoje' : 'anda'}>
       <button className="cobre" onClick={() => open(t)} aria-expanded={on} aria-label={`${t.title}, ${named(t.kind, t.state)}${said ? ', uma mensagem sua não chegou' : ''}`} title={t.title} />
       <Mark look={look(t)} share={share(t)} size={17} />
       <div className="cresce">

@@ -1,6 +1,6 @@
 // A caixa de mensagem: texto, imagens, microfone e «A fundo»; em cima dela, o que se precisa saber antes de escrever, e
 // embaixo, por que a tecla não valeu. A da ficha fala com a tarefa aberta, só com texto.
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { keyFor, nextCard, type Chat } from './chat'
 import { Icon } from './icons'
 import { pick, type Picked } from './pictures'
@@ -8,7 +8,7 @@ import { ended, toldState } from './pieces'
 import type { Pasted } from './protocol/Pasted'
 import type { Task } from './protocol/Task'
 import type { Told } from './protocol/Told'
-import type { Need } from './VoiceModal'
+import type { Need } from './VoiceCard'
 import { MAX_RECORD_SECS, startRecording, type Recording } from './voice'
 
 /** Quantas medidas do som a onda mostra, da mais velha à de agora. */
@@ -20,6 +20,7 @@ const WAVE = 48
 export default function Composer({
   chat,
   strip,
+  motor,
   send,
   why,
   stop,
@@ -28,13 +29,14 @@ export default function Composer({
   onTranscriptRef,
   micToggleTick,
   voiceError,
-  voiceDone,
   clearVoiceError,
   withVoice,
 }: {
   chat: Chat
   /** O núcleo abrindo ou religando, em palavras. */
   strip: string | null
+  /** O cartão do motor de voz, quando algo precisa dele. */
+  motor: ReactNode
   send: (t: string, images?: Pasted[]) => boolean
   /** Por que a tecla não decidiu o cartão. */
   why: string | null
@@ -45,7 +47,6 @@ export default function Composer({
   onTranscriptRef: { current: ((text: string, error: string | null) => void) | null }
   micToggleTick: number
   voiceError: string | null
-  voiceDone: { text: string; open: () => void } | null
   clearVoiceError: () => void
   withVoice: (need: Need, label: string | null, go: () => void) => void
 }) {
@@ -222,6 +223,7 @@ export default function Composer({
   const err = micErr ?? voiceError
   return (
     <footer className="caixa composer">
+      {motor}
       {strip && (
         <p className="faixa entra" role="status">
           <Icon n={strip.startsWith('Religando') ? 'ligar' : 'relogio'} size={15} />
@@ -304,24 +306,16 @@ export default function Composer({
             </>
           ) : chat.busy && empty ? (
             // Com texto na caixa, ele vira o enviar: a mensagem entra na fila sem parar a resposta.
-            <button className="manda" aria-label="Parar" title="Parar a resposta (Esc)" onClick={stop}>
+            <button className="manda" data-m="caixa" data-home="caixa" aria-label="Parar" title="Parar a resposta (Esc)" onClick={stop}>
               <Icon n="parar" size={14} />
             </button>
           ) : (
-            <button className="manda" aria-label="Enviar" title="Enviar (Enter)" onClick={go} disabled={empty}>
+            <button className="manda" data-m="caixa" data-home="caixa" aria-label="Enviar" title="Enviar (Enter)" onClick={go} disabled={empty}>
               <Icon n="subir" size={18} />
             </button>
           )}
         </div>
       </div>
-      {voiceDone && (
-        <p className="sob" data-testid="voz-acabou">
-          {voiceDone.text}
-          <button className="link" onClick={voiceDone.open}>
-            Abrir
-          </button>
-        </p>
-      )}
       {err && (
         <p className="sob mal" data-testid="erro-voz">
           {err}
@@ -356,7 +350,7 @@ export function SideBox({
   drafts[t.id] = text
   const go = () => send(text) && setText('')
   return (
-    <footer className="caixa do-lado">
+    <footer className="caixa do-lado" data-m="caixa-lado">
       {t.kind !== 'trabalho' && <ToldQueue t={t} retell={retell} />}
       <div className="caixa-dentro">
         <textarea

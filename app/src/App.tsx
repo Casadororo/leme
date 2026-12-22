@@ -6,6 +6,7 @@ import { early, empty, keyFor, nextCard, step, talkItems } from './chat'
 import Composer, { SideBox } from './Composer'
 import { connect, type AppInfo, type Core, type Link } from './core'
 import MemoryView from './MemoryView'
+import Mover from './Mover'
 import { notifier, type Goto } from './notify'
 import { ASKS } from './pieces'
 import { arrived, asking } from './pictures'
@@ -22,10 +23,10 @@ import SettingsView from './SettingsView'
 import Sheet from './Sheet'
 import Sidebar, { type Side } from './Sidebar'
 import { listener } from './sound'
-import { Answering, Asked, Going, Mine, Rows, useRows, type Does } from './Talk'
+import { Answering, Asked, Mine, Rows, useRows, type Does } from './Talk'
 import { asked } from './tasks'
 import { useVoice } from './useVoice'
-import VoiceModal, { voiceReady } from './VoiceModal'
+import VoiceCard from './VoiceCard'
 import WaitingPanel from './WaitingPanel'
 
 /** Abaixo disto a ficha e a barra larga passam por cima da conversa (o mesmo corte do CSS). */
@@ -74,6 +75,8 @@ export default function App() {
   // O que se enviou com o núcleo abrindo: espera por ele à vista.
   const [waits, setWaits] = useState<{ id: string; text: string }[]>([])
   const live = useRef(false) // o que o núcleo manda já é novo, e não a conversa de antes
+  // As peças só se movem pelo que é novo: a conversa de antes aparece de uma vez.
+  const [lively, setLively] = useState(false)
   useEffect(() => {
     const ear = listener(
       () => settings.current,
@@ -101,6 +104,7 @@ export default function App() {
       },
       fresh: () => {
         live.current = false
+        setLively(false)
         unsaved.current = 0
         ear.fresh()
         voice.auto.fresh()
@@ -108,6 +112,7 @@ export default function App() {
       },
       live: () => {
         live.current = true
+        setLively(true)
         ear.live()
         voice.auto.live()
         // O núcleo novo não sabe que ficha está aberta.
@@ -245,7 +250,8 @@ export default function App() {
     const escape = (e: globalThis.KeyboardEvent) => {
       if (e.defaultPrevented || document.querySelector('dialog[open], [popover]:popover-open')) return
       const field = e.target instanceof HTMLElement && e.target.matches('input, textarea') ? e.target : null
-      if (panelNow.current) show(null)
+      if (voice.asked) voice.close()
+      else if (panelNow.current) show(null)
       else if (sheetNow.current) openSheet(null)
       else if (wide) setWide(false)
       else if (field && field.ariaLabel !== 'mensagem') field.blur()
@@ -264,7 +270,7 @@ export default function App() {
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [wide, show, openSheet, stop])
+  }, [wide, show, openSheet, stop, voice.asked, voice.close])
 
   const speak = voice.speak
   const does = useMemo<Does>(() => ({ decide, send, recall, invalid, answer, dismiss, speak, retell: (n, text) => !!sheetNow.current && retell(sheetNow.current, n, text) }), [decide, send, recall, invalid, answer, dismiss, speak, retell])
@@ -322,8 +328,10 @@ export default function App() {
   const older = chat.asking.filter((a) => !chat.items.some((it) => it.k === 'mine' && it.id === a.id))
   const drafts = useRef<Record<string, string>>({})
   const close = () => show(null)
+  // Nas configurações, que cobrem a janela, o cartão aparece nelas.
+  const motor = voice.asked && voice.status && <VoiceCard status={voice.status} need={voice.asked.need} then={voice.asked.then} install={voice.install} close={voice.close} />
   return (
-    <div className="corpo">
+    <Mover className="corpo" step={[chat.moves, sheet, panel, wide, link, waits.length, !!motor].join()} still={!lively} settle={reading.settle}>
       <Sidebar
         tasks={chat.tasks}
         needs={needs}
@@ -359,11 +367,10 @@ export default function App() {
                   <Asked a={a} dismiss={dismiss} />
                 </Mine>
               ))}
-              <Rows rows={rows} tasks={chat.tasks} opened={sheet} keyCard={nextCard(chat)} asked={waiting} speaking={voice.speakingId} does={does} />
+              <Rows rows={rows} going={{ chat, not: sheet }} tasks={chat.tasks} opened={sheet} keyCard={nextCard(chat)} asked={waiting} speaking={voice.speakingId} does={does} />
               {waits.map(({ id, text }) => (
                 <Mine key={id} text={text} held />
               ))}
-              <Going chat={chat} not={sheet} />
             </div>
             {reading.news > 0 && (
               <button className="novas" data-testid="novas" onClick={reading.toEnd}>
@@ -373,6 +380,7 @@ export default function App() {
           </div>
           <Composer
             chat={chat}
+            motor={!setting && motor}
             strip={link === 'abrindo' ? 'Abrindo a conversa.' : link === 'religando' ? 'Religando. O que você escrever fica guardado.' : null}
             send={send}
             why={why && !why.side ? why.text : null}
@@ -384,11 +392,6 @@ export default function App() {
             voiceError={voice.error}
             clearVoiceError={voice.clearError}
             withVoice={voice.withVoice}
-            voiceDone={
-              voice.done && voice.status
-                ? { text: voiceReady(voice.status, voice.done.need) ? 'O motor de voz está instalado.' : 'Não deu para instalar o motor de voz.', open: () => voice.open(voice.done!, false) }
-                : null
-            }
           />
         </main>
         {t && (
@@ -399,10 +402,7 @@ export default function App() {
             note={side?.note ?? null}
             ask={(t.state === ASKS || !!talk?.length) && <Answering t={t} talk={talk ?? []} answer={answer} />}
             talk={
-              <>
-                <Rows rows={sideRows} tasks={chat.tasks} keyCard={nextCard(chat, t.id)} asked={waiting} speaking={voice.speakingId} does={does} />
-                <Going chat={chat} only={t.id} />
-              </>
+              <Rows rows={sideRows} going={{ chat, only: t.id }} tasks={chat.tasks} keyCard={nextCard(chat, t.id)} asked={waiting} speaking={voice.speakingId} does={does} />
             }
             talked={sideItems.length > 0}
             box={
@@ -441,6 +441,7 @@ export default function App() {
         <SettingsView
           s={chat.settings}
           app={app}
+          motor={motor}
           voiceStatus={voice.status}
           speaking={voice.speakingId === 'teste-voz'}
           testVoice={voice.test}
@@ -454,8 +455,6 @@ export default function App() {
           close={() => setSetting(false)}
         />
       )}
-      {/* O aviso de fechamento do <dialog> chega um quadro depois: cada pedido tem o seu modal (`key`), e fechar só apaga o próprio pedido, nunca um mais novo. */}
-      {voice.asked && voice.status && <VoiceModal key={voice.asked.id} status={voice.status} {...voice.asked} install={voice.install} close={voice.closeModal} />}
-    </div>
+    </Mover>
   )
 }

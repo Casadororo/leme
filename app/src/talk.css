@@ -7,8 +7,10 @@
 .meio { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .talk { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-anchor: none; position: relative; display: flex; flex-direction: column; scrollbar-width: thin; scrollbar-gutter: stable both-edges; }
 .column { width: min(var(--col), 100cqi - 2 * var(--side)); margin: 0 auto auto; padding: 36px 0 18px; display: flex; flex-direction: column; gap: var(--gap); }
-/* Lista longa: o navegador só desenha o que está à vista. */
-.column > * { flex: none; content-visibility: auto; contain-intrinsic-size: auto 60px; }
+.column > * { flex: none; }
+/* Lista longa: do que já ficou para trás, o navegador só desenha o que está à vista. O fim é desenhado sempre: uma peça que
+ * acabou de chegar precisa do tamanho de verdade para se mover. */
+.column > :nth-last-child(n + 40) { content-visibility: auto; contain-intrinsic-size: auto 60px; }
 button.novas { position: sticky; bottom: 12px; align-self: center; flex: none; border-radius: 99px; box-shadow: var(--shadow-pop); }
 
 /* ---- o que a pessoa disse ---- */
@@ -27,7 +29,7 @@ button.novas { position: sticky; bottom: 12px; align-self: center; flex: none; b
 /* As imagens: miniaturas na conversa e na caixa, e a grande num diálogo. */
 .fotos { display: flex; gap: 8px; flex-wrap: wrap; margin: 3px 0 8px; }
 .fotos:last-child { margin-bottom: 3px; }
-button.foto { padding: 0; min-height: 0; border-radius: 9px; overflow: hidden; height: 150px; min-width: 72px; cursor: zoom-in; }
+button.foto { padding: 0; min-height: 0; border-radius: 9px; overflow: hidden; height: 152px; min-width: 72px; cursor: zoom-in; }
 .foto img { display: block; height: 100%; width: auto; max-width: 420px; object-fit: cover; }
 .foto.gone { padding: 4px 10px; font-size: var(--t-s); color: var(--dim); }
 .big { padding: 0; border: 0; background: transparent; max-width: 92vw; max-height: 92vh; overflow: visible; }
@@ -82,6 +84,11 @@ button.linha:disabled { opacity: 1; background: none; }
 .linha > span.mal { color: var(--fail); }
 .linha .abre { color: var(--dim); opacity: .7; transition: transform .2s; }
 .linha[aria-expanded='true'] .abre { transform: rotate(180deg); }
+.linha.de-envio { padding: 7px 10px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 1px 9px; line-height: 1.45; white-space: normal; }
+.linha.de-envio > b { grid-area: 1 / 2; max-width: none; }
+.linha.de-envio > .abre { grid-area: 1 / 4; }
+.linha.de-envio > .checked { grid-area: 1 / 3; max-width: none; }
+.linha.de-envio > span:not(.sinal-linha) { grid-area: 2 / 2 / auto / 5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .column > button.linha { width: calc(100% + 20px); margin: -4px -10px; }
 .sinal-linha { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; background: var(--surface2); color: var(--dim); flex: none; }
 .sinal-linha.ok { background: var(--ok-soft); color: var(--ok); }
@@ -91,7 +98,7 @@ button.linha:disabled { opacity: 1; background: none; }
 .linha-com { display: flex; align-items: center; gap: 10px; padding-right: 10px; min-width: 0; }
 .linha-com > .linha { flex: 1; width: auto; }
 .open-link { flex: none; font-size: var(--t-s); }
-.checked { font-size: var(--t-s); color: var(--dim); max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.checked { font-style: normal; color: var(--dim); max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .checked.bad { color: var(--warn); }
 
 /* ---- a pergunta, o cartão e o resultado ---- */
@@ -108,13 +115,12 @@ button.linha:disabled { opacity: 1; background: none; }
 .livre { flex: 1; min-width: 190px; position: relative; display: flex; }
 button.redondo { position: absolute; right: 4px; top: 4px; width: 24px; min-height: 24px; padding: 0; border-radius: 50%; background: var(--prim); color: var(--prim-fg); border: 0; }
 .selo { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); flex: none; }
-.to { overflow-wrap: anywhere; }
+.to { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; overflow-wrap: anywhere; }
 .tier { margin-left: auto; font-size: var(--t-s); color: var(--fail); font-weight: var(--medium); }
 .tier::first-letter { text-transform: uppercase; }
 .cartao-texto { border-left: 2px solid var(--line); padding: 1px 0 1px 14px; margin-left: 13px; overflow-wrap: anywhere; }
-.k-card .exact > p:first-child::first-line { font-weight: var(--strong); }
-.cartao-texto > b { font-weight: var(--strong); }
-.cartao-texto > .resumo { white-space: pre-line; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.com-nome > p:first-child::first-line { font-weight: var(--strong); }
+.cartao-texto { overflow-y: auto; scrollbar-width: thin; }
 .exact { line-height: 1.6; }
 .exact > p { white-space: pre-wrap; }
 .exact > p + p { margin-top: 10px; }
@@ -144,6 +150,7 @@ button.primary .entra { animation-name: troca; }
 @keyframes corre { from { transform: scaleX(0); } to { transform: scaleX(.94); } }
 .resultado > header .dim { margin-left: auto; }
 .resultado > :not(header) { margin-left: 28px; }
+.resultado > .md { line-height: 1.5; }
 
 /* ---- as linhas do leme: um aviso, uma nota, um lembrete ---- */
 .nota.warn { color: var(--warn); }
@@ -166,16 +173,3 @@ button.primary .entra { animation-name: troca; }
 .evlist b { color: var(--fg); font-weight: var(--medium); flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .evlist span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .evlist li.sub { padding-left: 22px; }
-
-/* ---- o modal do motor de voz ---- */
-.voice-modal { width: min(430px, 92vw); margin: auto; padding: 0; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); color: var(--fg); box-shadow: var(--shadow-pop); }
-.voice-modal::backdrop { background: var(--scrim); }
-.voice-modal > div { display: flex; flex-direction: column; gap: 10px; padding: 20px 22px 18px; }
-.voice-modal p { font-size: var(--t-s); color: var(--dim); }
-.voice-modal progress { width: 100%; height: 6px; accent-color: var(--accent); }
-.voice-modal .voice-step { display: flex; align-items: center; gap: 8px; color: var(--fg); font-variant-numeric: tabular-nums; }
-.voice-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
-
-@media (max-width: 1000px) {
-  .folha { margin-left: 0; }
-}

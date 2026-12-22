@@ -190,7 +190,7 @@ function Facts({ facts, excerpts, drop }: { facts: FactRow[]; excerpts: Excerpt[
   if (facts.length + excerpts.length === 0) return null
   const act = (memo: Memo, gone: boolean) => (
     <button className="ghost" onClick={() => drop(memo, gone)}>
-      {gone ? 'Vale de novo' : 'Não vale mais'}
+      {gone ? 'Voltar a valer' : 'Não vale mais'}
     </button>
   )
   return (

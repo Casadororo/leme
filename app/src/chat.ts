@@ -31,7 +31,7 @@ export type Item =
   | { k: 'route'; ws: string; why: string; line: string; back?: string | null }
   /** `id`: o da leitura em voz alta deste bloco. `brief`: só uma frase de andamento antes de uma
    * ferramenta. */
-  | { k: 'text'; id: string; text: string; brief?: boolean }
+  | { k: 'text'; id: string; text: string; brief?: boolean; ws?: string }
   | { k: 'done'; turn: Turn }
   /** `edited`: o operador editou o texto e ele voltou do núcleo; pede o Enter de novo. `tap`: o clique
    * que a tela já mostra, antes de o núcleo responder. `run`: o núcleo confirmou que roda (`cancel`:
@@ -92,15 +92,17 @@ export type Chat = {
   /** Quando o operador decidiu, ou um cartão chegou, mudou ou ganhou as teclas: uma tecla logo depois não
    * decide nada (`early`). */
   tapAt: number
+  /** Quantas vezes a estrutura da tela mudou, e não só um texto dela: é quando as peças andam (`Mover`). */
+  moves: number
 }
 
-export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, side: null, sides: {}, talks: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], asking: [], rules: [], tapAt: 0 }
+export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, side: null, sides: {}, talks: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], asking: [], rules: [], tapAt: 0, moves: 0 }
 
 const replyIds = new WeakMap<object, string>()
 let replies = 0
 
-/** O id de uma resposta para a leitura em voz alta: um por `text` que o núcleo manda, o mesmo no botão
- * «Ouvir» e na leitura automática, também quando duas respostas dizem o mesmo. */
+/** O id de uma peça da conversa que o núcleo não numera: um por objeto. O da resposta (um por `text` que o núcleo manda) é o
+ * mesmo no botão «Ouvir» e na leitura automática, também quando duas respostas dizem o mesmo. */
 export function replyId(line: object): string {
   let id = replyIds.get(line)
   if (!id) replyIds.set(line, (id = `reply-${++replies}`))
@@ -195,11 +197,29 @@ const HOUR = 3_600_000
 /** Um passo da conversa. O cartão que chega ou muda, e o que ganha as teclas, abrem o intervalo em que uma
  * tecla não decide. */
 export function step(c: Chat, o: Action): Chat {
-  const next = apply(c, o)
+  const after = apply(c, o)
+  const next = moved(c, after) ? { ...after, moves: c.moves + 1 } : after
   if (next.items === c.items && next.sides === c.sides && next.side === c.side) return next
   const keyed = (x: Chat) => `${nextCard(x)?.id} ${x.side && nextCard(x, x.side.id)?.id}`
   return o.t === 'proposal' || keyed(next) !== keyed(c) ? { ...next, tapAt: Date.now() } : next
 }
+
+const shape = (tasks: Chat['tasks']) => Object.values(tasks).map((t) => `${t.id} ${t.state} ${t.plan.length} ${t.told.length}`).join()
+const same = (a: object, b: object) => a === b || Object.keys(a).join() === Object.keys(b).join()
+const moved = (a: Chat, b: Chat) =>
+  a.items !== b.items ||
+  a.sides !== b.sides ||
+  a.talks !== b.talks ||
+  a.side !== b.side ||
+  a.busy !== b.busy ||
+  a.queue !== b.queue ||
+  a.agenda !== b.agenda ||
+  a.analyses !== b.analyses ||
+  a.asking !== b.asking ||
+  a.waiting.length !== b.waiting.length ||
+  !same(a.live, b.live) ||
+  !same(a.partial, b.partial) ||
+  (a.tasks !== b.tasks && shape(a.tasks) !== shape(b.tasks))
 
 // ponytail: copia a lista a cada mensagem; uma conversa de dias pede uma estrutura que não copie.
 function apply(c: Chat, o: Action): Chat {
@@ -212,11 +232,12 @@ function apply(c: Chat, o: Action): Chat {
     return { ...c, items: [...c.items, it] }
   }
   // O texto ou o fim de uma frente: sai o que estava ao vivo dela, e, se a conversa mostrava outra
-  // frente, o nome desta vem antes.
+  // frente, o nome desta vem antes. O cartão que ela já propôs, e que espera, continua embaixo da resposta.
   const answer = (ws: string, it: Item): Chat => {
     if (side(ws)) return { ...add(it, ws), live: without(c.live, ws), partial: without(c.partial, ws) }
-    const items = ws && ws !== c.turnWs ? [...c.items, { k: 'route', ws, why: '', line: `→ ${ws}` } as Item, it] : [...c.items, it]
-    return { ...c, items, turnWs: ws || c.turnWs, live: without(c.live, ws), partial: without(c.partial, ws) }
+    const at = tail(c.items, ws)
+    const said: Item[] = ws && ws !== c.turnWs ? [{ k: 'route', ws, why: '', line: `→ ${ws}` }, it] : [it]
+    return { ...c, items: [...c.items.slice(0, at), ...said, ...c.items.slice(at)], turnWs: ws || c.turnWs, live: without(c.live, ws), partial: without(c.partial, ws) }
   }
   // O último cartão com o id: depois de um `leme rebuild` os ids recomeçam, e um cartão novo não pode
   // cair em cima de um antigo que veio da execução anterior. Ele está na conversa em que nasceu: a
@@ -239,7 +260,7 @@ function apply(c: Chat, o: Action): Chat {
   }
   switch (o.t) {
     case 'fresh':
-      return { ...empty, settings: c.settings, rules: c.rules }
+      return { ...empty, settings: c.settings, rules: c.rules, moves: c.moves }
     case 'hold':
       return { ...c, tapAt: o.now }
     case 'settings':
@@ -303,7 +324,7 @@ function apply(c: Chat, o: Action): Chat {
     case 'route':
       return { ...add({ k: 'route', ws: o.ws, why: o.why, line: o.line, back: o.back ?? null }, o.ws), turnWs: o.ws }
     case 'text': {
-      const next = answer(o.ws, { k: 'text', id: replyId(o), text: o.text, brief: o.brief })
+      const next = answer(o.ws, { k: 'text', id: replyId(o), text: o.text, brief: o.brief, ws: o.ws })
       return { ...next, spoke: { ...next.spoke, [o.ws]: true } }
     }
     case 'done': {
@@ -354,15 +375,25 @@ function apply(c: Chat, o: Action): Chat {
   }
 }
 
+/** Onde começam os cartões que esperam no fim da conversa; com `ws`, só os desta frente. */
+export function tail(items: Item[], ws?: string): number {
+  let at = items.length
+  while (at > 0 && waits(items[at - 1]) && (ws === undefined || (items[at - 1] as Card).p.ws === ws)) at--
+  return at
+}
+
 /** Onde entra o que chega de um trabalho: acima do que espera o operador, com a resposta que o propôs. Assim a pergunta e
  * o cartão ficam sempre junto da caixa. */
 function above(c: Chat): number {
   let at = c.items.length
   for (let i = at - 1; i >= 0; i--) {
     const it = c.items[i]
+    const next = c.items[at]?.k
     if (waits(it) || (it.k === 'event' && it.e.kind === 'pergunta' && it.e.task && c.tasks[it.e.task]?.state === ASKS)) at = i
-    else if (it.k === 'text' && at === i + 1 && c.items[at]?.k === 'card') at = i
-    else if (it.k !== 'done') break
+    // A resposta com o rodapé dela, logo acima do cartão que ela propôs.
+    else if ((it.k === 'done' && next === 'card') || (it.k === 'text' && (next === 'card' || next === 'done'))) at = i
+    // O começo de uma tarefa não aparece na conversa: não separa nada.
+    else if (it.k !== 'done' && !(it.k === 'event' && it.e.kind !== 'analise' && START.includes(it.e.kind))) break
   }
   return at
 }

@@ -62,7 +62,7 @@ export default function Sheet({ t, opened, note, ask, talk, talked, box, close, 
         )}
       </header>
       <Scroll k={t.id} top={!talked}>
-        <article className="detalhe" data-m={`d:${t.id}`} data-home="detalhe">
+        <article className="detalhe" data-m={`d:${t.id}`} data-home="detalhe" data-from={`t:${t.id} l:${t.id}`}>
           {note && (
             <p className="nota aviso" role="status">
               {note}

@@ -1,8 +1,27 @@
 // A rolagem da conversa: os três modos de leitura e o botão que conta o que chegou fora da vista.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type UIEvent } from 'react'
 import type { Item } from './chat'
+import { calm } from './Mover'
 
-const near = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight < 40
+/** Onde a rolagem chega ao fim, pelo desenho: uma peça em movimento estica o `scrollHeight` e levaria a rolagem junto. */
+const bottom = (el: HTMLElement) => {
+  const col = el.firstElementChild as HTMLElement
+  return Math.max(0, col.offsetTop + col.offsetHeight - el.clientHeight)
+}
+export const near = (el: HTMLElement) => bottom(el) - el.scrollTop < 40
+
+/** Vai ao fim. `soft`: a linha nova do texto que chega empurra o resto em vez de saltar; mais que umas linhas de uma vez
+ * (uma peça que chegou, que o `Mover` já anima), não. */
+export function toEnd(el: HTMLElement, soft = false) {
+  const was = el.scrollTop
+  el.scrollTop = bottom(el)
+  const up = el.scrollTop - was
+  if (!soft || up <= 0 || up > 120 || calm.matches || document.hidden) return
+  const col = el.firstElementChild!
+  const y = new DOMMatrix(getComputedStyle(col).transform).m42
+  for (const a of col.getAnimations()) if (a.id === 'm') a.cancel()
+  col.animate([{ transform: `translateY(${y + up}px)` }, { transform: 'none' }], { duration: 220, easing: 'ease-out', id: 'm' })
+}
 
 /** Os três modos de leitura (`Reading`): `no-fim` segue o fim só se o operador estava nele; `sempre`
  * vai ao fim a cada coisa nova; `no-lugar` nunca anda sozinho. Fora do fim, o que chegou conta no
@@ -38,7 +57,7 @@ export function useReading(mode: string, shown: Item[], count: number, partial: 
     // vai de novo, quadro a quadro, até chegar, ou até o operador rolar para cima.
     let n = 0
     const go = () => {
-      el.scrollTop = el.scrollHeight
+      toEnd(el)
       requestAnimationFrame(() => follow.current && !near(el) && n++ < 30 && go())
     }
     go()
@@ -49,9 +68,10 @@ export function useReading(mode: string, shown: Item[], count: number, partial: 
     const el = talk.current
     if (!el?.firstElementChild) return
     const grow = new ResizeObserver(() => {
-      if (follow.current && modeRef.current !== 'no-lugar') el.scrollTop = el.scrollHeight
+      if (follow.current && modeRef.current !== 'no-lugar') toEnd(el, true)
     })
     grow.observe(el.firstElementChild)
+    grow.observe(el) // a caixa que cresce encolhe a conversa
     return () => grow.disconnect()
   }, [])
   // Coisa nova: a linha que chegou, o pedaço de texto, o passo do pensamento. Seguir o fim é do
@@ -90,10 +110,15 @@ export function useReading(mode: string, shown: Item[], count: number, partial: 
     } else if (el.scrollTop < lastTop.current) follow.current = false
     lastTop.current = el.scrollTop
   }, [])
+  // Antes de o `Mover` medir onde as peças ficaram. A rolagem para cima que ainda não virou evento vale.
+  const settle = useCallback(() => {
+    const el = talk.current
+    if (el && follow.current && modeRef.current !== 'no-lugar' && el.scrollTop >= lastTop.current - 1) toEnd(el)
+  }, [])
   const sent = useCallback(() => {
     jump.current = mines.current
   }, [])
-  return { talk, sent, scroll, news, toEnd: end }
+  return { talk, sent, scroll, settle, news, toEnd: end }
 }
 
 /** O cartão inteiro está à vista na conversa? Se não, a conversa rola até ele. Num mais alto que a tela, o

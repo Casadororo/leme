@@ -2,7 +2,7 @@
  * linha por configuração com o controle no fim. */
 .settings { width: min(880px, 92vw); height: min(620px, 86vh); padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--bg2); color: var(--fg); box-shadow: var(--shadow-pop); overflow: hidden; }
 .settings[open] { display: grid; grid-template-columns: 200px minmax(0, 1fr); }
-:is(.settings, .voice-modal)::backdrop { background: var(--scrim); }
+.settings::backdrop { background: var(--scrim); }
 .settings nav { background: var(--bg); padding: 16px 8px; display: flex; flex-direction: column; gap: 1px; overflow-y: auto; }
 .settings nav .s-title { font-weight: var(--strong); padding: 0 10px 10px; }
 .settings nav button { justify-content: flex-start; min-height: 30px; padding: 0 10px; border: 0; background: none; color: var(--dim); }
@@ -59,12 +59,5 @@ button:is(.s-download, .s-test-voice) { border-color: var(--line); }
 .setting .r-back:hover { text-decoration: underline; }
 .r-add { align-self: flex-start; }
 
-/* o motor de voz: o que falta baixar, o andamento e o fim */
-.voice-modal { width: min(430px, 92vw); margin: auto; padding: 0; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); color: var(--fg); box-shadow: var(--shadow-pop); }
-.voice-modal > div { display: grid; gap: 10px; padding: 16px 18px 18px; }
-.voice-modal p { color: var(--dim); }
-.voice-modal progress { appearance: none; width: 100%; height: 6px; border: 0; border-radius: 3px; overflow: hidden; background: var(--surface2); }
-.voice-modal progress::-webkit-progress-bar { background: var(--surface2); }
-.voice-modal progress::-webkit-progress-value { background: var(--accent); }
-.voice-modal .voice-step { color: var(--fg); font-variant-numeric: tabular-nums; }
-.voice-acts { display: flex; gap: 8px; margin-top: 4px; }
+/* o cartão do motor de voz fica à vista onde quer que a opção que o pediu esteja */
+.s-body > .motor { position: sticky; bottom: 0; margin-top: 12px; }
