@@ -14,6 +14,11 @@ on:
       - app/main.cjs
       - .github/workflows/release.yml
 
+# A new push to a PR cancels the old run. On main and on a tag, a run in progress always finishes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   package-linux:
     # The oldest glibc we build on is the oldest one the core runs on.
