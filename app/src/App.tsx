@@ -1,12 +1,13 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type UIEvent } from 'react'
-import { age, early, empty, keyFor, layout, nextAge, nextCard, step, talkItems, waitingCards, type Chat, type Event, type Item, type Turn } from './chat'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type UIEvent } from 'react'
+import { age, early, empty, keyFor, layout, needs, nextAge, nextCard, step, talkItems, waitingCards, type Chat, type Event, type Item, type Turn } from './chat'
 import { connect, type AppInfo, type Core, type Link } from './core'
 import Dock from './Dock'
 import { ActionCard } from './ActionCard'
 import { Icon, KIND_ICON } from './icons'
 import { render } from './markdown'
 import { notifier, type Goto } from './notify'
-import { ASKS, Ask, Batch, Block, Diff, FOLD, Notice, Notices, Plan, PrList, Said, SourceTiles, css, ended, toldState, useTick } from './pieces'
+import { ASKS, Ask, Batch, Block, Diff, FOLD, Notice, Notices, Plan, PrList, Said, SourceTiles, Wanted, css, ended, named, toldState, useTick } from './pieces'
+import type { Asking } from './protocol/Asking'
 import type { Choice } from './protocol/Choice'
 import type { Opened } from './protocol/Opened'
 import type { Settings } from './protocol/Settings'
@@ -152,7 +153,7 @@ export default function App() {
   const unsaved = useRef(0)
   // O alvo do clique numa notificação, até a conversa o mostrar.
   const [want, setWant] = useState<Goto | null>(null)
-  const [held, setHeld] = useState<{ text: string; pics: boolean }[]>([])
+  const [held, setHeld] = useState<{ id: string; text: string }[]>([])
   const live = useRef(false) // o que o núcleo manda já é novo, e não a conversa de antes
   const reopen = useRef<string | null>(null) // a tarefa que estava aberta quando o núcleo caiu
   useEffect(() => {
@@ -191,16 +192,13 @@ export default function App() {
         ear.hear(o)
         autoVoice.hear(o)
         dispatch(o)
-        // O núcleo devolve cada mensagem que esperava, na ordem em que foi enviada: ela sai da espera no
-        // mesmo quadro em que entra na conversa. A imagem recusada volta como aviso, e sai também. Antes do
-        // `live`, o `mine` é da conversa de antes.
-        if (live.current && (o.t === 'mine' || (o.t === 'note' && o.level === 'warn'))) {
-          setHeld((h) => (h.length && (o.t === 'mine' || h[0].pics) ? h.slice(1) : h))
-        }
+        // A mensagem que esperava sai da espera no mesmo quadro em que entra na conversa; a que não entra (um
+        // comando, uma imagem recusada), quando o núcleo diz que a tratou.
+        if (o.t === 'mine' || o.t === 'got') setHeld((h) => (h.some((x) => x.id === o.id) ? h.filter((x) => x.id !== o.id) : h))
       },
       link: (l) => {
         if (l === 'religando') {
-          setHeld([]) // o núcleo que as guardava morreu
+          live.current = false // o que se envia agora espera o núcleo que sobe
           reopen.current = chatNow.current.task?.id ?? reopen.current
         } else if (reopen.current) return // liga depois de reabrir a tarefa (`live`)
         setLink(l)
@@ -290,17 +288,19 @@ export default function App() {
     core.current?.send({ t: 'decide', id, choice, text, enter })
   }, [])
   // O que se envia com o núcleo abrindo espera nele: até lá, a tela mostra a mensagem, e o núcleo a devolve
-  // quando a atende. `false` diz a quem enviou que o texto fica na caixa, com o motivo no rodapé: o núcleo
-  // está religando e não há quem a guarde, ou a tecla não valeu.
+  // quando a atende. Se ele cair antes disso, o processo principal a manda ao seguinte. `false` diz a quem
+  // enviou que o texto fica na caixa, com o motivo no rodapé: a tecla não valeu, ou o núcleo está religando.
   const linkNow = useRef(link)
   linkNow.current = link
   const send = useCallback((text: string, images: Pasted[] = []): boolean => {
-    if (linkNow.current === 'religando') return false
     // As teclas da caixa (Enter vazio, `x`, `e`, a troca, o nome de um T3) decidem o cartão que as mostra,
     // sempre pelo id dele: o núcleo não escolhe cartão nenhum pelo app. Como um cartão espera por quantas
     // mensagens vierem, só vale o que está à vista: fora dela, a tecla leva até ele, e a seguinte decide.
     const p = images.length ? null : nextCard(chatNow.current)
     const key = p && keyFor(p, text)
+    // A mensagem espera o núcleo que sobe. A tecla de um cartão e o que se diz a um trabalho, não: a
+    // conversa dele ainda vai reabrir, e até lá a mensagem iria para a principal.
+    if (linkNow.current === 'religando' && (key || reopen.current)) return false
     if (p && key) {
       const now = Date.now()
       const seen = inView(`[data-testid="proposta-${p.id}"]`)
@@ -323,11 +323,13 @@ export default function App() {
     if (!text.trim() && !images.length) return true
     setWhy(null)
     sent()
-    if (!live.current) {
+    // A que vai a um trabalho não se guarda para mandar de novo: noutro núcleo, ela iria para a principal.
+    const id = chatNow.current.task ? undefined : crypto.randomUUID()
+    if (id && !live.current) {
       const n = images.length
-      setHeld((h) => [...h, { text: text.trim() || (n === 1 ? '1 imagem' : `${n} imagens`), pics: n > 0 }])
+      setHeld((h) => [...h, { id, text: text.trim() || (n === 1 ? '1 imagem' : `${n} imagens`) }])
     }
-    core.current?.send(images.length ? { t: 'line', text, images } : { t: 'line', text })
+    core.current?.send(images.length ? { t: 'line', text, images, id } : { t: 'line', text, id })
     return true
   }, [decide])
   // `false`: o núcleo está religando, e não há quem guarde a resposta ou a mudança (o rodapé da caixa diz).
@@ -336,6 +338,7 @@ export default function App() {
     core.current?.send(i)
     return true
   }, [])
+  const dismiss = useCallback((id: string) => tell({ t: 'dismiss', id }), [tell])
   const answer = useCallback((id: string, text: string) => tell({ t: 'answer', id, text }), [tell])
   // Edita (com texto) ou tira (sem) a mensagem que a tarefa ainda não leu.
   const retell = useCallback((id: string, n: number, text?: string) => tell({ t: 'told', id, n, text }), [tell])
@@ -357,17 +360,21 @@ export default function App() {
   const back = useRef(false)
   useEffect(() => {
     if (!want) return
-    const id = want.k === 'card' ? `proposta-${want.id}` : want.k === 'question' ? `pergunta-${lastAsk.get(want.id)}` : `bloco-${want.id}`
+    // A conversa onde ele está: a principal, ou a da tarefa em que o cartão nasceu.
+    const home = want.k === 'card' ? Object.keys(chat.sides).find((t) => chat.sides[t].some((it) => it.k === 'card' && String(it.p.id) === want.id)) : undefined
+    const id = { card: `proposta-${want.id}`, question: `pergunta-${lastAsk.get(want.id)}`, request: `pedido-${want.id}` }[want.k as string] ?? `bloco-${want.id}`
     const el = document.querySelector(`.column [data-testid="${id}"]`) ?? (chat.task ? null : document.querySelector(`.work [data-testid="tarefa-${want.id}"]`))
-    if (!el && chat.task) {
-      if (!back.current) core.current?.send({ t: 'line', text: '/frente' })
+    if (!el && chat.task?.id !== home) {
+      if (!back.current) core.current?.send({ t: 'line', text: home ? `/abrir ${home}` : '/frente' })
       back.current = true
       return
     }
     back.current = false
     el?.scrollIntoView({ block: 'center' })
+    // A pergunta que já não está na conversa (o app reabriu, ou ela foi limpa) está na da própria tarefa.
+    if (!el && want.k === 'question') core.current?.send({ t: 'line', text: `/abrir ${want.id}` })
     setWant(null)
-  }, [want, lastAsk, chat.task])
+  }, [want, lastAsk, chat.task, chat.sides])
   // O bloco que terminou vira uma linha depois de FOLD, e o cartão que espera diz de quando é: um relógio
   // só, para o próximo que muda.
   const [, bump] = useState(0)
@@ -388,8 +395,16 @@ export default function App() {
 
   const keyCard = nextCard(chat)
   const tasks = Object.values(chat.tasks)
-  const asks = tasks.filter((t) => t.state === ASKS).length
   const running = tasks.filter((t) => t.state === 'rodando').length
+  const run = running ? `${running} rodando` : 'nada rodando'
+  // O que espera o operador: cada clique leva ao seguinte.
+  const wait = needs(chat)
+  const waitText = `${wait.length} ${wait.length === 1 ? 'precisa' : 'precisam'} de você`
+  const turnTo = useRef(0)
+  // O pedido que espera uma resposta e já não está na conversa (ela foi limpa, ou o app reabriu) volta no
+  // começo dela, que é onde o mais antigo fica.
+  const asked = new Map(chat.asking.map((a) => [a.id, a]))
+  const older = open ? [] : chat.asking.filter((a) => !chat.items.some((it) => it.k === 'mine' && it.id === a.id))
   return (
     <div className={`app ${closed && !doca ? 'closed' : ''} ${doca ? 'doca' : ''} ${doca && drawer ? 'with-drawer' : ''}`}>
       <header className="top">
@@ -405,26 +420,27 @@ export default function App() {
             ↔ {l.ws}
           </button>
         ))}
-        {(() => {
-          const count = (
-            <>
-              {(asks || running) > 0 && <i className="dot" />}
-              {asks ? `${asks} ${asks === 1 ? 'precisa' : 'precisam'} de você` : running ? `${running} rodando` : 'nada rodando'}
-            </>
-          )
-          const cls = `work-count ${asks ? 'has-att' : ''}`
-          return doca ? (
-            <button className={cls} data-testid="contador" aria-expanded={drawer} aria-label={`${asks ? `${asks} ${asks === 1 ? 'precisa' : 'precisam'} de você` : running ? `${running} rodando` : 'nada rodando'} · ${drawer ? 'fechar' : 'abrir'} o painel das tarefas (Ctrl+B)`} onClick={() => setDrawer(!drawer)}>
-              {count}
-            </button>
-          ) : (
-            <span className={cls} data-testid="contador">
-              {count}
+        {doca ? (
+          <button className="work-count" data-testid="contador" aria-expanded={drawer} aria-label={`${run} · ${drawer ? 'fechar' : 'abrir'} o painel das tarefas (Ctrl+B)`} onClick={() => setDrawer(!drawer)}>
+            {running > 0 && <i className="dot" />}
+            {run}
+          </button>
+        ) : (
+          (running > 0 || !wait.length) && (
+            <span className="work-count" data-testid="contador">
+              {running > 0 && <i className="dot" />}
+              {run}
             </span>
           )
-        })()}
+        )}
+        {wait.length > 0 && (
+          <button className="work-count has-att" data-testid="espera" title="Levar ao que espera" onClick={() => setWant(wait[turnTo.current++ % wait.length])}>
+            <i className="dot" />
+            {waitText}
+          </button>
+        )}
         <span className="sr-only" role="status" data-testid="aviso-contador">
-          {asks > 0 ? `${asks} ${asks === 1 ? 'tarefa precisa' : 'tarefas precisam'} de você` : ''}
+          {wait.length > 0 ? waitText : ''}
         </span>
         <span className={`link ${link}`} data-testid="link">
           {link}
@@ -440,6 +456,14 @@ export default function App() {
         <div className="talk" ref={column} onScroll={scroll}>
           <div className="column">
             {open && <TaskCard task={open} live={chat.tasks[open.id]} cards={waitingCards(chat)} back={() => send('/frente')} />}
+            {older.map((a) => (
+              <Fragment key={a.id}>
+                <div className="mine">
+                  <p>{a.text}</p>
+                </div>
+                <Asked a={a} dismiss={dismiss} />
+              </Fragment>
+            ))}
             {rows.map((r, i) => {
               switch (r.k) {
                 case 'item':
@@ -454,6 +478,8 @@ export default function App() {
                       recall={recall}
                       invalid={invalid}
                       retell={retellOpen}
+                      asked={r.it.k === 'mine' && r.it.id ? asked.get(r.it.id) : undefined}
+                      dismiss={dismiss}
                       speakingId={speakingId}
                       speak={speakReply}
                     />
@@ -475,8 +501,8 @@ export default function App() {
                   return <Notice key={i} e={r.e} open={send} />
               }
             })}
-            {held.map(({ text }, i) => (
-              <div className="mine held" key={i}>
+            {held.map(({ id, text }) => (
+              <div className="mine held" key={id}>
                 <p>{text}</p>
               </div>
             ))}
@@ -767,7 +793,7 @@ function TaskCard({ task, live, cards, back }: { task: Opened; live?: Task; card
           <p className="o-kind">{[task.kind, live?.ws, live?.place].filter(Boolean).join(' · ')}</p>
           <h2>{task.title}</h2>
           <p className="o-meta">
-            <span className={`state-pill ${css(state)}`}>{state}</span>
+            <span className={`state-pill ${css(state)}`}>{named(task.kind, state)}</span>
             {live && [live.since, live.cost !== null ? `US$ ${live.cost.toFixed(2).replace('.', ',')}` : ''].filter(Boolean).join(' · ')}
           </p>
         </div>
@@ -780,6 +806,7 @@ function TaskCard({ task, live, cards, back }: { task: Opened; live?: Task; card
       )}
       {live && (
         <>
+          <Wanted list={live.wanted} />
           <Plan plan={live.plan} state={state} />
           <SourceTiles list={live.sources} />
           <Diff files={live.files} />
@@ -895,6 +922,19 @@ function inView(selector: string): boolean {
   return false
 }
 
+/** Debaixo da mensagem que espera o operador: o que o leme precisa saber dele. Com a resposta logo abaixo
+ * (`replied`), a pergunta que a termina não se repete. */
+function Asked({ a, replied, dismiss }: { a: Asking; replied?: boolean; dismiss: (id: string) => void }) {
+  return (
+    <p className="told-tools waits" data-testid={`pedido-${a.id}`} title={a.note}>
+      <span>precisa de você{replied && a.note.endsWith('?') ? '' : `: ${a.note}`}</span>
+      <button className="link dim" onClick={() => dismiss(a.id)}>
+        já resolvi
+      </button>
+    </p>
+  )
+}
+
 /** Um item da conversa como veio do núcleo, desenhado de novo só quando ele muda. */
 const Entry = memo(function Entry({
   it,
@@ -905,6 +945,8 @@ const Entry = memo(function Entry({
   recall,
   invalid,
   retell,
+  asked,
+  dismiss,
   speakingId,
   speak,
 }: {
@@ -918,6 +960,9 @@ const Entry = memo(function Entry({
   recall: (refs: Memo[]) => void
   invalid: (memo: Memo, back: boolean) => void
   retell: (n: number, text?: string) => boolean
+  /** A mensagem espera uma resposta do operador. */
+  asked?: Asking
+  dismiss: (id: string) => void
   speakingId: string | null
   speak: (id: string, text: string) => void
 }) {
@@ -936,6 +981,7 @@ const Entry = memo(function Entry({
             {it.text && <p>{it.text}</p>}
           </div>
           {it.told && <ToldTools m={it.told} retell={retell} />}
+          {asked && <Asked a={asked} replied dismiss={dismiss} />}
         </>
       )
     case 'route':
@@ -1207,7 +1253,7 @@ function Composer({
   useEffect(() => () => recRef.current?.cancel(), [])
 
   // Recebe a transcrição do núcleo: coloca na caixa para revisão, ou envia direto se `stt_auto_send`
-  // estiver ligado (nunca confirmando automaticamente cartões de aprovação pendentes!).
+  // estiver ligado. A fala que é uma tecla do cartão que espera nunca o decide sozinha: fica na caixa.
   useEffect(() => {
     onTranscriptRef.current = (spoken, err) => {
       setRecState('idle')
@@ -1222,8 +1268,8 @@ function Composer({
       }
       setMicErr(null)
       const c = chatRef.current
-      const pendingCard = nextCard(c) !== null
-      const autoSend = c.settings?.voice.stt_auto_send === true && !pendingCard && !textRef.current.trim()
+      const card = nextCard(c)
+      const autoSend = c.settings?.voice.stt_auto_send === true && !(card && keyFor(card, clean)) && !textRef.current.trim()
       if (autoSend && send(deep && !plain && !clean.startsWith('/') ? `/fundo ${clean}` : clean) !== false) {
         if (!plain) setDeep(false)
       } else {
@@ -1282,7 +1328,7 @@ function Composer({
       {q.length > 0 && (
         <p className="queue" data-testid="fila">
           <Icon n="fila" size={13} />
-          {q.length} na fila · «{q[0].text}» sai quando a resposta em andamento terminar
+          {q.length} na fila · «{q[0].text}» vai na próxima pausa da resposta em andamento, ou logo que ela terminar
         </p>
       )}
       {live && !job && <ToldQueue t={live} retell={retell} />}
@@ -1370,7 +1416,7 @@ function Composer({
           )}
           {/* No lugar da dica, e não numa linha a mais: a caixa mais alta tiraria o cartão da vista. */}
           <span className={`keys ${!away && why ? 'why' : ''}`} role="status" title={(!away && why) || undefined} data-testid="tecla">
-            {away ? 'reabrindo, envie em instantes' : (why ?? 'Enter envia · Shift+Enter quebra a linha · o chat nunca trava')}
+            {away ? (chat.task ? 'reabrindo, envie em instantes' : 'reabrindo, o que você enviar espera por ele') : (why ?? 'Enter envia · Shift+Enter quebra a linha · o chat nunca trava')}
           </span>
           {chat.busy && (
             <button className="ghost" onClick={stop}>

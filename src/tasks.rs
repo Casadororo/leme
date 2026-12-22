@@ -126,6 +126,10 @@ pub struct Task {
     /// O plano de quem roda, como ele o disse, com o passo de agora e os desvios.
     #[serde(default)]
     pub plan: Vec<Step>,
+    /// O pedido do trabalho em itens (`contract.rs`), e como cada um ficou depois da conferência do
+    /// leme: `depois`, `feito` ou `falhou`, com o que falta ou o que não deu para conferir.
+    #[serde(default)]
+    pub wanted: Vec<Step>,
     /// O que a pesquisa leu, na ordem.
     #[serde(default)]
     pub sources: Vec<Source>,
@@ -233,10 +237,29 @@ pub struct Saved {
     pub modelo: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub esforco: Option<String>,
+    /// O pedido a uma análise que ainda não chegou ao operador: sai quando o leme responde com ele.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub espera: Option<Awaited>,
     /// O trabalho: o leme já o encerrou e tirou a cópia (`agents::sweep`). Sem valor, ele começou
     /// antes de o leme limpar o que abre, e fica como está.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limpo: Option<bool>,
+}
+
+/// O que o leme precisa para responder ao operador quando a análise acabar (`sessions::ended`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Awaited {
+    /// A sessão da análise e o número do pedido na pasta dela.
+    pub sessao: String,
+    pub n: String,
+    /// As palavras do operador que a pediram: por elas se acha o pedido dele.
+    pub ordem: String,
+    /// O que ela trouxe, como o cérebro o lê, e o passo dela, com o custo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volta: Option<(String, serde_json::Value)>,
+    /// Quantas vezes o resultado já foi ao cérebro: um que derruba o leme não vai para sempre.
+    #[serde(default)]
+    pub idas: i64,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -270,7 +293,7 @@ fn unsaved(e: std::io::Error) -> Box<dyn std::error::Error> {
 
 /// A trava de um arquivo da tarefa (`<id>.<name>`), entre threads e processos (o app, a TUI, o MCP do
 /// cérebro). O sistema a solta com o arquivo fechado, também quando quem a tinha morreu.
-fn lock(task: &Path, name: &str) -> Res<std::fs::File> {
+pub(crate) fn lock(task: &Path, name: &str) -> Res<std::fs::File> {
     let f = lock_file(task, name)?;
     f.lock().map_err(unsaved)?;
     Ok(f)
@@ -375,12 +398,12 @@ pub fn all(cfg: &Config) -> Vec<Saved> {
     paths.iter().filter_map(|p| load(p).ok()).collect()
 }
 
-/// O andamento e as mensagens ao lado da tarefa (`<id>.andamento.json`, `<id>.dizer.json`) não são
-/// tarefa.
+/// O andamento, as mensagens e o contrato ao lado da tarefa (`<id>.andamento.json`,
+/// `<id>.dizer.json`, `<id>.contrato.json`) não são tarefa.
 fn is_aside(p: &Path) -> bool {
     p.file_stem()
         .and_then(|s| Path::new(s).extension())
-        .is_some_and(|e| e == "andamento" || e == "dizer")
+        .is_some()
 }
 
 /// Quantas mensagens esperam a tarefa ler, e o tamanho de cada uma.
@@ -420,7 +443,7 @@ fn with_told<T>(task: &Path, f: impl FnOnce(&mut Vec<Told>) -> Res<T>) -> Res<T>
 /// ordem em que foram ditas.
 // ponytail: a conversa inteira num arquivo só, regravado a cada resposta; milhares pedem um .jsonl.
 pub fn heard(task: &Path, replies: &[Told]) -> Res<()> {
-    let new = |list: &[Told], r: &Told| !list.iter().any(|m| m.from == r.from);
+    let new = |list: &[Told], r: &Told| !list.iter().any(|m| source(m) == source(r));
     let known = told(task);
     if !replies.iter().any(|r| new(&known, r)) {
         return Ok(());
@@ -437,6 +460,27 @@ pub fn heard(task: &Path, replies: &[Told]) -> Res<()> {
         list.sort_by_key(|m| m.at);
         Ok(())
     })
+}
+
+/// O fim de uma vez que o leme conferiu, no lugar da fala do trabalho com o mesmo id (`from`): a entrega
+/// é a resposta, e «entreguei» não entra na conversa ao lado dela.
+pub fn heard_as(task: &Path, reply: Told) -> Res<()> {
+    with_told(task, |list| {
+        let n = match list.iter().position(|m| source(m) == source(&reply)) {
+            Some(i) => list.remove(i).n,
+            None => next(list),
+        };
+        list.push(Told { n, ..reply });
+        list.sort_by_key(|m| m.at);
+        Ok(())
+    })
+}
+
+/// De que fala do trabalho uma mensagem veio; a linha que o leme pôs no lugar dela leva `leme:` antes.
+fn source(m: &Told) -> Option<&str> {
+    m.from
+        .as_deref()
+        .map(|f| f.strip_prefix("leme:").unwrap_or(f))
 }
 
 /// A conversa com um trabalho, na ordem: o que o operador disse e o que ele respondeu. A de um
@@ -688,18 +732,12 @@ pub fn alive(pid: u32, word: &str) -> bool {
 /// estado pelo CLI.
 pub fn running(s: &Saved, now: i64) -> bool {
     match (s.pid, s.nucleo) {
-        // A caixa da análise vive com quem espera a resposta (o `leme mcp` do turno) e com o núcleo que
-        // a pediu: se um dos dois morre, ninguém a fecha.
-        (Some(pid), core) if s.task.kind == "analise" => {
-            alive(pid, "leme") && core.is_none_or(|c| alive(c, "leme"))
-        }
+        // Quem fecha a caixa da análise é o núcleo, com a resposta dela (`sessions::ended`).
+        _ if s.espera.is_some() => true,
         (Some(pid), _) => alive(pid, &s.task.id),
         _ if s.task.kind == "pesquisa" => now - s.task.started_at < 30_000,
-        (None, Some(core))
-            if ACTIONS.contains(&s.task.kind.as_str()) || s.task.kind == "analise" =>
-        {
-            alive(core, "leme")
-        }
+        (None, Some(core)) if ACTIONS.contains(&s.task.kind.as_str()) => alive(core, "leme"),
+        _ if s.task.kind == "analise" => false,
         _ => true,
     }
 }
@@ -1006,6 +1044,7 @@ pub fn record_end(cfg: &Config, c: &Connection, s: &Saved) -> Res<bool> {
     let verb = match t.state.as_str() {
         "falhou" => "falhou",
         "parado" => "parou",
+        OPEN if t.kind == "trabalho" => "terminou em parte",
         OPEN => "terminou sem conclusão",
         _ => "terminou",
     };
@@ -1151,6 +1190,24 @@ pub fn head<'a>(tasks: impl Iterator<Item = &'a Task>) -> String {
         "nada rodando".into()
     } else {
         parts.join(" · ")
+    }
+}
+
+/// Os trabalhos em curso, para o cérebro: a correção de um deles vai a ele, e não a um trabalho novo.
+pub fn jobs_line(cfg: &Config) -> String {
+    let list: Vec<String> = all(cfg)
+        .iter()
+        .map(|s| &s.task)
+        .filter(|t| t.kind == "trabalho" && t.ended_at.is_none())
+        .map(|t| format!("«{}» ({}, {}) id {}", t.title, t.place, t.state, t.id))
+        .collect();
+    match list.is_empty() {
+        true => String::new(),
+        false => format!(
+            "\n[leme · trabalhos em curso: {}. O que o operador corrigir ou acrescentar num deles vai a \
+             ele com dizer_ao_trabalho, nunca a um trabalho novo]",
+            list.join("; ")
+        ),
     }
 }
 
@@ -1632,34 +1689,14 @@ pub mod tests {
         assert!(!running(&r, now + 31_000));
         r.pid = Some(std::process::id());
         assert!(!running(&r, now), "o pid não roda esta tarefa");
-        // A caixa da análise: vive com quem espera a resposta; morto ele (killed, sem memória), ela
-        // deixa de rodar, ainda que o núcleo siga vivo.
+        // A caixa da análise roda enquanto a resposta dela é esperada, sem processo nenhum por ela: quem a
+        // fecha é o núcleo.
         r.task.kind = "analise".into();
-        r.pid = Some(std::process::id());
-        r.nucleo = Some(std::process::id());
+        r.pid = None;
+        assert!(!running(&r, now));
+        r.espera = Some(Awaited::default());
         assert!(running(&r, now + 31_000));
-        #[cfg(unix)]
-        let mut dead = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .unwrap();
-        #[cfg(windows)]
-        let mut dead = std::process::Command::new("ping")
-            .args(["-n", "30", "127.0.0.1"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        r.pid = Some(dead.id());
-        // Nome do processo: o `sleep` não é o `leme`, então já não conta como o dono da caixa.
-        assert!(
-            !running(&r, now),
-            "outro processo no pid não segura a caixa"
-        );
-        dead.kill().unwrap();
-        dead.wait().unwrap();
-        assert!(!running(&r, now), "morto o processo, a caixa não roda");
+        r.espera = None;
         r.task.kind = "trabalho".into();
         r.pid = None;
         assert!(running(&r, now + 31_000));

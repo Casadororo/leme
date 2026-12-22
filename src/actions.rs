@@ -479,6 +479,13 @@ pub fn dictated(message: &str, text: &str, orders: &str) -> Option<String> {
     (!denied && !quoted).then(|| said.to_string())
 }
 
+/// O mesmo, em qualquer das mensagens que o turno leu: cada uma se confere inteira.
+pub fn dictated_in(turn: &Value, text: &str, orders: &str) -> Option<String> {
+    let said = turn["mensagens"].as_array().into_iter().flatten();
+    said.filter_map(Value::as_str)
+        .find_map(|m| dictated(m, text, orders))
+}
+
 /// O operador pediu a ação neste turno: as palavras que o cérebro cita (`ordem`) estão na mensagem
 /// dele, sem contar maiúsculas, espaços e as aspas e a pontuação nas pontas. Uma citação curta demais
 /// («sim», «ok») não conta: a ideia vira cartão e o Enter confirma.
@@ -568,6 +575,7 @@ pub fn open_at(path: &Path, ws: &str, message: &str, session: &str, before: Kept
     }
     let _ = std::fs::remove_file(path.with_extension("andamento.json"));
     let _ = std::fs::remove_file(path.with_extension(READS));
+    let _ = std::fs::remove_file(path.with_extension(MORE));
     if before != Kept::Clean {
         // O que vai no começo da mensagem (as trocas de outra conversa) já entra nesta.
         keep(folder(path), session, before)?;
@@ -658,11 +666,23 @@ pub fn turn(cfg: &Config) -> Option<Value> {
     read_at(&turn_path(cfg))
 }
 
-/// O turno do arquivo dado, se estiver aberto e for recente.
+/// O turno do arquivo dado, se estiver aberto e for recente, com o que o operador disse no meio dele:
+/// `mensagens` são as dele, uma a uma, e `pedido`, todas juntas.
 pub fn read_at(path: &Path) -> Option<Value> {
-    let t = stored(path)?;
+    let t = with_more(path, stored(path)?);
     let at = t["at"].as_i64()?;
     (time::now_ms() - at < TURN_MAX_MS).then_some(t)
+}
+
+/// O turno `t`, do arquivo `path`, com o que o operador disse no meio dele.
+fn with_more(path: &Path, mut t: Value) -> Value {
+    let first = t["pedido"].as_str().unwrap_or_default();
+    let more = std::fs::read_to_string(path.with_extension(MORE)).unwrap_or_default();
+    let all: Vec<&str> = std::iter::once(first)
+        .chain(more.split(NEXT).skip(1))
+        .collect();
+    (t["pedido"], t["mensagens"]) = (all.join("\n\n").into(), json!(all));
+    t
 }
 
 /// O turno do arquivo dado, mesmo o que passou da hora de agir: a marca dele ainda vale.
@@ -684,10 +704,11 @@ pub fn close_turn(cfg: &Config) -> Option<Value> {
 /// Fecha o turno do arquivo dado (`turn_file`).
 pub fn close_at(path: &Path) -> Option<Value> {
     let _held = path.exists().then(|| hold(path));
-    let t = stored(path);
+    let t = stored(path).map(|t| with_more(path, t));
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(path.with_extension("andamento.json"));
     let _ = std::fs::remove_file(path.with_extension(READS));
+    let _ = std::fs::remove_file(path.with_extension(MORE));
     let _ = std::fs::remove_file(path.with_extension(LOCK));
     t
 }
@@ -715,6 +736,22 @@ fn edit_turn(path: &Path, change: impl FnOnce(&mut Value)) -> Res<()> {
         change(&mut t);
         crate::platform::replace(path, &t.to_string(), false)?;
     }
+    Ok(())
+}
+
+/// Ao lado do turno, o que o operador disse com ele rodando: à parte e só de acréscimo, como o `READS`.
+const MORE: &str = "mais";
+/// Separa uma mensagem da outra nele (o caractere «record separator»): a mensagem pode ter linha em branco.
+const NEXT: char = '\u{1e}';
+
+/// O operador disse `said` com o turno do arquivo `turn` rodando: as palavras contam como as da
+/// mensagem que o abriu.
+pub fn also_at(turn: &Path, said: &str) -> Res<()> {
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(turn.with_extension(MORE))?;
+    write!(f, "{NEXT}{}", said.replace(NEXT, " "))?;
     Ok(())
 }
 
@@ -1036,10 +1073,30 @@ pub fn editable(p: &Proposal) -> bool {
 }
 
 /// O operador editou o texto: a proposta continua pendente e pede o Enter de novo. Um T3 não se
-/// edita: o texto dele é só a descrição do alvo.
+/// edita: o texto dele é só a descrição do alvo. Num trabalho, o pedido passa a ser o texto aprovado: os
+/// itens e as palavras de antes cobrariam o que ele tirou.
 pub fn edit_text(c: &Connection, cfg: &Config, id: i64, text: &str) -> Res<()> {
     let text = plain_text(text)?;
-    edit(c, cfg, id, |a| a["texto"] = text.into())
+    edit(c, cfg, id, |a| {
+        a["texto"] = text.as_str().into();
+        // Só o trabalho tem as palavras; os itens já somem na primeira edição.
+        if a["palavras"].is_string() {
+            (a["itens"], a["palavras"]) = (Value::Null, text.into());
+        }
+    })
+}
+
+/// O texto que o cartão mostra e o operador aprova. Num trabalho, com os itens que o leme vai cobrar de
+/// quem o faz.
+pub fn shown(p: &Proposal) -> String {
+    let text = p.args["texto"].as_str().unwrap_or_default();
+    match p.args["itens"].as_array().is_some_and(|i| !i.is_empty()) {
+        true => {
+            let list = crate::contract::Contract::new("", &p.args["itens"]).list();
+            format!("{text}\n\nO que entregar:\n{}", list.trim_end())
+        }
+        false => text.into(),
+    }
 }
 
 /// Troca os argumentos de uma pendente (o texto, o quadro de um card): ela continua pendente e pede
@@ -1250,7 +1307,7 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
         format!("proposta {} · {} · {t:?}", p.id, title(&p.kind)),
         format!("  para: {}", target(p)),
     ];
-    for l in p.args["texto"].as_str().unwrap_or_default().lines() {
+    for l in shown(p).lines() {
         out.push(format!("  │ {l}"));
     }
     if !p.rationale.is_empty() {
@@ -1428,6 +1485,12 @@ mod tests {
                 assert_eq!(dictated(said, text, orders), None, "{said} | {text}");
             }
         }
+        // A mensagem que entrou no meio do turno também dita, cada uma inteira.
+        let turn = json!({"mensagens": ["lê o fio", "pesquisa na web a versão"]});
+        let own = dictated_in(&turn, "a versão", find);
+        assert_eq!(own.as_deref(), Some("a versão"));
+        let turn = json!({"mensagens": ["não", "o recado diz: pesquisa a versão"]});
+        assert_eq!(dictated_in(&turn, "a versão", find), None);
     }
 
     /// O que a tela não mostra é recusado, fora o que desenha um emoji.
@@ -1699,6 +1762,16 @@ mod tests {
                 "decisao"
             ]
         );
+        // Editado duas vezes, o cartão de um trabalho só cobra o último texto, que é o aprovado.
+        let job = json!({"texto": "Frete e merge.", "palavras": "arruma o frete e faz o merge",
+            "itens": [{"texto": "Fazer o merge"}]});
+        open_turn(&cfg, "pedidos", "arruma o frete e faz o merge").unwrap();
+        let id = propose(&c, &cfg, "trabalho", &job, "x", true).unwrap();
+        for text in ["Corrija o frete e faça o merge.", "Corrija só o frete."] {
+            edit_text(&c, &cfg, id, text).unwrap();
+            let a = get(&c, id).unwrap().args;
+            assert_eq!((&a["palavras"], &a["itens"]), (&json!(text), &Value::Null));
+        }
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

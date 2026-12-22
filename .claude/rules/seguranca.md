@@ -163,8 +163,8 @@ núcleo, com teste.
 - **A marca é da conversa, não só do turno** (`actions::Kept`, um arquivo por sessão em
   `run/conversas/`): o texto continua no contexto do cérebro nos turnos seguintes, então o trabalho, a
   conferência, a pesquisa na web e a ordem da agenda com a web continuam pedindo o Enter (`third_party`).
-  - **Dura enquanto o texto pode estar lá:** ao retomar a sessão, ao reabrir o app, na bifurcação do turno
-    ao lado e na sessão nova que leva as últimas trocas de uma marcada. A conversa resumida pelo Claude
+  - **Dura enquanto o texto pode estar lá:** ao retomar a sessão, ao reabrir o app e na sessão nova que
+    leva as últimas trocas de uma marcada. A conversa resumida pelo Claude
     Code (a compactação) continua marcada, porque o resumo é o modelo que escreve, com o texto à vista. Acaba
     só numa conversa nova que não leva nada da marcada; o `/clear` só limpa a tela. **Na prática ela não
     acaba sozinha:** toda conversa nova leva as últimas trocas, e a marca vem com elas. Sai só se o operador
@@ -411,11 +411,14 @@ pontos sobre o pedido do operador, a resposta que contamina o turno e os tetos v
   terceiros não abre nem guia uma análise. Analisar e testar localmente é T0, como a pesquisa; a
   primeira mensagem diz a ela que não abre PR, não faz commit nem push e não manda mensagem, e o que
   sai para outras pessoas continua pelo cartão + Enter.
-- A resposta dela contamina o turno: ela lê conectores e a web.
+- A resposta dela contamina o turno: ela lê conectores e a web. Ela não segura a conversa: chega num
+  turno do mesmo pedido, aberto pelo núcleo quando ela acaba, com as palavras do operador que a pediram, e
+  por isso toda saída dele pede o Enter.
 - **Aberta ou guiada de uma conversa contaminada, ela roda sem a web** (`--disallowedTools
   WebSearch,WebFetch`, o arquivo `sem-web` na pasta de troca): o que vai a ela quem escreve é o cérebro, e
   uma página ou uma busca levaria o código embora. Vale dali em diante, porque o texto fica na conversa
-  dela; a que já rodava com a web sobe de novo sem ela, na mesma conversa. Não há cartão. Os comandos e os
+  dela; a que já rodava com a web sobe de novo sem ela, na mesma conversa. No meio de um pedido vão a ela só
+  as palavras do operador, e a marca vale do pedido seguinte em diante. Não há cartão. Os comandos e os
   conectores dela seguem as permissões da conta e da pasta: um comando que fala com a rede não é fechado
   por aqui.
 - Tetos de custo por análise (`--max-budget-usd`) e por dia, e um máximo de abertas, nas

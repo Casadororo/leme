@@ -8,7 +8,12 @@ import type { Settings } from "./Settings";
 /**
  * O que a tela manda para o motor.
  */
-export type In = { "t": "line", text: string, images?: Array<Pasted>, } | { "t": "image", id: string, } | { "t": "decide", id: number, choice: Choice, text?: string, 
+export type In = { "t": "line", text: string, images?: Array<Pasted>, 
+/**
+ * O uuid que a tela deu à linha: o núcleo o devolve em `Out::Got`, e a mesma linha mandada de
+ * novo não vira outro pedido.
+ */
+id?: string, } | { "t": "dismiss", id: string, } | { "t": "image", id: string, } | { "t": "decide", id: number, choice: Choice, text?: string, 
 /**
  * O Enter na caixa vazia, com o cartão que a tela escolheu: vale o mesmo intervalo do Enter
  * logo depois de uma decisão.

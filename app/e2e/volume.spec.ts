@@ -19,7 +19,7 @@ test('o dia cheio legível: avisos juntos, um lote, a pergunta, e o painel em gr
     await expect(page.locator('[data-testid^="pergunta-"]')).toHaveCount(1)
     // Nenhuma linha de começo ou de fim solta: o que aparece é o que o leme juntou.
     await expect(page.locator('.column > .event')).toHaveCount(0)
-    await expect(page.getByTestId('contador')).toHaveText('1 precisa de você')
+    await expect(page.getByTestId('espera')).toHaveText('1 precisa de você')
 
     const panel = page.getByTestId('tarefas')
     await expect(panel.getByTestId('tarefas-conta')).toHaveText('13 rodando · 1 precisa de você')
@@ -61,9 +61,11 @@ test('o bloco vivo tem teto: um passo de agora, a linha do que falta e altura m�
     await box.press('Enter')
     const block = page.locator('[data-testid^="bloco-trabalho:"]')
     await expect(block.locator('.diff')).toContainText('src/importacao.rs', { timeout: 30_000 })
-    await expect(block.locator('.steps li.depois')).toHaveText(/^\d depois: /)
-    await expect(block.locator('.steps li.agora')).toHaveCount(1)
-    expect(await block.locator('.steps li').count()).toBeLessThanOrEqual(4)
+    // Os passos do plano; os itens do pedido são outra lista, recolhida numa linha.
+    const steps = block.locator('.steps.focus')
+    await expect(steps.locator('li.depois')).toHaveText(/^\d depois: /)
+    await expect(steps.locator('li.agora')).toHaveCount(1)
+    expect(await steps.locator('li').count()).toBeLessThanOrEqual(4)
     const height = (await block.boundingBox())!.height
     expect(height).toBeLessThanOrEqual(340)
   } finally {

@@ -304,13 +304,29 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
 - **O chat nunca trava (fase 4.1):** cada turno roda numa thread do núcleo, com o processo do modelo
   fora do pool enquanto roda; o motor segue recebendo mensagens. Uma mensagem para outra frente
   começa na hora, e turnos de frentes diferentes andam juntos; uma para a frente que já tem turno
-  rodando espera na fila dela (a tela diz «na fila») e vai no mesmo cérebro quando o turno de
-  lá termina. Se o turno da frente espera uma análise, a mensagem vai num turno ao lado, numa cópia
-  da sessão (`--fork-session`): o modelo responde o que é de outro assunto na hora, entrega à análise
-  o que é sobre ela, ou deixa para depois o que depende do resultado. Os `Out` do turno (`steps`, `partial`, `text`, `done`) levam a frente, e a tela mostra o
+  rodando entra nele (abaixo). Nenhum turno espera uma análise: ela roda fora dele e volta num turno próprio
+  (`Chat::analyses`). Os `Out` do turno (`steps`, `partial`, `text`, `done`) levam a frente, e a tela mostra o
   que está rodando por frente, com o nome antes quando há mais de uma. Ctrl+C, `/parar` e o botão
   param todos os turnos rodando e descartam a fila (a tela diz quantas mensagens não foram): parar
   não começa outro turno sozinho, nem ao sair.
+- **Nenhuma mensagem se perde** (`requests.rs`, a tabela `request`). A mensagem se grava ao chegar, com o
+  uuid que a tela lhe deu, antes de qualquer resposta. A tela a guarda até o núcleo confirmar (`got`) e
+  a manda de novo se ele cair ou o app fechar; o mesmo uuid não entra duas vezes.
+  - **No meio de um turno** ela vai ao modelo na próxima pausa entre ferramentas, pelo stdin, e o eco do
+    Claude Code (`--replay-user-messages`, com o uuid) prova que ele a leu. As palavras dela contam como
+    as do turno (`actions::also_at`). A que ele não leu até o fim abre o turno seguinte. No `agy`, que não
+    recebe mensagem no meio, ela espera o turno acabar; e também num turno que leu texto de terceiros, porque
+    nele nenhum cartão sai da espera, e a mensagem do meio costuma ser uma correção.
+  - **O destino.** Cada pedido termina com um: respondido, seguido, virou trabalho ou cartão, ou `espera`
+    (o operador decide). Com um pedido só no turno, o núcleo tira o destino do próprio turno (propôs um
+    cartão, começou um trabalho, perguntou no último parágrafo, respondeu). O pedido que o cérebro tentou passar
+    a um trabalho e o núcleo recusou espera o operador, e não conta como respondido. Com vários, quem diz é o cérebro,
+    com a ferramenta `destino`; o que ficou de fora o próximo turno cobra, até duas vezes, e depois fica à
+    vista, esperando o operador. A pergunta em que esse turno acaba não espera por isso: aparece já.
+  - **Fechar no meio não é desistir.** Ao abrir, o que ninguém leu e o que ele lia voltam à fila; o que
+    derrubou o leme duas vezes, ou tem mais de 12 h, fica esperando o operador em vez de recomeçar. O núcleo
+    de antes pode ainda estar saindo, então a volta se repete a cada passada. A que não chegou a começar (o
+    Claude Code não subiu, a imagem sumiu) também fica à vista, com o motivo.
 - **A ação aprovada também roda ao lado:** o Enter num cartão (o envio no Slack, o card, o merge, o
   trabalho) executa numa thread própria, com a sua conexão ao banco; o motor segue, e o fim chega como
   `decided`. O envio, o card e o merge viram tarefa do painel enquanto rodam («mensagem», «card»,
@@ -374,9 +390,12 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
 - **A análise na pasta** (`sessions.rs`): um pedido que exige rodar ou testar algo dentro de um
   repositório do `repos.toml` (ler código e escrever uma consulta, o leme faz na própria conversa) vai a uma sessão do Claude Code aberta na pasta dele, com o CLAUDE.md, as regras, as
   skills, os plugins e os conectores de lá. O cérebro chama `abrir_analise` (repositório, assunto,
-  briefing e as palavras do operador) e segue o assunto com `seguir_analise`; a ferramenta espera a
-  resposta (até 12 min, dentro do `MCP_TOOL_TIMEOUT` de 15 min que o cérebro ganha) e a devolve ao
-  cérebro, que responde na voz do leme. Na linha do pensamento, só o passo «trabalhou numa análise no
+  briefing e as palavras do operador) e segue o assunto com `seguir_analise`; a ferramenta volta
+  na hora, e a conversa segue livre. Quando ela acaba (até 12 min), o núcleo abre outro turno **do mesmo
+  pedido**, com as palavras do operador que a pediram, o que ela trouxe e a marca de texto de terceiros, e
+  é nele que o cérebro responde na voz do leme. O resultado fica gravado na tarefa até essa resposta
+  chegar: fechar o leme no meio não o perde, e, se o Claude falhar nessa hora, ela volta depois do próximo turno
+  que der certo (até duas vezes). A que o operador parou não abre turno. Na linha do pensamento, só o passo «trabalhou numa análise no
   <repositório> (tempo · custo)»; no `/custo`, as análises contam à parte (o registro `sessao` do log).
   - **Por que stream-json num processo quente, e não `claude --bg`:** a conversa é de ida e volta,
     e o `--bg` pediria parar e retomar a cada mensagem. Medido no Claude Code 2.1.350, numa pasta
@@ -389,11 +408,12 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
     segredos negados no `--settings`. As permissões são as da conta e as da pasta; nenhuma flag que
     as desliga.
   - **O pedido e a resposta** passam por arquivos 0600 na pasta 0700 `sessoes/<id>/`
-    (`pedido-<n>.json`, `resposta-<n>.json`); o dono bate o coração no `vivo` a cada segundo. A
+    (`pedido-<n>.json`, `resposta-<n>.json`); o dono bate o coração no `vivo` a cada segundo, e
+    com a marca atrasada (a máquina carregada) vale o processo dele, para não dar por morta quem trabalha. A
     primeira mensagem leva as palavras do operador, o briefing do cérebro, o cartão da frente e como
     trabalhar (analisar e testar localmente sem pedir; nada de PR, commit, push, mensagem, card ou
     ambiente de cliente; terminar com o resultado e o que não foi verificado). O que o operador diz
-    enquanto ela trabalha vai pela mesma entrega do «dizer ao trabalho» (`tasks::Delivery`, a mesma
+    enquanto ela trabalha (`seguir_analise` com ela ocupada) vai pela mesma entrega do «dizer ao trabalho» (`tasks::Delivery`, a mesma
     do trabalhador de pesquisa), na próxima pausa entre ferramentas.
   - **O ciclo:** a tabela `session` (frente, repositório, conversa, assunto, estado, última
     atividade, custo, idas e voltas) guarda cada uma. Parada `idle_min` (Configurações, padrão
@@ -442,7 +462,8 @@ padrão pela conversa ou em Configurações › Regras.
   o operador pôs para rodar de novo fica.
   A conversa dele fica no disco, e o operador ainda escreve a ele: a cópia volta ao mesmo lugar, no
   estado de agora da principal do remoto, e o trabalho acorda nela, nunca na pasta do operador. A
-  mensagem que chega durante a limpeza espera por ela. Um trabalho de antes desta versão fica como está.
+  mensagem que chega durante a limpeza espera por ela. A sessão que já saiu volta com a ferramenta da entrega e
+  a cobrança dela, que o CLI não guarda. Um trabalho de antes desta versão fica como está.
 - **Com o texto do operador,** o núcleo sai do caminho nessas duas, porque não sabe o que o texto pede,
   e quem segue a regra é o trabalho. A tela diz isso ao lado da regra. O briefing tira das diretrizes o
   que diria o contrário e avisa que a regra dele vence.
@@ -535,6 +556,16 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   apêndice nem P.S.; sem «?», o que o CLI diz que falta (`needs`, em `jobs/<id>/state.json`) e, sem
   isso, a seção final. Inteira, como a mensagem. Cada pergunta nova grava o seu evento, mesmo com a
   conversa do trabalho aberta; o bloco que espera mostra sempre a de agora, como as opções.
+- **O pedido conferido** (`src/contract.rs`, `docs/protocolo.md`): o trabalho nasce com o pedido em itens
+  (`<id>.contrato.json`), uma ferramenta do leme para entregar (`mcp__leme_contrato__entregar`) e um hook
+  `Stop` que cobra a entrega. Quando ele para, o núcleo não leva o resultado direto: `agents::close`
+  espera o que passa sozinho, confere a entrega com um revisor que só lê (o modelo da pesquisa, até US$
+  0,40), devolve o que falta (até 2 vezes, e antes se nada mudou) e só então leva ao operador o resultado
+  ou a decisão que é dele. Enquanto isso a tarefa segue `rodando`, com a linha do que o leme faz. O que
+  ficou de fora termina em «pronto em parte» (o estado `sem conclusão`), com o item e o motivo. Tudo sai
+  do disco: com o app fechado no meio, a passada seguinte refaz. Um trabalho começado antes desta versão
+  não tem o pedido em itens e termina como antes. No AppImage, que se monta numa pasta que some com o
+  app, o servidor e o hook usam uma cópia do núcleo em `<dados>/bin/`.
 - **Os arquivos de um trabalho** são os dos commits que ele fez desde que começou (sem os que vieram do
   remoto ou de um merge) e os que estão por commitar e mudaram depois disso. A trava das dependências e
   o que o build gera ficam no fim da lista e fora do total. **Os PRs** são os que o pedido cita e os que
@@ -907,6 +938,8 @@ antes de invalidar.
     event(id, ws, at, kind, ref, payload)
     pr(url, ci, conflict, asked, review)         o que o vigia sabia de cada PR aberto na passada
                                                  anterior; o rebuild o mantém, como o cursor
+    request(n, id, ws, text, images, deep, at, core, read_at, asked, tries, fate, note)
+                                                 cada mensagem do operador até ter um destino
     proposal(id, ws, kind, args, args_hash, rationale, evidence, preconditions,
              status pendente|aprovada|recusada|expirada|feita|falhou, decided_at, result)
   cards/<frente>.md              espelho legível e editável do cartão

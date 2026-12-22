@@ -305,6 +305,10 @@ pub fn gate(rule: &Value, used: u64, tool: &str, input: &Value) -> Result<(), St
         .map(Vec::as_slice)
         .unwrap_or_default();
     // Um nome que termina em `*` libera o prefixo (`mcp__leme__*`: as ferramentas do próprio leme).
+    // A resposta em JSON (`esquema`) sai por uma ferramenta do próprio CLI, que não alcança nada.
+    if tool == "StructuredOutput" && rule["esquema"].is_object() {
+        return Ok(());
+    }
     let listed =
         |t: &str| tool_matches(t, tool) || t.strip_suffix('*').is_some_and(|p| tool.starts_with(p));
     if !tools.iter().filter_map(Value::as_str).any(listed) {
@@ -674,7 +678,7 @@ pub fn hook(rule: &Path) -> Res<Value> {
     if !cfg!(test) {
         answers(&exe, rule)?;
     }
-    let cmd = or_refuse(&crate::platform::hook_command(&exe, rule));
+    let cmd = or_refuse(&crate::platform::hook_command(&exe, "portao", rule));
     Ok(json!({"PreToolUse": [{"matcher": ".*",
         "hooks": [{"type": "command", "command": cmd, "timeout": HOOK_SECS}]}]}))
 }
@@ -978,6 +982,10 @@ pub fn run_watched(
     crate::brain::pick_model(&mut cmd, kind.model);
     cmd.args(["--effort", kind.effort])
         .args(["--max-budget-usd", &kind.cap_usd.to_string()]);
+    if rule["esquema"].is_object() {
+        // O CLI só aceita a resposta neste formato, e ela volta como o texto final.
+        cmd.args(["--json-schema", &rule["esquema"].to_string()]);
+    }
     if kind.task.is_some() {
         // A tarefa recebe as mensagens do operador no meio (`tasks::tell`): o CLI devolve cada uma
         // quando a lê, e é aí que ela fica lida.
@@ -1573,7 +1581,7 @@ fn track_write(v: &Value, ev: &crate::agy::AgyEvent, writes: &mut std::collectio
 
 /// O texto de um resultado de ferramenta. Os blocos de imagem (`source.data` no stream-json, `data`
 /// no formato do MCP) vão para `images` e ficam no texto como `[imagem]`: o base64 nunca vira texto.
-fn result_text(content: &Value, images: &mut Vec<(String, String)>) -> String {
+pub fn result_text(content: &Value, images: &mut Vec<(String, String)>) -> String {
     let Some(blocks) = content.as_array() else {
         return match content {
             Value::String(s) => s.clone(),
@@ -1631,7 +1639,7 @@ mod tests {
             None
         );
         let gone = std::env::temp_dir().join("leme-que-nao-existe");
-        let cmd = crate::platform::hook_command(&gone, Path::new("regra.json"));
+        let cmd = crate::platform::hook_command(&gone, "portao", Path::new("regra.json"));
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
