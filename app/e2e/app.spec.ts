@@ -24,6 +24,11 @@ test('das câmeras e dos microfones, a janela só recebe o microfone', async () 
     const query = (name: string) => page.evaluate((name) => navigator.permissions.query({ name: name as PermissionName }).then((p) => p.state), name)
     expect(await query('microphone')).toBe('granted')
     for (const name of ['camera', 'geolocation', 'notifications', 'clipboard-read']) expect(await query(name), name).toBe('denied')
+    // E o pedido de fato é recusado, não só a consulta.
+    const place = () => new Promise<number>((done) => navigator.geolocation.getCurrentPosition(() => done(0), (e) => done(e.code), { timeout: 5000 }))
+    expect(await page.evaluate(place), 'localização: 1 é permissão negada').toBe(1)
+    expect(await page.evaluate(() => Notification.requestPermission())).toBe('denied')
+    expect(await page.evaluate(() => navigator.clipboard.readText().then(() => 'liberado', (e: Error) => e.name))).toBe('NotAllowedError')
   } finally {
     await close()
   }

@@ -27,12 +27,13 @@ async function file(name: string): Promise<Buffer> {
       return b
     } catch (e) {
       if (i === 3) throw e
+      await new Promise((ok) => setTimeout(ok, 2000 * i))
     }
   }
 }
 
-/** O servidor local. `env` vai no `launch`; com `up = false` ele recusa tudo, como uma rede ruim; `asked` guarda
- * o nome e a hora de cada pedido. */
+/** O servidor local. `env` vai no `launch`; com `up = false` ele recusa tudo, como uma rede ruim, e com
+ * `hang` não responde nunca; `asked` guarda o nome e a hora de cada pedido. */
 export async function dictionaries() {
   const files = new Map<string, Buffer>()
   for (const name of Object.keys(SHA256)) files.set(name, await file(name))
@@ -42,12 +43,14 @@ export async function dictionaries() {
     asked.push({ name, at: Date.now() })
     const b = files.get(name)
     if (!b) console.error(`dicionário fora da lista de e2e/dicionarios.ts: ${name}`)
+    if (it.hang) return
     if (it.up && b) res.end(b)
     else res.writeHead(b ? 503 : 404).end()
   })
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
   const it = {
     up: true,
+    hang: false,
     asked,
     env: { LEME_DEMO_DICIONARIOS: `http://127.0.0.1:${(server.address() as AddressInfo).port}/` },
     close() {

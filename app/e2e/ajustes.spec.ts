@@ -265,6 +265,86 @@ test('o dicionário que não baixa: a tela diz, e o leme tenta de novo sozinho, 
   }
 })
 
+test('o dicionário que baixa e não se grava: a tela diz, e as tentativas se espaçam', async () => {
+  const demo = demoDir()
+  // Um arquivo no lugar da pasta, no perfil: o download chega e não tem onde ficar.
+  fs.mkdirSync(path.join(demo, 'electron'))
+  fs.writeFileSync(path.join(demo, 'electron', 'Dictionaries'), '')
+  const local = await dictionaries()
+  const { page, close } = await launch({ demo, env: local.env })
+  try {
+    const says = (await section(page, 'Editor')).getByTestId('idiomas').locator('li.warn', { hasText: 'português' }).locator('small')
+    const asked = () => local.asked.filter((a) => a.name.startsWith('pt-br')).map((a) => a.at)
+    await expect.poll(() => asked().length, { timeout: 20_000 }).toBe(3)
+    const [first, second, third] = asked()
+    expect(second - first).toBeGreaterThan(1900)
+    expect(third - second).toBeGreaterThan(3900)
+    await expect(says).toHaveText([/^sem dicionário: /])
+  } finally {
+    await close()
+    local.close()
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('a ortografia desligada: para de tentar e não marca; religada, baixa na hora', async () => {
+  const demo = demoDir()
+  const local = await dictionaries()
+  local.up = false
+  const { page, close } = await launch({ demo, env: local.env })
+  try {
+    const flip = async () => {
+      await (await section(page, 'Editor')).getByRole('switch', { name: 'Verificação ortográfica' }).click()
+      await page.keyboard.press('Escape')
+    }
+    const asked = () => local.asked.length
+    await expect.poll(asked).toBeGreaterThanOrEqual(2)
+    await flip()
+    await page.waitForTimeout(500)
+    const before = asked()
+    // A próxima tentativa sairia em 2 s, ou em 4 s.
+    await page.waitForTimeout(5000)
+    expect(asked()).toBe(before)
+    local.up = true
+    await flip()
+    await expect.poll(asked, { timeout: 2000 }).toBeGreaterThan(before)
+    const says = (await section(page, 'Editor')).getByTestId('idiomas').locator('li.warn small')
+    await expect(says).toHaveText([])
+    // Desligada com os dicionários já baixados: a palavra errada não é marcada.
+    await page.keyboard.press('Escape')
+    await flip()
+    const box = page.getByLabel('mensagem')
+    await box.pressSequentially('pedidu ')
+    await box.click({ button: 'right', position: { x: 4, y: 10 } })
+    await expect.poll(() => menus(demo).length).toBe(1)
+    expect(menus(demo)[0].word).toBe('')
+  } finally {
+    await close()
+    local.close()
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('o download que nunca termina: a rede que volta começa outro', async () => {
+  const local = await dictionaries()
+  local.hang = true
+  const { page, close } = await launch({ env: local.env })
+  try {
+    const says = (await section(page, 'Editor')).getByTestId('idiomas').locator('li.warn', { hasText: 'português' }).locator('small')
+    await expect(says).toHaveText(['baixando o dicionário…'])
+    const asked = () => local.asked.filter((a) => a.name.startsWith('pt-br')).length
+    await expect.poll(asked).toBe(1)
+    local.hang = false
+    await page.context().setOffline(true)
+    await page.context().setOffline(false)
+    await expect(says).toHaveText([], { timeout: 4_000 })
+    expect(asked()).toBe(2)
+  } finally {
+    await close()
+    local.close()
+  }
+})
+
 /** Conta cada nota tocada pelo Web Audio, desde o carregamento da página. */
 function spy() {
   const w = window as unknown as { tones: number }

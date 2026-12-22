@@ -114,27 +114,38 @@ function apply(s) {
   const ses = session.defaultSession
   ses.setSpellCheckerEnabled(s.spellcheck)
   const known = new Set(ses.availableSpellCheckerLanguages)
-  ses.setSpellCheckerLanguages(s.languages.filter((l) => known.has(l)))
+  // Desligada, a lista vai vazia: qualquer outra religa o corretor.
+  ses.setSpellCheckerLanguages(s.spellcheck ? s.languages.filter((l) => known.has(l)) : [])
 }
 
 // O Chromium só tenta baixar um dicionário uma vez, e quem perdeu ficaria sem ele até reabrir o leme.
 // Então o leme tenta de novo: em 2 s, 4 s, 8 s… até 10 min, e na hora em que a rede volta. A mesma lista
 // de idiomas não conta como mudança; esvaziada e devolvida, ele baixa o que falta e relê o resto do disco.
+// Um download que começa e nunca termina não avisa nada: passados 10 min em «baixando», começa outro.
 let tries = 0
 let again
+let stuck
 function loadDictionaries() {
   clearTimeout(again)
-  again = undefined
+  clearTimeout(stuck)
+  again = stuck = undefined
   const ses = session.defaultSession
   const languages = ses.getSpellCheckerLanguages()
   ses.setSpellCheckerLanguages([])
   ses.setSpellCheckerLanguages(languages)
 }
 function dictionary(l, state) {
+  // O que baixa e não se grava (disco cheio, pasta sem permissão) avisa «falhou» e logo «inicializado».
+  if (state === 'pronto' && about.dictionaries[l] === 'falhou') return
+  if (state === 'baixando') stuck ??= setTimeout(loadDictionaries, 600_000)
   tell({ dictionaries: { ...about.dictionaries, [l]: state } })
   if (state === 'falhou') again ??= setTimeout(loadDictionaries, Math.min(2000 * 2 ** tries++, 600_000))
   // Um idioma que o corretor do Windows já cobre não baixa nada, e pode ficar sem estado.
-  else if (session.defaultSession.getSpellCheckerLanguages().every((x) => (about.dictionaries[x] ?? 'pronto') === 'pronto')) tries = 0
+  else if (session.defaultSession.getSpellCheckerLanguages().every((x) => (about.dictionaries[x] ?? 'pronto') === 'pronto')) {
+    clearTimeout(stuck)
+    stuck = undefined
+    tries = 0
+  }
 }
 
 // A aparência da última vez (o tema claro/escuro e a cor de fundo que a tela mostrou), para a janela
@@ -467,7 +478,7 @@ ipcMain.on('leme:in', (e, i) => {
 })
 ipcMain.on('leme:notify', (e, n) => fromWindow(e) && notify(n))
 ipcMain.on('leme:online', (e) => {
-  if (!fromWindow(e) || !again) return
+  if (!fromWindow(e) || (!again && !stuck)) return
   tries = 0
   loadDictionaries()
 })
