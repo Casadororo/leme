@@ -1,7 +1,7 @@
 // Sobe o app de verdade, headless, com o núcleo do `leme serve --demo` numa pasta nova (ou na que se
 // passar, para fechar e reabrir sobre os mesmos dados), e liga o Playwright à janela pelo CDP
 // (.claude/rules/app.md).
-import { chromium, expect, type Page } from '@playwright/test'
+import { chromium, expect, type Locator, type Page } from '@playwright/test'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import net from 'node:net'
@@ -14,6 +14,28 @@ const here = path.join(import.meta.dirname, '..')
 /** O operador lê o cartão: passa o intervalo em que uma tecla, logo depois de ele chegar, mudar ou ganhar
  * as teclas, não decide (`ENTER_GUARD`). */
 export const reads = (page: Page) => page.waitForTimeout(1300)
+
+/** Escreve na caixa da conversa e envia. */
+export async function say(page: Page, text: string) {
+  const box = page.getByLabel('mensagem', { exact: true })
+  await box.fill(text)
+  await box.press('Enter')
+}
+/** Escreve na caixa da ficha e envia: fala com a tarefa aberta. */
+export async function tell(page: Page, text: string) {
+  const box = page.getByLabel(/^perguntar sobre /)
+  await box.fill(text)
+  await box.press('Enter')
+}
+
+/** A linha das tarefas de um tipo na barra, rodando ou terminadas; a que espera uma resposta é `asks`. */
+export const row = (page: Page, kind: string) => page.getByTestId('lateral').locator(`[data-testid^="tarefa-${kind}:"]`)
+export const asks = (page: Page, kind = 'trabalho') => page.getByTestId('grupo-precisa').locator(`[data-testid^="espera-${kind}:"]`)
+/** O estado de uma linha da barra, como o leitor de tela o diz: a cor e o sinal não são a única pista. */
+export const is = (row: Locator, state: string, timeout = 20_000) => expect(row.locator('.cobre')).toHaveAccessibleName(new RegExp(`, ${state}(,|$)`), { timeout })
+/** Abre a ficha de uma linha da barra. */
+export const openRow = (row: Locator) => row.locator('.cobre').click()
+
 const win32 = process.platform === 'win32'
 
 function freePort(): Promise<number> {
@@ -303,7 +325,7 @@ export async function picture(page: Page, how: 'paste' | 'drop', kind: 'tabela' 
         const box = document.querySelector('textarea[aria-label=mensagem]')!
         box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
       } else {
-        document.querySelector('.box')!.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }))
+        document.querySelector('.caixa-dentro')!.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }))
       }
     },
     [how, kind] as const,

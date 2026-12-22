@@ -51,7 +51,7 @@ export function useRows(items: Item[], tasks: Record<string, Task>) {
   return { list, lastAsk, said, now }
 }
 
-export function Rows({ rows: { list, lastAsk, now }, tasks, keyCard, asked, speaking, does }: { rows: ReturnType<typeof useRows>; tasks: Record<string, Task>; /** O cartão que as teclas da caixa vazia decidem. */ keyCard: Proposal | null; /** As mensagens que esperam uma resposta do operador. */ asked: Map<string, Asking>; speaking: string | null; does: Does }) {
+export function Rows({ rows: { list, lastAsk, now }, tasks, opened = null, keyCard, asked, speaking, does }: { rows: ReturnType<typeof useRows>; tasks: Record<string, Task>; /** A ficha aberta: o resultado dela não oferece abri-la. */ opened?: string | null; /** O cartão que as teclas da caixa vazia decidem. */ keyCard: Proposal | null; /** As mensagens que esperam uma resposta do operador. */ asked: Map<string, Asking>; speaking: string | null; does: Does }) {
   return list.map((r: Row, i) => {
     switch (r.k) {
       case 'item': {
@@ -66,9 +66,9 @@ export function Rows({ rows: { list, lastAsk, now }, tasks, keyCard, asked, spea
       }
       case 'start': {
         const ts = r.es.map((e) => (e.task && tasks[e.task]) || e)
-        if (ts.length > 1) return <Batch key={i} list={ts} open={does.send} now={now} />
+        if (ts.length > 1) return <Batch key={i} list={ts} opened={opened} open={does.send} now={now} />
         const t = ts[0]
-        return 'state' in t ? <Block key={i} t={t} open={does.send} now={now} /> : <Notice key={i} e={t} open={does.send} />
+        return 'state' in t ? <Block key={i} t={t} opened={opened} open={does.send} now={now} /> : <Notice key={i} e={t} open={does.send} />
       }
       case 'ask': {
         const t = r.e.task ? tasks[r.e.task] : undefined
@@ -188,7 +188,7 @@ function Foot({ turn, recall, children }: { turn: Turn; recall: (refs: Memo[]) =
   const steps = turn.tools.length > 0
   return (
     <>
-      <div className={`rodape ${work.length ? '' : 'so'}`}>
+      <div className={`rodape ${work.length ? '' : 'so'}`} data-testid="rodape">
         {work.map((x) =>
           x.startsWith('lembrou') && turn.memory.length ? (
             <button key={x} data-testid="lembrou" title="O que a memória trouxe para esta resposta" onClick={() => recall(turn.memory)}>

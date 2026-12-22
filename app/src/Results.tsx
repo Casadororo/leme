@@ -18,7 +18,7 @@ export const FOLD = 5 * 60_000
 const lost = (t: Task) => (ended(t) ? undefined : t.told.find((m) => m.error))
 
 /** A tarefa no lugar em que ela começou: o resultado quando acaba e, minutos depois, uma linha, que o clique abre. */
-export function Block({ t, open, now, folded = false }: { t: Task; open: Open; now: number; /** Num grupo, os que terminaram bem já nascem recolhidos. */ folded?: boolean }) {
+export function Block({ t, opened, open, now, folded = false }: { t: Task; opened: string | null; open: Open; now: number; /** Num grupo, os que terminaram bem já nascem recolhidos. */ folded?: boolean }) {
   const [on, setOn] = useState<boolean | null>(null)
   const id = `bloco-${t.id}`
   if (!ended(t)) {
@@ -65,7 +65,7 @@ export function Block({ t, open, now, folded = false }: { t: Task; open: Open; n
       <Prs list={t.prs} />
       <div className="acoes">
         {t.link && <OpenLink l={t.link} />}
-        {t.open && <button onClick={() => open(t.open!)}>Abrir</button>}
+        {t.open && opened !== t.id && <button onClick={() => open(t.open!)}>Abrir</button>}
         {(!fresh || folded) && (
           <button className="ghost" onClick={() => setOn(false)}>
             Recolher
@@ -80,7 +80,7 @@ export function Block({ t, open, now, folded = false }: { t: Task; open: Open; n
 const MANY = 4
 
 /** As tarefas que um pedido só começou, juntas: uma linha cada. */
-export function Batch({ list, open, now }: { list: (Task | Event)[]; open: Open; now: number }) {
+export function Batch({ list, opened, open, now }: { list: (Task | Event)[]; opened: string | null; open: Open; now: number }) {
   const [all, setAll] = useState(false)
   const tasks = list.filter((x): x is Task => 'state' in x && (ended(x) || !!lost(x))).sort((a, b) => (a.ended_at ?? Infinity) - (b.ended_at ?? Infinity))
   if (tasks.length === 0) return null
@@ -97,7 +97,7 @@ export function Batch({ list, open, now }: { list: (Task | Event)[]; open: Open;
         </button>
       )}
       {tasks.slice(hide).map((t) => (
-        <Block key={t.id} t={t} open={open} now={now} folded />
+        <Block key={t.id} t={t} opened={opened} open={open} now={now} folded />
       ))}
     </div>
   )

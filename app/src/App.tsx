@@ -359,7 +359,7 @@ export default function App() {
                   <Asked a={a} dismiss={dismiss} />
                 </Mine>
               ))}
-              <Rows rows={rows} tasks={chat.tasks} keyCard={nextCard(chat)} asked={waiting} speaking={voice.speakingId} does={does} />
+              <Rows rows={rows} tasks={chat.tasks} opened={sheet} keyCard={nextCard(chat)} asked={waiting} speaking={voice.speakingId} does={does} />
               {waits.map(({ id, text }) => (
                 <Mine key={id} text={text} held />
               ))}

@@ -1291,7 +1291,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
             );
             say(
                 n,
-                "Comecei a corrigir a importação em lote na acme/loja; ele aparece no painel.",
+                "Comecei a corrigir a importação em lote na acme/loja; ele aparece na barra ao lado.",
             );
             end(20);
         } else if line.contains("a partir de agora usa opus") {
@@ -1315,7 +1315,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 .unwrap_or("nada agendado");
             say(
                 n,
-                &format!("Tem {found}: estão no painel, embaixo, com a próxima vez de cada uma."),
+                &format!("Tem {found}: estão na barra ao lado, com a próxima vez de cada uma."),
             );
             end(8);
         } else if line.contains("cancela a do deploy") {
@@ -1404,7 +1404,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
             );
             say(
                 n,
-                "Comecei a pesquisa; ela aparece no painel, e o resultado chega na sua próxima mensagem.",
+                "Comecei a pesquisa; ela aparece na barra ao lado, e o resultado chega aqui.",
             );
             end(12);
         } else if line.contains("na verdade, manda assim") {
@@ -1609,7 +1609,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 );
                 say(
                     n,
-                    "Parei o trabalho de listar a raiz; ele fica parado no painel.",
+                    "Parei o trabalho de listar a raiz; ele fica na barra, parado.",
                 );
             } else if line.contains("contar") {
                 step(n, "comecar_trabalho");
@@ -1620,7 +1620,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 );
                 say(
                     n,
-                    "Comecei a contar os arquivos na acme/loja; o resultado chega no painel quando terminar.",
+                    "Comecei a contar os arquivos na acme/loja; o resultado chega aqui quando terminar.",
                 );
             } else if line.contains("conferir") {
                 // Dois trabalhos abertos ao mesmo tempo têm nomes diferentes.
@@ -1637,7 +1637,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 );
                 say(
                     n,
-                    "Comecei a conferir a raiz da acme/loja; se ele precisar de você, a pergunta aparece no painel.",
+                    "Comecei a conferir a raiz da acme/loja; se ele precisar de você, pergunta aqui.",
                 );
             } else if line.contains("sugira") {
                 say(
@@ -1664,7 +1664,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 );
                 say(
                     n,
-                    "Comecei a listar a raiz da acme/loja; ele aparece no painel.",
+                    "Comecei a listar a raiz da acme/loja; ele aparece na barra ao lado.",
                 );
             }
             end(20);

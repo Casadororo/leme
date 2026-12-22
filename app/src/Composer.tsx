@@ -360,7 +360,7 @@ export function SideBox({
       {t.kind !== 'trabalho' && <ToldQueue t={t} retell={retell} />}
       <div className="caixa-dentro">
         <textarea
-          aria-label={`mensagem sobre ${t.title}`}
+          aria-label={`perguntar sobre ${t.title}`}
           placeholder="Pergunte sobre isto"
           disabled={off}
           value={text}
