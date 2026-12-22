@@ -10,6 +10,7 @@
 //!   abreviação: `--out` seria `--output`, que escreve arquivo). Nada de caminho absoluto, `..`, `~`
 //!   nem arquivo de segredo nos argumentos; `branch` e `tag` só listam; `ls-remote` só com o nome
 //!   do remoto. Nada de `fetch`, `checkout`, `reset` nem `push`: o estado remoto vem do `gh`.
+//!   O repositório de outra pessoa, dentro de uma das pastas, passa ainda por `git::check`.
 //! - **gh:** `pr view|list|diff|checks`, `run list|view` e `issue view` com `-R <um repositório da
 //!   regra>`, sem `--web`; `api` só com GET, sem `-f`, `-F` nem `--input`, e só em
 //!   `repos/<um repositório da regra>/…`.
@@ -141,6 +142,7 @@ const DIFF: &[&str] = &[
     "relative",
     "histogram",
     "minimal",
+    "ignore-submodules",
 ];
 const LOG: &[&str] = &[
     "oneline",
@@ -327,7 +329,6 @@ const GIT: &[Git] = &[
             "sort",
             "quiet",
             "exit-code",
-            "get-url",
         ]],
         short: &["h", "t", "b", "q"],
         glued: &[],
@@ -356,14 +357,6 @@ fn plain(arg: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// O próprio git diz se a pasta está numa árvore de trabalho.
-pub(crate) fn work_tree(dir: &str) -> bool {
-    std::process::Command::new("git")
-        .args(["-C", dir, "rev-parse", "--is-inside-work-tree"])
-        .output()
-        .is_ok_and(|o| o.status.success() && o.stdout.starts_with(b"true"))
-}
-
 fn git(w: &[String], rule: &Value) -> Result<(), String> {
     let use_ = "use git -C <pasta> <subcomando> …";
     if w.len() < 4 || w[1] != "-C" {
@@ -377,9 +370,11 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
         return Err(format!("{} fica fora das pastas deste trabalhador", w[2]));
     }
     // Fora de um repositório o `git diff a b` vira `--no-index`: compara dois arquivos quaisquer e
-    // imprime um `.env` inteiro.
-    if std::path::Path::new(&w[2]).is_dir() && !work_tree(&w[2]) {
-        return Err(format!("{} não está num repositório git", w[2]));
+    // imprime um `.env` inteiro. E o config de um repositório que veio de fora executa programas.
+    // Numa pasta que não existe, o `git -C` nem começa.
+    let real = std::path::Path::new(&w[2]).is_dir();
+    if real {
+        crate::git::check(&w[2], dirs)?;
     }
     let sub = GIT.iter().find(|g| g.sub == w[3]).ok_or_else(|| {
         let subs: Vec<&str> = GIT.iter().map(|g| g.sub).collect();
@@ -389,7 +384,18 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
             subs.join(", ")
         )
     })?;
-    let (mut loose, mut listing, mut paths) = (false, false, false);
+    // O endereço de um remoto pode levar a credencial, e estas duas grafias o mostram.
+    let shown = |a: &&String| {
+        let a = a.to_ascii_lowercase();
+        a.contains(":remotename") || a.contains("@{push")
+    };
+    if let Some(a) = w[4..].iter().find(shown) {
+        return Err(format!(
+            "{a} pode mostrar o endereço do remoto, com a credencial: use @{{upstream}}"
+        ));
+    }
+    let (mut listing, mut paths, mut stays_out) = (false, false, false);
+    let mut loose: Option<&str> = None;
     for a in &w[4..] {
         if paths {
             plain(a)?;
@@ -405,6 +411,13 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
                     sub.sub
                 ));
             }
+            // Só os valores que deixam o git fora do submódulo.
+            if name == "ignore-submodules"
+                && ![crate::git::STAY_OUT, "--ignore-submodules=all"].contains(&a.as_str())
+            {
+                return Err(format!("{a}: aqui, só {}", crate::git::STAY_OUT));
+            }
+            stays_out |= name == "ignore-submodules";
             listing |= LISTING.contains(&name);
         } else if let Some(short) = a.strip_prefix('-').filter(|s| !s.is_empty()) {
             let digits = short.chars().all(|c| c.is_ascii_digit());
@@ -423,13 +436,27 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
                     "{a}: o ls-remote só lê o remoto pelo nome (origin)"
                 ));
             }
-            loose = true;
+            loose = loose.or(Some(a));
         }
     }
-    if sub.lists && loose && !listing {
+    if sub.lists && loose.is_some() && !listing {
         return Err(format!(
             "git {} com um nome cria; para listar, use --list <padrão>",
             sub.sub
+        ));
+    }
+    if sub.sub == "ls-remote" {
+        // Sem o nome, o git escreve o endereço inteiro.
+        let name = loose.ok_or("diga o remoto pelo nome: git -C <pasta> ls-remote origin")?;
+        if real {
+            crate::git::check_remote(&w[2], name, dirs)?;
+        }
+    }
+    if real && sub.sub == "diff" && !stays_out && crate::git::has_submodules(&w[2]) {
+        return Err(format!(
+            "este repositório tem submódulo, e o git diff rodaria o que o config dele manda: \
+             acrescente {}",
+            crate::git::STAY_OUT
         ));
     }
     Ok(())
@@ -1223,6 +1250,15 @@ mod tests {
                 "--upload-pack",
             ),
             ("git -C /src/loja ls-remote ext::sh", "pelo nome"),
+            // O endereço do remoto pode levar a credencial.
+            ("git -C /src/loja ls-remote --get-url origin", "--get-url"),
+            ("git -C /src/loja ls-remote", "pelo nome"),
+            ("git -C /src/loja ls-remote --heads", "pelo nome"),
+            (
+                "git -C /src/loja branch --format='%(push:remotename)'",
+                "credencial",
+            ),
+            ("git -C /src/loja log 'main@{push}..'", "credencial"),
             (
                 "git -C /src/loja ls-remote https://x.example/r",
                 "pelo nome",
