@@ -1533,6 +1533,14 @@ pub fn sweep(cfg: &Config) {
         if now - ended > 30 * DAY_MS {
             continue;
         }
+        // Com mensagem do operador por ler, ele ainda vai continuar.
+        let path = tasks::path(cfg, &s.task.id);
+        if tasks::told(&path)
+            .iter()
+            .any(|t| t.read.is_none() && t.error.is_none())
+        {
+            continue;
+        }
         let dir = folder(cfg, &s);
         let Some((_, repo)) = cfg.repos.iter().find(|(k, _)| s.repos.first() == Some(k)) else {
             continue;
@@ -1574,7 +1582,6 @@ pub fn sweep(cfg: &Config) {
         {
             git(repo, &["branch", "-D", "--", &b]);
         }
-        let path = tasks::path(cfg, &s.task.id);
         if let Ok(mut s) = tasks::load(&path) {
             s.limpo = Some(true);
             s.pasta = Some(repo.display().to_string());
