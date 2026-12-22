@@ -133,7 +133,8 @@ function loadDictionaries() {
 function dictionary(l, state) {
   tell({ dictionaries: { ...about.dictionaries, [l]: state } })
   if (state === 'falhou') again ??= setTimeout(loadDictionaries, Math.min(2000 * 2 ** tries++, 600_000))
-  else if (session.defaultSession.getSpellCheckerLanguages().every((x) => about.dictionaries[x] === 'pronto')) tries = 0
+  // Um idioma que o corretor do Windows já cobre não baixa nada, e pode ficar sem estado.
+  else if (session.defaultSession.getSpellCheckerLanguages().every((x) => (about.dictionaries[x] ?? 'pronto') === 'pronto')) tries = 0
 }
 
 // A aparência da última vez (o tema claro/escuro e a cor de fundo que a tela mostrou), para a janela

@@ -245,8 +245,9 @@ test('o dicionário que não baixa: a tela diz, e o leme tenta de novo sozinho, 
   local.up = false
   const { page, close } = await launch({ env: local.env })
   try {
-    const says = (await section(page, 'Editor')).getByTestId('idiomas').locator('li.warn small')
-    await expect(says).toHaveText([/^sem dicionário: /, /^sem dicionário: /])
+    // Só o português: no Windows, o inglês é do corretor do próprio sistema, que não baixa nada.
+    const says = (await section(page, 'Editor')).getByTestId('idiomas').locator('li.warn', { hasText: 'português' }).locator('small')
+    await expect(says).toHaveText([/^sem dicionário: /])
     const asked = () => local.asked.filter((a) => a.name.startsWith('pt-br')).map((a) => a.at)
     await expect.poll(() => asked().length, { timeout: 20_000 }).toBe(3)
     const [first, second, third] = asked()
