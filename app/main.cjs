@@ -361,10 +361,18 @@ function createWindow() {
   }
   win.webContents.on('context-menu', contextMenu)
   // Com `backgroundThrottling` desligado a página nunca se vê escondida (`document.hidden` fica falso):
-  // quem sabe que a janela sumiu é este processo, e o CSS para o giro por `data-hidden`.
-  const away = (on) => () => win.webContents.executeJavaScript(`document.documentElement.toggleAttribute('data-hidden', ${on})`).catch(() => {})
+  // quem sabe que a janela sumiu é este processo, e o CSS para o giro por `data-hidden`. A página
+  // recarregada nasce sem ele, então o último estado se guarda e se repete a cada carga.
+  let gone = false
+  const tell = () => win.webContents.executeJavaScript(`document.documentElement.toggleAttribute('data-hidden', ${gone})`).catch(() => {})
+  const away = (on) => () => {
+    gone = on
+    tell()
+  }
   for (const e of ['minimize', 'hide']) win.on(e, away(true))
-  for (const e of ['restore', 'show']) win.on(e, away(false))
+  // Em tela cheia, o Windows reabre a janela minimizada com `enter-full-screen`, sem `restore`.
+  for (const e of ['restore', 'show', 'enter-full-screen']) win.on(e, away(false))
+  win.webContents.on('did-finish-load', tell)
   // O demo (os testes, os prints) não toca som na máquina de quem trabalha.
   if (demo) win.webContents.setAudioMuted(true)
   // A janela nunca sai da interface: nem janela nova, nem navegação. Só o clique num link (que pede uma

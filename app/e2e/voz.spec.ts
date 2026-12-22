@@ -131,7 +131,7 @@ test('microfone: gravar, cancelar com Esc soltando as tracks, e transcrever pree
     )
     await page.getByTestId('transcrever').click()
     await expect(page.getByLabel('mensagem')).toHaveValue('qual é o estado do PR do frete?')
-    await expect(page.locator('body')).toHaveAttribute('data-giro', 'rot 1s steps(24)')
+    await expect(page.locator('body')).toHaveAttribute('data-giro', 'rot 1s steps(30)')
     await expect(page.getByLabel('mensagem')).toBeFocused()
     await expect(page.locator('.mine')).toHaveCount(0)
   } finally {

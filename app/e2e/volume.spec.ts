@@ -89,17 +89,25 @@ test('a animação só anda à vista: para com a janela minimizada ou escondida 
     expect(await state()).toBe('rot')
     await expect.poll(start).toBe(0)
     await expect(spin).toHaveCSS('animation-duration', '1s')
-    await expect(spin).toHaveCSS('animation-timing-function', 'steps(24)')
+    await expect(spin).toHaveCSS('animation-timing-function', 'steps(30)')
     // A janela minimizada ou escondida pausa tudo, pelos eventos dela no processo principal: com
     // `backgroundThrottling` desligado, a página sozinha nunca se vê escondida.
     const window = "require('electron').BrowserWindow.getAllWindows()[0]"
-    for (const [gone, back] of [['minimize', 'restore'], ['hide', 'show']]) {
+    for (const [gone, back] of [['minimize', 'restore'], ['hide', 'show'], ['minimize', 'enter-full-screen']]) {
       await main(`${window}.emit('${gone}')`)
       await expect.poll(state).toBe('none')
       await main(`${window}.emit('${back}')`)
       await expect.poll(state).toBe('rot')
       await expect.poll(start).toBe(0)
     }
+    // Recarregar com a janela minimizada: a página nova também nasce parada.
+    await main(`${window}.emit('minimize')`)
+    await page.reload()
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await expect(page.locator('html')).toHaveAttribute('data-hidden', '')
+    await expect.poll(state).toBe('none')
+    await main(`${window}.emit('restore')`)
+    await expect.poll(state).toBe('rot')
     // Com o movimento reduzido do sistema, nada anima.
     await page.emulateMedia({ reducedMotion: 'reduce' })
     expect(await spin.evaluate((el) => getComputedStyle(el).animationName)).toBe('none')
