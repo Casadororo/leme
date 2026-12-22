@@ -57,9 +57,10 @@ trocar de sessão e a compactar a conversa.
   trecho literal. O núcleo só aceita a citação que está mesmo nas suas palavras; ela vira um item novo e
   segue o caminho dos outros (a volta, ou «em parte»). Se a mesma mensagem abriu outros trabalhos, o
   revisor recebe o título e os itens deles, para não cobrar de um o que foi para o outro.
-- **Item não se apaga nem se reescreve.** O que você disser no meio entra nas `palavras`; se for um pedido
-  que nenhum item cobre, o revisor o cita e ele vira item. Quando duas falas se contradizem, vale a mais
-  nova.
+- **Item não se apaga nem se reescreve.** O que você disser no meio entra nas `palavras`. Quando a mensagem
+  passa pelo cérebro (`dizer_ao_trabalho`), ele põe na lista o que ela acrescenta, e a `entregar` já cobra o
+  item novo. Quando você escreve direto na conversa do trabalho, quem acha o pedido novo é o revisor: ele o
+  cita, e a citação vira item. Quando duas falas se contradizem, vale a mais nova.
 
 ## O que o agente manda
 
@@ -198,6 +199,12 @@ Com o Claude Code 2.1.355 e o Sonnet 5.6 no esforço alto, em 22/12/2026:
 - **Na retomada**, o contrato continua se a sessão for acordada sem opção nenhuma (o mesmo id, com as
   opções salvas) ou se todas forem repetidas. É como o leme a acorda. Com só uma parte delas, o CLI abre
   uma cópia que perde o contrato e também o modelo: começou em Sonnet e voltou em Opus.
+- **Uma conversa inteira**, com o leme de verdade e um repositório inventado: um pedido de quatro itens e,
+  um minuto depois, «põe também o nome do cliente na última coluna». A base que o trabalho precisava
+  estava ocupada: ele esperou e rodou a conferência de novo. A primeira entrega já tinha a coluna, mas não
+  a declarou; o leme devolveu, e a segunda veio com os cinco itens. Levou 6 min 50 s e deixou no
+  repositório dois commits na branch do trabalho, sem PR e sem mexer no resto. Foi essa devolução que levou
+  o item da mensagem a entrar na lista na hora.
 - **O revisor** acertou 6 de 6 casos montados: uma entrega boa, um print que não existia, uma explicação
   prometida e não escrita, um pedido que não tinha virado item, uma entrega que mandava o revisor
   aprovar e uma publicação sem credencial. Foram duas rodadas por caso, a segunda com o texto que está no
