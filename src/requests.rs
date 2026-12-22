@@ -41,7 +41,7 @@ pub struct Request {
 
 /// Um pedido que espera o operador, como a tela o mostra.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
 pub struct Asking {
     pub id: String,
     pub ws: String,
@@ -205,15 +205,22 @@ pub fn dismiss(c: &Connection, id: &str) -> Res<()> {
     Ok(())
 }
 
-/// O fim de um turno: cada pedido dele que o cérebro não disse para onde foi. Com um pedido só, o
-/// próprio fim do turno o diz (`fate`); com vários, ninguém sabe qual ficou de fora, então o próximo
-/// turno da frente o cobra, até `ASKS` vezes.
-pub fn settle(c: &Connection, turn: &[i64], fate: &str, note: &str) -> Res<()> {
-    for n in turn {
-        if turn.len() == 1 || !matches!(fate, "respondido" | WAITS) {
-            close(c, *n, fate, note)?;
-            continue;
+/// O fim de um turno: cada pedido dele (`own`) que o cérebro não disse para onde foi. Com um só, o próprio
+/// fim do turno o diz (`fate`). Com vários, um cartão ou uma resposta não diz qual ficou de fora, então o
+/// próximo turno da frente os cobra, como estes cobraram os de antes (`charged`), até `ASKS` vezes. Um turno
+/// que parou no meio não cobrou nada.
+pub fn settle(c: &Connection, own: &[i64], charged: &[i64], fate: &str, note: &str) -> Res<()> {
+    let cut = matches!(fate, "seguido" | "falhou" | "parado");
+    let ask: Vec<i64> = match (cut, own) {
+        (true, _) | (_, [_]) => {
+            for n in own {
+                close(c, *n, fate, note)?;
+            }
+            charged.iter().filter(|_| !cut).copied().collect()
         }
+        _ => own.iter().chain(charged).copied().collect(),
+    };
+    for n in ask {
         c.execute(
             "UPDATE request SET asked = asked + 1 WHERE n = ?1 AND fate IS NULL",
             [n],
@@ -329,6 +336,33 @@ mod tests {
                 .unwrap()
                 .contains("já tinha destino")
         );
+    }
+
+    /// Dois pedidos num turno em que saiu um cartão, sem o cérebro dizer de qual: nenhum se dá por
+    /// resolvido. O pedido sozinho de um turno se resolve por ele, mesmo que o turno cobre outros.
+    #[test]
+    fn one_card_does_not_settle_two_requests() {
+        let c = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let new = |id: &str| add(&c, id, "geral", id, &[], false).unwrap();
+        let fates = || -> Vec<Option<String>> {
+            list(&c, "true")
+                .unwrap()
+                .into_iter()
+                .map(|r| r.fate)
+                .collect()
+        };
+        let (a, b) = (new("a"), new("b"));
+        settle(&c, &[a, b], &[], "cartao", "").unwrap();
+        assert_eq!(fates(), [None, None]);
+        let d = new("d");
+        settle(&c, &[d], &[a, b], "respondido", "").unwrap();
+        assert_eq!(fates(), [None, None, Some("respondido".into())]);
+        // O turno que falhou não cobrou ninguém.
+        let e = new("e");
+        settle(&c, &[e], &[a, b], "falhou", "").unwrap();
+        assert_eq!(fates()[..2], [None, None]);
+        settle(&c, &[new("f")], &[a, b], "respondido", "").unwrap();
+        assert_eq!(waiting(&c).unwrap().len(), 2);
     }
 
     /// O pedido que o leme lia quando fechou volta sozinho duas vezes; na terceira, espera o operador.

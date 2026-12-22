@@ -1,9 +1,15 @@
 // Vários pedidos seguidos: o que espera uma resposta do operador fica à vista, o contador do topo leva até
 // ele, também depois de fechar e abrir, e a mensagem mandada com o núcleo caído chega uma vez só.
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, killCore, launch, say } from './app'
+import { demoDir, killCore, launch } from './app'
+
+async function say(page: Page, text: string) {
+  const box = page.getByLabel('mensagem')
+  await box.fill(text)
+  await box.press('Enter')
+}
 
 test('o pedido que espera uma resposta: a marca, o clique que leva até ela, fechar e reabrir, «já resolvi»', async () => {
   const demo = demoDir()

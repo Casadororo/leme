@@ -1639,34 +1639,14 @@ pub mod tests {
         assert!(!running(&r, now + 31_000));
         r.pid = Some(std::process::id());
         assert!(!running(&r, now), "o pid não roda esta tarefa");
-        // A caixa da análise: vive com quem espera a resposta; morto ele (killed, sem memória), ela
-        // deixa de rodar, ainda que o núcleo siga vivo.
+        // A caixa da análise roda enquanto a resposta dela é esperada, sem processo nenhum por ela: quem a
+        // fecha é o núcleo.
         r.task.kind = "analise".into();
-        r.pid = Some(std::process::id());
-        r.nucleo = Some(std::process::id());
+        r.pid = None;
+        assert!(!running(&r, now));
+        r.espera = Some(Awaited::default());
         assert!(running(&r, now + 31_000));
-        #[cfg(unix)]
-        let mut dead = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .unwrap();
-        #[cfg(windows)]
-        let mut dead = std::process::Command::new("ping")
-            .args(["-n", "30", "127.0.0.1"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        r.pid = Some(dead.id());
-        // Nome do processo: o `sleep` não é o `leme`, então já não conta como o dono da caixa.
-        assert!(
-            !running(&r, now),
-            "outro processo no pid não segura a caixa"
-        );
-        dead.kill().unwrap();
-        dead.wait().unwrap();
-        assert!(!running(&r, now), "morto o processo, a caixa não roda");
+        r.espera = None;
         r.task.kind = "trabalho".into();
         r.pid = None;
         assert!(running(&r, now + 31_000));

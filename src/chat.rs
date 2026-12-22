@@ -711,8 +711,7 @@ pub struct Chat<'a> {
 /// Um turno rodando.
 struct Running {
     stop: Arc<AtomicBool>,
-    /// A mensagem que o abriu, e o número dela.
-    asked: String,
+    /// O número da mensagem que o abriu.
     n: i64,
     /// Por onde entra o que o operador diz no meio.
     inbox: Arc<Mutex<brain::Inbox>>,
@@ -1911,7 +1910,6 @@ impl<'a> Chat<'a> {
             ws.clone(),
             Running {
                 stop: stop.clone(),
-                asked: body.clone(),
                 n,
                 inbox,
             },
@@ -2298,11 +2296,10 @@ impl<'a> Chat<'a> {
             _ if question.ends_with('?') => (requests::WAITS, question),
             _ => ("respondido", ""),
         };
-        let turn: Vec<i64> = std::iter::once(n)
+        let own: Vec<i64> = std::iter::once(n)
             .chain(heard.iter().map(|w| w.n))
-            .chain(charged.iter().copied())
             .collect();
-        requests::settle(&self.c, &turn, fate, note)
+        requests::settle(&self.c, &own, charged, fate, note)
     }
 
     /// Grava a troca no log (a verdade) e no banco.
@@ -5296,22 +5293,18 @@ pub mod tests {
                 "quit"
             ]
         );
-        assert_eq!(
-            after[2],
-            Out::Mine {
-                text: "e agora?".into(),
-                id: None,
-                images: vec![]
-            }
+        assert!(
+            matches!(&after[2], Out::Mine { text, id: Some(_), .. } if text == "e agora?"),
+            "{after:#?}"
         );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
     /// O chat nunca trava: com um turno lento rodando em pedidos, a mensagem para fretes vai direto e
-    /// termina antes; a segunda para pedidos espera na fila (a tela diz) e vai depois do turno de lá,
-    /// no mesmo cérebro. Cada turno grava a sua rodada, com a sua frente.
+    /// termina antes; a segunda para pedidos entra no turno de lá, e fica à vista até ele a ler. Cada turno
+    /// grava a sua rodada, com a sua frente.
     #[test]
-    fn two_fronts_run_at_once_and_the_same_front_queues() {
+    fn two_fronts_run_at_once_and_the_same_front_joins_the_turn() {
         brain::tests::use_fake_claude();
         let cfg = config("duas-frentes");
         cfg.ensure_data_dir().unwrap();
@@ -5338,14 +5331,14 @@ pub mod tests {
                 .collect::<Vec<_>>()
         };
         let (pedidos, fretes) = (done("pedidos"), done("fretes"));
-        assert_eq!((pedidos.len(), fretes.len()), (2, 1), "{outs:#?}");
+        assert_eq!((pedidos.len(), fretes.len()), (1, 1), "{outs:#?}");
         assert!(
             fretes[0] < pedidos[0],
             "fretes não esperou pedidos: {outs:#?}"
         );
         let queued = at(&|o| matches!(o, Out::Note { text, .. } if text.starts_with("na fila: ")));
         assert!(queued < fretes[0] && queued < pedidos[0], "{outs:#?}");
-        // A tela recebe a fila inteira quando ela muda: entra uma, e ela sai quando começa.
+        // A tela recebe a fila inteira quando ela muda: entra uma, e ela sai quando é lida.
         let queues: Vec<(usize, Vec<Queued>)> = outs
             .iter()
             .enumerate()
@@ -5362,17 +5355,9 @@ pub mod tests {
                 text: "e depois?".into()
             }]
         );
-        assert!(queues[1].1.is_empty() && pedidos[0] < queues[1].0);
-        // A da fila começa (a rota dela sai) só depois do fim do primeiro turno de pedidos.
-        let routes: Vec<usize> = outs
-            .iter()
-            .enumerate()
-            .filter(|(_, o)| matches!(o, Out::Route { ws, .. } if ws == "pedidos"))
-            .map(|(i, _)| i)
-            .collect();
-        assert_eq!(routes.len(), 2);
+        assert!(queues[1].1.is_empty() && queues[1].0 < pedidos[0]);
         assert!(
-            pedidos[0] < routes[1] && routes[1] < pedidos[1],
+            texts(&outs).contains(&"resposta 1\n\nresposta 2"),
             "{outs:#?}"
         );
         let c = db::open(&cfg.db_path()).unwrap();
@@ -5388,9 +5373,7 @@ pub mod tests {
             [
                 ("fretes".to_string(), "leme/fretes#1".to_string()),
                 ("pedidos".into(), "leme/pedidos#1".into()),
-                ("pedidos".into(), "leme/pedidos#2".into()),
-            ],
-            "a da fila foi no mesmo cérebro de pedidos"
+            ]
         );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
@@ -5479,8 +5462,8 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
-    /// A mensagem que segue a do operador com o turno ainda rodando vai para a mesma frente e espera
-    /// na fila dela, mesmo citando o repositório de outra frente: a fila não separa o fio.
+    /// A mensagem que segue a do operador com o turno ainda rodando vai para a mesma frente,
+    /// mesmo citando o repositório de outra: a pressa não separa o fio.
     #[test]
     fn the_queue_keeps_the_thread() {
         brain::tests::use_fake_claude();
@@ -5509,7 +5492,7 @@ pub mod tests {
             .unwrap()
             .map(Result::unwrap)
             .collect();
-        assert_eq!(fronts, ["geral", "geral"]);
+        assert_eq!(fronts, ["geral"], "as duas no mesmo turno");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -5581,16 +5564,12 @@ pub mod tests {
         brain::tests::use_fake_claude();
         let cfg = config("sem-destino");
         cfg.ensure_data_dir().unwrap();
-        let outs = run(
+        run(
             &cfg,
-            vec![
-                line("NO_MEIO: a tabela duplicou?"),
-                line("e o frete?"),
-                line("oi"),
-                line("oi de novo"),
-                line("e agora?"),
-            ],
+            vec![line("NO_MEIO: a tabela duplicou?"), line("e o frete?")],
         );
+        run(&cfg, vec![line("oi")]);
+        let outs = run(&cfg, vec![line("oi de novo")]);
         let sent = std::fs::read_to_string(cfg.data_dir.join("cerebro/prompts.txt")).unwrap();
         assert!(sent.contains("ficou sem destino"), "{sent}");
         let shown = |outs: &[Out]| {
@@ -5601,7 +5580,7 @@ pub mod tests {
         };
         let items = shown(&outs).expect("os que ninguém tratou vão à tela");
         let texts: Vec<&str> = items.iter().map(|a| a.text.as_str()).collect();
-        assert!(texts.contains(&"e o frete?"), "{items:#?}");
+        assert_eq!(texts, ["NO_MEIO: a tabela duplicou?", "e o frete?"]);
         let inputs = items.iter().map(|a| In::Dismiss { id: a.id.clone() });
         let outs = run(&cfg, inputs.collect());
         assert_eq!(shown(&outs), Some(vec![]), "{outs:#?}");
@@ -5660,11 +5639,9 @@ pub mod tests {
             "{sent}"
         );
         assert!(!sent[b..].contains("o leme fechou enquanto"), "{sent}");
-        assert!(
-            run(&cfg, vec![])
-                .iter()
-                .all(|o| !matches!(o, Out::Text { .. }))
-        );
+        run(&cfg, vec![]);
+        let again = std::fs::read_to_string(cfg.data_dir.join("cerebro/prompts.txt")).unwrap();
+        assert_eq!(again, sent, "respondidos, não voltam");
         assert_eq!(requests_of(&cfg).len(), 2);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
@@ -7122,8 +7099,8 @@ pub mod tests {
     }
 
     /// A análise não segura a conversa: o turno que a pediu acaba, a mensagem seguinte é respondida com ela
-    /// rodando, e o que ela trouxe volta num turno do mesmo pedido, contaminado e com o custo dela. Quem
-    /// para a análise não recebe turno nenhum.
+    /// rodando, a correção chega a ela, e o que ela trouxe volta num turno do mesmo pedido, contaminado e
+    /// com o custo dela. Quem para a análise não recebe turno nenhum.
     #[test]
     fn an_analysis_answers_in_a_turn_of_its_own_request() {
         brain::tests::use_fake_claude();
@@ -7144,17 +7121,31 @@ pub mod tests {
             }
         };
         let done = |o: &Out| matches!(o, Out::Done { .. });
-        let ask = |said: &str| {
+        // O que o cérebro faria com o turno aberto.
+        let ask = |said: &str, args: Value, open: bool| {
             itx.send(line(said)).unwrap();
             until(&|o| matches!(o, Out::Busy { busy: true }));
-            // O que o cérebro faria com o turno aberto.
-            let args = json!({"repositorio": "relatorios", "assunto": "demora",
-                "briefing": "DEMORA: o relatório leva minutos", "ordem": said});
-            as_brain(&cfg, || crate::sessions::ask(&cfg, &args, true)).unwrap();
-            until(&done);
+            as_brain(&cfg, || crate::sessions::ask(&cfg, &args, open)).unwrap();
         };
-        ask("DEMORADO: investiga a lentidão");
+        let study = |how: &str, said: &str| json!({"repositorio": "relatorios", "assunto": "demora", "briefing": how, "ordem": said});
+        // A análise espera a correção para responder: até lá, ela roda.
+        let first = "devagar: investiga a lentidão";
+        ask(first, study("DEVAGAR", first), true);
+        until(&done);
         itx.send(line("quanto é 2 mais 2?")).unwrap();
+        until(&done);
+        let running = tasks::all(&cfg)
+            .into_iter()
+            .find(|t| t.task.kind == "analise");
+        let running = running.unwrap();
+        assert_eq!(running.task.state, "rodando");
+        let fix = "devagar: só o backend";
+        let id = running.espera.unwrap().sessao;
+        ask(
+            fix,
+            json!({"analise": id, "mensagem": "x", "ordem": fix}),
+            false,
+        );
         until(&done);
         let back = until(&done);
         assert!(
@@ -7166,23 +7157,32 @@ pub mod tests {
             all.unwrap().lines().map(String::from).collect::<Vec<_>>()
         };
         let prompts = seen();
-        assert_eq!(prompts.len(), 3);
+        assert_eq!(prompts.len(), 4);
         assert!(prompts[1].contains("2 mais 2"), "{}", prompts[1]);
         for want in [
             "acabou a análise do pedido 1",
-            "DEMORADO: investiga a lentidão",
-            "respondi na pasta",
+            first,
+            "li no meio: devagar: só o backend",
         ] {
-            assert!(prompts[2].contains(want), "{want}: {}", prompts[2]);
+            assert!(prompts[3].contains(want), "{want}: {}", prompts[3]);
         }
-        ask("DEMORADO: investiga de novo");
-        itx.send(line("/parar")).unwrap();
+        let last = "devagar: investiga de novo";
+        ask(last, study("DEMORA", last), true);
+        itx.send(In::Stop).unwrap();
         until(
             &|o| matches!(o, Out::Task { task } if task.kind == "analise" && task.state == "parado"),
         );
         itx.send(line("e que dia é hoje?")).unwrap();
-        until(&done);
-        assert_eq!(seen().len(), 5, "a parada não volta ao cérebro");
+        until(&|o| {
+            matches!(
+                o,
+                Out::Done {
+                    interrupted: false,
+                    ..
+                }
+            )
+        });
+        assert_eq!(seen().len(), 6, "a parada não volta ao cérebro");
         assert!(tasks::all(&cfg).iter().all(|t| t.espera.is_none()));
         itx.send(In::Quit).unwrap();
         engine.join().unwrap().unwrap();
