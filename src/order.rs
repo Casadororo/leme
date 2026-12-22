@@ -8,7 +8,7 @@
 
 use crate::config::Config;
 use crate::worker::{self, Kind};
-use crate::{Res, actions, agents, db};
+use crate::{Res, actions, agents, db, tasks};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -68,7 +68,8 @@ pub fn open(cfg: &Config, ws: &str, turn: &Path, session: &str, unseen: bool) ->
 
 /// Guarda o que o turno que fechou deixa ao próximo.
 pub fn close(cfg: &Config, ws: &str, session: &str, turn: &Value, message: &str, reply: &str) {
-    let own = turn["contaminado"] == true;
+    // Sem o turno, não se sabe o que ele leu.
+    let own = turn.is_null() || turn["contaminado"] == true;
     write(
         &file(cfg, "antes", ws),
         &json!({"sessao": session, "proprio": own, "herdado": turn["herdado"] == true,
@@ -277,11 +278,8 @@ fn judge(
     {
         return Verdict::Card { tainted: true };
     }
-    // O pedido que espera já passou por aqui.
-    if held.is_some() {
-        return Verdict::Go;
-    }
     let names_repo = |v: &Value| v.as_str().is_some_and(|s| s.to_lowercase().contains(&repo));
+    // O pedido que espera já disse o repositório.
     if answer
         && own_analysis.is_none()
         && !names_repo(&offer["resposta"])
@@ -292,6 +290,10 @@ fn judge(
     // Com texto de terceiros em algum lugar da sessão, um juiz sem ele e sem ferramenta nenhuma lê só
     // o que o operador viu e escreveu: a mensagem pede isto?
     let question = match own_analysis {
+        _ if held.is_some() => format!(
+            "O pedido «{name}», do operador, espera para começar. A MENSAGEM diz que o que faltava se \
+             resolveu, ou manda começar?"
+        ),
         Some(_) => format!(
             "A MENSAGEM segue o assunto da análise «{name}» (uma pergunta, um pedido ou um sim sobre \
              ele)?"
@@ -366,6 +368,50 @@ fn closed(cfg: &Config, a: &Value) -> bool {
     crate::trust::eligible(cfg, dir) && !crate::trust::trusted(cfg, dir)
 }
 
+/// O nome e o texto como o cartão os aceita: um pedido que não cabe nele não começa, porque, se o CLI
+/// falhasse, não teria onde esperar.
+fn plain(a: &mut Value) -> Res<()> {
+    for k in ["nome", "texto"] {
+        a[k] = actions::plain_text(a[k].as_str().unwrap_or_default())?.into();
+    }
+    Ok(())
+}
+
+/// O que dizer ao modelo quando o trabalho `name` já está nesta frente: o Enter dele acabou de ser dado,
+/// ou ele ainda não acabou. Outro igual seria o segundo.
+fn under_way(
+    cfg: &Config,
+    c: &rusqlite::Connection,
+    ws: &str,
+    repo: &str,
+    name: &str,
+) -> Res<Option<String>> {
+    let job = tasks::all(cfg).into_iter().find(|s| {
+        s.task.kind == "trabalho"
+            && !tasks::ENDED.contains(&s.task.state.as_str())
+            && s.task.title == name
+            && s.task.ws.as_deref() == Some(ws)
+            && s.repos.iter().any(|r| short(r) == repo)
+    });
+    if let Some(s) = job {
+        let how = match agents::unborn(&s) {
+            true => {
+                "parou antes de começar, e outro igual não resolve: para tentar de novo ou desistir"
+            }
+            false => "já começou, e outro igual seria o segundo: para dizer algo a ele",
+        };
+        return Ok(Some(format!(
+            "«{name}» {how}, é dizer_ao_trabalho, com o id {}.",
+            s.task.id
+        )));
+    }
+    let same =
+        |a: &Value| a["nome"] == name && short(a["repo"].as_str().unwrap_or_default()) == repo;
+    Ok(actions::starting_work(c, ws)?.iter().any(same).then(|| {
+        format!("«{name}» está começando agora, pelo Enter dele no cartão: não comece outro.")
+    }))
+}
+
 /// Põe o cartão de uma proposta que só roda com Enter. `tainted`: é o texto de terceiros que o pede, e
 /// o cartão avisa.
 fn propose_card(
@@ -376,9 +422,7 @@ fn propose_card(
     rationale: &str,
     tainted: bool,
 ) -> Res<i64> {
-    for k in ["nome", "texto"] {
-        a[k] = actions::plain_text(a[k].as_str().unwrap_or_default())?.into();
-    }
+    plain(&mut a)?;
     if tainted {
         actions::flag_turn(cfg, "cartao")?;
     }
@@ -403,35 +447,36 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         .into_iter()
         .filter(|h| h.repo == repo)
         .collect();
-    // O cartão deste pedido: o do mesmo nome, ou o único, na resposta curta («pronto») de uma sessão sem
-    // texto de terceiros.
-    let same = waiting.iter().find(|h| h.name == name).or_else(|| {
-        (waiting.len() == 1 && !is_order(quote) && t["antes"] != true).then(|| &waiting[0])
-    });
+    if let Some(line) = under_way(cfg, &c, ws, &repo, &name)? {
+        not_started(cfg)?;
+        return Ok(line);
+    }
+    let same = waiting.iter().find(|h| h.name == name);
+    // O mesmo pedido com outro nome subiria em dobro, e um «pronto» com o nome errado começaria o que não
+    // é: o modelo diz, uma vez, se é o que espera.
+    let told = t["avisados"].as_array().cloned().unwrap_or_default();
+    let new: Vec<&Held> = waiting
+        .iter()
+        .filter(|h| same.is_none() && !told.contains(&h.id.into()))
+        .collect();
+    if !new.is_empty() {
+        not_started(cfg)?;
+        let mut names = vec![];
+        for h in new {
+            actions::push_turn(cfg, "avisados", &h.id.into())?;
+            names.push(format!("«{}» (proposta {})", h.name, h.id));
+        }
+        return Ok(format!(
+            "Nada começou ainda: neste repositório já espera num cartão {}. Se é esse o pedido, chame \
+             de novo com esse nome; se é outro trabalho, chame de novo do mesmo jeito.",
+            names.join(" e ")
+        ));
+    }
     let verdict = judge(cfg, t, quote, s("repo"), &name, None, same);
     if verdict == Verdict::No {
         return Err(REFUSED.into());
     }
     let Some(h) = same else {
-        // O mesmo pedido com outro nome subiria em dobro: o modelo diz, uma vez, se é o que espera.
-        let told = t["avisados"].as_array().cloned().unwrap_or_default();
-        let new: Vec<&Held> = waiting
-            .iter()
-            .filter(|h| !told.contains(&h.id.into()))
-            .collect();
-        if !new.is_empty() {
-            not_started(cfg)?;
-            let mut names = vec![];
-            for h in new {
-                actions::push_turn(cfg, "avisados", &h.id.into())?;
-                names.push(format!("«{}» (proposta {})", h.name, h.id));
-            }
-            return Ok(format!(
-                "Nada começou ainda: neste repositório já espera num cartão {}. Se é esse o pedido, \
-                 chame de novo com esse nome; se é outro trabalho, chame de novo do mesmo jeito.",
-                names.join(" e ")
-            ));
-        }
         // Haiku só quando o operador o escreveu.
         if s("modelo").to_lowercase().contains("haiku")
             && !crate::mcp::asks_haiku(t["pedido"].as_str().unwrap_or_default())
@@ -443,6 +488,7 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
             );
         }
         let mut a = agents::launch_args(cfg, args, ws)?;
+        plain(&mut a)?;
         let Verdict::Card { tainted } = verdict else {
             return start(cfg, &c, a, s("motivo"), None);
         };
@@ -491,9 +537,14 @@ fn start(
     card: Option<i64>,
 ) -> Res<String> {
     let id = actions::propose(c, cfg, "trabalho", &a, rationale, true)?;
-    if card.is_some_and(|old| actions::supersede(c, cfg, old).is_err()) {
+    if let Some(old) = card
+        && let Err(e) = actions::supersede(c, cfg, old)
+    {
         actions::decide(c, cfg, id, "recusada")?;
         not_started(cfg)?;
+        if actions::get(c, old)?.status == "pendente" {
+            return Err(e);
+        }
         return Ok(
             "Ele acabou de decidir esse cartão na tela: não comece outro e diga isso em uma frase."
                 .into(),
@@ -504,7 +555,7 @@ fn start(
         agents::launch(cfg, &p.args).map(|s| actions::Done::new(s, None))
     });
     let error = match ran {
-        Ok(d) if card.is_some() => {
+        Ok(d) if card.is_some() && !d.said.contains(agents::STUCK) => {
             return Ok(format!(
                 "{}. O pedido foi como estava no cartão: o que ele acrescentou agora, leve com \
                  dizer_ao_trabalho",
@@ -798,6 +849,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// Um «sim» a outra oferta, ou com o nome errado, não começa o que espera no cartão; e, na sessão que
+    /// leu texto de terceiros, o juiz confere também o pedido que espera.
+    #[test]
+    fn a_short_answer_with_another_name_never_starts_the_waiting_card() {
+        let (cfg, repo, c) = shop("ordem-outro-nome", true);
+        ask(&cfg, "otimiza a animação da loja", "animação").unwrap();
+        crate::trust::grant(&cfg, &repo).unwrap();
+        let held = actions::waiting(&c).unwrap();
+        let before = started(&repo);
+
+        assert!(ask(&cfg, "pronto", "frete").unwrap().contains("«animação»"));
+        assert!(call(&cfg, "pronto", "frete").is_err(), "sem oferta nenhuma");
+        assert_eq!(started(&repo), before);
+
+        let offer = "Na loja, quer que eu arrume o frete?";
+        close(&cfg, "geral", "s", &json!({}), "e o frete?", offer);
+        actions::open_turn(&cfg, "geral", "sim").unwrap();
+        open(&cfg, "geral", &actions::turn_path(&cfg), "s", false).unwrap();
+        assert!(call(&cfg, "sim", "frete").unwrap().contains("«animação»"));
+        let said = call(&cfg, "sim", "frete").unwrap();
+        assert!(said.starts_with("comecei «frete»"), "{said}");
+        assert_eq!(started(&repo), before + 1);
+        assert_eq!(actions::waiting(&c).unwrap(), held);
+
+        for (message, go) in [("já liberei JUIZ_NAO", false), ("já liberei", true)] {
+            actions::open_turn(&cfg, "geral", message).unwrap();
+            actions::edit_turn(&actions::turn_path(&cfg), |t| t["antes"] = true.into()).unwrap();
+            let said = call(&cfg, "já liberei", "animação").unwrap();
+            assert_eq!(said.starts_with("comecei «animação»"), go, "{said}");
+        }
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O Enter no cartão e a mensagem logo depois são o mesmo pedido: começando, rodando ou parado antes
+    /// de começar, não sobe o segundo. Acabado, o mesmo nome vale de novo.
+    #[test]
+    fn the_message_after_the_enter_starts_no_second_job() {
+        let (cfg, repo, c) = shop("ordem-enter", true);
+        ask(&cfg, "otimiza a animação da loja", "animação").unwrap();
+        crate::trust::grant(&cfg, &repo).unwrap();
+        let id = actions::waiting(&c).unwrap()[0];
+        let args = actions::get(&c, id).unwrap().args;
+        let before = started(&repo);
+
+        actions::decide(&c, &cfg, id, "aprovada").unwrap();
+        let said = ask(&cfg, "já liberei, pode ir", "animação").unwrap();
+        assert!(said.contains("está começando agora"), "{said}");
+        assert_eq!(started(&repo), before);
+
+        actions::execute(&c, &cfg, id, |_| {
+            agents::launch(&cfg, &args).map(|s| actions::Done::new(s, None))
+        })
+        .unwrap();
+        let said = ask(&cfg, "já liberei, pode ir", "animação").unwrap();
+        assert!(said.contains("já começou"), "{said}");
+        let path = tasks::path(&cfg, &tasks::all(&cfg)[0].task.id);
+        let set = |state: &str| {
+            tasks::edit(&path, |s| {
+                s.task.state = state.into();
+                Ok(())
+            })
+            .unwrap()
+        };
+        set(tasks::ASKS);
+        let said = ask(&cfg, "tenta de novo a animação", "animação").unwrap();
+        assert!(said.contains("parou antes de começar"), "{said}");
+        assert_eq!(started(&repo), before + 1);
+        set("pronto");
+        let said = ask(&cfg, "otimiza a animação da loja", "animação").unwrap();
+        assert!(said.starts_with("comecei"), "{said}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O pedido que não caberia num cartão não começa: se o CLI falhasse, ele se perderia.
+    #[test]
+    fn an_order_that_fits_no_card_never_starts() {
+        let (cfg, repo, c) = shop("ordem-invisivel", false);
+        crate::trust::grant(&cfg, &repo).unwrap();
+        assert!(ask(&cfg, "otimiza a animação da loja", "anima\u{200b}ção").is_err());
+        assert_eq!((started(&repo), actions::last_id(&c).unwrap()), (0, 0));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// Um «bora» que não se sabe se é deste repositório vira cartão sem culpar texto de terceiros, e a
     /// dúvida continua sendo conferida depois.
     #[test]
@@ -849,7 +983,7 @@ mod tests {
         let next = |mark: &dyn Fn()| {
             actions::open_turn(&cfg, "geral", "lê isso").unwrap();
             mark();
-            let t = actions::turn(&cfg).unwrap();
+            let t = actions::close_turn(&cfg).unwrap();
             close(&cfg, "geral", "s", &t, "lê isso", "li");
             actions::open_turn(&cfg, "geral", "e agora?").unwrap();
             open(&cfg, "geral", &path, "s", false).unwrap();
@@ -891,6 +1025,12 @@ mod tests {
         actions::open_turn(&cfg, "outra", "arruma a loja").unwrap();
         open(&cfg, "outra", &path, "s", true).unwrap();
         assert_eq!(actions::turn(&cfg).unwrap()["antes"], true);
+
+        // O turno que passou do prazo não recebe mais marca: conta como quem leu.
+        let slow = next(&|| {
+            actions::edit_turn(&path, |t| t["at"] = 1.into()).unwrap();
+        });
+        assert_eq!(slow, (true, true, true));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

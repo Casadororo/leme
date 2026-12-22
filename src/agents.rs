@@ -895,16 +895,12 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
     let birth = cli_id
         .as_deref()
         .map_or(Birth::Unknown, |id| first_step(cfg, id, FIRST_STEP));
-    if birth == Birth::Stuck {
+    if matches!(birth, Birth::Stuck | Birth::Slow) {
         kept = kept.and(crate::order::not_started(cfg));
     }
     let line = match birth {
         Birth::Started | Birth::Unknown => format!("comecei «{}» no {}", s("nome"), s("repo")),
-        Birth::Stuck => format!(
-            "«{}» no {} não começou: parou num aviso antes do primeiro passo",
-            s("nome"),
-            s("repo")
-        ),
+        Birth::Stuck => format!("«{}» no {} {STUCK}", s("nome"), s("repo")),
         Birth::Slow => format!(
             "pedi «{}» no {}, que ainda está abrindo",
             s("nome"),
@@ -953,6 +949,9 @@ fn refused(dir: &str, said: &str) -> Box<dyn std::error::Error> {
 
 /// Quanto esperar o primeiro passo antes de dizer que ainda está abrindo (um começo comum: ~10 s).
 const FIRST_STEP: Duration = Duration::from_secs(20);
+
+/// O que `launch` diz do trabalho que ficou no painel sem começar (`Birth::Stuck`).
+pub const STUCK: &str = "não começou: parou num aviso antes do primeiro passo";
 
 /// Como nasceu uma sessão em segundo plano.
 #[derive(Debug, PartialEq)]
@@ -1147,8 +1146,10 @@ pub fn follow(
                     s.task.state = "parado".into();
                     s.task.ended_at = Some(now);
                     s.task.progress = None;
-                    s.task.summary =
-                        Some("parou sem terminar; escreva a ele para continuar".into());
+                    s.task.summary = Some(match s.conversa {
+                        Some(_) => "parou sem terminar; escreva a ele para continuar".into(),
+                        None => "parou antes de começar; peça de novo".into(),
+                    });
                 });
                 failed(&id, done);
             }
@@ -1175,6 +1176,7 @@ pub fn follow(
             a
         };
         let running = a.state == "rodando";
+        let born = job(&cfg.claude_dir, &a.id).is_none_or(|v| has_started(&v));
         let stuck = a.state == ASKS && never_started(&cfg.claude_dir, &a.id);
         let mut said = a.heard.said.clone();
         if !running {
@@ -1182,10 +1184,11 @@ pub fn follow(
         }
         failed(&id, tasks::heard(&path, &said));
         let done = update(&path, &s, |s| {
-            // A sessão que não passou do aviso de abertura ainda não tem conversa (`unborn`).
-            if !stuck {
+            // A sessão que roda e não passou da abertura ainda não tem conversa (`unborn`); a que o leme
+            // acordou já tinha.
+            if !stuck && (born || !running || s.conversa.is_some()) {
                 s.conversa = Some(a.session.clone());
-            } else if s.respondido.is_none() {
+            } else if stuck && s.respondido.is_none() {
                 s.conversa = None;
             }
             s.pasta = Some(a.cwd.clone());
@@ -1198,7 +1201,12 @@ pub fn follow(
                 t.state = ASKS.into();
                 (t.summary, t.options) = if stuck {
                     let why = stuck_text(&needs.unwrap_or_default().0);
-                    (Some(why), vec![RETRY.into(), GIVE_UP.into()])
+                    // A conversa acordada que parou no aviso continua recebendo a resposta.
+                    let out = [RETRY, GIVE_UP].map(String::from);
+                    (
+                        Some(why),
+                        out.into_iter().filter(|_| s.conversa.is_none()).collect(),
+                    )
                 } else {
                     let asked = Some(question(text, needs)).filter(|q| !q.is_empty());
                     let mute = || "Parou sem dizer o que falta.".to_string();
@@ -3415,8 +3423,19 @@ mod tests {
         assert!(said.contains("não há a quem responder"), "{said}");
         assert!(tasks::told(&path).is_empty(), "nada fica na fila");
 
-        // O CLI recusa: volta a esperar, com as duas saídas.
+        // O operador diz do jeito dele, e o modelo diz qual das duas saídas é: a frase tem de ser dele.
         std::fs::write(repo.join("fechada"), "").unwrap();
+        crate::actions::open_turn(&cfg, "geral", "Tenta!").unwrap();
+        let say = |text: &str, parado: Option<&str>| {
+            let a = json!({"id": id, "texto": text, "parado": parado});
+            let said = crate::mcp::call(&cfg, "dizer_ao_trabalho", &a);
+            said.unwrap_err().to_string()
+        };
+        assert!(say("tenta", None).contains("é do operador"));
+        assert!(say("cancela", Some(GIVE_UP)).contains("é do operador"));
+        assert!(say("tenta", Some(RETRY)).contains("não está liberada"));
+
+        // O CLI recusa: volta a esperar, com as duas saídas.
         assert!(tasks::tell(&cfg, &id, RETRY).is_err());
         let s = tasks::load(&path).unwrap();
         assert!(unborn(&s) && s.task.options == [RETRY, GIVE_UP]);
@@ -3432,6 +3451,18 @@ mod tests {
         });
         assert_eq!(bgs() - before, 1, "{both:?}");
         assert_eq!(tasks::load(&path).unwrap().task.state, "rodando");
+
+        // A nova tentativa apareceu rodando e travou no mesmo aviso: as duas saídas continuam valendo.
+        let opening = r#"{"state":"working","tempo":"active"}"#;
+        std::fs::write(&state, opening).unwrap();
+        let running = Agent {
+            state: "rodando".into(),
+            ..blocked.clone()
+        };
+        follow(&cfg, &[running], &mut Last::default(), i64::MAX);
+        assert_eq!(tasks::load(&path).unwrap().conversa, None);
+        std::fs::write(&state, setup).unwrap();
+        assert!(unborn(&look()));
 
         // Passou da abertura e parou sem uma palavra: a conversa existe, e responder leva a ela.
         std::fs::write(&state, r#"{"tempo":"blocked","linkScanPath":"/x.jsonl"}"#).unwrap();

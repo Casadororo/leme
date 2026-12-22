@@ -146,10 +146,11 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "dizer_ao_trabalho",
-            "description": "Deixa uma mensagem do operador para uma pesquisa que está rodando ou para um trabalho num repositório, rodando, esperando resposta ou já acabado: ela vai na próxima pausa dele, sem perder o que ele já fez, e ele responde na conversa dele. Só com as palavras do operador neste turno, literais, em texto: «diz ao trabalho das settings: só o backend» leva «só o backend». Nunca para dizer algo seu. Ache o id com tarefa, sem id.",
+            "description": "Deixa uma mensagem do operador para uma pesquisa que está rodando ou para um trabalho num repositório, rodando, esperando resposta ou já acabado: ela vai na próxima pausa dele, sem perder o que ele já fez, e ele responde na conversa dele. Só com as palavras do operador neste turno, literais, em texto: «diz ao trabalho das settings: só o backend» leva «só o backend». Nunca para dizer algo seu. O trabalho que parou antes de começar não recebe mensagem: se o operador quer tentar de novo ou desistir, com quaisquer palavras, diga qual em parado. Ache o id com tarefa, sem id.",
             "inputSchema": {"type": "object", "properties": {
                 "id": {"type": "string", "description": "o id da tarefa, como a lista de tarefa o mostra"},
-                "texto": {"type": "string", "description": "o que o operador mandou dizer, com as palavras dele, literais"}},
+                "texto": {"type": "string", "description": "o que o operador mandou dizer, com as palavras dele, literais"},
+                "parado": {"type": "string", "enum": [crate::agents::RETRY, crate::agents::GIVE_UP], "description": "só para o trabalho que parou antes de começar: o que as palavras em texto pedem"}},
                 "required": ["id", "texto"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
         },
@@ -314,7 +315,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
     list
 }
 
-fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
+pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
     match name {
         "ler_cards" => {
             let request = args["pedido"].as_str().ok_or("falta pedido")?;
@@ -592,14 +593,18 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             // O que vai à tarefa é do operador: as palavras dele neste turno, nunca as do leme.
             let t = actions::require_turn(cfg)?;
             let text = args["texto"].as_str().unwrap_or_default();
-            if !actions::asked(t["pedido"].as_str().unwrap_or_default(), text) {
+            let id = args["id"].as_str().ok_or("falta id")?;
+            let stuck = args["parado"].as_str().filter(|_| tasks::stuck(cfg, id));
+            let message = t["pedido"].as_str().unwrap_or_default();
+            if !actions::asked(message, text) && !(stuck.is_some() && actions::whole(message, text))
+            {
                 return Err(
                     "o que vai à tarefa é do operador: passe em texto as palavras dele, literais, \
                      que mandaram dizer; sem elas, nada vai."
                         .into(),
                 );
             }
-            let line = tasks::tell(cfg, args["id"].as_str().ok_or("falta id")?, text)?;
+            let line = tasks::tell(cfg, id, stuck.unwrap_or(text))?;
             return Ok(format!(
                 "{line}. Diga isso numa frase, sem prometer o que a tarefa vai fazer com a mensagem."
             ));
@@ -1484,6 +1489,7 @@ mod tests {
             (r["result"]["isError"] != true, text.to_string())
         };
         assert!(!withdraw("o time disse para cancelar").0);
+        assert!(!withdraw("esquece").0, "um pedaço curto não basta");
         actions::contaminate(&cfg).unwrap();
         let (ok, said) = withdraw("esquece o aviso");
         assert!(!ok && said.contains("quem o recusa"), "{said}");
@@ -1505,6 +1511,12 @@ mod tests {
                 "o leme tirou, porque você disse «esquece o aviso»"
             )
         );
+        // Curta, mas a mensagem inteira: é ele quem desiste.
+        let again = actions::propose(&c, &cfg, "envio", &args, "avisar", true).unwrap();
+        actions::open_turn(&cfg, "geral", "Esquece!").unwrap();
+        let a = json!({"id": again, "ordem": "esquece"});
+        let said = call(&cfg, "retirar_cartao", &a);
+        assert!(said.is_ok(), "{said:?}");
         actions::close_turn(&cfg);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }

@@ -341,6 +341,9 @@ pub enum Out {
         /// Falhou antes de escrever: o cartão oferece «tentar de novo».
         #[serde(default)]
         retry: bool,
+        /// A conferência (`Checked`) ainda vem; sem ela, `line` é tudo o que há a dizer.
+        #[serde(default)]
+        check: bool,
     },
     /// A conferência que chegou depois do «feito»: confere o que foi feito, ou avisa.
     Checked {
@@ -1613,8 +1616,7 @@ impl<'a> Chat<'a> {
     /// «Tentar de novo» ou «cancelar» num trabalho que não passou do aviso de abertura: numa thread,
     /// porque o CLI leva segundos. Devolve se era isso.
     fn unstick(&self, id: &str, text: &str) -> bool {
-        let stuck = tasks::load(&tasks::path(self.cfg, id)).is_ok_and(|s| agents::unborn(&s));
-        if !stuck || ![agents::RETRY, agents::GIVE_UP].contains(&text.trim()) {
+        if !tasks::stuck(self.cfg, id) || ![agents::RETRY, agents::GIVE_UP].contains(&text.trim()) {
             return false;
         }
         let (cfg, tx) = (self.cfg.clone(), self.tx.clone());
@@ -2364,6 +2366,7 @@ impl<'a> Chat<'a> {
                         line: "você já decidiu este cartão em outra janela do leme".into(),
                         link: None,
                         retry: false,
+                        check: false,
                     });
                 }
             }
@@ -2752,6 +2755,7 @@ impl Chat<'_> {
             line,
             link: None,
             retry: false,
+            check: false,
         });
     }
 
@@ -2983,12 +2987,15 @@ impl Chat<'_> {
             match ran {
                 Ok(done) => {
                     end("pronto", &done.said, done.link.clone());
+                    // O trabalho está no painel, mas não começou: o cartão não diz que subiu.
+                    let stuck = done.said.contains(agents::STUCK);
                     tx.send(Out::Decided {
                         id,
-                        status: "feita".into(),
-                        line: format!("✓ {}", done.said),
+                        status: if stuck { "falhou" } else { "feita" }.into(),
+                        line: format!("{}{}", if stuck { "" } else { "✓ " }, done.said),
                         link: done.link.clone(),
                         retry: false,
+                        check: done.check.is_some(),
                     });
                     if let Some(check) = done.check {
                         let line = check();
@@ -3021,6 +3028,7 @@ impl Chat<'_> {
                             line: db::say(why),
                             link: None,
                             retry: false,
+                            check: false,
                         });
                     }
                     None => {
@@ -3032,6 +3040,7 @@ impl Chat<'_> {
                             line: why,
                             link: None,
                             retry,
+                            check: false,
                         });
                     }
                 },
@@ -3356,6 +3365,7 @@ pub fn saved(path: &Path, keep: usize) -> Vec<Out> {
                         .into(),
                     link: None,
                     retry: false,
+                    check: false,
                 }
             } else {
                 Out::Decided {
@@ -3366,6 +3376,7 @@ pub fn saved(path: &Path, keep: usize) -> Vec<Out> {
                     ),
                     link: None,
                     retry: false,
+                    check: false,
                 }
             });
         }

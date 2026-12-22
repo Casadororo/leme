@@ -463,6 +463,11 @@ fn by_id(cfg: &Config, id: &str) -> Res<(PathBuf, Saved)> {
     Ok((path, s))
 }
 
+/// O trabalho `id` parou antes de começar (`agents::unborn`).
+pub fn stuck(cfg: &Config, id: &str) -> bool {
+    by_id(cfg, id).is_ok_and(|(_, s)| crate::agents::unborn(&s))
+}
+
 /// Diz algo a uma pesquisa que roda ou a um trabalho: a mensagem entra na fila dele e vai na próxima
 /// pausa (`worker::run`, `agents::deliver`), sem parar o que ele já fez. O trabalho parado também a
 /// recebe, na pergunta ou depois do fim: ela o acorda.
@@ -477,10 +482,8 @@ pub fn tell(cfg: &Config, id: &str, text: &str) -> Res<String> {
                     crate::agents::RETRY => crate::agents::retry(cfg, &path),
                     crate::agents::GIVE_UP => crate::agents::stop(cfg, &path),
                     _ => Err(format!(
-                        "«{}» ainda não começou, então não há a quem responder: diga «{}» ou «{}»",
-                        t.title,
-                        crate::agents::RETRY,
-                        crate::agents::GIVE_UP
+                        "«{}» ainda não começou, então não há a quem responder: dá para tentar de novo ou cancelar",
+                        t.title
                     )
                     .into()),
                 };

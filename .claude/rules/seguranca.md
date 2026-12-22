@@ -161,7 +161,8 @@ núcleo, com teste.
   (também a agendada) e a origem de um fato guardado. Tirar um cartão no turno seguinte passa pelo juiz
   abaixo, porque corrigir o que saiu de uma leitura é o caso comum. Quem muda o turno o trava antes
   (`actions::edit_turn`): o núcleo, o portão e o `leme mcp` o gravam ao mesmo tempo, e uma gravação
-  apagaria a marca da outra.
+  apagaria a marca da outra. O turno que passou do prazo (15 min) não recebe mais marca, então fecha como
+  quem leu.
 - **Pré-condições** de uma proposta são conferidas de novo na hora de executar.
 - **Log de ações** só de acréscimo, com o que foi pedido, aprovado e feito.
 
@@ -183,10 +184,12 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
 - **O pedido que não começou é o cartão que espera** (a pasta fechada, uma falha do CLI), sem prazo e
   com os argumentos com que nasceu. **O núcleo nunca o começa sozinho:** ele só lembra ao modelo, a cada
   mensagem da frente, que o pedido espera. Se a mensagem diz que o impedimento saiu, o modelo chama
-  `comecar_trabalho`, e o pedido nascido limpo começa sem novo «sim»; o nascido de texto de terceiros,
-  só com o Enter. Se ele desistiu, o modelo tira o cartão (`retirar_cartao`), e com ele o pedido.
-- **Um pedido, um trabalho:** quem começa pela mensagem tira o cartão antes, e só um dos dois vale. O
-  mesmo pedido com outro nome volta ao modelo uma vez, para ele dizer se é o que espera. Depois que o
+  `comecar_trabalho`, e o pedido nascido limpo começa sem novo «sim», com as mesmas conferências acima (o
+  juiz também); o nascido de texto de terceiros, só com o Enter. Se ele desistiu, o modelo tira o cartão (`retirar_cartao`), e com ele o pedido.
+- **Um pedido, um trabalho:** quem começa pela mensagem tira o cartão antes, e só um dos dois vale. A
+  mensagem que chega depois do Enter, com o trabalho começando ou no ar, não sobe o segundo. O mesmo pedido
+  com outro nome volta ao modelo uma vez, para ele dizer se é o que espera, e um «sim» com outro nome nunca
+  começa o que está no cartão. Depois que o
   CLI começou, nenhuma falha do leme vira erro: ele diz que começou e o que não conseguiu gravar.
 
 ## Liberar uma pasta (`src/trust.rs`)
@@ -205,7 +208,8 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
   leme **nunca aprova**: começa o trabalho sem o servidor (`disabledMcpjsonServers` no `--settings`,
   só daquela sessão) e diz isso na resposta.
 - «Comecei» só se diz depois do primeiro passo da sessão. Parada antes dele, a linha diz o que falta
-  e oferece tentar de novo ou cancelar.
+  e oferece tentar de novo ou cancelar: nos botões, ou com quaisquer palavras do operador, e o modelo diz
+  qual das duas elas pedem.
 
 ## Executar uma ação aprovada
 

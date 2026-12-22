@@ -235,7 +235,7 @@ function Done({ c, decide }: { c: Card; decide: (id: number, choice: Choice, tex
         </span>
         {l && <OpenLink l={l} />}
         <span className={`checked ${checked ? (checked.ok ? 'ok' : 'bad') : 'wait'}`} data-testid="conferencia">
-          {checked ? checked.line : 'conferindo…'}
+          {checked ? checked.line : decided.check ? 'conferindo…' : decided.line.replace(/^✓ /, '')}
         </span>
       </>
     )

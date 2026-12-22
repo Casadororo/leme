@@ -427,14 +427,22 @@ pub fn plain_text(text: &str) -> Res<String> {
 /// dele, sem contar maiúsculas, espaços e as aspas e a pontuação nas pontas. Uma citação curta demais
 /// («sim», «ok») não conta: a ideia vira cartão e o Enter confirma.
 pub fn asked(message: &str, quote: &str) -> bool {
-    let norm = |s: &str| {
-        s.split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase()
-    };
-    let quote = norm(quote.trim_matches(|c: char| !c.is_alphanumeric()));
+    let quote = norm(quote);
     quote.chars().count() >= 8 && norm(message).contains(&quote)
+}
+
+/// A citação é a mensagem inteira dele, mesmo curta («esquece», «cancela»): vale para tirar da espera ou
+/// refazer o que ele já tinha pedido, nunca para começar algo novo.
+pub fn whole(message: &str, quote: &str) -> bool {
+    !norm(quote).is_empty() && norm(message) == norm(quote)
+}
+
+fn norm(s: &str) -> String {
+    s.trim_matches(|c: char| !c.is_alphanumeric())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 /// O arquivo do turno aberto, como o `leme mcp` o acha: o núcleo põe o caminho em `LEME_TURNO` no
@@ -517,10 +525,21 @@ pub fn close_turn(cfg: &Config) -> Option<Value> {
     close_at(&turn_path(cfg))
 }
 
-/// Fecha o turno do arquivo dado (`turn_file`).
+/// Fecha o turno do arquivo dado (`turn_file`). O que passou do prazo não recebeu mais marca nenhuma
+/// (`edit_turn`): conta como quem leu texto de terceiros.
 pub fn close_at(path: &Path) -> Option<Value> {
     let _held = path.exists().then(|| hold(path));
-    let t = read_at(path);
+    let t = read_at(path).or_else(|| {
+        let mut t: Value = serde_json::from_str(&crate::platform::read(path).ok()?).ok()?;
+        for (k, v) in [
+            ("contaminado", true),
+            ("de_fora", true),
+            ("so_conferencia", false),
+        ] {
+            t[k] = v.into();
+        }
+        Some(t)
+    });
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(path.with_extension("andamento.json"));
     let _ = std::fs::remove_file(path.with_extension(READS));
@@ -795,7 +814,8 @@ pub fn waiting(c: &Connection) -> Res<Vec<i64>> {
 /// de uma leitura do Slack é o caso comum. O cartão diz que foi o leme que o tirou, e por quais palavras.
 pub fn withdraw(c: &Connection, cfg: &Config, id: i64, order: &str) -> Res<String> {
     let t = require_turn(cfg)?;
-    if !asked(t["pedido"].as_str().unwrap_or_default(), order) {
+    let message = t["pedido"].as_str().unwrap_or_default();
+    if !asked(message, order) && !whole(message, order) {
         return Err(
             "tirar um cartão é do operador: passe em ordem as palavras dele, literais, que desistem \
              do pedido ou o corrigem; sem elas, o cartão fica."
@@ -1035,6 +1055,22 @@ pub fn waiting_work(c: &Connection, ws: &str) -> Res<Vec<Proposal>> {
                 .is_ok_and(|p| p.ws == ws && matches!(p.kind.as_str(), "trabalho" | "liberar"))
         })
         .collect()
+}
+
+/// Os argumentos dos trabalhos desta frente que o Enter acabou de aprovar, e que ainda não estão no
+/// painel. Passados dois minutos, quem começava morreu no meio.
+pub fn starting_work(c: &Connection, ws: &str) -> Res<Vec<Value>> {
+    let args: Vec<String> = c
+        .prepare(
+            "SELECT args FROM proposal WHERE status = 'aprovada' AND ws = ?1
+             AND kind IN ('trabalho', 'liberar') AND decided_at > ?2",
+        )?
+        .query_map(params![ws, time::now_ms() - 120_000], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(args
+        .iter()
+        .filter_map(|a| serde_json::from_str(a).ok())
+        .collect())
 }
 
 /// O pedido do cartão `id` segue pela mensagem do operador: o cartão sai antes de o trabalho começar, e
