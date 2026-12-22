@@ -209,6 +209,21 @@ quadro, não chega ao cérebro na hora certa. A capacidade tira as duas coisas d
 Portão: o operador ensina uma ferramenta nova ao leme sem tocar no código. Os cards funcionam como
 capacidade, e um card pedido sem o número sai em uma ou duas leituras.
 
+## Religar o trabalho no `agy`
+
+Com o `agy`, o trabalho em segundo plano está desligado (`agents::jobs_on`). Ele é o único que usa
+ferramenta nativa de escrita, e o `agy` ignora um hook que falha. Só se religa com os três resolvidos,
+cada um com o teste que o prova:
+
+1. **git forjado numa pasta sem `.git`:** o portão deixa gravar `HEAD`, `config`, `objects/` e
+   `refs/`, e o `git` de quem abrir a pasta executa o que o `config` mandar.
+2. **ganchos do repositório:** `.husky`, `.githooks` e `.pre-commit-config.yaml` se gravam, e o
+   próximo commit do operador os executa.
+3. **a pasta principal:** o trabalho edita o clone do operador, sem branch nem worktree.
+
+E a escrita nativa autorizada é a pasta inteira: com o hook mudo, entram o `.git` e o `.env` dela. A
+escrita precisa passar pelo `leme mcp`, como a leitura.
+
 ## Fora do plano
 
 O polo Gemini (até haver como testar), e-mail, várias contas.

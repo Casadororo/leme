@@ -2559,6 +2559,8 @@ impl Chat<'_> {
         let p = actions::get(&self.c, id)?;
         let task = action_task(&cfg, &p)?;
         let cancel = actions::cancelable(&p.kind);
+        // Com o trabalho desligado, tentar de novo só repetiria a recusa.
+        let retry = !(p.kind == "trabalho" && agents::jobs_on(&cfg).is_err());
         let (tx, acting, acts, back) = (
             self.tx.clone(),
             self.acting.clone(),
@@ -2651,7 +2653,7 @@ impl Chat<'_> {
                             status: "falhou".into(),
                             line: why,
                             link: None,
-                            retry: true,
+                            retry,
                         });
                     }
                 },
@@ -4135,6 +4137,34 @@ pub mod tests {
         assert_eq!(
             wrote, 1,
             "só o escritor de «depois» chegou ao portão, e nenhum de novo"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Com o `agy`, o cartão de trabalho que sobrou diz por que não sobe e não oferece «tentar de
+    /// novo».
+    #[test]
+    fn a_job_card_on_agy_fails_without_a_retry() {
+        let mut cfg = crate::fronts::tests::config("acao-agy-trabalho");
+        cfg.backend = crate::config::Backend::Agy;
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        actions::open_turn(&cfg, "pedidos", "corrija").unwrap();
+        let args = serde_json::json!({"repo": "acme/loja", "nome": "n", "texto": "corrija",
+            "ws": "pedidos"});
+        let id = actions::propose(&c, &cfg, "trabalho", &args, "", true).unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, c, tx);
+        r.pending = vec![id];
+        r.say("").unwrap();
+        r.settle().unwrap();
+        let outs: Vec<Out> = rx.try_iter().collect();
+        assert!(
+            outs.iter().any(
+                |o| matches!(o, Out::Decided { status, retry: false, line, .. }
+                if status == "falhou" && line.contains("segundo plano"))
+            ),
+            "{outs:?}"
         );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }

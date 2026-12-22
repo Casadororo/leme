@@ -198,7 +198,9 @@ gh de leitura por chamada). O read_file só abre o que o agy guardou num arquivo
 se ela não apareceu, abra o caminho que veio no resultado). A análise na pasta só lê o código, os docs e o \
 histórico. Ela não roda teste nem outro comando, não grava arquivo, não consulta banco e não lê Slack \
 nem cards, mesmo que as seções acima digam o contrário: não prometa isso ao operador, leia você o que \
-ela precisar e ponha no briefing, e diga a ele o comando quando algo precisar ser rodado.\n";
+ela precisar e ponha no briefing, e diga a ele o comando quando algo precisar ser rodado. O trabalho em segundo plano está desligado neste provedor: \
+não há comecar_trabalho. Se o operador pedir um, diga isso em uma frase simples e ofereça o que dá: \
+ler, explicar ou redigir aqui no chat, ou uma análise no repositório.\n";
 
 /// O hook do `agy` libera a chamada quando o comando sai com código diferente de 0 (fail-open), e o
 /// Linux devolve `<caminho> (deleted)` em `current_exe` depois que o binário é trocado com o processo
