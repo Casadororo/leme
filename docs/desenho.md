@@ -325,9 +325,10 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   leu 6,3 mil tokens e escreveu 19; aos 70 min, escreveu 6,3 mil e leu 0). Aposentar aos 55 min libera
   a vaga, não economiza cache: passada a hora, o próximo turno reescreve a conversa inteira de
   qualquer jeito.
-- Um turno que falha sem responder nem rodar nada tenta de novo na mesma sessão. Falhou outra vez por
-  algo que não é passageiro (429, 529, 5xx, rede, login, crédito), o mesmo turno vai numa sessão
-  nova, com as últimas trocas, e ela só é gravada se responder.
+- Um turno que falha sem responder nem rodar nada tenta de novo na mesma sessão. Se as duas falhas
+  não são passageiras (429, 529, 5xx, limite, rede, login, crédito; um 400 nunca é), o mesmo turno
+  vai numa sessão nova, com as últimas trocas, e ela só é gravada se responder. A resposta atrasada
+  de uma tentativa que falhou aparece mesmo assim.
 - Ctrl+C cancela os turnos pelo interrupt documentado, sem matar o processo.
 - **Pensar a fundo, no mesmo processo:** quando o operador pede que pense melhor, ou corrige pela
   segunda vez a mesma coisa, o modelo chama `pensar_fundo`. A primeira correção se resolve no modelo
