@@ -608,10 +608,12 @@ test('as configurações, uma seção por print', async () => {
 test('as regras de trabalho, com as do operador', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {
-    await page.setViewportSize({ width: 1280, height: 1500 })
+    // A janela mais alta, para a seção inteira caber; o `setViewportSize` voltaria à escala 1.
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 1260, deviceScaleFactor: 2, mobile: false })
     await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
     const dialog = page.getByRole('dialog', { name: 'Configurações' })
-    await dialog.evaluate((d) => (d.style.height = '1440px'))
+    await dialog.evaluate((d) => (d.style.height = '1200px'))
     await dialog.getByRole('navigation').getByRole('button', { name: 'Regras' }).click()
     const copy = dialog.getByLabel('Texto de Cada trabalho na sua cópia')
     await copy.fill('Trabalhe direto na pasta do repositório, numa branch nova, sem cópia.')

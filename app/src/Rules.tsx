@@ -98,7 +98,7 @@ function TextRule({ r, change }: { r: Rule; change: Change }) {
 }
 
 function Whose({ r }: { r: Rule }) {
-  return <small className={r.mine ? 'r-whose mine' : 'r-whose'}>{r.mine ? 'sua' : 'padrão'}</small>
+  return <small className={r.mine ? 'r-whose own' : 'r-whose'}>{r.mine ? 'sua' : 'padrão'}</small>
 }
 
 function Back({ r, change, label }: { r: Rule; change: Change; label: string }) {
