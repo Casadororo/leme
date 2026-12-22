@@ -1747,7 +1747,7 @@ impl<'a> Chat<'a> {
         // O que as tarefas em segundo plano da frente trouxeram desde a última mensagem dela.
         let (results, web, marked) = context::results(&self.c, &ws, cfg.tz_hours)?;
         // O pedido da tarefa, que o começo da conversa dela leva, também foi o cérebro que escreveu.
-        let kept = match marked || task.is_some_and(|t| !t.limpa) {
+        let kept = match marked || task.as_ref().is_some_and(|t| !t.limpa) {
             true => actions::Kept::Others,
             false => from
                 .iter()
