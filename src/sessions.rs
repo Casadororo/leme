@@ -1391,9 +1391,8 @@ pub fn ask(cfg: &Config, args: &Value, open: bool) -> Res<String> {
     // fazendo já sai com isso. São só as palavras dele; a marca acima vale do pedido seguinte em diante.
     if let Some(task) = pending(cfg, &s.id) {
         tasks::queue_told(&queue(&dir), quote, &s.subject)?;
-        if let Some(from) = crate::order::asker(&t, quote) {
-            crate::requests::born(&c, &from, &task, "seguido", "")?;
-        }
+        let from = crate::order::asker(&t, quote);
+        crate::requests::link(&c, from.as_deref(), &task, "seguido", "");
         let pics = match t["imagens"].as_array().is_some_and(|l| !l.is_empty()) {
             true => {
                 " As imagens deste turno não vão a ela agora, só as palavras: se ela precisa delas, \

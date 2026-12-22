@@ -329,8 +329,8 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
     vai na tarefa, no cartão e na ordem (`from`). Quem liga é o núcleo, e só quando é certo
     (`order::asker`): a única mensagem do turno que traz as palavras citadas, ou a única do turno. Com mais de uma
     possível, a coisa nasce sem `from` e a mensagem fica sem essa ligação, nunca com um palpite. A mensagem levada a outra
-    frente continua a mesma na tela, e a que destrava um pedido de antes («pronto, liberei») leva também ao que
-    nascer dele. O recibo muda enquanto o pedido anda, fica no histórico, e vale o último de cada mensagem.
+    frente continua a mesma na tela, e a que destrava um pedido de antes («pronto, liberei») leva só ao trabalho
+    que ela fez começar. O recibo muda enquanto o pedido anda, fica no histórico, e vale o último de cada mensagem.
   - **Fechar no meio não é desistir.** Ao abrir, o que ninguém leu e o que ele lia voltam à fila; o que
     derrubou o leme duas vezes, ou tem mais de 12 h, fica esperando o operador em vez de recomeçar. O núcleo
     de antes pode ainda estar saindo, então a volta se repete a cada passada. A que não chegou a começar (o

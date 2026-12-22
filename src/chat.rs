@@ -1712,6 +1712,8 @@ impl<'a> Chat<'a> {
         }
         self.last = Some((body.clone(), images.clone()));
         self.last_round = Some((route.ws.clone(), body.clone(), None));
+        // Se ela não entrar, o `/mover` não a leva com o uuid da anterior.
+        self.last_id = None;
         self.last_id = Some(self.enter(route, body, images, deep, moved, from)?);
         Ok(())
     }
@@ -2369,7 +2371,15 @@ impl<'a> Chat<'a> {
         let before = actions::last_id(&self.c)?;
         let file = actions::turn_file(cfg, &ws);
         actions::open_at(&file, &ws, &body, &b.session, kept)?;
-        let id = requests::origin(&self.c, n)?;
+        // A volta de uma análise é da mensagem que a pediu, se se sabe qual; o pedido reencontrado pelas
+        // palavras (`asked_with`) pode ser outro.
+        let id = match &back {
+            Some(b) => tasks::load(&tasks::path(cfg, &b.task))
+                .ok()
+                .and_then(|s| s.task.from)
+                .unwrap_or_default(),
+            None => requests::origin(&self.c, n)?,
+        };
         actions::edit_turn(&file, |t| {
             (t["id"], t["cobra"]) = (id.into(), (!charged.is_empty()).into());
         })?;
@@ -2911,9 +2921,6 @@ impl<'a> Chat<'a> {
         if !self.pending.contains(&id) {
             self.pending.push(id);
         }
-        if let Some(from) = actions::get(&self.c, id)?.from {
-            requests::born(&self.c, &from, &format!("proposta:{id}"), "cartao", "")?;
-        }
         self.show(id)
     }
 
@@ -3138,9 +3145,6 @@ impl<'a> Chat<'a> {
         }
         let (changed, gone) = self.tasks.diff(shown);
         for task in changed {
-            if let Some(from) = &task.from {
-                requests::born(&self.c, from, &task.id, "trabalho", "")?;
-            }
             self.out(Out::Task { task });
         }
         for id in gone {
@@ -6089,15 +6093,20 @@ pub mod tests {
     /// Como `run`, uma mensagem por vez: cada uma só vai com a resposta da anterior na tela, então nenhuma
     /// entra no turno da outra.
     fn run_in_turns(cfg: &Config, said: &[&str]) -> Vec<Out> {
+        run_each(cfg, said.iter().map(|text| line(text)).collect())
+    }
+
+    fn run_each(cfg: &Config, inputs: Vec<In>) -> Vec<Out> {
         let ((itx, irx), (otx, orx)) = (channel(), channel());
         let mut outs = Vec::new();
         let engine = {
             let cfg = cfg.clone();
             std::thread::spawn(move || core(&cfg, irx, otx, true).map_err(|e| e.to_string()))
         };
-        for text in said {
-            itx.send(line(text)).unwrap();
-            while !matches!(outs.last(), Some(Out::Done { .. })) {
+        for i in inputs {
+            let answers = matches!(i, In::Line { .. });
+            itx.send(i).unwrap();
+            while answers && !matches!(outs.last(), Some(Out::Done { .. })) {
                 outs.push(
                     orx.recv_timeout(Duration::from_secs(60))
                         .expect("o fim do turno"),
@@ -8966,6 +8975,15 @@ pub mod tests {
         as_brain(&cfg, || crate::sessions::ask(&cfg, &args, true)).unwrap();
         std::fs::remove_file(&mine).unwrap();
         until(&done);
+        // A volta é da mensagem que pediu a análise, e não da que abriu o turno em que ela entrou.
+        until(&|o| matches!(o, Out::Busy { busy: true }));
+        let back = actions::read_at(&actions::turn_file(&cfg, fronts::GERAL)).unwrap();
+        let asked = tasks::all(&cfg)
+            .into_iter()
+            .find(|t| t.task.id != "analise:1");
+        let asked = asked.unwrap().task.from;
+        assert_eq!(back["id"].as_str(), asked.as_deref());
+        assert!(asked.is_some());
         until(&done);
         itx.send(In::Quit).unwrap();
         engine.join().unwrap().unwrap();
@@ -9205,7 +9223,7 @@ pub mod tests {
                 ..Default::default()
             },
         };
-        let outs = run(
+        let outs = run_each(
             &cfg,
             vec![
                 line("oi"),
