@@ -1447,6 +1447,10 @@ pub fn setup(dir: &Path) -> Res<()> {
     for (name, card) in CARDS {
         std::fs::write(data.join("cards").join(format!("{name}.md")), card)?;
     }
+    // O motor de voz «instalado» são arquivos vazios; `LEME_DEMO_VOZ=ausente` (ou `falha`) começa sem.
+    if std::env::var_os("LEME_DEMO_VOZ").is_none() {
+        crate::audio::fake_engines(&data.join("modelos"))?;
+    }
     let exe = std::env::current_exe()?;
     let dir_str = dir.to_string_lossy().into_owned();
     let claude = platform::write_wrapper(&dir, "claude", &exe, &["_demo-claude", &dir_str])?;
@@ -1657,6 +1661,8 @@ fn memory(cfg: &Config) -> Res<()> {
 /// lugar do merge, o que mudou nos PRs abertos (`prs_later`); com `LEME_DEMO_RESUMO`, o resumo do dia
 /// de quem abre o leme fechado desde ontem.
 pub fn events_later(cfg: &Config) {
+    // `LEME_DEMO_LENTO_ABRIR` (segundos): o núcleo demora a responder, como num disco lento.
+    env_sleep("LEME_DEMO_LENTO_ABRIR");
     if let Err(e) = memory(cfg) {
         eprintln!("leme serve: a memória do demo falhou: {e}");
     }

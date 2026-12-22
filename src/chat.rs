@@ -463,6 +463,10 @@ pub enum Out {
     /// Estado: não se grava em `tela.jsonl`.
     VoiceStatus {
         status: crate::audio::VoiceStatus,
+        /// Responde a um `In::VoiceCheck`, com o id dele.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        asked: Option<u32>,
     },
 }
 
@@ -630,6 +634,8 @@ pub enum In {
     /// Baixa sob demanda o motor neural offline (`sherpa-onnx` + Whisper + Supertonic-3), enviando
     /// atualizações de estado em `Out::VoiceStatus`.
     VoiceSetup,
+    /// A tela pergunta o estado do motor na hora do clique (`Out::VoiceStatus` com o mesmo id).
+    VoiceCheck { id: u32 },
 }
 
 pub struct Chat<'a> {
@@ -803,6 +809,7 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
     });
     chat.tx.show(Out::VoiceStatus {
         status: crate::audio::status(cfg),
+        asked: None,
     });
     // Os cartões que ainda esperam vêm no fim, como estão no banco: é o que o operador tem a decidir.
     let waiting = actions::waiting(&chat.c)?;
@@ -925,6 +932,8 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
         quit.store(true, Ordering::SeqCst);
     });
     chat.pool.shutdown();
+    // O download de voz pedido na tela não continua sozinho depois de o leme fechar.
+    crate::audio::stop_downloads();
     chat.out(Out::Quit);
     Ok(())
 }
@@ -1107,8 +1116,16 @@ impl<'a> Chat<'a> {
                 let tx = self.tx.tx.clone();
                 std::thread::spawn(move || {
                     crate::audio::download_models(&cfg, |status| {
-                        let _ = tx.send(Out::VoiceStatus { status });
+                        let asked = None;
+                        let _ = tx.send(Out::VoiceStatus { status, asked });
                     });
+                });
+                Ok(false)
+            }
+            In::VoiceCheck { id } => {
+                self.tx.show(Out::VoiceStatus {
+                    status: crate::audio::status(self.cfg),
+                    asked: Some(id),
                 });
                 Ok(false)
             }

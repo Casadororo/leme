@@ -546,7 +546,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
     ![A seção Leitura das configurações: «Pastas que o leme lê», a frase que explica, as fichas ~/notas e ~/base-de-conhecimento e o campo para acrescentar outra](docs/configuracoes-leitura.png)
   - **Editor:** a verificação ortográfica da caixa de mensagem, ligada, e os idiomas dela, português
     do Brasil e inglês de começo. Na primeira vez, o Chromium baixa cada dicionário do servidor do
-    Google e o guarda no perfil do app; sem rede, a linha do idioma diz que o dicionário não baixou;
+    Google e o guarda no perfil do app; enquanto um não baixa, a linha do idioma diz que ele está sem
+    dicionário, e o leme tenta de novo sozinho;
   - **Sons:** o volume e, para cada acontecimento, ligar ou desligar, escolher entre quatro sons
     (gota, sino, bolha, acorde) e ouvir;
   - **Notificações:** a notificação do sistema para cada caso (um trabalho pergunta algo, um cartão
@@ -606,6 +607,24 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   sempre, e o botão direito traz os mesmos, com as sugestões do dicionário na palavra errada e
   «Adicionar ao dicionário». O que vinha do menu virou atalho: Ctrl+= e Ctrl+- (zoom), Ctrl+0 (o
   tamanho normal), F11 (tela cheia), Ctrl+R (recarregar), Ctrl+W ou Ctrl+Q (fechar).
+
+### Voz
+
+O microfone (Ctrl+Shift+M) e a leitura em voz alta offline usam um motor de voz que roda no seu
+computador e não vem no pacote. Sem ele, clicar no microfone, usar o atalho, clicar em «Ouvir» (com a
+voz offline escolhida) ou ligar nas configurações uma opção que depende dele abre um modal com o
+tamanho do download (cerca de 347 MB no Linux x64) e o botão «Baixar e instalar»; o microfone nem é
+aberto. O andamento aparece no próprio modal, fechar não para o download, e no fim o modal oferece
+«Gravar agora» ou «Ouvir»: nada grava sozinho. Se falhar, ele diz o motivo e oferece «Tentar de novo».
+Com o modal fechado, ele volta sozinho no fim; se você estiver escrevendo ou gravando, vem uma linha
+com o botão «Abrir», sem tirar o foco.
+O estado é conferido no disco a cada clique, e fechar o leme no meio não deixa um motor pela metade.
+
+Pelo terminal, o mesmo se faz com `leme voz baixar` (`leme voz status` mostra o estado); os arquivos
+ficam em `modelos/`, dentro da pasta de dados. Quem prefere o próprio motor põe os comandos em `[voz]`
+no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o modal.
+
+![O modal do motor de voz baixando: a barra, «73 de 347 MB» e o botão «Fechar»](docs/voz-modal-baixando.png)
 
 ### O dia cheio: nada cresce sem teto
 

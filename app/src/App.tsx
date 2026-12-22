@@ -21,6 +21,7 @@ import type { Pasted } from './protocol/Pasted'
 import { listener } from './sound'
 import type { Voice } from './protocol/Voice'
 import type { VoiceStatus } from './protocol/VoiceStatus'
+import VoiceModal, { voiceReady, type Need } from './VoiceModal'
 import { autoVoiceListener, createSpeaker, MAX_RECORD_SECS, SAMPLE_TEXT, startRecording, type Recording } from './voice'
 import Work from './Work'
 import { WaitLine } from './Waiting'
@@ -28,11 +29,20 @@ import { WaitLine } from './Waiting'
 /** O botão de aprovar diz a ação que o Enter faz. */
 /** O que cada nível quer dizer para quem aprova. */
 
+type VoiceAsk = { id: number; need: Need; then: { label: string; go: () => void } | null; unasked?: boolean }
+
+/** Escrevendo num campo ou com o microfone em uso: um modal que abre sozinho roubaria o foco. */
+const busy = () => {
+  const at = document.activeElement
+  if (at?.matches('textarea, input[type=text], input[type=search], input[type=number], input:not([type])') && (at as HTMLInputElement).value) return true
+  return !!document.querySelector('[data-testid="gravando"], [data-testid="transcrevendo"]')
+}
+
 export default function App() {
   const [chat, dispatch] = useReducer(step, empty)
   const chatNow = useRef(chat)
   chatNow.current = chat
-  const [link, setLink] = useState<Link>('ligando')
+  const [link, setLink] = useState<Link>('abrindo')
   const [app, setApp] = useState<AppInfo | null>(null)
   const [setting, setSetting] = useState(false)
   // A tela de memória aberta (com as lembranças da resposta, se veio do «lembrou N») e a última lista
@@ -43,12 +53,12 @@ export default function App() {
   const [speakingId, setSpeakingId] = useState<string | null>(null)
   const [voiceError, setVoiceError] = useState<string | null>(null)
   // Por que a última tecla não decidiu o cartão, por uns segundos, no rodapé da caixa.
-  const [held, setHeld] = useState<string | null>(null)
+  const [why, setWhy] = useState<string | null>(null)
   useEffect(() => {
-    if (!held) return
-    const t = setTimeout(() => setHeld(null), 6000)
+    if (!why) return
+    const t = setTimeout(() => setWhy(null), 6000)
     return () => clearTimeout(t)
-  }, [held])
+  }, [why])
   const [micToggleTick, setMicToggleTick] = useState(0)
   const core = useRef<Core | null>(null)
   const settings = useRef<Settings | null>(null)
@@ -65,17 +75,72 @@ export default function App() {
       () => core.current?.send({ t: 'hush' }),
     )
   }
-  const speakReply = useCallback((id: string, text: string) => {
-    const v = settings.current?.voice
-    if (!v) return
-    if (speaker.current?.current() === id) speaker.current.stop()
-    else speaker.current?.speak(id, text, v)
+  // O modal do motor de voz, aberto: do que o clique precisava e o que fazer depois de instalado.
+  const [voiceAsk, setVoiceAsk] = useState<VoiceAsk | null>(null)
+  // O pedido cujo modal foi fechado com o download rodando: quando ele acabar, o modal volta, ou,
+  // com o operador escrevendo ou gravando, uma linha com o botão.
+  const voiceWait = useRef<VoiceAsk | null>(null)
+  const [voiceDone, setVoiceDone] = useState<VoiceAsk | null>(null)
+  const checks = useRef(new Map<number, (s: VoiceStatus) => void>())
+  const checkId = useRef(0)
+  const checkVoice = useCallback((answer: (s: VoiceStatus) => void) => {
+    const id = ++checkId.current
+    checks.current.set(id, answer)
+    core.current?.send({ t: 'voicecheck', id })
   }, [])
-  const testVoice = useCallback((v: Voice) => {
-    speaker.current?.speak('teste-voz', SAMPLE_TEXT, v)
+  // O único ponto que decide se algo que usa o motor de voz pode seguir. O estado é o do disco na
+  // hora do clique; sem o motor, abre o modal e `go` não roda (o microfone nem é aberto).
+  const withVoice = useCallback(
+    (need: Need, label: string | null, go: () => void) =>
+      checkVoice((s) => {
+        setVoiceDone(null)
+        if (!voiceReady(s, need)) return setVoiceAsk({ id: checkId.current, need, then: label ? { label, go } : null })
+        setVoiceAsk(null)
+        go()
+      }),
+    [checkVoice],
+  )
+  const refreshVoice = useCallback(() => checkVoice(() => {}), [checkVoice])
+  const openVoice = useCallback((ask: VoiceAsk, unasked: boolean) => {
+    setVoiceDone(null)
+    setVoiceAsk({ ...ask, id: ++checkId.current, unasked })
   }, [])
+  useEffect(() => {
+    const ask = voiceWait.current
+    // Sem pronto nem falha, o download ainda nem começou no núcleo: continua esperando.
+    if (!ask || !voiceStatus || voiceStatus.downloading || !(voiceReady(voiceStatus, ask.need) || voiceStatus.error)) return
+    voiceWait.current = null
+    if (voiceAsk) return
+    if (busy()) setVoiceDone(ask)
+    else openVoice(ask, true)
+  }, [voiceStatus, voiceAsk, openVoice])
+  const setupVoice = useCallback(() => {
+    // A barra aparece no clique; o núcleo confirma logo em seguida.
+    setVoiceStatus((s) => s && { ...s, downloading: true, installing: false, done: 0, error: null })
+    core.current?.send({ t: 'voicesetup' })
+  }, [])
+  const speakReply = useCallback(
+    (id: string, text: string) => {
+      const v = settings.current?.voice
+      if (!v) return
+      const say = () => speaker.current?.speak(id, text, settings.current?.voice ?? v)
+      if (speaker.current?.current() === id) speaker.current.stop()
+      else if (v.tts_engine === 'local') withVoice('tts', 'Ouvir', say)
+      else say()
+    },
+    [withVoice],
+  )
+  const testVoice = useCallback(
+    (v: Voice) => {
+      const say = () => speaker.current?.speak('teste-voz', SAMPLE_TEXT, v)
+      if (v.tts_engine === 'local') withVoice('tts', 'Ouvir', say)
+      else say()
+    },
+    [withVoice],
+  )
   const stopVoice = useCallback(() => speaker.current?.stop(), [])
-  const setupVoice = useCallback(() => core.current?.send({ t: 'voicesetup' }), [])
+  // A leitura automática sem o motor não abre o modal a cada resposta: avisa uma vez só.
+  const toldNoVoice = useRef(false)
   const transcribe = useCallback((wav_b64: string) => {
     const lang = settings.current?.voice.stt_lang || 'pt'
     core.current?.send({ t: 'transcribe', wav_b64, lang })
@@ -86,6 +151,8 @@ export default function App() {
   const unsaved = useRef(0)
   // O alvo do clique numa notificação, até a conversa o mostrar.
   const [want, setWant] = useState<Goto | null>(null)
+  const [held, setHeld] = useState<{ text: string; pics: boolean }[]>([])
+  const live = useRef(false) // o que o núcleo manda já é novo, e não a conversa de antes
   useEffect(() => {
     const ear = listener(
       () => settings.current,
@@ -96,28 +163,52 @@ export default function App() {
     )
     const autoVoice = autoVoiceListener(
       () => settings.current,
-      (id, text, v) => speaker.current?.speak(id, text, v),
+      (id, text, v) => {
+        if (v.tts_engine !== 'local') return speaker.current?.speak(id, text, v)
+        checkVoice((s) => {
+          if (s.tts_local_ready) return speaker.current?.speak(id, text, v)
+          if (!toldNoVoice.current) setVoiceError('a leitura automática precisa baixar o motor de voz: clique em «Ouvir» numa resposta')
+          toldNoVoice.current = true
+        })
+      },
     )
     const c = connect({
       out: (o) => {
         if (o.t === 'image') return arrived(o.id, o.data)
         if (o.t === 'memory') return setMemory(o.memory)
-        if (o.t === 'voicestatus') return setVoiceStatus(o.status)
+        if (o.t === 'voicestatus') {
+          setVoiceStatus(o.status)
+          if (o.asked === undefined) return
+          const answer = checks.current.get(o.asked)
+          checks.current.delete(o.asked)
+          return answer?.(o.status)
+        }
         if (o.t === 'transcript') return onTranscript.current?.(o.text, o.error ?? null)
         if (o.t === 'speech') return speaker.current?.onSpeech(o.id, o.wav_b64, o.error ?? null, o.more)
         if (o.t === 'settings' && unsaved.current > 0 && --unsaved.current > 0) return
         ear.hear(o)
         autoVoice.hear(o)
         dispatch(o)
+        // O núcleo devolve cada mensagem que esperava, na ordem em que foi enviada: ela sai da espera no
+        // mesmo quadro em que entra na conversa. A imagem recusada volta como aviso, e sai também. Antes do
+        // `live`, o `mine` é da conversa de antes.
+        if (live.current && (o.t === 'mine' || (o.t === 'note' && o.level === 'warn'))) {
+          setHeld((h) => (h.length && (o.t === 'mine' || h[0].pics) ? h.slice(1) : h))
+        }
       },
-      link: setLink,
+      link: (l) => {
+        if (l === 'religando') setHeld([]) // o núcleo que as guardava morreu
+        setLink(l)
+      },
       fresh: () => {
+        live.current = false
         unsaved.current = 0
         ear.fresh()
         autoVoice.fresh()
         dispatch({ t: 'fresh' })
       },
       live: () => {
+        live.current = true
         ear.live()
         autoVoice.live()
       },
@@ -188,8 +279,13 @@ export default function App() {
     if (choice === 'approve' || choice === 'refuse' || choice === 'cancel' || choice === 'retry') dispatch({ t: 'tap', id, choice, now: Date.now() })
     core.current?.send({ t: 'decide', id, choice, text, enter })
   }, [])
-  // `false`: a tecla não valeu, e a caixa fica como está, com o motivo no rodapé.
+  // O que se envia com o núcleo abrindo espera nele: até lá, a tela mostra a mensagem, e o núcleo a devolve
+  // quando a atende. `false` diz a quem enviou que o texto fica na caixa, com o motivo no rodapé: o núcleo
+  // está religando e não há quem a guarde, ou a tecla não valeu.
+  const linkNow = useRef(link)
+  linkNow.current = link
   const send = useCallback((text: string, images: Pasted[] = []): boolean => {
+    if (linkNow.current === 'religando') return false
     // As teclas da caixa (Enter vazio, `x`, `e`, a troca, o nome de um T3) decidem o cartão que as mostra,
     // sempre pelo id dele: o núcleo não escolhe cartão nenhum pelo app. Como um cartão espera por quantas
     // mensagens vierem, só vale o que está à vista: fora dela, a tecla leva até ele, e a seguinte decide.
@@ -201,7 +297,7 @@ export default function App() {
       // O que se escreve no cartão só vale depois de salvo: decidir agora mandaria o texto de antes.
       const draft = document.querySelector<HTMLElement>(`.column [data-testid="proposta-${p.id}"] [data-edicao]`)
       const why = draft ? 'salve ou cancele a edição antes' : !seen ? 'este cartão ainda espera a sua decisão: tecle de novo para decidir' : early(chatNow.current, now) ? 'o cartão acabou de aparecer: leia e tecle de novo' : null
-      setHeld(why)
+      setWhy(why)
       if (why) {
         draft?.focus()
         if (!seen) dispatch({ t: 'hold', now })
@@ -215,8 +311,12 @@ export default function App() {
       return true
     }
     if (!text.trim() && !images.length) return true
-    setHeld(null)
+    setWhy(null)
     sent()
+    if (!live.current) {
+      const n = images.length
+      setHeld((h) => [...h, { text: text.trim() || (n === 1 ? '1 imagem' : `${n} imagens`), pics: n > 0 }])
+    }
     core.current?.send(images.length ? { t: 'line', text, images } : { t: 'line', text })
     return true
   }, [decide])
@@ -353,6 +453,11 @@ export default function App() {
                   return <Notice key={i} e={r.e} open={send} />
               }
             })}
+            {held.map(({ text }, i) => (
+              <div className="mine held" key={i}>
+                <p>{text}</p>
+              </div>
+            ))}
             <Going chat={chat} />
           </div>
         </div>
@@ -360,8 +465,9 @@ export default function App() {
         {doca && <Dock tasks={chat.tasks} send={send} answer={answer} all={() => setDrawer(true)} drawer={drawer} />}
         <Composer
           chat={chat}
+          away={link === 'religando'}
           send={send}
-          held={held}
+          why={why}
           stop={stop}
           news={news}
           toEnd={toEnd}
@@ -372,6 +478,12 @@ export default function App() {
           micToggleTick={micToggleTick}
           voiceError={voiceError}
           clearVoiceError={() => setVoiceError(null)}
+          withVoice={withVoice}
+          voiceDone={
+            voiceDone && voiceStatus
+              ? { text: voiceReady(voiceStatus, voiceDone.need) ? 'O motor de voz está instalado.' : 'Não deu para instalar o motor de voz.', open: () => openVoice(voiceDone, false) }
+              : null
+          }
         />
       </main>
       {(!doca || drawer) && (
@@ -386,9 +498,25 @@ export default function App() {
           speaking={speakingId === 'teste-voz'}
           testVoice={testVoice}
           stopVoice={stopVoice}
-          setupVoice={setupVoice}
+          withVoice={withVoice}
+          refreshVoice={refreshVoice}
+          patchVoice={(part) => settings.current && change({ ...settings.current, voice: { ...settings.current.voice, ...part } })}
           change={change}
           close={() => setSetting(false)}
+        />
+      )}
+      {/* O aviso de fechamento do <dialog> chega um quadro depois: cada pedido tem o seu modal (`key`), e fechar só apaga o próprio pedido, nunca um mais novo. */}
+      {voiceAsk && voiceStatus && (
+        <VoiceModal
+          key={voiceAsk.id}
+          status={voiceStatus}
+          {...voiceAsk}
+          install={setupVoice}
+          close={() => {
+            // Um pedido sem «o que fazer depois» não apaga o que a pessoa queria ligar.
+            voiceWait.current = voiceStatus.downloading ? (voiceAsk.then ? voiceAsk : (voiceWait.current ?? voiceAsk)) : null
+            setVoiceAsk((now) => (now === voiceAsk ? null : now))
+          }}
         />
       )}
     </div>
@@ -824,8 +952,9 @@ function Think({ turn, recall }: { turn: Turn; recall: (refs: Memo[]) => void })
  * andamento. «A fundo» manda a mensagem como pesquisa (`/fundo`). */
 function Composer({
   chat,
+  away,
   send,
-  held,
+  why,
   stop,
   news,
   toEnd,
@@ -835,12 +964,15 @@ function Composer({
   onTranscriptRef,
   micToggleTick,
   voiceError,
+  voiceDone,
   clearVoiceError,
+  withVoice,
 }: {
   drawer: boolean
   chat: Chat
+  away: boolean
   send: (t: string, images?: Pasted[]) => boolean
-  held: string | null
+  why: string | null
   stop: () => void
   news: number
   toEnd: () => void
@@ -849,7 +981,9 @@ function Composer({
   onTranscriptRef: { current: ((text: string, error: string | null) => void) | null }
   micToggleTick: number
   voiceError: string | null
+  voiceDone: { text: string; open: () => void } | null
   clearVoiceError: () => void
+  withVoice: (need: Need, label: string | null, go: () => void) => void
 }) {
   const [text, setText] = useState('')
   const [deep, setDeep] = useState(false)
@@ -897,9 +1031,11 @@ function Composer({
     }
   }, [transcribe])
 
-  const beginRec = useCallback(async () => {
-    setMicErr(null)
-    clearVoiceError()
+  const opening = useRef(false)
+  const record = useCallback(async () => {
+    // Dois cliques seguidos não abrem dois microfones.
+    if (recRef.current || opening.current) return
+    opening.current = true
     try {
       const r = await startRecording((lvl) => setRecLevel(lvl))
       recRef.current = r
@@ -907,8 +1043,15 @@ function Composer({
       setRecState('recording')
     } catch (e) {
       setMicErr(e instanceof Error ? e.message : 'não foi possível abrir o microfone')
+    } finally {
+      opening.current = false
     }
-  }, [clearVoiceError])
+  }, [])
+  const beginRec = useCallback(() => {
+    setMicErr(null)
+    clearVoiceError()
+    withVoice('stt', 'Gravar agora', () => void record())
+  }, [clearVoiceError, withVoice, record])
 
   // Atalho Ctrl+Shift+M alterna gravação.
   const firstTick = useRef(true)
@@ -917,7 +1060,7 @@ function Composer({
       firstTick.current = false
       return
     }
-    if (recState === 'idle') void beginRec()
+    if (recState === 'idle') beginRec()
     else if (recState === 'recording') void finishRec()
   }, [micToggleTick]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -968,8 +1111,7 @@ function Composer({
       const c = chatRef.current
       const pendingCard = c.items.some((it) => it.k === 'card' && it.decided === null && it.run === null)
       const autoSend = c.settings?.voice.stt_auto_send === true && !pendingCard && !textRef.current.trim()
-      if (autoSend) {
-        send(deep && !clean.startsWith('/') ? `/fundo ${clean}` : clean)
+      if (autoSend && send(deep && !clean.startsWith('/') ? `/fundo ${clean}` : clean) !== false) {
         setDeep(false)
       } else {
         setText((prev) => (prev.trim() ? `${prev.trimEnd()} ${clean}` : clean))
@@ -1071,6 +1213,14 @@ function Composer({
             <span>Transcrevendo…</span>
           </div>
         )}
+        {voiceDone && (
+          <p className="voice-done" data-testid="voz-acabou">
+            {voiceDone.text}
+            <button className="ghost rec-act" onClick={voiceDone.open}>
+              Abrir
+            </button>
+          </p>
+        )}
         {(micErr || voiceError) && (
           <p className="voice-err" data-testid="erro-voz">
             {micErr ?? voiceError}
@@ -1088,7 +1238,7 @@ function Composer({
             aria-pressed={recState === 'recording'}
             title={recState === 'recording' ? 'Parar e transcrever (Ctrl+Shift+M)' : 'Falar pelo microfone (Ctrl+Shift+M)'}
             disabled={recState === 'transcribing'}
-            onClick={() => (recState === 'recording' ? void finishRec() : void beginRec())}
+            onClick={() => (recState === 'recording' ? void finishRec() : beginRec())}
           >
             <Icon n={recState === 'recording' ? 'parar' : 'microfone'} size={15} />
           </button>
@@ -1110,8 +1260,8 @@ function Composer({
             </button>
           )}
           {/* No lugar da dica, e não numa linha a mais: a caixa mais alta tiraria o cartão da vista. */}
-          <span className={`keys ${held ? 'held' : ''}`} role="status" title={held ?? undefined} data-testid="tecla">
-            {held ?? 'Enter envia · Shift+Enter quebra a linha · o chat nunca trava'}
+          <span className={`keys ${!away && why ? 'why' : ''}`} role="status" title={(!away && why) || undefined} data-testid="tecla">
+            {away ? 'reabrindo, envie em instantes' : (why ?? 'Enter envia · Shift+Enter quebra a linha · o chat nunca trava')}
           </span>
           {chat.busy && (
             <button className="ghost" onClick={stop}>

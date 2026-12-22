@@ -192,7 +192,7 @@ async function inMain(port: number, expression: string): Promise<void> {
  * na última quando `<demo>/clicar-notificacao` muda (`main.cjs`). O app empacotado ignora o LEME_DEMO, então
  * a pasta do demo vai também em `--leme-demo`; com `demoFlag: false`, só a variável, e abre o leme de verdade. */
 export async function launch(
-  opts: { scale?: number; demo?: string; env?: Record<string, string>; flags?: string[]; demoFlag?: false; inspect?: boolean } = {},
+  opts: { scale?: number; demo?: string; env?: Record<string, string>; flags?: string[]; demoFlag?: false; until?: 'abrindo'; inspect?: boolean } = {},
 ): Promise<{ page: Page; click(): void; main(expression: string): Promise<void>; close(): Promise<void> }> {
   for (const [app, demo] of open) {
     killApp(app)
@@ -217,8 +217,8 @@ export async function launch(
       for (;;) {
         const page = browser.contexts().flatMap((c) => c.pages()).find((p) => !p.url().startsWith('devtools'))
         if (page) {
-          // Antes de ligar ao núcleo, a interface descarta o que se digita: o teste espera o «ligado».
-          await page.getByTestId('link').getByText('ligado', { exact: true }).waitFor({ timeout: 30_000 })
+          // «ligado» é o núcleo respondendo, com as configurações: daí em diante a tela está inteira.
+          await page.getByTestId('link').getByText(opts.until ?? 'ligado', { exact: true }).waitFor({ timeout: 30_000 })
           // Sem LEME_SCHEME, o tema é o da janela (o das configurações): o Playwright, ao se ligar, fixa o
           // claro na página.
           const scheme = process.env.LEME_SCHEME
