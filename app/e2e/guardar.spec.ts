@@ -5,7 +5,7 @@
 import { expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch } from './app'
+import { demoDir, launch, removeDir } from './app'
 
 test('o que o operador manda guardar vira a linha «guardei na memória», depois da resposta', async () => {
   const demo = demoDir()
@@ -48,6 +48,6 @@ test('o que o operador manda guardar vira a linha «guardei na memória», depoi
       await again.close()
     }
   } finally {
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })

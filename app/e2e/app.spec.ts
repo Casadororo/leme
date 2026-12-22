@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch } from './app'
+import { demoDir, launch, removeDir } from './app'
 
 test('abre, sobe o núcleo e liga a ele', async () => {
   const { page, close } = await launch()
@@ -70,7 +70,7 @@ test('o app instalado ignora o LEME_DEMO do ambiente: abre o leme de verdade, e 
       await close()
     }
   } finally {
-    for (const d of [demo, home]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    for (const d of [demo, home]) await removeDir(d)
   }
 })
 

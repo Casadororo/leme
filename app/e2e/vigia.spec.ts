@@ -6,7 +6,7 @@
 import { expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch } from './app'
+import { demoDir, launch, removeDir } from './app'
 
 test('os PRs parados por causa do operador: uma linha que abre a lista, o painel, e some quando zera', async () => {
   const demo = demoDir()
@@ -53,7 +53,7 @@ test('os PRs parados por causa do operador: uma linha que abre a lista, o painel
     await expect(page.getByTestId('grupo-esperam')).toHaveCount(0)
   } finally {
     await app.close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -74,7 +74,7 @@ test('reabrir o leme não empilha os avisos antigos do vigia', async () => {
     await expect(app.page.locator('.column .event')).toHaveCount(0)
   } finally {
     await app.close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
