@@ -2913,8 +2913,9 @@ impl Chat<'_> {
         let p = actions::get(&self.c, id)?;
         let task = action_task(&cfg, &p)?;
         let (cancel, kind) = (actions::cancelable(&p.kind), p.kind.clone());
-        // Com o trabalho desligado, tentar de novo só repetiria a recusa.
-        let retry = !(p.kind == "trabalho" && agents::jobs_on(&cfg).is_err());
+        // Com o trabalho desligado, ou com a regra que mudou depois do cartão, tentar de novo só
+        // repetiria a recusa.
+        let retry = p.kind != "regra" && !(p.kind == "trabalho" && agents::jobs_on(&cfg).is_err());
         let (tx, acting, acts, back) = (
             self.tx.clone(),
             self.acting.clone(),

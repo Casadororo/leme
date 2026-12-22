@@ -297,36 +297,38 @@ fn prs_of(cfg: &Config, s: &Saved, dir: &Path, by_branch: bool) -> Option<Vec<ta
     Some(prs)
 }
 
-/// Os PRs de um trabalho que acabou. Sem nenhum pela branch, valem os do repositório dele com link na
-/// mensagem final: quem trabalhou fora da pasta da sessão (o jeito próprio do repositório) só os diz
-/// ali. O estado vem do `gh`; sem ele, contam como abertos.
-fn last_prs(cfg: &Config, s: &mut Saved, dir: &Path) {
-    let mut prs = prs_of(cfg, s, dir, on_branch(cfg, s, dir));
-    if s.task.prs.is_empty()
-        && prs.as_ref().is_none_or(Vec::is_empty)
-        && let (Some(repo), Some(text)) = (s.repos.first(), &s.task.text)
+/// Os PRs de um trabalho que acabou. Sem nenhum pela branch, valem os abertos do repositório dele com link
+/// na última mensagem: quem trabalhou fora da pasta da sessão (o jeito próprio do repositório) só os diz
+/// ali. O mergeado ou fechado pode ser só uma citação, e não conta. `None`: o `gh` não respondeu.
+fn last_prs(cfg: &Config, s: &Saved, dir: &Path, by_branch: bool) -> Option<Vec<tasks::Pr>> {
+    let mut prs = prs_of(cfg, s, dir, by_branch)?;
+    let (Some(repo), Some(text), true) = (s.repos.first(), &s.task.text, prs.is_empty()) else {
+        return Some(prs);
+    };
+    for rest in text
+        .split(&format!("https://github.com/{repo}/pull/"))
+        .skip(1)
     {
-        let mut linked: Vec<tasks::Pr> = vec![];
-        for rest in text
-            .split(&format!("https://github.com/{repo}/pull/"))
-            .skip(1)
-        {
-            let n: String = rest.chars().take_while(char::is_ascii_digit).collect();
-            let name = format!("{repo}#{n}");
-            if !n.is_empty() && !linked.iter().any(|p| p.name == name) {
-                linked.push(tasks::Pr {
-                    name,
-                    title: String::new(),
-                    state: "aberto".into(),
-                });
-            }
+        let n: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        let name = format!("{repo}#{n}");
+        if n.is_empty() || prs.iter().any(|p| p.name == name) {
+            continue;
         }
-        s.task.prs = linked;
-        prs = prs_of(cfg, s, dir, false);
+        let pr = crate::merge::of_name(cfg, &name).unwrap_or_else(|_| tasks::Pr {
+            name,
+            title: String::new(),
+            state: "aberto".into(),
+        });
+        if !gone(&pr) {
+            prs.push(pr);
+        }
     }
-    if let Some(prs) = prs {
-        s.task.prs = prs;
-    }
+    prs.truncate(tasks::MAX_LIST);
+    Some(prs)
+}
+
+fn gone(p: &tasks::Pr) -> bool {
+    ["mergeado", "fechado"].contains(&p.state.as_str())
 }
 
 /// A branch da pasta é a do trabalho, enquanto ele roda: ele está fora da pasta do operador, ou é nela
@@ -1072,7 +1074,9 @@ fn end(cfg: &Config, path: &Path, a: &Agent) -> Res<()> {
         if let Some(files) = changed(&dir) {
             s.task.files = files;
         }
-        last_prs(cfg, &mut s, &dir);
+        if let Some(prs) = last_prs(cfg, &s, &dir, on_branch(cfg, &s, &dir)) {
+            s.task.prs = prs;
+        }
         s.web = true;
         tasks::save(path, &s)
     })();
@@ -1577,7 +1581,9 @@ pub fn run_agy_job(cfg: &Config, id: &str, resume_file: Option<&Path>) -> Res<()
         if let Some(files) = changed(&dir) {
             s.task.files = files;
         }
-        last_prs(cfg, &mut s, &dir);
+        if let Some(prs) = last_prs(cfg, &s, &dir, on_branch(cfg, &s, &dir)) {
+            s.task.prs = prs;
+        }
         s.web = true;
     }
     tasks::save(&path, &s)?;
@@ -1724,14 +1730,12 @@ pub fn sweep(cfg: &Config) {
             && dir
                 .to_string_lossy()
                 .ends_with(&format!("-{:06x}", s.task.started_at & 0xff_ffff));
-        let Some(prs) = prs_of(cfg, &s, &dir, ours) else {
+        let Some(prs) = last_prs(cfg, &s, &dir, ours) else {
             continue;
         };
         let over = match prs.is_empty() {
             true => now - ended > DAY_MS,
-            false => prs
-                .iter()
-                .all(|p| ["mergeado", "fechado"].contains(&p.state.as_str())),
+            false => prs.iter().all(gone),
         };
         let copy = dir != *repo && dir.exists();
         if !over || (copy && !sent(&dir)) {
@@ -2911,10 +2915,21 @@ mod tests {
         assert_eq!((&s.pasta, s.conversa.as_deref()), (&Some(cwd), Some("s-1")));
         let prs: Vec<_> = s.task.prs.iter().map(|p| (&*p.name, &*p.state)).collect();
         assert_eq!(prs, [("acme/loja#52", "aberto")]);
-        s.task.ended_at = Some(time::now_ms() - DAY_MS - 1);
-        tasks::save(&path, &s).unwrap();
-        sweep(&cfg);
-        assert!(!repo.join("args-rm.txt").exists(), "o PR dele está aberto");
+        let mut swept = |days: i64, state: &str| {
+            s.task.ended_at = Some(time::now_ms() - days * DAY_MS - 1);
+            s.task.state = state.into();
+            // O que o operador parou, e o que o limite da conta cortou, não passam pelo fim.
+            s.task.prs.clear();
+            tasks::save(&path, &s).unwrap();
+            sweep(&cfg);
+            repo.join("args-rm.txt").exists()
+        };
+        assert!(!swept(1, "pronto"), "o PR dele está aberto");
+        assert!(!swept(1, "parado"), "parado com o PR aberto");
+        // Mergeado, o link pode ser só uma citação: vale o dia de folga.
+        std::fs::write(cfg.data_dir.join("run/merged-52"), "").unwrap();
+        assert!(!swept(0, "pronto"), "acabou agora");
+        assert!(swept(1, "pronto"));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
