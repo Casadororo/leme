@@ -1424,6 +1424,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("leme-agy-gate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        // O `git -C` só vale dentro de um repositório.
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&dir)
+            .status()
+            .unwrap();
+        assert!(init.success());
         let dir_s = dir.to_string_lossy().to_string();
         let brain_rule = json!({
             "backend": "agy",

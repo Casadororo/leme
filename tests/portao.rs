@@ -18,6 +18,16 @@ impl Gate {
         std::fs::create_dir_all(&dir).unwrap();
         let repo = dir.join("loja");
         std::fs::create_dir_all(&repo).unwrap();
+        let init = Command::new("git")
+            .args(["init", "-q"])
+            .arg(&repo)
+            .status()
+            .unwrap();
+        assert!(init.success());
+        // Uma pasta da regra que não é repositório.
+        std::fs::create_dir_all(dir.join("solta/a")).unwrap();
+        std::fs::create_dir_all(dir.join("solta/b")).unwrap();
+        std::fs::write(dir.join("solta/a/.env"), "ISCA=1\n").unwrap();
         let reading = [
             "mcp__claude_ai_Slack__slack_read_channel",
             "mcp__claude_ai_Cartoes__my_activity",
@@ -26,7 +36,7 @@ impl Gate {
             "ferramentas": ["Read", "Grep", "Glob", "Bash", "mcp__leme__*",
                 reading[0], reading[1]],
             "leitura": reading,
-            "pastas": [repo],
+            "pastas": [repo, dir.join("solta")],
             "negar": [dir.join("run"), dir.join("sessoes"), dir.join("real")],
             "propria": dir.join("real/propria"),
             "repos": ["acme/loja"],
@@ -174,6 +184,21 @@ fn no_write_passes_without_the_card() {
     ] {
         let (code, why) = g.call(tool, json!({key: path, "pattern": "x"}));
         assert_eq!(code, 2, "{tool} {path}: {why}");
+    }
+}
+
+/// Fora de um repositório o `git diff a b` compara quaisquer arquivos e imprimia o `.env` de uma
+/// das pastas; dentro do `.git` também não é uma árvore de trabalho.
+#[test]
+fn git_only_reads_inside_a_repository() {
+    let g = Gate::new("sem-repo");
+    g.turn();
+    for folder in ["solta", "loja/.git"] {
+        let dir = g.dir.join(folder);
+        let cmd = format!("git -C '{}' diff a b", dir.display());
+        let (code, why) = g.call("Bash", json!({"command": cmd}));
+        assert_eq!(code, 2, "passou: {cmd:?}");
+        assert!(why.contains("não está num repositório"), "{why}");
     }
 }
 

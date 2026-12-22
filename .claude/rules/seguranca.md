@@ -177,18 +177,20 @@ rodar e recusa, com o motivo de volta ao modelo:
 - **O que o shell expandiria** fora de aspas: glob, chave, parêntese, barra invertida e `~` no começo
   de uma palavra ou depois de `=` e `:`. Assim as palavras que o portão confere são as que o programa
   recebe.
-- **git:** só `git -C <uma pasta da regra> <subcomando>`, com `log`, `show`, `diff`, `branch`, `tag`,
+- **git:** só `git -C <uma pasta da regra, dentro de um repositório> <subcomando>` (fora de um, o
+  `git diff a b` compararia quaisquer arquivos), com `log`, `show`, `diff`, `branch`, `tag`,
   `rev-parse`, `merge-base`, `ls-tree`, `cat-file` e `ls-remote`, e para cada um uma lista fechada
   de opções pelo nome inteiro (o git aceita abreviação: `--out` seria o `--output`, que escreve
   arquivo). Nenhuma opção global (`-c`, `--git-dir`), nenhum `--no-index`, `--ext-diff` ou
   `--upload-pack`; nenhum argumento absoluto, com `..` ou com nome de arquivo de segredo; `branch` e
   `tag` só listam; `ls-remote` só pelo nome do remoto. Nada de `fetch`, `checkout`, `reset` nem
   `push`: o estado remoto vem do `gh`.
-- **gh:** só `pr view|list|diff|checks`, `run list|view` e `issue view` com `-R <um repositório da
-  regra>`, sem `--web` e sem `--hostname`; e `api` só em `repos/<um repositório da regra>/…`, só GET,
-  sem `-f`, `-F`, `--raw-field` nem `--input`, com cabeçalho só `Accept`. Em todos, o `--jq` não usa
-  `env` nem `$ENV`, que leem o ambiente do processo.
-- **No `agy`,** o comando com `Cwd` fora das pastas é recusado.
+- **gh:** só `pr view|list|diff|checks`, `run list|view` e `issue view`, e `api` só em
+  `repos/<um repositório da regra>/…`, só GET, sem `-f`, `-F`, `--raw-field` nem `--input`, com
+  cabeçalho só `Accept`. O que muda o alcance se confere nas palavras cruas, porque quais opções levam
+  valor muda com o subcomando: todo `-R`/`--repo` é de um repositório da regra; `-w`, `--web` e
+  `--hostname` não valem em posição nenhuma; havendo `-q`/`--jq`, nenhuma palavra usa `env` nem
+  `$ENV`; e opção curta vem sozinha, com o valor separado.
 - **As pastas e os repositórios da regra:** os do `repos.toml` para o cérebro; os da pergunta e o do
   leme para a pesquisa.
 - **Texto de terceiros:** o `git` é conteúdo do repositório. No `gh`, o que traz texto livre de

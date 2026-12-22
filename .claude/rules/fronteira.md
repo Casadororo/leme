@@ -23,4 +23,6 @@ os dados nunca saem da máquina.
   (permissão 0700) e nunca entram no repositório, nem como fixture.
 - Fixture é sintética: transcript, prompt e mensagem inventados, no formato real.
 - Segredo colado em prompt ou transcript é redigido antes de gravar (`ghp_`, `github_pat_`,
-  `sk-ant-`, `xox?-`, `AKIA`, JWT, `token=`/`senha=`/`password=`, credencial em URL), com teste.
+  `sk-`, `AIza`, `xox?-`, `AKIA`, JWT, chave privada em PEM, `token`/`senha`/`password`/`secret` com
+  `=`, `:` ou `--`, `Authorization`, credencial em URL), com teste. Em prosa («token: expirado») o
+  valor só é redigido quando tem cara de segredo, para não abrir buraco no texto.

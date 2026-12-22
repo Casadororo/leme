@@ -37,6 +37,13 @@ fn agy_portao_always_exits_zero_with_valid_json_decision() {
     let _ = std::fs::remove_dir_all(&dir);
     let repo = dir.join("loja");
     std::fs::create_dir_all(&repo).unwrap();
+    // O `git -C` só vale dentro de um repositório.
+    let init = Command::new("git")
+        .args(["init", "-q"])
+        .arg(&repo)
+        .status()
+        .unwrap();
+    assert!(init.success());
     let rule_path = dir.join("regra.json");
     let rule = json!({
         "backend": "agy",

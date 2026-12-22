@@ -356,6 +356,14 @@ fn plain(arg: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// O próprio git diz se a pasta está numa árvore de trabalho.
+fn work_tree(dir: &str) -> bool {
+    std::process::Command::new("git")
+        .args(["-C", dir, "rev-parse", "--is-inside-work-tree"])
+        .output()
+        .is_ok_and(|o| o.status.success() && o.stdout.starts_with(b"true"))
+}
+
 fn git(w: &[String], rule: &Value) -> Result<(), String> {
     let use_ = "use git -C <pasta> <subcomando> …";
     if w.len() < 4 || w[1] != "-C" {
@@ -367,6 +375,11 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
         .unwrap_or_default();
     if !inside(&w[2], dirs) {
         return Err(format!("{} fica fora das pastas deste trabalhador", w[2]));
+    }
+    // Fora de um repositório o `git diff a b` vira `--no-index`: compara dois arquivos quaisquer e
+    // imprime um `.env` inteiro.
+    if std::path::Path::new(&w[2]).is_dir() && !work_tree(&w[2]) {
+        return Err(format!("{} não está num repositório git", w[2]));
     }
     let sub = GIT.iter().find(|g| g.sub == w[3]).ok_or_else(|| {
         let subs: Vec<&str> = GIT.iter().map(|g| g.sub).collect();
@@ -502,11 +515,6 @@ fn gh_args(w: &[String]) -> Result<(Vec<Flag<'_>>, Vec<&str>), String> {
                 None => (long, None),
             }
         } else if let Some(short) = a.strip_prefix('-') {
-            if short.chars().count() != 1 {
-                return Err(format!(
-                    "{a}: uma opção curta por vez, com o valor separado (-L 50)"
-                ));
-            }
             (short, None)
         } else {
             loose.push(a.as_str());
@@ -539,6 +547,14 @@ fn known_repo(rule: &Value, name: &str) -> bool {
         .any(|r| r.eq_ignore_ascii_case(name))
 }
 
+/// A palavra é a opção, curta, longa ou longa com `=`.
+fn flag(word: &str, short: &str, long: &str) -> bool {
+    word == short
+        || word
+            .strip_prefix(long)
+            .is_some_and(|r| r.is_empty() || r.starts_with('='))
+}
+
 /// A expressão usa `env` ou `$ENV` (e não um campo `.env`).
 fn reads_env(expr: &str) -> bool {
     let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
@@ -566,23 +582,37 @@ fn gh(w: &[String], rule: &Value) -> Result<(), String> {
     if !api && !GH.contains(&pair.as_str()) {
         return Err(format!("gh {pair} não é leitura: {use_}"));
     }
-    let (flags, loose) = gh_args(&w[if api { 2 } else { 3 }..])?;
-    for f in &flags {
-        if matches!(f.name, "web" | "w" | "hostname") {
-            let dash = if f.name.len() == 1 { "-" } else { "--" };
+    let args = &w[if api { 2 } else { 3 }..];
+    // O que muda o alcance se confere nas palavras cruas: quais opções levam valor muda com o
+    // subcomando, e o que se toma aqui por valor de uma o gh pode ler como outra opção. Na dúvida,
+    // recusa.
+    for a in args {
+        if a.len() > 2 && a.starts_with('-') && !a.starts_with("--") {
             return Err(format!(
-                "gh {dash}{} abre o navegador ou outro servidor: leia pela linha de comando",
-                f.name
+                "{a}: uma opção curta por vez, com o valor separado (-L 50); busca que começa por - \
+                 vai junto (--search=-label:x)"
+            ));
+        }
+        let bad = [("-w", "--web"), ("--hostname", "--hostname")]
+            .iter()
+            .any(|(short, long)| flag(a, short, long));
+        if bad {
+            return Err(format!(
+                "gh {a} abre o navegador ou outro servidor: leia pela linha de comando"
+            ));
+        }
+        let lower = a.to_ascii_lowercase();
+        if !api && (lower.starts_with("http:") || lower.starts_with("https:")) {
+            return Err(format!(
+                "{a}: passe o número ou a branch, com -R para o repositório"
             ));
         }
     }
     // O `jq` do gh lê o ambiente do processo (`env`, `$ENV`), onde podem estar tokens.
-    if flags
-        .iter()
-        .any(|f| matches!(f.name, "q" | "jq") && f.value.is_some_and(reads_env))
-    {
+    if args.iter().any(|a| flag(a, "-q", "--jq")) && w.iter().any(|a| reads_env(a)) {
         return Err("--jq com env lê o ambiente do leme: não vale".into());
     }
+    let (flags, loose) = gh_args(args)?;
     if api {
         for f in &flags {
             if !API.contains(&f.name) {
@@ -613,13 +643,23 @@ fn gh(w: &[String], rule: &Value) -> Result<(), String> {
         }
         return Ok(());
     }
-    let repo = flags
-        .iter()
-        .find(|f| matches!(f.name, "R" | "repo"))
-        .and_then(|f| f.value)
-        .ok_or(format!("falta -R <dono/repo>: {use_}"))?;
-    if !known_repo(rule, repo) {
-        return Err(format!("{repo} não é um repositório desta pergunta"));
+    // Todo `-R`, e não o primeiro: o gh usa o último.
+    let mut named = false;
+    for (i, a) in args.iter().enumerate() {
+        if !flag(a, "-R", "--repo") {
+            continue;
+        }
+        let repo = match a.strip_prefix("--repo=") {
+            Some(v) => v,
+            None => args.get(i + 1).ok_or(format!("{a} sem valor"))?,
+        };
+        if !known_repo(rule, repo) {
+            return Err(format!("{repo} não é um repositório desta pergunta"));
+        }
+        named = true;
+    }
+    if !named {
+        return Err(format!("falta -R <dono/repo>: {use_}"));
     }
     if let Some(a) = loose.iter().find(|a| a.contains(':')) {
         return Err(format!(
@@ -1099,6 +1139,38 @@ mod tests {
             ("gh pr view 12 -R acme/loja --web", "--web"),
             ("gh pr view 12 -R acme/loja -w", "-w abre"),
             ("gh pr view 12 -R acme/loja -cw", "uma opção curta por vez"),
+            // Uma opção liga/desliga que o portão tomava por opção com valor escondia a seguinte.
+            (
+                "gh run list -R acme/loja --json databaseId -a --jq env.GH_TOKEN",
+                "lê o ambiente",
+            ),
+            (
+                "gh pr view 1 -R acme/loja --json url -c -q env",
+                "lê o ambiente",
+            ),
+            ("gh run list -R acme/loja -a --jq=env", "lê o ambiente"),
+            (
+                "gh run list -R acme/loja -a -qenv",
+                "uma opção curta por vez",
+            ),
+            ("gh run list -R acme/loja -a --web", "--web"),
+            ("gh pr view 1 -R acme/loja -c -w", "-w abre"),
+            (
+                "gh pr list -R acme/loja -R acme/outra",
+                "não é um repositório",
+            ),
+            (
+                "gh pr list -R acme/loja --repo=acme/outra",
+                "não é um repositório",
+            ),
+            (
+                "gh pr view 1 -R acme/loja -c -R acme/outra",
+                "não é um repositório",
+            ),
+            (
+                "gh pr view -R acme/loja -c https://github.com/evil/x/pull/1",
+                "passe o número",
+            ),
             (
                 "gh pr view 12 -R acme/loja --hostname evil.example",
                 "--hostname",
