@@ -481,8 +481,8 @@ pub(crate) enum Kind {
 
 pub(crate) struct Prose {
     pub kind: Kind,
-    id: String,
-    at: i64,
+    pub id: String,
+    pub at: i64,
     session: String,
     project: String,
     pub text: String,

@@ -266,6 +266,12 @@ fn fake_claude(args: &[String]) {
             out("note: session 1a2b3c4d is still running; continuing it in a copy, 9f8e7d6c");
             return;
         }
+        // Quem já virou cópia acorda com o id dela.
+        let before = std::fs::read_to_string("args-bg.txt").unwrap_or_default();
+        if all.contains("--resume") && before.contains("COPIA") {
+            out("backgrounded · 9f8e7d6c · leme · chave");
+            return;
+        }
         if all.contains("recusa") {
             let pwd = std::env::current_dir().unwrap_or_default();
             eprintln!(

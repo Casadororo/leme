@@ -65,6 +65,10 @@ pub struct Changed {
     pub file: String,
     pub add: u32,
     pub del: u32,
+    /// Uma ferramenta o escreveu (a trava das dependências, o que o build gera): fica no fim da lista e
+    /// fora do total.
+    #[serde(default)]
+    pub generated: bool,
 }
 
 /// Um PR do trabalho: o nome (`acme/loja#52`), o título e o estado (`aberto`, `em revisão`,
@@ -146,8 +150,9 @@ pub struct Task {
     pub agenda: Option<String>,
 }
 
-/// Uma mensagem do operador a uma tarefa que roda: fica na fila até a próxima pausa dele, quando o
-/// leme a entrega (`sent`); `read`, quando ele a leu. Na fila, edita-se e tira-se (`retell`).
+/// Uma mensagem na conversa de uma tarefa. A do operador fica na fila até a próxima pausa de quem
+/// roda, quando o leme a entrega (`sent`); `read`, quando ele a leu. Na fila, edita-se e tira-se
+/// (`retell`). A resposta do trabalho entra na mesma lista, com `from` (`heard`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
 pub struct Told {
@@ -161,6 +166,9 @@ pub struct Told {
     pub read: Option<i64>,
     /// Não chegou: o motivo. Editar a põe de volta na fila.
     pub error: Option<String>,
+    /// Quem disse: vazio, o operador; numa resposta do trabalho, o id dela no transcript dele.
+    #[serde(default)]
+    pub from: Option<String>,
 }
 
 /// Uma tarefa como fica no arquivo: o `Task` com os campos no topo, e o que é de quem a roda.
@@ -202,6 +210,13 @@ pub struct Saved {
     pub respostas: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub respondido: Option<i64>,
+    /// Até quando o que o CLI lista da sessão não vale: enquanto o leme leva uma mensagem ao trabalho
+    /// (para a sessão e a acorda), um prazo; depois, a hora em que ela acordou.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acordando: Option<i64>,
+    /// Quantas vezes o trabalho já tinha acabado e voltou por uma mensagem do operador.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub voltas: u32,
     /// Modelo e esforço do trabalho (usado pelo executor de trabalhos no `agy`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modelo: Option<String>,
@@ -231,12 +246,83 @@ pub fn path(cfg: &Config, id: &str) -> PathBuf {
     safe
 }
 
-/// Grava inteira, ao lado e renomeando, para quem lê nunca pegar meio arquivo; 0600 numa pasta 0700.
-/// Pergunta, resumo e texto vão redigidos.
-pub fn save(path: &Path, s: &Saved) -> Res<()> {
-    if let Some(d) = path.parent() {
-        crate::platform::create_dir_private(d)?;
+/// Um erro do sistema ao gravar: o cru vai ao stderr, e a tela recebe uma frase com o que fazer.
+fn unsaved(e: std::io::Error) -> Box<dyn std::error::Error> {
+    eprintln!("leme: não gravei na pasta das tarefas: {e}");
+    "não consegui gravar na pasta de dados do leme: confira o espaço em disco e tente de novo"
+        .into()
+}
+
+/// A trava de um arquivo da tarefa (`<id>.<name>`), entre threads e processos (o app, a TUI, o MCP do
+/// cérebro). O sistema a solta com o arquivo fechado, também quando quem a tinha morreu.
+fn lock(task: &Path, name: &str) -> Res<std::fs::File> {
+    let f = lock_file(task, name)?;
+    f.lock().map_err(unsaved)?;
+    Ok(f)
+}
+
+/// A mesma trava, sem esperar: `None` se outro a tem.
+pub(crate) fn try_lock(task: &Path, name: &str) -> Res<Option<std::fs::File>> {
+    let f = lock_file(task, name)?;
+    match f.try_lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(unsaved(e)),
     }
+}
+
+fn lock_file(task: &Path, name: &str) -> Res<std::fs::File> {
+    if let Some(d) = task.parent() {
+        crate::platform::create_dir_private(d).map_err(unsaved)?;
+    }
+    crate::platform::open_private(
+        std::fs::OpenOptions::new().write(true).create(true),
+        &task.with_extension(name),
+    )
+    .map_err(unsaved)
+}
+
+/// Grava ao lado e renomeia, para quem lê nunca pegar meio arquivo; 0600. Só com a trava: o nome do
+/// arquivo ao lado é fixo.
+fn replace(path: &Path, tmp: &str, body: &str) -> Res<()> {
+    let tmp = path.with_extension(tmp);
+    let mut f = crate::platform::open_private(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true),
+        &tmp,
+    )
+    .map_err(unsaved)?;
+    f.write_all(body.as_bytes()).map_err(unsaved)?;
+    f.sync_all().map_err(unsaved)?;
+    std::fs::rename(&tmp, path).map_err(unsaved)?;
+    Ok(())
+}
+
+/// Grava a tarefa inteira, por cima do que houver: para quem a cria ou é o único a escrever nela. Quem
+/// muda uma que já existe usa `edit`.
+pub fn save(path: &Path, s: &Saved) -> Res<()> {
+    let _held = lock(path, "trava")?;
+    write(path, s)
+}
+
+/// Relê a tarefa, muda e grava, com a trava: o acompanhamento, a resposta do operador e a tela mexem
+/// na mesma tarefa ao mesmo tempo, e uma leitura velha não pode apagar o que outro gravou. Com erro,
+/// nada se grava. `f` não pode demorar.
+pub fn edit<T>(path: &Path, f: impl FnOnce(&mut Saved) -> Res<T>) -> Res<T> {
+    let _held = lock(path, "trava")?;
+    let mut s = load(path)?;
+    let before = s.clone();
+    let out = f(&mut s)?;
+    if s != before {
+        write(path, &s)?;
+    }
+    Ok(out)
+}
+
+/// Pergunta, resumo e texto vão redigidos.
+fn write(path: &Path, s: &Saved) -> Res<()> {
     let mut s = s.clone();
     let red = |t: &mut Option<String>| {
         if let Some(x) = t.as_mut() {
@@ -246,18 +332,7 @@ pub fn save(path: &Path, s: &Saved) -> Res<()> {
     red(&mut s.pergunta);
     red(&mut s.task.summary);
     red(&mut s.task.text);
-    let tmp = path.with_extension("tmp");
-    let mut f = crate::platform::open_private(
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true),
-        &tmp,
-    )?;
-    f.write_all(serde_json::to_string(&s)?.as_bytes())?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    replace(path, "tmp", &serde_json::to_string(&s)?)
 }
 
 /// Lê a tarefa, com os nomes de antes trocados pelos de agora: os estados do painel de sessões
@@ -306,9 +381,9 @@ fn is_aside(p: &Path) -> bool {
         .is_some_and(|e| e == "andamento" || e == "dizer")
 }
 
-/// Quantas mensagens uma tarefa guarda, e o tamanho de cada uma.
+/// Quantas mensagens esperam a tarefa ler, e o tamanho de cada uma.
 pub const MAX_TOLD: usize = 20;
-pub const TOLD_CHARS: usize = 2_000;
+pub const TOLD_CHARS: usize = 8_000;
 
 /// As mensagens do operador a uma tarefa, ao lado dela: `tarefas/<id>.dizer.json`. Fora do arquivo da
 /// tarefa porque quem a roda grava o arquivo inteiro e apagaria uma mensagem que chegou no meio.
@@ -324,48 +399,61 @@ pub fn told(task: &Path) -> Vec<Told> {
         .unwrap_or_default()
 }
 
-/// Muda as mensagens com a trava do arquivo (`<id>.dizer.lock`): o núcleo do app, o da TUI, o MCP do
-/// cérebro e quem roda a tarefa escrevem nelas, e um não pode apagar o que o outro gravou. Uma trava de
-/// mais de 10 s é de um processo que morreu no meio.
+/// Muda as mensagens com a trava delas: o núcleo do app, o da TUI, o MCP do cérebro e quem roda a
+/// tarefa escrevem nelas, e um não pode apagar o que o outro gravou.
 fn with_told<T>(task: &Path, f: impl FnOnce(&mut Vec<Told>) -> Res<T>) -> Res<T> {
-    let lock = task.with_extension("dizer.lock");
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    loop {
-        match crate::platform::open_private(
-            std::fs::OpenOptions::new().write(true).create_new(true),
-            &lock,
-        ) {
-            Ok(_) => break,
-            Err(_) if std::time::Instant::now() < until => {
-                let old = std::fs::metadata(&lock)
-                    .and_then(|m| m.modified())
-                    .is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 10));
-                if old {
-                    let _ = std::fs::remove_file(&lock);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            Err(_) => return Err("as mensagens da tarefa estão ocupadas; tente de novo".into()),
-        }
+    let _held = lock(task, "dizer.trava")?;
+    let mut list = told(task);
+    let out = f(&mut list)?;
+    replace(&told_path(task), "novo", &serde_json::to_string(&list)?)?;
+    Ok(out)
+}
+
+/// Guarda na conversa da tarefa as respostas dela que ainda não estão lá, pelo id de cada uma, na
+/// ordem em que foram ditas.
+// ponytail: a conversa inteira num arquivo só, regravado a cada resposta; milhares pedem um .jsonl.
+pub fn heard(task: &Path, replies: &[Told]) -> Res<()> {
+    let new = |list: &[Told], r: &Told| !list.iter().any(|m| m.from == r.from);
+    let known = told(task);
+    if !replies.iter().any(|r| new(&known, r)) {
+        return Ok(());
     }
-    let done = (|| {
-        let mut list = told(task);
-        let out = f(&mut list)?;
-        let path = told_path(task);
-        let tmp = path.with_extension("novo");
-        crate::platform::open_private(
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true),
-            &tmp,
-        )?
-        .write_all(serde_json::to_string(&list)?.as_bytes())?;
-        std::fs::rename(&tmp, &path)?;
-        Ok(out)
-    })();
-    let _ = std::fs::remove_file(&lock);
-    done
+    with_told(task, |list| {
+        for r in replies {
+            if new(list, r) {
+                list.push(Told {
+                    n: next(list),
+                    ..r.clone()
+                });
+            }
+        }
+        list.sort_by_key(|m| m.at);
+        Ok(())
+    })
+}
+
+/// A conversa com um trabalho, na ordem: o que o operador disse e o que ele respondeu. A de um
+/// trabalho de antes de ela se guardar traz só o resultado.
+pub fn talk(task: &Path, s: &Saved) -> Vec<Told> {
+    let mut list = told(task);
+    let t = &s.task;
+    if t.state != "rodando"
+        && !list.iter().any(|m| m.from.is_some())
+        && let Some(text) = t.text.clone()
+    {
+        list.push(Told {
+            text,
+            at: t.ended_at.unwrap_or(t.started_at),
+            from: Some("fim".into()),
+            ..Told::default()
+        });
+        list.sort_by_key(|m| m.at);
+    }
+    list
+}
+
+fn next(list: &[Told]) -> u32 {
+    list.iter().map(|m| m.n).max().unwrap_or(0) + 1
 }
 
 /// A tarefa de um id que veio de fora (a tela, o cérebro): nada de caminho.
@@ -379,58 +467,58 @@ fn by_id(cfg: &Config, id: &str) -> Res<(PathBuf, Saved)> {
     Ok((path, s))
 }
 
-/// Diz algo a uma pesquisa ou a um trabalho que roda: a mensagem entra na fila dele e vai na próxima
-/// pausa (`worker::run`, `agents::deliver`), sem parar o que ele já fez. O trabalho que espera o
-/// operador já está numa pausa: a mensagem vai na hora, como resposta.
+/// Diz algo a uma pesquisa que roda ou a um trabalho: a mensagem entra na fila dele e vai na próxima
+/// pausa (`worker::run`, `agents::deliver`), sem parar o que ele já fez. O trabalho parado também a
+/// recebe, na pergunta ou depois do fim: ela o acorda.
 pub fn tell(cfg: &Config, id: &str, text: &str) -> Res<String> {
     let (path, s) = by_id(cfg, id)?;
     let t = &s.task;
-    let text = text.trim();
-    if text.is_empty() {
-        return Err("mensagem vazia".into());
+    match t.kind.as_str() {
+        "trabalho" => {
+            crate::agents::jobs_on(cfg)?;
+            if t.state != "rodando" && s.conversa.is_none() {
+                return Err(format!("«{}» não chegou a começar: peça de novo", t.title).into());
+            }
+            queue_told(&path, text, &t.title)?;
+            Ok(format!("a mensagem foi para «{}»", t.title))
+        }
+        "pesquisa" if t.state != "rodando" => {
+            Err(format!("«{}» já acabou: {}", t.title, t.state).into())
+        }
+        "pesquisa" => {
+            queue_told(&path, text, &t.title)?;
+            Ok(format!("vai na próxima pausa de «{}»", t.title))
+        }
+        _ => Err(format!("«{}» não recebe mensagem", t.title).into()),
     }
-    if text.chars().count() > TOLD_CHARS {
-        return Err(format!("a mensagem passa de {TOLD_CHARS} caracteres").into());
-    }
-    if !matches!(t.kind.as_str(), "pesquisa" | "trabalho") {
-        return Err(format!("«{}» não recebe mensagem", t.title).into());
-    }
-    if t.state == ASKS {
-        crate::agents::answer(cfg, &path, text)?;
-        return Ok(format!(
-            "levei a sua mensagem a «{}»: ele continua",
-            t.title
-        ));
-    }
-    if t.state != "rodando" {
-        return Err(format!("«{}» já acabou: {}", t.title, t.state).into());
-    }
-    queue_told(&path, text, &t.title)?;
-    Ok(format!("vai na próxima pausa de «{}»", t.title))
 }
 
 /// Põe a mensagem na fila de `task` (a de uma tarefa, ou a de uma sessão na pasta), redigida, até
-/// `MAX_TOLD`. Quem a entrega é a `Delivery` de quem roda.
+/// `MAX_TOLD` por ler. Quem a entrega é a `Delivery` de quem roda. A longa demais não vai, mas fica
+/// guardada com o motivo, para o operador encurtar em vez de escrever de novo.
 pub fn queue_told(task: &Path, text: &str, title: &str) -> Res<()> {
     let text = text.trim();
     if text.is_empty() {
         return Err("mensagem vazia".into());
     }
-    if text.chars().count() > TOLD_CHARS {
-        return Err(format!("a mensagem passa de {TOLD_CHARS} caracteres").into());
-    }
+    let long = (text.chars().count() > TOLD_CHARS)
+        .then(|| format!("a mensagem passa de {TOLD_CHARS} caracteres: encurte e mande de novo"));
+    let now = time::now_ms();
     with_told(task, |list| {
-        if list.len() >= MAX_TOLD {
-            return Err(format!("«{title}» já tem {MAX_TOLD} mensagens suas").into());
+        if list.iter().filter(|m| m.read.is_none()).count() >= MAX_TOLD {
+            return Err(format!("«{title}» já tem {MAX_TOLD} mensagens suas por ler").into());
         }
         list.push(Told {
-            n: list.iter().map(|m| m.n).max().unwrap_or(0) + 1,
+            n: next(list),
             text: redact::redact(text).into_owned(),
-            at: time::now_ms(),
+            at: now,
+            sent: long.as_ref().map(|_| now),
+            error: long.clone(),
             ..Told::default()
         });
         Ok(())
-    })
+    })?;
+    long.map_or(Ok(()), |e| Err(e.into()))
 }
 
 /// Edita (com `text`) ou tira (sem) uma mensagem que a tarefa ainda não leu. A que não chegou volta à
@@ -444,7 +532,7 @@ pub fn retell(cfg: &Config, id: &str, n: u32, text: Option<&str>) -> Res<String>
     with_told(&path, |list| {
         let i = list
             .iter()
-            .position(|m| m.n == n)
+            .position(|m| m.n == n && m.from.is_none())
             .ok_or("essa mensagem não existe mais")?;
         if list[i].sent.is_some() && list[i].error.is_none() {
             return Err(format!("«{}» já recebeu essa mensagem", s.task.title).into());
@@ -453,7 +541,8 @@ pub fn retell(cfg: &Config, id: &str, n: u32, text: Option<&str>) -> Res<String>
             Some(t) => {
                 let m = &mut list[i];
                 m.text = redact::redact(t).into_owned();
-                (m.sent, m.error) = (None, None);
+                // Vai de novo, então é de agora: no lugar de antes, ficaria atrás do que veio depois.
+                (m.at, m.sent, m.error) = (time::now_ms(), None, None);
                 "mensagem trocada: vai na próxima pausa".to_string()
             }
             None => {
@@ -687,6 +776,8 @@ pub fn narrate(plan: &mut Vec<Step>, text: &str) -> String {
                     s.state = match (i + 1).cmp(&n) {
                         std::cmp::Ordering::Less => "feito",
                         std::cmp::Ordering::Equal => "agora",
+                        // Voltou a um passo: o que já estava feito continua feito.
+                        std::cmp::Ordering::Greater if s.state == "feito" => "feito",
                         std::cmp::Ordering::Greater => "depois",
                     }
                     .into();
@@ -893,7 +984,21 @@ pub fn record_end(cfg: &Config, c: &Connection, s: &Saved) -> Res<bool> {
     };
     let at = t.ended_at.unwrap_or_else(time::now_ms);
     let payload = json!({"linha": line, "estado": t.state, "resumo": t.summary, "web": s.web});
-    once(cfg, c, "tarefa", &t.id, t.ws.clone(), at, payload)
+    once(cfg, c, "tarefa", &end_ref(s), t.ws.clone(), at, payload)
+}
+
+/// A referência do fim: o id da tarefa e, no trabalho que voltou depois de acabar, a volta
+/// (`trabalho:x#1`), para o fim seguinte também se gravar. `task_of` tira o id dela.
+pub fn end_ref(s: &Saved) -> String {
+    match s.voltas {
+        0 => s.task.id.clone(),
+        n => format!("{}#{n}", s.task.id),
+    }
+}
+
+/// O id da tarefa na referência de um evento de fim (`end_ref`).
+pub fn task_of(reference: &str) -> &str {
+    reference.split('#').next().unwrap_or(reference)
 }
 
 /// Grava o evento do começo de uma tarefa (o tipo dela, `pesquisa`), uma vez: a conversa põe o
@@ -1102,6 +1207,63 @@ pub mod tests {
             since: "agora".into(),
             ..Task::default()
         }
+    }
+
+    /// O acompanhamento, a resposta do operador e a tela gravam a mesma tarefa ao mesmo tempo: nenhuma
+    /// gravação falha (o «No such file or directory» da segunda mensagem) e nenhuma apaga a outra. Os
+    /// 8 gravadores são 8 threads com arquivos abertos à parte, como processos diferentes.
+    #[test]
+    fn many_writers_of_one_task_lose_nothing() {
+        let cfg = crate::fronts::tests::config("gravadores");
+        let path = path(&cfg, "trabalho:g");
+        save(&path, &research("trabalho:g", "pedidos")).unwrap();
+        let failed: Vec<String> = std::thread::scope(|sc| {
+            let hands: Vec<_> = (0..8)
+                .map(|w| {
+                    let path = &path;
+                    sc.spawn(move || {
+                        (0..25)
+                            .flat_map(|i| {
+                                let job = edit(path, |s| {
+                                    s.respostas += 1;
+                                    s.task.detail.push(format!("{w}.{i}"));
+                                    Ok(())
+                                });
+                                let said = heard(
+                                    path,
+                                    &[Told {
+                                        at: i,
+                                        from: Some(format!("{w}.{i}")),
+                                        ..Told::default()
+                                    }],
+                                );
+                                [job.err(), said.err()]
+                            })
+                            .flatten()
+                            .map(|e| e.to_string())
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            hands.into_iter().flat_map(|h| h.join().unwrap()).collect()
+        });
+        let end = load(&path).unwrap();
+        let talk = told(&path);
+        let ns: std::collections::HashSet<u32> = talk.iter().map(|m| m.n).collect();
+        assert_eq!(
+            (
+                failed.len(),
+                end.respostas,
+                end.task.detail.len(),
+                talk.len(),
+                ns.len()
+            ),
+            (0, 200, 200, 200, 200),
+            "{:?}",
+            failed.first()
+        );
+        assert!(talk.is_sorted_by_key(|m| m.at), "na ordem em que foi dito");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
     /// Só o que mudou vai ao painel; o que sumiu da fonte sai dele.
