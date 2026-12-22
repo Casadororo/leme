@@ -2,7 +2,8 @@ name: Release
 
 # A tag v* builds the Linux (.deb + AppImage) and Windows (NSIS + portable) packages, tests both
 # packaged apps end to end and publishes all assets with latest-linux.yml and latest.yml, which
-# electron-updater reads (.claude/rules/app.md). A PR that touches the packaging only builds and tests.
+# electron-updater reads (.claude/rules/app.md). A PR that touches the packaging only builds and tests
+# the Linux one.
 on:
   push:
     tags: ['v*']
@@ -59,6 +60,7 @@ jobs:
             app/release/latest-linux.yml
 
   package-windows:
+    if: github.ref_type == 'tag' # a PR packages only Linux
     timeout-minutes: 60
     runs-on: windows-latest
     permissions:

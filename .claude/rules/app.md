@@ -113,8 +113,8 @@ if (devUrl) {
 - **Nos testes da ortografia**, os dicionários vêm desta máquina (`e2e/dicionarios.ts`), e não do
   servidor do Google: os arquivos ficam em `~/.cache/leme-dicionarios`, no CI pelo `actions/cache`, e não
   no repositório.
-- **No CI:** o job `app` roda os testes headless no `ubuntu-latest` e o job `windows` roda no
-  `windows-latest`. Se o `--ozone-platform=headless` falhar no Linux, o fallback é `xvfb-run`, só no CI.
+- **No CI:** o job `app` roda os testes headless no `ubuntu-latest`. O job `windows` roda no
+  `windows-latest` só na `main`, e o pacote do Windows só na tag: um PR não espera por eles. Se o `--ozone-platform=headless` falhar no Linux, o fallback é `xvfb-run`, só no CI.
 - Toda tela nova ganha um caso no `pictures` e um teste e2e do caminho principal.
 
 ## Desempenho
