@@ -101,3 +101,28 @@ test('a resposta que espera a vez na fila não reabre a pergunta, demore o que d
     await close()
   }
 })
+
+test('respondida na conversa do trabalho, a pergunta não mostra a mensagem seguinte como a resposta', async () => {
+  const { page, close } = await launch({ env: { LEME_DEMO_LENTO_ACORDAR: '5' } })
+  try {
+    const box = page.getByLabel('mensagem')
+    const ask = page.locator('[data-testid^="pergunta-"]')
+    await box.fill('começa um trabalho na loja para conferir a raiz')
+    await box.press('Enter')
+    await expect(ask).toHaveCount(1, { timeout: 30_000 })
+    await page.getByRole('button', { name: 'abrir a conversa do trabalho' }).click()
+    await expect(box).toHaveAttribute('placeholder', 'Mensagem para o trabalho')
+    await box.fill('Só as visíveis')
+    await box.press('Enter')
+    // Com a primeira a caminho, a segunda espera a vez.
+    await expect(page.getByTestId('tarefa-aberta').locator('.state-pill')).toHaveText('rodando')
+    await box.fill('obrigado, quanto tempo levou?')
+    await box.press('Enter')
+    await expect(page.locator('.column > .mine').last()).toHaveText('obrigado, quanto tempo levou?')
+    await page.getByRole('button', { name: '← conversa principal' }).click()
+    await expect(ask.locator('.a')).toContainText('o trabalho continuou')
+    await expect(ask.locator('.a')).toHaveText('o trabalho continuou', { timeout: 500 })
+  } finally {
+    await close()
+  }
+})
