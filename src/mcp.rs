@@ -575,6 +575,8 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             // pessoas na conversa, só o que o próprio operador escreveu.
             let mut args = args.clone();
             args["limpa"] = json!(!actions::third_party(&t));
+            let from = crate::order::asker(&t, args["ordem"].as_str().unwrap_or_default());
+            args["de"] = from.clone().into();
             if args["web"] == true && args["tipo"] != "lembrete" && actions::third_party(&t) {
                 let own =
                     actions::dictated_in(&t, args["texto"].as_str().unwrap_or_default(), SEARCH);
@@ -590,6 +592,11 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let now = crate::time::now_ms();
             let ws = t["ws"].as_str().filter(|w| !w.is_empty()).map(String::from);
             let o = agenda::create(cfg, &args, ws, now)?;
+            if let Some(from) = from {
+                let when = agenda::promised(&o, cfg.tz_hours);
+                let c = db::open(&cfg.db_path())?;
+                crate::requests::born(&c, &from, &o.id, "agendado", &when)?;
+            }
             return Ok(format!(
                 "Agendado: {} «{}», {}. Aparece no painel; diga numa frase o que ficou agendado e \
                  quando, sem o id.",
@@ -656,6 +663,9 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 crate::order::way_out(&t, text, way)?;
             }
             let line = tasks::tell(cfg, id, way.unwrap_or(text))?;
+            if let Some(from) = crate::order::asker(&t, text) {
+                crate::requests::born(&db::open(&cfg.db_path())?, &from, id, "seguido", "")?;
+            }
             let path = tasks::path(cfg, id);
             if way.is_none() && args["itens"].is_array() && crate::contract::load(&path).is_ok() {
                 crate::contract::edit(&path, |c| c.more_said(&args["itens"], message))?;

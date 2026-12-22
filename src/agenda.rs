@@ -73,6 +73,8 @@ pub struct Order {
     pub limpa: bool,
     /// As palavras do operador que deram a ordem, literais.
     pub ordem: String,
+    /// O uuid da mensagem que a trouxe, quando se sabe (`order::asker`).
+    pub from: Option<String>,
     pub created_at: i64,
     /// A próxima vez; sem ela, não roda mais.
     pub next: Option<i64>,
@@ -114,6 +116,9 @@ pub struct Scheduled {
     pub running: bool,
     /// A linha que «cancelar» manda ao núcleo.
     pub cancel: String,
+    /// O uuid da mensagem do operador que a pediu. Sem ele, não se sabe qual foi.
+    #[serde(default)]
+    pub from: Option<String>,
 }
 
 pub fn dir(cfg: &Config) -> PathBuf {
@@ -346,6 +351,7 @@ pub fn create(cfg: &Config, args: &Value, ws: Option<String>, now: i64) -> Res<O
         limpa: args["limpa"] == true,
         repos,
         ordem: s("ordem").unwrap_or_default(),
+        from: s("de"),
         created_at: now,
         state: ACTIVE.into(),
         ..Order::default()
@@ -445,6 +451,18 @@ pub fn when(o: &Order, now: i64, tz: i64) -> String {
     s
 }
 
+/// O `when` do recibo da mensagem que a pediu: ele se lê dias depois, então o que não é do dia dela leva a
+/// data.
+pub fn promised(o: &Order, tz: i64) -> String {
+    let when = when(o, o.created_at, tz);
+    let date = time::date(o.next.unwrap_or(o.start), tz);
+    when.replacen(
+        "amanhã às",
+        &format!("amanhã, {}/{}, às", &date[8..10], &date[5..7]),
+        1,
+    )
+}
+
 /// A ordem no painel.
 pub fn shown(o: &Order, now: i64, tz: i64, running: bool) -> Scheduled {
     let repeats = o.every.is_some() || !o.days.is_empty();
@@ -470,6 +488,7 @@ pub fn shown(o: &Order, now: i64, tz: i64, running: bool) -> Scheduled {
         }),
         running,
         cancel: format!("/cancelar {}", o.id),
+        from: o.from.clone(),
     }
 }
 

@@ -1097,6 +1097,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
                 state: "rodando".into(),
                 place: cfg.project_name(s("pasta")),
                 started_at: now,
+                from: args["de"].as_str().map(String::from),
                 detail: vec![
                     format!("pasta {}", s("pasta")),
                     format!("modelo {} · esforço {}", s("modelo"), s("esforco")),
@@ -1153,6 +1154,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
             state: "rodando".into(),
             place: cfg.project_name(s("pasta")),
             started_at: now,
+            from: args["de"].as_str().map(String::from),
             detail: vec![
                 format!("pasta {}", s("pasta")),
                 format!("modelo {} · esforço {}", s("modelo"), s("esforco")),
@@ -5134,7 +5136,7 @@ mod tests {
             "e no export o cliente vai na última coluna",
         );
         crate::actions::open_turn(&cfg, "pedidos", fix).unwrap();
-        crate::actions::also_at(&crate::actions::turn_path(&cfg), other).unwrap();
+        crate::actions::also_at(&crate::actions::turn_path(&cfg), "", other).unwrap();
         let (err, text) = call(ask("frete", "conserta o frete"));
         assert!(!err, "{text}");
         let job = (tasks::all(&cfg).into_iter())

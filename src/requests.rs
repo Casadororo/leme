@@ -50,6 +50,25 @@ pub struct Asking {
     pub note: String,
 }
 
+/// O recibo de uma mensagem do operador: para onde ela foi e o que nasceu dela.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Fate {
+    pub id: String,
+    pub fate: String,
+    pub note: String,
+    /// O id de cada tarefa, `proposta:<n>` e o de cada ordem da agenda, na ordem em que nasceram.
+    pub to: Vec<String>,
+}
+
+/// Nas ligações (`born`): a mesma mensagem, que voltou à fila com outro uuid (o cérebro a levou a outra
+/// frente, o `/mover`).
+pub const SAME: &str = "mensagem";
+/// Nas ligações: a mensagem que segue um pedido de antes, e fica também com o que nascer dele dali em
+/// diante.
+pub const FOLLOWS: &str = "pedido";
+/// De quantas mensagens, as últimas, o recibo ainda muda.
+const RECENT: i64 = 200;
+
 const COLUMNS: &str =
     "n, id, ws, text, images, deep, at, read_at IS NOT NULL, fate, coalesce(note, ''), tries";
 
@@ -113,6 +132,87 @@ pub fn add(
 /// Quando a mensagem `n` chegou.
 pub fn came(c: &Connection, n: i64) -> Res<i64> {
     Ok(c.query_row("SELECT at FROM request WHERE n = ?1", [n], |r| r.get(0))?)
+}
+
+/// O uuid da mensagem `n` como a tela a conhece: o da primeira vez que ela chegou.
+pub fn origin(c: &Connection, n: i64) -> Res<String> {
+    Ok(c.query_row(
+        "SELECT coalesce((SELECT b.request FROM born b WHERE b.ref = r.id AND b.kind = ?2), r.id)
+         FROM request r WHERE r.n = ?1",
+        params![n, SAME],
+        |r| r.get(0),
+    )?)
+}
+
+/// `what` nasceu da mensagem `id`: um destino (`trabalho`, `cartao`, `seguido`, `agendado`), ou uma das
+/// ligações acima. A segunda vez não muda nada.
+pub fn born(c: &Connection, id: &str, what: &str, kind: &str, note: &str) -> Res<()> {
+    c.execute(
+        "INSERT OR IGNORE INTO born(request, ref, kind, note) VALUES (?1, ?2, ?3, ?4)",
+        params![id, what, kind, note],
+    )?;
+    Ok(())
+}
+
+/// O recibo de cada uma das últimas mensagens. O que nasceu dela diz mais do que «respondido»; o que
+/// ficou com o operador, falhou ou parou continua dito. Sem destino e sem nada que nasceu, não há recibo.
+pub fn fates(c: &Connection) -> Res<Vec<Fate>> {
+    struct Link {
+        n: i64,
+        id: String,
+        what: String,
+        kind: String,
+        note: String,
+    }
+    let recent = format!("n > (SELECT coalesce(max(n), 0) - {RECENT} FROM request)");
+    let links: Vec<Link> = c
+        .prepare("SELECT n, request, ref, kind, note FROM born ORDER BY n DESC LIMIT 2000")?
+        .query_map([], |r| {
+            Ok(Link {
+                n: r.get(0)?,
+                id: r.get(1)?,
+                what: r.get(2)?,
+                kind: r.get(3)?,
+                note: r.get(4)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut out: Vec<Fate> = Vec::new();
+    for r in list(c, &recent)? {
+        let first = links.iter().find(|l| l.kind == SAME && l.what == r.id);
+        let id = first.map_or(r.id, |l| l.id.clone());
+        out.retain(|f| f.id != id);
+        out.push(Fate {
+            id,
+            fate: r.fate.unwrap_or_default(),
+            note: r.note,
+            to: vec![],
+        });
+    }
+    for f in &mut out {
+        let of = |id: &str, since: i64| -> Vec<&Link> {
+            let l = links.iter().filter(|l| l.id == id && l.n > since);
+            l.filter(|l| l.kind != SAME).collect()
+        };
+        let (follows, mut own): (Vec<&Link>, Vec<&Link>) =
+            of(&f.id, 0).into_iter().partition(|l| l.kind == FOLLOWS);
+        for l in follows {
+            own.extend(of(&l.what, l.n).into_iter().filter(|l| l.kind != FOLLOWS));
+        }
+        own.sort_by_key(|l| l.n);
+        for l in &own {
+            if !f.to.contains(&l.what) {
+                f.to.push(l.what.clone());
+            }
+        }
+        if !matches!(&*f.fate, WAITS | "falhou" | "parado" | "dispensado")
+            && let Some(last) = own.last()
+        {
+            (f.fate, f.note) = (last.kind.clone(), last.note.clone());
+        }
+    }
+    out.retain(|f| !f.fate.is_empty());
+    Ok(out)
 }
 
 /// O cérebro leu a mensagem `n`. Devolve se ele já a tinha lido antes.

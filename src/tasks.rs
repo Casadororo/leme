@@ -152,6 +152,9 @@ pub struct Task {
     /// A ordem agendada que achou esta novidade (`agenda.rs`): o app a notifica como a agenda.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agenda: Option<String>,
+    /// O uuid da mensagem do operador que a pediu. Sem ele, não se sabe qual foi.
+    #[serde(default)]
+    pub from: Option<String>,
 }
 
 /// Uma mensagem na conversa de uma tarefa. A do operador fica na fila até a próxima pausa de quem

@@ -8,7 +8,7 @@
 //! (`.claude/rules/seguranca.md`).
 
 use crate::config::Config;
-use crate::{Res, actions, agents, db, tasks};
+use crate::{Res, actions, agents, db, requests, tasks};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -202,6 +202,21 @@ fn cited<'a>(t: &'a Value, quote: &str) -> Option<(&'a str, bool)> {
     Some((all[at], all[at + 1..].iter().any(|m| stops(&words(m)))))
 }
 
+/// O uuid da mensagem que pediu isto, para a tela ligar uma à outra: a única que traz as palavras `quote`,
+/// ou a única do turno. Com mais de uma, ou com o turno cobrando um pedido de antes, não se sabe, e
+/// ninguém adivinha.
+pub fn asker(t: &Value, quote: &str) -> Option<String> {
+    let all = actions::messages(t);
+    let mut with = (0..all.len()).filter(|&i| quotes(all[i], quote));
+    let at = match (with.next(), with.next()) {
+        (Some(i), None) => i,
+        (None, _) if all.len() == 1 && t["cobra"] != true => 0,
+        _ => return None,
+    };
+    let id = t["ids"][at].as_str().filter(|id| !id.is_empty())?;
+    Some(id.to_string())
+}
+
 /// O operador pediu isto neste turno: a citação é literal, sem negação nem adiamento, e a curta aceita uma
 /// oferta. É o que basta para uma análise; um trabalho confere mais (`judge`).
 pub fn ordered(t: &Value, quote: &str) -> bool {
@@ -284,14 +299,14 @@ fn closed(cfg: &Config, a: &Value) -> bool {
 
 /// O que dizer ao modelo quando o trabalho `name` já está nesta frente: o Enter dele acabou de ser dado,
 /// ou ele ainda não acabou. Outro igual seria o segundo. O segundo valor: ele está no ar, e não parado à
-/// espera do operador.
+/// espera do operador. O terceiro: o id dele, se já tem um.
 fn under_way(
     cfg: &Config,
     c: &rusqlite::Connection,
     ws: &str,
     repo: &str,
     name: &str,
-) -> Res<Option<(String, bool)>> {
+) -> Res<Option<(String, bool, Option<String>)>> {
     let job = tasks::all(cfg).into_iter().find(|s| {
         s.task.kind == "trabalho"
             && !tasks::ENDED.contains(&s.task.state.as_str())
@@ -311,13 +326,13 @@ fn under_way(
             "«{name}» {how}, é dizer_ao_trabalho, com o id {}.",
             s.task.id
         );
-        return Ok(Some((line, !stuck)));
+        return Ok(Some((line, !stuck, Some(s.task.id))));
     }
     let same =
         |a: &Value| a["nome"] == name && short(a["repo"].as_str().unwrap_or_default()) == repo;
     Ok(actions::starting_work(c, ws)?.iter().any(same).then(|| {
         let line = "está começando agora, pelo Enter dele no cartão: não comece outro.";
-        (format!("«{name}» {line}"), true)
+        (format!("«{name}» {line}"), true, None)
     }))
 }
 
@@ -346,7 +361,11 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         .into_iter()
         .filter(|h| h.repo == repo)
         .collect();
-    if let Some((line, on)) = under_way(cfg, &c, ws, &repo, &name)? {
+    let from = asker(t, quote);
+    if let Some((line, on, job)) = under_way(cfg, &c, ws, &repo, &name)? {
+        if let (Some(from), Some(job)) = (&from, &job) {
+            requests::born(&c, from, job, "trabalho", "")?;
+        }
         match on {
             true => with_a_job(cfg)?,
             false => not_started(cfg)?,
@@ -398,6 +417,7 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         args["palavras"] = (!own.is_empty()).then(|| own.join("\n\n")).into();
         args["junto"] = rest.join("\n\n").into();
         let mut a = agents::launch_args(cfg, &args, ws)?;
+        a["de"] = from.into();
         let Verdict::Card { tainted } = verdict else {
             return start(cfg, &c, a, s("motivo"), None);
         };
@@ -432,6 +452,12 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
     }
     let mut a = h.args.clone();
     a.as_object_mut().map(|o| o.remove(DOUBT));
+    // O «pronto, liberei» segue o pedido que esperava: o trabalho é dos dois.
+    if let (Some(from), Some(first)) = (&from, a["de"].as_str())
+        && from != first
+    {
+        requests::born(&c, from, first, requests::FOLLOWS, "")?;
+    }
     start(cfg, &c, a, s("motivo"), Some(h.id))
 }
 
@@ -649,7 +675,7 @@ mod tests {
 
         let (cfg, _, c) = shop("ordem-varias", false);
         actions::open_turn(&cfg, "geral", "qual a previsão?").unwrap();
-        actions::also_at(&actions::turn_path(&cfg), fix).unwrap();
+        actions::also_at(&actions::turn_path(&cfg), "b", fix).unwrap();
         let mut args = json!({"repo": "loja", "nome": "frete", "briefing": "y", "ordem": fix});
         args["palavras"] = "o que o modelo inventou".into();
         work(&cfg, &actions::turn(&cfg).unwrap(), &args).unwrap();

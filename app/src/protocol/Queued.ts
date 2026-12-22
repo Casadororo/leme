@@ -3,4 +3,8 @@
 /**
  * Uma mensagem na fila da frente dela.
  */
-export type Queued = { ws: string, text: string, };
+export type Queued = { ws: string, text: string, 
+/**
+ * O uuid da mensagem (`Mine::id`).
+ */
+id: string | null, };
