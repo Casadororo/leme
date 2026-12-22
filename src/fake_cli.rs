@@ -843,8 +843,12 @@ fn brain_mode(args: &[String], all: &str) {
             out("{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0}");
             std::process::exit(1);
         }
+        // A resposta com uma análise falha enquanto o arquivo existe: fora do ar, ou recusada (`400` nele).
+        let down = (line.contains("acabou a análise")).then(|| fs::read_to_string("fora-do-ar"));
+        let down = down.and_then(Result::ok);
         // Um 400 que o leme não conhece: do histórico guardado (só a sessão retomada) ou do pedido.
         if line.contains("PEDIDO_RECUSADO")
+            || down.as_deref() == Some("400")
             || (line.contains("HISTORICO_RECUSADO") && all.contains("--resume"))
         {
             out(
@@ -854,8 +858,7 @@ fn brain_mode(args: &[String], all: &str) {
         }
         // Uma falha passageira da API: sempre, ou só na primeira tentativa.
         let once = line.contains("TROPECO") && !std::path::Path::new("tropecou").exists();
-        let down = line.contains("acabou a análise") && std::path::Path::new("fora-do-ar").exists();
-        if once || down || line.contains("SOBRECARGA") {
+        if once || down.is_some() || line.contains("SOBRECARGA") {
             let _ = fs::write("tropecou", "");
             out(
                 "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"API Error: 529 Overloaded\"}",

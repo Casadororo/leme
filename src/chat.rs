@@ -1712,14 +1712,7 @@ impl<'a> Chat<'a> {
             };
             let asked = requests::asked_with(&self.c, ws, &w.ordem)?;
             let (Some(r), true) = (asked, w.idas < requests::RETRIES) else {
-                self.answered(&s.task.id)?;
-                self.note(
-                    Level::Warn,
-                    format!(
-                        "a análise «{}» acabou, e não consegui responder com ela: peça de novo",
-                        s.task.title
-                    ),
-                );
+                self.gave_up(&s.task)?;
                 continue;
             };
             tasks::edit(&path, |s| {
@@ -1760,16 +1753,39 @@ impl<'a> Chat<'a> {
         })
     }
 
+    /// Não deu para responder com a análise `t`: ela não volta mais, e a tela diz.
+    fn gave_up(&mut self, t: &tasks::Task) -> Res<()> {
+        self.answered(&t.id)?;
+        self.note(
+            Level::Warn,
+            format!(
+                "a análise «{}» acabou, e não consegui responder com ela: peça de novo",
+                t.title
+            ),
+        );
+        Ok(())
+    }
+
+    /// A ida da análise `id` que não conta: a falha foi do Claude, ou o leme fechou antes de ela responder.
+    /// A que derruba o leme não passa por aqui, e por isso não volta para sempre.
+    fn unspent(&self, id: &str) -> Res<()> {
+        tasks::edit(&tasks::path(self.cfg, id), |s| {
+            if let Some(w) = &mut s.espera {
+                w.idas -= 1;
+            }
+            Ok(())
+        })
+    }
+
     /// O turno que traria a resposta da análise `id` falhou: o que ela trouxe continua gravado, e volta
-    /// depois do próximo turno que der certo. A falha do Claude (`passing`) não gasta uma das idas.
+    /// depois do próximo turno que der certo. Gastas as idas dela, não volta.
     fn hold(&mut self, id: String, passing: bool) -> Res<()> {
         if passing {
-            tasks::edit(&tasks::path(self.cfg, &id), |s| {
-                if let Some(w) = &mut s.espera {
-                    w.idas -= 1;
-                }
-                Ok(())
-            })?;
+            self.unspent(&id)?;
+        }
+        let s = tasks::load(&tasks::path(self.cfg, &id))?;
+        if s.espera.is_some_and(|w| w.idas >= requests::RETRIES) {
+            return self.gave_up(&s.task);
         }
         self.held.push(id);
         let kept = "guardei o que a análise trouxe: respondo com ela depois da sua próxima mensagem que \
@@ -2466,11 +2482,14 @@ impl<'a> Chat<'a> {
         match back {
             Some(task) if out.error.is_some() => self.hold(task, out.passing())?,
             // Fechando no meio dela, a resposta da análise volta quando o leme abrir (`analyses`).
-            Some(task) if !(out.interrupted && CLOSING.load(Ordering::SeqCst)) => {
+            Some(task) if out.interrupted && CLOSING.load(Ordering::SeqCst) => {
+                self.unspent(&task)?
+            }
+            Some(task) => {
                 self.answered(&task)?;
                 requests::reopen(&self.c, n)?;
             }
-            _ => {}
+            None => {}
         }
         let card = !actions::pending_after(&self.c, before, &ws)?.is_empty();
         // Ele tentou passar o pedido a um trabalho, e o núcleo não deixou.
@@ -2684,7 +2703,14 @@ impl<'a> Chat<'a> {
         }
         // Fechando, a fila fica gravada e volta quando o leme abrir; parar é desistir dela.
         if closing {
-            self.queue.clear();
+            for b in std::mem::take(&mut self.queue)
+                .into_iter()
+                .filter_map(|w| w.back)
+            {
+                if let Err(e) = self.unspent(&b.task) {
+                    eprintln!("leme: não devolvi a ida da análise {}: {e}", b.task);
+                }
+            }
             return;
         }
         let (gone, read) = std::mem::take(&mut self.queue)
@@ -8196,6 +8222,17 @@ pub mod tests {
             )
         });
         assert_eq!(seen().len(), 12, "a parada não volta ao cérebro");
+        assert!(tasks::all(&cfg).iter().all(|t| t.espera.is_none()));
+        // Recusada duas vezes, ela não volta mais, e a tela não promete que volta.
+        std::fs::write(&down, "400").unwrap();
+        let said = |want: &str| {
+            until(&|o| matches!(o, Out::Note { text, .. } if text.contains(want)));
+        };
+        let refused = "devagar: investiga mais uma vez";
+        ask(refused, study("x", refused), true);
+        said("guardei o que a análise trouxe");
+        itx.send(line("e amanhã?")).unwrap();
+        said("não consegui responder com ela: peça de novo");
         assert!(tasks::all(&cfg).iter().all(|t| t.espera.is_none()));
         itx.send(In::Quit).unwrap();
         engine.join().unwrap().unwrap();
