@@ -612,30 +612,34 @@ mod tests {
         assert!(said.contains(why), "{said}");
     }
 
-    /// O worktree de um clone de fora não dispensa a conferência do config, nem se diz de um clone que
-    /// não o registrou.
+    /// O worktree de um clone que fica fora das pastas não dispensa a conferência do config.
     #[test]
-    fn a_worktree_from_elsewhere_is_checked_like_the_rest() {
-        let (root, loja, fora, _) = embedded("git-worktree");
+    fn a_worktree_from_elsewhere_has_its_config_read() {
+        let (root, loja, fora, _) = embedded("git-worktree-config");
         let tree = loja.join("vendor/x");
         let at = tree.to_str().unwrap();
         sh(&fora, &["worktree", "add", "-q", "--detach", at]);
         assert_eq!(check(at, &[json!(loja)]), Ok(()));
         sh(&fora, &["config", "filter.x.clean", "true"]);
         refused(&tree, &loja, "executar um programa");
-        sh(&fora, &["config", "--unset", "filter.x.clean"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
-        let (fake, away) = (loja.join("vendor/y"), root.join("longe"));
+    /// Nem se diz de um clone que não o registrou.
+    #[test]
+    fn a_worktree_its_clone_did_not_register_is_refused() {
+        let (root, loja, fora, _) = embedded("git-worktree-falso");
+        let (real, fake) = (root.join("x"), loja.join("vendor/y"));
+        let away = root.join("longe");
+        let at = real.to_str().unwrap();
+        sh(&fora, &["worktree", "add", "-q", "--detach", at]);
         copy(&fora.join(".git/worktrees/x"), &away);
         std::fs::create_dir_all(&fake).unwrap();
-        let text = |p: PathBuf| p.display().to_string().replace('\\', "/");
-        std::fs::write(
-            fake.join(".git"),
-            format!("gitdir: {}\n", text(away.clone())),
-        )
-        .unwrap();
-        std::fs::write(away.join("gitdir"), text(fake.join(".git"))).unwrap();
-        std::fs::write(away.join("commondir"), text(fora.join(".git"))).unwrap();
+        let text = |p: &Path| p.display().to_string().replace('\\', "/");
+        let write = |p: PathBuf, said: String| std::fs::write(p, said).unwrap();
+        write(fake.join(".git"), format!("gitdir: {}\n", text(&away)));
+        write(away.join("gitdir"), text(&fake.join(".git")));
+        write(away.join("commondir"), text(&fora.join(".git")));
         refused(&fake, &loja, "fora das pastas");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -651,48 +655,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// O histórico de um clone que o operador não liberou não chega por objetos emprestados nem por
-    /// uma ligação.
+    /// O histórico de um clone que o operador não liberou não chega por objetos emprestados.
     #[test]
-    fn a_repository_brings_no_other_history() {
+    fn a_repository_borrows_no_objects() {
         let (root, loja, fora, dep) = embedded("git-emprestado");
-        let lent = dep.join(".git/objects/info/alternates");
-        std::fs::write(&lent, fora.join(".git/objects").to_str().unwrap()).unwrap();
+        let lent = fora.join(".git/objects");
+        let list = dep.join(".git/objects/info/alternates");
+        std::fs::write(list, lent.to_str().unwrap()).unwrap();
         refused(&dep, &loja, "objetos de outro clone");
-        std::fs::remove_file(&lent).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::symlink;
-            // Um hook por ligação é comum, e nenhum roda.
-            symlink("/bin/true", dep.join(".git/hooks/pre-commit")).unwrap();
-            assert_eq!(check(dep.to_str().unwrap(), &[json!(loja)]), Ok(()));
-            symlink(fora.join(".git/refs/heads"), dep.join(".git/refs/fora")).unwrap();
-            refused(&dep, &loja, "ligação");
-        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// O nome da pasta do git não faz o repositório responder por outro: nem com uma quebra de linha,
-    /// nem com um `\r` no fim, nem fora do UTF-8.
+    /// Nem por uma ligação. Um hook por ligação é comum, e nenhum roda.
     #[cfg(unix)]
     #[test]
-    fn a_name_does_not_pass_for_another() {
-        use std::os::unix::{ffi::OsStrExt, fs::symlink};
-        let (root, loja, _, dep) = embedded("git-nome");
-        for (i, (name, other)) in [(&b"a\nb"[..], "a"), (b"a\r", "a"), (b"a\xff", "a\u{fffd}")]
-            .into_iter()
-            .enumerate()
-        {
-            let x = loja.join(format!("vendor/x{i}"));
-            std::fs::create_dir_all(x.join("b")).unwrap();
-            copy(
-                &dep.join(".git"),
-                &x.join(std::ffi::OsStr::from_bytes(name)),
-            );
-            symlink(loja.join(".git"), x.join(other)).unwrap();
-            std::fs::write(x.join(".git"), [b"gitdir: ", name, b"/."].concat()).unwrap();
-            refused(&x, &loja, "não está num repositório");
-        }
+    fn a_link_in_the_git_folder_is_refused() {
+        use std::os::unix::fs::symlink;
+        let (root, loja, fora, dep) = embedded("git-ligacao");
+        symlink("/bin/true", dep.join(".git/hooks/pre-commit")).unwrap();
+        assert_eq!(check(dep.to_str().unwrap(), &[json!(loja)]), Ok(()));
+        symlink(fora.join(".git/refs/heads"), dep.join(".git/refs/fora")).unwrap();
+        refused(&dep, &loja, "ligação");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Um repositório com a pasta do git chamada `name`, ao lado de uma ligação para a do operador
+    /// com o nome que se leria no lugar, não responde por ela.
+    #[cfg(unix)]
+    fn name_is_refused(test: &str, name: &[u8], other: &str) {
+        use std::os::unix::{ffi::OsStrExt, fs::symlink};
+        let (root, loja, _, dep) = embedded(test);
+        let x = loja.join("vendor/x");
+        std::fs::create_dir_all(x.join("b")).unwrap();
+        let git = x.join(std::ffi::OsStr::from_bytes(name));
+        copy(&dep.join(".git"), &git);
+        symlink(loja.join(".git"), x.join(other)).unwrap();
+        std::fs::write(x.join(".git"), [b"gitdir: ", name, b"/."].concat()).unwrap();
+        refused(&x, &loja, "não está num repositório");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_with_a_line_break_does_not_pass_for_another() {
+        name_is_refused("git-nome-linha", b"a\nb", "a");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_with_a_carriage_return_does_not_pass_for_another() {
+        name_is_refused("git-nome-retorno", b"a\r", "a");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_outside_utf8_does_not_pass_for_another() {
+        name_is_refused("git-nome-utf8", b"a\xff", "a\u{fffd}");
     }
 }
