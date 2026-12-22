@@ -3,4 +3,9 @@
 /**
  * Um arquivo que o trabalho mudou, com as linhas acrescentadas e tiradas.
  */
-export type Changed = { file: string, add: number, del: number, };
+export type Changed = { file: string, add: number, del: number, 
+/**
+ * Uma ferramenta o escreveu (a trava das dependências, o que o build gera): fica no fim da lista e
+ * fora do total.
+ */
+generated: boolean, };

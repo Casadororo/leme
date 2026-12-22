@@ -36,6 +36,8 @@ const NAMES: Record<string, [string, string]> = {
   merge: ['merge', 'merges'],
   tarefa: ['tarefa', 'tarefas'],
   fonte: ['fonte', 'fontes'],
+  arquivo: ['arquivo', 'arquivos'],
+  passo: ['passo', 'passos'],
 }
 /** `2 trabalhos`, `1 pesquisa`. */
 export const count = (n: number, kind: string) => `${n} ${(NAMES[kind] ?? [kind, kind])[n === 1 ? 0 : 1]}`
@@ -152,6 +154,22 @@ export function Steps({ plan, focus, moving }: { plan: Step[]; focus?: boolean; 
   )
 }
 
+/** O plano inteiro na conversa da tarefa: aberto enquanto ela roda; acabada, ou parada numa pergunta, uma
+ * linha que o abre. O passo que não chegou a acontecer diz isso, em vez de parecer que ainda vem. */
+export function Plan({ plan, state }: { plan: Step[]; state: string }) {
+  const running = state === 'rodando'
+  if (plan.length === 0) return null
+  if (running) return <Steps plan={plan} moving />
+  const done = plan.filter((s) => s.state === 'feito').length
+  const over = state !== ASKS
+  return (
+    <details className="plan" data-testid="plano">
+      <summary>{done === plan.length ? `plano · ${count(done, 'passo')}` : `plano · ${done} de ${count(plan.length, 'passo')} feitos`}</summary>
+      <Steps plan={over ? plan.map((s) => (s.state === 'depois' ? { ...s, note: 'não feito' } : s)) : plan} />
+    </details>
+  )
+}
+
 /** As fontes que a tarefa leu, em pílulas: até `max`, e o resto conta no «+N fontes». */
 export function Sources({ list, max = 4 }: { list: Source[]; max?: number }) {
   if (list.length === 0) return null
@@ -205,33 +223,33 @@ function Bars({ add, del }: { add: number; del: number }) {
   )
 }
 
-/** Os arquivos que o trabalho mudou, os maiores primeiro: até `max`, o resto no «abrir». */
-export function Diff({ files, max = 4, open }: { files: Changed[]; max?: number; open?: () => void }) {
+/** Os arquivos que o trabalho mudou, na ordem do núcleo (os maiores primeiro, os gerados no fim): uma
+ * linha que abre a lista. Os gerados (a trava das dependências, o build) não entram no total. */
+export function Diff({ files }: { files: Changed[] }) {
   if (files.length === 0) return null
-  const sorted = [...files].sort((a, b) => b.add + b.del - a.add - a.del)
-  const add = files.reduce((n, f) => n + f.add, 0)
-  const del = files.reduce((n, f) => n + f.del, 0)
+  const own = files.filter((f) => !f.generated)
+  const counted = own.length ? own : files
+  const add = counted.reduce((n, f) => n + f.add, 0)
+  const del = counted.reduce((n, f) => n + f.del, 0)
+  const rest = files.length - counted.length
   return (
-    <div className="diff" data-testid="arquivos">
-      <p className="diff-head">
-        {files.length === 1 ? '1 arquivo' : `${files.length} arquivos`} · <span className="add">+{add}</span> <span className="del">−{del}</span>
-      </p>
+    <details className="diff" data-testid="arquivos">
+      <summary className="diff-head">
+        {/* O núcleo manda no máximo 40, os maiores. */}
+        {files.length >= 40 ? '40 arquivos ou mais' : count(counted.length, 'arquivo')} · <span className="add">+{add}</span> <span className="del">−{del}</span>
+        {rest > 0 && ` · ${rest} ${rest === 1 ? 'gerado' : 'gerados'}`}
+      </summary>
       <ul>
-        {sorted.slice(0, max).map((f) => (
-          <li key={f.file}>
-            <code>{f.file}</code>
+        {files.map((f) => (
+          <li key={f.file} className={f.generated ? 'gen' : ''}>
+            <code title={f.file}>{f.file}</code>
             <span className="add">+{f.add}</span>
             <span className="del">−{f.del}</span>
             <Bars add={f.add} del={f.del} />
           </li>
         ))}
       </ul>
-      {files.length > max && (
-        <button className="link more" onClick={open}>
-          +{files.length - max} arquivos · abrir
-        </button>
-      )}
-    </div>
+    </details>
   )
 }
 
@@ -424,10 +442,11 @@ export function Block({ t, open, stop, now, line }: { t: Task; open: (line: stri
         </p>
       )}
       {t.state === ASKS && <p className="now">parado numa pergunta · responda logo abaixo ↓</p>}
-      <Said told={t.told} over={!live} />
+      {/* Parado na pergunta, o que não chegou se diz nela, logo abaixo. */}
+      {t.state !== ASKS && <Said told={t.kind === 'trabalho' ? t.told.filter((m) => m.error) : t.told} over={!live} />}
       {live && <Steps plan={t.plan} focus moving={t.state === 'rodando'} />}
       {!live && t.summary && <Summary text={t.summary} />}
-      <Diff files={t.files} open={go} />
+      <Diff files={t.files} />
       <Sources list={t.sources} />
       <PrList prs={t.prs} open={go} />
       <footer>
@@ -495,8 +514,8 @@ export function Said({ told, over }: { told: Told[]; over: boolean }) {
 /** O que a linha de uma tarefa diz depois do título: o passo de agora, a pergunta ou o resultado. */
 /** O resumo de uma tarefa vem do modelo em markdown (`docs/`, **negrito**): no tema de leitura, pelo
  * mesmo `render` da resposta, que escapa o HTML. */
-function Summary({ text }: { text: string }) {
-  return <div className="summary md" dangerouslySetInnerHTML={{ __html: render(text) }} />
+export function Summary({ text, className = 'summary' }: { text: string; className?: string }) {
+  return <div className={`${className} md`} dangerouslySetInnerHTML={{ __html: render(text) }} />
 }
 
 export const sub = (t: Task) => (t.state === 'rodando' ? (t.progress ?? 'rodando') : t.state === ASKS ? 'precisa de você' : (t.summary ?? t.state))
@@ -553,22 +572,41 @@ export function Batch({ list, open, line }: { list: (Task | Event)[]; open: (lin
 
 /** As respostas que o operador deu, pelo id do evento da pergunta: a pergunta respondida mostra o que
  * foi dito. */
-const answered = new Map<number, string>()
+const answered = new Map<number, { text: string; at: number }>()
+/** Uma resposta de que o núcleo não deu notícia em tanto tempo não chegou a ele: a pergunta reabre. */
+const NO_NEWS = 20_000
 
 /** A pergunta de um trabalho, na conversa: a pergunta inteira, as opções que ele deu e a caixa para
  * responder com as próprias palavras. Respondida (ou já não esperando), vira o registro do que se
- * disse. */
-export function Ask({ e, t, open, answer }: { e: Event; t?: Task; open: boolean; answer: (id: string, text: string) => void }) {
+ * disse; a resposta que não chegou a reabre, com o motivo. */
+export function Ask({ e, t, open, answer }: { e: Event; t?: Task; open: boolean; answer: (id: string, text: string) => boolean }) {
   const [text, setText] = useState('')
   const [sent, setSent] = useState(answered.get(e.id))
-  const question = e.line.split('precisa de você: ').slice(1).join('precisa de você: ') || e.line
+  // Aberta, a pergunta é a de agora, como as opções: nunca o texto de uma com as respostas de outra.
+  const question = (open && t?.summary) || e.line.split('precisa de você: ').slice(1).join('precisa de você: ') || e.line
+  const lost = t?.told.filter((m) => m.error).at(-1)
+  // Na fila do núcleo, ou a caminho: vai chegar, demore o que demorar, e outra iria junto com ela.
+  const going = t?.told.filter((m) => !m.error).at(-1)
+  useEffect(() => {
+    if (!sent || !open || going) return
+    const again = () => {
+      answered.delete(e.id)
+      setSent(undefined)
+    }
+    if (lost && lost.at >= sent.at) return again()
+    const wait = setTimeout(again, Math.max(0, sent.at + NO_NEWS - Date.now()))
+    return () => clearTimeout(wait)
+  }, [sent, lost, going, open, e.id])
   const reply = (s: string) => {
     if (!t || !s.trim()) return
-    answered.set(e.id, s.trim())
-    setSent(s.trim())
-    answer(t.id, s.trim())
+    const mine = { text: s.trim(), at: Date.now() }
+    if (!answer(t.id, mine.text)) return
+    answered.set(e.id, mine)
+    setSent(mine)
   }
-  const waiting = open && !sent
+  const waiting = open && !sent && !going
+  // Fechada, a que está a caminho já é outra conversa, e não a resposta a ela.
+  const said = sent?.text ?? (open ? going?.text : undefined)
   return (
     <section className={`ask ${waiting ? '' : 'answered'}`} data-testid={`pergunta-${e.id}`}>
       <header>
@@ -578,7 +616,12 @@ export function Ask({ e, t, open, answer }: { e: Event; t?: Task; open: boolean;
           · {t?.kind ?? 'trabalho'} «{t?.title ?? e.reference}»{t?.place ? ` · ${t.place}` : ''}
         </span>
       </header>
-      <p className="q">{question}</p>
+      <Summary className="q" text={question} />
+      {waiting && lost && (
+        <p className="lost" role="status">
+          «{lost.text}» não chegou: {lost.error}
+        </p>
+      )}
       {waiting ? (
         <div className="opts">
           {(t?.options ?? []).map((o, i) => (
@@ -597,7 +640,8 @@ export function Ask({ e, t, open, answer }: { e: Event; t?: Task; open: boolean;
       ) : (
         <p className="a">
           <Icon n="check" size={13} />
-          {sent ? `${sent} · ` : ''}o trabalho continuou
+          {said ? `${said} · ` : ''}
+          {open ? 'entregando…' : 'o trabalho continuou'}
         </p>
       )}
     </section>

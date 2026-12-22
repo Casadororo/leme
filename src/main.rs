@@ -150,7 +150,7 @@ fn run(args: &[String]) -> Res<()> {
         return research::run_task(&Config::load()?.for_research(complex), id);
     }
     if cmd == "_trabalho" {
-        // O trabalho em segundo plano no `agy` (`agents::launch` / `agents::answer`).
+        // O trabalho em segundo plano no `agy` (`agents::launch` / `agents::resume`).
         let id = rest.first().ok_or("_trabalho <id> [--resume <arquivo>]")?;
         let resume = rest
             .windows(2)
@@ -269,7 +269,9 @@ fn run(args: &[String]) -> Res<()> {
         }
         "tarefas" => {
             // O trabalho que terminou ganha o resultado aqui também, sem o app aberto.
-            let _ = agents::refresh(&cfg, &mut agents::Last::default());
+            for end in agents::refresh(&cfg, &mut agents::Last::default()).unwrap_or_default() {
+                let _ = end.join();
+            }
             let pick = o.words.join(" ");
             for l in tasks::lines(&cfg, &pick, time::now_ms()) {
                 println!("{}", shown(&l));

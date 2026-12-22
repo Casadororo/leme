@@ -13,6 +13,7 @@ import type { SessionRow } from "./SessionRow";
 import type { Settings } from "./Settings";
 import type { Swap } from "./Swap";
 import type { Task } from "./Task";
+import type { Told } from "./Told";
 import type { VoiceStatus } from "./VoiceStatus";
 import type { Waiting } from "./Waiting";
 
@@ -144,7 +145,7 @@ links: Array<Linked>,
 /**
  * A conversa de uma tarefa (`/abrir`): o resultado é o cartão dela, e `/frente` volta.
  */
-task: Opened | null, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "settings", settings: Settings, } | { "t": "rules", rules: Array<Rule>, } | { "t": "agenda", items: Array<Scheduled>, } | { "t": "sessions", items: Array<SessionRow>, } | { "t": "waiting", items: Array<Waiting>, } | { "t": "image", id: string, data: string, } | { "t": "clear" } | { "t": "quit" } | { "t": "memory", memory: Memory, } | { "t": "transcript", text: string, error: string | null, } | { "t": "speech", 
+task: Opened | null, } | { "t": "talk", id: string, items: Array<Told>, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "settings", settings: Settings, } | { "t": "rules", rules: Array<Rule>, } | { "t": "agenda", items: Array<Scheduled>, } | { "t": "sessions", items: Array<SessionRow>, } | { "t": "waiting", items: Array<Waiting>, } | { "t": "image", id: string, data: string, } | { "t": "clear" } | { "t": "quit" } | { "t": "memory", memory: Memory, } | { "t": "transcript", text: string, error: string | null, } | { "t": "speech", 
 /**
  * O id do pedido (`In::Speak`) a que o áudio responde: a tela ignora o de um pedido velho.
  */

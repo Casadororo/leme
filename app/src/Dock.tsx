@@ -84,7 +84,8 @@ export default function Dock({ tasks, send, answer, all, drawer }: Props) {
 function Tile({ t, now, send, answer }: { t: Task; now: number; send: (line: string) => void; answer: (id: string, text: string) => void }) {
   const asks = t.state === ASKS
   const done = t.plan.filter((s) => s.state === 'feito').length
-  const step = asks ? (t.summary ?? 'precisa de você') : (t.progress ?? 'rodando')
+  // No ladrilho a pergunta tem duas linhas e nenhuma formatação: inteira, ela está ao passar o mouse.
+  const step = asks ? (t.summary?.replace(/\*\*|`/g, '') ?? 'precisa de você') : (t.progress ?? 'rodando')
   const stopLabel = `parar ${{ pesquisa: 'a pesquisa', analise: 'a análise', trabalho: 'o trabalho' }[t.kind] ?? 'a tarefa'}`
   const label = `${KIND[t.kind] ?? t.kind}: ${t.title}${asks ? ', precisa de você' : ''}`
   return (
@@ -104,7 +105,7 @@ function Tile({ t, now, send, answer }: { t: Task; now: number; send: (line: str
           <div className="t-text">
             {/* O ladrilho inteiro abre a tarefa: o botão do título se estende por cima dele. */}
             <b>
-              <button className="t-open" title={t.title} disabled={!t.open} onClick={() => t.open && send(t.open)}>
+              <button className="t-open" title={asks ? `${t.title}: ${step}` : t.title} disabled={!t.open} onClick={() => t.open && send(t.open)}>
                 {t.title}
               </button>
             </b>
