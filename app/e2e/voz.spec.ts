@@ -17,6 +17,8 @@ function installVoiceMocks() {
       cancels: number
       localBuffersPlayed: number
       activeUtterance: SpeechSynthesisUtterance | null
+      /** O microfone aberto e calado. */
+      mute?: boolean
     }
   }
   w.__voice = { tracksStopped: 0, spoken: [], cancels: 0, localBuffersPlayed: 0, activeUtterance: null }
@@ -27,7 +29,13 @@ function installVoiceMocks() {
     const osc = ctx.createOscillator()
     osc.frequency.value = 320
     const gain = ctx.createGain()
-    gain.gain.value = 0.25
+    // Sílabas, como uma voz: um tom contínuo o núcleo trata como ruído.
+    for (let i = 0; i < 200; i++) {
+      gain.gain.setValueAtTime(w.__voice.mute ? 0 : 0.1, ctx.currentTime + i * 0.3)
+      gain.gain.setValueAtTime(w.__voice.mute ? 0 : 0.25, ctx.currentTime + i * 0.3 + 0.06)
+      gain.gain.setValueAtTime(0, ctx.currentTime + i * 0.3 + 0.2)
+    }
+    await ctx.resume()
     const dst = ctx.createMediaStreamDestination()
     osc.connect(gain).connect(dst)
     osc.start()
@@ -110,7 +118,7 @@ test('microfone: gravar, cancelar com Esc soltando as tracks, e transcrever pree
     // a caixa de mensagem para revisão e foca o cursor, sem enviar sozinho.
     await page.keyboard.press('Control+Shift+M')
     await expect(page.getByTestId('gravando')).toBeVisible()
-    await page.waitForTimeout(150)
+    await page.waitForTimeout(700)
     await page.getByTestId('transcrever').click()
     await expect(page.getByLabel('mensagem')).toHaveValue('qual é o estado do PR do frete?')
     await expect(page.getByLabel('mensagem')).toBeFocused()
@@ -134,7 +142,7 @@ test('envio automático após falar envia mensagem normal, mas nunca confirma ca
     // Sem cartão pendente: transcrever envia direto e recebe resposta do núcleo.
     await page.getByTestId('mic').click()
     await expect(page.getByTestId('gravando')).toBeVisible()
-    await page.waitForTimeout(120)
+    await page.waitForTimeout(700)
     await page.getByTestId('transcrever').click()
     await expect(page.locator('.mine').last()).toHaveText('qual é o estado do PR do frete?')
     await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
@@ -149,10 +157,34 @@ test('envio automático após falar envia mensagem normal, mas nunca confirma ca
 
     await page.getByTestId('mic').click()
     await expect(page.getByTestId('gravando')).toBeVisible()
-    await page.waitForTimeout(120)
+    await page.waitForTimeout(700)
     await page.getByTestId('transcrever').click()
     await expect(box).toHaveValue('qual é o estado do PR do frete?')
     await expect(card.getByRole('button', { name: /^Enviar/ })).toBeVisible()
+  } finally {
+    await close()
+  }
+})
+
+test('ditado sem fala, com o envio automático ligado: não envia nada e diz que não ouviu', async () => {
+  const { page, close } = await launch()
+  try {
+    await page.addInitScript(installVoiceMocks)
+    await page.reload()
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+
+    const voz = await openVoiceSettings(page)
+    await voz.getByRole('switch', { name: 'Enviar automaticamente após falar' }).check()
+    await page.keyboard.press('Escape')
+
+    await page.evaluate(() => ((window as unknown as { __voice: { mute?: boolean } }).__voice.mute = true))
+    await page.getByTestId('mic').click()
+    await expect(page.getByTestId('gravando')).toBeVisible()
+    await page.waitForTimeout(700)
+    await page.getByTestId('transcrever').click()
+    await expect(page.getByText('não ouvi fala no áudio')).toBeVisible()
+    await expect(page.locator('.mine')).toHaveCount(0)
+    await expect(page.getByLabel('mensagem')).toHaveValue('')
   } finally {
     await close()
   }

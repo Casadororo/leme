@@ -900,7 +900,7 @@ function Composer({
       }
       const clean = spoken.trim()
       if (!clean) {
-        setMicErr('não entendi fala no áudio')
+        setMicErr('não ouvi fala no áudio')
         return
       }
       setMicErr(null)
