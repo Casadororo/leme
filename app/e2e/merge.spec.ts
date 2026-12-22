@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { launch } from './app'
+import { launch, reads } from './app'
 
 test('T3: o merge só aprova com o nome do PR digitado', async () => {
   const { page, close } = await launch()
@@ -19,6 +19,7 @@ test('T3: o merge só aprova com o nome do PR digitado', async () => {
     const merge = card.getByRole('button', { name: /^Mergear/ })
     await expect(merge).toBeDisabled()
     // Enter na caixa de mensagem, sem o nome, não aprova: o núcleo avisa o que digitar.
+    await reads(page)
     await box.press('Enter')
     await expect(page.locator('.note.warn').last()).toHaveText('para aprovar, digite o nome do alvo: acme/loja#32')
     const name = card.getByLabel('nome do alvo')

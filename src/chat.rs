@@ -44,8 +44,8 @@ const CACHE_ALERT: i64 = 4_000;
 const WATCH_EVERY: Duration = Duration::from_secs(5 * 60);
 /// Parado, o motor olha o banco por eventos novos (os vigias gravam de outra thread).
 const EVENTS_EVERY: Duration = Duration::from_secs(1);
-/// Logo depois de uma decisão, o Enter da caixa vazia não decide a próxima proposta: é o segundo
-/// Enter do mesmo gesto, não uma decisão nova.
+/// Logo depois de uma decisão, ou de um cartão chegar, mudar ou voltar para perto, a tecla não decide:
+/// é o segundo Enter do mesmo gesto, ou o de um cartão que o operador ainda não leu.
 const ENTER_GUARD: Duration = Duration::from_millis(1000);
 /// De quanto em quanto o motor olha os turnos que terminaram e o `STOP`, entre uma entrada e outra.
 const TICK: Duration = Duration::from_millis(50);
@@ -242,6 +242,13 @@ pub enum Out {
     Proposal {
         #[cfg_attr(test, ts(type = "number"))]
         id: i64,
+        /// A frente que o propôs: com uma tarefa aberta, o cartão de outra frente vai para a principal.
+        #[serde(default)]
+        ws: String,
+        /// Quando nasceu (0: não se sabe): um que não é de agora diz de quando é.
+        #[serde(default)]
+        #[cfg_attr(test, ts(type = "number"))]
+        at: i64,
         kind: String,
         title: String,
         tier: String,
@@ -312,7 +319,8 @@ pub enum Out {
         cancel: bool,
     },
     /// Como a proposta terminou: `feita`, `falhou`, `incerta` (parou onde não se sabe se a escrita
-    /// saiu), `recusada` ou `expirada`. Uma cancelada antes da escrita volta como `Proposal`.
+    /// saiu), `recusada`, `retirada` (o leme a tirou, com as palavras do operador) ou `expirada`. Uma
+    /// cancelada antes da escrita volta como `Proposal`.
     Decided {
         #[cfg_attr(test, ts(type = "number"))]
         id: i64,
@@ -455,6 +463,10 @@ pub enum Out {
     /// Estado: não se grava em `tela.jsonl`.
     VoiceStatus {
         status: crate::audio::VoiceStatus,
+        /// Responde a um `In::VoiceCheck`, com o id dele.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        asked: Option<u32>,
     },
 }
 
@@ -622,6 +634,8 @@ pub enum In {
     /// Baixa sob demanda o motor neural offline (`sherpa-onnx` + Whisper + Supertonic-3), enviando
     /// atualizações de estado em `Out::VoiceStatus`.
     VoiceSetup,
+    /// A tela pergunta o estado do motor na hora do clique (`Out::VoiceStatus` com o mesmo id).
+    VoiceCheck { id: u32 },
 }
 
 pub struct Chat<'a> {
@@ -641,10 +655,22 @@ pub struct Chat<'a> {
     came: Option<(String, String)>,
     last_prompt: String,
     spent: f64,
-    /// Propostas esperando a decisão; a próxima linha decide a primeira.
+    /// Propostas esperando a decisão, na ordem em que os cartões apareceram. Nenhuma expira: cada uma
+    /// espera o operador decidir, com as mensagens que vierem no meio e com o leme fechado e reaberto.
     pending: Vec<i64>,
-    /// As aprovações que deram com o banco ocupado, com o nome digitado: vão de novo sozinhas.
-    retry: Vec<(i64, Option<String>)>,
+    /// O que cada cartão mostrou por último (`args_hash`): a aprovação só vale para isso.
+    seen: HashMap<i64, String>,
+    /// O cartão que as teclas decidem (Enter, `x`, `e`), sem mensagem depois dele. Ele fica com elas até
+    /// se decidir: o que chega depois não as toma.
+    near: Option<i64>,
+    /// Outro cartão apareceu abaixo do das teclas: a próxima tecla só o traz de volta para perto.
+    covered: bool,
+    /// As linhas valem como teclas de cartão (a TUI). O app decide cada cartão pelo id, com o que ele tem
+    /// à vista, e o que vem da caixa dele é sempre mensagem ou comando.
+    keys: bool,
+    /// As aprovações que deram com o banco ocupado, com o nome digitado e o `args_hash` aprovado: vão de
+    /// novo sozinhas, e só para aquilo.
+    retry: Vec<Approval>,
     editing: Option<i64>,
     /// Os turnos rodando, um por frente (e um ao lado dela, `side`, enquanto ela espera uma análise):
     /// o pedido de parar de cada um e a mensagem que o abriu.
@@ -664,8 +690,12 @@ pub struct Chat<'a> {
     acts: Arc<Mutex<HashMap<i64, Arc<worker::Watch>>>>,
     /// As canceladas antes da escrita, que a thread devolve ao motor: voltam a esperar a decisão.
     back: (Sender<i64>, Receiver<i64>),
-    /// Quando o operador decidiu por último: o Enter da caixa vazia logo depois não decide a próxima.
-    decided_at: Option<Instant>,
+    /// Quando o operador decidiu, ou um cartão chegou, mudou ou voltou para perto: uma tecla logo depois
+    /// não decide nada, porque foi apertada antes de ele ver o que está ali (`early`).
+    guard: Option<Instant>,
+    /// O aviso de que a tecla não valeu já saiu para o cartão que está perto da caixa: a tecla presa
+    /// repete, e o aviso não.
+    warned: bool,
     /// O que a tela de memória pediu por último (para mandar de novo depois de uma troca), e a vez
     /// do pedido: a conferência dos selos que acaba depois de outro pedido não manda a lista velha.
     memory: Option<memory::Ask>,
@@ -725,6 +755,14 @@ struct Ended {
     aside: bool,
 }
 
+/// Uma aprovação que espera o banco: o nome digitado (T3) e o `args_hash` do que o operador aprovou.
+#[derive(Clone)]
+struct Approval {
+    id: i64,
+    typed: Option<String>,
+    seen: Option<String>,
+}
+
 /// A pausa antes de repetir na mesma sessão um turno que falhou sem rodar nada.
 const RETRY_PAUSE: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 3 });
 
@@ -757,9 +795,12 @@ fn plain_error(e: &str) -> String {
 /// rodando, vai direto se for para outra frente e espera na fila se for para a mesma. Parado, mostra
 /// os eventos novos e aposenta os cérebros quietos. Acaba com `In::Quit`, `/sair` ou quando a tela
 /// fecha o canal, depois de os turnos rodando terminarem (com `STOP`, parados).
-pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
+///
+/// `keys`: as linhas também são as teclas de um cartão (a TUI).
+pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<()> {
     cfg.ensure_data_dir()?;
     let mut chat = Chat::new(cfg, db::open(&cfg.db_path())?, tx);
+    chat.keys = keys;
     // As configurações primeiro (o tema e o modo de leitura valem para o que vem). A conversa de antes
     // volta à tela, e a linha de abertura vem depois dela; nenhuma das duas se grava de novo (a
     // abertura viria repetida a cada vez que o leme abre). O que vem depois da abertura é novo.
@@ -768,9 +809,26 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
     });
     chat.tx.show(Out::VoiceStatus {
         status: crate::audio::status(cfg),
+        asked: None,
     });
+    // Os cartões que ainda esperam vêm no fim, como estão no banco: é o que o operador tem a decidir.
+    let waiting = actions::waiting(&chat.c)?;
     for o in saved(&cfg.data_dir.join(SCREEN), KEEP) {
-        chat.tx.show(o);
+        match &o {
+            Out::Proposal { id, .. }
+            | Out::Running { id, .. }
+            | Out::Decided { id, .. }
+            | Out::Checked { id, .. }
+                if waiting.contains(id) => {}
+            _ => {
+                chat.tx.show(o);
+            }
+        }
+    }
+    for id in waiting {
+        chat.pending.push(id);
+        let card = chat.card(id)?;
+        chat.tx.show(card);
     }
     let fronts = fronts::sync(&chat.c, cfg)?;
     chat.tx.show(Out::Note {
@@ -874,6 +932,8 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>) -> Res<()> {
         quit.store(true, Ordering::SeqCst);
     });
     chat.pool.shutdown();
+    // O download de voz pedido na tela não continua sozinho depois de o leme fechar.
+    crate::audio::stop_downloads();
     chat.out(Out::Quit);
     Ok(())
 }
@@ -910,6 +970,10 @@ impl<'a> Chat<'a> {
             last_prompt: String::new(),
             spent: 0.0,
             pending: Vec::new(),
+            seen: HashMap::new(),
+            near: None,
+            covered: false,
+            keys: true,
             retry: Vec::new(),
             editing: None,
             running: HashMap::new(),
@@ -921,7 +985,8 @@ impl<'a> Chat<'a> {
             acting: Arc::default(),
             acts: Arc::default(),
             back: std::sync::mpsc::channel(),
-            decided_at: None,
+            guard: None,
+            warned: false,
             memory: None,
             asked: Arc::default(),
             agenda: Vec::new(),
@@ -955,9 +1020,11 @@ impl<'a> Chat<'a> {
                 text,
                 enter,
             } => {
-                // Um Enter de caixa vazia logo depois de outra decisão não decide a próxima proposta.
-                if enter == Some(true) && self.decided_at.is_some_and(|t| t.elapsed() < ENTER_GUARD)
-                {
+                if enter == Some(true) && self.early() {
+                    // A tela já pode ter marcado o cartão como decidido: ele volta, esperando.
+                    if self.pending.contains(&id) {
+                        self.show(id)?;
+                    }
                     return Ok(false);
                 }
                 self.decide(id, choice, text)?;
@@ -1049,8 +1116,16 @@ impl<'a> Chat<'a> {
                 let tx = self.tx.tx.clone();
                 std::thread::spawn(move || {
                     crate::audio::download_models(&cfg, |status| {
-                        let _ = tx.send(Out::VoiceStatus { status });
+                        let asked = None;
+                        let _ = tx.send(Out::VoiceStatus { status, asked });
                     });
+                });
+                Ok(false)
+            }
+            In::VoiceCheck { id } => {
+                self.tx.show(Out::VoiceStatus {
+                    status: crate::audio::status(self.cfg),
+                    asked: Some(id),
                 });
                 Ok(false)
             }
@@ -1058,9 +1133,9 @@ impl<'a> Chat<'a> {
         }
     }
 
-    /// Uma mensagem com imagens: grava cada uma e manda o texto com os ids, como qualquer mensagem (o
-    /// cartão que esperava expira). Dos comandos, só o `/fundo` leva imagem. Só com imagem, sem texto,
-    /// a mensagem vai à frente em que o operador está (`send`).
+    /// Uma mensagem com imagens: grava cada uma e manda o texto com os ids, como qualquer mensagem.
+    /// Dos comandos, só o `/fundo` leva imagem. Só com imagem, sem texto, a mensagem vai à frente em
+    /// que o operador está (`send`).
     fn pictures(&mut self, line: &str, pics: &[Pasted]) -> Res<()> {
         let (text, deep) = match line.strip_prefix("/fundo") {
             Some(rest) if rest.is_empty() || rest.starts_with(' ') => (rest.trim(), true),
@@ -1088,21 +1163,8 @@ impl<'a> Chat<'a> {
             text: line.into(),
             images: ids.clone(),
         });
-        self.expire()?;
+        self.near = None;
         self.send(text, None, deep, ids)
-    }
-
-    /// Uma mensagem nova: o cartão que esperava a decisão expira.
-    fn expire(&mut self) -> Res<()> {
-        for id in std::mem::take(&mut self.pending) {
-            actions::decide(&self.c, self.cfg, id, "expirada")?;
-            self.decided(
-                id,
-                "expirada",
-                format!("proposta {id} expirou: nada foi feito"),
-            );
-        }
-        Ok(())
     }
 
     /// Uma linha, como a REPL a recebe. Devolve `true` para sair.
@@ -1121,10 +1183,21 @@ impl<'a> Chat<'a> {
             self.show(id)?;
             return Ok(false);
         }
-        if line.is_empty() && self.decided_at.is_some_and(|t| t.elapsed() < ENTER_GUARD) {
+        if !self.keys {
+            return self.said(line);
+        }
+        let key = matches!(line, "" | "x" | "e");
+        if key && (line.is_empty() || !self.pending.is_empty()) && self.early() {
+            if !self.pending.is_empty() && !std::mem::replace(&mut self.warned, true) {
+                self.note(
+                    Level::Dim,
+                    "o cartão acabou de aparecer: leia e tecle de novo",
+                );
+            }
             return Ok(false);
         }
-        if let Some(&id) = self.pending.first() {
+        let near = self.near.filter(|id| self.pending.contains(id));
+        if let Some(id) = near.filter(|_| !self.covered) {
             match line {
                 "" => return self.decide(id, Choice::Approve, None).map(|_| false),
                 "x" => return self.decide(id, Choice::Refuse, None).map(|_| false),
@@ -1140,12 +1213,30 @@ impl<'a> Chat<'a> {
                         .decide(id, Choice::Approve, Some(typed.into()))
                         .map(|_| false);
                 }
-                _ => self.expire()?,
+                _ => {}
             }
+        } else if let Some(id) = near.or(self.pending.last().copied())
+            && key
+        {
+            // Com mensagens ou outro cartão no meio, o operador pode nem estar vendo este: ele volta para
+            // perto.
+            self.near = None;
+            self.show(id)?;
+            self.note(
+                Level::Dim,
+                "este cartão ainda espera a sua decisão: tecle de novo para decidir",
+            );
+            return Ok(false);
         }
+        self.said(line)
+    }
+
+    /// Uma mensagem ou um comando.
+    fn said(&mut self, line: &str) -> Res<bool> {
         if line.is_empty() {
             return Ok(false);
         }
+        self.near = None;
         if !line.starts_with('/') {
             self.send(line, None, false, vec![])?;
             return Ok(false);
@@ -1157,7 +1248,14 @@ impl<'a> Chat<'a> {
         match cmd {
             "/sair" => return Ok(true),
             // Só a tela: o log, o banco e as sessões dos cérebros ficam como estão.
-            "/clear" => self.out(Out::Clear),
+            // O que ainda espera uma decisão volta logo abaixo: limpar a tela não é decidir.
+            "/clear" => {
+                self.out(Out::Clear);
+                self.seen.clear();
+                for id in self.pending.clone() {
+                    self.show(id)?;
+                }
+            }
             "/frente" if arg.is_empty() && self.opened.is_some() => self.close_task(),
             "/abrir" => self.open_task(arg)?,
             "/frente" if arg.is_empty() => {
@@ -1629,6 +1727,7 @@ impl<'a> Chat<'a> {
         // O que as tarefas em segundo plano da frente trouxeram desde a última mensagem dela.
         let (results, web) = context::results(&self.c, &ws, cfg.tz_hours)?;
         prompt += &results;
+        prompt += &self.waiting_cards();
         // As sessões da frente: a mensagem que segue o assunto de uma vai para ela. No turno ao lado
         // não: a análise está ocupada, e o aviso dele já diz o que fazer.
         if aside.is_none() {
@@ -2115,20 +2214,75 @@ impl<'a> Chat<'a> {
         self.keep(Log::new(self.cfg.data_dir.join("log")), &r)
     }
 
-    /// Os cartões propostos desde `before` entram na espera. Um por vez: o de um turno que acabou
-    /// com outro já esperando vem quando aquele for decidido.
+    /// Os cartões propostos desde `before` aparecem e passam a esperar, com os que já esperavam.
     fn take_cards(&mut self, before: i64, ws: &str) -> Res<()> {
-        let waiting = !self.pending.is_empty();
+        self.settled()?;
         // Com um turno ao lado, os dois olham a mesma frente: nenhum cartão entra duas vezes.
         for id in actions::pending_after(&self.c, before, ws)? {
             if !self.pending.contains(&id) {
-                self.pending.push(id);
+                self.wait(id)?;
             }
         }
-        match waiting {
-            true => Ok(()),
-            false => self.show_pending(),
+        Ok(())
+    }
+
+    /// O cartão passa a esperar a decisão, à vista.
+    fn wait(&mut self, id: i64) -> Res<()> {
+        if !self.pending.contains(&id) {
+            self.pending.push(id);
         }
+        self.show(id)
+    }
+
+    /// O cartão deixou de esperar.
+    fn gone(&mut self, id: i64) {
+        self.pending.retain(|&p| p != id);
+        self.seen.remove(&id);
+        self.editing = self.editing.filter(|&e| e != id);
+    }
+
+    /// A tecla veio logo depois de um cartão chegar, mudar ou se decidir: ela não vale, e renova o
+    /// intervalo, para a tecla presa nunca passar por ele.
+    fn early(&mut self) -> bool {
+        let early = self.guard.is_some_and(|t| t.elapsed() < ENTER_GUARD);
+        if early {
+            self.guard = Some(Instant::now());
+        }
+        early
+    }
+
+    /// Os que se decidiram fora daqui deixam de esperar: o que o cérebro tirou a pedido do operador
+    /// (`actions::withdraw`) e o que ele decidiu em outra janela do leme (o app e a TUI juntos). O desta
+    /// não se grava na conversa: quem decidiu já gravou o fim de verdade.
+    fn settled(&mut self) -> Res<()> {
+        for id in self.pending.clone() {
+            let Ok(p) = actions::get(&self.c, id) else {
+                continue;
+            };
+            match p.status.as_str() {
+                "pendente" => {}
+                // Sem motivo, foi o operador em outra janela; com ele, o leme a pedido dele.
+                "recusada" if p.result.is_empty() => {
+                    self.gone(id);
+                    self.decided(id, "recusada", format!("proposta {id} recusada"));
+                }
+                "recusada" => {
+                    self.gone(id);
+                    self.decided(id, "retirada", p.result);
+                }
+                _ => {
+                    self.gone(id);
+                    self.tx.show(Out::Decided {
+                        id,
+                        status: "expirada".into(),
+                        line: "você já decidiu este cartão em outra janela do leme".into(),
+                        link: None,
+                        retry: false,
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// `/parar`, Ctrl+C, o botão de parar: cada turno rodando recebe o pedido de parar (e para os
@@ -2340,14 +2494,48 @@ impl Chat<'_> {
         });
     }
 
-    /// As aprovações guardadas com o banco ocupado vão de novo; a que deixou de esperar decisão
-    /// (recusada, expirada) sai da lista.
+    /// Os cartões que se decidiram fora daqui saem da espera, e as aprovações guardadas com o banco ocupado
+    /// vão de novo; a que deixou de esperar decisão sai da lista.
     fn retry(&mut self) -> Res<()> {
-        self.retry.retain(|r| self.pending.contains(&r.0));
-        for (id, typed) in self.retry.clone() {
-            self.decide(id, Choice::Approve, typed)?;
+        self.settled()?;
+        self.retry.retain(|r| self.pending.contains(&r.id));
+        for a in self.retry.clone() {
+            self.approve(a)?;
         }
         Ok(())
+    }
+
+    /// Aprova o que o operador viu. Um T3 sem o nome digitado continua esperando, com o aviso do que
+    /// digitar. Com o banco ocupado além da espera, a aprovação fica guardada e vai de novo sozinha.
+    fn approve(&mut self, a: Approval) -> Res<()> {
+        let id = a.id;
+        let ok = actions::approve(&self.c, self.cfg, id, a.typed.as_deref(), a.seen.as_deref());
+        let kept = self.retry.iter().any(|r| r.id == id);
+        self.retry.retain(|r| r.id != id);
+        if let Err(e) = ok {
+            if !db::busy(&e) {
+                self.note(Level::Warn, e.to_string());
+                // A tela já marcou o cartão como aprovado: ele volta, esperando a decisão.
+                return self.show(id);
+            }
+            self.retry.push(a);
+            if !kept {
+                self.note(
+                    Level::Dim,
+                    format!(
+                        "o banco está ocupado: a aprovação da proposta {id} ficou guardada e vai \
+                         sozinha assim que ele liberar"
+                    ),
+                );
+            }
+            return Ok(());
+        }
+        self.gone(id);
+        self.guard = Some(Instant::now());
+        // O próximo cartão antes de a ação subir: depois, a ordem na tela seria a da corrida entre as
+        // duas threads.
+        self.show_pending()?;
+        self.run(id)
     }
 
     /// A frente atual, com as ligadas a ela.
@@ -2448,17 +2636,66 @@ impl Chat<'_> {
         });
     }
 
-    /// O cartão de uma proposta.
-    fn show(&self, id: i64) -> Res<()> {
-        self.out(card_out(&self.c, id)?);
+    /// O cartão de uma proposta, como está no banco agora: é o que a aprovação vai valer. As teclas são
+    /// dele se nenhum outro as tem.
+    fn card(&mut self, id: i64) -> Res<Out> {
+        let p = actions::get(&self.c, id)?;
+        let near = self.near.filter(|n| self.pending.contains(n));
+        self.covered = near.is_some_and(|n| n != id);
+        self.near = near.or(Some(id));
+        self.guard = Some(Instant::now());
+        self.warned = false;
+        self.seen.insert(id, p.args_hash.clone());
+        let mut card = card_out(&p)?;
+        // Um que não é de agora diz de quando é. O app faz a conta dele (`at`), que muda com o relógio.
+        if let Out::Proposal { lines, .. } = &mut card
+            && let Some(age) = age(p.at, time::now_ms(), self.cfg.tz_hours)
+        {
+            lines[0] = format!("{} · {age}", lines[0]);
+        }
+        Ok(card)
+    }
+
+    /// Mostra o cartão. O que volta à tela igual não se grava de novo na conversa.
+    fn show(&mut self, id: i64) -> Res<()> {
+        let before = self.seen.get(&id).cloned();
+        let card = self.card(id)?;
+        match before == self.seen.get(&id).cloned() {
+            true => {
+                self.tx.show(card);
+            }
+            false => self.out(card),
+        }
         Ok(())
     }
 
-    /// O cartão da primeira proposta pendente.
-    fn show_pending(&self) -> Res<()> {
-        match self.pending.first() {
-            Some(&id) => self.show(id),
+    /// Decidido um, outro dos que ainda esperam volta para perto da caixa: o que já tinha as teclas, ou o
+    /// último.
+    fn show_pending(&mut self) -> Res<()> {
+        let near = self.near.filter(|id| self.pending.contains(id));
+        match near.or(self.pending.last().copied()) {
+            Some(id) => self.show(id),
             None => Ok(()),
+        }
+    }
+
+    /// Os cartões que esperam, para o cérebro: sem isto ele proporia de novo o que já espera, e uma
+    /// correção deixaria dois cartões. Só o número e o tipo, porque o texto pode citar terceiros.
+    fn waiting_cards(&self) -> String {
+        let list: Vec<String> = self
+            .pending
+            .iter()
+            .filter_map(|&id| actions::get(&self.c, id).ok())
+            .map(|p| format!("{} ({})", p.id, actions::title(&p.kind)))
+            .collect();
+        match list.is_empty() {
+            true => String::new(),
+            false => format!(
+                "[leme · cartões que esperam a decisão do operador: {}. Eles continuam esperando: não \
+                 proponha de novo o mesmo. Se ele corrigir ou desistir de um, tire-o com \
+                 retirar_cartao antes de propor o novo]\n",
+                list.join("; ")
+            ),
         }
     }
 
@@ -2473,7 +2710,8 @@ impl Chat<'_> {
             Choice::Retry => return self.retry_run(id),
             _ => {}
         }
-        let Some(pos) = self.pending.iter().position(|&p| p == id) else {
+        self.settled()?;
+        if !self.pending.contains(&id) {
             // Só uma proposta que não existe, ou que o motor não tem esperando, merece o aviso.
             if actions::get(&self.c, id).is_ok_and(|p| p.status == "pendente")
                 || actions::get(&self.c, id).is_err()
@@ -2484,38 +2722,19 @@ impl Chat<'_> {
                 );
             }
             return Ok(());
-        };
+        }
         match (choice, text.filter(|t| !t.trim().is_empty())) {
             (Choice::Approve, typed) => {
-                // Um T3 sem o nome digitado continua esperando, com o aviso do que digitar. Com o
-                // banco ocupado além da espera, o Enter fica guardado e vai de novo sozinho.
-                if let Err(e) = actions::approve(&self.c, self.cfg, id, typed.as_deref()) {
-                    if !db::busy(&e) {
-                        self.note(Level::Warn, e.to_string());
-                        // A tela já marcou o cartão como aprovado: ele volta, esperando a decisão.
-                        self.show(id)?;
-                    } else if !self.retry.iter().any(|r| r.0 == id) {
-                        self.retry.push((id, typed));
-                        self.note(
-                            Level::Dim,
-                            format!(
-                                "o banco está ocupado: a aprovação da proposta {id} ficou guardada \
-                                 e vai sozinha assim que ele liberar"
-                            ),
-                        );
-                    }
-                    return Ok(());
-                }
-                self.retry.retain(|r| r.0 != id);
-                self.pending.remove(pos);
-                self.decided_at = Some(Instant::now());
-                self.run(id)?;
-                self.show_pending()?;
+                let seen = self.seen.get(&id).cloned();
+                self.approve(Approval { id, typed, seen })?;
             }
             (Choice::Refuse, _) => {
-                self.pending.remove(pos);
-                self.decided_at = Some(Instant::now());
-                actions::decide(&self.c, self.cfg, id, "recusada")?;
+                if let Err(e) = actions::decide(&self.c, self.cfg, id, "recusada") {
+                    self.note(Level::Warn, e.to_string());
+                    return self.show(id);
+                }
+                self.gone(id);
+                self.guard = Some(Instant::now());
                 self.decided(id, "recusada", format!("proposta {id} recusada"));
                 self.show_pending()?;
             }
@@ -2541,10 +2760,7 @@ impl Chat<'_> {
     /// As canceladas antes da escrita voltam a esperar a decisão, com o cartão e os botões.
     fn reopen(&mut self) {
         while let Ok(id) = self.back.1.try_recv() {
-            if !self.pending.contains(&id) {
-                self.pending.insert(0, id);
-            }
-            let _ = self.show(id);
+            let _ = self.wait(id);
         }
     }
 
@@ -2570,12 +2786,9 @@ impl Chat<'_> {
     fn retry_run(&mut self, id: i64) -> Res<()> {
         match actions::retry(&self.c, self.cfg, id) {
             Err(e) => self.note(Level::Warn, e.to_string()),
-            Ok(p) if p.status == "pendente" => {
-                self.pending.insert(0, id);
-                self.show(id)?;
-            }
+            Ok(p) if p.status == "pendente" => self.wait(id)?,
             Ok(_) => {
-                self.decided_at = Some(Instant::now());
+                self.guard = Some(Instant::now());
                 self.run(id)?;
             }
         }
@@ -2591,7 +2804,7 @@ impl Chat<'_> {
         let cfg = self.cfg.clone();
         let p = actions::get(&self.c, id)?;
         let task = action_task(&cfg, &p)?;
-        let cancel = actions::cancelable(&p.kind);
+        let (cancel, kind) = (actions::cancelable(&p.kind), p.kind.clone());
         // Com o trabalho desligado, tentar de novo só repetiria a recusa.
         let retry = !(p.kind == "trabalho" && agents::jobs_on(&cfg).is_err());
         let (tx, acting, acts, back) = (
@@ -2681,7 +2894,7 @@ impl Chat<'_> {
                         });
                     }
                     None => {
-                        let why = db::say(&e.to_string());
+                        let why = actions::why(&kind, e.as_ref());
                         end("falhou", &why, None);
                         tx.send(Out::Decided {
                             id,
@@ -2925,10 +3138,10 @@ fn redact_strings(v: &mut Value) {
 }
 
 /// A conversa de `tela.jsonl` desde o último `/clear`, com no máximo `keep` mensagens do operador,
-/// pronta para a tela. Uma linha que não se lê (cortada por uma queda) fica de fora. Os cartões voltam
-/// sem as teclas e expirados, porque a aprovação só vale na execução em que a proposta nasceu
-/// (`.claude/rules/seguranca.md`); nesta, o motor não os tem como pendentes, e nem Enter nem o botão
-/// os decide. Um evento que dois núcleos gravaram (o app e a TUI juntos) aparece uma vez.
+/// pronta para a tela. Uma linha que não se lê (cortada por uma queda) fica de fora. Um cartão sem
+/// decisão gravada volta sem as teclas e expirado; o que ainda espera no banco, o `core` tira daqui e
+/// mostra no fim, como ele está. Um evento que dois núcleos gravaram (o app e a TUI juntos) aparece uma
+/// vez.
 // ponytail: lê o arquivo inteiro a cada abertura (~100 KB por dia de conversa); anos dele pedem ler
 // só o fim, de trás para a frente.
 pub fn saved(path: &Path, keep: usize) -> Vec<Out> {
@@ -3027,9 +3240,21 @@ pub fn saved(path: &Path, keep: usize) -> Vec<Out> {
     shown
 }
 
+/// De quando é um cartão que não é de agora (mais de uma hora): «de hoje às 14:10», «de ontem às 14:10»,
+/// «de 14/12 às 19:07».
+fn age(at: i64, now: i64, tz: i64) -> Option<String> {
+    if at == 0 || now - at < 3_600_000 {
+        return None;
+    }
+    if time::day_start(at, tz) == time::day_start(now, tz) {
+        return Some(format!("de hoje às {}", &time::minute(at, tz)[11..]));
+    }
+    Some(format!("de {}", watch::when(at, now, tz)))
+}
+
 /// O cartão de uma proposta, como a tela o recebe.
-fn card_out(c: &Connection, id: i64) -> Res<Out> {
-    let p = actions::get(c, id)?;
+fn card_out(p: &actions::Proposal) -> Res<Out> {
+    let id = p.id;
     let t = actions::tier(&p.kind);
     let text: String = p.args["texto"].as_str().unwrap_or_default().into();
     let (summary, whole) = actions::summary(&text, p.kind == "card");
@@ -3043,27 +3268,29 @@ fn card_out(c: &Connection, id: i64) -> Res<Out> {
     let (verb, doing, done) = actions::verbs(&p.kind);
     Ok(Out::Proposal {
         id,
+        ws: p.ws.clone(),
+        at: p.at,
         kind: p.kind.clone(),
-        title: actions::headline(&p),
+        title: actions::headline(p),
         tier: format!("{t:?}"),
-        to: actions::target(&p),
+        to: actions::target(p),
         text,
         rationale: p.rationale.clone(),
         contaminated: p.contaminated,
         needs_enter: actions::needs_enter(t, p.contaminated, p.asked),
-        lines: actions::card_lines(&p),
-        confirm: actions::confirm(&p).map(String::from),
+        lines: actions::card_lines(p),
+        confirm: actions::confirm(p).map(String::from),
         alt: p.args["alternativa"].as_str().map(String::from),
         checks,
         bad,
-        detail: actions::detail(&p),
+        detail: actions::detail(p),
         verb: verb.into(),
         doing: doing.into(),
         done: done.into(),
         summary,
         whole,
-        warn: actions::warning(&p),
-        swap: actions::swap(&p),
+        warn: actions::warning(p),
+        swap: actions::swap(p),
         cancelable: actions::cancelable(&p.kind),
         tier_label: actions::tier_words(t).into(),
         opens: p.args["rotulo"].as_str().and_then(actions::clean_label),
@@ -3239,6 +3466,7 @@ pub fn said(name: &str, input: &Value) -> String {
         ),
         "seguir_analise" => "seguiu na análise".into(),
         "parar_tarefa" => "parou uma tarefa".into(),
+        "retirar_cartao" => "tirou um cartão".into(),
         "guardar_na_memoria" => "guardou na memória".into(),
         "dizer_ao_trabalho" => "deixou uma mensagem para uma tarefa".into(),
         "pensar_fundo" => "pensou a fundo".into(),
@@ -3308,6 +3536,7 @@ fn words(tool: &str) -> (&'static str, &'static str, &'static str) {
         "Bash:cmd" => ("rodou", "comando", "comandos"),
         "Write" => ("escreveu", "arquivo", "arquivos"),
         "parar_tarefa" => ("parou", "tarefa", "tarefas"),
+        "retirar_cartao" => ("tirou", "cartão", "cartões"),
         "guardar_na_memoria" => ("guardou", "fato", "fatos"),
         "dizer_ao_trabalho" => ("deixou", "mensagem", "mensagens"),
         "pensar_fundo" => ("pensou a fundo", "vez", "vezes"),
@@ -3893,12 +4122,13 @@ pub mod tests {
             actions::card_lines(&p).last().unwrap(),
             "digite acme/loja#12 e Enter para aprovar · x recusa"
         );
-        r.pending = vec![1];
+        read(&mut r, 1);
         r.show(1).unwrap();
         assert!(
             matches!(rx.try_iter().last(), Some(Out::Proposal { confirm: Some(c), .. }) if c == "acme/loja#12")
         );
 
+        r.guard = None;
         r.handle("").unwrap();
         r.input(In::Decide {
             id: 1,
@@ -3947,8 +4177,8 @@ pub mod tests {
     }
 
     /// O cartão: a próxima linha decide. `e` edita e mostra de novo; Enter envia pelo trabalhador
-    /// (o falso), com o texto editado; `x` recusa; qualquer outra coisa expira o cartão. Pelo id
-    /// (o caminho do app), `edit` com o texto troca direto e `approve` envia.
+    /// (o falso), com o texto editado; `x` recusa; um comando no meio deixa o cartão esperando. Pelo
+    /// id (o caminho do app), `edit` com o texto troca direto e `approve` envia.
     #[test]
     fn a_card_is_decided_by_the_next_line_or_by_id() {
         brain::tests::use_fake_claude();
@@ -3976,7 +4206,7 @@ pub mod tests {
             propose("três"),
             propose("quatro"),
         );
-        r.pending = vec![a];
+        read(&mut r, a);
         r.say("e").unwrap();
         r.say("oi, time").unwrap();
         assert_eq!(r.pending, [a], "editado, pede o Enter de novo");
@@ -3985,6 +4215,7 @@ pub mod tests {
             matches!(shown.last(), Some(Out::Proposal { id, text, needs_enter: true, .. }) if *id == a && text == "oi, time"),
             "{shown:?}"
         );
+        r.guard = None;
         r.say("").unwrap();
         assert_eq!(actions::get(&r.c, a).unwrap().status, "feita");
         let texts: Vec<Value> = slack::tests::rules(&cfg)
@@ -3995,16 +4226,17 @@ pub mod tests {
             texts[0]["message"], "oi, time",
             "o portão recebe o texto editado"
         );
-        r.pending = vec![b];
+        read(&mut r, b);
         r.say("x").unwrap();
         assert_eq!(actions::get(&r.c, b).unwrap().status, "recusada");
-        r.pending = vec![c];
+        read(&mut r, c);
         r.say("/custo").unwrap();
-        assert_eq!(actions::get(&r.c, c).unwrap().status, "expirada");
-        assert!(r.pending.is_empty());
+        assert_eq!(actions::get(&r.c, c).unwrap().status, "pendente");
+        assert_eq!(r.pending, [c]);
         let _ = rx.try_iter().count();
 
-        r.pending = vec![d];
+        read(&mut r, d);
+        let _ = rx.try_iter().count();
         let edit = In::Decide {
             id: d,
             choice: Choice::Edit,
@@ -4040,20 +4272,29 @@ pub mod tests {
         );
         let outs: Vec<Out> = rx.try_iter().collect();
         // A segunda aprovação do cartão já recusado não diz nada; o cartão aprovado roda («executando»,
-        // e a escrita passou pelo portão), volta «feita» com o link e a conferência chega atrás.
+        // e a escrita passou pelo portão), volta «feita» com o link e a conferência chega atrás. O que
+        // ainda espera (o terceiro) volta para perto antes de a ação subir.
         assert_eq!(
             kinds(&outs),
-            ["proposal", "running", "running", "decided", "checked"]
+            [
+                "proposal", "proposal", "running", "running", "decided", "checked"
+            ]
         );
         assert!(
-            matches!(&outs[3], Out::Decided { status, line, link: Some(l), .. }
+            matches!(&outs[4], Out::Decided { status, line, link: Some(l), .. }
                 if status == "feita" && line.starts_with("✓ mensagem enviada") && l.url == "https://x/p1"),
             "{:?}",
-            outs[3]
+            outs[4]
         );
-        assert!(matches!(&outs[1], Out::Running { cancel: true, .. }));
-        assert!(matches!(&outs[2], Out::Running { cancel: false, .. }));
+        assert!(matches!(&outs[2], Out::Running { cancel: true, .. }));
+        assert!(matches!(&outs[3], Out::Running { cancel: false, .. }));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O cartão chega à tela e o operador o lê: o intervalo em que uma tecla não vale já passou.
+    fn read(r: &mut Chat, id: i64) {
+        r.wait(id).unwrap();
+        r.guard = None;
     }
 
     /// O que a tela vê de uma ação que roda, na ordem, até `n` mensagens ou o prazo.
@@ -4103,7 +4344,12 @@ pub mod tests {
         );
         let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
-        r.pending = ids.clone();
+        read(&mut r, ids[0]);
+        // O segundo chega e não toma as teclas: o Enter só traz de volta o primeiro, e o seguinte o decide.
+        read(&mut r, ids[1]);
+        r.handle("").unwrap();
+        r.guard = None;
+        let _ = rx.try_iter().count();
         r.handle("").unwrap();
         r.handle("").unwrap(); // o mesmo gesto: não decide o segundo
         r.input(In::Decide {
@@ -4116,19 +4362,17 @@ pub mod tests {
         r.settle().unwrap();
         assert_eq!(r.pending, [ids[1]], "a próxima continua esperando");
         assert_eq!(actions::get(&r.c, ids[1]).unwrap().status, "pendente");
-        let outs: Vec<Out> = rx.try_iter().collect();
+        let (notes, outs): (Vec<Out>, Vec<Out>) =
+            rx.try_iter().partition(|o| matches!(o, Out::Note { .. }));
         assert!(
-            !outs.iter().any(|o| matches!(o, Out::Note { .. })),
-            "nada de «não está esperando decisão»: {outs:?}"
+            matches!(&notes[..], [Out::Note { text, .. }] if text.contains("acabou de aparecer")),
+            "o segundo Enter diz por que não valeu, e nada de «não está esperando decisão»: {notes:?}"
         );
-        // A próxima proposta vem da conversa, e o segundo «running», do trabalhador: em qualquer ordem.
-        let mut seen = kinds(&outs);
-        seen[1..3].sort();
         assert_eq!(
-            seen,
-            ["running", "proposal", "running", "decided", "checked"]
+            kinds(&outs),
+            ["proposal", "running", "running", "decided", "checked"]
         );
-        assert!(matches!(&outs[0], Out::Running { id, cancel: true } if *id == ids[0]));
+        assert!(matches!(&outs[1], Out::Running { id, cancel: true } if *id == ids[0]));
         let Out::Decided { status, link, .. } = &outs[3] else {
             panic!("{:?}", outs[3])
         };
@@ -4136,7 +4380,7 @@ pub mod tests {
         assert_eq!(link.as_ref().unwrap().url, "https://x/p1");
         assert!(matches!(&outs[4], Out::Checked { ok: true, .. }));
         // Passado o intervalo, o Enter é uma decisão nova.
-        r.decided_at = None;
+        r.guard = None;
         r.say("").unwrap();
         assert!(r.pending.is_empty());
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
@@ -4160,7 +4404,8 @@ pub mod tests {
             enter: None,
         };
         // Antes da escrita.
-        r.pending = vec![ids[0]];
+        read(&mut r, ids[0]);
+        let _ = rx.try_iter().count();
         r.input(decide(ids[0], Choice::Approve)).unwrap();
         r.input(decide(ids[0], Choice::Cancel)).unwrap();
         r.settle().unwrap();
@@ -4179,7 +4424,7 @@ pub mod tests {
         let _ = rx.try_iter().count();
 
         // Depois da escrita: o cancelar some (`running` sem `cancel`) e não faz nada.
-        r.pending = vec![ids[1]];
+        read(&mut r, ids[1]);
         r.input(decide(ids[1], Choice::Approve)).unwrap();
         let seen = watch_outs(&rx, |o| matches!(o, Out::Running { cancel: false, .. }));
         assert!(
@@ -4232,7 +4477,7 @@ pub mod tests {
         let id = actions::propose(&c, &cfg, "trabalho", &args, "", true).unwrap();
         let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, c, tx);
-        r.pending = vec![id];
+        read(&mut r, id);
         r.say("").unwrap();
         r.settle().unwrap();
         let outs: Vec<Out> = rx.try_iter().collect();
@@ -4268,7 +4513,7 @@ pub mod tests {
         let id = actions::propose(&c, &cfg, "conferencia", &args, "", true).unwrap();
         let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, c, tx);
-        r.pending = vec![id];
+        read(&mut r, id);
         r.say("").unwrap();
         r.settle().unwrap();
         let outs: Vec<Out> = rx.try_iter().collect();
@@ -4304,14 +4549,14 @@ pub mod tests {
         let text = (1..9).map(|n| format!("linha {n}\n")).collect::<String>();
         let args = json!({"texto": text, "titulo": "Versão do Rust", "complexo": false});
         let id = actions::propose(&c, &cfg, "pesquisa", &args, "", true).unwrap();
-        let card = card_out(&c, id).unwrap();
+        let card = card_out(&actions::get(&c, id).unwrap()).unwrap();
         assert!(
             matches!(&card, Out::Proposal { open: true, needs_enter: true, verb, .. } if verb == "Pesquisar"),
             "{card:?}"
         );
         let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, c, tx);
-        r.pending = vec![id];
+        read(&mut r, id);
         r.say("").unwrap();
         r.settle().unwrap();
         let outs: Vec<Out> = rx.try_iter().collect();
@@ -4342,7 +4587,7 @@ pub mod tests {
         let (cfg, ids) = card_ready("acao-falhou", &["Recusado\n\nSEMPORTAO"]);
         let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
-        r.pending = vec![ids[0]];
+        read(&mut r, ids[0]);
         r.say("").unwrap();
         let outs: Vec<Out> = rx.try_iter().collect();
         assert!(
@@ -4385,7 +4630,7 @@ pub mod tests {
         let (cfg, ids) = card_ready("acao-eco", &["tratar error de timeout\n\nECOA"]);
         let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
-        r.pending = vec![ids[0]];
+        read(&mut r, ids[0]);
         r.say("").unwrap();
         let outs: Vec<Out> = rx.try_iter().collect();
         let done = outs.iter().find_map(|o| match o {
@@ -4417,7 +4662,7 @@ pub mod tests {
             text: None,
             enter: None,
         };
-        r.pending = vec![ids[0]];
+        read(&mut r, ids[0]);
         r.say("").unwrap();
         let outs: Vec<Out> = rx.try_iter().collect();
         let Some(Out::Decided {
@@ -4458,7 +4703,7 @@ pub mod tests {
         let t3 = actions::propose(&c, &cfg, "merge", &a, "", true).unwrap();
         let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
-        r.pending = vec![t3];
+        read(&mut r, t3);
         r.say("").unwrap();
         let outs: Vec<Out> = rx.try_iter().collect();
         assert!(
@@ -4467,7 +4712,7 @@ pub mod tests {
         );
         assert_eq!(r.pending, [t3], "continua esperando o nome");
         // O Enter com o cartão escolhido, logo depois de uma decisão, não decide.
-        r.decided_at = Some(Instant::now());
+        r.guard = Some(Instant::now());
         r.input(In::Decide {
             id: t3,
             choice: Choice::Approve,
@@ -4475,7 +4720,11 @@ pub mod tests {
             enter: Some(true),
         })
         .unwrap();
-        assert!(rx.try_iter().next().is_none(), "dentro do intervalo, nada");
+        assert_eq!(
+            kinds(&rx.try_iter().collect::<Vec<_>>()),
+            ["proposal"],
+            "dentro do intervalo, nada se decide, e o cartão volta a esperar na tela"
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -4487,7 +4736,8 @@ pub mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("tela.jsonl");
         let (cfg, ids) = card_ready("acao-replay", &["Um\n\nA."]);
-        let prop = card_out(&db::open(&cfg.db_path()).unwrap(), ids[0]).unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        let prop = card_out(&actions::get(&c, ids[0]).unwrap()).unwrap();
         let line = |o: &Out| serde_json::to_string(o).unwrap();
         let running = Out::Running {
             id: ids[0],
@@ -4526,7 +4776,7 @@ pub mod tests {
             &r.c,
             json!({"quadro": "acme-loja", "texto": "Dedup em lote", "motivo": "a dedup foi para acme-loja"}),
         );
-        r.pending = vec![p.id];
+        read(&mut r, p.id);
         r.say("q acme-fretes").unwrap();
         assert_eq!(r.pending, [p.id], "trocou, pede o Enter de novo");
         let shown: Vec<Out> = rx.try_iter().collect();
@@ -4547,6 +4797,7 @@ pub mod tests {
             matches!(shown.last(), Some(Out::Note { level: Level::Warn, text }) if text.contains("não é o slug")),
             "{shown:?}"
         );
+        r.guard = None;
         r.say("").unwrap();
         r.settle().unwrap();
         assert_eq!(actions::get(&r.c, p.id).unwrap().status, "feita");
@@ -4792,7 +5043,7 @@ pub mod tests {
             itx.send(i).unwrap();
         }
         itx.send(In::Quit).unwrap();
-        core(cfg, irx, otx).unwrap();
+        core(cfg, irx, otx, true).unwrap();
         orx.try_iter()
             .filter(|o| !matches!(o, Out::Busy { .. }))
             .collect()
@@ -4805,9 +5056,197 @@ pub mod tests {
         }
     }
 
-    /// Fechar e reabrir: a conversa volta (redigida), com o aviso de turno contaminado e o cartão
-    /// expirado, sem as teclas; nem Enter nem o id o decidem. O `/clear` esconde o que veio antes, de
-    /// vez, e não toca no log nem no banco.
+    /// Um cartão espera até o operador decidir: com mensagens no meio, com outro cartão aberto e com o
+    /// leme fechado e reaberto. A tecla solta só decide o que está logo acima da caixa; o clique, o do
+    /// cartão clicado. E a aprovação só vale para o texto que esta janela mostrou.
+    #[test]
+    fn a_card_waits_until_the_operator_decides() {
+        let (cfg, ids) = card_ready("cartao-espera", &["Um\n\nA.", "Dois\n\nB."]);
+        let status = |id| {
+            let c = db::open(&cfg.db_path()).unwrap();
+            actions::get(&c, id).unwrap().status
+        };
+        let approve = |id| In::Decide {
+            id,
+            choice: Choice::Approve,
+            text: None,
+            enter: None,
+        };
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.take_cards(0, "pedidos").unwrap();
+        assert_eq!(r.pending, ids, "os dois aparecem");
+        for line in ["a tabela_pedidos duplicou?", "/custo", "e no frete?"] {
+            r.say(line).unwrap();
+        }
+        assert_eq!(r.pending, ids, "nenhuma mensagem decide nem expira");
+        assert!(
+            r.last_prompt
+                .contains(&format!("{} (card novo); {} (card novo)", ids[0], ids[1])),
+            "o cérebro sabe o que espera: {}",
+            r.last_prompt
+        );
+        // Com mensagens no meio, a tecla só traz o cartão de volta; a seguinte decide.
+        let _ = rx.try_iter().count();
+        r.guard = None;
+        r.say("x").unwrap();
+        assert_eq!([status(ids[0]), status(ids[1])], ["pendente", "pendente"]);
+        assert_eq!(
+            kinds(&unbusy(&rx)),
+            ["mine", "proposal", "note"],
+            "o cartão volta para perto da caixa"
+        );
+        r.pool.shutdown();
+        drop(r);
+
+        // Reaberto, os dois esperam. Outra janela troca o texto do primeiro: o clique aqui não aprova o
+        // que não se viu, e o cartão volta com o texto novo.
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        for id in actions::waiting(&r.c).unwrap() {
+            r.wait(id).unwrap();
+        }
+        assert_eq!(r.pending, ids);
+        let other = db::open(&cfg.db_path()).unwrap();
+        actions::edit_text(&other, &cfg, ids[0], "Outro\n\nTexto.").unwrap();
+        r.input(approve(ids[0])).unwrap();
+        assert_eq!(status(ids[0]), "pendente");
+        assert!(
+            matches!(rx.try_iter().last(), Some(Out::Proposal { id, text, .. })
+                if id == ids[0] && text.starts_with("Outro")),
+        );
+        // O clique decide o cartão clicado, e o outro continua.
+        r.input(approve(ids[0])).unwrap();
+        r.settle().unwrap();
+        assert_eq!([status(ids[0]), status(ids[1])], ["feita", "pendente"]);
+        // O que se decide em outra janela sai da espera desta, como decisão do operador, mesmo que o cartão
+        // guarde o motivo de um cancelamento.
+        other
+            .execute(
+                "UPDATE proposal SET result = 'cancelado antes de escrever' WHERE id = ?1",
+                [ids[1]],
+            )
+            .unwrap();
+        actions::decide(&other, &cfg, ids[1], "recusada").unwrap();
+        let _ = rx.try_iter().count();
+        r.input(approve(ids[1])).unwrap();
+        assert_eq!(status(ids[1]), "recusada");
+        assert!(
+            rx.try_iter()
+                .any(|o| matches!(o, Out::Decided { status, .. } if status == "recusada"))
+        );
+        assert!(r.pending.is_empty());
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A tecla só decide o cartão que o operador teve tempo de ler. A tecla presa não passa: nem quando o
+    /// cartão só voltou para perto, nem quando o texto dele mudou em outra janela. O que chega ou muda ao
+    /// lado não toma as teclas do que já as tinha. E o app decide só pelo id: da caixa dele, nada é tecla.
+    #[test]
+    fn a_key_never_decides_a_card_that_was_not_read() {
+        let (cfg, ids) = card_ready("tecla-lida", &["Um\n\nA.", "Dois\n\nB.", "Três\n\nC."]);
+        let status = || {
+            let c = db::open(&cfg.db_path()).unwrap();
+            [0, 1, 2].map(|i| actions::get(&c, ids[i]).unwrap().status)
+        };
+        let waiting = ["pendente"; 3];
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let press = |r: &mut Chat, key: &str| {
+            for _ in 0..5 {
+                r.handle(key).unwrap();
+            }
+        };
+        let hold = |r: &mut Chat| press(r, "");
+        r.wait(ids[0]).unwrap();
+        let _ = rx.try_iter().count();
+        hold(&mut r);
+        assert_eq!(status(), waiting, "acabou de chegar");
+        let said: Vec<Out> = rx.try_iter().collect();
+        assert!(
+            matches!(&said[..], [Out::Note { text, .. }] if text.contains("leia e tecle de novo")),
+            "o motivo, uma vez só: {said:?}"
+        );
+        r.guard = None;
+        r.say("e no frete?").unwrap();
+        hold(&mut r);
+        assert_eq!(status(), waiting, "só voltou para perto");
+        r.guard = None;
+        // Outro chega na hora do Enter, e um terceiro é editado pelo botão: as teclas são do primeiro.
+        r.wait(ids[1]).unwrap();
+        r.wait(ids[2]).unwrap();
+        hold(&mut r);
+        r.input(In::Decide {
+            id: ids[2],
+            choice: Choice::Edit,
+            text: Some("Três, editado".into()),
+            enter: None,
+        })
+        .unwrap();
+        r.guard = None;
+        for key in ["x", "e"] {
+            press(&mut r, key);
+            assert_eq!((status(), r.editing), (waiting.map(String::from), None));
+            r.show(ids[1]).unwrap();
+            r.guard = None;
+        }
+        // Outra janela troca o texto dele: o Enter traz o novo, e a tecla presa não o aprova.
+        let other = db::open(&cfg.db_path()).unwrap();
+        r.handle("").unwrap();
+        actions::edit_text(&other, &cfg, ids[0], "Um\n\nOutro.").unwrap();
+        r.guard = None;
+        hold(&mut r);
+        assert_eq!(status(), waiting);
+        // Lido, o Enter decide o primeiro, e só ele.
+        r.guard = None;
+        hold(&mut r);
+        r.settle().unwrap();
+        assert_eq!(status(), ["feita", "pendente", "pendente"]);
+        // No app, a caixa nunca decide.
+        r.keys = false;
+        r.guard = None;
+        for line in ["", "x", "e"] {
+            r.say(line).unwrap();
+        }
+        assert_eq!(status(), ["feita", "pendente", "pendente"]);
+        assert_eq!(r.editing, None);
+        drop(rx);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O cartão que não é de agora diz de quando é, na TUI (a primeira linha) e no app (`at`).
+    #[test]
+    fn an_old_card_says_when_it_was_made() {
+        let at = time::parse_iso_ms("2026-12-21T14:10:00Z").unwrap();
+        let (h, day) = (3_600_000, time::DAY_MS);
+        assert_eq!(age(at, at + h - 1, 0), None);
+        assert_eq!(age(0, at, 0), None, "não se sabe");
+        assert_eq!(age(at, at + h, 0).unwrap(), "de hoje às 14:10");
+        assert_eq!(age(at, at + day, 0).unwrap(), "de ontem às 14:10");
+        assert_eq!(age(at, at + 3 * day, 0).unwrap(), "de 21/12 às 14:10");
+        let (cfg, ids) = card_ready("cartao-idade", &["Um\n\nA."]);
+        let c = db::open(&cfg.db_path()).unwrap();
+        c.execute(
+            "UPDATE proposal SET preconditions = json_set(preconditions, '$.turno', ?1)",
+            [at],
+        )
+        .unwrap();
+        let (tx, _rx) = channel();
+        let mut r = Chat::new(&cfg, c, tx);
+        let Out::Proposal {
+            at: sent, lines, ..
+        } = r.card(ids[0]).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(sent, at);
+        assert!(lines[0].contains(" · de "), "{lines:?}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Fechar e reabrir: a conversa volta (redigida), com o aviso de turno contaminado, e o cartão que
+    /// esperava continua esperando, no fim dela, com as teclas; o Enter o decide. O `/clear` esconde o
+    /// que veio antes, de vez, menos o cartão que espera, e não toca no log nem no banco.
     #[test]
     fn the_screen_comes_back_on_reopen_and_clear_hides_it() {
         brain::tests::use_fake_claude();
@@ -4843,7 +5282,7 @@ pub mod tests {
             contaminated: true,
             error: None,
         });
-        r.pending = vec![id];
+        read(&mut r, id);
         r.show(id).unwrap();
         r.pool.shutdown();
         drop(r);
@@ -4872,7 +5311,6 @@ pub mod tests {
                 "done",
                 "done",
                 "proposal",
-                "decided",
                 "note",
                 "quit"
             ],
@@ -4895,36 +5333,37 @@ pub mod tests {
         assert!(
             matches!(&again[7], Out::Proposal { id: p, lines, .. }
                 if *p == id && lines.contains(&"  │ oi".to_string())
-                    && !lines.iter().any(|l| l.starts_with("Enter "))),
+                    && lines.iter().any(|l| l.starts_with("Enter "))),
             "{:?}",
             again[7]
         );
         assert!(
-            matches!(&again[8], Out::Decided { id: p, status, .. } if *p == id && status == "expirada")
-        );
-        assert!(
-            matches!(&again[9], Out::Note { text, .. } if text.starts_with("leme · ")),
+            matches!(&again[8], Out::Note { text, .. } if text.starts_with("leme · ")),
             "a abertura vem depois da conversa"
         );
 
-        // Nesta execução o cartão não se decide: nem Enter na linha vazia, nem aprovar pelo id.
-        let tried = run(
-            &cfg,
-            vec![
-                line(""),
-                In::Decide {
-                    id,
-                    choice: Choice::Approve,
-                    text: None,
-                    enter: None,
-                },
-            ],
+        // Limpar a tela não decide: o cartão volta logo abaixo, e na próxima abertura também.
+        let cleared = run(&cfg, vec![line("/clear")]);
+        assert_eq!(
+            kinds(&cleared[cleared.len() - 4..]),
+            ["mine", "clear", "proposal", "quit"]
         );
-        assert!(tried.iter().any(
-            |o| matches!(o, Out::Note { text, .. } if text == &format!("a proposta {id} não está esperando decisão"))
-        ));
+        assert_eq!(
+            kinds(&run(&cfg, vec![])),
+            ["settings", "voicestatus", "proposal", "note", "quit"]
+        );
+        // O Enter desta execução vale para o cartão que nasceu na outra, depois de dar tempo de o ler.
+        run(&cfg, vec![line("")]);
         let c = db::open(&cfg.db_path()).unwrap();
         assert_eq!(actions::get(&c, id).unwrap().status, "pendente");
+        let (itx, irx) = channel();
+        std::thread::scope(|s| {
+            s.spawn(|| core(&cfg, irx, channel().0, true).unwrap());
+            std::thread::sleep(ENTER_GUARD * 3);
+            itx.send(line("")).unwrap();
+            itx.send(In::Quit).unwrap();
+        });
+        assert_eq!(actions::get(&c, id).unwrap().status, "feita");
 
         let log = cfg.data_dir.join("log");
         let month = std::fs::read_dir(&log)
@@ -5808,7 +6247,7 @@ pub mod tests {
         let args = json!({"canal": "C1", "texto": "DEMORA: a importação voltou"});
         let id = actions::propose(&r.c, &cfg, "envio", &args, "avisar", true).unwrap();
         actions::close_turn(&cfg);
-        r.pending = vec![id];
+        read(&mut r, id);
         r.input(In::Decide {
             id,
             choice: Choice::Approve,
@@ -5819,11 +6258,102 @@ pub mod tests {
         r.handle("e a tabela_pedidos?").unwrap();
         r.settle().unwrap();
         let outs = unbusy(&rx);
-        let at = |want: &dyn Fn(&Out) -> bool| outs.iter().position(want).unwrap();
+        let at = |want: &dyn Fn(&Out) -> bool| {
+            outs.iter().position(want).unwrap_or_else(|| {
+                panic!(
+                    "não chegou o que se esperava. No banco: {:?}. Na tela: {outs:#?}",
+                    result(&r.c, id)
+                )
+            })
+        };
         let route = at(&|o| matches!(o, Out::Route { .. }));
         let decided = at(&|o| matches!(o, Out::Decided { status, .. } if status == "feita"));
         assert!(route < decided, "a conversa esperou o envio: {outs:#?}");
         assert_eq!(actions::get(&r.c, id).unwrap().status, "feita");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O resultado gravado de uma proposta, com o texto cru do sistema.
+    fn result(c: &Connection, id: i64) -> String {
+        c.query_row(
+            "SELECT status || ': ' || coalesce(result, '-') FROM proposal WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// Um arquivo do próprio leme que não se grava derruba o envio antes de ele sair: o cartão diz isso
+    /// em português, sem o erro do sistema (que fica no resultado da proposta), e o «tentar de novo»
+    /// envia.
+    #[test]
+    fn a_file_error_before_the_send_reads_plainly_and_can_be_retried() {
+        brain::tests::use_fake_claude();
+        let cfg = config("envio-sem-pasta");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        actions::open_turn(&cfg, "geral", "avisa o time").unwrap();
+        let args = json!({"canal": "C1", "texto": "a importação voltou"});
+        let id = actions::propose(&r.c, &cfg, "envio", &args, "avisar", true).unwrap();
+        actions::close_turn(&cfg);
+        read(&mut r, id);
+        let run = cfg.data_dir.join("run");
+        let _ = std::fs::remove_dir_all(&run);
+        std::fs::write(&run, "").unwrap();
+        r.decide(id, Choice::Approve, None).unwrap();
+        r.settle().unwrap();
+        let end = |rx: &Receiver<Out>| {
+            unbusy(rx)
+                .into_iter()
+                .find_map(|o| match o {
+                    Out::Decided {
+                        status,
+                        line,
+                        retry,
+                        ..
+                    } => Some((status, line, retry)),
+                    _ => None,
+                })
+                .expect("o fim da ação")
+        };
+        let line = "um arquivo de trabalho do leme não pôde ser gravado. Nada saiu";
+        assert_eq!(end(&rx), ("falhou".into(), line.into(), true));
+        assert!(
+            result(&r.c, id).contains("os error"),
+            "{}",
+            result(&r.c, id)
+        );
+
+        std::fs::remove_file(&run).unwrap();
+        r.decide(id, Choice::Retry, None).unwrap();
+        r.settle().unwrap();
+        assert_eq!(end(&rx).0, "feita");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A aprovação guardada vale só para o que o operador aprovou: com o texto trocado antes de ela ir, o
+    /// cartão volta a esperar, com o texto novo.
+    #[test]
+    fn a_kept_approval_is_only_for_what_was_approved() {
+        let (cfg, ids) = card_ready("aprovacao-guardada", &["Um\n\nA."]);
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        read(&mut r, ids[0]);
+        r.retry.push(Approval {
+            id: ids[0],
+            typed: None,
+            seen: r.seen.get(&ids[0]).cloned(),
+        });
+        actions::edit_text(&r.c, &cfg, ids[0], "Um\n\nOutro.").unwrap();
+        // A tela já mostra o texto novo, e não foi ele que o operador aprovou.
+        r.show(ids[0]).unwrap();
+        r.retry().unwrap();
+        assert_eq!(actions::get(&r.c, ids[0]).unwrap().status, "pendente");
+        assert!(r.retry.is_empty());
+        assert!(
+            matches!(rx.try_iter().last(), Some(Out::Proposal { text, .. }) if text.ends_with("Outro."))
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -5841,7 +6371,7 @@ pub mod tests {
         let args = json!({"canal": "C1", "texto": "a importação voltou"});
         let id = actions::propose(&r.c, &cfg, "envio", &args, "avisar", true).unwrap();
         actions::close_turn(&cfg);
-        r.pending = vec![id];
+        read(&mut r, id);
         let other = db::open(&cfg.db_path()).unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         r.input(In::Decide {
@@ -6577,7 +7107,7 @@ pub mod tests {
         let ((itx, irx), (otx, orx)) = (channel(), channel());
         let engine = {
             let cfg = cfg.clone();
-            std::thread::spawn(move || core(&cfg, irx, otx).map_err(|e| e.to_string()))
+            std::thread::spawn(move || core(&cfg, irx, otx, true).map_err(|e| e.to_string()))
         };
         let mut outs: Vec<Out> = Vec::new();
         let mut until = |want: &dyn Fn(&Out) -> bool| loop {
@@ -6668,7 +7198,7 @@ pub mod tests {
         let ((itx, irx), (otx, orx)) = (channel(), channel());
         let engine = {
             let cfg = cfg.clone();
-            std::thread::spawn(move || core(&cfg, irx, otx).map_err(|e| e.to_string()))
+            std::thread::spawn(move || core(&cfg, irx, otx, true).map_err(|e| e.to_string()))
         };
         let until = |want: &dyn Fn(&Out) -> bool| {
             let mut got = Vec::new();

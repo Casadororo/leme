@@ -196,8 +196,13 @@ fn fake_gh(args: &[String]) {
             };
             let _ = fs::write(format!("seen-{n}"), "");
             let draft = if n == "14" { "true" } else { "false" };
+            // O CI que ficou vermelho depois do cartão (`ci-vermelho-<n>` na pasta).
+            let ci = match Path::new(&format!("ci-vermelho-{n}")).exists() {
+                true => "FAILURE",
+                false => "SUCCESS",
+            };
             out(&format!(
-                "{{\"state\":\"{state}\",\"headRefOid\":\"{head}\",\"title\":\"Dedup na importação em lote\",\"isDraft\":{draft}}}"
+                "{{\"state\":\"{state}\",\"headRefOid\":\"{head}\",\"title\":\"Dedup na importação em lote\",\"isDraft\":{draft},\"statusCheckRollup\":[{{\"status\":\"COMPLETED\",\"conclusion\":\"{ci}\"}}]}}"
             ));
         }
         (Some("pr"), Some("merge")) => {
