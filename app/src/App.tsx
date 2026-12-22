@@ -632,7 +632,8 @@ function useReading(mode: string, shown: Item[], count: number, partial: Record<
 }
 
 /** O pensamento do turno em andamento, por frente: «Pensando», o relógio e os últimos passos em
- * palavras de trabalho; quando o texto começa, ele toma o lugar. Com mais de uma frente (ou uma que
+ * palavras de trabalho, embaixo do que o turno já escreveu; quando o texto seguinte começa, ele toma o
+ * lugar dos passos. Com mais de uma frente (ou uma que
  * não é a do último turno mostrado), o nome dela vem antes. */
 function Going({ chat }: { chat: Chat }) {
   const going = [...new Set([...Object.keys(chat.partial), ...Object.keys(chat.live)])].sort()
@@ -664,7 +665,7 @@ function Going({ chat }: { chat: Chat }) {
               <span className="think-time">{Math.round((Date.now() - live.since) / 1000)} s</span>
             </p>
             <ol>
-              {(live.tools.length ? live.tools.slice(-4) : [live.line]).map((t, i, all) => (
+              {(live.tools.length ? live.tools.slice(chat.spoke[ws] ? -1 : -4) : [live.line]).map((t, i, all) => (
                 <li key={i} className={i === all.length - 1 ? 'last' : ''}>
                   {t}
                 </li>
@@ -713,12 +714,14 @@ function Paced({ text, from = 0, className = 'text', testId }: { text: string; f
 
 /** Uma resposta inteira: continua de onde o texto que crescia parou, ou aparece de uma vez (a que veio
  * do histórico, ou curta), com um botão discreto para ouvir ou parar a leitura em voz alta. */
-function Reply({ id, text, speaking, speak }: { id: string; text: string; speaking: boolean; speak: (id: string, text: string) => void }) {
+function Reply({ id, text, brief, speaking, speak }: { id: string; text: string; brief?: boolean; speaking: boolean; speak: (id: string, text: string) => void }) {
   const k = key(text)
   const from = k ? revealed.get(k) : undefined
+  // A frase de andamento fica mais apagada e sem o «Ouvir»; só enquanto é lida aparece o «Parar».
+  if (brief && !speaking) return <Markdown text={text} className="text remark" />
   return (
     <>
-      {from === undefined || from >= text.length ? <Markdown text={text} /> : <Paced text={text} from={from} />}
+      {from === undefined || from >= text.length ? <Markdown text={text} className={brief ? 'text remark' : 'text'} /> : <Paced text={text} from={from} />}
       <div className="reply-tools">
         <button
           className={`ghost listen ${speaking ? 'on' : ''}`}
@@ -946,7 +949,7 @@ const Entry = memo(function Entry({
         <p className="route">{it.line}</p>
       ) : null // a conversa de sempre não se anuncia
     case 'text':
-      return <Reply id={it.id} text={it.text} speaking={speakingId === it.id} speak={speak} />
+      return <Reply id={it.id} text={it.text} brief={it.brief} speaking={speakingId === it.id} speak={speak} />
     case 'done':
       return <Think turn={it.turn} recall={recall} />
     case 'card':
