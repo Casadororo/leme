@@ -163,6 +163,12 @@ operador, os que pedem a revisão dele e os que entraram hoje, cada um no seu gr
 nasceu. O `Out::Prs` leva a lista e a hora da última olhada que deu certo; se a busca falha, os dois
 ficam como estavam, e a tela diz de quando são. O que entrou sai do painel à meia-noite.
 
+**Sem rede.** Uma mensagem que falha por não alcançar o Claude (`brain::no_network`: nenhuma resposta
+chegou, nem a de um erro dele) liga o `Out::Offline`, e a tela pode dizer «sem rede». Enquanto isso, o vigia
+olha o GitHub a cada 20 s em vez de 5 min. Desliga com a primeira mensagem que dá certo ou com a primeira
+olhada que começou depois da falha. É um aviso, e nada se segura por ele: sem o `gh`, só uma mensagem que
+dá certo diz que a rede voltou.
+
 **O PR que nasceu de um trabalho.** Só dele a aprovação e o merge viram linha da conversa (o evento
 `pr`), na frente do trabalho e com o link; os dois na mesma passada são uma linha só. Nasceu do trabalho
 o PR que está entre os dele (`agents::linked`) e foi criado depois do começo; o que dois trabalhos têm

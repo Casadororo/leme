@@ -1567,6 +1567,10 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 "Propus o card abaixo no quadro acme-loja; nada é criado sem a sua decisão.",
             );
             end(18);
+        } else if line.contains("cai a rede") {
+            demo_out(
+                r#"{"type":"result","is_error":true,"total_cost_usd":0,"result":"API Error: Unable to connect to API (ENOTFOUND)"}"#,
+            );
         } else if line.contains("trabalho") {
             if line.contains("três trabalhos") {
                 // Uma mensagem que vira três: o recibo dela leva aos três.

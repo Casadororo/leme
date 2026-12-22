@@ -481,6 +481,29 @@ impl TurnOut {
     }
 }
 
+/// A falha é de não ter conexão daqui até o Claude, e não de ele recusar: um código depois de «api
+/// error:» é resposta dele, e com resposta há rede.
+pub fn no_network(e: &str) -> bool {
+    let e = e.to_lowercase();
+    let answered = (e.split_once("api error:"))
+        .is_some_and(|(_, rest)| rest.trim_start().starts_with(|c: char| c.is_ascii_digit()));
+    !answered
+        && [
+            "unable to connect to api",
+            "check your internet connection",
+            "connection error",
+            "econn",
+            "enotfound",
+            "eai_again",
+            "etimedout",
+            "fetch failed",
+            "socket hang up",
+            "network",
+        ]
+        .iter()
+        .any(|m| e.contains(m))
+}
+
 pub struct Brain {
     pub ws: String,
     pub session: String,
@@ -1651,6 +1674,28 @@ pub mod tests {
             "API Error: Request rejected as unprocessable by the model (too many or oversized images)",
         ] {
             assert!(!out(e).passing(), "{e}");
+        }
+    }
+
+    #[test]
+    fn only_a_failure_without_an_answer_means_no_network() {
+        for e in [
+            "API Error: Connection error.",
+            "Unable to connect to API. Check your internet connection",
+            "API Error: Unable to connect to API (ENOTFOUND)",
+            "API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)",
+            "TypeError: fetch failed",
+        ] {
+            assert!(no_network(e), "{e}");
+        }
+        for e in [
+            "API Error: 529 Overloaded",
+            "API Error: 503 upstream connect error. This is a server-side issue, usually temporary",
+            "API Error: 400 {\"error\":{\"message\":\"tool_use ids must be unique: network_1\"}}",
+            "You've hit your limit · resets 3pm",
+            "Invalid API key · Please run /login",
+        ] {
+            assert!(!no_network(e), "{e}");
         }
     }
 
