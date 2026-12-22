@@ -2858,6 +2858,7 @@ mod tests {
             started_at: 1,
             last: None,
             plan: vec![],
+            limit: None,
         };
         follow(&cfg, &[a]);
         let mut s = tasks::load(&path).unwrap();
