@@ -298,12 +298,12 @@ pub fn all(cfg: &Config) -> Vec<Saved> {
     paths.iter().filter_map(|p| load(p).ok()).collect()
 }
 
-/// O andamento e as mensagens ao lado da tarefa (`<id>.andamento.json`, `<id>.dizer.json`) não são
-/// tarefa.
+/// O andamento, as mensagens e o contrato ao lado da tarefa (`<id>.andamento.json`,
+/// `<id>.dizer.json`, `<id>.contrato.json`) não são tarefa.
 fn is_aside(p: &Path) -> bool {
     p.file_stem()
         .and_then(|s| Path::new(s).extension())
-        .is_some_and(|e| e == "andamento" || e == "dizer")
+        .is_some_and(|e| e == "andamento" || e == "dizer" || e == "contrato")
 }
 
 /// Quantas mensagens uma tarefa guarda, e o tamanho de cada uma.

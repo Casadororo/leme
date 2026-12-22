@@ -831,6 +831,14 @@ pub fn handle(cfg: &Config, msg: &Value) -> Option<Value> {
 }
 
 pub fn serve(cfg: &Config, mut agy: Option<crate::agy_read::Server>) -> Res<()> {
+    lines(|msg| match &mut agy {
+        Some(server) => server.handle(cfg, msg),
+        None => handle(cfg, msg),
+    })
+}
+
+/// O laço de um servidor MCP no stdio: um pedido por linha, uma resposta por linha.
+pub fn lines(mut handle: impl FnMut(&Value) -> Option<Value>) -> Res<()> {
     let stdout = std::io::stdout();
     for line in std::io::stdin().lock().lines() {
         let line = line?;
@@ -838,10 +846,7 @@ pub fn serve(cfg: &Config, mut agy: Option<crate::agy_read::Server>) -> Res<()> 
             continue;
         }
         let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) => match &mut agy {
-                Some(server) => server.handle(cfg, &msg),
-                None => handle(cfg, &msg),
-            },
+            Ok(msg) => handle(&msg),
             Err(e) => Some(json!({"jsonrpc": "2.0", "id": null,
                 "error": {"code": -32700, "message": e.to_string()}})),
         };

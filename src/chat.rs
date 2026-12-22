@@ -2913,7 +2913,7 @@ impl Screen {
     }
 }
 
-fn redact_strings(v: &mut Value) {
+pub fn redact_strings(v: &mut Value) {
     match v {
         Value::String(s) => *s = redact::redact(s).into_owned(),
         Value::Array(a) => a.iter_mut().for_each(redact_strings),
