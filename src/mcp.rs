@@ -99,12 +99,15 @@ pub(crate) fn tools(cfg: &Config) -> Value {
                 "repo": repos,
                 "nome": {"type": "string", "description": "nome curto do trabalho, como aparece no painel"},
                 "briefing": {"type": "string", "description": "o que fazer: o pedido, o que entregar e em que formato, o que é proibido, o critério de parada. O trabalho não tem a memória nem a conversa: ponha aqui o que a memória e a conversa trouxeram."},
+                "itens": {"type": "array", "description": "tudo o que o operador pediu a este trabalho, um item por pedido, sem juntar nem deixar de fora: o leme confere cada um antes de a resposta chegar a ele. Só o que ele pediu, nunca ideia sua", "items": {"type": "object", "properties": {
+                    "texto": {"type": "string", "description": "o pedido, curto, como ele entenderia"},
+                    "conferir": {"type": "string", "description": "como se vê que foi feito"}}, "required": ["texto"]}},
                 "ordem": {"type": "string", "description": "as palavras do operador, literais, que pediram o trabalho neste turno, ou o «sim» dele à sua oferta"},
                 "tipo": {"type": "string", "enum": ["entender", "planejar", "implementar", "revisar"], "description": "o tipo do trabalho, que escolhe o modelo e o esforço (padrão: implementar)"},
                 "modelo": {"type": "string", "description": "só quando o operador pediu outro modelo (opus, sonnet, haiku)"},
                 "esforco": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "só quando o operador pediu outro esforço"},
                 "motivo": {"type": "string"}},
-                "required": ["repo", "nome", "briefing", "ordem", "motivo"]},
+                "required": ["repo", "nome", "briefing", "itens", "ordem", "motivo"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
         },
         {
@@ -559,7 +562,14 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                         .into(),
                 );
             }
-            let a = agents::launch_args(cfg, args, t["ws"].as_str().unwrap_or_default())?;
+            // O que a conferência usa de régua são as palavras dele, gravadas pelo núcleo; o «sim» a uma
+            // oferta não diz nada, e aí vale o briefing.
+            let mut args = args.clone();
+            args["palavras"] = match actions::asked(said, quote) {
+                true => said.into(),
+                false => Value::Null,
+            };
+            let a = agents::launch_args(cfg, &args, t["ws"].as_str().unwrap_or_default())?;
             let rationale = args["motivo"].as_str().unwrap_or_default();
             let c = db::open(&cfg.db_path())?;
             let id = actions::propose(&c, cfg, "trabalho", &a, rationale, true)?;

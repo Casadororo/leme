@@ -237,7 +237,7 @@ pub fn settings(cfg: &Config, run: &std::path::Path, cwd: &std::path::Path) -> R
     let rule = run.join("portao-cerebro.json");
     let r = gate_rule(cfg, cwd);
     std::fs::write(&rule, r.to_string())?;
-    let hook = crate::platform::hook_command(&std::env::current_exe()?, &rule);
+    let hook = crate::platform::hook_command(&std::env::current_exe()?, "portao", &rule);
     let mut s = deny_secrets();
     s["hooks"] =
         json!({"PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": hook}]}]});

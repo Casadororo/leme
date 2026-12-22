@@ -700,7 +700,7 @@ pub fn run_watched(
     if let Some(w) = watch {
         w.arm(rule_path.with_extension("usado"));
     }
-    let hook = crate::platform::hook_command(&std::env::current_exe()?, &rule_path);
+    let hook = crate::platform::hook_command(&std::env::current_exe()?, "portao", &rule_path);
     let list = |k: &str| -> Vec<&str> {
         rule[k]
             .as_array()

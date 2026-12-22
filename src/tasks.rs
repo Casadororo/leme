@@ -126,6 +126,10 @@ pub struct Task {
     /// O plano de quem roda, como ele o disse, com o passo de agora e os desvios.
     #[serde(default)]
     pub plan: Vec<Step>,
+    /// O pedido do trabalho em itens (`contract.rs`), e como cada um ficou depois da conferência do
+    /// leme: `depois`, `feito` ou `falhou`, com o que falta ou o que não deu para conferir.
+    #[serde(default)]
+    pub wanted: Vec<Step>,
     /// O que a pesquisa leu, na ordem.
     #[serde(default)]
     pub sources: Vec<Source>,
@@ -255,7 +259,7 @@ fn unsaved(e: std::io::Error) -> Box<dyn std::error::Error> {
 
 /// A trava de um arquivo da tarefa (`<id>.<name>`), entre threads e processos (o app, a TUI, o MCP do
 /// cérebro). O sistema a solta com o arquivo fechado, também quando quem a tinha morreu.
-fn lock(task: &Path, name: &str) -> Res<std::fs::File> {
+pub(crate) fn lock(task: &Path, name: &str) -> Res<std::fs::File> {
     let f = lock_file(task, name)?;
     f.lock().map_err(unsaved)?;
     Ok(f)
@@ -365,7 +369,7 @@ pub fn all(cfg: &Config) -> Vec<Saved> {
 fn is_aside(p: &Path) -> bool {
     p.file_stem()
         .and_then(|s| Path::new(s).extension())
-        .is_some_and(|e| e == "andamento" || e == "dizer" || e == "contrato")
+        .is_some()
 }
 
 /// Quantas mensagens esperam a tarefa ler, e o tamanho de cada uma.
@@ -959,6 +963,7 @@ pub fn record_end(cfg: &Config, c: &Connection, s: &Saved) -> Res<bool> {
     let verb = match t.state.as_str() {
         "falhou" => "falhou",
         "parado" => "parou",
+        OPEN if t.kind == "trabalho" => "terminou em parte",
         OPEN => "terminou sem conclusão",
         _ => "terminou",
     };

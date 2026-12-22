@@ -170,6 +170,21 @@ export function Plan({ plan, state }: { plan: Step[]; state: string }) {
   )
 }
 
+/** O pedido do trabalho em itens, que o leme confere antes de a resposta chegar: uma linha que abre a
+ * lista, já aberta quando algo ficou de fora. */
+export function Wanted({ list }: { list: Step[] }) {
+  if (list.length === 0) return null
+  const n = `${list.length} ${list.length === 1 ? 'item' : 'itens'}`
+  const done = list.filter((s) => s.state === 'feito').length
+  const left = list.some((s) => s.state === 'falhou')
+  return (
+    <details className="plan" data-testid="pedido" open={left}>
+      <summary>{done || left ? `pedido · ${done} de ${n} feitos` : `pedido · ${n}`}</summary>
+      <Steps plan={list} />
+    </details>
+  )
+}
+
 /** As fontes que a tarefa leu, em pílulas: até `max`, e o resto conta no «+N fontes». */
 export function Sources({ list, max = 4 }: { list: Source[]; max?: number }) {
   if (list.length === 0) return null
@@ -332,10 +347,13 @@ export function Ring({ p, size = 38 }: { p: number; size?: number }) {
   )
 }
 
+/** O estado como se lê: o trabalho «sem conclusão» entregou parte do pedido. */
+export const named = (kind: string, state: string) => (kind === 'trabalho' && state === 'sem conclusão' ? 'pronto em parte' : state)
+
 /** O verbo do bloco pelo estado. */
-function verb(t: Task) {
+export function verb(t: Task) {
   if (t.state === 'rodando') return t.kind === 'pesquisa' ? 'Pesquisando' : t.kind === 'analise' ? 'Analisando' : 'Trabalhando'
-  return { 'precisa de você': 'Precisa de você', pronto: 'Pronto', 'sem conclusão': 'Sem conclusão', falhou: 'Falhou', parado: 'Parou' }[t.state] ?? t.state
+  return { 'precisa de você': 'Precisa de você', pronto: 'Pronto', 'sem conclusão': 'Sem conclusão', 'pronto em parte': 'Pronto em parte', falhou: 'Falhou', parado: 'Parou' }[named(t.kind, t.state)] ?? t.state
 }
 
 const the = (t: Task) => (t.kind === 'pesquisa' ? 'da pesquisa' : t.kind === 'trabalho' ? 'do trabalho' : 'da tarefa')
@@ -445,6 +463,7 @@ export function Block({ t, open, stop, now, line }: { t: Task; open: (line: stri
       <Said told={t.told} over={!live} />
       {live && <Steps plan={t.plan} focus moving={t.state === 'rodando'} />}
       {!live && t.summary && <Summary text={t.summary} />}
+      <Wanted list={t.wanted} />
       <Diff files={t.files} />
       <Sources list={t.sources} />
       <PrList prs={t.prs} open={go} />

@@ -316,4 +316,9 @@ export function layout(items: Item[]): Row[] {
 
 /** A conversa com um trabalho, nos mesmos itens da principal. */
 export const talkItems = (id: string, talk: Told[]): Item[] =>
-  talk.map((m) => (m.from === null ? { k: 'mine', text: m.text, images: [], told: m } : { k: 'text', id: `${id}-${m.n}`, text: m.text }))
+  talk.map((m) => {
+    if (m.from === null) return { k: 'mine', text: m.text, images: [], told: m }
+    // O que o próprio leme fez pelo operador: conferiu e devolveu, ou esperou e pediu de novo.
+    if (m.from.startsWith('leme:')) return { k: 'note', level: 'dim', text: m.text }
+    return { k: 'text', id: `${id}-${m.n}`, text: m.text }
+  })

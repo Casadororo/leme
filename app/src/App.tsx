@@ -6,7 +6,7 @@ import { ActionCard } from './ActionCard'
 import { Icon, KIND_ICON } from './icons'
 import { render } from './markdown'
 import { notifier, type Goto } from './notify'
-import { ASKS, Ask, Batch, Block, Diff, FOLD, Notice, Notices, Plan, PrList, Said, SourceTiles, css, ended, toldState, useTick } from './pieces'
+import { ASKS, Ask, Batch, Block, Diff, FOLD, Notice, Notices, Plan, PrList, Said, SourceTiles, Wanted, css, ended, named, toldState, useTick } from './pieces'
 import type { Choice } from './protocol/Choice'
 import type { Opened } from './protocol/Opened'
 import type { Settings } from './protocol/Settings'
@@ -583,7 +583,7 @@ function TaskCard({ task, live, back }: { task: Opened; live?: Task; back: () =>
           <p className="o-kind">{[task.kind, live?.ws, live?.place].filter(Boolean).join(' · ')}</p>
           <h2>{task.title}</h2>
           <p className="o-meta">
-            <span className={`state-pill ${css(state)}`}>{state}</span>
+            <span className={`state-pill ${css(state)}`}>{named(task.kind, state)}</span>
             {live && [live.since, live.cost !== null ? `US$ ${live.cost.toFixed(2).replace('.', ',')}` : ''].filter(Boolean).join(' · ')}
           </p>
         </div>
@@ -596,6 +596,7 @@ function TaskCard({ task, live, back }: { task: Opened; live?: Task; back: () =>
       )}
       {live && (
         <>
+          <Wanted list={live.wanted} />
           <Plan plan={live.plan} state={state} />
           <SourceTiles list={live.sources} />
           <Diff files={live.files} />

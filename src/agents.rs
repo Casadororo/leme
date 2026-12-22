@@ -16,12 +16,14 @@
 
 use crate::Res;
 use crate::config::Config;
+use crate::contract::{self, Contract, Next};
 use crate::tasks::{self, ASKS, Saved, Task, Told};
 use crate::worker::{self, Kind};
 use crate::{brain, context, db, fronts, ingest, redact, time};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -524,13 +526,16 @@ pub fn launch_args(cfg: &Config, args: &Value, ws: &str) -> Res<Value> {
     }
     let name = s("nome").ok_or("falta nome")?;
     let text = s("briefing").or(s("texto")).ok_or("falta briefing")?;
+    // As palavras do operador, para a conferência; sem elas (o «sim» a uma oferta), o que o leme ofereceu.
+    let words = s("palavras").unwrap_or(text);
     // O modelo e o esforço do tipo da tarefa (`config::TASKS`), salvo o que o operador forçou.
     let kind = s("tipo").unwrap_or("implementar");
     let (model, effort) = cfg.task(kind);
     Ok(json!({
         "repo": full, "pasta": dir, "nome": name.chars().take(60).collect::<String>(),
         "texto": text, "tipo": kind, "modelo": s("modelo").unwrap_or(model),
-        "esforco": s("esforco").unwrap_or(effort), "frente": ws,
+        "esforco": s("esforco").unwrap_or(effort), "frente": ws, "palavras": words,
+        "itens": args["itens"],
     }))
 }
 
@@ -645,6 +650,7 @@ pub fn bg(
     name: &str,
     model: &str,
     effort: &str,
+    more: &[String],
     prompt: &str,
 ) -> Command {
     let mut cmd = cli(cfg, dir);
@@ -652,7 +658,8 @@ pub fn bg(
     if !effort.is_empty() {
         cmd.args(["--effort", effort]);
     }
-    cmd.arg(prompt);
+    // O `--allowedTools` leva uma lista: o `--` a separa do pedido.
+    cmd.args(more).arg("--").arg(prompt);
     cmd
 }
 
@@ -671,7 +678,23 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
         std::fs::OpenOptions::new().write(true).create_new(true),
         &file,
     )?;
-    f.write_all(briefing(&c, args)?.as_bytes())?;
+    let id = tasks::new_id("trabalho", now);
+    let path = tasks::path(cfg, &id);
+    // O pedido em itens existe antes de o agente subir: a ferramenta e a cobrança dele o leem.
+    let contract = match cfg.backend {
+        crate::config::Backend::Claude => {
+            crate::platform::create_dir_private(&tasks::dir(cfg))?;
+            let words = args["palavras"].as_str().unwrap_or(s("texto"));
+            contract::save(&path, &Contract::new(words, &args["itens"]))?;
+            Some(contract::load(&path)?)
+        }
+        crate::config::Backend::Agy => None,
+    };
+    let mut brief = briefing(&c, args)?;
+    if let Some(c) = &contract {
+        brief += &contract::brief(c);
+    }
+    f.write_all(brief.as_bytes())?;
     let prompt = format!(
         "Leia inteiro o briefing em {} e siga-o: ele traz o pedido, o contexto e como trabalhar.",
         file.display()
@@ -681,7 +704,6 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
         let ws = Some(s("frente"))
             .filter(|w| !w.is_empty())
             .map(String::from);
-        let id = tasks::new_id("trabalho", now);
         let event = db::Event {
             id: 0,
             ws: ws.clone(),
@@ -715,7 +737,6 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
             esforco: Some(s("esforco").into()),
             ..Saved::default()
         };
-        let path = tasks::path(cfg, &id);
         tasks::save(&path, &task)?;
         spawn_agy_worker(&id, None)?;
         return Ok(format!("{line}; ele aparece no painel"));
@@ -726,6 +747,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
         &format!("{PREFIX}{}", s("nome")),
         s("modelo"),
         s("esforco"),
+        &contract::session_args(cfg, &path)?,
         &prompt,
     )
     .output()
@@ -737,6 +759,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
     );
     if !out.status.success() {
         let _ = std::fs::remove_file(&file);
+        contract::forget(&path);
         return Err(refused(s("pasta"), said.trim()).into());
     }
     let cli_id = short_ids(&said).next().map(String::from);
@@ -744,7 +767,6 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
     let ws = Some(s("frente"))
         .filter(|w| !w.is_empty())
         .map(String::from);
-    let id = tasks::new_id("trabalho", now);
     let event = db::Event {
         id: 0,
         ws: ws.clone(),
@@ -774,6 +796,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
                 format!("pasta {}", s("pasta")),
                 format!("modelo {} · esforço {}", s("modelo"), s("esforco")),
             ],
+            wanted: contract.map_or(vec![], |c| contract::steps(&c, None)),
             ..Task::default()
         },
         pergunta: Some(s("texto").into()),
@@ -783,7 +806,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
         pasta: Some(s("pasta").into()),
         ..Saved::default()
     };
-    tasks::save(&tasks::path(cfg, &task.task.id), &task)?;
+    tasks::save(&path, &task)?;
     Ok(format!("{line}; ele aparece no painel"))
 }
 
@@ -885,6 +908,22 @@ pub fn follow(
             continue;
         }
         let running = a.state == "rodando";
+        // Com contrato, parar não é acabar: o leme confere antes de levar ao operador (`close`).
+        let ours = contract::load(&path).ok();
+        if ours.as_ref().is_some_and(|c| c.fechada >= c.vez) {
+            if !running {
+                continue;
+            }
+            // O operador falou direto na sessão dele: a vez que tinha fechado segue.
+            failed(&id, contract::edit(&path, |c| c.fechada = c.vez - 1));
+        }
+        let closes = ours.filter(|c| {
+            !running
+                && (a.state == "pronto"
+                    || contract::delivered(&path, c.vez).is_some()
+                    || limited(a))
+                && !(c.pronta && only_answered(&s, a))
+        });
         let mut said = a.heard.said.clone();
         if !running {
             said.extend(a.heard.end.iter().map(|(m, _)| m.clone()));
@@ -897,7 +936,10 @@ pub fn follow(
             hear(s, a, since);
             let t = &mut s.task;
             t.progress = None;
-            if a.state == ASKS {
+            if let Some(c) = &closes {
+                t.state = "rodando".into();
+                t.progress = Some(c.line(cfg.tz_hours));
+            } else if a.state == ASKS {
                 let text = a.last.as_deref().unwrap_or_default();
                 t.state = ASKS.into();
                 let asked = question(text, job_needs(&cfg.claude_dir, &a.id));
@@ -915,7 +957,14 @@ pub fn follow(
             }
         });
         failed(&id, done);
-        if tasks::ENDED.contains(&a.state.as_str()) {
+        if let Some(c) = closes {
+            if c.espera.as_ref().is_none_or(|h| h.ate <= now) {
+                let (cfg, a) = (cfg.clone(), a.clone());
+                ends.push(std::thread::spawn(move || {
+                    failed(&id, close(&cfg, &path, &s, &a))
+                }));
+            }
+        } else if tasks::ENDED.contains(&a.state.as_str()) {
             let (cfg, a) = (cfg.clone(), a.clone());
             ends.push(std::thread::spawn(move || {
                 failed(&id, end(&cfg, &path, &s, &a))
@@ -974,13 +1023,26 @@ fn end(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         Some(x) if only_answered(&s, a) => x.clone(),
         _ => summarize(cfg, path, &s.task.title, &a.state, a.last.as_deref()),
     };
-    // O que ele deixou: os arquivos e os PRs de agora.
-    let dir = folder(cfg, &s);
-    let (files, prs) = (changed(&dir, s.task.started_at), prs_of(cfg, &s, &dir));
+    finish(cfg, path, seen, &s, &a.state, summary, |_| ())
+}
+
+/// A tarefa acabada, com o que ele deixou: os arquivos e os PRs de agora, e o que `more` acrescenta.
+fn finish(
+    cfg: &Config,
+    path: &Path,
+    seen: &Saved,
+    s: &Saved,
+    state: &str,
+    summary: String,
+    more: impl FnOnce(&mut Task),
+) -> Res<()> {
+    let dir = folder(cfg, s);
+    let (files, prs) = (changed(&dir, s.task.started_at), prs_of(cfg, s, &dir));
     update(path, seen, |s| {
         let t = &mut s.task;
         t.summary = Some(summary);
-        t.state = a.state.clone();
+        t.state = state.into();
+        more(t);
         t.ended_at = Some(time::now_ms());
         t.progress = None;
         t.options.clear();
@@ -993,6 +1055,220 @@ fn end(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         }
         s.web = true;
     })
+}
+
+/// O CLI parou o trabalho pelo limite de uso da conta: passa sozinho, na hora da renovação.
+fn limited(a: &Agent) -> bool {
+    let said = a.last.as_deref().unwrap_or_default().to_lowercase();
+    // Só a mensagem do próprio CLI, que é curta: um texto do trabalho pode falar de limite.
+    said.len() < 300
+        && (said.contains("usage limit") || said.contains("hit your ") && said.contains("limit"))
+}
+
+/// O fim de uma vez de um trabalho com contrato (`contract.rs`): espera o que passa sozinho, confere a
+/// entrega e devolve o que falta, ou leva ao operador o resultado, ou a decisão que é dele. Tudo sai do
+/// que está no disco: com o app fechado no meio, a passada seguinte refaz.
+fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
+    let Some(_held) = tasks::try_lock(path, "fim")? else {
+        return Ok(());
+    };
+    let s = tasks::load(path)?;
+    let mut c = contract::load(path)?;
+    if tasks::ENDED.contains(&s.task.state.as_str())
+        || s.respondido != seen.respondido
+        || c.fechada >= c.vez
+    {
+        return Ok(());
+    }
+    let turn = c.vez;
+    let delivery = contract::delivered(path, turn);
+    let d = delivery.as_ref();
+    let said = a.last.as_deref().unwrap_or_default();
+    let dir = folder(cfg, &s);
+    let mut review = None;
+    let waited = c.espera.take();
+    let next = if let Some(h) = &waited {
+        Next::Return(contract::again(h))
+    } else if let Some(wait) = match d {
+        Some(d) => contract::waits(&mut c, d),
+        None if limited(a) => contract::hold(&mut c, "o limite de uso da conta", 60),
+        None => None,
+    } {
+        wait
+    } else {
+        let mut dirs = vec![dir.clone()];
+        dirs.extend(
+            cfg.repos
+                .iter()
+                .filter(|(k, d)| s.repos.contains(k) && *d != dir)
+                .map(|(_, d)| d.clone()),
+        );
+        let ran = s
+            .conversa
+            .as_deref()
+            .and_then(|x| transcript(&cfg.claude_dir, &a.cwd, x))
+            .map(|t| contract::ran(&t))
+            .unwrap_or_default();
+        let case = contract::Case {
+            contract: &c,
+            delivery: d,
+            said,
+            dirs: &dirs,
+            repos: &s.repos,
+            ran: &ran,
+            others: &others(cfg, &s, &c),
+        };
+        let r = match contract::review(cfg, &case) {
+            Ok((r, _)) => r,
+            Err(e) => {
+                eprintln!("leme: não conferi o trabalho {}: {e}", s.task.id);
+                contract::unreviewed(&c, d, &e.to_string())
+            }
+        };
+        let next = contract::next(&mut c, d, &r, &snapshot(&dir));
+        review = Some(r);
+        next
+    };
+    // O operador falou enquanto isso: vale a vez nova, e este fim não.
+    let keep = |c: &Contract| {
+        contract::edit(path, |now| {
+            let same = now.vez == turn;
+            if same {
+                *now = c.clone();
+            }
+            same
+        })
+    };
+    let wanted = contract::steps(&c, review.as_ref());
+    let answer = d.map_or(said, |d| d.resposta.as_str()).trim();
+    let (missing, unseen) = match next {
+        Next::Wait => {
+            if keep(&c)? {
+                update(path, seen, |s| s.task.progress = Some(c.line(cfg.tz_hours)))?;
+            }
+            return Ok(());
+        }
+        Next::Return(text) => {
+            if !keep(&c)? {
+                return Ok(());
+            }
+            let note = match &waited {
+                Some(h) => format!("O leme esperou ({}) e pediu para tentar de novo.", h.porque),
+                None => format!("O leme conferiu e devolveu o que falta:\n{}", open(&wanted)),
+            };
+            tasks::heard(path, &[told(format!("leme:{turn}"), note)])?;
+            update(path, seen, |s| s.task.wanted = wanted.clone())?;
+            let Err(e) = resume(cfg, path, &text, None) else {
+                return Ok(());
+            };
+            eprintln!("leme: o trabalho {} não voltou: {e}", s.task.id);
+            let r = review.unwrap_or_else(|| contract::unreviewed(&c, d, "ele não voltou"));
+            match contract::settled(&c, &r) {
+                Next::Done {
+                    falta,
+                    sem_conferir,
+                } => (falta, sem_conferir),
+                _ => return Ok(()),
+            }
+        }
+        Next::Ask(q) => {
+            tasks::heard(path, &[told(format!("entrega:{turn}"), answer.into())])?;
+            update(path, seen, |s| {
+                s.web = true;
+                let t = &mut s.task;
+                t.state = ASKS.into();
+                t.progress = None;
+                t.text = Some(answer.into());
+                t.summary = Some(q.text());
+                t.options = q.opcoes.iter().map(|o| o.rotulo.clone()).collect();
+                t.wanted = wanted;
+            })?;
+            c.fechada = turn;
+            return keep(&c).map(|_| ());
+        }
+        Next::Done {
+            falta,
+            sem_conferir,
+        } => (falta, sem_conferir),
+    };
+    let list = |l: &[String]| l.iter().map(|x| format!("\n- {x}")).collect::<String>();
+    let mut text = answer.to_string();
+    if !missing.is_empty() {
+        text += &format!("\n\n**O que ficou de fora:**\n{}", list(&missing));
+    }
+    if !unseen.is_empty() {
+        text += &format!("\n\n**O que o leme não conferiu:**\n{}", list(&unseen));
+    }
+    if let Some(q) = d.and_then(|d| d.decisao.as_ref()) {
+        text += &format!("\n\n**Ficou uma pergunta:**\n\n{}", q.text());
+    }
+    let state = if missing.is_empty() {
+        "pronto"
+    } else {
+        tasks::OPEN
+    };
+    let summary = summarize(cfg, path, &s.task.title, state, Some(&text));
+    tasks::heard(path, &[told(format!("entrega:{turn}"), text.clone())])?;
+    finish(cfg, path, seen, &s, state, summary, |t| {
+        t.text = Some(text);
+        t.wanted = wanted;
+    })?;
+    (c.fechada, c.pronta) = (turn, true);
+    keep(&c).map(|_| ())
+}
+
+/// Uma linha da conversa de um trabalho que não veio do transcript dele: a entrega, ou o próprio leme.
+fn told(from: String, text: String) -> Told {
+    Told {
+        text,
+        at: time::now_ms(),
+        from: Some(from),
+        ..Told::default()
+    }
+}
+
+/// Os itens que faltam, um por linha.
+fn open(wanted: &[tasks::Step]) -> String {
+    wanted
+        .iter()
+        .filter(|i| i.state == "falhou")
+        .map(|i| format!("\n- {}: {}", i.label, i.note.as_deref().unwrap_or("falta")))
+        .collect()
+}
+
+/// Os outros trabalhos que a mesma mensagem do operador abriu, com os itens deles: o que foi para um não
+/// falta no outro.
+fn others(cfg: &Config, s: &Saved, c: &Contract) -> String {
+    tasks::all(cfg)
+        .iter()
+        .filter(|o| o.task.kind == "trabalho" && o.task.id != s.task.id)
+        .filter_map(|o| {
+            let theirs = contract::load(&tasks::path(cfg, &o.task.id)).ok()?;
+            (theirs.palavras.first() == c.palavras.first())
+                .then(|| format!("«{}»:\n{}\n", o.task.title, theirs.list()))
+        })
+        .collect()
+}
+
+/// O retrato do repositório: os commits de cada branch e o que mudou na pasta. Igual depois de uma
+/// volta, insistir não adianta.
+fn snapshot(dir: &Path) -> String {
+    let git = |args: &[&str]| {
+        crate::platform::program("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map(|o| o.stdout)
+            .unwrap_or_default()
+    };
+    let mut h = std::hash::DefaultHasher::new();
+    git(&["for-each-ref", "--format=%(objectname) %(refname)"]).hash(&mut h);
+    git(&["status", "--porcelain"]).hash(&mut h);
+    git(&["diff", "--stat"]).hash(&mut h);
+    format!("{:x}", h.finish())
 }
 
 /// O resumo de duas linhas: um Haiku com esforço baixo e nenhuma ferramenta, que só lê a última
@@ -1054,7 +1330,9 @@ fn folder(cfg: &Config, s: &Saved) -> PathBuf {
 /// Acorda o trabalho com `text`, em qualquer estado: rodando (`deliver` espera a pausa dele), parado
 /// numa pergunta ou já acabado. A tarefa fica `acordando` enquanto isso, e ninguém mais mexe nela; se
 /// não deu, ela volta a ser o que era, e o erro diz o que fazer, nunca o cru do sistema.
-fn resume(cfg: &Config, path: &Path, text: &str) -> Res<()> {
+///
+/// `words`: o que o operador disse, que entra no pedido; sem elas, quem fala é o leme.
+fn resume(cfg: &Config, path: &Path, text: &str, words: Option<&str>) -> Res<()> {
     jobs_on(cfg)?;
     let now = time::now_ms();
     let (before, s) = tasks::edit(path, |s| {
@@ -1075,10 +1353,18 @@ fn resume(cfg: &Config, path: &Path, text: &str) -> Res<()> {
         s.task.options.clear();
         Ok((before, s.clone()))
     })?;
+    // A vez sobe antes de ele acordar: o servidor da entrega a lê ao subir.
+    let asked = contract::load(path).ok();
+    if asked.is_some() {
+        contract::edit(path, |c| c.turn(words))?;
+    }
     let woke = match cfg.backend {
         crate::config::Backend::Agy => wake_agy(path, &s, text),
         crate::config::Backend::Claude => wake(cfg, &s, text),
     };
+    if let (Err(_), Some(was)) = (&woke, asked) {
+        contract::edit(path, |c| *c = was)?;
+    }
     let id = woke.as_ref().ok().cloned();
     let after = tasks::edit(path, |s| {
         match id {
@@ -1683,7 +1969,8 @@ pub fn deliver(cfg: &Config, last: &mut Last) -> bool {
             Ok(l) if !l.is_empty() => l,
             _ => continue,
         };
-        if let Err(e) = resume(cfg, &path, &said(cfg, s, &list)) {
+        let words: Vec<&str> = list.iter().map(|m| m.text.as_str()).collect();
+        if let Err(e) = resume(cfg, &path, &said(cfg, s, &list), Some(&words.join("\n\n"))) {
             let ns: Vec<u32> = list.iter().map(|m| m.n).collect();
             let marked = tasks::mark_told(&path, &ns, now, Some(&e.to_string()));
             failed(&s.task.id, marked);
@@ -2142,6 +2429,7 @@ mod tests {
             "leme · dedup",
             "opus",
             "high",
+            &["--allowedTools".into(), "mcp__leme_contrato".into()],
             "Leia o briefing",
         );
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
@@ -2155,6 +2443,9 @@ mod tests {
                 "opus",
                 "--effort",
                 "high",
+                "--allowedTools",
+                "mcp__leme_contrato",
+                "--",
                 "Leia o briefing"
             ]
         );
@@ -2264,7 +2555,7 @@ mod tests {
         // do começo: com qualquer opção a mais, ele abriria uma cópia, com outro modelo.
         let listed = time::now_ms();
         std::thread::sleep(Duration::from_millis(2));
-        resume(&cfg, &path, "Não, só as visíveis.").unwrap();
+        resume(&cfg, &path, "Não, só as visíveis.", None).unwrap();
         let s = tasks::load(&path).unwrap();
         assert_eq!((s.task.state.as_str(), s.respostas), ("rodando", 1));
         let resumed = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
@@ -2339,7 +2630,7 @@ mod tests {
         copy.task.state = ASKS.into();
         let copy_path = tasks::path(&cfg, "trabalho:copia");
         tasks::save(&copy_path, &copy).unwrap();
-        resume(&cfg, &copy_path, "COPIA, só as visíveis.").unwrap();
+        resume(&cfg, &copy_path, "COPIA, só as visíveis.", None).unwrap();
         assert_eq!(
             tasks::load(&copy_path).unwrap().cli.as_deref(),
             Some("9f8e7d6c")
