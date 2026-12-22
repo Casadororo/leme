@@ -106,16 +106,24 @@ núcleo, com teste.
   cérebro manda só o texto, que vai num arquivo; texto que cita arquivo de segredo não roda, a saída
   volta redigida e o turno fica contaminado. A ferramenta de comandos continua só com o `git` e o `gh`
   de leitura.
+  - **Com texto de terceiros no turno, pede o Enter** (T1): o cartão mostra o comando e o texto exato.
+    A contaminação que só as próprias conferências trouxeram não conta, senão corrigir a consulta e
+    conferir de novo no mesmo turno pararia a cada vez; qualquer outra origem no turno volta a pedir.
+  - **No `psql`, texto com `\` não roda:** ela abre os comandos do programa, e um deles roda o shell.
+    Que a consulta só leia, quem garante é o usuário do banco (só `SELECT`, nunca superusuário), e não
+    o `default_transaction_read_only`, que o próprio texto desliga.
 - **Segredos:** uma regra de permissão do `--settings`, igual no cérebro e nos trabalhadores, nega o
-  Read e o Grep em `.env*`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `*credentials*`,
-  `*secret*`, `.kamal/secrets*` e `tmp/local_secret.txt`. A busca numa pasta inteira também pula
+  Read e o Grep em `.env*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ed25519*`,
+  `*credentials*`, `*secret*`, `.netrc`, `.npmrc`, `.pypirc`, `.aws/`, `*.tfvars*`, `*kubeconfig*`,
+  `.kube/config`, `.git/config`, `.kamal/secrets*` e `tmp/local_secret.txt` (`brain::SECRETS`; o
+  histórico e o `agy` usam a mesma lista). A busca numa pasta inteira também pula
   esses arquivos (testado com isca). O Glob ainda lista os nomes.
 - **Níveis, decididos no núcleo:**
 
   | Nível | Exemplos | Como roda |
   |:-|:-|:-|
   | T0 descobrir | memória, conferência, ler código e docs, ler Slack, ler cards, aprofundar (o trabalhador de pesquisa, só dentro de um turno aberto pelo operador) | direto |
-  | T1 interno e reversível | começar um trabalho num repositório | só pedido pelo operador: as palavras dele no turno, ou o «sim» dele («pode», «manda», a mensagem inteira) à oferta do turno anterior; direto e cancelável, ou cartão + Enter com o turno contaminado. A ideia do leme não vira ação nem cartão: vira uma frase de oferta na resposta |
+  | T1 interno e reversível | começar um trabalho num repositório; uma conferência num turno contaminado | só pedido pelo operador: as palavras dele no turno, ou o «sim» dele («pode», «manda», a mensagem inteira) à oferta do turno anterior; direto e cancelável, ou cartão + Enter com o turno contaminado. A ideia do leme não vira ação nem cartão: vira uma frase de oferta na resposta |
   | T2 visível a outras pessoas | mensagem no Slack, abrir card, comentário em PR ou card | cartão com o texto e o destino exatos + Enter; editou, pede de novo |
   | T3 difícil de desfazer | merge, deploy, mover, arquivar ou decidir card, apagar | ordem explícita + o nome do alvo digitado (o núcleo recusa a aprovação sem ele, venha de onde vier) |
 
@@ -180,6 +188,12 @@ núcleo, com teste.
 - Dois trabalhadores, pelo MCP do Slack da conta. O **enviador** só tem a ferramenta de envio,
   nenhuma memória e nenhuma leitura; recebe apenas o texto e o destino aprovados. O **leitor** só tem
   leitura e busca e confere no destino depois do envio.
+- **O destino do cartão é o do id, não o nome que o modelo deu** (`slack::checked`). Ao propor, o leme
+  lê no Slack de quem é o id, com um leitor que só pode fazer aquela chamada (a entrada inteira
+  conferida pelo portão), e o nome sai do resultado da ferramenta, nunca da resposta do leitor nem dos
+  argumentos do cérebro. O cartão mostra esse nome, e avisa quando ele não é o que o modelo disse. Sem
+  conseguir conferir (o Slack não respondeu, o id não existe, uma conversa direta `D…`), o cartão põe
+  o id ao lado do nome e diz que não conferiu.
 - O que se lê do Slack é texto de terceiros: nunca vira fato confiável.
 - **Só as ferramentas do trabalhador:** os dois sobem com os outros servidores MCP da conta negados
   no `--settings`, e, no Slack, com as ferramentas que não são as deles negadas pelo nome (o leitor
@@ -208,9 +222,17 @@ núcleo, com teste.
 ## Histórico: `git` e `gh` só de leitura
 
 O cérebro e a pesquisa leem o histórico e o GitHub pela ferramenta de comandos (`Bash`). Ela vem com
-`--allowedTools` só nos começos de leitura (`Bash(git -C *)`, `Bash(gh pr view *)`, …) e com o
-portão num hook `PreToolUse` (`leme portao`, `src/history.rs`), que confere cada comando antes de
-rodar e recusa, com o motivo de volta ao modelo:
+`--allowedTools` só para o `leme _ler` daquela regra e com o portão num hook `PreToolUse`
+(`leme portao`, `src/history.rs`), que confere cada comando antes de rodar e recusa, com o motivo de
+volta ao modelo:
+
+- **Quem roda o `git` e o `gh` é o leme.** O portão troca cada um do comando liberado por
+  `leme _ler <regra> …` (o `updatedInput` do hook, sem `permissionDecision`: o `--allowedTools`
+  continua decidindo). O `_ler` confere tudo de novo sozinho, roda sem shell e **tira o segredo
+  versionado**: o trecho dele some do diff (`log -p`, `show`, `diff`, `gh pr diff`), e o conteúdo pedido
+  pelo id é recusado, como no `agy`, pelo mesmo código (`agy_read::reading`). Com o hook mudo, o
+  comando cru do modelo não tem permissão. O que o `gh api` devolve em JSON (o `patch` de um arquivo, um
+  blob pelo id) não passa por esse corte.
 
 - **Um comando só** para o trabalhador e a pesquisa: nem encadeamento, nem substituição, nem
   redirecionamento em qualquer lugar, nem entre aspas. **O cérebro encadeia** comandos de leitura com
@@ -230,7 +252,8 @@ rodar e recusa, com o motivo de volta ao modelo:
   `git diff a b` compararia quaisquer arquivos), com `log`, `show`, `diff`, `branch`, `tag`,
   `rev-parse`, `merge-base`, `ls-tree`, `cat-file` e `ls-remote`, e para cada um uma lista fechada
   de opções pelo nome inteiro (o git aceita abreviação: `--out` seria o `--output`, que escreve
-  arquivo). Nenhuma opção global (`-c`, `--git-dir`), nenhum `--no-index`, `--ext-diff` ou
+  arquivo). Nem o `--get-url` do `ls-remote`, que imprime a senha embutida no endereço. Nenhuma opção
+  global (`-c`, `--git-dir`), nenhum `--no-index`, `--ext-diff` ou
   `--upload-pack`; nenhum argumento absoluto, com `..` ou com nome de arquivo de segredo; `branch` e
   `tag` só listam; `ls-remote` só pelo nome do remoto. Nada de `fetch`, `checkout`, `reset` nem
   `push`: o estado remoto vem do `gh`.
@@ -262,9 +285,12 @@ rodar e recusa, com o motivo de volta ao modelo:
 ## Pesquisa (`aprofundar`)
 
 - Um trabalhador só de leitura e sem memória: Read, Grep e Glob nas pastas da pergunta e na do leme,
-  o histórico delas e o GitHub pelo portão acima, e WebSearch e WebFetch só quando o cérebro pede a
-  web. Nada de escrita, de memória, de Slack ou de MCP (`--strict-mcp-config`). O portão libera só
-  essas ferramentas e só caminho dentro das pastas.
+  o histórico delas e o GitHub pelo portão acima. Nada de escrita, de memória, de Slack ou de MCP
+  (`--strict-mcp-config`). O portão libera só essas ferramentas e só caminho dentro das pastas.
+- **Quem busca na web não lê o código.** Com a web, ele tem só WebSearch e WebFetch: nenhuma pasta,
+  nenhum `git` nem `gh`. Um texto plantado num arquivo ou numa página faria a mesma sessão ler o
+  código e mandá-lo para fora dentro de um endereço. O pedido (e a ordem da agenda) que junta a web
+  com um repositório é recusado, e quem precisa dos dois lê o código na conversa e junta.
 - Um teto de custo por chamada (`--max-budget-usd`) e um prazo; `/parar` e Ctrl+C o param.
 - Usou a web ou leu texto de outras pessoas no GitHub, o turno que recebe o resultado fica
   contaminado.

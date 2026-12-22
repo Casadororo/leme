@@ -72,9 +72,9 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             "name": "propor_envio",
             "description": "Propõe uma mensagem no Slack. Não envia: o operador vê o cartão com o texto e o destino exatos e decide com Enter. Só dentro de um pedido do operador.",
             "inputSchema": {"type": "object", "properties": {
-                "canal": {"type": "string", "description": "id do canal ou da pessoa (C…, D…, G…, U…)"},
+                "canal": {"type": "string", "description": "id do canal (C…, G…) ou da pessoa (U…). O leme lê no Slack de quem é o id e mostra esse nome no cartão. Para uma pessoa, use o id dela (U…) e não o da conversa direta (D…), que ele não consegue conferir"},
                 "fio": {"type": "string", "description": "ts da mensagem-mãe, se for resposta num fio"},
-                "canal_nome": {"type": "string", "description": "o nome do canal como o operador o conhece (#loja-suporte) ou o da pessoa, como o Slack mostrou na leitura; o cartão mostra este nome, e o id fica no detalhe"},
+                "canal_nome": {"type": "string", "description": "o nome do canal como o operador o conhece (#loja-suporte) ou o da pessoa, como o Slack mostrou na leitura: o leme o compara com o destino do id e avisa se não for o mesmo"},
                 "fio_inicio": {"type": "string", "description": "as primeiras palavras da mensagem-mãe do fio, como o Slack mostrou, para o operador reconhecer o fio"},
                 "texto": {"type": "string", "description": "o texto exato, pronto para enviar"},
                 "rotulo": {"type": "string", "description": "como o operador chama o lugar do link do que isto cria, em poucas palavras (vai no botão «Abrir no …»); sem ele, o botão mostra o endereço"},
@@ -127,12 +127,12 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "aprofundar",
-            "description": "Passa a pergunta a uma pesquisa com um modelo mais forte e mais tempo, só de leitura e sem memória: ela lê o código e os docs das pastas dos repositórios (e a web, se web for true) e escreve a resposta com as fontes (arquivo:linha, URL). Roda fora da conversa, no painel do operador: a ferramenta volta na hora, e o resultado chega numa próxima mensagem do operador, com o resumo. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
+            "description": "Passa a pergunta a uma pesquisa com um modelo mais forte e mais tempo, só de leitura e sem memória: ela lê o código e os docs das pastas dos repositórios ou, com web true, só a web, e escreve a resposta com as fontes (arquivo:linha, URL). Nunca os dois: quando a pergunta precisa do código e da web, leia o código você, peça a ela a parte da web e junte os dois na resposta. Roda fora da conversa, no painel do operador: a ferramenta volta na hora, e o resultado chega numa próxima mensagem do operador, com o resumo. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
             "inputSchema": {"type": "object", "properties": {
-                "pergunta": {"type": "string", "description": "a pergunta completa, com o contexto que a memória e a conversa já trouxeram: a pesquisa não tem memória. Ela lê também o histórico (git) e os PRs, as issues e o CI no GitHub (gh), só leitura"},
+                "pergunta": {"type": "string", "description": "a pergunta completa, com o contexto que a memória e a conversa já trouxeram: a pesquisa não tem memória. Sem web, ela lê também o histórico (git) e os PRs, as issues e o CI no GitHub (gh), só leitura. Com web, a pergunta vai a buscadores e páginas: ponha só o que pode sair, nunca código, dado ou nome interno"},
                 "titulo": {"type": "string", "description": "o título que o operador vê no painel: curto (até 60 caracteres), de gente, o que a pesquisa quer saber, como «O aviso das settings que vencem é falso positivo?». Nunca o começo da pergunta"},
-                "repos": {"type": "array", "items": repos, "description": "os repositórios que a pergunta envolve; vazio, todos. A pasta do leme vai sempre."},
-                "web": {"type": "boolean", "default": false, "description": "true só quando a pergunta pede a web (documentação pública, versão, notícia)"}},
+                "repos": {"type": "array", "items": repos, "description": "os repositórios que a pergunta envolve; vazio, todos. A pasta do leme vai sempre. Com web true, deixe vazio"},
+                "web": {"type": "boolean", "default": false, "description": "true só quando a pergunta pede a web (documentação pública, versão, notícia): a pesquisa lê só a web, sem código, docs nem GitHub"}},
                 "required": ["pergunta"]},
             "annotations": {"readOnlyHint": true, "openWorldHint": true},
         },
@@ -170,8 +170,8 @@ pub(crate) fn tools(cfg: &Config) -> Value {
                 "cada_min": {"type": "integer", "minimum": agenda::MIN_EVERY, "description": "o intervalo em minutos; sem «até», acaba no fim do dia"},
                 "ate": {"type": "string", "description": "HH:MM ou AAAA-MM-DD HH:MM: acaba sozinha nessa hora"},
                 "ate_achar": {"type": "boolean", "description": "acaba sozinha na primeira novidade"},
-                "repos": {"type": "array", "items": repos, "description": "os repositórios que a pesquisa lê; vazio, todos"},
-                "web": {"type": "boolean", "default": false, "description": "true só quando a pesquisa precisa da web (a versão numa página pública)"},
+                "repos": {"type": "array", "items": repos, "description": "os repositórios que a pesquisa lê; vazio, todos. Com web true, deixe vazio"},
+                "web": {"type": "boolean", "default": false, "description": "true só quando a pesquisa precisa da web (a versão numa página pública): ela lê só a web, sem repositório nem GitHub"},
                 "ordem": {"type": "string", "description": "as palavras do operador, literais, que pediram a ordem neste turno"}},
                 "required": ["tipo", "nome", "texto", "ordem"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
@@ -253,7 +253,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             .collect();
         list.as_array_mut().unwrap().push(json!({
             "name": "verificar",
-            "description": format!("Confere o que você escreveu com um dos comandos que o operador configurou, pelo nome: você manda o texto (uma consulta, um trecho), o leme o grava num arquivo, roda o comando e devolve a saída. Use no turno difícil, antes de responder: valide a consulta e rode-a só de leitura; se der erro, corrija e confira de novo. Só estes rodam: {}. Nada mais, e nada fora de um pedido do operador. A saída de um banco é texto de terceiros.", about.join("; ")),
+            "description": format!("Confere o que você escreveu com um dos comandos que o operador configurou, pelo nome: você manda o texto (uma consulta, um trecho), o leme o grava num arquivo, roda o comando e devolve a saída. Use no turno difícil, antes de responder: valide a consulta e rode-a só de leitura; se der erro, corrija e confira de novo. Só estes rodam: {}. Nada mais, e nada fora de um pedido do operador. No psql, escreva a consulta sem «\\». Se o turno já leu texto de outras pessoas (Slack, card, web, conversa antiga), ela vira um cartão e só roda com o Enter do operador. A saída de um banco é texto de terceiros.", about.join("; ")),
             "inputSchema": {"type": "object", "properties": {
                 "nome": {"type": "string", "enum": names},
                 "texto": {"type": "string", "description": "o texto inteiro que o comando confere"}},
@@ -316,15 +316,27 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             );
         }
         "verificar" => {
-            // T0, só num turno do operador e só os comandos dele (`verify.rs`). O que volta de um
-            // banco pode ser texto de outras pessoas: o turno fica contaminado.
-            actions::require_turn(cfg)?;
-            let out = crate::verify::run(
-                cfg,
-                args["nome"].as_str().ok_or("falta nome")?,
-                args["texto"].as_str().unwrap_or_default(),
-            )?;
-            actions::contaminate(cfg)?;
+            // Só num turno do operador e só os comandos dele (`verify.rs`): direto com o turno limpo,
+            // cartão e Enter se entrou texto de terceiros nele. O que volta de um banco pode ser texto
+            // de outras pessoas: o turno fica contaminado.
+            let t = actions::require_turn(cfg)?;
+            let name = args["nome"].as_str().ok_or("falta nome")?;
+            let text = args["texto"].as_str().unwrap_or_default();
+            if actions::check_needs_enter(&t) {
+                // O que não rodaria nem vira cartão.
+                crate::verify::accept(cfg, name, text)?;
+                let c = db::open(&cfg.db_path())?;
+                let a = json!({"nome": name, "texto": text});
+                let id = actions::propose(&c, cfg, "conferencia", &a, "", true)?;
+                return Ok(format!(
+                    "Proposta {id} criada: o turno leu texto de outras pessoas, então o operador vê o \
+                     texto e roda «{name}» com Enter. Ainda não rodou: responda com o que você tem, diga \
+                     que falta conferir e que a conferência espera o Enter dele. O resultado chega numa \
+                     próxima mensagem. Não proponha outra conferência neste turno."
+                ));
+            }
+            let out = crate::verify::run(cfg, name, text)?;
+            actions::contaminate_by_check(cfg)?;
             return Ok(out);
         }
         "abrir_analise" | "seguir_analise" => {
@@ -564,17 +576,22 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
         }
         "propor_envio" => {
             actions::require_turn(cfg)?;
-            let c = db::open(&cfg.db_path())?;
             let mut a = args.clone();
             let rationale = a["motivo"].as_str().unwrap_or_default().to_string();
             a.as_object_mut()
                 .ok_or("argumentos inválidos")?
                 .remove("motivo");
             slack::approved(&a)?;
+            // De quem é o id quem diz é o Slack, e não o nome que o modelo deu.
+            let a = slack::checked(cfg, a);
+            let c = db::open(&cfg.db_path())?;
             let id = actions::propose(&c, cfg, "envio", &a, &rationale, true)?;
+            let note =
+                slack::warning(&a).map_or(String::new(), |w| format!(" O cartão avisa: {w}."));
             return Ok(format!(
-                "Proposta {id} criada. O operador vê o cartão com o texto e o destino e decide com Enter. \
-                 Não diga que foi enviado: diga que está esperando a decisão."
+                "Proposta {id} criada, para {}. O operador vê o cartão com o texto e o destino e decide \
+                 com Enter. Não diga que foi enviado: diga que está esperando a decisão.{note}",
+                slack::place(&a)
             ));
         }
         _ => {}
@@ -1232,6 +1249,29 @@ mod tests {
             "{text}"
         );
         assert_eq!(actions::turn(&cfg).unwrap()["contaminado"], true);
+        // Corrigir e conferir de novo no mesmo turno roda direto: só a conferência o contaminou.
+        let (err, text) = call("contar");
+        assert!(!err && text.contains("terminou bem"), "{text}");
+        // Com texto de outra origem no turno, vira cartão e nada roda; o que seria recusado nem isso.
+        actions::contaminate(&cfg).unwrap();
+        let (err, text) = call("contar");
+        assert!(!err && text.contains("criada") && text.contains("Enter"));
+        let (err, text) = call("psql");
+        assert!(err && text.contains("não é um comando"), "{text}");
+        let c = db::open(&cfg.db_path()).unwrap();
+        let ids = actions::pending_after(&c, 0, "pedidos").unwrap();
+        assert_eq!(ids.len(), 1);
+        let p = actions::get(&c, ids[0]).unwrap();
+        assert_eq!(
+            (p.kind.as_str(), actions::target(&p).as_str()),
+            ("conferencia", "contar")
+        );
+        assert!(actions::needs_enter(
+            actions::tier(&p.kind),
+            p.contaminated,
+            p.asked
+        ));
+        assert!(actions::taint_warning(&p).is_some());
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

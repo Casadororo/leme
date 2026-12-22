@@ -1,10 +1,12 @@
 //! O `leme mcp` de uma sessão do `agy` (`leme mcp --regra <regra>`). O `agy` ignora um hook que falha,
 //! então ele não recebe ferramenta nativa de leitura, de terminal nem de escrita: lê por aqui, e cada
-//! chamada é conferida no núcleo contra a regra da sessão, com o hook ou sem ele.
+//! chamada é conferida no núcleo contra a regra da sessão, com o hook ou sem ele. O histórico do
+//! Claude Code (`leme _ler`) roda pelo mesmo caminho.
 
 use crate::Res;
 use crate::config::Config;
 use serde_json::{Value, json};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -303,33 +305,77 @@ impl Server {
         };
         crate::history::check_read(command, &self.rule)?;
         let words = crate::history::words_in(one, true)?;
-        let cmd = match words.first().map(String::as_str) {
-            Some("git") => {
-                // O `-C` é texto: uma ligação dentro do repositório não leva a outra pasta.
-                allowed(&words[2], &self.rule)?;
-                no_secret_object(&words[2], &words[3..])?;
-                let mut cmd = git();
-                cmd.args(git_args(&words[1..]));
-                cmd
-            }
-            Some("gh") => {
-                let prog = std::env::var("LEME_GH").unwrap_or_else(|_| "gh".into());
-                let mut cmd = crate::platform::program(&prog);
-                cmd.args(&words[1..]);
-                cmd
-            }
-            _ => return Err("só git e gh de leitura".into()),
-        };
-        let (ok, out, err) = run(cmd)?;
+        let (ok, out, err) = run(reading(&words, &self.rule)?)?;
         let out = without_secrets(&out);
         if crate::history::third_party(one) {
             crate::actions::contaminate(cfg)?;
         }
         Ok(match ok {
             true => out,
-            false => format!("{out}\n[falhou] {}", err.trim()),
+            // O endereço de um remoto pode levar a senha dele.
+            false => format!("{out}\n[falhou] {}", crate::redact::redact(err.trim())),
         })
     }
+}
+
+/// O `git` ou o `gh` de leitura já conferido (`history::check_words`), protegido e sem o segredo
+/// versionado pelo nome do objeto. O do conteúdo sai na saída (`Hide`).
+fn reading(words: &[String], rule: &Value) -> Res<std::process::Command> {
+    Ok(match words.first().map(String::as_str) {
+        Some("git") => {
+            // O `-C` é texto: uma ligação dentro do repositório não leva a outra pasta.
+            allowed(&words[2], rule)?;
+            no_secret_object(&words[2], &words[3..])?;
+            let mut cmd = git();
+            cmd.args(git_args(&words[1..]));
+            cmd
+        }
+        Some("gh") => {
+            let prog = std::env::var("LEME_GH").unwrap_or_else(|_| "gh".into());
+            let mut cmd = crate::platform::program(&prog);
+            cmd.args(&words[1..]);
+            cmd
+        }
+        _ => return Err("só git e gh de leitura".into()),
+    })
+}
+
+/// `leme _ler <regra> git|gh …`: o que a ferramenta de comandos do Claude Code roda no lugar do `git`
+/// e do `gh` do modelo (`history::through`). Confere de novo, sem depender do hook, e escreve a saída
+/// à medida que ela chega, para um `| head` encerrar o comando. Devolve o código de saída.
+pub fn reader_main(args: &[String]) -> Res<i32> {
+    let (rule, words) = args.split_first().ok_or("_ler <regra> git|gh …")?;
+    let rule: Value = serde_json::from_str(&std::fs::read_to_string(rule)?)?;
+    crate::history::check_words(words, &rule)?;
+    let mut child = reading(words, &rule)?
+        .envs(NO_PAGER)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut err = child.stderr.take().ok_or("sem stderr")?;
+    let err = std::thread::spawn(move || {
+        let mut said = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut err, &mut said);
+        String::from_utf8_lossy(&said).into_owned()
+    });
+    let mut from = std::io::BufReader::new(child.stdout.take().ok_or("sem stdout")?);
+    let mut to = std::io::stdout().lock();
+    let (mut hide, mut line) = (Hide::default(), Vec::new());
+    while std::io::BufRead::read_until(&mut from, b'\n', &mut line)? > 0 {
+        let shown = String::from_utf8_lossy(&line);
+        // Quem lia (um `head`) já fechou: acabou.
+        if to.write_all(hide.pass(&shown).as_bytes()).is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(0);
+        }
+        line.clear();
+    }
+    let _ = to.flush();
+    let code = child.wait()?.code().unwrap_or(1);
+    eprint!("{}", crate::redact::redact(&err.join().unwrap_or_default()));
+    Ok(code)
 }
 
 fn text_result(r: Result<String, String>) -> Value {
@@ -363,13 +409,8 @@ fn allowed(path: &str, rule: &Value) -> Result<PathBuf, String> {
 }
 
 fn secret_file(path: &str) -> bool {
-    let kept = path.split(['/', '\\']).any(|c| {
-        matches!(
-            c.to_ascii_lowercase().as_str(),
-            ".git" | "git~1" | ".netrc" | ".npmrc" | ".pypirc"
-        )
-    });
-    kept || crate::agy::is_secret_path(path)
+    let git = |c: &str| matches!(c.to_ascii_lowercase().as_str(), ".git" | "git~1");
+    path.split(['/', '\\']).any(git) || crate::agy::is_secret_path(path)
 }
 
 /// O segredo versionado não sai do histórico pelo nome do objeto: nem por `revisão:caminho` de um
@@ -382,6 +423,10 @@ fn no_secret_object(dir: &str, words: &[String]) -> Res<()> {
     };
     for word in words.iter().skip(1).take_while(|w| *w != "--") {
         if word.starts_with('-') {
+            // O diff diria `config` em vez de `.aws/config`, e o corte não veria o segredo.
+            if word.strip_prefix("--relative=").is_some_and(secret_file) {
+                return Err(format!("{word} é pasta de segredo: o leme não lê").into());
+            }
             continue;
         }
         if word.contains(':') {
@@ -426,30 +471,37 @@ fn git_args(words: &[String]) -> Vec<&str> {
 
 /// Tira do diff o trecho de cada arquivo de segredo: `log -p`, `show`, `diff` e `gh pr diff`.
 fn without_secrets(out: &str) -> String {
-    let mut kept = String::with_capacity(out.len());
-    let mut skipping = false;
-    for line in out.split_inclusive('\n') {
+    let mut hide = Hide::default();
+    out.split_inclusive('\n').map(|l| hide.pass(l)).collect()
+}
+
+/// O corte de `without_secrets`, uma linha por vez.
+#[derive(Default)]
+struct Hide {
+    skipping: bool,
+}
+
+impl Hide {
+    /// A linha, o aviso no lugar do começo de um trecho de segredo, ou nada dentro dele.
+    fn pass<'a>(&mut self, line: &'a str) -> &'a str {
         // Com `--graph`, o desenho vem antes.
         let bare = line.trim_start_matches(['|', '*', '\\', '/', ' ', '_', '.', '-']);
         if bare.starts_with("diff --") {
-            skipping = bare
+            self.skipping = bare
                 .split_whitespace()
                 .any(|w| secret_file(w.trim_matches('"')));
-            if skipping {
-                kept.push_str("[diff de arquivo de segredo omitido]\n");
+            if self.skipping {
+                return "[diff de arquivo de segredo omitido]\n";
             }
         } else if line.starts_with("commit ")
             || line
                 .trim_start_matches(['|', '\\', '/', ' '])
                 .starts_with("* commit ")
         {
-            skipping = false;
+            self.skipping = false;
         }
-        if !skipping {
-            kept.push_str(line);
-        }
+        if self.skipping { "" } else { line }
     }
-    kept
 }
 
 /// O `git` protegido (`git::guard`) e sem o que o config do repositório mudaria na saída: a cor e as
@@ -469,16 +521,19 @@ fn git() -> std::process::Command {
     cmd
 }
 
+/// Sem paginador e sem pergunta no terminal.
+const NO_PAGER: [(&str, &str); 5] = [
+    ("GIT_PAGER", "cat"),
+    ("PAGER", "cat"),
+    ("GH_PAGER", "cat"),
+    ("GH_PROMPT_DISABLED", "1"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+];
+
 /// Roda com prazo e sem a entrada do leme, que é o protocolo: (saiu bem, stdout, stderr).
 fn run(mut cmd: std::process::Command) -> Res<(bool, String, String)> {
     let mut child = cmd
-        .envs([
-            ("GIT_PAGER", "cat"),
-            ("PAGER", "cat"),
-            ("GH_PAGER", "cat"),
-            ("GH_PROMPT_DISABLED", "1"),
-            ("GIT_TERMINAL_PROMPT", "0"),
-        ])
+        .envs(NO_PAGER)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

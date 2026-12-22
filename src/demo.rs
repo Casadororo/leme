@@ -664,6 +664,20 @@ fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
         line = l;
         break;
     }
+    // O leitor que confere de quem é o id do canal (`slack::resolve`): só o canal do demo existe.
+    if line.contains("Você confere um destino do Slack") {
+        let said = if line.contains("C0LOJA42") {
+            "Channel: #loja-suporte (C0LOJA42)\n\n"
+        } else {
+            "channel_not_found"
+        };
+        demo_out(
+            &json!({"type":"user","message":{"content":[{"type":"tool_result","content":said}]}})
+                .to_string(),
+        );
+        demo_out(r#"{"type":"result","is_error":false,"total_cost_usd":0.001,"result":"ok"}"#);
+        return Ok(());
+    }
     let settings = args
         .windows(2)
         .find(|w| w[0] == "--settings")

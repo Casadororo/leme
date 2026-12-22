@@ -24,7 +24,7 @@ pub enum Tier {
 /// O nível de cada tipo de proposta; um tipo desconhecido vale o mais alto.
 pub fn tier(kind: &str) -> Tier {
     match kind {
-        "trabalho" => Tier::T1,
+        "trabalho" | "conferencia" => Tier::T1,
         "envio" | "card" => Tier::T2,
         _ => Tier::T3,
     }
@@ -180,6 +180,7 @@ pub fn verbs(kind: &str) -> (&'static str, &'static str, &'static str) {
         "card" => ("Criar", "Criando…", "Criado"),
         "trabalho" => ("Subir", "Subindo…", "Subiu"),
         "merge" => ("Mergear", "Mergeando…", "Mergeado"),
+        "conferencia" => ("Rodar", "Rodando…", "Rodou"),
         _ => ("Aprovar", "Executando…", "Feito"),
     }
 }
@@ -363,6 +364,14 @@ pub fn taint_warning(p: &Proposal) -> Option<&'static str> {
         .then_some("o leme leu mensagens de outras pessoas; confira antes de confirmar")
 }
 
+/// O aviso do cartão: o do turno contaminado ou, num envio, o do destino (`slack::warning`).
+pub fn warning(p: &Proposal) -> Option<String> {
+    match p.kind.as_str() {
+        "envio" => crate::slack::warning(&p.args),
+        _ => taint_warning(p).map(String::from),
+    }
+}
+
 /// O operador pediu a ação neste turno: as palavras que o cérebro cita (`ordem`) estão na mensagem
 /// dele, sem contar maiúsculas, espaços e as aspas e a pontuação nas pontas. Uma citação curta demais
 /// («sim», «ok») não conta: a ideia vira cartão e o Enter confirma.
@@ -521,9 +530,32 @@ pub fn contaminate(cfg: &Config) -> Res<()> {
 pub fn contaminate_at(path: &Path) -> Res<()> {
     if let Some(mut t) = read_at(path) {
         t["contaminado"] = true.into();
+        // Com outra origem no turno, a conferência deixa de ser a única (`check_needs_enter`).
+        t["so_conferencia"] = false.into();
         std::fs::write(path, t.to_string())?;
     }
     Ok(())
+}
+
+/// O que uma conferência devolveu é texto de terceiros (as linhas de um banco) e contamina o turno
+/// como qualquer outro; a marca à parte diz que nada mais o contaminou.
+pub fn contaminate_by_check(cfg: &Config) -> Res<()> {
+    let path = turn_path(cfg);
+    if let Some(mut t) = read_at(&path)
+        && t["contaminado"] != true
+    {
+        t["contaminado"] = true.into();
+        t["so_conferencia"] = true.into();
+        std::fs::write(path, t.to_string())?;
+    }
+    Ok(())
+}
+
+/// A conferência pede o Enter quando entrou no turno texto de terceiros (Slack, card, web, conversa
+/// antiga): ele pode ter escrito a consulta. O que só as próprias conferências trouxeram não conta,
+/// senão corrigir a consulta e conferir de novo, no mesmo turno, pararia a cada vez.
+pub fn check_needs_enter(turn: &Value) -> bool {
+    turn["contaminado"] == true && turn["so_conferencia"] != true
 }
 
 /// O núcleo trocou o processo do cérebro para o modelo forte (`brain::Brain::turn`): o turno do
@@ -815,6 +847,7 @@ pub fn title(kind: &str) -> &str {
         "trabalho" => "trabalho num repositório",
         "card" => "card novo",
         "merge" => "merge de PR",
+        "conferencia" => "conferência",
         k => k,
     }
 }
@@ -856,6 +889,9 @@ pub fn target(p: &Proposal) -> String {
             &sha[..sha.len().min(7)]
         );
     }
+    if p.kind == "conferencia" {
+        return p.args["nome"].as_str().unwrap_or("?").to_string();
+    }
     crate::slack::place(&p.args)
 }
 
@@ -879,13 +915,15 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
     if !p.rationale.is_empty() {
         out.push(format!("  por quê: {}", p.rationale));
     }
-    if let Some(w) = taint_warning(p) {
+    if let Some(w) = warning(p) {
         out.push(format!("  ⚠ {w}"));
     }
     out.push(if !needs_enter(t, p.contaminated, p.asked) {
         "roda direto".into()
     } else if p.kind == "trabalho" {
         "Enter começa · x recusa · e edita".into()
+    } else if p.kind == "conferencia" {
+        "Enter roda · x recusa · e edita".into()
     } else if let Some(name) = confirm(p) {
         format!("digite {name} e Enter para aprovar · x recusa")
     } else if p.kind == "card" {

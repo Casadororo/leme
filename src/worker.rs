@@ -62,12 +62,11 @@ impl Watch {
     }
 
     fn marked(&self) -> bool {
-        self.mark.lock().unwrap().as_ref().is_some_and(|m| {
-            std::fs::read_to_string(m)
-                .ok()
-                .and_then(|s| s.trim().parse::<u64>().ok())
-                .is_some_and(|n| n > 0)
-        })
+        self.mark
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|m| passes(m) > 0)
     }
 
     /// Pede o cancelamento. `false`: a escrita já passou pelo portão, e não há mais cancelar.
@@ -552,13 +551,11 @@ pub fn gate_main(rule_path: &Path) -> i32 {
             .as_ref()
             .is_ok_and(|c| c.get("toolCall").is_some() || c.get("hookEventName").is_some());
     let used_path = rule_path.with_extension("usado");
-    let used: u64 = std::fs::read_to_string(&used_path)
-        .ok()
-        .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(0);
+    let used = passes(&used_path);
+    let once = rule["entrada"].is_object();
 
     if is_agy {
-        let (tool, decision, cmd_for_taint, counts) = match parsed {
+        let (tool, mut decision, cmd_for_taint, counts) = match parsed {
             Ok(call) => {
                 let tc = &call["toolCall"];
                 let raw_tool = tc["name"].as_str().unwrap_or_default().to_string();
@@ -574,7 +571,7 @@ pub fn gate_main(rule_path: &Path) -> i32 {
                 });
                 // Numa ação aprovada, a marca é só da escrita (a chamada ao conector): uma leitura
                 // liberada antes não a gasta, e a marca é a prova de que a escrita passou aqui.
-                let counts = !rule["entrada"].is_object()
+                let counts = !once
                     || crate::agy::mcp_call(&raw_tool, raw_args).is_some_and(|c| c.0 != "leme");
                 (raw_tool, decision, cmd, counts)
             }
@@ -585,10 +582,10 @@ pub fn gate_main(rule_path: &Path) -> i32 {
                 false,
             ),
         };
+        if decision.is_ok() && counts {
+            decision = mark(&used_path, used, once);
+        }
         if decision.is_ok() {
-            if counts {
-                let _ = std::fs::write(&used_path, (used + 1).to_string());
-            }
             if let Some(cmd) = cmd_for_taint
                 && crate::history::third_party(&cmd)
                 && let Some(turn) = std::env::var_os("LEME_TURNO")
@@ -616,9 +613,22 @@ pub fn gate_main(rule_path: &Path) -> i32 {
 
     let call = parsed.unwrap_or_default();
     let tool = call["tool_name"].as_str().unwrap_or_default();
-    let decision = gate(&rule, used, tool, &call["tool_input"]);
+    let decision = gate(&rule, used, tool, &call["tool_input"])
+        .and_then(|()| mark(&used_path, used, once))
+        .and_then(|()| match tool {
+            // Quem roda o `git` e o `gh` é o `leme _ler`, que tira da saída o segredo versionado. Sem
+            // `permissionDecision`: o `--allowedTools` continua decidindo o que roda.
+            "Bash" => {
+                let mut input = call["tool_input"].clone();
+                let cmd = input["command"].as_str().unwrap_or_default();
+                let reader = crate::history::reader(rule_path).map_err(|e| e.to_string())?;
+                input["command"] = crate::history::through(cmd, &reader)?.into();
+                Ok(Some(json!({"hookSpecificOutput":
+                    {"hookEventName": "PreToolUse", "updatedInput": input}})))
+            }
+            _ => Ok(None),
+        });
     if decision.is_ok() {
-        let _ = std::fs::write(&used_path, (used + 1).to_string());
         // Texto de outras pessoas no GitHub contamina o turno que roda (o do cérebro, ou o de quem
         // chamou o trabalhador); a pesquisa solta não tem turno e marca o resultado.
         // O conector lido direto (cards, Slack) também traz texto de terceiros (`leitura` da regra).
@@ -643,11 +653,45 @@ pub fn gate_main(rule_path: &Path) -> i32 {
         );
     }
     match decision {
-        Ok(()) => 0,
+        Ok(changed) => {
+            if let Some(v) = changed {
+                println!("{v}");
+            }
+            0
+        }
         Err(e) => {
             eprintln!("{e}");
             2
         }
+    }
+}
+
+/// Quantas chamadas o portão já liberou (`<regra>.usado`). A marca que existe sem número dentro é a
+/// que o portão está gravando agora: já liberou.
+fn passes(mark: &Path) -> u64 {
+    std::fs::read_to_string(mark).map_or(0, |s| s.trim().parse().unwrap_or(1))
+}
+
+/// Grava a passagem. Numa ação aprovada (`once`), só passa quem cria o arquivo: duas chamadas ao mesmo
+/// tempo leriam as duas que ele não existe. Sem conseguir gravar, ela não passa.
+fn mark(path: &Path, used: u64, once: bool) -> Result<(), String> {
+    if !once {
+        let _ = std::fs::write(path, (used + 1).to_string());
+        return Ok(());
+    }
+    let made = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path);
+    match made {
+        Ok(mut f) => {
+            let _ = f.write_all(b"1");
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(format!("{BLOCKED} esta ação já rodou uma vez"))
+        }
+        Err(e) => Err(format!("{BLOCKED} não gravei a marca da ação: {e}")),
     }
 }
 
@@ -706,13 +750,11 @@ pub fn run_watched(
             .collect()
     };
     let tools = list("ferramentas");
-    // A ferramenta de comandos só com os começos de leitura do histórico, ainda que o portão falhe.
+    // Na ferramenta de comandos, só o `leme _ler`, ainda que o portão falhe.
+    let reader = crate::history::allowed(&rule_path)?;
     let allowed: Vec<&str> = tools
         .iter()
-        .flat_map(|t| match *t {
-            "Bash" => crate::history::ALLOWED.to_vec(),
-            t => vec![t],
-        })
+        .map(|t| if *t == "Bash" { reader.as_str() } else { t })
         .collect();
     let builtin: Vec<&str> = tools
         .iter()
@@ -830,12 +872,7 @@ pub fn run_watched(
     // `open`: as ferramentas pedidas que ainda não voltaram; `told`: o que foi e ainda não voltou
     // lido; `over`: o turno acabou com mensagem por ler, e o CLI abre outro para ela.
     let (mut open, mut told, mut over) = (0usize, tasks::Delivery::default(), None::<Instant>);
-    let used = || -> u64 {
-        std::fs::read_to_string(rule_path.with_extension("usado"))
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(0)
-    };
+    let used = || passes(&rule_path.with_extension("usado"));
     loop {
         // A escrita passou pelo portão: daqui em diante não há cancelar.
         if let Some(w) = watch
@@ -1115,12 +1152,7 @@ fn run_watched_agy(
     let (mut last, mut said, mut note) = (String::new(), Vec::<String>::new(), String::new());
     let task_stop = kind.task.map(|t| t.with_extension("parar"));
     let mut seen_tools = std::collections::HashSet::<u64>::new();
-    let used = || -> u64 {
-        std::fs::read_to_string(rule_path.with_extension("usado"))
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(0)
-    };
+    let used = || passes(&rule_path.with_extension("usado"));
     loop {
         if let Some(w) = watch
             && used() > 0

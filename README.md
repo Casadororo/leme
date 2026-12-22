@@ -291,8 +291,9 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   passos, ou quando a memória voltou fraca, o cérebro chama `aprofundar`: o leme sobe o trabalhador
   de pesquisa, um `claude -p` com o modelo e o esforço da tarefa «entender» (Haiku, alto, pela
   medição da fase 4; `modelo_fundo` e `esforco_fundo` trocam), só de leitura e sem memória. Ele lê as pastas dos repositórios
-  que a pergunta envolve e a do leme, e a web só quando o cérebro pede, e devolve a resposta com as
-  fontes (`arquivo:linha`, URL), que o cérebro usa para responder.
+  que a pergunta envolve e a do leme ou, quando o cérebro pede, só a web, e devolve a resposta com as
+  fontes (`arquivo:linha`, URL), que o cérebro usa para responder. Quem busca na web não lê o seu
+  código: se a pergunta precisa dos dois, o cérebro lê o código e junta os dois na resposta.
 - `/fundo <pergunta>` força: a mensagem vai ao cérebro com a ordem de aprofundar.
 - A pesquisa roda fora da conversa, como tarefa do painel (acima), e o passo dobra na linha do
   turno com o tempo e o custo dela; o custo do fim da linha é o do turno inteiro
@@ -322,15 +323,29 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   [[verificar]]
   nome = "consulta_leitura"
   sobre = "roda a consulta no banco local, só leitura, com 30 s de teto"
-  comando = ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", "loja_dev", "-f", "{arquivo}"]
+  comando = ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-U", "leme_leitura", "-d", "loja_dev", "-f", "{arquivo}"]
   extensao = "sql"
   prazo_s = 40               # padrão 30 s
   ambiente = { PGOPTIONS = "-c default_transaction_read_only=on -c statement_timeout=30000" }
   ```
 
-  Só os nomes da lista rodam, só num turno aberto por uma mensagem sua, e a saída volta redigida.
-  Quem garante que o comando só lê é você: um usuário do banco só de leitura, ou o
-  `default_transaction_read_only` como acima.
+  Só os nomes da lista rodam, só num turno aberto por uma mensagem sua, e a saída volta redigida. Se
+  o turno já leu texto de outras pessoas (Slack, card, web, conversa antiga), a conferência vira um
+  cartão com o texto exato, e só roda com o seu Enter.
+- **Quem garante que o comando só lê é o usuário do banco.** Crie um que só tem `SELECT` e não é
+  superusuário, como o `leme_leitura` do exemplo. O `default_transaction_read_only` ajuda contra um
+  engano, mas não garante nada: a própria consulta pode desligá-lo.
+
+  ```sql
+  CREATE ROLE leme_leitura LOGIN NOSUPERUSER PASSWORD '…';
+  GRANT USAGE ON SCHEMA public TO leme_leitura;
+  GRANT SELECT ON ALL TABLES IN SCHEMA public TO leme_leitura;
+  REVOKE CREATE ON SCHEMA public FROM PUBLIC;  -- só antes do PostgreSQL 15
+  ```
+
+  Num comando com `psql`, o leme recusa um texto com `\`, porque ela abre os comandos do próprio
+  programa, e um deles roda o shell. Outros clientes, como o `mysql` e o `sqlite3`, têm comandos
+  parecidos que o leme não conhece: use a opção deles que os desliga.
 
 ### A análise na pasta de um repositório
 

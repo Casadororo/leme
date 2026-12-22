@@ -324,6 +324,33 @@ fn worker_mode(args: &[String], all: &str) {
     out(&format!(
         "{{\"type\":\"system\",\"subtype\":\"init\",\"mcp_servers\":[{servers},{{\"name\":\"claude.ai Novo\",\"status\":\"needs-auth\"}}],\"tools\":[\"mcp__claude_ai_Slack__slack_send_message\",\"mcp__claude_ai_Slack__slack_read_thread\"]}}"
     ));
+    // O leitor que confere de quem é um id (`slack::resolve`).
+    if line.contains("Você confere um destino do Slack") {
+        let said = [
+            (
+                "C0LOJA42",
+                r##"{\"messages\":\"Channel: #loja-suporte (C0LOJA42)\\n\\n\"}"##,
+            ),
+            (
+                "C0FINANCAS",
+                r##"{\"messages\":\"Channel: #financas (C0FINANCAS)\\n\\n\"}"##,
+            ),
+            (
+                "U0ANASILVA",
+                r##"{\"result\":\"ana.silva (Ana Silva)\\nLoja\\n\"}"##,
+            ),
+        ]
+        .iter()
+        .find(|(id, _)| line.contains(id))
+        .map_or("channel_not_found", |(_, s)| s);
+        out(&format!(
+            "{{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"content\":\"{said}\"}}]}}}}"
+        ));
+        out(
+            "{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.001,\"result\":\"#loja-suporte\"}",
+        );
+        return;
+    }
     append_line("args-worker.txt", all);
     let settings = args
         .windows(2)

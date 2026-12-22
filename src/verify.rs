@@ -14,11 +14,16 @@
 //! [[verificar]]
 //! nome = "consulta_leitura"
 //! sobre = "roda a consulta no banco local, só leitura, com 30 s de teto"
-//! comando = ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", "loja_dev", "-f", "{arquivo}"]
+//! comando = ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-U", "leme_leitura", "-d", "loja_dev", "-f", "{arquivo}"]
 //! extensao = "sql"
 //! prazo_s = 40
 //! ambiente = { PGOPTIONS = "-c default_transaction_read_only=on -c statement_timeout=30000" }
 //! ```
+//!
+//! Quem garante que a consulta só lê é o usuário do banco (`leme_leitura`: só `SELECT`, nunca
+//! superusuário). O `default_transaction_read_only` pega um engano, não uma consulta escrita para
+//! sair dele: um `SET` no próprio texto o desliga. No `psql`, a `\` abre os comandos do programa, e
+//! um deles roda o shell: um texto com ela não roda (`accept`).
 
 use crate::config::{Config, expand};
 use crate::worker::BLOCKED;
@@ -92,10 +97,11 @@ pub fn list(cfg: &Config) -> Vec<Verify> {
         .collect()
 }
 
-/// Roda o comando `name` com o texto num arquivo (`{arquivo}`), sem shell, numa pasta nova dentro da
-/// `run/`, com prazo, e devolve a saída redigida. Só os comandos da lista; um texto que cita arquivo
-/// de segredo não roda.
-pub fn run(cfg: &Config, name: &str, text: &str) -> Res<String> {
+/// O comando `name` da lista, se o texto pode ir para ele: só os comandos do operador, e nem um texto
+/// que cita arquivo de segredo nem um com `\` para o `psql`.
+// ponytail: só o `psql`; `mysql` e `sqlite3` também têm comandos próprios que rodam o shell, e para
+// eles a trava é o comando do operador (o README avisa).
+pub fn accept(cfg: &Config, name: &str, text: &str) -> Res<Verify> {
     let v = list(cfg)
         .into_iter()
         .find(|v| v.name == name)
@@ -111,6 +117,21 @@ pub fn run(cfg: &Config, name: &str, text: &str) -> Res<String> {
     {
         return Err(format!("{BLOCKED} {w} é arquivo de segredo: o leme não lê").into());
     }
+    let psql = |w: &String| w.to_ascii_lowercase().contains("psql");
+    if text.contains('\\') && v.argv.iter().any(psql) {
+        return Err(format!(
+            "{BLOCKED} no psql, a «\\» abre comandos do programa, e o leme não a manda: escreva a \
+             consulta sem ela ([0-9] no lugar de \\d, chr(10) no lugar de \\n)"
+        )
+        .into());
+    }
+    Ok(v)
+}
+
+/// Roda o comando `name` com o texto num arquivo (`{arquivo}`), sem shell, numa pasta nova dentro da
+/// `run/`, com prazo, e devolve a saída redigida. Só o que `accept` deixa.
+pub fn run(cfg: &Config, name: &str, text: &str) -> Res<String> {
+    let v = accept(cfg, name, text)?;
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let dir = crate::brain::run_dir(cfg)?.join(format!(
         "verificar-{}-{}",
@@ -221,13 +242,40 @@ comando = [{bin}, "lento"]
 prazo_s = 1
 
 [[verificar]]
+nome = "banco"
+comando = ["/nao/existe/bin/psql", "-f", "{{arquivo}}"]
+
+[[verificar]]
+nome = "banco no container"
+comando = [{bin}, "eco", "{{arquivo}}", "sh -c PSQL"]
+
+[[verificar]]
 nome = "sem comando"
 "#
             ),
         )
         .unwrap();
         let names: Vec<String> = list(&cfg).into_iter().map(|v| v.name).collect();
-        assert_eq!(names, ["contar", "eco", "lento"]);
+        assert_eq!(
+            names,
+            ["contar", "eco", "lento", "banco", "banco no container"]
+        );
+        // No `psql`, a `\` abre comandos do programa, um deles o shell: não vai, em parte nenhuma do
+        // texto. Sem ela, o comando do operador sobe; em outro programa, ela é só texto.
+        for name in ["banco", "banco no container"] {
+            for text in [
+                "\\! ls",
+                "SELECT 1 \\g | ls",
+                "SELECT 1;\n  \\o x",
+                "SELECT E'a\\n'",
+            ] {
+                let err = run(&cfg, name, text).unwrap_err().to_string();
+                assert!(err.contains("no psql"), "{name}: {text}: {err}");
+            }
+        }
+        let err = run(&cfg, "banco", "SELECT 1").unwrap_err().to_string();
+        assert!(err.contains("não rodou"), "{err}");
+        assert!(run(&cfg, "contar", "SELECT E'a\\n'").is_ok());
         assert_eq!(
             run(&cfg, "contar", "SELECT 1\nFROM t;\n").unwrap(),
             "«contar» terminou bem:\n2 entrada.sql"

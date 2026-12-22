@@ -2620,6 +2620,7 @@ impl Chat<'_> {
                     }
                     "card" => cards::create(&c, &cfg, p, Some(&watch)),
                     "merge" => merge::run(&cfg, &p.args),
+                    "conferencia" => checked_run(&cfg, &p.args, task.as_deref()),
                     k => Err(format!("o leme ainda não executa «{k}»").into()),
                 })
             });
@@ -3060,7 +3061,7 @@ fn card_out(c: &Connection, id: i64) -> Res<Out> {
         done: done.into(),
         summary,
         whole,
-        warn: actions::taint_warning(&p).map(String::from),
+        warn: actions::warning(&p),
         swap: actions::swap(&p),
         cancelable: actions::cancelable(&p.kind),
         tier_label: actions::tier_words(t).into(),
@@ -3077,17 +3078,19 @@ fn action_task(cfg: &Config, p: &actions::Proposal) -> Res<Option<std::path::Pat
     let kind = match p.kind.as_str() {
         "envio" => "mensagem",
         "card" | "merge" => p.kind.as_str(),
+        "conferencia" => "conferência",
         _ => return Ok(None),
     };
     let now = time::now_ms();
     let first = p.args["texto"].as_str().unwrap_or_default().lines().next();
     let title = match kind {
         "merge" => p.args["alvo"].as_str().unwrap_or("?").to_string(),
+        "conferência" => actions::target(p),
         _ => context::cut(first.unwrap_or("?").trim(), 80),
     };
     let s = tasks::Saved {
         task: Task {
-            id: tasks::new_id(kind, now),
+            id: tasks::new_id(&p.kind, now),
             kind: kind.into(),
             title,
             ws: Some(p.ws.clone()),
@@ -3103,6 +3106,25 @@ fn action_task(cfg: &Config, p: &actions::Proposal) -> Res<Option<std::path::Pat
     let path = tasks::path(cfg, &s.task.id);
     tasks::save(&path, &s)?;
     Ok(Some(path))
+}
+
+/// A conferência que o operador liberou: roda o comando dele com o texto que o cartão mostrou. A
+/// saída inteira fica na tarefa, como texto de terceiros: a próxima mensagem a leva ao cérebro, e o
+/// turno que a recebe fica contaminado (`context::results`).
+fn checked_run(cfg: &Config, args: &Value, task: Option<&Path>) -> Res<actions::Done> {
+    let s = |k: &str| args[k].as_str().unwrap_or_default();
+    let out = crate::verify::run(cfg, s("nome"), s("texto"))?;
+    if let Some(path) = task {
+        let mut t = tasks::load(path)?;
+        t.task.text = Some(out.clone());
+        t.web = true;
+        tasks::save(path, &t)?;
+    }
+    let head = out.lines().next().unwrap_or_default().trim_end_matches(':');
+    Ok(actions::Done::new(
+        format!("conferência rodada: {head}"),
+        None,
+    ))
 }
 
 /// O registro `turn` do log. `cost` é o custo deste turno e `total` o do processo do cérebro até
@@ -4080,8 +4102,11 @@ pub mod tests {
             !outs.iter().any(|o| matches!(o, Out::Note { .. })),
             "nada de «não está esperando decisão»: {outs:?}"
         );
+        // A próxima proposta vem da conversa, e o segundo «running», do trabalhador: em qualquer ordem.
+        let mut seen = kinds(&outs);
+        seen[1..3].sort();
         assert_eq!(
-            kinds(&outs),
+            seen,
             ["running", "proposal", "running", "decided", "checked"]
         );
         assert!(matches!(&outs[0], Out::Running { id, cancel: true } if *id == ids[0]));
@@ -4198,6 +4223,52 @@ pub mod tests {
                 if status == "falhou" && line.contains("segundo plano"))
             ),
             "{outs:?}"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A conferência que esperava o Enter roda com o texto do cartão, e a saída chega ao cérebro na
+    /// mensagem seguinte, marcada como texto de terceiros.
+    #[test]
+    fn an_approved_check_runs_and_its_output_reaches_the_brain() {
+        let cfg = crate::fronts::tests::config("acao-conferencia");
+        cfg.ensure_data_dir().unwrap();
+        std::fs::create_dir_all(&cfg.conf_dir).unwrap();
+        let bin = Value::from(crate::fake_cli::bin("verify").to_string_lossy()).to_string();
+        std::fs::write(
+            cfg.conf_dir.join("config.toml"),
+            format!(
+                "[[verificar]]\nnome = \"contar\"\ncomando = [{bin}, \"contar\", \"{{arquivo}}\"]\n"
+            ),
+        )
+        .unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        actions::open_turn(&cfg, "pedidos", "escreve a consulta").unwrap();
+        actions::contaminate(&cfg).unwrap();
+        let args = json!({"nome": "contar", "texto": "SELECT 1\n"});
+        let id = actions::propose(&c, &cfg, "conferencia", &args, "", true).unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, c, tx);
+        r.pending = vec![id];
+        r.say("").unwrap();
+        r.settle().unwrap();
+        let outs: Vec<Out> = rx.try_iter().collect();
+        assert!(
+            outs.iter()
+                .any(|o| matches!(o, Out::Decided { status, line, .. }
+                if status == "feita" && line == "✓ conferência rodada: «contar» terminou bem")),
+            "{outs:?}"
+        );
+        r.tasks().unwrap();
+        let (told, foreign) = context::results(&r.c, "pedidos", cfg.tz_hours).unwrap();
+        assert!(
+            foreign && told.contains("conferência terminou: contar"),
+            "{told}"
+        );
+        let s = tasks::all(&cfg).pop().unwrap();
+        assert_eq!(
+            s.task.text.unwrap(),
+            "«contar» terminou bem:\n1 entrada.txt"
         );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }

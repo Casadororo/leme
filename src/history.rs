@@ -21,19 +21,47 @@
 use crate::worker::{BLOCKED, inside};
 use serde_json::Value;
 
-/// As regras de permissão (`--allowedTools`) da ferramenta de comandos: só estes começos rodam,
-/// ainda que o portão falhe. O portão confere o resto.
-pub const ALLOWED: &[&str] = &[
-    "Bash(git -C *)",
-    "Bash(gh pr view *)",
-    "Bash(gh pr list *)",
-    "Bash(gh pr diff *)",
-    "Bash(gh pr checks *)",
-    "Bash(gh run list *)",
-    "Bash(gh run view *)",
-    "Bash(gh issue view *)",
-    "Bash(gh api *)",
-];
+/// Quem roda cada `git` e cada `gh` que o portão libera: `leme _ler <regra> …`, que confere de novo
+/// e tira da saída o segredo versionado (`agy_read::reader_main`). O portão troca o comando por este.
+pub fn reader(rule: &std::path::Path) -> std::io::Result<String> {
+    let q = |p: &std::path::Path| {
+        let p = p.to_string_lossy();
+        // No Windows quem roda é o Git Bash: a `/` vale, e a regra de permissão não a escapa.
+        let p = if cfg!(windows) {
+            p.replace('\\', "/")
+        } else {
+            p.into_owned()
+        };
+        format!("'{}'", p.replace('\'', r"'\''"))
+    };
+    Ok(format!("{} _ler {}", q(&std::env::current_exe()?), q(rule)))
+}
+
+/// A regra de permissão (`--allowedTools`) da ferramenta de comandos: só o `leme _ler` desta regra
+/// roda. Com o portão mudo, o comando cru do modelo não tem permissão, e o `_ler` confere sozinho.
+pub fn allowed(rule: &std::path::Path) -> std::io::Result<String> {
+    Ok(format!("Bash({} *)", reader(rule)?))
+}
+
+/// O comando que o portão liberou, com o `git` e o `gh` de cada pedaço rodados pelo `reader`.
+pub fn through(cmd: &str, reader: &str) -> Result<String, String> {
+    let (mut out, mut rest) = (String::new(), cmd);
+    for (_, seg) in segments(cmd)? {
+        let (before, after) = rest.split_once(seg.as_str()).ok_or("comando ilegível")?;
+        out.push_str(before);
+        if words_in(&seg, true)?
+            .first()
+            .is_some_and(|w| w == "git" || w == "gh")
+        {
+            out.push_str(reader);
+            out.push(' ');
+        }
+        out.push_str(&seg);
+        rest = after;
+    }
+    out.push_str(rest);
+    Ok(out)
+}
 
 /// Em lugar nenhum do comando, nem entre aspas.
 const CHAINS: &[char] = &[';', '&', '|', '$', '`', '>', '<', '\n', '\r'];
@@ -328,7 +356,6 @@ const GIT: &[Git] = &[
             "sort",
             "quiet",
             "exit-code",
-            "get-url",
         ]],
         short: &["h", "t", "b", "q"],
         glued: &[],
@@ -776,15 +803,19 @@ fn gh(w: &[String], rule: &Value) -> Result<(), String> {
 /// recusa com o motivo, que volta ao modelo.
 pub fn check(cmd: &str, rule: &Value) -> Result<(), String> {
     let w = words(cmd).map_err(|e| format!("{BLOCKED} {e}"))?;
+    check_words(&w, rule).map_err(|e| format!("{BLOCKED} {e}"))
+}
+
+/// O mesmo, com o comando já em palavras.
+pub(crate) fn check_words(w: &[String], rule: &Value) -> Result<(), String> {
     if let Some(a) = w.iter().find(|a| secret(a)) {
-        return Err(format!("{BLOCKED} {a} é arquivo de segredo: o leme não lê"));
+        return Err(format!("{a} é arquivo de segredo: o leme não lê"));
     }
-    let checked = match w.first().map(String::as_str) {
-        Some("git") => git(&w, rule),
-        Some("gh") => gh(&w, rule),
+    match w.first().map(String::as_str) {
+        Some("git") => git(w, rule),
+        Some("gh") => gh(w, rule),
         _ => Err("só git e gh de leitura".into()),
-    };
-    checked.map_err(|e| format!("{BLOCKED} {e}"))
+    }
 }
 
 /// Divide o comando nos `;`, `|`, `&&` e `||` que ficam fora de aspas. Recusa o resto que o shell
@@ -970,11 +1001,7 @@ pub fn check_read(cmd: &str, rule: &Value) -> Result<(), String> {
     for (piped, seg) in &segs {
         let w = words_in(seg, true).map_err(|e| format!("{BLOCKED} {e}"))?;
         let checked = match w.first().map(String::as_str) {
-            Some("git" | "gh") => match w.iter().find(|a| secret(a)) {
-                Some(a) => Err(format!("{a} é arquivo de segredo: o leme não lê")),
-                None if w[0] == "git" => git(&w, rule),
-                None => gh(&w, rule),
-            },
+            Some("git" | "gh") => check_words(&w, rule),
             Some(_) if *piped && rule["backend"] != "agy" => filter(&w),
             name => Err(not_a_filter(name.unwrap_or_default())),
         };
