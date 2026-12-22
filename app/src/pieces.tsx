@@ -625,7 +625,8 @@ export function Ask({ e, t, open, answer }: { e: Event; t?: Task; open: boolean;
     setSent(mine)
   }
   const waiting = open && !sent && !going
-  const said = sent?.text ?? going?.text
+  // Fechada, a que está a caminho já é outra conversa, e não a resposta a ela.
+  const said = sent?.text ?? (open ? going?.text : undefined)
   return (
     <section className={`ask ${waiting ? '' : 'answered'}`} data-testid={`pergunta-${e.id}`}>
       <header>
