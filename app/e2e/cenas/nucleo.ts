@@ -363,8 +363,9 @@ export class Nucleo {
     if (p.status === 'pendente') return outs
     if (p.status === 'rodando') return [...outs, ...this.changed(`run ${p.id}`, { t: 'running', id, cancel: card.cancelable })]
     const status = DONE[p.status]
-    outs.push(...this.changed(`end ${p.id}`, { t: 'decided', id, status, line: p.result ?? '', link: null, retry: false }))
-    if (status === 'feita' && p.kind !== 'trabalho') outs.push(...this.changed(`check ${p.id}`, { t: 'checked', id, line: 'conferido', ok: true }))
+    const check = status === 'feita' && p.kind !== 'trabalho'
+    outs.push(...this.changed(`end ${p.id}`, { t: 'decided', id, status, line: p.result ?? '', link: null, retry: false, check }))
+    if (check) outs.push(...this.changed(`check ${p.id}`, { t: 'checked', id, line: 'conferido', ok: true }))
     return outs
   }
 }
