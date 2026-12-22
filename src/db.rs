@@ -78,6 +78,8 @@ CREATE TABLE IF NOT EXISTS waiting(
 CREATE TABLE IF NOT EXISTS invalid(
   kind TEXT NOT NULL CHECK(kind IN ('fato','trecho')), id TEXT NOT NULL, at INTEGER NOT NULL,
   PRIMARY KEY(kind, id)) WITHOUT ROWID;
+CREATE VIRTUAL TABLE IF NOT EXISTS ws_fts USING fts5(id UNINDEXED, card,
+  tokenize="unicode61 remove_diacritics 2 tokenchars '_'");
 "#;
 
 /// Uma rodada: um prompt e a prosa que o seguiu, já redigidos.
@@ -218,9 +220,17 @@ pub fn open(path: &Path) -> Res<Connection> {
     // Enquanto o arquivo não está em WAL (o banco novo, o que o `rebuild` deixa), o `journal_mode`
     // pede a escrita de dentro de uma leitura, e o SQLite devolve ocupado sem chamar a espera: outro
     // processo abrindo junto derrubava esta abertura. O schema se repete sem efeito.
+    //
+    // Toda tabela nasce aqui: criada depois, na primeira vez que alguém precisa, ela muda o schema
+    // debaixo da busca de outra conexão, que falha com «vtable constructor failed: round_fts».
+    let schema = || -> Res<()> {
+        c.execute_batch(SCHEMA)?;
+        crate::brain::ensure_table(&c)?;
+        crate::sessions::ensure(&c)
+    };
     let start = Instant::now();
     loop {
-        match c.execute_batch(SCHEMA) {
+        match schema() {
             Err(e) if busy(&e) && start.elapsed() < WAIT => std::thread::sleep(POLL),
             done => {
                 done?;
@@ -590,6 +600,25 @@ pub fn rebuild(db_path: &Path, log_dir: &Path, x: &Extractor) -> Res<(usize, usi
 mod tests {
     use super::*;
     use crate::fronts::tests::config;
+
+    /// Uma tabela criada depois da abertura derruba a busca que outra conexão está fazendo
+    /// («vtable constructor failed: round_fts»).
+    #[test]
+    fn nothing_changes_the_schema_after_the_database_opens() {
+        let cfg = config("db-schema");
+        cfg.ensure_data_dir().unwrap();
+        let c = open(&cfg.db_path()).unwrap();
+        let version = || -> i64 {
+            c.query_row("PRAGMA schema_version", [], |r| r.get(0))
+                .unwrap()
+        };
+        let before = version();
+        crate::fronts::sync(&c, &cfg).unwrap();
+        crate::sessions::open_ones(&c).unwrap();
+        c.execute_batch("SELECT 1 FROM brain").unwrap();
+        assert_eq!(version(), before);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
 
     /// O banco novo (e o que o `rebuild` deixa) ainda não está em WAL: a abertura que encontra outra
     /// conexão com a escrita espera por ela, em vez de devolver «database is locked».

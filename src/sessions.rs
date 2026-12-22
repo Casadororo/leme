@@ -103,7 +103,7 @@ pub struct SessionRow {
     pub close: String,
 }
 
-fn ensure(c: &Connection) -> Res<()> {
+pub(crate) fn ensure(c: &Connection) -> Res<()> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS session(
            id TEXT PRIMARY KEY, ws TEXT NOT NULL, repo TEXT NOT NULL, dir TEXT NOT NULL,
@@ -137,7 +137,6 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
 }
 
 pub fn load(c: &Connection, id: &str) -> Res<Option<Session>> {
-    ensure(c)?;
     Ok(c.query_row(
         &format!("SELECT {COLUMNS} FROM session WHERE id = ?1"),
         [id],
@@ -148,7 +147,6 @@ pub fn load(c: &Connection, id: &str) -> Res<Option<Session>> {
 
 /// As sessões que não foram encerradas, a mais recente primeiro.
 pub fn open_ones(c: &Connection) -> Res<Vec<Session>> {
-    ensure(c)?;
     let mut st = c.prepare(&format!(
         "SELECT {COLUMNS} FROM session WHERE state != 'encerrada' ORDER BY last_at DESC"
     ))?;
@@ -156,7 +154,6 @@ pub fn open_ones(c: &Connection) -> Res<Vec<Session>> {
 }
 
 fn save(c: &Connection, s: &Session) -> Res<()> {
-    ensure(c)?;
     c.execute(
         &format!("INSERT OR REPLACE INTO session({COLUMNS}) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)"),
         params![

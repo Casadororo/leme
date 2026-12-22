@@ -1222,7 +1222,7 @@ impl Brain {
 /// A sessão de cada frente fica no banco, para o `--resume` depois de uma queda ou aposentadoria: uma
 /// por backend e conta, porque um não retoma a sessão do outro. A tabela de antes (só a frente) sai:
 /// quem vem dela começa uma sessão nova, com as últimas trocas.
-fn ensure_table(c: &Connection) -> Res<()> {
+pub(crate) fn ensure_table(c: &Connection) -> Res<()> {
     let old: bool = c.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('brain') WHERE name = 'ws')
             AND NOT EXISTS(SELECT 1 FROM pragma_table_info('brain') WHERE name = 'account')",
@@ -1250,7 +1250,6 @@ fn account(cfg: &Config) -> (&'static str, String) {
 
 /// A sessão gravada da frente, neste backend e nesta conta, e quando começou o último turno dela.
 pub fn saved(cfg: &Config, c: &Connection, ws: &str) -> Res<Option<(String, i64)>> {
-    ensure_table(c)?;
     let (backend, account) = account(cfg);
     Ok(c.query_row(
         "SELECT session, last_turn FROM brain WHERE ws = ?1 AND backend = ?2 AND account = ?3",
@@ -1263,7 +1262,6 @@ pub fn saved(cfg: &Config, c: &Connection, ws: &str) -> Res<Option<(String, i64)
 /// Grava a sessão que o CLI confirmou. `at`: quando o turno começou, o que separa as trocas que ela
 /// já viu das que vieram por outra sessão.
 pub fn save(cfg: &Config, c: &Connection, b: &Brain, at: i64) -> Res<()> {
-    ensure_table(c)?;
     if b.session.is_empty() {
         return Ok(());
     }
