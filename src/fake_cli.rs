@@ -142,7 +142,10 @@ fn extract_rule_from_settings(settings_path: &str) -> Option<String> {
 }
 
 fn copy_turno_andamento(dest: &str) {
-    let Ok(rd) = fs::read_dir(".") else { return };
+    // Os turnos ficam na `run/`, ao lado da pasta de onde o trabalhador sobe.
+    let Ok(rd) = fs::read_dir("../run") else {
+        return;
+    };
     let mut content = String::new();
     let mut paths: Vec<PathBuf> = rd
         .flatten()

@@ -363,7 +363,7 @@ pub mod tests {
         );
         // A conferência é à parte: o «feito» já voltou sem ela.
         assert!(done.check.unwrap()().starts_with("conferido"));
-        let calls = std::fs::read_to_string(cfg.data_dir.join("run/args-worker.txt")).unwrap();
+        let calls = std::fs::read_to_string(cfg.data_dir.join("cerebro/args-worker.txt")).unwrap();
         let calls: Vec<&str> = calls.lines().collect();
         assert!(
             calls[0].contains("--allowedTools mcp__cartoes__criar_card --settings"),

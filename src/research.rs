@@ -489,7 +489,7 @@ mod tests {
         );
         // O andamento: gravado ao subir, onde a conversa o lê, e levado no fim.
         let progress: Value = serde_json::from_str(
-            &std::fs::read_to_string(cfg.data_dir.join("run/andamento-visto.txt")).unwrap(),
+            &std::fs::read_to_string(cfg.data_dir.join("cerebro/andamento-visto.txt")).unwrap(),
         )
         .unwrap();
         assert_eq!(
@@ -500,7 +500,7 @@ mod tests {
             (Some("haiku"), Some(0))
         );
         assert!(!crate::actions::progress_path(&cfg).exists());
-        let calls = std::fs::read_to_string(cfg.data_dir.join("run/args-worker.txt")).unwrap();
+        let calls = std::fs::read_to_string(cfg.data_dir.join("cerebro/args-worker.txt")).unwrap();
         let call = calls.lines().next().unwrap();
         for part in [
             "--restricted --tools Read,Grep,Glob,Bash --permission-prompts none".to_string(),
@@ -530,7 +530,7 @@ mod tests {
         );
 
         ask(&cfg, "e a tabela de preços do correio?", &[], true, None).unwrap();
-        let calls = std::fs::read_to_string(cfg.data_dir.join("run/args-worker.txt")).unwrap();
+        let calls = std::fs::read_to_string(cfg.data_dir.join("cerebro/args-worker.txt")).unwrap();
         let call = calls.lines().nth(1).unwrap();
         assert!(
             call.contains("--tools Read,Grep,Glob,Bash,WebSearch,WebFetch "),
@@ -585,7 +585,7 @@ mod tests {
             "a narração ficou no texto: {text}"
         );
         assert_eq!(step["terceiros"], true);
-        let seen = std::fs::read_to_string(cfg.data_dir.join("run/nota-vista.txt")).unwrap();
+        let seen = std::fs::read_to_string(cfg.data_dir.join("cerebro/nota-vista.txt")).unwrap();
         let progress: Value = serde_json::from_str(&seen).unwrap();
         assert_eq!(progress["nota"], "Agora vou ler o PR");
         assert_eq!(
@@ -773,8 +773,7 @@ mod tests {
         assert_eq!(told.len(), 1);
         assert_eq!(told[0].text, "só o backend");
         assert!(told[0].sent.is_some() && told[0].read.is_some() && told[0].error.is_none());
-        let run = cfg.data_dir.join("run");
-        let said = std::fs::read_to_string(run.join("dito.txt")).unwrap();
+        let said = std::fs::read_to_string(cfg.data_dir.join("cerebro/dito.txt")).unwrap();
         let msg: Value = serde_json::from_str(said.lines().next().unwrap()).unwrap();
         assert_eq!(msg["type"], "user");
         assert!(
@@ -784,7 +783,7 @@ mod tests {
                 .starts_with("O operador diz, no meio do trabalho: só o backend\n\n"),
             "{msg}"
         );
-        let args = std::fs::read_to_string(run.join("args-worker.txt")).unwrap();
+        let args = std::fs::read_to_string(cfg.data_dir.join("cerebro/args-worker.txt")).unwrap();
         assert!(args.contains("--replay-user-messages"), "{args}");
         // Lida, ela não se edita nem se tira mais.
         let err = tasks::retell(&cfg, "pesquisa:d", 1, None).unwrap_err();

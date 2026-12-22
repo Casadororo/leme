@@ -539,6 +539,19 @@ fn known_repo(rule: &Value, name: &str) -> bool {
         .any(|r| r.eq_ignore_ascii_case(name))
 }
 
+/// A expressão usa `env` ou `$ENV` (e não um campo `.env`).
+fn reads_env(expr: &str) -> bool {
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let b = expr.as_bytes();
+    ["env", "ENV"].iter().any(|word| {
+        expr.match_indices(word).any(|(i, _)| {
+            let before = i.checked_sub(1).map(|j| b[j]);
+            !before.is_some_and(|c| ident(c) || c == b'.')
+                && !b.get(i + 3).copied().is_some_and(ident)
+        })
+    })
+}
+
 /// O caminho da `api` sem a barra do começo e sem a consulta.
 fn endpoint(e: &str) -> &str {
     let e = e.trim_start_matches('/');
@@ -562,6 +575,13 @@ fn gh(w: &[String], rule: &Value) -> Result<(), String> {
                 f.name
             ));
         }
+    }
+    // O `jq` do gh lê o ambiente do processo (`env`, `$ENV`), onde podem estar tokens.
+    if flags
+        .iter()
+        .any(|f| matches!(f.name, "q" | "jq") && f.value.is_some_and(reads_env))
+    {
+        return Err("--jq com env lê o ambiente do leme: não vale".into());
     }
     if api {
         for f in &flags {
@@ -626,9 +646,10 @@ pub fn check(cmd: &str, rule: &Value) -> Result<(), String> {
 
 /// Divide o comando nos `;`, `|`, `&&` e `||` que ficam fora de aspas. Recusa o resto que o shell
 /// interpretaria: um `&` sozinho (segundo plano), `<`, `>` (redirecionamento), `$` e crase fora de
-/// aspas simples, e a quebra de linha em qualquer lugar. Cada pedaço é conferido sozinho.
-pub fn segments(cmd: &str) -> Result<Vec<String>, String> {
-    let (mut out, mut cur) = (Vec::new(), String::new());
+/// aspas simples, e a quebra de linha em qualquer lugar. Cada pedaço é conferido sozinho, e diz se
+/// lê o anterior por um `|`.
+pub fn segments(cmd: &str) -> Result<Vec<(bool, String)>, String> {
+    let (mut out, mut cur, mut piped) = (Vec::new(), String::new(), false);
     let (mut quote, mut chars) = (None::<char>, cmd.chars().peekable());
     while let Some(c) = chars.next() {
         match (quote, c) {
@@ -647,18 +668,20 @@ pub fn segments(cmd: &str) -> Result<Vec<String>, String> {
             }
             (None, '$' | '`') => return Err(format!("«{c}» substitui ou expande: não use")),
             (None, '<' | '>') => return Err(format!("«{c}» redireciona: o leme só lê")),
-            (None, ';') => out.push(std::mem::take(&mut cur)),
+            (None, ';') => {
+                out.push((piped, std::mem::take(&mut cur)));
+                piped = false;
+            }
             (None, '|') => {
-                if chars.peek() == Some(&'|') {
-                    chars.next();
-                }
-                out.push(std::mem::take(&mut cur));
+                out.push((piped, std::mem::take(&mut cur)));
+                piped = chars.next_if_eq(&'|').is_none();
             }
             (None, '&') => {
                 if chars.next_if_eq(&'&').is_none() {
                     return Err("«&» sozinho roda em segundo plano: não use".into());
                 }
-                out.push(std::mem::take(&mut cur));
+                out.push((piped, std::mem::take(&mut cur)));
+                piped = false;
             }
             (None, c) => cur.push(c),
         }
@@ -666,11 +689,11 @@ pub fn segments(cmd: &str) -> Result<Vec<String>, String> {
     if quote.is_some() {
         return Err("aspas sem fechar".into());
     }
-    out.push(cur);
-    let out: Vec<String> = out
+    out.push((piped, cur));
+    let out: Vec<(bool, String)> = out
         .into_iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+        .map(|(piped, s)| (piped, s.trim().to_string()))
+        .filter(|(_, s)| !s.is_empty())
         .collect();
     if out.is_empty() {
         return Err("comando vazio".into());
@@ -678,122 +701,139 @@ pub fn segments(cmd: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// Os utilitários de leitura que o cérebro da sessão única encadeia com `|`, `&&` e `;`
-/// (`brain::gate_rule`): nenhum escreve arquivo, roda outro programa nem lê o ambiente. O que escreve
-/// ou executa (`sed -i`, `awk`, `find -exec`, `sort -o`, `tee`, `xargs`, `env`, `sh`) fica de fora ou
-/// vai com as opções recusadas abaixo.
-pub const READERS: &[&str] = &[
-    "ls", "cat", "head", "tail", "wc", "cut", "tr", "sort", "uniq", "grep", "find", "basename",
-    "dirname", "echo", "stat", "du", "diff", "date", "nl", "tac", "rev", "pwd", "true", "false",
+/// Um filtro que o cérebro da sessão única põe depois de um `|`: só lê o que o comando de antes
+/// escreveu. A lista é fechada: as opções curtas sem valor e as que levam um valor (colado, ou na
+/// palavra seguinte, que o programa consome como valor). Fora dela nada passa: nem opção longa (o
+/// GNU aceita abreviação), nem `-` ou `--`, nem argumento solto, que seria um arquivo. Ler, listar e
+/// procurar arquivo é com Read, Glob e Grep.
+pub struct Filter {
+    pub name: &'static str,
+    flags: &'static str,
+    values: &'static str,
+    /// `-50`: quantas linhas (`head`, `tail`) ou o contexto (`grep`).
+    digits: bool,
+}
+
+const fn filter_of(
+    name: &'static str,
+    flags: &'static str,
+    values: &'static str,
+    digits: bool,
+) -> Filter {
+    Filter {
+        name,
+        flags,
+        values,
+        digits,
+    }
+}
+
+pub const FILTERS: &[Filter] = &[
+    filter_of("head", "qv", "nc", true),
+    filter_of("tail", "qv", "nc", true),
+    filter_of("wc", "lwcmL", "", false),
+    filter_of("cut", "s", "dfcb", false),
+    filter_of("grep", "ivncowxqshaEFP", "emABC", true),
+    filter_of("sort", "nrufbdgiMhVs", "kt", false),
+    filter_of("uniq", "cdui", "fsw", false),
 ];
 
-/// Opções recusadas de cada leitor: a que escreve, executa ou segue um arquivo (`tail -f` trava).
-fn reader_flags(name: &str) -> &'static [&'static str] {
-    match name {
-        "tail" => &["-f", "-F", "--follow", "--pid"],
-        "sort" => &[
-            "-o",
-            "--output",
-            "-T",
-            "--temporary-directory",
-            "--compress-program",
-        ],
-        "find" => &[
-            "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf",
-            "-fls",
-        ],
-        "date" => &["-s", "--set", "-f", "--file"],
-        // `-r`: a busca numa pasta inteira é do Grep, que pula os arquivos de segredo.
-        "grep" => &[
-            "-r",
-            "-R",
-            "--recursive",
-            "--dereference-recursive",
-            "--directories",
-        ],
-        _ => &[],
-    }
-}
-
-fn reader(w: &[String], rule: &Value) -> Result<(), String> {
+fn filter(w: &[String]) -> Result<(), String> {
     let name = w[0].as_str();
-    if !READERS.contains(&name) {
-        return Err(format!(
-            "{name} não é leitura permitida: git e gh de leitura, ou {}. Para ler um arquivo grande \
-             (um resultado salvo), use a ferramenta Read com offset e limit, ou grep -n",
-            READERS.join(", ")
-        ));
-    }
-    let bad = reader_flags(name);
-    for a in &w[1..] {
-        let flag = a.split_once('=').map_or(a.as_str(), |(f, _)| f);
-        let cluster = name == "grep"
-            && a.starts_with('-')
-            && !a.starts_with("--")
-            && a[1..].chars().any(|c| c == 'r' || c == 'R');
-        if bad.contains(&flag) || cluster {
-            return Err(format!(
-                "{name} {a}: opção que escreve, executa ou varre pasta"
-            ));
+    let f = FILTERS
+        .iter()
+        .find(|f| f.name == name)
+        .ok_or_else(|| not_a_filter(name))?;
+    let no = |a: &str| {
+        format!(
+            "{name} {a}: depois do «|» só as opções curtas de filtro, sem arquivo. Para ler ou \
+             procurar arquivo, use Read, Grep ou Glob"
+        )
+    };
+    let (mut loose, mut pattern_given) = (Vec::new(), false);
+    let mut args = w[1..].iter();
+    while let Some(a) = args.next() {
+        let Some(short) = a.strip_prefix('-') else {
+            loose.push(a);
+            continue;
+        };
+        if short.is_empty() {
+            return Err(no(a));
         }
-        if a.split('/').any(|c| c == "..") {
-            return Err(format!("{a}: caminho com .. fica fora das pastas"));
+        if f.digits && short.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
         }
-        if a.starts_with('/') && !readable(a, rule) {
-            return Err(format!("{a}: fora das pastas que o leme lê"));
+        for (i, c) in short.char_indices() {
+            if f.values.contains(c) {
+                pattern_given |= c == 'e';
+                if i + c.len_utf8() == short.len() && args.next().is_none() {
+                    return Err(format!("{name} -{c} sem valor"));
+                }
+                break;
+            }
+            if !f.flags.contains(c) {
+                return Err(no(a));
+            }
         }
     }
-    // `uniq entrada saída` escreve na saída.
-    if name == "uniq" && w[1..].iter().filter(|a| !a.starts_with('-')).count() > 1 {
-        return Err("uniq com dois arquivos escreve no segundo".into());
+    // Só o `grep` leva um argumento solto, o padrão, e só quando não veio em `-e`.
+    let operands = usize::from(name == "grep" && !pattern_given);
+    match loose.get(operands) {
+        Some(a) => Err(no(a)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
-/// Um caminho absoluto que o cérebro pode ler: dentro de uma pasta da regra (`pastas`, as dos
-/// repositórios e a raiz das sessões) e fora das `negar` (a pasta real das sessões, quando a raiz foi
-/// trocada por `LEME_SESSOES`).
+fn not_a_filter(name: &str) -> String {
+    let filters: Vec<&str> = FILTERS.iter().map(|f| f.name).collect();
+    format!(
+        "{name} não roda: só git e gh de leitura e, depois de um «|», {}. Para ler, listar ou \
+         procurar arquivo (um resultado salvo também), use Read, Glob ou Grep",
+        filters.join(", ")
+    )
+}
+
+/// Um caminho absoluto que o cérebro ou um trabalhador pode ler: dentro de uma pasta da regra
+/// (`pastas`) e longe das `negar` (a `run/` do leme, onde ficam a regra e o turno, e as conversas do
+/// Claude Code): nem dentro delas, nem uma pasta que as contém, que o Grep e o Glob varreriam. Das
+/// conversas do próprio cérebro (`propria`) só os resultados grandes que o CLI salva.
 pub fn readable(path: &str, rule: &Value) -> bool {
-    let dirs = rule["pastas"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let denied = rule["negar"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+    let list = |k: &str| rule[k].as_array().map(Vec::as_slice).unwrap_or_default();
     let p = std::path::Path::new(path);
-    // As próprias conversas do cérebro (os resultados grandes de ferramenta que o CLI salva) ficam na
-    // pasta real das sessões, mesmo quando a raiz foi trocada.
     if let Some(own) = rule["propria"].as_str()
         && inside(path, &[Value::from(own)])
     {
-        return true;
+        return p.components().any(|c| c.as_os_str() == "tool-results");
     }
-    inside(path, dirs)
-        && !denied
-            .iter()
-            .filter_map(Value::as_str)
-            .any(|d| p.starts_with(d))
+    // Um link dentro de uma pasta liberada não leva para dentro de uma negada.
+    let real = std::fs::canonicalize(p).ok();
+    let denied = list("negar").iter().filter_map(Value::as_str).any(|d| {
+        let d = std::path::Path::new(d);
+        p.starts_with(d)
+            || d.starts_with(p)
+            || real.as_ref().is_some_and(|r| {
+                std::fs::canonicalize(d).is_ok_and(|d| r.starts_with(&d) || d.starts_with(r))
+            })
+    });
+    let secret_link = real.is_some_and(|r| secret(&r.to_string_lossy()));
+    inside(path, list("pastas")) && !denied && !secret_link
 }
 
-/// Confere o comando que o cérebro da sessão única roda: um ou vários `git` e `gh` de leitura e
-/// leitores de `READERS`, encadeados com `|`, `&&`, `||` e `;`, sem redirecionamento nem substituição,
-/// cada pedaço pelas mesmas regras de um comando só.
+/// Confere o comando que o cérebro da sessão única roda: um ou vários `git` e `gh` de leitura,
+/// encadeados com `|`, `&&`, `||` e `;`, sem redirecionamento nem substituição, cada um pelas mesmas
+/// regras de um comando só. Depois de um `|`, também um filtro de `FILTERS`; no `agy`, nenhum.
 pub fn check_read(cmd: &str, rule: &Value) -> Result<(), String> {
     let segs = segments(cmd).map_err(|e| format!("{BLOCKED} {e}"))?;
-    for seg in &segs {
+    for (piped, seg) in &segs {
         let w = words_in(seg, true).map_err(|e| format!("{BLOCKED} {e}"))?;
-        if w.is_empty() {
-            continue;
-        }
-        if let Some(a) = w.iter().find(|a| secret(a)) {
-            return Err(format!("{BLOCKED} {a} é arquivo de segredo: o leme não lê"));
-        }
-        let checked = match w[0].as_str() {
-            "git" => git(&w, rule),
-            "gh" => gh(&w, rule),
-            _ => reader(&w, rule),
+        let checked = match w.first().map(String::as_str) {
+            Some("git" | "gh") => match w.iter().find(|a| secret(a)) {
+                Some(a) => Err(format!("{a} é arquivo de segredo: o leme não lê")),
+                None if w[0] == "git" => git(&w, rule),
+                None => gh(&w, rule),
+            },
+            Some(_) if *piped && rule["backend"] != "agy" => filter(&w),
+            name => Err(not_a_filter(name.unwrap_or_default())),
         };
         checked.map_err(|e| format!("{BLOCKED} {e}"))?;
     }
@@ -854,18 +894,18 @@ const API_TEXT: &[&str] = &[
 /// contaminado. O git é conteúdo do repositório; no gh, só o que está nas listas de estado não
 /// contamina, e o que não se conhece contamina.
 pub fn third_party(cmd: &str) -> bool {
-    // Encadeado (a sessão única): contamina se algum pedaço contamina; só `git`, `gh` e os leitores
-    // de arquivo passam o portão, e arquivo não é texto de terceiros.
+    // Encadeado (a sessão única): contamina se algum pedaço contamina; só `git`, `gh` e os filtros do
+    // que eles escrevem passam o portão.
     if words(cmd).is_err()
         && let Ok(segs) = segments(cmd)
     {
-        return segs.iter().any(|s| {
+        return segs.iter().any(|(_, s)| {
             words_in(s, true)
                 .is_ok_and(|w| w.first().is_some_and(|f| f == "gh") && third_party_gh(&w))
         });
     }
     let Ok(w) = words(cmd) else { return true };
-    // O git e os leitores de arquivo são conteúdo do repositório; só o gh traz texto de outras pessoas.
+    // O git é conteúdo do repositório; só o gh traz texto de outras pessoas.
     if !w.first().is_some_and(|p| p == "gh") {
         return false;
     }
@@ -1156,6 +1196,52 @@ mod tests {
             let err = check(bad, &win_rule).expect_err(bad);
             assert!(err.starts_with(BLOCKED), "{bad}: {err}");
             assert!(err.contains(why), "{bad}: «{why}» não está em «{err}»");
+        }
+    }
+
+    /// A lista é fechada: de cada filtro, toda letra fora dela, toda opção longa, `-`, `--` e
+    /// qualquer arquivo são recusados.
+    #[test]
+    fn nothing_outside_the_filter_list_passes() {
+        let rule = serde_json::json!({"pastas": ["/r"], "encadear": true});
+        let ok = |tail: &str| check_read(&format!("git -C /r log | {tail}"), &rule).is_ok();
+        let letters = ('a'..='z').chain('A'..='Z');
+        for f in FILTERS {
+            let name = f.name;
+            let pattern = if name == "grep" { " x" } else { "" };
+            for c in letters.clone() {
+                let listed = f.flags.contains(c);
+                let takes = f.values.contains(c);
+                if takes {
+                    // Com `-e`, o padrão já veio: um argumento solto seria um arquivo.
+                    let rest = if c == 'e' { "" } else { pattern };
+                    assert!(ok(&format!("{name} -{c} 1{rest}")), "{name} -{c}");
+                } else {
+                    assert_eq!(ok(&format!("{name} -{c}{pattern}")), listed, "{name} -{c}");
+                }
+            }
+            for bad in [
+                "-",
+                "--",
+                "--help",
+                "--output=x",
+                "--files0-from=x",
+                "-o/x",
+                "--o=x",
+                "x y",
+                "/etc/passwd",
+                "../x",
+                "./x",
+                "''",
+            ] {
+                assert!(!ok(&format!("{name}{pattern} {bad}")), "{name} {bad}");
+            }
+        }
+        for name in [
+            "cat", "find", "diff", "date", "stat", "ls", "du", "echo", "tee", "xargs", "sed",
+            "awk", "sh", "env", "tr", "nl", "tac", "rev",
+        ] {
+            assert!(!ok(name), "{name}");
         }
     }
 

@@ -48,6 +48,14 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             "annotations": ro,
         },
         {
+            "name": "ler_conversa",
+            "description": "Conversas antigas de trabalho do operador no terminal. Sem «conversa», lista as mais recentes (id, data, pasta e o primeiro pedido). Com «conversa» (o id da lista ou o de uma lembrança), devolve os pedidos e as respostas dela, a parte mais recente primeiro; «pular» volta mais.",
+            "inputSchema": {"type": "object", "properties": {
+                "conversa": {"type": "string"},
+                "pular": {"type": "integer", "description": "mensagens do fim a deixar de fora"}}},
+            "annotations": ro,
+        },
+        {
             "name": "guardar_na_memoria",
             "description": "Guarda na memória do leme um fato que o operador mandou guardar neste turno («guarda isso», «lembra que…», «anota que…»): uma regra, um jeito de fazer, uma decisão, uma preferência. O fato volta no recall de qualquer frente, como conferido por ele. Só com as palavras dele neste turno, literais, em ordem; ideia sua de guardar não chama a ferramenta. Guarde o essencial, numa frase ou num parágrafo curto que se entende sozinho, com os nomes de verdade (o repositório, a tabela, o termo dele).",
             "inputSchema": {"type": "object", "properties": {
@@ -559,6 +567,25 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             }
             Ok(recall::entity_text(cfg, &found))
         }
+        // Conversa antiga é texto em que entrou de tudo (Slack, web, o que uma sessão imprimiu): sai
+        // redigida e contamina o turno.
+        "ler_conversa" => {
+            let id = args["conversa"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            // O id de uma lembrança vale como o da conversa dela.
+            let session = id.map(|id| {
+                c.query_row("SELECT session FROM round WHERE id = ?1", [id], |r| {
+                    r.get::<_, String>(0)
+                })
+                .unwrap_or_else(|_| id.to_string())
+            });
+            let skip = args["pular"].as_u64().unwrap_or(0) as usize;
+            let out = crate::ingest::conversation(cfg, session.as_deref(), skip)?;
+            actions::contaminate(cfg)?;
+            Ok(out)
+        }
         "abrir_memoria" => {
             let id = args["id"].as_str().ok_or("falta id")?;
             Ok(recall::open(&c, cfg, id.trim())?
@@ -822,6 +849,7 @@ mod tests {
                 "recall",
                 "entity",
                 "abrir_memoria",
+                "ler_conversa",
                 "guardar_na_memoria",
                 "propor_envio",
                 "propor_merge",

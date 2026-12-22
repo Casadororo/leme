@@ -42,14 +42,21 @@ núcleo, com teste.
 
 - O cérebro é uma sessão só, que conduz a conversa. Roda com `--restricted --tools Read,Grep,Glob,Bash
   --disable-slash-commands --mcp-config <leme> --allowedTools mcp__leme,<os começos do histórico e as
-  leituras de cards e Slack> --add-dir <as pastas do repos.toml, a do leme, as extras e a das
-  conversas antigas>`: lê a memória, o código e os docs dessas pastas, o histórico delas, o GitHub (o
-  portão do histórico, abaixo), os fios do Slack e os cards, e pede ações ao núcleo. Quem age são
+  leituras de cards e Slack> --add-dir <as pastas do repos.toml, a do leme e as extras>`: lê a
+  memória, o código e os docs dessas pastas, o histórico delas, o GitHub (o portão do histórico,
+  abaixo), os fios do Slack e os cards, e pede ações ao núcleo. Quem age são
   trabalhadores estreitos, cada um com só as ferramentas da sua ação. A única saída do cérebro para
   fora continua sendo a proposta (texto e destino exatos + Enter).
+- **Sobe numa pasta vazia** (`<dados>/cerebro`), como os trabalhadores. A regra do portão, o turno e
+  os marcadores ficam na `run/`, que nenhuma ferramenta dele alcança, nem para ler: está nas `negar`
+  da regra, com as conversas do Claude Code, e uma busca numa pasta que as contém também é recusada.
+- **Conversas antigas só pelo núcleo** (`ler_conversa`): devolve pedidos e respostas, sem o que as
+  ferramentas trouxeram, com os segredos redigidos, e contamina o turno. Das conversas do próprio
+  cérebro ele lê só o resultado grande que o CLI salva (`tool-results`), e a leitura contamina.
 - **O portão cobre toda ferramenta:** um hook `PreToolUse` com matcher `.*` (`leme portao`) só deixa
   passar as de leitura, as do leme e os comandos de leitura do histórico; qualquer outra, de qualquer
-  conector, é recusada (`tests/portao.rs`). Leitura de conector contamina o turno.
+  conector, é recusada (`tests/portao.rs`). Leitura de conector contamina o turno, pelo hook e pelo
+  núcleo ao ver a chamada: um hook que não roda não bloqueia no CLI, e o turno não fica limpo.
 - **Só os conectores que ela lê conectam:** os outros da conta saem por `deniedMcpServers` e por
   `permissions.deny`. Sem leitura de conector configurada, `--strict-mcp-config` e
   `ENABLE_CLAUDEAI_MCP_SERVERS=false`.
@@ -157,8 +164,16 @@ O cérebro e a pesquisa leem o histórico e o GitHub pela ferramenta de comandos
 portão num hook `PreToolUse` (`leme portao`, `src/history.rs`), que confere cada comando antes de
 rodar e recusa, com o motivo de volta ao modelo:
 
-- **Encadeamento, substituição e redirecionamento** em qualquer lugar do comando, nem entre aspas:
-  `;`, `&` (e `&&`), `|` (e `||`), `$` (e `$(`, `${…}`), crase, `>`, `<` e quebra de linha.
+- **Um comando só** para o trabalhador e a pesquisa: nem encadeamento, nem substituição, nem
+  redirecionamento em qualquer lugar, nem entre aspas. **O cérebro encadeia** comandos de leitura com
+  `|`, `&&`, `||` e `;`, fora de aspas, e cada pedaço é conferido sozinho. `$`, crase, `>`, `<`, `&`
+  sozinho e quebra de linha são recusados nos dois.
+- **Filtros só depois de um `|`,** e só no cérebro do Claude Code (no `agy`, nenhum): `head`, `tail`,
+  `wc`, `cut`, `grep`, `sort` e `uniq`, cada um com uma lista fechada de opções curtas (`FILTERS`).
+  Nenhuma opção longa, nem `-` ou `--`, nem argumento que seja arquivo; o único solto é o padrão do
+  `grep`. **Nenhum comando que abre arquivo** (`cat`, `ls`, `find`, `diff`, `date`, `stat`…): ler,
+  listar e procurar é com Read, Glob e Grep, que têm as pastas e os segredos. Eles não entram no
+  `--allowedTools`: o CLI só os aceita quando só leem, e um portão que não roda não libera nada.
 - **O que o shell expandiria** fora de aspas: glob, chave, parêntese, barra invertida e `~` no começo
   de uma palavra ou depois de `=` e `:`. Assim as palavras que o portão confere são as que o programa
   recebe.
@@ -171,7 +186,9 @@ rodar e recusa, com o motivo de volta ao modelo:
   `push`: o estado remoto vem do `gh`.
 - **gh:** só `pr view|list|diff|checks`, `run list|view` e `issue view` com `-R <um repositório da
   regra>`, sem `--web` e sem `--hostname`; e `api` só em `repos/<um repositório da regra>/…`, só GET,
-  sem `-f`, `-F`, `--raw-field` nem `--input`, com cabeçalho só `Accept`.
+  sem `-f`, `-F`, `--raw-field` nem `--input`, com cabeçalho só `Accept`. Em todos, o `--jq` não usa
+  `env` nem `$ENV`, que leem o ambiente do processo.
+- **No `agy`,** o comando com `Cwd` fora das pastas é recusado.
 - **As pastas e os repositórios da regra:** os do `repos.toml` para o cérebro; os da pergunta e o do
   leme para a pesquisa.
 - **Texto de terceiros:** o `git` é conteúdo do repositório. No `gh`, o que traz texto livre de

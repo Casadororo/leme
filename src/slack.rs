@@ -251,7 +251,7 @@ pub mod tests {
         assert_eq!(done.said, "mensagem enviada em C1 · no fio 1.2");
         assert_eq!(done.link.as_ref().unwrap().url, "https://x/p1");
         assert!(done.check.unwrap()().starts_with("conferido"));
-        let calls = std::fs::read_to_string(cfg.data_dir.join("run/args-worker.txt")).unwrap();
+        let calls = std::fs::read_to_string(cfg.data_dir.join("cerebro/args-worker.txt")).unwrap();
         let calls: Vec<&str> = calls.lines().collect();
         assert!(
             calls[0].contains("--tools  --permission-prompts none"),

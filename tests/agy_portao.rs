@@ -117,6 +117,30 @@ fn agy_portao_always_exits_zero_with_valid_json_decision() {
     assert_eq!(code, 0);
     assert_eq!(v["decision"], "deny");
 
+    // A pasta de onde o comando roda conta: fora das pastas, recusa; e filtro nenhum no `agy`.
+    for (args, want) in [
+        (
+            json!({"CommandLine": format!("git -C '{}' log -1", repo.display()), "Cwd": "/"}),
+            "deny",
+        ),
+        (json!({"CommandLine": "cat etc/passwd", "Cwd": "/"}), "deny"),
+        (
+            json!({"CommandLine": format!("git -C '{}' log | head -1", repo.display())}),
+            "deny",
+        ),
+        (
+            json!({"CommandLine": format!("git -C '{}' log | sort -o x", repo.display())}),
+            "deny",
+        ),
+        (
+            json!({"CommandLine": format!("git -C '{}' log -1", repo.display()), "Cwd": repo}),
+            "allow",
+        ),
+    ] {
+        let (code, v) = run_gate(&rule_path, &hook("run_command", args.clone()));
+        assert_eq!((code, v["decision"].as_str()), (0, Some(want)), "{args}");
+    }
+
     // 5. MCP `leme_leme` liberado; MCP desconhecido negado.
     let (code, v) = run_gate(
         &rule_path,
@@ -155,7 +179,7 @@ fn agy_portao_always_exits_zero_with_valid_json_decision() {
         .trim()
         .parse()
         .unwrap();
-    assert_eq!(used, 3);
+    assert_eq!(used, 4);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

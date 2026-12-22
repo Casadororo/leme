@@ -2985,6 +2985,7 @@ pub fn said(name: &str, input: &Value) -> String {
         "recall" => format!("consultou a memória{}", quoted("texto")),
         "entity" => format!("procurou na memória{}", quoted("entidade")),
         "abrir_memoria" => "abriu uma lembrança".into(),
+        "ler_conversa" => "leu uma conversa antiga".into(),
         "Grep" => format!("buscou{} no código", quoted("pattern")),
         "Glob" => format!("listou{}", quoted("pattern")),
         "WebSearch" => format!("buscou na web{}", quoted("query")),
@@ -5830,7 +5831,7 @@ pub mod tests {
                 .any(|o| matches!(o, Out::Task { .. } | Out::Event { .. } | Out::Note { .. })),
             "sem novidade, quieta: {outs:?}"
         );
-        let args = std::fs::read_to_string(cfg.data_dir.join("run/args-worker.txt")).unwrap();
+        let args = std::fs::read_to_string(cfg.data_dir.join("cerebro/args-worker.txt")).unwrap();
         assert!(
             args.contains("--max-budget-usd 0.3"),
             "o teto por execução: {args}"

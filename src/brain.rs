@@ -44,15 +44,14 @@ pub fn system_prompt(cfg: &Config) -> String {
         }
     }
     repos.push_str(&rules_index(&dirs));
-    let mut prompt = PROMPT
-        .replace("{sessoes}", &cfg.sessions_root().display().to_string())
-        .replace("{repos}", &repos);
+    let mut prompt = PROMPT.replace("{repos}", &repos);
     if cfg.backend == crate::config::Backend::Agy {
         // O `agy` não traz os conectores da conta do Claude Code: a leitura de cards e de Slack
         // não existe nele, e o que ele propõe pelo cartão segue valendo.
         prompt.push_str(
             "\n## Neste ambiente\n\nNão há leitura direta de cards nem do Slack aqui: leia código, \
-             git, `gh`, a memória e as conversas antigas. Para card ou mensagem, proponha pelo \
+             git, `gh`, a memória e as conversas antigas. Aqui não há filtro depois de um `|`. \
+             Para card ou mensagem, proponha pelo \
              cartão; se o pedido depende de ler um card ou um fio, diga que daqui não alcança.\n",
         );
     }
@@ -169,7 +168,7 @@ pub fn deny_secrets() -> Value {
 /// (as embutidas, as do próprio leme e as de leitura dos conectores), o `Bash` que encadeia leituras
 /// (`history::check_read`), e o caminho só dentro das pastas dele e da raiz das sessões. Tudo o mais
 /// é recusado, e a recusa manda o modelo para o cartão: é a invariante «nada sai sem o Enter».
-pub fn gate_rule(cfg: &Config, run: &std::path::Path) -> Value {
+pub fn gate_rule(cfg: &Config, cwd: &std::path::Path) -> Value {
     let repos: Vec<&str> = cfg
         .repos
         .iter()
@@ -183,21 +182,27 @@ pub fn gate_rule(cfg: &Config, run: &std::path::Path) -> Value {
         .map(String::from)
         .to_vec();
     tools.extend(reading.iter().cloned());
-    let mut dirs: Vec<String> = cfg
+    let dirs: Vec<String> = cfg
         .read_dirs()
         .iter()
         .map(|p| p.display().to_string())
         .collect();
-    dirs.push(cfg.sessions_root().display().to_string());
-    let own = cfg.claude_dir.join("projects").join(project_slug(run));
-    if !agy {
-        dirs.push(own.display().to_string());
-    }
+    let own = cfg.claude_dir.join("projects").join(project_slug(cwd));
+    // A regra e os turnos (`run/`) e as conversas do Claude Code, que se leem pelo `ler_conversa`.
+    let denied: Vec<String> = [
+        cfg.data_dir.join("run"),
+        cfg.sessions_root(),
+        cfg.claude_dir.join("projects"),
+    ]
+    .iter()
+    .map(|p| p.display().to_string())
+    .collect();
     json!({
         "ferramentas": tools, "leitura": reading, "pastas": dirs, "repos": repos,
         "encadear": true, "propria": if agy { String::new() } else { own.display().to_string() },
         "backend": if agy { "agy" } else { "claude" },
-        "negar": cfg.real_sessions().map(|p| p.display().to_string()).into_iter().collect::<Vec<_>>(),
+        "cwd": cwd.display().to_string(),
+        "negar": denied,
         "recusa": "o leme só lê por aqui. Escrever para fora (card, mensagem, merge, começar \
                    trabalho) vai por mcp__leme__propor_card, propor_envio, propor_merge e \
                    comecar_trabalho, que pedem o Enter do operador",
@@ -216,9 +221,9 @@ pub fn project_slug(dir: &std::path::Path) -> String {
 /// As regras do cérebro (`--settings`): os segredos negados, o portão em todas as ferramentas e os
 /// conectores da conta que ele não usa negados (`connectors::deny_for`): subir com todos custou 300 mil
 /// tokens de contexto por turno. A regra do portão fica em `run/portao-cerebro.json`.
-pub fn settings(cfg: &Config, run: &std::path::Path) -> Res<Value> {
+pub fn settings(cfg: &Config, run: &std::path::Path, cwd: &std::path::Path) -> Res<Value> {
     let rule = run.join("portao-cerebro.json");
-    let r = gate_rule(cfg, run);
+    let r = gate_rule(cfg, cwd);
     std::fs::write(&rule, r.to_string())?;
     let hook = crate::platform::hook_command(&std::env::current_exe()?, &rule);
     let mut s = deny_secrets();
@@ -312,8 +317,9 @@ pub struct Brain {
     /// as últimas trocas da conversa (`context::unseen`).
     pub seen: Option<i64>,
     backend: crate::config::Backend,
-    /// A pasta de onde ele e os trabalhadores sobem.
+    /// A `run/` (os marcadores que o `/parar` alcança) e a pasta de onde ele sobe.
     run: std::path::PathBuf,
+    work: std::path::PathBuf,
     /// As pastas que ele lê (`--add-dir`): mudaram nas configurações, ele sobe de novo (`Pool::get`).
     dirs: Vec<std::path::PathBuf>,
     /// As pastas de `--add-dir` do `agy` (inclui `<dados>/imagens`) e o arquivo `--settings`.
@@ -359,7 +365,16 @@ pub fn uuid() -> Res<String> {
     ))
 }
 
-/// A pasta de onde sobem todos os cérebros (sem git, igual para todos: o L0 vem do cache).
+/// A pasta de onde sobem os cérebros e os trabalhadores: vazia, sem git e igual para todos (o L0 vem
+/// do cache). O que o leme escreve para eles (a regra do portão, o turno) fica na `run/`, que nenhuma
+/// ferramenta deles alcança.
+pub fn work_dir(cfg: &Config) -> Res<std::path::PathBuf> {
+    let dir = cfg.data_dir.join("cerebro");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// Os arquivos do núcleo para eles: a configuração de MCP, as regras, os turnos e os marcadores.
 pub fn run_dir(cfg: &Config) -> Res<std::path::PathBuf> {
     let dir = cfg.data_dir.join("run");
     std::fs::create_dir_all(&dir)?;
@@ -455,18 +470,16 @@ impl Brain {
         if cfg.backend == crate::config::Backend::Agy {
             return Brain::spawn_agy(cfg, ws, session, resume, model, dir, dirs, turn_file);
         }
-        let mut cmd = command(cfg, &dir);
+        let work = work_dir(cfg)?;
+        let mut cmd = command(cfg, &work);
         let reading = reading_tools(cfg);
         // As ferramentas que rodam sem perguntar: as do leme, a leitura dos conectores e os começos de
         // leitura da ferramenta de comandos (o portão confere o resto). O que não está aqui é negado.
+        // Os filtros depois de um `|` não entram: o próprio CLI os aceita só quando só leem, e um
+        // portão que não roda não libera nada a mais.
         let allowed = std::iter::once("mcp__leme".to_string())
             .chain(reading.iter().cloned())
             .chain(crate::history::ALLOWED.iter().map(|s| s.to_string()))
-            .chain(
-                crate::history::READERS
-                    .iter()
-                    .flat_map(|r| [format!("Bash({r})"), format!("Bash({r} *)")]),
-            )
             .collect::<Vec<_>>()
             .join(",");
         // `--disable-slash-commands`: a lista de skills da conta só ocupa o contexto de cada turno.
@@ -481,11 +494,13 @@ impl Brain {
         .args(["--allowedTools", &allowed])
         .args(["--permission-prompts", "none", "--include-partial-messages"])
         .arg("--settings")
-        .arg(settings(cfg, &dir)?.to_string());
-        // `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a `run/` e estas. Os
-        // segredos negados no `--settings` valem nelas todas, as extras também (`**/`). A raiz das
-        // sessões entra: o cérebro lê as conversas antigas de trabalho.
-        cmd.arg("--add-dir").args(&dirs).arg(cfg.sessions_root());
+        .arg(settings(cfg, &dir, &work)?.to_string());
+        // `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a vazia de onde ele
+        // sobe e estas. Os segredos negados no `--settings` valem nelas todas, as extras também
+        // (`**/`). As conversas antigas não entram: vêm pelo `ler_conversa`, que as redige.
+        if !dirs.is_empty() {
+            cmd.arg("--add-dir").args(&dirs);
+        }
         cmd.args(["--model", model, "--effort", &cfg.effort])
             .args(["--system-prompt", &system_prompt(cfg)])
             .args(match fork {
@@ -525,6 +540,7 @@ impl Brain {
             seen: None,
             backend: crate::config::Backend::Claude,
             run: dir,
+            work,
             dirs,
             agy_add_dirs: Vec::new(),
             agy_settings: None,
@@ -605,8 +621,9 @@ impl Brain {
             add_dirs.push(images_dir);
         }
         let rule_path = dir.join("portao-cerebro.json");
+        let work = work_dir(cfg)?;
         // A mesma regra do Claude Code (só lê; escrever vai pelo cartão), mais a pasta das imagens.
-        let mut rule = gate_rule(cfg, &dir);
+        let mut rule = gate_rule(cfg, &work);
         if let Some(list) = rule["pastas"].as_array_mut() {
             list.push(Value::from(
                 cfg.data_dir.join(crate::images::DIR).display().to_string(),
@@ -614,7 +631,7 @@ impl Brain {
         }
         std::fs::write(&rule_path, rule.to_string())?;
         let exe = std::env::current_exe()?;
-        crate::agy::write_brain_plugin(&dir, &exe, &rule_path, &system_prompt(cfg))?;
+        crate::agy::write_brain_plugin(&work, &exe, &rule_path, &system_prompt(cfg))?;
         let settings_path = dir.join("agy-cerebro-settings.json");
         crate::agy::write_settings(
             &settings_path,
@@ -626,7 +643,7 @@ impl Brain {
         )?;
         let resolved = cfg.resolve_model(model);
         let mut cmd = crate::agy::stream_command(
-            &dir,
+            &work,
             &resolved,
             &cfg.effort,
             resume.then_some(session),
@@ -649,6 +666,7 @@ impl Brain {
             seen: None,
             backend: crate::config::Backend::Agy,
             run: dir,
+            work,
             dirs,
             agy_add_dirs: add_dirs,
             agy_settings: Some(settings_path),
@@ -672,7 +690,7 @@ impl Brain {
         let _ = self.child.wait();
         let resolved = crate::config::resolve_model(crate::config::Backend::Agy, model);
         let mut cmd = crate::agy::stream_command(
-            &self.run,
+            &self.work,
             &resolved,
             effort,
             resume_id,
@@ -686,6 +704,15 @@ impl Brain {
         self.stdin = stdin;
         self.events = rx;
         Ok(())
+    }
+
+    /// Texto de terceiros no turno, marcado pelo núcleo ao ver a chamada, sem depender do hook (um
+    /// hook que não roda não bloqueia no CLI): o conector da conta e o que o portão também marca.
+    fn taint(&self, tool: &str, input: &Value) {
+        let connector = tool.starts_with("mcp__") && !tool.starts_with("mcp__leme__");
+        if connector || crate::worker::third_party_read(tool, input) {
+            let _ = crate::actions::contaminate_at(&self.turn_file);
+        }
     }
 
     fn write(&mut self, v: &Value) -> Res<()> {
@@ -843,6 +870,7 @@ impl Brain {
                                     want = self.switch(&strong.model, &strong.effort)?;
                                     out.thought = true;
                                 }
+                                self.taint(name, &b["input"]);
                                 out.tools.push(crate::chat::key(name, &b["input"]));
                                 out.said.push(crate::chat::said(name, &b["input"]));
                                 show(Event::Tool(name, &b["input"]));
@@ -996,6 +1024,7 @@ impl Brain {
                         escalating = true;
                         let _ = crate::actions::think_at(&self.turn_file, None);
                     }
+                    self.taint(&canonical_name, &input);
                     out.tools.push(crate::chat::key(&canonical_name, &input));
                     out.said.push(crate::chat::said(&canonical_name, &input));
                     show(Event::Tool(&canonical_name, &input));
@@ -1285,7 +1314,7 @@ pub mod tests {
         assert!(out.interrupted && out.error.is_none(), "{out:?}");
         assert_eq!(out.text, "Meia resposta");
         assert_eq!(seen, ["~Meia ", "~resposta", "Meia resposta"]);
-        let args = std::fs::read_to_string(cfg.data_dir.join("run/args.txt")).unwrap();
+        let args = std::fs::read_to_string(cfg.data_dir.join("cerebro/args.txt")).unwrap();
         assert!(args.contains("--include-partial-messages"), "{args}");
         pool.shutdown();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
@@ -1322,15 +1351,11 @@ pub mod tests {
         let stop = AtomicBool::new(false);
         let args = |pool: &mut Pool, i: usize| {
             pool.brains[i].turn("oi", &[], &stop, |_| {}).unwrap();
-            std::fs::read_to_string(cfg.data_dir.join("run/args.txt")).unwrap()
+            std::fs::read_to_string(cfg.data_dir.join("cerebro/args.txt")).unwrap()
         };
         let a = args(&mut pool, i);
         assert!(
-            a.contains(&format!(
-                "--add-dir {leme} {} {} --model",
-                extra.display(),
-                cfg.sessions_root().display()
-            )),
+            a.contains(&format!("--add-dir {leme} {} --model", extra.display())),
             "{a}"
         );
         for rule in ["Read(**/.env*)", "Grep(**/.env*)"] {
@@ -1345,13 +1370,7 @@ pub mod tests {
         let (i, fresh) = pool.get(&cfg, &c, "notas", "sonnet").unwrap();
         assert!(!fresh && pool.brains[i].session == session);
         let a = args(&mut pool, i);
-        assert!(
-            a.contains(&format!(
-                "--add-dir {leme} {} --model",
-                cfg.sessions_root().display()
-            )),
-            "{a}"
-        );
+        assert!(a.contains(&format!("--add-dir {leme} --model")), "{a}");
         assert!(a.contains(&format!("--resume {session}")), "{a}");
         pool.shutdown();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
@@ -1385,7 +1404,7 @@ pub mod tests {
 
         let out = pool.brains[i].turn("oi", &[], &stop, |_| {}).unwrap();
         assert!(!out.thought && !pool.brains[i].thought, "{out:?}");
-        let ctl = std::fs::read_to_string(cfg.data_dir.join("run/ctl.txt")).unwrap();
+        let ctl = std::fs::read_to_string(cfg.data_dir.join("cerebro/ctl.txt")).unwrap();
         let asked: Vec<Value> = ctl
             .lines()
             .map(|l| serde_json::from_str::<Value>(l).unwrap()["request"].clone())
@@ -1420,7 +1439,7 @@ pub mod tests {
         assert_eq!(seen, ["[mcp__leme__recall]", "resposta 1"]);
         assert_eq!(out.first["cache_read_input_tokens"], 6000);
         assert!((out.cost - 0.01).abs() < 1e-9);
-        let args = std::fs::read_to_string(cfg.data_dir.join("run/args.txt")).unwrap();
+        let args = std::fs::read_to_string(cfg.data_dir.join("cerebro/args.txt")).unwrap();
         for flag in [
             "--disable-slash-commands",
             "--restricted",
@@ -1436,12 +1455,13 @@ pub mod tests {
         }
         // Lê as pastas do repos.toml (aqui, nenhuma) e a do leme, sem os segredos, e o portão confere
         // cada comando.
-        let run = cfg.data_dir.join("run");
+        // Ele sobe numa pasta vazia: a regra e o turno ficam na `run/`, que nenhuma ferramenta dele
+        // alcança, nem as conversas do Claude Code.
+        let (run, work) = (cfg.data_dir.join("run"), cfg.data_dir.join("cerebro"));
         let reads = format!(
-            "--settings {} --add-dir {} {} --model",
-            settings(&cfg, &run).unwrap(),
+            "--settings {} --add-dir {} --model",
+            settings(&cfg, &run, &work).unwrap(),
             env!("CARGO_MANIFEST_DIR"),
-            cfg.sessions_root().display()
         );
         assert!(args.contains(&reads), "faltou {reads} em {args}");
         assert!(args.contains("\"matcher\":\".*\""), "{args}");
@@ -1457,6 +1477,30 @@ pub mod tests {
         );
         assert_eq!(rule["encadear"], true);
         let ok = |cmd: &str| crate::worker::gate(&rule, 9, "Bash", &json!({"command": cmd}));
+        let turn = crate::actions::turn_file(&cfg, "geral");
+        for path in [
+            run.join("portao-cerebro.json"),
+            turn,
+            cfg.sessions_root().join("loja/x.jsonl"),
+            cfg.claude_dir.join("projects/loja/x.jsonl"),
+            cfg.claude_dir
+                .join("projects")
+                .join(project_slug(&work))
+                .join("s.jsonl"),
+        ] {
+            let read = crate::worker::gate(&rule, 0, "Read", &json!({"file_path": path}));
+            assert!(read.is_err(), "leu {}", path.display());
+        }
+        // Uma pasta que contém as negadas também não se varre.
+        let above = json!({"path": cfg.data_dir, "pattern": "x"});
+        assert!(crate::worker::gate(&rule, 0, "Grep", &above).is_err());
+        let saved = cfg
+            .claude_dir
+            .join("projects")
+            .join(project_slug(&work))
+            .join("s/tool-results/x.txt");
+        let read = crate::worker::gate(&rule, 0, "Read", &json!({"file_path": saved}));
+        assert_eq!(read, Ok(()));
         let leme = env!("CARGO_MANIFEST_DIR");
         assert_eq!(ok(&format!("git -C '{leme}' log -1")), Ok(()));
         assert!(ok(&format!("git -C '{leme}' push")).is_err());
@@ -1503,7 +1547,7 @@ pub mod tests {
             &pool.brains[i].turn("e mais", &[], &stop, |_| {}).unwrap(),
             0.02,
         );
-        let args = std::fs::read_to_string(cfg.data_dir.join("run/args.txt")).unwrap();
+        let args = std::fs::read_to_string(cfg.data_dir.join("cerebro/args.txt")).unwrap();
         assert!(args.contains(&format!("--resume {session}")), "{args}");
         pool.shutdown();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
@@ -1540,7 +1584,7 @@ pub mod tests {
         assert!(fresh);
 
         // Plugin de workspace e regra do portão criados em run/.
-        let plugin = cfg.data_dir.join("run/.agents/plugins/leme");
+        let plugin = cfg.data_dir.join("cerebro/.agents/plugins/leme");
         assert!(plugin.join("plugin.json").is_file());
         assert!(plugin.join("rules/AGENTS.md").is_file());
         assert!(plugin.join("mcp_config.json").is_file());
@@ -1595,7 +1639,7 @@ pub mod tests {
         );
         assert_eq!(out.text, "pensei no gemini-4-neon-high");
         assert_eq!(crate::actions::close_at(&turn_file).unwrap()["forte"], true);
-        let args = std::fs::read_to_string(cfg.data_dir.join("run/agy-args.txt")).unwrap();
+        let args = std::fs::read_to_string(cfg.data_dir.join("cerebro/agy-args.txt")).unwrap();
         assert!(args.contains("--resume agy-conv-0001"), "{args}");
         assert!(args.contains("--model gemini-4-neon-high"), "{args}");
         assert!(!args.contains("--dangerously-skip-permissions"), "{args}");
@@ -1604,7 +1648,7 @@ pub mod tests {
         let out = pool.brains[i].turn("oi", &[], &stop, |_| {}).unwrap();
         assert!(!out.thought && !pool.brains[i].thought);
         assert_eq!(out.text, "resposta 1 (gemini-4-carbon-medium)");
-        let args = std::fs::read_to_string(cfg.data_dir.join("run/agy-args.txt")).unwrap();
+        let args = std::fs::read_to_string(cfg.data_dir.join("cerebro/agy-args.txt")).unwrap();
         assert!(args.contains("--model gemini-4-carbon-medium"), "{args}");
         assert!(args.contains("--resume agy-conv-0001"), "{args}");
 

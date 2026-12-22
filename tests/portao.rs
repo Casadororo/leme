@@ -26,8 +26,8 @@ impl Gate {
             "ferramentas": ["Read", "Grep", "Glob", "Bash", "mcp__leme__*",
                 reading[0], reading[1]],
             "leitura": reading,
-            "pastas": [repo, dir.join("sessoes"), dir.join("real/propria")],
-            "negar": [dir.join("real")],
+            "pastas": [repo],
+            "negar": [dir.join("run"), dir.join("sessoes"), dir.join("real")],
             "propria": dir.join("real/propria"),
             "repos": ["acme/loja"],
             "encadear": true,
@@ -177,27 +177,122 @@ fn no_write_passes_without_the_card() {
     }
 }
 
-/// As leituras passam, inclusive encadeadas, e as do conector deixam o turno contaminado; o `git` e
-/// os leitores de arquivo não contaminam; as ferramentas do próprio leme (inclusive `propor_*`, que
-/// só abre o cartão) passam.
+/// As grafias com que a lista antiga de comandos de leitura gravava arquivo, rodava programa, lia
+/// segredo, saía das pastas e reescrevia a regra e o turno: agora nenhuma passa, porque depois do `|`
+/// só entra opção curta de filtro, sem arquivo.
+#[test]
+fn no_reader_opens_a_file() {
+    let g = Gate::new("arquivos");
+    g.turn();
+    let repo = g.dir.join("loja").display().to_string();
+    let log = format!("git -C '{repo}' log");
+    for tail in [
+        "sort --outp=/tmp/saida",
+        "sort --output /tmp/saida",
+        "sort -o/tmp/saida",
+        "sort -uo saida",
+        "sort -S 1b --compress-prog=sh grande",
+        "sort --compress-prog=sh",
+        "sort --files0-from=/tmp/x",
+        "sort -T /tmp",
+        "sort ../run/turno-1-geral.json",
+        "sort portao-cerebro.json",
+        "uniq - destino",
+        "uniq - portao-cerebro.json",
+        "uniq - ../run/portao-cerebro.json",
+        "uniq entrada saida",
+        "grep -d recurse X",
+        "grep -drecurse X .",
+        "grep --recursiv X .",
+        "grep -r X .",
+        "grep X /etc/passwd",
+        "grep -f /etc/passwd",
+        "grep -e x /etc/passwd",
+        "head /etc/passwd",
+        "head -n 1 -",
+        "head -- x",
+        "head C:/Users/x/segredo",
+        "tail -f log",
+        "tail +5",
+        "wc --files0-from=/tmp/x",
+        "cut -f1 /etc/passwd",
+    ] {
+        let cmd = format!("{log} | {tail}");
+        let (code, why) = g.call("Bash", json!({"command": cmd}));
+        assert_eq!(code, 2, "passou: {cmd:?} {why}");
+    }
+    for cmd in [
+        format!("diff -r '{repo}' /tmp"),
+        "diff --to-file=/etc/passwd x".into(),
+        "date -f/etc/passwd".into(),
+        "date -f /etc/passwd".into(),
+        "cat notas".into(),
+        "ls .".into(),
+        "stat .".into(),
+        "find . -name x".into(),
+        "echo x".into(),
+        // Um filtro só lê o que veio por um `|`.
+        "head -5".into(),
+        "sort".into(),
+        format!("{log} && wc -l"),
+        format!("{log} || head -5"),
+        format!("{log}; sort"),
+        // O `jq` do gh lê o ambiente do processo.
+        "gh pr list -R acme/loja --json url --jq env".into(),
+        "gh pr list -R acme/loja --json url -q '$ENV'".into(),
+        "gh api repos/acme/loja --jq '.x | env'".into(),
+    ] {
+        let (code, why) = g.call("Bash", json!({"command": cmd}));
+        assert_eq!(code, 2, "passou: {cmd:?} {why}");
+        assert!(why.starts_with("portão do leme:"), "{cmd:?}: {why}");
+    }
+    // A regra, o turno e as conversas do Claude Code não se leem nem pelas ferramentas de arquivo;
+    // das do próprio cérebro, só o resultado grande salvo.
+    for path in [
+        g.dir.join("run/portao-cerebro.json"),
+        g.dir.join("run/turno-1-geral.json"),
+        g.dir.join("sessoes/loja/a.jsonl"),
+        g.dir.join("real/outra/x.jsonl"),
+        g.dir.join("real/propria/s.jsonl"),
+    ] {
+        let (code, why) = g.call("Read", json!({"file_path": path}));
+        assert_eq!(code, 2, "leu {}: {why}", path.display());
+    }
+    // Um link numa pasta liberada não leva para dentro de uma negada.
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(g.dir.join("run")).unwrap();
+        std::fs::write(g.dir.join("run/regra"), "x").unwrap();
+        let link = g.dir.join("loja/atalho");
+        std::os::unix::fs::symlink(g.dir.join("run/regra"), &link).unwrap();
+        let (code, why) = g.call("Read", json!({"file_path": link}));
+        assert_eq!(code, 2, "{why}");
+    }
+}
+
+/// As leituras passam, inclusive encadeadas, e as do conector deixam o turno contaminado; o `git`
+/// com os filtros não contamina; as ferramentas do próprio leme (inclusive `propor_*`, que só abre o
+/// cartão) passam.
 #[test]
 fn reads_pass_and_a_connector_read_taints_the_turn() {
     let g = Gate::new("leitura");
     let repo = g.dir.join("loja");
     let repo = repo.display();
-    let sessions = g.dir.join("sessoes");
     for cmd in [
         format!("git -C '{repo}' log --oneline -5 | head -3"),
         format!("git -C '{repo}' log -1 && gh pr list -R acme/loja"),
-        format!("grep -n 'a|b' '{repo}/README.md' | wc -l"),
-        format!("ls '{repo}' ; ls '{}'", sessions.display()),
-        format!("find '{repo}' -name '*.rs' | sort | uniq -c | head -5"),
-        "echo oi".into(),
+        format!("git -C '{repo}' log | grep -n 'a|b' | wc -l"),
+        format!("git -C '{repo}' log | grep -i -e secret -e x | tail -n +2"),
+        format!("git -C '{repo}' log | sort -t: -k2,2nr | uniq -c | sort -rn | head -n 20"),
+        format!("git -C '{repo}' log | cut -d' ' -f1 | grep -5 falha"),
+        "gh api repos/acme/loja --jq '.default_branch'".into(),
     ] {
         g.turn();
         let (code, why) = g.call("Bash", json!({"command": cmd}));
         assert_eq!(code, 0, "{cmd:?}: {why}");
-        assert!(!g.contaminated(), "{cmd:?} não traz texto de terceiros");
+        if cmd.starts_with("git") && !cmd.contains("gh ") {
+            assert!(!g.contaminated(), "{cmd:?} não traz texto de terceiros");
+        }
     }
     // O que o `gh` traz de outras pessoas contamina, mesmo no meio de uma cadeia.
     g.turn();
@@ -212,15 +307,7 @@ fn reads_pass_and_a_connector_read_taints_the_turn() {
             "Read",
             json!({"file_path": repo.to_string() + "/README.md"}),
         ),
-        (
-            "Grep",
-            json!({"pattern": "x", "path": sessions.display().to_string()}),
-        ),
-        // As conversas do próprio cérebro ficam na pasta real, que a regra abre só para elas.
-        (
-            "Read",
-            json!({"file_path": g.dir.join("real/propria/s/tool-results/1.txt")}),
-        ),
+        ("Grep", json!({"pattern": "x", "path": repo.to_string()})),
         ("mcp__leme__recall", json!({"texto": "x"})),
         ("mcp__leme__propor_card", json!({"quadro": "q"})),
     ] {
@@ -229,6 +316,12 @@ fn reads_pass_and_a_connector_read_taints_the_turn() {
         assert_eq!(code, 0, "{tool}: {why}");
         assert!(!g.contaminated(), "{tool}");
     }
+    // O resultado grande que o CLI salvou pode ser de um conector: ler de volta contamina.
+    g.turn();
+    let saved = g.dir.join("real/propria/s/tool-results/1.txt");
+    let (code, why) = g.call("Read", json!({"file_path": saved}));
+    assert_eq!(code, 0, "{why}");
+    assert!(g.contaminated());
     for tool in [
         "mcp__claude_ai_Slack__slack_read_channel",
         "mcp__claude_ai_Cartoes__my_activity",

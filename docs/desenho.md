@@ -253,7 +253,7 @@ claude -p --input-format stream-json --output-format stream-json \
   --restricted --tools Read,Grep,Glob,Bash --disable-slash-commands --mcp-config <leme> \
   --allowedTools mcp__leme,<leituras de cards e Slack> --permission-prompts none \
   --include-partial-messages --settings <segredos negados, portão PreToolUse, conectores negados> \
-  --add-dir <as pastas do repos.toml, a do leme, as extras e a das conversas antigas> \
+  --add-dir <as pastas do repos.toml, a do leme e as extras> \
   --model claude-sonnet-5-6 --effort high --system-prompt <sessao.md + índice> --resume <id>
 env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1
      DISABLE_AUTOUPDATER=1 LEME_TURNO=<run/turno-<pid>-<frente>.json>
@@ -261,8 +261,11 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
 
 - **Modelo e esforço** são configuráveis por backend (`modelo_sessao`, `esforco_sessao`; no `agy`,
   `modelo_sessao_agy` e `esforco_sessao_agy`); o padrão do Claude é o Sonnet com esforço alto.
-- **Ela lê direto.** Read, Grep, Glob e um `Bash` só de leitura, as leituras dos conectores de cards
-  e Slack e as ferramentas do leme por MCP. Toda chamada passa pelo portão (`leme portao`, hook
+- **Sobe numa pasta vazia** (`<dados>/cerebro`): o que o núcleo escreve para ela (a regra do
+  portão, o turno) fica na `run/`, que nenhuma ferramenta dela alcança.
+- **Ela lê direto.** Read, Grep, Glob, `git` e `gh` de leitura no `Bash` (com filtros depois de um
+  `|`, sem comando que abra arquivo), as leituras dos conectores de cards e Slack e as ferramentas do
+  leme por MCP; as conversas antigas, só por `ler_conversa`, redigidas. Toda chamada passa pelo portão (`leme portao`, hook
   `PreToolUse`): o que escreve é recusado, o motivo volta ao modelo e aponta para `propor_*`, e
   leitura de conector contamina o turno.
 - **Só o que se usa conecta.** Os outros conectores da conta saem por `deniedMcpServers` (nem
@@ -287,8 +290,10 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
 - **O chat nunca trava (fase 4.1):** cada turno roda numa thread do núcleo, com o cérebro da frente
   fora do pool enquanto roda; o motor segue recebendo mensagens. Uma mensagem para outra frente
   começa na hora, e turnos de frentes diferentes andam juntos; uma para a frente que já tem turno
-  rodando espera na fila dela (a tela diz «na fila de …») e vai no mesmo cérebro quando o turno de
-  lá termina. Os `Out` do turno (`steps`, `partial`, `text`, `done`) levam a frente, e a tela mostra o
+  rodando espera na fila dela (a tela diz «na fila») e vai no mesmo cérebro quando o turno de
+  lá termina. Se o turno da frente espera uma análise, a mensagem vai num turno ao lado, numa cópia
+  da sessão (`--fork-session`): o modelo responde o que é de outro assunto na hora, entrega à análise
+  o que é sobre ela, ou deixa para depois o que depende do resultado. Os `Out` do turno (`steps`, `partial`, `text`, `done`) levam a frente, e a tela mostra o
   que está rodando por frente, com o nome antes quando há mais de uma. Ctrl+C, `/parar` e o botão
   param todos os turnos rodando e descartam a fila (a tela diz quantas mensagens não foram): parar
   não começa outro turno sozinho, nem ao sair.

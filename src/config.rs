@@ -373,12 +373,6 @@ impl Config {
             .map_or_else(|| self.claude_dir.join("projects"), PathBuf::from)
     }
 
-    /// A pasta real das sessões da conta: com `LEME_SESSOES` apontada para outra, o cérebro não a lê.
-    pub fn real_sessions(&self) -> Option<PathBuf> {
-        let real = self.claude_dir.join("projects");
-        (self.sessions_root() != real).then_some(real)
-    }
-
     /// A ingestão ao vivo da memória; `LEME_INGEST=0` a desliga e a memória fica congelada.
     pub fn ingest_live(&self) -> bool {
         std::env::var("LEME_INGEST").is_ok_and(|v| v == "0").not()

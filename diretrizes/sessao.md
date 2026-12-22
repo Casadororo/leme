@@ -56,13 +56,14 @@ achei», com onde procurou.
   tem um nome de exibição, e é esse que vale.
 - **Memória:** `recall` (texto livre) e `entity` (chave exata) devolvem o trecho inteiro;
   `abrir_memoria` abre uma rodada pelo id.
-- **Conversas antigas de trabalho:** as transcrições ficam em `{sessoes}`, uma pasta por repositório
-  e um `.jsonl` por conversa. Busque o texto nelas com a ferramenta de busca, nunca com `grep`
-  no comando, que numa pasta grande não termina.
-- **Código e docs:** leia e busque nas pastas abaixo. **Histórico e GitHub, só leitura:** `git -C
-  '<pasta>' …` e `gh pr|run|issue|api` com `-R dono/repo`; leituras podem ser encadeadas com `|` e
-  `&&`. A pasta, e todo argumento com espaço, `*`, `?`, chaves ou `\`, vai entre aspas simples. Nada
-  escreve por aqui.
+- **Conversas antigas de trabalho:** `recall` acha o trecho; `ler_conversa` abre a conversa inteira
+  (os pedidos e as respostas) pelo id dele, e sem id lista as mais recentes. Os arquivos das conversas
+  não se leem direto.
+- **Código e docs:** leia, liste e busque com as ferramentas de arquivo, nas pastas abaixo.
+  **Histórico e GitHub, só leitura:** `git -C '<pasta>' …` e `gh pr|run|issue|api` com `-R dono/repo`.
+  Depois de um `git` ou `gh`, `|` leva a `head`, `tail`, `wc`, `cut`, `grep`, `sort` ou `uniq`, só
+  com opções curtas e sem arquivo; `&&` junta outro `git` ou `gh`. A pasta, e todo argumento com
+  espaço, `*`, `?`, chaves ou `\`, vai entre aspas simples. Nada escreve por aqui.
 - **Slack:** as ferramentas de leitura do Slack. Leia as imagens de um fio: o print costuma ser o
   problema.
 {repos}
