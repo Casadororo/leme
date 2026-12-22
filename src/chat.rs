@@ -6587,6 +6587,22 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// Dois turnos automáticos antes da resposta: os dois aparecem.
+    #[test]
+    fn two_late_turns_both_show_up() {
+        brain::tests::use_fake_claude();
+        let cfg = config("dois-atrasados");
+        cfg.ensure_data_dir().unwrap();
+        // Num núcleo só: a resposta atrasada continua a pergunta anterior do mesmo processo.
+        let outs = run(&cfg, vec![line("oi"), line("DOIS_ATRASADOS: e agora?")]);
+        assert!(
+            outs.iter().any(|o| matches!(o, Out::Text { text, .. }
+                if text.contains("primeiro atrasado") && text.contains("segundo atrasado"))),
+            "{outs:#?}"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// Uma falha passageira não troca a sessão: tenta de novo na mesma e, sem conseguir, diz o que
     /// houve em português.
     #[test]

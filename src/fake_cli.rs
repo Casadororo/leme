@@ -677,6 +677,12 @@ fn brain_mode(args: &[String], all: &str) {
                 ",\"origin\":{\"kind\":\"task-notification\"}",
             );
         }
+        // Dois turnos automáticos em andamento quando a mensagem chega.
+        if line.contains("DOIS_ATRASADOS") {
+            for text in ["primeiro atrasado", "segundo atrasado"] {
+                alone(text, ",\"origin\":{\"kind\":\"task-notification\"}");
+            }
+        }
         if all.contains("--replay-user-messages") {
             out("{\"type\":\"user\",\"isReplay\":true,\"message\":{\"content\":\"x\"}}");
         }

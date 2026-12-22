@@ -989,8 +989,15 @@ impl Brain {
                 Some("result")
                     if !mine && v["origin"]["kind"].as_str().is_some_and(|k| k != "human") =>
                 {
-                    if v["is_error"] != true {
-                        out.late = v["result"].as_str().map(String::from);
+                    // Vieram dois: nenhum se perde.
+                    if v["is_error"] != true
+                        && let Some(t) = v["result"].as_str().filter(|t| !t.trim().is_empty())
+                    {
+                        let late = out.late.get_or_insert_default();
+                        if !late.is_empty() {
+                            late.push_str("\n\n");
+                        }
+                        late.push_str(t);
                     }
                     out.text.clear();
                     out.said.clear();
