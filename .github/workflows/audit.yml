@@ -1,0 +1,26 @@
+name: Audit
+
+# Known advisories in the npm packages: any level in what ships in the app, high in the build tools.
+# Once a day, and in a PR that touches the packages: a new advisory never turns an unrelated PR red.
+on:
+  schedule:
+    - cron: '17 9 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - app/package.json
+      - app/package-lock.json
+      - .github/workflows/audit.yml
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - run: npm --prefix app audit --omit=dev
+      - run: npm --prefix app audit --audit-level=high

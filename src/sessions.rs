@@ -532,6 +532,7 @@ fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
         }
     }
     cmd.env_remove("ENABLE_CLAUDEAI_MCP_SERVERS");
+    crate::git::unguard(&mut cmd);
     let budget = (limits.per_session_usd - s.cost).max(0.01);
     cmd.args([
         "-p",
