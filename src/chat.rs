@@ -1471,9 +1471,10 @@ impl<'a> Chat<'a> {
     fn say_to(&mut self, id: &str, text: &str) -> Res<()> {
         if let Err(e) = tasks::tell(self.cfg, id, text) {
             // A longa demais já está na conversa, com o motivo.
+            let text = crate::redact::redact(text.trim());
             let kept = tasks::told(&tasks::path(self.cfg, id))
                 .last()
-                .is_some_and(|m| m.error.is_some());
+                .is_some_and(|m| m.error.is_some() && m.text == text);
             if !kept {
                 self.note(Level::Warn, format!("{e}. A sua mensagem era: {text}"));
             }
@@ -2221,7 +2222,8 @@ impl<'a> Chat<'a> {
                 _ => vec![],
             };
             // Na conversa do trabalho, falando com ele agora: a resposta dele já está à vista, e uma
-            // linha a cada uma na conversa principal seria ruído.
+            // linha a cada fim na conversa principal seria ruído. A pergunta sempre vai: é nela que se
+            // responde de lá.
             let talking = self.opened.as_ref().is_some_and(|o| o.id == s.task.id)
                 && told
                     .iter()
@@ -2236,9 +2238,7 @@ impl<'a> Chat<'a> {
             }
             let asked = format!("{}#{}", s.task.id, s.respostas);
             if s.task.state == tasks::ASKS && !self.recorded.contains(&asked) {
-                if s.respostas == 0 || !talking {
-                    tasks::record_question(cfg, &self.c, &s)?;
-                }
+                tasks::record_question(cfg, &self.c, &s)?;
                 self.recorded.insert(asked);
             }
             let mut t = s.task;
@@ -2258,8 +2258,13 @@ impl<'a> Chat<'a> {
             }
             t.told = told;
             if t.kind == "trabalho" {
-                // A conversa é dele (`Out::Talk`): aqui, só a mensagem que não chegou.
-                t.told.retain(|m| m.error.is_some());
+                // A conversa é dele (`Out::Talk`): aqui, só a mensagem que não chegou, até outra chegar.
+                let mine = t
+                    .told
+                    .iter()
+                    .filter(|m| m.from.is_none() && m.read.is_some());
+                let got = mine.map(|m| m.at).max();
+                t.told.retain(|m| m.error.is_some() && Some(m.at) > got);
             }
             if t.state == "rodando"
                 && t.kind == "pesquisa"

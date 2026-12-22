@@ -442,7 +442,8 @@ export function Block({ t, open, stop, now, line }: { t: Task; open: (line: stri
         </p>
       )}
       {t.state === ASKS && <p className="now">parado numa pergunta · responda logo abaixo ↓</p>}
-      <Said told={t.told} over={!live} />
+      {/* Parado na pergunta, o que não chegou se diz nela, logo abaixo. */}
+      {t.state !== ASKS && <Said told={t.told} over={!live} />}
       {live && <Steps plan={t.plan} focus moving={t.state === 'rodando'} />}
       {!live && t.summary && <Summary text={t.summary} />}
       <Diff files={t.files} />
@@ -513,8 +514,8 @@ export function Said({ told, over }: { told: Told[]; over: boolean }) {
 /** O que a linha de uma tarefa diz depois do título: o passo de agora, a pergunta ou o resultado. */
 /** O resumo de uma tarefa vem do modelo em markdown (`docs/`, **negrito**): no tema de leitura, pelo
  * mesmo `render` da resposta, que escapa o HTML. */
-function Summary({ text }: { text: string }) {
-  return <div className="summary md" dangerouslySetInnerHTML={{ __html: render(text) }} />
+export function Summary({ text, className = 'summary' }: { text: string; className?: string }) {
+  return <div className={`${className} md`} dangerouslySetInnerHTML={{ __html: render(text) }} />
 }
 
 export const sub = (t: Task) => (t.state === 'rodando' ? (t.progress ?? 'rodando') : t.state === ASKS ? 'precisa de você' : (t.summary ?? t.state))
@@ -571,20 +572,28 @@ export function Batch({ list, open, line }: { list: (Task | Event)[]; open: (lin
 
 /** As respostas que o operador deu, pelo id do evento da pergunta: a pergunta respondida mostra o que
  * foi dito. */
-const answered = new Map<number, string>()
+const answered = new Map<number, { text: string; at: number }>()
 
 /** A pergunta de um trabalho, na conversa: a pergunta inteira, as opções que ele deu e a caixa para
  * responder com as próprias palavras. Respondida (ou já não esperando), vira o registro do que se
- * disse. */
+ * disse; a resposta que não chegou a reabre, com o motivo. */
 export function Ask({ e, t, open, answer }: { e: Event; t?: Task; open: boolean; answer: (id: string, text: string) => void }) {
   const [text, setText] = useState('')
   const [sent, setSent] = useState(answered.get(e.id))
-  const question = e.line.split('precisa de você: ').slice(1).join('precisa de você: ') || e.line
+  // Aberta, a pergunta é a de agora, como as opções: nunca o texto de uma com as respostas de outra.
+  const question = (open && t?.summary) || e.line.split('precisa de você: ').slice(1).join('precisa de você: ') || e.line
+  const lost = t?.told.at(-1)
+  useEffect(() => {
+    if (!sent || !lost || lost.at < sent.at) return
+    answered.delete(e.id)
+    setSent(undefined)
+  }, [sent, lost, e.id])
   const reply = (s: string) => {
     if (!t || !s.trim()) return
-    answered.set(e.id, s.trim())
-    setSent(s.trim())
-    answer(t.id, s.trim())
+    const mine = { text: s.trim(), at: Date.now() }
+    answered.set(e.id, mine)
+    setSent(mine)
+    answer(t.id, mine.text)
   }
   const waiting = open && !sent
   return (
@@ -596,7 +605,12 @@ export function Ask({ e, t, open, answer }: { e: Event; t?: Task; open: boolean;
           · {t?.kind ?? 'trabalho'} «{t?.title ?? e.reference}»{t?.place ? ` · ${t.place}` : ''}
         </span>
       </header>
-      <p className="q">{question}</p>
+      <Summary className="q" text={question} />
+      {waiting && lost && (
+        <p className="lost" role="status">
+          «{lost.text}» não chegou: {lost.error}
+        </p>
+      )}
       {waiting ? (
         <div className="opts">
           {(t?.options ?? []).map((o, i) => (
@@ -615,7 +629,8 @@ export function Ask({ e, t, open, answer }: { e: Event; t?: Task; open: boolean;
       ) : (
         <p className="a">
           <Icon n="check" size={13} />
-          {sent ? `${sent} · ` : ''}o trabalho continuou
+          {sent ? `${sent.text} · ` : ''}
+          {open ? 'entregando…' : 'o trabalho continuou'}
         </p>
       )}
     </section>

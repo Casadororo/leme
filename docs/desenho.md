@@ -447,12 +447,15 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   trusted`), nada começa e o leme diz ao operador para abrir `claude` nela uma vez. Clonar é outra
   ação.
 - **A conversa com um trabalho:** o que o operador escreve na conversa dele, com ele rodando, parado
-  numa pergunta ou já acabado, vai a ele sem cérebro (`tasks::tell`), e o que ele responde volta à
-  mesma conversa. Ela fica em `tarefas/<id>.dizer.json`, na ordem: as mensagens do operador e as
-  respostas do trabalho (`from`, o uuid da linha no transcript). Das falas dele entram a primeira
-  depois de cada mensagem e a que fechou a vez; o resto é narração, que fica na linha ao vivo. O app a
-  recebe inteira a cada mudança (`Out::Talk`). A ferramenta `dizer_ao_trabalho` do cérebro põe a
-  mensagem na mesma fila, só com as palavras do operador no turno (`actions::asked`).
+  numa pergunta ou já acabado, vai a ele sem cérebro (`tasks::tell`), e o que ele responde volta à mesma
+  conversa. Ela fica em `tarefas/<id>.dizer.json`, na ordem: as mensagens do operador e as respostas do
+  trabalho (`from`, o uuid da linha no transcript). Das falas dele entram a primeira depois de cada
+  mensagem e a que fechou a vez; o resto é narração, que fica na linha ao vivo. O app a recebe inteira a
+  cada mudança (`Out::Talk`). Quem já tinha acabado (pronto, parado ou com falha) e só responde, sem
+  mexer em nada, volta ao estado em que estava, com o plano e o resultado de antes. O «A fundo» e as
+  imagens da caixa não vão ao trabalho: esperam a volta à conversa principal. A ferramenta
+  `dizer_ao_trabalho` do cérebro põe a mensagem na mesma fila, só com as palavras do operador no turno
+  (`actions::asked`).
 - **A entrega ao trabalho** (`agents::deliver`, a cada 1 s): o Claude Code não deixa outro programa
   escrever numa conversa em background, então o leme a para (`claude stop <id curto>`) e a acorda com
   a mensagem (`claude --bg --resume <conversa> <texto>`), **sem nenhuma outra opção**. Medido no Claude
@@ -463,7 +466,8 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   a hora é a pausa: o fim do transcript sem `tool_use` sem `tool_result` (fora dos subagentes).
   Mandada e parada logo em seguida, a mensagem some do CLI; por isso ela só fica `read` quando aparece
   no transcript, a seguinte espera a anterior chegar e ser respondida, e a que não aparece em 2 min
-  volta ao operador com «tentar de novo». O texto cru do erro vai para o stderr, nunca para a tela.
+  volta ao operador com «tentar de novo». Se era a resposta a uma pergunta, a pergunta reabre na
+  conversa principal com o motivo e as opções. O texto cru do erro vai para o stderr, nunca para a tela.
 - **Quando a vez dele acabou:** o CLI às vezes deixa `working` em quem já respondeu. O que decide é o
   processo ocioso (`status: idle`; com algo em segundo plano, ele diz `busy`) e a última mensagem fechada
   depois da do operador: aí o trabalho está pronto, ou esperando, se ela termina numa pergunta.
@@ -475,7 +479,8 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   um apagava o que o outro acabara de gravar.
 - **A pergunta** sai da última seção da mensagem do trabalho: o último parágrafo com «?», sem código,
   apêndice nem P.S.; sem «?», o que o CLI diz que falta (`needs`, em `jobs/<id>/state.json`) e, sem
-  isso, a seção final. Inteira, como a mensagem.
+  isso, a seção final. Inteira, como a mensagem. Cada pergunta nova grava o seu evento, mesmo com a
+  conversa do trabalho aberta; o bloco que espera mostra sempre a de agora, como as opções.
 - **Os arquivos de um trabalho** são os dos commits que ele fez desde que começou (sem os que vieram do
   remoto ou de um merge) e os que estão por commitar e mudaram depois disso. A trava das dependências e
   o que o build gera ficam no fim da lista e fora do total. **Os PRs** são os que o pedido cita e os que

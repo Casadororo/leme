@@ -4,8 +4,10 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 
-/** O que ele pede, na última seção da mensagem, sem «?». */
-export const ASKED = 'Diga qual das duas eu faço primeiro: criar o índice único já, com a importação parada por uns dois minutos, ou limpar as linhas repetidas antes e criar o índice depois, sem parar nada, mas com mais um dia de duplicação.'
+/** O que ele pede, na última seção da mensagem, sem «?», com um link comprido e formatação. */
+const LINK = `https://exemplo.com/medidas/${'importacao-em-lote-'.repeat(12)}fim`
+const RAW = `Diga qual das duas eu faço **primeiro**: criar o índice único em \`tabela_pedidos\` já, com a importação parada por uns dois minutos, ou limpar as linhas repetidas antes e criar o índice depois, sem parar nada, mas com mais um dia de duplicação. As medidas estão em ${LINK}`
+export const ASKED = RAW.replace(/\*\*|`/g, '')
 const found = 'A importação em lote grava um pedido por linha e só confere a chave depois de gravar, então duas linhas com a mesma chave no mesmo lote passam as duas. O webhook confere antes e não duplica. '
 export const MESSAGE = [
   '**O que encontrei**',
@@ -13,7 +15,7 @@ export const MESSAGE = [
   ...Array.from({ length: 6 }, (_, i) => `${i + 1}. ${found.repeat(6).trim()}`),
   '```sql\nSELECT chave, count(*) FROM tabela_pedidos GROUP BY chave HAVING count(*) > 1;\n```',
   '**Próximo passo**',
-  ASKED,
+  RAW,
   '- Criar o índice já\n- Limpar antes',
   '---',
   'P.S. O teste do frete também falha na principal, por outro motivo.',

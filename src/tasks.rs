@@ -217,6 +217,10 @@ pub struct Saved {
     /// Quantas vezes o trabalho já tinha acabado e voltou por uma mensagem do operador.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub voltas: u32,
+    /// O estado em que ele tinha acabado, até ele mexer em algo depois disso: se só responder, volta a
+    /// ele.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antes: Option<String>,
     /// Modelo e esforço do trabalho (usado pelo executor de trabalhos no `agy`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modelo: Option<String>,
@@ -384,6 +388,11 @@ fn is_aside(p: &Path) -> bool {
 /// Quantas mensagens esperam a tarefa ler, e o tamanho de cada uma.
 pub const MAX_TOLD: usize = 20;
 pub const TOLD_CHARS: usize = 8_000;
+/// Quanto cabe por ler, somado: elas vão juntas num argumento só, e a linha de comando do Windows para em
+/// 32 mil caracteres.
+const TOLD_TOTAL: usize = 24_000;
+/// A mesma mensagem de novo antes disso é o segundo clique do mesmo gesto.
+const DOUBLE_MS: i64 = 2_000;
 
 /// As mensagens do operador a uma tarefa, ao lado dela: `tarefas/<id>.dizer.json`. Fora do arquivo da
 /// tarefa porque quem a roda grava o arquivo inteiro e apagaria uma mensagem que chegou no meio.
@@ -504,13 +513,30 @@ pub fn queue_told(task: &Path, text: &str, title: &str) -> Res<()> {
     let long = (text.chars().count() > TOLD_CHARS)
         .then(|| format!("a mensagem passa de {TOLD_CHARS} caracteres: encurte e mande de novo"));
     let now = time::now_ms();
+    let size = text.chars().count();
+    let text = redact::redact(text).into_owned();
     with_told(task, |list| {
-        if list.iter().filter(|m| m.read.is_none()).count() >= MAX_TOLD {
-            return Err(format!("«{title}» já tem {MAX_TOLD} mensagens suas por ler").into());
+        let waits = |m: &&Told| m.from.is_none() && m.read.is_none() && m.error.is_none();
+        if list
+            .last()
+            .filter(waits)
+            .is_some_and(|m| m.text == text && now - m.at < DOUBLE_MS)
+        {
+            return Ok(());
+        }
+        let unread: Vec<usize> = list
+            .iter()
+            .filter(waits)
+            .map(|m| m.text.chars().count())
+            .collect();
+        if long.is_none()
+            && (unread.len() >= MAX_TOLD || unread.iter().sum::<usize>() + size > TOLD_TOTAL)
+        {
+            return Err(format!("«{title}» já tem mensagens suas demais por ler").into());
         }
         list.push(Told {
             n: next(list),
-            text: redact::redact(text).into_owned(),
+            text,
             at: now,
             sent: long.as_ref().map(|_| now),
             error: long.clone(),

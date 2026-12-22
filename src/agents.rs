@@ -171,6 +171,13 @@ impl Heard {
         let Some(p) = ingest::prose(line) else {
             return;
         };
+        // O aviso que o CLI grava ao ser parado não é uma mensagem: contaria como lida a que nem chegou.
+        if p.text
+            .trim_start()
+            .starts_with("[Request interrupted by user")
+        {
+            return;
+        }
         if matches!(p.kind, ingest::Kind::Prompt) {
             if let Some((end, true)) = &self.end {
                 self.said.push(end.clone());
@@ -961,6 +968,9 @@ fn failed(id: &str, done: Res<()>) {
 /// sem fazer nada, não troca o resultado pela resposta; e o plano só muda se ele falou dele depois da
 /// última mensagem (`since`).
 fn hear(s: &mut Saved, a: &Agent, since: i64) {
+    if a.heard.worked && a.heard.asked.is_some_and(|t| t >= since) {
+        s.antes = None;
+    }
     if a.last.is_some() && !only_answered(s, a) {
         s.task.text = a.last.clone();
     }
@@ -970,7 +980,7 @@ fn hear(s: &mut Saved, a: &Agent, since: i64) {
 }
 
 fn only_answered(s: &Saved, a: &Agent) -> bool {
-    s.voltas > 0 && !a.heard.worked && s.task.text.is_some()
+    s.antes.is_some() && !a.heard.worked
 }
 
 /// O que o CLI diz que falta para uma sessão parada seguir (`needs`), e o porquê (`detail`), quando ela
@@ -996,8 +1006,10 @@ fn end(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     if tasks::ENDED.contains(&s.task.state.as_str()) || s.respondido != seen.respondido {
         return Ok(());
     }
+    // Só respondeu: ele volta a estar como tinha acabado, e o plano fica onde parou.
+    let back = s.antes.clone().filter(|_| only_answered(&s, a));
     let summary = match &s.task.summary {
-        Some(x) if only_answered(&s, a) => x.clone(),
+        Some(x) if back.is_some() => x.clone(),
         _ => summarize(cfg, path, &s.task.title, &a.state, a.last.as_deref()),
     };
     // O que ele deixou: os arquivos e os PRs de agora.
@@ -1006,11 +1018,13 @@ fn end(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     update(path, seen, |s| {
         let t = &mut s.task;
         t.summary = Some(summary);
-        t.state = a.state.clone();
+        t.state = back.clone().unwrap_or_else(|| a.state.clone());
         t.ended_at = Some(time::now_ms());
         t.progress = None;
         t.options.clear();
-        tasks::finish(&mut t.plan, t.state == "pronto");
+        if back.is_none() {
+            tasks::finish(&mut t.plan, t.state == "pronto");
+        }
         if let Some(files) = files {
             t.files = files;
         }
@@ -1091,6 +1105,7 @@ fn resume(cfg: &Config, path: &Path, text: &str) -> Res<()> {
         s.respostas += u32::from(s.task.state == ASKS);
         if tasks::ENDED.contains(&s.task.state.as_str()) {
             s.voltas += 1;
+            s.antes = Some(s.task.state.clone());
         } else {
             s.task.summary = None;
         }
@@ -1670,6 +1685,11 @@ pub fn deliver(cfg: &Config, last: &mut Last) -> bool {
         let unread = |m: &&Told| m.from.is_none() && m.read.is_none() && m.error.is_none();
         let mine: Vec<&Told> = told.iter().filter(unread).collect();
         let Some(conversa) = s.conversa.as_deref() else {
+            if !mine.is_empty() && tasks::ENDED.contains(&s.task.state.as_str()) {
+                let ns: Vec<u32> = mine.iter().map(|m| m.n).collect();
+                let why = "ele parou antes de começar: peça de novo";
+                failed(&s.task.id, tasks::mark_told(&path, &ns, now, Some(why)));
+            }
             continue;
         };
         if mine.is_empty() || s.acordando.is_some_and(|t| t > now) {
@@ -1683,12 +1703,7 @@ pub fn deliver(cfg: &Config, last: &mut Last) -> bool {
             let marked = if heard.is_some_and(|h| h.asked.is_some_and(|t| t >= at)) {
                 tasks::mark_told(&path, &ns, now, None)
             } else if now - at > LOST_MS {
-                tasks::mark_told(
-                    &path,
-                    &ns,
-                    now,
-                    Some("não chegou ao trabalho: tente de novo"),
-                )
+                tasks::mark_told(&path, &ns, now, Some("ele não a recebeu: tente de novo"))
             } else {
                 Ok(())
             };
@@ -1977,6 +1992,12 @@ mod tests {
         h.read();
         assert_eq!(states(&h), ["feito", "agora", "depois"]);
         assert_eq!((h.planned, h.said.len(), h.asked), (3_000, 0, Some(1_000)));
+
+        // Parar a sessão grava um aviso como se fosse do operador: não é prova de que ele leu nada.
+        let stop = "[Request interrupted by user]";
+        append(&path, &said_line("user", "u1b", 3_500, stop));
+        h.read();
+        assert_eq!((h.asked, h.waits), (Some(1_000), false));
 
         append(&path, &said_line("user", "u2", 4_000, "qual modelo?"));
         append(&path, &said_line("assistant", "a3", 5_000, "O Sonnet."));
@@ -2303,6 +2324,13 @@ mod tests {
         follow(&[agent("parado", None)], now());
         assert_eq!(tasks::load(&path).unwrap().task.state, ASKS);
 
+        // A pasta do trabalho já foi apagada (o PR dele entrou, e ele tirou o worktree): ele acorda a
+        // partir da do repositório.
+        tasks::edit(&path, |s| {
+            s.pasta = Some(repo.join("apagada").display().to_string());
+            Ok(())
+        })
+        .unwrap();
         // A resposta: o CLI fecha a sessão parada e a acorda com ela, na mesma conversa e com as opções
         // do começo: com qualquer opção a mais, ele abriria uma cópia, com outro modelo.
         let listed = time::now_ms();
@@ -2569,7 +2597,7 @@ mod tests {
         // Só a hora da entrega: a última vez que ele ouviu alguém é de antes dela.
         last.heard.get_mut("s-z").unwrap().asked = Some(sent - LOST_MS - 2);
         deliver(&cfg, &mut last);
-        assert_eq!(error(), "não chegou ao trabalho: tente de novo");
+        assert_eq!(error(), "ele não a recebeu: tente de novo");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -2752,6 +2780,41 @@ mod tests {
         assert_eq!(s.task.text.as_deref(), Some("Passa nos três casos."));
         assert_eq!(s.task.summary, result);
         assert_eq!(texts("Dez minutos.").len(), words.len() + 2);
+
+        // Parado pelo operador no meio do plano, ele responde e continua parado, com o plano onde estava.
+        let step = |state: &str| tasks::Step {
+            text: state.into(),
+            state: state.into(),
+            ..tasks::Step::default()
+        };
+        let plan = vec![step("feito"), step("falhou"), step("depois")];
+        tasks::edit(&path, |s| {
+            s.task.state = "parado".into();
+            s.task.summary = Some("parou a seu pedido".into());
+            s.task.plan = plan.clone();
+            Ok(())
+        })
+        .unwrap();
+        tasks::tell(&cfg, &id, "e qual era o esforço?").unwrap();
+        // O segundo clique do mesmo gesto não a manda duas vezes.
+        tasks::tell(&cfg, &id, "e qual era o esforço?").unwrap();
+        deliver(&cfg, &mut again);
+        append(
+            &second,
+            &said_line("user", "u5", time::now_ms(), "O operador diz: e qual era"),
+        );
+        append(
+            &second,
+            &said_line("assistant", "a5", time::now_ms(), "Esforço alto."),
+        );
+        deliver(&cfg, &mut again);
+        let s = pass(&mut again, copy, "s-2", json!({"state": "done"}));
+        assert_eq!(
+            (s.task.state.as_str(), s.task.summary.as_deref()),
+            ("parado", Some("parou a seu pedido"))
+        );
+        assert_eq!(s.task.plan, plan);
+        assert_eq!(texts("Esforço alto.").len(), words.len() + 4);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

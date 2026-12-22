@@ -888,12 +888,20 @@ function Composer({
   const chatRef = useRef(chat)
   chatRef.current = chat
 
+  // Na conversa de um trabalho, a caixa fala com ele, em qualquer estado, e só com texto. Na de uma
+  // pesquisa que roda, diz a ela, na próxima pausa; a fila do que ela ainda não leu fica acima da caixa.
+  const live = chat.task ? chat.tasks[chat.task.id] : undefined
+  const job = chat.task?.kind === 'trabalho'
+  const telling = live?.state === 'rodando' && live.kind === 'pesquisa'
+  // O «A fundo» e as imagens são da conversa com o leme: aqui eles não vão, e esperam a volta a ela.
+  const plain = job || telling
+
   const go = () => {
     // Enter na caixa vazia também vai: é o Enter que aprova o cartão que espera.
-    send(deep && !text.startsWith('/') ? `/fundo ${text}`.trimEnd() : text, pics.map(({ media_type, data }) => ({ media_type, data })))
+    send(deep && !plain && !text.startsWith('/') ? `/fundo ${text}`.trimEnd() : text, job ? [] : pics.map(({ media_type, data }) => ({ media_type, data })))
     setText('')
-    setPics([])
-    setDeep(false)
+    if (!job) setPics([])
+    if (!plain) setDeep(false)
   }
 
   const cancelRec = useCallback(() => {
@@ -991,8 +999,8 @@ function Composer({
       const pendingCard = c.items.some((it) => it.k === 'card' && it.decided === null && it.run === null)
       const autoSend = c.settings?.voice.stt_auto_send === true && !pendingCard && !textRef.current.trim()
       if (autoSend) {
-        send(deep && !clean.startsWith('/') ? `/fundo ${clean}` : clean)
-        setDeep(false)
+        send(deep && !plain && !clean.startsWith('/') ? `/fundo ${clean}` : clean)
+        if (!plain) setDeep(false)
       } else {
         setText((prev) => (prev.trim() ? `${prev.trimEnd()} ${clean}` : clean))
         requestAnimationFrame(() => inputRef.current?.focus())
@@ -1001,9 +1009,8 @@ function Composer({
     return () => {
       onTranscriptRef.current = null
     }
-  }, [onTranscriptRef, send, deep])
+  }, [onTranscriptRef, send, deep, plain])
   // Ctrl+V, arrastar e soltar, ou o botão: cada imagem entra reduzida, na ordem em que veio.
-  const job = chat.task?.kind === 'trabalho'
   const add = async (files: ArrayLike<File>) => {
     if (job) return // o trabalho só recebe texto
     const got = (await Promise.all(Array.from(files).map(pick))).filter((p): p is Picked => p !== null)
@@ -1037,10 +1044,6 @@ function Composer({
     }
   }
   const q = chat.queue
-  // Na conversa de um trabalho, a caixa fala com ele, em qualquer estado, e só com texto. Na de uma
-  // pesquisa que roda, diz a ela, na próxima pausa; a fila do que ela ainda não leu fica acima da caixa.
-  const live = chat.task ? chat.tasks[chat.task.id] : undefined
-  const telling = live?.state === 'rodando' && live.kind === 'pesquisa'
   const hint = job ? 'Mensagem para o trabalho' : telling ? 'Dizer à pesquisa · vai na próxima pausa' : 'Mensagem para o leme'
   return (
     <footer className="composer">
@@ -1057,7 +1060,7 @@ function Composer({
       )}
       {live && !job && <ToldQueue t={live} retell={retell} />}
       <div className="box" onDragOver={(e) => e.preventDefault()} onDrop={drop}>
-        {pics.length > 0 && (
+        {pics.length > 0 && !job && (
           <div className="thumbs" data-testid="na-caixa">
             {pics.map((p, i) => (
               <span key={p.url.slice(-40) + i} className="thumb">
@@ -1125,7 +1128,7 @@ function Composer({
               e.target.value = ''
             }}
           />
-          {!telling && !job && (
+          {!plain && (
             <button className={`toggle ${deep ? 'on' : ''}`} aria-pressed={deep} onClick={() => setDeep(!deep)}>
               <Icon n="fundo" size={13} />A fundo
             </button>
@@ -1136,7 +1139,7 @@ function Composer({
               Parar <kbd>Esc</kbd>
             </button>
           )}
-          <button className="primary send" aria-label="Enviar" onClick={go} disabled={!text.trim() && !pics.length}>
+          <button className="primary send" aria-label="Enviar" onClick={go} disabled={!text.trim() && (job || !pics.length)}>
             <Icon n="envio" size={15} />
           </button>
         </div>
