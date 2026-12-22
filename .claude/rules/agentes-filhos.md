@@ -25,10 +25,12 @@ Cada filho é uma sessão em background que o agente pai abriu com um briefing
 Quem faz o PR faz o merge, sem esperar pelo pai. Nesta ordem:
 
 1. **Revisão cega.** Um subagente que não viu o trabalho (Opus `high`) recebe só o número do PR e o
-   commit, e devolve o que bloqueia e o que corrigir. O CI corre ao mesmo tempo.
+   commit, lê o diff das partes sensíveis (portões, permissões, o que roda comando, o que grava no
+   banco), abre os PNG do PR e devolve o que bloqueia e o que corrigir. O CI corre ao mesmo tempo.
 2. **Conserta** o que bloqueia e o que é certo e barato; o revisor confere só o que mudou. Se a segunda
    passada ainda bloqueia, chama o pai.
-3. **Traz a `main`** com merge, sem rebase, se ela andou e há conflito.
+3. **Traz a `main`** com merge, sem rebase, se ela andou e há conflito. O revisor confere como o
+   conflito foi resolvido.
 4. **Faz o merge** com `lint`, `test`, `app` e, quando houver, `package-linux` verdes no commit atual:
    `gh pr merge <n> --merge --match-head-commit <sha inteiro>`. Com o sha curto, ele falha. O Windows
    só roda na `main` e não segura.
