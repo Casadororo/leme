@@ -532,6 +532,7 @@ fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
     }
     cmd.env_remove("ENABLE_CLAUDEAI_MCP_SERVERS");
     let budget = (limits.per_session_usd - s.cost).max(0.01);
+    brain::pick_model(&mut cmd, &cfg.strong.model);
     cmd.args([
         "-p",
         "--input-format",
@@ -541,7 +542,7 @@ fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
         "--verbose",
     ])
     .args(["--name", &format!("leme · {}", s.subject)])
-    .args(["--model", &cfg.strong.model, "--effort", &cfg.strong.effort])
+    .args(["--effort", &cfg.strong.effort])
     .args(["--max-budget-usd", &format!("{budget:.2}")])
     .arg("--replay-user-messages")
     .arg("--settings")

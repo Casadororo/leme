@@ -323,15 +323,24 @@ pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
     t.ended_at = Some(time::now_ms());
     match done {
         Ok((text, mut step, mut plan, sources)) => {
-            let summary = tasks::summary(&text);
+            let mut summary = tasks::summary(&text);
+            let capped = step["capped"] == true;
             t.state = if step["stopped"] == true {
                 "parado"
-            } else if summary.starts_with(tasks::INCONCLUSIVE) {
+            } else if capped || summary.starts_with(tasks::INCONCLUSIVE) {
                 tasks::OPEN
             } else {
                 "pronto"
             }
             .into();
+            // Cortada no teto, o que ela achou fica, e nunca passa por resultado pronto.
+            if capped {
+                summary = format!(
+                    "Parou no limite de US$ {} e está incompleta (o limite é teto_fundo_usd, no \
+                     config.toml). {summary}",
+                    comma(cfg.deep.cap_usd, 2)
+                );
+            }
             tasks::finish(&mut plan, t.state == "pronto");
             t.plan = plan;
             t.sources = sources;
@@ -621,6 +630,27 @@ mod tests {
         let s = tasks::load(&tasks::path(&cfg, "pesquisa:t")).unwrap();
         assert_eq!(s.task.title, "O frete cobra em dobro?");
         assert!(!s.task.title.starts_with("Contexto"));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Cortada no teto, a pesquisa não é «pronto»: diz o limite, onde mudar, e guarda o que achou.
+    #[test]
+    fn a_capped_research_is_not_ready() {
+        let (cfg, _) = setup("pesquisa-cortada");
+        cfg.ensure_data_dir().unwrap();
+        let mut s = tasks::tests::research("pesquisa:c", "pedidos");
+        s.pergunta = Some("TETO: leia tudo".into());
+        tasks::save(&tasks::path(&cfg, "pesquisa:c"), &s).unwrap();
+        run_task(&cfg, "pesquisa:c").unwrap();
+        let s = tasks::load(&tasks::path(&cfg, "pesquisa:c")).unwrap();
+        assert_eq!(s.task.state, tasks::OPEN);
+        let summary = s.task.summary.unwrap();
+        assert!(
+            summary.starts_with("Parou no limite de US$ 1,00 e está incompleta"),
+            "{summary}"
+        );
+        assert!(summary.contains("teto_fundo_usd"), "{summary}");
+        assert!(s.task.text.unwrap().ends_with("achei metade"));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

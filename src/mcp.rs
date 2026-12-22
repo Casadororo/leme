@@ -19,6 +19,22 @@ const AGY_ANALYSIS: &str = "Abre uma análise na pasta de um repositório e pass
 /// O critério do trabalho e da pesquisa que vão no modelo forte (`Config::complex`).
 const COMPLEX: &str = "true quando for complexo: muitas partes que dependem umas das outras, risco alto (dinheiro, dados, segurança, produção), causa desconhecida ou desenho novo. Vai no modelo forte, que custa várias vezes mais: na dúvida, não marque.";
 
+/// O pedido do operador cita o Haiku sem negar («usa o haiku», e não «não usa haiku»).
+// ponytail: olha só as três palavras antes; uma negação mais longe passa.
+fn asks_haiku(said: &str) -> bool {
+    let said = said.to_lowercase();
+    let words: Vec<&str> = said
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.iter().enumerate().any(|(i, w)| {
+        w.contains("haiku")
+            && !words[i.saturating_sub(3)..i]
+                .iter()
+                .any(|p| matches!(*p, "não" | "nao" | "nunca" | "sem" | "nem" | "jamais"))
+    })
+}
+
 pub(crate) fn tools(cfg: &Config) -> Value {
     let ro = json!({"readOnlyHint": true, "openWorldHint": false});
     let mut repos = json!({"type": "string"});
@@ -557,10 +573,11 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 );
             }
             // Haiku só quando o operador o escreveu.
-            let haiku = |s: &str| s.to_lowercase().contains("haiku");
-            if args["modelo"].as_str().is_some_and(haiku) && !haiku(said) {
+            let small = |m: &str| m.to_lowercase().contains("haiku");
+            if args["modelo"].as_str().is_some_and(small) && !asks_haiku(said) {
                 return Err(
-                    "Haiku só quando o operador escreve «haiku» no pedido: chame de novo sem modelo."
+                    "Haiku só quando o operador escreve «haiku» no pedido deste turno: chame de novo \
+                     sem modelo, ou peça a ele que escreva o nome do modelo."
                         .into(),
                 );
             }
@@ -935,6 +952,8 @@ mod tests {
         let listed = tools(&agy).to_string();
         assert!(!listed.contains("\"comecar_trabalho\""));
         assert!(!listed.contains("\"dizer_ao_trabalho\""));
+        assert!(!listed.contains("\"complexo\""));
+        assert!(tools(&cfg).to_string().contains("\"complexo\""));
         let list = handle(&cfg, &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
         let names: Vec<&str> = list["result"]["tools"]
             .as_array()

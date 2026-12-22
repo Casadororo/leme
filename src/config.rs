@@ -39,6 +39,10 @@ pub const TASKS: [(&str, &str, &str); 4] = [
     ("revisar", "opus", "high"),
 ];
 
+/// O teto da pesquisa complexa quando o `config.toml` não escreve `teto_fundo_usd`: o dobro da mais
+/// cara medida no Opus xhigh, US$ 2,97 (22/12, `docs/medidas.md`, seção 6).
+const COMPLEX_CAP_USD: f64 = 6.0;
+
 /// O modelo e o esforço da sessão única.
 const SESSION: (&str, &str) = ("sonnet", "high");
 
@@ -143,6 +147,8 @@ pub struct Deep {
     pub model: String,
     pub effort: String,
     pub cap_usd: f64,
+    /// O `cap_usd` da pesquisa marcada como complexa (`Config::for_research`).
+    pub complex_cap_usd: f64,
 }
 
 /// O modelo e o esforço que o cérebro usa no resto de um turno difícil, quando chama
@@ -171,6 +177,7 @@ impl Default for Deep {
             model: model.into(),
             effort: effort.into(),
             cap_usd: 1.0,
+            complex_cap_usd: COMPLEX_CAP_USD,
         }
     }
 }
@@ -244,11 +251,12 @@ impl Config {
     }
 
     /// A configuração com que uma pesquisa roda: marcada como complexa, o trabalhador vai no
-    /// `complex`.
+    /// `complex` e no teto dela (`Deep::complex_cap_usd`).
     pub fn for_research(&self, complex: bool) -> Config {
         let mut cfg = self.clone();
         if let Some((model, effort)) = self.complex().filter(|_| complex) {
             (cfg.deep.model, cfg.deep.effort) = (model.into(), effort.into());
+            cfg.deep.cap_usd = cfg.deep.complex_cap_usd;
         }
         cfg
     }
@@ -273,6 +281,11 @@ impl Config {
         let conf = std::env::var_os("LEME_CONFIG").map_or(home.join(".config/leme"), PathBuf::from);
         let data_dir =
             std::env::var_os("LEME_DATA").map_or(home.join(".local/share/leme"), PathBuf::from);
+        Config::load_in(conf, data_dir)
+    }
+
+    fn load_in(conf: PathBuf, data_dir: PathBuf) -> Res<Config> {
+        let home = platform::home_dir().ok_or("HOME sem valor")?;
         let main = read_toml(&conf.join("config.toml"))?;
         let backend_raw = std::env::var("LEME_BACKEND")
             .ok()
@@ -307,10 +320,17 @@ impl Config {
             (Backend::Agy, "modelo") => "modelo_sessao_agy",
             (Backend::Agy, _) => "esforco_sessao_agy",
         };
-        let (def_model, def_effort, def_deep_model, def_strong_model) = match backend {
-            Backend::Claude => (SESSION.0, SESSION.1, TASKS[0].1, "opus"),
-            Backend::Agy => (AGY_MODEL, AGY_EFFORT, AGY_DEEP_MODEL, AGY_STRONG_MODEL),
-        };
+        let (def_model, def_effort, def_deep_model, def_strong_model, def_strong_effort) =
+            match backend {
+                Backend::Claude => (SESSION.0, SESSION.1, TASKS[0].1, "opus", "xhigh"),
+                Backend::Agy => (
+                    AGY_MODEL,
+                    AGY_EFFORT,
+                    AGY_DEEP_MODEL,
+                    AGY_STRONG_MODEL,
+                    "high",
+                ),
+            };
         Ok(Config {
             backend,
             claude_dir: main
@@ -342,14 +362,12 @@ impl Config {
                     model: resolve_model(backend, &text("modelo_fundo", def_deep_model)),
                     effort: text("esforco_fundo", &d.effort),
                     cap_usd: num("teto_fundo_usd").unwrap_or(d.cap_usd),
+                    complex_cap_usd: num("teto_fundo_usd").unwrap_or(d.complex_cap_usd),
                 }
             },
-            strong: {
-                let s = Strong::default();
-                Strong {
-                    model: resolve_model(backend, &text("modelo_forte", def_strong_model)),
-                    effort: text("esforco_forte", &s.effort),
-                }
+            strong: Strong {
+                model: resolve_model(backend, &text("modelo_forte", def_strong_model)),
+                effort: text("esforco_forte", def_strong_effort),
             },
             tasks: tasks(&main, backend),
             links: read_toml(&conf.join("links.toml"))?
@@ -537,6 +555,26 @@ mod tests {
         }
     }
 
+    /// O que o `config.toml` não escreve depende do backend; o que ele escreve vale.
+    #[test]
+    fn defaults_by_backend_and_a_written_cap_wins() {
+        let dir = std::env::temp_dir().join(format!("leme-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let load = |toml: &str| {
+            std::fs::write(dir.join("config.toml"), toml).unwrap();
+            Config::load_in(dir.clone(), dir.clone()).unwrap()
+        };
+        let claude = load("");
+        assert_eq!(claude.strong.effort, "xhigh");
+        assert_eq!(claude.for_research(true).deep.cap_usd, 6.0);
+        assert_eq!(claude.for_research(false).deep.cap_usd, 1.0);
+        assert_eq!(load("backend = \"agy\"\n").strong.effort, "high");
+        let written = load("teto_fundo_usd = 2.0\n");
+        assert_eq!(written.for_research(true).deep.cap_usd, 2.0);
+        assert_eq!(written.for_research(false).deep.cap_usd, 2.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_complex_job_runs_on_the_strong_model() {
         let mut cfg = crate::fronts::tests::config("modelos-complexo");
@@ -551,6 +589,9 @@ mod tests {
             deep(cfg.for_research(false)),
             ("sonnet".to_string(), "high".to_string())
         );
+        // O teto acompanha: com o de sempre, a complexa parava no meio.
+        assert_eq!(cfg.for_research(true).deep.cap_usd, 6.0);
+        assert_eq!(cfg.for_research(false).deep.cap_usd, 1.0);
         cfg.backend = Backend::Agy;
         assert_eq!(cfg.complex(), None);
     }

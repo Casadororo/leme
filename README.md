@@ -58,9 +58,9 @@ agy_dir = "~/.gemini/antigravity-cli" # a pasta do agy de onde vêm os transcrip
 s_dias = 14                # S do ranking de texto livre
 piso_recencia = 0.9        # o texto livre esfria até 90% do BM25, nunca abaixo
 fuso_horas = -3            # fuso das datas e da hora; sem ela, o da máquina
-teto_fundo_usd = 1.0       # teto de custo por chamada do trabalhador de pesquisa (aprofundar)
+# teto_fundo_usd = 1.0     # teto por pesquisa; sem a linha, US$ 1 (US$ 6 na complexa); escrita, vale para as duas
 modelo_forte = "opus"      # no agy, padrão "gemini-4-neon-high" (aceita aliases: neon, carbon, hydrogen, helium)
-esforco_forte = "xhigh"
+esforco_forte = "xhigh"    # no agy, padrão "high"
 
 [[verificar]]              # um comando de conferência (nenhum por padrão); veja «Pensar a fundo»
 nome = "validar_consulta"
@@ -301,8 +301,9 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   (`lembrou 1 · pesquisei (48 s · US$ 0,41) · 55,1 s · US$ 0,444`). O modelo fica no
   detalhe da tarefa. O passo vai ao log à parte do turno, o `/custo` mostra quanto as pesquisas
   gastaram, e o app recebe o passo também como dado (`deep` no fim do turno).
-- Cada chamada tem um teto de custo (`teto_fundo_usd`, padrão US$ 1). Ao passar dele, a pesquisa
-  para e o cérebro diz o que ela já tinha. O botão «parar» do painel, `/parar` e Ctrl+C também a
+- Cada chamada tem um teto de custo (`teto_fundo_usd`; sem a linha no `config.toml`, US$ 1, e US$ 6
+  na complexa). Ao passar dele, a pesquisa para, fica «sem conclusão» no painel, e o que ela já tinha
+  fica marcado como incompleto. O botão «parar» do painel, `/parar` e Ctrl+C também a
   param.
 - O que veio da web deixa o turno contaminado.
 - `leme fundo <pergunta>` roda o trabalhador sozinho, em todas as pastas e sem web.
@@ -696,7 +697,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   | planejar, o trabalho ou a pesquisa marcados como complexos, o turno difícil e as análises | Opus, xhigh |
   | o muito simples: título, resumo, Slack e cards | Sonnet, médio |
 
-  Haiku só quando você o escreve, no pedido ou no `config.toml`, e nenhum padrão usa esforço baixo.
+  Haiku só quando você o escreve, no pedido ou no `config.toml` (nem os subagentes do Claude Code o
+  usam por conta própria), e nenhum padrão usa esforço baixo.
   «Começa um trabalho no Opus» força outro modelo; o `[tarefas.<tipo>]` do `config.toml` troca o
   padrão de um tipo.
 - Quando a ideia é do leme, ele a diz numa frase no fim da resposta («se for para corrigir já, abro

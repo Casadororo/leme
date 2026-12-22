@@ -95,7 +95,7 @@ frentes a partir do `links.toml`.
   - T3 com o nome digitado, com o merge de PR (`gh pr merge` no head que o cartão mostrou) como a
     primeira ação T3;
   - chips de ligação entre frentes, do `links.toml`, ao lado da frente atual;
-  - o resumo do trabalho terminado: ele fica «pronto» em `tarefas/` com o resumo de um Haiku e a
+  - o resumo do trabalho terminado: ele fica «pronto» em `tarefas/` com o resumo de um modelo leve e a
     linha «trabalho terminou» na conversa, e o resumo vai ao L3 da frente;
   - ler cards (T0), pedido do operador no uso real: o cérebro lê o card que a mensagem cita, por um
     trabalhador só com as ferramentas de leitura do `cards.toml`.
@@ -104,7 +104,7 @@ frentes a partir do `links.toml`.
     espera o Enter do operador;
   - o filtro de conectores (#29) entrou: falta medir na main a segunda leitura de card (a primeira
     grava a lista de ferramentas do conector) e baixar o teto do leitor de cards (hoje US$ 0,50);
-  - medir um trabalho longo (um PR de horas) antes de passar implementar ao Haiku;
+  - medir um trabalho longo (um PR de horas);
   - a pergunta de um trabalho depende de o CLI marcar a sessão `blocked` ao fim da vez dele (medido
     no Claude Code 2.1.348); um pedido de permissão no meio da vez, no modo da conta, ainda não foi
     provado no real;

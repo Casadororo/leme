@@ -499,7 +499,8 @@ pub fn bg(
     prompt: &str,
 ) -> Command {
     let mut cmd = cli(cfg, dir);
-    cmd.args(["--bg", "--name", name, "--model", model]);
+    cmd.args(["--bg", "--name", name]);
+    brain::pick_model(&mut cmd, model);
     if !effort.is_empty() {
         cmd.args(["--effort", effort]);
     }
@@ -1682,6 +1683,16 @@ mod tests {
             assert!(removed.contains(&k.to_string()), "{k} passou: {removed:?}");
         }
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+        // O Claude Code escolhe o Haiku sozinho em subagentes e tarefas de fundo: o apelido vai no
+        // Sonnet, a não ser que o operador tenha pedido o Haiku.
+        let small = |c: &Command| {
+            c.get_envs()
+                .find(|(k, _)| *k == "ANTHROPIC_DEFAULT_HAIKU_MODEL")
+                .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        assert_eq!(small(&cmd).as_deref(), Some("claude-sonnet-5-6"));
+        let asked = bg(&cfg, Path::new("/src/loja"), "x", "haiku", "", "leia");
+        assert_eq!(small(&asked), None);
     }
 
     /// O trabalho que o leme começa vira uma tarefa em `tarefas/`, que acompanha o estado dele pelo
@@ -2181,6 +2192,8 @@ mod tests {
             call(a)
         };
         let (err, text) = haiku("faz a leitura do livro");
+        assert!(err && text.contains("Haiku só quando"), "{text}");
+        let (err, text) = haiku("faz a leitura do livro, mas não usa haiku");
         assert!(err && text.contains("Haiku só quando"), "{text}");
         let (err, text) = haiku("faz a leitura do livro no Haiku");
         assert!(!err, "{text}");
