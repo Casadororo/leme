@@ -304,7 +304,7 @@ mod tests {
             "credential.helper",
         ] {
             sh(&dep, &["config", key, &touch]);
-            for cmd in ["diff", "log -p", "log --format=%G?", "ls-remote o"] {
+            for cmd in ["diff", "log -p", "log --format='%G?'", "ls-remote o"] {
                 let why = read(&dep, cmd).unwrap_err();
                 assert!(why.contains("executar um programa"), "{key}: {why}");
             }
