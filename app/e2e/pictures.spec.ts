@@ -4,7 +4,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, killCore, launch, order, picture, removeDir } from './app'
+import { demoDir, killCore, launch, order, picture, reads, removeDir } from './app'
 import { dictionaries } from './dicionarios'
 import { seedLongAsk } from './longo'
 
@@ -378,6 +378,7 @@ test('o cartão T3 do merge: o Enter sozinho avisa, e o nome digitado liga o bot
     await box.press('Enter')
     const card = page.getByTestId('proposta-1')
     await expect(card.getByRole('button', { name: /^Mergear/ })).toBeDisabled()
+    await reads(page)
     await box.press('Enter')
     await expect(page.locator('.note.warn').last()).toBeVisible()
     await card.getByLabel('nome do alvo').fill('acme/loja#32')

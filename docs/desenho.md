@@ -314,9 +314,11 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
     cartão, começou um trabalho, perguntou no último parágrafo, respondeu). O pedido que o cérebro tentou passar
     a um trabalho e o núcleo recusou espera o operador, e não conta como respondido. Com vários, quem diz é o cérebro,
     com a ferramenta `destino`; o que ficou de fora o próximo turno cobra, até duas vezes, e depois fica à
-    vista, esperando o operador.
+    vista, esperando o operador. A pergunta em que esse turno acaba não espera por isso: aparece já.
   - **Fechar no meio não é desistir.** Ao abrir, o que ninguém leu e o que ele lia voltam à fila; o que
-    derrubou o leme duas vezes, ou tem mais de 12 h, fica esperando o operador em vez de recomeçar.
+    derrubou o leme duas vezes, ou tem mais de 12 h, fica esperando o operador em vez de recomeçar. O núcleo
+    de antes pode ainda estar saindo, então a volta se repete a cada passada. A que não chegou a começar (o
+    Claude Code não subiu, a imagem sumiu) também fica à vista, com o motivo.
 - **A ação aprovada também roda ao lado:** o Enter num cartão (o envio no Slack, o card, o merge, o
   trabalho) executa numa thread própria, com a sua conexão ao banco; o motor segue, e o fim chega como
   `decided`. O envio, o card e o merge viram tarefa do painel enquanto rodam («mensagem», «card»,

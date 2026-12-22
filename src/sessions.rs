@@ -192,8 +192,15 @@ pub fn alive(folder: &Path) -> bool {
             .is_ok_and(|p| p.parse().is_ok_and(|pid| tasks::alive(pid, "leme")))
 }
 
+/// Só toca a marca, sem regravar o processo: gravar esvazia o arquivo antes, e com o disco parado nesse meio
+/// (medido: 8 s) quem olha acharia a marca velha e sem processo nenhum.
 fn beat(folder: &Path) {
-    let _ = std::fs::write(folder.join("vivo"), std::process::id().to_string());
+    let mark = folder.join("vivo");
+    let touched = (std::fs::File::options().write(true).open(&mark))
+        .and_then(|f| f.set_modified(std::time::SystemTime::now()));
+    if touched.is_err() {
+        let _ = std::fs::write(mark, std::process::id().to_string());
+    }
 }
 
 /// O coração do dono: uma thread que bate o `vivo` a cada quinto de `BEAT_MS`, porque o dono passa
@@ -212,7 +219,8 @@ impl Heart {
         let thread = std::thread::spawn(move || {
             let every = Duration::from_millis((BEAT_MS / 5) as u64);
             let mut last = Instant::now();
-            beat(&folder);
+            // A marca de um dono que caiu traz o processo dele.
+            let _ = std::fs::write(folder.join("vivo"), std::process::id().to_string());
             while flag.load(Ordering::Relaxed) {
                 std::thread::sleep(POLL);
                 if last.elapsed() >= every && flag.load(Ordering::Relaxed) {
@@ -1814,6 +1822,18 @@ mod tests {
         };
         mark(std::process::id());
         assert!(alive(&dir));
+        // A batida nunca deixa a marca sem o processo, nem por um instante.
+        let beats = {
+            let dir = dir.clone();
+            std::thread::spawn(move || (0..5_000).for_each(|_| beat(&dir)))
+        };
+        while !beats.is_finished() {
+            assert!(
+                !std::fs::read_to_string(dir.join("vivo"))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
         mark(u32::MAX - 1);
         assert!(!alive(&dir));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);

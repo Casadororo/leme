@@ -61,8 +61,8 @@ trocar de sessão e a compactar a conversa.
   segue o caminho dos outros (a volta, ou «em parte»). Se a mesma mensagem abriu outros trabalhos, o
   revisor recebe o título e os itens deles, para não cobrar de um o que foi para o outro.
 - **Item não se apaga nem se reescreve.** O que você disser no meio entra nas `palavras`. Quando a mensagem
-  passa pelo cérebro (`dizer_ao_trabalho`), ele põe na lista o que ela acrescenta, e a `entregar` já cobra o
-  item novo. Quando você escreve direto na conversa do trabalho, quem acha o pedido novo é o revisor: ele o
+  passa pelo cérebro (`dizer_ao_trabalho`), ele põe na lista o que ela acrescenta, só com um trecho literal do
+  que você disse (o núcleo recusa o resto), e a `entregar` já cobra o item novo. Quando você escreve direto na conversa do trabalho, quem acha o pedido novo é o revisor: ele o
   cita, e a citação vira item. Quando duas falas se contradizem, vale a mais nova.
 
 ## O que o agente manda
@@ -154,7 +154,8 @@ espera o tempo dito, de 2 a 60 minutos, e tenta de novo, até 6 vezes. Depois di
 | **Ausente mesmo assim** (o agente recusou ou caiu) | «sem entrega»: o revisor lê o texto final, e nada conta como feito sem ele ver |
 | **Repetido**: a mesma entrega duas vezes | o mesmo recibo, sem duplicar; se o conteúdo mudou, vale a última da vez |
 | **Atrasado**: chega de uma vez que já fechou | fica no registro e não muda o estado |
-| **A conferência não rodou** (limite de uso, teto, erro) | vale o que o próprio agente disse que falta; o resto chega marcado como não conferido |
+| **A conferência não rodou** (teto, erro) | vale o que o próprio agente disse que falta; o resto chega marcado como não conferido |
+| **O limite de uso acabou** na hora de conferir | o leme espera, como no impedimento que passa sozinho, e confere quando ele volta |
 | **O leme fechou no meio** | ao abrir, retoma do arquivo: confere a entrega que chegou, ou a espera que venceu |
 | **Agente preso num pedido do próprio Claude Code** (permissão, servidor do projeto a aprovar) | o leme diz a você o que ele espera, e nunca aprova no seu lugar |
 
@@ -227,5 +228,5 @@ os hooks do Claude Code (<https://code.claude.com/docs/en/hooks>).
 
 1. Trabalhos: o pedido, a entrega, a cobrança, o revisor, a volta e a espera. **Feito.**
 2. A análise, a pesquisa e a conversa principal no mesmo contrato.
-3. O resto de receber vários pedidos seguidos: a mensagem que entra no meio do turno. O cartão que não
-   expira com a mensagem seguinte vai antes, num PR à parte.
+3. Receber vários pedidos seguidos: a mensagem que entra no meio do turno e o destino de cada pedido.
+   **Feito** (`docs/desenho.md`, «Nenhuma mensagem se perde»).
