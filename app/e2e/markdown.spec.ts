@@ -138,6 +138,6 @@ test('no app: a resposta em markdown, o link fora da janela, o cartão com o tex
     await expect.poll(() => page.locator('.talk').evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight)).toBeLessThan(40)
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true })
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })

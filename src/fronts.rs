@@ -191,11 +191,7 @@ pub fn sync(c: &Connection, cfg: &Config) -> Res<Vec<Front>> {
     // sincronizam juntos esperam um pelo outro, em vez de intercalar e bater na chave única.
     let tx = db::write(c)?;
     let c: &Connection = &tx;
-    c.execute_batch(
-        "CREATE VIRTUAL TABLE IF NOT EXISTS ws_fts USING fts5(id UNINDEXED, card,
-           tokenize=\"unicode61 remove_diacritics 2 tokenchars '_'\");
-         DELETE FROM ws_fts; DELETE FROM ws_entity;",
-    )?;
+    c.execute_batch("DELETE FROM ws_fts; DELETE FROM ws_entity;")?;
     let mut fronts = Vec::new();
     for (id, card, mtime) in cards {
         let last_active = last_turn.get(&id).copied().unwrap_or(mtime);

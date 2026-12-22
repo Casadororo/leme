@@ -342,7 +342,7 @@ for (const [name, file, text] of [
       await shot(page, text)
     } finally {
       await close()
-      fs.rmSync(demo, { recursive: true, force: true })
+      fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 }
@@ -540,7 +540,7 @@ test('o app reaberto: a conversa anterior volta, com o cartão expirado', async 
       await close()
     }
   } finally {
-    fs.rmSync(demo, { recursive: true, force: true })
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -820,7 +820,7 @@ test('a agenda na conversa: o que passou fechado, a pergunta e o lembrete na hor
     await shot(page, 'agenda-conversa.png')
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true })
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -845,7 +845,7 @@ test('a análise na pasta: o passo, a resposta e o painel', async () => {
     await shot(page, 'analise.png')
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true })
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 

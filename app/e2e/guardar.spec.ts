@@ -48,6 +48,6 @@ test('o que o operador manda guardar vira a linha «guardei na memória», depoi
       await again.close()
     }
   } finally {
-    fs.rmSync(demo, { recursive: true, force: true })
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })

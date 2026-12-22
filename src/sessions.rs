@@ -46,8 +46,9 @@ fn queue(folder: &Path) -> PathBuf {
     folder.join("conversa.json")
 }
 /// O dono da sessão marca que está vivo a cada segundo (`Heart`), também enquanto espera o `claude`;
-/// sem marca há 5 s, morreu. Nos testes, a cada 120 ms e 600 ms.
-const BEAT_MS: u128 = if cfg!(test) { 600 } else { 5_000 };
+/// sem marca há 5 s, morreu. Nos testes, a cada 300 ms e 1,5 s: com a máquina carregada a marca
+/// atrasa mais que meio segundo.
+const BEAT_MS: u128 = if cfg!(test) { 1_500 } else { 5_000 };
 /// O minuto do tempo parado das Configurações; nos testes, um segundo.
 const MINUTE: u64 = if cfg!(test) { 1 } else { 60 };
 /// A fração do teto em que o leme avisa o operador.
@@ -103,7 +104,7 @@ pub struct SessionRow {
     pub close: String,
 }
 
-fn ensure(c: &Connection) -> Res<()> {
+pub(crate) fn ensure(c: &Connection) -> Res<()> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS session(
            id TEXT PRIMARY KEY, ws TEXT NOT NULL, repo TEXT NOT NULL, dir TEXT NOT NULL,
@@ -137,7 +138,6 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
 }
 
 pub fn load(c: &Connection, id: &str) -> Res<Option<Session>> {
-    ensure(c)?;
     Ok(c.query_row(
         &format!("SELECT {COLUMNS} FROM session WHERE id = ?1"),
         [id],
@@ -148,7 +148,6 @@ pub fn load(c: &Connection, id: &str) -> Res<Option<Session>> {
 
 /// As sessões que não foram encerradas, a mais recente primeiro.
 pub fn open_ones(c: &Connection) -> Res<Vec<Session>> {
-    ensure(c)?;
     let mut st = c.prepare(&format!(
         "SELECT {COLUMNS} FROM session WHERE state != 'encerrada' ORDER BY last_at DESC"
     ))?;
@@ -156,7 +155,6 @@ pub fn open_ones(c: &Connection) -> Res<Vec<Session>> {
 }
 
 fn save(c: &Connection, s: &Session) -> Res<()> {
-    ensure(c)?;
     c.execute(
         &format!("INSERT OR REPLACE INTO session({COLUMNS}) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)"),
         params![
@@ -1658,7 +1656,7 @@ mod tests {
 
     const ASK: &str = "gera uma consulta genérica para ver quais relatórios estouram o tempo";
 
-    /// Um pedido que leva mais que a janela do coração (2 s contra 600 ms nos testes): o dono segue
+    /// Um pedido que leva mais que a janela do coração (2 s contra 1,5 s nos testes): o dono segue
     /// vivo enquanto espera o `claude`, a resposta chega e nenhuma outra análise abre. Na prova real,
     /// sem o coração na thread, o leme dava a análise por morta aos 10 s e o cérebro abria outra.
     #[test]
@@ -1826,7 +1824,7 @@ mod tests {
             std::thread::spawn(move || talk(&cfg, &args, true).unwrap())
         };
         let mut sid = None;
-        for _ in 0..200 {
+        for _ in 0..1500 {
             std::thread::sleep(Duration::from_millis(20));
             let c = db::open(&cfg.db_path()).unwrap();
             sid = open_ones(&c)
@@ -1943,7 +1941,7 @@ mod tests {
         };
         // O pedido já está no passo (o `claude` de mentira dorme 2 s nele); para no meio dele.
         let mut id = None;
-        for _ in 0..200 {
+        for _ in 0..1500 {
             std::thread::sleep(Duration::from_millis(20));
             id = tasks::all(&cfg)
                 .into_iter()

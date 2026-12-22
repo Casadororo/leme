@@ -547,6 +547,54 @@ fn known_repo(rule: &Value, name: &str) -> bool {
         .any(|r| r.eq_ignore_ascii_case(name))
 }
 
+/// Os `repo:`, `org:` e `user:` de uma busca alargam o alcance para além do `-R`: só os
+/// repositórios da regra e os donos deles.
+fn search_in_scope(rule: &Value, query: &str) -> bool {
+    let q = query.to_ascii_lowercase();
+    let owned = |owner: &str| {
+        rule["repos"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.as_str()?.split_once('/'))
+            .any(|(o, _)| o.eq_ignore_ascii_case(owner))
+    };
+    ["repo:", "org:", "user:"].iter().all(|name| {
+        q.match_indices(name)
+            .filter(|(i, _)| !q[..*i].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+            .all(|(i, _)| {
+                let value = q[i + name.len()..]
+                    .trim_start_matches(['"', '\''])
+                    .split(|c: char| c.is_whitespace() || "\"'()".contains(c))
+                    .next()
+                    .unwrap_or_default();
+                match *name {
+                    "repo:" => known_repo(rule, value),
+                    _ => owned(value),
+                }
+            })
+    })
+}
+
+/// O gh põe a busca entre parênteses antes do `repo:`: um parêntese sem par fecha o grupo e alcança
+/// outros repositórios, e uma aspa aberta engole o `repo:`. A barra invertida mudaria o que é aspa.
+fn closed(query: &str) -> bool {
+    let (mut depth, mut quoted) = (0i32, false);
+    for c in query.chars() {
+        match c {
+            '\\' => return false,
+            '"' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    depth == 0 && !quoted
+}
+
 /// A palavra é a opção, curta, longa ou longa com `=`.
 fn flag(word: &str, short: &str, long: &str) -> bool {
     word == short
@@ -568,6 +616,40 @@ fn reads_env(expr: &str) -> bool {
     })
 }
 
+/// Uma busca que exclui (`-label:x`) como valor de `--search` no `pr list`. Só com um qualificador
+/// conhecido: se o gh a tomasse por opções curtas, daria erro ou um valor de outra opção, nunca o
+/// navegador, outro repositório ou o `jq`.
+fn excluding(pair: &str, before: &str, word: &str) -> bool {
+    pair == "pr list"
+        && matches!(before, "-S" | "--search")
+        && word
+            .strip_prefix('-')
+            .and_then(|w| w.split_once(':'))
+            .is_some_and(|(name, _)| QUALIFIERS.contains(&name))
+}
+
+const QUALIFIERS: &[&str] = &[
+    "assignee",
+    "author",
+    "base",
+    "commenter",
+    "draft",
+    "head",
+    "in",
+    "involves",
+    "is",
+    "label",
+    "linked",
+    "mentions",
+    "milestone",
+    "review",
+    "review-requested",
+    "reviewed-by",
+    "state",
+    "status",
+    "type",
+];
+
 /// O caminho da `api` sem a barra do começo e sem a consulta.
 fn endpoint(e: &str) -> &str {
     let e = e.trim_start_matches('/');
@@ -586,11 +668,28 @@ fn gh(w: &[String], rule: &Value) -> Result<(), String> {
     // O que muda o alcance se confere nas palavras cruas: quais opções levam valor muda com o
     // subcomando, e o que se toma aqui por valor de uma o gh pode ler como outra opção. Na dúvida,
     // recusa.
+    let mut before = "";
     for a in args {
-        if a.len() > 2 && a.starts_with('-') && !a.starts_with("--") {
+        let short = a.len() > 2 && a.starts_with('-') && !a.starts_with("--");
+        if short && !excluding(&pair, before, a) {
             return Err(format!(
                 "{a}: uma opção curta por vez, com o valor separado (-L 50); busca que começa por - \
                  vai junto (--search=-label:x)"
+            ));
+        }
+        let search = match a.strip_prefix("--search=") {
+            Some(v) => Some(v),
+            None if matches!(before, "-S" | "--search") => Some(a.as_str()),
+            None => None,
+        };
+        if search.is_some_and(|q| !closed(q)) {
+            return Err(format!(
+                "{a}: parêntese sem par, aspa aberta ou \\ na busca leva o gh a outros repositórios"
+            ));
+        }
+        if search.is_some_and(|q| !search_in_scope(rule, q)) {
+            return Err(format!(
+                "{a}: a busca cita repo:, org: ou user: fora dos repositórios desta pergunta"
             ));
         }
         let bad = [("-w", "--web"), ("--hostname", "--hostname")]
@@ -607,9 +706,20 @@ fn gh(w: &[String], rule: &Value) -> Result<(), String> {
                 "{a}: passe o número ou a branch, com -R para o repositório"
             ));
         }
+        before = a;
     }
-    // O `jq` do gh lê o ambiente do processo (`env`, `$ENV`), onde podem estar tokens.
-    if args.iter().any(|a| flag(a, "-q", "--jq")) && w.iter().any(|a| reads_env(a)) {
+    // O `jq` do gh lê o ambiente do processo (`env`, `$ENV`), onde podem estar tokens. A expressão é
+    // a palavra depois de todo `-q` ou `--jq` cru (o gh sempre a toma, seja o que for), ou a que vem
+    // colada no `--jq=`.
+    let reads = args.iter().enumerate().any(|(i, a)| {
+        let expr = match a.strip_prefix("--jq=") {
+            Some(v) => Some(v),
+            None if a == "-q" || a == "--jq" => args.get(i + 1).map(String::as_str),
+            None => None,
+        };
+        expr.is_some_and(reads_env)
+    });
+    if reads {
         return Err("--jq com env lê o ambiente do leme: não vale".into());
     }
     let (flags, loose) = gh_args(args)?;
@@ -1030,6 +1140,14 @@ mod tests {
             "gh issue view 7 -R acme/loja",
             "gh api repos/acme/loja/pulls/12",
             "gh api -X GET '/repos/acme/loja/compare/main...release' --jq '.status'",
+            "gh pr list -R acme/loja --search '-label:wip'",
+            "gh pr list -R acme/loja -S '-is:draft' -L 5",
+            "gh pr list -R acme/loja --search '-label:\"good first issue\"'",
+            "gh pr list -R acme/loja --search env --json url --jq '.[].url'",
+            "gh pr list -R acme/loja --search 'repo:acme/loja is:open'",
+            "gh pr list -R acme/loja --search '(is:open OR is:merged) \"fix (x\" in:title'",
+            "gh pr list -R acme/loja --search='-label:wip org:ACME user:\"acme\"'",
+            "gh run list -R acme/loja --branch chore/env-vars --json url --jq '.[].url'",
             "gh api 'repos/acme/loja/contents/app/frete.rb?ref=release' -H 'Accept: application/vnd.github.raw'",
             "gh api --paginate repos/acme/loja/commits --method GET",
         ] {
@@ -1150,10 +1268,69 @@ mod tests {
             ),
             ("gh run list -R acme/loja -a --jq=env", "lê o ambiente"),
             (
+                "gh pr list -R acme/loja --search env -q env",
+                "lê o ambiente",
+            ),
+            (
+                "gh pr list -R acme/loja --search -qenv",
+                "uma opção curta por vez",
+            ),
+            (
+                "gh pr list -R acme/loja --json url --author --search -qenv",
+                "uma opção curta por vez",
+            ),
+            (
+                "gh pr list -R acme/loja --search -dw",
+                "uma opção curta por vez",
+            ),
+            (
+                "gh pr list -R acme/loja --author -label:x",
+                "uma opção curta por vez",
+            ),
+            (
+                "gh pr view 1 -R acme/loja --search -label:x",
+                "uma opção curta por vez",
+            ),
+            (
                 "gh run list -R acme/loja -a -qenv",
                 "uma opção curta por vez",
             ),
             ("gh run list -R acme/loja -a --web", "--web"),
+            ("gh pr list -R acme/loja --search 'x) OR (y'", "parêntese"),
+            (
+                "gh pr list -R acme/loja --search='a \") (\" b) OR (c'",
+                "parêntese",
+            ),
+            ("gh pr list -R acme/loja -S 'frete (is:open'", "parêntese"),
+            ("gh pr list -R acme/loja --search 'x\"'", "parêntese"),
+            (
+                "gh pr list -R acme/loja --search 'x \\\") OR (y \\\"'",
+                "parêntese",
+            ),
+            (
+                "gh pr list -R acme/loja --search 'repo:outra/privada'",
+                "fora dos repositórios",
+            ),
+            (
+                "gh pr list -R acme/loja --search '-label:x repo:outra/privada'",
+                "fora dos repositórios",
+            ),
+            (
+                "gh pr list -R acme/loja --search=REPO:outra/privada",
+                "fora dos repositórios",
+            ),
+            (
+                "gh pr list -R acme/loja -S 'is:open (org:outra)'",
+                "fora dos repositórios",
+            ),
+            (
+                "gh pr list -R acme/loja --search 'user:outra'",
+                "fora dos repositórios",
+            ),
+            (
+                "gh pr list -R acme/loja --search 'repo:\"outra/privada\"'",
+                "fora dos repositórios",
+            ),
             ("gh pr view 1 -R acme/loja -c -w", "-w abre"),
             (
                 "gh pr list -R acme/loja -R acme/outra",

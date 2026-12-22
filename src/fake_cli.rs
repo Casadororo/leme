@@ -633,6 +633,51 @@ fn brain_mode(args: &[String], all: &str) {
             out("{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0}");
             std::process::exit(1);
         }
+        // Um turno que o CLI abre sozinho (um comando em segundo plano que terminou).
+        let alone = |text: &str, origin: &str| {
+            out(&format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"z{n}\",\"usage\":{{}},\"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}]}}}}"
+            ));
+            out(&format!(
+                "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":{},\"result\":\"{text}\"{origin},\"usage\":{{}}}}",
+                total(n)
+            ));
+        };
+        // Ele está em andamento quando a mensagem chega: vem antes do eco dela, marcado.
+        if line.contains("NA_CORRIDA") {
+            alone(
+                "resposta atrasada",
+                ",\"origin\":{\"kind\":\"task-notification\"}",
+            );
+        }
+        // Dois turnos automáticos em andamento quando a mensagem chega.
+        if line.contains("DOIS_ATRASADOS") {
+            for text in ["primeiro atrasado", "segundo atrasado"] {
+                alone(text, ",\"origin\":{\"kind\":\"task-notification\"}");
+            }
+        }
+        // Um turno automático em andamento quando chega a mensagem que vai falhar: nas duas primeiras
+        // vezes que ela chega.
+        let came = std::fs::read("atrasou").map_or(0, |v| v.len());
+        if line.contains("ATRASADO_E_CAI") && came < 2 {
+            let _ = fs::write("atrasou", "x".repeat(came + 1));
+            alone(
+                "resposta atrasada",
+                ",\"origin\":{\"kind\":\"task-notification\"}",
+            );
+            if line.contains("DUAS_SEGUIDAS") {
+                out(
+                    "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"Request too large (max 20MB).\"}",
+                );
+                continue;
+            }
+        }
+        // O processo cai no meio da conversa, uma vez.
+        if line.contains("MORRE_UMA_VEZ") && !std::path::Path::new("morreu").exists() {
+            let _ = fs::write("morreu", "");
+            out("{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0}");
+            std::process::exit(1);
+        }
         // Um 400 que o leme não conhece: do histórico guardado (só a sessão retomada) ou do pedido.
         if line.contains("PEDIDO_RECUSADO")
             || (line.contains("HISTORICO_RECUSADO") && all.contains("--resume"))
@@ -651,22 +696,14 @@ fn brain_mode(args: &[String], all: &str) {
             );
             continue;
         }
-        // Um turno que o CLI abre sozinho (um comando em segundo plano que terminou).
-        let alone = |text: &str, origin: &str| {
-            out(&format!(
-                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"z{n}\",\"usage\":{{}},\"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}]}}}}"
-            ));
-            out(&format!(
-                "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":{},\"result\":\"{text}\"{origin},\"usage\":{{}}}}",
-                total(n)
-            ));
-        };
-        // Ele está em andamento quando a mensagem chega: vem antes do eco dela, marcado.
-        if line.contains("NA_CORRIDA") {
-            alone(
-                "resposta atrasada",
-                ",\"origin\":{\"kind\":\"task-notification\"}",
+        // Uma falha que o leme não conhece: sempre na sessão retomada, ou só na primeira tentativa.
+        let stumbled = line.contains("SOLUCO") && !std::path::Path::new("soluçou").exists();
+        if stumbled || (line.contains("SESSAO_QUEBRADA") && all.contains("--resume")) {
+            let _ = fs::write("soluçou", "");
+            out(
+                "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"Request too large (max 20MB). Try with a smaller file.\"}",
             );
+            continue;
         }
         if all.contains("--replay-user-messages") {
             out("{\"type\":\"user\",\"isReplay\":true,\"message\":{\"content\":\"x\"}}");

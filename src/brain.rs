@@ -317,27 +317,77 @@ impl TurnOut {
         self.error.is_some() && self.text.is_empty() && self.tools.is_empty() && !self.interrupted
     }
 
-    /// A sessão não serve mais: não existe, o processo morreu ou o histórico não cabe (ou a API o
-    /// recusa). Uma falha passageira (529, rede, limite) não troca a sessão.
-    pub fn session_gone(&self) -> bool {
+    /// O processo saiu (ou nem recebeu a mensagem): a mesma sessão precisa de outro processo.
+    pub fn died(&self) -> bool {
+        self.error.as_ref().is_some_and(|e| e.ends_with(GONE))
+    }
+
+    /// A falha é da API, da rede ou da conta, e não da sessão: passa sozinha, ou só o operador a
+    /// resolve. Todo o resto, duas vezes seguidas, troca a sessão.
+    pub fn passing(&self) -> bool {
         let Some(e) = &self.error else { return false };
         let lower = e.to_lowercase();
-        self.dead_end()
-            && (e.ends_with(GONE)
-                || [
-                    "no conversation found",
-                    "conversation not found",
-                    "session not found",
-                    "too long",
-                    "context window",
-                    "context_length",
-                    "invalid_request_error",
-                    // Um 400 sobre o histórico guardado tem muitos textos; se não for dele, a sessão
-                    // nova falha igual e a antiga continua gravada.
-                    "api error: 400",
-                ]
-                .iter()
-                .any(|m| lower.contains(m)))
+        // O código do erro é só o que vem logo depois de «api error:»: o resto do texto cita números
+        // («messages.429.content») e palavras do pedido. Um 400 é o pedido recusado, e nunca passa.
+        if let Some((_, rest)) = lower.split_once("api error:") {
+            let rest = rest.trim_start();
+            // O 429 vem como «Request rejected (429) · …».
+            let code = rest.strip_prefix("request rejected (").unwrap_or(rest);
+            let code: String = code.chars().take_while(char::is_ascii_digit).collect();
+            if let Ok(code) = code.parse::<u16>() {
+                // O limite de gasto vem como 400, mas é da conta, e não do pedido.
+                return matches!(code, 401 | 402 | 403 | 407 | 408 | 429 | 500..=599)
+                    || rest.starts_with("400 you have reached your specified ");
+            }
+        }
+        // «You've hit your Opus limit»: o nome do limite muda.
+        if lower.contains("hit your ") && lower.contains("limit") {
+            return true;
+        }
+        [
+            // Limite e sobrecarga.
+            "overloaded",
+            "rate limit",
+            "rate_limit",
+            "usage limit",
+            "session limit",
+            "weekly limit",
+            "quota",
+            "resource_exhausted",
+            // Servidor e rede.
+            "unable to connect to api",
+            "internal server error",
+            "bad gateway",
+            "service unavailable",
+            "unavailable",
+            "gateway timeout",
+            "timed out",
+            "timeout",
+            "deadline_exceeded",
+            "connection error",
+            "econn",
+            "enotfound",
+            "eai_again",
+            "etimedout",
+            "fetch failed",
+            "socket hang up",
+            "network",
+            // Página de login de Wi-Fi ou resposta cortada no meio.
+            "empty or malformed response",
+            // Login e crédito.
+            "authentication",
+            "unauthenticated",
+            "permission_denied",
+            "/login",
+            "oauth token",
+            "api key",
+            "credit balance",
+            "billing",
+            "has been disabled",
+            "disabled organization",
+        ]
+        .iter()
+        .any(|m| lower.contains(m))
     }
 }
 
@@ -952,8 +1002,15 @@ impl Brain {
                 Some("result")
                     if !mine && v["origin"]["kind"].as_str().is_some_and(|k| k != "human") =>
                 {
-                    if v["is_error"] != true {
-                        out.late = v["result"].as_str().map(String::from);
+                    // Vieram dois: nenhum se perde.
+                    if v["is_error"] != true
+                        && let Some(t) = v["result"].as_str().filter(|t| !t.trim().is_empty())
+                    {
+                        let late = out.late.get_or_insert_default();
+                        if !late.is_empty() {
+                            late.push_str("\n\n");
+                        }
+                        late.push_str(t);
                     }
                     out.text.clear();
                     out.said.clear();
@@ -1178,7 +1235,7 @@ impl Brain {
 /// A sessão de cada frente fica no banco, para o `--resume` depois de uma queda ou aposentadoria: uma
 /// por backend e conta, porque um não retoma a sessão do outro. A tabela de antes (só a frente) sai:
 /// quem vem dela começa uma sessão nova, com as últimas trocas.
-fn ensure_table(c: &Connection) -> Res<()> {
+pub(crate) fn ensure_table(c: &Connection) -> Res<()> {
     let old: bool = c.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('brain') WHERE name = 'ws')
             AND NOT EXISTS(SELECT 1 FROM pragma_table_info('brain') WHERE name = 'account')",
@@ -1206,7 +1263,6 @@ fn account(cfg: &Config) -> (&'static str, String) {
 
 /// A sessão gravada da frente, neste backend e nesta conta, e quando começou o último turno dela.
 pub fn saved(cfg: &Config, c: &Connection, ws: &str) -> Res<Option<(String, i64)>> {
-    ensure_table(c)?;
     let (backend, account) = account(cfg);
     Ok(c.query_row(
         "SELECT session, last_turn FROM brain WHERE ws = ?1 AND backend = ?2 AND account = ?3",
@@ -1219,7 +1275,6 @@ pub fn saved(cfg: &Config, c: &Connection, ws: &str) -> Res<Option<(String, i64)
 /// Grava a sessão que o CLI confirmou. `at`: quando o turno começou, o que separa as trocas que ela
 /// já viu das que vieram por outra sessão.
 pub fn save(cfg: &Config, c: &Connection, b: &Brain, at: i64) -> Res<()> {
-    ensure_table(c)?;
     if b.session.is_empty() {
         return Ok(());
     }
@@ -1335,6 +1390,67 @@ pub mod tests {
     /// O índice das regras no prompt: os títulos de cada arquivo de instruções e os de
     /// `.claude/rules/`, sem o texto das seções; título dentro de bloco de código não conta, e o
     /// arquivo igual a outro não repete.
+    #[test]
+    fn only_api_network_and_account_failures_pass() {
+        let out = |e: &str| TurnOut {
+            error: Some(e.into()),
+            ..TurnOut::default()
+        };
+        for e in [
+            "API Error: 529 Overloaded",
+            "API Error: 500 Internal server error",
+            "API Error: 429 {\"type\":\"rate_limit_error\"}",
+            "API Error: Connection error.",
+            "Invalid API key · Please run /login",
+            "Credit balance is too low",
+            "You've hit your limit · resets 3pm",
+            "RESOURCE_EXHAUSTED: quota",
+            "API Error: 403 {\"type\":\"permission_error\"}",
+            "API Error: 408 Request Timeout",
+            "Unable to connect to API. Check your internet connection",
+            "API Error: Unable to connect to API (EPROTO)",
+            "You've hit your Opus limit · resets 3pm",
+            "Your organization has been disabled.",
+            // Medidos no Claude Code 2.1.355 contra uma API falsa local.
+            "API Error: Request rejected (429) · Too many requests",
+            "API Error: Request rejected (429) · Number of concurrent connections has exceeded your limit",
+            "API Error: Request rejected (429) · Your request volume increased too sharply. Please ramp up gradually.",
+            "API Error: API returned an empty or malformed response (HTTP 200) — check for a proxy or gateway intercepting the request. Response: content-type html, body is an HTML page",
+            "API Error: 402 There is an issue with your billing.",
+            "API Error: 407 Proxy Authentication Required",
+            "Your ANTHROPIC_API_KEY belongs to a disabled organization · Unset the environment variable to use your subscription instead",
+            "API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.",
+            "API Error: 400 You have reached your specified workspace API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.",
+            "Credit balance is too low",
+            "Invalid API key · Fix external API key",
+            "API Error: 403 Request not allowed",
+            "API Error: 500 Internal server error. This is a server-side issue, usually temporary",
+            "API Error: 503 upstream connect error. This is a server-side issue, usually temporary",
+            "API Error: 529 Overloaded. This is a server-side issue, usually temporary",
+            "API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)",
+        ] {
+            assert!(out(e).passing(), "{e}");
+        }
+        for e in [
+            "prompt is too long: 240301 tokens > 200000 maximum",
+            "No conversation found with session ID: x",
+            "API Error: 400 due to tool use concurrency issues.",
+            "Request too large (max 20MB). Try with a smaller file.",
+            "input token count exceeds the maximum",
+            // O número é a posição da mensagem recusada, não o código: um 400 nunca passa sozinho.
+            "API Error: 400 messages.429.content.1: text content blocks must be non-empty",
+            "API Error: 400 messages.401.content.0: invalid",
+            "API Error: 400 messages.403.content.0: invalid",
+            "API Error: 400 messages.529.content.0: invalid",
+            "API Error: 400 {\"error\":{\"message\":\"tool_use ids must be unique: timeout_1\"}}",
+            "API Error: 413 request_too_large at line 429",
+            "API Error: 400 messages.0: \"You have reached your specified API usage limits\" is not valid",
+            "API Error: Request rejected as unprocessable by the model (too many or oversized images)",
+        ] {
+            assert!(!out(e).passing(), "{e}");
+        }
+    }
+
     #[test]
     fn the_prompt_indexes_the_rules_without_their_text() {
         let cfg = config("indice-regras");
@@ -1558,7 +1674,7 @@ pub mod tests {
         );
         assert!(args.contains(&reads), "faltou {reads} em {args}");
         assert!(args.contains("\"matcher\":\".*\""), "{args}");
-        let rule: Value = serde_json::from_str(
+        let mut rule: Value = serde_json::from_str(
             &std::fs::read_to_string(run.join("portao-cerebro.json")).unwrap(),
         )
         .unwrap();
@@ -1569,6 +1685,15 @@ pub mod tests {
                 .contains(&json!(env!("CARGO_MANIFEST_DIR")))
         );
         assert_eq!(rule["encadear"], true);
+        // O portão só libera o `git -C` num repositório, e a pasta do leme pode ser uma cópia sem
+        // `.git`: o repositório da conferência é do teste.
+        let repo = std::env::temp_dir().join(format!("leme-pool-repo-{}", std::process::id()));
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&repo)
+            .status();
+        assert!(init.unwrap().success());
+        rule["pastas"].as_array_mut().unwrap().push(json!(repo));
         let ok = |cmd: &str| crate::worker::gate(&rule, 9, "Bash", &json!({"command": cmd}));
         let turn = crate::actions::turn_file(&cfg, "geral");
         for path in [
@@ -1594,9 +1719,9 @@ pub mod tests {
             .join("s/tool-results/x.txt");
         let read = crate::worker::gate(&rule, 0, "Read", &json!({"file_path": saved}));
         assert_eq!(read, Ok(()));
-        let leme = env!("CARGO_MANIFEST_DIR");
-        assert_eq!(ok(&format!("git -C '{leme}' log -1")), Ok(()));
-        assert!(ok(&format!("git -C '{leme}' push")).is_err());
+        let dir = repo.display();
+        assert_eq!(ok(&format!("git -C '{dir}' log -1")), Ok(()));
+        assert!(ok(&format!("git -C '{dir}' push")).is_err());
         assert!(ok("rm -rf /").is_err());
         let deny = deny_secrets()["permissions"]["deny"].clone();
         for rule in [
@@ -1643,6 +1768,7 @@ pub mod tests {
         let args = std::fs::read_to_string(cfg.data_dir.join("cerebro/args.txt")).unwrap();
         assert!(args.contains(&format!("--resume {session}")), "{args}");
         pool.shutdown();
+        let _ = std::fs::remove_dir_all(&repo);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

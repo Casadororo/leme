@@ -141,7 +141,7 @@ test('fechar e reabrir: a conversa volta com o cartão expirado; o /clear limpa 
       await app.close()
     }
   } finally {
-    fs.rmSync(demo, { recursive: true, force: true })
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
