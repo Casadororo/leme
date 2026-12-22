@@ -20,7 +20,7 @@ function docaDemo(): string {
   return demo
 }
 
-/** Ligado e já na Doca: as configurações chegam um pouco depois do «ligado», e sob carga um Ctrl+B antes delas cai no Fio. */
+/** Ligado e já na Doca: o efeito que põe a disposição roda logo depois de o «ligado» aparecer. */
 async function ready(page: Page) {
   await expect(page.getByTestId('link')).toHaveText('ligado')
   await expect(page.locator('html')).toHaveAttribute('data-layout', 'doca')

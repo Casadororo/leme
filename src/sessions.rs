@@ -869,23 +869,14 @@ fn next_request(folder: &Path) -> Option<(String, Value)> {
     found.sort();
     let n = found.into_iter().next()?;
     let path = folder.join(format!("pedido-{n}.json"));
-    let v = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+    let v = serde_json::from_str(&crate::platform::read(&path).ok()?).ok()?;
     let _ = std::fs::remove_file(&path);
     Some((n, v))
 }
 
 /// Grava ao lado e renomeia: quem lê nunca vê o arquivo pela metade. 0600.
 fn put(path: &Path, v: &Value) -> Res<()> {
-    let tmp = path.with_extension("tmp");
-    let mut f = crate::platform::open_private(
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true),
-        &tmp,
-    )?;
-    f.write_all(v.to_string().as_bytes())?;
-    std::fs::rename(&tmp, path)?;
+    crate::platform::replace(path, &v.to_string(), false)?;
     Ok(())
 }
 

@@ -1,7 +1,7 @@
 // Sobe o app de verdade, headless, com o núcleo do `leme serve --demo` numa pasta nova (ou na que se
 // passar, para fechar e reabrir sobre os mesmos dados), e liga o Playwright à janela pelo CDP
 // (.claude/rules/app.md).
-import { chromium, type Page } from '@playwright/test'
+import { chromium, expect, type Page } from '@playwright/test'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import net from 'node:net'
@@ -10,6 +10,10 @@ import path from 'node:path'
 import electron from 'electron'
 
 const here = path.join(import.meta.dirname, '..')
+
+/** O operador lê o cartão: passa o intervalo em que uma tecla, logo depois de ele chegar, mudar ou ganhar
+ * as teclas, não decide (`ENTER_GUARD`). */
+export const reads = (page: Page) => page.waitForTimeout(1300)
 const win32 = process.platform === 'win32'
 
 function freePort(): Promise<number> {
@@ -21,6 +25,29 @@ function freePort(): Promise<number> {
       s.close(() => resolve(port))
     })
   })
+}
+
+/** Apaga a pasta de um teste. No Windows ela continua presa por um instante depois que os processos que
+ * a usavam morrem (medido: até alguns segundos), e o rmSync do Node 22 desiste no primeiro EBUSY: o
+ * `maxRetries` dele não repete nesse erro. Não lança: roda no `finally`, e o erro daqui esconderia o do
+ * teste; a falha entra no relato ao lado dele. */
+export async function removeDir(dir: string, limit = 15_000): Promise<void> {
+  const start = Date.now()
+  for (;;) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true })
+      // Um processo que demora a morrer não passa em silêncio.
+      if (Date.now() - start > 2000) console.warn(`${dir}: só soltou depois de ${Date.now() - start} ms`)
+      return
+    } catch (e) {
+      const { code, message } = e as NodeJS.ErrnoException
+      if (!['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(code ?? '') || Date.now() - start > limit) {
+        expect.soft(false, `não apaguei ${dir} em ${Date.now() - start} ms: ${message}`).toBe(true)
+        return
+      }
+      await new Promise((r) => setTimeout(r, 50))
+    }
+  }
 }
 
 /** Os apps abertos e ainda não fechados, e as pastas de demo de cada um. Um teste que estoura o tempo
@@ -144,12 +171,29 @@ export function again(demo: string, env: Record<string, string> = {}): Promise<n
   })
 }
 
+/** Roda uma expressão no processo principal, pelo `--inspect`: o que só ele faz, como minimizar. */
+async function inMain(port: number, expression: string): Promise<void> {
+  const [{ webSocketDebuggerUrl }] = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as { webSocketDebuggerUrl: string }[]
+  const ws = new WebSocket(webSocketDebuggerUrl)
+  await new Promise((resolve, reject) => {
+    ws.onopen = resolve
+    ws.onerror = reject
+  })
+  const reply = new Promise<MessageEvent>((resolve) => (ws.onmessage = resolve))
+  ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, includeCommandLineAPI: true } }))
+  const { result } = JSON.parse(String((await reply).data))
+  ws.close()
+  if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description)
+}
+
 /** `env` soma variáveis ao núcleo (`LEME_DEMO_DIA=cheio`); `LEME_SCHEME=dark` abre toda janela no tema
  * escuro, para os prints de cada tela nos dois temas. `click()` clica na última notificação pedida: no
  * demo nenhuma sai na área de trabalho, o processo principal anota o pedido em notificacoes.txt e clica
  * na última quando `<demo>/clicar-notificacao` muda (`main.cjs`). O app empacotado ignora o LEME_DEMO, então
  * a pasta do demo vai também em `--leme-demo`; com `demoFlag: false`, só a variável, e abre o leme de verdade. */
-export async function launch(opts: { scale?: number; demo?: string; env?: Record<string, string>; flags?: string[]; demoFlag?: false } = {}): Promise<{ page: Page; click(): void; close(): Promise<void> }> {
+export async function launch(
+  opts: { scale?: number; demo?: string; env?: Record<string, string>; flags?: string[]; demoFlag?: false; until?: 'abrindo'; inspect?: boolean } = {},
+): Promise<{ page: Page; click(): void; main(expression: string): Promise<void>; close(): Promise<void> }> {
   for (const [app, demo] of open) {
     killApp(app)
     kill(demo)
@@ -161,6 +205,8 @@ export async function launch(opts: { scale?: number; demo?: string; env?: Record
   const flags = [`--remote-debugging-port=${cdp}`, ...(opts.flags ?? [])]
   if (opts.demoFlag !== false) flags.push(`--leme-demo=${demo}`)
   if (opts.scale) flags.push(`--force-device-scale-factor=${opts.scale}`)
+  const inspect = opts.inspect ? await freePort() : 0
+  if (inspect) flags.push(`--inspect=${inspect}`)
   const app = start(appEnv(demo, opts.env), flags)
   open.set(app, demo)
   let clicks = 0
@@ -171,8 +217,8 @@ export async function launch(opts: { scale?: number; demo?: string; env?: Record
       for (;;) {
         const page = browser.contexts().flatMap((c) => c.pages()).find((p) => !p.url().startsWith('devtools'))
         if (page) {
-          // Antes de ligar ao núcleo, a interface descarta o que se digita: o teste espera o «ligado».
-          await page.getByTestId('link').getByText('ligado', { exact: true }).waitFor({ timeout: 30_000 })
+          // «ligado» é o núcleo respondendo, com as configurações: daí em diante a tela está inteira.
+          await page.getByTestId('link').getByText(opts.until ?? 'ligado', { exact: true }).waitFor({ timeout: 30_000 })
           // Sem LEME_SCHEME, o tema é o da janela (o das configurações): o Playwright, ao se ligar, fixa o
           // claro na página.
           const scheme = process.env.LEME_SCHEME
@@ -180,6 +226,7 @@ export async function launch(opts: { scale?: number; demo?: string; env?: Record
           return {
             page,
             click: () => fs.writeFileSync(path.join(demo, 'clicar-notificacao'), `${++clicks}\n`),
+            main: (expression: string) => inMain(inspect, expression),
             async close() {
               await browser.close()
               if (app.exitCode === null && app.signalCode === null) {
@@ -192,7 +239,7 @@ export async function launch(opts: { scale?: number; demo?: string; env?: Record
               if (win32) kill(demo)
               if (!opts.demo) {
                 kill(demo)
-                fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+                await removeDir(demo)
               }
             },
           }

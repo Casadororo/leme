@@ -250,24 +250,14 @@ pub fn save(path: &Path, s: &Saved) -> Res<()> {
     red(&mut s.pergunta);
     red(&mut s.task.summary);
     red(&mut s.task.text);
-    let tmp = path.with_extension("tmp");
-    let mut f = crate::platform::open_private(
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true),
-        &tmp,
-    )?;
-    f.write_all(serde_json::to_string(&s)?.as_bytes())?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, path)?;
+    crate::platform::replace(path, &serde_json::to_string(&s)?, true)?;
     Ok(())
 }
 
 /// Lê a tarefa, com os nomes de antes trocados pelos de agora: os estados do painel de sessões
 /// (`atenção`, `esperando`, `feito`, `cancelado`, `inativo`) e o `agente`, que virou `trabalho`.
 pub fn load(path: &Path) -> Res<Saved> {
-    let mut s: Saved = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    let mut s: Saved = serde_json::from_str(&crate::platform::read(path)?)?;
     let t = &mut s.task;
     let state = match t.state.as_str() {
         "atenção" => ASKS,
@@ -355,17 +345,7 @@ fn with_told<T>(task: &Path, f: impl FnOnce(&mut Vec<Told>) -> Res<T>) -> Res<T>
     let done = (|| {
         let mut list = told(task);
         let out = f(&mut list)?;
-        let path = told_path(task);
-        let tmp = path.with_extension("novo");
-        crate::platform::open_private(
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true),
-            &tmp,
-        )?
-        .write_all(serde_json::to_string(&list)?.as_bytes())?;
-        std::fs::rename(&tmp, &path)?;
+        crate::platform::replace(&told_path(task), &serde_json::to_string(&list)?, false)?;
         Ok(out)
     })();
     let _ = std::fs::remove_file(&lock);
@@ -892,6 +872,8 @@ pub fn record_end(cfg: &Config, c: &Connection, s: &Saved) -> Res<bool> {
     let line = match (&t.summary, t.state.as_str()) {
         (Some(s), "pronto") if ACTIONS.contains(&t.kind.as_str()) => s.clone(),
         (_, "pronto") if t.agenda.is_some() => format!("a ordem «{}» achou novidade", t.title),
+        // A ordem cortada no limite de gasto diz a causa (`agenda::found_task`).
+        (_, OPEN) if t.agenda.is_some() => t.detail.last().cloned().unwrap_or_default(),
         _ if t.kind == "analise" => format!("análise {verb}: {}", t.title),
         _ => format!("{} {verb}: {}", t.kind, t.title),
     };

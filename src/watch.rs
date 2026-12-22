@@ -599,7 +599,7 @@ pub fn waiting(c: &Connection) -> Res<Vec<Waiting>> {
 }
 
 /// «ontem às 19:07», ou «14/12 às 19:07» mais para trás.
-fn when(at: i64, now: i64, tz: i64) -> String {
+pub fn when(at: i64, now: i64, tz: i64) -> String {
     let hhmm = &time::minute(at, tz)[11..];
     if time::day_start(now, tz) - time::day_start(at, tz) <= DAY_MS {
         return format!("ontem às {hhmm}");

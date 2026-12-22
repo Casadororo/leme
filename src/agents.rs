@@ -270,24 +270,35 @@ pub fn changed(dir: &Path) -> Option<Vec<tasks::Changed>> {
     Some(files)
 }
 
-/// Os PRs da branch do trabalho, pelo `gh`. Na branch principal (o trabalho ainda não saiu dela) ou
-/// sem repositório, nada: `None` deixa os que já se sabia.
-fn prs_of(cfg: &Config, s: &Saved, dir: &Path) -> Option<Vec<tasks::Pr>> {
+/// Os PRs do trabalho, pelo `gh`: os da branch da pasta dele, enquanto ela é dele (`by_branch`), e os
+/// que já se sabia, pelo número. A branch da pasta pode ser de outro (a do operador, a vaga que outro
+/// trabalho pegou), então ela nunca tira da lista um PR que se sabia. `None`: o `gh` não respondeu.
+fn prs_of(cfg: &Config, s: &Saved, dir: &Path, by_branch: bool) -> Option<Vec<tasks::Pr>> {
     let repo = s.repos.first()?;
-    let out = crate::git::git()
-        .arg("-C")
-        .arg(dir)
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if !out.status.success() || ["HEAD", "main", "master", ""].contains(&branch.as_str()) {
-        return None;
+    let mut prs = vec![];
+    if by_branch
+        && let Some(b) = git(dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+        && !["HEAD", "main", "master", ""].contains(&b.as_str())
+    {
+        prs = crate::merge::of_branch(cfg, repo, &b).ok()?;
     }
-    let mut prs = crate::merge::of_branch(cfg, repo, &branch).ok()?;
+    for known in &s.task.prs {
+        if !prs.iter().any(|p| p.name == known.name) {
+            prs.push(crate::merge::of_name(cfg, &known.name).unwrap_or_else(|_| known.clone()));
+        }
+    }
     prs.truncate(tasks::MAX_LIST);
     Some(prs)
+}
+
+/// A branch da pasta é a do trabalho, enquanto ele roda: ele está fora da pasta do operador, ou é nela
+/// que o operador o mandou trabalhar.
+fn on_branch(cfg: &Config, s: &Saved, dir: &Path) -> bool {
+    !crate::rules::enforced(cfg, crate::rules::COPY)
+        || !cfg
+            .repos
+            .iter()
+            .any(|(k, d)| s.repos.first() == Some(k) && d == dir)
 }
 
 /// O transcript da sessão: `projects/<pasta com tudo que não é letra ou número trocado por ->/<id>.jsonl`;
@@ -332,7 +343,8 @@ fn last_reply(path: &Path, len: u64, max: usize) -> Option<String> {
 
 /// Os itens das diretrizes que vão no briefing de todo trabalho (`diretrizes/`, rotina «Delegar a
 /// um agente em background»): o que vale para quem trabalha sozinho numa pasta compartilhada.
-const RULES: [u32; 7] = [40, 41, 31, 33, 35, 12, 11];
+const RULES: [u32; 7] = [40, 41, 31, 33, 35, 12, TIDY];
+const TIDY: u32 = 11;
 const DIRETRIZES: &str = include_str!("../diretrizes/diretrizes.md");
 /// O nome no CLI: na lista da conta, o operador que abrir o Claude Code vê que foi o leme quem
 /// começou. No leme, o nome vai sem ele.
@@ -423,11 +435,15 @@ pub fn briefing(cfg: &Config, c: &Connection, args: &Value, copy: Option<&str>) 
         .collect::<Result<_, _>>()?;
     let mut out = format!(
         "# Briefing do leme: {}\n\nVocê é um agente do Claude Code que o leme subiu a pedido do \
-         operador, em {} (o repositório {}). Siga o CLAUDE.md desta pasta e as regras dela, inclusive \
-         o fluxo de worktree. Leia este briefing inteiro antes de começar.\n\n## O pedido\n\n{}\n",
+         operador, em {} (o repositório {}). Siga o CLAUDE.md desta pasta e as regras dela{}. Leia \
+         este briefing inteiro antes de começar.\n\n## O pedido\n\n{}\n",
         s("nome"),
         s("pasta"),
         s("repo"),
+        match crate::rules::enforced(cfg, crate::rules::COPY) {
+            true => ", inclusive o fluxo de worktree",
+            false => "",
+        },
         s("texto")
     );
     if !ws.is_empty() && (!card.trim().is_empty() || !facts.is_empty()) {
@@ -440,7 +456,7 @@ pub fn briefing(cfg: &Config, c: &Connection, args: &Value, copy: Option<&str>) 
         }
     }
     out += "\n## Como trabalhar\n\nDas diretrizes do leme, rotina «Delegar a um agente em background»:\n\n";
-    out += &rules();
+    out += &rules(crate::rules::enforced(cfg, crate::rules::CLEAN));
     out += &crate::rules::for_work(cfg, false);
     if copy.is_some() {
         out += &format!(
@@ -477,10 +493,12 @@ pub fn briefing(cfg: &Config, c: &Connection, args: &Value, copy: Option<&str>) 
     Ok(redact::redact(&out).into_owned())
 }
 
-/// Os itens `RULES` das diretrizes: o título e a primeira linha de cada um.
-fn rules() -> String {
+/// Os itens `RULES` das diretrizes: o título e a primeira linha de cada um. O que manda tirar a cópia e
+/// a branch (`TIDY`) só vai enquanto a regra da limpeza vale no texto padrão.
+fn rules(tidy: bool) -> String {
     RULES
         .iter()
+        .filter(|n| tidy || **n != TIDY)
         .filter_map(|n| {
             let head = format!("**D{n} ");
             let mut lines = DIRETRIZES.lines().skip_while(|l| !l.starts_with(&head));
@@ -911,7 +929,7 @@ fn end(cfg: &Config, path: &Path, a: &Agent) -> Res<()> {
         if let Some(files) = changed(&dir) {
             s.task.files = files;
         }
-        if let Some(prs) = prs_of(cfg, &s, &dir) {
+        if let Some(prs) = prs_of(cfg, &s, &dir, on_branch(cfg, &s, &dir)) {
             s.task.prs = prs;
         }
         s.web = true;
@@ -1033,8 +1051,14 @@ fn resume(cfg: &Config, path: &Path, text: &str, answering: bool) -> Res<()> {
     // O nome de novo: a cópia que o CLI abre (abaixo) ganharia um nome dado por ele, e o trabalho
     // sairia do «leme · …» na lista do `claude agents` (medido no Claude Code 2.1.350).
     let name = format!("{PREFIX}{}", s.task.title);
+    // Um texto que começa com «-» (a opção que o trabalho escreveu, uma lista) o CLI leria como uma
+    // opção dele.
+    let text = match text.trim_start().starts_with('-') {
+        true => format!("Resposta:\n{text}"),
+        false => text.to_string(),
+    };
     let out = cli(cfg, &dir)
-        .args(["--bg", "--name", &name, "--resume", &conversa, text])
+        .args(["--bg", "--name", &name, "--resume", &conversa, &text])
         .output();
     match out {
         Ok(o) if o.status.success() => {
@@ -1405,7 +1429,7 @@ pub fn run_agy_job(cfg: &Config, id: &str, resume_file: Option<&Path>) -> Res<()
         if let Some(files) = changed(&dir) {
             s.task.files = files;
         }
-        if let Some(prs) = prs_of(cfg, &s, &dir) {
+        if let Some(prs) = prs_of(cfg, &s, &dir, on_branch(cfg, &s, &dir)) {
             s.task.prs = prs;
         }
         s.web = true;
@@ -1500,7 +1524,9 @@ pub fn refresh(cfg: &Config, last: &mut Last) -> Res<()> {
         }
         let dir = folder(cfg, &s);
         let changed = changed(&dir);
-        let prs = prs.then(|| prs_of(cfg, &s, &dir)).flatten();
+        let prs = prs
+            .then(|| prs_of(cfg, &s, &dir, on_branch(cfg, &s, &dir)))
+            .flatten();
         let path = tasks::path(cfg, &s.task.id);
         update(&path, &s, |s| {
             if let Some(files) = changed {
@@ -1515,9 +1541,9 @@ pub fn refresh(cfg: &Config, last: &mut Last) -> Res<()> {
 }
 
 /// Encerra os trabalhos que acabaram e tira a cópia deles, enquanto a regra vale no texto padrão: o PR
-/// mergeado ou fechado, ou um dia depois do fim sem PR. Só os que o leme abriu, e nunca uma cópia com
-/// mudança sem commit ou com commit que o remoto não tem: essa fica até o operador decidir. O
-/// `claude rm` tira a sessão e a cópia que ele mesmo criou; a conversa fica no disco.
+/// mergeado ou fechado, ou um dia depois do fim sem PR. Só os que o leme abriu, nunca o que o operador
+/// pôs para rodar de novo, e nunca uma cópia com mudança sem commit ou com commit que o remoto não tem:
+/// essa fica até o operador decidir. Sem saber o que ainda roda, nada sai. O `claude rm` tira a sessão e a cópia que ele mesmo criou; a conversa fica no disco.
 pub fn sweep(cfg: &Config) {
     if cfg.backend != crate::config::Backend::Claude
         || !crate::rules::enforced(cfg, crate::rules::CLEAN)
@@ -1525,6 +1551,8 @@ pub fn sweep(cfg: &Config) {
         return;
     }
     let now = time::now_ms();
+    // As sessões da conta, lidas uma vez por passada e só se há o que tirar.
+    let mut alive: Option<Vec<Agent>> = None;
     for s in tasks::all(cfg) {
         let (Some(cli_id), Some(ended), Some(false)) = (&s.cli, s.task.ended_at, s.limpo) else {
             continue;
@@ -1545,7 +1573,14 @@ pub fn sweep(cfg: &Config) {
         let Some((_, repo)) = cfg.repos.iter().find(|(k, _)| s.repos.first() == Some(k)) else {
             continue;
         };
-        let prs = prs_of(cfg, &s, &dir).unwrap_or_else(|| s.task.prs.clone());
+        // A cópia que o leme pediu para este trabalho: só nela a branch é dele com certeza.
+        let ours = dir.parent() == Some(&repo.join(COPIES))
+            && dir
+                .to_string_lossy()
+                .ends_with(&format!("-{:06x}", s.task.started_at & 0xff_ffff));
+        let Some(prs) = prs_of(cfg, &s, &dir, ours) else {
+            continue;
+        };
         let over = match prs.is_empty() {
             true => now - ended > DAY_MS,
             false => prs
@@ -1554,6 +1589,23 @@ pub fn sweep(cfg: &Config) {
         };
         let copy = dir != *repo && dir.exists();
         if !over || (copy && !sent(&dir)) {
+            continue;
+        }
+        if alive.is_none() {
+            match list(cfg, &mut Last::default(), &HashSet::new()) {
+                Ok(l) => alive = Some(l),
+                Err(e) => {
+                    eprintln!("leme: não limpei os trabalhos que acabaram: {e}");
+                    return;
+                }
+            }
+        }
+        if alive.iter().flatten().any(|a| {
+            ["rodando", ASKS].contains(&a.state.as_str())
+                && (a.id == *cli_id
+                    || Some(&a.session) == s.conversa.as_ref()
+                    || (copy && Path::new(&a.cwd).starts_with(&dir)))
+        }) {
             continue;
         }
         let head = |rev: &[&str]| git(&dir, &[&["rev-parse"], rev].concat()).filter(|_| copy);
@@ -1565,11 +1617,7 @@ pub fn sweep(cfg: &Config) {
         // A cópia que o leme pediu às vezes fica: a sessão que parou antes do primeiro passo, ou que o
         // CLI continuou com outro id (medido no Claude Code 2.1.355). Sem `--force`: o git recusa a
         // que tem mudança.
-        let ours = format!("-{:06x}", s.task.started_at & 0xff_ffff);
-        if dir.exists()
-            && dir.parent() == Some(&repo.join(COPIES))
-            && dir.to_string_lossy().ends_with(&ours)
-        {
+        if ours && dir.exists() {
             let at = dir.display().to_string();
             git(repo, &["worktree", "unlock", &at]);
             git(repo, &["worktree", "remove", &at]);
@@ -1909,7 +1957,7 @@ mod tests {
         };
         assert_eq!(small(&cmd).as_deref(), Some("claude-sonnet-5-6"));
         for haiku in ["haiku", "Haiku"] {
-            let asked = bg(&cfg, Path::new("/src/loja"), "x", haiku, "", "leia");
+            let asked = bg(&cfg, Path::new("/src/loja"), None, "x", haiku, "", "leia");
             assert_eq!(small(&asked), None, "{haiku}");
         }
     }
@@ -2066,6 +2114,16 @@ mod tests {
         assert_eq!(payload["linha"], "trabalho terminou: listar");
         let line: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(line["linha"], "comecei «listar» no acme/loja");
+
+        // A opção que começa com «-» chega como mensagem: sozinha, o CLI a leria como opção dele.
+        let mut dash = tasks::load(&path).unwrap();
+        dash.task.id = "trabalho:traco".into();
+        dash.task.state = ASKS.into();
+        let dash_path = tasks::path(&cfg, "trabalho:traco");
+        tasks::save(&dash_path, &dash).unwrap();
+        answer(&cfg, &dash_path, "--model outro").unwrap();
+        let said = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+        assert!(said.contains(" s-fim Resposta:\n--model outro"), "{said}");
 
         // A conversa ainda rodava e o CLI a continuou numa cópia: o leme segue o id da cópia.
         let mut copy = tasks::load(&path).unwrap();
@@ -2321,7 +2379,7 @@ mod tests {
             assert!(brief.contains(part), "faltou «{part}» em\n{brief}");
         }
         assert_eq!(
-            rules().lines().count(),
+            rules(true).lines().count(),
             RULES.len(),
             "um item das diretrizes sumiu"
         );
@@ -2495,7 +2553,7 @@ mod tests {
                 id: id.into(),
                 text: text.map(String::from),
                 model: model.map(String::from),
-                effort: None,
+                ..Default::default()
             };
             crate::rules::apply(&cfg, &change).unwrap();
         };
@@ -2520,10 +2578,15 @@ mod tests {
         std::fs::remove_file(repo.join("AGENTS.md")).unwrap();
 
         set("copia", Some("Trabalhe direto na pasta."), None);
+        assert!(brief.contains("inclusive o fluxo de worktree") && brief.contains("- **D11 "));
+        set("limpeza", Some("Deixe tudo como está."), None);
         let (bg, brief) = ask(json!({}));
         assert!(!bg.contains("--worktree"), "{bg}");
         assert!(brief.contains("Trabalhe direto na pasta."), "{brief}");
         assert!(!brief.contains("Siga o jeito deste repositório"), "{brief}");
+        // O briefing não manda o contrário do que ele escreveu, e diz qual vence.
+        assert!(!brief.contains("fluxo de worktree") && !brief.contains("- **D11 "));
+        assert!(brief.contains("vale esta"), "{brief}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -2535,9 +2598,15 @@ mod tests {
         crate::merge::tests::use_fake_gh();
         let mut cfg = config("limpeza");
         cfg.ensure_data_dir().unwrap();
+        cfg.claude_dir = cfg.data_dir.join("conta");
+        std::fs::create_dir_all(&cfg.claude_dir).unwrap();
         let repo = repo_with_remote(&cfg);
         cfg.repos = vec![("acme/loja".into(), repo.clone())];
-        let copy = repo.join(".claude/worktrees/soma-1");
+        // O `gh` de mentira lê o estado de um PR e a lista de uma branch da pasta de onde sobe.
+        let gh = cfg.data_dir.join("run");
+        std::fs::create_dir_all(&gh).unwrap();
+        std::fs::write(gh.join("merged-1"), "").unwrap();
+        let copy = repo.join(".claude/worktrees/soma-000000");
         let path_of = copy.display().to_string();
         let run = |dir: &Path, args: &[&str]| {
             git(dir, args).unwrap_or_else(|| panic!("{args:?}"));
@@ -2581,19 +2650,69 @@ mod tests {
         std::fs::write(copy.join("novo.txt"), "x").unwrap();
         assert!(!job(&|_| ()), "há arquivo sem commit");
         std::fs::remove_file(copy.join("novo.txt")).unwrap();
-        assert!(!job(&|s| s.task.prs = vec![pr("aberto")]), "PR aberto");
         assert!(!job(&|s| s.task.prs.clear()), "acabou agora, sem PR");
+        let day = |s: &mut Saved| s.task.ended_at = Some(time::now_ms() - DAY_MS - 1);
+        std::fs::remove_file(gh.join("merged-1")).unwrap();
+        assert!(!job(&day), "o PR dele ainda está aberto");
+        // Na pasta do operador, a branch de agora não diz nada: o PR que se sabia continua valendo.
+        run(&repo, &["checkout", "-q", "-b", "do-operador"]);
+        let in_his = |s: &mut Saved| {
+            day(s);
+            s.pasta = Some(repo.display().to_string());
+        };
+        assert!(!job(&in_his), "aberto, na pasta do operador");
+        run(&repo, &["checkout", "-q", "main"]);
+        run(&repo, &["branch", "-q", "-D", "do-operador"]);
+        // Na cópia dele, a branch mostra o PR que o painel ainda não tinha visto.
+        std::fs::write(
+            gh.join("pr-list.json"),
+            r#"[{"number": 7, "title": "Soma", "state": "OPEN"}]"#,
+        )
+        .unwrap();
+        assert!(
+            !job(&|s| {
+                day(s);
+                s.task.prs.clear();
+            }),
+            "PR aberto que só a branch mostra"
+        );
+        std::fs::remove_file(gh.join("pr-list.json")).unwrap();
+        std::fs::write(gh.join("merged-1"), "").unwrap();
+        // O operador pôs a sessão para rodar de novo, ou abriu outra na mesma cópia.
+        let alive = cfg.claude_dir.join("agents.json");
+        let cwd = Value::from(path_of.clone());
+        for (id, state, status) in [
+            ("1a2b3c4d", "working", "busy"),
+            ("1a2b3c4d", "working", "waiting"),
+            ("9f8e7d6c", "working", "busy"),
+        ] {
+            let list =
+                json!([{"id": id, "sessionId": "c", "cwd": cwd, "state": state, "status": status}]);
+            std::fs::write(&alive, list.to_string()).unwrap();
+            assert!(!job(&|_| ()), "{id} {status}");
+        }
+        std::fs::write(&alive, "x").unwrap();
+        assert!(!job(&|_| ()), "sem saber o que roda, nada sai");
+        let done = json!([{"id": "1a2b3c4d", "sessionId": "c", "cwd": cwd, "state": "done"}]);
+        std::fs::write(&alive, done.to_string()).unwrap();
         assert!(!job(&|s| s.task.ended_at = None), "ainda roda");
         assert!(!job(&|s| s.limpo = None), "de antes de o leme limpar");
         let off = crate::rules::RuleChange {
             id: crate::rules::CLEAN.into(),
-            text: Some(String::new()),
+            on: Some(false),
             ..Default::default()
         };
         crate::rules::apply(&cfg, &off).unwrap();
         assert!(!job(&|_| ()), "o operador desligou a regra");
         assert!(!removed(), "nada saiu até aqui");
-        crate::rules::apply(&cfg, &crate::rules::RuleChange { text: None, ..off }).unwrap();
+        crate::rules::apply(
+            &cfg,
+            &crate::rules::RuleChange {
+                on: Some(true),
+                ..off
+            },
+        )
+        .unwrap();
 
         assert!(job(&|_| ()));
         assert_eq!(

@@ -62,12 +62,11 @@ impl Watch {
     }
 
     fn marked(&self) -> bool {
-        self.mark.lock().unwrap().as_ref().is_some_and(|m| {
-            std::fs::read_to_string(m)
-                .ok()
-                .and_then(|s| s.trim().parse::<u64>().ok())
-                .is_some_and(|n| n > 0)
-        })
+        self.mark
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|m| passes(m) > 0)
     }
 
     /// Pede o cancelamento. `false`: a escrita já passou pelo portão, e não há mais cancelar.
@@ -341,7 +340,16 @@ pub fn written(
             (None, true) if out.capped => format!("{who} passou do teto antes de {act}"),
             (None, true) if out.stopped => format!("o operador parou {who} antes de {act}"),
             (None, true) => format!("{who} não chamou a ferramenta de {act}"),
-            (None, false) => result.clone(),
+            // Chamou a ferramenta, e o portão nem liberou nem recusou: ele não respondeu, e o texto do
+            // resultado é a negação do CLI, em inglês.
+            (None, false) => match result.split_once(BLOCKED) {
+                Some((_, why)) if !why.contains(SILENT) => {
+                    format!("a conferência do leme recusou {act} {thing}, e nada saiu:{why}")
+                }
+                _ => "a conferência de segurança do leme não respondeu, e nada saiu. Não foi nada que \
+                      você fez: tente de novo e, se repetir, feche o leme e abra de novo"
+                    .into(),
+            },
         };
         // Um portão que liberou e depois bloqueou (a segunda chamada): a primeira pode ter escrito.
         if gate_passed {
@@ -538,33 +546,136 @@ pub fn third_party_read(tool: &str, input: &Value) -> bool {
 ///   porque hooks de workspace do `agy` são fail-open se o processo sair com código != 0 ou JSON
 ///   inválido.
 ///
-/// Cada decisão vai para `<regra>.log`.
+/// Cada decisão vai para `<regra>.log`. Sem decisão no prazo, ou com um pânico no meio, a resposta é não.
 pub fn gate_main(rule_path: &Path) -> i32 {
-    let mut stdin = String::new();
-    let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut stdin);
-    let parsed: Result<Value, _> = serde_json::from_str(&stdin);
     let rule: Value = std::fs::read_to_string(rule_path)
         .ok()
         .and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok())
         .unwrap_or_default();
+    let agy = rule["backend"] == "agy";
+    let path = rule_path.to_path_buf();
+    let answer = in_time(ANSWER_IN, move || decide(&path, &rule)).unwrap_or_else(|| {
+        let why = format!(
+            "{BLOCKED} {SILENT}, e nada roda sem ela. Tente de novo uma vez. Se repetir, diga à pessoa que \
+             não foi nada que ela fez, que a máquina pode estar lenta e que vale fechar o leme e abrir de novo"
+        );
+        match agy {
+            true => Answer::Said(json!({"decision": "deny", "reason": why})),
+            false => Answer::No(why),
+        }
+    });
+    match answer {
+        Answer::Yes => 0,
+        Answer::Said(v) => {
+            println!("{v}");
+            0
+        }
+        Answer::No(why) => {
+            eprintln!("{why}");
+            2
+        }
+    }
+}
+
+const SILENT: &str = "a conferência de segurança não respondeu a tempo";
+/// O prazo que o Claude Code dá ao portão, em segundos (`timeout` do hook), e o do próprio portão, bem
+/// antes dele e dos 30 s do `agy`: um hook que passa do prazo não bloqueia nada em nenhum dos dois.
+const HOOK_SECS: u64 = 60;
+const ANSWER_IN: Duration = Duration::from_secs(10);
+
+/// O resultado de `f`, ou `None` se ela passou do prazo ou entrou em pânico.
+pub(crate) fn in_time<T: Send + 'static>(
+    limit: Duration,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(limit).ok()
+}
+
+/// O hook `PreToolUse` de uma sessão do Claude Code. Ele só bloqueia com o código 2: com o executável
+/// sumido, um pânico, a morte por sinal ou qualquer outro código, a ferramenta roda como se não houvesse
+/// portão (medido). Então toda falha vira 2, e a sessão só sobe se o portão responde agora.
+///
+/// O hook ainda pode nem ser chamado, então ele não é a única trava: a ferramenta de comandos só tem
+/// permissão para o `leme _ler`, que confere sozinho (`history::allowed`), e a escrita aprovada só tem
+/// a que o portão dá na resposta dele ([`decide`]).
+pub fn hook(rule: &Path) -> Res<Value> {
+    let exe = std::env::current_exe()?;
+    // No teste unitário, o executável é o próprio teste.
+    if !cfg!(test) {
+        answers(&exe, rule)?;
+    }
+    let cmd = or_refuse(&crate::platform::hook_command(&exe, rule));
+    Ok(json!({"PreToolUse": [{"matcher": ".*",
+        "hooks": [{"type": "command", "command": cmd, "timeout": HOOK_SECS}]}]}))
+}
+
+/// Vale no `sh` e no `cmd`.
+fn or_refuse(cmd: &str) -> String {
+    format!("{cmd} || exit 2")
+}
+
+/// O portão recusa uma ferramenta que não existe? É a pergunta de teste de cada sessão que abre.
+fn answers(exe: &Path, rule: &Path) -> Res<()> {
+    let ask = || -> std::io::Result<std::process::Output> {
+        let mut child = crate::platform::no_window(&mut Command::new(exe))
+            .arg("portao")
+            .arg(rule)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = write!(stdin, "{}", json!({"tool_name": "pergunta-de-teste"}));
+        }
+        child.wait_with_output()
+    };
+    // «Não respondeu a tempo» também sai com 2, e não é a resposta dele.
+    let no = |o: std::process::Output| {
+        let why = String::from_utf8_lossy(&o.stderr);
+        o.status.code() == Some(2) && why.contains(BLOCKED) && !why.contains(SILENT)
+    };
+    if !ask().is_ok_and(no) {
+        return Err(
+            "a conferência de segurança do leme não respondeu, e por isso a sessão não abriu. Não foi \
+             nada que você fez: feche o leme e abra de novo"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// O que o portão responde: nada (libera), um JSON, ou a recusa.
+enum Answer {
+    Yes,
+    Said(Value),
+    No(String),
+}
+
+/// A decisão de [`gate_main`], do stdin à resposta.
+fn decide(rule_path: &Path, rule: &Value) -> Answer {
+    let mut stdin = String::new();
+    let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut stdin);
+    let parsed: Result<Value, _> = serde_json::from_str(&stdin);
     let is_agy = rule["backend"] == "agy"
         || parsed
             .as_ref()
             .is_ok_and(|c| c.get("toolCall").is_some() || c.get("hookEventName").is_some());
     let used_path = rule_path.with_extension("usado");
-    let used: u64 = std::fs::read_to_string(&used_path)
-        .ok()
-        .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(0);
+    let used = passes(&used_path);
+    let once = rule["entrada"].is_object();
 
     if is_agy {
-        let (tool, decision, cmd_for_taint, counts) = match parsed {
+        let (tool, mut decision, cmd_for_taint, counts) = match parsed {
             Ok(call) => {
                 let tc = &call["toolCall"];
                 let raw_tool = tc["name"].as_str().unwrap_or_default().to_string();
                 let raw_args = &tc["args"];
                 let conversation = call["conversationId"].as_str().unwrap_or_default();
-                let decision = gate_agy(&rule, used, conversation, &raw_tool, raw_args);
+                let decision = gate_agy(rule, used, conversation, &raw_tool, raw_args);
                 let cmd = (raw_tool == "run_command").then(|| {
                     raw_args["CommandLine"]
                         .as_str()
@@ -574,7 +685,7 @@ pub fn gate_main(rule_path: &Path) -> i32 {
                 });
                 // Numa ação aprovada, a marca é só da escrita (a chamada ao conector): uma leitura
                 // liberada antes não a gasta, e a marca é a prova de que a escrita passou aqui.
-                let counts = !rule["entrada"].is_object()
+                let counts = !once
                     || crate::agy::mcp_call(&raw_tool, raw_args).is_some_and(|c| c.0 != "leme");
                 (raw_tool, decision, cmd, counts)
             }
@@ -585,16 +696,15 @@ pub fn gate_main(rule_path: &Path) -> i32 {
                 false,
             ),
         };
-        if decision.is_ok() {
-            if counts {
-                let _ = std::fs::write(&used_path, (used + 1).to_string());
-            }
-            if let Some(cmd) = cmd_for_taint
-                && crate::history::third_party(&cmd)
-                && let Some(turn) = std::env::var_os("LEME_TURNO")
-            {
-                let _ = crate::actions::contaminate_at(Path::new(&turn));
-            }
+        if decision.is_ok() && counts {
+            decision = mark(&used_path, used, once);
+        }
+        if decision.is_ok()
+            && let Some(cmd) = cmd_for_taint
+            && crate::history::third_party(&cmd)
+            && let Some(turn) = std::env::var_os("LEME_TURNO")
+        {
+            let _ = crate::actions::contaminate_at(Path::new(&turn));
         }
         if let Ok(mut log) = std::fs::OpenOptions::new()
             .create(true)
@@ -607,18 +717,33 @@ pub fn gate_main(rule_path: &Path) -> i32 {
                 json!({"tool": tool, "ok": decision.is_ok(), "erro": decision.as_ref().err()})
             );
         }
-        match decision {
-            Ok(()) => println!("{}", json!({"decision": "allow"})),
-            Err(e) => println!("{}", json!({"decision": "deny", "reason": e})),
-        }
-        return 0;
+        return Answer::Said(match decision {
+            Ok(()) => json!({"decision": "allow"}),
+            Err(e) => json!({"decision": "deny", "reason": e}),
+        });
     }
 
     let call = parsed.unwrap_or_default();
     let tool = call["tool_name"].as_str().unwrap_or_default();
-    let decision = gate(&rule, used, tool, &call["tool_input"]);
+    let decision = gate(rule, used, tool, &call["tool_input"])
+        .and_then(|()| mark(&used_path, used, once))
+        .and_then(|()| match tool {
+            // Quem roda o `git` e o `gh` é o `leme _ler`, que tira da saída o segredo versionado. Sem
+            // `permissionDecision`: o `--allowedTools` continua decidindo o que roda.
+            "Bash" => {
+                let mut input = call["tool_input"].clone();
+                let cmd = input["command"].as_str().unwrap_or_default();
+                let reader = crate::history::reader(rule_path).map_err(|e| e.to_string())?;
+                input["command"] = crate::history::through(cmd, &reader)?.into();
+                Ok(Some(json!({"hookSpecificOutput":
+                    {"hookEventName": "PreToolUse", "updatedInput": input}})))
+            }
+            // A escrita aprovada não está no `--allowedTools`: a permissão dela é só esta.
+            _ if once => Ok(Some(json!({"hookSpecificOutput":
+                {"hookEventName": "PreToolUse", "permissionDecision": "allow"}}))),
+            _ => Ok(None),
+        });
     if decision.is_ok() {
-        let _ = std::fs::write(&used_path, (used + 1).to_string());
         // Texto de outras pessoas no GitHub contamina o turno que roda (o do cérebro, ou o de quem
         // chamou o trabalhador); a pesquisa solta não tem turno e marca o resultado.
         // O conector lido direto (cards, Slack) também traz texto de terceiros (`leitura` da regra).
@@ -643,11 +768,38 @@ pub fn gate_main(rule_path: &Path) -> i32 {
         );
     }
     match decision {
-        Ok(()) => 0,
-        Err(e) => {
-            eprintln!("{e}");
-            2
+        Ok(None) => Answer::Yes,
+        Ok(Some(v)) => Answer::Said(v),
+        Err(e) => Answer::No(e),
+    }
+}
+
+/// Quantas chamadas o portão já liberou (`<regra>.usado`). A marca que existe sem número dentro é a
+/// que o portão está gravando agora: já liberou.
+fn passes(mark: &Path) -> u64 {
+    std::fs::read_to_string(mark).map_or(0, |s| s.trim().parse().unwrap_or(1))
+}
+
+/// Grava a passagem. Numa ação aprovada (`once`), só passa quem cria o arquivo: duas chamadas ao mesmo
+/// tempo leriam as duas que ele não existe. Sem conseguir gravar, ela não passa.
+fn mark(path: &Path, used: u64, once: bool) -> Result<(), String> {
+    if !once {
+        let _ = std::fs::write(path, (used + 1).to_string());
+        return Ok(());
+    }
+    let made = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path);
+    match made {
+        Ok(mut f) => {
+            let _ = f.write_all(b"1");
+            Ok(())
         }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(format!("{BLOCKED} esta ação já rodou uma vez"))
+        }
+        Err(e) => Err(format!("{BLOCKED} não gravei a marca da ação: {e}")),
     }
 }
 
@@ -696,7 +848,7 @@ pub fn run_watched(
     if let Some(w) = watch {
         w.arm(rule_path.with_extension("usado"));
     }
-    let hook = crate::platform::hook_command(&std::env::current_exe()?, &rule_path);
+    let hooks = hook(&rule_path)?;
     let list = |k: &str| -> Vec<&str> {
         rule[k]
             .as_array()
@@ -706,13 +858,14 @@ pub fn run_watched(
             .collect()
     };
     let tools = list("ferramentas");
-    // A ferramenta de comandos só com os começos de leitura do histórico, ainda que o portão falhe.
+    // Na ferramenta de comandos, só o `leme _ler`, ainda que o portão falhe. Numa ação aprovada,
+    // nada: quem dá a permissão da escrita é a resposta do portão, e calado ele não dá nenhuma.
+    let reader = crate::history::allowed(&rule_path)?;
+    let once = rule["entrada"].is_object();
     let allowed: Vec<&str> = tools
         .iter()
-        .flat_map(|t| match *t {
-            "Bash" => crate::history::ALLOWED.to_vec(),
-            t => vec![t],
-        })
+        .filter(|_| !once)
+        .map(|t| if *t == "Bash" { reader.as_str() } else { t })
         .collect();
     let builtin: Vec<&str> = tools
         .iter()
@@ -733,7 +886,7 @@ pub fn run_watched(
     }
     let settings = json!({
         "deniedMcpServers": denied_servers,
-        "hooks": {"PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": hook}]}]},
+        "hooks": hooks,
         "permissions": {"deny": deny},
     });
     let settings_path = stem.with_extension("settings.json");
@@ -747,10 +900,11 @@ pub fn run_watched(
         &builtin.join(","),
         "--permission-prompts",
         "none",
-    ])
-    .args(["--allowedTools", &allowed.join(",")])
-    .arg("--settings")
-    .arg(&settings_path);
+    ]);
+    if !allowed.is_empty() {
+        cmd.args(["--allowedTools", &allowed.join(",")]);
+    }
+    cmd.arg("--settings").arg(&settings_path);
     // `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a `run/` e estas.
     if !dirs.is_empty() {
         cmd.arg("--add-dir").args(&dirs);
@@ -784,15 +938,12 @@ pub fn run_watched(
     // `nota`: a última frase da narração, a linha que muda enquanto ele roda; `plano` e `fontes`,
     // o bloco vivo da tarefa.
     let report = |out: &WorkerOut, note: &str| {
-        let tmp = progress.with_extension("novo");
         let mut v = json!({"model": kind.model, "since": since, "tools": out.tools,
             "plano": out.plan, "fontes": out.sources});
         if !note.is_empty() {
             v["nota"] = note.into();
         }
-        if std::fs::write(&tmp, v.to_string()).is_ok() {
-            let _ = std::fs::rename(&tmp, &progress);
-        }
+        let _ = crate::platform::replace(&progress, &v.to_string(), false);
     };
     let read_dirs: Vec<std::path::PathBuf> = dirs.iter().map(Into::into).collect();
     let mut out = WorkerOut::default();
@@ -831,12 +982,7 @@ pub fn run_watched(
     // `open`: as ferramentas pedidas que ainda não voltaram; `told`: o que foi e ainda não voltou
     // lido; `over`: o turno acabou com mensagem por ler, e o CLI abre outro para ela.
     let (mut open, mut told, mut over) = (0usize, tasks::Delivery::default(), None::<Instant>);
-    let used = || -> u64 {
-        std::fs::read_to_string(rule_path.with_extension("usado"))
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(0)
-    };
+    let used = || passes(&rule_path.with_extension("usado"));
     loop {
         // A escrita passou pelo portão: daqui em diante não há cancelar.
         if let Some(w) = watch
@@ -1074,15 +1220,12 @@ fn run_watched_agy(
     );
     let since = time::now_ms();
     let report = |out: &WorkerOut, note: &str| {
-        let tmp = progress.with_extension("novo");
         let mut v = json!({"model": model, "since": since, "tools": out.tools,
             "plano": out.plan, "fontes": out.sources});
         if !note.is_empty() {
             v["nota"] = note.into();
         }
-        if std::fs::write(&tmp, v.to_string()).is_ok() {
-            let _ = std::fs::rename(&tmp, &progress);
-        }
+        let _ = crate::platform::replace(&progress, &v.to_string(), false);
     };
     let mut out = WorkerOut::default();
     report(&out, "");
@@ -1116,12 +1259,7 @@ fn run_watched_agy(
     let (mut last, mut said, mut note) = (String::new(), Vec::<String>::new(), String::new());
     let task_stop = kind.task.map(|t| t.with_extension("parar"));
     let mut seen_tools = std::collections::HashSet::<u64>::new();
-    let used = || -> u64 {
-        std::fs::read_to_string(rule_path.with_extension("usado"))
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(0)
-    };
+    let used = || passes(&rule_path.with_extension("usado"));
     loop {
         if let Some(w) = watch
             && used() > 0
@@ -1403,6 +1541,62 @@ pub fn last_sentence(text: &str) -> String {
 mod tests {
     use super::*;
 
+    /// O Claude Code roda a ferramenta quando o hook falha de qualquer jeito que não seja o código 2.
+    #[test]
+    fn every_failure_of_the_gate_is_a_refusal() {
+        let short = Duration::from_millis(50);
+        assert_eq!(in_time(short, || 1), Some(1));
+        assert_eq!(in_time(short, || panic!("de propósito")), None::<i32>);
+        assert_eq!(
+            in_time(short, || std::thread::sleep(Duration::from_secs(5))),
+            None
+        );
+        let gone = std::env::temp_dir().join("leme-que-nao-existe");
+        let cmd = crate::platform::hook_command(&gone, Path::new("regra.json"));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let run = |cmd: &str| {
+                Command::new("cmd")
+                    .raw_arg(format!("/S /C \"{}\"", or_refuse(cmd)))
+                    .status()
+                    .unwrap()
+                    .code()
+            };
+            assert_eq!(run(&cmd), Some(2));
+            assert_eq!(run("cmd /C exit 101"), Some(2));
+            assert_eq!(run("cmd /C exit 0"), Some(0));
+        }
+        #[cfg(unix)]
+        {
+            let run = |cmd: &str| {
+                let sh = Command::new("sh").args(["-c", &or_refuse(cmd)]).status();
+                sh.unwrap().code()
+            };
+            assert_eq!(run(&cmd), Some(2), "sem o executável");
+            assert_eq!(run("sh -c 'exit 1'"), Some(2));
+            assert_eq!(run("sh -c 'exit 101'"), Some(2), "o pânico");
+            assert_eq!(run("sh -c 'kill -9 $$'"), Some(2), "o sinal");
+            assert_eq!(run("true"), Some(0));
+        }
+    }
+
+    /// Com o portão calado, a sessão nem abre.
+    #[test]
+    fn no_session_opens_without_an_answer_from_the_gate() {
+        let rule = Path::new("regra.json");
+        // Um que não existe, e um que existe e não responde como o portão.
+        for exe in ["leme-que-nao-existe", "git"] {
+            let said = answers(Path::new(exe), rule).unwrap_err().to_string();
+            assert!(said.contains("a sessão não abriu"), "{exe}: {said}");
+        }
+        // «Não respondeu a tempo» é uma recusa, mas não é a resposta do portão.
+        let gate = crate::fake_cli::bin("portao");
+        let says = |why: &str| answers(&gate, Path::new(&format!("{BLOCKED} {why}")));
+        assert!(says("ferramenta desconhecida").is_ok());
+        assert!(says(SILENT).is_err());
+    }
+
     /// No Unix a `\` é nome de arquivo: `loja\x` é um arquivo FORA de `/home/u/loja`.
     #[cfg(unix)]
     #[test]
@@ -1466,6 +1660,28 @@ mod tests {
         };
         let e = written(&before, None, "o escritor", "criar", "o card", "no destino").unwrap_err();
         assert!(e.downcast_ref::<crate::actions::Halt>().is_none(), "{e}");
+        // Com o portão calado, o operador lê o que houve e o que fazer, e não a negação do CLI.
+        let silent = format!("PreToolUse:x hook error: [leme]: {BLOCKED} {SILENT}, e nada roda");
+        for (result, says) in [
+            ("Permission for this tool use was denied.", "tente de novo"),
+            (silent.as_str(), "tente de novo"),
+            (
+                "hook error: [leme]: portão do leme: outro texto",
+                "e nada saiu: outro texto",
+            ),
+        ] {
+            let out = WorkerOut {
+                results: vec![result.into()],
+                ..WorkerOut::default()
+            };
+            let e = written(&out, None, "o enviador", "enviar", "a mensagem", "").unwrap_err();
+            assert!(e.downcast_ref::<crate::actions::Halt>().is_none(), "{e}");
+            let e = e.to_string();
+            assert!(e.contains(says), "{e}");
+            for word in ["hook", "portão", "Permission"] {
+                assert!(!e.contains(word), "{e}");
+            }
+        }
         let empty = WorkerOut {
             allowed: 1,
             ..WorkerOut::default()

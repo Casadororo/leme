@@ -25,7 +25,7 @@ test('as regras de trabalho: ver, mudar, desligar, voltar ao padrão, e mudar pe
       const page = first.page
       const view = await rules(page)
       const mine = view.getByText('sua', { exact: true })
-      await expect(view.getByText('padrão', { exact: true })).toHaveCount(8)
+      await expect(view.getByText('padrão', { exact: true })).toHaveCount(7)
       await expect(mine).toHaveCount(0)
 
       // O texto inteiro à vista, sem rolar dentro do campo.
@@ -44,12 +44,24 @@ test('as regras de trabalho: ver, mudar, desligar, voltar ao padrão, e mudar pe
       await expect(mine).toHaveCount(0)
       expect(saved(demo)).not.toContain('copia')
 
-      // Desligar e ligar; a regra só dele, e tirá-la.
+      // Desligar e ligar não apaga o texto dele; apagar o texto todo também só desliga.
       const clean = view.getByRole('switch', { name: 'O leme limpa o que abriu' })
+      const text = view.getByLabel('Texto de O leme limpa o que abriu')
+      await text.fill('Deixe a cópia até eu pedir.')
+      await text.press('Enter')
+      await expect(view.getByTestId('regra-limpeza').getByText('sua', { exact: true })).toBeVisible()
       await clean.click()
-      await expect(view.getByText('Desligada.')).toBeVisible()
+      await expect(view.getByTestId('regra-limpeza')).toContainText('Desligada. Deixe a cópia até eu pedir.')
       await clean.click()
-      await expect(view.getByText('Desligada.')).toHaveCount(0)
+      await expect(text).toHaveValue('Deixe a cópia até eu pedir.')
+      await text.fill('')
+      await text.press('Enter')
+      await expect(view.getByTestId('regra-limpeza')).toContainText('Desligada. Deixe a cópia até eu pedir.')
+      await view.getByTestId('regra-limpeza').getByRole('button', { name: 'Voltar ao padrão' }).click()
+      await expect(mine).toHaveCount(0)
+      expect(saved(demo)).not.toContain('limpeza')
+
+      // A regra só dele, e tirá-la.
       await view.getByRole('button', { name: 'Acrescentar uma regra' }).click()
       await view.getByLabel('Regra nova').fill('O PR diz como testar.')
       await view.getByLabel('Regra nova').press('Enter')
@@ -57,12 +69,17 @@ test('as regras de trabalho: ver, mudar, desligar, voltar ao padrão, e mudar pe
       await view.getByRole('button', { name: 'Tirar esta regra' }).click()
       await expect(view.getByLabel('Regra sua')).toHaveCount(0)
 
-      // Pela conversa: a tela mostra a mesma mudança.
+      // Pela conversa: só muda com o Enter no cartão, e a tela mostra a mesma mudança.
       await page.keyboard.press('Escape')
       const box = page.getByLabel('mensagem')
       await box.fill('a partir de agora usa opus para isso')
       await box.press('Enter')
       await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
+      const card = page.getByTestId('proposta-1')
+      await expect(card).toContainText('Implementar: Opus, esforço alto')
+      expect(saved(demo)).not.toContain('opus')
+      await card.getByRole('button', { name: 'Mudar' }).click()
+      await expect.poll(() => saved(demo)).toContain('modelo = "opus"')
       const again = await rules(page)
       await expect(again.getByLabel('Modelo de Implementar')).toHaveValue('opus')
       await expect(again.getByTestId('regra-implementar').getByText('sua', { exact: true })).toBeVisible()

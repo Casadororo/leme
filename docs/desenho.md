@@ -356,7 +356,10 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   (`verify.rs`): manda o nome e o texto (a consulta), o `leme mcp` grava o texto num arquivo novo
   0600 dentro de uma pasta 0700 da `run/`, troca `{arquivo}` no comando por ele, roda com o prazo e
   devolve a saída redigida e com teto; a pasta some no fim. Nome fora da lista, texto que cita um
-  arquivo de segredo (`.env`, chave) e chamada fora de um turno do operador são recusados. A ferramenta
+  arquivo de segredo (`.env`, chave), texto com `\` para o `psql` e chamada fora de um turno do
+  operador são recusados. Com texto de terceiros no turno, ela vira um cartão (`conferencia`, T1) e
+  roda com o Enter; a saída vira o resultado de uma tarefa, que a mensagem seguinte leva ao cérebro. A
+  ferramenta
   de comandos do cérebro continua só com o `git` e o `gh` de leitura: a consulta tem `;`, `<` e `>`, que
   o portão do histórico recusa, e o cérebro não escreve arquivo. O que volta de um banco pode ser
   texto de outras pessoas: o turno fica contaminado.
@@ -415,19 +418,28 @@ padrão pela conversa ou em Configurações › Regras.
   troca as padrão sem tocar nas dele. Se o arquivo não se lê, valem as padrão no texto, nenhuma troca
   grava por cima, e o núcleo não limpa nem escolhe a cópia sozinho.
 - **Onde entra.** No prompt da conversa (`rules::for_chat`), com o id de cada uma, e no briefing de todo
-  trabalho, análise e pesquisa (`rules::for_work`). O processo da conversa que já está de pé recebe a
-  lista na mensagem seguinte à mudança, uma vez, sem subir de novo.
+  trabalho, análise e pesquisa (`rules::for_work`): a análise e a pesquisa, que só leem, levam os
+  modelos e as que são só do operador, e a pesquisa na web, nenhuma, porque o texto dele pode ter nome
+  interno. O processo da conversa que já está de pé recebe a lista na mensagem seguinte à mudança, uma
+  vez, sem subir de novo. A conversa retomada a recebe na primeira mensagem de cada processo, porque o
+  Claude Code grava o prompt na primeira mensagem dela e o repete ao retomar, com as regras de quando ela
+  nasceu.
 - **O que o núcleo garante, no texto padrão.** O modelo e o esforço vão na linha de comando. A cópia: o
   trabalho sobe com `claude --bg --worktree <nome>`, que a cria em `.claude/worktrees/<nome>` a partir
   da branch principal do remoto, e a pasta entra no `.git/info/exclude`. O repositório que fala de
   worktree nas instruções dele segue o jeito dele. A limpeza (`agents::sweep`, a cada 10 min): o
   trabalho que acabou, com o PR mergeado ou fechado, ou um dia depois sem PR, sai com `claude rm`, e
-  com ele a cópia e a branch local, só se não há arquivo sem commit e o último commit está no remoto.
+  com ele a cópia e a branch local, só se não há arquivo sem commit e o último commit está no remoto. O
+  estado dos PRs vem do número de cada um, porque a pasta pode estar na branch de outro, e a sessão que
+  o operador pôs para rodar de novo fica.
   A conversa dele fica no disco. Um trabalho de antes desta versão fica como está.
 - **Com o texto do operador,** o núcleo sai do caminho nessas duas, porque não sabe o que o texto pede,
-  e quem segue a regra é o trabalho. A tela diz isso ao lado da regra.
-- **Só o operador muda.** `mudar_regra` é T1: exige as palavras dele no turno, e com texto de terceiros
-  no turno vira cartão com Enter. Uma regra não afrouxa nada: os níveis, o Enter e os portões estão no
+  e quem segue a regra é o trabalho. A tela diz isso ao lado da regra. O briefing tira das diretrizes o
+  que diria o contrário e avisa que a regra dele vence.
+- **Desligar guarda o texto** (`desligadas`): ligar de novo o traz de volta, e só «voltar ao padrão» o
+  apaga.
+- **Só o operador muda.** Na tela, direto; pela conversa, `mudar_regra` exige as palavras dele no turno
+  e vira sempre um cartão com Enter, porque a regra fica valendo e vai em todo briefing. Uma regra não afrouxa nada: os níveis, o Enter e os portões estão no
   código, e o texto dela nunca os alcança.
 
 ## Rota
@@ -534,8 +546,10 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   `modelo_fundo` e `esforco_fundo` do `config.toml` trocam; marcada como complexa pelo cérebro, o
   modelo forte), sem memória e sem escrita: Read, Grep e Glob nas pastas dos
   repositórios que a pergunta envolve e na do leme, o histórico delas e o GitHub (`git` e `gh` só de
-  leitura, pelo portão do histórico de `.claude/rules/seguranca.md`), WebSearch e WebFetch só quando
-  a pergunta pede a web, nenhum MCP. O cérebro lê o mesmo histórico, pelo mesmo portão, dentro do
+  leitura, pelo portão do histórico de `.claude/rules/seguranca.md`), nenhum MCP. Quando a pergunta
+  pede a web, só WebSearch e WebFetch, sem pasta nem GitHub; o que é do código o cérebro lê e junta.
+  Num turno contaminado, a pesquisa com a web vira um cartão (`pesquisa`, T1) e começa com o Enter.
+  O cérebro lê o mesmo histórico, pelo mesmo portão, dentro do
   turno: uma pergunta sobre um PR ou uma branch se responde em segundos, sem tarefa. O cérebro o chama sozinho quando a pergunta pede ler muito código ou docs, juntar
   fontes ou raciocinar em vários passos, ou quando a memória voltou fraca; o operador força com
   `/fundo`. Um teto de custo por chamada (`teto_fundo_usd`, padrão US$ 1, e US$ 6 na complexa, pelo
@@ -591,9 +605,27 @@ um trabalho do leme que não acabou (~50 ms por leitura, sem modelo); cards só 
 
 **Nas duas telas,** a conversa continua ao reabrir: o núcleo grava o que mandou para a tela em
 `tela.jsonl` e, ao subir, manda de novo tudo desde o último `/clear` (até as últimas 200 mensagens do
-operador). Um cartão de uma execução anterior volta expirado e sem teclas, porque a aprovação só vale
-na execução em que a proposta nasceu. O `/clear` só limpa a tela: o log, o banco e as sessões dos
-cérebros ficam como estão.
+operador). O `/clear` só limpa a tela: o log, o banco e as sessões dos cérebros ficam como estão.
+
+**Um cartão espera até o operador decidir.** Nenhuma mensagem o expira, vários ficam abertos ao mesmo
+tempo, e nem fechar o leme, nem o `/clear`, nem o `leme rebuild` o tira: ao abrir, os que esperam vêm no
+fim da conversa, e um que não é de agora diz de quando é («de ontem às 14:10»). O que segura a aprovação
+não é o prazo, são estas quatro coisas:
+
+- **Só vale o que se viu:** a aprovação leva a impressão digital dos argumentos que a tela mostrou, e o
+  banco a recusa se outra janela trocou o texto ou o destino. O cartão volta com o texto novo.
+- **As pré-condições se conferem na hora de executar,** e não quando o cartão nasceu: o merge confere de
+  novo o commit, o CI e o conflito, e para se apareceu um aviso ruim que o cartão não mostrava.
+- **Uma tecla (Enter, `x`, `e`) nunca decide o que não foi lido.** Ela é de um cartão só, o primeiro que
+  chegou depois da última mensagem (se todos são de antes dela, o último); o que chega ao lado não a
+  toma, porque quem empilha pedidos apertaria o Enter do anterior no novo. No app ela vai com o número do
+  cartão, e fora da vista só leva até ele; na TUI, com mensagens ou outro cartão no meio, ela o traz de
+  volta. Um cartão que chega, muda, volta para perto ou ganha as teclas abre um intervalo de 1 s em que a
+  tecla não vale, a tecla presa nunca passa, e com o texto em edição nenhuma tecla decide. Toda tecla que
+  não valeu diz por quê, no rodapé da caixa (na TUI, numa nota).
+- **Uma correção não deixa dois:** cada mensagem diz ao cérebro quais cartões esperam (o número e o
+  tipo), e `retirar_cartao` tira o antigo, só com as palavras do operador naquele turno, que o cartão
+  cita. Num turno que leu texto de outras pessoas nenhum sai: o cérebro diz qual o operador pode recusar.
 
 **No app (fase 3):** à esquerda o chat, à direita as tarefas, na direção «Fio» do desenho aprovado
 (papel quente, uma cor só) com duas peças da «Doca»: o cartão do resultado com as fontes em blocos e
@@ -776,7 +808,10 @@ operador em `ordem` (como o T1, o núcleo confere que estão na mensagem do turn
   pedido» vale: a novidade é uma tarefa, e o que fazer com ela é um turno do operador.
 - **Teto:** por vez e por dia, em `app.toml` (`[agenda]`, `per_run_usd` 0,30 e `per_day_usd` 3,00). A
   vez roda com o menor entre o teto da vez e o que sobra do dia; no teto do dia, nenhuma roda até
-  amanhã, e o evento `agenda` avisa uma vez. Três vezes seguidas sem conclusão, a ordem para
+  amanhã (a de uma vez só fica para o dia seguinte, à mesma hora), e o evento `agenda` avisa uma vez,
+  já na vez que o alcança. Passou do teto da vez, a ordem
+  para na primeira (repetir só gastaria de novo), o que achou vira uma tarefa «sem conclusão» e o
+  evento `tarefa` diz a causa e onde o limite muda. Três vezes seguidas sem conclusão, a ordem para
   (`parou`), com uma linha.
 - **Com o leme fechado, nada roda:** ao subir, o que venceu antes do núcleo (mais de 60 s antes) vira
   uma nota só, logo abaixo da abertura («com o leme fechado: …»), e cada ordem passa à próxima vez

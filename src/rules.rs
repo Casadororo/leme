@@ -2,8 +2,8 @@
 //! `regras.toml` na pasta da configuração. O arquivo guarda só o que é dele, então uma versão nova do
 //! leme troca o texto das padrão sem tocar no que ele mudou, e voltar ao padrão é apagar a linha.
 //!
-//! Quem muda é o operador: pela tela de configurações (`In::Rule`) ou pela conversa (`mudar_regra`, só
-//! com as palavras dele no turno). Elas dizem como o trabalho é feito e não afrouxam nada: os níveis de
+//! Quem muda é o operador: na tela de configurações (`In::Rule`), direto, ou pela conversa
+//! (`mudar_regra`, com as palavras dele no turno), sempre com cartão e Enter. Elas dizem como o trabalho é feito e não afrouxam nada: os níveis de
 //! ação, o Enter e os portões continuam no código (`actions.rs`, `.claude/rules/seguranca.md`).
 //!
 //! As de `ENFORCED` o núcleo cumpre sozinho enquanto valem no texto padrão (a cópia em
@@ -13,8 +13,7 @@
 use crate::Res;
 use crate::config::{Backend, Config};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use std::io::Write;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub const FILE: &str = "regras.toml";
@@ -22,24 +21,20 @@ pub const COPY: &str = "copia";
 pub const CLEAN: &str = "limpeza";
 
 /// O id, o nome e o texto de cada regra padrão. O operador as lê na tela e os trabalhos, no briefing.
-pub const STANDARD: [(&str, &str, &str); 4] = [
+pub const STANDARD: [(&str, &str, &str); 3] = [
     (
         "pr",
         "Um trabalho por PR",
-        "O que termina num PR é um trabalho próprio, um por PR, do começo ao fim. Ele pode usar \
-         ajudantes para procurar, ler e conferir, mas a mudança, o commit e o PR são dele.",
+        "O que termina num PR é um trabalho próprio, um por PR. Ele pode usar ajudantes para procurar, \
+         ler e conferir, mas a mudança, o commit e o PR são dele. Quando o seu pedido inclui o merge, é \
+         ele que o faz, depois de uma revisão de quem não viu o trabalho e com o CI verde. Num \
+         repositório de equipe, vale a regra de lá.",
     ),
     (
         COPY,
         "Cada trabalho na sua cópia",
         "O trabalho roda dentro da pasta do repositório, numa cópia só dele, e nunca numa pasta \
          temporária. Se o repositório tem um jeito próprio de separar os trabalhos, vale o dele.",
-    ),
-    (
-        "modelo",
-        "O modelo de cada trabalho",
-        "Todo trabalho começa com o modelo e o esforço do tipo dele, ditos na hora, e nunca com os \
-         que a conta tiver por padrão. Vale também para os ajudantes.",
     ),
     (
         CLEAN,
@@ -76,13 +71,16 @@ const KINDS: [(&str, &str, &str); 4] = [
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// O tamanho de uma regra e quantas o operador acrescenta: tudo vai em cada trabalho.
 const TEXT_MAX: usize = 600;
-const OWN_MAX: usize = 20;
+const OWN_MAX: usize = 10;
 
 /// O `regras.toml`: só o que o operador mudou.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct File {
-    /// O id de uma padrão com o texto dele (vazio: desligada), ou uma regra só dele (`sua-1`).
+    /// As que ele desligou. O texto dele fica em `regras`, e volta quando ele a liga de novo.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    desligadas: BTreeSet<String>,
+    /// O id de uma padrão com o texto dele, ou uma regra só dele (`sua-1`).
     regras: BTreeMap<String, String>,
     modelos: BTreeMap<String, Model>,
 }
@@ -102,8 +100,10 @@ struct Model {
 pub struct Rule {
     pub id: String,
     pub name: String,
-    /// O texto que vale; vazio, o operador a desligou. Num tipo de trabalho, o que ele é.
+    /// O texto que vale, ou que volta a valer se ela for ligada. Num tipo de trabalho, o que ele é.
     pub text: String,
+    /// `false`: o operador a desligou.
+    pub on: bool,
     /// É do operador (mudada, desligada ou só dele), e não a padrão.
     pub mine: bool,
     /// O que volta com «voltar ao padrão»; sem ele, a regra é só do operador.
@@ -115,8 +115,8 @@ pub struct Rule {
     pub effort: Option<String>,
 }
 
-/// A troca que o operador pediu. Sem `text`, `model` nem `effort`, a regra volta ao padrão (ou sai, se
-/// é só dele). `text` vazio desliga; `id` vazio cria uma regra dele.
+/// A troca que o operador pediu: o texto, desligar e ligar (`on`), ou o modelo e o esforço de um tipo.
+/// Só com o `id`, a regra volta ao padrão (ou sai, se é só dele); `id` vazio cria uma regra dele.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
 #[serde(default)]
@@ -127,6 +127,9 @@ pub struct RuleChange {
     pub text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
+    pub on: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
@@ -135,11 +138,16 @@ pub struct RuleChange {
 
 fn read(dir: &Path) -> Res<File> {
     let path = dir.join(FILE);
-    match std::fs::read_to_string(&path) {
+    match crate::platform::read(&path) {
         Ok(s) => Ok(toml::from_str(&s).map_err(|e| format!("{}: {e}", path.display()))?),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(File::default()),
         Err(e) => Err(format!("{}: {e}", path.display()).into()),
     }
+}
+
+/// O que impede de ler o arquivo, para a conversa dizer ao operador que valem as padrão.
+pub fn trouble(cfg: &Config) -> Option<String> {
+    read(&cfg.conf_dir).err().map(|e| e.to_string())
 }
 
 /// O arquivo que não se lê vale como nenhum, com o aviso no stderr; `apply` não grava por cima dele.
@@ -161,7 +169,9 @@ fn standard(id: &str) -> Option<&'static (&'static str, &'static str, &'static s
 /// A regra vale no texto padrão: o núcleo a cumpre. Com um arquivo que não se lê, não: ele pode ter a
 /// mudança do operador, e na dúvida o núcleo não apaga nada nem escolhe a pasta.
 pub fn enforced(cfg: &Config, id: &str) -> bool {
-    ENFORCED.contains(&id) && read(&cfg.conf_dir).is_ok_and(|f| !f.regras.contains_key(id))
+    ENFORCED.contains(&id)
+        && read(&cfg.conf_dir)
+            .is_ok_and(|f| !f.regras.contains_key(id) && !f.desligadas.contains(id))
 }
 
 /// O modelo e o esforço que o operador escolheu para um tipo de trabalho, por cima dos do
@@ -200,14 +210,17 @@ pub fn list(cfg: &Config) -> Vec<Rule> {
     let mut out: Vec<Rule> = STANDARD
         .iter()
         .map(|(id, name, text)| {
-            let mine = f.regras.get(*id);
+            let own = f.regras.get(*id);
+            let on = !f.desligadas.contains(*id);
+            let mine = own.is_some() || !on;
             Rule {
                 id: (*id).into(),
                 name: (*name).into(),
-                text: mine.map_or(*text, String::as_str).into(),
-                mine: mine.is_some(),
+                text: own.map_or(*text, String::as_str).into(),
+                on,
+                mine,
                 standard: Some((*text).into()),
-                note: (mine.is_some() && ENFORCED.contains(id)).then(|| {
+                note: (mine && ENFORCED.contains(id)).then(|| {
                     "No padrão, o leme cuida disto sozinho. Com a sua mudança, não.".into()
                 }),
                 model: None,
@@ -224,6 +237,7 @@ pub fn list(cfg: &Config) -> Vec<Rule> {
                 id: id.clone(),
                 name: (*name).into(),
                 text: (*text).into(),
+                on: true,
                 mine: mine.is_some(),
                 standard: Some(say(model, effort)),
                 note: None,
@@ -240,6 +254,7 @@ pub fn list(cfg: &Config) -> Vec<Rule> {
                 id: id.clone(),
                 name: "Regra sua".into(),
                 text: text.clone(),
+                on: !f.desligadas.contains(id),
                 mine: true,
                 standard: None,
                 note: None,
@@ -261,14 +276,15 @@ pub fn for_chat(cfg: &Config) -> String {
     let mut out = String::from(
         "\n## Regras de trabalho\n\nComo o operador quer os trabalhos, as análises e as pesquisas que \
          você abre; elas já vão com cada um. Quando ele disser que muda uma («a partir de agora…», \
-         «não faz mais…», «volta ao padrão»), mude com `mudar_regra` e siga a nova. Regra nenhuma \
-         dispensa o Enter dele nem libera o que o leme bloqueia.\n\n",
+         «não faz mais…», «volta ao padrão»), proponha com `mudar_regra`: ela só muda com o Enter dele \
+         no cartão, e até lá vale a de antes. Regra nenhuma dispensa o Enter dele nem libera o que o \
+         leme bloqueia.\n\n",
     );
     for r in list(cfg) {
         let whose = if r.mine { "dele" } else { "padrão" };
         let text = match kind_line(&r) {
             Some(l) => l,
-            None if r.text.is_empty() => format!("{}: desligada", r.name),
+            None if !r.on => format!("{} (desligada): {}", r.name, r.text),
             None if r.standard.is_none() => r.text.clone(),
             None => format!("{}: {}", r.name, r.text),
         };
@@ -277,22 +293,18 @@ pub fn for_chat(cfg: &Config) -> String {
     out
 }
 
-/// As regras no briefing de um trabalho, de uma análise e de uma pesquisa (`reads`: as duas só leem),
-/// sem as desligadas.
+/// As regras no briefing de um trabalho, de uma análise e de uma pesquisa, sem as desligadas. As duas
+/// últimas só leem (`reads`): as padrão, que falam de PR, de cópia e de limpeza, não vão a elas.
 pub fn for_work(cfg: &Config, reads: bool) -> String {
     let rules = list(cfg);
     let mut out = String::from(
-        "\n## Regras de trabalho do operador\n\nValem aqui. Não autorizam nada que o pedido não \
-         autoriza nem passam por cima de uma recusa.",
+        "\n## Regras de trabalho do operador\n\nSe uma destas contrariar o que está acima sobre como \
+         trabalhar, vale esta. Não autorizam nada que o pedido não autoriza nem passam por cima de uma \
+         recusa.\n\n",
     );
-    if reads {
-        out += " As que falam de PR, de cópia e de limpeza são dos trabalhos que mudam o código: aqui \
-                você só segue as outras.";
-    }
-    out += "\n\n";
     for r in rules
         .iter()
-        .filter(|r| r.model.is_none() && !r.text.is_empty())
+        .filter(|r| r.model.is_none() && r.on && !(reads && r.standard.is_some()))
     {
         match r.standard {
             Some(_) => out += &format!("- **{}.** {}\n", r.name, r.text),
@@ -301,7 +313,11 @@ pub fn for_work(cfg: &Config, reads: bool) -> String {
     }
     let kinds: Vec<String> = rules.iter().filter_map(kind_line).collect();
     if !kinds.is_empty() {
-        out += &format!("- Os modelos por tipo: {}.\n", kinds.join("; "));
+        out += &format!(
+            "- **O modelo de cada trabalho.** Todo trabalho começa com o modelo e o esforço do tipo \
+             dele, e nunca com os que a conta tiver por padrão; os ajudantes também. {}.\n",
+            kinds.join("; ")
+        );
     }
     out
 }
@@ -309,12 +325,13 @@ pub fn for_work(cfg: &Config, reads: bool) -> String {
 /// Confere a troca e diz, numa frase, o que ela faz. É o texto do cartão e o da resposta.
 pub fn check(cfg: &Config, ch: &RuleChange) -> Res<String> {
     let rules = list(cfg);
-    let back = ch.text.is_none() && ch.model.is_none() && ch.effort.is_none();
+    let back = ch.text.is_none() && ch.on.is_none() && ch.model.is_none() && ch.effort.is_none();
+    let text = ch.text.as_deref().map(clean).transpose()?;
+    if text.as_deref() == Some("") {
+        return Err("falta o texto da regra".into());
+    }
     if ch.id.is_empty() {
-        let text = clean(ch.text.as_deref().unwrap_or_default())?;
-        if text.is_empty() {
-            return Err("falta o texto da regra nova".into());
-        }
+        let text = text.ok_or("falta o texto da regra")?;
         if rules.iter().filter(|r| r.standard.is_none()).count() >= OWN_MAX {
             return Err(format!("já há {OWN_MAX} regras suas: tire uma antes").into());
         }
@@ -330,7 +347,7 @@ pub fn check(cfg: &Config, ch: &RuleChange) -> Res<String> {
         .into());
     };
     if let (Some(model), Some(effort)) = (&r.model, &r.effort) {
-        if ch.text.is_some() {
+        if ch.text.is_some() || ch.on.is_some() {
             return Err(format!("«{}» só muda de modelo e de esforço", r.name).into());
         }
         if back {
@@ -361,16 +378,25 @@ pub fn check(cfg: &Config, ch: &RuleChange) -> Res<String> {
                 .into(),
         );
     }
-    match (&ch.text, &r.standard) {
-        (None, Some(text)) => Ok(format!("«{}» volta ao padrão: {text}", r.name)),
-        (None, None) => Ok(format!("Tirar a sua regra: {}", r.text)),
-        (Some(t), _) => match clean(t)?.as_str() {
-            "" if r.standard.is_none() => Ok(format!("Tirar a sua regra: {}", r.text)),
-            "" => Ok(format!("«{}» desligada", r.name)),
-            t if r.standard.is_none() => Ok(format!("Regra sua: {t}")),
-            t => Ok(format!("«{}»: {t}", r.name)),
-        },
-    }
+    Ok(match (text, ch.on, &r.standard) {
+        (Some(_), Some(false), _) => {
+            return Err("ou o texto novo, ou desligar: um de cada vez".into());
+        }
+        (Some(t), _, Some(_)) => format!("«{}»: {t}", r.name),
+        (Some(t), _, None) => format!("Regra sua: {t}"),
+        (None, Some(on), _) if on == r.on => {
+            let now = if on { "ligada" } else { "desligada" };
+            return Err(format!(
+                "«{}» já está {now}; para voltar ao padrão, passe só a regra",
+                r.name
+            )
+            .into());
+        }
+        (None, Some(false), _) => format!("Desligar «{}»: {}", r.name, r.text),
+        (None, Some(true), _) => format!("Ligar «{}»: {}", r.name, r.text),
+        (None, None, Some(text)) => format!("«{}» volta ao padrão: {text}", r.name),
+        (None, None, None) => format!("Tirar a sua regra: {}", r.text),
+    })
 }
 
 /// Os argumentos da proposta de uma troca: ela, o nome da regra e a frase que o cartão mostra.
@@ -389,9 +415,12 @@ pub fn run(cfg: &Config, args: &serde_json::Value) -> Res<crate::actions::Done> 
     Ok(crate::actions::Done::new(apply(cfg, &ch)?, None))
 }
 
-/// O texto de uma regra numa linha só, redigido e dentro do limite.
+/// O texto de uma regra numa linha só, redigido, dentro do limite e sem caractere que não aparece.
 fn clean(text: &str) -> Res<String> {
-    let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let one = crate::actions::plain_text(text)?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if one.chars().count() > TEXT_MAX {
         return Err(format!("a regra tem mais de {TEXT_MAX} caracteres: diga o essencial").into());
     }
@@ -405,6 +434,12 @@ pub fn apply(cfg: &Config, ch: &RuleChange) -> Res<String> {
     let said = check(cfg, ch)?;
     let mut f = read(&cfg.conf_dir)?;
     let text = ch.text.as_deref().map(clean).transpose()?;
+    if let Some(false) = ch.on {
+        f.desligadas.insert(ch.id.clone());
+    } else {
+        // O texto novo, ligar e voltar ao padrão: os três a deixam ligada.
+        f.desligadas.remove(&ch.id);
+    }
     if kind(&ch.id).is_some() {
         if ch.model.is_none() && ch.effort.is_none() {
             f.modelos.remove(&ch.id);
@@ -419,34 +454,18 @@ pub fn apply(cfg: &Config, ch: &RuleChange) -> Res<String> {
             .find(|id| !f.regras.contains_key(id))
             .expect("sempre há um número livre");
         f.regras.insert(id, text.unwrap_or_default());
-    } else {
-        // Salvar o texto padrão como ele é não faz dele uma regra do operador.
-        let same = standard(&ch.id).is_some_and(|(_, _, t)| text.as_deref() == Some(*t));
-        let gone = standard(&ch.id).is_none() && text.as_deref() == Some("");
+    } else if ch.on.is_none() || text.is_some() {
         match text {
-            Some(t) if !same && !gone => f.regras.insert(ch.id.clone(), t),
+            // Salvar o texto padrão como ele é não faz dele uma regra do operador.
+            Some(t) if standard(&ch.id).is_none_or(|(_, _, s)| t != *s) => {
+                f.regras.insert(ch.id.clone(), t)
+            }
             _ => f.regras.remove(&ch.id),
         };
     }
-    save(&cfg.conf_dir, &f)?;
+    std::fs::create_dir_all(&cfg.conf_dir)?;
+    crate::platform::replace(&cfg.conf_dir.join(FILE), &toml::to_string(&f)?, true)?;
     Ok(said)
-}
-
-/// Por um arquivo ao lado e um `rename`, 0600: nunca fica pela metade.
-fn save(dir: &Path, f: &File) -> Res<()> {
-    std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("{FILE}.{}.tmp", std::process::id()));
-    let mut out = crate::platform::open_private(
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true),
-        &tmp,
-    )?;
-    out.write_all(toml::to_string(f)?.as_bytes())?;
-    out.sync_all()?;
-    std::fs::rename(&tmp, dir.join(FILE))?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -464,6 +483,13 @@ mod tests {
     fn text(id: &str, text: &str) -> RuleChange {
         RuleChange {
             text: Some(text.into()),
+            ..change(id)
+        }
+    }
+
+    fn on(id: &str, on: bool) -> RuleChange {
+        RuleChange {
+            on: Some(on),
             ..change(id)
         }
     }
@@ -486,7 +512,7 @@ mod tests {
         assert!(enforced(&cfg, COPY) && enforced(&cfg, CLEAN));
 
         apply(&cfg, &text(COPY, "Trabalhe direto na pasta,\n  sem cópia.")).unwrap();
-        apply(&cfg, &text("pr", "")).unwrap();
+        apply(&cfg, &on("pr", false)).unwrap();
         apply(&cfg, &text("", "Responda em inglês no PR.")).unwrap();
         let r = rule(&cfg, COPY);
         assert_eq!(
@@ -495,7 +521,7 @@ mod tests {
         );
         assert!(r.note.is_some() && !enforced(&cfg, COPY) && enforced(&cfg, CLEAN));
         let (chat, work) = (for_chat(&cfg), for_work(&cfg, false));
-        assert!(chat.contains("`copia` (dele)") && chat.contains("Um trabalho por PR: desligada"));
+        assert!(chat.contains("`copia` (dele)") && chat.contains("Um trabalho por PR (desligada)"));
         assert!(
             !work.contains("Um trabalho por PR") && work.contains("- Responda em inglês no PR.\n")
         );
@@ -512,6 +538,48 @@ mod tests {
         apply(&cfg, &text("pr", STANDARD[0].2)).unwrap();
         assert!(list(&cfg).iter().all(|r| !r.mine), "{:#?}", list(&cfg));
         assert!(enforced(&cfg, COPY));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Desligar guarda o texto do operador, e ligar o traz de volta; só «voltar ao padrão» o apaga. A
+    /// análise e a pesquisa recebem as regras dele, e não as padrão, que são de quem muda o código.
+    #[test]
+    fn turning_a_rule_off_and_on_keeps_the_operators_text() {
+        let cfg = config("regras-desligar");
+        let his = "Trabalhe direto na pasta, sem cópia.";
+        apply(&cfg, &text(COPY, his)).unwrap();
+        apply(&cfg, &text("", "O PR diz como testar.")).unwrap();
+        for id in [COPY, "sua-1"] {
+            let said = apply(&cfg, &on(id, false)).unwrap();
+            assert!(said.starts_with("Desligar «"), "{said}");
+            assert!(!rule(&cfg, id).on && !for_work(&cfg, false).contains(&rule(&cfg, id).text));
+            assert!(apply(&cfg, &on(id, false)).is_err(), "já desligada");
+        }
+        assert!(!enforced(&cfg, COPY), "o texto dele ainda está lá");
+        for id in [COPY, "sua-1"] {
+            apply(&cfg, &on(id, true)).unwrap();
+        }
+        assert_eq!(rule(&cfg, COPY).text, his);
+        assert!(for_work(&cfg, false).contains(his));
+
+        let reads = for_work(&cfg, true);
+        assert!(reads.contains("- O PR diz como testar.\n") && !reads.contains(his));
+
+        // A padrão desligada: o núcleo sai do caminho, e ligar é voltar ao que era.
+        apply(&cfg, &change(COPY)).unwrap();
+        apply(&cfg, &on(CLEAN, false)).unwrap();
+        assert!(enforced(&cfg, COPY) && !enforced(&cfg, CLEAN));
+        assert!(rule(&cfg, CLEAN).mine && !for_work(&cfg, false).contains("limpa o que abriu"));
+        apply(&cfg, &on(CLEAN, true)).unwrap();
+        assert!(enforced(&cfg, CLEAN) && !rule(&cfg, CLEAN).mine);
+
+        // O texto novo liga a que estava desligada; vazio ou com caractere escondido, nada muda.
+        apply(&cfg, &on("pr", false)).unwrap();
+        apply(&cfg, &text("pr", "Dois por PR.")).unwrap();
+        assert!(rule(&cfg, "pr").on);
+        assert!(apply(&cfg, &text("pr", " ")).is_err());
+        assert!(apply(&cfg, &text("pr", "a\u{202e}b")).is_err());
+        assert_eq!(rule(&cfg, "pr").text, "Dois por PR.");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -581,6 +649,7 @@ mod tests {
         let path = cfg.conf_dir.join(FILE);
         std::fs::write(&path, "[regras\ncopia = ").unwrap();
         assert!(list(&cfg).iter().all(|r| !r.mine));
+        assert!(trouble(&cfg).is_some_and(|e| e.contains(FILE)));
         assert!(!enforced(&cfg, COPY) && !enforced(&cfg, CLEAN));
         assert!(apply(&cfg, &text("pr", "x")).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "[regras\ncopia = ");

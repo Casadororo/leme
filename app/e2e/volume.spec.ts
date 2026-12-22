@@ -71,8 +71,8 @@ test('o bloco vivo tem teto: um passo de agora, a linha do que falta e altura m�
   }
 })
 
-test('a animação só anda à vista: para com a janela escondida e com o movimento reduzido', async () => {
-  const { page, close } = await launch()
+test('a animação só anda à vista: para com a janela minimizada ou escondida e com o movimento reduzido', async () => {
+  const { page, main, close } = await launch({ inspect: true })
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
     const box = page.getByLabel('mensagem')
@@ -83,13 +83,31 @@ test('a animação só anda à vista: para com a janela escondida e com o movime
     await expect(spin).toBeVisible({ timeout: 30_000 })
     await expect(page.locator('.spin')).toHaveCount(1)
     await expect(page.locator('[data-testid^="bloco-trabalho:"]')).not.toHaveAttribute('data-off')
-    const state = () => spin.evaluate((el) => getComputedStyle(el).animationPlayState)
-    expect(await state()).toBe('running')
-    // A janela escondida (o que o `visibilitychange` marca) pausa tudo.
-    await page.evaluate(() => document.documentElement.toggleAttribute('data-hidden', true))
-    expect(await state()).toBe('paused')
-    await page.evaluate(() => document.documentElement.toggleAttribute('data-hidden', false))
-    expect(await state()).toBe('running')
+    const state = () => spin.evaluate((el) => getComputedStyle(el).animationName)
+    // O relógio comum a todos os giros: começam na origem da página, e não quando aparecem.
+    const start = () => spin.evaluate((el) => el.getAnimations()[0]?.startTime)
+    expect(await state()).toBe('rot')
+    await expect.poll(start).toBe(0)
+    await expect(spin).toHaveCSS('animation-duration', '1s')
+    await expect(spin).toHaveCSS('animation-timing-function', 'steps(30)')
+    // A janela minimizada ou escondida pausa tudo, pelos eventos dela no processo principal: com
+    // `backgroundThrottling` desligado, a página sozinha nunca se vê escondida.
+    const window = "require('electron').BrowserWindow.getAllWindows()[0]"
+    for (const [gone, back] of [['minimize', 'restore'], ['hide', 'show'], ['minimize', 'enter-full-screen']]) {
+      await main(`${window}.emit('${gone}')`)
+      await expect.poll(state).toBe('none')
+      await main(`${window}.emit('${back}')`)
+      await expect.poll(state).toBe('rot')
+      await expect.poll(start).toBe(0)
+    }
+    // Recarregar com a janela minimizada: a página nova também nasce parada.
+    await main(`${window}.emit('minimize')`)
+    await page.reload()
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await expect(page.locator('html')).toHaveAttribute('data-hidden', '')
+    await expect.poll(state).toBe('none')
+    await main(`${window}.emit('restore')`)
+    await expect.poll(state).toBe('rot')
     // Com o movimento reduzido do sistema, nada anima.
     await page.emulateMedia({ reducedMotion: 'reduce' })
     expect(await spin.evaluate((el) => getComputedStyle(el).animationName)).toBe('none')

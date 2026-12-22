@@ -234,8 +234,8 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   acréscimo, 0600, redigido), e ao abrir o leme mostra de novo tudo desde o último `/clear`, até as
   últimas 200 mensagens suas e o que veio depois de cada uma. Os passos ao vivo não se guardam: fica
   a linha do fim do turno, com o aviso de turno contaminado quando houve.
-- **Um cartão de uma execução anterior volta expirado**, sem as teclas: a aprovação só vale na
-  execução em que a proposta nasceu. Enter na linha vazia não o envia.
+- **Um cartão que esperava continua esperando**, no fim da conversa, e diz de quando é («de ontem às
+  14:10»): fechar o leme não decide por você. No merge, o CI se confere de novo antes de executar.
 - **`/clear` limpa a tela, e só ela**: grava a marca em `tela.jsonl`, e reabrir continua vazio. O log,
   o banco e a sessão do modelo não mudam, então ele continua lembrando da conversa, e a memória
   continua achando tudo pelo `recall`.
@@ -276,8 +276,11 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   terceiros e deixa o turno contaminado.
 - Para mandar uma mensagem, o cérebro só propõe (`propor_envio`). O leme recusa a proposta que não
   nasceu num turno aberto por uma mensagem sua. A proposta vira um cartão com o destino e o texto
-  exatos: Enter envia, `x` recusa, `e` edita (e o cartão pede o Enter de novo). Qualquer outra linha
-  faz o cartão expirar sem enviar.
+  exatos: Enter envia, `x` recusa, `e` edita (e o cartão pede o Enter de novo). O cartão espera até você
+  decidir: dá para conversar no meio e ter vários abertos. As teclas são de um por vez, o que as mostra,
+  e o que chega depois não as toma. Se ele não está à vista, a tecla só o traz de volta, e logo depois de
+  um cartão aparecer ou mudar, ou com o texto dele em edição, ela não vale: o rodapé da caixa diz por quê. Se você corrige o pedido, o leme tira o cartão antigo e diz
+  por quê; depois de ler mensagens de outras pessoas ele não tira nenhum, e quem recusa é você.
 - No Enter, o leme confere de novo que a proposta está aprovada e com o texto que você viu. Então o
   enviador, outro trabalhador que só pode chamar o envio do Slack, uma vez, manda a mensagem com a
   entrada aprovada no lugar da que o modelo escreveu. Depois um leitor confere no destino.
@@ -293,8 +296,12 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   decisão do operador; `modelo_fundo` e `esforco_fundo` trocam), só de leitura e sem memória. A
   pergunta que o cérebro marca como complexa (muitas partes, risco alto, causa desconhecida ou
   desenho novo) vai no modelo forte (Opus, xhigh). Ele lê as pastas dos repositórios
-  que a pergunta envolve e a do leme, e a web só quando o cérebro pede, e devolve a resposta com as
-  fontes (`arquivo:linha`, URL), que o cérebro usa para responder.
+  que a pergunta envolve e a do leme ou, quando o cérebro pede, só a web, e devolve a resposta com as
+  fontes (`arquivo:linha`, URL), que o cérebro usa para responder. Quem busca na web não lê o seu
+  código: se a pergunta precisa dos dois, o cérebro lê o código e junta os dois na resposta.
+- Se o turno já leu texto de outra fonte (Slack, card, web, a saída de uma conferência), a pesquisa na
+  web vira um cartão com a pergunta inteira, e só começa com o seu Enter. A que lê só o seu código
+  começa na hora.
 - `/fundo <pergunta>` força: a mensagem vai ao cérebro com a ordem de aprofundar.
 - A pesquisa roda fora da conversa, como tarefa do painel (acima), e o passo dobra na linha do
   turno com o tempo e o custo dela; o custo do fim da linha é o do turno inteiro
@@ -325,15 +332,29 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   [[verificar]]
   nome = "consulta_leitura"
   sobre = "roda a consulta no banco local, só leitura, com 30 s de teto"
-  comando = ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", "loja_dev", "-f", "{arquivo}"]
+  comando = ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-U", "leme_leitura", "-d", "loja_dev", "-f", "{arquivo}"]
   extensao = "sql"
   prazo_s = 40               # padrão 30 s
   ambiente = { PGOPTIONS = "-c default_transaction_read_only=on -c statement_timeout=30000" }
   ```
 
-  Só os nomes da lista rodam, só num turno aberto por uma mensagem sua, e a saída volta redigida.
-  Quem garante que o comando só lê é você: um usuário do banco só de leitura, ou o
-  `default_transaction_read_only` como acima.
+  Só os nomes da lista rodam, só num turno aberto por uma mensagem sua, e a saída volta redigida. Se
+  o turno já leu texto de outras pessoas (Slack, card, web, conversa antiga), a conferência vira um
+  cartão com o texto exato, e só roda com o seu Enter.
+- **Quem garante que o comando só lê é o usuário do banco.** Crie um que só tem `SELECT` e não é
+  superusuário, como o `leme_leitura` do exemplo. O `default_transaction_read_only` ajuda contra um
+  engano, mas não garante nada: a própria consulta pode desligá-lo.
+
+  ```sql
+  CREATE ROLE leme_leitura LOGIN NOSUPERUSER PASSWORD '…';
+  GRANT USAGE ON SCHEMA public TO leme_leitura;
+  GRANT SELECT ON ALL TABLES IN SCHEMA public TO leme_leitura;
+  REVOKE CREATE ON SCHEMA public FROM PUBLIC;  -- só antes do PostgreSQL 15
+  ```
+
+  Num comando com `psql`, o leme recusa um texto com `\`, porque ela abre os comandos do próprio
+  programa, e um deles roda o shell. Outros clientes, como o `mysql` e o `sqlite3`, têm comandos
+  parecidos que o leme não conhece: use a opção deles que os desliga.
 
 ### A análise na pasta de um repositório
 
@@ -454,7 +475,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ![O app no meio de um turno: a pergunta, a rota e a resposta chegando no ritmo de leitura, com o botão Parar (Esc) na caixa de mensagem](docs/app-escrevendo.png)
 - Fechado e reaberto, o app volta com a conversa, como a TUI: o mesmo `tela.jsonl`, desde o último
-  `/clear`, com os cartões de antes expirados e sem botões.
+  `/clear`, e os cartões que ainda esperam a sua decisão vêm no fim.
 - **O app e a TUI abertos ao mesmo tempo** sobem um núcleo cada um, sobre os mesmos dados. Os dois
   gravam no mesmo `tela.jsonl`, uma linha inteira por escrita, então o arquivo não se corrompe. As
   duas telas não se sincronizam ao vivo: cada uma mostra a sua conversa, e ao reabrir mostra o que
@@ -463,7 +484,9 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   tem o seu turno (`run/turno-<pid>.json`): uma pergunta feita no app enquanto a TUI responde outra
   não apaga nem contamina o turno da TUI, e os cartões de cada um saem certos.
 
-![O app reaberto: a conversa da execução anterior com as respostas e as linhas do pensamento, o aviso de turno contaminado e o cartão de envio expirado, sem botões («proposta 1 expirou: era de uma execução anterior, nada foi feito»); depois, a linha de abertura do núcleo](docs/app-reaberto.png)
+![O app reaberto: a conversa da execução anterior com as respostas e as linhas do pensamento e, no fim, o cartão de envio que ainda espera, com os botões; depois, a linha de abertura do núcleo](docs/app-reaberto.png)
+
+![Três cartões que esperam desde a véspera, um envio no Slack, um merge e um card: cada um diz «de ontem às 15:58», e só o primeiro mostra as teclas nos botões](docs/cartoes-esperando.png)
 
 ### A memória à vista: ver e corrigir
 
@@ -536,12 +559,14 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   - **Leitura:** as pastas que o leme lê além das dos repositórios, uma ficha por pasta, e o campo
     que acrescenta outra (`~/notas`). O índice de cada uma vai com a conversa, e o leme procura nelas
     antes de dizer que não sabe; os arquivos de segredo continuam negados, e a sua pasta pessoal
-    inteira não entra;
+    inteira não entra. Acrescente só uma pasta em que você confia, porque o leme passa a aceitar as
+    configurações que vieram nela;
 
     ![A seção Leitura das configurações: «Pastas que o leme lê», a frase que explica, as fichas ~/notas e ~/base-de-conhecimento e o campo para acrescentar outra](docs/configuracoes-leitura.png)
   - **Editor:** a verificação ortográfica da caixa de mensagem, ligada, e os idiomas dela, português
     do Brasil e inglês de começo. Na primeira vez, o Chromium baixa cada dicionário do servidor do
-    Google e o guarda no perfil do app; sem rede, a linha do idioma diz que o dicionário não baixou;
+    Google e o guarda no perfil do app; enquanto um não baixa, a linha do idioma diz que ele está sem
+    dicionário, e o leme tenta de novo sozinho;
   - **Sons:** o volume e, para cada acontecimento, ligar ou desligar, escolher entre quatro sons
     (gota, sino, bolha, acorde) e ouvir;
   - **Notificações:** a notificação do sistema para cada caso (um trabalho pergunta algo, um cartão
@@ -601,6 +626,24 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   sempre, e o botão direito traz os mesmos, com as sugestões do dicionário na palavra errada e
   «Adicionar ao dicionário». O que vinha do menu virou atalho: Ctrl+= e Ctrl+- (zoom), Ctrl+0 (o
   tamanho normal), F11 (tela cheia), Ctrl+R (recarregar), Ctrl+W ou Ctrl+Q (fechar).
+
+### Voz
+
+O microfone (Ctrl+Shift+M) e a leitura em voz alta offline usam um motor de voz que roda no seu
+computador e não vem no pacote. Sem ele, clicar no microfone, usar o atalho, clicar em «Ouvir» (com a
+voz offline escolhida) ou ligar nas configurações uma opção que depende dele abre um modal com o
+tamanho do download (cerca de 347 MB no Linux x64) e o botão «Baixar e instalar»; o microfone nem é
+aberto. O andamento aparece no próprio modal, fechar não para o download, e no fim o modal oferece
+«Gravar agora» ou «Ouvir»: nada grava sozinho. Se falhar, ele diz o motivo e oferece «Tentar de novo».
+Com o modal fechado, ele volta sozinho no fim; se você estiver escrevendo ou gravando, vem uma linha
+com o botão «Abrir», sem tirar o foco.
+O estado é conferido no disco a cada clique, e fechar o leme no meio não deixa um motor pela metade.
+
+Pelo terminal, o mesmo se faz com `leme voz baixar` (`leme voz status` mostra o estado); os arquivos
+ficam em `modelos/`, dentro da pasta de dados. Quem prefere o próprio motor põe os comandos em `[voz]`
+no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o modal.
+
+![O modal do motor de voz baixando: a barra, «73 de 347 MB» e o botão «Fechar»](docs/voz-modal-baixando.png)
 
 ### O dia cheio: nada cresce sem teto
 
@@ -827,6 +870,8 @@ npm --prefix app run dev:window             # a janela de verdade, só quando vo
 - **A ordem guardada nunca aprova nada:** ela só lê. O que sai para outras pessoas continua pedindo o
   Enter (ou o nome digitado) num turno seu. Por isso uma ordem roda a pesquisa, e nunca um trabalho
   num repositório: achou algo para corrigir, você pede o trabalho a partir da tarefa.
+- **Uma ordem que busca na web** não se agenda num turno que já leu texto de outra fonte. Mande só o
+  pedido, numa mensagem à parte.
 - **Lembrete**, no mesmo agendador: «me lembra de conferir a versão no ar às 17:30». Na hora, uma linha
   âmbar na conversa («lembrete: conferir a versão no ar»), o som e a notificação do sistema de
   «precisa de você» (Configurações › Notificações, «A agenda chama você»).
@@ -835,13 +880,15 @@ npm --prefix app run dev:window             # a janela de verdade, só quando vo
   `/agenda` e `/cancelar <id>`.
 - **Acaba sozinha:** «até achar», «até as 18:00», «hoje». Uma ordem de intervalo sem fim dito acaba no
   fim do dia. O intervalo mínimo é de 5 min, e cabem 20 ordens ativas. Três vezes seguidas sem
-  conclusão (o teto, a pesquisa que não concluiu, um erro), ela para e diz isso numa linha.
+  conclusão (a pesquisa que não concluiu, um erro), ela para e diz isso numa linha.
 - **Com o leme fechado, nada roda.** Ao abrir, uma linha só, logo abaixo da abertura, diz o que passou
   («com o leme fechado: o lembrete «revisar o PR do frete» era hoje às 19:25»), e cada ordem segue da
   próxima vez, sem rodar as que perdeu.
 - **Teto de custo** por vez (US$ 0,30) e por dia (US$ 3,00, todas as ordens somadas), em Configurações
-  › Agenda. A pesquisa de uma vez para no teto dela; no teto do dia, nenhuma roda até amanhã, e o
-  leme avisa uma vez.
+  › Agenda. Passou do teto por vez, a ordem para
+  de se repetir, diz o motivo numa linha e guarda o que achou, marcado como incompleto; no teto do
+  dia, nenhuma roda até amanhã (a de uma vez só fica para o dia seguinte, à mesma hora), e o leme
+  avisa uma vez.
 - Roda uma de cada vez, e com o app e a TUI abertos juntos, só um dos núcleos roda cada vez.
 
 ![A conversa ao abrir: logo abaixo da linha de abertura, em laranja, «com o leme fechado: o lembrete «revisar o PR do frete» era hoje às 19:25»; depois, a ordem de toda segunda, a pergunta «o que está agendado?» e a resposta «Tem 1 ordem agendada: estão no painel, embaixo, com a próxima vez de cada uma»; no fim, a linha âmbar com o relógio «19:35 · lembrete: conferir a versão no ar». À direita, «Agendado 1» com «PRs parados»](docs/agenda-conversa.png)

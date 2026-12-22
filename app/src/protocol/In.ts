@@ -17,4 +17,4 @@ enter?: boolean, } | { "t": "answer", id: string, text: string, } | { "t": "told
 /**
  * Id do pedido, devolvido em `Out::Speech`.
  */
-id: number, text: string, voice?: string, rate?: number, } | { "t": "voicesetup" };
+id: number, text: string, voice?: string, rate?: number, } | { "t": "voicesetup" } | { "t": "voicecheck", id: number, };

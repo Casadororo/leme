@@ -24,7 +24,7 @@ pub enum Tier {
 /// O nível de cada tipo de proposta; um tipo desconhecido vale o mais alto.
 pub fn tier(kind: &str) -> Tier {
     match kind {
-        "trabalho" | "regra" => Tier::T1,
+        "trabalho" | "regra" | "conferencia" | "pesquisa" => Tier::T1,
         "envio" | "card" => Tier::T2,
         _ => Tier::T3,
     }
@@ -181,6 +181,8 @@ pub fn verbs(kind: &str) -> (&'static str, &'static str, &'static str) {
         "trabalho" => ("Subir", "Subindo…", "Subiu"),
         "merge" => ("Mergear", "Mergeando…", "Mergeado"),
         "regra" => ("Mudar", "Mudando…", "Mudou"),
+        "conferencia" => ("Rodar", "Rodando…", "Rodou"),
+        "pesquisa" => ("Pesquisar", "Começando…", "Começou"),
         _ => ("Aprovar", "Executando…", "Feito"),
     }
 }
@@ -358,10 +360,48 @@ pub fn tier_words(t: Tier) -> &'static str {
 }
 
 /// O aviso do cartão: só quando o turno contaminado é o que faz a ação pedir o Enter (T1 pedido pelo
-/// operador). Em T2 e T3 o Enter é a regra, e a linha do turno não diz nada.
+/// operador), e na mudança de uma regra, que pede sempre: um texto de fora pode ter escrito a dela. Em T2
+/// e T3 o Enter é a regra, e a linha do turno não diz nada.
 pub fn taint_warning(p: &Proposal) -> Option<&'static str> {
-    (p.contaminated && tier(&p.kind) == Tier::T1 && p.asked)
+    (p.contaminated && tier(&p.kind) == Tier::T1 && (p.asked || p.kind == "regra"))
         .then_some("o leme leu mensagens de outras pessoas; confira antes de confirmar")
+}
+
+/// O aviso do cartão: o do turno contaminado ou, num envio, o do destino (`slack::warning`).
+pub fn warning(p: &Proposal) -> Option<String> {
+    match p.kind.as_str() {
+        "envio" => crate::slack::warning(&p.args),
+        "pesquisa" => Some(
+            "esta pergunta vai para buscadores e páginas da web, e o leme leu textos de outras fontes \
+             antes de escrevê-la: confira se não leva nada que não pode sair"
+                .into(),
+        ),
+        _ => taint_warning(p).map(String::from),
+    }
+}
+
+/// O texto que o operador aprova é o que ele lê: sem caractere de controle (o que um terminal obedece
+/// em vez de mostrar) nem invisível (o que muda a ordem das letras ou some da tela). A quebra de linha
+/// do Windows vira a comum.
+pub fn plain_text(text: &str) -> Res<String> {
+    let text = text.replace("\r\n", "\n");
+    let hidden = |c: char| {
+        c.is_control() && !matches!(c, '\n' | '\t')
+            || matches!(c,
+                '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+                | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+    };
+    match text.chars().find(|c| hidden(*c)) {
+        Some(c) => Err(format!(
+            "o texto tem um caractere que não aparece na tela (U+{:04X}): escreva sem ele",
+            u32::from(c)
+        )
+        .into()),
+        None => Ok(text),
+    }
 }
 
 /// O operador pediu a ação neste turno: as palavras que o cérebro cita (`ordem`) estão na mensagem
@@ -435,7 +475,7 @@ pub fn progress_path(cfg: &Config) -> PathBuf {
 
 /// O andamento do turno no arquivo `turn` (`turn_file`).
 pub fn progress_at(turn: &Path) -> Option<Value> {
-    serde_json::from_str(&std::fs::read_to_string(turn.with_extension("andamento.json")).ok()?).ok()
+    serde_json::from_str(&crate::platform::read(&turn.with_extension("andamento.json")).ok()?).ok()
 }
 
 /// Abre o turno do processo (o dos testes que propõem sem cérebro).
@@ -465,7 +505,7 @@ pub fn turn(cfg: &Config) -> Option<Value> {
 
 /// O turno do arquivo dado, se estiver aberto e for recente.
 pub fn read_at(path: &Path) -> Option<Value> {
-    let t: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let t: Value = serde_json::from_str(&crate::platform::read(path).ok()?).ok()?;
     let at = t["at"].as_i64()?;
     (time::now_ms() - at < TURN_MAX_MS).then_some(t)
 }
@@ -483,11 +523,39 @@ pub fn close_turn(cfg: &Config) -> Option<Value> {
 
 /// Fecha o turno do arquivo dado (`turn_file`).
 pub fn close_at(path: &Path) -> Option<Value> {
+    let _held = path.exists().then(|| hold(path));
     let t = read_at(path);
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(path.with_extension("andamento.json"));
     let _ = std::fs::remove_file(path.with_extension(READS));
+    let _ = std::fs::remove_file(path.with_extension(LOCK));
     t
+}
+
+/// Ao lado do turno, a trava de quem o muda.
+const LOCK: &str = "trava";
+
+/// A trava do turno, solta quando o arquivo devolvido se fecha, ou com o fim do processo. Sem conseguir
+/// travar, quem chama segue assim mesmo.
+fn hold(path: &Path) -> Option<std::fs::File> {
+    let lock = std::fs::File::create(path.with_extension(LOCK)).ok()?;
+    lock.lock().ok()?;
+    Some(lock)
+}
+
+/// Muda o turno do arquivo `path`, se ele estiver aberto. O núcleo, o portão e o `leme mcp` o gravam ao
+/// mesmo tempo: sem a trava, a gravação de um apagaria a contaminação que o outro acabou de marcar. Quem
+/// só lê não trava, então o arquivo troca inteiro, e nunca aparece pela metade.
+fn edit_turn(path: &Path, change: impl FnOnce(&mut Value)) -> Res<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let _held = hold(path);
+    if let Some(mut t) = read_at(path) {
+        change(&mut t);
+        crate::platform::replace(path, &t.to_string(), false)?;
+    }
+    Ok(())
 }
 
 /// Ao lado do turno, as leituras do cérebro nele (uma linha por ferramenta). Fica num arquivo à
@@ -520,22 +588,38 @@ pub fn contaminate(cfg: &Config) -> Res<()> {
 
 /// Marca contaminado o turno do arquivo `path` (`turn_file`).
 pub fn contaminate_at(path: &Path) -> Res<()> {
-    if let Some(mut t) = read_at(path) {
+    edit_turn(path, |t| {
         t["contaminado"] = true.into();
-        std::fs::write(path, t.to_string())?;
-    }
-    Ok(())
+        // Com outra origem no turno, a conferência deixa de ser a única (`check_needs_enter`).
+        t["so_conferencia"] = false.into();
+    })
+}
+
+/// O que uma conferência devolveu é texto de terceiros (as linhas de um banco) e contamina o turno
+/// como qualquer outro; a marca à parte diz que nada mais o contaminou.
+pub fn contaminate_by_check(cfg: &Config) -> Res<()> {
+    edit_turn(&turn_path(cfg), |t| {
+        if t["contaminado"] != true {
+            t["contaminado"] = true.into();
+            t["so_conferencia"] = true.into();
+        }
+    })
+}
+
+/// A conferência pede o Enter quando entrou no turno texto de terceiros (Slack, card, web, conversa
+/// antiga): ele pode ter escrito a consulta. O que só as próprias conferências trouxeram não conta,
+/// senão corrigir a consulta e conferir de novo, no mesmo turno, pararia a cada vez.
+pub fn check_needs_enter(turn: &Value) -> bool {
+    turn["contaminado"] == true && turn["so_conferencia"] != true
 }
 
 /// O núcleo trocou o processo do cérebro para o modelo forte (`brain::Brain::turn`): o turno do
 /// arquivo `path` ganha `forte` (`true`, ou o motivo da recusa do CLI), que a ferramenta
 /// `pensar_fundo` espera para voltar ao modelo.
 pub fn think_at(path: &Path, refused: Option<&str>) -> Res<()> {
-    if let Some(mut t) = read_at(path) {
+    edit_turn(path, |t| {
         t["forte"] = refused.map_or(json!(true), |e| json!(e));
-        std::fs::write(path, t.to_string())?;
-    }
-    Ok(())
+    })
 }
 
 /// O passo de um trabalhador no turno (`aprofundar`): vai para o turno aberto, que a conversa lê ao
@@ -557,14 +641,10 @@ pub fn push_turn(cfg: &Config, key: &str, v: &Value) -> Res<()> {
 /// O mesmo, no turno do arquivo `path` (`turn_file`): o núcleo põe nele as imagens do operador antes
 /// de mandar a mensagem ao cérebro.
 pub fn push_at(path: &Path, key: &str, v: &Value) -> Res<()> {
-    if let Some(mut t) = read_at(path) {
-        match t[key].as_array_mut() {
-            Some(a) => a.push(v.clone()),
-            None => t[key] = json!([v]),
-        }
-        std::fs::write(path, t.to_string())?;
-    }
-    Ok(())
+    edit_turn(path, |t| match t[key].as_array_mut() {
+        Some(a) => a.push(v.clone()),
+        None => t[key] = json!([v]),
+    })
 }
 
 /// `log/acoes.jsonl`: o que foi proposto, decidido e feito; só acréscimo, 0600.
@@ -597,6 +677,10 @@ pub struct Proposal {
     /// O operador pediu a ação com as palavras dele no turno em que ela nasceu.
     pub asked: bool,
     pub status: String,
+    /// Quando nasceu: a hora do turno que a propôs (0: não se sabe).
+    pub at: i64,
+    /// Como terminou, com o texto que o cartão mostra.
+    pub result: String,
 }
 
 /// Grava uma proposta pendente. Recusa se não há turno aberto pelo operador. `asked`: o operador pediu
@@ -612,7 +696,8 @@ pub fn propose(
     let t = require_turn(cfg)?;
     let contaminated = t["contaminado"] == true;
     let ws = t["ws"].as_str().unwrap_or_default();
-    let pre = json!({"contaminado": contaminated, "turno": t["at"], "pedido": asked});
+    let pre =
+        json!({"contaminado": contaminated, "turno": t["at"], "pedido": asked, "espera": true});
     let tx = db::write(c)?;
     let id = db::next_id(&tx, "proposal")?;
     tx.execute(
@@ -631,7 +716,7 @@ pub fn propose(
 pub fn get(c: &Connection, id: i64) -> Res<Proposal> {
     c.query_row(
         "SELECT id, kind, args, args_hash, coalesce(rationale, ''), coalesce(preconditions, '{}'), status,
-                coalesce(ws, '')
+                coalesce(ws, ''), coalesce(result, '')
          FROM proposal WHERE id = ?1",
         [id],
         |r| {
@@ -646,6 +731,8 @@ pub fn get(c: &Connection, id: i64) -> Res<Proposal> {
                 contaminated: pre["contaminado"] == true,
                 asked: pre["pedido"] != false,
                 status: r.get(6)?,
+                at: pre["turno"].as_i64().unwrap_or(0),
+                result: r.get(8)?,
             })
         },
     )
@@ -665,6 +752,47 @@ pub fn pending_after(c: &Connection, after: i64, ws: &str) -> Res<Vec<i64>> {
     Ok(ids)
 }
 
+/// As que esperam a decisão, também as de antes de o leme fechar. Sem `espera`, a proposta é de uma
+/// versão que dizia na tela que o cartão expirou, e ele não volta.
+pub fn waiting(c: &Connection) -> Res<Vec<i64>> {
+    let ids = c
+        .prepare(
+            "SELECT id FROM proposal WHERE status = 'pendente'
+             AND json_extract(preconditions, '$.espera') = 1 ORDER BY id",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(ids)
+}
+
+/// O operador desistiu do cartão, ou o corrigiu e vem outro: só com as palavras dele no turno, e nunca
+/// num turno que leu texto de outras pessoas, que poderia pedir para sumir com um pedido dele. O cartão
+/// diz que foi o leme que o tirou, e por quais palavras.
+pub fn withdraw(c: &Connection, cfg: &Config, id: i64, order: &str) -> Res<String> {
+    let t = require_turn(cfg)?;
+    if !asked(t["pedido"].as_str().unwrap_or_default(), order) {
+        return Err(
+            "tirar um cartão é do operador: passe em ordem as palavras dele, literais, que desistem \
+             do pedido ou o corrigem; sem elas, o cartão fica."
+                .into(),
+        );
+    }
+    let p = get(c, id)?;
+    if t["contaminado"] == true {
+        return Err(format!(
+            "este turno leu texto de outras pessoas, e nele nenhum cartão sai: diga ao operador que o \
+             cartão «{}» (proposta {id}) continua esperando e que quem o recusa, se quiser, é ele.",
+            headline(&p)
+        )
+        .into());
+    }
+    let quote = order.trim_matches(|c: char| !c.is_alphanumeric());
+    let quote = crate::context::cut(&crate::redact::redact(quote), 80);
+    let why = format!("o leme tirou, porque você disse «{quote}»");
+    decide_as(c, cfg, id, "recusada", None, Some(&why))?;
+    Ok(format!("a proposta {id} saiu da espera: nada foi feito."))
+}
+
 pub fn last_id(c: &Connection) -> Res<i64> {
     Ok(
         c.query_row("SELECT coalesce(max(id), 0) FROM proposal", [], |r| {
@@ -673,11 +801,25 @@ pub fn last_id(c: &Connection) -> Res<i64> {
     )
 }
 
-/// `aprovada`, `recusada` ou `expirada`; só de uma pendente.
+/// `aprovada` ou `recusada`; só de uma pendente.
 pub fn decide(c: &Connection, cfg: &Config, id: i64, status: &str) -> Res<()> {
+    decide_as(c, cfg, id, status, None, None)
+}
+
+/// `hash`: só se os argumentos ainda são estes. `why`: o que o cartão diz de uma decisão que não foi do
+/// operador.
+fn decide_as(
+    c: &Connection,
+    cfg: &Config,
+    id: i64,
+    status: &str,
+    hash: Option<&str>,
+    why: Option<&str>,
+) -> Res<()> {
     let n = c.execute(
-        "UPDATE proposal SET status = ?2, decided_at = ?3 WHERE id = ?1 AND status = 'pendente'",
-        params![id, status, time::now_ms()],
+        "UPDATE proposal SET status = ?2, decided_at = ?3, result = coalesce(?5, '')
+         WHERE id = ?1 AND status = 'pendente' AND args_hash = coalesce(?4, args_hash)",
+        params![id, status, time::now_ms(), hash, why],
     )?;
     if n == 0 {
         return Err(format!("a proposta {id} não está pendente").into());
@@ -693,15 +835,26 @@ pub fn confirm(p: &Proposal) -> Option<&str> {
     (tier(&p.kind) == Tier::T3).then(|| p.args["alvo"].as_str().unwrap_or("?"))
 }
 
-/// Aprova: um T3 só com o nome do alvo digitado, igual (`.claude/rules/seguranca.md`).
-pub fn approve(c: &Connection, cfg: &Config, id: i64, typed: Option<&str>) -> Res<()> {
+/// Aprova: um T3 só com o nome do alvo digitado, igual (`.claude/rules/seguranca.md`). `seen` é o
+/// `args_hash` do cartão que a tela mostrou: com o cartão esperando por horas, outra janela do leme
+/// pode ter trocado o texto ou o destino, e a aprovação só vale para o que o operador viu.
+pub fn approve(
+    c: &Connection,
+    cfg: &Config,
+    id: i64,
+    typed: Option<&str>,
+    seen: Option<&str>,
+) -> Res<()> {
     let p = get(c, id)?;
+    if seen.is_some_and(|h| h != p.args_hash) {
+        return Err("o cartão mudou depois de você o ver: confira e aprove de novo".into());
+    }
     if let Some(name) = confirm(&p)
         && typed.map(str::trim) != Some(name)
     {
         return Err(format!("para aprovar, digite o nome do alvo: {name}").into());
     }
-    decide(c, cfg, id, "aprovada")
+    decide_as(c, cfg, id, "aprovada", Some(&p.args_hash), None)
 }
 
 /// O operador editou o texto: a proposta continua pendente e pede o Enter de novo. Um T3 não se
@@ -757,20 +910,52 @@ pub fn execute(
             None => ("falhou", e.to_string()),
         },
     };
-    c.execute(
-        "UPDATE proposal SET status = ?2, result = ?3 WHERE id = ?1",
-        params![id, status, result],
-    )?;
-    let t = match (status, &ran) {
-        ("pendente", _) => "cancelada",
-        ("aprovada", _) => "incerta",
+    let t = match status {
+        "pendente" => "cancelada",
+        "aprovada" => "incerta",
         _ => "resultado",
     };
-    log_action(
-        cfg,
-        json!({"t": t, "id": id, "at": time::now_ms(), "status": status, "resultado": result}),
-    )?;
-    ran
+    let kept = c
+        .execute(
+            "UPDATE proposal SET status = ?2, result = ?3 WHERE id = ?1",
+            params![id, status, result],
+        )
+        .map_err(Into::into)
+        .and_then(|_| {
+            log_action(
+                cfg,
+                json!({"t": t, "id": id, "at": time::now_ms(), "status": status, "resultado": result}),
+            )
+        });
+    // A escrita saiu e só o registro dela falhou: dizer «falhou» levaria a pedir de novo.
+    ran.map(|d| match kept {
+        Ok(()) => d,
+        Err(_) => Done {
+            said: format!("{} (o leme não conseguiu gravar o registro)", d.said),
+            ..d
+        },
+    })
+}
+
+/// O motivo de uma falha, para o cartão: um erro de arquivo do próprio leme vira frase, sem o texto do
+/// sistema (que fica no resultado da proposta e no log). Num envio e num card ele só acontece antes de
+/// o pedido ir ao trabalhador.
+pub fn why(kind: &str, e: &(dyn std::error::Error + 'static)) -> String {
+    let Some(io) = e.downcast_ref::<std::io::Error>() else {
+        return crate::db::say(&e.to_string());
+    };
+    let what = match io.kind() {
+        std::io::ErrorKind::StorageFull => "o disco está cheio",
+        std::io::ErrorKind::BrokenPipe => "o trabalhador fechou antes de receber o pedido",
+        std::io::ErrorKind::PermissionDenied => {
+            "o leme não tem permissão para gravar na pasta dele"
+        }
+        _ => "um arquivo de trabalho do leme não pôde ser gravado",
+    };
+    match kind {
+        "envio" | "card" => format!("{what}. Nada saiu"),
+        _ => what.into(),
+    }
 }
 
 /// A conferência que chegou depois do «feito»: vai para o resultado da proposta e para o log.
@@ -817,6 +1002,8 @@ pub fn title(kind: &str) -> &str {
         "card" => "card novo",
         "merge" => "merge de PR",
         "regra" => "mudança numa regra de trabalho",
+        "conferencia" => "conferência",
+        "pesquisa" => "pesquisa na web",
         k => k,
     }
 }
@@ -861,6 +1048,12 @@ pub fn target(p: &Proposal) -> String {
             &sha[..sha.len().min(7)]
         );
     }
+    if p.kind == "conferencia" {
+        return p.args["nome"].as_str().unwrap_or("?").to_string();
+    }
+    if p.kind == "pesquisa" {
+        return "buscadores e páginas da web".into();
+    }
     crate::slack::place(&p.args)
 }
 
@@ -884,7 +1077,7 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
     if !p.rationale.is_empty() {
         out.push(format!("  por quê: {}", p.rationale));
     }
-    if let Some(w) = taint_warning(p) {
+    if let Some(w) = warning(p) {
         out.push(format!("  ⚠ {w}"));
     }
     out.push(if !needs_enter(t, p.contaminated, p.asked) {
@@ -893,6 +1086,10 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
         "Enter começa · x recusa · e edita".into()
     } else if p.kind == "regra" {
         "Enter muda · x recusa".into()
+    } else if p.kind == "conferencia" {
+        "Enter roda · x recusa · e edita".into()
+    } else if p.kind == "pesquisa" {
+        "Enter pesquisa · x recusa · e edita".into()
     } else if let Some(name) = confirm(p) {
         format!("digite {name} e Enter para aprovar · x recusa")
     } else if p.kind == "card" {
@@ -1033,6 +1230,30 @@ mod tests {
         assert_eq!(summary(many, true), ("a b…".into(), false));
     }
 
+    /// O envio saiu e só o registro dele falhou: continua feito, com o aviso, e nunca «falhou», que
+    /// ofereceria mandar de novo.
+    #[test]
+    fn a_send_that_went_out_is_never_a_failure() {
+        let cfg = config("saiu-sem-registro");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        let args = json!({"canal": "C1", "texto": "bom dia"});
+        open_turn(&cfg, "pedidos", "avisa o time").unwrap();
+        let id = propose(&c, &cfg, "envio", &args, "", true).unwrap();
+        decide(&c, &cfg, id, "aprovada").unwrap();
+        // No lugar do registro, uma pasta: nada se grava nele.
+        let log = cfg.data_dir.join("log/acoes.jsonl");
+        std::fs::remove_file(&log).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        let sent = execute(&c, &cfg, id, |_| Ok(Done::new("enviada", None))).unwrap();
+        assert_eq!(
+            sent.said,
+            "enviada (o leme não conseguiu gravar o registro)"
+        );
+        assert_eq!(get(&c, id).unwrap().status, "feita");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     #[test]
     fn proposals_need_a_turn_and_keep_what_was_approved() {
         let cfg = config("actions");
@@ -1123,6 +1344,32 @@ mod tests {
                 "decisao"
             ]
         );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Várias gravações do turno ao mesmo tempo: nenhuma apaga a outra, e a contaminação fica.
+    #[test]
+    fn side_by_side_changes_keep_the_taint() {
+        let cfg = config("turno-trava");
+        open_turn(&cfg, "pedidos", "x").unwrap();
+        let path = turn_path(&cfg);
+        std::thread::scope(|s| {
+            for n in 0..8 {
+                let path = &path;
+                s.spawn(move || {
+                    for i in 0..20 {
+                        push_at(path, "passos", &json!(n * 100 + i)).unwrap();
+                    }
+                });
+            }
+            s.spawn(|| contaminate_at(&path).unwrap());
+            // Quem só lê acha sempre o turno inteiro.
+            s.spawn(|| (0..500).for_each(|_| assert!(read_at(&path).is_some())));
+        });
+        let t = close_turn(&cfg).unwrap();
+        assert_eq!(t["contaminado"], true);
+        assert_eq!(t["passos"].as_array().unwrap().len(), 160);
+        assert!(!path.with_extension(LOCK).exists());
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

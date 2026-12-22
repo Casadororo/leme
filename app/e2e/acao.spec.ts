@@ -4,7 +4,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch } from './app'
+import { demoDir, launch, reads, removeDir } from './app'
 
 async function propose(page: Page) {
   await expect(page.getByTestId('link')).toHaveText('ligado')
@@ -39,11 +39,15 @@ test('criando: o clique recolhe o cartão, o botão vira «Criando…» e o rest
   const { page, close } = await launch({ env: { LEME_DEMO_LENTO_ANTES: '4' } })
   try {
     const { card, box } = await propose(page)
+    await reads(page)
     await box.press('Enter')
     // Na hora, sem esperar o núcleo.
     const working = card.getByTestId('executando')
     await expect(working).toHaveText('Criando…', { timeout: 500 })
     await expect(working).toBeDisabled()
+    // O mesmo giro do passo do trabalho e da transcrição.
+    await expect(working.locator('.spin')).toHaveCSS('animation-duration', '1s')
+    await expect(working.locator('.spin')).toHaveCSS('animation-timing-function', 'steps(30)')
     await expect(card.getByRole('button', { name: /^Recusar/ })).toHaveCount(0)
     await expect(card.getByRole('button', { name: /^Editar/ })).toHaveCount(0)
     await expect(card.locator('blockquote')).toHaveCount(0)
@@ -76,7 +80,7 @@ test('cancelar antes da escrita: o cartão volta a esperar a decisão, com os bo
 
 test('depois da escrita não há cancelar; criado com o link, e a conferência chega atrás', async () => {
   const demo = demoDir()
-  const { page, close } = await launch({ demo, env: { LEME_DEMO_LENTO_DEPOIS: '2', LEME_DEMO_LENTO_LEITOR: '4' } })
+  const { page, close } = await launch({ demo, env: { LEME_DEMO_LENTO_ANTES: '2', LEME_DEMO_LENTO_DEPOIS: '2', LEME_DEMO_LENTO_LEITOR: '4' } })
   try {
     const { card } = await propose(page)
     await card.getByRole('button', { name: /^Criar/ }).click()
@@ -96,7 +100,7 @@ test('depois da escrita não há cancelar; criado com o link, e a conferência c
     await expect.poll(() => fs.existsSync(path.join(demo, 'links-abertos.txt')) && fs.readFileSync(path.join(demo, 'links-abertos.txt'), 'utf8')).toContain('https://itens.example.test/c/42')
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -115,7 +119,7 @@ test('falhou: diz o motivo e «tentar de novo» roda de novo com o mesmo texto',
     await expect(card.getByTestId('decisao')).toHaveText('Criado', { timeout: 10_000 })
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -182,6 +186,17 @@ test('o corte diz o que esconde, e uma menção a todo mundo escondida abre o ca
   }
 })
 
+test('o cartão mostra o canal do id, e não o nome que o modelo deu', async () => {
+  const { page, close } = await launch()
+  try {
+    const { card } = await proposeSlack(page, 'avisa no canal trocado que o lote voltou')
+    await expect(card.locator('.to')).toHaveText('#geral')
+    await expect(card.locator('.warn')).toContainText('chamou este destino de «loja-suporte», mas o id é de #geral')
+  } finally {
+    await close()
+  }
+})
+
 test('não sei se saiu: o escritor parou depois do portão; o cartão manda conferir e nada oferece refazer', async () => {
   const demo = demoDir()
   fs.writeFileSync(path.join(demo, 'muda'), '')
@@ -195,7 +210,62 @@ test('não sei se saiu: o escritor parou depois do portão; o cartão manda conf
     await expect(card.getByRole('button', { name: /^Criar/ })).toHaveCount(0)
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
+  }
+})
+
+test('com o texto ou o quadro em edição, a tecla não decide: nada sai, o foco volta ao que se escrevia e o rodapé diz por quê', async () => {
+  const { page, close } = await launch()
+  try {
+    const { card, box } = await propose(page)
+    const why = page.getByTestId('tecla')
+    await reads(page)
+    await card.getByRole('button', { name: /^Editar/ }).click()
+    const draft = card.getByLabel('texto da proposta')
+    await draft.fill('Dedup do lote, com a chave conferida')
+    for (const key of ['', 'x']) {
+      await box.fill(key)
+      await box.press('Enter')
+      await expect(why).toHaveText('salve ou cancele a edição antes')
+      await expect(draft).toBeFocused()
+    }
+    await expect(draft).toHaveValue('Dedup do lote, com a chave conferida')
+    await expect(card.getByTestId('executando')).toHaveCount(0)
+    await expect(card.getByTestId('decisao')).toHaveCount(0)
+    await box.fill('')
+    await card.getByRole('button', { name: 'Cancelar' }).click()
+    await card.getByRole('button', { name: /^Trocar quadro/ }).click()
+    await card.locator('input[data-edicao]').fill('acme-dados')
+    await box.press('Enter')
+    await expect(card.locator('input[data-edicao]')).toBeFocused()
+    await expect(card.getByTestId('decisao')).toHaveCount(0)
+    // Salvo, o Enter vale para o que está na tela.
+    await card.locator('input[data-edicao]').press('Enter')
+    await expect(card.locator('.to')).toHaveText('acme-dados · coluna de entrada')
+    await reads(page)
+    await box.press('Enter')
+    await expect(card.getByTestId('decisao')).toHaveText('Criado')
+  } finally {
+    await close()
+  }
+})
+
+test('o Enter cedo demais diz por quê, e quem insiste passa assim que dá tempo de ler', async () => {
+  const { page, close } = await launch()
+  try {
+    const { card, box } = await propose(page)
+    await box.press('Enter')
+    await expect(page.getByTestId('tecla')).toHaveText('o cartão acabou de aparecer: leia e tecle de novo')
+    await expect(card.getByTestId('executando')).toHaveCount(0)
+    // Uma tecla a cada 0,4 s, sem parar: se cada uma recomeçasse a contagem, nenhuma decidiria.
+    for (let i = 0; i < 5; i++) {
+      await page.waitForTimeout(400)
+      await box.press('Enter')
+    }
+    await expect(card.getByTestId('decisao')).toHaveText('Criado', { timeout: 5000 })
+    await expect(page.getByTestId('tecla')).toHaveText(/^Enter envia/)
+  } finally {
+    await close()
   }
 })
 
@@ -209,6 +279,7 @@ test('Enter na caixa vazia decide o cartão que a tela marcou, e o que o núcleo
     const t3 = page.getByTestId('proposta-1')
     await expect(t3.getByRole('button', { name: /^Mergear/ })).toBeVisible()
     // Um T3 pede o nome: o Enter da caixa vazia não o marca como rodando, e o cartão segue esperando.
+    await reads(page)
     await box.press('Enter')
     await expect(t3.getByTestId('executando')).toHaveCount(0)
     await expect(t3.getByRole('button', { name: /^Mergear/ })).toBeVisible()
@@ -231,6 +302,6 @@ test('um erro da ferramenta depois do portão: não sei se saiu, com o texto del
     await expect(card.getByTestId('tentar-de-novo')).toHaveCount(0)
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })

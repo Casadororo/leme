@@ -5,9 +5,13 @@
  */
 export type Rule = { id: string, name: string, 
 /**
- * O texto que vale; vazio, o operador a desligou. Num tipo de trabalho, o que ele é.
+ * O texto que vale, ou que volta a valer se ela for ligada. Num tipo de trabalho, o que ele é.
  */
 text: string, 
+/**
+ * `false`: o operador a desligou.
+ */
+on: boolean, 
 /**
  * É do operador (mudada, desligada ou só dele), e não a padrão.
  */

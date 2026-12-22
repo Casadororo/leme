@@ -45,7 +45,7 @@ fn view(cfg: &Config, repo: &str, n: u64) -> Res<Value> {
             "--repo",
             repo,
             "--json",
-            "state,headRefOid,title,isDraft,statusCheckRollup,reviewDecision,latestReviews,mergeable,additions,deletions,changedFiles",
+            "state,headRefOid,title,isDraft,statusCheckRollup,reviewDecision,latestReviews,reviewRequests,mergeable,additions,deletions,changedFiles",
         ],
     )?;
     Ok(serde_json::from_str(&out)?)
@@ -133,6 +133,21 @@ pub fn state(v: &Value) -> &'static str {
     }
 }
 
+/// Um PR como o painel o mostra.
+fn shown(repo: &str, n: &Value, v: &Value) -> crate::tasks::Pr {
+    crate::tasks::Pr {
+        name: format!("{repo}#{n}"),
+        title: v["title"].as_str().unwrap_or_default().into(),
+        state: state(v).into(),
+    }
+}
+
+/// O estado de agora de um PR pelo nome dele (`dono/repo#12`).
+pub fn of_name(cfg: &Config, name: &str) -> Res<crate::tasks::Pr> {
+    let (repo, n) = parse(name).ok_or("não é um PR")?;
+    Ok(shown(&repo, &n.into(), &view(cfg, &repo, n)?))
+}
+
 /// Os PRs de uma branch (a do trabalho), com o estado de cada um.
 pub fn of_branch(cfg: &Config, repo: &str, branch: &str) -> Res<Vec<crate::tasks::Pr>> {
     let out = gh(
@@ -151,14 +166,7 @@ pub fn of_branch(cfg: &Config, repo: &str, branch: &str) -> Res<Vec<crate::tasks
         ],
     )?;
     let list: Vec<Value> = serde_json::from_str(&out)?;
-    Ok(list
-        .iter()
-        .map(|v| crate::tasks::Pr {
-            name: format!("{repo}#{}", v["number"]),
-            title: v["title"].as_str().unwrap_or_default().into(),
-            state: state(v).into(),
-        })
-        .collect())
+    Ok(list.iter().map(|v| shown(repo, &v["number"], v)).collect())
 }
 
 /// A proposta de um merge: o PR aberto, o head que o operador vai ver e o nome que ele digita
@@ -179,8 +187,9 @@ pub fn proposal(cfg: &Config, pr: &str) -> Res<Value> {
     )
 }
 
-/// T3, aprovado com o nome digitado: confere de novo que o PR está aberto no mesmo head, faz o merge
-/// com esse head e confere que entrou.
+/// T3, aprovado com o nome digitado: confere de novo que o PR está aberto no mesmo head e sem um aviso
+/// ruim que o cartão não mostrava (ele pode ter esperado dias), faz o merge com esse head e confere que
+/// entrou.
 pub fn run(cfg: &Config, args: &Value) -> Res<Done> {
     let s = |k: &str| args[k].as_str().unwrap_or_default();
     let (repo, sha) = (s("repo"), s("sha"));
@@ -196,6 +205,20 @@ pub fn run(cfg: &Config, args: &Value) -> Res<Done> {
             v["headRefOid"]
                 .as_str()
                 .map_or("?", |h| &h[..h.len().min(7)])
+        )
+        .into());
+    }
+    let shown: Vec<String> = serde_json::from_value(args["checks"].clone()).unwrap_or_default();
+    let worse: Vec<String> = checks(&v)
+        .into_iter()
+        .filter(|c| actions::bad_check(c) && !shown.contains(c))
+        .collect();
+    if !worse.is_empty() {
+        return Err(format!(
+            "{repo}#{n} mudou desde o cartão, que mostrava «{}»: agora está com «{}». Nada foi feito; \
+             peça o merge de novo para ver um cartão com o estado de agora",
+            shown.join(" · "),
+            worse.join(" · ")
         )
         .into());
     }
@@ -320,6 +343,14 @@ pub mod tests {
                 .to_string()
                 .contains("não está aberto")
         );
+        // O CI ficou vermelho enquanto o cartão esperava: nada se faz, e o motivo diz o que mudou.
+        let old = proposal(&cfg, "acme/loja#15").unwrap();
+        std::fs::write(cfg.data_dir.join("run/ci-vermelho-15"), "").unwrap();
+        let err = run(&cfg, &old).unwrap_err().to_string();
+        assert!(err.contains("agora está com «CI vermelho»"), "{err}");
+        // Com o vermelho à vista no cartão, a decisão é do operador.
+        let red = proposal(&cfg, "acme/loja#15").unwrap();
+        assert!(run(&cfg, &red).is_ok());
         let moved = proposal(&cfg, "acme/loja#13").unwrap();
         let err = run(&cfg, &moved).unwrap_err().to_string();
         assert!(err.contains("o head era abc1234, agora é fff9999"), "{err}");

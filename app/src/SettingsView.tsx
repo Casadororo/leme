@@ -16,6 +16,7 @@ import type { Tone } from './protocol/Tone'
 import type { Voice } from './protocol/Voice'
 import type { VoiceStatus } from './protocol/VoiceStatus'
 import Rules from './Rules'
+import type { Need } from './VoiceModal'
 import { play, type Kind } from './sound'
 import { LAYOUTS, PALETTES } from './themes'
 import { observeSystemVoices } from './voice'
@@ -58,7 +59,7 @@ const NOTICES: [Exclude<keyof Notifications, 'unfocused_only'>, string, string][
 
 const DICT: Record<string, string> = {
   baixando: 'baixando o dicionário…',
-  falhou: 'o dicionário não baixou (sem rede?): sem marcação até baixar',
+  falhou: 'sem dicionário: não marca erros. O leme tenta baixar de novo sozinho.',
 }
 
 const names = new Intl.DisplayNames(['pt-BR'], { type: 'language' })
@@ -92,14 +93,16 @@ type Props = {
   speaking: boolean
   testVoice: (v: Voice) => void
   stopVoice: () => void
-  setupVoice: () => void
+  withVoice: (need: Need, label: string | null, go: () => void) => void
+  refreshVoice: () => void
+  patchVoice: (part: Partial<Voice>) => void
   change: (s: Settings) => void
   rules: Rule[]
   changeRule: (c: RuleChange) => void
   close: () => void
 }
 
-export default function SettingsView({ s, app, voiceStatus, speaking, testVoice, stopVoice, setupVoice, change, rules, changeRule, close }: Props) {
+export default function SettingsView({ s, app, voiceStatus, speaking, testVoice, stopVoice, withVoice, refreshVoice, patchVoice, change, rules, changeRule, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [at, setAt] = useState<Section>('Aparência')
   useEffect(() => {
@@ -183,7 +186,9 @@ export default function SettingsView({ s, app, voiceStatus, speaking, testVoice,
             speaking={speaking}
             testVoice={testVoice}
             stopVoice={stopVoice}
-            setupVoice={setupVoice}
+            withVoice={withVoice}
+            refreshVoice={refreshVoice}
+            patchVoice={patchVoice}
             change={change}
           />
         )}
@@ -313,7 +318,7 @@ function Folders({ s, change }: { s: Settings; change: (s: Settings) => void }) 
     <Row
       wide
       name="Pastas que o leme lê"
-      says="Além das pastas dos repositórios, o leme lê estas para responder: o índice de cada uma vai com a conversa, e ele procura nelas antes de dizer que não sabe. Os arquivos de segredo (.env, chaves, credenciais) continuam fora, e a sua pasta pessoal inteira não entra."
+      says="Além das pastas dos repositórios, o leme lê estas para responder: o índice de cada uma vai com a conversa, e ele procura nelas antes de dizer que não sabe. Os arquivos de segredo (.env, chaves, credenciais) continuam fora, e a sua pasta pessoal inteira não entra. Acrescente só uma pasta em que você confia: o leme passa a aceitar as configurações que vieram nela."
     >
       <div className="folders">
         <ul data-testid="pastas">
@@ -515,7 +520,7 @@ function Sounds({ s, change }: { s: Settings; change: (s: Settings) => void }) {
 
 const VOICE_ENGINES: [string, string][] = [
   ['sistema', 'Do sistema (imediato, 0 MB)'],
-  ['local', 'Neural offline (Supertonic-3 pt-BR)'],
+  ['local', 'Offline (português, no seu computador)'],
 ]
 
 const STT_LANGS: [string, string][] = [
@@ -535,7 +540,9 @@ function VoiceSection({
   speaking,
   testVoice,
   stopVoice,
-  setupVoice,
+  withVoice,
+  refreshVoice,
+  patchVoice,
   change,
 }: {
   s: Settings
@@ -543,7 +550,9 @@ function VoiceSection({
   speaking: boolean
   testVoice: (v: Voice) => void
   stopVoice: () => void
-  setupVoice: () => void
+  withVoice: (need: Need, label: string | null, go: () => void) => void
+  refreshVoice: () => void
+  patchVoice: (part: Partial<Voice>) => void
   change: (s: Settings) => void
 }) {
   const v = s.voice
@@ -553,6 +562,7 @@ function VoiceSection({
   useEffect(() => setRate(v.tts_rate), [v.tts_rate])
   useEffect(() => setVolume(v.tts_volume), [v.tts_volume])
   useEffect(() => observeSystemVoices(setSysVoices), [])
+  useEffect(() => refreshVoice(), [refreshVoice])
 
   const set = (part: Partial<Voice>) => change({ ...s, voice: { ...v, ...part } })
   const commitRate = () => {
@@ -572,6 +582,9 @@ function VoiceSection({
         ]
   const currentVoice = voiceOptions.some(([id]) => id === v.tts_voice) ? v.tts_voice : voiceOptions[0][0]
   const needsDownload = status ? !status.stt_ready || !status.tts_local_ready : false
+  // Uma opção que depende do motor só liga com ele pronto; sem ele, o modal oferece baixar e ligar.
+  const needing = (need: Need, part: Partial<Voice>) => withVoice(need, 'Ligar agora', () => patchVoice(part))
+  const engine = !status ? '' : status.downloading ? 'baixando' : needsDownload ? 'não instalado' : status.stt_engine === 'comando local' && status.tts_local_engine === 'comando local' ? 'o seu comando' : 'instalado'
 
   return (
     <>
@@ -579,28 +592,31 @@ function VoiceSection({
         name="Ler respostas automaticamente"
         says="Lê em voz alta cada resposta nova do leme assim que ela termina. Nunca lê o histórico antigo ao abrir o app."
       >
-        <Switch label="Ler respostas automaticamente" on={v.tts_auto} flip={(tts_auto) => set({ tts_auto })} />
+        <Switch label="Ler respostas automaticamente" on={v.tts_auto} flip={(tts_auto) => (tts_auto && v.tts_engine === 'local' ? needing('tts', { tts_auto }) : set({ tts_auto }))} />
       </Row>
       <Row
         name="Motor de voz"
         says={
           <>
-            Do sistema funciona na hora sem baixar nada. Neural offline usa Supertonic-3 em português (baixado sob demanda em <code className="s-cmd">~/.local/share/leme/modelos/</code>).
+            Do sistema funciona na hora, sem baixar nada. Offline usa uma voz em português que roda no seu computador.
             {status && (
               <span className="s-voice-meta" data-testid="voz-estado">
-                {' '}
-                STT: {status.stt_engine} · TTS local: {status.tts_local_engine}
-                {status.message ? ` · ${status.message}` : ''}
+                Motor de voz offline (microfone e leitura): {engine}
               </span>
             )}
           </>
         }
       >
         <div className="s-voice-col">
-          <Choose label="Motor de voz" value={v.tts_engine} list={VOICE_ENGINES} pick={(tts_engine) => set({ tts_engine, tts_voice: '' })} />
+          <Choose
+            label="Motor de voz"
+            value={v.tts_engine}
+            list={VOICE_ENGINES}
+            pick={(tts_engine) => (tts_engine === 'local' ? needing('tts', { tts_engine, tts_voice: '' }) : set({ tts_engine, tts_voice: '' }))}
+          />
           {needsDownload && (
-            <button className="ghost s-download" data-testid="baixar-voz" disabled={status?.downloading} onClick={setupVoice}>
-              {status?.downloading ? 'Baixando…' : 'Baixar motor offline'}
+            <button className="ghost s-download" data-testid="baixar-voz" onClick={() => withVoice('both', null, () => {})}>
+              {status?.downloading ? 'Ver o download' : 'Baixar motor offline'}
             </button>
           )}
         </div>
@@ -652,7 +668,7 @@ function VoiceSection({
         name="Enviar automaticamente após falar"
         says="Envia a mensagem logo depois de transcrever. Desligado (padrão), o texto entra na caixa para você revisar. Cartões de aprovação nunca são confirmados por voz."
       >
-        <Switch label="Enviar automaticamente após falar" on={v.stt_auto_send} flip={(stt_auto_send) => set({ stt_auto_send })} />
+        <Switch label="Enviar automaticamente após falar" on={v.stt_auto_send} flip={(stt_auto_send) => (stt_auto_send ? needing('stt', { stt_auto_send }) : set({ stt_auto_send }))} />
       </Row>
     </>
   )

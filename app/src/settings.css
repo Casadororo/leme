@@ -43,7 +43,7 @@
 .langs ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .langs li { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 10px; border-radius: 999px; background: var(--surface2); border: 1px solid var(--line); font-size: 13px; }
 .langs li small { color: var(--warn); font-size: 12px; }
-.langs li.warn { border-color: color-mix(in srgb, var(--warn) 40%, var(--line)); }
+.langs li.warn { border-radius: 12px; border-color: color-mix(in srgb, var(--warn) 40%, var(--line)); }
 .langs li button { padding: 3px; border-radius: 50%; }
 .setting.wide { flex-direction: column; align-items: stretch; gap: 10px; }
 .setting.wide .s-ctl { max-width: none; display: block; }

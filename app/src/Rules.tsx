@@ -37,6 +37,7 @@ export default function Rules({ rules, change }: { rules: Rule[]; change: Change
           <TextRule key={r.id} r={r} change={change} />
         ))}
       <h3 className="r-group">Modelo por tipo de trabalho</h3>
+      <p className="r-intro">Todo trabalho começa com o modelo e o esforço do tipo dele, e nunca com os que a conta tiver por padrão.</p>
       {kinds.map((r) => (
         <div className="setting" key={r.id} data-testid={`regra-${r.id}`}>
           <div className="s-info">
@@ -55,8 +56,11 @@ export default function Rules({ rules, change }: { rules: Rule[]; change: Change
       <h3 className="r-group">Suas regras</h3>
       {own.map((r) => (
         <div className="setting wide" key={r.id} data-testid={`regra-${r.id}`}>
-          <Text key={r.text} label="Regra sua" text={r.text} save={(text) => change({ id: r.id, text })} />
-          <Back r={r} change={change} label="Tirar esta regra" />
+          <Words r={r} change={change} label="Regra sua" />
+          <div className="r-head">
+            <Back r={r} change={change} label="Tirar esta regra" />
+            <Switch r={r} change={change} label="Ligar esta regra" />
+          </div>
         </div>
       ))}
       <div className="setting wide">
@@ -81,20 +85,35 @@ export default function Rules({ rules, change }: { rules: Rule[]; change: Change
 }
 
 function TextRule({ r, change }: { r: Rule; change: Change }) {
-  const on = r.text !== ''
   return (
     <div className="setting wide" data-testid={`regra-${r.id}`}>
       <div className="r-head">
         <b>
           {r.name} <Whose r={r} />
         </b>
-        <input type="checkbox" role="switch" className="switch" aria-label={r.name} checked={on} onChange={() => change(on ? { id: r.id, text: '' } : { id: r.id })} />
+        <Switch r={r} change={change} label={r.name} />
       </div>
-      {on ? <Text key={r.text} label={`Texto de ${r.name}`} text={r.text} save={(text) => change({ id: r.id, text })} /> : <p className="r-note">Desligada.</p>}
+      <Words r={r} change={change} label={`Texto de ${r.name}`} />
       {r.note && <p className="r-note">{r.note}</p>}
-      {r.mine && on && <Back r={r} change={change} label="Voltar ao padrão" />}
+      {r.text !== r.standard && <Back r={r} change={change} label="Voltar ao padrão" />}
     </div>
   )
+}
+
+function Switch({ r, change, label }: { r: Rule; change: Change; label: string }) {
+  return <input type="checkbox" role="switch" className="switch" aria-label={label} checked={r.on} onChange={() => change({ id: r.id, on: !r.on })} />
+}
+
+/** O texto da regra. Desligada, ela o mostra sem editar: é o que volta ao ligar. Apagá-lo todo desliga, e
+ * o texto não se perde. */
+function Words({ r, change, label }: { r: Rule; change: Change; label: string }) {
+  if (!r.on)
+    return (
+      <p className="r-note">
+        <b>Desligada.</b> {r.text}
+      </p>
+    )
+  return <Text key={r.text} label={label} text={r.text} save={(text) => change(text ? { id: r.id, text } : { id: r.id, on: false })} />
 }
 
 function Whose({ r }: { r: Rule }) {

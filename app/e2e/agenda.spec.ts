@@ -6,7 +6,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch, order } from './app'
+import { demoDir, launch, order, removeDir } from './app'
 
 async function ask(page: Page, text: string, done: number) {
   const box = page.getByLabel('mensagem')
@@ -108,7 +108,7 @@ test('a novidade vira tarefa pronta, e o lembrete chega na hora, com o som e a n
     expect(notices(demo)[1].to.id).toMatch(/^agenda:e2e@/)
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -121,7 +121,7 @@ test('com o leme fechado nada roda: ao abrir, uma linha diz o que passou', async
     await expect(page.locator('.event.lembrete')).toHaveCount(0)
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -147,6 +147,6 @@ test('os tetos de custo da agenda nas configurações vão ao app.toml', async (
     await expect(day).toHaveValue('50,00')
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
