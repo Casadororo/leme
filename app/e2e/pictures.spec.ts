@@ -929,3 +929,16 @@ test('voz: configurações e microfone gravando, no claro e no escuro', async ()
     await close()
   }
 })
+
+test('o leme abrindo: antes de o núcleo responder, com a mensagem já enviada', async () => {
+  const { page, close } = await launch({ scale: 2, env: { LEME_DEMO_LENTO_ABRIR: '8' }, until: 'abrindo' })
+  try {
+    const box = page.getByLabel('mensagem')
+    await box.fill('a tabela_pedidos voltou a duplicar linha?')
+    await box.press('Enter')
+    await expect(page.locator('.mine.held')).toHaveCount(1)
+    await page.screenshot({ path: path.join(dir!, 'app-abrindo.png') })
+  } finally {
+    await close()
+  }
+})
