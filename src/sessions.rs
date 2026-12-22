@@ -506,11 +506,12 @@ fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
             "pastas": [s.dir, images_dir.to_string_lossy()], "escreve": [], "raiz": s.dir,
             "repos": [s.repo]});
         let settings = crate::agy::write_work_gate(&gate_dir, "leme-sessao", &rule)?;
+        crate::agy::write_analysis_agent(&gate_dir)?;
         let add_dirs = vec![gate_dir, images_dir];
         let resume =
             (s.exchanges > 0 && !s.conversation.is_empty()).then_some(s.conversation.as_str());
         let model = cfg.resolve_model(&cfg.strong.model);
-        let cmd = crate::agy::stream_command_in(
+        let mut cmd = crate::agy::stream_command_in(
             None,
             Path::new(&s.dir),
             &model,
@@ -520,6 +521,7 @@ fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
             Some(&settings),
             false,
         );
+        cmd.args(["--agent", crate::agy::ANALYSIS_AGENT]);
         let (child, stdin, events) = brain::start(cmd)?;
         return Ok(Live {
             backend: crate::config::Backend::Agy,
@@ -775,7 +777,7 @@ fn exchange_agy(
                 }
                 .into(),
             );
-            r.cost = turn_usd;
+            r.cost += turn_usd;
             live.spent += turn_usd;
             let _ = live.child.kill();
             break;
@@ -832,8 +834,11 @@ fn exchange_agy(
                 if !conversation_id.is_empty() {
                     live.conversation = conversation_id;
                 }
-                r.cost = turn_usd.max(crate::agy::usage_usd(&usage));
-                live.spent += r.cost;
+                // Uma resposta por vez: com uma mensagem no meio vem outra, somada a esta.
+                let cost = turn_usd.max(crate::agy::usage_usd(&usage));
+                r.cost += cost;
+                live.spent += cost;
+                turn_usd = 0.0;
                 if ok && !response.trim().is_empty() {
                     r.text = response;
                 }
@@ -1145,7 +1150,13 @@ fn repo_dir(cfg: &Config, repo: &str) -> Res<(String, PathBuf)> {
 /// A primeira mensagem: quem fala com ela e como responder, o pedido do operador nas palavras dele,
 /// o que o leme já sabe (o briefing do cérebro: o fio, a memória, os links, o que já se tentou) e o
 /// cartão da frente.
-fn first_message(c: &Connection, s: &Session, said: &str, briefing: &str) -> Res<String> {
+fn first_message(
+    c: &Connection,
+    s: &Session,
+    said: &str,
+    briefing: &str,
+    backend: crate::config::Backend,
+) -> Res<String> {
     let card: String = c
         .query_row(
             "SELECT coalesce(card_md, '') FROM ws WHERE id = ?1",
@@ -1172,12 +1183,23 @@ fn first_message(c: &Connection, s: &Session, said: &str, briefing: &str) -> Res
             &card[..card.floor_char_boundary(4000)]
         );
     }
-    out += "\n## Como trabalhar\n\n\
-        - Analisar, ler código, docs e dados e testar localmente (banco local só de leitura, \
+    out += "\n## Como trabalhar\n\n";
+    // No `agy` o portão só deixa ler: prometer teste aqui faria o leme prometê-lo ao operador.
+    out += if backend == crate::config::Backend::Agy {
+        "- Ler e procurar no código e nos docs desta pasta (read_file, grep_search, find_by_name, \
+        list_dir) e ler o histórico (no terminal, só git -C na raiz e gh de leitura) você faz sem \
+        perguntar.\n\
+        - Você não grava arquivo, não roda teste nem outro comando, não consulta banco e não lê \
+        Slack nem cards. O que precisar rodar ou mudar vai no texto da resposta (o comando, o SQL, \
+        o trecho), e o leme pergunta ao operador.\n"
+    } else {
+        "- Analisar, ler código, docs e dados e testar localmente (banco local só de leitura, \
         validadores, massa sintética, uma vaga de desenvolvimento) você faz sem perguntar.\n\
         - Mudar o código do repositório para um PR, fazer commit ou push, mandar mensagem, comentar, \
         mexer em card ou rodar algo no ambiente de um cliente, não: diga ao leme o que faria e por \
-        quê, e ele pergunta ao operador.\n\
+        quê, e ele pergunta ao operador.\n"
+    };
+    out += "\
         - Ao terminar cada pedido, escreva o resultado concreto: o que encontrou, o que entregou \
         (SQL, arquivo, caminho), os números e um «O que não foi verificado». Não pergunte no meio: \
         se o resto depende de uma decisão do operador, termine com a pergunta, curta.\n\
@@ -1258,6 +1280,7 @@ pub fn talk(cfg: &Config, args: &Value, open: bool) -> Res<String> {
             &s,
             said,
             args["briefing"].as_str().ok_or("falta briefing")?,
+            cfg.backend,
         )?;
         save(&c, &s)?;
         (s, text)
@@ -1678,6 +1701,34 @@ mod tests {
         assert!(out.contains("respondi na pasta"), "{out}");
         let c = db::open(&cfg.db_path()).unwrap();
         assert_eq!(open_ones(&c).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// No `agy` a análise só lê: o primeiro pedido não manda testar.
+    #[test]
+    fn the_agy_analysis_is_not_told_to_test() {
+        let cfg = config("agy-texto");
+        let c = db::open(&cfg.db_path()).unwrap();
+        let s = Session {
+            id: "s1".into(),
+            ws: "geral".into(),
+            repo: "acme/relatorios".into(),
+            dir: "/nada".into(),
+            conversation: String::new(),
+            subject: "demora".into(),
+            state: "ativa".into(),
+            started_at: 1,
+            last_at: 1,
+            cost: 0.0,
+            exchanges: 0,
+            summarized: 0,
+            busy: false,
+        };
+        let told = |b| first_message(&c, &s, "investiga", "nada", b).unwrap();
+        assert!(told(crate::config::Backend::Claude).contains("testar localmente"));
+        let agy = told(crate::config::Backend::Agy);
+        assert!(!agy.contains("testar localmente"), "{agy}");
+        assert!(agy.contains("não roda teste nem outro comando"), "{agy}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

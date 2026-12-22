@@ -760,6 +760,17 @@ fn fake_agy(args: &[String]) {
             ));
             continue;
         }
+        if line.contains("CARO") {
+            // Uma resposta de US$ 6 na estimativa do leme.
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"caro\",\"usage\":{{\"input_tokens\":1200000}}}}}}"
+            ));
+            out(&format!(
+                "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"caro\"}}}}"
+            ));
+            continue;
+        }
         if line.contains("GASTA") {
             // Um passo caro (US$ 50 na estimativa do leme) e nada mais: só o teto para a análise.
             step += 1;

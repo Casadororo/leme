@@ -36,7 +36,10 @@ dono da conversa, da memória e das ações; o Claude Code pensa e executa.
    em background (`leme _trabalho <id>`, em `--mode accept-edits`) e análises na pasta recebem o
    portão via `--add-dir`, sem sujar o repositório, numa lista fechada (`gate_agy_work`): leem a
    pasta, escrevem nela só no trabalho (nunca em `.git`, `.agents`, `.claude` nem em segredo) e o
-   terminal é o `git` e o `gh` de leitura do cérebro. Teste, commit e push ficam com o operador: o
+   terminal é o `git` e o `gh` de leitura do cérebro. Como o `agy` 1.2.7 tirou `grep_search`,
+   `find_by_name` e `list_dir` do conjunto padrão, a análise sobe com um agente próprio
+   (`--agent leme-analise`) que os declara; o que ela e o cérebro leem sobre ela diz que aqui não se
+   testa nada. Teste, commit e push ficam com o operador: o
    `agy` headless não tem a quem perguntar, e rodar o código que o agente escreveu é sair do
    portão. O `agy` informa tokens e não dólares, então o teto da análise (`per_session_usd`) vale
    sobre uma estimativa (`agy::USD_PER_MTOKEN`). A busca numa pasta (`grep_search`) confere antes os

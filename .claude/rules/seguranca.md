@@ -21,9 +21,18 @@ núcleo, com teste.
   subagente, MCP desconhecido, segredos). Como hooks de workspace do `agy` são *fail-open* se o
   processo sair com código diferente de `0` ou stdout inválido, no modo `agy` o `leme portao` **sempre**
   sai com código `0` e imprime JSON válido (`{"decision":"allow"}` ou
-  `{"decision":"deny","reason":"portão do leme: ..."}`), inclusive em erro de parsing. Análises na
-  pasta injetam o portão de negação de segredos via `--add-dir` sem tocar em arquivos versionados
-  do repositório.
+  `{"decision":"deny","reason":"portão do leme: ..."}`), inclusive em erro de parsing. Com o
+  executável do leme sumido (trocado com o processo vivo), o plugin não se grava, e o hook já gravado
+  imprime a negação. O caminho de uma leitura ou busca é conferido também depois de seguir as
+  ligações simbólicas, dois valores para o mesmo campo são recusados, e a busca numa pasta que tem
+  um arquivo de segredo dentro é recusada se os `Includes` o pegariam.
+- **A análise na pasta no `agy` só lê.** O plugin do portão e o agente da análise (`leme-analise`,
+  que declara `grep_search`, `find_by_name` e `list_dir`) entram por `--add-dir`, sem tocar em
+  arquivos do repositório. O portão é uma lista fechada: ler e procurar na pasta do repositório e
+  nas imagens anexadas, sem segredo; no terminal, só o `git` (com `-C` na raiz) e o `gh` de leitura
+  de «Histórico»; a busca na web. Nada escreve, roda código, fala com MCP, abre subagente ou
+  navegador: o `agy` headless não tem a quem perguntar. O teto por análise vale sobre uma estimativa
+  tirada dos tokens (`agy::USD_PER_MTOKEN`).
 
 ## O app fala com o núcleo só pelos tubos
 
@@ -180,6 +189,9 @@ rodar e recusa, com o motivo de volta ao modelo:
   contaminado.
 
 ## Análise na pasta (`abrir_analise`, `seguir_analise`)
+
+No `agy` ela só lê, com o portão descrito em «O CLI oficial»; o que segue é o do Claude Code, e os
+pontos sobre o pedido do operador, a resposta que contamina o turno e os tetos valem nos dois.
 
 - Uma sessão do Claude Code na pasta de um repositório do `repos.toml`, com as permissões da conta e
   as da pasta (as mesmas dos trabalhos) e os segredos negados no `--settings`. Nunca com uma flag que

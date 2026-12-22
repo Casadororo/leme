@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 /// milissegundos).
 const THINK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
 
+const AGY_ANALYSIS: &str = "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela lê e procura no código e nos docs daquela pasta, com as instruções e as regras de lá, e lê o histórico (git e gh, só leitura). Aqui ela não roda teste nem comando, não grava arquivo, não consulta banco e não lê Slack nem cards: leia você o que ela precisar e ponha no briefing. Use quando o pedido precisa de várias etapas de leitura dentro de um repositório: achar a causa de um erro, levantar onde algo é usado, escrever uma consulta ou um ajuste que o operador vai rodar. Não use para pergunta simples (responda você) nem para raciocínio difícil que não precisa do repositório (pensar_fundo). A ferramenta espera a resposta dela (de segundos a alguns minutos) e devolve o texto; você responde ao operador na sua voz. Não pede «pode»: só passe em ordem as palavras do operador neste turno.";
+
 pub(crate) fn tools(cfg: &Config) -> Value {
     let ro = json!({"readOnlyHint": true, "openWorldHint": false});
     let mut repos = json!({"type": "string"});
@@ -197,6 +199,14 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             "annotations": {"readOnlyHint": true, "openWorldHint": false},
         }
     ]);
+    // No `agy` a análise só lê (`gate_agy_work`): a descrição não promete o que ela não faz.
+    if cfg.backend == crate::config::Backend::Agy
+        && let Some(t) = list
+            .as_array_mut()
+            .and_then(|l| l.iter_mut().find(|t| t["name"] == "abrir_analise"))
+    {
+        t["description"] = AGY_ANALYSIS.into();
+    }
     // Sem ferramenta de leitura no cards.toml, o cérebro nem vê a de ler cards.
     if !cards::reading(cfg).is_empty() {
         list.as_array_mut().unwrap().push(json!({
@@ -828,6 +838,22 @@ mod tests {
             )
             .is_none()
         );
+        // No `agy` a análise só lê, e a descrição dela diz isso.
+        let agy = Config {
+            backend: crate::config::Backend::Agy,
+            ..cfg.clone()
+        };
+        let described = |c: &Config| {
+            tools(c)
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == "abrir_analise")
+                .unwrap()["description"]
+                .to_string()
+        };
+        assert!(described(&cfg).contains("testa localmente"));
+        assert!(described(&agy).contains("não roda teste nem comando"));
         let list = handle(&cfg, &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
         let names: Vec<&str> = list["result"]["tools"]
             .as_array()

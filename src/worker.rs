@@ -362,6 +362,7 @@ pub fn gate_agy(rule: &Value, used: u64, raw_tool: &str, raw_args: &Value) -> Re
             .find_map(|k| raw_args[*k].as_str())
             .filter(|s| !s.is_empty())
     };
+    one_target(rule, raw_tool, raw_args)?;
     if rule["modo"] == "trabalho" {
         return gate_agy_work(rule, raw_tool, raw_args);
     }
@@ -395,6 +396,49 @@ pub fn gate_agy(rule: &Value, used: u64, raw_tool: &str, raw_args: &Value) -> Re
 
     let (canonical, input) = crate::agy::normalize_tool(raw_tool, raw_args);
     gate(rule, used, &canonical, &input)
+}
+
+/// O que vale nos dois modos, antes da lista de cada um. Um campo pode chegar com mais de um nome e o
+/// portão confere um, então dois valores diferentes não passam. E uma ligação simbólica não leva a
+/// leitura nem a busca a um segredo ou para fora das `pastas`.
+fn one_target(rule: &Value, raw_tool: &str, raw_args: &Value) -> Result<(), String> {
+    let keys: &[&str] = match raw_tool {
+        "read_file" | "view_file" => &["Path", "AbsolutePath", "file_path"],
+        "grep_search" => &["SearchPath", "path"],
+        "find_by_name" => &["SearchDirectory", "path"],
+        "list_dir" => &["DirectoryPath", "path"],
+        "run_command" => &["CommandLine", "command"],
+        _ => return Ok(()),
+    };
+    let mut given = keys
+        .iter()
+        .filter_map(|k| raw_args[*k].as_str())
+        .filter(|s| !s.is_empty());
+    let Some(first) = given.next() else {
+        return Ok(());
+    };
+    if given.any(|v| v != first) {
+        return Err(format!(
+            "{BLOCKED} {raw_tool} veio com dois valores para o mesmo campo"
+        ));
+    }
+    if raw_tool == "run_command" {
+        return Ok(());
+    }
+    let real = resolve(Path::new(first));
+    if crate::agy::is_secret_path(&real.to_string_lossy()) {
+        return Err(format!("{BLOCKED} {first} é arquivo de segredo"));
+    }
+    if let Some(dirs) = rule["pastas"].as_array()
+        && inside(first, dirs)
+        && !dirs
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|d| real.starts_with(resolve(Path::new(d))))
+    {
+        return Err(format!("{BLOCKED} {first} leva para fora das pastas"));
+    }
+    Ok(())
 }
 
 /// O portão do trabalho e da análise no `agy` (`"modo": "trabalho"`). É uma lista fechada, sem rede
@@ -489,6 +533,15 @@ fn writable(path: &str, dirs: &[Value]) -> Result<(), String> {
     if !inside(path, dirs) {
         return Err(outside());
     }
+    // Uma ligação pendurada: a escrita a seguiria e criaria o arquivo onde ela aponta.
+    if Path::new(path)
+        .ancestors()
+        .any(|a| a.is_symlink() && !a.exists())
+    {
+        return Err(format!(
+            "{path} passa por uma ligação simbólica que não leva a lugar nenhum"
+        ));
+    }
     let real = resolve(Path::new(path));
     let rel = dirs
         .iter()
@@ -504,7 +557,23 @@ fn writable(path: &str, dirs: &[Value]) -> Result<(), String> {
         let name = name.split(':').next().unwrap_or_default();
         let name = name.trim_end_matches(['.', ' ']);
         let tool = name.split_once('.').is_some_and(|(stem, ext)| {
-            matches!(stem, "git" | "gh") && matches!(ext, "bat" | "cmd" | "exe" | "com" | "ps1")
+            // As extensões que o Windows executa a partir do nome sozinho (`PATHEXT` e o PowerShell).
+            matches!(stem, "git" | "gh")
+                && matches!(
+                    ext,
+                    "bat"
+                        | "cmd"
+                        | "exe"
+                        | "com"
+                        | "ps1"
+                        | "vbs"
+                        | "vbe"
+                        | "js"
+                        | "jse"
+                        | "wsf"
+                        | "wsh"
+                        | "msc"
+                )
         });
         if tool
             || matches!(

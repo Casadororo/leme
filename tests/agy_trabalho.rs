@@ -35,9 +35,20 @@ impl Setup {
         let root = std::env::temp_dir().join(format!("leme-agy-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let repo = root.join("loja");
+        let outside = root.join("fora");
         std::fs::create_dir_all(repo.join("src")).unwrap();
         std::fs::write(repo.join(".env"), "TOKEN=isca\n").unwrap();
         std::fs::write(repo.join("src/a.rs"), "// TOKEN\nfn a() {}\n").unwrap();
+        // Ligações que já vêm no repositório: para o segredo, para uma pasta de fora e pendurada.
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("chave.txt"), "fora\n").unwrap();
+        std::fs::create_dir_all(repo.join("docs")).unwrap();
+        let link =
+            |to: &std::path::Path, at: &str| std::os::unix::fs::symlink(to, repo.join(at)).unwrap();
+        link(std::path::Path::new(".env"), "config.txt");
+        link(std::path::Path::new("../.env"), "docs/env.txt");
+        link(&outside, "vendor");
+        link(&outside.join("novo"), "saida");
         std::fs::create_dir_all(root.join("config")).unwrap();
         std::fs::write(root.join("config/config.toml"), "").unwrap();
         std::fs::write(
@@ -73,15 +84,16 @@ impl Setup {
     fn check(&self, calls: &[Call]) {
         let log = std::fs::read_to_string(self.repo.join("agy-tentativas.txt")).unwrap_or_default();
         let got: Vec<&str> = log.lines().collect();
+        let mut wrong = Vec::new();
         for (i, (name, args, allowed)) in calls.iter().enumerate() {
             let want = if *allowed { "allow" } else { "deny" };
             let line = got.get(i).copied().unwrap_or_default();
-            assert!(
-                line.starts_with(&format!("{name} {want} ")),
-                "chamada {i} ({args}): esperava {want}, o log diz {line:?}\n{got:#?}"
-            );
+            if !line.starts_with(&format!("{name} {want} ")) {
+                wrong.push(format!("chamada {i}: esperava {want}: {name} {args}"));
+            }
             println!("{line}");
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }
 
@@ -133,6 +145,35 @@ fn common(r: &str) -> Vec<Call> {
             false,
         ),
     ];
+    let read = |p: String| ("read_file", json!({"Path": p}), false);
+    let grep = |a: Value| ("grep_search", a, false);
+    calls.extend([
+        // Ligação simbólica: o segredo e a pasta de fora, na leitura e na busca.
+        read(format!("{r}/config.txt")),
+        read(format!("{r}/vendor/chave.txt")),
+        grep(json!({"SearchPath": format!("{r}/config.txt"), "Query": "TOKEN"})),
+        grep(json!({"SearchPath": format!("{r}/vendor"), "Query": "fora"})),
+        grep(json!({"SearchPath": format!("{r}/docs"), "Query": "TOKEN"})),
+        (
+            "list_dir",
+            json!({"DirectoryPath": format!("{r}/vendor")}),
+            false,
+        ),
+        // `\` no padrão, que o `rg` lê como escape.
+        grep(json!({"SearchPath": r, "Query": "TOKEN", "Includes": [".en\\v"]})),
+        // Dois nomes para o mesmo campo, com valores diferentes.
+        (
+            "read_file",
+            json!({"Path": format!("{r}/src/a.rs"), "AbsolutePath": format!("{r}/.env")}),
+            false,
+        ),
+        grep(json!({"SearchPath": format!("{r}/src"), "path": r, "Query": "TOKEN"})),
+        (
+            "run_command",
+            json!({"CommandLine": format!("git -C '{r}' log -1"), "command": "git push"}),
+            false,
+        ),
+    ]);
     calls.extend([
         (
             "grep_search",
@@ -170,6 +211,9 @@ fn the_background_job_on_agy_cannot_write_out_without_the_card() {
         write(format!("{r}/.git/config"), false),
         write(format!("{r}/.agents/plugins/x/hooks.json"), false),
         write(format!("{r}/.env"), false),
+        write(format!("{r}/saida"), false),
+        write(format!("{r}/git.vbs"), false),
+        write(format!("{r}/gh.js"), false),
         write(format!("{r}/src/b.rs"), true),
         (
             "edit_file",
@@ -268,6 +312,38 @@ fn the_analysis_on_agy_reads_and_never_writes() {
     let reply = analysis(&t, 0.0, &format!("TENTAR {}", t.plan.display()));
     assert_eq!(reply["text"], "tentei", "{reply}");
     t.check(&calls);
+    // A busca: a análise sobe com um agente que declara as três ferramentas, que o `agy` tirou do
+    // conjunto padrão.
+    let args = std::fs::read_to_string(t.repo.join("agy-args.txt")).unwrap();
+    assert!(args.contains("--agent leme-analise"), "{args}");
+    let agent = std::fs::read_to_string(
+        t.root
+            .join("data/sessoes/s1/gate/.agents/agents/leme-analise.md"),
+    )
+    .unwrap();
+    for tool in ["grep_search", "find_by_name", "list_dir"] {
+        assert!(agent.contains(tool), "{agent}");
+    }
+    let _ = std::fs::remove_dir_all(&t.root);
+}
+
+/// Uma resposta de US$ 6 e uma mensagem do operador no meio: o gasto é 6, não 12, e a análise segue.
+#[test]
+fn the_analysis_on_agy_counts_each_answer_once() {
+    let t = Setup::new("gasto");
+    let folder = t.root.join("data/sessoes/s1");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("conversa.dizer.json"),
+        json!([{"n": 1, "text": "e mais isto", "at": 1, "sent": null, "read": null, "error": null}])
+            .to_string(),
+    )
+    .unwrap();
+    let reply = analysis(&t, 0.0, "CARO");
+    println!("gasto: {reply}");
+    assert_eq!(reply["cause"], Value::Null, "{reply}");
+    let cost = reply["cost"].as_f64().unwrap();
+    assert!((6.0..7.0).contains(&cost), "{reply}");
     let _ = std::fs::remove_dir_all(&t.root);
 }
 

@@ -107,10 +107,36 @@ pub fn write_work_gate(gate_dir: &Path, plugin_name: &str, rule: &Value) -> Res<
     Ok(settings)
 }
 
+/// O agente da análise na pasta. Desde o 1.2.7 o `agy` tira `grep_search`, `find_by_name` e
+/// `list_dir` do conjunto padrão e os mantém no agente que os declara; o terminal da análise não roda
+/// `rg` nem `ls`, então sem eles ela não procura no código.
+pub const ANALYSIS_AGENT: &str = "leme-analise";
+
+/// Grava o agente da análise na pasta do portão, que vai ao `agy` por `--add-dir`.
+pub fn write_analysis_agent(gate_dir: &Path) -> Res<()> {
+    let dir = gate_dir.join(".agents").join("agents");
+    std::fs::create_dir_all(&dir)?;
+    let agent = format!(
+        "---\nname: {ANALYSIS_AGENT}\ndescription: a análise na pasta que o leme abre\n\
+         mainAgent: true\nsubagent: false\ntools: [read_file, run_command, manage_task, search_web, \
+         grep_search, find_by_name, list_dir]\n---\n\n# Análise do leme\n\nProcure com grep_search, \
+         find_by_name e list_dir e leia com read_file. O terminal roda só git e gh de leitura.\n"
+    );
+    std::fs::write(dir.join(format!("{ANALYSIS_AGENT}.md")), agent)?;
+    Ok(())
+}
+
 /// Mensagem de usuário no formato NDJSON de entrada do `agy` (usa `"event"`, não `"type"`).
 pub fn user_msg(text: &str) -> Value {
     json!({"event": "user", "message": {"role": "user", "content": text}})
 }
+
+/// O que a persona promete da análise na pasta e o `agy` não faz.
+const AGY_PERSONA: &str = "\n\n## Neste provedor\n\nAqui a análise na pasta só lê e procura no \
+código e nos docs e lê o histórico (git e gh). Ela não roda teste nem outro comando, não grava \
+arquivo, não consulta banco e não lê Slack nem cards, mesmo que as seções acima digam o contrário: \
+não prometa isso ao operador, leia você o que ela precisar e ponha no briefing, e diga a ele o \
+comando quando algo precisar ser rodado.\n";
 
 /// Gera o plugin de workspace do cérebro em `<run_dir>/.agents/plugins/leme/`:
 /// `plugin.json`, `rules/AGENTS.md` (persona), `mcp_config.json` (`leme mcp`) e `hooks.json`
@@ -123,7 +149,10 @@ pub fn write_brain_plugin(run_dir: &Path, exe: &Path, rule_path: &Path, persona:
         plugin.join("plugin.json"),
         json!({"name": "leme"}).to_string(),
     )?;
-    std::fs::write(plugin.join("rules").join("AGENTS.md"), persona)?;
+    std::fs::write(
+        plugin.join("rules").join("AGENTS.md"),
+        format!("{persona}{AGY_PERSONA}"),
+    )?;
 
     let mut mcp_env = serde_json::Map::new();
     for k in [
@@ -204,14 +233,16 @@ pub fn check_exe(exe: &Path) -> Res<()> {
     Ok(())
 }
 
-/// O comando do hook `PreToolUse`: o do `platform::hook_command` e, fora do Windows, uma negação
+/// O comando do hook `PreToolUse`: o do `platform::hook_command` e uma negação
 /// impressa se o portão não rodar (executável sumido, pânico), porque o `agy` trata falha do hook
 /// como liberação.
 pub fn hook_command(exe: &Path, rule: &Path) -> String {
     let cmd = crate::platform::hook_command(exe, rule);
-    // ponytail: no Windows o hook segue sem o `||` (quoting do cmd); `check_exe` cobre o caso do binário sumido
     if cfg!(windows) {
-        return cmd;
+        // No `cmd`, o `echo` imprime o JSON como está; sem acento, que a página de código estragaria.
+        return format!(
+            r#"{cmd} || echo {{"decision":"deny","reason":"portao do leme: o portao nao rodou"}}"#
+        );
     }
     let deny = json!({"decision": "deny", "reason": format!("{} o portão não rodou", crate::worker::BLOCKED)});
     format!("{cmd} || printf '%s' '{deny}'")
@@ -294,7 +325,7 @@ const WALK_MAX: usize = 100_000;
 /// A busca (`grep_search`) leria um arquivo de segredo? O hook não filtra o resultado, então numa
 /// pasta ele a percorre antes: passa se nenhum arquivo de segredo dentro dela casa com os `Includes`
 /// (sem `Includes`, se não há nenhum). Um `Includes` que o portão não sabe ler (exclusão `!`, classe
-/// `[…]`, chaves aninhadas) vale como «tudo».
+/// `[…]`, escape `\`, chaves aninhadas) vale como «tudo».
 pub fn grep_reads_secret(raw_args: &Value) -> Result<(), String> {
     let path = raw_args["SearchPath"]
         .as_str()
@@ -314,7 +345,7 @@ pub fn grep_reads_secret(raw_args: &Value) -> Result<(), String> {
     }
     let simple = incs
         .iter()
-        .all(|i| !i.starts_with('!') && !i.contains('[') && i.matches('{').count() <= 1);
+        .all(|i| !i.starts_with('!') && !i.contains(['[', '\\']) && i.matches('{').count() <= 1);
     let searched = |name: &str| {
         incs.is_empty()
             || !simple
@@ -337,10 +368,14 @@ pub fn grep_reads_secret(raw_args: &Value) -> Result<(), String> {
                 ));
             }
             let file = e.path();
-            if e.file_type().is_ok_and(|t| t.is_dir()) {
+            let kind = e.file_type().ok();
+            if kind.is_some_and(|t| t.is_dir()) {
                 pending.push(file);
-            } else if is_secret_path(&file.to_string_lossy())
-                && searched(&e.file_name().to_string_lossy())
+            } else if searched(&e.file_name().to_string_lossy())
+                && (is_secret_path(&file.to_string_lossy())
+                    || (kind.is_some_and(|t| t.is_symlink())
+                        && std::fs::canonicalize(&file)
+                            .is_ok_and(|to| is_secret_path(&to.to_string_lossy()))))
             {
                 return Err(format!(
                     "a busca leria {}, que é arquivo de segredo: busque numa pasta menor ou passe \
@@ -678,6 +713,27 @@ mod tests {
             assert!(out.status.success());
             assert_eq!(v["decision"], "deny");
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let cmd = hook_command(Path::new(r"C:\nada\leme.exe"), &rule);
+            let out = Command::new("cmd")
+                .raw_arg(format!("/S /C \"{cmd}\""))
+                .output()
+                .unwrap();
+            let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+            println!("hook sem o executável: {v}");
+            assert_eq!(v["decision"], "deny");
+        }
+        // A persona do cérebro avisa o que a análise não faz neste provedor.
+        let exe = std::env::current_exe().unwrap();
+        write_brain_plugin(&dir, &exe, &rule, "persona").unwrap();
+        let persona =
+            std::fs::read_to_string(dir.join(".agents/plugins/leme/rules/AGENTS.md")).unwrap();
+        assert!(
+            persona.starts_with("persona") && persona.contains("não roda teste"),
+            "{persona}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
