@@ -715,6 +715,17 @@ fn brain_mode(args: &[String], all: &str) {
                 total(n)
             ));
         };
+        // O turno sozinho escreve e usa uma ferramenta antes do eco da mensagem.
+        if line.contains("SOZINHO_ANTES") {
+            delta("resposta atrasada");
+            out(&format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"s{n}\",\"usage\":{{}},\"content\":[{{\"type\":\"text\",\"text\":\"resposta atrasada\"}},{{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{{}}}}]}}}}"
+            ));
+            alone(
+                "resposta atrasada",
+                ",\"origin\":{\"kind\":\"task-notification\"}",
+            );
+        }
         // Ele está em andamento quando a mensagem chega: vem antes do eco dela, marcado.
         if line.contains("NA_CORRIDA") {
             alone(
@@ -813,6 +824,43 @@ fn brain_mode(args: &[String], all: &str) {
             out(&format!(
                 "{{\"type\":\"assistant\",\"message\":{{\"id\":\"q{n}\",\"usage\":{{}},\"content\":[{{\"type\":\"text\",\"text\":\"{whose}\"}}]}}}}"
             ));
+            out(&format!(
+                "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":{},\"usage\":{{\"output_tokens\":5}}}}",
+                total(n)
+            ));
+            continue;
+        }
+        // Vários blocos de texto entre ferramentas; com PARA_NO_MEIO, o último fica pela metade.
+        if line.contains("VARIAS") || line.contains("PARA_NO_MEIO") {
+            let block = |id: &str, b: String| {
+                out(&format!(
+                    "{{\"type\":\"assistant\",\"message\":{{\"id\":\"{id}{n}\",\"usage\":{{}},\"content\":[{b}]}}}}"
+                ));
+            };
+            let text = |id: &str, t: &str| {
+                delta(t);
+                block(
+                    id,
+                    format!("{{\"type\":\"text\",\"text\":\"{}\"}}", json_escape(t)),
+                );
+            };
+            let tool = |id: &str, name: &str| {
+                block(
+                    id,
+                    format!("{{\"type\":\"tool_use\",\"name\":\"{name}\",\"input\":{{}}}}"),
+                );
+            };
+            text("a", "A dedup fica na importação.");
+            tool("b", "mcp__leme__guardar_na_memoria");
+            tool("c", "mcp__leme__recall");
+            text("d", "Vou ver o card.");
+            tool("e", "Read");
+            tool("f", "Grep");
+            if line.contains("PARA_NO_MEIO") {
+                delta("Meia resposta");
+                continue;
+            }
+            text("g", "Pronto.");
             out(&format!(
                 "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":{},\"usage\":{{\"output_tokens\":5}}}}",
                 total(n)

@@ -741,7 +741,7 @@ no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o modal.
   | planejar, o trabalho ou a pesquisa marcados como complexos, o turno difícil e as análises | Opus, xhigh |
   | o muito simples: título, resumo, Slack e cards | Sonnet, médio |
 
-  Haiku só quando você o escreve, no pedido ou no `config.toml` (nem os subagentes do Claude Code o
+  Haiku só quando você o escreve, no pedido ou no `config.toml`, ou o escolhe em Configurações › Regras (nem os subagentes do Claude Code o
   usam por conta própria), e nenhum padrão usa esforço baixo.
   «Começa um trabalho no Opus» força outro modelo; «a partir de agora usa Opus para isso», ou
   Configurações › Regras, muda dali para a frente, e vale também para o que for marcado como
@@ -761,16 +761,18 @@ no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o modal.
 
 ![A seção Regras das Configurações com o que o operador mudou: o texto da cópia é o dele, a limpeza está desligada, Implementar vai no Opus e há uma regra só dele; cada uma diz se é «padrão» ou «sua»](docs/configuracoes-regras-suas.png)
 
-- O leme já vem com quatro: um trabalho por PR, com ajudantes só para procurar, ler e conferir; cada
+- O leme já vem com estas: um trabalho por PR, com ajudantes só para procurar, ler e conferir; cada
   trabalho na sua cópia, dentro do repositório; o modelo e o esforço por tipo de trabalho; e o leme
   limpa o que abriu quando o PR fecha, ou um dia depois se não houve PR.
-- Mude pela conversa («a partir de agora usa Opus para isso», «não faz mais cópia») ou em
-  Configurações › Regras. Cada uma diz se é a padrão ou a sua e volta ao padrão num clique. Dá para
-  desligar uma e acrescentar as suas.
+- Mude em Configurações › Regras, e vale na hora, ou pela conversa («a partir de agora usa Opus para
+  isso», «não faz mais cópia»), e aí a mudança vira um cartão que espera o seu Enter. Cada uma diz se é
+  a padrão ou a sua e volta ao padrão num clique. Dá para acrescentar as suas e desligar uma: o texto
+  que você escreveu fica guardado e volta quando você a liga.
 - O que você mudou fica em `~/.config/leme/regras.toml`, e uma versão nova do leme não toca nele.
 - Uma regra vale no trabalho seguinte e na próxima mensagem. Ela não libera nada: o seu Enter e os
-  bloqueios continuam iguais, e só as suas palavras mudam uma regra.
-- A limpeza nunca descarta: com arquivo sem commit ou commit que não foi enviado, a cópia fica.
+  bloqueios continuam iguais, e a pesquisa na web nunca recebe as suas regras.
+- A limpeza nunca descarta: com arquivo sem commit, commit que não foi enviado, PR aberto ou sessão
+  rodando, a cópia fica.
 
 #### Dizer ao trabalho que roda (fase 5)
 
