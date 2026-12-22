@@ -411,8 +411,8 @@ export default function App() {
           close={() => setSetting(false)}
         />
       )}
-      {/* `key`: o aviso de fechamento do <dialog> chega um quadro depois; sem um modal novo a cada pedido, ele apagaria o que acabou de abrir. */}
-      {voiceAsk && voiceStatus && <VoiceModal key={voiceAsk.id} status={voiceStatus} {...voiceAsk} install={setupVoice} close={() => setVoiceAsk(null)} />}
+      {/* O aviso de fechamento do <dialog> chega um quadro depois: cada pedido tem o seu modal (`key`), e fechar só apaga o próprio pedido, nunca um mais novo. */}
+      {voiceAsk && voiceStatus && <VoiceModal key={voiceAsk.id} status={voiceStatus} {...voiceAsk} install={setupVoice} close={() => setVoiceAsk((now) => (now === voiceAsk ? null : now))} />}
     </div>
   )
 }
