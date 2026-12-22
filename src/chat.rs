@@ -4853,12 +4853,12 @@ pub mod tests {
         );
         assert_eq!(
             kinds(&run(&cfg, vec![])),
-            ["settings", "voicestatus", "note", "quit"],
+            ["settings", "rules", "voicestatus", "note", "quit"],
             "nada volta"
         );
         assert_eq!(
             kinds(&run(&cfg, vec![])),
-            ["settings", "voicestatus", "note", "quit"],
+            ["settings", "rules", "voicestatus", "note", "quit"],
             "nem de novo"
         );
         assert_eq!(std::fs::read(&month).unwrap(), before, "o log não muda");
