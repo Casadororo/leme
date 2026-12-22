@@ -154,6 +154,7 @@ export default function App() {
   const [want, setWant] = useState<Goto | null>(null)
   const [held, setHeld] = useState<{ text: string; pics: boolean }[]>([])
   const live = useRef(false) // o que o núcleo manda já é novo, e não a conversa de antes
+  const reopen = useRef<string | null>(null) // a tarefa que estava aberta quando o núcleo caiu
   useEffect(() => {
     const ear = listener(
       () => settings.current,
@@ -198,7 +199,10 @@ export default function App() {
         }
       },
       link: (l) => {
-        if (l === 'religando') setHeld([]) // o núcleo que as guardava morreu
+        if (l === 'religando') {
+          setHeld([]) // o núcleo que as guardava morreu
+          reopen.current = chatNow.current.task?.id ?? reopen.current
+        } else if (reopen.current) return // liga depois de reabrir a tarefa (`live`)
         setLink(l)
       },
       fresh: () => {
@@ -212,6 +216,11 @@ export default function App() {
         live.current = true
         ear.live()
         autoVoice.live()
+        if (!reopen.current) return
+        // O texto que ficou na caixa é para ela: o pedido vai antes de a caixa voltar a enviar.
+        core.current?.send({ t: 'line', text: `/abrir ${reopen.current}` })
+        reopen.current = null
+        setLink('ligado')
       },
       app: setApp,
       // O atalho do sistema trouxe a janela: fecha o que está aberto por cima (as configurações, a
@@ -1208,7 +1217,7 @@ function Composer({
       }
       setMicErr(null)
       const c = chatRef.current
-      const pendingCard = c.items.some((it) => it.k === 'card' && it.decided === null && it.run === null)
+      const pendingCard = nextCard(c) !== null
       const autoSend = c.settings?.voice.stt_auto_send === true && !pendingCard && !textRef.current.trim()
       if (autoSend && send(deep && !plain && !clean.startsWith('/') ? `/fundo ${clean}` : clean) !== false) {
         if (!plain) setDeep(false)

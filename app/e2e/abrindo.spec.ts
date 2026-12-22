@@ -83,3 +83,34 @@ test('o núcleo caiu: o Enter não envia, o texto fica na caixa e vai quando ele
     await removeDir(demo)
   }
 })
+
+test('o núcleo caiu na conversa de um trabalho: ela reabre, e o texto da caixa vai a ele', async () => {
+  const demo = demoDir()
+  const { page, close } = await launch({ demo })
+  try {
+    const link = page.getByTestId('link')
+    const box = page.getByLabel('mensagem')
+    await box.fill('começa um trabalho na loja para conferir a raiz')
+    await box.press('Enter')
+    const ask = page.locator('[data-testid^="pergunta-"]')
+    await expect(ask).toHaveCount(1, { timeout: 20_000 })
+    await page.locator('[data-testid^="tarefa-trabalho:"]').getByRole('button', { name: 'responder' }).click()
+    const opened = page.getByTestId('tarefa-aberta')
+    await expect(opened).toBeVisible()
+    killCore(demo)
+    await expect(link).toHaveText('religando')
+    await box.fill('Só as visíveis.')
+    await box.press('Enter')
+    await expect(box).toHaveValue('Só as visíveis.')
+    await expect(link).toHaveText('ligado', { timeout: 30_000 })
+    // Assim que a caixa volta a enviar, a mensagem já é do trabalho.
+    await box.press('Enter')
+    await expect(opened.locator('header h2')).toHaveText('conferir a raiz')
+    await expect(page.locator('.column > .mine').last()).toHaveText('Só as visíveis.')
+    await expect(opened.locator('.state-pill')).toHaveText('pronto', { timeout: 30_000 })
+    await expect(page.locator('.done')).toHaveCount(0)
+  } finally {
+    await close()
+    await removeDir(demo)
+  }
+})

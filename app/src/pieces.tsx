@@ -443,7 +443,7 @@ export function Block({ t, open, stop, now, line }: { t: Task; open: (line: stri
       )}
       {t.state === ASKS && <p className="now">parado numa pergunta · responda logo abaixo ↓</p>}
       {/* Parado na pergunta, o que não chegou se diz nela, logo abaixo. */}
-      {t.state !== ASKS && <Said told={t.told} over={!live} />}
+      {t.state !== ASKS && <Said told={t.kind === 'trabalho' ? t.told.filter((m) => m.error) : t.told} over={!live} />}
       {live && <Steps plan={t.plan} focus moving={t.state === 'rodando'} />}
       {!live && t.summary && <Summary text={t.summary} />}
       <Diff files={t.files} />
@@ -573,7 +573,7 @@ export function Batch({ list, open, line }: { list: (Task | Event)[]; open: (lin
 /** As respostas que o operador deu, pelo id do evento da pergunta: a pergunta respondida mostra o que
  * foi dito. */
 const answered = new Map<number, { text: string; at: number }>()
-/** O trabalho que recebe a resposta deixa de esperar em poucos segundos; passado isto, a pergunta reabre. */
+/** Uma resposta de que o núcleo não deu notícia em tanto tempo não chegou a ele: a pergunta reabre. */
 const NO_NEWS = 20_000
 
 /** A pergunta de um trabalho, na conversa: a pergunta inteira, as opções que ele deu e a caixa para
@@ -584,18 +584,19 @@ export function Ask({ e, t, open, answer }: { e: Event; t?: Task; open: boolean;
   const [sent, setSent] = useState(answered.get(e.id))
   // Aberta, a pergunta é a de agora, como as opções: nunca o texto de uma com as respostas de outra.
   const question = (open && t?.summary) || e.line.split('precisa de você: ').slice(1).join('precisa de você: ') || e.line
-  const lost = t?.told.at(-1)
+  const lost = t?.told.filter((m) => m.error).at(-1)
+  // Na fila do núcleo, ou a caminho: vai chegar, demore o que demorar, e outra iria junto com ela.
+  const going = t?.told.filter((m) => !m.error).at(-1)
   useEffect(() => {
-    if (!sent || !open) return
+    if (!sent || !open || going) return
     const again = () => {
       answered.delete(e.id)
       setSent(undefined)
     }
     if (lost && lost.at >= sent.at) return again()
-    // Sem notícia dela, a resposta se perdeu no caminho.
     const wait = setTimeout(again, Math.max(0, sent.at + NO_NEWS - Date.now()))
     return () => clearTimeout(wait)
-  }, [sent, lost, open, e.id])
+  }, [sent, lost, going, open, e.id])
   const reply = (s: string) => {
     if (!t || !s.trim()) return
     const mine = { text: s.trim(), at: Date.now() }
@@ -603,7 +604,8 @@ export function Ask({ e, t, open, answer }: { e: Event; t?: Task; open: boolean;
     answered.set(e.id, mine)
     setSent(mine)
   }
-  const waiting = open && !sent
+  const waiting = open && !sent && !going
+  const said = sent?.text ?? going?.text
   return (
     <section className={`ask ${waiting ? '' : 'answered'}`} data-testid={`pergunta-${e.id}`}>
       <header>
@@ -637,7 +639,7 @@ export function Ask({ e, t, open, answer }: { e: Event; t?: Task; open: boolean;
       ) : (
         <p className="a">
           <Icon n="check" size={13} />
-          {sent ? `${sent.text} · ` : ''}
+          {said ? `${said} · ` : ''}
           {open ? 'entregando…' : 'o trabalho continuou'}
         </p>
       )}
