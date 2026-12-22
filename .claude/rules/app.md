@@ -102,7 +102,7 @@ if (devUrl) {
 
 - **Testes automáticos:** `@playwright/test` liga o app (em desenvolvimento, ou o empacotado com
   `LEME_APP=app/release/linux-unpacked/leme-app` no Linux ou `LEME_APP=app/release/win-unpacked/leme.exe`
-  no Windows) com as flags headless e uma porta livre, conecta por
+  no Windows) com as flags headless, a pasta do demo em `--leme-demo` e uma porta livre, conecta por
   `chromium.connectOverCDP` e usa a página da janela. Medido: conecta em ~30 ms; preencher, clicar e
   receber a resposta do núcleo em ~80 ms.
 - **Teste manual de agente** (como o run manual tests): com `npm --prefix app run dev` no ar, o MCP
