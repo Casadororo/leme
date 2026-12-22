@@ -787,7 +787,9 @@ no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o modal.
 - A limpeza nunca descarta: com arquivo sem commit, commit que não foi enviado, PR aberto ou sessão
   rodando (também a que você abriu num terminal, dentro da cópia), ela fica. O que o git ignora, como
   um `.env.local`, sai com a cópia. O trabalho que já saiu ainda responde: se você escreve a ele, uma cópia
-  nova volta ao mesmo lugar, e a sua pasta não é tocada.
+  nova volta ao mesmo lugar, e a sua pasta não é tocada. Se ela não puder ser criada, o trabalho não
+  acorda, e o leme diz por quê. Num repositório com um jeito próprio de separar os trabalhos, a cópia quem
+  cria é o trabalho: sem ela, ele acorda na sua pasta, avisado de criar outra antes de mudar algo.
 
 #### A conversa com o trabalho
 
