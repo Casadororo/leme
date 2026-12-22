@@ -1045,11 +1045,21 @@ pub fn run_agy_job(cfg: &Config, id: &str, resume_file: Option<&Path>) -> Res<()
     s.pid = Some(std::process::id());
     tasks::save(&path, &s)?;
 
+    // A conversa que um leme anterior criou não se retoma: o trabalho relê o briefing.
+    let resume_conv = s.conversa.as_deref().and_then(crate::agy::resumable);
     let prompt = match resume_file {
         Some(f) => {
             let body = std::fs::read_to_string(f)?;
             let _ = std::fs::remove_file(f);
-            body
+            match resume_conv {
+                Some(_) => body,
+                None => format!(
+                    "Você já começou o trabalho do briefing em {}: releia-o e siga de onde \
+                     parou. Até aqui você tinha dito: {}\n\n{body}",
+                    s.briefing.as_deref().unwrap_or_default(),
+                    s.task.text.as_deref().unwrap_or_default()
+                ),
+            }
         }
         None => {
             let briefing = s.briefing.as_deref().unwrap_or_default();
@@ -1069,7 +1079,6 @@ pub fn run_agy_job(cfg: &Config, id: &str, resume_file: Option<&Path>) -> Res<()
         .esforco
         .as_deref()
         .unwrap_or_else(|| cfg.task("implementar").1);
-    let resume_conv = s.conversa.as_deref().filter(|c| !c.trim().is_empty());
     // O portão: o plugin vai numa pasta de controle ao lado da tarefa (`--add-dir`), sem tocar no
     // repositório. O trabalho lê e escreve na pasta dele e lê o histórico; nada sai dali.
     let gate_dir = path.with_extension("gate");
@@ -1148,8 +1157,9 @@ pub fn run_agy_job(cfg: &Config, id: &str, resume_file: Option<&Path>) -> Res<()
             crate::agy::AgyEvent::Init {
                 conversation_id, ..
             } => {
-                if !conversation_id.is_empty() && s.conversa.as_deref() != Some(&conversation_id) {
-                    s.conversa = Some(conversation_id);
+                let conversa = Some(crate::agy::marked(&conversation_id));
+                if !conversation_id.is_empty() && s.conversa != conversa {
+                    s.conversa = conversa;
                     let _ = tasks::save(&path, &s);
                 }
             }
@@ -1177,7 +1187,7 @@ pub fn run_agy_job(cfg: &Config, id: &str, resume_file: Option<&Path>) -> Res<()
                 ..
             } => {
                 if !conversation_id.is_empty() {
-                    s.conversa = Some(conversation_id);
+                    s.conversa = Some(crate::agy::marked(&conversation_id));
                 }
                 if ok && !response.trim().is_empty() {
                     last = response;

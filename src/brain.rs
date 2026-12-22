@@ -1178,7 +1178,8 @@ fn ensure_table(c: &Connection) -> Res<()> {
 fn account(cfg: &Config) -> (&'static str, String) {
     let (backend, dir) = match cfg.backend {
         crate::config::Backend::Claude => ("claude", &cfg.claude_dir),
-        crate::config::Backend::Agy => ("agy", &cfg.agy_dir),
+        // Com a marca, a sessão que um leme anterior gravou não é achada, e a conversa segue numa nova.
+        crate::config::Backend::Agy => (crate::agy::MARK, &cfg.agy_dir),
     };
     (backend, dir.display().to_string())
 }

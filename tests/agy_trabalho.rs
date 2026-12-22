@@ -299,7 +299,7 @@ fn analysis(t: &Setup, cost: f64, texts: &[&str], env: &[(&str, &str)]) -> Vec<V
     )
     .unwrap();
     c.execute(
-        "INSERT OR REPLACE INTO session(id, ws, repo, dir, conversation, subject, state, started_at,
+        "INSERT OR IGNORE INTO session(id, ws, repo, dir, conversation, subject, state, started_at,
            last_at, cost) VALUES('s1', 'geral', 'acme/loja', ?1, '', 'isca', 'ativa', 1, 1, ?2)",
         rusqlite::params![t.repo.to_string_lossy(), cost],
     )
@@ -382,6 +382,29 @@ fn the_analysis_on_agy_reads_and_never_writes() {
         serde_json::from_str::<Value>(&settings).unwrap(),
         json!({"permissions": {"allow": ["mcp(leme_leme/*)"]}})
     );
+    let _ = std::fs::remove_dir_all(&t.root);
+}
+
+/// A análise que um leme anterior abriu nasceu na pasta do repositório: não vai no `--resume`. A que
+/// esta versão criou, sim.
+#[test]
+fn the_analysis_on_agy_only_resumes_what_this_version_created() {
+    let t = Setup::new("retomada");
+    let args = || {
+        let file = t.root.join("data/sessoes/s1/gate/agy-args.txt");
+        std::fs::read_to_string(file).unwrap()
+    };
+    analysis(&t, 0.0, &["um"], &[]);
+    let c = rusqlite::Connection::open(t.root.join("data/leme.db")).unwrap();
+    c.execute(
+        "UPDATE session SET conversation = 'antiga', exchanges = 3",
+        [],
+    )
+    .unwrap();
+    analysis(&t, 0.0, &["dois"], &[]);
+    assert!(!args().contains("--resume"), "{}", args());
+    analysis(&t, 0.0, &["três"], &[]);
+    assert!(args().contains("--resume agy-conv-0001"), "{}", args());
     let _ = std::fs::remove_dir_all(&t.root);
 }
 

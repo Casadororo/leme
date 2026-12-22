@@ -57,6 +57,20 @@ pub fn stream_command(
 /// O agente de toda sessão do leme.
 pub const AGENT: &str = "leme";
 
+/// A marca das conversas que esta versão criou no `agy`. Só essas se retomam: as de antes nasceram na
+/// pasta do repositório, com o agente padrão, e o `--resume` traria os dois de volta.
+pub const MARK: &str = "agy2";
+
+pub fn marked(conversation: &str) -> String {
+    format!("{MARK}:{conversation}")
+}
+
+/// O id que vai no `--resume`, se a conversa gravada é desta versão.
+pub fn resumable(stored: &str) -> Option<&str> {
+    let id = stored.strip_prefix(MARK)?.strip_prefix(':')?;
+    (!id.is_empty()).then_some(id)
+}
+
 /// Prepara a pasta de partida `ws` de uma sessão: grava a regra em `rule_path`, o plugin (o hook do
 /// portão, o `leme mcp` com a regra e, na conversa, a persona), o agente e o `--settings`, que volta.
 ///
