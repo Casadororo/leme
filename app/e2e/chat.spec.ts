@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import { age, empty, keyFor, layout, nextCard, step, waitingCards, type Chat, type Event, type Item, type Proposal } from '../src/chat'
-import { demoDir, launch, reads } from './app'
+import { demoDir, launch, reads, removeDir } from './app'
 
 // A ordem da conversa, no Node, sem o app: a tarefa que o cérebro começa no meio da resposta chega
 // antes do texto dela, e o bloco entra logo depois da resposta, não acima dela.
@@ -228,7 +228,7 @@ test('o cartão espera: com mensagens no meio, outro cartão, fechar e reabrir; 
       await app.close()
     }
   } finally {
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 

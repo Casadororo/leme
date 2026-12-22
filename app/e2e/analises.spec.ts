@@ -6,7 +6,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch } from './app'
+import { demoDir, launch, removeDir } from './app'
 
 async function ask(page: Page, text: string, done: number) {
   const box = page.getByLabel('mensagem')
@@ -71,7 +71,7 @@ test('a análise na pasta: o passo, o painel, parar por falta de vaga, retomar e
     await expect(page.locator('.app')).not.toContainText(/claude code|sessão|sessões|opus|sonnet/i)
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -147,7 +147,7 @@ test('a análise que roda: a caixa viva, a linha que troca no lugar, o recolhido
     await expect(again.page.locator('.block.analysis.is-live')).toHaveCount(0)
   } finally {
     await again.close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 

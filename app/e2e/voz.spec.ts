@@ -5,7 +5,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch } from './app'
+import { demoDir, launch, removeDir } from './app'
 
 /** Instala um microfone sintético (Web Audio) e um espião do `speechSynthesis` + Web Audio antes da
  * página carregar, sem tocar som nem depender de microfone físico. */
@@ -254,7 +254,7 @@ test('leitura das respostas: botão Ouvir/Parar (sistema e motor local) e leitur
       .toBeGreaterThanOrEqual(1)
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -312,6 +312,6 @@ test('Configurações › Voz persistem todas as opções em app.toml ao reabrir
       await again.close()
     }
   } finally {
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })

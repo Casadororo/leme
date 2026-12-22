@@ -4,7 +4,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch, order, picture } from './app'
+import { demoDir, launch, order, picture, removeDir } from './app'
 
 const dir = process.env.LEME_PICTURES
 
@@ -342,7 +342,7 @@ for (const [name, file, text] of [
       await shot(page, text)
     } finally {
       await close()
-      fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await removeDir(demo)
     }
   })
 }
@@ -540,7 +540,7 @@ test('o app reaberto: a conversa anterior volta, com o cartão que ainda espera 
       await close()
     }
   } finally {
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -570,7 +570,7 @@ test('vários cartões esperando', async () => {
       await close()
     }
   } finally {
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -850,7 +850,7 @@ test('a agenda na conversa: o que passou fechado, a pergunta e o lembrete na hor
     await shot(page, 'agenda-conversa.png')
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -875,7 +875,7 @@ test('a análise na pasta: o passo, a resposta e o painel', async () => {
     await shot(page, 'analise.png')
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
