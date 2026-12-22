@@ -516,7 +516,7 @@ test('o trabalho que precisa de você, respondido na conversa: a pergunta com as
   }
 })
 
-test('o app reaberto: a conversa anterior volta, com o cartão expirado', async () => {
+test('o app reaberto: a conversa anterior volta, com o cartão que ainda espera no fim', async () => {
   const demo = demoDir()
   try {
     const first = await launch({ demo })
@@ -533,7 +533,7 @@ test('o app reaberto: a conversa anterior volta, com o cartão expirado', async 
     }
     const { page, close } = await launch({ demo, scale: 2 })
     try {
-      await expect(page.getByTestId('proposta-1').getByTestId('decisao')).toHaveText(/expirou/)
+      await expect(page.getByTestId('proposta-1').getByRole('button', { name: /^Enviar/ })).toBeInViewport()
       await expect(page.locator('.event')).toHaveCount(1)
       await shot(page, 'app-reaberto.png')
     } finally {

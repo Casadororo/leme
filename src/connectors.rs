@@ -112,17 +112,13 @@ pub fn cached(cfg: &Config) -> Option<Vec<String>> {
     load(&cfg.data_dir, SERVERS)
 }
 
-/// Grava a lista inteira de uma vez (escreve ao lado e renomeia), para quem lê nunca pegar meio
-/// arquivo.
 fn save(data_dir: &Path, file: &str, names: &[String]) -> Res<()> {
     let mut names = names.to_vec();
     names.sort();
     names.dedup();
     let p = path(data_dir, file);
     std::fs::create_dir_all(p.parent().ok_or("sem pasta")?)?;
-    let tmp = p.with_extension(format!("{}.novo", std::process::id()));
-    std::fs::write(&tmp, serde_json::to_string(&names)?)?;
-    std::fs::rename(&tmp, &p)?;
+    crate::platform::replace(&p, &serde_json::to_string(&names)?, false)?;
     Ok(())
 }
 

@@ -7,7 +7,6 @@
 
 use crate::Res;
 use serde::{Deserialize, Serialize};
-use std::io::Write;
 use std::path::Path;
 
 pub const FILE: &str = "app.toml";
@@ -413,17 +412,7 @@ fn table_at<'a>(root: &'a mut toml::Table, at: &[String]) -> Option<&'a mut toml
 pub fn save(dir: &Path, s: Settings) -> Res<Settings> {
     let s = s.checked();
     std::fs::create_dir_all(dir)?;
-    let (path, tmp) = (dir.join(FILE), dir.join(format!("{FILE}.tmp")));
-    let mut f = crate::platform::open_private(
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true),
-        &tmp,
-    )?;
-    f.write_all(toml::to_string(&s)?.as_bytes())?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, &path)?;
+    crate::platform::replace(&dir.join(FILE), &toml::to_string(&s)?, true)?;
     Ok(s)
 }
 

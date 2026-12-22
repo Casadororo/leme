@@ -874,16 +874,7 @@ fn next_request(folder: &Path) -> Option<(String, Value)> {
 
 /// Grava ao lado e renomeia: quem lê nunca vê o arquivo pela metade. 0600.
 fn put(path: &Path, v: &Value) -> Res<()> {
-    let tmp = path.with_extension("tmp");
-    let mut f = crate::platform::open_private(
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true),
-        &tmp,
-    )?;
-    f.write_all(v.to_string().as_bytes())?;
-    std::fs::rename(&tmp, path)?;
+    crate::platform::replace(path, &v.to_string(), false)?;
     Ok(())
 }
 

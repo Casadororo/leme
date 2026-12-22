@@ -234,8 +234,8 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   acréscimo, 0600, redigido), e ao abrir o leme mostra de novo tudo desde o último `/clear`, até as
   últimas 200 mensagens suas e o que veio depois de cada uma. Os passos ao vivo não se guardam: fica
   a linha do fim do turno, com o aviso de turno contaminado quando houve.
-- **Um cartão de uma execução anterior volta expirado**, sem as teclas: a aprovação só vale na
-  execução em que a proposta nasceu. Enter na linha vazia não o envia.
+- **Um cartão que esperava continua esperando**, no fim da conversa, com as teclas: fechar o leme não
+  decide por você.
 - **`/clear` limpa a tela, e só ela**: grava a marca em `tela.jsonl`, e reabrir continua vazio. O log,
   o banco e a sessão do modelo não mudam, então ele continua lembrando da conversa, e a memória
   continua achando tudo pelo `recall`.
@@ -276,8 +276,9 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   terceiros e deixa o turno contaminado.
 - Para mandar uma mensagem, o cérebro só propõe (`propor_envio`). O leme recusa a proposta que não
   nasceu num turno aberto por uma mensagem sua. A proposta vira um cartão com o destino e o texto
-  exatos: Enter envia, `x` recusa, `e` edita (e o cartão pede o Enter de novo). Qualquer outra linha
-  faz o cartão expirar sem enviar.
+  exatos: Enter envia, `x` recusa, `e` edita (e o cartão pede o Enter de novo). O cartão espera até você
+  decidir: dá para conversar no meio e ter vários abertos. Com mensagens depois dele, a tecla o traz de
+  volta para perto antes de decidir. Se você corrige o pedido, o leme tira o cartão antigo.
 - No Enter, o leme confere de novo que a proposta está aprovada e com o texto que você viu. Então o
   enviador, outro trabalhador que só pode chamar o envio do Slack, uma vez, manda a mensagem com a
   entrada aprovada no lugar da que o modelo escreveu. Depois um leitor confere no destino.
@@ -451,7 +452,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ![O app no meio de um turno: a pergunta, a rota e a resposta chegando no ritmo de leitura, com o botão Parar (Esc) na caixa de mensagem](docs/app-escrevendo.png)
 - Fechado e reaberto, o app volta com a conversa, como a TUI: o mesmo `tela.jsonl`, desde o último
-  `/clear`, com os cartões de antes expirados e sem botões.
+  `/clear`, e os cartões que ainda esperam a sua decisão vêm no fim.
 - **O app e a TUI abertos ao mesmo tempo** sobem um núcleo cada um, sobre os mesmos dados. Os dois
   gravam no mesmo `tela.jsonl`, uma linha inteira por escrita, então o arquivo não se corrompe. As
   duas telas não se sincronizam ao vivo: cada uma mostra a sua conversa, e ao reabrir mostra o que
@@ -460,7 +461,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   tem o seu turno (`run/turno-<pid>.json`): uma pergunta feita no app enquanto a TUI responde outra
   não apaga nem contamina o turno da TUI, e os cartões de cada um saem certos.
 
-![O app reaberto: a conversa da execução anterior com as respostas e as linhas do pensamento, o aviso de turno contaminado e o cartão de envio expirado, sem botões («proposta 1 expirou: era de uma execução anterior, nada foi feito»); depois, a linha de abertura do núcleo](docs/app-reaberto.png)
+![O app reaberto: a conversa da execução anterior com as respostas e as linhas do pensamento e, no fim, o cartão de envio que ainda espera, com os botões; depois, a linha de abertura do núcleo](docs/app-reaberto.png)
 
 ### A memória à vista: ver e corrigir
 

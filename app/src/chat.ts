@@ -35,6 +35,8 @@ export type Item =
   /** O que o operador mandou guardar na memória, pelo id do fato. */
   | { k: 'kept'; id: number; text: string }
 
+export type Card = Extract<Item, { k: 'card' }>
+
 /** O pensamento de um turno em andamento: a linha contada, os últimos passos em palavras e desde
  * quando (o relógio do «Pensando»). */
 export type Live = { line: string; tools: string[]; since: number }
@@ -102,14 +104,23 @@ export type Action = Out | { t: 'fresh' } | { t: 'tap'; id: number; choice: Choi
 /** O mesmo intervalo do núcleo (`ENTER_GUARD`), com folga para a ida e a volta. */
 export const ENTER_GUARD = 1200
 
-/** O cartão que o Enter da caixa vazia decide: o primeiro que espera, fora o intervalo de logo depois de
- * outra decisão. Um que pede o nome digitado (`confirm`) volta o id mesmo assim: a tela não o marca, e o
- * núcleo diz o que falta. A tela manda este id ao núcleo (`decide` com `enter`), então os dois decidem o
- * mesmo cartão. */
+/** Os cartões não expiram, e pode haver vários esperando: as teclas são do último da conversa que está
+ * aberta, o mais perto da caixa. */
+export function nextCard(c: Chat): Proposal | null {
+  const shown = c.task ? (c.sides[c.task.id] ?? []) : c.items
+  for (let i = shown.length - 1; i >= 0; i--) {
+    const it = shown[i]
+    if (it.k === 'card' && it.decided === null && it.run === null && it.tap === null) return it.p
+  }
+  return null
+}
+
+/** O cartão que o Enter da caixa vazia decide, fora o intervalo de logo depois de outra decisão. Um que
+ * pede o nome digitado (`confirm`) volta o id mesmo assim: a tela não o marca, e o núcleo diz o que
+ * falta. A tela manda este id ao núcleo (`decide` com `enter`), então os dois decidem o mesmo cartão. */
 export function enterTarget(c: Chat, now: number): { id: number; confirm: boolean } | null {
-  if (now - c.tapAt < ENTER_GUARD) return null
-  const it = c.items.find((x) => x.k === 'card' && x.decided === null && x.run === null && x.tap === null)
-  return it?.k === 'card' ? { id: it.p.id, confirm: !!it.p.confirm } : null
+  const p = now - c.tapAt < ENTER_GUARD ? null : nextCard(c)
+  return p && { id: p.id, confirm: !!p.confirm }
 }
 
 // ponytail: copia a lista a cada mensagem; uma conversa de dias pede uma estrutura que não copie.
@@ -130,15 +141,24 @@ export function step(c: Chat, o: Action): Chat {
     return { ...c, items, turnWs: ws || c.turnWs, live: without(c.live, ws), partial: without(c.partial, ws) }
   }
   // O último cartão com o id: depois de um `leme rebuild` os ids recomeçam, e um cartão novo não pode
-  // cair em cima de um antigo que veio da execução anterior.
-  const card = (id: number) => {
-    for (let i = c.items.length - 1; i >= 0; i--) {
-      const it = c.items[i]
-      if (it.k === 'card' && it.p.id === id) return i
+  // cair em cima de um antigo que veio da execução anterior. Ele está na conversa em que nasceu: a
+  // principal ou a de uma tarefa.
+  const card = (id: number): { it: Card; put: (it: Card) => Chat } | null => {
+    for (const [ws, items] of [['', c.items] as const, ...Object.entries(c.sides)]) {
+      for (let i = items.length - 1; i >= 0; i--) {
+        const it = items[i]
+        if (it.k !== 'card' || it.p.id !== id) continue
+        return {
+          it,
+          put: (now) => {
+            const next = items.map((x, j) => (j === i ? now : x))
+            return ws ? { ...c, sides: { ...c.sides, [ws]: next } } : { ...c, items: next }
+          },
+        }
+      }
     }
-    return -1
+    return null
   }
-  const put = (i: number, it: Item): Chat => ({ ...c, items: c.items.map((x, j) => (j === i ? it : x)) })
   switch (o.t) {
     case 'fresh':
       return { ...empty, settings: c.settings }
@@ -196,41 +216,35 @@ export function step(c: Chat, o: Action): Chat {
       return add({ k: 'kept', id: o.id, text: o.text }, o.ws)
     case 'tap': {
       // O clique já se vê: o cartão recolhe e o botão fica «executando», sem esperar o núcleo.
-      const i = card(o.id)
-      const it = c.items[i]
-      if (it?.k !== 'card') return c
+      const at = card(o.id)
+      if (!at) return c
+      const { it, put } = at
       const waiting = it.decided === null && it.run === null && it.tap === null
-      if (o.choice === 'cancel') return it.run?.cancel && it.tap === null ? { ...put(i, { ...it, tap: 'cancel' }) } : c
-      if (o.choice === 'retry') return it.decided?.retry ? { ...put(i, { ...it, tap: 'retry' }), tapAt: o.now } : c
+      if (o.choice === 'cancel') return it.run?.cancel && it.tap === null ? put({ ...it, tap: 'cancel' }) : c
+      if (o.choice === 'retry') return it.decided?.retry ? { ...put({ ...it, tap: 'retry' }), tapAt: o.now } : c
       if (!waiting || (o.choice !== 'approve' && o.choice !== 'refuse')) return c
-      return { ...put(i, { ...it, tap: o.choice }), tapAt: o.now }
+      return { ...put({ ...it, tap: o.choice }), tapAt: o.now }
     }
     case 'proposal': {
       // Editada ou cancelada, a proposta volta com o mesmo id: o cartão que espera muda no lugar e pede
       // a decisão de novo. Um decidido (ou expirado) com o mesmo id fica como está.
-      const i = card(o.id)
-      const it = c.items[i]
-      return it?.k === 'card' && it.decided === null
-        ? put(i, { ...it, p: o, edited: it.edited || it.p.text !== o.text, tap: null, run: null })
+      const at = card(o.id)
+      return at && at.it.decided === null
+        ? at.put({ ...at.it, p: o, edited: at.it.edited || at.it.p.text !== o.text, tap: null, run: null })
         : add({ k: 'card', p: o, decided: null, edited: false, tap: null, run: null, checked: null })
     }
     case 'running': {
       // Rodando, o cartão deixa de esperar: o «tentar de novo» de uma falha também passa por aqui.
-      const i = card(o.id)
-      const it = c.items[i]
-      if (it?.k !== 'card') return c
-      return put(i, { ...it, decided: null, checked: null, tap: null, run: { cancel: o.cancel } })
+      const at = card(o.id)
+      return at ? at.put({ ...at.it, decided: null, checked: null, tap: null, run: { cancel: o.cancel } }) : c
     }
     case 'decided': {
-      const i = card(o.id)
-      const it = c.items[i]
-      if (it?.k !== 'card') return add({ k: 'note', level: o.status === 'falhou' ? 'warn' : 'dim', text: o.line })
-      return put(i, { ...it, decided: o, tap: null, run: null })
+      const at = card(o.id)
+      return at ? at.put({ ...at.it, decided: o, tap: null, run: null }) : add({ k: 'note', level: o.status === 'falhou' ? 'warn' : 'dim', text: o.line })
     }
     case 'checked': {
-      const i = card(o.id)
-      const it = c.items[i]
-      return it?.k === 'card' ? put(i, { ...it, checked: { line: o.line, ok: o.ok } }) : c
+      const at = card(o.id)
+      return at ? at.put({ ...at.it, checked: { line: o.line, ok: o.ok } }) : c
     }
   }
 }

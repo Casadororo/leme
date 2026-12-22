@@ -562,9 +562,21 @@ um trabalho do leme que não acabou (~50 ms por leitura, sem modelo); cards só 
 
 **Nas duas telas,** a conversa continua ao reabrir: o núcleo grava o que mandou para a tela em
 `tela.jsonl` e, ao subir, manda de novo tudo desde o último `/clear` (até as últimas 200 mensagens do
-operador). Um cartão de uma execução anterior volta expirado e sem teclas, porque a aprovação só vale
-na execução em que a proposta nasceu. O `/clear` só limpa a tela: o log, o banco e as sessões dos
-cérebros ficam como estão.
+operador). O `/clear` só limpa a tela: o log, o banco e as sessões dos cérebros ficam como estão.
+
+**Um cartão espera até o operador decidir.** Nenhuma mensagem o expira, vários ficam abertos ao mesmo
+tempo, e fechar o leme (ou o `/clear`) não o tira: ao abrir, os que esperam vêm no fim da conversa. O
+que segura a aprovação não é o prazo, são estas quatro coisas:
+
+- **Só vale o que se viu:** a aprovação leva a impressão digital dos argumentos que a tela mostrou, e o
+  banco a recusa se outra janela trocou o texto ou o destino. O cartão volta com o texto novo.
+- **As pré-condições se conferem na hora de executar,** e não quando o cartão nasceu (o merge confere o
+  commit de novo).
+- **O Enter da caixa vazia só decide o cartão à vista.** No app ele vai com o número do cartão; fora da
+  vista, o primeiro Enter leva até ele e o seguinte decide. Na TUI, com mensagens no meio, a tecla traz
+  o cartão de volta antes de decidir.
+- **Uma correção não deixa dois:** cada mensagem diz ao cérebro quais cartões esperam (o número e o
+  tipo), e `retirar_cartao` tira o antigo, só com as palavras do operador naquele turno.
 
 **No app (fase 3):** à esquerda o chat, à direita as tarefas, na direção «Fio» do desenho aprovado
 (papel quente, uma cor só) com duas peças da «Doca»: o cartão do resultado com as fontes em blocos e

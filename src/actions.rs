@@ -611,7 +611,8 @@ pub fn propose(
     let t = require_turn(cfg)?;
     let contaminated = t["contaminado"] == true;
     let ws = t["ws"].as_str().unwrap_or_default();
-    let pre = json!({"contaminado": contaminated, "turno": t["at"], "pedido": asked});
+    let pre =
+        json!({"contaminado": contaminated, "turno": t["at"], "pedido": asked, "espera": true});
     let tx = db::write(c)?;
     let id = db::next_id(&tx, "proposal")?;
     tx.execute(
@@ -664,6 +665,34 @@ pub fn pending_after(c: &Connection, after: i64, ws: &str) -> Res<Vec<i64>> {
     Ok(ids)
 }
 
+/// As que esperam a decisão, também as de antes de o leme fechar. Sem `espera`, a proposta é de uma
+/// versão que dizia na tela que o cartão expirou, e ele não volta.
+pub fn waiting(c: &Connection) -> Res<Vec<i64>> {
+    let ids = c
+        .prepare(
+            "SELECT id FROM proposal WHERE status = 'pendente'
+             AND json_extract(preconditions, '$.espera') = 1 ORDER BY id",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(ids)
+}
+
+/// O operador desistiu do cartão, ou o corrigiu e vem outro: só com as palavras dele no turno, para um
+/// texto de terceiros não sumir com um pedido.
+pub fn withdraw(c: &Connection, cfg: &Config, id: i64, order: &str) -> Res<String> {
+    let t = require_turn(cfg)?;
+    if !asked(t["pedido"].as_str().unwrap_or_default(), order) {
+        return Err(
+            "tirar um cartão é do operador: passe em ordem as palavras dele, literais, que desistem \
+             do pedido ou o corrigem; sem elas, o cartão fica."
+                .into(),
+        );
+    }
+    decide(c, cfg, id, "recusada")?;
+    Ok(format!("a proposta {id} saiu da espera: nada foi feito."))
+}
+
 pub fn last_id(c: &Connection) -> Res<i64> {
     Ok(
         c.query_row("SELECT coalesce(max(id), 0) FROM proposal", [], |r| {
@@ -672,11 +701,17 @@ pub fn last_id(c: &Connection) -> Res<i64> {
     )
 }
 
-/// `aprovada`, `recusada` ou `expirada`; só de uma pendente.
+/// `aprovada` ou `recusada`; só de uma pendente.
 pub fn decide(c: &Connection, cfg: &Config, id: i64, status: &str) -> Res<()> {
+    decide_as(c, cfg, id, status, None)
+}
+
+/// `hash`: só se os argumentos ainda são estes.
+fn decide_as(c: &Connection, cfg: &Config, id: i64, status: &str, hash: Option<&str>) -> Res<()> {
     let n = c.execute(
-        "UPDATE proposal SET status = ?2, decided_at = ?3 WHERE id = ?1 AND status = 'pendente'",
-        params![id, status, time::now_ms()],
+        "UPDATE proposal SET status = ?2, decided_at = ?3
+         WHERE id = ?1 AND status = 'pendente' AND args_hash = coalesce(?4, args_hash)",
+        params![id, status, time::now_ms(), hash],
     )?;
     if n == 0 {
         return Err(format!("a proposta {id} não está pendente").into());
@@ -692,15 +727,26 @@ pub fn confirm(p: &Proposal) -> Option<&str> {
     (tier(&p.kind) == Tier::T3).then(|| p.args["alvo"].as_str().unwrap_or("?"))
 }
 
-/// Aprova: um T3 só com o nome do alvo digitado, igual (`.claude/rules/seguranca.md`).
-pub fn approve(c: &Connection, cfg: &Config, id: i64, typed: Option<&str>) -> Res<()> {
+/// Aprova: um T3 só com o nome do alvo digitado, igual (`.claude/rules/seguranca.md`). `seen` é o
+/// `args_hash` do cartão que a tela mostrou: com o cartão esperando por horas, outra janela do leme
+/// pode ter trocado o texto ou o destino, e a aprovação só vale para o que o operador viu.
+pub fn approve(
+    c: &Connection,
+    cfg: &Config,
+    id: i64,
+    typed: Option<&str>,
+    seen: Option<&str>,
+) -> Res<()> {
     let p = get(c, id)?;
+    if seen.is_some_and(|h| h != p.args_hash) {
+        return Err("o cartão mudou em outra janela do leme: confira e aprove de novo".into());
+    }
     if let Some(name) = confirm(&p)
         && typed.map(str::trim) != Some(name)
     {
         return Err(format!("para aprovar, digite o nome do alvo: {name}").into());
     }
-    decide(c, cfg, id, "aprovada")
+    decide_as(c, cfg, id, "aprovada", Some(&p.args_hash))
 }
 
 /// O operador editou o texto: a proposta continua pendente e pede o Enter de novo. Um T3 não se
@@ -756,20 +802,52 @@ pub fn execute(
             None => ("falhou", e.to_string()),
         },
     };
-    c.execute(
-        "UPDATE proposal SET status = ?2, result = ?3 WHERE id = ?1",
-        params![id, status, result],
-    )?;
-    let t = match (status, &ran) {
-        ("pendente", _) => "cancelada",
-        ("aprovada", _) => "incerta",
+    let t = match status {
+        "pendente" => "cancelada",
+        "aprovada" => "incerta",
         _ => "resultado",
     };
-    log_action(
-        cfg,
-        json!({"t": t, "id": id, "at": time::now_ms(), "status": status, "resultado": result}),
-    )?;
-    ran
+    let kept = c
+        .execute(
+            "UPDATE proposal SET status = ?2, result = ?3 WHERE id = ?1",
+            params![id, status, result],
+        )
+        .map_err(Into::into)
+        .and_then(|_| {
+            log_action(
+                cfg,
+                json!({"t": t, "id": id, "at": time::now_ms(), "status": status, "resultado": result}),
+            )
+        });
+    // A escrita saiu e só o registro dela falhou: dizer «falhou» levaria a pedir de novo.
+    ran.map(|d| match kept {
+        Ok(()) => d,
+        Err(_) => Done {
+            said: format!("{} (o leme não conseguiu gravar o registro)", d.said),
+            ..d
+        },
+    })
+}
+
+/// O motivo de uma falha, para o cartão: um erro de arquivo do próprio leme vira frase, sem o texto do
+/// sistema (que fica no resultado da proposta e no log). Num envio e num card ele só acontece antes de
+/// o pedido ir ao trabalhador.
+pub fn why(kind: &str, e: &(dyn std::error::Error + 'static)) -> String {
+    let Some(io) = e.downcast_ref::<std::io::Error>() else {
+        return crate::db::say(&e.to_string());
+    };
+    let what = match io.kind() {
+        std::io::ErrorKind::StorageFull => "o disco está cheio",
+        std::io::ErrorKind::BrokenPipe => "o trabalhador fechou antes de receber o pedido",
+        std::io::ErrorKind::PermissionDenied => {
+            "o leme não tem permissão para gravar na pasta dele"
+        }
+        _ => "um arquivo de trabalho do leme não pôde ser gravado",
+    };
+    match kind {
+        "envio" | "card" => format!("{what}. Nada saiu"),
+        _ => what.into(),
+    }
 }
 
 /// A conferência que chegou depois do «feito»: vai para o resultado da proposta e para o log.
@@ -1066,8 +1144,22 @@ mod tests {
             "feita não roda de novo"
         );
 
-        // Argumentos trocados depois da aprovação não rodam.
         open_turn(&cfg, "pedidos", "avisa o time").unwrap();
+        // Saiu, e só o registro falhou: continua feito, com o aviso, e nunca «falhou».
+        let kept = propose(&c, &cfg, "envio", &args, "", true).unwrap();
+        decide(&c, &cfg, kept, "aprovada").unwrap();
+        let log = cfg.data_dir.join("log/acoes.jsonl");
+        std::fs::rename(&log, log.with_extension("fora")).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        let sent = execute(&c, &cfg, kept, |_| Ok(Done::new("enviada", None))).unwrap();
+        assert_eq!(
+            sent.said,
+            "enviada (o leme não conseguiu gravar o registro)"
+        );
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::rename(log.with_extension("fora"), &log).unwrap();
+
+        // Argumentos trocados depois da aprovação não rodam.
         let id = propose(&c, &cfg, "envio", &args, "", true).unwrap();
         decide(&c, &cfg, id, "aprovada").unwrap();
         c.execute(

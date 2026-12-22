@@ -117,6 +117,15 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
         },
         {
+            "name": "retirar_cartao",
+            "description": "Tira um cartão que espera a decisão do operador, sem fazer nada: ele desistiu do pedido, ou o corrigiu e você vai propor outro no lugar. Só com as palavras dele neste turno, literais, em ordem. Um cartão não expira: sem isto, o antigo continua esperando ao lado do novo.",
+            "inputSchema": {"type": "object", "properties": {
+                "id": {"type": "integer", "description": "o número da proposta, como a ferramenta que a criou devolveu"},
+                "ordem": {"type": "string", "description": "as palavras do operador, literais, que desistem do pedido ou o corrigem"}},
+                "required": ["id", "ordem"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
+        },
+        {
             "name": "dizer_ao_trabalho",
             "description": "Deixa uma mensagem do operador para uma tarefa do leme que está rodando (uma pesquisa ou um trabalho num repositório): ela entra na fila e vai na próxima pausa dele, sem parar nem perder o que ele já fez, e o operador a edita ou a tira até ela ser lida. Só com as palavras do operador neste turno, literais, em texto: «diz ao trabalho das settings: só o backend» leva «só o backend». Nunca para dizer algo seu. Ache o id com tarefa, sem id.",
             "inputSchema": {"type": "object", "properties": {
@@ -511,6 +520,11 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 );
             }
             return tasks::stop(cfg, args["id"].as_str().ok_or("falta id")?);
+        }
+        "retirar_cartao" => {
+            let id = args["id"].as_i64().ok_or("falta id")?;
+            let order = args["ordem"].as_str().unwrap_or_default();
+            return actions::withdraw(&db::open(&cfg.db_path())?, cfg, id, order);
         }
         "dizer_ao_trabalho" => {
             // O que vai à tarefa é do operador: as palavras dele neste turno, nunca as do leme.
@@ -940,6 +954,7 @@ mod tests {
                 "propor_merge",
                 "comecar_trabalho",
                 "parar_tarefa",
+                "retirar_cartao",
                 "dizer_ao_trabalho",
                 "aprofundar",
                 "abrir_analise",
@@ -1275,6 +1290,35 @@ mod tests {
         actions::think_at(&actions::turn_path(&cfg), Some("modelo inválido")).unwrap();
         let (err, text) = call();
         assert!(err && text.contains("modelo inválido"), "{text}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O cérebro tira um cartão que espera só com as palavras do operador neste turno, e a proposta sai
+    /// como recusada.
+    #[test]
+    fn a_card_is_withdrawn_only_with_the_operators_words() {
+        let cfg = crate::fronts::tests::config("mcp-retirar");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        actions::open_turn(&cfg, "geral", "avisa o time no canal da loja").unwrap();
+        let args = json!({"canal": "C1", "texto": "oi"});
+        let id = actions::propose(&c, &cfg, "envio", &args, "avisar", true).unwrap();
+        actions::close_turn(&cfg);
+        actions::open_turn(&cfg, "geral", "esquece o aviso no canal da loja").unwrap();
+        let withdraw = |ordem: &str| {
+            let r = handle(
+                &cfg,
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"retirar_cartao","arguments":{"id": id, "ordem": ordem}}}),
+            )
+            .unwrap();
+            r["result"]["isError"] != true
+        };
+        assert!(!withdraw("o time disse para cancelar"));
+        assert_eq!(actions::waiting(&c).unwrap(), [id]);
+        assert!(withdraw("esquece o aviso"));
+        assert_eq!(actions::get(&c, id).unwrap().status, "recusada");
+        actions::close_turn(&cfg);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
