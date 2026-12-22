@@ -28,6 +28,21 @@ function menus(demo: string): { word: string; items: string[] }[] {
   return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []
 }
 
+/** O começo de cada tentativa de baixar: o primeiro pedido dela, de qualquer idioma (um nome repetido abre a
+ * seguinte). O leme conta o intervalo do primeiro idioma que falha, e não de um em particular. */
+function attempts(asked: { name: string; at: number }[]): number[] {
+  const starts: number[] = []
+  let seen = new Set<string>()
+  for (const { name, at } of asked) {
+    if (!starts.length || seen.has(name)) {
+      starts.push(at)
+      seen = new Set()
+    }
+    seen.add(name)
+  }
+  return starts
+}
+
 /** Espera a conversa parar de mudar: a resposta aparece no ritmo de leitura, e o que vem depois
  * dela (o fim do turno, o bloco) chega logo atrás. */
 async function settle(page: Page) {
@@ -248,9 +263,9 @@ test('o dicionário que não baixa: a tela diz, e o leme tenta de novo sozinho, 
     // Só o português: no Windows, o inglês é do corretor do próprio sistema, que não baixa nada.
     const says = (await section(page, 'Editor')).getByTestId('idiomas').locator('li.warn', { hasText: 'português' }).locator('small')
     await expect(says).toHaveText([/^sem dicionário: /])
-    const asked = () => local.asked.filter((a) => a.name.startsWith('pt-br')).map((a) => a.at)
+    const asked = () => local.asked.filter((a) => a.name.startsWith('pt-br'))
     await expect.poll(() => asked().length, { timeout: 20_000 }).toBe(3)
-    const [first, second, third] = asked()
+    const [first, second, third] = attempts(local.asked)
     expect(second - first).toBeGreaterThan(1900)
     expect(third - second).toBeGreaterThan(3900)
     // A próxima seria só dali a 8 s: a rede que volta não espera por ela.
@@ -266,6 +281,7 @@ test('o dicionário que não baixa: a tela diz, e o leme tenta de novo sozinho, 
 })
 
 test('o dicionário que baixa e não se grava: a tela diz, e as tentativas se espaçam', async () => {
+  test.skip(process.platform === 'win32', 'no Windows, o Chromium grava na raiz do perfil quando a pasta não aceita')
   const demo = demoDir()
   // Um arquivo no lugar da pasta, no perfil: o download chega e não tem onde ficar.
   fs.mkdirSync(path.join(demo, 'electron'))
@@ -274,9 +290,9 @@ test('o dicionário que baixa e não se grava: a tela diz, e as tentativas se es
   const { page, close } = await launch({ demo, env: local.env })
   try {
     const says = (await section(page, 'Editor')).getByTestId('idiomas').locator('li.warn', { hasText: 'português' }).locator('small')
-    const asked = () => local.asked.filter((a) => a.name.startsWith('pt-br')).map((a) => a.at)
+    const asked = () => local.asked.filter((a) => a.name.startsWith('pt-br'))
     await expect.poll(() => asked().length, { timeout: 20_000 }).toBe(3)
-    const [first, second, third] = asked()
+    const [first, second, third] = attempts(local.asked)
     expect(second - first).toBeGreaterThan(1900)
     expect(third - second).toBeGreaterThan(3900)
     await expect(says).toHaveText([/^sem dicionário: /])
