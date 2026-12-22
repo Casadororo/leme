@@ -265,6 +265,12 @@ fn closing_in_the_middle_loses_no_request() {
     let turn = until(&mut s, "done");
     assert!(said(&turn).contains("Abri uma análise"), "{turn:?}");
     close(s);
+    // Fechado duas vezes no meio da resposta dela, na terceira ela ainda vem.
+    for _ in 0..2 {
+        let mut s = open();
+        until(&mut s, "partial");
+        close(s);
+    }
     let mut s = open();
     let back = until(&mut s, "done");
     assert!(said(&back).contains("O webhook repete porque"), "{back:?}");

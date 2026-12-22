@@ -475,7 +475,9 @@ fn linked(cfg: &Config, s: &Saved, dir: &Path, by_branch: bool) -> Option<Vec<Li
     let known: Vec<(String, u64)> = known.collect();
     for (i, (r, n)) in asked.iter().chain(&said).chain(&known).enumerate() {
         let name = format!("{r}#{n}");
-        if prs.iter().any(|l| l.pr.name == name) {
+        if let Some(l) = prs.iter_mut().find(|l| l.pr.name == name) {
+            // O que o pedido cita vai ao painel também quando a branch dele é a da pasta.
+            l.shown |= i < asked.len();
             continue;
         }
         let before = s.task.prs.iter().find(|p| p.name == name);
@@ -486,7 +488,8 @@ fn linked(cfg: &Config, s: &Saved, dir: &Path, by_branch: bool) -> Option<Vec<Li
             }
             Ok((pr, at)) => Linked {
                 pr,
-                own: at >= since && before.is_some(),
+                // O que já estava fechado quando se soube dele pode ser só uma citação.
+                own: at >= since && before.is_some_and(|p| !gone(p)),
                 shown: i < asked.len() || at >= since,
             },
             // Sem resposta do gh agora, fica o que já se sabia dele; do que não se sabia, conta como
@@ -840,7 +843,8 @@ impl std::error::Error for Untrusted {}
 
 /// Os servidores MCP do projeto (`.mcp.json` da pasta) que ninguém aprovou nem recusou: com um deles,
 /// o `--bg` nasce parado num diálogo que ninguém vê (medido no 2.1.355). O leme não aprova: começa o
-/// trabalho sem eles (`disabledMcpjsonServers` no `--settings`).
+/// trabalho sem eles (`disabledMcpjsonServers` no `--settings`). Numa cópia do repositório, vale também o
+/// que foi respondido na raiz dele, que é onde o CLI guarda (medido no 2.1.356).
 pub fn unapproved_mcp(cfg: &Config, dir: &Path) -> Vec<String> {
     let read = |p: PathBuf| -> Value {
         std::fs::read_to_string(p)
@@ -853,13 +857,19 @@ pub fn unapproved_mcp(cfg: &Config, dir: &Path) -> Vec<String> {
         return vec![];
     };
     let account = crate::trust::file(cfg).map(read).unwrap_or_default();
-    let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let settings = [
+    let common = git(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    );
+    let root = common.and_then(|c| Path::new(&c).parent().map(Path::to_path_buf));
+    let mut settings = vec![
         read(cfg.claude_dir.join("settings.json")),
         read(dir.join(".claude/settings.json")),
-        read(dir.join(".claude/settings.local.json")),
-        account["projects"][real.to_string_lossy().as_ref()].clone(),
     ];
+    for at in [Some(dir.to_path_buf()), root].into_iter().flatten() {
+        settings.push(read(at.join(".claude/settings.local.json")));
+        settings.push(account["projects"][crate::trust::name(&at)].clone());
+    }
     if settings
         .iter()
         .any(|s| s["enableAllProjectMcpServers"] == true)
@@ -1346,13 +1356,13 @@ fn rebirth(cfg: &Config, path: &Path, s: &Saved) -> Res<(Option<String>, String)
     let prompt = format!(
         "Leia inteiro o briefing em {file} e siga-o: ele traz o pedido, o contexto e como trabalhar."
     );
-    let (model, effort) = cfg.task("implementar");
+    let (model, effort) = model_of(cfg, s);
     let out = bg(
         cfg,
         &dir,
         &format!("{PREFIX}{}", s.task.title),
-        s.modelo.as_deref().unwrap_or(model),
-        s.esforco.as_deref().unwrap_or(effort),
+        &model,
+        &effort,
         &start_args(cfg, path, copy.as_deref(), &dir, &off)?,
         &prompt,
     )
@@ -2081,21 +2091,49 @@ fn resume(cfg: &Config, path: &Path, text: &str, words: Option<&str>) -> Res<()>
             if asked.is_some() {
                 contract::edit(path, |c| c.turn(words))?;
             }
-            // A sessão que a limpeza tirou não guarda mais as opções do começo: a entrega e a cobrança
-            // vão de novo.
-            let more = match asked.is_some() && swept {
-                true => contract::session_args(cfg, path, &unapproved_mcp(cfg, &folder(cfg, s))),
-                false => Ok(vec![]),
-            };
-            let woke = more.and_then(|more| match cfg.backend {
+            let woke = match cfg.backend {
                 crate::config::Backend::Agy => wake_agy(path, s, text),
-                crate::config::Backend::Claude => wake(cfg, s, text, &more),
-            });
+                crate::config::Backend::Claude => wake(cfg, path, s, text, swept),
+            };
             if let (Err(_), Some(was)) = (&woke, asked) {
                 contract::edit(path, |c| *c = was)?;
             }
             Ok((woke?, ()))
         },
+    )
+}
+
+/// As opções do começo, para a sessão que a limpeza tirou, que não as guarda mais: o modelo, o esforço, os
+/// servidores do projeto que ficam de fora e, se o pedido dele é conferido, a entrega. Sem elas, ele
+/// voltaria com o modelo padrão da conta e pararia na pergunta de um servidor.
+fn come_back(cfg: &Config, path: &Path, s: &Saved, dir: &Path, cmd: &mut Command) -> Res<()> {
+    let off = unapproved_mcp(cfg, dir);
+    let (model, effort) = model_of(cfg, s);
+    brain::pick_model(cmd, &model);
+    if !effort.is_empty() {
+        cmd.args(["--effort", &effort]);
+    }
+    if contract::load(path).is_ok() {
+        cmd.args(contract::session_args(cfg, path, &off)?);
+    } else if !off.is_empty() {
+        let rules = json!({"disabledMcpjsonServers": off}).to_string();
+        cmd.args(["--settings", &rules]);
+    }
+    cmd.arg("--");
+    Ok(())
+}
+
+/// O modelo e o esforço com que o trabalho começou. O de antes de o leme os guardar só os tem na linha
+/// que o painel mostra.
+fn model_of(cfg: &Config, s: &Saved) -> (String, String) {
+    let shown = s.task.detail.iter().find_map(|d| {
+        let (model, effort) = d.strip_prefix("modelo ")?.split_once(" · esforço ")?;
+        Some((model, effort))
+    });
+    let (model, effort) = shown.unwrap_or_else(|| cfg.task("implementar"));
+    (
+        s.modelo.as_deref().unwrap_or(model).into(),
+        s.esforco.as_deref().unwrap_or(effort).into(),
     )
 }
 
@@ -2123,8 +2161,6 @@ fn waking<T>(
             s.task.summary = None;
         }
         (s.respondido, s.acordando) = (Some(now), Some(now + WAKING_MS));
-        // O que a limpeza já tirou volta a ser dela quando acabar de novo.
-        s.limpo = s.limpo.map(|_| false);
         s.task.state = "rodando".into();
         s.task.ended_at = None;
         s.task.progress = progress.map(String::from);
@@ -2135,7 +2171,9 @@ fn waking<T>(
     let id = woke.as_ref().ok().map(|(id, _)| id.clone());
     let after = tasks::edit(path, |s| {
         match &id {
-            Some(id) => s.cli = id.clone(),
+            // O que a limpeza já tirou volta a ser dela quando acabar de novo, e só se acordou: até lá, as
+            // opções da entrega ainda faltam à sessão.
+            Some(id) => (s.cli, s.limpo) = (id.clone(), s.limpo.map(|_| false)),
             // Parado no meio disso, fica parado.
             None if s.task.state == "rodando" => *s = before,
             None => {}
@@ -2153,18 +2191,28 @@ fn waking<T>(
 
 /// A cópia que a limpeza tirou volta ao mesmo lugar, quando o operador escreve ao trabalho: é pela pasta
 /// que o CLI acha a conversa, e sem ela ele acordaria na pasta do operador. Devolve o repositório, se a
-/// criou agora.
-fn again<'a>(cfg: &'a Config, s: &Saved) -> Option<&'a Path> {
-    let dir = PathBuf::from(s.pasta.as_deref()?);
-    let (_, repo) = cfg.repos.iter().find(|(k, _)| s.repos.first() == Some(k))?;
-    if dir.exists() || !own_copy(cfg, s, &dir) {
-        return None;
-    }
+/// criou agora; se não conseguiu, é um erro, e ninguém acorda.
+fn again<'a>(cfg: &'a Config, s: &Saved) -> Res<Option<&'a Path>> {
+    let dir = PathBuf::from(s.pasta.as_deref().unwrap_or_default());
+    let repo = cfg.repos.iter().find(|(k, _)| s.repos.first() == Some(k));
+    // Sem a pasta do repositório (um disco fora do ar), o que falta não é a cópia: ele nem sobe (`wake`).
+    let Some((_, repo)) =
+        repo.filter(|(_, r)| r.is_dir() && !dir.exists() && own_copy(cfg, s, &dir))
+    else {
+        return Ok(None);
+    };
     let at = dir.display().to_string();
-    ["origin/HEAD", "HEAD"]
-        .iter()
-        .any(|rev| git(repo, &["worktree", "add", "-q", "--detach", &at, rev]).is_some())
-        .then_some(repo)
+    // A cópia apagada à mão ainda é do git, e às vezes trancada pelo CLI: a trava sai, e o `-f` a refaz.
+    git(repo, &["worktree", "unlock", &at]);
+    let add = |rev| git(repo, &["worktree", "add", "-q", "-f", "--detach", &at, rev]);
+    match add("origin/HEAD").or_else(|| add("HEAD")) {
+        Some(_) => Ok(Some(repo)),
+        None => Err(
+            "a cópia em que ele trabalhava já saiu, e não consegui criar outra. Comece um trabalho \
+             novo com o que falta."
+                .into(),
+        ),
+    }
 }
 
 /// O caminho é o do CLI, testado de verdade: a sessão parada fica viva e ociosa, então o `claude stop`
@@ -2173,17 +2221,24 @@ fn again<'a>(cfg: &'a Config, s: &Saved) -> Option<&'a Path> {
 /// com outro id, que perde as opções do começo e responde com o modelo padrão da conta (medido no
 /// Claude Code 2.1.355). Devolve o id que o trabalho tem agora.
 ///
-/// `more`: as opções da entrega, só para a sessão que a limpeza já tirou, que volta com outro id de todo jeito.
-fn wake(cfg: &Config, s: &Saved, text: &str, more: &[String]) -> Res<Option<String>> {
+/// `swept`: a limpeza já tirou a sessão, que volta com as opções do começo (`come_back`).
+fn wake(cfg: &Config, path: &Path, s: &Saved, text: &str, swept: bool) -> Res<Option<String>> {
     let (Some(cli_id), Some(conversa)) = (&s.cli, &s.conversa) else {
         return Err("o trabalho não chegou a começar: peça de novo".into());
     };
-    let fresh = again(cfg, s);
+    let fresh = again(cfg, s)?;
     let dir = folder(cfg, s);
     let text = &match &fresh {
         Some(_) => format!(
-            "{text}\n\n(A cópia em que você trabalhava saiu na limpeza. Esta, no mesmo lugar, é nova e \
-             está no estado de agora da principal do remoto: para mudar algo, crie uma branch nela.)"
+            "{text}\n\n(A cópia em que você trabalhava saiu. Esta, no mesmo lugar, é nova e parte da \
+             principal: antes de olhar o código, faça `git fetch` e vá para a principal do remoto; para \
+             mudar algo, crie uma branch nela. A branch que você não enviou continua no repositório.)"
+        ),
+        // A cópia que ele mesmo criou, do jeito do repositório, não é do leme para refazer.
+        None if s.pasta.as_deref().is_some_and(|p| dir != Path::new(p)) => format!(
+            "{text}\n\n(A cópia em que você trabalhava saiu, e agora você está em {}, a pasta do \
+             operador: antes de mudar algo, crie outra cópia.)",
+            dir.display()
         ),
         None => text.to_string(),
     };
@@ -2191,11 +2246,12 @@ fn wake(cfg: &Config, s: &Saved, text: &str, more: &[String]) -> Res<Option<Stri
     let _ = cli(cfg, &dir).args(["stop", cli_id]).output();
     pid.inspect(|p| settle(*p));
     let mut cmd = cli(cfg, &dir);
-    cmd.args(["--bg", "--resume", conversa]).args(more);
-    if !more.is_empty() {
-        cmd.arg("--");
-    }
-    let out = cmd.arg(text).output();
+    cmd.args(["--bg", "--resume", conversa]);
+    let ready = match swept {
+        true => come_back(cfg, path, s, &dir, &mut cmd),
+        false => Ok(()),
+    };
+    let out: Res<_> = ready.and_then(|()| Ok(cmd.arg(text).output()?));
     let (ok, said) = match &out {
         Ok(o) => (
             o.status.success(),
@@ -2944,11 +3000,14 @@ pub fn sweep(cfg: &Config) {
         let head = |rev: &[&str]| git(&dir, &[&["rev-parse"], rev].concat()).filter(|_| copy);
         let (branch, at) = (head(&["--abbrev-ref", "HEAD"]), head(&["HEAD"]));
         // Daqui até sair, a mensagem que o operador mandar espera (`deliver`). Se ele já o acordou, ou se
-        // outro núcleo o limpa, a tarefa não é mais a que se leu.
+        // outro núcleo o limpa, a tarefa não é mais a que se leu. A sessão já conta como tirada: se o
+        // `claude rm` passa da reserva, quem o acordar no meio leva as opções do começo (`come_back`).
+        let free = time::now_ms();
+        let held = Some(free + WAKING_MS);
         let mine = tasks::edit(&path, |x| {
-            let same = *x == s;
+            let same = *x == s && x.acordando.is_none_or(|t| t <= free);
             if same {
-                x.acordando = Some(time::now_ms() + WAKING_MS);
+                (x.limpo, x.acordando) = (Some(true), held);
             }
             Ok(same)
         });
@@ -2957,11 +3016,26 @@ pub fn sweep(cfg: &Config) {
         }
         let ran = cli(cfg, repo).args(["rm", cli_id]).output();
         if !ran.is_ok_and(|o| o.status.success()) {
-            let free = tasks::edit(&path, |x| {
-                x.acordando = None;
+            let undone = tasks::edit(&path, |x| {
+                if x.acordando == held {
+                    (x.limpo, x.acordando) = (Some(false), None);
+                }
                 Ok(())
             });
-            failed(&s.task.id, free);
+            failed(&s.task.id, undone);
+            continue;
+        }
+        // O `claude rm` pode demorar mais que a reserva: se alguém o acordou no meio, a cópia é dele de
+        // novo; se não, ela se renova até o fim.
+        let (before, held) = (held, Some(time::now_ms() + WAKING_MS));
+        let kept = tasks::edit(&path, |x| {
+            let same = x.acordando == before;
+            if same {
+                x.acordando = held;
+            }
+            Ok(same)
+        });
+        if !kept.unwrap_or(false) {
             continue;
         }
         // A cópia que o leme pediu às vezes fica: a sessão que parou antes do primeiro passo, ou que o
@@ -2982,7 +3056,7 @@ pub fn sweep(cfg: &Config) {
         }
         // A pasta continua a dele: se o operador escrever, ele volta nela (`again`).
         let done = tasks::edit(&path, |x| {
-            (x.limpo, x.acordando) = (Some(true), None);
+            x.acordando = None;
             x.task.prs = prs
                 .into_iter()
                 .filter_map(|l| l.shown.then_some(l.pr))
@@ -3781,7 +3855,7 @@ mod tests {
         assert_eq!(tasks::load(&path).unwrap().task.state, ASKS);
 
         // A pasta do trabalho já foi apagada (o PR dele entrou, e ele tirou o worktree): ele acorda a
-        // partir da do repositório.
+        // partir da do repositório, avisado de que ela é do operador.
         tasks::edit(&path, |s| {
             s.pasta = Some(repo.join("apagada").display().to_string());
             Ok(())
@@ -3795,9 +3869,10 @@ mod tests {
         let s = tasks::load(&path).unwrap();
         assert_eq!((s.task.state.as_str(), s.respostas), ("rodando", 1));
         let resumed = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
-        assert_eq!(
-            resumed.lines().last(),
-            Some("--bg --resume s-fim Não, só as visíveis.")
+        assert!(
+            resumed.contains("\n--bg --resume s-fim Não, só as visíveis.\n\n(A cópia")
+                && resumed.trim_end().ends_with("crie outra cópia.)"),
+            "{resumed}"
         );
         let stopped = std::fs::read_to_string(repo.join("args-stop.txt")).unwrap();
         assert_eq!(stopped.trim(), "stop 1a2b3c4d");
@@ -4648,6 +4723,31 @@ mod tests {
         cfg.repos = vec![("acme/loja".into(), repo.clone())];
         cfg.ensure_data_dir().unwrap();
         assert_eq!(unapproved_mcp(&cfg, &repo), ["leme-app"]);
+        // Numa cópia do repositório, a resposta que vale é a da raiz.
+        let run = |args: &[&str]| assert!(git(&repo, args).is_some(), "{args:?}");
+        run(&["init", "-q"]);
+        run(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "a",
+        ]);
+        let copy = repo.join(".claude/worktrees/x");
+        run(&["worktree", "add", "-q", &copy.display().to_string()]);
+        std::fs::copy(repo.join(".mcp.json"), copy.join(".mcp.json")).unwrap();
+        assert_eq!(unapproved_mcp(&cfg, &copy), ["leme-app"]);
+        std::fs::create_dir_all(&cfg.claude_dir).unwrap();
+        let account = cfg.claude_dir.join(".claude.json");
+        let answers = json!({"projects": {crate::trust::name(&repo): {"enabledMcpjsonServers": ["leme-app"]}}});
+        std::fs::write(&account, answers.to_string()).unwrap();
+        assert!(unapproved_mcp(&cfg, &copy).is_empty(), "aprovado na conta");
+        std::fs::remove_file(&account).unwrap();
+        std::fs::remove_dir_all(repo.join(".git")).unwrap();
 
         let job = cfg.claude_dir.join("jobs/1a2b3c4d");
         std::fs::create_dir_all(&job).unwrap();
@@ -5346,7 +5446,7 @@ mod tests {
                     kind: "trabalho".into(),
                     state: "pronto".into(),
                     ended_at: Some(time::now_ms()),
-                    prs: vec![pr("mergeado")],
+                    prs: vec![pr("aberto")],
                     ..Task::default()
                 },
                 repos: vec!["acme/loja".into()],
@@ -5399,8 +5499,26 @@ mod tests {
             }),
             "PR aberto que só a branch mostra"
         );
+        // O PR que o pedido cita, de antes do começo, na branch em que ele trabalha.
+        let asked = Saved {
+            task: Task {
+                started_at: 1,
+                ..Task::default()
+            },
+            repos: vec!["acme/loja".into()],
+            pergunta: Some("Conserte o PR #7".into()),
+            ..Saved::default()
+        };
+        let shown = prs_of(&cfg, &asked, &copy).unwrap();
+        assert_eq!(shown.len(), 1, "{shown:?}");
         std::fs::remove_file(gh.join("pr-list.json")).unwrap();
         std::fs::write(gh.join("merged-1"), "").unwrap();
+        assert!(
+            !job(&|s| s.task.prs = vec![pr("mergeado")]),
+            "já fechado quando se soube dele, espera o dia"
+        );
+        let soon = time::now_ms() + WAKING_MS;
+        assert!(!job(&|s| s.acordando = Some(soon)), "outro núcleo o limpa");
         // O operador pôs a sessão para rodar de novo, ou abriu outra na mesma cópia.
         let alive = cfg.claude_dir.join("agents.json");
         let cwd = Value::from(path_of.clone());
@@ -5463,6 +5581,27 @@ mod tests {
         )
         .unwrap();
 
+        // O `claude rm` demora, e o operador o acorda no meio: a cópia é dele de novo.
+        let slow = repo.join("no-meio-do-rm.txt");
+        assert!(!job(&|s| {
+            let woken = Saved {
+                acordando: Some(1),
+                ..s.clone()
+            };
+            let woken = serde_json::to_string(&woken).unwrap();
+            std::fs::write(&slow, format!("{}\n{woken}", path.display())).unwrap();
+        }));
+        assert!(copy.exists() && repo.join("args-rm.txt").exists());
+        let during = std::fs::read_to_string(repo.join("tarefa-no-rm.json")).unwrap();
+        let during: Saved = serde_json::from_str(&during).unwrap();
+        assert_eq!(during.limpo, Some(true), "quem o acorda sabe que saiu");
+        std::fs::remove_file(repo.join("tarefa-no-rm.json")).unwrap();
+        std::fs::write(&slow, "recusa").unwrap();
+        assert!(!job(&|_| ()), "o CLI recusou: a sessão continua lá");
+        assert_eq!(tasks::load(&path).unwrap().acordando, None);
+        std::fs::remove_file(&slow).unwrap();
+        std::fs::remove_file(repo.join("args-rm.txt")).unwrap();
+
         assert!(job(&|_| ()));
         assert_eq!(
             std::fs::read_to_string(repo.join("args-rm.txt")).unwrap(),
@@ -5480,20 +5619,107 @@ mod tests {
         assert!(resume(&cfg, &path, "recusa", Some("recusa")).is_err());
         assert!(!copy.exists());
         assert_eq!(tasks::load(&path).unwrap().limpo, Some(true));
-        let said = "o teste cobre o lote vazio?";
+        // Volta com o que tinha: o modelo e o esforço, e sem o servidor que ninguém aprovou. Quem diz os
+        // servidores é a cópia, que nasce da principal do remoto: a pasta do operador ainda não a puxou.
+        let project = r#"{"mcpServers":{"ja-aprovado":{},"leme-app":{}}}"#;
+        std::fs::write(repo.join(".mcp.json"), project).unwrap();
+        run(&repo, &["add", ".mcp.json"]);
+        run(&repo, &["commit", "-q", "-m", "servidores"]);
+        run(&repo, &["push", "-q", "origin", "main"]);
+        run(&repo, &["remote", "set-head", "origin", "main"]);
+        run(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+        std::fs::create_dir_all(repo.join(".claude")).unwrap();
+        std::fs::write(
+            repo.join(".claude/settings.local.json"),
+            r#"{"enabledMcpjsonServers":["ja-aprovado"]}"#,
+        )
+        .unwrap();
+        // De antes de o leme guardar o modelo e conferir o pedido: o que o painel mostra basta. O Haiku é o
+        // de verdade, como no começo.
+        let shown = Saved {
+            task: Task {
+                detail: vec!["pasta x".into(), "modelo haiku · esforço high".into()],
+                ..Task::default()
+            },
+            ..Saved::default()
+        };
+        let there = cfg.data_dir.join("com-servidor");
+        std::fs::create_dir_all(&there).unwrap();
+        std::fs::write(there.join(".mcp.json"), project).unwrap();
+        let mut cmd = cli(&cfg, &there);
+        come_back(&cfg, &path, &shown, &there, &mut cmd).unwrap();
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
+        let rules = r#"{"disabledMcpjsonServers":["ja-aprovado","leme-app"]}"#;
+        assert_eq!(
+            args[args.len() - 7..],
+            [
+                "--model",
+                "haiku",
+                "--effort",
+                "high",
+                "--settings",
+                rules,
+                "--"
+            ]
+        );
+        assert!(
+            cmd.get_envs()
+                .any(|(k, v)| k == "ANTHROPIC_DEFAULT_HAIKU_MODEL" && v.is_none())
+        );
+        tasks::edit(&path, |s| {
+            (s.modelo, s.esforco) = (Some("opus".into()), Some("xhigh".into()));
+            Ok(())
+        })
+        .unwrap();
         contract::save(&path, &Contract::new("soma", &Value::Null)).unwrap();
+        // Nem se o operador o para enquanto ele tenta acordar: a mensagem seguinte ainda leva a entrega.
+        std::thread::scope(|t| {
+            let woke = t.spawn(|| {
+                let said = "recusa devagar";
+                resume(&cfg, &path, said, Some(said)).map_err(|e| e.to_string())
+            });
+            while tasks::load(&path).unwrap().task.state != "rodando" {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let stop = |s: &mut Saved| {
+                s.task.state = "parado".into();
+                Ok(())
+            };
+            tasks::edit(&path, stop).unwrap();
+            assert!(woke.join().unwrap().is_err());
+        });
+        let said = "o teste cobre o lote vazio?";
         resume(&cfg, &path, said, Some(said)).unwrap();
+        let settings = std::fs::read_to_string(path.with_extension("ajustes.json")).unwrap();
+        assert!(
+            settings.contains(r#""disabledMcpjsonServers":["leme-app"]"#),
+            "{settings}"
+        );
         let args = std::fs::read_to_string(copy.join("args-bg.txt")).unwrap();
         assert!(
-            args.contains("--resume conversa-1 --mcp-config ")
+            args.contains("--resume conversa-1 --model opus --effort xhigh --mcp-config ")
                 && args
                     .contains(" --allowedTools mcp__leme_contrato -- o teste cobre o lote vazio?")
-                && args.contains("saiu na limpeza"),
+                && args.contains("Esta, no mesmo lugar, é nova"),
             "{args}"
         );
-        assert!(!repo.join("args-bg.txt").exists());
         assert_eq!(tasks::load(&path).unwrap().limpo, Some(false));
-        run(&repo, &["worktree", "remove", &path_of]);
+        // Apagada à mão, ela volta, também com a trava do CLI; se o git não consegue criá-la, ninguém
+        // acorda.
+        run(&repo, &["worktree", "lock", &path_of]);
+        std::fs::remove_dir_all(&copy).unwrap();
+        resume(&cfg, &path, "e agora?", Some("e agora?")).unwrap();
+        assert!(copy.join("args-bg.txt").exists());
+        let copies = repo.join(COPIES);
+        std::fs::remove_dir_all(&copies).unwrap();
+        std::fs::write(&copies, "").unwrap();
+        let why = resume(&cfg, &path, "e agora?", Some("e agora?"))
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("não consegui criar outra"), "{why}");
+        assert!(!repo.join("args-bg.txt").exists(), "na pasta do operador");
+        std::fs::remove_file(&copies).unwrap();
+        run(&repo, &["worktree", "prune"]);
 
         // Um dia depois do fim, o que acabou sem PR também sai, e sem cópia só a sessão.
         assert!(job(&|s| {
