@@ -116,6 +116,9 @@ button.thumb { cursor: zoom-in; }
 
 /* a resposta, no tema de leitura */
 .text { font-size: 16px; }
+/* A frase de andamento antes de uma ferramenta: só a cor muda, para nada mudar de lugar. */
+.text.brief { color: var(--dim); animation: brief 0.4s; }
+@keyframes brief { from { color: var(--fg); } }
 .md { line-height: 1.6; overflow-wrap: anywhere; }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }

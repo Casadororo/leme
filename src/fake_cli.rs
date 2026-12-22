@@ -747,6 +747,43 @@ fn brain_mode(args: &[String], all: &str) {
             ));
             continue;
         }
+        // Vários blocos de texto entre ferramentas; com PARA_NO_MEIO, o último fica pela metade.
+        if line.contains("VARIAS") || line.contains("PARA_NO_MEIO") {
+            let block = |id: &str, b: String| {
+                out(&format!(
+                    "{{\"type\":\"assistant\",\"message\":{{\"id\":\"{id}{n}\",\"usage\":{{}},\"content\":[{b}]}}}}"
+                ));
+            };
+            let text = |id: &str, t: &str| {
+                delta(t);
+                block(
+                    id,
+                    format!("{{\"type\":\"text\",\"text\":\"{}\"}}", json_escape(t)),
+                );
+            };
+            let tool = |id: &str, name: &str| {
+                block(
+                    id,
+                    format!("{{\"type\":\"tool_use\",\"name\":\"{name}\",\"input\":{{}}}}"),
+                );
+            };
+            text("a", "A dedup fica na importação.");
+            tool("b", "mcp__leme__guardar_na_memoria");
+            tool("c", "mcp__leme__recall");
+            text("d", "Vou ver o card.");
+            tool("e", "Read");
+            tool("f", "Grep");
+            if line.contains("PARA_NO_MEIO") {
+                delta("Meia resposta");
+                continue;
+            }
+            text("g", "Pronto.");
+            out(&format!(
+                "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":{},\"usage\":{{\"output_tokens\":5}}}}",
+                total(n)
+            ));
+            continue;
+        }
         if line.contains("parcial") {
             delta("Antes ");
             delta("da busca.");

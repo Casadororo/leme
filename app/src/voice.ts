@@ -424,8 +424,11 @@ export function autoVoiceListener(
         if (o.interrupted || !parts?.length) return
         const v = settings()?.voice
         if (!v?.tts_auto) return
+        // A frase de andamento não se lê junto da resposta; sozinha, ela é a resposta.
+        const answer = parts.filter((p) => !p.brief)
+        const read = answer.length ? answer : parts
         // O botão que fica à vista no fim da resposta é o do último bloco dela.
-        onReply(replyId(parts[parts.length - 1]), parts.map((p) => p.text).join('\n\n'), v)
+        onReply(replyId(read[read.length - 1]), read.map((p) => p.text).join('\n\n'), v)
       }
     },
   }

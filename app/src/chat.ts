@@ -23,8 +23,9 @@ export type Item =
   | { k: 'mine'; text: string; images: string[] }
   /** `back`: a frente de onde a conversa saiu sem o operador pedir; a linha oferece voltar. */
   | { k: 'route'; ws: string; why: string; line: string; back?: string | null }
-  /** `id`: o da leitura em voz alta desta resposta. */
-  | { k: 'text'; id: string; text: string }
+  /** `id`: o da leitura em voz alta deste bloco. `brief`: só uma frase de andamento antes de uma
+   * ferramenta. */
+  | { k: 'text'; id: string; text: string; brief?: boolean }
   | { k: 'done'; turn: Turn }
   /** `edited`: o operador editou o texto e ele voltou do núcleo; pede o Enter de novo. `tap`: o clique
    * que a tela já mostra, antes de o núcleo responder. `run`: o núcleo confirmou que roda (`cancel`:
@@ -42,11 +43,14 @@ export type Live = { line: string; tools: string[]; since: number }
 export type Chat = {
   items: Item[]
   /** Os passos de cada turno em andamento, pela frente: frentes diferentes rodam juntas. A próxima
-   * linha da frente os substitui, e o texto dela os esconde. */
+   * linha da frente os substitui, e o texto que começa a chegar os esconde. */
   live: Record<string, Live>
   /** O texto que o cérebro de cada frente está escrevendo, até o bloco chegar inteiro (`text`) ou o
    * turno acabar. */
   partial: Record<string, string>
+  /** As frentes cujo turno em andamento já deixou texto na conversa: os passos dele ficam curtos,
+   * para o texto seguinte tomar o lugar deles sem a conversa pular. */
+  spoke: Record<string, true>
   /** A frente do último turno mostrado: a resposta de outra frente que chega no meio vem com o nome
    * dela antes. */
   turnWs: string
@@ -75,7 +79,7 @@ export type Chat = {
   tapAt: number
 }
 
-export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], tapAt: 0 }
+export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], tapAt: 0 }
 
 const replyIds = new WeakMap<object, string>()
 let replies = 0
@@ -151,12 +155,12 @@ export function step(c: Chat, o: Action): Chat {
     case 'waiting':
       return { ...c, waiting: o.items }
     case 'steps':
-      // Uma ferramenta: o texto que estava sendo escrito era narração e sai da tela; ela fica nos passos.
-      return { ...c, partial: without(c.partial, o.ws), live: { ...c.live, [o.ws]: { line: o.line, tools: o.tools, since: c.live[o.ws]?.since ?? Date.now() } } }
+      // Os passos entram embaixo do texto: o de antes da ferramenta já chegou inteiro e é da conversa.
+      return { ...c, live: { ...c.live, [o.ws]: { line: o.line, tools: o.tools, since: c.live[o.ws]?.since ?? Date.now() } } }
     case 'front':
       return { ...c, front: o.ws, links: o.links, task: o.task ?? null }
     case 'busy':
-      return o.busy ? { ...c, busy: true } : { ...c, busy: false, live: {}, partial: {} }
+      return o.busy ? { ...c, busy: true } : { ...c, busy: false, live: {}, partial: {}, spoke: {} }
     case 'partial':
       return { ...c, live: without(c.live, o.ws), partial: { ...c.partial, [o.ws]: (c.partial[o.ws] ?? '') + o.text } }
     case 'task':
@@ -171,7 +175,7 @@ export function step(c: Chat, o: Action): Chat {
     case 'queue':
       return { ...c, queue: o.items }
     case 'clear':
-      return { ...c, items: [], live: {}, partial: {} }
+      return { ...c, items: [], live: {}, partial: {}, spoke: {} }
     case 'mine':
       return add({ k: 'mine', text: o.text, images: o.images ?? [] })
     case 'image':
@@ -184,10 +188,14 @@ export function step(c: Chat, o: Action): Chat {
       return c // tratados pela camada de voz (`voice.ts`), fora da conversa
     case 'route':
       return { ...add({ k: 'route', ws: o.ws, why: o.why, line: o.line, back: o.back ?? null }, o.ws), turnWs: o.ws }
-    case 'text':
-      return answer(o.ws, { k: 'text', id: replyId(o), text: o.text })
-    case 'done':
-      return answer(o.ws, { k: 'done', turn: o })
+    case 'text': {
+      const next = answer(o.ws, { k: 'text', id: replyId(o), text: o.text, brief: o.brief })
+      return { ...next, spoke: { ...next.spoke, [o.ws]: true } }
+    }
+    case 'done': {
+      const next = answer(o.ws, { k: 'done', turn: o })
+      return { ...next, spoke: without(next.spoke, o.ws) }
+    }
     case 'event':
       return { ...c, items: [...c.items, { k: 'event', e: o }] }
     case 'note':

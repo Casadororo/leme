@@ -1,0 +1,121 @@
+// O que o leme escreveu na tela não some: texto, ferramentas, texto. A tela é observada o turno
+// inteiro, e a conversa recarregada ou reaberta é a mesma que passou.
+import { expect, test, type Page } from '@playwright/test'
+import fs from 'node:fs'
+import { autoVoiceListener } from '../src/voice'
+import type { Out } from '../src/protocol/Out'
+import type { Settings } from '../src/protocol/Settings'
+import { demoDir, launch } from './app'
+
+const INTRO = 'Vou ver o PR da importação.'
+const ANSWER = /^A duplicação voltou pela importação em lote[\s\S]*entrou ontem à noite\.\s*$/
+const LAST = 'Guardei isso para a próxima vez.'
+
+async function say(page: Page, text: string) {
+  const box = page.getByLabel('mensagem')
+  await box.fill(text)
+  await box.press('Enter')
+}
+
+/** Anota, a cada mudança da tela, todo texto do leme visto até ali, e o que sumiu ou mudou de lugar. */
+function watch(page: Page) {
+  return page.evaluate(() => {
+    const w = window as unknown as { lost: string[]; moved: string[] }
+    w.lost = []
+    w.moved = []
+    const seen: string[] = []
+    const places: number[] = []
+    const flat = (s: string) => s.replace(/\s/g, '')
+    new MutationObserver(() => {
+      const column = document.querySelector('.column')!
+      const blocks = Array.from(column.querySelectorAll<HTMLElement>('.text'))
+      const all = flat(blocks.map((b) => b.textContent).join(''))
+      for (const old of seen) if (!all.includes(old)) w.lost.push(old)
+      blocks.forEach((b, i) => {
+        if (b.textContent) seen[i] = flat(b.textContent)
+        // O lugar na conversa (não na janela, que rola para seguir o fim). Um bloco só desce quando o
+        // texto de cima ainda está sendo revelado; subir é algo que sumiu acima, e o primeiro não se mexe.
+        const top = Math.round(b.getBoundingClientRect().top - column.getBoundingClientRect().top)
+        const by = places[i] === undefined ? 0 : top - places[i]
+        if (by < -1 || (i === 0 && by > 1)) w.moved.push(`${i}: ${places[i]} → ${top}`)
+        places[i] = top
+      })
+    }).observe(document.body, { childList: true, subtree: true, characterData: true })
+  })
+}
+
+const gone = (page: Page) =>
+  page.evaluate(() => {
+    const { lost, moved } = window as unknown as { lost: string[]; moved: string[] }
+    return { lost, moved }
+  })
+
+test('texto, ferramentas, texto: nada some nem muda de lugar, e a conversa recarregada e reaberta é a mesma', async () => {
+  const demo = demoDir()
+  const texts = (page: Page) => page.locator('.column > .text:not(.note)')
+  const same = async (page: Page) => {
+    await expect(texts(page)).toHaveText([INTRO, ANSWER, LAST])
+    // Só a frase de andamento é mais apagada, e só ela não tem «Ouvir».
+    await expect(page.locator('.column > .text.brief')).toHaveText([INTRO])
+    await expect(page.getByTestId('ouvir')).toHaveCount(2)
+    // A frase não se repete nos passos.
+    await page.locator('.done summary').last().click()
+    await expect(page.locator('.done ol').last().locator('li')).not.toContainText([INTRO])
+  }
+  try {
+    let app = await launch({ demo })
+    try {
+      const { page } = app
+      await expect(page.getByTestId('link')).toHaveText('ligado')
+      await watch(page)
+      await say(page, 'me explica passo a passo a duplicação')
+      // Os passos entram embaixo do texto de antes deles.
+      await expect(page.locator('.going .think')).toBeVisible()
+      await expect(texts(page)).toHaveText([INTRO])
+      await expect(page.locator('.done')).toHaveCount(1)
+      await same(page)
+      expect(await gone(page)).toEqual({ lost: [], moved: [] })
+      await page.reload()
+      await same(page)
+    } finally {
+      await app.close()
+    }
+    app = await launch({ demo })
+    try {
+      await same(app.page)
+    } finally {
+      await app.close()
+    }
+  } finally {
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('interromper no meio deixa na tela o que já tinha passado', async () => {
+  const { page, close } = await launch()
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await watch(page)
+    await say(page, 'olha a importação até eu parar')
+    await expect(page.getByTestId('partial')).toHaveText('A duplicação voltou pela')
+    await say(page, '/parar')
+    await expect(page.locator('.done')).toHaveCount(1)
+    await expect(page.locator('.column > .text:not(.note)')).toHaveText([INTRO, 'A duplicação voltou pela'])
+    expect((await gone(page)).lost).toEqual([])
+  } finally {
+    await close()
+  }
+})
+
+test('a leitura automática lê a resposta sem a frase de andamento; sozinha, lê a frase', () => {
+  const read: string[] = []
+  const ear = autoVoiceListener(
+    () => ({ voice: { tts_auto: true } }) as unknown as Settings,
+    (_, text) => read.push(text),
+  )
+  const text = (text: string, brief: boolean): Out => ({ t: 'text', ws: 'geral', text, brief })
+  const done = { t: 'done', ws: 'geral', interrupted: false } as unknown as Out
+  ear.live()
+  for (const o of [text('Vou ver.', true), text('Achei.', false), text('Guardei.', false), done, text('Vou ver.', true), done]) ear.hear(o)
+  expect(read).toEqual(['Achei.\n\nGuardei.', 'Vou ver.'])
+})
