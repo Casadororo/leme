@@ -29,7 +29,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -417,12 +417,18 @@ pub enum Out {
         #[serde(default)]
         error: Option<String>,
     },
-    /// Áudio sintetizado pelo motor local (`In::Speak`), em WAV base64, ou erro. Não se grava em
-    /// `tela.jsonl`.
+    /// Um trecho do áudio sintetizado pelo motor local (`In::Speak`), em WAV base64, ou erro. Não se
+    /// grava em `tela.jsonl`.
     Speech {
+        /// O id do pedido (`In::Speak`) a que o áudio responde: a tela ignora o de um pedido velho.
+        #[serde(default)]
+        id: u32,
         wav_b64: String,
         #[serde(default)]
         error: Option<String>,
+        /// Ainda vêm trechos deste pedido depois deste.
+        #[serde(default)]
+        more: bool,
     },
     /// Estado dos motores locais de voz (`audio.rs`): enviado ao subir e durante/após o download.
     /// Estado: não se grava em `tela.jsonl`.
@@ -577,8 +583,13 @@ pub enum In {
         #[cfg_attr(test, ts(optional))]
         lang: Option<String>,
     },
-    /// Texto para sintetizar com o motor local (`Out::Speech`).
+    /// A tela parou a leitura: o núcleo desiste dos trechos que faltam.
+    Hush,
+    /// Texto para sintetizar com o motor local (`Out::Speech`), trecho a trecho.
     Speak {
+        /// Id do pedido, devolvido em `Out::Speech`.
+        #[serde(default)]
+        id: u32,
         text: String,
         #[serde(default)]
         #[cfg_attr(test, ts(optional))]
@@ -647,6 +658,8 @@ pub struct Chat<'a> {
     sessions: Vec<crate::sessions::SessionRow>,
     /// Os PRs que esperam o operador e que a tela já recebeu.
     waiting: Vec<crate::watch::Waiting>,
+    /// O número do pedido de leitura em voz alta que vale: a thread de outro (mais velho) desiste.
+    speech: Arc<AtomicU64>,
 }
 
 /// Uma mensagem já roteada, que começa agora ou espera a frente.
@@ -859,6 +872,7 @@ impl<'a> Chat<'a> {
             since: time::now_ms(),
             sessions: Vec::new(),
             waiting: Vec::new(),
+            speech: Arc::default(),
         }
     }
 
@@ -932,26 +946,51 @@ impl<'a> Chat<'a> {
                 });
                 Ok(false)
             }
-            In::Speak { text, voice, rate } => {
+            In::Speak {
+                id,
+                text,
+                voice,
+                rate,
+            } => {
                 let cfg = self.cfg.clone();
                 let tx = self.tx.tx.clone();
+                // Cada pedido aposenta o anterior, que desiste entre um trecho e outro.
+                let newest = self.speech.clone();
+                let mine = newest.fetch_add(1, Ordering::SeqCst) + 1;
                 std::thread::spawn(move || {
-                    let (wav_b64, error) = crate::audio::speak(&cfg, &text, voice.as_deref(), rate);
-                    let _ = tx.send(Out::Speech { wav_b64, error });
+                    let alive = || newest.load(Ordering::SeqCst) == mine;
+                    let send = |wav_b64, error, more| {
+                        let _ = tx.send(Out::Speech {
+                            id,
+                            wav_b64,
+                            error,
+                            more,
+                        });
+                    };
+                    let done = crate::audio::speak(
+                        &cfg,
+                        &text,
+                        voice.as_deref(),
+                        rate,
+                        alive,
+                        |wav, more| send(wav, None, more),
+                    );
+                    if let Err(e) = done
+                        && alive()
+                    {
+                        send(String::new(), Some(e), false);
+                    }
                 });
+                Ok(false)
+            }
+            In::Hush => {
+                self.speech.fetch_add(1, Ordering::SeqCst);
                 Ok(false)
             }
             In::VoiceSetup => {
                 let cfg = self.cfg.clone();
                 let tx = self.tx.tx.clone();
                 std::thread::spawn(move || {
-                    let Ok(_guard) = crate::audio::download_guard().try_lock() else {
-                        let mut st = crate::audio::status(&cfg);
-                        st.downloading = true;
-                        st.message = Some("download já em andamento…".into());
-                        let _ = tx.send(Out::VoiceStatus { status: st });
-                        return;
-                    };
                     crate::audio::download_models(&cfg, |status| {
                         let _ = tx.send(Out::VoiceStatus { status });
                     });

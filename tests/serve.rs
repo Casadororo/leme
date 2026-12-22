@@ -479,6 +479,17 @@ fn serve_demo_transcribes_and_speaks_without_persisting_audio() {
         "{sp}"
     );
 
+    // O texto longo sai em vários áudios, um por trecho, e o primeiro não espera o último.
+    let long = "Uma frase da resposta do leme. ".repeat(40);
+    c.send(json!({"t": "speak", "id": 7, "text": long}));
+    let first = until(&mut c, "speech").pop().unwrap();
+    assert_eq!(
+        (&first["id"], &first["more"]),
+        (&json!(7), &json!(true)),
+        "{first}"
+    );
+    while until(&mut c, "speech").pop().unwrap()["more"] == true {}
+
     // Áudio nunca vai para `tela.jsonl`.
     let saved = std::fs::read_to_string(dir.join("data/tela.jsonl")).unwrap_or_default();
     assert!(!saved.contains("UklGR"), "{saved}");

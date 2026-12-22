@@ -16,7 +16,7 @@ test('o bloco de uma tarefa entra depois da resposta que a começou', () => {
     { k: 'mine', text: '/fundo x', images: [] },
     { k: 'route', ws: 'geral', why: '', line: '' },
     start('geral', 'pesquisa:1'),
-    { k: 'text', text: 'Comecei a pesquisa.' },
+    { k: 'text', id: 'r', text: 'Comecei a pesquisa.' },
     done('geral'),
   ]
   expect(kinds(turn)).toEqual(['mine', 'route', 'text', 'done', 'start'])
