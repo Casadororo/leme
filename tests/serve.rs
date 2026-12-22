@@ -337,6 +337,69 @@ fn two_fronts_at_once_keep_their_own_turns() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A mensagem leva a tudo o que nasceu dela: três trabalhos de um pedido só, o trabalho que já rodava e a
+/// ordem da agenda. O recibo volta com a conversa ao reabrir.
+#[test]
+fn each_message_leads_to_what_was_born_from_it() {
+    let dir = std::env::temp_dir().join(format!("leme-serve-recibo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut s = serve(&dir);
+    until(&mut s, "note");
+    let [three, joins, remind] =
+        [1, 2, 3].map(|n| format!("{n}1111111-1111-4111-8111-111111111111"));
+    let mut ask = |text: &str, id: &str, born: usize| {
+        s.send(json!({"t": "line", "text": text, "id": id}));
+        let mut got = vec![];
+        loop {
+            let v = s.recv();
+            let last =
+                v["t"] == "fate" && v["id"] == id && v["to"].as_array().unwrap().len() == born;
+            got.push(v);
+            if last {
+                return got;
+            }
+        }
+    };
+    let got = ask(
+        "começa três trabalhos na loja: conta os arquivos, lista a raiz e confere a raiz",
+        &three,
+        3,
+    );
+    let fate = got.last().unwrap().clone();
+    assert_eq!(fate["fate"], "trabalho");
+    for id in fate["to"].as_array().unwrap() {
+        let task = got
+            .iter()
+            .find(|v| v["t"] == "task" && v["task"]["id"] == *id);
+        assert_eq!(task.unwrap()["task"]["from"], three, "{id}");
+    }
+    let got = ask("diz ao trabalho: só o backend", &joins, 1);
+    let followed = got.last().unwrap();
+    assert_eq!(followed["fate"], "seguido");
+    assert!(fate["to"].as_array().unwrap().contains(&followed["to"][0]));
+    let got = ask("me lembra de conferir a versão no ar", &remind, 1);
+    let reminder = got.last().unwrap().clone();
+    assert_eq!(reminder["fate"], "agendado");
+    assert!(
+        reminder["note"].as_str().unwrap().contains(" às "),
+        "{reminder}"
+    );
+    let agenda = got.iter().rfind(|v| v["t"] == "agenda").unwrap();
+    assert!(
+        (agenda["items"].as_array().unwrap().iter()).any(|o| o["from"] == remind),
+        "{agenda}"
+    );
+    close(s);
+
+    let mut s = serve(&dir);
+    let mut back = vec![];
+    while !(back.contains(&fate) && back.contains(&reminder)) {
+        back.push(s.recv());
+    }
+    close(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// O `/fundo` não prende o chat: a ferramenta volta na hora com o id e o turno fecha; a pesquisa
 /// roda em segundo plano como tarefa do painel, com o andamento, enquanto outra frente conversa; no
 /// fim ela fica `pronto` com o resumo, e a linha «terminou» chega na conversa. Fechado o núcleo no

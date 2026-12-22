@@ -227,7 +227,8 @@ pub const COMPLEX: &str = "complexa";
 
 /// Começa a pesquisa em segundo plano (o `aprofundar`): grava a tarefa em `tarefas/<id>.json` e sobe
 /// `leme pesquisa <id>`, que roda solto do cérebro e do turno. Devolve o id na hora. `turn` é o turno
-/// que pediu: a frente e o núcleo, que, fechado, cancela a pesquisa. O título é o que o cérebro deu;
+/// que pediu: a frente, a mensagem (ou `de`, quando já se sabe qual) e o núcleo, que, fechado, cancela a
+/// pesquisa. O título é o que o cérebro deu;
 /// sem ele, `leme pesquisa` gera um.
 pub fn start(
     cfg: &Config,
@@ -261,6 +262,10 @@ pub fn start(
                 repos.join(", ")
             },
             started_at: now,
+            from: match turn["de"].as_str() {
+                Some(id) => Some(id.into()),
+                None => crate::order::asker(turn, ""),
+            },
             detail: vec![format!(
                 "modelo {model} · esforço {effort} · até US$ {}",
                 comma(cfg.deep.cap_usd, 2)

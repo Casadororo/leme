@@ -1107,6 +1107,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
                 state: "rodando".into(),
                 place: cfg.project_name(s("pasta")),
                 started_at: now,
+                from: args["de"].as_str().map(String::from),
                 detail: vec![
                     format!("pasta {}", s("pasta")),
                     format!("modelo {} · esforço {}", s("modelo"), s("esforco")),
@@ -1122,6 +1123,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
             ..Saved::default()
         };
         tasks::save(&path, &task)?;
+        crate::requests::link(&c, task.task.from.as_deref(), &id, "trabalho", "");
         spawn_agy_worker(&id, None)?;
         return Ok(format!("{line}; ele aparece no painel"));
     }
@@ -1163,6 +1165,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
             state: "rodando".into(),
             place: cfg.project_name(s("pasta")),
             started_at: now,
+            from: args["de"].as_str().map(String::from),
             detail: vec![
                 format!("pasta {}", s("pasta")),
                 format!("modelo {} · esforço {}", s("modelo"), s("esforco")),
@@ -1184,6 +1187,9 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
         Some(_) => tasks::save(&path, &task),
         None => Ok(()),
     };
+    if cli_id.is_some() {
+        crate::requests::link(&c, task.task.from.as_deref(), &id, "trabalho", "");
+    }
     kept = kept.and(crate::actions::started(&c, cfg, args));
     // «Comecei» só depois de começar: o `--bg` volta antes do primeiro passo.
     let birth = cli_id
@@ -5234,7 +5240,7 @@ mod tests {
             "e no export o cliente vai na última coluna",
         );
         crate::actions::open_turn(&cfg, "pedidos", fix).unwrap();
-        crate::actions::also_at(&crate::actions::turn_path(&cfg), other).unwrap();
+        crate::actions::also_at(&crate::actions::turn_path(&cfg), "", other).unwrap();
         let (err, text) = call(ask("frete", "conserta o frete"));
         assert!(!err, "{text}");
         let job = (tasks::all(&cfg).into_iter())

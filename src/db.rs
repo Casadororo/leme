@@ -26,7 +26,8 @@ const LOCKED: &str = "database is locked";
 /// `pr` guarda o que o vigia sabia de cada PR aberto na passada anterior (o CI, o conflito, o review
 /// pedido ao operador e o último review recebido), para avisar só o que mudou; `waiting` guarda os
 /// PRs parados por causa do operador na última passada (`watch::waiting`), que a tela mostra.
-/// `request` guarda cada mensagem do operador ao chegar e o destino dela (`requests.rs`).
+/// `request` guarda cada mensagem do operador ao chegar e o destino dela, e `born`, o que nasceu de cada uma
+/// (`requests.rs`).
 /// `invalid` guarda o «não vale mais» do operador: o fato (pelo id) e o trecho (a rodada, pelo id
 /// dela), com a hora; nada se apaga, e o registro `invalid` do log o refaz no `rebuild`.
 /// `synchronous = NORMAL`: no WAL, o commit não espera o disco com a escrita presa, e o banco não
@@ -74,6 +75,9 @@ CREATE TABLE IF NOT EXISTS request(
   images TEXT NOT NULL, deep INTEGER NOT NULL, at INTEGER NOT NULL, core INTEGER NOT NULL,
   read_at INTEGER, fate TEXT, note TEXT, asked INTEGER NOT NULL DEFAULT 0,
   tries INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS born(
+  n INTEGER PRIMARY KEY AUTOINCREMENT, request TEXT NOT NULL, ref TEXT NOT NULL, kind TEXT NOT NULL,
+  note TEXT NOT NULL, UNIQUE(request, ref));
 CREATE TABLE IF NOT EXISTS cursor(file TEXT PRIMARY KEY, offset INTEGER NOT NULL, line INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS pr(
   url TEXT PRIMARY KEY, ci TEXT, conflict INTEGER, asked INTEGER NOT NULL,
@@ -600,6 +604,7 @@ pub fn rebuild(db_path: &Path, log_dir: &Path, x: &Extractor) -> Res<(usize, usi
             "INSERT OR IGNORE INTO request SELECT * FROM old.request",
             [],
         );
+        let _ = c.execute("INSERT OR IGNORE INTO born SELECT * FROM old.born", []);
         c.execute("DETACH DATABASE old", [])?;
     }
     c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;")?;

@@ -101,4 +101,8 @@ told: Array<Told>,
 /**
  * A ordem agendada que achou esta novidade (`agenda.rs`): o app a notifica como a agenda.
  */
-agenda?: string | null, };
+agenda?: string | null, 
+/**
+ * O uuid da mensagem do operador que a pediu. Sem ele, não se sabe qual foi.
+ */
+from: string | null, };

@@ -50,6 +50,22 @@ pub struct Asking {
     pub note: String,
 }
 
+/// O recibo de uma mensagem do operador: para onde ela foi e o que nasceu dela.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Fate {
+    pub id: String,
+    pub fate: String,
+    pub note: String,
+    /// O id de cada tarefa, `proposta:<n>` e o de cada ordem da agenda, na ordem em que nasceram.
+    pub to: Vec<String>,
+}
+
+/// Nas ligações (`born`): a mesma mensagem, que voltou à fila com outro uuid (o cérebro a levou a outra
+/// frente, o `/mover`).
+pub const SAME: &str = "mensagem";
+/// De quantas mensagens, as últimas, o recibo ainda muda.
+const RECENT: i64 = 200;
+
 const COLUMNS: &str =
     "n, id, ws, text, images, deep, at, read_at IS NOT NULL, fate, coalesce(note, ''), tries";
 
@@ -113,6 +129,97 @@ pub fn add(
 /// Quando a mensagem `n` chegou.
 pub fn came(c: &Connection, n: i64) -> Res<i64> {
     Ok(c.query_row("SELECT at FROM request WHERE n = ?1", [n], |r| r.get(0))?)
+}
+
+/// O uuid da mensagem `n` como a tela a conhece: o da primeira vez que ela chegou.
+pub fn origin(c: &Connection, n: i64) -> Res<String> {
+    Ok(c.query_row(
+        "SELECT coalesce((SELECT b.request FROM born b WHERE b.ref = r.id AND b.kind = ?2), r.id)
+         FROM request r WHERE r.n = ?1",
+        params![n, SAME],
+        |r| r.get(0),
+    )?)
+}
+
+/// `what` nasceu da mensagem `id`: um destino (`trabalho`, `cartao`, `seguido`, `agendado`), ou a ligação
+/// acima. A segunda vez não muda nada.
+pub fn born(c: &Connection, id: &str, what: &str, kind: &str, note: &str) -> Res<()> {
+    c.execute(
+        "INSERT OR IGNORE INTO born(request, ref, kind, note) VALUES (?1, ?2, ?3, ?4)",
+        params![id, what, kind, note],
+    )?;
+    Ok(())
+}
+
+/// `born`, gravado quando a coisa já existe, na ordem em que cada uma nasce. Uma falha aqui não vira erro:
+/// ele mandaria repetir o que já foi feito.
+pub fn link(c: &Connection, id: Option<&str>, what: &str, kind: &str, note: &str) {
+    if let Some(id) = id
+        && let Err(e) = born(c, id, what, kind, note)
+    {
+        eprintln!("leme: não liguei a mensagem a {what}: {e}");
+    }
+}
+
+/// O recibo de cada uma das últimas mensagens. O que nasceu dela diz mais do que «respondido»; o que
+/// ficou com o operador, falhou ou parou continua dito. Sem destino e sem nada que nasceu, não há recibo.
+pub fn fates(c: &Connection) -> Res<Vec<Fate>> {
+    struct Link {
+        n: i64,
+        id: String,
+        what: String,
+        kind: String,
+        note: String,
+    }
+    let links: Vec<Link> = c
+        .prepare("SELECT n, request, ref, kind, note FROM born ORDER BY n DESC LIMIT 2000")?
+        .query_map([], |r| {
+            Ok(Link {
+                n: r.get(0)?,
+                id: r.get(1)?,
+                what: r.get(2)?,
+                kind: r.get(3)?,
+                note: r.get(4)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut out: Vec<Fate> = Vec::new();
+    // Só o recibo, sem o texto nem as imagens: isto roda a cada segundo.
+    let recent: Vec<Fate> = c
+        .prepare(
+            "SELECT id, coalesce(fate, ''), coalesce(note, '') FROM request
+             WHERE n > (SELECT coalesce(max(n), 0) - ?1 FROM request) ORDER BY n",
+        )?
+        .query_map([RECENT], |r| {
+            Ok(Fate {
+                id: r.get(0)?,
+                fate: r.get(1)?,
+                note: r.get(2)?,
+                to: vec![],
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    for mut f in recent {
+        if let Some(first) = links.iter().find(|l| l.kind == SAME && l.what == f.id) {
+            f.id.clone_from(&first.id);
+        }
+        out.retain(|o| o.id != f.id);
+        out.push(f);
+    }
+    for f in &mut out {
+        let mut own: Vec<&Link> = (links.iter())
+            .filter(|l| l.id == f.id && l.kind != SAME)
+            .collect();
+        own.sort_by_key(|l| l.n);
+        f.to = own.iter().map(|l| l.what.clone()).collect();
+        if !matches!(&*f.fate, WAITS | "falhou" | "parado" | "dispensado")
+            && let Some(last) = own.last()
+        {
+            (f.fate, f.note) = (last.kind.clone(), last.note.clone());
+        }
+    }
+    out.retain(|f| !f.fate.is_empty());
+    Ok(out)
 }
 
 /// O cérebro leu a mensagem `n`. Devolve se ele já a tinha lido antes.
@@ -369,6 +476,62 @@ mod tests {
         dismiss(&c, "a").unwrap();
         say("geral", "espera", "E agora?").unwrap();
         assert!(waiting(&c).unwrap().is_empty());
+    }
+
+    /// O recibo leva a tudo o que nasceu da mensagem, na ordem: os três trabalhos, o cartão e depois o
+    /// trabalho dele, a mensagem levada a outra frente e a que segue um pedido de antes. O que espera o
+    /// operador continua dito, e a que não se sabe o que virou fica sem recibo.
+    #[test]
+    fn a_receipt_leads_to_everything_born_from_the_message() {
+        let c = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let new = |id: &str| add(&c, id, "geral", id, &[], false).unwrap();
+        let link = |id: &str, what: &str, kind: &str| born(&c, id, what, kind, "").unwrap();
+        let receipt = |id: &str| {
+            let mut all = fates(&c).unwrap();
+            all.retain(|f| f.id == id);
+            assert!(all.len() < 2, "um recibo por mensagem: {all:?}");
+            all.pop().map(|f| (f.fate, f.note, f.to.join(" ")))
+        };
+        let is = |fate: &str, note: &str, to: &str| Some((fate.into(), note.into(), to.into()));
+        let three = new("três");
+        for job in ["trabalho:a", "trabalho:b", "trabalho:c", "trabalho:a"] {
+            link("três", job, "trabalho");
+        }
+        assert_eq!(
+            receipt("três"),
+            is("trabalho", "", "trabalho:a trabalho:b trabalho:c")
+        );
+        settle(&c, &[three], &[], "respondido", "").unwrap();
+        assert_eq!(receipt("três").unwrap().0, "trabalho");
+        settle(&c, &[new("espera")], &[], WAITS, "Qual loja?").unwrap();
+        link("espera", "trabalho:d", "trabalho");
+        assert_eq!(receipt("espera"), is(WAITS, "Qual loja?", "trabalho:d"));
+
+        new("cartão");
+        link("cartão", "proposta:12", "cartao");
+        assert_eq!(receipt("cartão"), is("cartao", "", "proposta:12"));
+        link("cartão", "trabalho:e", "trabalho");
+        assert_eq!(
+            receipt("cartão"),
+            is("trabalho", "", "proposta:12 trabalho:e")
+        );
+
+        new("lembra");
+        born(&c, "lembra", "agenda:1", "agendado", "hoje às 17:00").unwrap();
+        assert_eq!(
+            receipt("lembra"),
+            is("agendado", "hoje às 17:00", "agenda:1")
+        );
+        // Levada a outra frente, ela volta com outro uuid: na tela é a mesma.
+        settle(&c, &[new("daqui")], &[], "respondido", "").unwrap();
+        let there = new("de lá");
+        link("daqui", "de lá", SAME);
+        assert_eq!(origin(&c, there).unwrap(), "daqui");
+        link("daqui", "trabalho:f", "seguido");
+        assert_eq!(receipt("daqui"), is("seguido", "", "trabalho:f"));
+        assert_eq!(receipt("de lá"), None);
+        new("muda");
+        assert_eq!(receipt("muda"), None);
     }
 
     /// Dois pedidos num turno em que saiu um cartão, sem o cérebro dizer de qual: nenhum se dá por

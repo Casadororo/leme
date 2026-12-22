@@ -27,4 +27,8 @@ running: boolean,
 /**
  * A linha que «cancelar» manda ao núcleo.
  */
-cancel: string, };
+cancel: string, 
+/**
+ * O uuid da mensagem do operador que a pediu. Sem ele, não se sabe qual foi.
+ */
+from: string | null, };

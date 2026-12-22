@@ -1134,7 +1134,10 @@ fn make_room(cfg: &Config, c: &Connection, limits: &SessionLimits, keep: &str) -
         return Ok(());
     }
     live.sort_by_key(|s| s.last_at);
-    let Some(old) = live.iter().find(|s| !s.busy && !pending(cfg, &s.id)) else {
+    let Some(old) = live
+        .iter()
+        .find(|s| !s.busy && pending(cfg, &s.id).is_none())
+    else {
         return Err(format!(
             "já há {} análises trabalhando, o máximo das Configurações: espere uma terminar ou \
              peça ao operador para encerrar uma no painel",
@@ -1386,8 +1389,10 @@ pub fn ask(cfg: &Config, args: &Value, open: bool) -> Res<String> {
     }
     // Trabalhando num pedido: o que o operador disse vai na próxima pausa dela, e a resposta que ela está
     // fazendo já sai com isso. São só as palavras dele; a marca acima vale do pedido seguinte em diante.
-    if pending(cfg, &s.id) {
+    if let Some(task) = pending(cfg, &s.id) {
         tasks::queue_told(&queue(&dir), quote, &s.subject)?;
+        let from = crate::order::asker(&t, quote);
+        crate::requests::link(&c, from.as_deref(), &task, "seguido", "");
         let pics = match t["imagens"].as_array().is_some_and(|l| !l.is_empty()) {
             true => {
                 " As imagens deste turno não vão a ela agora, só as palavras: se ela precisa delas, \
@@ -1418,7 +1423,8 @@ pub fn ask(cfg: &Config, args: &Value, open: bool) -> Res<String> {
         ..tasks::Awaited::default()
     };
     let clean = !actions::third_party(&t);
-    let task = begin(cfg, &c, &s, t["nucleo"].as_u64(), wait, clean)?;
+    let from = crate::order::asker(&t, quote);
+    let task = begin(cfg, &c, &s, t["nucleo"].as_u64(), wait, clean, from)?;
     put(
         &dir.join(format!("pedido-{n}.json")),
         &json!({"texto": text, "andamento": task.with_extension("andamento.json"), "imagens": pics}),
@@ -1432,11 +1438,12 @@ pub fn ask(cfg: &Config, args: &Value, open: bool) -> Res<String> {
     ))
 }
 
-/// Algum pedido à sessão `id` ainda não teve resposta.
-fn pending(cfg: &Config, id: &str) -> bool {
-    tasks::all(cfg)
-        .iter()
-        .any(|t| t.task.state == "rodando" && t.espera.as_ref().is_some_and(|w| w.sessao == id))
+/// O pedido à sessão `id` que ainda não teve resposta: o id da tarefa dele.
+fn pending(cfg: &Config, id: &str) -> Option<String> {
+    let waits = |t: &tasks::Saved| {
+        t.task.state == "rodando" && t.espera.as_ref().is_some_and(|w| w.sessao == id)
+    };
+    Some(tasks::all(cfg).into_iter().find(waits)?.task.id)
 }
 
 /// O fim do pedido a uma análise (a tarefa `saved`, no arquivo `path`), se ele já acabou: fecha a caixa
@@ -1640,6 +1647,7 @@ fn begin(
     core: Option<u64>,
     wait: tasks::Awaited,
     clean: bool,
+    from: Option<String>,
 ) -> Res<PathBuf> {
     let now = time::now_ms();
     let id = tasks::new_id("analise", now);
@@ -1653,6 +1661,7 @@ fn begin(
             place: short(&s.repo).into(),
             started_at: now,
             progress: Some("começando".into()),
+            from,
             ..tasks::Task::default()
         },
         nucleo: core.map(|n| n as u32),
@@ -1718,7 +1727,7 @@ pub fn prompt_line(cfg: &Config, c: &Connection, ws: &str, now: i64) -> Res<Stri
         .filter(|s| s.ws == ws)
         .take(5)
         .map(|s| {
-            let state = if pending(cfg, &s.id) {
+            let state = if pending(cfg, &s.id).is_some() {
                 "trabalhando agora".to_string()
             } else if alive(&folder(cfg, &s.id)) {
                 "ativa".to_string()
@@ -2628,7 +2637,7 @@ mod tests {
             if let Some(s) = open_ones(&c)
                 .unwrap()
                 .pop()
-                .filter(|s| pending(&cfg, &s.id))
+                .filter(|s| pending(&cfg, &s.id).is_some())
             {
                 break s;
             }
@@ -2638,7 +2647,7 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         };
-        actions::also_at(&actions::turn_path(&cfg), "só os de novembro").unwrap();
+        actions::also_at(&actions::turn_path(&cfg), "", "só os de novembro").unwrap();
         let next = json!({"analise": s.id, "mensagem": "x", "ordem": "só os de novembro"});
         ask(&cfg, &next, false).unwrap();
         let out = talking.join().unwrap().unwrap();

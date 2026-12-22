@@ -686,7 +686,7 @@ pub fn turn(cfg: &Config) -> Option<Value> {
 }
 
 /// O turno do arquivo dado, se estiver aberto e for recente, com o que o operador disse no meio dele:
-/// `mensagens` são as dele, uma a uma, e `pedido`, todas juntas.
+/// `mensagens` são as dele, uma a uma, `ids`, o uuid de cada uma, e `pedido`, todas juntas.
 pub fn read_at(path: &Path) -> Option<Value> {
     let t = with_more(path, stored(path)?);
     let at = t["at"].as_i64()?;
@@ -696,11 +696,17 @@ pub fn read_at(path: &Path) -> Option<Value> {
 /// O turno `t`, do arquivo `path`, com o que o operador disse no meio dele.
 fn with_more(path: &Path, mut t: Value) -> Value {
     let first = t["pedido"].as_str().unwrap_or_default();
+    let id = t["id"].as_str().unwrap_or_default();
     let more = std::fs::read_to_string(path.with_extension(MORE)).unwrap_or_default();
-    let all: Vec<&str> = std::iter::once(first)
-        .chain(more.split(NEXT).skip(1))
-        .collect();
-    (t["pedido"], t["mensagens"]) = (all.join("\n\n").into(), json!(all));
+    let (ids, all): (Vec<&str>, Vec<&str>) = std::iter::once((id, first))
+        .chain(
+            more.split(NEXT)
+                .skip(1)
+                .map(|m| m.split_once(SAYS).unwrap_or(("", m))),
+        )
+        .unzip();
+    let (all, said, ids) = (all.join("\n\n"), json!(all), json!(ids));
+    (t["pedido"], t["mensagens"], t["ids"]) = (all.into(), said, ids);
     t
 }
 
@@ -762,15 +768,18 @@ pub(crate) fn edit_turn(path: &Path, change: impl FnOnce(&mut Value)) -> Res<()>
 const MORE: &str = "mais";
 /// Separa uma mensagem da outra nele (o caractere «record separator»): a mensagem pode ter linha em branco.
 const NEXT: char = '\u{1e}';
+/// Separa o uuid da mensagem do texto dela (o «unit separator»).
+const SAYS: char = '\u{1f}';
 
-/// O operador disse `said` com o turno do arquivo `turn` rodando: as palavras contam como as da
-/// mensagem que o abriu.
-pub fn also_at(turn: &Path, said: &str) -> Res<()> {
+/// O operador disse `said` (a mensagem `id`) com o turno do arquivo `turn` rodando: as palavras contam como
+/// as da mensagem que o abriu.
+pub fn also_at(turn: &Path, id: &str, said: &str) -> Res<()> {
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(turn.with_extension(MORE))?;
-    write!(f, "{NEXT}{}", said.replace(NEXT, " "))?;
+    let id = id.replace([NEXT, SAYS], "");
+    write!(f, "{NEXT}{id}{SAYS}{}", said.replace(NEXT, " "))?;
     Ok(())
 }
 
@@ -908,6 +917,8 @@ pub struct Proposal {
     pub at: i64,
     /// Como terminou, com o texto que o cartão mostra.
     pub result: String,
+    /// O uuid da mensagem que a pediu, quando se sabe (`order::asker`).
+    pub from: Option<String>,
 }
 
 /// Grava uma proposta pendente. Recusa se não há turno aberto pelo operador. `asked`: o operador pediu
@@ -920,11 +931,32 @@ pub fn propose(
     rationale: &str,
     asked: bool,
 ) -> Res<i64> {
+    let id = record(c, cfg, kind, args, rationale, asked)?;
+    let from = get(c, id)?.from;
+    crate::requests::link(c, from.as_deref(), &format!("proposta:{id}"), "cartao", "");
+    Ok(id)
+}
+
+/// A proposta sem a ligação com a mensagem: o trabalho que começa direto também se grava como uma, e não
+/// é cartão.
+pub fn record(
+    c: &Connection,
+    cfg: &Config,
+    kind: &str,
+    args: &Value,
+    rationale: &str,
+    asked: bool,
+) -> Res<i64> {
     let t = require_turn(cfg)?;
     let contaminated = third_party(&t);
     let ws = t["ws"].as_str().unwrap_or_default();
-    let pre =
-        json!({"contaminado": contaminated, "turno": t["at"], "pedido": asked, "espera": true});
+    // Num trabalho, quem o pôs nos argumentos foi `order::work`; nos outros, só o modelo o poria.
+    let from = match (kind, args["de"].as_str()) {
+        ("trabalho" | "liberar", Some(id)) => Some(id.to_string()),
+        _ => crate::order::asker(&t, ""),
+    };
+    let pre = json!({"contaminado": contaminated, "turno": t["at"], "pedido": asked, "espera": true,
+        "de": from});
     let tx = db::write(c)?;
     let id = db::next_id(&tx, "proposal")?;
     tx.execute(
@@ -959,6 +991,7 @@ pub fn get(c: &Connection, id: i64) -> Res<Proposal> {
                 asked: pre["pedido"] != false,
                 status: r.get(6)?,
                 at: pre["turno"].as_i64().unwrap_or(0),
+                from: pre["de"].as_str().map(String::from),
                 result: r.get(8)?,
             })
         },

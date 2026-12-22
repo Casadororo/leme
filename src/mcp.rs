@@ -575,6 +575,8 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             // pessoas na conversa, só o que o próprio operador escreveu.
             let mut args = args.clone();
             args["limpa"] = json!(!actions::third_party(&t));
+            let from = crate::order::asker(&t, args["ordem"].as_str().unwrap_or_default());
+            args["de"] = from.clone().into();
             if args["web"] == true && args["tipo"] != "lembrete" && actions::third_party(&t) {
                 let own =
                     actions::dictated_in(&t, args["texto"].as_str().unwrap_or_default(), SEARCH);
@@ -590,6 +592,10 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let now = crate::time::now_ms();
             let ws = t["ws"].as_str().filter(|w| !w.is_empty()).map(String::from);
             let o = agenda::create(cfg, &args, ws, now)?;
+            if let Ok(c) = db::open(&cfg.db_path()) {
+                let when = agenda::promised(&o, cfg.tz_hours);
+                crate::requests::link(&c, from.as_deref(), &o.id, "agendado", &when);
+            }
             return Ok(format!(
                 "Agendado: {} «{}», {}. Aparece no painel; diga numa frase o que ficou agendado e \
                  quando, sem o id.",
@@ -656,6 +662,10 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 crate::order::way_out(&t, text, way)?;
             }
             let line = tasks::tell(cfg, id, way.unwrap_or(text))?;
+            if let Ok(c) = db::open(&cfg.db_path()) {
+                let from = crate::order::asker(&t, text);
+                crate::requests::link(&c, from.as_deref(), id, "seguido", "");
+            }
             let path = tasks::path(cfg, id);
             if way.is_none() && args["itens"].is_array() && crate::contract::load(&path).is_ok() {
                 crate::contract::edit(&path, |c| c.more_said(&args["itens"], message))?;
@@ -1377,6 +1387,12 @@ mod tests {
         actions::open_turn(&cfg, "geral", "avisa o time").unwrap();
         let args = json!({"canal": "C1", "texto": "oi"});
         let c = db::open(&cfg.db_path()).unwrap();
+        // Quem pediu quem diz é o núcleo: o `de` que o modelo põe não vale.
+        let mut forged = args.clone();
+        forged["de"] = "outra mensagem".into();
+        let id = actions::record(&c, &cfg, "envio", &forged, "avisar", true).unwrap();
+        assert_eq!(actions::get(&c, id).unwrap().from, None);
+        actions::decide(&c, &cfg, id, "recusada").unwrap();
         let card = actions::propose(&c, &cfg, "envio", &args, "avisar", true).unwrap();
         drop(c);
         db::rebuild(&cfg.db_path(), &cfg.data_dir.join("log"), &cfg.extractor).unwrap();
