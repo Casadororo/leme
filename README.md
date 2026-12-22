@@ -335,7 +335,7 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 
 ### A análise na pasta de um repositório
 
-![Duas análises na loja: «investiga na loja por que o webhook repete» e «investiga na loja por que a importação em lote está lenta», cada uma respondida pelo leme na voz dele, com «trabalhou numa análise no loja (1 s · US$ 0,12)» na linha do pensamento. À direita, a seção «Análises 2» do painel: «importação lenta», loja · frente geral, ativa · agora · US$ 0,12, com «encerrar»; e «webhook repetido», parada agora · US$ 0,24, com «retomar» e «encerrar»](docs/analise.png)
+![Duas análises na loja: «investiga na loja por que o webhook repete» e «investiga na loja por que a importação em lote está lenta», cada uma com duas respostas do leme: a de que abriu a análise e, quando ela acaba («análise «importação lenta» no loja · 5 s · US$ 0,12»), a do que ela achou. À direita, a seção «Análises 2» do painel: «importação lenta», loja · frente geral, ativa · agora · US$ 0,12, com «encerrar»; e «webhook repetido», parada agora · US$ 0,24, com «retomar» e «encerrar»](docs/analise.png)
 
 - Um pedido de várias etapas dentro de um repositório do `repos.toml` (seguir um procedimento de lá,
   ler o schema e os dados, rodar e testar localmente, iterar) vira uma **análise na pasta**: o leme
@@ -427,10 +427,10 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   destino: respondida, virou um trabalho ou um cartão, ou espera você. Fechar o app no meio não perde
   nenhuma: ao abrir, ele segue com as que ficaram.
 - **O que espera você fica marcado.** Uma pergunta que o leme fez e você não respondeu aparece embaixo da
-  sua mensagem («precisa de você: …», com «já resolvi»), e o topo conta quantas são, junto das tarefas e
+  sua mensagem («precisa de você», com «já resolvi»), e o topo conta quantas são, junto das tarefas e
   dos cartões. Cada clique no «precisam de você» do topo leva à seguinte.
 
-  ![A conversa com o pedido «o total está cortado» e, embaixo dele, a linha «precisa de você: Corrijo na acme/loja? · já resolvi»; no topo, «1 precisa de você»](docs/pedido-espera.png)
+  ![A conversa com o pedido «olha esse print, o total está cortado» e, embaixo dele, a linha «precisa de você · já resolvi»; a resposta do leme termina em «Corrijo na acme/loja?». Mais abaixo, um cartão de envio no Slack espera a decisão, e o topo soma os dois: «2 precisam de você»](docs/pedido-espera.png)
 - **A caixa de mensagem** tem o «A fundo» (manda a pergunta como pesquisa, o `/fundo`).
 - **A resposta em markdown, num tema de leitura** no estilo do Obsidian: uma coluna de ~70
   caracteres, entrelinha 1,6, a fonte sem serifa do sistema na prosa e a monoespaçada no código,

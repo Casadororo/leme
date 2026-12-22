@@ -736,11 +736,12 @@ function ToldTools({ m, retell }: { m: Told; retell: (n: number, text?: string) 
   )
 }
 
-/** Debaixo da mensagem que espera o operador: o que o leme precisa saber dele. */
-function Asked({ a, dismiss }: { a: Asking; dismiss: (id: string) => void }) {
+/** Debaixo da mensagem que espera o operador: o que o leme precisa saber dele. Com a resposta logo abaixo
+ * (`replied`), a pergunta que a termina não se repete. */
+function Asked({ a, replied, dismiss }: { a: Asking; replied?: boolean; dismiss: (id: string) => void }) {
   return (
-    <p className="told-tools asked" data-testid={`pedido-${a.id}`}>
-      <span>precisa de você: {a.note}</span>
+    <p className="told-tools waits" data-testid={`pedido-${a.id}`} title={a.note}>
+      <span>precisa de você{replied && a.note.endsWith('?') ? '' : `: ${a.note}`}</span>
       <button className="link dim" onClick={() => dismiss(a.id)}>
         já resolvi
       </button>
@@ -791,7 +792,7 @@ const Entry = memo(function Entry({
             {it.text && <p>{it.text}</p>}
           </div>
           {it.told && <ToldTools m={it.told} retell={retell} />}
-          {asked && <Asked a={asked} dismiss={dismiss} />}
+          {asked && <Asked a={asked} replied dismiss={dismiss} />}
         </>
       )
     case 'route':

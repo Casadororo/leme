@@ -20,7 +20,8 @@ test('o pedido que espera uma resposta: a marca, o clique que leva até ela, fec
       await expect(page.getByTestId('link')).toHaveText('ligado')
       await say(page, 'olha esse print, o total está cortado')
       const mark = page.locator('[data-testid^="pedido-"]')
-      await expect(mark).toContainText('precisa de você: O total sai cortado porque a coluna da tela de pedidos tem largura fixa. Corrijo na acme/loja?')
+      // A pergunta está na resposta, logo abaixo: a marca não a repete.
+      await expect(mark).toHaveText('precisa de vocêjá resolvi')
       await expect(page.getByTestId('espera')).toHaveText('1 precisa de você')
       // Um cartão também espera: o contador soma os dois, e cada clique leva ao seguinte.
       await say(page, 'responde no fio do time que voltou por outro motivo')
@@ -49,6 +50,7 @@ test('o pedido que espera uma resposta: a marca, o clique que leva até ela, fec
       const mark = page.locator('[data-testid^="pedido-"]')
       await expect(mark).toHaveCount(1)
       await expect(page.locator('.mine')).toHaveText(['olha esse print, o total está cortado'])
+      await expect(mark).toContainText('precisa de você: O total sai cortado porque a coluna da tela de pedidos tem largura fixa. Corrijo na acme/loja?')
       await mark.getByRole('button', { name: 'já resolvi' }).click()
       await expect(mark).toHaveCount(0)
       await expect(page.getByTestId('espera')).toHaveText('1 precisa de você')
