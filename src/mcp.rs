@@ -996,6 +996,7 @@ mod tests {
                 "propor_envio",
                 "propor_merge",
                 "comecar_trabalho",
+                "mudar_regra",
                 "parar_tarefa",
                 "dizer_ao_trabalho",
                 "aprofundar",

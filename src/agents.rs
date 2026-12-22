@@ -29,9 +29,9 @@ use std::time::{Duration, Instant};
 
 /// De quanto em quanto tempo se relê o estado dos trabalhos (medido: a listagem leva ~50 ms).
 const EVERY: Duration = Duration::from_secs(3);
-/// De quanto em quanto o leme procura trabalho acabado para limpar, e quanto guarda o que acabou sem PR.
+/// De quanto em quanto o leme procura trabalho acabado para limpar; o que acabou sem PR espera um dia.
 const SWEEP_EVERY: Duration = Duration::from_secs(10 * 60);
-const KEEP_MS: i64 = 24 * 60 * 60 * 1000;
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// O fim do transcript onde se procura a última mensagem.
 const TAIL: u64 = 1 << 20;
 /// A última mensagem no painel, em caracteres.
@@ -1529,13 +1529,17 @@ pub fn sweep(cfg: &Config) {
         let (Some(cli_id), Some(ended), Some(false)) = (&s.cli, s.task.ended_at, s.limpo) else {
             continue;
         };
+        // O que não saiu num mês (há mudança que o remoto não tem) o leme não olha mais.
+        if now - ended > 30 * DAY_MS {
+            continue;
+        }
         let dir = folder(cfg, &s);
         let Some((_, repo)) = cfg.repos.iter().find(|(k, _)| s.repos.first() == Some(k)) else {
             continue;
         };
         let prs = prs_of(cfg, &s, &dir).unwrap_or_else(|| s.task.prs.clone());
         let over = match prs.is_empty() {
-            true => now - ended > KEEP_MS,
+            true => now - ended > DAY_MS,
             false => prs
                 .iter()
                 .all(|p| ["mergeado", "fechado"].contains(&p.state.as_str())),
@@ -1544,7 +1548,8 @@ pub fn sweep(cfg: &Config) {
         if !over || (copy && !sent(&dir)) {
             continue;
         }
-        let branch = git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).filter(|_| copy);
+        let head = |rev: &[&str]| git(&dir, &[&["rev-parse"], rev].concat()).filter(|_| copy);
+        let (branch, at) = (head(&["--abbrev-ref", "HEAD"]), head(&["HEAD"]));
         let ran = cli(cfg, repo).args(["rm", cli_id]).output();
         if !ran.is_ok_and(|o| o.status.success()) {
             continue;
@@ -1561,9 +1566,12 @@ pub fn sweep(cfg: &Config) {
             git(repo, &["worktree", "unlock", &at]);
             git(repo, &["worktree", "remove", &at]);
         }
-        // O CLI apaga a branch que ele criou, mas não a que o trabalho renomeou. O último commit dela
-        // já está no remoto (`sent`), e o git recusa apagar uma que outra cópia usa.
-        if let Some(b) = branch.filter(|b| !["HEAD", "main", "master"].contains(&b.as_str())) {
+        // O CLI apaga a branch que ele criou, mas não a que o trabalho renomeou. Só a que ainda está no
+        // commit que o remoto já tem (`sent`); a que outra cópia usa, o git recusa apagar.
+        if let Some(b) = branch.filter(|b| !["HEAD", "main", "master"].contains(&b.as_str()))
+            && at.is_some()
+            && git(repo, &["rev-parse", &format!("refs/heads/{b}")]) == at
+        {
             git(repo, &["branch", "-D", "--", &b]);
         }
         let path = tasks::path(cfg, &s.task.id);
@@ -2382,6 +2390,7 @@ mod tests {
         run(&["init", "-q", "-b", "main", &d]);
         run(&["-C", &d, "config", "user.email", "t@example.test"]);
         run(&["-C", &d, "config", "user.name", "t"]);
+        run(&["-C", &d, "config", "commit.gpgsign", "false"]);
         run(&["-C", &d, "commit", "-q", "--allow-empty", "-m", "a"]);
         run(&["-C", &d, "remote", "add", "origin", &r]);
         run(&["-C", &d, "push", "-q", "-u", "origin", "main"]);
@@ -2547,7 +2556,7 @@ mod tests {
         // Um dia depois do fim, o que acabou sem PR também sai, e sem cópia só a sessão.
         assert!(job(&|s| {
             s.task.prs.clear();
-            s.task.ended_at = Some(time::now_ms() - KEEP_MS - 1);
+            s.task.ended_at = Some(time::now_ms() - DAY_MS - 1);
         }));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }

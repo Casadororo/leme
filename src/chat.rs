@@ -4772,6 +4772,7 @@ pub mod tests {
             kinds(&again),
             [
                 "settings",
+                "rules",
                 "voicestatus",
                 "mine",
                 "route",
@@ -4786,31 +4787,31 @@ pub mod tests {
             "{again:#?}"
         );
         assert_eq!(
-            again[2],
+            again[3],
             Out::Mine {
                 text: "a tabela_pedidos duplicou? senha=[redigido]".into(),
                 images: vec![]
             }
         );
         assert!(matches!(
-            &again[6],
+            &again[7],
             Out::Done {
                 contaminated: true,
                 ..
             }
         ));
         assert!(
-            matches!(&again[7], Out::Proposal { id: p, lines, .. }
+            matches!(&again[8], Out::Proposal { id: p, lines, .. }
                 if *p == id && lines.contains(&"  │ oi".to_string())
                     && !lines.iter().any(|l| l.starts_with("Enter "))),
             "{:?}",
-            again[7]
+            again[8]
         );
         assert!(
-            matches!(&again[8], Out::Decided { id: p, status, .. } if *p == id && status == "expirada")
+            matches!(&again[9], Out::Decided { id: p, status, .. } if *p == id && status == "expirada")
         );
         assert!(
-            matches!(&again[9], Out::Note { text, .. } if text.starts_with("leme · ")),
+            matches!(&again[10], Out::Note { text, .. } if text.starts_with("leme · ")),
             "a abertura vem depois da conversa"
         );
 
@@ -4870,6 +4871,7 @@ pub mod tests {
             kinds(&after),
             [
                 "settings",
+                "rules",
                 "voicestatus",
                 "mine",
                 "route",
