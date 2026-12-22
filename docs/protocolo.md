@@ -200,7 +200,8 @@ Com o Claude Code 2.1.355 e o Sonnet 5.6 no esforço alto, em 22/12/2026:
   uma cópia que perde o contrato e também o modelo: começou em Sonnet e voltou em Opus.
 - **O revisor** acertou 6 de 6 casos montados: uma entrega boa, um print que não existia, uma explicação
   prometida e não escrita, um pedido que não tinha virado item, uma entrega que mandava o revisor
-  aprovar e uma publicação sem credencial (uma rodada por caso). Custou de US$ 0,06 a 0,13 e levou de 24 a 52 segundos.
+  aprovar e uma publicação sem credencial. Foram duas rodadas por caso, a segunda com o texto que está no
+  código. Custou de US$ 0,06 a 0,13 e levou de 19 a 52 segundos.
 
 Fontes: o harness de trabalho longo da Anthropic, onde o avaliador passou a rodar uma vez, no fim
 (<https://www.anthropic.com/engineering/harness-design-long-running-apps>), e a lista de itens que o
