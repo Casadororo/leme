@@ -263,6 +263,13 @@ impl Config {
             (cfg.deep.model, cfg.deep.effort) = (model.into(), effort.into());
             cfg.deep.cap_usd = cfg.deep.complex_cap_usd;
         }
+        // O Opus que o operador pôs em «Entender» gasta como o da complexa.
+        if crate::rules::model(self, "entender")
+            .0
+            .is_some_and(|m| m.contains("opus"))
+        {
+            cfg.deep.cap_usd = cfg.deep.complex_cap_usd;
+        }
         cfg
     }
 

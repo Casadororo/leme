@@ -35,6 +35,7 @@ mod redact;
 mod requests;
 mod research;
 mod router;
+mod rules;
 mod serve;
 mod sessions;
 mod settings;

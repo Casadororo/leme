@@ -185,7 +185,7 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: (id: num
                 {p.hides}
               </span>
             )}
-            {!p.confirm && (
+            {p.editable && (
               <button
                 data-key="e"
                 onClick={() => {

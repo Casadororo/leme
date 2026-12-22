@@ -44,8 +44,9 @@ export function seedLongAsk(demo: string) {
   const line = (type: string, uuid: string, at: number, text: string) =>
     JSON.stringify({ type, uuid, sessionId: session, timestamp: new Date(at).toISOString(), message: { role: type, stop_reason: type === 'assistant' ? 'end_turn' : null, content: [{ type: 'text', text }] } }) + '\n'
   const began = now + 2_000
+  const transcript = path.join(demo, 'claude', 'projects', repo.replace(/[^A-Za-z0-9]/g, '-'), `${session}.jsonl`)
   put(
-    path.join(demo, 'claude', 'projects', repo.replace(/[^A-Za-z0-9]/g, '-'), `${session}.jsonl`),
+    transcript,
     line('user', 'u0', began, 'Leia inteiro o briefing') +
       line('assistant', 'a0', began + 10, 'Plano:\n- Ler a importação\n- Ler o webhook\n- Comparar os dois\n- Dizer o que fazer\n\nLendo a importação.') +
       line('assistant', 'a1', began + 20, `Passo 4: escrevendo o que achei.\n\n${MESSAGE}`),
@@ -61,4 +62,5 @@ export function seedLongAsk(demo: string) {
     repos: ['acme/loja'], cli: id, conversa: session, pasta: repo,
   }
   put(path.join(demo, 'data', 'tarefas', 'trabalho_longa.json'), JSON.stringify(task))
+  return { transcript, line }
 }

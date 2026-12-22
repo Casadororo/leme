@@ -160,6 +160,15 @@ fn prompt(question: &str, dirs: &[PathBuf], repos: &[String], web: bool) -> Stri
     )
 }
 
+/// O modelo e o esforço da pesquisa: os que o operador pôs em «Entender», ou os do `config.toml`.
+fn model(cfg: &Config) -> (String, String) {
+    let (model, effort) = crate::rules::model(cfg, "entender");
+    (
+        model.unwrap_or_else(|| cfg.deep.model.clone()),
+        effort.unwrap_or_else(|| cfg.deep.effort.clone()),
+    )
+}
+
 /// Um título curto, de gente, para a pergunta que veio sem um: um modelo leve sem ferramenta, que
 /// só lê a pergunta. Falhou, `None` (fica o provisório; nunca o começo da pergunta).
 pub fn title(cfg: &Config, question: &str) -> Option<String> {
@@ -234,6 +243,7 @@ pub fn start(
     only_one(repos, web)?;
     dirs(cfg, repos)?;
     let now = time::now_ms();
+    let (model, effort) = model(cfg);
     let id = tasks::new_id("pesquisa", now);
     let path = tasks::path(cfg, &id);
     let s = Saved {
@@ -252,9 +262,7 @@ pub fn start(
             },
             started_at: now,
             detail: vec![format!(
-                "modelo {} · esforço {} · até US$ {}",
-                cfg.deep.model,
-                cfg.deep.effort,
+                "modelo {model} · esforço {effort} · até US$ {}",
                 comma(cfg.deep.cap_usd, 2)
             )],
             ..Task::default()
@@ -498,20 +506,21 @@ pub fn ask_full(
         return Err("nenhuma pasta para ler: confira o repos.toml".into());
     }
     let names = repos_of(cfg, &dirs);
+    let (model, effort) = model(cfg);
     let kind = Kind {
-        model: &cfg.deep.model,
-        effort: &cfg.deep.effort,
+        model: &model,
+        effort: &effort,
         cap_usd: cfg.deep.cap_usd,
         deadline: DEADLINE,
         task,
         connector: "",
     };
-    let out = worker::run(
-        cfg,
-        &kind,
-        &prompt(question, &dirs, &names, web),
-        &rule(&dirs, &names, web),
-    )?;
+    let mut prompt = prompt(question, &dirs, &names, web);
+    // As regras são texto do operador, e podem ter nome interno: quem busca na web não as recebe.
+    if !web {
+        prompt += &crate::rules::for_work(cfg, true);
+    }
+    let out = worker::run(cfg, &kind, &prompt, &rule(&dirs, &names, web))?;
     let used_web = out.tools.iter().any(|t| WEB.contains(&t.as_str()));
     let mut step = json!({"t": "fundo", "model": kind.model, "secs": out.secs, "cost": out.cost,
         "capped": out.capped, "stopped": out.stopped, "web": used_web,
@@ -672,6 +681,12 @@ mod tests {
             assert!(worker::gate(&web, 0, tool, &input).is_err(), "{tool}");
         }
         assert!(!prompt("x", &[], &[], true).contains("git -C"));
+        // As regras do operador vão à pesquisa no código, e nunca à que busca na web.
+        let asks =
+            std::fs::read_to_string(cfg.data_dir.join("cerebro/pedidos-worker.txt")).unwrap();
+        let asks: Vec<&str> = asks.lines().collect();
+        assert!(asks[0].contains("Regras de trabalho do operador"));
+        assert!(!asks[1].contains("Regras de trabalho"), "{}", asks[1]);
         let both = only_one(&["loja"], true).unwrap_err().to_string();
         assert!(both.contains("não lê repositório"), "{both}");
         let err = ask(&cfg, "x", &["outra"], false, None)

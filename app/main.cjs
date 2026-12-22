@@ -60,6 +60,7 @@ let waiting = null
 let asking = null
 // A conversa com o trabalho aberto, inteira a cada mudança: estado, como a agenda.
 let talk = null
+let rules = null
 // O estado dos motores locais de voz (STT/TTS): estado, como a agenda.
 let voiceStatus = null
 // As mensagens da caixa que o núcleo ainda não confirmou (`got`), na ordem. Com ele caído, elas esperam
@@ -107,6 +108,7 @@ function fromCore(line) {
   else if (o.t === 'waiting') waiting = o
   else if (o.t === 'asking') asking = o
   else if (o.t === 'talk') talk = o
+  else if (o.t === 'rules') rules = o
   else if (o.t === 'voicestatus') voiceStatus = o
   else if (o.t === 'settings') {
     settings = o
@@ -509,7 +511,7 @@ const fromWindow = (e) => e.sender === win?.webContents
 ipcMain.on('leme:hello', (e) => {
   if (!fromWindow(e) || !up) return
   toScreen({ t: 'fresh' })
-  for (const o of [settings, voiceStatus, about, ...backlog, ...tasks.values(), agenda, waiting, asking, talk]) if (o) toScreen(o)
+  for (const o of [settings, voiceStatus, about, ...backlog, ...tasks.values(), agenda, waiting, asking, talk, rules]) if (o) toScreen(o)
   if (!replaying) toScreen({ t: 'live' })
 })
 ipcMain.on('leme:in', (e, i) => {

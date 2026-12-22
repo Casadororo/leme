@@ -201,9 +201,15 @@ fn fake_gh(args: &[String]) {
                 true => "FAILURE",
                 false => "SUCCESS",
             };
+            // O 9 é um PR antigo, de outra pessoa.
+            let year = if n == "9" { 2020 } else { 2026 };
             out(&format!(
-                "{{\"state\":\"{state}\",\"headRefOid\":\"{head}\",\"title\":\"Dedup na importação em lote\",\"isDraft\":{draft},\"statusCheckRollup\":[{{\"status\":\"COMPLETED\",\"conclusion\":\"{ci}\"}}]}}"
+                "{{\"number\":{n},\"createdAt\":\"{year}-12-15T12:00:00Z\",\"state\":\"{state}\",\"headRefOid\":\"{head}\",\"title\":\"Dedup na importação em lote\",\"isDraft\":{draft},\"statusCheckRollup\":[{{\"status\":\"COMPLETED\",\"conclusion\":\"{ci}\"}}]}}"
             ));
+        }
+        // Os PRs de uma branch: os que o teste pôs em `pr-list.json`.
+        (Some("pr"), Some("list")) => {
+            out(&fs::read_to_string("pr-list.json").unwrap_or_else(|_| "[]".into()));
         }
         (Some("pr"), Some("merge")) => {
             let n = args.get(2).map(String::as_str).unwrap_or_default();
@@ -246,6 +252,17 @@ fn fake_claude(args: &[String]) {
     let all = args.join(" ");
     let first = args.first().map(String::as_str);
     let second = args.get(1).map(String::as_str);
+    // A ajuda diz se o CLI conhece a opção; o de antes dela é o da conta com `cli-antigo`.
+    if first == Some("--help") {
+        let old = std::env::var("CLAUDE_CONFIG_DIR")
+            .is_ok_and(|d| Path::new(&d).join("cli-antigo").exists());
+        out(if old {
+            "--system-prompt <prompt>"
+        } else {
+            "--system-prompt-snapshot <on|off>"
+        });
+        return;
+    }
     if first == Some("mcp") && second == Some("list") {
         append_line("mcp-list.txt", "x");
         print!(
@@ -266,8 +283,27 @@ fn fake_claude(args: &[String]) {
         ));
         return;
     }
+    // As sessões da conta: as que o teste pôs em `agents.json` na pasta dela.
     if first == Some("agents") {
-        out("[]");
+        let list = std::env::var("CLAUDE_CONFIG_DIR")
+            .ok()
+            .and_then(|d| fs::read_to_string(Path::new(&d).join("agents.json")).ok());
+        out(list.as_deref().unwrap_or("[]"));
+        return;
+    }
+    // O `claude rm` tira a cópia que o CLI criou.
+    if first == Some("rm") {
+        append_line("args-rm.txt", &all);
+        for copy in fs::read_dir(".claude/worktrees")
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let _ = std::process::Command::new("git")
+                .args(["worktree", "remove"])
+                .arg(copy.path())
+                .status();
+        }
         return;
     }
     if args.iter().any(|a| a == "--bg") {
@@ -385,6 +421,7 @@ fn worker_mode(args: &[String], all: &str) {
         return;
     }
     append_line("args-worker.txt", all);
+    append_line("pedidos-worker.txt", &line);
     let settings = args
         .windows(2)
         .find(|w| w[0] == "--settings")
@@ -820,7 +857,8 @@ fn brain_mode(args: &[String], all: &str) {
         }
         // Uma falha passageira da API: sempre, ou só na primeira tentativa.
         let once = line.contains("TROPECO") && !std::path::Path::new("tropecou").exists();
-        if once || line.contains("SOBRECARGA") {
+        let down = line.contains("acabou a análise") && std::path::Path::new("fora-do-ar").exists();
+        if once || down || line.contains("SOBRECARGA") {
             let _ = fs::write("tropecou", "");
             out(
                 "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"API Error: 529 Overloaded\"}",

@@ -261,13 +261,20 @@ claude -p --input-format stream-json --output-format stream-json \
   --allowedTools mcp__leme,<leituras de cards e Slack> --permission-prompts none \
   --include-partial-messages --settings <segredos negados, portão PreToolUse, conectores negados> \
   --add-dir <as pastas do repos.toml, a do leme e as extras> \
-  --model claude-sonnet-5-6 --effort high --system-prompt <sessao.md + índice> --resume <id>
+  --model claude-sonnet-5-6 --effort high --system-prompt <sessao.md + índice> \
+  --system-prompt-snapshot off --resume <id>
 env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1
      DISABLE_AUTOUPDATER=1 LEME_TURNO=<run/turno-<pid>-<frente>.json>
 ```
 
 - **Modelo e esforço** são configuráveis por backend (`modelo_sessao`, `esforco_sessao`; no `agy`,
   `modelo_sessao_agy` e `esforco_sessao_agy`); o padrão do Claude é o Sonnet com esforço alto.
+- **O prompt é sempre o de agora.** O Claude Code grava o prompt na primeira mensagem de uma conversa e o
+  repete ao retomar, até ela ser compactada, e a do leme é uma só, que vive muito: sem o
+  `--system-prompt-snapshot off`, ela seguiria com as instruções da versão em que nasceu. O cache continua
+  valendo entre as mensagens (`docs/medidas.md`, seção 10). Quando o prompt muda (uma versão nova, uma regra,
+  uma pasta, os títulos das regras de um repositório), a primeira mensagem do processo seguinte grava o
+  contexto de novo, uma vez. O CLI que não conhece a opção (antes do 2.1.267) sobe sem ela.
 - **Sobe numa pasta vazia** (`<dados>/cerebro`): o que o núcleo escreve para ela (a regra do
   portão, o turno) fica na `run/`, que nenhuma ferramenta dela alcança.
 - **Ela lê direto.** Read, Grep, Glob, `git` e `gh` de leitura no `Bash` (com filtros depois de um
@@ -308,7 +315,8 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   - **No meio de um turno** ela vai ao modelo na próxima pausa entre ferramentas, pelo stdin, e o eco do
     Claude Code (`--replay-user-messages`, com o uuid) prova que ele a leu. As palavras dela contam como
     as do turno (`actions::also_at`). A que ele não leu até o fim abre o turno seguinte. No `agy`, que não
-    recebe mensagem no meio, ela espera o turno acabar.
+    recebe mensagem no meio, ela espera o turno acabar; e também num turno que leu texto de terceiros, porque
+    nele nenhum cartão sai da espera, e a mensagem do meio costuma ser uma correção.
   - **O destino.** Cada pedido termina com um: respondido, seguido, virou trabalho ou cartão, ou `espera`
     (o operador decide). Com um pedido só no turno, o núcleo tira o destino do próprio turno (propôs um
     cartão, começou um trabalho, perguntou no último parágrafo, respondeu). O pedido que o cérebro tentou passar
@@ -386,7 +394,8 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   na hora, e a conversa segue livre. Quando ela acaba (até 12 min), o núcleo abre outro turno **do mesmo
   pedido**, com as palavras do operador que a pediram, o que ela trouxe e a marca de texto de terceiros, e
   é nele que o cérebro responde na voz do leme. O resultado fica gravado na tarefa até essa resposta
-  chegar: fechar o leme no meio não o perde. A que o operador parou não abre turno. Na linha do pensamento, só o passo «trabalhou numa análise no
+  chegar: fechar o leme no meio não o perde, e, se o Claude falhar nessa hora, ela volta depois do próximo turno
+  que der certo (até duas vezes). A que o operador parou não abre turno. Na linha do pensamento, só o passo «trabalhou numa análise no
   <repositório> (tempo · custo)»; no `/custo`, as análises contam à parte (o registro `sessao` do log).
   - **Por que stream-json num processo quente, e não `claude --bg`:** a conversa é de ida e volta,
     e o `--bg` pediria parar e retomar a cada mensagem. Medido no Claude Code 2.1.350, numa pasta
@@ -425,6 +434,44 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   diferença para o anterior do mesmo processo; o registro `turn` do log traz os dois (`cost`, o do
   turno, e `total`, o do processo). Os registros sem `total`, de antes de 15/12/2026, trazem em
   `cost` o total do processo.
+
+## As regras de trabalho
+
+Como o operador quer os trabalhos, as análises e as pesquisas que o leme abre. As padrão vêm no código
+(`rules::STANDARD`): um trabalho por PR, cada trabalho na sua cópia dentro do repositório, modelo e
+esforço ditos por tipo, e o leme limpa o que abriu. O operador muda, desliga, acrescenta e volta ao
+padrão pela conversa ou em Configurações › Regras.
+
+- **Onde fica.** `regras.toml` guarda só a diferença: o id de uma padrão com o texto dele, as
+  desligadas, as regras só dele e o modelo e o esforço que ele escolheu por tipo. Uma versão nova
+  troca as padrão sem tocar nas dele. Se o arquivo não se lê, valem as padrão no texto, nenhuma troca
+  grava por cima, e o núcleo não limpa nem escolhe a cópia sozinho.
+- **Onde entra.** No prompt da conversa (`rules::for_chat`), com o id de cada uma, e no briefing de todo
+  trabalho, análise e pesquisa (`rules::for_work`): a análise e a pesquisa, que só leem, levam os
+  modelos e as que são só do operador, e a pesquisa na web, nenhuma, porque o texto dele pode ter nome
+  interno. O processo da conversa que já está de pé recebe a lista na mensagem seguinte à mudança, uma
+  vez, sem subir de novo. A conversa retomada a recebe na primeira mensagem de cada processo, porque a
+  lista que ela já recebeu vence a do prompt (`docs/medidas.md`, seção 10).
+- **O que o núcleo garante, no texto padrão.** O modelo e o esforço vão na linha de comando. A cópia: o
+  trabalho sobe com `claude --bg --worktree <nome>`, que a cria em `.claude/worktrees/<nome>` a partir
+  da branch principal do remoto, e a pasta entra no `.git/info/exclude`. O repositório que fala de
+  worktree nas instruções dele segue o jeito dele. A limpeza (`agents::sweep`, a cada 10 min): o
+  trabalho que acabou, com o PR mergeado ou fechado, ou um dia depois sem PR, sai com `claude rm`, e
+  com ele a cópia e a branch local, só se não há arquivo sem commit e o último commit está no remoto. O
+  estado dos PRs vem do número de cada um, porque a pasta pode estar na branch de outro, e a sessão que
+  o operador pôs para rodar de novo fica.
+  A conversa dele fica no disco, e o operador ainda escreve a ele: a cópia volta ao mesmo lugar, no
+  estado de agora da principal do remoto, e o trabalho acorda nela, nunca na pasta do operador. A
+  mensagem que chega durante a limpeza espera por ela. A sessão que já saiu volta com a ferramenta da entrega e
+  a cobrança dela, que o CLI não guarda. Um trabalho de antes desta versão fica como está.
+- **Com o texto do operador,** o núcleo sai do caminho nessas duas, porque não sabe o que o texto pede,
+  e quem segue a regra é o trabalho. A tela diz isso ao lado da regra. O briefing tira das diretrizes o
+  que diria o contrário e avisa que a regra dele vence.
+- **Desligar guarda o texto** (`desligadas`): ligar de novo o traz de volta, e só «voltar ao padrão» o
+  apaga.
+- **Só o operador muda.** Na tela, direto; pela conversa, `mudar_regra` exige as palavras dele no turno
+  e vira sempre um cartão com Enter, porque a regra fica valendo e vai em todo briefing. Uma regra não afrouxa nada: os níveis, o Enter e os portões estão no
+  código, e o texto dela nunca os alcança.
 
 ## Rota
 
@@ -921,7 +968,8 @@ antes de invalidar.
   repos.toml                     repositório → pasta
   links.toml                     ligações entre frentes tiradas do código ([[ligacao]] frentes,
                                  porque); viram chips ao lado da frente atual
-  persona.local.md               (sem uso: o prompt é diretrizes/sessao.md)
+  regras.toml                    o que o operador mudou nas regras de trabalho, e só isso; as padrão
+                                 ficam no código (`src/rules.rs`); o núcleo lê e grava; 0600
   app.toml                       as configurações do app (tema, leitura, ortografia, sons,
                                  notificações, os tetos da agenda, painel), que o núcleo lê e
                                  grava; 0600
