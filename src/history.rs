@@ -372,7 +372,9 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
     }
     // Fora de um repositório o `git diff a b` vira `--no-index`: compara dois arquivos quaisquer e
     // imprime um `.env` inteiro. E o config de um repositório que veio de fora executa programas.
-    if std::path::Path::new(&w[2]).is_dir() {
+    // Numa pasta que não existe, o `git -C` nem começa.
+    let real = std::path::Path::new(&w[2]).is_dir();
+    if real {
         crate::git::check(&w[2], dirs)?;
     }
     let sub = GIT.iter().find(|g| g.sub == w[3]).ok_or_else(|| {
@@ -433,7 +435,7 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
             sub.sub
         ));
     }
-    if sub.sub == "diff" && !stays_out && crate::git::has_submodules(&w[2]) {
+    if real && sub.sub == "diff" && !stays_out && crate::git::has_submodules(&w[2]) {
         return Err(format!(
             "este repositório tem submódulo, e o git diff rodaria o que o config dele manda: \
              acrescente {}",
