@@ -568,6 +568,40 @@ fn reads_env(expr: &str) -> bool {
     })
 }
 
+/// Uma busca que exclui (`-label:x`) como valor de `--search` no `pr list`. Só com um qualificador
+/// conhecido: se o gh a tomasse por opções curtas, daria erro ou um valor de outra opção, nunca o
+/// navegador, outro repositório ou o `jq`.
+fn excluding(pair: &str, before: &str, word: &str) -> bool {
+    pair == "pr list"
+        && matches!(before, "-S" | "--search")
+        && word
+            .strip_prefix('-')
+            .and_then(|w| w.split_once(':'))
+            .is_some_and(|(name, _)| QUALIFIERS.contains(&name))
+}
+
+const QUALIFIERS: &[&str] = &[
+    "assignee",
+    "author",
+    "base",
+    "commenter",
+    "draft",
+    "head",
+    "in",
+    "involves",
+    "is",
+    "label",
+    "linked",
+    "mentions",
+    "milestone",
+    "review",
+    "review-requested",
+    "reviewed-by",
+    "state",
+    "status",
+    "type",
+];
+
 /// O caminho da `api` sem a barra do começo e sem a consulta.
 fn endpoint(e: &str) -> &str {
     let e = e.trim_start_matches('/');
@@ -586,8 +620,10 @@ fn gh(w: &[String], rule: &Value) -> Result<(), String> {
     // O que muda o alcance se confere nas palavras cruas: quais opções levam valor muda com o
     // subcomando, e o que se toma aqui por valor de uma o gh pode ler como outra opção. Na dúvida,
     // recusa.
+    let mut before = "";
     for a in args {
-        if a.len() > 2 && a.starts_with('-') && !a.starts_with("--") {
+        let short = a.len() > 2 && a.starts_with('-') && !a.starts_with("--");
+        if short && !excluding(&pair, before, a) {
             return Err(format!(
                 "{a}: uma opção curta por vez, com o valor separado (-L 50); busca que começa por - \
                  vai junto (--search=-label:x)"
@@ -607,9 +643,20 @@ fn gh(w: &[String], rule: &Value) -> Result<(), String> {
                 "{a}: passe o número ou a branch, com -R para o repositório"
             ));
         }
+        before = a;
     }
-    // O `jq` do gh lê o ambiente do processo (`env`, `$ENV`), onde podem estar tokens.
-    if args.iter().any(|a| flag(a, "-q", "--jq")) && w.iter().any(|a| reads_env(a)) {
+    // O `jq` do gh lê o ambiente do processo (`env`, `$ENV`), onde podem estar tokens. A expressão é
+    // a palavra depois de todo `-q` ou `--jq` cru (o gh sempre a toma, seja o que for), ou a que vem
+    // colada no `--jq=`.
+    let reads = args.iter().enumerate().any(|(i, a)| {
+        let expr = match a.strip_prefix("--jq=") {
+            Some(v) => Some(v),
+            None if a == "-q" || a == "--jq" => args.get(i + 1).map(String::as_str),
+            None => None,
+        };
+        expr.is_some_and(reads_env)
+    });
+    if reads {
         return Err("--jq com env lê o ambiente do leme: não vale".into());
     }
     let (flags, loose) = gh_args(args)?;
@@ -1030,6 +1077,11 @@ mod tests {
             "gh issue view 7 -R acme/loja",
             "gh api repos/acme/loja/pulls/12",
             "gh api -X GET '/repos/acme/loja/compare/main...release' --jq '.status'",
+            "gh pr list -R acme/loja --search '-label:wip'",
+            "gh pr list -R acme/loja -S '-is:draft' -L 5",
+            "gh pr list -R acme/loja --search '-label:\"good first issue\"'",
+            "gh pr list -R acme/loja --search env --json url --jq '.[].url'",
+            "gh run list -R acme/loja --branch chore/env-vars --json url --jq '.[].url'",
             "gh api 'repos/acme/loja/contents/app/frete.rb?ref=release' -H 'Accept: application/vnd.github.raw'",
             "gh api --paginate repos/acme/loja/commits --method GET",
         ] {
@@ -1149,6 +1201,30 @@ mod tests {
                 "lê o ambiente",
             ),
             ("gh run list -R acme/loja -a --jq=env", "lê o ambiente"),
+            (
+                "gh pr list -R acme/loja --search env -q env",
+                "lê o ambiente",
+            ),
+            (
+                "gh pr list -R acme/loja --search -qenv",
+                "uma opção curta por vez",
+            ),
+            (
+                "gh pr list -R acme/loja --json url --author --search -qenv",
+                "uma opção curta por vez",
+            ),
+            (
+                "gh pr list -R acme/loja --search -dw",
+                "uma opção curta por vez",
+            ),
+            (
+                "gh pr list -R acme/loja --author -label:x",
+                "uma opção curta por vez",
+            ),
+            (
+                "gh pr view 1 -R acme/loja --search -label:x",
+                "uma opção curta por vez",
+            ),
             (
                 "gh run list -R acme/loja -a -qenv",
                 "uma opção curta por vez",
