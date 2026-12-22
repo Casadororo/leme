@@ -17,36 +17,11 @@ pub fn cli() -> Command {
 }
 
 /// Monta um comando `agy` em modo `stream-json` multi-turno, com `--no-server` (para herdar
-/// exatamente o ambiente do processo, como `LEME_TURNO`, sem vazar entre frentes) e `--mode auto`
-/// (cérebro e trabalhadores, que o portão segura numa lista fechada). Nunca passa
-/// `--dangerously-skip-permissions`.
+/// exatamente o ambiente do processo, como `LEME_TURNO`, sem vazar entre frentes). Nunca passa
+/// `--dangerously-skip-permissions` nem `--mode`: o que roda é o `allow` do `--settings`
+/// (`history::agy_grants`), que o portão ainda estreita. Em `accept-edits` a escrita passaria em
+/// qualquer pasta, e em `auto` outro modelo decidiria.
 pub fn stream_command(
-    dir: &Path,
-    model: &str,
-    effort: &str,
-    resume: Option<&str>,
-    add_dirs: &[PathBuf],
-    settings_path: Option<&Path>,
-    sandbox: bool,
-) -> Command {
-    let mode = Some("auto");
-    stream_command_in(
-        mode,
-        dir,
-        model,
-        effort,
-        resume,
-        add_dirs,
-        settings_path,
-        sandbox,
-    )
-}
-
-/// O `stream_command` com o modo de execução à escolha: o trabalho vai em `accept-edits` e a análise
-/// sem `--mode` (o `agy` pergunta, e sem ninguém para responder, recusa).
-#[allow(clippy::too_many_arguments)]
-pub fn stream_command_in(
-    mode: Option<&str>,
     dir: &Path,
     model: &str,
     effort: &str,
@@ -59,9 +34,6 @@ pub fn stream_command_in(
     cmd.args(["--model", model]);
     if !effort.is_empty() {
         cmd.args(["--effort", effort]);
-    }
-    if let Some(mode) = mode {
-        cmd.args(["--mode", mode]);
     }
     cmd.args([
         "--no-server",
@@ -91,25 +63,20 @@ pub fn stream_command_in(
 }
 
 /// O portão do trabalho e da análise: grava em `gate_dir` a regra, o plugin com o hook e o
-/// `--settings` que deixa o `agy` headless rodar os começos de `git` e `gh` que o portão confere.
-/// Devolve o caminho do `--settings`.
+/// `--settings`. Devolve o caminho do `--settings`.
 pub fn write_work_gate(gate_dir: &Path, plugin_name: &str, rule: &Value) -> Res<PathBuf> {
     std::fs::create_dir_all(gate_dir)?;
     let rule_path = gate_dir.join("portao.json");
     std::fs::write(&rule_path, rule.to_string())?;
     write_gate_plugin(gate_dir, plugin_name, &std::env::current_exe()?, &rule_path)?;
-    let allow: Vec<String> = crate::history::ALLOWED
-        .iter()
-        .map(|a| a.replacen("Bash(", "shell(", 1))
-        .collect();
     let settings = gate_dir.join("settings.json");
-    write_settings(&settings, &allow)?;
+    write_settings(&settings, &crate::history::agy_grants(rule))?;
     Ok(settings)
 }
 
-/// O agente da análise na pasta. Desde o 1.2.7 o `agy` tira `grep_search`, `find_by_name` e
-/// `list_dir` do conjunto padrão e os mantém no agente que os declara; o terminal da análise não roda
-/// `rg` nem `ls`, então sem eles ela não procura no código.
+/// O agente da análise na pasta: só as quatro ferramentas que ela usa, então escrita e subagente nem
+/// existem para ela. O `agy` 1.6.1 não tem mais busca nem listagem (`grep_search`, `find_by_name` e
+/// `list_dir` são ignoradas), por isso o corpo manda listar pelo `git`.
 pub const ANALYSIS_AGENT: &str = "leme-analise";
 
 /// Grava o agente da análise na pasta do portão, que vai ao `agy` por `--add-dir`.
@@ -118,9 +85,10 @@ pub fn write_analysis_agent(gate_dir: &Path) -> Res<()> {
     std::fs::create_dir_all(&dir)?;
     let agent = format!(
         "---\nname: {ANALYSIS_AGENT}\ndescription: a análise na pasta que o leme abre\n\
-         mainAgent: true\nsubagent: false\ntools: [read_file, run_command, manage_task, search_web, \
-         grep_search, find_by_name, list_dir]\n---\n\n# Análise do leme\n\nProcure com grep_search, \
-         find_by_name e list_dir e leia com read_file. O terminal roda só git e gh de leitura.\n"
+         mainAgent: true\nsubagent: false\ntools:\n  - read_file\n  - run_command\n  \
+         - manage_task\n  - search_web\n---\n\n# Análise do leme\n\nNão há busca por texto: liste \
+         os arquivos com git -C <raiz> ls-tree -r --name-only HEAD e leia com read_file. O terminal \
+         roda só git e gh de leitura.\n"
     );
     std::fs::write(dir.join(format!("{ANALYSIS_AGENT}.md")), agent)?;
     Ok(())
@@ -131,9 +99,10 @@ pub fn user_msg(text: &str) -> Value {
     json!({"event": "user", "message": {"role": "user", "content": text}})
 }
 
-/// O que a persona promete da análise na pasta e o `agy` não faz.
-const AGY_PERSONA: &str = "\n\n## Neste provedor\n\nAqui a análise na pasta só lê e procura no \
-código e nos docs e lê o histórico (git e gh). Ela não roda teste nem outro comando, não grava \
+/// O que a persona promete e o `agy` não faz.
+const AGY_PERSONA: &str = "\n\n## Neste provedor\n\nAqui não há busca por texto no código: liste os \
+arquivos com git -C <pasta> ls-tree -r --name-only HEAD e leia com read_file. A análise na pasta só \
+lê o código, os docs e o histórico (git e gh). Ela não roda teste nem outro comando, não grava \
 arquivo, não consulta banco e não lê Slack nem cards, mesmo que as seções acima digam o contrário: \
 não prometa isso ao operador, leia você o que ela precisar e ponha no briefing, e diga a ele o \
 comando quando algo precisar ser rodado.\n";
@@ -248,11 +217,12 @@ pub fn hook_command(exe: &Path, rule: &Path) -> String {
     format!("{cmd} || printf '%s' '{deny}'")
 }
 
-/// Escreve um arquivo `--settings` de sessão para o `agy` autorizando na camada de permissão do
-/// modo headless apenas o que o portão `PreToolUse` já vai validar (nunca libera escrita nem
-/// `--dangerously-skip-permissions`).
+/// Escreve o `--settings` de uma sessão do `agy`, com o `allow` de `history::agy_grants` e os
+/// conectores pelo nome. O `deny` segura as formas diretas de push e merge também quando a
+/// configuração da própria pessoa as autoriza.
 pub fn write_settings(path: &Path, allow: &[String]) -> Res<()> {
-    let v = json!({"permissions": {"allow": allow}});
+    let v = json!({"permissions": {"allow": allow,
+        "deny": ["command(git push)", "command(gh pr merge)"]}});
     std::fs::write(path, v.to_string())?;
     Ok(())
 }

@@ -31,22 +31,23 @@ dono da conversa, da memória e das ações; o Claude Code pensa e executa.
    `backend = "agy"` (Google Antigravity CLI, modelos Gemini), pelo mesmo contrato: memória e
    ferramentas por MCP, cérebro quente por stream NDJSON, trabalhadores estreitos e portão
    `PreToolUse` no núcleo. No `agy`, o cérebro e os trabalhadores usam o plugin de workspace
-   (`.agents/plugins/leme/`), `agy --input-format stream-json --output-format stream-json --mode
-   auto --no-server`, e um hook `PreToolUse` (`*` → `leme portao <regra>`) com allowlist rígida que
-   sempre devolve exit `0` + JSON (`{"decision":"allow"}` / `{"decision":"deny","reason":…}`);
-   `pensar_fundo` escala o turno via `--resume <conversation_id> --model <modelo_forte>`. Trabalhos
-   em background (`leme _trabalho <id>`, em `--mode accept-edits`) e análises na pasta recebem o
-   portão via `--add-dir`, sem sujar o repositório, numa lista fechada (`gate_agy_work`): leem a
-   pasta, escrevem nela só no trabalho (nunca em `.git`, `.agents`, `.claude` nem em segredo) e o
-   terminal é o `git` e o `gh` de leitura do cérebro. Como o `agy` 1.2.7 tirou `grep_search`,
-   `find_by_name` e `list_dir` do conjunto padrão, a análise sobe com um agente próprio
-   (`--agent leme-analise`) que os declara; o que ela e o cérebro leem sobre ela diz que aqui não se
-   testa nada. Teste, commit e push ficam com o operador: o
+   (`.agents/plugins/leme/`), `agy --input-format stream-json --output-format stream-json
+   --no-server`, e um hook `PreToolUse` (`*` → `leme portao <regra>`) com allowlist rígida que
+   sempre devolve exit `0` + JSON (`{"decision":"allow"}` / `{"decision":"deny","reason":…}`). Como
+   o `agy` ignora um hook que falha e não libera nada só pelo hook, o `--settings` de cada sessão
+   autoriza as leituras de `git` e `gh` pasta por pasta (`history::agy_grants`), e nunca vai
+   `--mode`; `pensar_fundo` escala o turno via `--resume <conversation_id> --model <modelo_forte>`.
+   Trabalhos em background (`leme _trabalho <id>`) e análises na pasta recebem o portão via
+   `--add-dir`, sem sujar o repositório, numa lista fechada (`gate_agy_work`): leem a pasta,
+   escrevem nela só no trabalho (nunca em `.git`, `.agents`, `.claude` nem em segredo) e o terminal
+   é o `git` e o `gh` de leitura. A análise sobe com um agente próprio (`--agent leme-analise`) que
+   só tem as ferramentas de ler. O `agy` 1.6.1 não tem busca nem listagem, então o código se lista
+   com `git ls-tree` e se lê arquivo por arquivo. Teste, commit e push ficam com o operador: o
    `agy` headless não tem a quem perguntar, e rodar o código que o agente escreveu é sair do
    portão. O `agy` informa tokens e não dólares, então o teto da análise (`per_session_usd`) vale
-   sobre uma estimativa (`agy::USD_PER_MTOKEN`). A busca numa pasta (`grep_search`) confere antes os
-   arquivos dela e recusa a que leria um segredo. Sem o executável do leme, o portão não sobe e o
-   hook nega.
+   sobre uma estimativa (`agy::USD_PER_MTOKEN`). Numa versão do `agy` que ainda tenha a busca
+   (`grep_search`), o portão confere antes os arquivos da pasta e recusa a que leria um segredo.
+   Sem o executável do leme, o portão não sobe e o hook nega.
 
 ## Arquitetura
 

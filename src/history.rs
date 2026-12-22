@@ -356,6 +356,110 @@ fn plain(arg: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// As leituras que o `agy` pode rodar. Sem `ls-remote` (o `--upload-pack` executa um comando) e sem
+/// `gh api` (grava com `-X` e `-f`): o que está aqui roda mesmo com o portão quebrado.
+const AGY_GIT: &[&str] = &[
+    "log",
+    "show",
+    "diff",
+    "rev-parse",
+    "merge-base",
+    "ls-tree",
+    "cat-file",
+    "branch --list",
+    "tag --list",
+];
+const AGY_GH: &[&str] = &[
+    "pr view",
+    "pr list",
+    "pr diff",
+    "pr checks",
+    "run list",
+    "run view",
+    "issue view",
+];
+
+/// As pastas em que o `git` do `agy` roda: a raiz, no trabalho e na análise; as da regra, no resto.
+fn agy_dirs(rule: &Value) -> Vec<&str> {
+    let dirs = match rule["raiz"].as_str() {
+        Some(root) if rule["modo"] == "trabalho" => vec![root],
+        _ => rule["pastas"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect(),
+    };
+    dirs.into_iter().filter(|d| !d.contains('\'')).collect()
+}
+
+/// Os começos de comando, palavra por palavra, que a regra deixa o `agy` rodar.
+fn agy_commands(rule: &Value) -> Vec<Vec<&str>> {
+    let bash = rule["modo"] == "trabalho"
+        || rule["ferramentas"]
+            .as_array()
+            .is_some_and(|t| t.iter().any(|t| t == "Bash"));
+    if !bash {
+        return Vec::new();
+    }
+    let mut out: Vec<Vec<&str>> = agy_dirs(rule)
+        .into_iter()
+        .flat_map(|d| {
+            AGY_GIT
+                .iter()
+                .map(move |sub| ["git", "-C", d].into_iter().chain(sub.split(' ')).collect())
+        })
+        .collect();
+    if rule["repos"].as_array().is_some_and(|r| !r.is_empty()) {
+        out.extend(
+            AGY_GH
+                .iter()
+                .map(|sub| std::iter::once("gh").chain(sub.split(' ')).collect()),
+        );
+    }
+    out
+}
+
+/// O `allow` do `--settings` de uma sessão do `agy`. O `agy` não roda comando nem grava sem
+/// autorização (o «allow» do hook não basta) e ignora um hook que falha, então o que está aqui vale
+/// mesmo sem o portão: leitura pasta por pasta, e escrita só nas pastas de `escreve`.
+pub fn agy_grants(rule: &Value) -> Vec<String> {
+    let commands = agy_commands(rule).into_iter().map(|c| match c[..] {
+        ["git", "-C", dir, ..] => format!("command(git -C '{dir}' {})", c[3..].join(" ")),
+        _ => format!("command({})", c.join(" ")),
+    });
+    // A autorização de escrita não aceita aspas, nem em pasta com espaço.
+    let writes = rule["escreve"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|dir| format!("write_file({dir})"));
+    commands.chain(writes).collect()
+}
+
+/// Cada pedaço do comando está no que o `agy` autoriza? O portão pergunta antes, porque a recusa do
+/// próprio `agy` encerra o turno calado, e a do portão volta ao modelo com o motivo.
+pub fn agy_covers(cmd: &str, rule: &Value) -> Result<(), String> {
+    let allowed = agy_commands(rule);
+    for (_, seg) in segments(cmd)? {
+        let w = words_in(&seg, true)?;
+        if !allowed
+            .iter()
+            .any(|c| w.len() >= c.len() && w.iter().zip(c).all(|(a, b)| a == b))
+        {
+            return Err(format!(
+                "{BLOCKED} no agy o terminal só roda git -C <pasta> {}, e gh {}, com a pasta \
+                 escrita exatamente como uma destas: {}",
+                AGY_GIT.join(", "),
+                AGY_GH.join(", "),
+                agy_dirs(rule).join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// O próprio git diz se a pasta está numa árvore de trabalho.
 fn work_tree(dir: &str) -> bool {
     std::process::Command::new("git")
@@ -994,6 +1098,39 @@ fn third_party_gh(w: &[String]) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn agy_runs_only_the_reads_it_grants() {
+        let rule = json!({"ferramentas": ["Bash"], "pastas": ["/src/minha loja"],
+            "repos": ["acme/loja"], "escreve": ["/src/minha loja"]});
+        let grants = agy_grants(&rule);
+        for g in [
+            "command(git -C '/src/minha loja' log)",
+            "command(git -C '/src/minha loja' branch --list)",
+            "command(gh pr view)",
+            "write_file(/src/minha loja)",
+        ] {
+            assert!(grants.iter().any(|a| a == g), "{g}: {grants:?}");
+        }
+        for ok in [
+            "git -C '/src/minha loja' log --oneline",
+            "git -C '/src/minha loja' log -3 && gh pr view 7 -R acme/loja",
+        ] {
+            assert_eq!(agy_covers(ok, &rule), Ok(()), "{ok}");
+        }
+        for bad in [
+            "git -C '/src/minha loja' push origin main",
+            "git -C '/src/minha loja' branch -a",
+            "git -C '/src/minha loja' ls-remote origin",
+            "git -C '/src/minha loja/sub' log",
+            "git -C '/src/minha loja' log && gh pr merge 7",
+            "gh api repos/acme/loja/pulls",
+        ] {
+            assert!(agy_covers(bad, &rule).is_err(), "{bad}");
+        }
+        // Sem a ferramenta de comandos na regra, nenhum comando.
+        assert!(agy_grants(&json!({"ferramentas": ["Read"], "pastas": ["/src/loja"]})).is_empty());
+    }
 
     fn rule() -> Value {
         json!({"ferramentas": ["Bash"], "pastas": ["/src/loja", "/src/leme"],

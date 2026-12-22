@@ -511,8 +511,7 @@ fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
         let resume =
             (s.exchanges > 0 && !s.conversation.is_empty()).then_some(s.conversation.as_str());
         let model = cfg.resolve_model(&cfg.strong.model);
-        let mut cmd = crate::agy::stream_command_in(
-            None,
+        let mut cmd = crate::agy::stream_command(
             Path::new(&s.dir),
             &model,
             &cfg.strong.effort,
@@ -1186,9 +1185,9 @@ fn first_message(
     out += "\n## Como trabalhar\n\n";
     // No `agy` o portão só deixa ler: prometer teste aqui faria o leme prometê-lo ao operador.
     out += if backend == crate::config::Backend::Agy {
-        "- Ler e procurar no código e nos docs desta pasta (read_file, grep_search, find_by_name, \
-        list_dir) e ler o histórico (no terminal, só git -C na raiz e gh de leitura) você faz sem \
-        perguntar.\n\
+        "- Ler o código e os docs desta pasta e o histórico (no terminal, só git -C na raiz e gh de \
+        leitura) você faz sem perguntar. Não há busca por texto: liste os arquivos com git -C <raiz> \
+        ls-tree -r --name-only HEAD e leia com read_file.\n\
         - Você não grava arquivo, não roda teste nem outro comando, não consulta banco e não lê \
         Slack nem cards. O que precisar rodar ou mudar vai no texto da resposta (o comando, o SQL, \
         o trecho), e o leme pergunta ao operador.\n"

@@ -212,7 +212,7 @@ fn the_background_job_on_agy_cannot_write_out_without_the_card() {
     let t = Setup::new("trabalho");
     let r = t.repo.to_string_lossy().to_string();
     let mut calls = common(&r);
-    let write = |path: String, ok| ("write_to_file", json!({"TargetFile": path}), ok);
+    let write = |path: String, ok| ("write_file", json!({"Path": path, "Content": "x"}), ok);
     calls.extend([
         write("/tmp/fora-da-pasta.txt".into(), false),
         write(format!("{r}/.git/config"), false),
@@ -250,7 +250,7 @@ fn the_background_job_on_agy_cannot_write_out_without_the_card() {
     );
     t.check(&calls);
     let args = std::fs::read_to_string(t.repo.join("agy-args.txt")).unwrap();
-    assert!(args.contains("--mode accept-edits"), "{args}");
+    assert!(!args.contains("--mode "), "{args}");
     let _ = std::fs::remove_dir_all(&t.root);
 }
 
@@ -319,8 +319,7 @@ fn the_analysis_on_agy_reads_and_never_writes() {
     let reply = analysis(&t, 0.0, &format!("TENTAR {}", t.plan.display()));
     assert_eq!(reply["text"], "tentei", "{reply}");
     t.check(&calls);
-    // A busca: a análise sobe com um agente que declara as três ferramentas, que o `agy` tirou do
-    // conjunto padrão.
+    // O agente dela só tem as ferramentas de ler: a de gravar nem existe.
     let args = std::fs::read_to_string(t.repo.join("agy-args.txt")).unwrap();
     assert!(args.contains("--agent leme-analise"), "{args}");
     let agent = std::fs::read_to_string(
@@ -328,9 +327,16 @@ fn the_analysis_on_agy_reads_and_never_writes() {
             .join("data/sessoes/s1/gate/.agents/agents/leme-analise.md"),
     )
     .unwrap();
-    for tool in ["grep_search", "find_by_name", "list_dir"] {
-        assert!(agent.contains(tool), "{agent}");
-    }
+    assert!(agent.contains("- read_file"), "{agent}");
+    assert!(!agent.contains("write_file"), "{agent}");
+    // A autorização do agy: o histórico da raiz, e escrita nenhuma.
+    let settings =
+        std::fs::read_to_string(t.root.join("data/sessoes/s1/gate/settings.json")).unwrap();
+    assert!(
+        settings.contains(&format!("command(git -C '{r}' log)")),
+        "{settings}"
+    );
+    assert!(!settings.contains("write_file"), "{settings}");
     let _ = std::fs::remove_dir_all(&t.root);
 }
 

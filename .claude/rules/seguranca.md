@@ -26,13 +26,24 @@ núcleo, com teste.
   imprime a negação. O caminho de uma leitura ou busca é conferido também depois de seguir as
   ligações simbólicas, dois valores para o mesmo campo são recusados, e a busca numa pasta que tem
   um arquivo de segredo dentro é recusada se os `Includes` o pegariam.
+- **A autorização do `agy` é a segunda trava** (medido no 1.6.1 com um modelo de mentira). Ele não
+  roda comando nem grava só porque o hook respondeu «allow»: quem libera é o `permissions.allow` do
+  `--settings`, e um hook que falha é ignorado, então o que está ali roda sem o portão. Por isso o
+  `allow` (`history::agy_grants`) só tem, pasta por pasta, `git -C <pasta>` com `log`, `show`,
+  `diff`, `rev-parse`, `merge-base`, `ls-tree`, `cat-file`, `branch --list` e `tag --list`; o `gh`
+  de leitura sem o `api`; os conectores ferramenta por ferramenta; e `write_file` só na pasta do
+  trabalho. `git push` e `gh pr merge` vão no `deny`. Nunca `--mode`: em `accept-edits` a escrita
+  passa em qualquer pasta. O portão recusa antes, com o motivo, o comando que o `agy` não
+  autorizaria, porque a recusa do `agy` encerra o turno calado.
+- **O que um hook quebrado ainda deixa no `agy`:** ler o que há nas pastas, inclusive arquivo de
+  segredo, e buscar na web (o `agy` não pede autorização para nenhum dos dois); um `git log
+  --output=` que grava um arquivo; no trabalho, gravar em qualquer lugar do repositório; e um
+  trabalhador de conector usar a própria ferramenta sem a conferência do texto.
 - **A análise na pasta no `agy` só lê.** O plugin do portão e o agente da análise (`leme-analise`,
-  que declara `grep_search`, `find_by_name` e `list_dir`) entram por `--add-dir`, sem tocar em
-  arquivos do repositório. O portão é uma lista fechada: ler e procurar na pasta do repositório e
-  nas imagens anexadas, sem segredo; no terminal, só o `git` (com `-C` na raiz) e o `gh` de leitura
-  de «Histórico»; a busca na web. Nada escreve, roda código, fala com MCP, abre subagente ou
-  navegador: o `agy` headless não tem a quem perguntar. O teto por análise vale sobre uma estimativa
-  tirada dos tokens (`agy::USD_PER_MTOKEN`).
+  só com `read_file`, `run_command`, `manage_task` e `search_web`) entram por `--add-dir`, sem tocar
+  em arquivos do repositório. O `agy` 1.6.1 não tem busca nem listagem: ela lista os arquivos com
+  `git ls-tree` e os lê. Nada escreve, roda código, fala com MCP, abre subagente ou navegador. O
+  teto por análise vale sobre uma estimativa tirada dos tokens (`agy::USD_PER_MTOKEN`).
 
 ## O app fala com o núcleo só pelos tubos
 

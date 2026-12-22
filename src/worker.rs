@@ -362,6 +362,18 @@ fn unsure(thing: &str, why: &str) -> String {
 ///   `find_by_name`, `list_dir`, `run_command`, `search_web`, `read_url_content`, `call_mcp_tool`)
 ///   e delega para `gate()`, recusando todo o resto (escrita, browser, subagente, MCP não listado).
 pub fn gate_agy(rule: &Value, used: u64, raw_tool: &str, raw_args: &Value) -> Result<(), String> {
+    gate_agy_call(rule, used, raw_tool, raw_args)?;
+    if raw_tool == "run_command" {
+        let cmd = raw_args["CommandLine"]
+            .as_str()
+            .or_else(|| raw_args["command"].as_str())
+            .unwrap_or_default();
+        crate::history::agy_covers(cmd, rule)?;
+    }
+    Ok(())
+}
+
+fn gate_agy_call(rule: &Value, used: u64, raw_tool: &str, raw_args: &Value) -> Result<(), String> {
     if raw_tool.trim().is_empty() {
         return Err(format!("{BLOCKED} chamada sem nome de ferramenta"));
     }
@@ -371,6 +383,19 @@ pub fn gate_agy(rule: &Value, used: u64, raw_tool: &str, raw_args: &Value) -> Re
             .filter(|s| !s.is_empty())
     };
     one_target(rule, raw_tool, raw_args)?;
+    // O comando roda na pasta de `Cwd`: fora das pastas (e da que o agy sobe, `cwd`), não roda.
+    if raw_tool == "run_command"
+        && let Some(cwd) = path_arg(&["Cwd", "cwd"])
+    {
+        let mut dirs = rule["pastas"].as_array().cloned().unwrap_or_default();
+        dirs.push(rule["cwd"].clone());
+        if !inside(cwd, &dirs) {
+            return Err(format!(
+                "{BLOCKED} {cwd} fica fora das pastas: não rode de lá"
+            ));
+        }
+    }
+
     if rule["modo"] == "trabalho" {
         return gate_agy_work(rule, raw_tool, raw_args);
     }
@@ -400,19 +425,6 @@ pub fn gate_agy(rule: &Value, used: u64, raw_tool: &str, raw_args: &Value) -> Re
             return Err(format!("{BLOCKED} list_dir exige DirectoryPath"));
         }
         _ => {}
-    }
-
-    // O comando roda na pasta de `Cwd`: fora das pastas (e da que o agy sobe, `cwd`), não roda.
-    if raw_tool == "run_command"
-        && let Some(cwd) = path_arg(&["Cwd", "cwd"])
-    {
-        let mut dirs = rule["pastas"].as_array().cloned().unwrap_or_default();
-        dirs.push(rule["cwd"].clone());
-        if !inside(cwd, &dirs) {
-            return Err(format!(
-                "{BLOCKED} {cwd} fica fora das pastas: não rode de lá"
-            ));
-        }
     }
 
     let (canonical, input) = crate::agy::normalize_tool(raw_tool, raw_args);
@@ -1170,23 +1182,15 @@ fn run_watched_agy(
             .filter_map(Value::as_str)
             .collect()
     };
-    let tools = list("ferramentas");
     let dirs = list("pastas");
-    let mut allow_perms: Vec<String> = Vec::new();
-    if tools.contains(&"Bash") {
-        allow_perms.push("shell(git *)".into());
-        allow_perms.push("shell(gh *)".into());
-    }
-    for srv in crate::connectors::servers_of(&tools) {
-        allow_perms.push(format!("mcp({srv}/*)"));
-    }
+    let mut allow = crate::history::agy_grants(rule);
+    // Cada ferramenta de conector pelo nome, nunca o servidor inteiro.
+    allow.extend(list("ferramentas").iter().filter_map(|t| {
+        let (server, tool) = t.strip_prefix("mcp__")?.split_once("__")?;
+        Some(format!("mcp({server}/{tool})"))
+    }));
     let settings_path = stem.with_extension("settings.json");
-    let settings_opt = if allow_perms.is_empty() {
-        None
-    } else {
-        crate::agy::write_settings(&settings_path, &allow_perms)?;
-        Some(settings_path.as_path())
-    };
+    crate::agy::write_settings(&settings_path, &allow)?;
 
     let read_dirs: Vec<std::path::PathBuf> = dirs.iter().map(Into::into).collect();
     let model = cfg.resolve_model(kind.model);
@@ -1196,7 +1200,7 @@ fn run_watched_agy(
         kind.effort,
         None,
         &read_dirs,
-        settings_opt,
+        Some(&settings_path),
         false,
     );
 
@@ -1647,6 +1651,17 @@ mod tests {
             gate_agy(&brain_rule, 0, "list_dir", &json!({"DirectoryPath": dir_s})),
             Ok(())
         );
+        // Uma pasta com `.env` dentro não se busca inteira no cérebro, nem com o agy.
+        std::fs::write(Path::new(&dir_s).join(".env"), "TOKEN=isca\n").unwrap();
+        let grep = |extra: Value| {
+            let mut args = json!({"SearchPath": dir_s, "Query": "TOKEN"});
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            gate_agy(&brain_rule, 0, "grep_search", &args)
+        };
+        assert!(grep(json!({})).unwrap_err().contains("segredo"));
+        assert_eq!(grep(json!({"Includes": ["*.rs"]})), Ok(()));
         // Segredos são sempre negados mesmo dentro da pasta liberada.
         for bad_path in [
             format!("{dir_s}/.env"),
@@ -1858,6 +1873,19 @@ mod tests {
         assert_eq!(out.sources.len(), 2, "{:?}", out.sources);
         assert_eq!(out.sources[0].kind, "arquivo");
         assert_eq!(out.sources[1].label, "acme/loja#12");
+        // Um hook que falha é ignorado pelo agy: o arquivo da sessão não pode autorizar nada.
+        let settings = std::fs::read_dir(cfg.data_dir.join("run"))
+            .unwrap()
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().ends_with(".settings.json"))
+            .expect("o --settings do trabalhador");
+        let v: Value =
+            serde_json::from_str(&std::fs::read_to_string(settings.path()).unwrap()).unwrap();
+        crate::brain::tests::only_reads(&v["permissions"]["allow"]);
+        assert_eq!(
+            v["permissions"]["deny"],
+            json!(["command(git push)", "command(gh pr merge)"])
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

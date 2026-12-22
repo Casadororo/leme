@@ -1096,8 +1096,7 @@ pub fn run_agy_job(cfg: &Config, id: &str, resume_file: Option<&Path>) -> Res<()
             return Err(e);
         }
     };
-    let cmd = crate::agy::stream_command_in(
-        Some("accept-edits"),
+    let cmd = crate::agy::stream_command(
         &dir,
         &model,
         effort,
@@ -1108,7 +1107,8 @@ pub fn run_agy_job(cfg: &Config, id: &str, resume_file: Option<&Path>) -> Res<()
     );
     let prompt = format!(
         "{prompt}\n\nAqui você lê e edita arquivos da pasta e lê o histórico (git -C na raiz, gh de \
-         leitura). Não roda teste nem outro comando e não faz commit nem push: no fim, diga o que o \
+         leitura). Não há busca por texto: liste os arquivos com git -C <raiz> ls-tree -r --name-only \
+         HEAD. Não roda teste nem outro comando e não faz commit nem push: no fim, diga o que o \
          operador precisa rodar."
     );
     let (mut child, mut stdin, rx) = match brain::start(cmd) {

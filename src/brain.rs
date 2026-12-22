@@ -674,14 +674,9 @@ impl Brain {
         let exe = std::env::current_exe()?;
         crate::agy::write_brain_plugin(&work, &exe, &rule_path, &system_prompt(cfg))?;
         let settings_path = dir.join("agy-cerebro-settings.json");
-        crate::agy::write_settings(
-            &settings_path,
-            &[
-                "mcp(leme_leme/*)".into(),
-                "shell(git *)".into(),
-                "shell(gh *)".into(),
-            ],
-        )?;
+        let mut allow = vec!["mcp(leme_leme/*)".to_string()];
+        allow.extend(crate::history::agy_grants(&rule));
+        crate::agy::write_settings(&settings_path, &allow)?;
         let resolved = cfg.resolve_model(model);
         let mut cmd = crate::agy::stream_command(
             &work,
@@ -1660,6 +1655,34 @@ pub mod tests {
     /// separa narração de resposta, normaliza `call_mcp_tool`, persiste e retoma `conversation_id`,
     /// escala `pensar_fundo` no modelo forte via `--resume` (voltando ao modelo da frente depois)
     /// e interrompe de forma limpa preservando o que já chegou.
+    /// O que o `agy` roda mesmo com o portão quebrado: os conectores do leme e leitura, pasta por
+    /// pasta. Nunca um `git` ou um `gh` inteiro, que levaria o `push` junto.
+    pub(crate) fn only_reads(allow: &Value) {
+        let allow: Vec<&str> = allow
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap())
+            .collect();
+        assert!(
+            allow.iter().any(|a| a.starts_with("command(git -C '")),
+            "{allow:?}"
+        );
+        let gh = [
+            "command(gh pr view)",
+            "command(gh pr list)",
+            "command(gh pr diff)",
+            "command(gh pr checks)",
+            "command(gh run list)",
+            "command(gh run view)",
+            "command(gh issue view)",
+        ];
+        for a in allow {
+            let git = a.starts_with("command(git -C '") && !a.ends_with("' push)");
+            assert!(git || a == "mcp(leme_leme/*)" || gh.contains(&a), "{a}");
+        }
+    }
+
     #[test]
     fn agy_brain_streams_resumes_thinks_deep_and_interrupts() {
         use_fake_agy();
@@ -1695,6 +1718,16 @@ pub mod tests {
         );
         // Sem os conectores da conta no `agy`: nada de leitura direta de cards nem de Slack.
         assert_eq!(rule["leitura"], json!([]));
+        // Um hook que falha é ignorado pelo agy: a sessão só autoriza leitura.
+        let settings: Value = serde_json::from_str(
+            &std::fs::read_to_string(cfg.data_dir.join("run/agy-cerebro-settings.json")).unwrap(),
+        )
+        .unwrap();
+        only_reads(&settings["permissions"]["allow"]);
+        assert_eq!(
+            settings["permissions"]["deny"],
+            json!(["command(git push)", "command(gh pr merge)"])
+        );
 
         let stop = AtomicBool::new(false);
         let mut seen = Vec::new();
@@ -1734,6 +1767,7 @@ pub mod tests {
         assert_eq!(crate::actions::close_at(&turn_file).unwrap()["forte"], true);
         let args = std::fs::read_to_string(cfg.data_dir.join("cerebro/agy-args.txt")).unwrap();
         assert!(args.contains("--resume agy-conv-0001"), "{args}");
+        assert!(!args.contains("--mode "), "{args}");
         assert!(args.contains("--model gemini-4-neon-high"), "{args}");
         assert!(!args.contains("--dangerously-skip-permissions"), "{args}");
 
