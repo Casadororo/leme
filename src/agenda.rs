@@ -16,7 +16,7 @@
 use crate::config::Config;
 use crate::settings::Settings;
 use crate::tasks::{self, Saved, Task};
-use crate::{Res, actions, research, time};
+use crate::{Res, actions, research, time, worker};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -86,6 +86,8 @@ pub struct Order {
     pub last_said: Option<String>,
     pub runs: u32,
     pub fails: u32,
+    /// Vezes seguidas cortadas pelo limite de uso da conta.
+    pub limits: u32,
     /// O dia (`AAAA-MM-DD`) e quanto ela gastou nele.
     pub day: String,
     pub spent: f64,
@@ -542,7 +544,8 @@ pub fn tick(cfg: &Config, c: &Connection, now: i64, since: i64, busy: bool) -> R
         }
         // Um minuto de folga: o leme que reabre logo (a atualização, o núcleo que reinicia) ainda roda
         // a vez que acabou de vencer.
-        if next < since - CLOSED_GRACE_MS {
+        // A que o limite da conta segurou não se perde: roda ao abrir.
+        if next < since - CLOSED_GRACE_MS && o.last_said.as_deref() != Some(LIMITED) {
             // Passou com o leme fechado: conta as vezes e segue da próxima depois de agora.
             let mut n = 0;
             let mut t = Some(next);
@@ -628,7 +631,11 @@ pub fn tick(cfg: &Config, c: &Connection, now: i64, since: i64, busy: bool) -> R
             }
             continue;
         }
-        let o = update(cfg, &o.id, |o| o.next = follow)?;
+        let o = update(cfg, &o.id, |o| {
+            o.next = follow;
+            // A vez começa: o que o limite segurou já não está esperando.
+            o.last_said.take_if(|said| said == LIMITED);
+        })?;
         busy = true;
         out.start = Some(o);
     }
@@ -824,6 +831,37 @@ pub fn finish(cfg: &Config, c: &Connection, r: Ran) -> Res<()> {
             if step["stopped"] == true {
                 o.last_said = Some("parou no meio".into());
                 None
+            } else if step["limit"] == true {
+                // Nem feita, nem novidade, nem falha: roda de novo quando o limite voltar.
+                let limit = worker::Limit {
+                    at: now,
+                    resets: step["resets_at"].as_i64(),
+                };
+                worker::say_limit(cfg, c, limit)?;
+                o.last_said = Some(LIMITED.into());
+                o.next = Some(limit.retry());
+                o.limits += 1;
+                if o.limits >= worker::MAX_LIMITS {
+                    let why = format!("o limite de uso da conta a cortou {} vezes", o.limits);
+                    line = Some(format!("a ordem «{}» parou: {why}", o.title));
+                    o.state = "parou".into();
+                    o.why = Some(why);
+                    o.next = None;
+                    o.ended_at = Some(now);
+                }
+                if !text.is_empty() {
+                    tasks::finish(&mut plan, false);
+                    let summary =
+                        format!("Parou no limite de uso da conta e está incompleta. {summary}");
+                    let cut = Some(format!(
+                        "a ordem «{}»: o que achou está incompleto.",
+                        o.title
+                    ));
+                    found_task(
+                        cfg, &o, r.started, now, cut, text, summary, &step, plan, sources,
+                    )?;
+                }
+                None
             } else if step["capped"] == true {
                 let limit = if r.day {
                     format!("no teto de hoje (US$ {})", comma(per_day))
@@ -865,7 +903,7 @@ pub fn finish(cfg: &Config, c: &Connection, r: Ran) -> Res<()> {
             } else if summary.starts_with(tasks::INCONCLUSIVE) {
                 Some(summary)
             } else {
-                o.fails = 0;
+                (o.fails, o.limits) = (0, 0);
                 o.last = Some(summary.clone());
                 o.last_said = Some(
                     if found {
@@ -937,6 +975,8 @@ pub fn finish(cfg: &Config, c: &Connection, r: Ran) -> Res<()> {
 
 /// O que a ordem cortada no limite de gasto diz no painel.
 const CUT: &str = "parou no limite de gasto";
+/// O que a ordem diz da vez que o limite de uso da conta cortou.
+const LIMITED: &str = "parou no limite da conta";
 
 /// A novidade vira uma tarefa pronta do painel; com `cut` (a causa do corte, a frase da conversa),
 /// o que ela achou vira uma «sem conclusão»: a linha da conversa e o resultado no L3 da frente
@@ -1453,6 +1493,40 @@ mod tests {
             ["a ordem «deploy»: o que achou está incompleto, e ela não roda mais."]
         );
         assert_eq!(load(&c, &o.id).unwrap().state, "acabou");
+    }
+
+    /// Cortada pelo limite da conta: nem feita, nem novidade, nem falha; a de uma vez só roda de
+    /// novo quando o limite volta.
+    #[test]
+    fn a_run_cut_by_the_account_limit_runs_again_when_it_returns() {
+        crate::brain::tests::use_fake_claude();
+        let (mut c, db, mut o, now) = due("agenda-limite", true, 0.0);
+        let repo = c.data_dir.join("loja");
+        std::fs::create_dir_all(&repo).unwrap();
+        c.repos = vec![("acme/loja".into(), repo)];
+        (o.text, o.repos) = ("LIMITE: a versão subiu?".into(), vec!["acme/loja".into()]);
+        save(&c, &o).unwrap();
+        assert!(starts(&c, &db, now));
+        // Pela saída do CLI, do worker ao fim da vez.
+        let set = crate::settings::load(&c.conf_dir);
+        finish(&c, &db, run(&c, &load(&c, &o.id).unwrap(), &set)).unwrap();
+        let after = load(&c, &o.id).unwrap();
+        assert_eq!(
+            (after.state.as_str(), after.fails, after.limits),
+            (ACTIVE, 0, 1)
+        );
+        assert_eq!(after.last_said.as_deref(), Some(LIMITED));
+        assert_eq!(lines(&db, "limite").len(), 1);
+        assert!(lines(&db, "agenda").is_empty());
+        tasks::record_end(&c, &db, &only_task(&c)).unwrap();
+        assert_eq!(
+            lines(&db, "tarefa"),
+            ["a ordem «deploy»: o que achou está incompleto."]
+        );
+        // O leme fechado na hora da volta não a perde: roda ao abrir.
+        let back = after.next.unwrap();
+        let later = back + 3_600_000;
+        assert!(tick(&c, &db, later, later, false).unwrap().start.is_some());
     }
 
     /// A vez que termina inteira e gasta o que faltava do dia também avisa.
