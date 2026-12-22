@@ -81,6 +81,8 @@ test('a pasta fechada: o cartão diz o que liberar significa, e o Enter dele lib
     await card.getByRole('button', { name: /^Liberar e começar/ }).click()
     await expect(jobs(page).locator('.title')).toHaveText('contar os arquivos', { timeout: 20_000 })
     await expect(jobs(page)).toHaveCount(1)
+    // Um trabalho não tem conferência atrás: o cartão diz o que aconteceu, e não «conferindo…» para sempre.
+    await expect(card.getByTestId('conferencia')).toHaveText(/^comecei «contar os arquivos»/)
   } finally {
     await close()
     await removeDir(demo)
