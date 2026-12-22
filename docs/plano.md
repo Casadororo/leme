@@ -220,6 +220,18 @@ Achadas na segunda revisão do #92 e deixadas para depois:
 - O config do repositório ainda pode fazer o `historico` rodar um programa por `filter.*`,
   `core.sshCommand` ou `core.gitProxy`; e `log -S`/`-G` diz se um segredo versionado tem um trecho.
 
+Achadas na terceira:
+
+- A omissão do segredo no diff engole a linha do commit seguinte em `log -p --oneline` e
+  `--format=%s` (o diff dos outros arquivos aparece sob o commit anterior), e
+  `log --grep 'fix: secret'` é recusado.
+- Uma escrita que saiu certa vira «incerta» se o modelo tropeça antes de acertar (parâmetro a mais,
+  nome errado, outra ferramenta, envio chamado duas vezes); o detalhe anexado vem em inglês.
+- Na prova do hook, um erro ao escrever no `agy` sai sem matar o processo, e o custo da prova não
+  entra no custo da ação (lido no código, não exercitado).
+- Uma análise de antes desta versão que fechou sem gravar resumo recomeça sem o que achou.
+- A análise retomada em sessão nova recebe os turnos recentes de todas as frentes.
+
 ## Fora do plano
 
 O polo Gemini (até haver como testar), e-mail, várias contas.
