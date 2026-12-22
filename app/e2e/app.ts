@@ -106,10 +106,9 @@ export function demoDir(): string {
 
 /** O ambiente do app de teste: sem tela, com a pasta de demo e o que o teste somar. */
 function appEnv(demo: string, more: Record<string, string> = {}): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, ...more, LEME_DEMO: demo }
+  const env: NodeJS.ProcessEnv = { ...process.env, VITE_DEV_URL: undefined, ...more, LEME_DEMO: demo }
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
-  delete env.VITE_DEV_URL
   return env
 }
 
@@ -132,7 +131,7 @@ function start(env: NodeJS.ProcessEnv, more: string[]): ChildProcess {
  * Wayland (`leme-app --mostrar`): ele acorda o aberto e sai sem subir núcleo nem janela. Devolve o
  * código de saída, ou `null` se em 15 s ele não saiu (e aí morre aqui). */
 export function again(demo: string, env: Record<string, string> = {}): Promise<number | null> {
-  const app = start(appEnv(demo, env), ['--mostrar'])
+  const app = start(appEnv(demo, env), ['--mostrar', `--leme-demo=${demo}`])
   return new Promise((resolve) => {
     const t = setTimeout(() => {
       killApp(app)
@@ -163,9 +162,10 @@ async function inMain(port: number, expression: string): Promise<void> {
 /** `env` soma variáveis ao núcleo (`LEME_DEMO_DIA=cheio`); `LEME_SCHEME=dark` abre toda janela no tema
  * escuro, para os prints de cada tela nos dois temas. `click()` clica na última notificação pedida: no
  * demo nenhuma sai na área de trabalho, o processo principal anota o pedido em notificacoes.txt e clica
- * na última quando `<demo>/clicar-notificacao` muda (`main.cjs`). */
+ * na última quando `<demo>/clicar-notificacao` muda (`main.cjs`). O app empacotado ignora o LEME_DEMO, então
+ * a pasta do demo vai também em `--leme-demo`; com `demoFlag: false`, só a variável, e abre o leme de verdade. */
 export async function launch(
-  opts: { scale?: number; demo?: string; env?: Record<string, string>; inspect?: boolean } = {},
+  opts: { scale?: number; demo?: string; env?: Record<string, string>; flags?: string[]; demoFlag?: false; inspect?: boolean } = {},
 ): Promise<{ page: Page; click(): void; main(expression: string): Promise<void>; close(): Promise<void> }> {
   for (const [app, demo] of open) {
     killApp(app)
@@ -175,7 +175,8 @@ export async function launch(
   const demo = opts.demo ?? demoDir()
   demos.add(demo)
   const cdp = await freePort()
-  const flags = [`--remote-debugging-port=${cdp}`]
+  const flags = [`--remote-debugging-port=${cdp}`, ...(opts.flags ?? [])]
+  if (opts.demoFlag !== false) flags.push(`--leme-demo=${demo}`)
   if (opts.scale) flags.push(`--force-device-scale-factor=${opts.scale}`)
   const inspect = opts.inspect ? await freePort() : 0
   if (inspect) flags.push(`--inspect=${inspect}`)
