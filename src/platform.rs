@@ -423,17 +423,17 @@ fn win_process_alive(pid: u32, word: &str) -> bool {
     }
 }
 
-/// O comando do hook `PreToolUse` (`leme portao <regra>`): aspas simples no Unix, aspas duplas no
+/// O comando de um hook (`leme portao <regra>`, `leme contrato cobrar <tarefa>`): aspas simples no Unix, aspas duplas no
 /// Windows (onde `cmd.exe` não trata aspas simples como delimitador).
-pub fn hook_command(exe: &Path, rule: &Path) -> String {
+pub fn hook_command(exe: &Path, what: &str, file: &Path) -> String {
     #[cfg(windows)]
     {
-        format!("\"{}\" portao \"{}\"", exe.display(), rule.display())
+        format!("\"{}\" {what} \"{}\"", exe.display(), file.display())
     }
     #[cfg(not(windows))]
     {
         let q = |p: &Path| format!("'{}'", p.to_string_lossy().replace('\'', r"'\''"));
-        format!("{} portao {}", q(exe), q(rule))
+        format!("{} {what} {}", q(exe), q(file))
     }
 }
 

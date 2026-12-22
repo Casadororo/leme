@@ -3,7 +3,7 @@
 import { expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, killCore, launch, removeDir } from './app'
+import { demoDir, killCore, launch, reads, removeDir } from './app'
 
 test('abrindo: a mensagem enviada antes de o núcleo responder aparece e é atendida, e o «ligado» já vem com as configurações', async () => {
   const demo = demoDir()
@@ -59,25 +59,59 @@ test('abrindo: o comando com imagem que o núcleo recusa sai da espera com o avi
   }
 })
 
-test('o núcleo caiu: o Enter não envia, o texto fica na caixa e vai quando ele volta', async () => {
+test('abrindo: a mensagem que esperava um núcleo que morreu antes de a atender vai ao seguinte, uma vez só', async () => {
+  const demo = demoDir()
+  const { page, close } = await launch({ demo, env: { LEME_DEMO_LENTO_ABRIR: '4' }, until: 'abrindo' })
+  try {
+    const mine = page.locator('.mine')
+    await page.getByLabel('mensagem').fill('a tabela_pedidos voltou a duplicar?')
+    await page.getByLabel('mensagem').press('Enter')
+    await expect(page.locator('.mine.held')).toHaveCount(1)
+    killCore(demo)
+    await expect(page.getByTestId('link')).toHaveText('religando')
+    await expect(mine).toHaveText(['a tabela_pedidos voltou a duplicar?'])
+    await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
+    await expect(mine).toHaveText(['a tabela_pedidos voltou a duplicar?'])
+    await expect(page.locator('.mine.held')).toHaveCount(0)
+  } finally {
+    await close()
+    await removeDir(demo)
+  }
+})
+
+test('o núcleo caiu: a mensagem espera por ele e vai uma vez só; a tecla de um cartão não decide', async () => {
   const demo = demoDir()
   const { page, close } = await launch({ demo, env: { LEME_DEMO_LENTO_ABRIR: '3' } })
   try {
     const link = page.getByTestId('link')
     const box = page.getByLabel('mensagem')
+    const mine = page.locator('.mine')
+    await box.fill('responde no fio do time que voltou por outro motivo')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
+    await reads(page)
     killCore(demo)
     await expect(link).toHaveText('religando')
+    await box.press('x')
+    await box.press('Enter')
+    await expect(box).toHaveValue('x')
+    await expect(page.locator('.keys')).toHaveText('reabrindo, o que você enviar espera por ele')
     await box.fill('e o webhook?')
     await box.press('Enter')
-    await expect(box).toHaveValue('e o webhook?')
-    await expect(page.locator('.keys')).toHaveText('reabrindo, envie em instantes')
-    await expect(page.locator('.mine')).toHaveCount(0)
+    await expect(box).toHaveValue('')
+    await expect(page.locator('.mine.held')).toHaveText(['e o webhook?'])
     await expect(link).toHaveText('ligado', { timeout: 30_000 })
     await expect(page.locator('.keys')).toContainText('Enter envia')
-    await box.press('Enter')
-    await expect(box).toHaveValue('')
-    await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
-    await expect(page.locator('.mine')).toHaveCount(1)
+    await expect(page.locator('.done')).toHaveCount(2, { timeout: 30_000 })
+    await expect(mine).toHaveText(['responde no fio do time que voltou por outro motivo', 'e o webhook?'])
+    await expect(page.getByTestId('proposta-1').getByRole('button', { name: /^Enviar/ })).toBeVisible()
+    // Cai de novo com ela já respondida: nada volta à fila.
+    killCore(demo)
+    await expect(link).toHaveText('religando')
+    await expect(link).toHaveText('ligado', { timeout: 30_000 })
+    await page.waitForTimeout(1500)
+    await expect(page.locator('.done')).toHaveCount(2)
+    await expect(mine).toHaveCount(2)
   } finally {
     await close()
     await removeDir(demo)

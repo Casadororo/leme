@@ -11,6 +11,7 @@ mod check;
 mod config;
 mod connectors;
 mod context;
+mod contract;
 mod db;
 mod demo;
 mod entities;
@@ -31,6 +32,7 @@ mod order;
 mod platform;
 mod recall;
 mod redact;
+mod requests;
 mod research;
 mod router;
 mod serve;
@@ -129,6 +131,24 @@ fn run(args: &[String]) -> Res<()> {
         // O hook PreToolUse dos trabalhadores: libera (0) ou bloqueia (2).
         let rule = rest.first().ok_or("portao <regra>")?;
         std::process::exit(worker::gate_main(std::path::Path::new(rule)));
+    }
+    if cmd == "contrato" {
+        // O que o leme põe na sessão de um trabalho (`contract.rs`): a ferramenta da entrega e o hook
+        // que a cobra.
+        let [what, task] = rest else {
+            return Err("contrato servir|cobrar <tarefa>".into());
+        };
+        let task = std::path::Path::new(task);
+        return match what.as_str() {
+            "servir" => {
+                platform::no_inherit_stdio();
+                contract::serve(task)
+            }
+            _ => {
+                contract::stop_main(task);
+                Ok(())
+            }
+        };
     }
     if cmd == "_ler" {
         // O `git` e o `gh` que o portão liberou ao Claude Code.

@@ -5,7 +5,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch, removeDir } from './app'
+import { demoDir, launch, reads, removeDir } from './app'
 import { installVoiceMocks } from './voice-mocks'
 
 async function openVoiceSettings(page: Page) {
@@ -61,7 +61,7 @@ test('microfone: gravar, cancelar com Esc soltando as tracks, e transcrever pree
   }
 })
 
-test('envio automático após falar envia mensagem normal, mas nunca confirma cartão T2 pendente', async () => {
+test('envio automático após falar: a mensagem vai, também com um cartão esperando, e não o decide', async () => {
   const { page, close } = await launch()
   try {
     await page.addInitScript(installVoiceMocks)
@@ -81,8 +81,7 @@ test('envio automático após falar envia mensagem normal, mas nunca confirma ca
     await expect(page.locator('.mine').last()).toHaveText('qual é o estado do PR do frete?')
     await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
 
-    // Com um cartão T2 esperando aprovação: transcrever coloca o texto na caixa para revisão e NÃO
-    // aprova nem envia automaticamente.
+    // Com um cartão T2 esperando aprovação, o que se fala vai como mensagem, e o cartão continua esperando.
     const box = page.getByLabel('mensagem')
     await box.fill('responde no fio do time que a duplicação voltou por outro motivo')
     await box.press('Enter')
@@ -93,8 +92,37 @@ test('envio automático após falar envia mensagem normal, mas nunca confirma ca
     await expect(page.getByTestId('gravando')).toBeVisible()
     await page.waitForTimeout(700)
     await page.getByTestId('transcrever').click()
-    await expect(box).toHaveValue('qual é o estado do PR do frete?')
+    await expect(page.locator('.done')).toHaveCount(3, { timeout: 30_000 })
+    await expect(box).toHaveValue('')
     await expect(card.getByRole('button', { name: /^Enviar/ })).toBeVisible()
+  } finally {
+    await close()
+  }
+})
+
+test('envio automático após falar: a fala que é uma tecla do cartão fica na caixa', async () => {
+  const { page, close } = await launch({ env: { LEME_DEMO_TRANSCRIPT: 'x' } })
+  try {
+    await page.addInitScript(installVoiceMocks)
+    await page.reload()
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const voz = await openVoiceSettings(page)
+    await voz.getByRole('switch', { name: 'Enviar automaticamente após falar' }).click()
+    await page.keyboard.press('Escape')
+    const box = page.getByLabel('mensagem')
+    await box.fill('responde no fio do time que a duplicação voltou por outro motivo')
+    await box.press('Enter')
+    const send = page.getByTestId('proposta-1').getByRole('button', { name: /^Enviar/ })
+    await expect(send).toBeVisible({ timeout: 30_000 })
+    // Passado o intervalo em que nenhuma tecla vale, só a regra da fala segura o cartão.
+    await reads(page)
+    await page.getByTestId('mic').click()
+    await expect(page.getByTestId('gravando')).toBeVisible()
+    await page.waitForTimeout(700)
+    await page.getByTestId('transcrever').click()
+    await expect(box).toHaveValue('x')
+    await expect(send).toBeVisible()
+    await expect(page.locator('.mine')).toHaveCount(1)
   } finally {
     await close()
   }

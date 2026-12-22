@@ -145,31 +145,30 @@ fn quoted(message: &[(String, usize)], quote: &[(String, usize)]) -> Option<usiz
 /// A mensagem nega ou adia o que a citação pediria: «não, espera», «agora não», «depois», «não quero
 /// que suba». Um «não» que descreve o problema («o botão não aparece») não conta.
 pub fn negated(message: &str, quote: &str) -> bool {
-    let wait = |w: &str| WAIT.contains(&w);
-    let stop = |w: &str| NO.contains(&w) || wait(w);
     let said = words(message);
-    let Some(first) = said.first().map(|w| w.1) else {
-        return false;
-    };
-    let opening: Vec<&str> = said
-        .iter()
-        .take_while(|w| w.1 == first)
-        .map(|w| w.0.as_str())
-        .collect();
-    if opening.len() <= 3 && opening.iter().any(|w| stop(w)) {
-        return true;
-    }
-    if said.len() <= 8
-        && (said.iter().any(|w| wait(&w.0))
-            || said.first().is_some_and(|w| w.0 == "depois")
-            || said.last().is_some_and(|w| w.0 == "depois"))
-    {
+    if stops(&said) || said.len() <= 8 && said.first().is_some_and(|w| w.0 == "depois") {
         return true;
     }
     let Some(at) = quoted(&said, &words(quote)) else {
         return false;
     };
     stop(&said[at].0) || held_back(&said, at)
+}
+
+fn stop(w: &str) -> bool {
+    NO.contains(&w) || WAIT.contains(&w)
+}
+
+/// A mensagem inteira nega ou adia, sem dizer o quê: «não, espera», «agora não», «depois».
+fn stops(said: &[(String, usize)]) -> bool {
+    let Some(first) = said.first().map(|w| w.1) else {
+        return false;
+    };
+    let mut opening = said.iter().take_while(|w| w.1 == first);
+    opening.clone().count() <= 3 && opening.any(|w| stop(&w.0))
+        || said.len() <= 8
+            && (said.iter().any(|w| WAIT.contains(&&*w.0))
+                || said.last().is_some_and(|w| w.0 == "depois"))
 }
 
 const NO: &[&str] = &["não", "nao", "nem", "nunca"];
@@ -179,7 +178,7 @@ const WAIT: &[&str] = &["espera", "espere", "aguarda", "aguarde"];
 fn held_back(said: &[(String, usize)], at: usize) -> bool {
     said[at.saturating_sub(3)..at]
         .iter()
-        .any(|w| w.1 == said[at].1 && (NO.contains(&&*w.0) || WAIT.contains(&&*w.0)))
+        .any(|w| w.1 == said[at].1 && stop(&w.0))
 }
 
 /// A citação é um pedido, e não só a resposta curta a uma oferta.
@@ -188,25 +187,31 @@ pub fn is_order(quote: &str) -> bool {
     words.join(" ").chars().count() >= ORDER_CHARS
 }
 
+/// A mensagem do turno que traz a citação, e se uma que chegou depois dela a nega ou adia.
+fn cited<'a>(t: &'a Value, quote: &str) -> Option<(&'a str, bool)> {
+    let (all, quote) = (actions::messages(t), words(quote));
+    let at = all
+        .iter()
+        .rposition(|m| quoted(&words(m), &quote).is_some())?;
+    Some((all[at], all[at + 1..].iter().any(|m| stops(&words(m)))))
+}
+
 /// O operador pediu isto neste turno: a citação é literal, sem negação nem adiamento, e a curta aceita uma
 /// oferta. É o que basta para uma análise; um trabalho confere mais (`judge`).
 pub fn ordered(t: &Value, quote: &str) -> bool {
-    let message = t["pedido"].as_str().unwrap_or_default();
-    quoted(&words(message), &words(quote)).is_some()
-        && !negated(message, quote)
+    cited(t, quote).is_some_and(|(message, off)| !off && !negated(message, quote))
         && (is_order(quote) || t["oferta"].is_object())
 }
 
 /// Confere a ordem de um trabalho no `repo`. `held`: o cartão deste pedido, que já espera.
 fn judge(t: &Value, quote: &str, repo: &str, held: Option<&Held>) -> Verdict {
-    let message = t["pedido"].as_str().unwrap_or_default();
+    let Some((message, off)) = cited(t, quote) else {
+        return Verdict::No;
+    };
     // O cartão em dúvida não conta como pedido conferido.
     let known = held.is_some_and(|h| !h.doubt);
-    let said = match known {
-        true => quoted(&words(message), &words(quote)).is_some() && !negated(message, quote),
-        false => ordered(t, quote),
-    };
-    if !said {
+    let offered = known || is_order(quote) || t["oferta"].is_object();
+    if negated(message, quote) || !offered {
         return Verdict::No;
     }
     // O texto que vai ao trabalho é o modelo que escreve, com o de terceiros à vista: o operador o lê no
@@ -219,10 +224,12 @@ fn judge(t: &Value, quote: &str, repo: &str, held: Option<&Held>) -> Verdict {
             .is_some_and(|s| s.to_lowercase().contains(&short(repo)))
     };
     let offer = &t["oferta"];
-    match known || is_order(quote) || names_repo(&offer["resposta"]) || names_repo(&offer["pedido"])
-    {
+    let clear =
+        known || is_order(quote) || names_repo(&offer["resposta"]) || names_repo(&offer["pedido"]);
+    match clear && !off {
         true => Verdict::Go,
-        // O «sim» a uma oferta que não diz o repositório: não se sabe o que ele aceitou.
+        // O «sim» a uma oferta que não diz o repositório, ou o «não» que chegou depois do pedido («não,
+        // espera», mas também «não, na de pagamento»): não se sabe o que ele quis.
         false => Verdict::Card { tainted: false },
     }
 }
@@ -243,10 +250,10 @@ pub fn way_out(t: &Value, quote: &str, way: &str) -> Res<()> {
         )
         .into());
     }
-    let message = t["pedido"].as_str().unwrap_or_default();
+    let (message, off) = cited(t, quote).unwrap_or_default();
     let said = words(message);
     let kept = give_up && quoted(&said, &words(quote)).is_some_and(|at| held_back(&said, at));
-    if retry && negated(message, quote) || kept {
+    if retry && (off || negated(message, quote)) || kept {
         return Err(
             "a mensagem não pede isso agora: não faça nada com esse trabalho e siga a conversa, sem \
              falar desta conferência."
@@ -302,7 +309,8 @@ fn under_way(
     }))
 }
 
-/// Um cartão, ou um trabalho parado num aviso, não é trabalho começado: a linha do turno não o conta.
+/// Um cartão, ou um trabalho parado num aviso, não é trabalho começado: a linha do turno não o conta. A
+/// chamada que volta como erro o `mcp::handle` já desconta.
 pub fn not_started(cfg: &Config) -> Res<()> {
     actions::push_turn(cfg, "recusadas", &"comecar_trabalho".into())
 }
@@ -347,13 +355,12 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
     }
     let verdict = judge(t, quote, s("repo"), same);
     if verdict == Verdict::No {
-        not_started(cfg)?;
-        return Err(REFUSED.into());
+        return Err(format!("{REFUSED} {}", crate::mcp::OFFER).into());
     }
     let Some(h) = same else {
         // Haiku só quando o operador o escreveu.
         if s("modelo").to_lowercase().contains("haiku")
-            && !crate::mcp::asks_haiku(t["pedido"].as_str().unwrap_or_default())
+            && !actions::messages(t).into_iter().any(crate::mcp::asks_haiku)
         {
             return Err(
                 "Haiku só quando o operador escreve «haiku» no pedido deste turno: chame de novo sem \
@@ -361,7 +368,16 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
                     .into(),
             );
         }
-        let mut a = agents::launch_args(cfg, args, ws)?;
+        // A régua de quem confere o trabalho são as palavras que o pediram, gravadas pelo núcleo; as outras
+        // mensagens do turno podem ser de outro assunto. O «sim» a uma oferta não diz nada: vale o briefing.
+        let quote = words(quote);
+        let (own, rest): (Vec<&str>, Vec<&str>) = actions::messages(t)
+            .into_iter()
+            .partition(|m| is_order(s("ordem")) && quoted(&words(m), &quote).is_some());
+        let mut args = args.clone();
+        args["palavras"] = (!own.is_empty()).then(|| own.join("\n\n")).into();
+        args["junto"] = rest.join("\n\n").into();
+        let mut a = agents::launch_args(cfg, &args, ws)?;
         let Verdict::Card { tainted } = verdict else {
             return start(cfg, &c, a, s("motivo"), None);
         };
@@ -414,10 +430,10 @@ fn start(
         && let Err(e) = actions::supersede(c, cfg, old)
     {
         actions::decide(c, cfg, id, "recusada")?;
-        not_started(cfg)?;
         if actions::get(c, old)?.status == "pendente" {
             return Err(e);
         }
+        not_started(cfg)?;
         return Ok(
             "Ele acabou de decidir esse cartão na tela: não comece outro e diga isso em uma frase."
                 .into(),
@@ -445,15 +461,17 @@ fn start(
         true => ("liberar", rationale.to_string()),
         false => ("trabalho", format!("{rationale} (não começou: {why})")),
     };
-    not_started(cfg)?;
     let Ok(id) = actions::propose(c, cfg, kind, &a, &rationale, false) else {
         return Err(error);
     };
     match free {
-        true => Ok(format!(
-            "A pasta do repositório ainda não está liberada. Proposta {id} criada: o cartão diz o que \
-             liberar significa, e Enter libera e começa. {WAITS}"
-        )),
+        true => {
+            not_started(cfg)?;
+            Ok(format!(
+                "A pasta do repositório ainda não está liberada. Proposta {id} criada: o cartão diz o \
+                 que liberar significa, e Enter libera e começa. {WAITS}"
+            ))
+        }
         false => Err(format!(
             "{error} O pedido continua valendo no cartão (proposta {id}), e Enter tenta de novo. Diga o \
              que falta; quando ele disser que resolveu, chame de novo com o mesmo nome, sem pedir \
@@ -588,6 +606,37 @@ mod tests {
 
     fn started(repo: &Path) -> usize {
         std::fs::read_to_string(repo.join("args-bg.txt")).map_or(0, |t| t.lines().count())
+    }
+
+    /// O que ele disse no meio do turno conta, cada mensagem inteira: a que pede vale, e um «não» que chega
+    /// depois dela segura num cartão, sem perder o pedido. A régua do trabalho é só a mensagem que o pediu.
+    #[test]
+    fn each_message_of_the_turn_is_read_on_its_own() {
+        let t =
+            |said: &[&str]| json!({"mensagens": said, "contaminado": false, "herdado": "limpa"});
+        let fix = "arruma o frete da loja";
+        let at = |said: &[&str]| judge(&t(said), fix, "loja", None);
+        assert_eq!(at(&["espera", fix]), Verdict::Go);
+        for more in ["depois me avisa", "não esquece o teste"] {
+            assert_eq!(at(&[fix, more]), Verdict::Go, "{more}");
+        }
+        let card = Verdict::Card { tainted: false };
+        for off in ["não, espera", "agora não"] {
+            assert_eq!(at(&[fix, off]), card, "{off}");
+            assert!(!ordered(&t(&[fix, off]), fix), "análise não tem cartão");
+        }
+        assert_eq!(at(&["não é para já", "outra coisa"]), Verdict::No);
+
+        let (cfg, _, c) = shop("ordem-varias", false);
+        actions::open_turn(&cfg, "geral", "qual a previsão?").unwrap();
+        actions::also_at(&actions::turn_path(&cfg), fix).unwrap();
+        let mut args = json!({"repo": "loja", "nome": "frete", "briefing": "y", "ordem": fix});
+        args["palavras"] = "o que o modelo inventou".into();
+        work(&cfg, &actions::turn(&cfg).unwrap(), &args).unwrap();
+        let args = actions::get(&c, 1).unwrap().args;
+        assert_eq!(args["palavras"], fix);
+        assert_eq!(args["junto"], "qual a previsão?");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
     /// O pedido segurado é o cartão que espera: sem prazo, da frente dele, e uma palavra curta o começa

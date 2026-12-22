@@ -355,7 +355,35 @@ fn demo_play(demo_dir: &Path, jobs: &Path, id: &str, now: i64) {
             rest.push('\n');
         }
     }
+    let last = body.lines().last().filter(|_| rest.is_empty());
     let _ = std::fs::write(&path, rest);
+    // A última fala é a entrega, salvo quando é uma pergunta ao operador.
+    if let Some(v) = last.and_then(|l| serde_json::from_str::<Value>(l).ok())
+        && !jobs.join(format!("{id}.pergunta")).exists()
+    {
+        demo_deliver(jobs, id, v["text"].as_str().unwrap_or_default());
+    }
+}
+
+/// O trabalho do demo entrega ao leme como o de verdade (`contract.rs`): a última fala, com todo item
+/// feito, menos o que depende da «base de homologação», que segue ocupada.
+fn demo_deliver(jobs: &Path, id: &str, text: &str) {
+    let Ok(task) = std::fs::read_to_string(jobs.join(format!("{id}.contrato"))) else {
+        return;
+    };
+    let task = Path::new(&task);
+    let Ok(c) = crate::contract::load(task) else {
+        return;
+    };
+    let items: Vec<Value> = c
+        .itens
+        .iter()
+        .map(|i| match i.texto.contains("homologação") {
+            true => json!({"id": i.id, "estado": "nao_feito", "falta": "a base de homologação está ocupada por outra conferência"}),
+            false => json!({"id": i.id, "estado": "feito", "prova": "está na resposta"}),
+        })
+        .collect();
+    let _ = crate::contract::deliver(task, c.vez, &json!({"resposta": text, "itens": items}));
 }
 
 fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
@@ -424,6 +452,20 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
                     ),
                 ],
             );
+        } else if job_name.contains("fechamento") {
+            demo_script(
+                demo_dir,
+                jobs,
+                id,
+                now,
+                &[
+                    (0, "Passo 2: tentando a base de homologação de novo.".into()),
+                    (
+                        2500,
+                        "Revisei o export e achei um defeito: a data sai em mês/dia/ano, em `src/export.rs`. A conferência do fechamento não rodou: a base de homologação está ocupada por outra conferência, nas três tentativas.".into(),
+                    ),
+                ],
+            );
         } else if job_name.contains("confere a chave") {
             demo_script(
                 demo_dir,
@@ -481,6 +523,22 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
         demo_out(&format!("Background session {id} started"));
         return Ok(());
     }
+    // A tarefa vem na configuração do servidor da entrega, como o Claude Code a recebe.
+    if let Some(task) = args
+        .windows(2)
+        .find(|w| w[0] == "--mcp-config")
+        .and_then(|w| std::fs::read_to_string(&w[1]).ok())
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| {
+            Some(
+                v["mcpServers"][crate::contract::SERVER]["args"][2]
+                    .as_str()?
+                    .to_string(),
+            )
+        })
+    {
+        std::fs::write(jobs.join(format!("{id}.contrato")), task)?;
+    }
     demo_tell(demo_dir, jobs, &id, &format!("SAID:{last}"));
     if name.contains("contar") {
         std::fs::write(jobs.join(format!("{id}.fim")), (now + 3000).to_string())?;
@@ -499,6 +557,24 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
                     2900,
                     "Pronto: a raiz da loja tem 3 itens (README.md, src/ e docs/). Não mudei nada."
                         .into(),
+                ),
+            ],
+        );
+    } else if name.contains("fechamento") {
+        std::fs::write(jobs.join(format!("{id}.fim")), (now + 3000).to_string())?;
+        demo_script(
+            demo_dir,
+            jobs,
+            &id,
+            now,
+            &[
+                (
+                    0,
+                    "Plano:\n- Revisar o export\n- Rodar a conferência\n- Escrever os números\n\nLendo o export dos pedidos.".into(),
+                ),
+                (
+                    2900,
+                    "Revisei o export e achei um defeito: a data sai em mês/dia/ano, em `src/export.rs`. A conferência não rodou, porque a base de homologação está ocupada.".into(),
                 ),
             ],
         );
@@ -695,6 +771,33 @@ fn demo_rule_path(settings: &str) -> Option<PathBuf> {
     Some(PathBuf::from(inner))
 }
 
+/// A conferência do demo: confirma os itens da entrega que vieram feitos.
+fn demo_review(line: &str) -> String {
+    let prompt = serde_json::from_str::<Value>(line).unwrap_or_default()["message"]["content"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let delivery = prompt
+        .rsplit_once("<dado>\n")
+        .and_then(|(_, d)| serde_json::from_str::<Value>(d.trim_end_matches("\n</dado>")).ok())
+        .unwrap_or_default();
+    let mut open = false;
+    let items: Vec<Value> = delivery["itens"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|i| match i["estado"] == "feito" {
+            true => json!({"id": i["id"], "estado": "confirmado", "conferi": "abri o que a entrega cita"}),
+            false => {
+                open = true;
+                json!({"id": i["id"], "estado": "falta", "conferi": "a entrega diz que não fez", "falta": i["falta"]})
+            }
+        })
+        .collect();
+    json!({"itens": items, "fora_dos_itens": [], "saida": if open { "volta" } else { "completo" }})
+        .to_string()
+}
+
 fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
     let stdin = std::io::stdin();
     let mut lines = stdin.lock().lines();
@@ -745,6 +848,18 @@ fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
         let _ = std::fs::write(r.with_extension("usado"), "1\n");
     }
     env_sleep("LEME_DEMO_LENTO_DEPOIS");
+    if line.contains("Você é o revisor do leme") {
+        std::thread::sleep(Duration::from_millis(1200));
+        let said = demo_review(&line);
+        demo_out(
+            &json!({"type":"assistant","message":{"id":"wr","content":[{"type":"text","text":said}]}}).to_string(),
+        );
+        demo_out(
+            &json!({"type":"result","is_error":false,"result":said,"total_cost_usd":0.08})
+                .to_string(),
+        );
+        return Ok(());
+    }
     if args.iter().any(|a| a == "--add-dir") {
         if line.contains("numa ordem que o operador agendou") {
             let said = if line.contains("91") {
@@ -921,6 +1036,8 @@ fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
         "SIM card #42"
     } else if line.contains("resume para o painel") && line.contains("acme/loja#91") {
         "A importação confere a chave antes de gravar; o teste do lote com chave repetida passa, e o acme/loja#91 está aberto."
+    } else if line.contains("resume para o painel") && line.contains("homologação") {
+        "Revisou o export e achou a data em mês/dia/ano. A conferência do fechamento não rodou: a base de homologação está ocupada."
     } else if line.contains("resume para o painel") && line.contains("Anotado") {
         "Conferiu só as pastas visíveis da raiz (README.md, src/ e docs/), como pedido, sem mudar nada."
     } else if line.contains("resume para o painel") {
@@ -1033,6 +1150,11 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
     let re_analise_id = regex::Regex::new(r"análise (s[0-9a-f]+)").unwrap();
     let re_trabalho_id = regex::Regex::new(r"trabalho:[a-z0-9]+").unwrap();
     let re_waiting = regex::Regex::new(r"decisão do operador: (\d+)").unwrap();
+    let re_told = regex::Regex::new(
+        r"\[leme · (?:cartões que esperam|trabalhos em curso|ficou sem destino|espera o operador|pedido )[^\]]*\]",
+    )
+    .unwrap();
+    let mut checked = false;
     let stdin = std::io::stdin();
     let mut lines = stdin.lock().lines();
     while let Some(Ok(raw)) = lines.next() {
@@ -1062,19 +1184,57 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
         let line = line
             .split_once("[leme · formato")
             .map_or(line, |(before, _)| before);
-        // O aviso dos cartões que esperam cita o tipo deles («envio no Slack»), e não é pedido.
-        let line = line
-            .split_once("[leme · cartões que esperam")
-            .map_or(line, |(said, _)| said);
+        // O que o leme conta dos cartões, dos trabalhos e dos outros pedidos cita o assunto deles
+        // («envio no Slack»), e não é pedido.
+        let line = &*re_told.replace_all(line, "");
+        // O Claude Code devolve a mensagem quando o modelo a lê, com o uuid da que chegou no meio.
+        let uuid = serde_json::from_str::<serde_json::Value>(&raw).map(|v| v["uuid"].clone());
+        demo_out(
+            &json!({"type":"user","isReplay":true,"uuid":uuid.unwrap_or_default()}).to_string(),
+        );
         n += 1;
-        demo_out(r#"{"type":"user","isReplay":true,"message":{"role":"user","content":"dito"}}"#);
-        if line.contains(r#""type":"image""#) {
+        if line.contains("acabou a análise do pedido") {
+            if line.contains("confere de novo") && !std::mem::replace(&mut checked, true) {
+                let sid = re_analise_id
+                    .captures(line)
+                    .and_then(|c| c.get(1))
+                    .map_or("", |m| m.as_str());
+                step(n, "seguir_analise");
+                demo_mcp(
+                    &exe,
+                    "seguir_analise",
+                    json!({"analise":sid,"mensagem":"Confira de novo o que ficou sem medir.","ordem":"investiga na loja"}),
+                );
+                say(
+                    n,
+                    "A primeira passada achou a causa; pedi para conferir de novo o que ficou sem medir.",
+                );
+            } else if line.contains("o webhook repete") {
+                say(
+                    n,
+                    "O webhook repete porque a dedup confere a chave fora da transação: o reenvio chega antes da gravação terminar. O teste do webhook passa; não deu para medir o tempo de reenvio do provedor.",
+                );
+            } else {
+                say(
+                    n,
+                    "A importação está lenta porque confere a chave pedido a pedido: no lote de exemplo são 500 consultas. O teste da importação passa; não deu para medir com o banco de verdade.",
+                );
+            }
+            end(30);
+        } else if line.contains(r#""type":"image""#) {
             let k = line.matches(r#""type":"image""#).count();
             say(
                 n,
                 &format!("Recebi {k} imagem(ns) junto com a mensagem e olhei antes de responder."),
             );
             end(15);
+        } else if line.contains("total está cortado") {
+            step(n, "recall");
+            say(
+                n,
+                "O total sai cortado porque a coluna da tela de pedidos tem largura fixa. Corrijo na acme/loja?",
+            );
+            end(9);
         } else if line.contains("dez leituras") {
             // Uma frase antes de cada leitura: as dez viram um parágrafo só, e nada some.
             for i in 1..=10 {
@@ -1335,35 +1495,16 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
             demo_out(
                 &json!({"type":"assistant","message":{"id":format!("m{n}a"),"usage":{},"content":[{"type":"tool_use","name":"mcp__leme__abrir_analise","input":{"repositorio":"acme/loja"}}]}}).to_string(),
             );
-            let r = demo_mcp(
+            demo_mcp(
                 &exe,
                 "abrir_analise",
                 json!({"repositorio":"acme/loja","assunto":subj,"briefing":"Entender o caso na loja: leia o código e rode os testes, sem mudar nada.","ordem":"investiga na loja"}),
             );
-            if line.contains("confere de novo") {
-                let sid = re_analise_id
-                    .captures(&r)
-                    .and_then(|c| c.get(1))
-                    .map(|m| m.as_str())
-                    .unwrap_or_default();
-                demo_mcp(
-                    &exe,
-                    "seguir_analise",
-                    json!({"analise":sid,"mensagem":"Confira de novo o que ficou sem medir.","ordem":"investiga na loja"}),
-                );
-            }
-            if subj.starts_with("webhook") {
-                say(
-                    n,
-                    "O webhook repete porque a dedup confere a chave fora da transação: o reenvio chega antes da gravação terminar. O teste do webhook passa; não deu para medir o tempo de reenvio do provedor.",
-                );
-            } else {
-                say(
-                    n,
-                    "A importação está lenta porque confere a chave pedido a pedido: no lote de exemplo são 500 consultas. O teste da importação passa; não deu para medir com o banco de verdade.",
-                );
-            }
-            end(30);
+            say(
+                n,
+                "Abri uma análise na loja: ela lê o código, roda o teste e procura a causa. Eu respondo aqui com o que ela achar.",
+            );
+            end(10);
         } else if line.contains("consulta genérica") {
             step(n, "pensar_fundo");
             if let Some(Ok(a)) = lines.next() {
@@ -1414,6 +1555,18 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 say(
                     n,
                     "Deixei para o trabalho das settings: vai na próxima pausa dele.",
+                );
+            } else if line.contains("fechamento") {
+                step(n, "comecar_trabalho");
+                demo_mcp(
+                    &exe,
+                    "comecar_trabalho",
+                    json!({"repo":"acme/loja","nome":"conferência do fechamento","briefing":"Revise o export dos pedidos, rode a conferência do fechamento na base de homologação e diga os números que ela der.","ordem":"começa um trabalho","motivo":"o operador pediu",
+                        "itens":[{"texto":"Revisar o export dos pedidos","conferir":"os achados citam o arquivo"},{"texto":"Rodar a conferência na base de homologação","conferir":"a saída do comando"},{"texto":"Dizer os defeitos do export","conferir":"estão na resposta"}]}),
+                );
+                say(
+                    n,
+                    "Comecei a conferência do fechamento na acme/loja. São três itens, e eu confiro cada um antes de te trazer.",
                 );
             } else if line.contains("settings") {
                 step(n, "comecar_trabalho");
@@ -2451,6 +2604,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
         .collect();
     screen.push(Out::Mine {
         text: "corrige o CI vermelho dos PRs de frete abertos hoje".into(),
+        id: None,
         images: vec![],
     });
     screen.push(Out::Route {

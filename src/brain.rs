@@ -6,10 +6,12 @@ use crate::config::Config;
 use crate::time;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const MAX_WARM: usize = 5;
@@ -326,12 +328,38 @@ pub struct TurnOut {
     pub confirmed: bool,
     /// Resposta que chegou antes da deste turno, de um turno que o CLI abriu sozinho.
     pub late: Option<String>,
+    /// Uma mensagem do meio foi ao CLI e o turno acabou sem ela lida: o processo ainda a responderia
+    /// sozinho, então ele não volta a ser usado.
+    pub stray: bool,
 }
+
+/// O que o operador diz com o turno rodando. O motor põe aqui, e o turno entrega na próxima pausa.
+#[derive(Default)]
+pub struct Inbox {
+    pub waiting: VecDeque<Extra>,
+    /// Os uuids das que o modelo já leu, pelo eco do CLI.
+    pub read: Vec<String>,
+}
+
+/// Uma mensagem do meio do turno.
+pub struct Extra {
+    pub id: String,
+    /// As palavras do operador, que entram no turno (`actions::also_at`).
+    pub said: String,
+    /// As imagens dela, que ficam no turno para a análise.
+    pub images: Vec<String>,
+    /// O conteúdo da mensagem, com o aviso do leme e as imagens.
+    pub content: Value,
+}
+
+/// Quanto esperar o CLI abrir o turno de uma mensagem que ele recebeu e o modelo ainda não leu.
+const UNREAD: Duration = Duration::from_secs(10);
 
 /// Uma frase só e curta antes de uma ferramenta que lê («Vou ver o card.») é andamento, e só muda a
 /// aparência. Antes de uma que grava, propõe ou começa algo, o texto costuma ser a resposta.
 fn passing_remark(text: &str, tool: &str) -> bool {
-    const ACTS: [&str; 12] = [
+    const ACTS: [&str; 13] = [
+        "retirar_cartao",
         "aprofundar",
         "abrir_analise",
         "guardar_na_memoria",
@@ -484,6 +512,8 @@ pub struct Brain {
     strong: crate::config::Strong,
     /// O último turno pensou a fundo: a próxima mensagem leva o aviso (`chat::start`).
     pub thought: bool,
+    /// O que chegar com o turno rodando.
+    pub inbox: Arc<Mutex<Inbox>>,
     child: Child,
     stdin: ChildStdin,
     events: Receiver<Value>,
@@ -510,6 +540,15 @@ pub fn uuid() -> Res<String> {
     ))
 }
 
+/// Tem a forma de um uuid, como a mensagem pede ao CLI.
+pub fn is_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
 /// A pasta de onde sobem os cérebros e os trabalhadores: vazia, sem git e igual para todos (o L0 vem
 /// do cache). O que o leme escreve para eles (a regra do portão, o turno) fica na `run/`, que nenhuma
 /// ferramenta deles alcança.
@@ -525,7 +564,8 @@ pub fn run_dir(cfg: &Config) -> Res<std::path::PathBuf> {
     std::fs::create_dir_all(&dir)?;
     let exe = std::env::current_exe()?;
     let mcp = json!({"mcpServers": {"leme": {"command": exe, "args": ["mcp"]}}});
-    std::fs::write(dir.join("mcp.json"), mcp.to_string())?;
+    // De uma vez só: um cérebro e um trabalhador sobem juntos, e um leria o arquivo do outro pela metade.
+    crate::platform::replace(&dir.join("mcp.json"), &mcp.to_string(), false)?;
     Ok(dir)
 }
 
@@ -609,23 +649,6 @@ pub fn start(mut cmd: Command) -> Res<(Child, ChildStdin, Receiver<Value>)> {
 impl Brain {
     /// Sobe um cérebro. `resume` retoma a sessão gravada; senão, `session` é uma sessão nova.
     pub fn spawn(cfg: &Config, ws: &str, session: &str, resume: bool, model: &str) -> Res<Brain> {
-        Brain::spawn_from(cfg, ws, session, resume, None, model)
-    }
-
-    /// Um cérebro ao lado de um que está ocupado: parte do que a sessão dele já tem (`--fork-session`,
-    /// só no Claude Code) sem tocar nela. Serve para um turno só.
-    pub fn fork(cfg: &Config, ws: &str, source: &str, model: &str) -> Res<Brain> {
-        Brain::spawn_from(cfg, ws, &uuid()?, false, Some(source), model)
-    }
-
-    fn spawn_from(
-        cfg: &Config,
-        ws: &str,
-        session: &str,
-        resume: bool,
-        fork: Option<&str>,
-        model: &str,
-    ) -> Res<Brain> {
         let dir = run_dir(cfg)?;
         let dirs = cfg.read_dirs();
         let turn_file = crate::actions::turn_file(cfg, ws);
@@ -668,17 +691,7 @@ impl Brain {
         pick_model(&mut cmd, model);
         cmd.args(["--effort", &cfg.effort])
             .args(["--system-prompt", &system_prompt(cfg)])
-            .args(match fork {
-                Some(source) => vec![
-                    "--resume",
-                    source,
-                    "--fork-session",
-                    "--session-id",
-                    session,
-                ],
-                None if resume => vec!["--resume", session],
-                None => vec!["--session-id", session],
-            })
+            .args([if resume { "--resume" } else { "--session-id" }, session])
             // Conectores da conta (cards, Slack) só se o cérebro usa algum; os que ele não usa vão
             // negados no `--settings`. Sem nenhum, nenhum servidor além do leme.
             .env("MCP_TOOL_TIMEOUT", "900000");
@@ -716,6 +729,7 @@ impl Brain {
             ready: false,
             strong: cfg.strong.clone(),
             thought: false,
+            inbox: Arc::default(),
             child,
             stdin,
             events: rx,
@@ -827,6 +841,7 @@ impl Brain {
             ready: true,
             strong: cfg.strong.clone(),
             thought: false,
+            inbox: Arc::default(),
             child,
             stdin,
             events: rx,
@@ -926,6 +941,11 @@ impl Brain {
     /// (`switch`): o pedido sai ao ver a chamada, e a ferramenta só volta depois que o CLI aceitou
     /// (`actions::think_at`), então a próxima chamada do turno já é no modelo forte. No fim do turno, o
     /// processo volta ao modelo e ao esforço da frente: o turno seguinte começa nele.
+    ///
+    /// O que o operador diz no meio (`inbox`) vai ao CLI enquanto uma ferramenta roda, e o modelo o lê
+    /// quando ela volta; o eco, com o uuid, prova que leu. Sem ferramenta rodando fica na fila do motor.
+    /// Com texto de terceiros no turno também: ali a palavra do operador já não basta para começar um
+    /// trabalho, e no turno seguinte basta (`.claude/rules/seguranca.md`).
     pub fn turn(
         &mut self,
         text: &str,
@@ -956,7 +976,25 @@ impl Brain {
         let mut mine = false;
         // Os pedidos da troca para o modelo forte que o CLI ainda não respondeu, e a recusa, se houve.
         let (mut want, mut refused) = (Vec::<String>::new(), None::<String>);
+        // O id das ferramentas que rodam; as mensagens do meio que foram e ainda não voltaram
+        // lidas; quando o turno acabou com uma delas por ler (o CLI abre outro).
+        let mut open = Vec::<String>::new();
+        let mut sent = Vec::<Extra>::new();
+        let mut over = None::<Instant>;
         loop {
+            if !out.interrupted
+                && !open.is_empty()
+                && let Some(m) = self.next_extra()
+            {
+                crate::actions::also_at(&self.turn_file, &m.said)?;
+                for id in &m.images {
+                    let im = json!({"id": id, "origem": "operador"});
+                    crate::actions::push_at(&self.turn_file, "imagens", &im)?;
+                }
+                self.write(&json!({"type": "user", "uuid": m.id,
+                    "message": {"role": "user", "content": m.content}}))?;
+                sent.push(m);
+            }
             if stop.swap(false, Ordering::SeqCst) && !out.interrupted {
                 crate::worker::stop_all(&self.run);
                 self.asks += 1;
@@ -967,6 +1005,10 @@ impl Brain {
             let v = match self.events.recv_timeout(Duration::from_millis(100)) {
                 Ok(v) => v,
                 Err(RecvTimeoutError::Timeout) => {
+                    // A mensagem do meio não abriu outro turno: o que ele tinha é a resposta.
+                    if over.is_some_and(|t| t.elapsed() > UNREAD) {
+                        break;
+                    }
                     if tick.elapsed() >= TICK {
                         tick = Instant::now();
                         show(Event::Tick);
@@ -995,7 +1037,26 @@ impl Brain {
                         }
                     }
                 }
-                Some("user") if v["isReplay"] == true => mine = true,
+                Some("user") if v["isReplay"] == true => {
+                    match sent.iter().position(|m| v["uuid"] == m.id.as_str()) {
+                        Some(i) => {
+                            let id = sent.remove(i).id;
+                            self.inbox.lock().unwrap().read.push(id);
+                            // Leu depois do fim do turno: a resposta dela vem depois da que já havia.
+                            if over.take().is_some() && !out.text.trim().is_empty() {
+                                let block = std::mem::take(&mut out.text);
+                                show(Event::Said(&block, false));
+                                out.before.push((block, false));
+                            }
+                        }
+                        None => mine = true,
+                    }
+                }
+                Some("user") => {
+                    for b in v["message"]["content"].as_array().into_iter().flatten() {
+                        open.retain(|id| b["tool_use_id"] != id.as_str());
+                    }
+                }
                 Some("control_response") => {
                     let r = &v["response"];
                     if let Some(i) = want.iter().position(|w| r["request_id"] == w.as_str()) {
@@ -1039,6 +1100,8 @@ impl Brain {
                                 }
                                 out.text.push_str(t);
                             }
+                            // O registro do destino: a resposta pode vir antes dele.
+                            Some("tool_use") if b["name"] == crate::requests::TOOL => {}
                             Some("tool_use") => {
                                 let name = b["name"].as_str().unwrap_or("?");
                                 let block = std::mem::take(&mut out.text);
@@ -1047,6 +1110,7 @@ impl Brain {
                                         show(e)
                                     }
                                 });
+                                open.push(b["id"].as_str().unwrap_or_default().into());
                                 if name == THINK && !out.thought {
                                     let strong = self.strong.clone();
                                     want = self.switch(&strong.model, &strong.effort)?;
@@ -1086,7 +1150,7 @@ impl Brain {
                 Some("result") => {
                     // O `result` traz o custo do processo até aqui; o do turno é a diferença.
                     out.total = v["total_cost_usd"].as_f64().unwrap_or(self.spent);
-                    out.cost = if out.total >= self.spent {
+                    out.cost += if out.total >= self.spent {
                         out.total - self.spent
                     } else {
                         out.total
@@ -1098,6 +1162,11 @@ impl Brain {
                         let said = v["result"].as_str().or(v["errors"][0].as_str());
                         out.error =
                             Some(said.unwrap_or("o Claude Code devolveu um erro").to_string());
+                    }
+                    open.clear();
+                    if !sent.is_empty() && out.error.is_none() && !out.interrupted {
+                        over = Some(Instant::now());
+                        continue;
                     }
                     break;
                 }
@@ -1113,6 +1182,11 @@ impl Brain {
         if !out.text.trim().is_empty() {
             show(Event::Text(&out.text));
         }
+        // As que não voltaram lidas são de novo do motor, que as manda noutro processo.
+        out.stray = !sent.is_empty();
+        for m in sent.into_iter().rev() {
+            self.inbox.lock().unwrap().waiting.push_front(m);
+        }
         out.secs = t0.elapsed().as_secs_f64();
         self.turns += 1;
         self.last_turn = time::now_ms();
@@ -1124,6 +1198,17 @@ impl Brain {
             let _ = self.switch(&model, &effort);
         }
         Ok(out)
+    }
+
+    /// A próxima mensagem do meio, se o turno pode recebê-la.
+    fn next_extra(&self) -> Option<Extra> {
+        let mut inbox = self.inbox.lock().unwrap();
+        if inbox.waiting.is_empty()
+            || crate::actions::read_at(&self.turn_file).is_none_or(|t| t["contaminado"] == true)
+        {
+            return None;
+        }
+        inbox.waiting.pop_front()
     }
 
     /// Turno no protocolo `stream-json` do `agy`: transmite `text_delta`, narração antes de
@@ -1210,7 +1295,9 @@ impl Brain {
                     input,
                     ..
                 } => {
-                    if !seen_tools.insert((phase, step_index)) {
+                    if canonical_name == crate::requests::TOOL
+                        || !seen_tools.insert((phase, step_index))
+                    {
                         continue;
                     }
                     let block = std::mem::take(&mut partial);
