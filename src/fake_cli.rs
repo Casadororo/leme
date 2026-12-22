@@ -201,8 +201,10 @@ fn fake_gh(args: &[String]) {
                 true => "FAILURE",
                 false => "SUCCESS",
             };
+            // O 9 é um PR antigo, de outra pessoa.
+            let year = if n == "9" { 2020 } else { 2026 };
             out(&format!(
-                "{{\"state\":\"{state}\",\"headRefOid\":\"{head}\",\"title\":\"Dedup na importação em lote\",\"isDraft\":{draft},\"statusCheckRollup\":[{{\"status\":\"COMPLETED\",\"conclusion\":\"{ci}\"}}]}}"
+                "{{\"number\":{n},\"createdAt\":\"{year}-12-15T12:00:00Z\",\"state\":\"{state}\",\"headRefOid\":\"{head}\",\"title\":\"Dedup na importação em lote\",\"isDraft\":{draft},\"statusCheckRollup\":[{{\"status\":\"COMPLETED\",\"conclusion\":\"{ci}\"}}]}}"
             ));
         }
         // Os PRs de uma branch: os que o teste pôs em `pr-list.json`.
@@ -308,6 +310,12 @@ fn fake_claude(args: &[String]) {
         append_line("args-bg.txt", &all);
         if all.contains("--resume") && all.contains("COPIA") {
             out("note: session 1a2b3c4d is still running; continuing it in a copy, 9f8e7d6c");
+            return;
+        }
+        // Quem já virou cópia acorda com o id dela.
+        let before = std::fs::read_to_string("args-bg.txt").unwrap_or_default();
+        if all.contains("--resume") && before.contains("COPIA") {
+            out("backgrounded · 9f8e7d6c · leme · chave");
             return;
         }
         if all.contains("recusa") {

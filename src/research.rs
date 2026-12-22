@@ -338,9 +338,11 @@ pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
         let (cfg, question, path) = (cfg.clone(), question.clone(), path.clone());
         std::thread::spawn(move || {
             let t = title(&cfg, &question)?;
-            let mut s = tasks::load(&path).ok()?;
-            s.task.title = t.clone();
-            tasks::save(&path, &s).ok()?;
+            tasks::edit(&path, |s| {
+                s.task.title = t.clone();
+                Ok(())
+            })
+            .ok()?;
             Some(t)
         })
     });

@@ -384,7 +384,7 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   estimado pelos tokens.
 - A mensagem que segue o assunto (o resultado de uma consulta, um erro, «agora melhora a performance
   e testa local») vai para a mesma análise, com o contexto que ela não tem. O que você escreve
-  enquanto ela trabalha chega a ela na próxima pausa, como no «Dizer ao trabalho».
+  enquanto ela trabalha chega a ela na próxima pausa, como na conversa com o trabalho.
 - Parada o tempo das Configurações (padrão 15 min), ela escreve na memória da frente um resumo do que
   fez e para; fica no painel, na seção «Análises», com «retomar» e «encerrar». A próxima mensagem do
   assunto, ou «volta naquela análise do rastreio», a retoma de onde parou, com o que ela já sabia.
@@ -457,8 +457,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 - **O cartão de proposta mostra o texto exato**, sem formatar, porque é o que vai ser enviado.
 - **A conversa de uma tarefa** (o «abrir» do painel ou da linha da conversa) mostra o resultado
   inteiro no mesmo tema de leitura, com os títulos e as listas do resultado formatados. Enquanto a
-  pesquisa ou o trabalho roda, a caixa dela leva o que você escreve a ele (abaixo, «Dizer ao trabalho
-  que roda»).
+  pesquisa roda, a caixa dela leva o que você escreve a ela; a do trabalho é uma conversa com ele, em
+  qualquer estado (abaixo).
 
 ![Uma pesquisa rodando na conversa: o bloco «Pesquisando» com a pergunta, a barra do progresso, o que ela está fazendo agora, «1 de 3 passos feitos», o passo de agora («passo 2 de 3»), o que falta numa linha e as fontes que já leu; no topo, «1 rodando»](docs/pesquisa-rodando.png)
 
@@ -656,7 +656,7 @@ no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o modal.
 - **A conversa não enche.** Avisos seguidos viram uma linha («4 terminaram: 3 trabalhos e 1 pesquisa ·
   ver»), um pedido que sobe vários trabalhos vira um bloco só (uma linha por trabalho, até 4, e o
   resto no painel), e o fim de uma tarefa que já tem bloco não ganha outra linha.
-- **O bloco vivo tem teto:** um passo de agora, até 4 arquivos, 4 fontes e 3 PRs, e uma altura
+- **O bloco vivo tem teto:** um passo de agora, os arquivos numa linha, 4 fontes e 3 PRs, e uma altura
   máxima. O resto fica no «abrir», na conversa da tarefa, que mostra tudo.
 - **O painel em grupos**, quando passa de 6 tarefas: «Precisa de você» no topo, em âmbar, com a
   pergunta e as opções; «Rodando», por frente quando passa de 5 (2 de cada e «+N em pedidos»);
@@ -719,22 +719,15 @@ no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o modal.
   opções (o briefing pede isso). A tarefa fica «precisa de você» com a pergunta à vista, e a
   conversa a mostra em âmbar, logo abaixo do bloco, com as opções e uma caixa para responder com as
   suas palavras. A resposta vai ao trabalho sem passar pelo cérebro, e ele continua de onde parou; o
-  painel volta a «rodando» e, depois, «pronto». **responder**, no painel, abre a conversa da tarefa,
-  onde a mensagem também vai como resposta. Você nunca abre um terminal para isso.
+  painel volta a «rodando» e, depois, «pronto». **responder**, no painel, abre a conversa com o
+  trabalho (abaixo). Você nunca abre um terminal para isso.
 
 ![O trabalho «conferir a raiz» precisa de você: o bloco dele diz «parado numa pergunta · responda logo abaixo», e logo abaixo, em âmbar, vem a pergunta «Confiro também as pastas ocultas (.git e .claude) ou só as visíveis?» com as opções e uma caixa para responder com as suas palavras; no topo, «1 precisa de você» em âmbar, e no painel a mesma pergunta com as opções e os botões responder e parar](docs/pergunta.png)
 
-![Um trabalho que muda a loja para numa pergunta: o bloco mostra «2 de 4 passos feitos», o passo de agora, o que falta, os dois arquivos que ele mudou com as linhas a mais e a menos e o PR; abaixo, em âmbar, a pergunta com as opções «Ficar com o primeiro» e «Ficar com o último»](docs/pergunta-na-conversa.png)
+![Um trabalho que muda a loja para numa pergunta: o bloco mostra «2 de 4 passos feitos», o passo de agora, o que falta, a linha recolhida «2 arquivos · +4 −0» do que ele mudou e o PR; abaixo, em âmbar, a pergunta com as opções «Ficar com o primeiro» e «Ficar com o último»](docs/pergunta-na-conversa.png)
 
 ![O mesmo trabalho depois do clique em «Ficar com o primeiro»: a pergunta virou «Você respondeu», com «Ficar com o primeiro · o trabalho continuou», e o bloco virou «Pronto», com o resumo, os arquivos e o PR](docs/pergunta-respondida-na-conversa.png)
 
-![A conversa da tarefa aberta pelo responder: o tipo, a frente e o repositório, o estado «precisa de você», os passos, a pergunta do trabalho com as opções em botões e o aviso «Responda aqui embaixo», com a resposta «Só as visíveis.» na caixa](docs/pergunta-aberta.png)
-
-![Depois da resposta: a nota «levei a sua resposta a «conferir a raiz»: ele continua», os dois passos feitos, o que o trabalho entregou no lugar da pergunta e, no painel, a tarefa pronta com o resumo](docs/pergunta-respondida.png)
-
-- Por baixo, a resposta para a vez do trabalho que espera (`claude stop`) e o acorda com ela
-  (`claude --bg --name "leme · <nome>" --resume <conversa> <resposta>`), na mesma pasta, com o
-  mesmo nome, modelo e esforço.
 - O tipo da tarefa escolhe o modelo e o esforço, por decisão do operador (`docs/medidas.md`, seção
   6):
 
@@ -777,34 +770,40 @@ no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o modal.
   bloqueios continuam iguais, e a pesquisa na web nunca recebe as suas regras.
 - A limpeza nunca descarta: com arquivo sem commit, commit que não foi enviado, PR aberto ou sessão
   rodando (também a que você abriu num terminal, dentro da cópia), ela fica. O que o git ignora, como
-  um `.env.local`, sai com a cópia.
+  um `.env.local`, sai com a cópia. O trabalho que já saiu ainda responde: se você escreve a ele, uma cópia
+  nova volta ao mesmo lugar, e a sua pasta não é tocada.
 
-#### Dizer ao trabalho que roda (fase 5)
+#### A conversa com o trabalho
 
-![A conversa do trabalho «settings: backend e tela», que roda: o plano com o passo de agora («Mudar o backend»), a linha ao vivo e «você disse «a tela de configurações fica para outro PR» · vai na próxima pausa · +1»; acima da caixa «Dizer ao trabalho · vai na próxima pausa», a fila com as duas mensagens que esperam a pausa, «só o backend» e «a tela de configurações fica para outro PR», cada uma com editar e tirar](docs/dizer-na-fila.png)
+![A conversa com o trabalho «conferir a raiz», que precisa de você: o tipo, a frente e o repositório, o plano recolhido numa linha, a mensagem dele com a pergunta e as opções «Só as visíveis» e «Incluir as ocultas» em botões; na caixa, «Mensagem para o trabalho»](docs/pergunta-aberta.png)
 
-- Enquanto uma pesquisa ou um trabalho roda, a conversa dele (o «abrir» do painel, ou «abrir a
-  conversa do trabalho» no bloco vivo) vira a caixa «Dizer ao trabalho»: o que você escreve ali vai a
-  ele na próxima pausa, e a resposta é «vai na próxima pausa de «x»». Pela conversa principal também:
-  «diz ao trabalho das settings: só o backend» faz o cérebro achar a tarefa e deixar a mensagem com
-  as suas palavras; uma ideia dele não vai.
-- Até a pausa, a mensagem espera numa fila acima da caixa, com **editar** e **tirar**. Lida, ela sai
-  da fila, e o bloco vivo e a conversa da tarefa dizem «você disse «…» · lida», com «+N» quando foram
-  várias.
-- **A pausa da pesquisa** é o fim da ferramenta que está rodando: a mensagem entra na mesma conversa
-  e ela segue com isso. Se a pesquisa já tinha terminado, ela escreve o resultado de novo, com a
-  mensagem.
-- **A pausa do trabalho** é a mesma, mas o Claude Code não deixa outro programa escrever numa conversa
-  em background que roda. O leme espera o trabalho ficar sem ferramenta aberta, para a vez dele e o
-  acorda com a mensagem, como na resposta a uma pergunta. Se ele parou numa pergunta, a mensagem vai
-  como a resposta.
-- Várias mensagens na fila vão juntas, numa só. Se o CLI recusa, a fila mostra o erro, e editar a
-  põe de volta; a tarefa que acabou antes da pausa marca «não foi: a tarefa acabou antes».
-- Até 20 mensagens por tarefa, de até 2000 caracteres cada.
-- Na TUI, `/abrir <id>` de uma tarefa que roda leva a mensagem do mesmo jeito; editar e tirar só no
-  app.
+![A mesma conversa depois: «qual modelo foi usado?», a resposta dele com a pergunta de novo, «Só as visíveis.» e o que ele entregou](docs/pergunta-respondida.png)
 
-![A conversa principal depois da pausa: o bloco vivo do trabalho diz «seguindo com a sua mensagem» e «você disse «a tela de configurações fica para outro PR» · lida · +1»; abaixo, o pedido «diz ao trabalho das settings: só o backend» e a resposta do leme, «Deixei para o trabalho das settings: vai na próxima pausa dele», com «deixou 1 mensagem» na linha do turno](docs/dizer-lida.png)
+- O «abrir» do painel, ou «abrir a conversa do trabalho» no bloco, abre uma conversa direta com ele:
+  o que você escreve aparece na hora, ele responde ali, e a troca inteira fica guardada, também depois
+  de fechar o app. Vale com ele rodando, parado numa pergunta ou já acabado, e quantas mensagens você
+  quiser seguidas.
+- Se ele está no meio de uma ferramenta, a mensagem espera a pausa dele, e até lá você a edita ou tira.
+  A que não chegou fica na conversa com o motivo e **tentar de novo**.
+- No topo, o pedido, o plano (recolhido quando ele para ou acaba), os PRs do pedido e os que ele
+  abriu, e só os arquivos que ele mudou desde que começou, numa linha que abre a lista.
+- Pela conversa principal também: «diz ao trabalho das settings: só o backend» faz o cérebro achar o
+  trabalho e levar as suas palavras; uma ideia dele não vai.
+- Por baixo, o leme para a vez do trabalho (`claude stop`) e o acorda com a mensagem
+  (`claude --bg --resume <conversa> <texto>`): a mesma conversa, com o mesmo modelo e esforço.
+- Na TUI, `/abrir <id>` abre a mesma conversa; editar, tirar e tentar de novo, só no app.
+
+![A conversa com um trabalho que roda: duas mensagens que ele ainda não recebeu, «só o backend» e «a tela de configurações fica para outro PR», cada uma com editar e tirar, e «escrevendo…»](docs/trabalho-conversa-antes-da-pausa.png)
+
+#### Dizer à pesquisa que roda (fase 5)
+
+- Enquanto uma pesquisa roda, a conversa dela vira a caixa «Dizer à pesquisa»: o que você escreve ali
+  vai a ela na próxima pausa, o fim da ferramenta que está rodando, e ela segue com isso. Se ela já
+  tinha terminado, escreve o resultado de novo, com a mensagem.
+- Até a pausa, a mensagem espera numa fila acima da caixa, com **editar** e **tirar**. Lida, ela sai da
+  fila, e a conversa diz «você disse «…» · lida». Várias vão juntas, numa só; a pesquisa que acabou
+  antes marca «não foi: a tarefa acabou antes».
+- Até 20 mensagens por ler, de até 8000 caracteres cada.
 
 #### Abrir um card
 

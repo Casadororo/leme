@@ -36,6 +36,17 @@ pub fn minute(ms: i64, tz_hours: i64) -> String {
     format!("{} {:02}:{:02}", date(ms, tz_hours), m / 60, m % 60)
 }
 
+/// ms → `2026-11-18T10:06:06.566Z`, o que o `parse_iso_ms` lê.
+pub fn iso(ms: i64) -> String {
+    let (min, rest) = (minute(ms, 0), ms.rem_euclid(60_000));
+    format!(
+        "{}:{:02}.{:03}Z",
+        min.replace(' ', "T"),
+        rest / 1000,
+        rest % 1000
+    )
+}
+
 /// O começo do dia de `ms` no fuso, em ms.
 pub fn day_start(ms: i64, tz_hours: i64) -> i64 {
     ms - (ms + tz_hours * 3_600_000).rem_euclid(DAY_MS)

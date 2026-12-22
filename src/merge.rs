@@ -133,40 +133,46 @@ pub fn state(v: &Value) -> &'static str {
     }
 }
 
-/// Um PR como o painel o mostra.
-fn shown(repo: &str, n: &Value, v: &Value) -> crate::tasks::Pr {
-    crate::tasks::Pr {
-        name: format!("{repo}#{n}"),
+/// O que o painel mostra de um PR, e o que se pede ao `gh` para isso.
+const SHOWN: &str = "number,title,state,statusCheckRollup,latestReviews,reviewRequests,createdAt";
+
+fn shown(repo: &str, v: &Value) -> (crate::tasks::Pr, i64) {
+    let pr = crate::tasks::Pr {
+        name: format!("{repo}#{}", v["number"]),
         title: v["title"].as_str().unwrap_or_default().into(),
         state: state(v).into(),
-    }
+    };
+    let created = v["createdAt"].as_str().and_then(crate::time::parse_iso_ms);
+    (pr, created.unwrap_or(0))
 }
 
-/// O estado de agora de um PR pelo nome dele (`dono/repo#12`).
-pub fn of_name(cfg: &Config, name: &str) -> Res<crate::tasks::Pr> {
-    let (repo, n) = parse(name).ok_or("não é um PR")?;
-    Ok(shown(&repo, &n.into(), &view(cfg, &repo, n)?))
+/// Os PRs de uma branch (a do trabalho), com o estado de cada um e quando foi criado.
+pub fn of_branch(cfg: &Config, repo: &str, branch: &str) -> Res<Vec<(crate::tasks::Pr, i64)>> {
+    let out = gh(
+        cfg,
+        &[
+            "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", SHOWN,
+        ],
+    )?;
+    let list: Vec<Value> = serde_json::from_str(&out)?;
+    Ok(list.iter().map(|v| shown(repo, v)).collect())
 }
 
-/// Os PRs de uma branch (a do trabalho), com o estado de cada um.
-pub fn of_branch(cfg: &Config, repo: &str, branch: &str) -> Res<Vec<crate::tasks::Pr>> {
+/// Um PR pelo número, como o painel o mostra, e quando foi criado.
+pub fn one(cfg: &Config, repo: &str, n: u64) -> Res<(crate::tasks::Pr, i64)> {
     let out = gh(
         cfg,
         &[
             "pr",
-            "list",
+            "view",
+            &n.to_string(),
             "--repo",
             repo,
-            "--head",
-            branch,
-            "--state",
-            "all",
             "--json",
-            "number,title,state,statusCheckRollup,latestReviews,reviewRequests",
+            SHOWN,
         ],
     )?;
-    let list: Vec<Value> = serde_json::from_str(&out)?;
-    Ok(list.iter().map(|v| shown(repo, &v["number"], v)).collect())
+    Ok(shown(repo, &serde_json::from_str(&out)?))
 }
 
 /// A proposta de um merge: o PR aberto, o head que o operador vai ver e o nome que ele digita
