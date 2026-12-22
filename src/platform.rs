@@ -176,7 +176,7 @@ pub fn tz_hours() -> i64 {
                 return 0;
             }
         }
-        i64::from(tm.gmtoff)
+        tm.gmtoff as i64
     };
     #[cfg(windows)]
     let seconds = {

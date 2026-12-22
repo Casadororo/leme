@@ -43,7 +43,7 @@ pub fn system_prompt(cfg: &Config) -> String {
             repos.push_str(&format!("- {name}: {}\n", p.display()));
         }
     }
-    repos.push_str(&rules_index(&dirs));
+    repos.push_str(&rules_index(&dirs, &cfg.extra_dirs()));
     let mut prompt = PROMPT.replace("{repos}", &repos);
     if cfg.backend == crate::config::Backend::Agy {
         // O `agy` não traz os conectores da conta do Claude Code: cards e Slack vêm pelos leitores do
@@ -64,11 +64,19 @@ const INDEX_MAX: usize = 8_000;
 /// `CLAUDE.local.md` com os títulos das seções, e os arquivos de `.claude/rules/`. Só o índice, nunca
 /// o texto: o modelo lê a seção quando o assunto pede. Sem ele, o modelo adivinha de que repositório
 /// é um processo citado pelo nome e responde sem a regra. Arquivo igual a outro não repete.
-fn rules_index(dirs: &[(String, std::path::PathBuf)]) -> String {
+fn rules_index(dirs: &[(String, std::path::PathBuf)], extra: &[std::path::PathBuf]) -> String {
     let mut seen = std::collections::HashSet::new();
     let mut out = String::new();
     for (_, dir) in dirs {
-        for name in ["CLAUDE.local.md", "CLAUDE.md", "AGENTS.md"] {
+        // Uma pasta extra (uma base de conhecimento, notas) costuma começar pelo índice dela.
+        let front: &[&str] = match extra.contains(dir) {
+            true => &["index.md", "README.md"],
+            false => &[],
+        };
+        for name in ["CLAUDE.local.md", "CLAUDE.md", "AGENTS.md"]
+            .iter()
+            .chain(front)
+        {
             let path = dir.join(name);
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
@@ -83,7 +91,8 @@ fn rules_index(dirs: &[(String, std::path::PathBuf)]) -> String {
                 .filter_map(|l| l.strip_prefix("## "))
                 .map(str::trim)
                 .collect();
-            if heads.is_empty() || !seen.insert(text.clone()) {
+            let listed = front.contains(name);
+            if (heads.is_empty() && !listed) || !seen.insert(text.clone()) {
                 continue;
             }
             let heads = crate::context::cut(&heads.join(" · "), HEADINGS_MAX);
@@ -1260,7 +1269,17 @@ pub mod tests {
         std::fs::write(dir.join("CLAUDE.md"), text).unwrap();
         std::fs::write(dir.join("AGENTS.md"), text).unwrap();
         std::fs::write(dir.join(".claude/rules/dados.md"), "x").unwrap();
-        let index = rules_index(&[("loja".into(), dir)]);
+        let base = cfg.data_dir.join("base");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("index.md"), "as peças da base, uma por linha\n").unwrap();
+        std::fs::write(dir.join("README.md"), "## Instalar\n").unwrap();
+        let index = rules_index(
+            &[("loja".into(), dir), ("base".into(), base.clone())],
+            std::slice::from_ref(&base),
+        );
+        // Numa pasta extra o índice aparece mesmo sem título; o README de um repositório não.
+        assert!(index.contains("index.md"), "{index}");
+        assert!(!index.contains("README.md"), "{index}");
         assert!(
             index.contains("CLAUDE.md: Consulta genérica · Deploy\n"),
             "{index}"

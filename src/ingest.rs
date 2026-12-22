@@ -540,8 +540,14 @@ const WINDOW: usize = 12_000;
 
 /// As conversas do Claude Code para o cérebro (`ler_conversa`): só os pedidos e as respostas, nunca o
 /// que as ferramentas trouxeram, com os segredos redigidos. Sem `id`, as mais recentes; com o id da
-/// conversa, a parte mais recente dela, e `skip` mensagens do fim ficam de fora.
-pub fn conversation(cfg: &Config, id: Option<&str>, skip: usize) -> Res<String> {
+/// conversa, a parte mais recente dela, e `skip` mensagens do fim ficam de fora. A rodada em
+/// `marked` («não vale mais») não vem.
+pub fn conversation(
+    cfg: &Config,
+    id: Option<&str>,
+    skip: usize,
+    marked: &HashSet<String>,
+) -> Res<String> {
     let mut files = Vec::new();
     walk(&cfg.sessions_root(), &mut files)?;
     let Some(id) = id else {
@@ -581,9 +587,16 @@ pub fn conversation(cfg: &Config, id: Option<&str>, skip: usize) -> Res<String> 
     else {
         return Ok(format!("não há conversa com o id {id}"));
     };
-    let mut all = Vec::new();
+    let (mut all, mut gone) = (Vec::new(), false);
     for line in BufReader::new(File::open(path)?).split(b'\n') {
         let Some(p) = prose(&line?) else { continue };
+        // A rodada é o pedido e as respostas até o próximo, com o id do pedido.
+        if matches!(p.kind, Kind::Prompt) {
+            gone = marked.contains(&p.id);
+        }
+        if gone {
+            continue;
+        }
         let who = match p.kind {
             Kind::Prompt => "operador",
             Kind::Reply => "resposta",
@@ -802,6 +815,45 @@ mod tests {
             links: Vec::new(),
         };
         (root, cfg)
+    }
+
+    /// A conversa antiga sai só com os pedidos e as respostas, redigida, e sem a rodada que o
+    /// operador marcou «não vale mais»: o pedido e o que foi respondido a ele.
+    #[test]
+    fn an_old_conversation_comes_without_the_marked_rounds() {
+        let (root, cfg) = setup("conversa");
+        let key = format!("gh{}_{}", "p", "z".repeat(36));
+        let said = |text: &str| serde_json::json!([{"type":"text","text":text}]);
+        let body = [
+            user(
+                "u1",
+                "2026-11-01T10:00:00Z",
+                Value::String(format!("token {key}: quando fecha?")),
+            ),
+            assistant("a1", "2026-11-01T10:00:05Z", said("fecha na quinta")),
+            user(
+                "u2",
+                "2026-11-01T10:01:00Z",
+                Value::String("e o lote?".into()),
+            ),
+            assistant("a2", "2026-11-01T10:01:05Z", said("o lote é de 500")),
+        ]
+        .concat();
+        std::fs::write(root.join("claude/projects/-src-loja/s1.jsonl"), body).unwrap();
+        let none = HashSet::new();
+        let all = conversation(&cfg, Some("s1"), 0, &none).unwrap();
+        assert!(
+            all.contains("fecha na quinta") && all.contains("lote é de 500"),
+            "{all}"
+        );
+        assert!(!all.contains(&key), "{all}");
+        let marked = HashSet::from(["u1".to_string()]);
+        let rest = conversation(&cfg, Some("s1"), 0, &marked).unwrap();
+        assert!(
+            !rest.contains("quinta") && rest.contains("lote é de 500"),
+            "{rest}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

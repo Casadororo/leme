@@ -578,10 +578,11 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let mut used = memory::facts_used(kept.iter().map(|(f, _)| &f.id));
             used.extend(memory::hits(&hits));
             memory::used(cfg, &used)?;
-            if !kept.is_empty() && hits.is_empty() {
-                return Ok(recall::kept_text(cfg, &kept));
+            let written = recall::kept_text(cfg, &kept) + &recall::cards_of(&c, text)?;
+            if !written.is_empty() && hits.is_empty() {
+                return Ok(written);
             }
-            Ok(recall::kept_text(cfg, &kept) + &recall::hits_text(cfg, &hits))
+            Ok(written + &recall::hits_text(cfg, &hits))
         }
         "entity" => {
             let key = args["entidade"].as_str().ok_or("falta entidade")?;
@@ -611,7 +612,8 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 .unwrap_or_else(|_| id.to_string())
             });
             let skip = args["pular"].as_u64().unwrap_or(0) as usize;
-            let out = crate::ingest::conversation(cfg, session.as_deref(), skip)?;
+            let out =
+                crate::ingest::conversation(cfg, session.as_deref(), skip, &recall::marked(&c)?)?;
             actions::contaminate(cfg)?;
             Ok(out)
         }
