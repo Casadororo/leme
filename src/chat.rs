@@ -1248,20 +1248,8 @@ impl<'a> Chat<'a> {
 
     /// Uma linha, como a REPL a recebe. Devolve `true` para sair.
     pub fn handle(&mut self, line: &str) -> Res<bool> {
-        // Na conversa de um trabalho, o que não é comando nem `@frente` é para ele, sem cérebro.
-        if let Some(o) = &self.opened
-            && o.kind == "trabalho"
-            && self.editing.is_none()
-            && !line.is_empty()
-            && !line.starts_with('/')
-            && !line.trim_start().starts_with('@')
-        {
-            let id = o.id.clone();
-            self.near = None;
-            self.say_to(&id, line)?;
-            return Ok(false);
-        }
-        if !line.is_empty() {
+        let job = self.job_of(line);
+        if !line.is_empty() && job.is_none() {
             self.out(Out::Mine {
                 text: line.into(),
                 id: self.line_id.clone(),
@@ -1324,12 +1312,26 @@ impl<'a> Chat<'a> {
         self.said(line)
     }
 
-    /// Uma mensagem ou um comando.
+    /// Na conversa de um trabalho, o que não é comando nem `@frente` é para ele, sem cérebro.
+    fn job_of(&self, line: &str) -> Option<String> {
+        let o = self.opened.as_ref().filter(|o| o.kind == "trabalho")?;
+        let his = self.editing.is_none()
+            && !line.is_empty()
+            && !line.starts_with('/')
+            && !line.trim_start().starts_with('@');
+        his.then(|| o.id.clone())
+    }
+
+    /// Uma mensagem ou um comando; as teclas do cartão que espera vêm antes (`handle`).
     fn said(&mut self, line: &str) -> Res<bool> {
         if line.is_empty() {
             return Ok(false);
         }
         self.near = None;
+        if let Some(id) = self.job_of(line) {
+            self.say_to(&id, line)?;
+            return Ok(false);
+        }
         if !line.starts_with('/') {
             self.send(line, None, false, vec![])?;
             return Ok(false);
@@ -2522,12 +2524,15 @@ impl<'a> Chat<'a> {
             r.stop.store(true, Ordering::SeqCst);
             r.inbox.lock().unwrap().waiting.clear();
         }
+        let closing = CLOSING.load(Ordering::SeqCst);
         // As pesquisas em segundo plano que este núcleo pediu: cada uma devolve o que tinha e fica
-        // `cancelado`.
+        // `cancelado`. Fechando, a análise para com o núcleo e responde quando o leme abrir: marcá-la aqui
+        // seria desistir dela.
         let me = std::process::id();
         let mut tasks = 0;
         for s in tasks::all(self.cfg) {
-            if s.task.state == "rodando" && s.nucleo == Some(me) {
+            let comes_back = closing && s.espera.is_some();
+            if s.task.state == "rodando" && s.nucleo == Some(me) && !comes_back {
                 let stop = tasks::path(self.cfg, &s.task.id).with_extension("parar");
                 tasks += usize::from(std::fs::write(stop, "").is_ok());
             }
@@ -2537,7 +2542,7 @@ impl<'a> Chat<'a> {
             tasks += 1;
         }
         // Fechando, a fila fica gravada e volta quando o leme abrir; parar é desistir dela.
-        if CLOSING.load(Ordering::SeqCst) {
+        if closing {
             self.queue.clear();
             return;
         }
@@ -2633,13 +2638,16 @@ impl<'a> Chat<'a> {
             }
             t.told = told;
             if t.kind == "trabalho" {
-                // A conversa é dele (`Out::Talk`): aqui, só a mensagem que não chegou, até outra chegar.
+                // A conversa é dele (`Out::Talk`): aqui, só a mensagem que ainda vai, e a que não chegou,
+                // até outra chegar.
                 let mine = t
                     .told
                     .iter()
                     .filter(|m| m.from.is_none() && m.read.is_some());
                 let got = mine.map(|m| m.at).max();
-                t.told.retain(|m| m.error.is_some() && Some(m.at) > got);
+                t.told.retain(|m| {
+                    m.from.is_none() && m.read.is_none() && (m.error.is_none() || Some(m.at) > got)
+                });
             }
             if t.state == "rodando"
                 && t.kind == "pesquisa"
@@ -6748,6 +6756,29 @@ pub mod tests {
         assert_eq!(notes(&mut r, &rx, "e agora?"), [] as [&str; 0]);
         assert_eq!(tasks::told(&path).last().unwrap().text, "e agora?");
         assert_eq!(r.last_prompt, "", "nenhum cérebro no meio");
+        // O painel leva a que ainda vai e a que não chegou, nunca as já lidas.
+        let going = |t: tasks::Task| {
+            let told = t.told.into_iter();
+            told.map(|m| (m.text, m.error)).collect::<Vec<_>>()
+        };
+        let t = panel(&mut r, &rx).unwrap();
+        assert_eq!(going(t), [("e agora?".to_string(), None)]);
+        tasks::mark_told(&path, &[2], time::now_ms(), Some("caiu")).unwrap();
+        let t = panel(&mut r, &rx).unwrap();
+        assert_eq!(going(t), [("e agora?".to_string(), Some("caiu".into()))]);
+
+        // Com um cartão esperando perto, as teclas são dele, e não do trabalho.
+        actions::open_turn(&cfg, "geral", "avisa o time").unwrap();
+        let args = json!({"canal": "C1", "texto": "a importação voltou"});
+        let id = actions::propose(&r.c, &cfg, "envio", &args, "avisar", true).unwrap();
+        actions::close_turn(&cfg);
+        read(&mut r, id);
+        r.say("x").unwrap();
+        assert_eq!(actions::get(&r.c, id).unwrap().status, "recusada");
+        assert_eq!(tasks::told(&path).last().unwrap().text, "e agora?");
+        // Sem cartão, é uma mensagem como outra.
+        r.say("x").unwrap();
+        assert_eq!(tasks::told(&path).last().unwrap().text, "x");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

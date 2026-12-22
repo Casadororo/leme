@@ -788,6 +788,16 @@ pub fn summary(text: &str) -> String {
     crate::context::cut(out.trim(), 280)
 }
 
+/// O texto diz em que passo do plano ele está («Passo N: …»), ainda que seja o mesmo de antes.
+pub fn on_plan(text: &str) -> bool {
+    text.to_lowercase().replace("**", "").lines().any(|l| {
+        let l = l.trim().trim_start_matches('#').trim();
+        l.strip_prefix("passo ")
+            .and_then(|t| t.split_once(':'))
+            .is_some_and(|(n, _)| n.trim().parse::<usize>().is_ok())
+    })
+}
+
 /// O que quem roda escreve entre um passo e outro muda o plano: «Plano:» seguido dos passos em
 /// linhas «- …» (só o primeiro vale: um plano não recomeça no meio), «Passo N: …» marca o passo de
 /// agora e os de antes como feitos, «Desvio: …» anota no passo de agora o caminho que mudou, e «Sem

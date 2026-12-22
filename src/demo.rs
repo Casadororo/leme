@@ -400,6 +400,8 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
     let last = args.last().map(String::as_str).unwrap_or_default();
     let said: String = last.chars().filter(|c| !matches!(c, '"' | '\\')).collect();
     if !resume.is_empty() {
+        // Segundos: um trabalho que demora a acordar segura a fila das mensagens dos outros.
+        env_sleep("LEME_DEMO_LENTO_ACORDAR");
         let id = resume.split('-').next().unwrap_or(&resume);
         let asked = jobs.join(format!("{id}.pergunta"));
         let waiting = asked.exists();
@@ -468,7 +470,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
                     (
                         0,
                         format!(
-                            "Passo 4: abrindo o PR, ficando com {}.",
+                            "MEIO:Passo 4: abrindo o PR, ficando com {}.",
                             said.trim_end_matches('.')
                         ),
                     ),
@@ -539,7 +541,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
                     0,
                     "Plano:\n- Listar a raiz\n- Contar os itens\n\nListando a raiz da loja.".into(),
                 ),
-                (1500, "Passo 2: contando os itens.".into()),
+                (1500, "MEIO:Passo 2: contando os itens.".into()),
                 (
                     2900,
                     "Pronto: a raiz da loja tem 3 itens (README.md, src/ e docs/). Não mudei nada."
@@ -579,7 +581,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
                 ),
                 (
                     1200,
-                    "Passo 2: mudando o backend das settings e rodando os testes.".into(),
+                    "MEIO:Passo 2: mudando o backend das settings e rodando os testes.".into(),
                 ),
                 (1500, "TOOL:t1".into()),
                 (14000, "BACK:t1".into()),
@@ -635,7 +637,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
                 ),
                 (
                     1800,
-                    "Passo 2: mudando a importação para conferir a chave antes de gravar.".into(),
+                    "MEIO:Passo 2: mudando a importação para conferir a chave antes de gravar.".into(),
                 ),
                 (
                     3600,
@@ -644,7 +646,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
                 ),
                 (
                     5000,
-                    "Passo 3: escrevendo o teste do lote com chave repetida.".into(),
+                    "MEIO:Passo 3: escrevendo o teste do lote com chave repetida.".into(),
                 ),
                 (
                     6900,

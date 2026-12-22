@@ -155,6 +155,7 @@ export default function App() {
   const [want, setWant] = useState<Goto | null>(null)
   const [held, setHeld] = useState<{ id: string; text: string }[]>([])
   const live = useRef(false) // o que o núcleo manda já é novo, e não a conversa de antes
+  const reopen = useRef<string | null>(null) // a tarefa que estava aberta quando o núcleo caiu
   useEffect(() => {
     const ear = listener(
       () => settings.current,
@@ -196,7 +197,10 @@ export default function App() {
         if (o.t === 'mine' || o.t === 'got') setHeld((h) => (h.some((x) => x.id === o.id) ? h.filter((x) => x.id !== o.id) : h))
       },
       link: (l) => {
-        if (l === 'religando') live.current = false // o que se envia agora espera o núcleo que sobe
+        if (l === 'religando') {
+          live.current = false // o que se envia agora espera o núcleo que sobe
+          reopen.current = chatNow.current.task?.id ?? reopen.current
+        } else if (reopen.current) return // liga depois de reabrir a tarefa (`live`)
         setLink(l)
       },
       fresh: () => {
@@ -210,6 +214,11 @@ export default function App() {
         live.current = true
         ear.live()
         autoVoice.live()
+        if (!reopen.current) return
+        // O texto que ficou na caixa é para ela: o pedido vai antes de a caixa voltar a enviar.
+        core.current?.send({ t: 'line', text: `/abrir ${reopen.current}` })
+        reopen.current = null
+        setLink('ligado')
       },
       app: setApp,
       // O atalho do sistema trouxe a janela: fecha o que está aberto por cima (as configurações, a
@@ -289,9 +298,9 @@ export default function App() {
     // mensagens vierem, só vale o que está à vista: fora dela, a tecla leva até ele, e a seguinte decide.
     const p = images.length ? null : nextCard(chatNow.current)
     const key = p && keyFor(p, text)
-    // A mensagem espera o núcleo que sobe. A tecla de um cartão e o que se diz a um trabalho, não: ele volta
-    // na conversa principal, com as teclas onde estiverem.
-    if (linkNow.current === 'religando' && (key || chatNow.current.task)) return false
+    // A mensagem espera o núcleo que sobe. A tecla de um cartão e o que se diz a um trabalho, não: a
+    // conversa dele ainda vai reabrir, e até lá a mensagem iria para a principal.
+    if (linkNow.current === 'religando' && (key || reopen.current)) return false
     if (p && key) {
       const now = Date.now()
       const seen = inView(`[data-testid="proposta-${p.id}"]`)
@@ -314,8 +323,9 @@ export default function App() {
     if (!text.trim() && !images.length) return true
     setWhy(null)
     sent()
-    const id = crypto.randomUUID()
-    if (!live.current) {
+    // A que vai a um trabalho não se guarda para mandar de novo: noutro núcleo, ela iria para a principal.
+    const id = chatNow.current.task ? undefined : crypto.randomUUID()
+    if (id && !live.current) {
       const n = images.length
       setHeld((h) => [...h, { id, text: text.trim() || (n === 1 ? '1 imagem' : `${n} imagens`) }])
     }

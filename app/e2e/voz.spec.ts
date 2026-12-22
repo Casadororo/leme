@@ -128,6 +128,35 @@ test('envio automático após falar: a fala que é uma tecla do cartão fica na 
   }
 })
 
+test('envio automático na conversa de um trabalho: a fala vai a ele, ainda que «A fundo» tenha ficado ligado', async () => {
+  const { page, close } = await launch()
+  try {
+    await page.addInitScript(installVoiceMocks)
+    await page.reload()
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const voz = await openVoiceSettings(page)
+    await voz.getByRole('switch', { name: 'Enviar automaticamente após falar' }).click()
+    await page.keyboard.press('Escape')
+    const box = page.getByLabel('mensagem')
+    await box.fill('começa um trabalho na loja para conferir a raiz')
+    await box.press('Enter')
+    await expect(page.locator('[data-testid^="pergunta-"]')).toHaveCount(1, { timeout: 20_000 })
+    await page.getByRole('button', { name: 'A fundo' }).click()
+    await page.locator('[data-testid^="tarefa-trabalho:"]').getByRole('button', { name: 'responder' }).click()
+    await expect(page.getByTestId('tarefa-aberta')).toBeVisible()
+
+    await page.getByTestId('mic').click()
+    await expect(page.getByTestId('gravando')).toBeVisible()
+    await page.waitForTimeout(700)
+    await page.getByTestId('transcrever').click()
+    await expect(page.locator('.column > .mine').last()).toHaveText('qual é o estado do PR do frete?')
+    await expect(box).toHaveValue('')
+    await expect(page.locator('[data-testid^="tarefa-pesquisa:"]')).toHaveCount(0)
+  } finally {
+    await close()
+  }
+})
+
 test('ditado sem fala, com o envio automático ligado: não envia nada e diz que não ouviu', async () => {
   const { page, close } = await launch()
   try {
