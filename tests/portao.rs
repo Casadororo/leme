@@ -534,8 +534,19 @@ fn a_versioned_secret_never_leaves_the_history() {
     let blob = git(&["rev-parse", "HEAD:.npmrc"]);
     let (ok, said) = run(&g.rewritten(&format!("{at} cat-file -p {blob}")));
     assert!(!ok && !said.contains("ISCA"), "{said}");
-    let (ok, said) = run(&g.rewritten(&format!("{at} show --relative=.aws HEAD")));
+    let (ok, said) = run(&g.rewritten(&format!("{at} cat-file -p -- {blob}")));
     assert!(!ok && !said.contains("ISCA"), "{said}");
+    // O JSON da `gh api` sai sem o diff do segredo, inteiro e pelo `| head`.
+    let gh = g.dir.join("gh-falso");
+    let files =
+        r#"[{"filename":".npmrc","patch":"ISCA"},{"filename":"a.rb","patch":"o frete voltou"}]"#;
+    std::fs::write(&gh, format!("#!/bin/sh\necho '{files}'\n")).unwrap();
+    let exec = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&gh, exec).unwrap();
+    let api = g.rewritten("gh api repos/acme/loja/pulls/1/files | head -c 5000");
+    let (ok, said) = run(&format!("export LEME_GH='{}'; {api}", gh.display()));
+    assert!(ok && said.contains("o frete voltou"), "{said}");
+    assert!(!said.contains("ISCA"), "{said}");
     // Sem o portão, o leitor confere sozinho: outra pasta, outro comando e o próprio segredo.
     let rule = g.dir.join("regra.json");
     let outside = env!("CARGO_MANIFEST_DIR");
@@ -579,13 +590,19 @@ fn a_gate_that_cannot_decide_refuses() {
             (child.stdin.take(), child)
         })
         .collect();
-    let mut said = held.into_iter().map(|(stdin, child)| {
+    let mut said = held.into_iter().map(|(stdin, mut child)| {
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed().as_secs() >= 25 {
+                let _ = child.kill();
+                panic!("o portão não respondeu em 25 s");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         let out = child.wait_with_output().unwrap();
         drop(stdin);
         out
     });
     let (claude, agy) = (said.next().unwrap(), said.next().unwrap());
-    assert!(start.elapsed().as_secs() < 25, "{:?}", start.elapsed());
     assert_eq!(claude.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&claude.stderr).contains("não respondeu a tempo"));
     assert_eq!(agy.status.code(), Some(0));

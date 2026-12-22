@@ -154,7 +154,6 @@ const DIFF: &[&str] = &[
     "patch",
     "no-patch",
     "unified",
-    "word-diff",
     "diff-filter",
     "ignore-space-change",
     "ignore-all-space",
@@ -167,7 +166,6 @@ const DIFF: &[&str] = &[
     "abbrev",
     "full-index",
     "raw",
-    "relative",
     "histogram",
     "minimal",
     "ignore-submodules",
@@ -424,6 +422,7 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
         ));
     }
     let (mut listing, mut paths, mut stays_out) = (false, false, false);
+    let (mut graph, mut patch) = (false, false);
     let mut loose: Option<&str> = None;
     for a in &w[4..] {
         if paths {
@@ -447,6 +446,8 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
                 return Err(format!("{a}: aqui, só {}", crate::git::STAY_OUT));
             }
             stays_out |= name == "ignore-submodules";
+            graph |= name == "graph";
+            patch |= matches!(name, "patch" | "unified");
             listing |= LISTING.contains(&name);
         } else if let Some(short) = a.strip_prefix('-').filter(|s| !s.is_empty()) {
             let digits = short.chars().all(|c| c.is_ascii_digit());
@@ -458,6 +459,7 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
                 return Err(format!("git {} não aceita -{short} aqui", sub.sub));
             }
             listing |= short == "l";
+            patch |= short == "p";
         } else {
             plain(a)?;
             if sub.sub == "ls-remote" && a.contains(':') {
@@ -467,6 +469,11 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
             }
             loose = loose.or(Some(a));
         }
+    }
+    // O desenho vem antes de cada linha do diff, e o corte do arquivo de segredo não saberia o que é
+    // cabeçalho e o que é conteúdo.
+    if graph && patch {
+        return Err("--graph com o diff não vale: peça o desenho e o diff em dois comandos".into());
     }
     if sub.lists && loose.is_some() && !listing {
         return Err(format!(
@@ -548,10 +555,10 @@ const GH_VALUE: &[&str] = &[
     "m",
     "milestone",
 ];
-/// As opções da `api`: as de leitura.
+/// As opções da `api`: as de leitura, sem as que mudam a forma da resposta (`-i`, `-t`), de onde o
+/// leme tira o diff dos arquivos de segredo (`agy_read::api_shown`).
 const API: &[&str] = &[
-    "X", "method", "paginate", "slurp", "i", "include", "silent", "q", "jq", "t", "template", "H",
-    "header", "cache",
+    "X", "method", "paginate", "slurp", "silent", "q", "jq", "H", "header", "cache",
 ];
 
 /// Uma opção do gh com o valor, se tiver.
@@ -652,7 +659,7 @@ fn closed(query: &str) -> bool {
 }
 
 /// A palavra é a opção, curta, longa ou longa com `=`.
-fn flag(word: &str, short: &str, long: &str) -> bool {
+pub(crate) fn flag(word: &str, short: &str, long: &str) -> bool {
     word == short
         || word
             .strip_prefix(long)
@@ -712,6 +719,35 @@ fn endpoint(e: &str) -> &str {
     e.split('?').next().unwrap_or(e)
 }
 
+/// O mesmo caminho como o servidor o lê: `%2E` é um ponto.
+fn decoded(path: &str) -> String {
+    let (b, mut out, mut i) = (path.as_bytes(), Vec::new(), 0);
+    while i < b.len() {
+        let hex = (b[i] == b'%')
+            .then(|| path.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        out.push(hex.unwrap_or(b[i]));
+        i += if hex.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// O que a `api` entregaria sem dizer de que arquivo é: um conteúdo pelo id e o repositório inteiro
+/// num pacote.
+fn unnamed_content(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    let parts: Vec<&str> = path
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .skip(3)
+        .collect();
+    matches!(
+        parts.as_slice(),
+        ["git", "blobs", ..] | ["tarball" | "zipball", ..]
+    )
+}
+
 fn gh(w: &[String], rule: &Value) -> Result<(), String> {
     let use_ = "use gh pr view|list|diff|checks, gh run list|view ou gh issue view com -R \
                 <dono/repo>, ou gh api repos/<dono/repo>/… (só GET)";
@@ -756,6 +792,9 @@ fn gh(w: &[String], rule: &Value) -> Result<(), String> {
                 "gh {a} abre o navegador ou outro servidor: leia pela linha de comando"
             ));
         }
+        if flag(a, "--color", "--color") {
+            return Err("gh --color não vale: a saída vem sem cor".into());
+        }
         let lower = a.to_ascii_lowercase();
         if !api && (lower.starts_with("http:") || lower.starts_with("https:")) {
             return Err(format!(
@@ -789,6 +828,10 @@ fn gh(w: &[String], rule: &Value) -> Result<(), String> {
                 ));
             }
             let v = f.value.unwrap_or_default();
+            // O gh leria a opção seguinte como o valor desta.
+            if v.starts_with('-') {
+                return Err(format!("gh api: {v} não é valor de opção"));
+            }
             if matches!(f.name, "X" | "method") && !v.eq_ignore_ascii_case("GET") {
                 return Err(format!("gh api só com GET, não {v}"));
             }
@@ -799,7 +842,16 @@ fn gh(w: &[String], rule: &Value) -> Result<(), String> {
         let [e] = loose.as_slice() else {
             return Err(format!("gh api leva um caminho só: {use_}"));
         };
-        plain(endpoint(e))?;
+        let path = decoded(endpoint(e));
+        plain(&path)?;
+        if secret(&path) || crate::agy_read::secret_file(&path) {
+            return Err(format!("{e} é arquivo de segredo: o leme não lê"));
+        }
+        if unnamed_content(&path) {
+            return Err(format!(
+                "{e} não diz de que arquivo é: leia por contents/<caminho>?ref=<revisão>"
+            ));
+        }
         let parts: Vec<&str> = endpoint(e).split('/').collect();
         let repo = parts.get(1..3).map(|p| p.join("/")).unwrap_or_default();
         if parts[0] != "repos" || !known_repo(rule, &repo) || e.contains("://") {
@@ -1273,6 +1325,25 @@ mod tests {
                 "../../etc/passwd",
             ),
             ("git -C /src/loja show HEAD:config/master.key", "segredo"),
+            // O que esconderia do corte o arquivo de segredo, ou o entregaria sem o nome.
+            ("git -C /src/loja log -p --relative", "--relative"),
+            ("git -C /src/loja show --word-diff HEAD", "--word-diff"),
+            ("git -C /src/loja log --graph -p", "--graph"),
+            ("git -C /src/loja log --graph --unified=1", "--graph"),
+            ("gh pr diff 12 -R acme/loja --color always", "--color"),
+            ("gh pr diff 12 -R acme/loja --color=always", "--color"),
+            ("gh api repos/acme/loja/git/blobs/ba8dfc3", "que arquivo"),
+            ("gh api repos/acme/loja/%67it/blobs/ba8dfc3", "que arquivo"),
+            ("gh api repos/acme/loja/tarball/main", "que arquivo"),
+            ("gh api repos/acme/loja/contents/%2Enpmrc", "segredo"),
+            ("gh api repos/acme/loja/contents/.kube/config", "segredo"),
+            ("gh api repos/acme/loja/contents/%2e%2e/x", "fora da pasta"),
+            ("gh api repos/acme/loja/pulls/1/files -t x", "não vale"),
+            ("gh api repos/acme/loja/pulls/1/files -i", "não vale"),
+            (
+                "gh api --cache --jq=. repos/acme/loja/pulls/1/files",
+                "não é valor",
+            ),
             ("git -C /src/loja log -p -- .env.production", "segredo"),
             (
                 "git -C /src/loja ls-remote --upload-pack=touch origin",

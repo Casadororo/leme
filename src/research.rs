@@ -112,7 +112,7 @@ pub fn history_help(dirs: &[PathBuf], repos: &[String]) -> String {
              --jq .status` diz se o commit já está na branch (behind ou identical: está); `gh api \
              'repos/{repo}/contents/<caminho>?ref=<branch>' -H 'Accept: application/vnd.github.raw'` \
              lê o arquivo como ele está hoje na branch do remoto. Uma consulta com mais de um \
-             parâmetro (&) não passa: use um só.\n",
+             parâmetro (&) não passa: use um só. O diff não vem pelo --jq: use gh pr diff ou git show.\n",
             repos.join(", ")
         );
     }

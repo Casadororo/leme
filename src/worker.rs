@@ -584,7 +584,7 @@ const HOOK_SECS: u64 = 60;
 const ANSWER_IN: Duration = Duration::from_secs(10);
 
 /// O resultado de `f`, ou `None` se ela passou do prazo ou entrou em pânico.
-fn in_time<T: Send + 'static>(
+pub(crate) fn in_time<T: Send + 'static>(
     limit: Duration,
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
@@ -633,8 +633,10 @@ fn answers(exe: &Path, rule: &Path) -> Res<()> {
         }
         child.wait_with_output()
     };
+    // «Não respondeu a tempo» também sai com 2, e não é a resposta dele.
     let no = |o: std::process::Output| {
-        o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains(BLOCKED)
+        let why = String::from_utf8_lossy(&o.stderr);
+        o.status.code() == Some(2) && why.contains(BLOCKED) && !why.contains(SILENT)
     };
     if !ask().is_ok_and(no) {
         return Err(
@@ -1594,6 +1596,11 @@ mod tests {
             let said = answers(Path::new(exe), rule).unwrap_err().to_string();
             assert!(said.contains("a sessão não abriu"), "{exe}: {said}");
         }
+        // «Não respondeu a tempo» é uma recusa, mas não é a resposta do portão.
+        let gate = crate::fake_cli::bin("portao");
+        let says = |why: &str| answers(&gate, Path::new(&format!("{BLOCKED} {why}")));
+        assert!(says("ferramenta desconhecida").is_ok());
+        assert!(says(SILENT).is_err());
     }
 
     /// No Unix a `\` é nome de arquivo: `loja\x` é um arquivo FORA de `/home/u/loja`.

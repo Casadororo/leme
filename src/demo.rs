@@ -666,7 +666,9 @@ fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
     }
     // O leitor que confere de quem é o id do canal (`slack::resolve`): só os canais do demo existem.
     if line.contains("Você confere um destino do Slack") {
-        let said = if line.contains("C0LOJA42") {
+        let said = if line.contains("C0LOJA42") && line.contains("slack_read_thread") {
+            "Channel: #loja-suporte (C0LOJA42)\n\nTHREAD: [Ana Lima]\n> > Alguém viu pedido duplicado de novo hoje?\n\nNo thread messages\n"
+        } else if line.contains("C0LOJA42") {
             "Channel: #loja-suporte (C0LOJA42)\n\n"
         } else if line.contains("C0GERAL77") {
             "Channel: #geral (C0GERAL77)\n\n"

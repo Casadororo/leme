@@ -2621,6 +2621,7 @@ impl Chat<'_> {
                     "card" => cards::create(&c, &cfg, p, Some(&watch)),
                     "merge" => merge::run(&cfg, &p.args),
                     "conferencia" => checked_run(&cfg, &p.args, task.as_deref()),
+                    "pesquisa" => web_research(&cfg, p),
                     k => Err(format!("o leme ainda não executa «{k}»").into()),
                 })
             });
@@ -3066,7 +3067,10 @@ fn card_out(c: &Connection, id: i64) -> Res<Out> {
         cancelable: actions::cancelable(&p.kind),
         tier_label: actions::tier_words(t).into(),
         opens: p.args["rotulo"].as_str().and_then(actions::clean_label),
-        open: t == actions::Tier::T3 || hidden.as_ref().is_some_and(|h| h.1),
+        // A pergunta que vai à web se lê inteira.
+        open: t == actions::Tier::T3
+            || p.kind == "pesquisa"
+            || hidden.as_ref().is_some_and(|h| h.1),
         hides: hidden.map(|h| h.0),
     })
 }
@@ -3125,6 +3129,21 @@ fn checked_run(cfg: &Config, args: &Value, task: Option<&Path>) -> Res<actions::
         format!("conferência rodada: {head}"),
         None,
     ))
+}
+
+/// Começa a pesquisa na web que esperava o Enter, com a pergunta do cartão. Ela grava a própria tarefa.
+fn web_research(cfg: &Config, p: &actions::Proposal) -> Res<actions::Done> {
+    let question = actions::plain_text(p.args["texto"].as_str().unwrap_or_default())?;
+    crate::research::start(
+        cfg,
+        &question,
+        p.args["titulo"].as_str(),
+        &[],
+        true,
+        p.args["complexo"] == true,
+        &json!({"ws": p.ws, "nucleo": std::process::id()}),
+    )?;
+    Ok(actions::Done::new("a pesquisa na web começou", None))
 }
 
 /// O registro `turn` do log. `cost` é o custo deste turno e `total` o do processo do cérebro até
@@ -4270,6 +4289,49 @@ pub mod tests {
             s.task.text.unwrap(),
             "«contar» terminou bem:\n1 entrada.txt"
         );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A pesquisa na web que esperava o Enter abre com a pergunta inteira à vista e começa com ela, só
+    /// com a web, na frente que pediu.
+    #[test]
+    fn an_approved_web_question_starts_as_the_card_showed_it() {
+        let cfg = crate::fronts::tests::config("acao-pesquisa");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        actions::open_turn(&cfg, "pedidos", "pesquisa").unwrap();
+        actions::contaminate(&cfg).unwrap();
+        let text = (1..9).map(|n| format!("linha {n}\n")).collect::<String>();
+        let args = json!({"texto": text, "titulo": "Versão do Rust", "complexo": false});
+        let id = actions::propose(&c, &cfg, "pesquisa", &args, "", true).unwrap();
+        let card = card_out(&c, id).unwrap();
+        assert!(
+            matches!(&card, Out::Proposal { open: true, needs_enter: true, verb, .. } if verb == "Pesquisar"),
+            "{card:?}"
+        );
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, c, tx);
+        r.pending = vec![id];
+        r.say("").unwrap();
+        r.settle().unwrap();
+        let outs: Vec<Out> = rx.try_iter().collect();
+        assert!(
+            outs.iter()
+                .any(|o| matches!(o, Out::Decided { status, line, .. }
+                if status == "feita" && line == "✓ a pesquisa na web começou")),
+            "{outs:?}"
+        );
+        let s = tasks::all(&cfg).pop().unwrap();
+        assert_eq!(
+            (
+                s.pergunta.as_deref(),
+                s.web,
+                s.task.ws.as_deref(),
+                s.repos.len()
+            ),
+            (Some(text.as_str()), true, Some("pedidos"), 0)
+        );
+        assert_eq!(s.nucleo, Some(std::process::id()));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

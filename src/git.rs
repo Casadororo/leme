@@ -817,10 +817,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Um FIFO na pasta do git faria a conferência ou o `git` esperar para sempre.
+    /// Um FIFO na pasta do git faria a conferência ou o `git` esperar para sempre: o teste tem prazo.
     #[cfg(unix)]
     #[test]
     fn a_special_file_in_the_git_folder_is_refused() {
+        crate::worker::in_time(Duration::from_secs(90), special_files)
+            .expect("a conferência falhou ou esperou o arquivo especial");
+    }
+
+    #[cfg(unix)]
+    fn special_files() {
         let (root, loja, _, dep) = embedded("git-especial");
         let fifo = |at: PathBuf| {
             let _ = std::fs::remove_file(&at);

@@ -512,6 +512,7 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   repositórios que a pergunta envolve e na do leme, o histórico delas e o GitHub (`git` e `gh` só de
   leitura, pelo portão do histórico de `.claude/rules/seguranca.md`), nenhum MCP. Quando a pergunta
   pede a web, só WebSearch e WebFetch, sem pasta nem GitHub; o que é do código o cérebro lê e junta.
+  Num turno contaminado, a pesquisa com a web vira um cartão (`pesquisa`, T1) e começa com o Enter.
   O cérebro lê o mesmo histórico, pelo mesmo portão, dentro do
   turno: uma pergunta sobre um PR ou uma branch se responde em segundos, sem tarefa. O cérebro o chama sozinho quando a pergunta pede ler muito código ou docs, juntar
   fontes ou raciocinar em vários passos, ou quando a memória voltou fraca; o operador força com

@@ -296,6 +296,9 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   que a pergunta envolve e a do leme ou, quando o cérebro pede, só a web, e devolve a resposta com as
   fontes (`arquivo:linha`, URL), que o cérebro usa para responder. Quem busca na web não lê o seu
   código: se a pergunta precisa dos dois, o cérebro lê o código e junta os dois na resposta.
+- Se o turno já leu texto de outra fonte (Slack, card, web, a saída de uma conferência), a pesquisa na
+  web vira um cartão com a pergunta inteira, e só começa com o seu Enter. A que lê só o seu código
+  começa na hora.
 - `/fundo <pergunta>` força: a mensagem vai ao cérebro com a ordem de aprofundar.
 - A pesquisa roda fora da conversa, como tarefa do painel (acima), e o passo dobra na linha do
   turno com o tempo e o custo dela; o custo do fim da linha é o do turno inteiro
@@ -826,6 +829,8 @@ npm --prefix app run dev:window             # a janela de verdade, só quando vo
 - **A ordem guardada nunca aprova nada:** ela só lê. O que sai para outras pessoas continua pedindo o
   Enter (ou o nome digitado) num turno seu. Por isso uma ordem roda a pesquisa, e nunca um trabalho
   num repositório: achou algo para corrigir, você pede o trabalho a partir da tarefa.
+- **Uma ordem que busca na web** não se agenda num turno que já leu texto de outra fonte. Mande só o
+  pedido, numa mensagem à parte.
 - **Lembrete**, no mesmo agendador: «me lembra de conferir a versão no ar às 17:30». Na hora, uma linha
   âmbar na conversa («lembrete: conferir a versão no ar»), o som e a notificação do sistema de
   «precisa de você» (Configurações › Notificações, «A agenda chama você»).

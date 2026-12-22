@@ -93,7 +93,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
                 "canal": {"type": "string", "description": "id do canal (C…, G…) ou da pessoa (U…). O leme lê no Slack de quem é o id e mostra esse nome no cartão. Para uma pessoa, use o id dela (U…) e não o da conversa direta (D…), que ele não consegue conferir"},
                 "fio": {"type": "string", "description": "ts da mensagem-mãe, se for resposta num fio"},
                 "canal_nome": {"type": "string", "description": "o nome do canal como o operador o conhece (#loja-suporte) ou o da pessoa, como o Slack mostrou na leitura: o leme o compara com o destino do id e avisa se não for o mesmo"},
-                "fio_inicio": {"type": "string", "description": "as primeiras palavras da mensagem-mãe do fio, como o Slack mostrou, para o operador reconhecer o fio"},
+                "fio_inicio": {"type": "string", "description": "as primeiras palavras da mensagem-mãe do fio, como o Slack mostrou: o leme lê o fio e mostra no cartão o começo dele, e só usa este se não conseguir ler"},
                 "texto": {"type": "string", "description": "o texto exato, pronto para enviar"},
                 "rotulo": {"type": "string", "description": "como o operador chama o lugar do link do que isto cria, em poucas palavras (vai no botão «Abrir no …»); sem ele, o botão mostra o endereço"},
                 "motivo": {"type": "string"}},
@@ -146,7 +146,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "aprofundar",
-            "description": "Passa a pergunta a uma pesquisa com um modelo mais forte e mais tempo, só de leitura e sem memória: ela lê o código e os docs das pastas dos repositórios ou, com web true, só a web, e escreve a resposta com as fontes (arquivo:linha, URL). Nunca os dois: quando a pergunta precisa do código e da web, leia o código você, peça a ela a parte da web e junte os dois na resposta. Roda fora da conversa, no painel do operador: a ferramenta volta na hora, e o resultado chega numa próxima mensagem do operador, com o resumo. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
+            "description": "Passa a pergunta a uma pesquisa com um modelo mais forte e mais tempo, só de leitura e sem memória: ela lê o código e os docs das pastas dos repositórios ou, com web true, só a web, e escreve a resposta com as fontes (arquivo:linha, URL). Nunca os dois: quando a pergunta precisa do código e da web, leia o código você, peça a ela a parte da web e junte os dois na resposta. Roda fora da conversa, no painel do operador: a ferramenta volta na hora, e o resultado chega numa próxima mensagem do operador, com o resumo. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Com web, se você já leu texto de outras pessoas neste turno, ela vira um cartão com a pergunta e espera o Enter do operador: pesquise antes de ler. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
             "inputSchema": {"type": "object", "properties": {
                 "pergunta": {"type": "string", "description": "a pergunta completa, com o contexto que a memória e a conversa já trouxeram: a pesquisa não tem memória. Sem web, ela lê também o histórico (git) e os PRs, as issues e o CI no GitHub (gh), só leitura. Com web, a pergunta vai a buscadores e páginas: ponha só o que pode sair, nunca código, dado ou nome interno"},
                 "titulo": {"type": "string", "description": "o título que o operador vê no painel: curto (até 60 caracteres), de gente, o que a pesquisa quer saber, como «O aviso das settings que vencem é falso positivo?». Nunca o começo da pergunta"},
@@ -325,12 +325,28 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 .flatten()
                 .filter_map(Value::as_str)
                 .collect();
+            let web = args["web"] == true;
+            if web && t["contaminado"] == true {
+                // A pergunta sai da máquina, e o que entrou no turno (até a saída de uma conferência)
+                // pode tê-la escrito: o operador a lê inteira antes.
+                research::only_one(&repos, web)?;
+                let a = json!({"texto": actions::plain_text(question)?, "titulo": args["titulo"],
+                    "complexo": args["complexo"] == true});
+                let c = db::open(&cfg.db_path())?;
+                let id = actions::propose(&c, cfg, "pesquisa", &a, "", true)?;
+                return Ok(format!(
+                    "Proposta {id} criada: a pergunta vai para a web, e o turno leu texto de outras \
+                     fontes, então o operador a vê inteira e começa a pesquisa com Enter. Ainda não \
+                     começou: responda com o que você tem e diga que a pesquisa espera o Enter dele. Não \
+                     proponha outra neste turno."
+                ));
+            }
             research::start(
                 cfg,
                 question,
                 args["titulo"].as_str(),
                 &repos,
-                args["web"] == true,
+                web,
                 args["complexo"] == true,
                 &t,
             )?;
@@ -350,7 +366,7 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let text = args["texto"].as_str().unwrap_or_default();
             if actions::check_needs_enter(&t) {
                 // O que não rodaria nem vira cartão.
-                crate::verify::accept(cfg, name, text)?;
+                let (_, text) = crate::verify::accept(cfg, name, text)?;
                 let c = db::open(&cfg.db_path())?;
                 let a = json!({"nome": name, "texto": text});
                 let id = actions::propose(&c, cfg, "conferencia", &a, "", true)?;
@@ -509,6 +525,15 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                         .into(),
                 );
             }
+            // O texto da ordem vai à web a cada vez, sem ninguém para lê-lo na hora.
+            if args["web"] == true && args["tipo"] != "lembrete" && t["contaminado"] == true {
+                return Err(
+                    "uma pesquisa na web não se agenda depois de ler texto de outras fontes no mesmo \
+                     turno: peça ao operador que mande de novo só o pedido de agendar, com o que ela \
+                     deve procurar, e agende antes de ler qualquer coisa."
+                        .into(),
+                );
+            }
             let now = crate::time::now_ms();
             let ws = t["ws"].as_str().filter(|w| !w.is_empty()).map(String::from);
             let o = agenda::create(cfg, args, ws, now)?;
@@ -619,6 +644,10 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             slack::approved(&a)?;
             // De quem é o id quem diz é o Slack, e não o nome que o modelo deu.
             let a = slack::checked(cfg, a);
+            // O começo do fio volta ao cérebro na resposta, e é de outra pessoa.
+            if a.get(slack::THREAD).is_some() {
+                actions::contaminate(cfg)?;
+            }
             let c = db::open(&cfg.db_path())?;
             let id = actions::propose(&c, cfg, "envio", &a, &rationale, true)?;
             let note =
@@ -1328,6 +1357,79 @@ mod tests {
             p.asked
         ));
         assert!(actions::taint_warning(&p).is_some());
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A pergunta que vai à web num turno com texto de outras fontes (até só o de uma conferência) vira
+    /// um cartão com ela inteira, e nada começa sem o Enter; sem web, ou com o turno limpo, segue
+    /// direta. Agendar essa pesquisa é recusado.
+    #[test]
+    fn a_web_question_after_foreign_text_waits_for_the_enter() {
+        let cfg = crate::fronts::tests::config("mcp-web");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        let call = |name: &str, args: Value| {
+            let r = handle(
+                &cfg,
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                    "params":{"name":name,"arguments":args}}),
+            )
+            .unwrap();
+            let text = r["result"]["content"][0]["text"].as_str().unwrap();
+            (r["result"]["isError"] == true, text.to_string())
+        };
+        let started = || crate::tasks::all(&cfg).len();
+        let question = "Qual a versão atual do Rust?\nCite a página.";
+        let web = |q: &str| json!({"pergunta": q, "titulo": "versão do Rust", "web": true});
+        let mut last = 0;
+        for only_check in [false, true] {
+            actions::open_turn(&cfg, "pedidos", "pesquisa a versão do Rust").unwrap();
+            match only_check {
+                true => actions::contaminate_by_check(&cfg).unwrap(),
+                false => actions::contaminate(&cfg).unwrap(),
+            }
+            let (err, text) = call("aprofundar", web("oi\u{200b}"));
+            assert!(err && text.contains("não aparece na tela"), "{text}");
+            let (err, text) = call("aprofundar", web(question));
+            assert!(!err && text.contains("Ainda não começou"), "{text}");
+            assert_eq!(started(), 0, "nada saiu");
+            let ids = actions::pending_after(&c, last, "pedidos").unwrap();
+            assert_eq!(ids.len(), 1);
+            last = ids[0];
+            let p = actions::get(&c, last).unwrap();
+            assert_eq!(
+                (p.kind.as_str(), &p.args["texto"]),
+                ("pesquisa", &json!(question))
+            );
+            assert!(actions::needs_enter(
+                actions::tier(&p.kind),
+                p.contaminated,
+                p.asked
+            ));
+            assert!(actions::warning(&p).unwrap().contains("web"));
+            let card = actions::card_lines(&p).join("\n");
+            assert!(card.contains("│ Cite a página."), "{card}");
+        }
+        let order = |web: bool| {
+            json!({"tipo": "pesquisa", "nome": "versão", "texto": "a versão do Rust", "cada_min": 60,
+                "web": web, "ordem": "pesquisa a versão do Rust"})
+        };
+        let (err, text) = call("agendar", order(true));
+        assert!(err && text.contains("não se agenda"), "{text}");
+        assert!(!call("agendar", order(false)).0);
+        // O código não sai da máquina: sem web, começa na hora.
+        let (err, text) = call("aprofundar", json!({"pergunta": "onde fica o frete?"}));
+        assert!(!err && text.contains("começou"), "{text}");
+        assert_eq!(started(), 1);
+        actions::open_turn(&cfg, "pedidos", "pesquisa a versão do Rust").unwrap();
+        assert!(!call("agendar", order(true)).0);
+        assert!(!call("aprofundar", web(question)).0);
+        assert_eq!(started(), 2);
+        assert!(
+            actions::pending_after(&c, last, "pedidos")
+                .unwrap()
+                .is_empty()
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

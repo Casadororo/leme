@@ -28,10 +28,9 @@ núcleo, com teste.
   - **O `leme mcp --regra` confere cada chamada** (`src/agy_read.rs`): `ler_arquivo`, `listar_pasta`,
     `procurar_texto` (`git grep`) e `historico`. Arquivo só dentro das pastas da regra, também depois
     de seguir as ligações, sem segredo, sem `.git`, `.netrc`, `.npmrc` nem `.pypirc`, e a busca pula
-    cada um deles. O segredo versionado também não sai do histórico: o trecho dele some do diff
-    (`log -p`, `show`, `diff`, `gh pr diff`), `revisão:caminho` de um segredo é recusado, e um
-    conteúdo pedido pelo id também, porque o id não diz o arquivo. O config do repositório não muda
-    a saída (cor e colunas desligadas) nem faz o `git` rodar `diff.external`, driver de diff,
+    cada um deles. O segredo versionado também não sai do histórico, pelo mesmo corte do Claude Code
+    («Histórico», abaixo). O config do repositório não muda
+    a saída (cor, colunas e nomes de arquivo relativos desligados) nem faz o `git` rodar `diff.external`, driver de diff,
     `textconv`, hook, `ext::` ou o `uploadpack` do remoto. O `continuar` leva a marca de texto de
     terceiros do resultado cortado. O `historico` passa pela mesma conferência da conversa no Claude Code
     (`history::check_read`), um comando por chamada, e quem executa é o leme, sem shell. A análise e
@@ -132,6 +131,9 @@ núcleo, com teste.
   - **Com texto de terceiros no turno, pede o Enter** (T1): o cartão mostra o comando e o texto exato.
     A contaminação que só as próprias conferências trouxeram não conta, senão corrigir a consulta e
     conferir de novo no mesmo turno pararia a cada vez; qualquer outra origem no turno volta a pedir.
+  - **O texto que o operador aprova é o que ele lê** (`actions::plain_text`): um caractere de controle,
+    fora a quebra de linha e a tabulação, ou um invisível do Unicode é recusado, na conferência e na
+    pergunta que vai à web.
   - **No `psql`, texto com `\` não roda:** ela abre os comandos do programa, e um deles roda o shell.
     Que a consulta só leia, quem garante é o usuário do banco (só `SELECT`, nunca superusuário), e não
     o `default_transaction_read_only`, que o próprio texto desliga.
@@ -145,15 +147,17 @@ núcleo, com teste.
 
   | Nível | Exemplos | Como roda |
   |:-|:-|:-|
-  | T0 descobrir | memória, conferência, ler código e docs, ler Slack, ler cards, aprofundar (o trabalhador de pesquisa, só dentro de um turno aberto pelo operador) | direto |
-  | T1 interno e reversível | começar um trabalho num repositório; uma conferência num turno contaminado | só pedido pelo operador: as palavras dele no turno, ou o «sim» dele («pode», «manda», a mensagem inteira) à oferta do turno anterior; direto e cancelável, ou cartão + Enter com o turno contaminado. A ideia do leme não vira ação nem cartão: vira uma frase de oferta na resposta |
+  | T0 descobrir | memória, conferência, ler código e docs, ler Slack, ler cards, aprofundar (o trabalhador de pesquisa, só dentro de um turno aberto pelo operador; com a web, só com o turno limpo) | direto |
+  | T1 interno e reversível | começar um trabalho num repositório; uma conferência ou uma pesquisa na web num turno contaminado | só pedido pelo operador: as palavras dele no turno, ou o «sim» dele («pode», «manda», a mensagem inteira) à oferta do turno anterior; direto e cancelável, ou cartão + Enter com o turno contaminado. A ideia do leme não vira ação nem cartão: vira uma frase de oferta na resposta |
   | T2 visível a outras pessoas | mensagem no Slack, abrir card, comentário em PR ou card | cartão com o texto e o destino exatos + Enter; editou, pede de novo |
   | T3 difícil de desfazer | merge, deploy, mover, arquivar ou decidir card, apagar | ordem explícita + o nome do alvo digitado (o núcleo recusa a aprovação sem ele, venha de onde vier) |
 
 - **Nada fora de um pedido:** o núcleo recusa ação ou proposta que não nasceu num turno aberto por
   mensagem do operador. Parado, o leme não sugere nada.
 - **Turno contaminado:** se entrou texto de terceiros no turno (Slack, a web que o aprofundar leu,
-  card alheio), qualquer saída para fora no mesmo turno pede Enter, mesmo a que rodaria direto.
+  card alheio), qualquer saída para fora no mesmo turno pede Enter, mesmo a que rodaria direto. Quem
+  muda o turno o trava antes (`actions::edit_turn`): o núcleo, o portão e o `leme mcp` o gravam ao mesmo
+  tempo, e uma gravação apagaria a marca da outra.
 - **Pré-condições** de uma proposta são conferidas de novo na hora de executar.
 - **Log de ações** só de acréscimo, com o que foi pedido, aprovado e feito.
 
@@ -215,8 +219,11 @@ núcleo, com teste.
   lê no Slack de quem é o id, com um leitor que só pode fazer aquela chamada (a entrada inteira
   conferida pelo portão), e o nome sai do resultado da ferramenta, nunca da resposta do leitor nem dos
   argumentos do cérebro. O cartão mostra esse nome, e avisa quando ele não é o que o modelo disse. Sem
-  conseguir conferir (o Slack não respondeu, o id não existe, uma conversa direta `D…`), o cartão põe
-  o id ao lado do nome e diz que não conferiu.
+  conseguir conferir (o Slack não respondeu em 20 s, o id não existe, uma conversa direta `D…`), o
+  cartão põe o id ao lado do nome e diz que não conferiu.
+- **O começo do fio também é o que o Slack mostrou:** numa resposta, a mesma chamada lê o fio, e o
+  cartão mostra o começo da mensagem-mãe. Sem ler, o que o modelo disse vai com «não conferido» e o
+  aviso.
 - O que se lê do Slack é texto de terceiros: nunca vira fato confiável.
 - **Só as ferramentas do trabalhador:** os dois sobem com os outros servidores MCP da conta negados
   no `--settings`, e, no Slack, com as ferramentas que não são as deles negadas pelo nome (o leitor
@@ -251,11 +258,21 @@ volta ao modelo:
 
 - **Quem roda o `git` e o `gh` é o leme.** O portão troca cada um do comando liberado por
   `leme _ler <regra> …` (o `updatedInput` do hook, sem `permissionDecision`: o `--allowedTools`
-  continua decidindo). O `_ler` confere tudo de novo sozinho, roda sem shell e **tira o segredo
-  versionado**: o trecho dele some do diff (`log -p`, `show`, `diff`, `gh pr diff`), e o conteúdo pedido
-  pelo id é recusado, como no `agy`, pelo mesmo código (`agy_read::reading`). Com o hook mudo, o
-  comando cru do modelo não tem permissão. O que o `gh api` devolve em JSON (o `patch` de um arquivo, um
-  blob pelo id) não passa por esse corte.
+  continua decidindo). O `_ler` confere tudo de novo sozinho, roda sem shell e tira o segredo
+  versionado, como no `agy`, pelo mesmo código (`agy_read::reading`). Com o hook mudo, o
+  comando cru do modelo não tem permissão.
+- **O segredo versionado não sai do histórico.** O corte reconhece o arquivo pelo nome, então nada que
+  esconda o nome passa:
+  - **No diff** (`log -p`, `show`, `diff`, `gh pr diff`), o trecho do arquivo some, do cabeçalho até a
+    última linha que o `@@` conta. Ficam recusados `--relative`, `--word-diff`, `--graph` junto com o
+    diff e o `--color` do `gh`.
+  - **O nome de um objeto tem de dizer o arquivo:** `revisão:caminho`, com um commit, uma branch ou uma
+    tag antes do `:` e o caminho contado da raiz (`./x` conta da pasta do `-C`). O id de um conteúdo ou
+    de uma pasta é recusado (a lista de uma pasta vem do `ls-tree`), e o `diff` não compara duas pastas.
+  - **No `gh api`**, o diff e o conteúdo de um arquivo de segredo saem do JSON, e uma resposta que não
+    coube inteira é um erro. O que vem de um `--jq` não traz diff nenhum. São recusados o conteúdo
+    pelo id (`git/blobs`), o pacote do repositório (`tarball`, `zipball`), `-i` e `-t`; o caminho se
+    confere como o servidor o lê (`%2E` é um ponto).
 
 - **Um comando só** para o trabalhador e a pesquisa: nem encadeamento, nem substituição, nem
   redirecionamento em qualquer lugar, nem entre aspas. **O cérebro encadeia** comandos de leitura com
@@ -333,6 +350,10 @@ volta ao modelo:
   nenhum `git` nem `gh`. Um texto plantado num arquivo ou numa página faria a mesma sessão ler o
   código e mandá-lo para fora dentro de um endereço. O pedido (e a ordem da agenda) que junta a web
   com um repositório é recusado, e quem precisa dos dois lê o código na conversa e junta.
+- **Com texto de outra fonte no turno, a pesquisa na web pede o Enter** (T1): o cartão mostra a pergunta
+  inteira, porque ela sai da máquina e o que entrou no turno pode tê-la escrito. Aqui a saída de uma
+  conferência também conta. Sem a web, segue direta. A ordem da agenda com a web, nesse turno, é
+  recusada: ela iria à web a cada vez sem ninguém para ler.
 - Um teto de custo por chamada (`--max-budget-usd`) e um prazo; `/parar` e Ctrl+C o param.
 - Usou a web ou leu texto de outras pessoas no GitHub, o turno que recebe o resultado fica
   contaminado.

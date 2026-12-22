@@ -306,7 +306,7 @@ impl Server {
         crate::history::check_read(command, &self.rule)?;
         let words = crate::history::words_in(one, true)?;
         let (ok, out, err) = run(reading(&words, &self.rule)?)?;
-        let out = without_secrets(&out);
+        let out = without_secrets(&words, &out)?;
         if crate::history::third_party(one) {
             crate::actions::contaminate(cfg)?;
         }
@@ -333,7 +333,14 @@ fn reading(words: &[String], rule: &Value) -> Res<std::process::Command> {
         Some("gh") => {
             let prog = std::env::var("LEME_GH").unwrap_or_else(|_| "gh".into());
             let mut cmd = crate::platform::program(&prog);
-            crate::git::guard(&mut cmd).args(&words[1..]);
+            // Estas duas pediriam cor mesmo fora do terminal.
+            crate::git::guard(&mut cmd)
+                .env_remove("CLICOLOR_FORCE")
+                .env_remove("GH_FORCE_TTY");
+            match from_api(words) {
+                true => cmd.args(api_args(&words[1..])),
+                false => cmd.args(&words[1..]),
+            };
             cmd
         }
         _ => return Err("só git e gh de leitura".into()),
@@ -361,6 +368,13 @@ pub fn reader_main(args: &[String]) -> Res<i32> {
     });
     let mut from = std::io::BufReader::new(child.stdout.take().ok_or("sem stdout")?);
     let mut to = std::io::stdout().lock();
+    // O JSON da `api` só se confere inteiro.
+    if from_api(words) {
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut from, &mut out)?;
+        let shown = without_secrets(words, &String::from_utf8_lossy(&out))?;
+        let _ = to.write_all(shown.as_bytes());
+    }
     let (mut hide, mut line) = (Hide::default(), Vec::new());
     while std::io::BufRead::read_until(&mut from, b'\n', &mut line)? > 0 {
         let shown = String::from_utf8_lossy(&line);
@@ -408,40 +422,78 @@ fn allowed(path: &str, rule: &Value) -> Result<PathBuf, String> {
     Ok(real)
 }
 
-fn secret_file(path: &str) -> bool {
+pub(crate) fn secret_file(path: &str) -> bool {
     let git = |c: &str| matches!(c.to_ascii_lowercase().as_str(), ".git" | "git~1");
     path.split(['/', '\\']).any(git) || crate::agy::is_secret_path(path)
 }
 
-/// O segredo versionado não sai do histórico pelo nome do objeto: nem por `revisão:caminho` de um
-/// arquivo de segredo, nem pelo id de um conteúdo, que não diz de que arquivo é.
+/// O segredo versionado não sai do histórico pelo nome do objeto. O nome tem de dizer de que arquivo
+/// é: `revisão:caminho`, com um commit ou uma tag antes do `:` e o caminho desde a raiz. O id de um
+/// conteúdo ou de uma pasta não diz.
 fn no_secret_object(dir: &str, words: &[String]) -> Res<()> {
-    let ask = |args: &[&str]| -> Res<String> {
+    let ask = |args: &[&str]| -> Res<Option<String>> {
         let mut cmd = git();
         cmd.args(["-C", dir]).args(args);
-        Ok(run(cmd)?.1)
+        let (ok, out, _) = run(cmd)?;
+        Ok(ok.then(|| out.trim().to_string()))
     };
-    for word in words.iter().skip(1).take_while(|w| *w != "--") {
-        if word.starts_with('-') {
-            // O diff diria `config` em vez de `.aws/config`, e o corte não veria o segredo.
-            if word.strip_prefix("--relative=").is_some_and(secret_file) {
-                return Err(format!("{word} é pasta de segredo: o leme não lê").into());
-            }
-            continue;
+    let sub = words.first().map(String::as_str).unwrap_or_default();
+    // Só nestes o que vem depois do `--` é caminho; no `cat-file` ainda é o objeto.
+    let paths = matches!(sub, "log" | "show" | "diff");
+    for word in words
+        .iter()
+        .skip(1)
+        .take_while(|w| !paths || *w != "--")
+        .filter(|w| !w.starts_with('-'))
+    {
+        let refused = || format!("{word} é arquivo de segredo: o leme não lê");
+        if word.split(':').skip(1).any(secret_file) {
+            return Err(refused().into());
         }
-        if word.contains(':') {
-            // Toda parte depois do primeiro `:`: em `:0:.npmrc` o caminho é a última.
-            if word.split(':').skip(1).any(secret_file) {
-                return Err(format!("{word} é arquivo de segredo: o leme não lê").into());
+        // O nome inteiro e, num intervalo com caminho, cada lado dele; o sem caminho o `--revs-only`
+        // abre.
+        let sides = rev_and_path(word)
+            .and_then(|_| word.split_once(".."))
+            .map(|(a, b)| [a, b]);
+        for name in std::iter::once(word.as_str()).chain(sides.into_iter().flatten()) {
+            let name = name.trim_start_matches(['^', '.']);
+            let Some((rev, path)) = rev_and_path(name) else {
+                let ids = ask(&["rev-parse", "--revs-only", name])?.unwrap_or_default();
+                for id in ids.lines() {
+                    let peeled = format!("{}^{{}}", id.trim_start_matches('^'));
+                    let kind = ask(&["cat-file", "-t", &peeled])?.unwrap_or_default();
+                    if kind == "blob" || kind == "tree" && !matches!(sub, "ls-tree" | "rev-parse") {
+                        return Err(format!(
+                            "{word} é o id de um conteúdo ou de uma pasta: peça o arquivo como \
+                             revisão:caminho, e a lista de uma pasta com o ls-tree"
+                        )
+                        .into());
+                    }
+                }
+                continue;
+            };
+            let from = match relative(path) {
+                true => ask(&["rev-parse", "--show-prefix"])?.unwrap_or_default(),
+                false => String::new(),
+            };
+            if secret_file(&from_root(&from, path)) {
+                return Err(refused().into());
             }
-            continue;
-        }
-        // `--revs-only` abre também um intervalo (`a..b`) nos ids dele.
-        for id in ask(&["rev-parse", "--revs-only", word])?.lines() {
-            let peeled = format!("{}^{{}}", id.trim_start_matches('^'));
-            if ask(&["cat-file", "-t", &peeled])?.trim() == "blob" {
+            // Um texto com `:` (o de um `--grep`, uma data) não é objeto nenhum.
+            let Some(kind) = ask(&["cat-file", "-t", name])? else {
+                continue;
+            };
+            let commit = format!("{rev}^{{commit}}");
+            if !rev.is_empty() && ask(&["rev-parse", "--verify", "--quiet", &commit])?.is_none() {
                 return Err(format!(
-                    "{word} é o id de um conteúdo: peça o arquivo como revisão:caminho"
+                    "{word}: antes do «:» vai um commit, uma branch ou uma tag, e não o id de uma pasta"
+                )
+                .into());
+            }
+            // Duas pastas comparadas sairiam com o caminho a partir delas.
+            if sub == "diff" && kind == "tree" {
+                return Err(format!(
+                    "{word} é uma pasta: compare os commits, com a pasta depois de --"
                 )
                 .into());
             }
@@ -450,12 +502,62 @@ fn no_secret_object(dir: &str, words: &[String]) -> Res<()> {
     Ok(())
 }
 
+/// `revisão:caminho` como o `git` o divide: no primeiro `:` fora de chaves (`HEAD^{/fix: frete}` é
+/// só revisão). O do índice (`:caminho`, `:0:caminho`) vem sem revisão.
+fn rev_and_path(name: &str) -> Option<(&str, &str)> {
+    let mut depth = 0usize;
+    let at = name.char_indices().find_map(|(i, c)| {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ':' if depth == 0 => return Some(i),
+            _ => {}
+        }
+        None
+    })?;
+    let (rev, path) = (&name[..at], &name[at + 1..]);
+    let staged = rev.is_empty() && matches!(path.as_bytes(), [b'0'..=b'3', b':', ..]);
+    Some((rev, if staged { &path[2..] } else { path }))
+}
+
+/// `./x` e `../x` contam da pasta do `-C`, e não da raiz.
+fn relative(path: &str) -> bool {
+    ["./", "../", ".\\", "..\\"]
+        .iter()
+        .any(|p| path.starts_with(p))
+}
+
+/// O caminho desde a raiz do repositório, com a pasta do `-C` (`prefix`) na frente do relativo.
+fn from_root(prefix: &str, path: &str) -> String {
+    if !relative(path) {
+        return path.to_string();
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for p in prefix.split('/').chain(path.split(['/', '\\'])) {
+        match p {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    parts.join("/")
+}
+
 /// Os argumentos do `git`, sem o que executa programa de fora nem o que esconderia o nome dos
 /// arquivos na saída. Vão antes do `--`, para valer sobre os do modelo.
 fn git_args(words: &[String]) -> Vec<&str> {
     let mut args: Vec<&str> = words.iter().map(String::as_str).collect();
     let extra: &[&str] = match args.get(2).copied() {
-        Some("log" | "show" | "diff") => &["--no-ext-diff", "--no-textconv", "--no-color"],
+        // O prefixo e o nome inteiro, para o corte do segredo reconhecer o arquivo.
+        Some("log" | "show" | "diff") => &[
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+        ],
         // O `remote.*.uploadpack` do config é um comando que o `git` rodaria.
         Some("ls-remote") => &["--upload-pack=git-upload-pack"],
         _ => return args,
@@ -469,39 +571,204 @@ fn git_args(words: &[String]) -> Vec<&str> {
     args
 }
 
-/// Tira do diff o trecho de cada arquivo de segredo: `log -p`, `show`, `diff` e `gh pr diff`.
-fn without_secrets(out: &str) -> String {
+/// A saída sem o conteúdo dos arquivos de segredo: o trecho de cada um no diff (`log -p`, `show`,
+/// `diff`, `gh pr diff`) e, na `api`, o diff que vem dentro do JSON.
+fn without_secrets(words: &[String], out: &str) -> Res<String> {
+    if from_api(words)
+        && let Some(shown) = api_shown(
+            out,
+            words.iter().any(|w| crate::history::flag(w, "-q", "--jq")),
+        )?
+    {
+        return Ok(shown);
+    }
     let mut hide = Hide::default();
-    out.split_inclusive('\n').map(|l| hide.pass(l)).collect()
+    Ok(out.split_inclusive('\n').map(|l| hide.pass(l)).collect())
 }
 
-/// O corte de `without_secrets`, uma linha por vez.
+fn from_api(words: &[String]) -> bool {
+    words.first().is_some_and(|w| w == "gh") && words.get(1).is_some_and(|w| w == "api")
+}
+
+const HIDDEN: &str = "[diff de arquivo de segredo omitido]";
+
+/// O JSON da `api` sem o diff dos arquivos de segredo; `None` quando a resposta não é JSON (um diff
+/// pedido com `Accept`), e quem corta é o `Hide`. O que passou por um `--jq` já saiu sem diff nenhum
+/// (`no_patch`).
+fn api_shown(out: &str, by_jq: bool) -> Res<Option<String>> {
+    if !out.trim_start().starts_with(['{', '[']) {
+        return Ok(None);
+    }
+    let pages: Result<Vec<Value>, _> = serde_json::Deserializer::from_str(out)
+        .into_iter::<Value>()
+        .collect();
+    let Ok(mut pages) = pages else {
+        let diff = ["\"patch\"", "\"diff_hunk\""]
+            .iter()
+            .any(|k| out.contains(k));
+        return match diff && !by_jq {
+            true => Err("a resposta não coube inteira: peça menos com --jq".into()),
+            false => Ok(None),
+        };
+    };
+    let mut hid = false;
+    for page in &mut pages {
+        hide_patches(page, &mut hid);
+    }
+    Ok(Some(match hid {
+        true => pages.iter().map(|p| format!("{p}\n")).collect(),
+        false => out.to_string(),
+    }))
+}
+
+/// Troca o diff e o conteúdo de cada objeto que diz ser de um arquivo de segredo.
+fn hide_patches(v: &mut Value, hid: &mut bool) {
+    match v {
+        Value::Array(list) => list.iter_mut().for_each(|v| hide_patches(v, hid)),
+        Value::Object(o) => {
+            let secret = ["filename", "previous_filename", "path"]
+                .iter()
+                .any(|k| o.get(*k).and_then(Value::as_str).is_some_and(secret_file));
+            for (k, v) in o.iter_mut() {
+                if secret && matches!(k.as_str(), "patch" | "diff_hunk" | "content") {
+                    (*v, *hid) = (HIDDEN.into(), true);
+                } else {
+                    hide_patches(v, hid);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A expressão do modelo sobre a resposta sem diff nenhum: depois do `--jq` não dá para saber de que
+/// arquivo cada texto veio. A quebra de linha fecha um comentário dela.
+fn no_patch(jq: &str) -> String {
+    let cut = "\"[o --jq não traz o diff: use gh pr diff ou git show]\"";
+    format!(
+        "walk(if type == \"object\" then with_entries(if .key == \"patch\" or .key == \"diff_hunk\" \
+         then .value = {cut} else . end) else . end) | ({jq}\n)"
+    )
+}
+
+/// Os argumentos da `gh api`, com cada `--jq` lendo a resposta sem diff.
+fn api_args(words: &[String]) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    for w in words {
+        let value = args.last().is_some_and(|a| a == "-q" || a == "--jq");
+        args.push(match w.strip_prefix("--jq=") {
+            Some(jq) => format!("--jq={}", no_patch(jq)),
+            None if value => no_patch(w),
+            None => w.clone(),
+        });
+    }
+    args
+}
+
+/// O corte do diff, uma linha por vez. O conteúdo de um arquivo tem sempre uma coluna de sinal antes
+/// (a opção que a tira não passa no portão), então `diff --` na primeira coluna é um cabeçalho de
+/// verdade, e o trecho acaba pela contagem do `@@`: a linha seguinte já é de outro arquivo ou commit.
 #[derive(Default)]
 struct Hide {
-    skipping: bool,
+    /// O último cabeçalho é de um arquivo de segredo.
+    secret: bool,
+    /// As linhas que faltam do trecho aberto, as de antes e as de depois.
+    left: (usize, usize),
+    /// Um trecho sem contagem (merge combinado, binário): some até o próximo cabeçalho.
+    rest: bool,
 }
+
+/// As linhas entre o `diff --` e o primeiro `@@`.
+const HEAD_LINES: &[&str] = &[
+    "index ",
+    "--- ",
+    "+++ ",
+    "old mode ",
+    "new mode ",
+    "new file mode ",
+    "deleted file mode ",
+    "mode ",
+    "similarity index ",
+    "dissimilarity index ",
+    "rename ",
+    "copy ",
+    "Binary files ",
+    "\\ ",
+];
 
 impl Hide {
     /// A linha, o aviso no lugar do começo de um trecho de segredo, ou nada dentro dele.
     fn pass<'a>(&mut self, line: &'a str) -> &'a str {
-        // Com `--graph`, o desenho vem antes.
-        let bare = line.trim_start_matches(['|', '*', '\\', '/', ' ', '_', '.', '-']);
+        let bare = without_color(line);
         if bare.starts_with("diff --") {
-            self.skipping = bare
-                .split_whitespace()
-                .any(|w| secret_file(w.trim_matches('"')));
-            if self.skipping {
-                return "[diff de arquivo de segredo omitido]\n";
-            }
-        } else if line.starts_with("commit ")
-            || line
-                .trim_start_matches(['|', '\\', '/', ' '])
-                .starts_with("* commit ")
-        {
-            self.skipping = false;
+            *self = Self {
+                secret: bare
+                    .split_whitespace()
+                    .any(|w| secret_file(w.trim_matches('"'))),
+                ..Self::default()
+            };
+            return if self.secret {
+                "[diff de arquivo de segredo omitido]\n"
+            } else {
+                line
+            };
         }
-        if self.skipping { "" } else { line }
+        if !self.secret || bare.starts_with("commit ") {
+            *self = Self::default();
+            return line;
+        }
+        let (old, new) = self.left;
+        if self.rest {
+            return "";
+        }
+        if old + new > 0 {
+            self.left = match bare.as_bytes().first() {
+                Some(b'-') => (old.saturating_sub(1), new),
+                Some(b'+') => (old, new.saturating_sub(1)),
+                Some(b'\\') => (old, new),
+                _ => (old.saturating_sub(1), new.saturating_sub(1)),
+            };
+            return "";
+        }
+        if bare.starts_with("@@") || bare.starts_with("GIT binary patch") {
+            match hunk(&bare) {
+                Some(left) => self.left = left,
+                None => self.rest = true,
+            }
+            return "";
+        }
+        match HEAD_LINES.iter().any(|h| bare.starts_with(h)) {
+            true => "",
+            false => line,
+        }
     }
+}
+
+/// Quantas linhas de antes e de depois um `@@ -a,b +c,d @@` traz.
+fn hunk(line: &str) -> Option<(usize, usize)> {
+    let mut sides = line.strip_prefix("@@ -")?.split_whitespace();
+    let count = |side: &str| match side.split_once(',') {
+        Some((_, n)) => n.parse().ok(),
+        None => Some(1),
+    };
+    Some((count(sides.next()?)?, count(sides.next()?)?))
+}
+
+/// A linha sem as sequências de cor do terminal (`ESC[…m`).
+fn without_color(line: &str) -> std::borrow::Cow<'_, str> {
+    if !line.contains('\x1b') {
+        return line.into();
+    }
+    let mut parts = line.split("\x1b[");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for p in parts {
+        out.push_str(
+            p.trim_start_matches(|c: char| c.is_ascii_digit() || c == ';')
+                .get(1..)
+                .unwrap_or_default(),
+        );
+    }
+    out.into()
 }
 
 /// O `git` protegido (`git::guard`) e sem o que o config do repositório mudaria na saída: a cor e as
@@ -517,6 +784,8 @@ fn git() -> std::process::Command {
         "grep.fullName=false",
         "-c",
         "grep.column=false",
+        "-c",
+        "diff.relative=false",
     ]);
     cmd
 }
@@ -757,5 +1026,186 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Um repositório com um segredo em `.kube/config` e outro em `.npmrc`, em dois commits.
+    fn with_secrets(name: &str) -> (PathBuf, impl Fn(&[&str]) -> String) {
+        let dir = std::env::temp_dir().join(format!("leme-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for sub in [".kube", "app"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        let root = dir.clone();
+        let sh = move |args: &[&str]| {
+            let ok = crate::git::git()
+                .arg("-C")
+                .arg(&root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(ok.status.success(), "{args:?}");
+            String::from_utf8_lossy(&ok.stdout).trim().to_string()
+        };
+        sh(&["init", "-q"]);
+        for (n, said) in ["um", "dois"].into_iter().enumerate() {
+            let bait = format!("isca-a{n}\n\ndiff --git a/x b/x\nisca-b{n}");
+            std::fs::write(dir.join(".npmrc"), &bait).unwrap();
+            std::fs::write(dir.join(".kube/config"), &bait).unwrap();
+            std::fs::write(dir.join("app/frete.txt"), format!("frete {said}\n")).unwrap();
+            sh(&["add", "-A", "-f"]);
+            // A mensagem imita o diff de um segredo: não pode esconder nem mostrar nada a mais.
+            let body = "diff --git a/.npmrc b/.npmrc\n@@ -1,999 +1,999 @@";
+            sh(&["commit", "-qm", &format!("commit {said}"), "-m", body]);
+        }
+        (dir, sh)
+    }
+
+    /// Cada nome de objeto que não diz de que arquivo é não se lê, em qualquer lado de um intervalo; o
+    /// que diz se lê, e um texto com `:` não é objeto.
+    #[test]
+    fn an_object_name_that_hides_the_file_is_refused() {
+        let cfg = crate::fronts::tests::config("agy-objeto");
+        let (dir, sh) = with_secrets("agy-objeto");
+        sh(&["config", "diff.relative", "true"]);
+        let tree = sh(&["rev-parse", "HEAD:.kube"]);
+        let blob = sh(&["rev-parse", "HEAD:.npmrc"]);
+        let server = Server::new(json!({"ferramentas": ["Read", "Bash"], "pastas": [dir]}));
+        let ask = |sub: &str, cmd: &str| {
+            let at = dir.join(sub);
+            let said = server.history(&cfg, &format!("git -C '{}' {cmd}", at.display()));
+            let said = said.map_err(|e| e.to_string());
+            assert!(!format!("{said:?}").contains("isca"), "{cmd}: {said:?}");
+            said
+        };
+        for (sub, cmd) in [
+            ("", "log -p --relative".to_string()),
+            ("", "show --word-diff HEAD".into()),
+            ("", "log -p --graph".into()),
+            ("", "log --graph --unified=1".into()),
+            ("", format!("show {tree}:config")),
+            ("", format!("cat-file -p {tree}:config")),
+            ("", format!("cat-file -p {tree}")),
+            ("", "show 'HEAD^{tree}:app/frete.txt'".into()),
+            ("", format!("cat-file -p -- {blob}")),
+            ("", format!("diff {blob} HEAD:app/frete.txt")),
+            ("", format!("diff {blob}..HEAD:app/frete.txt")),
+            ("", format!("diff HEAD:app/frete.txt..{blob}")),
+            ("", format!("diff HEAD~1:.kube..{tree}")),
+            ("", "diff HEAD~1:.kube HEAD:.kube".into()),
+            ("", "diff HEAD:.npmrc..HEAD:app/frete.txt".into()),
+            (".kube", "show HEAD:./config".into()),
+            (".kube", "show :./config".into()),
+            (".kube", "show :0:./config".into()),
+            ("app", "show HEAD:../.kube/config".into()),
+        ] {
+            let said = ask(sub, &cmd);
+            assert!(said.is_err(), "leu: {cmd} {said:?}");
+        }
+        for (sub, cmd, has) in [
+            ("", "show HEAD:app/frete.txt", "frete dois"),
+            ("app", "show HEAD:./frete.txt", "frete dois"),
+            ("", "show --stat 'HEAD^{/commit um}'", "app/frete.txt"),
+            ("", "log --oneline --grep 'commit um'", "commit um"),
+            (
+                "",
+                "log --oneline --grep 'a: b' --invert-grep",
+                "commit dois",
+            ),
+            ("", "ls-tree HEAD:.kube", "config"),
+            ("", "diff HEAD~1 HEAD -- .kube app", "+frete dois"),
+            ("", "diff HEAD~1..HEAD", HIDDEN),
+            // O `diff.relative` do repositório não tira a pasta do nome.
+            (".kube", "log -p", HIDDEN),
+        ] {
+            let said = ask(sub, cmd).unwrap();
+            assert!(said.contains(has), "{cmd}: {said}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O corte acaba onde o trecho acaba: o commit seguinte aparece inteiro, com qualquer formato, e um
+    /// conteúdo que imita um cabeçalho não o encerra antes.
+    #[test]
+    fn the_cut_ends_with_the_hunk() {
+        let (dir, sh) = with_secrets("agy-corte");
+        sh(&["config", "diff.suppressBlankEmpty", "true"]);
+        let words = |cmd: &str| -> Vec<String> { cmd.split(' ').map(String::from).collect() };
+        for cmd in [
+            "log -p --oneline",
+            "log -p --format=%s",
+            "log -p --format=%B",
+            "log -p",
+            "log -p --oneline --unified=0",
+            "log -p --oneline --reverse",
+        ] {
+            let args: Vec<&str> = cmd.split(' ').collect();
+            let raw = sh(&args);
+            assert!(raw.contains("isca-b1"), "{cmd}");
+            let said = without_secrets(&words("git -C x log"), &raw).unwrap();
+            assert!(!said.contains("isca"), "{cmd}: {said}");
+            for kept in ["commit um", "commit dois", "+frete um", "+frete dois"] {
+                assert!(said.contains(kept), "{cmd}: sem «{kept}»: {said}");
+            }
+        }
+        // Com cor, num merge combinado e num binário, o segredo também some.
+        let diff = words("gh pr diff 1");
+        for hidden in [
+            "\u{1b}[1;37mdiff --git a/.npmrc b/.npmrc\u{1b}[m\n\u{1b}[36m@@ -0,0 +1 @@\u{1b}[m\n\u{1b}[32m+isca\u{1b}[m\n",
+            "diff --cc .npmrc\nindex 1,2..3\n--- a/.npmrc\n+++ b/.npmrc\n@@@ -1,1 -1,1 +1,2 @@@\n- isca\n -isca\n++isca\n",
+            "diff --git a/k.p12 b/k.p12\nindex 1..2 100644\nGIT binary patch\nliteral 4\nLcisca\n\nliteral 0\nHcisca\n\n",
+        ] {
+            let said = without_secrets(
+                &diff,
+                &format!("{hidden}diff --git a/x b/x\n@@ -1 +1 @@\n+y\n"),
+            )
+            .unwrap();
+            assert_eq!(
+                said,
+                format!("{HIDDEN}\ndiff --git a/x b/x\n@@ -1 +1 @@\n+y\n")
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// O diff que a `api` traz no JSON sai sem o trecho do arquivo de segredo, em qualquer altura e em
+    /// várias páginas; o que não tem segredo volta como veio, e o que não coube não sai pela metade.
+    #[test]
+    fn the_api_json_leaves_without_the_secret_patch() {
+        let words = |cmd: &str| -> Vec<String> { cmd.split(' ').map(String::from).collect() };
+        let api = words("gh api repos/acme/loja/pulls/1/files");
+        let files =
+            r#"[{"filename":".npmrc","patch":"@@ isca"},{"filename":"a.rb","patch":"@@ frete"}]"#;
+        for page in [
+            files.to_string(),
+            format!("{files}{files}"),
+            format!(r#"{{"sha":"1","files":{files}}}"#),
+            format!("[[{files}]]"),
+            r#"[{"path":".aws/config","diff_hunk":"isca","body":"frete"}]"#.into(),
+            r#"[{"filename":"x","previous_filename":".env","patch":"isca"},"frete"]"#.into(),
+            r#"{"path":".env","content":"isca","x":"frete"}"#.into(),
+        ] {
+            let said = without_secrets(&api, &page).unwrap();
+            assert!(!said.contains("isca") && said.contains(HIDDEN), "{said}");
+            assert!(said.contains("frete"), "{said}");
+        }
+        let clean = "{ \"b\": 1,\n \"patch\": \"x\" }\n";
+        assert_eq!(without_secrets(&api, clean).unwrap(), clean);
+        let cut = &files[..files.len() - 5];
+        assert!(without_secrets(&api, cut).is_err(), "{cut}");
+        // Pedido como diff, é o corte de sempre.
+        let diff = "diff --git a/.env b/.env\n@@ -0,0 +1 @@\n+isca\n";
+        assert_eq!(without_secrets(&api, diff).unwrap(), format!("{HIDDEN}\n"));
+        // Todo `--jq` lê a resposta já sem diff.
+        for cmd in ["-q .files", "--jq .files", "--jq=.files"] {
+            let args = api_args(&words(&format!("api x {cmd}")));
+            let last = args.last().unwrap();
+            let last = last.strip_prefix("--jq=").unwrap_or(last);
+            assert!(
+                last.starts_with("walk(") && last.ends_with("| (.files\n)"),
+                "{last}"
+            );
+        }
     }
 }

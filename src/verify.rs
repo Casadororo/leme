@@ -98,10 +98,11 @@ pub fn list(cfg: &Config) -> Vec<Verify> {
 }
 
 /// O comando `name` da lista, se o texto pode ir para ele: só os comandos do operador, e nem um texto
-/// que cita arquivo de segredo nem um com `\` para o `psql`.
+/// que cita arquivo de segredo nem um com `\` para o `psql`. Devolve o texto como o cartão o mostra e o
+/// comando o recebe (`actions::plain_text`).
 // ponytail: só o `psql`; `mysql` e `sqlite3` também têm comandos próprios que rodam o shell, e para
 // eles a trava é o comando do operador (o README avisa).
-pub fn accept(cfg: &Config, name: &str, text: &str) -> Res<Verify> {
+pub fn accept(cfg: &Config, name: &str, text: &str) -> Res<(Verify, String)> {
     let v = list(cfg)
         .into_iter()
         .find(|v| v.name == name)
@@ -109,6 +110,7 @@ pub fn accept(cfg: &Config, name: &str, text: &str) -> Res<Verify> {
     if text.len() > IN_MAX {
         return Err(format!("{BLOCKED} o texto passa de {IN_MAX} bytes").into());
     }
+    let text = crate::actions::plain_text(text)?;
     // Só o que parece caminho: `t.key_id` numa consulta não é a chave `*.key`.
     if let Some(w) = text
         .split(|c: char| c.is_whitespace() || "'\"`(),;=".contains(c))
@@ -125,13 +127,13 @@ pub fn accept(cfg: &Config, name: &str, text: &str) -> Res<Verify> {
         )
         .into());
     }
-    Ok(v)
+    Ok((v, text))
 }
 
 /// Roda o comando `name` com o texto num arquivo (`{arquivo}`), sem shell, numa pasta nova dentro da
 /// `run/`, com prazo, e devolve a saída redigida. Só o que `accept` deixa.
 pub fn run(cfg: &Config, name: &str, text: &str) -> Res<String> {
-    let v = accept(cfg, name, text)?;
+    let (v, text) = accept(cfg, name, text)?;
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let dir = crate::brain::run_dir(cfg)?.join(format!(
         "verificar-{}-{}",
@@ -139,7 +141,7 @@ pub fn run(cfg: &Config, name: &str, text: &str) -> Res<String> {
         SEQ.fetch_add(1, Ordering::SeqCst)
     ));
     crate::platform::create_dir_private(&dir)?;
-    let out = exec(&v, &dir, text);
+    let out = exec(&v, &dir, &text);
     let _ = std::fs::remove_dir_all(&dir);
     out
 }
@@ -294,6 +296,26 @@ nome = "sem comando"
         );
         assert!(t0.elapsed() < Duration::from_secs(3));
         assert!(run(&cfg, "contar", "SELECT t.key_id FROM t").is_ok());
+        // O que o operador aprova é o que ele lê: nada que o terminal obedeça nem que não apareça.
+        for c in [
+            '\r',
+            '\u{1b}',
+            '\u{8}',
+            '\u{85}',
+            '\u{200b}',
+            '\u{202e}',
+            '\u{2066}',
+            '\u{feff}',
+            '\u{e0041}',
+        ] {
+            let err = run(&cfg, "contar", &format!("SELECT 1{c} -- x")).unwrap_err();
+            assert!(
+                err.to_string().contains("não aparece na tela"),
+                "{c:?}: {err}"
+            );
+        }
+        let (_, text) = accept(&cfg, "contar", "SELECT\t1\r\nFROM ação;\r\n").unwrap();
+        assert_eq!(text, "SELECT\t1\nFROM ação;\n");
         for refused in [
             ("contar", "SELECT pg_read_file('/srv/loja/.env')"),
             ("contar", "\\i .env.production"),
