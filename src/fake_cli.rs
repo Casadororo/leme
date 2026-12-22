@@ -318,7 +318,13 @@ fn fake_claude(args: &[String]) {
             out("backgrounded · 9f8e7d6c · leme · chave");
             return;
         }
-        if all.contains("recusa") {
+        // Com o arquivo `fechada` na pasta, ela só abre depois da marca de confiança na conta.
+        let closed = Path::new("fechada").exists()
+            && !std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|d| {
+                std::fs::read_to_string(Path::new(&d).join(".claude.json"))
+                    .is_ok_and(|t| t.contains("hasTrustDialogAccepted"))
+            });
+        if all.contains("recusa") || closed {
             if all.contains("devagar") {
                 std::thread::sleep(Duration::from_secs(1));
             }

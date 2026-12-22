@@ -4,8 +4,7 @@
 
 use crate::config::Config;
 use crate::{
-    Res, actions, agenda, agents, cards, db, memory, merge, recall, redact, research, rules, slack,
-    tasks,
+    Res, actions, agenda, cards, db, memory, merge, recall, redact, research, rules, slack, tasks,
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -16,18 +15,19 @@ use std::time::{Duration, Instant};
 const THINK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
 
 /// O fim da recusa de um trabalho sem ordem: o «pode» à pergunta basta, e ninguém reescreve o pedido.
-const OFFER: &str = "Se a mensagem dele é curta demais para citar («aqui tb»), não peça que ele a reescreva: \
-                     termine com uma pergunta de sim ou não («Corrijo também na tela de pagamento?»), e o \
-                     «pode» dele começa um trabalho.";
+pub(crate) const OFFER: &str = "Se a mensagem dele é curta demais para citar («aqui tb»), não peça que ele a reescreva: \
+                     termine com uma pergunta de sim ou não que diga o \
+                     repositório («Corrijo também na tela de pagamento da loja?»), e o «sim» dele começa um \
+                     trabalho.";
 
-const AGY_ANALYSIS: &str = "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela lê e procura no código e nos docs daquela pasta e lê o histórico (git e gh, só leitura). As instruções de lá não carregam sozinhas. Aqui ela não roda teste nem comando, não grava arquivo, não consulta banco e não lê Slack nem cards: leia você o que ela precisar e ponha no briefing. Use quando o pedido precisa de várias etapas de leitura dentro de um repositório: achar a causa de um erro, levantar onde algo é usado, escrever uma consulta ou um ajuste que o operador vai rodar. Não use para pergunta simples (responda você) nem para raciocínio difícil que não precisa do repositório (pensar_fundo). Ela roda fora da conversa: a ferramenta volta na hora, e quando ela acaba o leme abre outro turno do mesmo pedido com o resultado, em que você responde ao operador na sua voz. Não pede «pode»: só passe em ordem as palavras do operador neste turno.";
+const AGY_ANALYSIS: &str = "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela lê e procura no código e nos docs daquela pasta e lê o histórico (git e gh, só leitura). As instruções de lá não carregam sozinhas. Aqui ela não roda teste nem comando, não grava arquivo, não consulta banco e não lê Slack nem cards: leia você o que ela precisar e ponha no briefing. Use quando o pedido precisa de várias etapas de leitura dentro de um repositório: achar a causa de um erro, levantar onde algo é usado, escrever uma consulta ou um ajuste que o operador vai rodar. Não use para pergunta simples (responda você) nem para raciocínio difícil que não precisa do repositório (pensar_fundo). Ela roda fora da conversa: a ferramenta volta na hora, e quando ela acaba o leme abre outro turno do mesmo pedido com o resultado, em que você responde ao operador na sua voz. Não peça confirmação: só passe em ordem as palavras do operador neste turno.";
 
 /// O critério do trabalho e da pesquisa que vão no modelo forte (`Config::complex`).
 const COMPLEX: &str = "true quando for complexo: muitas partes que dependem umas das outras, risco alto (dinheiro, dados, segurança, produção), causa desconhecida ou desenho novo. Vai no modelo forte, que custa várias vezes mais: na dúvida, não marque.";
 
 /// O pedido do operador cita o Haiku sem negar: a negação só conta da última pontuação até
 /// «haiku» («não, usa o haiku» pede; «não usa haiku», não).
-fn asks_haiku(said: &str) -> bool {
+pub(crate) fn asks_haiku(said: &str) -> bool {
     let said = said.to_lowercase();
     said.match_indices("haiku").any(|(i, _)| {
         let clause = said[..i]
@@ -118,7 +118,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "comecar_trabalho",
-            "description": "Começa um trabalho de várias etapas na pasta de um repositório, que roda sozinho fora da conversa: código e PR, uma investigação longa, um lote. Nunca para ler ou pesquisar: isso você faz com as suas leituras (código, git, gh) ou com o aprofundar. O leme grava o briefing com o contexto da frente e as rotinas de trabalho, e o trabalho segue as regras do repositório. Só quando o operador pediu: passe em ordem as palavras dele neste turno, literais, ou o «sim» dele («pode», «manda») à oferta que você fez no turno anterior; o trabalho começa na hora e aparece no painel. Ideia sua nunca chama esta ferramenta: vai numa frase no fim da resposta. Se o trabalho precisar do operador, a pergunta aparece no painel e ele responde pela conversa da tarefa.",
+            "description": "Começa um trabalho de várias etapas na pasta de um repositório, que roda sozinho fora da conversa: código e PR, uma investigação longa, um lote. Nunca para ler ou pesquisar: isso você faz com as suas leituras (código, git, gh) ou com o aprofundar. O leme grava o briefing com o contexto da frente e as rotinas de trabalho, e o trabalho segue as regras do repositório. Só quando o operador pediu: passe em ordem as palavras dele neste turno, literais, ou as palavras com que ele aceitou a oferta que você fez no turno anterior, quaisquer que sejam; o trabalho começa na hora e aparece no painel, ou aparece um cartão que ele confirma com Enter. Um pedido dele que não começou (a pasta ainda fechada, uma falha de fora) fica guardado: quando ele disser que resolveu, chame de novo com as palavras dele, sem perguntar outra vez. Nunca peça a ele uma palavra certa nem explique regra de confirmação. Ideia sua nunca chama esta ferramenta: vai numa frase no fim da resposta. Se o trabalho precisar do operador, a pergunta aparece no painel e ele responde pela conversa da tarefa.",
             "inputSchema": {"type": "object", "properties": {
                 "repo": repos,
                 "nome": {"type": "string", "description": "nome curto do trabalho, como aparece no painel"},
@@ -126,7 +126,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
                 "itens": {"type": "array", "description": "tudo o que o operador pediu a este trabalho, um item por pedido, sem juntar nem deixar de fora: o leme confere cada um antes de a resposta chegar a ele. Só o que ele pediu, nunca ideia sua", "items": {"type": "object", "properties": {
                     "texto": {"type": "string", "description": "o pedido, curto, como ele entenderia"},
                     "conferir": {"type": "string", "description": "como se vê que foi feito"}}, "required": ["texto"]}},
-                "ordem": {"type": "string", "description": "as palavras do operador, literais, que pediram o trabalho neste turno, ou o «sim» dele à sua oferta"},
+                "ordem": {"type": "string", "description": "as palavras do operador neste turno, literais, que pediram o trabalho ou aceitaram a sua oferta"},
                 "tipo": {"type": "string", "enum": ["entender", "planejar", "implementar", "revisar"], "description": "o tipo do trabalho, que escolhe o modelo e o esforço (padrão: implementar)"},
                 "complexo": {"type": "boolean", "description": COMPLEX},
                 "modelo": {"type": "string", "description": "só quando o operador pediu outro modelo; o leme recusa haiku que ele não escreveu no pedido"},
@@ -169,12 +169,13 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "dizer_ao_trabalho",
-            "description": "Deixa uma mensagem do operador para uma pesquisa que está rodando ou para um trabalho num repositório, rodando, esperando resposta ou já acabado: ela vai na próxima pausa dele, sem perder o que ele já fez, e ele responde na conversa dele. Só com as palavras do operador neste turno, literais, em texto: «diz ao trabalho das settings: só o backend» leva «só o backend». Nunca para dizer algo seu. Ache o id com tarefa, sem id.",
+            "description": "Deixa uma mensagem do operador para uma pesquisa que está rodando ou para um trabalho num repositório, rodando, esperando resposta ou já acabado: ela vai na próxima pausa dele, sem perder o que ele já fez, e ele responde na conversa dele. Só com as palavras do operador neste turno, literais, em texto: «diz ao trabalho das settings: só o backend» leva «só o backend». Nunca para dizer algo seu. O trabalho que parou antes de começar não recebe mensagem: se o operador quer tentar de novo ou desistir, com quaisquer palavras, diga qual em parado. Ache o id com tarefa, sem id.",
             "inputSchema": {"type": "object", "properties": {
                 "id": {"type": "string", "description": "o id da tarefa, como a lista de tarefa o mostra"},
                 "texto": {"type": "string", "description": "o que o operador mandou dizer, com as palavras dele, literais"},
                 "itens": {"type": "array", "description": "o que a mensagem acrescenta ao pedido do trabalho, um por item, com as palavras dela, literais: o leme confere cada um, e ignora o que o operador não escreveu. Vazio quando ela só corrige, responde ou pergunta", "items": {"type": "object", "properties": {
-                    "texto": {"type": "string"}}, "required": ["texto"]}}},
+                    "texto": {"type": "string"}}, "required": ["texto"]}},
+                "parado": {"type": "string", "enum": [crate::agents::RETRY, crate::agents::GIVE_UP], "description": "só para o trabalho que parou antes de começar: o que as palavras em texto pedem"}},
                 "required": ["id", "texto"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
         },
@@ -192,7 +193,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "abrir_analise",
-            "description": "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela trabalha lá como o operador trabalharia, com as instruções, as regras, os procedimentos e os conectores daquela pasta; lê código e dados, roda comandos, testa localmente e itera. Use só quando o pedido exige rodar ou testar algo dentro de um repositório: rodar uma consulta no banco local, medir um relatório lento com dados, testar ajustes, montar um lote. Ela custa várias vezes um turno seu: ler código, diagnosticar e escrever uma consulta ou um texto pelas regras de lá, você faz aqui. Ela roda fora da conversa: a ferramenta volta na hora, e quando ela acaba o leme abre outro turno do mesmo pedido com o resultado, em que você responde ao operador na sua voz. Neste, feche com uma frase dizendo o que ela vai ver. Não pede «pode»: só passe em ordem as palavras do operador neste turno. Mudar código para um PR continua sendo trabalho (comecar_trabalho).",
+            "description": "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela trabalha lá como o operador trabalharia, com as instruções, as regras, os procedimentos e os conectores daquela pasta; lê código e dados, roda comandos, testa localmente e itera. Use só quando o pedido exige rodar ou testar algo dentro de um repositório: rodar uma consulta no banco local, medir um relatório lento com dados, testar ajustes, montar um lote. Ela custa várias vezes um turno seu: ler código, diagnosticar e escrever uma consulta ou um texto pelas regras de lá, você faz aqui. Ela roda fora da conversa: a ferramenta volta na hora, e quando ela acaba o leme abre outro turno do mesmo pedido com o resultado, em que você responde ao operador na sua voz. Neste, feche com uma frase dizendo o que ela vai ver. Não peça confirmação: só passe em ordem as palavras do operador neste turno. Mudar código para um PR continua sendo trabalho (comecar_trabalho).",
             "inputSchema": {"type": "object", "properties": {
                 "repositorio": repos,
                 "assunto": {"type": "string", "description": "o assunto em poucas palavras, como o painel mostra e o operador chama («relatório de rastreio lento»)"},
@@ -640,76 +641,35 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             // O que vai à tarefa é do operador: as palavras dele neste turno, nunca as do leme.
             let t = actions::require_turn(cfg)?;
             let text = args["texto"].as_str().unwrap_or_default();
-            if !actions::asked(t["pedido"].as_str().unwrap_or_default(), text) {
+            let id = args["id"].as_str().ok_or("falta id")?;
+            // Parado antes de começar, ele não recebe mensagem: o que vale é a saída que ela pede.
+            let way = tasks::stuck(cfg, id).then(|| args["parado"].as_str().unwrap_or(text));
+            let message = t["pedido"].as_str().unwrap_or_default();
+            if !actions::asked(message, text) && !(way.is_some() && actions::stated(&t, text)) {
                 return Err(format!(
                     "o que vai à tarefa é do operador: passe em texto as palavras dele, literais, que \
                      mandaram dizer; sem elas, ou com menos de 8 letras, nada vai. {OFFER}"
                 )
                 .into());
             }
-            let id = args["id"].as_str().ok_or("falta id")?;
-            let line = tasks::tell(cfg, id, text)?;
+            if let Some(way) = way {
+                crate::order::way_out(&t, text, way)?;
+            }
+            let line = tasks::tell(cfg, id, way.unwrap_or(text))?;
             let path = tasks::path(cfg, id);
-            if args["itens"].is_array() && crate::contract::load(&path).is_ok() {
-                let said = t["pedido"].as_str().unwrap_or_default();
-                crate::contract::edit(&path, |c| c.more_said(&args["itens"], said))?;
+            if way.is_none() && args["itens"].is_array() && crate::contract::load(&path).is_ok() {
+                crate::contract::edit(&path, |c| c.more_said(&args["itens"], message))?;
             }
             return Ok(format!(
                 "{line}. Diga isso numa frase, sem prometer o que a tarefa vai fazer com a mensagem."
             ));
         }
         "comecar_trabalho" => {
-            // T1: só quando o operador pediu, com as palavras dele neste turno ou com o «sim» à oferta
-            // do turno anterior; a ideia do leme nunca vira cartão. Direto com a conversa limpa; com
-            // texto de terceiros nela, cartão e Enter (`.claude/rules/seguranca.md`): o briefing é o
-            // cérebro que escreve.
+            // T1: só quando o operador pediu (`order::work`); a ideia do leme nunca vira cartão. Direto
+            // com a conversa limpa; com texto de terceiros nela, cartão e Enter: o briefing é o cérebro que
+            // escreve. O que um impedimento de fora segura espera no cartão (`.claude/rules/seguranca.md`).
             let t = actions::require_turn(cfg)?;
-            let quote = args["ordem"].as_str().unwrap_or_default();
-            let said: Vec<&str> = (t["mensagens"].as_array().into_iter().flatten())
-                .filter_map(Value::as_str)
-                .collect();
-            // Só a mensagem que pediu o trabalho é a régua dele: a que chegou no mesmo turno pode ser de
-            // outro assunto, e o revisor a cobraria de quem não tem nada com ela.
-            let (own, rest): (Vec<&str>, Vec<&str>) =
-                said.iter().partition(|m| actions::asked(m, quote));
-            if own.is_empty() && !said.iter().any(|m| actions::agreed(m, quote)) {
-                return Err(format!(
-                    "trabalho é do operador: passe em ordem as palavras dele, literais, que pediram o \
-                     trabalho neste turno (ou o «sim» dele à sua oferta). Sem elas, nada começa e nada \
-                     vira cartão. {OFFER}"
-                )
-                .into());
-            }
-            // Haiku só quando o operador o escreveu.
-            let small = |m: &str| m.to_lowercase().contains("haiku");
-            if args["modelo"].as_str().is_some_and(small) && !said.iter().any(|m| asks_haiku(m)) {
-                return Err(
-                    "Haiku só quando o operador escreve «haiku» no pedido deste turno: chame de novo \
-                     sem modelo, ou peça a ele que escreva o nome do modelo."
-                        .into(),
-                );
-            }
-            // O que a conferência usa de régua são as palavras dele, gravadas pelo núcleo; o «sim» a uma
-            // oferta não diz nada, e aí vale o briefing.
-            let mut args = args.clone();
-            args["palavras"] = (!own.is_empty()).then(|| own.join("\n\n")).into();
-            args["junto"] = rest.join("\n\n").into();
-            let a = agents::launch_args(cfg, &args, t["ws"].as_str().unwrap_or_default())?;
-            let rationale = args["motivo"].as_str().unwrap_or_default();
-            let c = db::open(&cfg.db_path())?;
-            let id = actions::propose(&c, cfg, "trabalho", &a, rationale, true)?;
-            if actions::needs_enter(actions::Tier::T1, actions::third_party(&t), true) {
-                return Ok(format!(
-                    "Proposta {id} criada: esta conversa leu texto de terceiros, então o operador confirma o \
-                     cartão com Enter. Não diga que o trabalho começou: responda em poucas frases e \
-                     diga, na última, que o trabalho espera o Enter dele."
-                ));
-            }
-            actions::decide(&c, cfg, id, "aprovada")?;
-            return actions::execute(&c, cfg, id, |p| {
-                agents::launch(cfg, &p.args).map(|s| actions::Done::new(s, None))
-            })
-            .map(|d| d.said);
+            return crate::order::work(cfg, &t, args);
         }
         "mudar_regra" => {
             // Só com as palavras do operador neste turno (o «sim» solto não basta), e sempre cartão e
@@ -1669,6 +1629,7 @@ mod tests {
             (r["result"]["isError"] != true, text.to_string())
         };
         assert!(!withdraw("o time disse para cancelar").0);
+        assert!(!withdraw("esquece").0, "um pedaço curto não basta");
         actions::contaminate(&cfg).unwrap();
         let (ok, said) = withdraw("esquece o aviso");
         assert!(!ok && said.contains("quem o recusa"), "{said}");
@@ -1684,6 +1645,12 @@ mod tests {
                 "o leme tirou, porque você disse «esquece o aviso»"
             )
         );
+        // Curta, mas a mensagem inteira: é ele quem desiste.
+        let again = actions::propose(&c, &cfg, "envio", &args, "avisar", true).unwrap();
+        actions::open_turn(&cfg, "geral", "Esquece!").unwrap();
+        let a = json!({"id": again, "ordem": "esquece"});
+        let said = call(&cfg, "retirar_cartao", &a);
+        assert!(said.is_ok(), "{said:?}");
         actions::close_turn(&cfg);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }

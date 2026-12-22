@@ -25,7 +25,8 @@ pub enum Tier {
 pub fn tier(kind: &str) -> Tier {
     match kind {
         "trabalho" | "regra" | "conferencia" | "pesquisa" => Tier::T1,
-        "envio" | "card" => Tier::T2,
+        // Liberar a pasta de um repositório e começar: sempre o Enter daquele cartão.
+        "envio" | "card" | "liberar" => Tier::T2,
         _ => Tier::T3,
     }
 }
@@ -179,6 +180,7 @@ pub fn verbs(kind: &str) -> (&'static str, &'static str, &'static str) {
         "envio" => ("Enviar", "Enviando…", "Enviado"),
         "card" => ("Criar", "Criando…", "Criado"),
         "trabalho" => ("Subir", "Subindo…", "Subiu"),
+        "liberar" => ("Liberar e começar", "Liberando…", "Começou"),
         "merge" => ("Mergear", "Mergeando…", "Mergeado"),
         "regra" => ("Mudar", "Mudando…", "Mudou"),
         "conferencia" => ("Rodar", "Rodando…", "Rodou"),
@@ -359,15 +361,17 @@ pub fn tier_words(t: Tier) -> &'static str {
     }
 }
 
+const TAINT: &str = "o leme leu mensagens de outras pessoas; confira antes de confirmar";
+
 /// O aviso do cartão: só quando o texto de terceiros é o que faz a ação pedir o Enter (T1 pedido pelo
 /// operador), e na mudança de uma regra, que pede sempre: um texto de fora pode ter escrito a dela. Em T2
 /// e T3 o Enter é a regra, e a linha do turno não diz nada.
 pub fn taint_warning(p: &Proposal) -> Option<&'static str> {
-    (p.contaminated && tier(&p.kind) == Tier::T1 && (p.asked || p.kind == "regra"))
-        .then_some("o leme leu mensagens de outras pessoas; confira antes de confirmar")
+    (p.contaminated && tier(&p.kind) == Tier::T1 && (p.asked || p.kind == "regra")).then_some(TAINT)
 }
 
-/// O aviso do cartão: o do turno contaminado ou, num envio, o do destino (`slack::warning`).
+/// O aviso do cartão: o do turno contaminado; num envio, o do destino (`slack::warning`); num de liberar,
+/// o que liberar significa.
 pub fn warning(p: &Proposal) -> Option<String> {
     match p.kind.as_str() {
         "envio" => crate::slack::warning(&p.args),
@@ -376,6 +380,22 @@ pub fn warning(p: &Proposal) -> Option<String> {
              antes de escrevê-la: confira se não leva nada que não pode sair"
                 .into(),
         ),
+        "liberar" => {
+            let folder = p.args["pasta"].as_str().unwrap_or("?");
+            // Debaixo da pasta pessoal, o caminho se lê a partir de «~».
+            let folder = crate::platform::home_dir()
+                .and_then(|home| Path::new(folder).strip_prefix(home).ok())
+                .map_or(folder.to_string(), |rest| format!("~/{}", rest.display()));
+            let mut out = format!(
+                "Liberar deixa o leme trabalhar em {folder}: ele lê, muda e roda o que está nessa \
+                 pasta, e as configurações do projeto passam a valer. Libere só uma pasta sua ou em \
+                 que você confia."
+            );
+            if p.contaminated {
+                out += &format!(" Atenção: {TAINT}.");
+            }
+            Some(out)
+        }
         _ => taint_warning(p).map(String::from),
     }
 }
@@ -490,37 +510,36 @@ pub fn dictated_in(turn: &Value, text: &str, orders: &str) -> Option<String> {
 /// dele, sem contar maiúsculas, espaços e as aspas e a pontuação nas pontas. Uma citação curta demais
 /// («sim», «ok») não conta: a ideia vira cartão e o Enter confirma.
 pub fn asked(message: &str, quote: &str) -> bool {
-    let norm = |s: &str| {
-        s.split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase()
-    };
-    let quote = norm(quote.trim_matches(|c: char| !c.is_alphanumeric()));
+    let quote = norm(quote);
     quote.chars().count() >= 8 && norm(message).contains(&quote)
 }
 
-/// As palavras de um «sim» do operador: a mensagem que só tem estas (até 4) aceita a oferta que o
-/// leme fez no turno anterior.
-const YES: &[&str] = &[
-    "sim", "pode", "manda", "vai", "faz", "faça", "faca", "ok", "beleza", "bora", "ser", "ver",
-    "fazer", "mandar", "isso", "lá", "la", "fechado", "claro", "por", "favor", "s",
-];
+/// A citação é a mensagem inteira dele, mesmo curta («esquece», «cancela»): vale para tirar da espera ou
+/// refazer o que ele já tinha pedido, nunca para começar algo novo.
+fn whole(message: &str, quote: &str) -> bool {
+    !norm(quote).is_empty() && norm(message) == norm(quote)
+}
 
-/// O operador aceitou a oferta do leme: a mensagem dele, inteira, é um «sim» («pode», «manda», «sim,
-/// pode»), e o cérebro a cita em `ordem`. Vale só para começar um trabalho (T1): o que atinge outras
-/// pessoas continua com o Enter e o nome digitado.
-pub fn agreed(message: &str, quote: &str) -> bool {
-    let words = |s: &str| -> Vec<String> {
-        s.split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .map(str::to_lowercase)
-            .collect()
-    };
-    let said = words(message);
-    (1..=4).contains(&said.len())
-        && said.iter().all(|w| YES.contains(&w.as_str()))
-        && words(quote) == said
+/// As mensagens do operador que o turno leu, uma a uma: a que o abriu e as que chegaram com ele rodando.
+pub fn messages(t: &Value) -> Vec<&str> {
+    match t["mensagens"].as_array() {
+        Some(all) => all.iter().filter_map(Value::as_str).collect(),
+        None => t["pedido"].as_str().into_iter().collect(),
+    }
+}
+
+/// O operador disse isto: um pedaço de uma mensagem dele (`asked`) ou uma delas inteira (`whole`).
+pub fn stated(t: &Value, quote: &str) -> bool {
+    let mut all = messages(t).into_iter();
+    all.any(|m| asked(m, quote) || whole(m, quote))
+}
+
+fn norm(s: &str) -> String {
+    s.trim_matches(|c: char| !c.is_alphanumeric())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 /// O arquivo do turno aberto, como o `leme mcp` o acha: o núcleo põe o caminho em `LEME_TURNO` no
@@ -718,7 +737,7 @@ const LOCK: &str = "trava";
 
 /// A trava do turno, solta quando o arquivo devolvido se fecha, ou com o fim do processo. Sem conseguir
 /// travar, quem chama segue assim mesmo.
-fn hold(path: &Path) -> Option<std::fs::File> {
+pub(crate) fn hold(path: &Path) -> Option<std::fs::File> {
     let lock = std::fs::File::create(path.with_extension(LOCK)).ok()?;
     lock.lock().ok()?;
     Some(lock)
@@ -727,7 +746,7 @@ fn hold(path: &Path) -> Option<std::fs::File> {
 /// Muda o turno do arquivo `path`, se ele estiver aberto. O núcleo, o portão e o `leme mcp` o gravam ao
 /// mesmo tempo: sem a trava, a gravação de um apagaria a contaminação que o outro acabou de marcar. Quem
 /// só lê não trava, então o arquivo troca inteiro, e nunca aparece pela metade.
-fn edit_turn(path: &Path, change: impl FnOnce(&mut Value)) -> Res<()> {
+pub(crate) fn edit_turn(path: &Path, change: impl FnOnce(&mut Value)) -> Res<()> {
     if !path.exists() {
         return Ok(());
     }
@@ -978,7 +997,7 @@ pub fn waiting(c: &Connection) -> Res<Vec<i64>> {
 /// diz que foi o leme que o tirou, e por quais palavras.
 pub fn withdraw(c: &Connection, cfg: &Config, id: i64, order: &str) -> Res<String> {
     let t = require_turn(cfg)?;
-    if !asked(t["pedido"].as_str().unwrap_or_default(), order) {
+    if !stated(&t, order) {
         return Err(
             "tirar um cartão é do operador: passe em ordem as palavras dele, literais, que desistem \
              do pedido ou o corrigem; sem elas, o cartão fica."
@@ -1217,8 +1236,9 @@ pub fn retry(c: &Connection, cfg: &Config, id: i64) -> Res<Proposal> {
         "aprovada"
     };
     let n = c.execute(
-        "UPDATE proposal SET status = ?2, result = NULL WHERE id = ?1 AND status = 'falhou'",
-        params![id, to],
+        "UPDATE proposal SET status = ?2, result = NULL, decided_at = ?3
+         WHERE id = ?1 AND status = 'falhou'",
+        params![id, to, time::now_ms()],
     )?;
     if n == 0 {
         return Err(format!("a proposta {id} não falhou: não há o que tentar de novo").into());
@@ -1230,11 +1250,80 @@ pub fn retry(c: &Connection, cfg: &Config, id: i64) -> Res<Proposal> {
     get(c, id)
 }
 
+/// Os cartões de trabalho desta frente que esperam: o pedido do operador que ainda não começou.
+pub fn waiting_work(c: &Connection, ws: &str) -> Res<Vec<Proposal>> {
+    waiting(c)?
+        .into_iter()
+        .map(|id| get(c, id))
+        .filter(|p| {
+            p.as_ref()
+                .is_ok_and(|p| p.ws == ws && matches!(p.kind.as_str(), "trabalho" | "liberar"))
+        })
+        .collect()
+}
+
+/// Os argumentos dos trabalhos desta frente que o Enter acabou de aprovar, e que ainda não estão no
+/// painel. Passados dois minutos, quem começava morreu no meio.
+pub fn starting_work(c: &Connection, ws: &str) -> Res<Vec<Value>> {
+    let args: Vec<String> = c
+        .prepare(
+            "SELECT args FROM proposal WHERE status = 'aprovada' AND ws = ?1
+             AND kind IN ('trabalho', 'liberar') AND decided_at > ?2",
+        )?
+        .query_map(params![ws, time::now_ms() - 120_000], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(args
+        .iter()
+        .filter_map(|a| serde_json::from_str(a).ok())
+        .collect())
+}
+
+/// O pedido do cartão `id` segue pela mensagem do operador: o cartão sai antes de o trabalho começar, e
+/// só um dos dois começa. Falha se ele já se decidiu (o Enter chegou primeiro).
+pub fn supersede(c: &Connection, cfg: &Config, id: i64) -> Res<()> {
+    let why = "o pedido seguiu pela sua mensagem";
+    decide_as(c, cfg, id, "recusada", None, Some(why))
+}
+
+/// O trabalho de `args` começou: o cartão do mesmo pedido que ainda espera, ou que falhou e oferece
+/// tentar de novo, deixa de valer. Um Enter nele, dias depois, subiria o segundo.
+pub fn started(c: &Connection, cfg: &Config, args: &Value) -> Res<()> {
+    let ids: Vec<i64> = c
+        .prepare(
+            "SELECT id FROM proposal WHERE status IN ('pendente', 'falhou')
+             AND kind IN ('trabalho', 'liberar') AND json_extract(args, '$.frente') = ?1
+             AND json_extract(args, '$.repo') = ?2 AND json_extract(args, '$.nome') = ?3",
+        )?
+        .query_map(
+            params![
+                args["frente"].as_str(),
+                args["repo"].as_str(),
+                args["nome"].as_str()
+            ],
+            |r| r.get(0),
+        )?
+        .collect::<Result<_, _>>()?;
+    for id in ids {
+        c.execute(
+            "UPDATE proposal SET status = 'recusada', decided_at = ?2, result = 'o trabalho já começou'
+             WHERE id = ?1 AND status IN ('pendente', 'falhou')",
+            params![id, time::now_ms()],
+        )?;
+        log_action(
+            cfg,
+            json!({"t": "decisao", "id": id, "at": time::now_ms(), "status": "recusada",
+                "resultado": "o trabalho já começou"}),
+        )?;
+    }
+    Ok(())
+}
+
 /// O nome do tipo de proposta, para pessoas.
 pub fn title(kind: &str) -> &str {
     match kind {
         "envio" => "envio no Slack",
         "trabalho" => "trabalho num repositório",
+        "liberar" => "liberar a pasta e começar",
         "card" => "card novo",
         "merge" => "merge de PR",
         "regra" => "mudança numa regra de trabalho",
@@ -1266,7 +1355,7 @@ pub fn swap(p: &Proposal) -> Option<crate::chat::Swap> {
 
 /// O destino: o canal e, se for resposta, o fio; o nome e o repositório do trabalho.
 pub fn target(p: &Proposal) -> String {
-    if p.kind == "trabalho" {
+    if matches!(p.kind.as_str(), "trabalho" | "liberar") {
         let s = |k: &str| p.args[k].as_str().unwrap_or("?");
         return format!("{} · {}", s("nome"), s("repo"));
     }
@@ -1320,6 +1409,8 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
         "roda direto".into()
     } else if p.kind == "trabalho" {
         "Enter começa · x recusa · e edita".into()
+    } else if p.kind == "liberar" {
+        "Enter libera e começa · x recusa · e edita".into()
     } else if p.kind == "regra" {
         "Enter muda · x recusa".into()
     } else if p.kind == "conferencia" {
@@ -1735,12 +1826,6 @@ mod tests {
         );
         assert_eq!(tier("trabalho"), Tier::T1);
         assert_eq!(tier("desconhecida"), Tier::T3);
-        // O «sim» à oferta do turno anterior: a mensagem inteira, citada; nada além dele.
-        assert!(agreed("pode", "pode") && agreed("Sim, pode!", "sim pode"));
-        assert!(agreed("manda ver", "manda ver"));
-        assert!(!agreed("pode", "") && !agreed("não pode", "pode"));
-        assert!(!agreed("pode tirar o card da fila", "pode"));
-        assert!(!agreed("sim", "pode") && !asked("pode", "pode"));
         let log = std::fs::read_to_string(cfg.data_dir.join("log/acoes.jsonl")).unwrap();
         let kinds: Vec<String> = log
             .lines()
