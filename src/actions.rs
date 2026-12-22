@@ -434,7 +434,7 @@ pub fn progress_path(cfg: &Config) -> PathBuf {
 
 /// O andamento do turno no arquivo `turn` (`turn_file`).
 pub fn progress_at(turn: &Path) -> Option<Value> {
-    serde_json::from_str(&std::fs::read_to_string(turn.with_extension("andamento.json")).ok()?).ok()
+    serde_json::from_str(&crate::platform::read(&turn.with_extension("andamento.json")).ok()?).ok()
 }
 
 /// Abre o turno do processo (o dos testes que propõem sem cérebro).
@@ -596,6 +596,10 @@ pub struct Proposal {
     /// O operador pediu a ação com as palavras dele no turno em que ela nasceu.
     pub asked: bool,
     pub status: String,
+    /// Quando nasceu: a hora do turno que a propôs (0: não se sabe).
+    pub at: i64,
+    /// Como terminou, com o texto que o cartão mostra.
+    pub result: String,
 }
 
 /// Grava uma proposta pendente. Recusa se não há turno aberto pelo operador. `asked`: o operador pediu
@@ -631,7 +635,7 @@ pub fn propose(
 pub fn get(c: &Connection, id: i64) -> Res<Proposal> {
     c.query_row(
         "SELECT id, kind, args, args_hash, coalesce(rationale, ''), coalesce(preconditions, '{}'), status,
-                coalesce(ws, '')
+                coalesce(ws, ''), coalesce(result, '')
          FROM proposal WHERE id = ?1",
         [id],
         |r| {
@@ -646,6 +650,8 @@ pub fn get(c: &Connection, id: i64) -> Res<Proposal> {
                 contaminated: pre["contaminado"] == true,
                 asked: pre["pedido"] != false,
                 status: r.get(6)?,
+                at: pre["turno"].as_i64().unwrap_or(0),
+                result: r.get(8)?,
             })
         },
     )
@@ -678,8 +684,9 @@ pub fn waiting(c: &Connection) -> Res<Vec<i64>> {
     Ok(ids)
 }
 
-/// O operador desistiu do cartão, ou o corrigiu e vem outro: só com as palavras dele no turno, para um
-/// texto de terceiros não sumir com um pedido.
+/// O operador desistiu do cartão, ou o corrigiu e vem outro: só com as palavras dele no turno, e nunca
+/// num turno que leu texto de outras pessoas, que poderia pedir para sumir com um pedido dele. O cartão
+/// diz que foi o leme que o tirou, e por quais palavras.
 pub fn withdraw(c: &Connection, cfg: &Config, id: i64, order: &str) -> Res<String> {
     let t = require_turn(cfg)?;
     if !asked(t["pedido"].as_str().unwrap_or_default(), order) {
@@ -689,7 +696,19 @@ pub fn withdraw(c: &Connection, cfg: &Config, id: i64, order: &str) -> Res<Strin
                 .into(),
         );
     }
-    decide(c, cfg, id, "recusada")?;
+    let p = get(c, id)?;
+    if t["contaminado"] == true {
+        return Err(format!(
+            "este turno leu texto de outras pessoas, e nele nenhum cartão sai: diga ao operador que o \
+             cartão «{}» (proposta {id}) continua esperando e que quem o recusa, se quiser, é ele.",
+            headline(&p)
+        )
+        .into());
+    }
+    let quote = order.trim_matches(|c: char| !c.is_alphanumeric());
+    let quote = crate::context::cut(&crate::redact::redact(quote), 80);
+    let why = format!("o leme tirou, porque você disse «{quote}»");
+    decide_as(c, cfg, id, "recusada", None, Some(&why))?;
     Ok(format!("a proposta {id} saiu da espera: nada foi feito."))
 }
 
@@ -703,15 +722,23 @@ pub fn last_id(c: &Connection) -> Res<i64> {
 
 /// `aprovada` ou `recusada`; só de uma pendente.
 pub fn decide(c: &Connection, cfg: &Config, id: i64, status: &str) -> Res<()> {
-    decide_as(c, cfg, id, status, None)
+    decide_as(c, cfg, id, status, None, None)
 }
 
-/// `hash`: só se os argumentos ainda são estes.
-fn decide_as(c: &Connection, cfg: &Config, id: i64, status: &str, hash: Option<&str>) -> Res<()> {
+/// `hash`: só se os argumentos ainda são estes. `why`: o que o cartão diz de uma decisão que não foi do
+/// operador.
+fn decide_as(
+    c: &Connection,
+    cfg: &Config,
+    id: i64,
+    status: &str,
+    hash: Option<&str>,
+    why: Option<&str>,
+) -> Res<()> {
     let n = c.execute(
-        "UPDATE proposal SET status = ?2, decided_at = ?3
+        "UPDATE proposal SET status = ?2, decided_at = ?3, result = coalesce(?5, '')
          WHERE id = ?1 AND status = 'pendente' AND args_hash = coalesce(?4, args_hash)",
-        params![id, status, time::now_ms(), hash],
+        params![id, status, time::now_ms(), hash, why],
     )?;
     if n == 0 {
         return Err(format!("a proposta {id} não está pendente").into());
@@ -739,14 +766,14 @@ pub fn approve(
 ) -> Res<()> {
     let p = get(c, id)?;
     if seen.is_some_and(|h| h != p.args_hash) {
-        return Err("o cartão mudou em outra janela do leme: confira e aprove de novo".into());
+        return Err("o cartão mudou depois de você o ver: confira e aprove de novo".into());
     }
     if let Some(name) = confirm(&p)
         && typed.map(str::trim) != Some(name)
     {
         return Err(format!("para aprovar, digite o nome do alvo: {name}").into());
     }
-    decide_as(c, cfg, id, "aprovada", Some(&p.args_hash))
+    decide_as(c, cfg, id, "aprovada", Some(&p.args_hash), None)
 }
 
 /// O operador editou o texto: a proposta continua pendente e pede o Enter de novo. Um T3 não se

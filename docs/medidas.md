@@ -221,8 +221,59 @@ Medido em 15/12/2026, no Claude Code 2.1.347, com a conta única, numa cópia do
 b5e0cab. A medição pedida no `docs/plano.md`: tarefas reais de quatro tipos, nos três modelos e em
 dois esforços, com o custo e a qualidade de cada combinação.
 
-**Decisão.** Os três modelos acertaram tudo nas 42 execuções; o Haiku custou, em média, 5% do Opus e
-10% do Sonnet. O padrão do `config.rs` (`TASKS`) passa a ser:
+**Padrão de hoje (decisão do operador, 22/12/2026).** Haiku só quando o operador o escreve, no
+pedido ou no `config.toml`, e nenhum padrão em esforço baixo. Vale a tabela abaixo, e não a da
+medição de 15/12, que fica como registro:
+
+| O quê | Modelo e esforço |
+|:-|:-|
+| entender e implementar, e a pesquisa | Sonnet, alto |
+| revisar | Opus, alto |
+| planejar, o complexo, o turno difícil e as análises | Opus, xhigh |
+| o muito simples: título, resumo, Slack e cards | Sonnet, médio |
+
+O Claude Code também escolhe o Haiku sozinho, em subagentes embutidos e tarefas de fundo. Por isso o
+leme sobe o `claude` com `ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-sonnet-5-6`, variável documentada que
+troca o destino do apelido `haiku` e das tarefas de fundo sem mexer em quem herda o modelo da
+conversa; o Haiku pedido pelo nome sobe sem ela. Provado em 22/12 no 2.1.355: o subagente embutido
+`web-fetch`, que por padrão usa o `haiku`, rodou no `claude-sonnet-5-6`, e o `claude --bg` guarda a
+variável na sessão do trabalho. O `claude-code-guide`, só da tela interativa, não foi provado.
+
+**Os trabalhadores com o padrão novo** (22/12, Claude Code 2.1.355, três execuções de cada, sem
+enviar nem criar nada: o envio e a criação iam a um canal e a um quadro que não existem, e o portão
+os recusou). A primeira execução de cada um gravou o cache; as outras o leram. Nenhuma chamada teve
+Haiku no `modelUsage`. O «antes» é o que já estava medido no Haiku (seções 6, 7 e 9); o Haiku não
+foi rodado de novo.
+
+| trabalhador | antes (Haiku) | depois: custo das 3 (US$) | tempo | teto (US$) |
+|:-|:-|:-|:-|-:|
+| título da pesquisa | não medido | 0,014 · 0,001 · 0,001 | 3 s | 0,05 |
+| resumo do trabalho | não medido | 0,029 · 0,002 · 0,002 | 4 s | 0,10 |
+| leitor do Slack, pedido leve | 0,009 a 0,020 | 0,098 · 0,037 · 0,026 | 16 a 33 s | 0,25 |
+| enviador do Slack (recusado no portão) | não medido | 0,039 · 0,006 · 0,006 | 7 s | 0,25 |
+| escritor de cards (recusado no portão) | não medido | 0,053 · 0,006 · 0,006 | 6 a 10 s | 0,25 |
+| leitor que relê o card | não medido | 0,071 · 0,031 · 0,032 | 6 a 8 s | 0,25 |
+| pesquisa de uma ordem agendada | ~0,004 | 0,196 · 0,212 · 0,180 | 46 a 51 s | 0,30 |
+| pesquisa (`aprofundar`) | 0,013 a 0,016 | 0,405 · 0,373 · 0,474 | 76 a 83 s | 1,00 |
+| pesquisa complexa (Opus, xhigh) | não existia | 2,360 · 2,967 · 2,308 | 207 a 214 s | 6,00 |
+
+Só a pesquisa complexa ganhou teto próprio, o dobro da mais cara das três: no teto de US$ 1,00 ela
+parava no meio. Um `teto_fundo_usd` escrito no `config.toml` vale para as duas. O prazo de 10 min
+comporta as três. A pesquisa não tem teto por dia. Cortada no teto, ela fica «sem conclusão», diz o
+limite e guarda o que achou. Se o modelo marca «complexo» na hora certa não foi medido: as três
+execuções foram marcadas à mão. Três avisos:
+
+- O leitor do Slack em trabalhador só lê pedidos abertos no `agy` (que usa o Gemini); no Claude ele só
+  relê depois de um envio. Um pedido pesado, com oito fios inteiros, custou de US$ 0,30 a 0,49 no
+  Sonnet: se esse caminho voltar a valer no Claude, o teto de 0,25 não basta.
+- A ordem agendada custa umas 50 vezes o que custava. Com US$ 3,00 por dia, cabem cerca de 15 vezes,
+  e uma pergunta mais difícil que a medida pode passar dos US$ 0,30 por vez. Os dois tetos se trocam
+  em Configurações › Agenda.
+- As análises usam o modelo forte, então subiram de esforço alto para xhigh; o custo delas não foi
+  medido de novo.
+
+**A decisão de 15/12**, superada. Os três modelos acertaram tudo nas 42 execuções; o Haiku custou, em
+média, 5% do Opus e 10% do Sonnet. O padrão do `config.rs` (`TASKS`) passou a ser:
 
 | Tipo | Modelo | Esforço | Quem usa |
 |:-|:-|:-|:-|
@@ -301,8 +352,8 @@ Medido em 15/12/2026, no Claude Code 2.1.347, com a conta padrão.
 
 O `worker::run` tirava o `ENABLE_CLAUDEAI_MCP_SERVERS` para o leitor ter o Slack, e com isso subiam
 todos os servidores MCP da conta: 49 conectores do claude.ai e 3 locais. Agora ele nega no
-`--settings` todos os que não são o das ferramentas dele. O leitor é um `claude -p` Haiku com esforço
-baixo, `--tools ""` e teto de US$ 0,25.
+`--settings` todos os que não são o das ferramentas dele. O leitor era, na medição, um `claude -p` Haiku com
+esforço baixo (hoje Sonnet médio, seção 6), `--tools ""` e teto de US$ 0,25.
 
 | | ferramentas | cache gravado na 1ª chamada | custo | tempo | o que voltou |
 |:-|-:|-:|-:|-:|:-|
@@ -432,9 +483,10 @@ de novo, e depois duas ordens vencidas gravadas à mão antes de abrir.
 | uma vez da pesquisa de uma ordem, com novidade (vira tarefa pronta) | ~10 s | US$ 0,0034 |
 | o lembrete marcado para as 16:34 | chegou às 16:34:00,9 | sem modelo |
 
-- A pesquisa de uma ordem roda no modelo e no esforço da tarefa «entender» (seção 6). Com os tetos
-  padrão (US$ 0,30 por vez e US$ 3,00 por dia), uma ordem de 5 em 5 minutos o dia inteiro gastaria
-  ~US$ 1,15, abaixo do teto do dia.
+- A pesquisa de uma ordem roda no modelo e no esforço da tarefa «entender» (seção 6; os números da
+  tabela são com o Haiku). No Sonnet, o padrão de hoje, uma vez custa ~US$ 0,20: com os tetos padrão
+  (US$ 0,30 por vez e US$ 3,00 por dia), uma ordem de 5 em 5 minutos gasta o dia em cerca de 15
+  vezes, pouco mais de uma hora, e as ordens param até o dia seguinte.
 - Sem novidade, nada foi à conversa nem ao painel: só a linha da ordem mudou («16:33 · sem
   novidade»). Uma ordem achou o PR já mergeado na primeira vez; a outra vigiava um PR que foi
   mergeado durante a prova, e achou quando o núcleo abriu de novo (a vez vencida 37 s antes de abrir

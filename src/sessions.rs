@@ -533,6 +533,7 @@ fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
     cmd.env_remove("ENABLE_CLAUDEAI_MCP_SERVERS");
     crate::git::unguard(&mut cmd);
     let budget = (limits.per_session_usd - s.cost).max(0.01);
+    brain::pick_model(&mut cmd, &cfg.strong.model);
     cmd.args([
         "-p",
         "--input-format",
@@ -542,7 +543,7 @@ fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
         "--verbose",
     ])
     .args(["--name", &format!("leme · {}", s.subject)])
-    .args(["--model", &cfg.strong.model, "--effort", &cfg.strong.effort])
+    .args(["--effort", &cfg.strong.effort])
     .args(["--max-budget-usd", &format!("{budget:.2}")])
     .arg("--replay-user-messages")
     .arg("--settings")
@@ -868,7 +869,7 @@ fn next_request(folder: &Path) -> Option<(String, Value)> {
     found.sort();
     let n = found.into_iter().next()?;
     let path = folder.join(format!("pedido-{n}.json"));
-    let v = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+    let v = serde_json::from_str(&crate::platform::read(&path).ok()?).ok()?;
     let _ = std::fs::remove_file(&path);
     Some((n, v))
 }

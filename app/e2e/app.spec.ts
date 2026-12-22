@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch } from './app'
+import { demoDir, launch, removeDir } from './app'
 
 test('abre, sobe o núcleo e liga a ele', async () => {
   const { page, close } = await launch()
@@ -24,6 +24,11 @@ test('das câmeras e dos microfones, a janela só recebe o microfone', async () 
     const query = (name: string) => page.evaluate((name) => navigator.permissions.query({ name: name as PermissionName }).then((p) => p.state), name)
     expect(await query('microphone')).toBe('granted')
     for (const name of ['camera', 'geolocation', 'notifications', 'clipboard-read']) expect(await query(name), name).toBe('denied')
+    // E o pedido de fato é recusado, não só a consulta.
+    const place = () => new Promise<number>((done) => navigator.geolocation.getCurrentPosition(() => done(0), (e) => done(e.code), { timeout: 5000 }))
+    expect(await page.evaluate(place), 'localização: 1 é permissão negada').toBe(1)
+    expect(await page.evaluate(() => Notification.requestPermission())).toBe('denied')
+    expect(await page.evaluate(() => navigator.clipboard.readText().then(() => 'liberado', (e: Error) => e.name))).toBe('NotAllowedError')
   } finally {
     await close()
   }
@@ -65,7 +70,7 @@ test('o app instalado ignora o LEME_DEMO do ambiente: abre o leme de verdade, e 
       await close()
     }
   } finally {
-    for (const d of [demo, home]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    for (const d of [demo, home]) await removeDir(d)
   }
 })
 
@@ -78,6 +83,21 @@ test('Ctrl+R recarrega a própria página, e a conversa volta', async () => {
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await expect(page.getByText(/^leme · frentes: /)).toBeVisible()
     expect(page.url()).toBe('leme://app/index.html')
+  } finally {
+    await close()
+  }
+})
+
+test('F11 põe o leme em tela cheia e tira', async () => {
+  // No Windows, só no CI: a tela cheia pode trazer a janela escondida para a tela de quem trabalha.
+  test.skip(process.platform === 'win32' && !process.env.CI, 'poderia abrir uma janela na tela')
+  const { page, close } = await launch()
+  try {
+    const full = () => page.evaluate(() => document.fullscreenElement !== null)
+    await page.keyboard.press('F11')
+    await expect.poll(full).toBe(true)
+    await page.keyboard.press('F11')
+    await expect.poll(full).toBe(false)
   } finally {
     await close()
   }

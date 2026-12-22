@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
-import fs from 'node:fs'
-import { demoDir, launch } from './app'
+import { demoDir, launch, removeDir } from './app'
+
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 
 async function say(page: Page, text: string) {
   const box = page.getByLabel('mensagem')
@@ -24,12 +25,17 @@ test('a conversa com o trabalho: direta, em qualquer estado, e inteira ao reabri
     await say(page, 'diz ao trabalho das settings: só o backend')
     await expect(page.locator('.text').last()).toHaveText('Deixei para o trabalho das settings: vai na próxima pausa dele.')
 
-    // Pela dele: cada mensagem aparece na hora, sem nota nenhuma do leme no meio.
+    // Pela dele: cada mensagem aparece na hora, sem nota nenhuma do leme no meio. O «A fundo» e a imagem
+    // que estavam na caixa são da conversa com o leme: não vão ao trabalho nem a levam a outro lugar.
+    await page.getByRole('button', { name: 'A fundo' }).click()
+    await page.getByTestId('anexar').setInputFiles({ name: 'ponto.png', mimeType: 'image/png', buffer: Buffer.from(PNG, 'base64') })
+    await expect(page.getByTestId('na-caixa')).toBeVisible()
     await block.getByRole('button', { name: 'abrir a conversa do trabalho' }).click()
     const opened = page.getByTestId('tarefa-aberta')
     await expect(opened.locator('.state-pill')).toHaveText('rodando')
     await expect(page.getByLabel('mensagem')).toHaveAttribute('placeholder', 'Mensagem para o trabalho')
     await expect(page.getByRole('button', { name: 'A fundo' })).toHaveCount(0)
+    await expect(page.getByTestId('na-caixa')).toHaveCount(0)
     await say(page, 'a tela fica para outro PR')
     await say(page, 'e roda o lint também')
     await expect(talk(page)).toHaveText(['só o backend', 'a tela fica para outro PR', 'e roda o lint também'])
@@ -56,6 +62,7 @@ test('a conversa com o trabalho: direta, em qualquer estado, e inteira ao reabri
     await expect(talk(page)).toHaveText(said, { timeout: 20_000 })
     await expect(opened.locator('.state-pill')).toHaveText('pronto', { timeout: 20_000 })
     await expect(page.locator('.note')).toHaveCount(0)
+    await expect(page.locator('[data-testid^="tarefa-"]').filter({ hasText: 'pesquisa' })).toHaveCount(0)
     const body = await page.locator('.main').innerText()
     expect(body).not.toMatch(/levei a sua|próxima pausa|os error|d0c0|sessão|Claude Code|claude stop|--resume|background|worktree|agente/i)
     await page.reload()
@@ -71,7 +78,7 @@ test('a conversa com o trabalho: direta, em qualquer estado, e inteira ao reabri
     await expect(talk(p)).toHaveText(said)
   } finally {
     await again.close()
-    fs.rmSync(demo, { recursive: true, force: true })
+    await removeDir(demo)
   }
 })
 

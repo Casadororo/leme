@@ -1,7 +1,9 @@
-import { expect, test, type Page } from '@playwright/test'
-import fs from 'node:fs'
-import { demoDir, launch } from './app'
+import { expect, test, type Locator, type Page } from '@playwright/test'
+import { demoDir, launch, removeDir } from './app'
 import { ASKED, seedLongAsk } from './longo'
+
+/** Nada do texto fica escondido à direita. */
+const fits = (l: Locator) => l.evaluate((el) => el.scrollWidth <= el.clientWidth)
 
 async function say(page: Page, text: string) {
   const box = page.getByLabel('mensagem')
@@ -42,6 +44,13 @@ test('o trabalho que precisa de você: a pergunta no painel, a resposta pela con
     await expect(opened.locator('.state-pill')).toHaveText('precisa de você', { timeout: 20_000 })
     await expect(page.getByTestId('responda').getByRole('button')).toHaveText(['Só as visíveis', 'Incluir as ocultas'])
 
+    // Na principal, a pergunta de antes está respondida, e a de agora espera, com o texto dela.
+    await opened.getByRole('button', { name: '← conversa principal' }).click()
+    await expect(ask.locator('header b')).toHaveText(['Você respondeu', 'Precisa de você'])
+    await expect(ask.last().locator('.q')).toHaveText('Voltando à pergunta: confiro também as pastas ocultas (.git e .claude) ou só as visíveis?')
+    await expect(ask.first().getByRole('button')).toHaveCount(0)
+    await job.getByRole('button', { name: 'responder' }).click()
+
     // A resposta vai a ele, sem cérebro nem nota no meio: ele volta a rodar e termina.
     await say(page, 'Só as visíveis.')
     await expect(page.locator('.column > .mine').last()).toHaveText('Só as visíveis.')
@@ -56,7 +65,7 @@ test('o trabalho que precisa de você: a pergunta no painel, a resposta pela con
     // A linha do fim vai à conversa principal.
     await opened.getByRole('button', { name: '← conversa principal' }).click()
     // Na principal, a pergunta ficou respondida e o bloco do trabalho mostra o fim.
-    await expect(ask.locator('header b')).toHaveText('Você respondeu')
+    await expect(ask.locator('header b')).toHaveText(['Você respondeu', 'Você respondeu'])
     await expect(page.locator('[data-testid^="bloco-trabalho:"] .verb')).toHaveText('Pronto')
 
     // Nada na tela fala do programa por baixo nem mostra o id dele.
@@ -75,7 +84,15 @@ test('a pergunta no fim de uma mensagem longa aparece inteira, e o que a branch 
     const job = page.locator('[data-testid^="tarefa-trabalho:"]')
     await expect(job.locator('.state')).toHaveText('precisa de você', { timeout: 20_000 })
     await expect(job.locator('.summary')).toHaveText(ASKED)
-    await expect(page.locator('[data-testid^="pergunta-"] .q')).toHaveText(ASKED)
+    const q = page.locator('[data-testid^="pergunta-"] .q')
+    await expect(q).toHaveText(ASKED)
+    await expect(q.locator('strong')).toHaveText('primeiro')
+    for (const width of [1280, 700]) {
+      await page.setViewportSize({ width, height: 800 })
+      expect(await fits(q)).toBe(true)
+      if (await job.isVisible()) expect(await fits(job.locator('.summary'))).toBe(true)
+    }
+    await page.setViewportSize({ width: 1280, height: 800 })
     await job.getByRole('button', { name: 'responder' }).click()
     // A mensagem inteira, com a pergunta logo acima das opções: ela não se repete.
     await expect(page.locator('.column > .text').first()).toContainText(ASKED)
@@ -87,6 +104,6 @@ test('a pergunta no fim de uma mensagem longa aparece inteira, e o que a branch 
     await expect(page.getByTestId('plano').locator('summary')).toHaveText('plano · 3 de 4 passos feitos')
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })

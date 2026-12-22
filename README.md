@@ -58,9 +58,9 @@ agy_dir = "~/.gemini/antigravity-cli" # a pasta do agy de onde vêm os transcrip
 s_dias = 14                # S do ranking de texto livre
 piso_recencia = 0.9        # o texto livre esfria até 90% do BM25, nunca abaixo
 fuso_horas = -3            # fuso das datas e da hora; sem ela, o da máquina
-teto_fundo_usd = 1.0       # teto de custo por chamada do trabalhador de pesquisa (aprofundar)
+# teto_fundo_usd = 1.0     # teto por pesquisa; sem a linha, US$ 1 (US$ 6 na complexa); escrita, vale para as duas
 modelo_forte = "opus"      # no agy, padrão "gemini-4-neon-high" (aceita aliases: neon, carbon, hydrogen, helium)
-esforco_forte = "high"
+esforco_forte = "xhigh"    # no agy, padrão "high"
 
 [[verificar]]              # um comando de conferência (nenhum por padrão); veja «Pensar a fundo»
 nome = "validar_consulta"
@@ -69,8 +69,8 @@ comando = ["node", "~/notas/consulta/validar.mjs", "{arquivo}"]
 extensao = "sql"
 
 [tarefas.implementar]      # troca o modelo e o esforço de um tipo de tarefa (entender, planejar,
-modelo = "opus"            # implementar, revisar); sem esta seção, vale a tabela medida
-esforco = "high"           # (docs/medidas.md, seção 6)
+modelo = "opus"            # implementar, revisar); sem esta seção, vale a tabela do operador
+esforco = "high"           # (abaixo, «Trabalhos»; docs/medidas.md, seção 6)
 
 # cards.toml: o conector de cards da conta (o quadro, o leme escolhe a cada pedido)
 criar = "mcp__<conector>__create_card"   # a ferramenta de criar, com o nome inteiro
@@ -234,8 +234,8 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   acréscimo, 0600, redigido), e ao abrir o leme mostra de novo tudo desde o último `/clear`, até as
   últimas 200 mensagens suas e o que veio depois de cada uma. Os passos ao vivo não se guardam: fica
   a linha do fim do turno, com o aviso de turno contaminado quando houve.
-- **Um cartão que esperava continua esperando**, no fim da conversa, com as teclas: fechar o leme não
-  decide por você.
+- **Um cartão que esperava continua esperando**, no fim da conversa, e diz de quando é («de ontem às
+  14:10»): fechar o leme não decide por você. No merge, o CI se confere de novo antes de executar.
 - **`/clear` limpa a tela, e só ela**: grava a marca em `tela.jsonl`, e reabrir continua vazio. O log,
   o banco e a sessão do modelo não mudam, então ele continua lembrando da conversa, e a memória
   continua achando tudo pelo `recall`.
@@ -277,8 +277,10 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 - Para mandar uma mensagem, o cérebro só propõe (`propor_envio`). O leme recusa a proposta que não
   nasceu num turno aberto por uma mensagem sua. A proposta vira um cartão com o destino e o texto
   exatos: Enter envia, `x` recusa, `e` edita (e o cartão pede o Enter de novo). O cartão espera até você
-  decidir: dá para conversar no meio e ter vários abertos. Com mensagens depois dele, a tecla o traz de
-  volta para perto antes de decidir. Se você corrige o pedido, o leme tira o cartão antigo.
+  decidir: dá para conversar no meio e ter vários abertos. As teclas são de um por vez, o que as mostra,
+  e o que chega depois não as toma. Se ele não está à vista, a tecla só o traz de volta, e logo depois de
+  um cartão aparecer ou mudar, ou com o texto dele em edição, ela não vale: o rodapé da caixa diz por quê. Se você corrige o pedido, o leme tira o cartão antigo e diz
+  por quê; depois de ler mensagens de outras pessoas ele não tira nenhum, e quem recusa é você.
 - No Enter, o leme confere de novo que a proposta está aprovada e com o texto que você viu. Então o
   enviador, outro trabalhador que só pode chamar o envio do Slack, uma vez, manda a mensagem com a
   entrada aprovada no lugar da que o modelo escreveu. Depois um leitor confere no destino.
@@ -290,8 +292,10 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 
 - Quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários
   passos, ou quando a memória voltou fraca, o cérebro chama `aprofundar`: o leme sobe o trabalhador
-  de pesquisa, um `claude -p` com o modelo e o esforço da tarefa «entender» (Haiku, alto, pela
-  medição da fase 4; `modelo_fundo` e `esforco_fundo` trocam), só de leitura e sem memória. Ele lê as pastas dos repositórios
+  de pesquisa, um `claude -p` com o modelo e o esforço da tarefa «entender» (Sonnet, alto, por
+  decisão do operador; `modelo_fundo` e `esforco_fundo` trocam), só de leitura e sem memória. A
+  pergunta que o cérebro marca como complexa (muitas partes, risco alto, causa desconhecida ou
+  desenho novo) vai no modelo forte (Opus, xhigh). Ele lê as pastas dos repositórios
   que a pergunta envolve e a do leme, e a web só quando o cérebro pede, e devolve a resposta com as
   fontes (`arquivo:linha`, URL), que o cérebro usa para responder.
 - `/fundo <pergunta>` força: a mensagem vai ao cérebro com a ordem de aprofundar.
@@ -300,8 +304,9 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   (`lembrou 1 · pesquisei (48 s · US$ 0,41) · 55,1 s · US$ 0,444`). O modelo fica no
   detalhe da tarefa. O passo vai ao log à parte do turno, o `/custo` mostra quanto as pesquisas
   gastaram, e o app recebe o passo também como dado (`deep` no fim do turno).
-- Cada chamada tem um teto de custo (`teto_fundo_usd`, padrão US$ 1). Ao passar dele, a pesquisa
-  para e o cérebro diz o que ela já tinha. O botão «parar» do painel, `/parar` e Ctrl+C também a
+- Cada chamada tem um teto de custo (`teto_fundo_usd`; sem a linha no `config.toml`, US$ 1, e US$ 6
+  na complexa). Ao passar dele, a pesquisa para, fica «sem conclusão» no painel, e o que ela já tinha
+  fica marcado como incompleto. O botão «parar» do painel, `/parar` e Ctrl+C também a
   param.
 - O que veio da web deixa o turno contaminado.
 - `leme fundo <pergunta>` roda o trabalhador sozinho, em todas as pastas e sem web.
@@ -312,7 +317,7 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 
 - Num pedido difícil, como uma consulta SQL que segue as regras de um repositório ou o erro que você
   trouxe dela, o modelo pensa a fundo: o resto daquele turno roda no modelo forte
-  (`modelo_forte`, padrão Opus, com `esforco_forte`, padrão alto), na mesma conversa e sem reiniciar
+  (`modelo_forte`, padrão Opus, com `esforco_forte`, padrão xhigh), na mesma conversa e sem reiniciar
   nada. O turno seguinte começa no modelo de sempre, e o cérebro pensa a fundo de novo só se o fio
   continua difícil. A resposta é do leme; na linha do pensamento aparece «pensou a fundo».
 - Para ele conferir o que escreveu antes de responder, liste no `config.toml` os comandos de
@@ -469,6 +474,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ![O app reaberto: a conversa da execução anterior com as respostas e as linhas do pensamento e, no fim, o cartão de envio que ainda espera, com os botões; depois, a linha de abertura do núcleo](docs/app-reaberto.png)
 
+![Três cartões que esperam desde a véspera, um envio no Slack, um merge e um card: cada um diz «de ontem às 15:58», e só o primeiro mostra as teclas nos botões](docs/cartoes-esperando.png)
+
 ### A memória à vista: ver e corrigir
 
 - **A tela «Memória»** abre pelo ícone do livro no topo ou Ctrl+M (Esc fecha), no desenho das
@@ -545,7 +552,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
     ![A seção Leitura das configurações: «Pastas que o leme lê», a frase que explica, as fichas ~/notas e ~/base-de-conhecimento e o campo para acrescentar outra](docs/configuracoes-leitura.png)
   - **Editor:** a verificação ortográfica da caixa de mensagem, ligada, e os idiomas dela, português
     do Brasil e inglês de começo. Na primeira vez, o Chromium baixa cada dicionário do servidor do
-    Google e o guarda no perfil do app; sem rede, a linha do idioma diz que o dicionário não baixou;
+    Google e o guarda no perfil do app; enquanto um não baixa, a linha do idioma diz que ele está sem
+    dicionário, e o leme tenta de novo sozinho;
   - **Sons:** o volume e, para cada acontecimento, ligar ou desligar, escolher entre quatro sons
     (gota, sino, bolha, acorde) e ouvir;
   - **Notificações:** a notificação do sistema para cada caso (um trabalho pergunta algo, um cartão
@@ -606,6 +614,24 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   «Adicionar ao dicionário». O que vinha do menu virou atalho: Ctrl+= e Ctrl+- (zoom), Ctrl+0 (o
   tamanho normal), F11 (tela cheia), Ctrl+R (recarregar), Ctrl+W ou Ctrl+Q (fechar).
 
+### Voz
+
+O microfone (Ctrl+Shift+M) e a leitura em voz alta offline usam um motor de voz que roda no seu
+computador e não vem no pacote. Sem ele, clicar no microfone, usar o atalho, clicar em «Ouvir» (com a
+voz offline escolhida) ou ligar nas configurações uma opção que depende dele abre um modal com o
+tamanho do download (cerca de 347 MB no Linux x64) e o botão «Baixar e instalar»; o microfone nem é
+aberto. O andamento aparece no próprio modal, fechar não para o download, e no fim o modal oferece
+«Gravar agora» ou «Ouvir»: nada grava sozinho. Se falhar, ele diz o motivo e oferece «Tentar de novo».
+Com o modal fechado, ele volta sozinho no fim; se você estiver escrevendo ou gravando, vem uma linha
+com o botão «Abrir», sem tirar o foco.
+O estado é conferido no disco a cada clique, e fechar o leme no meio não deixa um motor pela metade.
+
+Pelo terminal, o mesmo se faz com `leme voz baixar` (`leme voz status` mostra o estado); os arquivos
+ficam em `modelos/`, dentro da pasta de dados. Quem prefere o próprio motor põe os comandos em `[voz]`
+no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o modal.
+
+![O modal do motor de voz baixando: a barra, «73 de 347 MB» e o botão «Fechar»](docs/voz-modal-baixando.png)
+
 ### O dia cheio: nada cresce sem teto
 
 ![O demo num dia cheio: no topo da conversa, uma linha só para quatro avisos («4 terminaram: 3 trabalhos e 1 pesquisa», com os nomes e «ver»); o pedido «corrige o CI vermelho dos PRs de frete abertos hoje» virou um bloco «4 trabalhos», uma linha por trabalho e o que precisa de você primeiro; abaixo, a pergunta desse trabalho em âmbar, com as opções «Atualizar a fixture» e «Corrigir o cálculo» e a caixa para responder. No topo, «1 precisa de você» em âmbar; à direita, o painel em grupos: «Precisa de você» com a pergunta e as opções, e «Rodando 13» por frente, 2 de cada e «+3 em pedidos»](docs/dia-cheio.png)
@@ -664,7 +690,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   na tela, é «trabalho», na frente em que nasceu, com o bloco vivo dele na conversa.
 - Quando ele termina, a tarefa fica «pronto» com um resumo de duas linhas, o bloco dele na conversa
   mostra o resumo, os arquivos e o PR, e o clique no painel mostra a última mensagem dele inteira. A conversa recebe o
-  resumo na próxima mensagem. O resumo é de um Haiku sem ferramenta nenhuma, que só lê a
+  resumo na próxima mensagem. O resumo é de um Sonnet com esforço médio, sem ferramenta nenhuma, que só lê a
   última mensagem.
 - O leme acompanha os trabalhos que começou a cada 3 s, no app e na TUI, só enquanto há um que não
   acabou (~50 ms por leitura, nenhuma chamada ao modelo).
@@ -684,10 +710,20 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ![O mesmo trabalho depois do clique em «Ficar com o primeiro»: a pergunta virou «Você respondeu», com «Ficar com o primeiro · o trabalho continuou», e o bloco virou «Pronto», com o resumo, os arquivos e o PR](docs/pergunta-respondida-na-conversa.png)
 
-- O tipo da tarefa escolhe o modelo e o esforço, pela medição da fase 4 (`docs/medidas.md`, seção
-  6): entender, planejar e revisar no Haiku, implementar (o padrão) no Sonnet, todos com esforço
-  alto. «Começa um trabalho no Opus» força outro; o `[tarefas.<tipo>]` do `config.toml` troca o
-  padrão.
+- O tipo da tarefa escolhe o modelo e o esforço, por decisão do operador (`docs/medidas.md`, seção
+  6):
+
+  | O quê | Modelo e esforço |
+  |:-|:-|
+  | entender e implementar (o padrão), e a pesquisa | Sonnet, alto |
+  | revisar | Opus, alto |
+  | planejar, o trabalho ou a pesquisa marcados como complexos, o turno difícil e as análises | Opus, xhigh |
+  | o muito simples: título, resumo, Slack e cards | Sonnet, médio |
+
+  Haiku só quando você o escreve, no pedido ou no `config.toml` (nem os subagentes do Claude Code o
+  usam por conta própria), e nenhum padrão usa esforço baixo.
+  «Começa um trabalho no Opus» força outro modelo; o `[tarefas.<tipo>]` do `config.toml` troca o
+  padrão de um tipo.
 - Quando a ideia é do leme, ele a diz numa frase no fim da resposta («se for para corrigir já, abro
   um trabalho na loja que…»), sem cartão. «pode», «manda» ou «sim» na mensagem seguinte começam o
   trabalho como pedido seu; se você mudar de assunto, a oferta morre.

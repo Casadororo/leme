@@ -88,11 +88,31 @@ pub fn replace(path: &Path, text: &str, sync: bool) -> io::Result<()> {
             f.sync_all()?;
         }
         drop(f);
-        std::fs::rename(&tmp, path)
+        patient(|| std::fs::rename(&tmp, path))
     };
     write().inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
+}
+
+/// Lê um arquivo que o `replace` grava: no instante da troca, o Windows pode negar o acesso a ele.
+pub fn read(path: &Path) -> io::Result<String> {
+    patient(|| std::fs::read_to_string(path))
+}
+
+/// No Windows, um arquivo que outro abriu ou está trocando neste instante responde «Access is denied»
+/// (5) ou «being used by another process» (32): tenta de novo por até 200 ms. No Unix, uma vez só.
+fn patient<T>(mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut left = if cfg!(windows) { 40 } else { 0 };
+    loop {
+        match f() {
+            Err(e) if left > 0 && matches!(e.raw_os_error(), Some(5 | 32)) => {
+                left -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            done => return done,
+        }
+    }
 }
 
 /// Marca o arquivo como executável (0755) no Unix; no Windows não faz nada.
@@ -560,7 +580,7 @@ mod tests {
                 s.spawn(|| {
                     for _ in 0..200 {
                         replace(&path, "[\"inteira\"]", false).unwrap();
-                        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[\"inteira\"]");
+                        assert_eq!(read(&path).unwrap(), "[\"inteira\"]");
                     }
                 });
             }

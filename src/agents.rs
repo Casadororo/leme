@@ -173,6 +173,13 @@ impl Heard {
         let Some(p) = ingest::prose(line) else {
             return;
         };
+        // O aviso que o CLI grava ao ser parado não é uma mensagem: contaria como lida a que nem chegou.
+        if p.text
+            .trim_start()
+            .starts_with("[Request interrupted by user")
+        {
+            return;
+        }
         if matches!(p.kind, ingest::Kind::Prompt) {
             if let Some((end, true)) = &self.end {
                 self.said.push(end.clone());
@@ -274,7 +281,6 @@ fn now_line(text: &str) -> Option<String> {
 // ponytail: noutra sessão mexendo na mesma pasta ao mesmo tempo, os arquivos dela contam; separar pede
 // ler as edições do transcript.
 pub fn changed(dir: &Path, since: i64) -> Option<Vec<tasks::Changed>> {
-    use crate::git::STAY_OUT;
     let git = |dir: &Path, args: &[&str]| {
         crate::git::git()
             .arg("-C")
@@ -333,11 +339,12 @@ pub fn changed(dir: &Path, since: i64) -> Option<Vec<tasks::Changed>> {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .is_some_and(|d| d.as_millis() as i64 >= since)
     };
-    let loose = git(&["diff", "--name-only", "--no-renames", STAY_OUT, "HEAD"]).unwrap_or_default();
+    let stay = crate::git::STAY_OUT;
+    let loose = git(&["diff", "--name-only", "--no-renames", stay, "HEAD"]).unwrap_or_default();
     names.extend(loose.lines().filter(|f| touched(f)).map(String::from));
     let mut files: Vec<tasks::Changed> = vec![];
     if !names.is_empty() {
-        let mut diff = vec!["diff", "--numstat", "--no-renames", STAY_OUT, &base, "--"];
+        let mut diff = vec!["diff", "--numstat", "--no-renames", stay, &base, "--"];
         // ponytail: 2 mil nomes cabem na linha de comando dos dois sistemas; a tela mostra 40.
         diff.extend(names.iter().take(2_000).map(String::as_str));
         let n = |x: &str| x.parse().unwrap_or(0);
@@ -539,9 +546,13 @@ pub fn launch_args(cfg: &Config, args: &Value, ws: &str) -> Res<Value> {
     let text = s("briefing").or(s("texto")).ok_or("falta briefing")?;
     // As palavras do operador, para a conferência; sem elas (o «sim» a uma oferta), o que o leme ofereceu.
     let words = s("palavras").unwrap_or(text);
-    // O modelo e o esforço do tipo da tarefa (`config::TASKS`), salvo o que o operador forçou.
+    // O modelo e o esforço do tipo da tarefa (`config::TASKS`), ou os do trabalho complexo, salvo o
+    // que o operador forçou.
     let kind = s("tipo").unwrap_or("implementar");
-    let (model, effort) = cfg.task(kind);
+    let (model, effort) = cfg
+        .complex()
+        .filter(|_| args["complexo"] == true)
+        .unwrap_or_else(|| cfg.task(kind));
     Ok(json!({
         "repo": full, "pasta": dir, "nome": name.chars().take(60).collect::<String>(),
         "texto": text, "tipo": kind, "modelo": s("modelo").unwrap_or(model),
@@ -667,7 +678,8 @@ pub fn bg(
     prompt: &str,
 ) -> Command {
     let mut cmd = cli(cfg, dir);
-    cmd.args(["--bg", "--name", name, "--model", model]);
+    cmd.args(["--bg", "--name", name]);
+    brain::pick_model(&mut cmd, model);
     if !effort.is_empty() {
         cmd.args(["--effort", effort]);
     }
@@ -1012,6 +1024,9 @@ fn failed(id: &str, done: Res<()>) {
 /// sem fazer nada, não troca o resultado pela resposta; e o plano só muda se ele falou dele depois da
 /// última mensagem (`since`).
 fn hear(s: &mut Saved, a: &Agent, since: i64) {
+    if a.heard.worked && a.heard.asked.is_some_and(|t| t >= since) {
+        s.antes = None;
+    }
     if a.last.is_some() && !only_answered(s, a) {
         s.task.text = a.last.clone();
     }
@@ -1021,7 +1036,7 @@ fn hear(s: &mut Saved, a: &Agent, since: i64) {
 }
 
 fn only_answered(s: &Saved, a: &Agent) -> bool {
-    s.voltas > 0 && !a.heard.worked && s.task.text.is_some()
+    s.antes.is_some() && !a.heard.worked
 }
 
 /// O que o CLI diz que falta para uma sessão parada seguir (`needs`), e o porquê (`detail`), quando ela
@@ -1033,7 +1048,7 @@ pub fn job_needs(claude_dir: &Path, id: &str) -> Option<(String, String)> {
     (v["tempo"] == "blocked").then(|| (s("needs"), s("detail")))
 }
 
-/// O fim de um trabalho: a última mensagem dele já é o texto da tarefa, e um Haiku a resume em duas
+/// O fim de um trabalho: a última mensagem dele já é o texto da tarefa, e um modelo leve a resume em duas
 /// linhas. Terminou bem, a tarefa fica `pronto`. O resultado é texto do trabalho, que pode ter lido a
 /// web, o Slack ou um card sem o leme saber: vai marcado como de terceiros (`web`), e o turno que o
 /// recebe fica contaminado. Uma mensagem que o operador manda enquanto isso o acorda, e este fim não
@@ -1047,11 +1062,18 @@ fn end(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     if tasks::ENDED.contains(&s.task.state.as_str()) || s.respondido != seen.respondido {
         return Ok(());
     }
+    // Só respondeu: ele volta a estar como tinha acabado, e o plano fica onde parou.
+    let back = s.antes.clone().filter(|_| only_answered(&s, a));
     let summary = match &s.task.summary {
-        Some(x) if only_answered(&s, a) => x.clone(),
+        Some(x) if back.is_some() => x.clone(),
         _ => summarize(cfg, path, &s.task.title, &a.state, a.last.as_deref()),
     };
-    finish(cfg, path, seen, &s, &a.state, summary, |_| ())
+    let state = back.as_deref().unwrap_or(&a.state);
+    finish(cfg, path, seen, &s, state, summary, |t| {
+        if back.is_none() {
+            tasks::finish(&mut t.plan, t.state == "pronto");
+        }
+    })
 }
 
 /// A tarefa acabada, com o que ele deixou: os arquivos e os PRs de agora, e o que `more` acrescenta.
@@ -1074,7 +1096,6 @@ fn finish(
         t.ended_at = Some(time::now_ms());
         t.progress = None;
         t.options.clear();
-        tasks::finish(&mut t.plan, t.state == "pronto");
         if let Some(files) = files {
             t.files = files;
         }
@@ -1258,6 +1279,7 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     finish(cfg, path, seen, &s, state, summary, |t| {
         t.text = Some(text);
         t.wanted = wanted;
+        tasks::finish(&mut t.plan, t.state == "pronto");
     })?;
     (c.fechada, c.pronta) = (turn, true);
     keep(&c).map(|_| ())
@@ -1290,7 +1312,7 @@ fn others(cfg: &Config, s: &Saved, c: &Contract) -> String {
 /// volta, insistir não adianta.
 fn snapshot(dir: &Path) -> String {
     let git = |args: &[&str]| {
-        crate::platform::program("git")
+        crate::git::git()
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -1302,12 +1324,12 @@ fn snapshot(dir: &Path) -> String {
     };
     let mut h = std::hash::DefaultHasher::new();
     git(&["for-each-ref", "--format=%(objectname) %(refname)"]).hash(&mut h);
-    git(&["status", "--porcelain"]).hash(&mut h);
-    git(&["diff", "--stat"]).hash(&mut h);
+    git(&["status", "--porcelain", crate::git::STAY_OUT]).hash(&mut h);
+    git(&["diff", "--stat", crate::git::STAY_OUT]).hash(&mut h);
     format!("{:x}", h.finish())
 }
 
-/// O resumo de duas linhas: um Haiku com esforço baixo e nenhuma ferramenta, que só lê a última
+/// O resumo de duas linhas: o modelo leve, sem ferramenta nenhuma, que só lê a última
 /// mensagem que vai no prompt. Sem ele (falhou, passou do teto), as duas primeiras frases do texto.
 fn summarize(cfg: &Config, path: &Path, title: &str, state: &str, text: Option<&str>) -> String {
     let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
@@ -1328,7 +1350,7 @@ fn summarize(cfg: &Config, path: &Path, title: &str, state: &str, text: Option<&
     );
     let kind = Kind {
         model: cfg.fast_model(),
-        effort: "low",
+        effort: cfg.fast_effort(),
         cap_usd: 0.1,
         deadline: Duration::from_secs(60),
         // Nunca a tarefa: o que o operador escreve enquanto isso é para o trabalho, e quem resume o
@@ -1379,6 +1401,7 @@ fn resume(cfg: &Config, path: &Path, text: &str, words: Option<&str>) -> Res<()>
         s.respostas += u32::from(s.task.state == ASKS);
         if tasks::ENDED.contains(&s.task.state.as_str()) {
             s.voltas += 1;
+            s.antes = Some(s.task.state.clone());
         } else {
             s.task.summary = None;
         }
@@ -1966,6 +1989,11 @@ pub fn deliver(cfg: &Config, last: &mut Last) -> bool {
         let unread = |m: &&Told| m.from.is_none() && m.read.is_none() && m.error.is_none();
         let mine: Vec<&Told> = told.iter().filter(unread).collect();
         let Some(conversa) = s.conversa.as_deref() else {
+            if !mine.is_empty() && tasks::ENDED.contains(&s.task.state.as_str()) {
+                let ns: Vec<u32> = mine.iter().map(|m| m.n).collect();
+                let why = "ele parou antes de começar: peça de novo";
+                failed(&s.task.id, tasks::mark_told(&path, &ns, now, Some(why)));
+            }
             continue;
         };
         if mine.is_empty() || s.acordando.is_some_and(|t| t > now) {
@@ -1979,12 +2007,7 @@ pub fn deliver(cfg: &Config, last: &mut Last) -> bool {
             let marked = if heard.is_some_and(|h| h.asked.is_some_and(|t| t >= at)) {
                 tasks::mark_told(&path, &ns, now, None)
             } else if now - at > LOST_MS {
-                tasks::mark_told(
-                    &path,
-                    &ns,
-                    now,
-                    Some("não chegou ao trabalho: tente de novo"),
-                )
+                tasks::mark_told(&path, &ns, now, Some("ele não a recebeu: tente de novo"))
             } else {
                 Ok(())
             };
@@ -2275,6 +2298,12 @@ mod tests {
         assert_eq!(states(&h), ["feito", "agora", "depois"]);
         assert_eq!((h.planned, h.said.len(), h.asked), (3_000, 0, Some(1_000)));
 
+        // Parar a sessão grava um aviso como se fosse do operador: não é prova de que ele leu nada.
+        let stop = "[Request interrupted by user]";
+        append(&path, &said_line("user", "u1b", 3_500, stop));
+        h.read();
+        assert_eq!((h.asked, h.waits), (Some(1_000), false));
+
         append(&path, &said_line("user", "u2", 4_000, "qual modelo?"));
         append(&path, &said_line("assistant", "a3", 5_000, "O Sonnet."));
         append(
@@ -2516,11 +2545,23 @@ mod tests {
             assert!(removed.contains(&k.to_string()), "{k} passou: {removed:?}");
         }
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+        // O Claude Code escolhe o Haiku sozinho em subagentes e tarefas de fundo: o apelido vai no
+        // Sonnet, a não ser que o operador tenha pedido o Haiku.
+        let small = |c: &Command| {
+            c.get_envs()
+                .find(|(k, _)| *k == "ANTHROPIC_DEFAULT_HAIKU_MODEL")
+                .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        assert_eq!(small(&cmd).as_deref(), Some("claude-sonnet-5-6"));
+        for haiku in ["haiku", "Haiku"] {
+            let asked = bg(&cfg, Path::new("/src/loja"), "x", haiku, "", "leia", &[]);
+            assert_eq!(small(&asked), None, "{haiku}");
+        }
     }
 
     /// O trabalho que o leme começa vira uma tarefa em `tarefas/`, que acompanha o estado dele pelo
     /// CLI; a pergunta vira «precisa de você» e a resposta o faz continuar na mesma conversa; no fim,
-    /// ganha a última mensagem e o resumo de um Haiku sem ferramenta nenhuma, uma vez; o que sai da
+    /// ganha a última mensagem e o resumo de um modelo leve sem ferramenta nenhuma, uma vez; o que sai da
     /// lista para; e parar é o `claude stop`.
     #[test]
     fn a_job_asks_gets_the_answer_and_ends() {
@@ -2606,6 +2647,13 @@ mod tests {
         follow(&[agent("parado", None)], now());
         assert_eq!(tasks::load(&path).unwrap().task.state, ASKS);
 
+        // A pasta do trabalho já foi apagada (o PR dele entrou, e ele tirou o worktree): ele acorda a
+        // partir da do repositório.
+        tasks::edit(&path, |s| {
+            s.pasta = Some(repo.join("apagada").display().to_string());
+            Ok(())
+        })
+        .unwrap();
         // A resposta: o CLI fecha a sessão parada e a acorda com ela, na mesma conversa e com as opções
         // do começo: com qualquer opção a mais, ele abriria uma cópia, com outro modelo.
         let listed = time::now_ms();
@@ -2629,7 +2677,7 @@ mod tests {
         follow(&[agent("parado", None)], listed);
         assert_eq!(tasks::load(&path).unwrap().task.state, "rodando");
 
-        // No fim: a última mensagem inteira e o resumo do Haiku, uma vez.
+        // No fim: a última mensagem inteira e o resumo do modelo leve, uma vez.
         let last = format!(
             "A raiz tem README.md e src/. {}",
             "Nada mudou. ".repeat(900)
@@ -2656,7 +2704,7 @@ mod tests {
         assert_eq!(worker.lines().count(), 1);
         assert!(
             worker.contains("--tools  --permission-prompts none")
-                && worker.contains("--model haiku --effort low")
+                && worker.contains("--model sonnet --effort medium")
                 && worker.contains("--strict-mcp-config"),
             "{worker}"
         );
@@ -3006,7 +3054,7 @@ mod tests {
         // Só a hora da entrega: a última vez que ele ouviu alguém é de antes dela.
         last.heard.get_mut("s-z").unwrap().asked = Some(sent - LOST_MS - 2);
         deliver(&cfg, &mut last);
-        assert_eq!(error(), "não chegou ao trabalho: tente de novo");
+        assert_eq!(error(), "ele não a recebeu: tente de novo");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -3189,6 +3237,41 @@ mod tests {
         assert_eq!(s.task.text.as_deref(), Some("Passa nos três casos."));
         assert_eq!(s.task.summary, result);
         assert_eq!(texts("Dez minutos.").len(), words.len() + 2);
+
+        // Parado pelo operador no meio do plano, ele responde e continua parado, com o plano onde estava.
+        let step = |state: &str| tasks::Step {
+            label: state.into(),
+            state: state.into(),
+            ..tasks::Step::default()
+        };
+        let plan = vec![step("feito"), step("falhou"), step("depois")];
+        tasks::edit(&path, |s| {
+            s.task.state = "parado".into();
+            s.task.summary = Some("parou a seu pedido".into());
+            s.task.plan = plan.clone();
+            Ok(())
+        })
+        .unwrap();
+        tasks::tell(&cfg, &id, "e qual era o esforço?").unwrap();
+        // O segundo clique do mesmo gesto não a manda duas vezes.
+        tasks::tell(&cfg, &id, "e qual era o esforço?").unwrap();
+        deliver(&cfg, &mut again);
+        append(
+            &second,
+            &said_line("user", "u5", time::now_ms(), "O operador diz: e qual era"),
+        );
+        append(
+            &second,
+            &said_line("assistant", "a5", time::now_ms(), "Esforço alto."),
+        );
+        deliver(&cfg, &mut again);
+        let s = pass(&mut again, copy, "s-2", json!({"state": "done"}));
+        assert_eq!(
+            (s.task.state.as_str(), s.task.summary.as_deref()),
+            ("parado", Some("parou a seu pedido"))
+        );
+        assert_eq!(s.task.plan, plan);
+        assert_eq!(texts("Esforço alto.").len(), words.len() + 4);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -3303,13 +3386,20 @@ mod tests {
         assert_eq!(pick(json!({})), ("sonnet".into(), "high".into()));
         assert_eq!(
             pick(json!({"tipo": "revisar"})),
-            ("haiku".into(), "high".into())
+            ("opus".into(), "high".into())
         );
         assert_eq!(
             pick(json!({"tipo": "entender", "modelo": "opus", "esforco": "max"})),
             ("opus".into(), "max".into())
         );
-
+        // O planejar e o trabalho complexo vão no Opus xhigh; o que o operador forçou ainda vence.
+        let opus = || ("opus".into(), "xhigh".into());
+        assert_eq!(pick(json!({"tipo": "planejar"})), opus());
+        assert_eq!(pick(json!({"complexo": true})), opus());
+        assert_eq!(
+            pick(json!({"complexo": true, "modelo": "sonnet"})),
+            ("sonnet".into(), "xhigh".into())
+        );
         // Turno contaminado: mesmo pedido pelo operador, cartão.
         crate::actions::open_turn(&cfg, "pedidos", "Começa um trabalho na loja de novo").unwrap();
         crate::actions::contaminate(&cfg).unwrap();
@@ -3342,6 +3432,20 @@ mod tests {
             json!({"repo": "outra", "nome": "x", "briefing": "y", "ordem": "começa um trabalho na loja", "motivo": "z"}),
         );
         assert!(err && text.contains("acme/loja"), "{text}");
+
+        // Haiku que o operador não escreveu não sobe; o que ele escreveu, sobe.
+        let haiku = |said: &str| {
+            crate::actions::open_turn(&cfg, "pedidos", said).unwrap();
+            let mut a = ask("leitura", said);
+            a["modelo"] = "haiku".into();
+            call(a)
+        };
+        let (err, text) = haiku("faz a leitura do livro");
+        assert!(err && text.contains("Haiku só quando"), "{text}");
+        let (err, text) = haiku("faz a leitura do livro, mas não usa haiku");
+        assert!(err && text.contains("Haiku só quando"), "{text}");
+        let (err, text) = haiku("faz a leitura do livro no Haiku");
+        assert!(!err, "{text}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

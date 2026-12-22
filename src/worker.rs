@@ -759,7 +759,8 @@ pub fn run_watched(
     if !dirs.is_empty() {
         cmd.arg("--add-dir").args(&dirs);
     }
-    cmd.args(["--model", kind.model, "--effort", kind.effort])
+    crate::brain::pick_model(&mut cmd, kind.model);
+    cmd.args(["--effort", kind.effort])
         .args(["--max-budget-usd", &kind.cap_usd.to_string()]);
     if rule["esquema"].is_object() {
         // O CLI só aceita a resposta neste formato, e ela volta como o texto final.

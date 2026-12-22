@@ -71,8 +71,8 @@ núcleo, com teste.
   no lugar do operador.
 - Segredo nunca vai na linha de comando de um processo: `/proc/<pid>/cmdline` é legível por qualquer
   usuário da máquina.
-- Das permissões do Chromium, a janela só recebe o microfone, no pedido e na consulta: a câmera vem com o
-  mesmo nome e é recusada.
+- Das permissões do Chromium, a janela só recebe o microfone, no pedido e na consulta, e a tela cheia, no
+  pedido (o F11): a câmera vem com o mesmo nome do microfone e é recusada.
 - O app instalado ignora as variáveis de desenvolvimento (`VITE_DEV_URL`, `LEME_DEMO`): uma variável
   herdada do terminal não troca a página que fala com o núcleo, nem os dados. O demo do pacote só abre
   com `--leme-demo=<pasta>`. Teste: `app/e2e/app.spec.ts`.
@@ -148,12 +148,22 @@ núcleo, com teste.
   Enter é a regra. A regra de segurança é a mesma.
 - **O cartão espera até o operador decidir.** Mensagem nova, outro cartão, `/clear` e fechar o leme não o
   expiram. Quem segura a aprovação é o núcleo: ela só vale para os argumentos que a tela mostrou (o
-  `args_hash` vai no próprio `UPDATE`), as pré-condições se conferem na hora de executar, o Enter da
-  caixa vazia só decide o cartão à vista, e o cérebro só tira um cartão (`retirar_cartao`) com as
-  palavras do operador no turno.
+  `args_hash` vai no próprio `UPDATE`, e a aprovação guardada com o banco ocupado leva o dela), as
+  pré-condições se conferem na hora de executar (o merge também para se apareceu um aviso ruim que o
+  cartão não mostrava), e o cérebro só tira um cartão (`retirar_cartao`) com as palavras do operador, num
+  turno que não leu texto de terceiros; o cartão diz que foi o leme e cita as palavras.
+- **Uma tecla nunca aprova o que não foi lido:**
+  - As teclas são de um cartão só, o que as mostra. O que chega ou muda ao lado não as toma: ele fica com
+    elas até se decidir.
+  - O app manda sempre o id desse cartão, também no `x` e no merge, e só com ele à vista; senão a tecla
+    só leva até ele. O núcleo não escolhe cartão pelo app: da caixa dele vêm só mensagens e comandos.
+  - Um cartão que chega, muda, volta para perto ou ganha as teclas abre um intervalo (`ENTER_GUARD`) em
+    que a tecla não vale, e a tela diz por quê. A tecla presa nunca passa: o app ignora a repetição, e na
+    TUI, que não a distingue, cada tecla ignorada renova o intervalo.
+  - Com o texto ou o quadro em edição no cartão, a tecla não decide: ela levaria o que está gravado, e não
+    o que se escreve. O foco volta à edição, com «salve ou cancele a edição antes».
 - **Aprovar não espera o núcleo para se ver:** o clique ou a tecla recolhe o cartão na hora, e o núcleo
-  confirma com `running`. O segundo clique ou Enter não faz nada (nem avisa), e o Enter da caixa vazia
-  logo depois de uma decisão não decide a próxima proposta.
+  confirma com `running`. O segundo clique ou Enter não faz nada (nem avisa).
 - **Cancelar vale até o portão liberar a escrita.** Antes, o trabalhador para e a proposta volta a
   esperar a decisão. Depois, não há cancelar, e a tela deixa de oferecê-lo. Uma parada depois do
   portão, ou sem resultado, vira `incerta`: a proposta fica `aprovada` com o motivo, a tela manda
@@ -184,8 +194,7 @@ núcleo, com teste.
   o que falhou antes do portão. O link vem do campo de link do resultado em JSON (`url`, `permalink`,
   `link`, `html_url`), nunca do título, do texto nem da fala do escritor; sem campo, sem botão.
 - **Cancelar confere a marca do portão,** não só o laço do trabalhador: passada a marca, diz na hora que
-  foi tarde e a tela volta a «Criando…». O Enter da caixa vazia vai com o id do cartão que a tela
-  escolheu, e uma aprovação que o núcleo recusa devolve o cartão à tela.
+  foi tarde e a tela volta a «Criando…». Uma aprovação que o núcleo recusa devolve o cartão à tela.
 - **O «feito» chega assim que a escrita volta;** a conferência do leitor segue atrás e chega como
   `checked`.
 
