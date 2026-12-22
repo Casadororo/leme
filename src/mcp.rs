@@ -155,7 +155,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "aprofundar",
-            "description": "Passa a pergunta a uma pesquisa com um modelo mais forte e mais tempo, só de leitura e sem memória: ela lê o código e os docs das pastas dos repositórios ou, com web true, só a web, e escreve a resposta com as fontes (arquivo:linha, URL). Nunca os dois: quando a pergunta precisa do código e da web, leia o código você, peça a ela a parte da web e junte os dois na resposta. Roda fora da conversa, no painel do operador: a ferramenta volta na hora, e o resultado chega numa próxima mensagem do operador, com o resumo. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Com web, se você já leu texto de outras pessoas neste turno, ela vira um cartão com a pergunta e espera o Enter do operador: pesquise antes de ler. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
+            "description": "Passa a pergunta a uma pesquisa com um modelo mais forte e mais tempo, só de leitura e sem memória: ela lê o código e os docs das pastas dos repositórios ou, com web true, só a web, e escreve a resposta com as fontes (arquivo:linha, URL). Nunca os dois: quando a pergunta precisa do código e da web, leia o código você, peça a ela a parte da web e junte os dois na resposta. Roda fora da conversa, no painel do operador: a ferramenta volta na hora, e o resultado chega numa próxima mensagem do operador, com o resumo. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Com web, se você já leu texto de outras pessoas nesta conversa (Slack, card, web), ela vira um cartão com a pergunta e espera o Enter do operador; se a mensagem dele deste turno acaba com a ordem de pesquisar, passe a pergunta como ele a escreveu, tudo o que vem depois de «pesquisa» até o fim da mensagem, e ela começa direto. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
             "inputSchema": {"type": "object", "properties": {
                 "pergunta": {"type": "string", "description": "a pergunta completa, com o contexto que a memória e a conversa já trouxeram: a pesquisa não tem memória. Sem web, ela lê também o histórico (git) e os PRs, as issues e o CI no GitHub (gh), só leitura. Com web, a pergunta vai a buscadores e páginas: ponha só o que pode sair, nunca código, dado ou nome interno"},
                 "titulo": {"type": "string", "description": "o título que o operador vê no painel: curto (até 60 caracteres), de gente, o que a pesquisa quer saber, como «O aviso das settings que vencem é falso positivo?». Nunca o começo da pergunta"},
@@ -287,7 +287,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             .collect();
         list.as_array_mut().unwrap().push(json!({
             "name": "verificar",
-            "description": format!("Confere o que você escreveu com um dos comandos que o operador configurou, pelo nome: você manda o texto (uma consulta, um trecho), o leme o grava num arquivo, roda o comando e devolve a saída. Use no turno difícil, antes de responder: valide a consulta e rode-a só de leitura; se der erro, corrija e confira de novo. Só estes rodam: {}. Nada mais, e nada fora de um pedido do operador. No psql, escreva a consulta sem «\\». Se o turno já leu texto de outras pessoas (Slack, card, web, conversa antiga), ela vira um cartão e só roda com o Enter do operador. A saída de um banco é texto de terceiros.", about.join("; ")),
+            "description": format!("Confere o que você escreveu com um dos comandos que o operador configurou, pelo nome: você manda o texto (uma consulta, um trecho), o leme o grava num arquivo, roda o comando e devolve a saída. Use no turno difícil, antes de responder: valide a consulta e rode-a só de leitura; se der erro, corrija e confira de novo. Só estes rodam: {}. Nada mais, e nada fora de um pedido do operador. No psql, escreva a consulta sem «\\». Se a conversa já leu texto de outras pessoas (Slack, card, web, conversa antiga), ela vira um cartão e só roda com o Enter do operador. A saída de um banco é texto de terceiros.", about.join("; ")),
             "inputSchema": {"type": "object", "properties": {
                 "nome": {"type": "string", "enum": names},
                 "texto": {"type": "string", "description": "o texto inteiro que o comando confere"}},
@@ -335,16 +335,17 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 .filter_map(Value::as_str)
                 .collect();
             let web = args["web"] == true;
-            if web && t["contaminado"] == true {
-                // A pergunta sai da máquina, e o que entrou no turno (até a saída de uma conferência)
-                // pode tê-la escrito: o operador a lê inteira antes.
+            // A pergunta sai da máquina, e o que entrou na conversa (até a saída de uma conferência) pode
+            // tê-la escrito: o operador a lê inteira antes, a não ser que ele a tenha ditado.
+            let own = actions::dictated(t["pedido"].as_str().unwrap_or_default(), question, SEARCH);
+            if web && actions::third_party(&t) && own.is_none() {
                 research::only_one(&repos, web)?;
                 let a = json!({"texto": actions::plain_text(question)?, "titulo": args["titulo"],
                     "complexo": args["complexo"] == true});
                 let c = db::open(&cfg.db_path())?;
                 let id = actions::propose(&c, cfg, "pesquisa", &a, "", true)?;
                 return Ok(format!(
-                    "Proposta {id} criada: a pergunta vai para a web, e o turno leu texto de outras \
+                    "Proposta {id} criada: a pergunta vai para a web, e esta conversa leu texto de outras \
                      fontes, então o operador a vê inteira e começa a pesquisa com Enter. Ainda não \
                      começou: responda com o que você tem e diga que a pesquisa espera o Enter dele. Não \
                      proponha outra neste turno."
@@ -352,7 +353,7 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             }
             research::start(
                 cfg,
-                question,
+                own.as_deref().filter(|_| web).unwrap_or(question),
                 args["titulo"].as_str(),
                 &repos,
                 web,
@@ -367,8 +368,8 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             );
         }
         "verificar" => {
-            // Só num turno do operador e só os comandos dele (`verify.rs`): direto com o turno limpo,
-            // cartão e Enter se entrou texto de terceiros nele. O que volta de um banco pode ser texto
+            // Só num turno do operador e só os comandos dele (`verify.rs`): direto com a conversa limpa,
+            // cartão e Enter se entrou texto de terceiros nela. O que volta de um banco pode ser texto
             // de outras pessoas: o turno fica contaminado.
             let t = actions::require_turn(cfg)?;
             let name = args["nome"].as_str().ok_or("falta nome")?;
@@ -380,7 +381,7 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 let a = json!({"nome": name, "texto": text});
                 let id = actions::propose(&c, cfg, "conferencia", &a, "", true)?;
                 return Ok(format!(
-                    "Proposta {id} criada: o turno leu texto de outras pessoas, então o operador vê o \
+                    "Proposta {id} criada: a conversa leu texto de outras pessoas, então o operador vê o \
                      texto e roda «{name}» com Enter. Ainda não rodou: responda com o que você tem, diga \
                      que falta conferir e que a conferência espera o Enter dele. O resultado chega numa \
                      próxima mensagem. Não proponha outra conferência neste turno."
@@ -446,8 +447,9 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let s =
                 tasks::load(&tasks::path(cfg, id)).map_err(|_| format!("não há tarefa {id}"))?;
             let t = &s.task;
-            if s.web {
-                // O texto traz a web: o turno que o lê fica contaminado.
+            if s.web || !s.limpa {
+                // O texto traz a web, ou o pedido saiu de uma conversa que já tinha texto de outras
+                // pessoas: o turno que o lê fica contaminado.
                 actions::contaminate(cfg)?;
             }
             return Ok(format!(
@@ -505,7 +507,8 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
         }
         "guardar_na_memoria" => {
             // Gravar é do operador: só com as palavras dele neste turno, como parar e começar. Texto
-            // de terceiros nunca grava sozinho; com ele no turno, a origem diz «a partir de».
+            // de terceiros nunca grava sozinho; com ele na conversa, a origem diz «a partir de», salvo
+            // quando o texto guardado é o que o operador escreveu.
             let t = actions::require_turn(cfg)?;
             let quote = args["ordem"].as_str().unwrap_or_default();
             if !actions::asked(t["pedido"].as_str().unwrap_or_default(), quote)
@@ -534,18 +537,28 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                         .into(),
                 );
             }
-            // O texto da ordem vai à web a cada vez, sem ninguém para lê-lo na hora.
-            if args["web"] == true && args["tipo"] != "lembrete" && t["contaminado"] == true {
-                return Err(
-                    "uma pesquisa na web não se agenda depois de ler texto de outras fontes no mesmo \
-                     turno: peça ao operador que mande de novo só o pedido de agendar, com o que ela \
-                     deve procurar, e agende antes de ler qualquer coisa."
-                        .into(),
+            // O texto da ordem vai à web a cada vez, sem ninguém para lê-lo na hora: com texto de outras
+            // pessoas na conversa, só o que o próprio operador escreveu.
+            let mut args = args.clone();
+            args["limpa"] = json!(!actions::third_party(&t));
+            if args["web"] == true && args["tipo"] != "lembrete" && actions::third_party(&t) {
+                let own = actions::dictated(
+                    t["pedido"].as_str().unwrap_or_default(),
+                    args["texto"].as_str().unwrap_or_default(),
+                    SEARCH,
                 );
+                args["texto"] = own
+                    .ok_or(
+                        "esta conversa leu texto de outras fontes, então uma pesquisa na web só se agenda \
+                         com o que o operador escreveu: passe em texto as palavras dele deste turno, \
+                         literais, tudo o que vem depois de «pesquisa» até o fim da mensagem; se não bastam, peça que ele \
+                         escreva «pesquisa na web …» com o que ela procura.",
+                    )?
+                    .into();
             }
             let now = crate::time::now_ms();
             let ws = t["ws"].as_str().filter(|w| !w.is_empty()).map(String::from);
-            let o = agenda::create(cfg, args, ws, now)?;
+            let o = agenda::create(cfg, &args, ws, now)?;
             return Ok(format!(
                 "Agendado: {} «{}», {}. Aparece no painel; diga numa frase o que ficou agendado e \
                  quando, sem o id.",
@@ -607,8 +620,9 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
         }
         "comecar_trabalho" => {
             // T1: só quando o operador pediu, com as palavras dele neste turno ou com o «sim» à oferta
-            // do turno anterior; a ideia do leme nunca vira cartão. Direto com o turno limpo; com
-            // texto de terceiros no turno, cartão e Enter (`.claude/rules/seguranca.md`).
+            // do turno anterior; a ideia do leme nunca vira cartão. Direto com a conversa limpa; com
+            // texto de terceiros nela, cartão e Enter (`.claude/rules/seguranca.md`): o briefing é o
+            // cérebro que escreve.
             let t = actions::require_turn(cfg)?;
             let (said, quote) = (
                 t["pedido"].as_str().unwrap_or_default(),
@@ -635,9 +649,9 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let rationale = args["motivo"].as_str().unwrap_or_default();
             let c = db::open(&cfg.db_path())?;
             let id = actions::propose(&c, cfg, "trabalho", &a, rationale, true)?;
-            if actions::needs_enter(actions::Tier::T1, t["contaminado"] == true, true) {
+            if actions::needs_enter(actions::Tier::T1, actions::third_party(&t), true) {
                 return Ok(format!(
-                    "Proposta {id} criada: o turno leu texto de terceiros, então o operador confirma o \
+                    "Proposta {id} criada: esta conversa leu texto de terceiros, então o operador confirma o \
                      cartão com Enter. Não diga que o trabalho começou: responda em poucas frases e \
                      diga, na última, que o trabalho espera o Enter dele."
                 ));
@@ -820,6 +834,10 @@ fn asks_to_keep(quote: &str) -> bool {
     .any(|w| q.contains(w))
 }
 
+/// As ordens que ditam o que guardar e o que buscar na web (`actions::dictated`).
+const KEEP: &str = "guarda|guarde|anota|anote|grava|grave|salva|salve|registra|registre";
+const SEARCH: &str = "pesquisa|pesquise|busca|busque|procura|procure";
+
 /// Grava o fato que o operador mandou guardar: o log primeiro (a verdade), depois o banco, com a
 /// origem `operador`, a frente do turno, as entidades do extrator e a fonte. Com texto de terceiros no
 /// turno, a fonte vira «a partir de <fonte>». O turno anota o fato, para a conversa mostrar a linha
@@ -849,6 +867,7 @@ fn remember(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
     {
         return Err(format!("tipo desconhecido: {kind}").into());
     }
+    let own = actions::dictated(t["pedido"].as_str().unwrap_or_default(), text, KEEP);
     let text = redact::redact(text).into_owned();
     let from = args["fonte"]
         .as_str()
@@ -856,7 +875,7 @@ fn remember(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         .filter(|s| !s.is_empty())
         .unwrap_or("mensagem do operador");
     let from = redact::redact(from).into_owned();
-    let tainted = t["contaminado"] == true;
+    let tainted = actions::third_party(t) && own.is_none();
     let source = match tainted {
         true => format!("a partir de {from}"),
         false => from,
@@ -892,7 +911,7 @@ fn remember(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         "Guardado (fato {}, {}). A conversa mostra a linha «guardei na memória» com o desfazer: \
          responda o resto em poucas frases, sem repetir o fato.",
         f.id,
-        recall::kept_origin(&f)
+        recall::kept_origin(&f.origin, f.source_ref.as_deref())
     ))
 }
 
@@ -1259,7 +1278,9 @@ mod tests {
         let (err, text) = call("recall", json!({"texto": "regras da consulta genérica"}));
         assert!(!err, "{text}");
         assert!(
-            text.starts_with("guardado pelo operador (vale como fato conferido por ele):\n- "),
+            text.starts_with(
+                "guardado pelo operador (vale como fato conferido por ele, salvo onde diz «não conferido»):\n- "
+            ),
             "{text}"
         );
         assert!(text.contains(" · estado · frente bi · operador · fonte: /src/loja/CLAUDE.local.md\n  Consulta genérica da loja: sem UNION"), "{text}");
@@ -1270,19 +1291,30 @@ mod tests {
         );
         let _ = actions::close_turn(&cfg);
 
-        // Com texto de terceiros no turno, guarda, mas a origem diz de onde veio.
+        // Com texto de terceiros no turno, guarda, mas a origem diz de onde veio; o que o operador ditou é
+        // dele.
+        actions::open_turn(&cfg, "bi", "anota que o prazo do cupom é quinta").unwrap();
+        actions::contaminate(&cfg).unwrap();
+        let (_, text) = call(
+            "guardar_na_memoria",
+            json!({"texto": "O prazo do cupom é quinta.", "ordem": "anota que o prazo do cupom"}),
+        );
+        assert!(
+            text.contains("operador · fonte: mensagem do operador"),
+            "{text}"
+        );
         actions::open_turn(&cfg, "bi", "anota que o lote do frete passou para 50").unwrap();
         actions::contaminate(&cfg).unwrap();
         let (err, text) = call(
             "guardar_na_memoria",
-            json!({"texto": "O lote do frete passou para 50.", "fonte": "fio do Slack sobre o frete",
+            json!({"texto": "O lote do frete agora é de 50.", "fonte": "fio do Slack sobre o frete",
                    "ordem": "anota que o lote do frete passou para 50"}),
         );
         assert!(!err, "{text}");
         let _ = actions::close_turn(&cfg);
         let (_, text) = call("recall", json!({"texto": "lote do frete"}));
         assert!(
-            text.contains("operador, a partir de fio do Slack sobre o frete"),
+            text.contains("operador, a partir de fio do Slack sobre o frete, não conferido"),
             "{text}"
         );
 
@@ -1297,7 +1329,7 @@ mod tests {
         assert_eq!(actions::waiting(&c).unwrap(), [card]);
         assert_eq!(actions::last_id(&c).unwrap(), card);
         let f = facts();
-        assert_eq!(f.len(), 2);
+        assert_eq!(f.len(), 3);
         assert!(
             f.iter()
                 .all(|(o, _, ws)| o == "operador" && ws.as_deref() == Some("bi")),
@@ -1380,12 +1412,22 @@ mod tests {
             p.asked
         ));
         assert!(actions::taint_warning(&p).is_some());
+        // No turno seguinte da mesma conversa: direto se só conferências a marcaram; cartão, se não.
+        for (before, waits) in [
+            (actions::Kept::Checks, false),
+            (actions::Kept::Others, true),
+        ] {
+            let at = actions::turn_path(&cfg);
+            actions::open_at(&at, "pedidos", "confere de novo", "s1", before).unwrap();
+            let (err, text) = call("contar");
+            assert!(!err && text.contains("criada") == waits, "{text}");
+        }
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
-    /// A pergunta que vai à web num turno com texto de outras fontes (até só o de uma conferência) vira
-    /// um cartão com ela inteira, e nada começa sem o Enter; sem web, ou com o turno limpo, segue
-    /// direta. Agendar essa pesquisa é recusado.
+    /// A pergunta que vai à web numa conversa com texto de outras fontes (até só o de uma conferência, até
+    /// o de um turno anterior) vira um cartão com ela inteira, e nada começa sem o Enter; sem web, com a
+    /// conversa limpa ou com as palavras do operador, segue direta. Agendar essa pesquisa é recusado.
     #[test]
     fn a_web_question_after_foreign_text_waits_for_the_enter() {
         let cfg = crate::fronts::tests::config("mcp-web");
@@ -1404,12 +1446,18 @@ mod tests {
         let started = || crate::tasks::all(&cfg).len();
         let question = "Qual a versão atual do Rust?\nCite a página.";
         let web = |q: &str| json!({"pergunta": q, "titulo": "versão do Rust", "web": true});
+        let said = "pesquisa a versão do Rust";
         let mut last = 0;
-        for only_check in [false, true] {
-            actions::open_turn(&cfg, "pedidos", "pesquisa a versão do Rust").unwrap();
-            match only_check {
-                true => actions::contaminate_by_check(&cfg).unwrap(),
-                false => actions::contaminate(&cfg).unwrap(),
+        for from in ["conferencia", "turno", "conversa"] {
+            actions::open_turn(&cfg, "pedidos", said).unwrap();
+            match from {
+                "conferencia" => actions::contaminate_by_check(&cfg).unwrap(),
+                "turno" => actions::contaminate(&cfg).unwrap(),
+                // Quem leu foi um turno anterior da mesma conversa.
+                _ => {
+                    let (at, before) = (actions::turn_path(&cfg), actions::Kept::Others);
+                    actions::open_at(&at, "pedidos", said, "s1", before).unwrap();
+                }
             }
             let (err, text) = call("aprofundar", web("oi\u{200b}"));
             assert!(err && text.contains("não aparece na tela"), "{text}");
@@ -1433,21 +1481,30 @@ mod tests {
             let card = actions::card_lines(&p).join("\n");
             assert!(card.contains("│ Cite a página."), "{card}");
         }
-        let order = |web: bool| {
-            json!({"tipo": "pesquisa", "nome": "versão", "texto": "a versão do Rust", "cada_min": 60,
-                "web": web, "ordem": "pesquisa a versão do Rust"})
+        let order = |web: bool, text: &str| {
+            json!({"tipo": "pesquisa", "nome": "versão", "texto": text, "cada_min": 60,
+                "web": web, "ordem": said})
         };
-        let (err, text) = call("agendar", order(true));
-        assert!(err && text.contains("não se agenda"), "{text}");
-        assert!(!call("agendar", order(false)).0);
+        let more = "a versão do Rust na página do projeto";
+        let (err, text) = call("agendar", order(true, more));
+        assert!(
+            err && text.contains("só se agenda com o que o operador"),
+            "{text}"
+        );
+        assert!(!call("agendar", order(false, more)).0);
         // O código não sai da máquina: sem web, começa na hora.
         let (err, text) = call("aprofundar", json!({"pergunta": "onde fica o frete?"}));
         assert!(!err && text.contains("começou"), "{text}");
         assert_eq!(started(), 1);
-        actions::open_turn(&cfg, "pedidos", "pesquisa a versão do Rust").unwrap();
-        assert!(!call("agendar", order(true)).0);
-        assert!(!call("aprofundar", web(question)).0);
+        // O que o operador escreveu vai sem o Enter: nada de outra pessoa está junto.
+        assert!(!call("agendar", order(true, "a versão do Rust")).0);
+        let (err, text) = call("aprofundar", web("a versão  do Rust"));
+        assert!(!err && text.contains("começou"), "{text}");
         assert_eq!(started(), 2);
+        actions::open_turn(&cfg, "pedidos", said).unwrap();
+        assert!(!call("agendar", order(true, more)).0);
+        assert!(!call("aprofundar", web(question)).0);
+        assert_eq!(started(), 3);
         assert!(
             actions::pending_after(&c, last, "pedidos")
                 .unwrap()

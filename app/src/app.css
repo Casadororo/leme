@@ -121,8 +121,9 @@ button.thumb { cursor: zoom-in; }
 
 /* a resposta, no tema de leitura */
 .text { font-size: 16px; }
-/* A frase de andamento antes de uma ferramenta: só a cor muda, para nada mudar de lugar. */
-.text.remark { font-size: 13px; color: var(--dim); animation: remark 0.4s; }
+/* A frase de andamento antes de uma ferramenta: letra menor e apagada, na altura de linha do texto
+ * (1.6 × 16px), para nada abaixo dela mudar de lugar quando ela deixa de ser escrita. */
+.text.remark { font-size: 13px; line-height: 25.6px; color: var(--dim); animation: remark 0.4s; }
 @keyframes remark { from { color: var(--fg); } }
 .md { line-height: 1.6; overflow-wrap: anywhere; }
 .md > :first-child { margin-top: 0; }

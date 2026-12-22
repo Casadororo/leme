@@ -17,7 +17,7 @@
 use crate::Res;
 use crate::config::Config;
 use crate::tasks::{self, ASKS, Saved, Task, Told};
-use crate::worker::{self, Kind};
+use crate::worker::{self, Kind, Limit};
 use crate::{brain, context, db, fronts, ingest, redact, time};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
@@ -141,6 +141,8 @@ pub struct Heard {
     worked: bool,
     /// O operador já falou com ele, além do briefing.
     talked: bool,
+    /// A conversa acaba no aviso de que o limite de uso da conta acabou.
+    limit: Option<Limit>,
 }
 
 impl Heard {
@@ -163,6 +165,7 @@ impl Heard {
                 self.line(line);
             }
             self.read += end as u64 + 1;
+            self.limit = limit_at(&self.path, self.read);
         }
     }
 
@@ -178,6 +181,12 @@ impl Heard {
             .trim_start()
             .starts_with("[Request interrupted by user")
         {
+            return;
+        }
+        // Nem o do limite da conta é resposta dele, nem a volta é mensagem do operador: quem esperava
+        // resposta continua esperando.
+        let notice = raw.contains(r#""model":"<synthetic>""#) && worker::account_limit(&p.text);
+        if (his && notice) || (!his && p.text.starts_with(BACK)) {
             return;
         }
         if matches!(p.kind, ingest::Kind::Prompt) {
@@ -506,6 +515,45 @@ fn transcript(claude_dir: &Path, cwd: &str, session: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// O fim do arquivo, até `TAIL`.
+fn tail(path: &Path, len: u64) -> Option<Vec<u8>> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let from = len.saturating_sub(TAIL);
+    f.seek(SeekFrom::Start(from)).ok()?;
+    let mut buf = Vec::new();
+    f.take(TAIL).read_to_end(&mut buf).ok()?;
+    Some(buf)
+}
+
+/// A conta bateu o limite no fim da conversa: a última mensagem é o aviso que o CLI inventa, com a
+/// hora da volta em `quotaLimits`.
+fn limit_at(path: &Path, len: u64) -> Option<Limit> {
+    let v = tail(path, len)?
+        .rsplit(|b| *b == b'\n')
+        .filter_map(|l| serde_json::from_slice::<Value>(l).ok())
+        .find(|v| {
+            // Depois do aviso, o CLI ainda grava o que não é conversa: o fim de uma tarefa em segundo
+            // plano, um recado de outra sessão e o «No response requested.» que ele inventa.
+            let said = v["message"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default();
+            let noise = v["isSidechain"] == true
+                || v["isMeta"] == true
+                || v["origin"]["kind"] == "task-notification"
+                || (v["message"]["model"] == "<synthetic>" && !worker::account_limit(said));
+            matches!(v["type"].as_str(), Some("user" | "assistant")) && !noise
+        })?;
+    let said = v["message"]["content"][0]["text"].as_str()?;
+    if v["message"]["model"] != "<synthetic>" || !worker::account_limit(said) {
+        return None;
+    }
+    let at = v["timestamp"].as_str().and_then(time::parse_iso_ms);
+    Some(Limit {
+        at: at.unwrap_or_else(time::now_ms),
+        resets: v["quotaLimits"]["resetsAt"].as_i64().map(|s| s * 1000),
+    })
+}
+
 /// Os itens das diretrizes que vão no briefing de todo trabalho (`diretrizes/`, rotina «Delegar a
 /// um agente em background»): o que vale para quem trabalha sozinho numa pasta compartilhada.
 const RULES: [u32; 7] = [40, 41, 31, 33, 35, 12, 11];
@@ -557,9 +605,10 @@ pub fn launch_args(cfg: &Config, args: &Value, ws: &str) -> Res<Value> {
         .complex()
         .filter(|_| args["complexo"] == true)
         .unwrap_or_else(|| cfg.task(kind));
+    let name = crate::actions::plain_text(name)?;
     Ok(json!({
         "repo": full, "pasta": dir, "nome": name.chars().take(60).collect::<String>(),
-        "texto": text, "tipo": kind, "modelo": s("modelo").unwrap_or(model),
+        "texto": crate::actions::plain_text(text)?, "tipo": kind, "modelo": s("modelo").unwrap_or(model),
         "esforco": s("esforco").unwrap_or(effort), "frente": ws,
     }))
 }
@@ -579,14 +628,15 @@ pub fn briefing(c: &Connection, args: &Value) -> Res<String> {
         .unwrap_or_default();
     let facts: Vec<String> = c
         .prepare(
-            "SELECT text, origin FROM fact WHERE ws = ?1 AND invalidated_by IS NULL
+            "SELECT text, origin, source_ref FROM fact WHERE ws = ?1 AND invalidated_by IS NULL
              AND (valid_to IS NULL OR valid_to > ?2) ORDER BY recorded_at DESC LIMIT 5",
         )?
         .query_map(rusqlite::params![ws, time::now_ms()], |r| {
+            let source: Option<String> = r.get(2)?;
             Ok(format!(
                 "- {} ({})",
                 r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?
+                crate::recall::kept_origin(&r.get::<_, String>(1)?, source.as_deref())
             ))
         })?
         .collect::<Result<_, _>>()?;
@@ -694,6 +744,9 @@ pub fn bg(
 pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
     jobs_on(cfg)?;
     let s = |k: &str| args[k].as_str().unwrap_or_default();
+    for k in ["nome", "texto"] {
+        crate::actions::plain_text(s(k))?;
+    }
     let c = db::open(&cfg.db_path())?;
     let folder = cfg.data_dir.join("agentes");
     crate::platform::create_dir_private(&folder)?;
@@ -917,6 +970,19 @@ pub fn follow(
             continue;
         }
         let since = s.respondido.unwrap_or(0);
+        // Trabalhando, ele já voltou: o aviso no fim da conversa é passado, como o de antes da última vez
+        // que ele acordou.
+        if let Some(limit) = a.heard.limit
+            && (a.state != "rodando" || a.idle)
+        {
+            if limit.at >= since {
+                failed(&id, wait_limit(cfg, &path, &s, a, limit, now));
+                continue;
+            }
+            if a.state == ASKS {
+                continue;
+            }
+        }
         // O CLI às vezes deixa `working` em quem respondeu e não faz mais nada (medido no Claude Code
         // 2.1.355): a vez acabou, e a mensagem diz se ele espera o operador.
         let over;
@@ -1013,6 +1079,83 @@ pub fn job_needs(claude_dir: &Path, id: &str) -> Option<(String, String)> {
     (v["tempo"] == "blocked").then(|| (s("needs"), s("detail")))
 }
 
+/// O começo do que o trabalho ouve quando o limite volta.
+const BACK: &str = "O limite de uso da conta voltou.";
+
+/// O trabalho que parou no limite da conta não acabou nem pergunta nada: espera a volta, dizendo
+/// quando, e o leme o retoma sozinho.
+fn wait_limit(
+    cfg: &Config,
+    path: &Path,
+    seen: &Saved,
+    a: &Agent,
+    limit: Limit,
+    now: i64,
+) -> Res<()> {
+    let note = format!(
+        "parou no limite de uso da conta; {}, e continuo sozinho",
+        limit.back(now, cfg.tz_hours)
+    );
+    update(path, seen, |s| {
+        s.conversa = Some(a.session.clone());
+        s.pasta = Some(a.cwd.clone());
+        hear(s, a, seen.respondido.unwrap_or(0));
+        let t = &mut s.task;
+        (t.state, t.progress) = ("rodando".into(), Some(note));
+        t.options.clear();
+        // Quem já tinha acabado e só respondia guarda o resultado.
+        if s.antes.is_none() {
+            t.summary = None;
+        }
+    })?;
+    if now < limit.retry() {
+        return worker::say_limit(cfg, &db::open(&cfg.db_path())?, limit);
+    }
+    // O app e a TUI veem o mesmo limite: só quem cria o arquivo retoma.
+    let lock = path.with_extension(format!("limite-{}", limit.at));
+    if crate::platform::open_private(
+        std::fs::OpenOptions::new().write(true).create_new(true),
+        &lock,
+    )
+    .is_err()
+    {
+        return Ok(());
+    }
+    let (times, stopped, text) = tasks::edit(path, |s| {
+        // Parado pelo operador enquanto isto corria, nada se retoma.
+        let stopped = tasks::ENDED.contains(&s.task.state.as_str());
+        s.limites += u32::from(!stopped);
+        // Parado antes por ele, o trabalho só respondia: não volta ao que ele mandou parar.
+        let next = match s.antes {
+            Some(_) => "Siga a última mensagem do operador.",
+            None => "Continue de onde parou.",
+        };
+        Ok((s.limites, stopped, format!("{BACK} {next}")))
+    })?;
+    if stopped {
+        return Ok(());
+    }
+    let why = if times > worker::MAX_LIMITS {
+        format!("o limite de uso da conta o cortou {times} vezes: parei de retomar")
+    } else {
+        match resume(cfg, path, &text) {
+            Ok(()) => return Ok(()),
+            Err(e) => format!("o limite voltou, mas não consegui continuar: {e}"),
+        }
+    };
+    tasks::edit(path, |s| {
+        // Uma mensagem do operador o acordou no mesmo instante: ele já continua.
+        let waking = s.acordando.is_some_and(|t| t > time::now_ms());
+        if !waking && !tasks::ENDED.contains(&s.task.state.as_str()) {
+            s.task.state = "parado".into();
+            s.task.ended_at = Some(now);
+            s.task.progress = None;
+            s.task.summary = Some(why);
+        }
+        Ok(())
+    })
+}
+
 /// O fim de um trabalho: a última mensagem dele já é o texto da tarefa, e um modelo leve a resume em duas
 /// linhas. Terminou bem, a tarefa fica `pronto`. O resultado é texto do trabalho, que pode ter lido a
 /// web, o Slack ou um card sem o leme saber: vai marcado como de terceiros (`web`), e o turno que o
@@ -1032,7 +1175,14 @@ fn end(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     let back = (s.antes.clone()).filter(|_| only_answered(&s, a.heard.worked, planned));
     let summary = match &s.task.summary {
         Some(x) if back.is_some() => x.clone(),
-        _ => summarize(cfg, path, &s.task.title, &a.state, a.last.as_deref()),
+        _ => {
+            let text = if back.is_some() {
+                &s.task.text
+            } else {
+                &a.last
+            };
+            summarize(cfg, path, &s.task.title, &a.state, text.as_deref())
+        }
     };
     // O que ele deixou: os arquivos e os PRs de agora.
     let dir = folder(cfg, &s);
@@ -1128,13 +1278,14 @@ fn resume(cfg: &Config, path: &Path, text: &str) -> Res<()> {
         if tasks::ENDED.contains(&s.task.state.as_str()) {
             s.voltas += 1;
             s.antes = Some(s.task.state.clone());
-        } else {
+        } else if s.antes.is_none() || s.task.state == ASKS {
             s.task.summary = None;
         }
         (s.respondido, s.acordando) = (Some(now), Some(now + WAKING_MS));
         s.task.state = "rodando".into();
         s.task.ended_at = None;
-        s.task.progress = None;
+        let back = text.starts_with(BACK);
+        s.task.progress = back.then(|| "o limite voltou; continuando".into());
         s.task.options.clear();
         Ok((before, s.clone()))
     })?;
@@ -1878,6 +2029,141 @@ mod tests {
     use super::*;
     use crate::fronts::tests::config;
     use serde_json::json;
+
+    /// O trabalho que parou no limite da conta não fica pronto nem vira pergunta: espera a volta e
+    /// o leme o retoma, uma vez.
+    #[test]
+    fn a_job_stopped_by_the_account_limit_resumes_by_itself() {
+        crate::brain::tests::use_fake_claude();
+        let mut cfg = config("trabalho-limite");
+        let repo = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(&repo).unwrap();
+        cfg.repos = vec![("acme/loja".into(), repo.clone())];
+        cfg.claude_dir = cfg.data_dir.join("claude");
+        cfg.ensure_data_dir().unwrap();
+        let folder = cfg.claude_dir.join("projects/x");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = tasks::path(&cfg, "trabalho:l");
+        let job = Saved {
+            task: Task {
+                id: "trabalho:l".into(),
+                kind: "trabalho".into(),
+                title: "frete".into(),
+                state: "rodando".into(),
+                started_at: time::now_ms(),
+                ..Task::default()
+            },
+            cli: Some("1a2b3c4d".into()),
+            conversa: Some("s-l".into()),
+            pasta: Some(repo.display().to_string()),
+            repos: vec!["acme/loja".into()],
+            ..Saved::default()
+        };
+        tasks::save(&path, &job).unwrap();
+        // Como o Claude Code grava o aviso na conversa.
+        let stop = |at: &str, resets: i64| {
+            let v = json!({"type": "assistant", "timestamp": at, "message": {"model": "<synthetic>",
+                "content": [{"type": "text",
+                    "text": "You've hit your 5-hour limit · resets 3:20pm (America/Sao_Paulo)"}]},
+                "error": "rate_limit", "isApiErrorMessage": true, "apiErrorStatus": 429,
+                "quotaLimits": {"status": "rejected", "resetsAt": resets}});
+            let after = json!({"type": "user", "origin": {"kind": "task-notification"},
+                "message": {"content": "<task-notification>fim</task-notification>"}});
+            std::fs::write(folder.join("s-l.jsonl"), format!("{v}\n{after}\n")).unwrap();
+        };
+        let ours = HashSet::from(["1a2b3c4d".to_string()]);
+        let see = || {
+            let raw = json!({"id": "1a2b3c4d", "cwd": repo.display().to_string(),
+                "sessionId": "s-l", "state": "blocked"});
+            let mut last = Last::default();
+            let agents = parse(&cfg, &[raw], &mut last, &ours);
+            assert!(follow(&cfg, &agents, &mut last, time::now_ms()).is_empty());
+        };
+        let now = time::now_ms() / 1000;
+        stop("2026-12-22T10:00:00.000Z", now + 3600);
+        see();
+        let s = tasks::load(&path).unwrap();
+        assert_eq!(s.task.state, "rodando");
+        let note = s.task.progress.unwrap();
+        assert!(
+            note.starts_with("parou no limite de uso da conta; o limite volta"),
+            "{note}"
+        );
+        assert!(!repo.join("args-bg.txt").exists(), "retomou antes da hora");
+        // A volta já passou.
+        stop(
+            "2026-12-22T10:00:00.001Z",
+            time::parse_iso_ms("2026-12-22T11:00:00Z").unwrap() / 1000,
+        );
+        see();
+        see();
+        let s = tasks::load(&path).unwrap();
+        assert!(s.respondido.is_some(), "não retomou");
+        assert_eq!(s.task.state, "rodando");
+        let args = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+        assert!(
+            args.contains("--resume") && args.contains("Continue de onde parou"),
+            "{args}"
+        );
+
+        // O que o operador tinha parado e só respondia não volta ao serviço: termina a resposta, com o
+        // resultado guardado, e nada disso entra na conversa.
+        std::fs::remove_file(repo.join("args-bg.txt")).unwrap();
+        tasks::edit(&path, |s| {
+            s.antes = Some("parado".into());
+            s.task.summary = Some("parou a seu pedido".into());
+            (s.respondido, s.acordando) = (None, None);
+            Ok(())
+        })
+        .unwrap();
+        stop(
+            "2026-12-22T10:00:00.002Z",
+            time::parse_iso_ms("2026-12-22T11:00:00Z").unwrap() / 1000,
+        );
+        see();
+        let args = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+        assert!(
+            args.contains("Siga a última mensagem do operador")
+                && !args.contains("Continue de onde parou"),
+            "{args}"
+        );
+        let s = tasks::load(&path).unwrap();
+        assert_eq!(s.task.summary.as_deref(), Some("parou a seu pedido"));
+        assert!(tasks::told(&path).is_empty());
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O aviso do limite da conta não é resposta do trabalho, e a volta não é mensagem do operador: a
+    /// pergunta continua esperando, e a resposta de verdade é a que vem depois.
+    #[test]
+    fn the_account_limit_is_not_part_of_the_conversation() {
+        let cfg = config("limite-conversa");
+        let path = cfg.data_dir.join("s.jsonl");
+        let mut h = Heard {
+            path: path.clone(),
+            ..Heard::default()
+        };
+        append(&path, &said_line("user", "u1", 1_000, "Leia o briefing."));
+        append(&path, &said_line("assistant", "a1", 2_000, "Comecei."));
+        let asks = "O operador diz: qual modelo?";
+        append(&path, &said_line("user", "u2", 3_000, asks));
+        let notice = "You've hit your 5-hour limit · resets 3:20pm (America/Sao_Paulo)";
+        append(
+            &path,
+            &said_line("assistant", "a2", 4_000, notice)
+                .replace(r#""role":"#, r#""model":"<synthetic>","role":"#),
+        );
+        h.read();
+        assert_eq!((h.limit.map(|l| l.at), h.waits), (Some(4_000), true));
+        let back = format!("{BACK} Continue de onde parou.");
+        append(&path, &said_line("user", "u3", 5_000, &back));
+        append(&path, &said_line("assistant", "a3", 6_000, "O Sonnet."));
+        h.read();
+        let said: Vec<&str> = h.said.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(said, ["Comecei.", "O Sonnet."]);
+        assert!(h.limit.is_none() && !h.waits);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
 
     /// A linha ao vivo de um trabalho pula o plano e tira as marcas de passo e de desvio.
     #[test]
@@ -3169,6 +3455,41 @@ mod tests {
             "Enter começa · x recusa · e edita"
         );
 
+        // Uma mensagem comum depois dele, na mesma conversa: o texto continua lá, e ainda é cartão.
+        let path = crate::actions::turn_path(&cfg);
+        let run = path.parent().unwrap();
+        let open = |said: &str| {
+            let before = crate::actions::kept(run, "s1");
+            crate::actions::open_at(&path, "pedidos", said, "s1", before).unwrap();
+        };
+        crate::actions::keep(run, "s1", crate::actions::Kept::Clean).unwrap();
+        open("lê o fio do time");
+        crate::actions::contaminate(&cfg).unwrap();
+        crate::actions::close_turn(&cfg);
+        open("Começa um trabalho na loja agora");
+        let (_, text) = call(ask("listar agora", "começa um trabalho na loja"));
+        assert!(text.starts_with("Proposta 4 criada"), "{text}");
+        assert_eq!(crate::actions::get(&c, 4).unwrap().status, "pendente");
+
+        // O que a tela não mostra não entra no cartão nem no briefing.
+        let (err, text) = call(ask("listar\u{e0061} tudo", "começa um trabalho na loja"));
+        assert!(err && text.contains("não aparece na tela"), "{text}");
+        let args = json!({"nome": "x", "texto": "lista\u{200b}", "repo": "acme/loja"});
+        let e = launch(&cfg, &args).unwrap_err().to_string();
+        assert!(e.contains("não aparece na tela"), "{e}");
+        // O fato que não é dele chega ao trabalho dizendo isso.
+        c.execute(
+            "INSERT INTO fact(kind, text, origin, source_ref, recorded_at, ws)
+             VALUES('estado', 'o lote é 50', 'operador', 'a partir de fio do Slack', 1, 'pedidos')",
+            [],
+        )
+        .unwrap();
+        let said = briefing(&c, &json!({"nome": "x", "texto": "y", "frente": "pedidos"})).unwrap();
+        assert!(
+            said.contains("- o lote é 50 (operador, a partir de fio do Slack, não conferido)"),
+            "{said}"
+        );
+
         // A pasta que o CLI não libera: a mensagem diz o que fazer, e o briefing não fica.
         crate::actions::open_turn(&cfg, "pedidos", "começa um trabalho na loja: recusa").unwrap();
         let (err, text) = call(ask("recusa", "começa um trabalho na loja"));
@@ -3184,7 +3505,7 @@ mod tests {
             .unwrap()
             .count();
         assert_eq!(briefs, 2, "só o briefing dos trabalhos que começaram");
-        assert_eq!(crate::actions::get(&c, 4).unwrap().status, "falhou");
+        assert_eq!(crate::actions::get(&c, 5).unwrap().status, "falhou");
         let (err, text) = call(
             json!({"repo": "outra", "nome": "x", "briefing": "y", "ordem": "começa um trabalho na loja", "motivo": "z"}),
         );

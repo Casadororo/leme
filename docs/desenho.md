@@ -182,8 +182,8 @@ antes do banco, com a frente, e o `rebuild` a refaz. A trava é a do `parar_tare
 `comecar_trabalho`, no núcleo: as palavras que o cérebro cita em `ordem` têm de estar na mensagem do
 operador neste turno e pedir para guardar («guard», «lembr», «anot», «memória», «grav», «salv»,
 «registr»); ler um arquivo não é pedir para guardá-lo, e texto de terceiros nunca grava sozinho. Com
-texto de terceiros no turno, o fato grava, mas a fonte vira «a partir de <fonte>», e a origem aparece
-como «operador, a partir de …». O `recall` traz até 3 desses fatos antes das rodadas, como fato
+texto de terceiros na conversa, o fato grava, mas a fonte vira «a partir de <fonte>», e a origem aparece
+como «operador, a partir de …, não conferido», a não ser que ele o tenha ditado. O `recall` traz até 3 desses fatos antes das rodadas, como fato
 conferido pelo operador: casam com duas palavras da pergunta (uma, se ela só tem uma), inteiras ou
 pelo começo, sem acento; a busca varre os fatos do operador, que são poucos. O turno anota cada fato
 guardado (`guardados`), e a conversa mostra, depois da resposta, a linha «guardei na memória: …»
@@ -312,7 +312,8 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   (`run/turno-<pid>-<frente>.json`) e põe o caminho em `LEME_TURNO` no ambiente do cérebro daquela
   frente; o `leme mcp` que o cérebro sobe o herda. Dois turnos ao mesmo tempo (de frentes diferentes,
   ou do app e da TUI abertos juntos) não abrem, contaminam nem fecham o turno um do outro, e um
-  `leme mcp` de fora não acha turno nenhum.
+  `leme mcp` de fora não acha turno nenhum. O que a conversa guarda de um turno para o outro fica por
+  sessão, em `run/conversas/<sessão>`: o turno nasce sabendo se ela já leu texto de outras pessoas.
 
 - O `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a `run/` e as do
   `--add-dir`. A negação de segredos (`.claude/rules/seguranca.md`) é uma regra de permissão do
@@ -357,7 +358,7 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   0600 dentro de uma pasta 0700 da `run/`, troca `{arquivo}` no comando por ele, roda com o prazo e
   devolve a saída redigida e com teto; a pasta some no fim. Nome fora da lista, texto que cita um
   arquivo de segredo (`.env`, chave), texto com `\` para o `psql` e chamada fora de um turno do
-  operador são recusados. Com texto de terceiros no turno, ela vira um cartão (`conferencia`, T1) e
+  operador são recusados. Com texto de terceiros na conversa, ela vira um cartão (`conferencia`, T1) e
   roda com o Enter; a saída vira o resultado de uma tarefa, que a mensagem seguinte leva ao cérebro. A
   ferramenta
   de comandos do cérebro continua só com o `git` e o `gh` de leitura: a consulta tem `;`, `<` e `>`, que
@@ -397,7 +398,8 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
     mesmo tempo; para abrir mais uma, a parada há mais tempo para, e se todas trabalham a chamada é
     recusada.
   - **Segurança:** só num turno aberto pelo operador e com as palavras dele (`actions::asked`); a
-    resposta da análise contamina o turno, porque ela lê conectores e a web.
+    resposta da análise contamina o turno, porque ela lê conectores e a web. Aberta ou guiada de uma
+    conversa contaminada, ela roda sem a web dali em diante.
 - Medidor de cache: um salto em `cache_creation` acende o alerta «cache quebrou» (flags, MCP ou
   versão mudaram).
 - **O custo do turno:** o `total_cost_usd` do `result` soma todos os turnos do processo e recomeça do
@@ -433,7 +435,7 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   as palavras dele no turno, ou o «sim» dele («pode», «manda», a mensagem inteira) à oferta do turno
   anterior, e o núcleo confere na mensagem guardada no turno (`actions::asked`, `actions::agreed`).
   Sem isso, a ferramenta recusa e nada vira cartão: a ideia do leme é uma frase de oferta no fim da
-  resposta. Pedido e com o turno limpo, começa direto; com texto de terceiros no turno, vira cartão
+  resposta. Pedido e com a conversa limpa, começa direto; com texto de terceiros nela, vira cartão
   com o briefing e o Enter. O evento `trabalho` («comecei «x» no
   dono/repo», a frente) vai ao livro e à conversa, e o trabalho vira a tarefa
   `tarefas/trabalho:<id>.json`, com o id curto do CLI (`cli`), a conversa (`conversa`, o
@@ -540,7 +542,8 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   repositórios que a pergunta envolve e na do leme, o histórico delas e o GitHub (`git` e `gh` só de
   leitura, pelo portão do histórico de `.claude/rules/seguranca.md`), nenhum MCP. Quando a pergunta
   pede a web, só WebSearch e WebFetch, sem pasta nem GitHub; o que é do código o cérebro lê e junta.
-  Num turno contaminado, a pesquisa com a web vira um cartão (`pesquisa`, T1) e começa com o Enter.
+  Numa conversa contaminada, a pesquisa com a web vira um cartão (`pesquisa`, T1) e começa com o Enter,
+  a não ser que a pergunta seja a que o operador ditou.
   O cérebro lê o mesmo histórico, pelo mesmo portão, dentro do
   turno: uma pergunta sobre um PR ou uma branch se responde em segundos, sem tarefa. O cérebro o chama sozinho quando a pergunta pede ler muito código ou docs, juntar
   fontes ou raciocinar em vários passos, ou quando a memória voltou fraca; o operador força com
@@ -806,6 +809,13 @@ operador em `ordem` (como o T1, o núcleo confere que estão na mensagem do turn
   para na primeira (repetir só gastaria de novo), o que achou vira uma tarefa «sem conclusão» e o
   evento `tarefa` diz a causa e onde o limite muda. Três vezes seguidas sem conclusão, a ordem para
   (`parou`), com uma linha.
+- **Limite de uso da conta** (vale também para a pesquisa e o trabalho): o CLI avisa no stream
+  (`rate_limit_event` recusado e o erro do `result`) e na conversa do trabalho (a mensagem
+  `<synthetic>`, com `quotaLimits.resetsAt`). Nada conta como feito, achado nem falha, o evento
+  `limite` diz uma vez por período quando volta, e na volta a ordem roda de novo, a pesquisa continua
+  do que tinha e o trabalho recebe «continue de onde parou» pelo `--resume`. Nem o aviso nem a volta
+  entram na conversa com o trabalho: a mensagem do operador que esperava resposta continua esperando, e o
+  trabalho que ele tinha parado só termina a resposta. Sem a hora, tenta a cada 30 min.
 - **Com o leme fechado, nada roda:** ao subir, o que venceu antes do núcleo (mais de 60 s antes) vira
   uma nota só, logo abaixo da abertura («com o leme fechado: …»), e cada ordem passa à próxima vez
   sem rodar as perdidas.

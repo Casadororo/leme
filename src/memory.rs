@@ -870,7 +870,8 @@ mod tests {
         let path = cfg.data_dir.join("run").join("turno-teste.json");
         used_at(&path, &[memo("fato", "1")]).unwrap();
         assert!(!path.exists(), "sem turno, nada");
-        actions::open_at(&path, "pedidos", "o que você lembra?").unwrap();
+        let clean = actions::Kept::Clean;
+        actions::open_at(&path, "pedidos", "o que você lembra?", "", clean).unwrap();
         used_at(&path, &[memo("fato", "1"), memo("trecho", "r1")]).unwrap();
         used_at(&path, &[memo("fato", "1")]).unwrap();
         let many: Vec<Memo> = (0..60).map(|i| memo("trecho", &format!("x{i}"))).collect();

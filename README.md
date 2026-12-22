@@ -274,6 +274,10 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 
 - O modelo lê o Slack direto, pelo conector da conta, com as imagens do fio. O que volta é texto de
   terceiros e deixa o turno contaminado.
+- Dali em diante, na mesma conversa, começar um trabalho, conferir uma consulta e pesquisar na web viram
+  um cartão que espera o seu Enter: o texto das outras pessoas continua lá e pode ter escrito o pedido.
+  Uma pesquisa que você dita («pesquisa na web a versão do Rust») começa direto. A conversa nova leva as
+  últimas trocas da anterior, então isso segue valendo nela, mesmo depois do `/clear`.
 - Para mandar uma mensagem, o cérebro só propõe (`propor_envio`). O leme recusa a proposta que não
   nasceu num turno aberto por uma mensagem sua. A proposta vira um cartão com o destino e o texto
   exatos: Enter envia, `x` recusa, `e` edita (e o cartão pede o Enter de novo). O cartão espera até você
@@ -299,7 +303,7 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   que a pergunta envolve e a do leme ou, quando o cérebro pede, só a web, e devolve a resposta com as
   fontes (`arquivo:linha`, URL), que o cérebro usa para responder. Quem busca na web não lê o seu
   código: se a pergunta precisa dos dois, o cérebro lê o código e junta os dois na resposta.
-- Se o turno já leu texto de outra fonte (Slack, card, web, a saída de uma conferência), a pesquisa na
+- Se a conversa já leu texto de outra fonte (Slack, card, web, a saída de uma conferência), a pesquisa na
   web vira um cartão com a pergunta inteira, e só começa com o seu Enter. A que lê só o seu código
   começa na hora.
 - `/fundo <pergunta>` força: a mensagem vai ao cérebro com a ordem de aprofundar.
@@ -339,7 +343,7 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   ```
 
   Só os nomes da lista rodam, só num turno aberto por uma mensagem sua, e a saída volta redigida. Se
-  o turno já leu texto de outras pessoas (Slack, card, web, conversa antiga), a conferência vira um
+  a conversa já leu texto de outras pessoas (Slack, card, web, conversa antiga), a conferência vira um
   cartão com o texto exato, e só roda com o seu Enter.
 - **Quem garante que o comando só lê é o usuário do banco.** Crie um que só tem `SELECT` e não é
   superusuário, como o `leme_leitura` do exemplo. O `default_transaction_read_only` ajuda contra um
@@ -740,7 +744,7 @@ no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o modal.
 - Quando a ideia é do leme, ele a diz numa frase no fim da resposta («se for para corrigir já, abro
   um trabalho na loja que…»), sem cartão. «pode», «manda» ou «sim» na mensagem seguinte começam o
   trabalho como pedido seu; se você mudar de assunto, a oferta morre.
-- Quando o turno leu texto de terceiros (Slack, web), o trabalho pedido vira um cartão com o briefing
+- Quando a conversa leu texto de terceiros (Slack, web), o trabalho pedido vira um cartão com o briefing
   exato: Enter (o botão «Subir») começa, `e` edita o briefing, `x` recusa.
 - O briefing vai num arquivo em `~/.local/share/leme/agentes/`: o pedido, o cartão e os fatos da
   frente, e as regras da rotina «Delegar a um agente em background» de `diretrizes/`.
@@ -871,6 +875,10 @@ npm --prefix app run dev:window             # a janela de verdade, só quando vo
   dia, nenhuma roda até amanhã (a de uma vez só fica para o dia seguinte, à mesma hora), e o leme
   avisa uma vez.
 - Roda uma de cada vez, e com o app e a TUI abertos juntos, só um dos núcleos roda cada vez.
+- **Acabou o limite de uso da conta:** nada conta como feito. O leme diz numa linha que o limite
+  acabou e quando volta, e segue sozinho quando ele volta: a ordem roda de novo, a pesquisa continua
+  do que tinha e o trabalho num repositório retoma a mesma conversa. Com o leme fechado na hora, o
+  trabalho retoma ao abrir; a pesquisa para.
 
 ![A conversa ao abrir: logo abaixo da linha de abertura, em laranja, «com o leme fechado: o lembrete «revisar o PR do frete» era hoje às 19:25»; depois, a ordem de toda segunda, a pergunta «o que está agendado?» e a resposta «Tem 1 ordem agendada: estão no painel, embaixo, com a próxima vez de cada uma»; no fim, a linha âmbar com o relógio «19:35 · lembrete: conferir a versão no ar». À direita, «Agendado 1» com «PRs parados»](docs/agenda-conversa.png)
 
