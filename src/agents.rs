@@ -3000,13 +3000,14 @@ pub fn sweep(cfg: &Config) {
         let head = |rev: &[&str]| git(&dir, &[&["rev-parse"], rev].concat()).filter(|_| copy);
         let (branch, at) = (head(&["--abbrev-ref", "HEAD"]), head(&["HEAD"]));
         // Daqui até sair, a mensagem que o operador mandar espera (`deliver`). Se ele já o acordou, ou se
-        // outro núcleo o limpa, a tarefa não é mais a que se leu.
+        // outro núcleo o limpa, a tarefa não é mais a que se leu. A sessão já conta como tirada: se o
+        // `claude rm` passa da reserva, quem o acordar no meio leva as opções do começo (`come_back`).
         let free = time::now_ms();
         let held = Some(free + WAKING_MS);
         let mine = tasks::edit(&path, |x| {
             let same = *x == s && x.acordando.is_none_or(|t| t <= free);
             if same {
-                x.acordando = held;
+                (x.limpo, x.acordando) = (Some(true), held);
             }
             Ok(same)
         });
@@ -3017,7 +3018,7 @@ pub fn sweep(cfg: &Config) {
         if !ran.is_ok_and(|o| o.status.success()) {
             let undone = tasks::edit(&path, |x| {
                 if x.acordando == held {
-                    x.acordando = None;
+                    (x.limpo, x.acordando) = (Some(false), None);
                 }
                 Ok(())
             });
@@ -3055,7 +3056,7 @@ pub fn sweep(cfg: &Config) {
         }
         // A pasta continua a dele: se o operador escrever, ele volta nela (`again`).
         let done = tasks::edit(&path, |x| {
-            (x.limpo, x.acordando) = (Some(true), None);
+            x.acordando = None;
             x.task.prs = prs
                 .into_iter()
                 .filter_map(|l| l.shown.then_some(l.pr))
@@ -5581,6 +5582,13 @@ mod tests {
             std::fs::write(&slow, format!("{}\n{woken}", path.display())).unwrap();
         }));
         assert!(copy.exists() && repo.join("args-rm.txt").exists());
+        let during = std::fs::read_to_string(repo.join("tarefa-no-rm.json")).unwrap();
+        let during: Saved = serde_json::from_str(&during).unwrap();
+        assert_eq!(during.limpo, Some(true), "quem o acorda sabe que saiu");
+        std::fs::remove_file(repo.join("tarefa-no-rm.json")).unwrap();
+        std::fs::write(&slow, "recusa").unwrap();
+        assert!(!job(&|_| ()), "o CLI recusou: a sessão continua lá");
+        assert_eq!(tasks::load(&path).unwrap().acordando, None);
         std::fs::remove_file(&slow).unwrap();
         std::fs::remove_file(repo.join("args-rm.txt")).unwrap();
 

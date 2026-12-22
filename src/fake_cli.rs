@@ -294,10 +294,13 @@ fn fake_claude(args: &[String]) {
     // O `claude rm` tira a cópia que o CLI criou.
     if first == Some("rm") {
         append_line("args-rm.txt", &all);
-        // Demorou, e alguém acordou o trabalho no meio: a tarefa vira a que o teste deixou.
-        if let Ok(woken) = fs::read_to_string("no-meio-do-rm.txt")
-            && let Some((task, saved)) = woken.split_once('\n')
-        {
+        // Demorou, e alguém acordou o trabalho no meio: a tarefa vira a que o teste deixou, e a de antes
+        // fica ao lado. Sem tarefa, o CLI recusou.
+        if let Ok(woken) = fs::read_to_string("no-meio-do-rm.txt") {
+            let Some((task, saved)) = woken.split_once('\n') else {
+                std::process::exit(1);
+            };
+            let _ = fs::copy(task, "tarefa-no-rm.json");
             let _ = fs::write(task, saved);
             return;
         }
