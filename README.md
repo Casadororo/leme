@@ -234,8 +234,8 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
   acréscimo, 0600, redigido), e ao abrir o leme mostra de novo tudo desde o último `/clear`, até as
   últimas 200 mensagens suas e o que veio depois de cada uma. Os passos ao vivo não se guardam: fica
   a linha do fim do turno, com o aviso de turno contaminado quando houve.
-- **Um cartão que esperava continua esperando**, no fim da conversa, com as teclas: fechar o leme não
-  decide por você.
+- **Um cartão que esperava continua esperando**, no fim da conversa, e diz de quando é («de ontem às
+  14:10»): fechar o leme não decide por você. No merge, o CI se confere de novo antes de executar.
 - **`/clear` limpa a tela, e só ela**: grava a marca em `tela.jsonl`, e reabrir continua vazio. O log,
   o banco e a sessão do modelo não mudam, então ele continua lembrando da conversa, e a memória
   continua achando tudo pelo `recall`.
@@ -277,8 +277,10 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 - Para mandar uma mensagem, o cérebro só propõe (`propor_envio`). O leme recusa a proposta que não
   nasceu num turno aberto por uma mensagem sua. A proposta vira um cartão com o destino e o texto
   exatos: Enter envia, `x` recusa, `e` edita (e o cartão pede o Enter de novo). O cartão espera até você
-  decidir: dá para conversar no meio e ter vários abertos. Com mensagens depois dele, a tecla o traz de
-  volta para perto antes de decidir. Se você corrige o pedido, o leme tira o cartão antigo.
+  decidir: dá para conversar no meio e ter vários abertos. As teclas são de um por vez, o que as mostra,
+  e o que chega depois não as toma. Se ele não está à vista, a tecla só o traz de volta, e logo depois de
+  um cartão aparecer ou mudar ela não vale. Se você corrige o pedido, o leme tira o cartão antigo e diz
+  por quê; depois de ler mensagens de outras pessoas ele não tira nenhum, e quem recusa é você.
 - No Enter, o leme confere de novo que a proposta está aprovada e com o texto que você viu. Então o
   enviador, outro trabalhador que só pode chamar o envio do Slack, uma vez, manda a mensagem com a
   entrada aprovada no lugar da que o modelo escreveu. Depois um leitor confere no destino.

@@ -740,7 +740,8 @@ pub fn run(cfg: &Config, watch: bool) -> Res<()> {
     let quit = AtomicBool::new(false);
     let quit = &quit;
     std::thread::scope(|s| {
-        let core = s.spawn(move || chat::core(cfg, line_rx, out_tx).map_err(|e| e.to_string()));
+        let core =
+            s.spawn(move || chat::core(cfg, line_rx, out_tx, true).map_err(|e| e.to_string()));
         if watch {
             s.spawn(move || chat::watcher(cfg, quit));
         }
@@ -1188,6 +1189,8 @@ mod tests {
                 error: None,
             },
             Out::Proposal {
+                ws: String::new(),
+                at: 0,
             tier_label: String::new(),
             bad: vec![],
             hides: None,

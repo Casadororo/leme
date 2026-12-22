@@ -968,6 +968,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
     let re_deploy_id = regex::Regex::new(r"deploy de hoje[^\\]*?(agenda:[a-z0-9]+)").unwrap();
     let re_analise_id = regex::Regex::new(r"análise (s[0-9a-f]+)").unwrap();
     let re_trabalho_id = regex::Regex::new(r"trabalho:[a-z0-9]+").unwrap();
+    let re_waiting = regex::Regex::new(r"decisão do operador: (\d+)").unwrap();
     let stdin = std::io::stdin();
     let mut lines = stdin.lock().lines();
     while let Some(Ok(raw)) = lines.next() {
@@ -1136,6 +1137,29 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 "Comecei a pesquisa; ela aparece no painel, e o resultado chega na sua próxima mensagem.",
             );
             end(12);
+        } else if line.contains("na verdade, manda assim") {
+            // A correção: tira o cartão que o núcleo disse que espera e propõe o outro no lugar.
+            let old: i64 = re_waiting
+                .captures(&raw)
+                .and_then(|c| c[1].parse().ok())
+                .unwrap_or(0);
+            step(n, "retirar_cartao");
+            demo_mcp(
+                &exe,
+                "retirar_cartao",
+                json!({"id":old,"ordem":"na verdade, manda assim"}),
+            );
+            step(n, "propor_envio");
+            demo_mcp(
+                &exe,
+                "propor_envio",
+                json!({"canal":"C0LOJA42","fio":"1765800000.000100","canal_nome":"loja-suporte","fio_inicio":"Alguém viu pedido duplicado de novo hoje?","texto":"Foi a importação em lote; o PR acme/loja#31 corrige.","motivo":"o operador pediu o texto mais curto"}),
+            );
+            say(
+                n,
+                "Troquei o texto: o cartão antigo saiu, e o novo espera a sua decisão.",
+            );
+            end(20);
         } else if line.contains("só a Ana") {
             step(n, "propor_envio");
             demo_mcp(

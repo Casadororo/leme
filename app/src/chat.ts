@@ -72,8 +72,8 @@ export type Chat = {
   analyses: SessionRow[]
   /** Os PRs parados por causa do operador, o que mais trava primeiro. */
   waiting: Waiting[]
-  /** Quando o operador decidiu um cartão por último: o Enter da caixa vazia logo depois é o segundo
-   * Enter do mesmo gesto e não decide o próximo (o núcleo faz o mesmo). */
+  /** Quando o operador decidiu, ou um cartão chegou, mudou ou ganhou as teclas: uma tecla logo depois não
+   * decide nada (`early`). */
   tapAt: number
 }
 
@@ -99,32 +99,84 @@ function without<T>(r: Record<string, T>, ws: string): Record<string, T> {
 }
 
 /** `fresh`: o núcleo vai mandar a conversa desde o começo (a tela religou). */
-export type Action = Out | { t: 'fresh' } | { t: 'tap'; id: number; choice: Choice; now: number }
+export type Action = Out | { t: 'fresh' } | { t: 'tap'; id: number; choice: Choice; now: number } | { t: 'hold'; now: number }
 
 /** O mesmo intervalo do núcleo (`ENTER_GUARD`), com folga para a ida e a volta. */
 export const ENTER_GUARD = 1200
 
-/** Os cartões não expiram, e pode haver vários esperando: as teclas são do último da conversa que está
- * aberta, o mais perto da caixa. */
+/** O cartão que espera a decisão, com os botões à mostra. */
+const waits = (it: Item): it is Card => it.k === 'card' && it.decided === null && it.run === null && it.tap === null
+
+/** Os cartões não expiram, e pode haver vários esperando: as teclas são do primeiro que chegou depois da
+ * última mensagem do operador, e ficam com ele até ele se decidir, para o que chega depois não tomar o
+ * Enter dele. Se todos são de antes dela, do último, o mais perto da caixa. Só conta a conversa que está
+ * aberta. */
 export function nextCard(c: Chat): Proposal | null {
   const shown = c.task ? (c.sides[c.task.id] ?? []) : c.items
+  let key: Proposal | null = null
+  let before = false
   for (let i = shown.length - 1; i >= 0; i--) {
     const it = shown[i]
-    if (it.k === 'card' && it.decided === null && it.run === null && it.tap === null) return it.p
+    if (it.k === 'mine') {
+      if (key) return key
+      before = true
+    }
+    if (waits(it)) {
+      key = it.p
+      if (before) return key
+    }
   }
+  return key
+}
+
+/** Quantos cartões esperam na conversa principal: com uma tarefa aberta, eles ficam fora da vista. */
+export const waitingCards = (c: Chat): number => c.items.filter(waits).length
+
+/** Logo depois de uma decisão, ou de um cartão chegar, mudar ou ganhar as teclas, a tecla não decide: ela
+ * foi apertada antes de o operador ver o que está ali. O núcleo faz o mesmo. */
+export const early = (c: Chat, now: number): boolean => now - c.tapAt < ENTER_GUARD
+
+/** O que a caixa pede ao cartão das teclas: vazia aprova (num T3, o núcleo diz o nome que falta), `x`
+ * recusa, `e` edita, a tecla de trocar com o valor troca, e o nome digitado de um T3 o aprova. Outra
+ * coisa é mensagem. */
+export function keyFor(p: Proposal, text: string): { choice: Choice; text?: string } | null {
+  const t = text.trim()
+  if (!t) return { choice: 'approve' }
+  if (t === 'x') return { choice: 'refuse' }
+  if (t === 'e' && !p.confirm) return { choice: 'edit' }
+  if (p.confirm && t === p.confirm) return { choice: 'approve', text: t }
+  if (p.swap && t.startsWith(`${p.swap.key} `)) return { choice: 'board', text: t.slice(p.swap.key.length).trim() }
   return null
 }
 
-/** O cartão que o Enter da caixa vazia decide, fora o intervalo de logo depois de outra decisão. Um que
- * pede o nome digitado (`confirm`) volta o id mesmo assim: a tela não o marca, e o núcleo diz o que
- * falta. A tela manda este id ao núcleo (`decide` com `enter`), então os dois decidem o mesmo cartão. */
-export function enterTarget(c: Chat, now: number): { id: number; confirm: boolean } | null {
-  const p = now - c.tapAt < ENTER_GUARD ? null : nextCard(c)
-  return p && { id: p.id, confirm: !!p.confirm }
+/** De quando é um cartão que não é de agora (mais de uma hora): «de hoje às 14:10», «de ontem às 14:10»,
+ * «de 14/12 às 19:07». */
+export function age(at: number, now: number): string | null {
+  if (!at || now - at < HOUR) return null
+  const d = new Date(at)
+  const day = (t: number) => new Date(t).setHours(0, 0, 0, 0)
+  const two = (n: number) => String(n).padStart(2, '0')
+  const days = Math.round((day(now) - day(at)) / (24 * HOUR))
+  return `de ${days === 0 ? 'hoje' : days === 1 ? 'ontem' : `${two(d.getDate())}/${two(d.getMonth() + 1)}`} às ${two(d.getHours())}:${two(d.getMinutes())}`
+}
+
+/** Quando a idade de um cartão muda na tela: uma hora depois de ele nascer, e a cada meia-noite. */
+export function nextAge(at: number, now: number): number {
+  return now - at < HOUR ? at + HOUR : new Date(now).setHours(24, 0, 0, 0)
+}
+
+const HOUR = 3_600_000
+
+/** Um passo da conversa. O cartão que chega ou muda, e o que ganha as teclas, abrem o intervalo em que uma
+ * tecla não decide. */
+export function step(c: Chat, o: Action): Chat {
+  const next = apply(c, o)
+  if (next.items === c.items && next.sides === c.sides && next.task === c.task) return next
+  return o.t === 'proposal' || nextCard(next)?.id !== nextCard(c)?.id ? { ...next, tapAt: Date.now() } : next
 }
 
 // ponytail: copia a lista a cada mensagem; uma conversa de dias pede uma estrutura que não copie.
-export function step(c: Chat, o: Action): Chat {
+function apply(c: Chat, o: Action): Chat {
   // Com uma tarefa aberta, o que é da conversa dela (a mensagem, a nota, o que vem da frente dela) vai
   // para a coluna dela; o resto (eventos, cartões, outras frentes) fica na principal.
   const side = (ws?: string) => (c.task && (ws === undefined || ws === c.task.id) ? c.task.id : null)
@@ -162,6 +214,8 @@ export function step(c: Chat, o: Action): Chat {
   switch (o.t) {
     case 'fresh':
       return { ...empty, settings: c.settings }
+    case 'hold':
+      return { ...c, tapAt: o.now }
     case 'settings':
       return { ...c, settings: o.settings }
     case 'agenda':
@@ -227,11 +281,12 @@ export function step(c: Chat, o: Action): Chat {
     }
     case 'proposal': {
       // Editada ou cancelada, a proposta volta com o mesmo id: o cartão que espera muda no lugar e pede
-      // a decisão de novo. Um decidido (ou expirado) com o mesmo id fica como está.
+      // a decisão de novo. Um decidido (ou expirado) com o mesmo id fica como está. O novo entra na
+      // conversa da frente que o propôs: com outra tarefa aberta, na principal.
       const at = card(o.id)
       return at && at.it.decided === null
         ? at.put({ ...at.it, p: o, edited: at.it.edited || at.it.p.text !== o.text, tap: null, run: null })
-        : add({ k: 'card', p: o, decided: null, edited: false, tap: null, run: null, checked: null })
+        : add({ k: 'card', p: o, decided: null, edited: false, tap: null, run: null, checked: null }, o.ws)
     }
     case 'running': {
       // Rodando, o cartão deixa de esperar: o «tentar de novo» de uma falha também passa por aqui.

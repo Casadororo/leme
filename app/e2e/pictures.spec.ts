@@ -544,6 +544,36 @@ test('o app reaberto: a conversa anterior volta, com o cartão que ainda espera 
   }
 })
 
+// Três cartões esperando desde a véspera: cada um diz de quando é, e só o das teclas as mostra.
+test('vários cartões esperando', async () => {
+  const demo = demoDir()
+  try {
+    const first = await launch({ demo })
+    try {
+      const box = first.page.getByLabel('mensagem')
+      for (const text of ['responde no fio do time que a duplicação voltou por outro motivo', 'mergeia o acme/loja#32', 'cria um card para a dedup da importação']) {
+        await box.fill(text)
+        await box.press('Enter')
+      }
+      await expect(first.page.getByTestId('proposta-3')).toBeVisible()
+    } finally {
+      await first.close()
+    }
+    const { page, close } = await launch({ demo, scale: 2 })
+    try {
+      await expect(page.getByTestId('proposta-3')).toBeVisible()
+      await page.clock.setFixedTime(Date.now() + 24 * 3_600_000)
+      await page.reload()
+      await expect(page.getByTestId('idade')).toHaveText([/^de ontem às /, /^de ontem às /, /^de ontem às /])
+      await shot(page, 'cartoes-esperando.png')
+    } finally {
+      await close()
+    }
+  } finally {
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
 // O dia cheio: 12 trabalhos, 2 pesquisas, 12 prontas, 30 PRs e a conversa de antes. Espera só textos
 // que a tela de antes e a nova mostram, para o mesmo caso dar o antes e o depois.
 test('o dia cheio', async () => {

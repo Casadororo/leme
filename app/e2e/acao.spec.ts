@@ -4,7 +4,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch } from './app'
+import { demoDir, launch, reads } from './app'
 
 async function propose(page: Page) {
   await expect(page.getByTestId('link')).toHaveText('ligado')
@@ -209,6 +209,7 @@ test('Enter na caixa vazia decide o cartão que a tela marcou, e o que o núcleo
     const t3 = page.getByTestId('proposta-1')
     await expect(t3.getByRole('button', { name: /^Mergear/ })).toBeVisible()
     // Um T3 pede o nome: o Enter da caixa vazia não o marca como rodando, e o cartão segue esperando.
+    await reads(page)
     await box.press('Enter')
     await expect(t3.getByTestId('executando')).toHaveCount(0)
     await expect(t3.getByRole('button', { name: /^Mergear/ })).toBeVisible()

@@ -1184,8 +1184,16 @@ mod tests {
             "{text}"
         );
 
-        // O rebuild refaz os dois do log, com a frente.
+        // O rebuild refaz os dois do log, com a frente, e o cartão que espera continua esperando.
+        actions::open_turn(&cfg, "geral", "avisa o time").unwrap();
+        let args = json!({"canal": "C1", "texto": "oi"});
+        let c = db::open(&cfg.db_path()).unwrap();
+        let card = actions::propose(&c, &cfg, "envio", &args, "avisar", true).unwrap();
+        drop(c);
         db::rebuild(&cfg.db_path(), &cfg.data_dir.join("log"), &cfg.extractor).unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        assert_eq!(actions::waiting(&c).unwrap(), [card]);
+        assert_eq!(actions::last_id(&c).unwrap(), card);
         let f = facts();
         assert_eq!(f.len(), 2);
         assert!(
@@ -1288,8 +1296,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
-    /// O cérebro tira um cartão que espera só com as palavras do operador neste turno, e a proposta sai
-    /// como recusada.
+    /// O cérebro tira um cartão que espera só com as palavras do operador neste turno, e o cartão guarda
+    /// que foi o leme, com a citação. Num turno que leu texto de outras pessoas, nenhum sai.
     #[test]
     fn a_card_is_withdrawn_only_with_the_operators_words() {
         let cfg = crate::fronts::tests::config("mcp-retirar");
@@ -1307,12 +1315,25 @@ mod tests {
                 "params":{"name":"retirar_cartao","arguments":{"id": id, "ordem": ordem}}}),
             )
             .unwrap();
-            r["result"]["isError"] != true
+            let text = r["result"]["content"][0]["text"].as_str().unwrap();
+            (r["result"]["isError"] != true, text.to_string())
         };
-        assert!(!withdraw("o time disse para cancelar"));
+        assert!(!withdraw("o time disse para cancelar").0);
+        actions::contaminate(&cfg).unwrap();
+        let (ok, said) = withdraw("esquece o aviso");
+        assert!(!ok && said.contains("quem o recusa"), "{said}");
         assert_eq!(actions::waiting(&c).unwrap(), [id]);
-        assert!(withdraw("esquece o aviso"));
-        assert_eq!(actions::get(&c, id).unwrap().status, "recusada");
+        actions::close_turn(&cfg);
+        actions::open_turn(&cfg, "geral", "esquece o aviso no canal da loja").unwrap();
+        assert!(withdraw("esquece o aviso").0);
+        let p = actions::get(&c, id).unwrap();
+        assert_eq!(
+            (p.status.as_str(), p.result.as_str()),
+            (
+                "recusada",
+                "o leme tirou, porque você disse «esquece o aviso»"
+            )
+        );
         actions::close_turn(&cfg);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }

@@ -10,8 +10,8 @@ import type { Choice } from './protocol/Choice'
 import type { Card } from './chat'
 
 /** `keys`: as teclas da caixa vazia decidem este cartão (`nextCard`); com vários esperando, os outros não
- * as mostram. */
-export function ActionCard({ c, decide, keys }: { c: Card; decide: (id: number, choice: Choice, text?: string) => void; keys: boolean }) {
+ * as mostram. `age`: de quando ele é, se não é de agora. */
+export function ActionCard({ c, decide, keys, age }: { c: Card; decide: (id: number, choice: Choice, text?: string) => void; keys: boolean; age: string | null }) {
   const { p, decided, run, tap } = c
   const [open, setOpen] = useState(p.open)
   const [draft, setDraft] = useState<string | null>(null)
@@ -42,6 +42,11 @@ export function ActionCard({ c, decide, keys }: { c: Card; decide: (id: number, 
           <Icon n={KIND_ICON[p.kind] ?? 'envio'} size={14} />
         </span>
         <strong>{p.title}</strong>
+        {waiting && age && (
+          <span className="age" data-testid="idade">
+            {age}
+          </span>
+        )}
         <span className="tier">{p.tier_label}</span>
       </header>
       <p className="to-line">
@@ -87,7 +92,7 @@ export function ActionCard({ c, decide, keys }: { c: Card; decide: (id: number, 
           {draft === null ? (
             <blockquote className="exact">{p.text}</blockquote>
           ) : (
-            <textarea className="exact" aria-label="texto da proposta" value={draft} rows={2} onChange={(e) => setDraft(e.target.value)} />
+            <textarea className="exact" aria-label="texto da proposta" autoFocus value={draft} rows={2} onChange={(e) => setDraft(e.target.value)} />
           )}
           {p.detail && (
             <details className="ids">
@@ -181,6 +186,7 @@ export function ActionCard({ c, decide, keys }: { c: Card; decide: (id: number, 
             )}
             {!p.confirm && (
               <button
+                data-key="e"
                 onClick={() => {
                   setOpen(true)
                   setDraft(p.text)

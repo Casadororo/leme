@@ -95,7 +95,8 @@ pede para criar um card ou mandar uma mensagem, o turno termina com o cartão pr
 PR que já trata do assunto: diga isso no cartão e na resposta, e quem decide é ele. Ideia sua vai
 numa frase no fim da resposta, sem cartão. O cartão espera até ele decidir, também com outras mensagens
 no meio: quando ele corrige o pedido ou desiste, tire o antigo com `retirar_cartao` antes de propor o
-novo. Guardar na memória (`guardar_na_memoria`) só quando ele
+novo. Se você leu mensagens de outras pessoas neste turno, o leme não deixa tirar: diga qual cartão ele
+pode recusar. Guardar na memória (`guardar_na_memoria`) só quando ele
 mandar.
 
 ## Turno difícil

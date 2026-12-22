@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type UIEvent } from 'react'
-import { empty, enterTarget, layout, nextCard, step, type Chat, type Event, type Item, type Turn } from './chat'
+import { age, early, empty, keyFor, layout, nextAge, nextCard, step, waitingCards, type Chat, type Event, type Item, type Turn } from './chat'
 import { connect, type AppInfo, type Core, type Link } from './core'
 import Dock from './Dock'
 import { ActionCard } from './ActionCard'
@@ -181,18 +181,31 @@ export default function App() {
     if (choice === 'approve' || choice === 'refuse' || choice === 'cancel' || choice === 'retry') dispatch({ t: 'tap', id, choice, now: Date.now() })
     core.current?.send({ t: 'decide', id, choice, text, enter })
   }, [])
-  const send = useCallback((text: string, images: Pasted[] = []) => {
-    // Enter na caixa vazia aprova o cartão que espera: ele também já se vê, e o núcleo recebe o id do
-    // cartão que a tela escolheu, para os dois decidirem o mesmo. Como ele espera por quantas mensagens
-    // vierem, só vale o que está à vista: fora dela, o Enter leva até ele, e o seguinte decide. Um que
-    // pede o nome digitado vai como a linha vazia, e o núcleo diz o que falta; sem nenhum, nada vai.
-    if (!text.trim() && !images.length) {
-      const t = enterTarget(chatNow.current, Date.now())
-      if (!t || !inView(`[data-testid="proposta-${t.id}"]`)) return
-      if (!t.confirm) return decide(t.id, 'approve', undefined, true)
+  // `false`: a tecla foi apertada antes da hora, e a caixa fica como está.
+  const send = useCallback((text: string, images: Pasted[] = []): boolean => {
+    // As teclas da caixa (Enter vazio, `x`, `e`, a troca, o nome de um T3) decidem o cartão que as mostra,
+    // sempre pelo id dele: o núcleo não escolhe cartão nenhum pelo app. Como um cartão espera por quantas
+    // mensagens vierem, só vale o que está à vista: fora dela, a tecla leva até ele, e a seguinte decide.
+    const p = images.length ? null : nextCard(chatNow.current)
+    const key = p && keyFor(p, text)
+    if (p && key) {
+      const now = Date.now()
+      const seen = inView(`[data-testid="proposta-${p.id}"]`)
+      if (!seen || early(chatNow.current, now)) {
+        dispatch({ t: 'hold', now })
+        return !text.trim()
+      }
+      // Editar abre o texto no próprio cartão, como o botão.
+      if (key.choice === 'edit') document.querySelector<HTMLElement>(`.column [data-testid="proposta-${p.id}"] [data-key="e"]`)?.click()
+      // Sem o nome digitado, um T3 não roda: a tela não o marca, e o núcleo diz o que falta.
+      else if (p.confirm && !text.trim()) core.current?.send({ t: 'decide', id: p.id, choice: 'approve', enter: true })
+      else decide(p.id, key.choice, key.text, true)
+      return true
     }
+    if (!text.trim() && !images.length) return true
     sent()
     core.current?.send(images.length ? { t: 'line', text, images } : { t: 'line', text })
+    return true
   }, [decide])
   const answer = useCallback((id: string, text: string) => core.current?.send({ t: 'answer', id, text }), [])
   // Edita (com texto) ou tira (sem) a mensagem que a tarefa ainda não leu.
@@ -221,11 +234,13 @@ export default function App() {
     el?.scrollIntoView({ block: 'center' })
     setWant(null)
   }, [want, lastAsk, chat.task])
-  // O bloco que terminou vira uma linha depois de FOLD: um relógio só, para o próximo que dobra.
+  // O bloco que terminou vira uma linha depois de FOLD, e o cartão que espera diz de quando é: um relógio
+  // só, para o próximo que muda.
   const [, bump] = useState(0)
   const now = Date.now()
   const blocks = rows.flatMap((r) => (r.k === 'start' && r.es.length === 1 && r.es[0].task ? [chat.tasks[r.es[0].task]] : []))
-  const next = Math.min(...blocks.flatMap((t) => (t?.ended_at && now - t.ended_at <= FOLD ? [t.ended_at + FOLD - now] : [])))
+  const waiting = shown.flatMap((it) => (it.k === 'card' && it.decided === null && it.p.at ? [nextAge(it.p.at, now) - now] : []))
+  const next = Math.min(...waiting, ...blocks.flatMap((t) => (t?.ended_at && now - t.ended_at <= FOLD ? [t.ended_at + FOLD - now] : [])))
   useEffect(() => {
     if (!Number.isFinite(next)) return
     const t = setTimeout(() => bump((n) => n + 1), next + 100)
@@ -290,7 +305,7 @@ export default function App() {
       <main className="main">
         <div className="talk" ref={talk} onScroll={scroll}>
           <div className="column">
-            {chat.task && <TaskCard task={chat.task} live={chat.tasks[chat.task.id]} back={() => send('/frente')} answer={answer} />}
+            {chat.task && <TaskCard task={chat.task} live={chat.tasks[chat.task.id]} cards={waitingCards(chat)} back={() => send('/frente')} answer={answer} />}
             {rows.map((r, i) => {
               switch (r.k) {
                 case 'item':
@@ -299,6 +314,7 @@ export default function App() {
                       key={i}
                       it={r.it}
                       keys={r.it.k === 'card' && r.it.p === keyCard}
+                      age={r.it.k === 'card' ? age(r.it.p.at, now) : null}
                       decide={decide}
                       send={send}
                       recall={recall}
@@ -561,7 +577,7 @@ const the = (kind: string) => (kind === 'pesquisa' ? 'à pesquisa' : kind === 't
 /** A conversa de uma tarefa: o que ela é, o pedido que o leme fez (fechado), o plano inteiro, as
  * fontes, os arquivos, os PRs e o resultado no tema de leitura. O estado e o texto seguem o painel: o
  * trabalho respondido volta a rodar e termina com a conversa aberta. */
-function TaskCard({ task, live, back, answer }: { task: Opened; live?: Task; back: () => void; answer: (id: string, text: string) => void }) {
+function TaskCard({ task, live, cards, back, answer }: { task: Opened; live?: Task; cards: number; back: () => void; answer: (id: string, text: string) => void }) {
   const state = live?.state ?? task.state
   const text = live?.text ?? task.text
   return (
@@ -569,6 +585,11 @@ function TaskCard({ task, live, back, answer }: { task: Opened; live?: Task; bac
       <button className="back" onClick={back}>
         ← conversa principal
       </button>
+      {cards > 0 && (
+        <p className="cards-wait" data-testid="cartoes-na-principal">
+          {cards === 1 ? '1 cartão espera' : `${cards} cartões esperam`} a sua decisão na conversa principal
+        </p>
+      )}
       <header>
         <span className="kind-ic">
           <Icon n={KIND_ICON[task.kind] ?? 'trabalho'} size={18} />
@@ -635,6 +656,7 @@ function inView(selector: string): boolean {
 const Entry = memo(function Entry({
   it,
   keys,
+  age,
   decide,
   send,
   recall,
@@ -645,6 +667,8 @@ const Entry = memo(function Entry({
   it: Item
   /** As teclas da caixa vazia decidem este cartão. */
   keys: boolean
+  /** De quando é um cartão que não é de agora. */
+  age: string | null
   decide: (id: number, c: Choice, text?: string) => void
   send: (text: string) => void
   recall: (refs: Memo[]) => void
@@ -683,7 +707,7 @@ const Entry = memo(function Entry({
     case 'done':
       return <Think turn={it.turn} recall={recall} />
     case 'card':
-      return <ActionCard c={it} decide={decide} keys={keys} />
+      return <ActionCard c={it} decide={decide} keys={keys} age={age} />
     case 'event':
       return null
     case 'note':
@@ -799,7 +823,7 @@ function Composer({
 }: {
   drawer: boolean
   chat: Chat
-  send: (t: string, images?: Pasted[]) => void
+  send: (t: string, images?: Pasted[]) => boolean
   stop: () => void
   news: number
   toEnd: () => void
@@ -827,7 +851,7 @@ function Composer({
 
   const go = () => {
     // Enter na caixa vazia também vai: é o Enter que aprova o cartão que espera.
-    send(deep && !text.startsWith('/') ? `/fundo ${text}`.trimEnd() : text, pics.map(({ media_type, data }) => ({ media_type, data })))
+    if (!send(deep && !text.startsWith('/') ? `/fundo ${text}`.trimEnd() : text, pics.map(({ media_type, data }) => ({ media_type, data })))) return
     setText('')
     setPics([])
     setDeep(false)
