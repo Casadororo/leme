@@ -433,10 +433,12 @@ fn speech_regions(pcm16k: &[f32]) -> Vec<std::ops::Range<usize>> {
         .filter(|&(_, _, best)| best >= RUN)
         // Um trecho plano por dentro é só ruído: o que abre depois de um microfone mudo passa do
         // limite, mas não varia como a fala. Medido: ruído grave (de ventilador) chega a 1,9 vez o
-        // seu quadro baixo; fala passa de 2 vezes. Só a partir de 0,75 s: numa palavra curta e
-        // fraca, o que passa do chiado também varia pouco.
+        // seu quadro baixo. Só quando o limite veio do silêncio: com o chiado medido no próprio
+        // áudio, ele já separou o ruído, e o que sobra pode ser uma fala de volume igual («não,
+        // não, não»). E só a partir de 0,75 s: numa palavra curta e fraca, o que passa também varia
+        // pouco.
         .filter(|&(first, last, _)| {
-            if last - first < FLAT_FROM {
+            if floor > MIN_LEVEL || last - first < FLAT_FROM {
                 return true;
             }
             let mut own: Vec<f32> = level[first..=last]
@@ -460,12 +462,12 @@ fn without_sound_notes(text: &str) -> String {
     let mut plain = String::new();
     let mut rest = text;
     while let Some(open) = rest.find('[') {
-        let Some(len) = rest[open..].find(']') else {
-            break;
-        };
         plain.push_str(&rest[..open]);
         plain.push(' ');
-        rest = &rest[open + len + 1..];
+        // O que o modelo abre e não fecha («[conversão») vai até o fim.
+        rest = rest[open..]
+            .find(']')
+            .map_or("", |len| &rest[open + len + 1..]);
     }
     plain.push_str(rest);
     let plain = plain.replace(['♪', '♫'], " ");
@@ -551,7 +553,9 @@ fn transcribe_in_chunks(
             }
         }
     }
-    Ok(said.join(" "))
+    // Um «A» sozinho é o que o modelo escreve sobre um ruído; o custo é não poder ditar só a letra.
+    let text = said.join(" ");
+    Ok(if text == "A" { String::new() } else { text })
 }
 
 /// Baixa sob demanda o runtime oficial `k2-fsa/sherpa-onnx` v2.0.4 e os modelos offline (Whisper
@@ -2444,6 +2448,16 @@ mod tests {
     }
 
     #[test]
+    fn a_steady_voice_over_noise_reaches_the_engine() {
+        // «Não, não, não»: volume quase igual do começo ao fim, com o ventilador ligado.
+        let mut pcm = noise(3, 0.01);
+        for (i, s) in pcm[16_000..32_000].iter_mut().enumerate() {
+            *s += if i % 40 < 20 { 0.03 } else { -0.03 };
+        }
+        assert_eq!(dictate(&pcm, "oi").1, "oi");
+    }
+
+    #[test]
     fn a_minute_of_quiet_between_two_dictations_stays_out() {
         let pcm: Vec<f32> = [word(0.2), word(0.2), noise(60, 0.001), word(0.2)].concat();
         let (samples, text) = dictate(&pcm, "fala");
@@ -2493,6 +2507,12 @@ mod tests {
         assert_eq!(text("[Música]"), "");
         assert_eq!(text("(música) *risos*"), "");
         assert_eq!(text("♪ ♪"), "");
+        // Anotação que o modelo não fechou.
+        assert_eq!(text("[conversão"), "");
+        assert_eq!(text("oi [Som de descobre"), "oi");
+        // O «A» sozinho é o que o modelo escreve sobre um ruído; dentro de uma frase, fica.
+        assert_eq!(text("A"), "");
+        assert_eq!(text("A nota saiu"), "A nota saiu");
         assert_eq!(
             text("o cartão (o de ontem) passou"),
             "o cartão (o de ontem) passou"
@@ -2700,7 +2720,7 @@ mod tests {
         check("fala sobre ruído de ventilador".into(), got, ok);
 
         // O microfone que abre mudo e depois só tem ruído.
-        for secs in [1.4f32, 1.8, 2.3, 5.0, 20.0] {
+        for secs in [0.3f32, 0.6, 1.4, 1.8, 2.3, 5.0, 20.0] {
             for amplitude in [0.002, 0.01, 0.05] {
                 for (kind, mut after) in [
                     ("chiado", noise(20, amplitude)),
@@ -2710,6 +2730,24 @@ mod tests {
                     let got = text(&[vec![0.0; 8_000], after].concat());
                     let ok = got.is_empty();
                     check(format!("mudo e {kind} {amplitude} por {secs} s"), got, ok);
+                }
+            }
+        }
+        // Fala curta e sem pausa, de volume parecido, com ruído ao fundo.
+        for phrase in ["Não, não, não.", "Não vai não."] {
+            let voice = at(&say(phrase), -20.0);
+            for (kind, mut room) in [("ventilador", fan(20, 0.05)), ("chiado", noise(20, 0.05))] {
+                for below in [6.0, 10.0, 15.0] {
+                    let rms = (room.iter().map(|s| s * s).sum::<f32>() / room.len() as f32).sqrt();
+                    let gain = 10f32.powf((-20.0 - below) / 20.0) / rms;
+                    room.iter_mut().for_each(|s| *s *= gain);
+                    let mut pcm = room[..voice.len() + 32_000].to_vec();
+                    for (s, v) in pcm[16_000..].iter_mut().zip(&voice) {
+                        *s += v;
+                    }
+                    let got = text(&pcm);
+                    let ok = !got.is_empty();
+                    check(format!("{phrase} com {kind} {below} dB abaixo"), got, ok);
                 }
             }
         }
