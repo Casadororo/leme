@@ -594,17 +594,20 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let t = actions::require_turn(cfg)?;
             let text = args["texto"].as_str().unwrap_or_default();
             let id = args["id"].as_str().ok_or("falta id")?;
-            let stuck = args["parado"].as_str().filter(|_| tasks::stuck(cfg, id));
+            // Parado antes de começar, ele não recebe mensagem: o que vale é a saída que ela pede.
+            let way = tasks::stuck(cfg, id).then(|| args["parado"].as_str().unwrap_or(text));
             let message = t["pedido"].as_str().unwrap_or_default();
-            if !actions::asked(message, text) && !(stuck.is_some() && actions::whole(message, text))
-            {
+            if !actions::asked(message, text) && !(way.is_some() && actions::whole(message, text)) {
                 return Err(
                     "o que vai à tarefa é do operador: passe em texto as palavras dele, literais, \
                      que mandaram dizer; sem elas, nada vai."
                         .into(),
                 );
             }
-            let line = tasks::tell(cfg, id, stuck.unwrap_or(text))?;
+            if let Some(way) = way {
+                crate::order::way_out(cfg, &t, text, way)?;
+            }
+            let line = tasks::tell(cfg, id, way.unwrap_or(text))?;
             return Ok(format!(
                 "{line}. Diga isso numa frase, sem prometer o que a tarefa vai fazer com a mensagem."
             ));

@@ -1032,8 +1032,9 @@ pub fn retry(c: &Connection, cfg: &Config, id: i64) -> Res<Proposal> {
         "aprovada"
     };
     let n = c.execute(
-        "UPDATE proposal SET status = ?2, result = NULL WHERE id = ?1 AND status = 'falhou'",
-        params![id, to],
+        "UPDATE proposal SET status = ?2, result = NULL, decided_at = ?3
+         WHERE id = ?1 AND status = 'falhou'",
+        params![id, to, time::now_ms()],
     )?;
     if n == 0 {
         return Err(format!("a proposta {id} não falhou: não há o que tentar de novo").into());

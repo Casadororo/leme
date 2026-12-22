@@ -357,6 +357,39 @@ pub(crate) fn asks_for(cfg: &Config, t: &Value, question: &str) -> bool {
         .is_ok_and(|o| o.error.is_none() && o.text.trim().to_uppercase().starts_with("SIM"))
 }
 
+/// Confere a saída (`agents::RETRY` ou `agents::GIVE_UP`) que o modelo tirou das palavras do operador para
+/// o trabalho que parou antes de começar. Tentar de novo sobe uma sessão, então vale o que vale para
+/// começar (`judge`); com texto de terceiros ao alcance, só os botões do trabalho.
+pub fn way_out(cfg: &Config, t: &Value, quote: &str, way: &str) -> Res<()> {
+    let (retry, give_up) = (way == agents::RETRY, way == agents::GIVE_UP);
+    if !retry && !give_up {
+        return Ok(());
+    }
+    if actions::outside(t) {
+        return Err(format!(
+            "o leme leu texto de outras pessoas, e com ele isto só vale pelo clique: diga ao operador \
+             que os botões «{}» e «{}» estão no trabalho, na tela.",
+            agents::RETRY,
+            agents::GIVE_UP
+        )
+        .into());
+    }
+    // «Não quero mais, cancela» desiste com um «não»; para tentar de novo, um «não» é um não.
+    let no = negated(t["pedido"].as_str().unwrap_or_default(), quote);
+    let question = match retry {
+        true => "A MENSAGEM manda tentar de novo, agora, o trabalho que parou antes de começar?",
+        false => "A MENSAGEM desiste do trabalho que parou antes de começar?",
+    };
+    if no && retry || (no || t["antes"] == true) && !asks_for(cfg, t, question) {
+        return Err(
+            "a mensagem não pede isso agora: não faça nada com esse trabalho e siga a conversa, sem \
+             falar desta conferência."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 // ── O começo de um trabalho ─────────────────────────────────────────────────
 
 const WAITS: &str = "Não diga que começou: diga em uma frase que o trabalho espera o Enter no cartão, \
@@ -474,6 +507,7 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
     }
     let verdict = judge(cfg, t, quote, s("repo"), &name, None, same);
     if verdict == Verdict::No {
+        not_started(cfg)?;
         return Err(REFUSED.into());
     }
     let Some(h) = same else {

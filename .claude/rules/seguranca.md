@@ -209,7 +209,8 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
   só daquela sessão) e diz isso na resposta.
 - «Comecei» só se diz depois do primeiro passo da sessão. Parada antes dele, a linha diz o que falta
   e oferece tentar de novo ou cancelar: nos botões, ou com quaisquer palavras do operador, e o modelo diz
-  qual das duas elas pedem.
+  qual das duas elas pedem. Pela conversa, o núcleo confere como num começo (`order::way_out`): com texto
+  de terceiros neste turno ou no anterior, só o clique.
 
 ## Executar uma ação aprovada
 

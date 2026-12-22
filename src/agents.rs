@@ -1176,7 +1176,9 @@ pub fn follow(
             a
         };
         let running = a.state == "rodando";
-        let born = job(&cfg.claude_dir, &a.id).is_none_or(|v| has_started(&v));
+        // Sem a pasta dos jobs, o CLI não deixa ver; com ela, o arquivo que falta é o que ainda abre.
+        let born = !cfg.claude_dir.join("jobs").is_dir()
+            || job(&cfg.claude_dir, &a.id).is_some_and(|v| has_started(&v));
         let stuck = a.state == ASKS && never_started(&cfg.claude_dir, &a.id);
         let mut said = a.heard.said.clone();
         if !running {
@@ -3453,9 +3455,36 @@ mod tests {
             let said = crate::mcp::call(&cfg, "dizer_ao_trabalho", &a);
             said.unwrap_err().to_string()
         };
-        assert!(say("tenta", None).contains("é do operador"));
+        assert!(say("tenta", None).contains("não há a quem responder"));
         assert!(say("cancela", Some(GIVE_UP)).contains("é do operador"));
         assert!(say("tenta", Some(RETRY)).contains("não está liberada"));
+
+        // Com texto de terceiros no turno, ou no anterior, nenhuma das duas saídas; nem com um «não».
+        std::fs::remove_file(repo.join("fechada")).unwrap();
+        let turn = crate::actions::turn_path(&cfg);
+        let log = repo.join("args-bg.txt");
+        let bgs = || std::fs::read_to_string(&log).unwrap().lines().count();
+        let before = bgs();
+        for key in ["contaminado", "herdado"] {
+            crate::actions::open_turn(&cfg, "geral", "vê se vale tentar de novo").unwrap();
+            crate::actions::edit_turn(&turn, |t| t[key] = true.into()).unwrap();
+            for (text, way) in [
+                ("vê se vale", Some(RETRY)),
+                ("vê se vale", Some(GIVE_UP)),
+                (RETRY, None),
+            ] {
+                assert!(say(text, way).contains("só vale pelo clique"), "{key}");
+            }
+        }
+        crate::actions::open_turn(&cfg, "geral", "não tenta de novo ainda, vou ver").unwrap();
+        assert!(say("tenta de novo ainda", Some(RETRY)).contains("não pede isso"));
+        // Numa sessão que já leu, o juiz confere.
+        crate::actions::open_turn(&cfg, "geral", "tenta outra vez JUIZ_NAO").unwrap();
+        crate::actions::edit_turn(&turn, |t| t["antes"] = true.into()).unwrap();
+        assert!(say("tenta outra vez", Some(RETRY)).contains("não pede isso"));
+        assert_eq!(bgs(), before);
+        assert!(unborn(&tasks::load(&path).unwrap()));
+        std::fs::write(repo.join("fechada"), "").unwrap();
 
         // O CLI recusa: volta a esperar, com as duas saídas.
         assert!(tasks::tell(&cfg, &id, RETRY).is_err());
@@ -3463,8 +3492,6 @@ mod tests {
         assert!(unborn(&s) && s.task.options == [RETRY, GIVE_UP]);
         std::fs::remove_file(repo.join("fechada")).unwrap();
 
-        let log = repo.join("args-bg.txt");
-        let bgs = || std::fs::read_to_string(&log).unwrap().lines().count();
         let before = bgs();
         let click = || tasks::tell(&cfg, &id, RETRY).is_ok();
         let both = std::thread::scope(|t| {
