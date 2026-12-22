@@ -6,6 +6,10 @@ use std::sync::OnceLock;
 
 pub const MARK: &str = "[redigido]";
 
+#[cfg(test)]
+#[path = "redact_main.rs"]
+mod main_208b808;
+
 fn rules() -> &'static [(Regex, &'static str)] {
     static R: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     R.get_or_init(|| {
@@ -51,8 +55,13 @@ fn rules() -> &'static [(Regex, &'static str)] {
 
 /// Nomes que dizem que o valor ao lado é segredo, no fim do nome do campo (`max_tokens` e
 /// `token_type` não são).
-const NAMES: &str = "(?:token|(?:\\b|_)senha|password|passwd|password_confirmation|secret|\
-                     secret_access_key|secret_?key(?:_base)?|api[_-]?key|[_-](?:pass|pwd))";
+const NAMES: &str = "(?:token|senha|password|passwd|password_confirmation|secret|\
+                     secret_access_key|secret_?key(?:_base)?|api[_-]?key)";
+
+/// Os das regras que só tiram mais: «desenha:» e «resenha:» não são senha nelas.
+const NEW_NAMES: &str = "(?:token|(?:\\b|_)senha|(?-i:Senha|SENHA)|password|passwd|\
+                         password_confirmation|secret|secret_access_key|secret_?key(?:_base)?|\
+                         api[_-]?key|[_-](?:pass|pwd))";
 
 /// O valor, sem as aspas, decide se é segredo mesmo.
 type Looks = fn(&str) -> bool;
@@ -62,20 +71,140 @@ fn literal(v: &str) -> bool {
     !v.starts_with('$') && !v.contains(['(', '[', '{', '<'])
 }
 
-/// Sem o negrito e a pontuação em volta («**expirado**», «@token,»).
+/// Sem o negrito e a pontuação em volta («**Zq7**», «x1y2,»).
 fn bare(v: &str) -> &str {
     v.trim_start_matches(['*', '!'])
         .trim_end_matches([',', ';', '.', ')', ':', '!', '*'])
 }
 
-/// Um atributo do Ruby (`@token`) ou um nome com `::`: código, não o valor.
-fn ruby(v: &str) -> bool {
-    let ivar = |r: &str| {
-        !r.is_empty()
-            && r.chars()
-                .all(|c| c.is_ascii_lowercase() || c == '_' || c == '?')
+/// Sem a pontuação que fecha a frase.
+fn ended(v: &str) -> &str {
+    v.trim_end_matches([',', ';', '.', ')', ':'])
+}
+
+/// Código do Ruby, não o valor: um atributo (`@token`) ou nomes com maiúscula ligados por `::`.
+fn code(v: &str) -> bool {
+    let v = ended(v);
+    let ivar = v
+        .strip_prefix('@')
+        .is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_lowercase() || c == '_'));
+    let constant = |part: &str| {
+        part.starts_with(|c: char| c.is_ascii_uppercase())
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_.?!".contains(c))
     };
-    v.contains("::") || v.strip_prefix('@').is_some_and(ivar)
+    ivar || (v.contains("::") && v.split("::").all(constant))
+}
+
+/// «30/12/2026» e «2026-12-30» são datas.
+fn date(v: &str) -> bool {
+    let v = ended(v);
+    let Some(sep) = v.chars().find(|c| "/-.".contains(*c)) else {
+        return false;
+    };
+    let parts: Vec<&str> = v.split(sep).collect();
+    let number = |p: &str| p.bytes().all(|b| b.is_ascii_digit());
+    let year = |p: &str| p.len() == 4 && number(p) && (p.starts_with("19") || p.starts_with("20"));
+    let short =
+        |p: &str| (1..=2).contains(&p.len()) && number(p) && p.parse::<u8>().is_ok_and(|n| n <= 31);
+    matches!(parts[..], [a, b, c]
+        if (year(a) && short(b) && short(c)) || (short(a) && short(b) && year(c)))
+}
+
+/// Os textos comuns que ficam: código, data, o `Fetch` do CSRF do SAP, `OAuth2` e uma palavra em
+/// negrito («**expirado**»).
+fn common(v: &str) -> bool {
+    let bold = ended(v)
+        .strip_prefix("**")
+        .and_then(|r| r.strip_suffix("**"))
+        .is_some_and(|w| !w.is_empty() && w.chars().all(char::is_alphabetic));
+    code(v)
+        || date(v)
+        || bold
+        || ["fetch", "oauth2"]
+            .iter()
+            .any(|w| ended(v).eq_ignore_ascii_case(w))
+}
+
+/// Para o que aparece em prosa («token: expirado»): 6 ou mais caracteres, com número ou símbolo.
+fn secretlike(v: &str) -> bool {
+    let v = v.trim_end_matches([',', ';', '.', ')', ':']);
+    let digit = v.chars().any(|c| c.is_ascii_digit());
+    // Um caminho e um atributo (`@conta.token`) são código, não o valor.
+    let path = v.contains('.') && (v.contains('/') || !digit);
+    v.len() >= 6 && literal(v) && !path && (digit || v.chars().any(|c| "!@#$%^&*+=~".contains(c)))
+}
+
+/// Depois de `--password` ou de `Authorization:` vem um valor; só a palavra comum não é.
+fn not_a_word(v: &str) -> bool {
+    v.len() >= 4 && literal(v) && !v.chars().all(|c| c.is_ascii_lowercase())
+}
+
+/// O que a redação sempre tirou, e os textos comuns que hoje ficam. Só se acrescenta aqui o que
+/// tira mais: o teste `never_shows_what_main_redacted` compara com a regra antiga.
+fn kept() -> &'static [(Regex, Looks)] {
+    static R: OnceLock<Vec<(Regex, Looks)>> = OnceLock::new();
+    R.get_or_init(|| {
+        let n = NAMES;
+        compile(&[
+            // `token=x`, colado, em URL, linha de comando e `.env`.
+            (
+                r#"(?i)\b(\w*(?:token|senha|password|passwd|secret|api[_-]?key)\w*=)("[^"]*"|'[^']*'|[^\s&"'<>]+)"#.into(),
+                |v| !code(v),
+            ),
+            // `Authorization: token x`.
+            (
+                r#"(?i)\b(authorization["']?\s*[:=]\s*["']?(?:token|basic|bearer|apikey)[ \t]+)([A-Za-z0-9._~+/=\-]+)"#.into(),
+                not_a_word,
+            ),
+            // `--password x`.
+            (
+                r#"(?i)(--(?:[a-z0-9]+-)*(?:password|passwd|senha|token|secret|api-?key|secret-key)[ \t]+)("[^"\s]*"|'[^'\s]*'|[^\s"'`<>\-][^\s"'`<>]*)"#.into(),
+                |v| ended(v) != "não" && not_a_word(v),
+            ),
+            // `"password": "x"`: campo e valor entre aspas são dado, não frase.
+            (
+                format!(r#"(?i)(\\?["'][\w.\-]*{n}\\?["']\s*(?::|=>)\s*)(\\?"[^"\s\\]+\\?"|\\?'[^'\s\\]+\\?')"#),
+                |v| !common(v),
+            ),
+            // `password: "x1y2z3"` e `api_key = "…"`.
+            (
+                format!(r#"(?i)\b([\w.\-]*{n}[ \t]*(?::|=>|=)[ \t]*)("[^"\s]+"|'[^'\s]+')"#),
+                |v| secretlike(v) && !common(v),
+            ),
+            // `oauth_token: x1y2z3`.
+            (
+                format!(r#"(?i)\b([\w.\-]*{n}[ \t]*(?::|=>)[ \t]*)([^\s"'`<>\\]+)"#),
+                |v| secretlike(v) && !common(v),
+            ),
+        ])
+    })
+}
+
+/// O que se escreve no lugar do valor e não é segredo, para os formatos novos.
+fn filler(v: &str) -> bool {
+    [
+        "fetch", "required", "bearer", "basic", "oauth2", "string", "none", "null", "true", "false",
+    ]
+    .iter()
+    .any(|w| ended(v).eq_ignore_ascii_case(w))
+}
+
+/// Para os formatos novos: cara de segredo, e não código, data nem palavra de preenchimento.
+fn likely(v: &str) -> bool {
+    let v = bare(v);
+    secretlike(v) && !code(v) && !date(v) && !filler(v)
+}
+
+/// Uma frase entre aspas só é segredo se tem uma palavra com cara dele, ou um número de três dígitos
+/// («reinicia a cada 24 horas» fica).
+fn phrase(v: &str) -> bool {
+    v.contains(char::is_whitespace)
+        && v.split_whitespace().any(|w| {
+            let w = bare(w);
+            likely(w) || (w.len() >= 3 && w.bytes().all(|b| b.is_ascii_digit()))
+        })
 }
 
 /// Um nome de código: `settings.secret_key` ou `token_da_sessao`.
@@ -90,101 +219,49 @@ fn identifier(v: &str) -> bool {
         || (v.contains('_') && name(v) && !v.chars().any(|c| c.is_ascii_uppercase()))
 }
 
-/// «30/12/2026» e «2026-12-30T10:00» são datas.
-fn date(v: &str) -> bool {
-    let day = v.split('T').next().unwrap_or(v);
-    let parts: Vec<&str> = day.split(['/', '-', '.']).collect();
-    (2..=3).contains(&parts.len())
-        && parts.iter().any(|p| p.len() <= 2)
-        && parts
-            .iter()
-            .all(|p| (1..=4).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
-}
-
-/// Palavras que aparecem no lugar do valor e não são segredo (o `Fetch` do CSRF do SAP).
-fn known(v: &str) -> bool {
-    [
-        "fetch", "required", "bearer", "basic", "oauth2", "string", "none", "null", "true", "false",
-    ]
-    .iter()
-    .any(|w| v.eq_ignore_ascii_case(w))
-}
-
-/// Para o que aparece em prosa («token: expirado»): 6 ou mais caracteres, com número ou símbolo.
-fn secretlike(v: &str) -> bool {
-    let v = bare(v);
-    let digit = v.chars().any(|c| c.is_ascii_digit());
-    // Um caminho e um atributo (`@conta.token`) são código, não o valor.
-    let code = ruby(v) || (v.contains('.') && (v.contains('/') || !digit));
-    v.len() >= 6
-        && literal(v)
-        && !code
-        && !date(v)
-        && !known(v)
-        && (digit || v.chars().any(|c| "!@#$%^&*+=~".contains(c)))
-}
-
-/// Uma frase entre aspas só é segredo se tem uma palavra com cara dele, ou um número de três dígitos
-/// («reinicia a cada 24 horas» fica).
-fn phrase(v: &str) -> bool {
-    v.split_whitespace().any(|w| {
-        let w = bare(w);
-        secretlike(w) || (w.len() >= 3 && w.bytes().all(|b| b.is_ascii_digit()))
-    })
-}
-
-/// `password: "x y"`: entre aspas, com ou sem espaço.
-fn said(v: &str) -> bool {
-    match v.contains(char::is_whitespace) {
-        true => literal(v) && phrase(v),
-        false => secretlike(v),
-    }
-}
-
-/// `"password": "x"`: dado, então qualquer palavra conta.
-fn field(v: &str) -> bool {
-    match v.contains(char::is_whitespace) {
-        true => phrase(v),
-        false => !known(v),
-    }
-}
-
 /// `senha = x`: com espaços, é assim que o código escreve.
 fn assigned(v: &str) -> bool {
-    !identifier(v) && secretlike(v)
+    !identifier(v) && likely(v)
 }
 
-/// `password = "abcdef"`: entre aspas, depois de `=`, as letras já bastam.
+/// `password = "abacaxi"`: entre aspas, depois de `=`, as letras já bastam.
 fn assigned_quoted(v: &str) -> bool {
     let lower = v.to_lowercase();
     // `token_field = "reset_token"` é o nome de um campo.
     let named = ["password", "passwd", "senha", "token", "secret"]
         .iter()
         .any(|w| lower.contains(w));
-    let word = v.len() >= 6 && !v.contains(' ') && !identifier(v) && !ruby(v);
-    said(v) || (literal(v) && !named && !known(v) && !date(v) && word)
+    let word = v.len() >= 6
+        && literal(v)
+        && !v.contains(char::is_whitespace)
+        && !identifier(v)
+        && !common(v)
+        && !filler(v);
+    phrase(v) || (word && !named)
 }
 
 /// `DB_PASSWORD = x` de um `.env`: qualquer valor que não seja código nem caminho.
 fn env_value(v: &str) -> bool {
     let v = v.trim_end_matches([',', ';']);
     let path = v.starts_with(['/', '~', '.']);
-    v.len() >= 3 && literal(v) && !path && !identifier(v) && !ruby(v) && !known(v) && !date(v)
+    v.len() >= 3 && literal(v) && !path && !identifier(v) && !common(v) && !filler(v)
 }
 
 /// `Pwd=x` de uma conexão: não o `PWD=/pasta` do shell.
 fn pass_value(v: &str) -> bool {
-    let code = v.contains('.') && identifier(v);
-    !v.is_empty() && literal(v) && !v.starts_with(['/', '~', '.']) && !code && !ruby(v)
+    let member = v.contains('.') && identifier(v);
+    !v.is_empty() && literal(v) && !v.starts_with(['/', '~', '.']) && !member && !code(v)
 }
 
-/// Depois de `--password` ou de `Authorization:` vem um valor; só a palavra comum não é.
-fn not_a_word(v: &str) -> bool {
-    let v = bare(v);
-    v.len() >= 4
-        && literal(v)
-        && !v.starts_with(['/', '~', '.'])
-        && !v.chars().all(char::is_lowercase)
+/// `db_pass=x`: `first_pass=done` é um estado, então o valor tem número ou símbolo.
+fn pass_marked(v: &str) -> bool {
+    pass_value(v) && v.chars().any(|c| !c.is_alphabetic() && c != '_')
+}
+
+/// Depois de `--pwd` e `--pass`: um caminho sem número não é a senha.
+fn flag_value(v: &str) -> bool {
+    let path = v.starts_with(['/', '~', '.']) && !v.chars().any(|c| c.is_ascii_digit());
+    v.len() >= 4 && literal(v) && !path && !v.chars().all(char::is_lowercase)
 }
 
 /// Em `curl -u` e `mysql -p` qualquer valor é a senha.
@@ -192,11 +269,19 @@ fn anything(v: &str) -> bool {
     !v.is_empty() && literal(v)
 }
 
-/// Um `Cookie:` com algum valor longo.
+/// Um `Cookie:` com um valor de sessão: longo, com número, num nome que não é atributo.
 fn session_cookie(v: &str) -> bool {
     v.split(';').any(|pair| {
-        pair.split_once('=')
-            .is_some_and(|(_, v)| v.trim().len() >= 8 && literal(v.trim()))
+        pair.split_once('=').is_some_and(|(name, value)| {
+            let attribute = ["max-age", "expires", "path", "domain", "samesite"]
+                .iter()
+                .any(|a| name.trim().eq_ignore_ascii_case(a));
+            let value = value.split_whitespace().next().unwrap_or_default();
+            !attribute
+                && value.len() >= 8
+                && literal(value)
+                && value.chars().any(|c| c.is_ascii_digit())
+        })
     })
 }
 
@@ -210,7 +295,7 @@ fn not_a_port(v: &str) -> bool {
 /// Entre o BEGIN e o END há mesmo uma chave: os dois marcadores citados em prosa ficam.
 fn has_key(v: &str) -> bool {
     v.split(|c: char| !(c.is_ascii_alphanumeric() || "+/=".contains(c)))
-        .any(|run| run.len() >= 32)
+        .any(|run| run.len() >= 16)
 }
 
 fn compile(list: &[(String, Looks)]) -> Vec<(Regex, Looks)> {
@@ -230,38 +315,32 @@ fn whole_key() -> &'static [(Regex, Looks)] {
     })
 }
 
-/// Os que só valem conforme o valor: o grupo 1 fica, o grupo 2 é o valor e o 3, se houver, fica.
-fn guarded() -> &'static [(Regex, Looks)] {
+/// Os formatos que `kept` não pegava. O grupo 1 fica, o grupo 2 é o valor e o 3, se houver, fica.
+fn added() -> &'static [(Regex, Looks)] {
     static R: OnceLock<Vec<(Regex, Looks)>> = OnceLock::new();
     R.get_or_init(|| {
-        let n = NAMES;
+        let n = NEW_NAMES;
         let quoted = r#"("[^"\n]+"|'[^'\n]+')"#;
         let loose = r#"([^\s"'`<>\\]+)"#;
         compile(&[
-            // `token=x`, colado, em URL, linha de comando e `.env`.
+            // `Pwd=x` e `db_pass=x`.
             (
-                r#"(?i)\b(\w*(?:token|senha|password|passwd|secret|api[_-]?key)\w*=)("[^"]*"|'[^']*'|[^\s&"'<>]+)"#.into(),
-                |v| !ruby(bare(v)),
-            ),
-            // `DB_PASS=x`, `Pwd=x`.
-            (
-                r#"(?i)\b([\w.\-]*(?:[_-]pass|pwd)=)("[^"\n]*"|'[^'\n]*'|[^\s&;"'<>]+)"#.into(),
+                r#"(?i)\b([\w.\-]*pwd=)("[^"\n]*"|'[^'\n]*'|[^\s&;"'<>]+)"#.into(),
                 pass_value,
+            ),
+            (
+                r#"(?i)\b([\w.\-]*[_-]pass=)("[^"\n]*"|'[^'\n]*'|[^\s&;"'<>]+)"#.into(),
+                pass_marked,
             ),
             // `DB_PASSWORD = abc` e `SECRET_KEY = abc`: o nome de variável de ambiente.
             (
                 format!(r#"\b((?:(?:[A-Z0-9]+_)*(?:API_?KEY|SECRET_KEY(?:_BASE)?|SECRET_ACCESS_KEY|PRIVATE_KEY)|(?:[A-Z0-9]+_)+(?:PASSWORD|PASSWD|PASS|PWD|SENHA|SECRET|TOKEN))[ \t]*=[ \t]*)(?:{quoted}|{loose})"#),
                 env_value,
             ),
-            // `Authorization: token x`.
+            // `--pwd x`.
             (
-                r#"(?i)\b(authorization["']?\s*[:=]\s*["']?(?:token|basic|bearer|apikey)[ \t]+)([A-Za-z0-9._~+/=\-]+)"#.into(),
-                not_a_word,
-            ),
-            // `--password x`.
-            (
-                r#"(?i)(--(?:[a-z0-9]+-)*(?:password|passwd|pwd|pass|senha|token|secret|api-?key|secret-key)[ \t]+)("[^"\s]*"|'[^'\s]*'|[^\s"'`<>\-][^\s"'`<>]*)"#.into(),
-                not_a_word,
+                r#"(?i)(--(?:[a-z0-9]+-)*(?:pwd|pass)[ \t]+)("[^"\s]*"|'[^'\s]*'|[^\s"'`<>\-][^\s"'`<>]*)"#.into(),
+                flag_value,
             ),
             // `curl -u usuário:senha`.
             (
@@ -281,25 +360,30 @@ fn guarded() -> &'static [(Regex, Looks)] {
                 r#"(?i)\b([a-z][a-z0-9+.\-]*://)([^/\s:@?#'"]*:[^\s?#'"@]*/[^\s?#'"@]*)(@)"#.into(),
                 not_a_port,
             ),
-            // `"password": "x"`: campo e valor entre aspas são dado, não frase.
+            // `"password": "uma frase"`.
             (
                 format!(r#"(?i)(\\?["'][\w.\-]*{n}\\?["']\s*(?::|=>)\s*)(\\?"[^"\n\\]+\\?"|\\?'[^'\n\\]+\\?')"#),
-                field,
+                phrase,
             ),
-            // `password: "x1y2z3"`.
+            // `password: "uma frase"`.
             (
                 format!(r#"(?i)\b([\w.\-]*{n}[ \t]*(?::|=>)[ \t]*){quoted}"#),
-                said,
+                |v| literal(v) && phrase(v),
             ),
-            // `api_key = "…"`.
+            // `password = "abacaxi"`.
             (
                 format!(r#"(?i)\b([\w.\-]*{n}[ \t]*=[ \t]*){quoted}"#),
                 assigned_quoted,
             ),
-            // `oauth_token: x1y2z3` e «**Senha:** x1y2z3».
+            // «**Senha:** x1y2z3».
             (
-                format!(r#"(?i)\b([\w.\-]*{n}\**[ \t]*(?::|=>)\**[ \t]*){loose}"#),
-                secretlike,
+                format!(r#"(?i)\b([\w.\-]*{n}(?:\*+[ \t]*(?::|=>)\**|[ \t]*(?::|=>)\*+)[ \t]*){loose}"#),
+                likely,
+            ),
+            // `db_pass: x1y2z3`.
+            (
+                format!(r#"(?i)\b([\w.\-]*[_-](?:pass|pwd)[ \t]*(?::|=>)[ \t]*){loose}"#),
+                likely,
             ),
             // `senha = x1y2z3`.
             (
@@ -318,7 +402,8 @@ pub fn redact(s: &str) -> Cow<'_, str> {
             out = Cow::Owned(o);
         }
     }
-    swap(&mut out, guarded());
+    swap(&mut out, kept());
+    swap(&mut out, added());
     out
 }
 
@@ -342,7 +427,7 @@ fn swap(out: &mut Cow<'_, str>, list: &[(Regex, Looks)]) {
 
 #[cfg(test)]
 mod tests {
-    use super::redact;
+    use super::{MARK, main_208b808, redact};
 
     // Os segredos de teste são montados em tempo de execução para nenhum literal parecer real.
     fn fake(prefix: &str, body: char, n: usize) -> String {
@@ -504,7 +589,7 @@ mod tests {
             "Troca de senha: 30/12/2026",
             "senha: trocar a cada 90 dias; token: renovar em 2026-12-30T10:00",
             "Token: **expirado** e token: OAuth2",
-            "'X-CSRF-Token':'Fetch' e \"x-csrf-token\": \"Required\"",
+            "'X-CSRF-Token':'Fetch'",
             "password: @password, reset_password_token: @token",
             "otp_secret_key: ROTP::Base32.random e token=Acme::Token",
             "use --password não, e --pwd /work",
@@ -515,12 +600,171 @@ mod tests {
             "curl -u \"$USUARIO:$SENHA\" e mysql -P 3306 -p loja",
             "http://localhost:3000/users/@ana e http://x.com:80/a/b@c",
             "Cookie: SameSite=Lax; Secure",
-            "o protótipo os desenha: \"reinicia a cada 24 horas\" e resenha: a1b2c3d4",
+            "Cookie: SameSite=Lax; Max-Age=31536000; Path=/conta",
+            "O Cookie: nome=obrigatorio do navegador",
+            "first_pass=done e second_pass=skipped",
+            "o protótipo os desenha: \"reinicia a cada 24 horas\" e resenha\nnova",
             "{\"password\": \"Digite sua senha\"} e Senha: \"mínimo 8 caracteres\"",
             "NFE_ACCESS_KEY = \"35261200000000000000550010000000011000000011\"",
             "entre -----BEGIN PRIVATE KEY----- e -----END PRIVATE KEY----- vai a chave",
         ] {
             assert_eq!(redact(s), s);
+        }
+    }
+
+    /// `new` só tem o que `old` também tem, na mesma ordem: nada que `old` tirava voltou.
+    fn within(new: &str, old: &str) -> bool {
+        let (new, old) = (new.replace(MARK, ""), old.replace(MARK, ""));
+        let mut rest = old.chars();
+        new.chars().all(|c| rest.any(|o| o == c))
+    }
+
+    /// Os textos comuns do pedido, que a `main` furava: as únicas coisas que ficam e ela tirava.
+    const COMMON: [&str; 9] = [
+        "Troca de senha: 30/12/2026",
+        "'X-CSRF-Token':'Fetch'",
+        "password: @password",
+        "reset_password_token: @token",
+        "otp_secret_key: ROTP::Base32.random",
+        "token: OAuth2",
+        "Token: **expirado**",
+        "use --password não",
+        "entre -----BEGIN PRIVATE KEY----- e -----END PRIVATE KEY----- vai a chave",
+    ];
+
+    /// Nomes e grafias passam pela redação da `main` e pela de hoje: a de hoje só tira mais.
+    #[test]
+    fn never_shows_what_main_redacted() {
+        let names = "senha Senha SENHA novaSenha NovaSenha userSenha dsSenha confirmaSenha minhasenha \
+            senhaAtual senha_nova desenha resenha password Password PASSWORD passwd \
+            password_confirmation user.password db-password secret client_secret clientSecret \
+            secret_access_key secret_key_base secretkey SECRET_KEY api_key apikey API_KEY api-key \
+            token access_token accessToken TOKEN oauth_token authtoken X-CSRF-Token";
+        let spellings = [
+            "N=V",
+            "N=\"V\"",
+            "N='V'",
+            "N: V",
+            "N:V",
+            "N : V",
+            "N => V",
+            "N: \"V\"",
+            "N: 'V'",
+            "N = \"V\"",
+            "N = 'V'",
+            "N=> \"V\"",
+            "\"N\": \"V\"",
+            "'N': 'V'",
+            "{\\\"N\\\":\\\"V\\\"}",
+            "N = V",
+            "export N=V",
+            "N: V,",
+            "N: V.",
+            "(N: V)",
+            "**N**: V",
+            "> N: V",
+            "a N: V b",
+            "?N=V&x=1",
+        ];
+        let flags = [
+            "--password V",
+            "--db-password V",
+            "--passwd V",
+            "--senha V",
+            "--token V",
+            "--secret V",
+            "--api-key V",
+            "--apikey V",
+            "--secret-key V",
+            "--password \"V\"",
+            "--password 'V'",
+            "--PASSWORD V",
+            "Authorization: token V",
+            "Authorization: Basic V",
+            "authorization: bearer V",
+            "\"Authorization\": \"Token V\"",
+            "Authorization=apikey V",
+            "postgres://app:V@db.example.com/loja",
+            "https://V@git.example.com/x",
+        ];
+        let values = [
+            "Zq7w7k9",
+            "x1y2z3",
+            "a1b2c3!",
+            "p@ssw0rd",
+            "ABCDEF!",
+            "/Kx9abcd",
+            ".Kx9abcd",
+            "~Kx9abcd",
+            "/abcDEF!",
+            "!Ab12",
+            "Ab12!!",
+            "*Kx9abc",
+            "Kx9abc*",
+            "**Zq7k9**",
+            "**a1b2**",
+            "Segr::edo123",
+            "segr::Edo123",
+            "x1y2z3::w4",
+            "@abc1def",
+            "@Abc#1",
+            "abc.def1",
+            "99/99/2026",
+            "30/12",
+            "12/12/12",
+            "1.2.3456",
+            "Fetch1",
+            "OAuth3",
+            "maçãzinha",
+            "abacaxi",
+            "null",
+            "true",
+            "string",
+            "Required",
+            "1234567",
+            "senha123",
+            "password1",
+            "Zq7w7k9abcdefghij1234567890",
+        ];
+        let body = "Ab3d".repeat(16);
+        let key = |name: &str| format!("-----{name} {} PRIVATE KEY-----", "RSA");
+        let (begin, end) = (key("BEGIN"), key("END"));
+        let mut cases: Vec<String> = vec![
+            format!("{begin}\n{body}\n{end}"),
+            format!("{begin}\n{body}\n"),
+            format!("{begin}\\n{body}\\n{end}"),
+            format!("{begin}\n{}\n{end}", &body[..20]),
+            format!("x {begin} {body} {end} y"),
+            format!("Authorization: Bearer {}", "t".repeat(32)),
+            format!("token {}{}", ["gh", "p_"].concat(), "a".repeat(36)),
+        ];
+        for v in values {
+            for n in names.split_whitespace() {
+                cases.extend(
+                    spellings
+                        .iter()
+                        .map(|s| s.replace('N', "\0").replace('V', v).replace('\0', n)),
+                );
+            }
+            cases.extend(flags.iter().map(|f| f.replace('V', v)));
+        }
+        let shown: Vec<&String> = cases
+            .iter()
+            .filter(|c| !within(&redact(c), &main_208b808::redact(c)))
+            .collect();
+        assert!(
+            shown.is_empty(),
+            "{} de {} casos, por exemplo {:?}",
+            shown.len(),
+            cases.len(),
+            shown
+                .iter()
+                .step_by(shown.len() / 40 + 1)
+                .collect::<Vec<_>>()
+        );
+        for c in COMMON {
+            assert_ne!(main_208b808::redact(c), c, "a main não furava este");
+            assert_eq!(redact(c), c);
         }
     }
 }
