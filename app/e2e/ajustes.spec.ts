@@ -28,19 +28,10 @@ function menus(demo: string): { word: string; items: string[] }[] {
   return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []
 }
 
-/** O começo de cada tentativa de baixar: o primeiro pedido dela, de qualquer idioma (um nome repetido abre a
- * seguinte). O leme conta o intervalo do primeiro idioma que falha, e não de um em particular. */
+/** O começo de cada tentativa de baixar: um pedido, de qualquer idioma, depois de 1 s sem nenhum. Ao abrir, o Chromium
+ * pode pedir o mesmo idioma duas vezes seguidas, e o leme conta o intervalo do primeiro idioma que falha. */
 function attempts(asked: { name: string; at: number }[]): number[] {
-  const starts: number[] = []
-  let seen = new Set<string>()
-  for (const { name, at } of asked) {
-    if (!starts.length || seen.has(name)) {
-      starts.push(at)
-      seen = new Set()
-    }
-    seen.add(name)
-  }
-  return starts
+  return asked.filter((a, i) => !i || a.at - asked[i - 1].at > 1000).map((a) => a.at)
 }
 
 /** Espera a conversa parar de mudar: a resposta aparece no ritmo de leitura, e o que vem depois

@@ -44,9 +44,13 @@ jobs:
 
   # The desktop app (.claude/rules/app.md): typecheck and the real app end to end, headless, against
   # the core's synthetic demo. Node is the runner's own; npm runs no package install script.
-  app:
+  app-part:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -61,7 +65,16 @@ jobs:
           key: dicionarios-${{ runner.os }}-${{ hashFiles('app/e2e/dicionarios.ts') }}
       - run: npm --prefix app ci --ignore-scripts
       - run: npm --prefix app run typecheck
-      - run: env -u DISPLAY -u WAYLAND_DISPLAY npm --prefix app run test:e2e
+      - run: env -u DISPLAY -u WAYLAND_DISPLAY npm --prefix app run test:e2e -- --shard=${{ matrix.part }}/4
+
+  # The one check a merge looks at: green only when the four parts are.
+  app:
+    if: always()
+    needs: app-part
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.app-part.result }}" = success
 
   # The Rust core, synthetic demo and desktop app on Windows.
   windows:
