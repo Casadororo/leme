@@ -1,6 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import fs from 'node:fs'
-import { demoDir, launch } from './app'
+import { demoDir, launch, removeDir } from './app'
 
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 
@@ -79,7 +78,7 @@ test('a conversa com o trabalho: direta, em qualquer estado, e inteira ao reabri
     await expect(talk(p)).toHaveText(said)
   } finally {
     await again.close()
-    fs.rmSync(demo, { recursive: true, force: true })
+    await removeDir(demo)
   }
 })
 

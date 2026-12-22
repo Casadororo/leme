@@ -3,7 +3,7 @@
 import { expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch } from './app'
+import { demoDir, launch, removeDir } from './app'
 
 test('precisa de você, respondido na conversa: a opção leva a resposta e o trabalho termina com o PR', async () => {
   const { page, close } = await launch()
@@ -56,7 +56,8 @@ for (const layout of ['fio', 'doca']) {
       await expect(ask.locator('header b')).toHaveText('Precisa de você', { timeout: 20_000 })
       // Sem a pasta do repositório, ele não acorda.
       const repo = path.join(demo, 'loja')
-      fs.renameSync(repo, `${repo}-fora`)
+      // No Windows, ela fica presa por um instante depois que um processo sai dela.
+      await expect(() => fs.renameSync(repo, `${repo}-fora`)).toPass({ timeout: 10_000 })
       await ask.getByRole('button', { name: 'Só as visíveis' }).click()
       await expect(ask.locator('.lost')).toHaveText(/^«Só as visíveis» não chegou: o trabalho não acordou\./, { timeout: 20_000 })
       await expect(ask.locator('header b')).toHaveText('Precisa de você')
@@ -69,7 +70,7 @@ for (const layout of ['fio', 'doca']) {
       await expect(ask.locator('.lost')).toHaveCount(0)
     } finally {
       await close()
-      fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await removeDir(demo)
     }
   })
 }

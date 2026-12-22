@@ -5,7 +5,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch } from './app'
+import { demoDir, launch, removeDir } from './app'
 
 /** Instala um microfone sintético (Web Audio) e um espião do `speechSynthesis` + Web Audio antes da
  * página carregar, sem tocar som nem depender de microfone físico. */
@@ -119,8 +119,19 @@ test('microfone: gravar, cancelar com Esc soltando as tracks, e transcrever pree
     await page.keyboard.press('Control+Shift+M')
     await expect(page.getByTestId('gravando')).toBeVisible()
     await page.waitForTimeout(700)
+    // O giro da transcrição é o mesmo dos outros lugares. A barra some em instantes: anota-se ao aparecer.
+    await page.evaluate(() =>
+      new MutationObserver((_, o) => {
+        const spin = document.querySelector('[data-testid=transcrevendo] .spin')
+        if (!spin) return
+        const css = getComputedStyle(spin)
+        document.body.dataset.giro = `${css.animationName} ${css.animationDuration} ${css.animationTimingFunction}`
+        o.disconnect()
+      }).observe(document.body, { childList: true, subtree: true }),
+    )
     await page.getByTestId('transcrever').click()
     await expect(page.getByLabel('mensagem')).toHaveValue('qual é o estado do PR do frete?')
+    await expect(page.locator('body')).toHaveAttribute('data-giro', 'rot 1s steps(30)')
     await expect(page.getByLabel('mensagem')).toBeFocused()
     await expect(page.locator('.mine')).toHaveCount(0)
   } finally {
@@ -254,7 +265,7 @@ test('leitura das respostas: botão Ouvir/Parar (sistema e motor local) e leitur
       .toBeGreaterThanOrEqual(1)
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -312,6 +323,6 @@ test('Configurações › Voz persistem todas as opções em app.toml ao reabrir
       await again.close()
     }
   } finally {
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })

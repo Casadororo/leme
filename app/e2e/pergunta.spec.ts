@@ -1,6 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import fs from 'node:fs'
-import { demoDir, launch } from './app'
+import { demoDir, launch, removeDir } from './app'
 import { ASKED, seedLongAsk } from './longo'
 
 /** Nada do texto fica escondido à direita. */
@@ -105,6 +104,6 @@ test('a pergunta no fim de uma mensagem longa aparece inteira, e o que a branch 
     await expect(page.getByTestId('plano').locator('summary')).toHaveText('plano · 3 de 4 passos feitos')
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
