@@ -12,7 +12,7 @@
 //! andamento, nunca o resultado.
 
 use crate::Res;
-use crate::brain::{command, deny_secrets, run_dir, start};
+use crate::brain::{command, deny_secrets, run_dir, start, work_dir};
 use crate::config::Config;
 use crate::{tasks, time};
 use serde_json::{Value, json};
@@ -234,17 +234,25 @@ pub fn gate(rule: &Value, used: u64, tool: &str, input: &Value) -> Result<(), St
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    if !tools
-        .iter()
-        .filter_map(Value::as_str)
-        .any(|t| tool_matches(t, tool))
-    {
-        return Err(format!("{BLOCKED} {tool} não é deste trabalhador"));
+    // Um nome que termina em `*` libera o prefixo (`mcp__leme__*`: as ferramentas do próprio leme).
+    let listed =
+        |t: &str| tool_matches(t, tool) || t.strip_suffix('*').is_some_and(|p| tool.starts_with(p));
+    if !tools.iter().filter_map(Value::as_str).any(listed) {
+        return Err(match rule["recusa"].as_str() {
+            Some(why) => format!("{BLOCKED} {tool} não roda aqui: {why}"),
+            None => format!("{BLOCKED} {tool} não é deste trabalhador"),
+        });
     }
     if tool == "Bash" {
-        return crate::history::check(input["command"].as_str().unwrap_or_default(), rule);
+        let cmd = input["command"].as_str().unwrap_or_default();
+        // A sessão única encadeia leituras (`|`, `&&`); o trabalhador e a pesquisa, um comando só.
+        return if rule["encadear"] == true {
+            crate::history::check_read(cmd, rule)
+        } else {
+            crate::history::check(cmd, rule)
+        };
     }
-    if let Some(dirs) = rule["pastas"].as_array() {
+    if rule["pastas"].is_array() {
         // O caminho que a ferramenta lê: o arquivo do Read, a pasta do Grep e do Glob e o padrão do
         // Glob quando ele é absoluto. Sem caminho, ela lê a pasta de onde o trabalhador sobe.
         let glob = input["pattern"]
@@ -254,7 +262,7 @@ pub fn gate(rule: &Value, used: u64, tool: &str, input: &Value) -> Result<(), St
             .into_iter()
             .flatten()
         {
-            if !inside(p, dirs) {
+            if !crate::history::readable(p, rule) {
                 return Err(format!(
                     "{BLOCKED} {p} fica fora das pastas deste trabalhador"
                 ));
@@ -436,8 +444,32 @@ pub fn gate_agy(rule: &Value, used: u64, raw_tool: &str, raw_args: &Value) -> Re
         _ => {}
     }
 
+    // O comando roda na pasta de `Cwd`: fora das pastas (e da que o agy sobe, `cwd`), não roda.
+    if raw_tool == "run_command"
+        && let Some(cwd) = path_arg(&["Cwd", "cwd"])
+    {
+        let mut dirs = rule["pastas"].as_array().cloned().unwrap_or_default();
+        dirs.push(rule["cwd"].clone());
+        if !inside(cwd, &dirs) {
+            return Err(format!(
+                "{BLOCKED} {cwd} fica fora das pastas: não rode de lá"
+            ));
+        }
+    }
+
     let (canonical, input) = crate::agy::normalize_tool(raw_tool, raw_args);
     gate(rule, used, &canonical, &input)
+}
+
+/// A chamada traz texto que pode ser de outras pessoas: o `gh` com texto livre, ou um resultado
+/// grande que o CLI salvou (pode ser de um conector).
+pub fn third_party_read(tool: &str, input: &Value) -> bool {
+    let has = |k: &str, what: &str| input[k].as_str().is_some_and(|v| v.contains(what));
+    match tool {
+        "Bash" => crate::history::third_party(input["command"].as_str().unwrap_or_default()),
+        "Read" | "Grep" | "Glob" => has("file_path", "tool-results") || has("path", "tool-results"),
+        _ => false,
+    }
 }
 
 /// `leme portao <regra>`: o hook lê a chamada no stdin.
@@ -523,9 +555,11 @@ pub fn gate_main(rule_path: &Path) -> i32 {
         let _ = std::fs::write(&used_path, (used + 1).to_string());
         // Texto de outras pessoas no GitHub contamina o turno que roda (o do cérebro, ou o de quem
         // chamou o trabalhador); a pesquisa solta não tem turno e marca o resultado.
-        let cmd = call["tool_input"]["command"].as_str().unwrap_or_default();
-        if tool == "Bash"
-            && crate::history::third_party(cmd)
+        // O conector lido direto (cards, Slack) também traz texto de terceiros (`leitura` da regra).
+        let reads = rule["leitura"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|t| t == tool));
+        if (third_party_read(tool, &call["tool_input"]) || reads)
             && let Some(turn) = std::env::var_os("LEME_TURNO")
         {
             let _ = crate::actions::contaminate_at(Path::new(&turn));
@@ -625,18 +659,22 @@ pub fn run_watched(
         .as_array()
         .cloned()
         .unwrap_or_default();
+    let mut denied_servers = Vec::new();
     if uses_connector {
         let servers = crate::connectors::deny_for(cfg, &tools)?;
         deny.extend(servers.into_iter().map(Value::from));
+        denied_servers = crate::connectors::unused_servers(cfg, &tools);
     }
     let settings = json!({
+        "deniedMcpServers": denied_servers,
         "hooks": {"PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": hook}]}]},
         "permissions": {"deny": deny},
     });
     let settings_path = stem.with_extension("settings.json");
     std::fs::write(&settings_path, settings.to_string())?;
 
-    let mut cmd = command(cfg, &dir);
+    // Sobe na pasta vazia: a `run/` tem regras e turnos, e nada do que ele lê chega nela.
+    let mut cmd = command(cfg, &work_dir(cfg)?);
     cmd.args([
         "--restricted",
         "--tools",
@@ -946,13 +984,14 @@ fn run_watched_agy(
     if let Some(obj) = agy_rule.as_object_mut() {
         obj.insert("backend".into(), Value::String("agy".into()));
     }
+    let work_dir = dir.join(format!("w-{id_tag}"));
+    std::fs::create_dir_all(&work_dir)?;
+    agy_rule["cwd"] = work_dir.display().to_string().into();
     std::fs::write(&rule_path, agy_rule.to_string())?;
     if let Some(w) = watch {
         w.arm(rule_path.with_extension("usado"));
     }
 
-    let work_dir = dir.join(format!("w-{id_tag}"));
-    std::fs::create_dir_all(&work_dir)?;
     let exe = std::env::current_exe()?;
     crate::agy::write_gate_plugin(&work_dir, "leme-worker", &exe, &rule_path)?;
 
@@ -1385,6 +1424,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("leme-agy-gate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        // O `git -C` só vale dentro de um repositório.
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&dir)
+            .status()
+            .unwrap();
+        assert!(init.success());
         let dir_s = dir.to_string_lossy().to_string();
         let brain_rule = json!({
             "backend": "agy",

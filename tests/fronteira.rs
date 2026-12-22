@@ -42,8 +42,15 @@ fn nenhum_termo_proibido_no_repositorio() {
             continue;
         };
         files += 1;
-        let text = String::from_utf8_lossy(&body).to_lowercase();
         let name = f.to_lowercase();
+        // Imagem não se varre como texto: os bytes comprimidos formam um termo curto por acaso.
+        let image = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".icns"]
+            .iter()
+            .any(|e| name.ends_with(e));
+        let text = match image {
+            true => String::new(),
+            false => String::from_utf8_lossy(&body).to_lowercase(),
+        };
         for t in &terms {
             if text.contains(t.as_str()) || name.contains(t.as_str()) {
                 leaks.push(format!("{f}: «{t}»"));

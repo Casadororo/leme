@@ -136,10 +136,10 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
             "mine", "route", "front", "steps", "steps", "steps", "text", "done"
         ]
     );
-    assert_eq!(turn[1]["ws"], "pedidos");
+    assert_eq!(turn[1]["ws"], "geral");
     assert_eq!(turn[5]["line"], "lembrou 3");
     assert_eq!(turn[7]["contaminated"], false);
-    assert_eq!(turn[7]["ws"], "pedidos");
+    assert_eq!(turn[7]["ws"], "geral");
 
     s.send(json!({"t": "line", "text": "responde no fio do time que voltou por outro motivo"}));
     let turn = until(&mut s, "proposal");
@@ -199,7 +199,7 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
         )),
         "{last}"
     );
-    assert_eq!(last["ws"], "pedidos");
+    assert_eq!(last["ws"], "geral");
 
     close(s);
     let _ = std::fs::remove_dir_all(&dir);
@@ -339,7 +339,7 @@ fn the_deep_research_runs_in_the_background() {
         .expect("fretes respondeu");
     assert!(fretes < got.len() - 1, "fretes esperou a pesquisa");
     let last = tasks.last().unwrap();
-    assert_eq!(last["ws"], "pedidos");
+    assert_eq!(last["ws"], "geral");
     assert_eq!(
         last["summary"],
         "A importação em lote duplica porque grava o pedido antes de conferir a chave \
@@ -350,7 +350,7 @@ fn the_deep_research_runs_in_the_background() {
         event["line"]
             .as_str()
             .unwrap()
-            .ends_with(" · pedidos · pesquisa terminou: Por que a importação em lote duplica pedido e o webhook não?"),
+            .ends_with(" · geral · pesquisa terminou: Por que a importação em lote duplica pedido e o webhook não?"),
         "{event}"
     );
     eprintln!(

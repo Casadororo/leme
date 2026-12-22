@@ -1,30 +1,24 @@
-//! O que vai ao cérebro além da mensagem: o L1 na primeira mensagem do processo e o L3 no fim de
-//! cada uma (`docs/desenho.md`, «Contexto de um cérebro»). Sem modelo: só banco, cartão e selos.
+//! O que vai ao cérebro além da mensagem, na conversa principal: a hora, o que as tarefas em segundo
+//! plano trouxeram, os lembretes e perguntas que a tela mostrou, o que mudou nos PRs, o que o operador
+//! marcou «não vale mais» e as trocas que a sessão não viu (uma sessão nova, ou a resposta veio por
+//! outra). O resto (o índice das frentes, o cartão, as lembranças do fim da mensagem, as regras dos
+//! repositórios) morreu: o contexto é o da própria sessão, e o cérebro busca o que falta. A conversa
+//! de uma tarefa (`/abrir`) ainda começa com o resultado dela (`task_l1`).
 
-use crate::config::Config;
-use crate::fronts::{Front, index_line};
-use crate::{Res, check, db, time};
+use crate::{Res, time};
 use rusqlite::{Connection, params};
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
-/// ~2 mil tokens de cartão; ~2 mil nos 6 últimos turnos: o L1 fica abaixo de 4,3 mil.
-const CARD_MAX: usize = 6_000;
 const TURN_MAX: usize = 1_100;
 /// A pergunta e o resultado de uma tarefa aberta, cada um (~5 mil tokens).
 const TASK_MAX: usize = 20_000;
 const TURNS: i64 = 6;
-const FACTS: usize = 3;
-const FACT_MAX: usize = 300;
-const EVENTS: i64 = 5;
-/// Na troca de frente: as 4 últimas trocas de onde a conversa veio, a mensagem e a resposta cortadas
-/// cada uma (~2 mil tokens no máximo).
-const CARRY: usize = 4;
-const CARRY_MSG: usize = 600;
-const CARRY_REPLY: usize = 1_400;
 /// As passadas do vigia com mudança nos PRs que a próxima mensagem da frente recebe.
 const PRS_SEEN: i64 = 3;
+/// As trocas que uma sessão nova (ou atrasada) recebe, e o teto de cada uma (~2 mil tokens no total).
+const UNSEEN: i64 = 6;
+const UNSEEN_MAX: usize = 1_500;
+/// O teto de cada «não vale mais» que uma mensagem leva; vão todos.
+const MARKED_MAX: usize = 600;
 
 /// Os primeiros `max` caracteres, cortados num limite de caractere, com `…` se cortou.
 pub fn cut(s: &str, max: usize) -> String {
@@ -32,268 +26,6 @@ pub fn cut(s: &str, max: usize) -> String {
         Some((i, _)) => format!("{}…", &s[..i]),
         None => s.to_string(),
     }
-}
-
-/// L1: a linha de índice das frentes, o cartão e os últimos 6 turnos da frente.
-pub fn l1(c: &Connection, fronts: &[Front], ws: &str, now: i64, tz: i64) -> Res<String> {
-    let card: String = c
-        .query_row(
-            "SELECT coalesce(card_md, '') FROM ws WHERE id = ?1",
-            [ws],
-            |r| r.get(0),
-        )
-        .unwrap_or_default();
-    let mut out = format!("[leme · frente «{ws}»]\n{}\n", index_line(fronts, now));
-    if !card.trim().is_empty() {
-        out += &format!("\n## Cartão da frente\n{}\n", cut(card.trim(), CARD_MAX));
-    }
-    let mut turns: Vec<(i64, String)> = c
-        .prepare_cached("SELECT at, text FROM round WHERE ws = ?1 ORDER BY at DESC LIMIT ?2")?
-        .query_map(params![ws, TURNS], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<Result<_, _>>()?;
-    if !turns.is_empty() {
-        turns.reverse();
-        out += "\n## Últimos turnos desta frente\n";
-        for (at, text) in turns {
-            out += &format!(
-                "- {} · {}\n",
-                time::minute(at, tz),
-                cut(text.trim(), TURN_MAX)
-            );
-        }
-    }
-    Ok(out)
-}
-
-/// O bloco que vai antes da mensagem quando a conversa troca de frente: as últimas trocas da frente de
-/// onde ela veio (mensagem e resposta), cada parte cortada, para o cérebro da frente nova saber do
-/// que se fala («gera os sqls certo» depois de dois SQLs lá). `turns` vem da mais antiga para a mais
-/// nova; vazio, não há bloco.
-pub fn carry(from: &str, turns: &[(&str, &str)]) -> String {
-    if turns.is_empty() {
-        return String::new();
-    }
-    let mut out = format!(
-        "## A conversa veio da frente «{from}»\nAs últimas trocas de lá; a mensagem abaixo pode continuar este assunto.\n"
-    );
-    for (msg, reply) in &turns[turns.len().saturating_sub(CARRY)..] {
-        out += &format!(
-            "- operador: {}\n  leme: {}\n",
-            cut(msg.trim(), CARRY_MSG),
-            cut(reply.trim(), CARRY_REPLY)
-        );
-    }
-    out + "\n"
-}
-
-/// L3: a hora, os eventos desde o último turno (os dos PRs abertos vêm por `prs`) e até 3 fatos
-/// válidos das entidades exatas da mensagem, cada um com o selo da conferência.
-pub fn l3(c: &Connection, cfg: &Config, msg: &str, since: Option<i64>, now: i64) -> Res<String> {
-    let tz = cfg.tz_hours;
-    let mut out = format!("[leme · agora {}]", time::minute(now, tz));
-    if let Some(since) = since {
-        let mut st = c.prepare_cached(
-            "SELECT at, kind, coalesce(ref, '') FROM event
-             WHERE at > ?1 AND kind NOT IN ('tarefa', 'github') ORDER BY at LIMIT ?2",
-        )?;
-        for row in st.query_map(params![since, EVENTS], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })? {
-            let (at, kind, rf) = row?;
-            out += &format!("\nevento {}: {kind} {rf}", time::minute(at, tz));
-        }
-    }
-    for f in facts(c, cfg, msg)? {
-        // O selo é o do PR citado, como em `leme entity`.
-        let src = f.source_ref.as_deref().unwrap_or_default();
-        let pr = cfg
-            .extractor
-            .extract(src)
-            .into_iter()
-            .find(|e| e.starts_with("pr:"));
-        // O que o operador mandou guardar vale pela palavra dele.
-        let seal = match f.origin.as_str() {
-            "operador" => crate::recall::kept_origin(&f),
-            _ => pr
-                .and_then(|pr| check::seals(&[pr.as_str()], "", 0, tz).pop())
-                .map_or("sem selo".to_string(), |(_, s)| s),
-        };
-        out += &format!(
-            "\nfato ({}): {} · {seal}",
-            time::date(f.valid_from, tz),
-            cut(&f.text, FACT_MAX)
-        );
-    }
-    Ok(out)
-}
-
-/// Os fatos que vão no L3: até 3 fatos válidos das entidades exatas da mensagem, os mais recentes.
-pub fn facts(c: &Connection, cfg: &Config, msg: &str) -> Res<Vec<db::Fact>> {
-    let mut facts: Vec<db::Fact> = Vec::new();
-    for e in &cfg.extractor.extract(msg) {
-        for f in db::facts(c, e, FACTS)? {
-            if !facts.iter().any(|x| x.id == f.id) {
-                facts.push(f);
-            }
-        }
-    }
-    facts.sort_by_key(|f| std::cmp::Reverse((f.valid_from, f.id)));
-    facts.truncate(FACTS);
-    Ok(facts)
-}
-
-/// O teto de um arquivo de regras, e o de todas as regras de um turno (~2 mil e ~6 mil tokens).
-const RULE_MAX: usize = 8_000;
-const RULES_MAX: usize = 24_000;
-/// Quantos arquivos de `.claude/rules/` a lista mostra.
-const RULES_LISTED: usize = 40;
-
-/// As regras dos repositórios que a mensagem ou a frente citam, como os agentes as carregam da
-/// pasta dele: o `AGENTS.md`, o `CLAUDE.md` e o `CLAUDE.local.md` inteiros (com teto; se o
-/// `CLAUDE.md` só importa `@AGENTS.md`, não repete o ponteiro) e a lista de `.claude/rules/`
-/// com a primeira linha de cada arquivo, que o cérebro lê inteiro com o Read quando o assunto pede.
-/// O cérebro sobe na `run/` e nunca as veria. Das pastas extras das configurações vai o índice
-/// (`AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `index.md` ou o `README.md`). Cada arquivo vai a
-/// um processo de cérebro uma vez e de novo só quando muda (`sent`, pela hora de mudança). Um
-/// repositório é citado pela entidade `repo:`, pelo nome curto como palavra da mensagem, ou é o de
-/// mais peso da frente.
-pub fn rules(
-    c: &Connection,
-    cfg: &Config,
-    ws: &str,
-    msg: &str,
-    sent: &mut HashMap<PathBuf, SystemTime>,
-) -> String {
-    let lower = msg.to_lowercase();
-    let words: Vec<&str> = lower
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '-' || ch == '_'))
-        .collect();
-    let ents = cfg.extractor.extract(msg);
-    let front: Option<String> = c
-        .query_row(
-            "SELECT substr(entity, 6) FROM ws_entity WHERE ws = ?1 AND entity LIKE 'repo:%'
-             ORDER BY weight DESC LIMIT 1",
-            [ws],
-            |r| r.get(0),
-        )
-        .ok();
-    let mut dirs: Vec<(String, PathBuf, &[&str])> = Vec::new();
-    for (key, dir) in &cfg.repos {
-        let short = key.rsplit('/').next().unwrap_or(key).to_lowercase();
-        let named = ents.contains(&format!("repo:{key}"))
-            || lower.contains(&key.to_lowercase())
-            || words.contains(&short.as_str())
-            || front.as_deref() == Some(key.as_str());
-        if named && dir.is_dir() && !dirs.iter().any(|(_, d, _)| d == dir) {
-            dirs.push((
-                format!("do repositório {key}"),
-                dir.clone(),
-                &["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md"],
-            ));
-        }
-    }
-    for dir in cfg.extra_dirs() {
-        dirs.push((
-            "da pasta extra".into(),
-            dir,
-            &[
-                "AGENTS.md",
-                "CLAUDE.md",
-                "CLAUDE.local.md",
-                "index.md",
-                "README.md",
-            ],
-        ));
-    }
-    let mut out = String::new();
-    for (what, dir, names) in dirs {
-        let mut part = String::new();
-        let mut indexed = false;
-        let mut has_agents = false;
-        for name in names {
-            // Das pastas extras, o README só quando não há outro índice.
-            if *name == "README.md" && indexed {
-                continue;
-            }
-            let p = dir.join(name);
-            let (Ok(text), Ok(at)) = (
-                std::fs::read_to_string(&p),
-                std::fs::metadata(&p).and_then(|m| m.modified()),
-            ) else {
-                continue;
-            };
-            // Quando `CLAUDE.md` só importa o `AGENTS.md` que já existe, não repete o ponteiro.
-            if *name == "CLAUDE.md"
-                && has_agents
-                && matches!(text.trim(), "@AGENTS.md" | "@./AGENTS.md")
-            {
-                continue;
-            }
-            if *name == "AGENTS.md" && !text.trim().is_empty() {
-                has_agents = true;
-            }
-            indexed = true;
-            if fresh(sent, &p, at) && !text.trim().is_empty() {
-                part += &format!("\n### {}\n{}\n", p.display(), cut(text.trim(), RULE_MAX));
-            }
-        }
-        let rdir = dir.join(".claude").join("rules");
-        let mut files: Vec<PathBuf> = std::fs::read_dir(&rdir)
-            .map(|rd| rd.flatten().map(|e| e.path()).collect())
-            .unwrap_or_default();
-        files.retain(|p| p.extension().is_some_and(|e| e == "md"));
-        files.sort();
-        // A lista vale como um arquivo só: muda quando a pasta ou um arquivo dela muda.
-        let at = files
-            .iter()
-            .chain([&rdir])
-            .filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
-            .max();
-        if let Some(at) = at.filter(|_| !files.is_empty())
-            && fresh(sent, &rdir, at)
-        {
-            part += &format!(
-                "\n### {}/ (leia o arquivo inteiro quando o assunto pedir)\n",
-                rdir.display()
-            );
-            for p in files.iter().take(RULES_LISTED) {
-                let first = std::fs::read_to_string(p).unwrap_or_default();
-                let first = first
-                    .lines()
-                    .map(|l| l.trim().trim_start_matches('#').trim())
-                    .find(|l| !l.is_empty())
-                    .unwrap_or_default();
-                let name = p.file_name().unwrap_or_default().to_string_lossy();
-                part += &format!("- {name}: {}\n", cut(first, 160));
-            }
-        }
-        if part.is_empty() {
-            continue;
-        }
-        if out.chars().count() + part.chars().count() > RULES_MAX {
-            // Passou do teto: o que ficou fora volta no próximo turno que citar a pasta.
-            sent.retain(|p, _| !p.starts_with(&dir));
-            out += &format!(
-                "\n(as regras de {} não couberam: leia os arquivos)\n",
-                dir.display()
-            );
-            continue;
-        }
-        out += &format!(
-            "\n[leme · regras {what} ({}): valem para o que você produzir sobre ela]{part}",
-            dir.display()
-        );
-    }
-    crate::redact::redact(&out).into_owned()
-}
-
-/// O arquivo não foi a este cérebro, ou mudou desde então; anota que vai agora.
-fn fresh(sent: &mut HashMap<PathBuf, SystemTime>, p: &Path, at: SystemTime) -> bool {
-    sent.insert(p.to_path_buf(), at).is_none_or(|was| was != at)
 }
 
 /// O L1 da conversa de uma tarefa (`/abrir`): a pergunta (ou o briefing) e o resultado inteiro, que
@@ -343,6 +75,71 @@ pub fn task_l1(c: &Connection, s: &crate::tasks::Saved, tz: i64) -> Res<String> 
     Ok(out)
 }
 
+/// As trocas da conversa que a sessão `session` não viu: desde `seen` (o começo do último turno dela),
+/// ou, numa sessão nova (`None`), as últimas. Vale a conversa inteira, de qualquer frente: o operador
+/// vê uma tela só. O que ele marcou «não vale mais» fica de fora. Devolve também a hora da mais antiga.
+pub fn unseen(
+    c: &Connection,
+    session: &str,
+    seen: Option<i64>,
+    tz: i64,
+) -> Res<(String, Option<i64>)> {
+    let mut turns: Vec<(i64, String)> = c
+        .prepare_cached(
+            "SELECT at, text FROM round r WHERE origin = 'leme' AND session != ?1 AND at > ?2
+               AND NOT EXISTS (SELECT 1 FROM invalid i WHERE i.kind = 'trecho' AND i.id = r.id)
+             ORDER BY at DESC LIMIT ?3",
+        )?
+        .query_map(params![session, seen.unwrap_or(0), UNSEEN], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    if turns.is_empty() {
+        return Ok((String::new(), None));
+    }
+    turns.reverse();
+    let oldest = turns.first().map(|t| t.0);
+    let mut out = String::from(
+        "[leme · trocas recentes da conversa que você não viu (o que o operador escreveu e o que o \
+         leme respondeu). A mensagem dele, abaixo, continua delas: siga como quem estava lá, sem \
+         falar deste bloco.]\n",
+    );
+    for (at, text) in turns {
+        out += &format!(
+            "- {} · {}\n",
+            time::minute(at, tz),
+            cut(text.trim(), UNSEEN_MAX)
+        );
+    }
+    out += "[leme · fim das trocas; agora, a mensagem dele]\n\n";
+    Ok((out, oldest))
+}
+
+/// O que o operador marcou «não vale mais» depois de `since`: o texto ainda está na conversa da
+/// sessão, então a mensagem seguinte diz que não vale.
+pub fn marked(c: &Connection, since: i64) -> Res<String> {
+    let texts: Vec<Option<String>> = c
+        .prepare_cached(
+            "SELECT CASE i.kind
+                 WHEN 'fato' THEN (SELECT text FROM fact WHERE id = CAST(i.id AS INTEGER))
+                 ELSE (SELECT text FROM round WHERE id = i.id) END
+             FROM invalid i WHERE i.at > ?1 ORDER BY i.at DESC",
+        )?
+        .query_map(params![since], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut out = String::new();
+    for text in texts.into_iter().flatten() {
+        out += &format!("\n- {}", cut(text.trim(), MARKED_MAX));
+    }
+    if out.is_empty() {
+        return Ok(out);
+    }
+    Ok(format!(
+        "\n[leme · o operador marcou que isto NÃO VALE MAIS. Não afirme nem use, mesmo que esteja \
+         antes nesta conversa:{out}]"
+    ))
+}
+
 /// O que as tarefas em segundo plano da frente `ws` trouxeram desde a última mensagem dela (a última
 /// rodada do leme na frente): o resumo e o id de cada uma, nunca o texto inteiro, que o cérebro pede
 /// pela ferramenta `tarefa`. Devolve também se alguma leu a web: o turno que recebe fica
@@ -350,8 +147,9 @@ pub fn task_l1(c: &Connection, s: &crate::tasks::Saved, tz: i64) -> Res<String> 
 pub fn results(c: &Connection, ws: &str, tz: i64) -> Res<(String, bool)> {
     let after = last_message(c, ws)?;
     let mut st = c.prepare_cached(
-        "SELECT at, ref, coalesce(payload, '') FROM event
-         WHERE kind = 'tarefa' AND ws = ?1 AND at > ?2 ORDER BY at",
+        "SELECT at, ref, coalesce(payload, ''), kind FROM event
+         WHERE kind IN ('tarefa', 'lembrete', 'pergunta') AND (ws = ?1 OR ws IS NULL) AND at > ?2
+         ORDER BY at",
     )?;
     let (mut out, mut web) = (String::new(), false);
     for row in st.query_map(params![ws, after], |r| {
@@ -359,10 +157,24 @@ pub fn results(c: &Connection, ws: &str, tz: i64) -> Res<(String, bool)> {
             r.get::<_, i64>(0)?,
             r.get::<_, String>(1)?,
             r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
         ))
     })? {
-        let (at, id, payload) = row?;
+        let (at, id, payload, kind) = row?;
         let p: serde_json::Value = serde_json::from_str(&payload).unwrap_or_default();
+        // O que a tela mostrou sem ser resposta a nada: sem isto, a resposta do operador a um
+        // lembrete ou à pergunta de um trabalho chega sem o assunto.
+        if kind != "tarefa" {
+            let line = p["linha"].as_str().unwrap_or(&kind);
+            out += &format!(
+                "\nA tela mostrou às {}: {line}",
+                &time::minute(at, tz)[11..]
+            );
+            if let Some(task) = p["tarefa"].as_str() {
+                out += &format!(" · mcp__leme__tarefa com o id {task}");
+            }
+            continue;
+        }
         let estado = p["estado"].as_str().unwrap_or("pronto");
         let resumo = p["resumo"].as_str().unwrap_or("(sem resumo)");
         // O id é para a ferramenta: a resposta fala da tarefa pelo que ela é.
@@ -412,234 +224,4 @@ pub fn prs(c: &Connection, ws: &str, tz: i64) -> Res<String> {
         );
     }
     Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::fronts::{self, tests::config};
-
-    /// As regras do repositório que a mensagem cita (pelo nome curto) ou que é o da frente: o
-    /// CLAUDE.md, o CLAUDE.local.md e a lista de `.claude/rules/` com a primeira linha, uma vez por
-    /// cérebro e de novo só o arquivo que mudou; o índice das pastas extras; os segredos redigidos.
-    #[test]
-    fn rules_go_once_and_again_when_they_change() {
-        let mut cfg = config("regras");
-        let loja = cfg.data_dir.join("loja");
-        std::fs::create_dir_all(loja.join(".claude/rules")).unwrap();
-        std::fs::write(loja.join("CLAUDE.md"), "Regras gerais da loja.").unwrap();
-        let local = loja.join("CLAUDE.local.md");
-        std::fs::write(&local, "## Consulta genérica\nSem UNION. senha=abc123").unwrap();
-        std::fs::write(
-            loja.join(".claude/rules/sql.md"),
-            "\n# SQL: sem HAVING\nresto",
-        )
-        .unwrap();
-        std::fs::write(loja.join(".claude/rules/nota.txt"), "não é regra").unwrap();
-        cfg.repos = vec![("acme/loja".into(), loja.clone())];
-        let notas = cfg.data_dir.join("notas");
-        std::fs::create_dir_all(&notas).unwrap();
-        std::fs::write(notas.join("index.md"), "Índice: consultas que funcionaram.").unwrap();
-        std::fs::write(notas.join("README.md"), "não vai: já há índice").unwrap();
-        let s = crate::settings::Settings {
-            folders: vec![notas.display().to_string()],
-            ..Default::default()
-        };
-        crate::settings::save(&cfg.conf_dir, s).unwrap();
-        let c = db::open(&cfg.db_path()).unwrap();
-
-        let mut sent = HashMap::new();
-        let out = rules(
-            &c,
-            &cfg,
-            "bi",
-            "gera uma consulta genérica da loja",
-            &mut sent,
-        );
-        let l = loja.display();
-        for part in [
-            format!(
-                "[leme · regras do repositório acme/loja ({l}): valem para o que você produzir sobre ela]"
-            ),
-            format!(
-                "### {}\nRegras gerais da loja.",
-                loja.join("CLAUDE.md").display()
-            ),
-            format!(
-                "### {}\n## Consulta genérica\nSem UNION. senha=[redigido]",
-                loja.join("CLAUDE.local.md").display()
-            ),
-            format!(
-                "### {}/ (leia o arquivo inteiro quando o assunto pedir)\n- sql.md: SQL: sem HAVING\n",
-                loja.join(".claude").join("rules").display()
-            ),
-            format!(
-                "### {}\nÍndice: consultas que funcionaram.",
-                notas.join("index.md").display()
-            ),
-        ] {
-            assert!(out.contains(&part), "faltou {part} em {out}");
-        }
-        assert!(
-            !out.contains("nota.txt") && !out.contains("README"),
-            "{out}"
-        );
-        // Já foi a este cérebro: nada de novo.
-        assert_eq!(
-            rules(&c, &cfg, "bi", "e a consulta da loja?", &mut sent),
-            ""
-        );
-        // Mudou um arquivo: só ele volta.
-        std::fs::write(&local, "## Consulta genérica\nSem UNION, sem HAVING.").unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&local)
-            .unwrap()
-            .set_modified(SystemTime::now() + std::time::Duration::from_secs(5))
-            .unwrap();
-        let out = rules(&c, &cfg, "bi", "e a consulta da loja?", &mut sent);
-        assert!(
-            out.contains("Sem UNION, sem HAVING.") && !out.contains("CLAUDE.md\n"),
-            "{out}"
-        );
-        // Outro cérebro, mensagem sem a loja: só o índice da pasta extra.
-        let out = rules(&c, &cfg, "bi", "e o frete?", &mut HashMap::new());
-        assert!(
-            out.contains("index.md") && !out.contains("acme/loja"),
-            "{out}"
-        );
-        // A frente cujo repositório é a loja leva as regras dela sem a mensagem citar.
-        c.execute(
-            "INSERT INTO ws_entity(ws, entity, weight) VALUES('pedidos', 'repo:acme/loja', 1.0)",
-            [],
-        )
-        .unwrap();
-        let out = rules(&c, &cfg, "pedidos", "e agora?", &mut HashMap::new());
-        assert!(out.contains("CLAUDE.local.md"), "{out}");
-        let _ = std::fs::remove_dir_all(&cfg.data_dir);
-    }
-
-    #[test]
-    fn rules_reads_agents_md_and_skips_claude_import_stub() {
-        let mut cfg = config("regras-agents");
-        let loja = cfg.data_dir.join("loja");
-        std::fs::create_dir_all(&loja).unwrap();
-        let agents = loja.join("AGENTS.md");
-        let claude = loja.join("CLAUDE.md");
-        let local = loja.join("CLAUDE.local.md");
-        std::fs::write(&agents, "Regras compartilhadas da loja.").unwrap();
-        std::fs::write(&claude, "@AGENTS.md\n").unwrap();
-        std::fs::write(&local, "Preferência local.").unwrap();
-        cfg.repos = vec![("acme/loja".into(), loja.clone())];
-        let c = db::open(&cfg.db_path()).unwrap();
-
-        let mut sent = HashMap::new();
-        let out = rules(&c, &cfg, "bi", "abre a loja", &mut sent);
-        assert!(
-            out.contains(&format!(
-                "### {}\nRegras compartilhadas da loja.",
-                agents.display()
-            )),
-            "{out}"
-        );
-        assert!(
-            out.contains(&format!("### {}\nPreferência local.", local.display())),
-            "{out}"
-        );
-        assert!(
-            !out.contains("CLAUDE.md") && !out.contains("@AGENTS.md"),
-            "{out}"
-        );
-
-        // No turno seguinte, o ponteiro continua ignorado mesmo com AGENTS.md já enviado.
-        assert_eq!(rules(&c, &cfg, "bi", "e a loja?", &mut sent), "");
-
-        // Se o CLAUDE.md trouxer instrução extra além do import, ele vai junto.
-        std::fs::write(&claude, "@AGENTS.md\n\nNota extra só do Claude Code.").unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&claude)
-            .unwrap()
-            .set_modified(SystemTime::now() + std::time::Duration::from_secs(5))
-            .unwrap();
-        let out = rules(&c, &cfg, "bi", "e a loja?", &mut sent);
-        assert!(
-            out.contains("Nota extra só do Claude Code.") && !out.contains("Regras compartilhadas"),
-            "{out}"
-        );
-        let _ = std::fs::remove_dir_all(&cfg.data_dir);
-    }
-
-    #[test]
-    fn l1_and_l3_carry_card_turns_events_and_facts() {
-        let cfg = config("context");
-        std::fs::write(
-            fronts::cards_dir(&cfg).join("pedidos.md"),
-            "# Pedidos\n\nA tabela_pedidos duplica.\n",
-        )
-        .unwrap();
-        let c = crate::db::open(&cfg.db_path()).unwrap();
-        let fs = fronts::sync(&c, &cfg).unwrap();
-        let now = 1_794_996_366_566; // 2026-11-18 10:06 UTC
-        c.execute(
-            "INSERT INTO round(id, ws, at, origin, src, text) VALUES('l1', 'pedidos', ?1, 'leme', 'x', 'olhei a fila')",
-            [now - 60_000],
-        )
-        .unwrap();
-        let l1 = l1(&c, &fs, "pedidos", now, 0).unwrap();
-        assert!(l1.contains("frentes: geral · pedidos"), "{l1}");
-        assert!(l1.contains("## Cartão da frente\n# Pedidos"), "{l1}");
-        assert!(l1.contains("- 2026-11-18 10:05 · olhei a fila"), "{l1}");
-
-        c.execute(
-            "INSERT INTO event(at, kind, ref) VALUES(?1, 'merge', 'acme/loja#12')",
-            [now - 1000],
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO fact(id, kind, text, valid_from, recorded_at, origin) VALUES(1, 'correção', 'A dedup entrou.', ?1, ?1, 'gh')",
-            [now - 1000],
-        )
-        .unwrap();
-        c.execute("INSERT INTO fact(id, kind, text, valid_to, recorded_at, origin) VALUES(2, 'estado', 'Velho.', 1, 1, 'gh')", []).unwrap();
-        c.execute("INSERT INTO fact_entity(fact, entity) VALUES(1, 'tabela:tabela_pedidos'), (2, 'tabela:tabela_pedidos')", []).unwrap();
-        let l3 = l3(&c, &cfg, "e a tabela_pedidos?", Some(now - 60_000), now).unwrap();
-        assert_eq!(
-            l3,
-            "[leme · agora 2026-11-18 10:06]\nevento 2026-11-18 10:06: merge acme/loja#12\nfato (2026-11-18): A dedup entrou. · sem selo"
-        );
-        assert_eq!(cut("ação", 2), "aç…");
-
-        // Os PRs abertos: só as passadas depois da última mensagem da frente, sem título, e fora da
-        // lista de eventos do L3.
-        let github = |at: i64, pr: &str| {
-            let item = serde_json::json!({"pr": pr, "titulo": "Título de outra pessoa", "mudou": ["CI vermelho"]});
-            c.execute(
-                "INSERT INTO event(at, kind, ref, payload) VALUES(?1, 'github', ?2, ?3)",
-                params![
-                    at,
-                    pr,
-                    serde_json::json!({"linha": "1 PR com CI vermelho", "itens": [item]})
-                        .to_string()
-                ],
-            )
-            .unwrap();
-        };
-        github(now - 120_000, "acme/loja#7");
-        github(now - 1000, "acme/loja#8");
-        assert_eq!(
-            prs(&c, "pedidos", 0).unwrap(),
-            "\nPRs em 2026-11-18 10:06: CI vermelho: acme/loja#8"
-        );
-        assert!(
-            prs(&c, "nova", 0).unwrap().contains("acme/loja#7"),
-            "frente sem mensagem: as últimas passadas"
-        );
-        assert!(
-            !super::l3(&c, &cfg, "oi", Some(now - 60_000), now)
-                .unwrap()
-                .contains("github")
-        );
-        let _ = std::fs::remove_dir_all(&cfg.data_dir);
-    }
 }

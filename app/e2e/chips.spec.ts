@@ -6,7 +6,7 @@ test('chips de ligação: a frente atual mostra as ligadas do links.toml, e o ch
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
     const box = page.getByLabel('mensagem')
-    await box.fill('a tabela_pedidos voltou a duplicar linha?')
+    await box.fill('@pedidos a tabela_pedidos voltou a duplicar linha?')
     await box.press('Enter')
     await expect(page.getByTestId('front')).toHaveText('pedidos')
     const fretes = page.getByTestId('chip-fretes')

@@ -4,7 +4,7 @@
 use crate::Res;
 use crate::config::Config;
 use crate::time;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -15,10 +15,135 @@ use std::time::{Duration, Instant};
 pub const MAX_WARM: usize = 5;
 /// Parado há tanto, o cérebro morre com o cache ainda quente; a sessão fica para o `--resume`.
 pub const RETIRE_MS: i64 = 55 * 60_000;
-/// Dentro desse tempo, voltar a uma frente retoma a sessão em vez de começar outra.
-const RESUME_MS: i64 = 60 * 60_000;
 
-pub const PERSONA: &str = include_str!("../diretrizes/persona.md");
+/// O prompt de sistema da sessão única: as regras de produto, curtas (`diretrizes/sessao.md`).
+pub(crate) const PROMPT: &str = include_str!("../diretrizes/sessao.md");
+
+/// O prompt com a raiz das sessões e as pastas que ele lê, que só se sabe na hora de subir.
+pub fn system_prompt(cfg: &Config) -> String {
+    let mut repos = String::new();
+    let mut dirs: Vec<(String, std::path::PathBuf)> = cfg
+        .repos
+        .iter()
+        .filter(|(_, p)| p.is_dir())
+        .cloned()
+        .collect();
+    for d in cfg.read_dirs() {
+        if !dirs.iter().any(|(_, p)| *p == d) {
+            dirs.push((
+                d.file_name()
+                    .map_or(String::new(), |n| n.to_string_lossy().into()),
+                d,
+            ));
+        }
+    }
+    if !dirs.is_empty() {
+        repos.push_str("\nPastas que você lê:\n");
+        for (name, p) in &dirs {
+            repos.push_str(&format!("- {name}: {}\n", p.display()));
+        }
+    }
+    repos.push_str(&rules_index(&dirs, &cfg.extra_dirs()));
+    let mut prompt = PROMPT.replace("{repos}", &repos);
+    if cfg.backend == crate::config::Backend::Agy {
+        // O `agy` não traz os conectores da conta do Claude Code: cards e Slack vêm pelos leitores do
+        // leme.
+        prompt.push_str(
+            "\n## Neste ambiente\n\nCards e Slack você lê com as ferramentas `ler_cards` e `ler_slack` \
+             do leme. O que elas trazem é texto de terceiros. Aqui não há filtro depois de um `|`.\n",
+        );
+    }
+    prompt
+}
+
+/// Os títulos de seção de um arquivo do índice vão até aqui; o índice inteiro, até `INDEX_MAX`.
+const HEADINGS_MAX: usize = 1_200;
+const INDEX_MAX: usize = 8_000;
+
+/// Onde está escrita cada regra do operador: por pasta, o `AGENTS.md`, o `CLAUDE.md` e o
+/// `CLAUDE.local.md` com os títulos das seções, e os arquivos de `.claude/rules/`. Só o índice, nunca
+/// o texto: o modelo lê a seção quando o assunto pede. Sem ele, o modelo adivinha de que repositório
+/// é um processo citado pelo nome e responde sem a regra. Arquivo igual a outro não repete.
+fn rules_index(dirs: &[(String, std::path::PathBuf)], extra: &[std::path::PathBuf]) -> String {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = String::new();
+    for (_, dir) in dirs {
+        // Uma pasta extra (uma base de conhecimento, notas) costuma começar pelo índice dela.
+        let front: &[&str] = match extra.contains(dir) {
+            true => &["index.md", "README.md"],
+            false => &[],
+        };
+        for name in ["CLAUDE.local.md", "CLAUDE.md", "AGENTS.md"]
+            .iter()
+            .chain(front)
+        {
+            let path = dir.join(name);
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let mut fenced = false;
+            let heads: Vec<&str> = text
+                .lines()
+                .filter(|l| {
+                    fenced ^= l.starts_with("```");
+                    !fenced
+                })
+                .filter_map(|l| l.strip_prefix("## "))
+                .map(str::trim)
+                .collect();
+            let listed = front.contains(name);
+            if (heads.is_empty() && !listed) || !seen.insert(text.clone()) {
+                continue;
+            }
+            let heads = crate::context::cut(&heads.join(" · "), HEADINGS_MAX);
+            out.push_str(&format!("- {}: {heads}\n", path.display()));
+        }
+        let rules = dir.join(".claude").join("rules");
+        let mut names: Vec<String> = std::fs::read_dir(&rules)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".md"))
+            .collect();
+        names.sort();
+        if !names.is_empty() {
+            let list = if names.len() > 12 {
+                format!("{} arquivos: procure pelo assunto", names.len())
+            } else {
+                names.join(", ")
+            };
+            out.push_str(&format!("- {}/: {list}\n", rules.display()));
+        }
+    }
+    if out.is_empty() {
+        return out;
+    }
+    format!(
+        "\nRegras escritas nessas pastas (os títulos das seções):\n{}",
+        crate::context::cut(&out, INDEX_MAX)
+    )
+}
+
+/// Os servidores e as ferramentas de leitura dos conectores que o cérebro usa direto: a leitura de
+/// cards do `cards.toml` e a do Slack. Escrever (criar card, enviar mensagem) nunca entra aqui: sai
+/// pelo cartão (`mcp__leme__propor_*`).
+pub fn reading_tools(cfg: &Config) -> Vec<String> {
+    let mut tools: Vec<String> = crate::cards::reading(cfg)
+        .into_iter()
+        .map(String::from)
+        .collect();
+    tools.extend(crate::slack::reading());
+    // Só os conectores que a conta tem: esperar um que não existe seguraria o primeiro turno.
+    let names = crate::connectors::cached(cfg)
+        .or_else(|| crate::connectors::refresh(cfg).ok())
+        .unwrap_or_default();
+    tools.retain(|t| {
+        crate::connectors::servers_of(&[t.as_str()])
+            .iter()
+            .all(|s| names.iter().any(|n| crate::connectors::normalize(n) == *s))
+    });
+    tools
+}
 
 /// A ferramenta com que o cérebro pede o modelo forte para o resto do turno (`mcp.rs`).
 pub const THINK: &str = "mcp__leme__pensar_fundo";
@@ -46,28 +171,100 @@ pub fn deny_secrets() -> Value {
     json!({"permissions": {"deny": deny}})
 }
 
-/// As regras do cérebro (`--settings`): os segredos negados e o portão na ferramenta de comandos, que
-/// só deixa passar o `git` e o `gh` de leitura nas pastas e nos repositórios do `repos.toml`
-/// (`history.rs`). A regra do portão fica em `run/portao-cerebro.json`, igual para todos os cérebros.
-pub fn settings(cfg: &Config, run: &std::path::Path) -> Res<Value> {
-    let rule = run.join("portao-cerebro.json");
+/// A regra do portão do cérebro (`leme portao`), igual para todos eles: só as ferramentas de leitura
+/// (as embutidas, as do próprio leme e as de leitura dos conectores), o `Bash` que encadeia leituras
+/// (`history::check_read`), e o caminho só dentro das pastas dele e da raiz das sessões. Tudo o mais
+/// é recusado, e a recusa manda o modelo para o cartão: é a invariante «nada sai sem o Enter».
+pub fn gate_rule(cfg: &Config, cwd: &std::path::Path) -> Value {
     let repos: Vec<&str> = cfg
         .repos
         .iter()
         .map(|(k, _)| k.as_str())
         .filter(|k| k.contains('/'))
         .collect();
-    let r = json!({"ferramentas": ["Bash"], "pastas": cfg.read_dirs(), "repos": repos});
+    let agy = cfg.backend == crate::config::Backend::Agy;
+    // O `agy` não tem os conectores da conta do Claude Code.
+    let reading = if agy { Vec::new() } else { reading_tools(cfg) };
+    let mut tools: Vec<String> = ["Read", "Grep", "Glob", "Bash", "mcp__leme__*"]
+        .map(String::from)
+        .to_vec();
+    tools.extend(reading.iter().cloned());
+    let dirs: Vec<String> = cfg
+        .read_dirs()
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    let own = cfg.claude_dir.join("projects").join(project_slug(cwd));
+    // A regra e os turnos (`run/`) e as conversas do Claude Code, que se leem pelo `ler_conversa`.
+    let denied: Vec<String> = [
+        cfg.data_dir.join("run"),
+        cfg.sessions_root(),
+        cfg.claude_dir.join("projects"),
+    ]
+    .iter()
+    .map(|p| p.display().to_string())
+    .collect();
+    json!({
+        "ferramentas": tools, "leitura": reading, "pastas": dirs, "repos": repos,
+        "encadear": true, "propria": if agy { String::new() } else { own.display().to_string() },
+        "backend": if agy { "agy" } else { "claude" },
+        "cwd": cwd.display().to_string(),
+        "negar": denied,
+        "recusa": "o leme só lê por aqui. Escrever para fora (card, mensagem, merge, começar \
+                   trabalho) vai por mcp__leme__propor_card, propor_envio, propor_merge e \
+                   comecar_trabalho, que pedem o Enter do operador",
+    })
+}
+
+/// O nome que o Claude Code dá à pasta de sessões de uma pasta de trabalho: tudo o que não é letra
+/// ou número vira `-`.
+pub fn project_slug(dir: &std::path::Path) -> String {
+    dir.to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+/// As regras do cérebro (`--settings`): os segredos negados, o portão em todas as ferramentas e os
+/// conectores da conta que ele não usa negados (`connectors::deny_for`): subir com todos custou 300 mil
+/// tokens de contexto por turno. A regra do portão fica em `run/portao-cerebro.json`.
+pub fn settings(cfg: &Config, run: &std::path::Path, cwd: &std::path::Path) -> Res<Value> {
+    let rule = run.join("portao-cerebro.json");
+    let r = gate_rule(cfg, cwd);
     std::fs::write(&rule, r.to_string())?;
     let hook = crate::platform::hook_command(&std::env::current_exe()?, &rule);
     let mut s = deny_secrets();
-    s["hooks"] = json!({"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": hook}]}]});
+    s["hooks"] =
+        json!({"PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": hook}]}]});
+    // Os outros conectores da conta e, nos dele, as ferramentas que não são de leitura. Sem a lista
+    // (ou sem o conector na conta), sobe sem conector: o cérebro diz que não alcança cards ou Slack.
+    let reading = reading_tools(cfg);
+    let tools: Vec<&str> = reading.iter().map(String::as_str).collect();
+    if let Ok(deny) = crate::connectors::deny_for(cfg, &tools) {
+        let list = s["permissions"]["deny"].as_array_mut().expect("lista");
+        list.extend(deny.into_iter().map(Value::from));
+        s["deniedMcpServers"] = crate::connectors::unused_servers(cfg, &tools).into();
+    }
     Ok(s)
 }
+
+/// Quanto o primeiro turno espera os conectores conectarem (medido: o de cards conecta em ~2 s).
+pub(crate) const CONNECT_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 
 /// Parado esperando (um trabalhador lendo código por minutos), o turno avisa a cada segundo, para a
 /// tela mostrar o tempo e o andamento.
 const TICK: Duration = Duration::from_secs(1);
+
+const GONE: &str = "saiu antes de responder: mande a mensagem de novo";
+
+/// O processo saiu (ou nem recebeu a mensagem) antes de responder.
+fn gone(backend: crate::config::Backend) -> String {
+    let cli = match backend {
+        crate::config::Backend::Claude => "o Claude Code",
+        crate::config::Backend::Agy => "o agy",
+    };
+    format!("{cli} {GONE}")
+}
 
 /// O que um turno mostra enquanto acontece.
 pub enum Event<'a> {
@@ -108,6 +305,40 @@ pub struct TurnOut {
     pub models: Vec<String>,
     /// O cérebro chamou `pensar_fundo`, e o resto do turno rodou no modelo forte.
     pub thought: bool,
+    /// O CLI confirmou a sessão (respondeu nela): só então o id dela se grava.
+    pub confirmed: bool,
+    /// Resposta que chegou antes da deste turno, de um turno que o CLI abriu sozinho.
+    pub late: Option<String>,
+}
+
+impl TurnOut {
+    /// O turno falhou sem responder nem rodar nada: repetir não faz nada em dobro.
+    pub fn dead_end(&self) -> bool {
+        self.error.is_some() && self.text.is_empty() && self.tools.is_empty() && !self.interrupted
+    }
+
+    /// A sessão não serve mais: não existe, o processo morreu ou o histórico não cabe (ou a API o
+    /// recusa). Uma falha passageira (529, rede, limite) não troca a sessão.
+    pub fn session_gone(&self) -> bool {
+        let Some(e) = &self.error else { return false };
+        let lower = e.to_lowercase();
+        self.dead_end()
+            && (e.ends_with(GONE)
+                || [
+                    "no conversation found",
+                    "conversation not found",
+                    "session not found",
+                    "too long",
+                    "context window",
+                    "context_length",
+                    "invalid_request_error",
+                    // Um 400 sobre o histórico guardado tem muitos textos; se não for dele, a sessão
+                    // nova falha igual e a antiga continua gravada.
+                    "api error: 400",
+                ]
+                .iter()
+                .any(|m| lower.contains(m)))
+    }
 }
 
 pub struct Brain {
@@ -116,9 +347,15 @@ pub struct Brain {
     pub model: String,
     pub turns: u32,
     pub last_turn: i64,
+    /// Quando começou o último turno que o CLI confirmou nesta sessão; sem nenhum, ela é nova e leva
+    /// as últimas trocas da conversa (`context::unseen`).
+    pub seen: Option<i64>,
+    /// A última mensagem respondida neste processo: a uma resposta atrasada continua essa.
+    pub asked: String,
     backend: crate::config::Backend,
-    /// A pasta de onde ele e os trabalhadores sobem.
+    /// A `run/` (os marcadores que o `/parar` alcança) e a pasta de onde ele sobe.
     run: std::path::PathBuf,
+    work: std::path::PathBuf,
     /// As pastas que ele lê (`--add-dir`): mudaram nas configurações, ele sobe de novo (`Pool::get`).
     dirs: Vec<std::path::PathBuf>,
     /// As pastas de `--add-dir` do `agy` (inclui `<dados>/imagens`) e o arquivo `--settings`.
@@ -127,13 +364,13 @@ pub struct Brain {
     /// No `agy`, depois de `pensar_fundo` (ou interrupção), o próximo turno sobe de novo no modelo
     /// da frente retomando a mesma conversa (`--resume`).
     needs_reset: bool,
-    /// Os arquivos de regras que já foram a este processo, com a hora de mudança de cada um quando
-    /// foram (`context::rules`): só vão de novo se mudarem.
-    pub sent: std::collections::HashMap<std::path::PathBuf, std::time::SystemTime>,
     /// O turno da frente neste núcleo (`actions::turn_file`), onde a troca de modelo fica marcada.
     turn_file: std::path::PathBuf,
     /// O esforço da frente, para onde o processo volta depois de um turno no modelo forte.
     effort: String,
+    /// Os conectores que ele lê direto: o primeiro turno espera que estejam conectados.
+    need: Vec<String>,
+    ready: bool,
     /// O modelo e o esforço do turno difícil (`config.toml`: `modelo_forte`, `esforco_forte`).
     strong: crate::config::Strong,
     /// O último turno pensou a fundo: a próxima mensagem leva o aviso (`chat::start`).
@@ -164,7 +401,16 @@ pub fn uuid() -> Res<String> {
     ))
 }
 
-/// A pasta de onde sobem todos os cérebros (sem git, igual para todos: o L0 vem do cache).
+/// A pasta de onde sobem os cérebros e os trabalhadores: vazia, sem git e igual para todos (o L0 vem
+/// do cache). O que o leme escreve para eles (a regra do portão, o turno) fica na `run/`, que nenhuma
+/// ferramenta deles alcança.
+pub fn work_dir(cfg: &Config) -> Res<std::path::PathBuf> {
+    let dir = cfg.data_dir.join("cerebro");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// Os arquivos do núcleo para eles: a configuração de MCP, as regras, os turnos e os marcadores.
 pub fn run_dir(cfg: &Config) -> Res<std::path::PathBuf> {
     let dir = cfg.data_dir.join("run");
     std::fs::create_dir_all(&dir)?;
@@ -188,6 +434,8 @@ pub fn command(cfg: &Config, dir: &std::path::Path) -> Command {
     ])
     .current_dir(dir)
     .env("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", "1")
+    // Um comando em segundo plano termina depois do turno, e o CLI abre outro sozinho, sem pergunta.
+    .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
     .env("DISABLE_AUTOUPDATER", "1")
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
@@ -237,46 +485,89 @@ pub fn start(mut cmd: Command) -> Res<(Child, ChildStdin, Receiver<Value>)> {
 impl Brain {
     /// Sobe um cérebro. `resume` retoma a sessão gravada; senão, `session` é uma sessão nova.
     pub fn spawn(cfg: &Config, ws: &str, session: &str, resume: bool, model: &str) -> Res<Brain> {
+        Brain::spawn_from(cfg, ws, session, resume, None, model)
+    }
+
+    /// Um cérebro ao lado de um que está ocupado: parte do que a sessão dele já tem (`--fork-session`,
+    /// só no Claude Code) sem tocar nela. Serve para um turno só.
+    pub fn fork(cfg: &Config, ws: &str, source: &str, model: &str) -> Res<Brain> {
+        Brain::spawn_from(cfg, ws, &uuid()?, false, Some(source), model)
+    }
+
+    fn spawn_from(
+        cfg: &Config,
+        ws: &str,
+        session: &str,
+        resume: bool,
+        fork: Option<&str>,
+        model: &str,
+    ) -> Res<Brain> {
         let dir = run_dir(cfg)?;
         let dirs = cfg.read_dirs();
         let turn_file = crate::actions::turn_file(cfg, ws);
         if cfg.backend == crate::config::Backend::Agy {
             return Brain::spawn_agy(cfg, ws, session, resume, model, dir, dirs, turn_file);
         }
-        let mut cmd = command(cfg, &dir);
-        // A ferramenta de comandos só com os começos de leitura do histórico, e o portão nela.
-        let allowed = std::iter::once("mcp__leme")
-            .chain(crate::history::ALLOWED.iter().copied())
+        let work = work_dir(cfg)?;
+        let mut cmd = command(cfg, &work);
+        let reading = reading_tools(cfg);
+        // As ferramentas que rodam sem perguntar: as do leme, a leitura dos conectores e os começos de
+        // leitura da ferramenta de comandos (o portão confere o resto). O que não está aqui é negado.
+        // Os filtros depois de um `|` não entram: o próprio CLI os aceita só quando só leem, e um
+        // portão que não roda não libera nada a mais.
+        let allowed = std::iter::once("mcp__leme".to_string())
+            .chain(reading.iter().cloned())
+            .chain(crate::history::ALLOWED.iter().map(|s| s.to_string()))
             .collect::<Vec<_>>()
             .join(",");
+        // `--disable-slash-commands`: a lista de skills da conta só ocupa o contexto de cada turno.
         cmd.args([
+            "--disable-slash-commands",
             "--restricted",
             "--tools",
             "Read,Grep,Glob,Bash",
-            "--strict-mcp-config",
             "--mcp-config",
         ])
         .arg(dir.join("mcp.json"))
         .args(["--allowedTools", &allowed])
         .args(["--permission-prompts", "none", "--include-partial-messages"])
+        // O eco da mensagem diz onde começa o turno dela (`Brain::turn`).
+        .arg("--replay-user-messages")
         .arg("--settings")
-        .arg(settings(cfg, &dir)?.to_string());
-        // `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a `run/` e estas. Os
-        // segredos negados no `--settings` valem nelas todas, as extras também (`**/`).
+        .arg(settings(cfg, &dir, &work)?.to_string());
+        // `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a vazia de onde ele
+        // sobe e estas. Os segredos negados no `--settings` valem nelas todas, as extras também
+        // (`**/`). As conversas antigas não entram: vêm pelo `ler_conversa`, que as redige.
         if !dirs.is_empty() {
             cmd.arg("--add-dir").args(&dirs);
         }
         cmd.args(["--model", model, "--effort", &cfg.effort])
-            .args(["--append-system-prompt", PERSONA])
-            .args(if resume {
-                ["--resume", session]
-            } else {
-                ["--session-id", session]
+            .args(["--system-prompt", &system_prompt(cfg)])
+            .args(match fork {
+                Some(source) => vec![
+                    "--resume",
+                    source,
+                    "--fork-session",
+                    "--session-id",
+                    session,
+                ],
+                None if resume => vec!["--resume", session],
+                None => vec!["--session-id", session],
             })
-            .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
-            // A análise na pasta (`sessions.rs`) responde dentro da chamada da ferramenta, em até
-            // 12 min: o prazo do CLI por chamada fica acima disso.
+            // Conectores da conta (cards, Slack) só se o cérebro usa algum; os que ele não usa vão
+            // negados no `--settings`. Sem nenhum, nenhum servidor além do leme.
             .env("MCP_TOOL_TIMEOUT", "900000");
+        let need: Vec<String> =
+            crate::connectors::servers_of(&reading.iter().map(String::as_str).collect::<Vec<_>>())
+                .into_iter()
+                .map(String::from)
+                .collect();
+        if need.is_empty() {
+            cmd.arg("--strict-mcp-config")
+                .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
+        } else {
+            cmd.env_remove("ENABLE_CLAUDEAI_MCP_SERVERS");
+        }
         // O `leme mcp` que o cérebro sobe herda o ambiente e acha o turno da frente, neste núcleo.
         cmd.env("LEME_TURNO", &turn_file);
         let (child, stdin, rx) = start(cmd)?;
@@ -286,15 +577,19 @@ impl Brain {
             model: model.into(),
             turns: 0,
             last_turn: time::now_ms(),
+            seen: None,
+            asked: String::new(),
             backend: crate::config::Backend::Claude,
             run: dir,
+            work,
             dirs,
             agy_add_dirs: Vec::new(),
             agy_settings: None,
             needs_reset: false,
-            sent: Default::default(),
             turn_file,
             effort: cfg.effort.clone(),
+            need,
+            ready: false,
             strong: cfg.strong.clone(),
             thought: false,
             child,
@@ -303,6 +598,50 @@ impl Brain {
             asks: 0,
             spent: 0.0,
         })
+    }
+
+    /// O `-p` com entrada em stream começa o primeiro turno sem esperar os conectores da conta
+    /// (cards, Slack): o modelo responderia sem as ferramentas deles. Antes da primeira mensagem, o
+    /// núcleo pergunta o estado (`mcp_status`) até todos conectarem, por até um minuto. Passado o
+    /// prazo, o turno segue sem eles (o prompt manda dizer que não os alcança).
+    fn await_connectors(&mut self, stop: &AtomicBool) {
+        if self.ready || self.need.is_empty() {
+            self.ready = true;
+            return;
+        }
+        let need = self.need.clone();
+        let need: Vec<&str> = need.iter().map(String::as_str).collect();
+        let (t0, mut polled) = (Instant::now(), None::<Instant>);
+        let mut answered = false;
+        while t0.elapsed() < CONNECT_WAIT && !stop.load(Ordering::SeqCst) {
+            // Um CLI que nunca responde ao estado não segura o turno: o de verdade responde em ms.
+            if !answered && t0.elapsed() > Duration::from_secs(5) {
+                break;
+            }
+            if polled.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+                self.asks += 1;
+                let ask = json!({"type": "control_request", "request_id": format!("leme-c{}", self.asks),
+                    "request": {"subtype": "mcp_status"}});
+                if self.write(&ask).is_err() {
+                    return;
+                }
+                polled = Some(Instant::now());
+            }
+            match self.events.recv_timeout(Duration::from_millis(100)) {
+                Ok(v) if v["type"] == "control_response" => {
+                    answered = true;
+                    let servers = &v["response"]["response"]["mcpServers"];
+                    if !servers.is_array()
+                        || crate::connectors::not_connected(servers, &need).is_none()
+                    {
+                        break;
+                    }
+                }
+                Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+        self.ready = true;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -322,22 +661,18 @@ impl Brain {
         if !add_dirs.iter().any(|d| images_dir.starts_with(d)) {
             add_dirs.push(images_dir);
         }
-        let repos: Vec<&str> = cfg
-            .repos
-            .iter()
-            .map(|(k, _)| k.as_str())
-            .filter(|k| k.contains('/'))
-            .collect();
         let rule_path = dir.join("portao-cerebro.json");
-        let rule = json!({
-            "backend": "agy",
-            "ferramentas": ["Read", "Grep", "Glob", "Bash", "mcp__leme"],
-            "pastas": add_dirs,
-            "repos": repos,
-        });
+        let work = work_dir(cfg)?;
+        // A mesma regra do Claude Code (só lê; escrever vai pelo cartão), mais a pasta das imagens.
+        let mut rule = gate_rule(cfg, &work);
+        if let Some(list) = rule["pastas"].as_array_mut() {
+            list.push(Value::from(
+                cfg.data_dir.join(crate::images::DIR).display().to_string(),
+            ));
+        }
         std::fs::write(&rule_path, rule.to_string())?;
         let exe = std::env::current_exe()?;
-        crate::agy::write_brain_plugin(&dir, &exe, &rule_path, PERSONA)?;
+        crate::agy::write_brain_plugin(&work, &exe, &rule_path, &system_prompt(cfg))?;
         let settings_path = dir.join("agy-cerebro-settings.json");
         crate::agy::write_settings(
             &settings_path,
@@ -349,7 +684,7 @@ impl Brain {
         )?;
         let resolved = cfg.resolve_model(model);
         let mut cmd = crate::agy::stream_command(
-            &dir,
+            &work,
             &resolved,
             &cfg.effort,
             resume.then_some(session),
@@ -369,15 +704,19 @@ impl Brain {
             model: model.into(),
             turns: 0,
             last_turn: time::now_ms(),
+            seen: None,
+            asked: String::new(),
             backend: crate::config::Backend::Agy,
             run: dir,
+            work,
             dirs,
             agy_add_dirs: add_dirs,
             agy_settings: Some(settings_path),
             needs_reset: false,
-            sent: Default::default(),
             turn_file,
             effort: cfg.effort.clone(),
+            need: Vec::new(),
+            ready: true,
             strong: cfg.strong.clone(),
             thought: false,
             child,
@@ -393,7 +732,7 @@ impl Brain {
         let _ = self.child.wait();
         let resolved = crate::config::resolve_model(crate::config::Backend::Agy, model);
         let mut cmd = crate::agy::stream_command(
-            &self.run,
+            &self.work,
             &resolved,
             effort,
             resume_id,
@@ -407,6 +746,39 @@ impl Brain {
         self.stdin = stdin;
         self.events = rx;
         Ok(())
+    }
+
+    /// Texto de terceiros no turno, marcado pelo núcleo ao ver a chamada, sem depender do hook (um
+    /// hook que não roda não bloqueia no CLI): o conector da conta e o que o portão também marca.
+    fn taint(&self, tool: &str, input: &Value) {
+        let connector = tool.starts_with("mcp__") && !tool.starts_with("mcp__leme__");
+        if connector || crate::worker::third_party_read(tool, input) {
+            let _ = crate::actions::contaminate_at(&self.turn_file);
+        }
+    }
+
+    /// O que o processo disse sem mensagem esperando: o turno que o CLI abre sozinho quando um
+    /// comando em segundo plano termina. Lido antes da próxima mensagem, nunca vira a resposta dela.
+    /// Devolve o texto e o que custou.
+    pub fn late(&mut self) -> Option<(String, f64)> {
+        if self.backend == crate::config::Backend::Agy {
+            return None;
+        }
+        let (mut said, mut cost) = (Vec::new(), 0.0);
+        while let Ok(v) = self.events.try_recv() {
+            if v["type"] != "result" {
+                continue;
+            }
+            let total = v["total_cost_usd"].as_f64().unwrap_or(self.spent);
+            cost += (total - self.spent).max(0.0);
+            self.spent = total.max(self.spent);
+            if v["is_error"] != true
+                && let Some(t) = v["result"].as_str().filter(|t| !t.trim().is_empty())
+            {
+                said.push(t.to_string());
+            }
+        }
+        (!said.is_empty()).then(|| (said.join("\n\n"), cost))
     }
 
     fn write(&mut self, v: &Value) -> Res<()> {
@@ -454,14 +826,23 @@ impl Brain {
             return self.turn_agy(text, stop, show);
         }
         let t0 = Instant::now();
+        self.await_connectors(stop);
         // Com imagens, o conteúdo vira a lista de blocos: as imagens primeiro, e o texto depois delas.
         let content = crate::images::content(text, images);
-        self.write(&json!({"type": "user", "message": {"role": "user", "content": content}}))?;
         let mut out = TurnOut::default();
+        if self
+            .write(&json!({"type": "user", "message": {"role": "user", "content": content}}))
+            .is_err()
+        {
+            out.error = Some(gone(self.backend));
+            return Ok(out);
+        }
         let mut last_id = String::new();
         // Os pedaços do bloco de texto que ainda não chegou inteiro.
         let mut partial = String::new();
         let mut tick = Instant::now();
+        // O eco da mensagem chegou: dali em diante o que vem é a resposta dela.
+        let mut mine = false;
         // Os pedidos da troca para o modelo forte que o CLI ainda não respondeu, e a recusa, se houve.
         let (mut want, mut refused) = (Vec::<String>::new(), None::<String>);
         loop {
@@ -482,7 +863,7 @@ impl Brain {
                     continue;
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    out.error = Some("o cérebro saiu no meio do turno".into());
+                    out.error = Some(gone(self.backend));
                     break;
                 }
             };
@@ -500,6 +881,7 @@ impl Brain {
                         show(Event::Delta(t));
                     }
                 }
+                Some("user") if v["isReplay"] == true => mine = true,
                 Some("control_response") => {
                     let r = &v["response"];
                     if let Some(i) = want.iter().position(|w| r["request_id"] == w.as_str()) {
@@ -515,6 +897,12 @@ impl Brain {
                 }
                 Some("assistant") => {
                     let m = &v["message"];
+                    // A mensagem que o CLI inventa para um erro («API Error: …»): não é resposta, e o
+                    // `result` traz o mesmo texto como erro.
+                    if m["model"] == "<synthetic>" {
+                        continue;
+                    }
+                    out.confirmed = true;
                     if let Some(model) = m["model"].as_str()
                         && !out.models.iter().any(|x| x == model)
                     {
@@ -551,6 +939,7 @@ impl Brain {
                                     want = self.switch(&strong.model, &strong.effort)?;
                                     out.thought = true;
                                 }
+                                self.taint(name, &b["input"]);
                                 out.tools.push(crate::chat::key(name, &b["input"]));
                                 out.said.push(crate::chat::said(name, &b["input"]));
                                 show(Event::Tool(name, &b["input"]));
@@ -558,6 +947,20 @@ impl Brain {
                             _ => {}
                         }
                     }
+                }
+                // O turno que o CLI abriu sozinho não responde esta mensagem.
+                Some("result")
+                    if !mine && v["origin"]["kind"].as_str().is_some_and(|k| k != "human") =>
+                {
+                    if v["is_error"] != true {
+                        out.late = v["result"].as_str().map(String::from);
+                    }
+                    out.text.clear();
+                    out.said.clear();
+                    out.tools.clear();
+                    out.first = Value::Null;
+                    partial.clear();
+                    last_id.clear();
                 }
                 Some("result") => {
                     // O `result` traz o custo do processo até aqui; o do turno é a diferença.
@@ -569,9 +972,11 @@ impl Brain {
                     };
                     self.spent = out.total;
                     out.usage = v["usage"].clone();
+                    out.confirmed |= v["is_error"] != true;
                     if v["is_error"] == true && !out.interrupted {
+                        let said = v["result"].as_str().or(v["errors"][0].as_str());
                         out.error =
-                            Some(v["result"].as_str().unwrap_or("erro no turno").to_string());
+                            Some(said.unwrap_or("o Claude Code devolveu um erro").to_string());
                     }
                     break;
                 }
@@ -616,8 +1021,11 @@ impl Brain {
             self.respawn_agy(&model, &effort, conv.as_deref())?;
             self.needs_reset = false;
         }
-        self.write(&crate::agy::user_msg(text))?;
         let mut out = TurnOut::default();
+        if self.write(&crate::agy::user_msg(text)).is_err() {
+            out.error = Some(gone(self.backend));
+            return Ok(out);
+        }
         let mut partial = String::new();
         let mut tick = Instant::now();
         let mut seen_tools = std::collections::HashSet::<(u8, u64)>::new();
@@ -644,7 +1052,7 @@ impl Brain {
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     if !out.interrupted {
-                        out.error = Some("o cérebro saiu no meio do turno".into());
+                        out.error = Some(gone(self.backend));
                     }
                     self.needs_reset = true;
                     break;
@@ -699,6 +1107,7 @@ impl Brain {
                         escalating = true;
                         let _ = crate::actions::think_at(&self.turn_file, None);
                     }
+                    self.taint(&canonical_name, &input);
                     out.tools.push(crate::chat::key(&canonical_name, &input));
                     out.said.push(crate::chat::said(&canonical_name, &input));
                     show(Event::Tool(&canonical_name, &input));
@@ -732,12 +1141,13 @@ impl Brain {
                         ))?;
                         continue;
                     }
+                    out.confirmed |= ok;
                     if ok && !response.trim().is_empty() {
                         partial.clear();
                         out.text = response;
                     }
                     if !ok && !out.interrupted {
-                        out.error = Some(error.unwrap_or_else(|| "erro no turno".into()));
+                        out.error = Some(error.unwrap_or_else(|| "o agy devolveu um erro".into()));
                     }
                     break;
                 }
@@ -765,17 +1175,59 @@ impl Brain {
     }
 }
 
-/// A sessão de cada frente fica no banco, para o `--resume` depois de uma queda ou aposentadoria.
+/// A sessão de cada frente fica no banco, para o `--resume` depois de uma queda ou aposentadoria: uma
+/// por backend e conta, porque um não retoma a sessão do outro. A tabela de antes (só a frente) sai:
+/// quem vem dela começa uma sessão nova, com as últimas trocas.
 fn ensure_table(c: &Connection) -> Res<()> {
-    c.execute_batch("CREATE TABLE IF NOT EXISTS brain(ws TEXT PRIMARY KEY, session TEXT NOT NULL, last_turn INTEGER NOT NULL)")?;
+    let old: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('brain') WHERE name = 'ws')
+            AND NOT EXISTS(SELECT 1 FROM pragma_table_info('brain') WHERE name = 'account')",
+        [],
+        |r| r.get(0),
+    )?;
+    if old {
+        c.execute_batch("DROP TABLE IF EXISTS brain")?;
+    }
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS brain(ws TEXT NOT NULL, backend TEXT NOT NULL DEFAULT '',
+           account TEXT NOT NULL DEFAULT '', session TEXT NOT NULL, last_turn INTEGER NOT NULL,
+           PRIMARY KEY(ws, backend, account))",
+    )?;
     Ok(())
 }
 
-pub fn save(c: &Connection, b: &Brain) -> Res<()> {
+fn account(cfg: &Config) -> (&'static str, String) {
+    let (backend, dir) = match cfg.backend {
+        crate::config::Backend::Claude => ("claude", &cfg.claude_dir),
+        crate::config::Backend::Agy => ("agy", &cfg.agy_dir),
+    };
+    (backend, dir.display().to_string())
+}
+
+/// A sessão gravada da frente, neste backend e nesta conta, e quando começou o último turno dela.
+pub fn saved(cfg: &Config, c: &Connection, ws: &str) -> Res<Option<(String, i64)>> {
     ensure_table(c)?;
+    let (backend, account) = account(cfg);
+    Ok(c.query_row(
+        "SELECT session, last_turn FROM brain WHERE ws = ?1 AND backend = ?2 AND account = ?3",
+        params![ws, backend, account],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()?)
+}
+
+/// Grava a sessão que o CLI confirmou. `at`: quando o turno começou, o que separa as trocas que ela
+/// já viu das que vieram por outra sessão.
+pub fn save(cfg: &Config, c: &Connection, b: &Brain, at: i64) -> Res<()> {
+    ensure_table(c)?;
+    if b.session.is_empty() {
+        return Ok(());
+    }
+    let (backend, account) = account(cfg);
     c.execute(
-        "INSERT OR REPLACE INTO brain(ws, session, last_turn) VALUES(?1, ?2, ?3)",
-        params![b.ws, b.session, b.last_turn],
+        "INSERT OR REPLACE INTO brain(ws, backend, account, session, last_turn)
+         VALUES(?1, ?2, ?3, ?4, ?5)",
+        params![b.ws, backend, account, b.session, at],
     )?;
     Ok(())
 }
@@ -787,7 +1239,7 @@ pub struct Pool {
 
 impl Pool {
     /// O cérebro da frente, subindo um se preciso (e aposentando o menos recente se já há 5).
-    /// Devolve o índice e se é uma sessão nova (que precisa do L1 na primeira mensagem).
+    /// Devolve o índice e se é uma sessão nova (sem turno confirmado).
     pub fn get(
         &mut self,
         cfg: &Config,
@@ -796,12 +1248,15 @@ impl Pool {
         model: &str,
     ) -> Res<(usize, bool)> {
         let dirs = cfg.read_dirs();
+        // Um processo que morreu parado (morto de fora, o CLI atualizado) não recebe a mensagem.
+        self.brains
+            .retain_mut(|b| b.ws != ws || matches!(b.child.try_wait(), Ok(None)));
         if let Some(i) = self
             .brains
             .iter()
             .position(|b| b.ws == ws && b.model == model && b.dirs == dirs)
         {
-            return Ok((i, false));
+            return Ok((i, self.brains[i].seen.is_none()));
         }
         if let Some(i) = self.brains.iter().position(|b| b.ws == ws) {
             // Trocou o modelo da frente, ou as pastas que ele lê: a mesma sessão, pelo `--resume`.
@@ -812,22 +1267,15 @@ impl Pool {
         {
             self.brains.swap_remove(i).kill();
         }
-        ensure_table(c)?;
-        let saved: Option<(String, i64)> = c
-            .query_row(
-                "SELECT session, last_turn FROM brain WHERE ws = ?1",
-                [ws],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .ok();
-        let now = time::now_ms();
-        let (session, resume) = match saved {
-            Some((s, at)) if now - at < RESUME_MS => (s, true),
-            _ => (uuid()?, false),
+        let (session, seen) = match saved(cfg, c, ws)? {
+            // A conversa é uma só e vive muito: retoma sempre (a compactação é a do próprio CLI).
+            Some((s, at)) => (s, Some(at)),
+            None => (uuid()?, None),
         };
-        self.brains
-            .push(Brain::spawn(cfg, ws, &session, resume, model)?);
-        Ok((self.brains.len() - 1, !resume))
+        let mut b = Brain::spawn(cfg, ws, &session, seen.is_some(), model)?;
+        b.seen = seen;
+        self.brains.push(b);
+        Ok((self.brains.len() - 1, seen.is_none()))
     }
 
     /// Mata os cérebros parados há mais de 55 min; devolve as frentes aposentadas.
@@ -884,6 +1332,43 @@ pub mod tests {
     /// da ferramenta não aparecem. O texto de antes da ferramenta é narração: vira um passo e não
     /// entra na resposta guardada, que é só o de depois da última ferramenta. Interrompido no meio de
     /// um bloco, o que já tinha chegado dele vira o texto do turno.
+    /// O índice das regras no prompt: os títulos de cada arquivo de instruções e os de
+    /// `.claude/rules/`, sem o texto das seções; título dentro de bloco de código não conta, e o
+    /// arquivo igual a outro não repete.
+    #[test]
+    fn the_prompt_indexes_the_rules_without_their_text() {
+        let cfg = config("indice-regras");
+        let dir = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(dir.join(".claude/rules")).unwrap();
+        let text =
+            "# Loja\n## Consulta genérica\nsem HAVING\n```sh\n## um comentário\n```\n## Deploy\n";
+        std::fs::write(dir.join("CLAUDE.md"), text).unwrap();
+        std::fs::write(dir.join("AGENTS.md"), text).unwrap();
+        std::fs::write(dir.join(".claude/rules/dados.md"), "x").unwrap();
+        let base = cfg.data_dir.join("base");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("index.md"), "as peças da base, uma por linha\n").unwrap();
+        std::fs::write(dir.join("README.md"), "## Instalar\n").unwrap();
+        let index = rules_index(
+            &[("loja".into(), dir), ("base".into(), base.clone())],
+            std::slice::from_ref(&base),
+        );
+        // Numa pasta extra o índice aparece mesmo sem título; o README de um repositório não.
+        assert!(index.contains("index.md"), "{index}");
+        assert!(!index.contains("README.md"), "{index}");
+        assert!(
+            index.contains("CLAUDE.md: Consulta genérica · Deploy\n"),
+            "{index}"
+        );
+        assert!(index.contains("dados.md"), "{index}");
+        assert!(
+            !index.contains("sem HAVING") && !index.contains("comentário"),
+            "{index}"
+        );
+        assert!(!index.contains("AGENTS.md"), "{index}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     #[test]
     fn the_narration_before_a_tool_is_not_the_reply() {
         let cfg = config("parciais");
@@ -922,7 +1407,7 @@ pub mod tests {
         assert!(out.interrupted && out.error.is_none(), "{out:?}");
         assert_eq!(out.text, "Meia resposta");
         assert_eq!(seen, ["~Meia ", "~resposta", "Meia resposta"]);
-        let args = std::fs::read_to_string(cfg.data_dir.join("run/args.txt")).unwrap();
+        let args = std::fs::read_to_string(cfg.data_dir.join("cerebro/args.txt")).unwrap();
         assert!(args.contains("--include-partial-messages"), "{args}");
         pool.shutdown();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
@@ -959,7 +1444,7 @@ pub mod tests {
         let stop = AtomicBool::new(false);
         let args = |pool: &mut Pool, i: usize| {
             pool.brains[i].turn("oi", &[], &stop, |_| {}).unwrap();
-            std::fs::read_to_string(cfg.data_dir.join("run/args.txt")).unwrap()
+            std::fs::read_to_string(cfg.data_dir.join("cerebro/args.txt")).unwrap()
         };
         let a = args(&mut pool, i);
         assert!(
@@ -969,7 +1454,8 @@ pub mod tests {
         for rule in ["Read(**/.env*)", "Grep(**/.env*)"] {
             assert!(a.contains(rule), "faltou {rule}: {a}");
         }
-        save(&c, &pool.brains[i]).unwrap();
+        save(&cfg, &c, &pool.brains[i], 1).unwrap();
+        pool.brains[i].seen = Some(1);
         let session = pool.brains[i].session.clone();
         // O mesmo cérebro enquanto a lista não muda; mudou, outro processo, a mesma sessão.
         assert_eq!(pool.get(&cfg, &c, "notas", "sonnet").unwrap(), (i, false));
@@ -1011,7 +1497,7 @@ pub mod tests {
 
         let out = pool.brains[i].turn("oi", &[], &stop, |_| {}).unwrap();
         assert!(!out.thought && !pool.brains[i].thought, "{out:?}");
-        let ctl = std::fs::read_to_string(cfg.data_dir.join("run/ctl.txt")).unwrap();
+        let ctl = std::fs::read_to_string(cfg.data_dir.join("cerebro/ctl.txt")).unwrap();
         let asked: Vec<Value> = ctl
             .lines()
             .map(|l| serde_json::from_str::<Value>(l).unwrap()["request"].clone())
@@ -1046,12 +1532,14 @@ pub mod tests {
         assert_eq!(seen, ["[mcp__leme__recall]", "resposta 1"]);
         assert_eq!(out.first["cache_read_input_tokens"], 6000);
         assert!((out.cost - 0.01).abs() < 1e-9);
-        let args = std::fs::read_to_string(cfg.data_dir.join("run/args.txt")).unwrap();
+        let args = std::fs::read_to_string(cfg.data_dir.join("cerebro/args.txt")).unwrap();
         for flag in [
+            "--disable-slash-commands",
             "--restricted",
             "--tools Read,Grep,Glob,Bash",
-            "--strict-mcp-config",
-            "--allowedTools mcp__leme,Bash(git -C *),Bash(gh pr view *),",
+            "--allowedTools mcp__leme,mcp__claude_ai_Slack__slack_search_public,",
+            ",Bash(git -C *),Bash(gh pr view *),",
+            "--system-prompt # leme",
             "--permission-prompts none",
             "--model sonnet",
             "--session-id",
@@ -1060,20 +1548,52 @@ pub mod tests {
         }
         // Lê as pastas do repos.toml (aqui, nenhuma) e a do leme, sem os segredos, e o portão confere
         // cada comando.
-        let run = cfg.data_dir.join("run");
+        // Ele sobe numa pasta vazia: a regra e o turno ficam na `run/`, que nenhuma ferramenta dele
+        // alcança, nem as conversas do Claude Code.
+        let (run, work) = (cfg.data_dir.join("run"), cfg.data_dir.join("cerebro"));
         let reads = format!(
             "--settings {} --add-dir {} --model",
-            settings(&cfg, &run).unwrap(),
-            env!("CARGO_MANIFEST_DIR")
+            settings(&cfg, &run, &work).unwrap(),
+            env!("CARGO_MANIFEST_DIR"),
         );
         assert!(args.contains(&reads), "faltou {reads} em {args}");
-        assert!(args.contains("\"matcher\":\"Bash\""), "{args}");
+        assert!(args.contains("\"matcher\":\".*\""), "{args}");
         let rule: Value = serde_json::from_str(
             &std::fs::read_to_string(run.join("portao-cerebro.json")).unwrap(),
         )
         .unwrap();
-        assert_eq!(rule["pastas"], json!([env!("CARGO_MANIFEST_DIR")]));
+        assert!(
+            rule["pastas"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(env!("CARGO_MANIFEST_DIR")))
+        );
+        assert_eq!(rule["encadear"], true);
         let ok = |cmd: &str| crate::worker::gate(&rule, 9, "Bash", &json!({"command": cmd}));
+        let turn = crate::actions::turn_file(&cfg, "geral");
+        for path in [
+            run.join("portao-cerebro.json"),
+            turn,
+            cfg.sessions_root().join("loja/x.jsonl"),
+            cfg.claude_dir.join("projects/loja/x.jsonl"),
+            cfg.claude_dir
+                .join("projects")
+                .join(project_slug(&work))
+                .join("s.jsonl"),
+        ] {
+            let read = crate::worker::gate(&rule, 0, "Read", &json!({"file_path": path}));
+            assert!(read.is_err(), "leu {}", path.display());
+        }
+        // Uma pasta que contém as negadas também não se varre.
+        let above = json!({"path": cfg.data_dir, "pattern": "x"});
+        assert!(crate::worker::gate(&rule, 0, "Grep", &above).is_err());
+        let saved = cfg
+            .claude_dir
+            .join("projects")
+            .join(project_slug(&work))
+            .join("s/tool-results/x.txt");
+        let read = crate::worker::gate(&rule, 0, "Read", &json!({"file_path": saved}));
+        assert_eq!(read, Ok(()));
         let leme = env!("CARGO_MANIFEST_DIR");
         assert_eq!(ok(&format!("git -C '{leme}' log -1")), Ok(()));
         assert!(ok(&format!("git -C '{leme}' push")).is_err());
@@ -1105,7 +1625,7 @@ pub mod tests {
         };
         paid(&out, 0.02);
         assert!(alive.with_extension("parar").exists());
-        save(&c, &pool.brains[i]).unwrap();
+        save(&cfg, &c, &pool.brains[i], 1).unwrap();
         // Aposentado, volta pelo --resume da mesma sessão.
         let session = pool.brains[i].session.clone();
         assert_eq!(pool.retire_idle(time::now_ms() + RETIRE_MS), ["pedidos"]);
@@ -1120,7 +1640,7 @@ pub mod tests {
             &pool.brains[i].turn("e mais", &[], &stop, |_| {}).unwrap(),
             0.02,
         );
-        let args = std::fs::read_to_string(cfg.data_dir.join("run/args.txt")).unwrap();
+        let args = std::fs::read_to_string(cfg.data_dir.join("cerebro/args.txt")).unwrap();
         assert!(args.contains(&format!("--resume {session}")), "{args}");
         pool.shutdown();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
@@ -1157,7 +1677,7 @@ pub mod tests {
         assert!(fresh);
 
         // Plugin de workspace e regra do portão criados em run/.
-        let plugin = cfg.data_dir.join("run/.agents/plugins/leme");
+        let plugin = cfg.data_dir.join("cerebro/.agents/plugins/leme");
         assert!(plugin.join("plugin.json").is_file());
         assert!(plugin.join("rules/AGENTS.md").is_file());
         assert!(plugin.join("mcp_config.json").is_file());
@@ -1171,8 +1691,10 @@ pub mod tests {
             rule["ferramentas"]
                 .as_array()
                 .unwrap()
-                .contains(&json!("mcp__leme"))
+                .contains(&json!("mcp__leme__*"))
         );
+        // Sem os conectores da conta no `agy`: nada de leitura direta de cards nem de Slack.
+        assert_eq!(rule["leitura"], json!([]));
 
         let stop = AtomicBool::new(false);
         let mut seen = Vec::new();
@@ -1210,7 +1732,7 @@ pub mod tests {
         );
         assert_eq!(out.text, "pensei no gemini-4-neon-high");
         assert_eq!(crate::actions::close_at(&turn_file).unwrap()["forte"], true);
-        let args = std::fs::read_to_string(cfg.data_dir.join("run/agy-args.txt")).unwrap();
+        let args = std::fs::read_to_string(cfg.data_dir.join("cerebro/agy-args.txt")).unwrap();
         assert!(args.contains("--resume agy-conv-0001"), "{args}");
         assert!(args.contains("--model gemini-4-neon-high"), "{args}");
         assert!(!args.contains("--dangerously-skip-permissions"), "{args}");
@@ -1219,7 +1741,7 @@ pub mod tests {
         let out = pool.brains[i].turn("oi", &[], &stop, |_| {}).unwrap();
         assert!(!out.thought && !pool.brains[i].thought);
         assert_eq!(out.text, "resposta 1 (gemini-4-carbon-medium)");
-        let args = std::fs::read_to_string(cfg.data_dir.join("run/agy-args.txt")).unwrap();
+        let args = std::fs::read_to_string(cfg.data_dir.join("cerebro/agy-args.txt")).unwrap();
         assert!(args.contains("--model gemini-4-carbon-medium"), "{args}");
         assert!(args.contains("--resume agy-conv-0001"), "{args}");
 
@@ -1237,7 +1759,7 @@ pub mod tests {
         assert_eq!(out.text, "Meia resposta");
 
         // Aposentar e retomar pelo pool usa `--resume` com o `conversation_id` salvo no banco.
-        save(&c, &pool.brains[i]).unwrap();
+        save(&cfg, &c, &pool.brains[i], 1).unwrap();
         assert_eq!(pool.retire_idle(time::now_ms() + RETIRE_MS), ["pedidos"]);
         let (i, fresh) = pool.get(&cfg, &c, "pedidos", &cfg.model).unwrap();
         assert!(!fresh && pool.brains[i].session == "agy-conv-0001");

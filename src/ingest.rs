@@ -73,7 +73,7 @@ pub fn ingest(cfg: &Config) -> Res<Stats> {
         skip: cfg.data_dir.to_string_lossy().into_owned(),
     };
     let mut files = Vec::new();
-    walk(&cfg.claude_dir.join("projects"), &mut files)?;
+    walk(&cfg.sessions_root(), &mut files)?;
     let sessions: HashSet<String> = files
         .iter()
         .filter_map(|p| Some(p.file_stem()?.to_string_lossy().into_owned()))
@@ -95,7 +95,10 @@ pub fn ingest(cfg: &Config) -> Res<Stats> {
     }
     let mut jobs: Vec<Job> = Vec::new();
     for path in files {
-        let rel = rel(&cfg.claude_dir, &path);
+        let rel = rel(
+            cfg.sessions_root().parent().unwrap_or(&cfg.claude_dir),
+            &path,
+        );
         let meta = std::fs::metadata(&path)?;
         let cur = db::cursor(&conn, &rel)?;
         if meta.len() != cur.0 {
@@ -531,6 +534,99 @@ pub(crate) fn prose(line: &[u8]) -> Option<Prose> {
     })
 }
 
+/// Quantas conversas a lista mostra, e quanto de uma volta de cada vez.
+const LISTED: usize = 15;
+const WINDOW: usize = 12_000;
+
+/// As conversas do Claude Code para o cérebro (`ler_conversa`): só os pedidos e as respostas, nunca o
+/// que as ferramentas trouxeram, com os segredos redigidos. Sem `id`, as mais recentes; com o id da
+/// conversa, a parte mais recente dela, e `skip` mensagens do fim ficam de fora. A rodada em
+/// `marked` («não vale mais») não vem.
+pub fn conversation(
+    cfg: &Config,
+    id: Option<&str>,
+    skip: usize,
+    marked: &HashSet<String>,
+) -> Res<String> {
+    let mut files = Vec::new();
+    walk(&cfg.sessions_root(), &mut files)?;
+    let Some(id) = id else {
+        let modified = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        files.sort_by_key(|p| std::cmp::Reverse(modified(p)));
+        let own = cfg.data_dir.to_string_lossy().into_owned();
+        let mut out = String::new();
+        for path in &files {
+            let first = BufReader::new(File::open(path)?)
+                .split(b'\n')
+                .map_while(Result::ok)
+                .take(200)
+                .find_map(|l| prose(&l).filter(|p| matches!(p.kind, Kind::Prompt)));
+            // As conversas do próprio leme já estão aqui: não são trabalho dele.
+            let Some(p) = first.filter(|p| !p.project.starts_with(&own)) else {
+                continue;
+            };
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            out += &format!(
+                "- {name} · {} · {} · {}\n",
+                time::minute(p.at, cfg.tz_hours),
+                cfg.project_name(&p.project),
+                crate::context::cut(&redact(&p.text).replace('\n', " "), 120)
+            );
+            if out.lines().count() >= LISTED {
+                break;
+            }
+        }
+        return Ok(match out.is_empty() {
+            true => "não há conversa guardada".into(),
+            false => out,
+        });
+    };
+    let Some(path) = files
+        .iter()
+        .find(|p| p.file_stem().is_some_and(|s| s == id))
+    else {
+        return Ok(format!("não há conversa com o id {id}"));
+    };
+    let (mut all, mut gone) = (Vec::new(), false);
+    for line in BufReader::new(File::open(path)?).split(b'\n') {
+        let Some(p) = prose(&line?) else { continue };
+        // A rodada é o pedido e as respostas até o próximo, com o id do pedido.
+        if matches!(p.kind, Kind::Prompt) {
+            gone = marked.contains(&p.id);
+        }
+        if gone {
+            continue;
+        }
+        let who = match p.kind {
+            Kind::Prompt => "operador",
+            Kind::Reply => "resposta",
+        };
+        all.push(format!(
+            "{} · {who}: {}",
+            time::minute(p.at, cfg.tz_hours),
+            redact(&p.text)
+        ));
+    }
+    let end = all.len().saturating_sub(skip);
+    let (mut start, mut size) = (end, 0);
+    while start > 0 && (start == end || size + all[start - 1].len() <= WINDOW) {
+        start -= 1;
+        size += all[start].len();
+    }
+    let mut out = all[start..end]
+        .iter()
+        .map(|m| crate::context::cut(m, WINDOW))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if start > 0 {
+        out = format!(
+            "[há {start} mensagens antes: pular={}]\n\n{out}",
+            all.len() - start
+        );
+    }
+    Ok(out)
+}
+
 /// Lê um transcript a partir do cursor. Uma rodada é um prompt e a prosa até o prompt seguinte.
 /// O cursor só passa de uma rodada fechada; a última fica aberta até o arquivo parar (`idle`).
 fn transcript(path: &Path, rel: &str, cur: (u64, u64), idle: bool, ctx: &Ctx) -> Res<Parsed> {
@@ -719,6 +815,45 @@ mod tests {
             links: Vec::new(),
         };
         (root, cfg)
+    }
+
+    /// A conversa antiga sai só com os pedidos e as respostas, redigida, e sem a rodada que o
+    /// operador marcou «não vale mais»: o pedido e o que foi respondido a ele.
+    #[test]
+    fn an_old_conversation_comes_without_the_marked_rounds() {
+        let (root, cfg) = setup("conversa");
+        let key = format!("gh{}_{}", "p", "z".repeat(36));
+        let said = |text: &str| serde_json::json!([{"type":"text","text":text}]);
+        let body = [
+            user(
+                "u1",
+                "2026-11-01T10:00:00Z",
+                Value::String(format!("token {key}: quando fecha?")),
+            ),
+            assistant("a1", "2026-11-01T10:00:05Z", said("fecha na quinta")),
+            user(
+                "u2",
+                "2026-11-01T10:01:00Z",
+                Value::String("e o lote?".into()),
+            ),
+            assistant("a2", "2026-11-01T10:01:05Z", said("o lote é de 500")),
+        ]
+        .concat();
+        std::fs::write(root.join("claude/projects/-src-loja/s1.jsonl"), body).unwrap();
+        let none = HashSet::new();
+        let all = conversation(&cfg, Some("s1"), 0, &none).unwrap();
+        assert!(
+            all.contains("fecha na quinta") && all.contains("lote é de 500"),
+            "{all}"
+        );
+        assert!(!all.contains(&key), "{all}");
+        let marked = HashSet::from(["u1".to_string()]);
+        let rest = conversation(&cfg, Some("s1"), 0, &marked).unwrap();
+        assert!(
+            !rest.contains("quinta") && rest.contains("lote é de 500"),
+            "{rest}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

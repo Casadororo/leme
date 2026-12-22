@@ -148,8 +148,8 @@ pub fn content(text: &str, blocks: &[Value]) -> Value {
     }
 }
 
-/// Uma imagem guardada como conteúdo do resultado de uma ferramenta MCP, que o Claude Code passa ao
-/// modelo como imagem.
+/// Uma imagem guardada como conteúdo do resultado de uma ferramenta MCP, que o CLI passa ao modelo
+/// como imagem.
 pub fn mcp_block(cfg: &Config, id: &str) -> Res<Value> {
     let (kind, data) = load(cfg, id)?;
     Ok(json!({"type": "image", "data": data, "mimeType": kind}))

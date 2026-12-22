@@ -4,6 +4,7 @@ use crate::Res;
 use crate::entities::Extractor;
 use crate::platform;
 use crate::recall::Rank;
+use std::ops::Not;
 use std::path::{Path, PathBuf};
 
 /// O CLI que o núcleo dirige (`backend = "claude" | "agy"` no `config.toml`, ou `LEME_BACKEND`).
@@ -96,7 +97,7 @@ pub struct Config {
     pub tz_hours: i64,
     pub repos: Vec<(String, PathBuf)>,
     pub extractor: Extractor,
-    /// Modelo e esforço padrão dos cérebros (`modelo`, `esforco`); o cartão troca o modelo.
+    /// O modelo e o esforço da sessão única (`modelo_sessao`, `esforco_sessao`).
     pub model: String,
     pub effort: String,
     /// O trabalhador de pesquisa (`aprofundar`).
@@ -272,8 +273,14 @@ impl Config {
                 .unwrap_or(default)
                 .to_string()
         };
+        let session_key = |k: &str| match (backend, k) {
+            (Backend::Claude, "modelo") => "modelo_sessao",
+            (Backend::Claude, _) => "esforco_sessao",
+            (Backend::Agy, "modelo") => "modelo_sessao_agy",
+            (Backend::Agy, _) => "esforco_sessao_agy",
+        };
         let (def_model, def_effort, def_deep_model, def_strong_model) = match backend {
-            Backend::Claude => ("sonnet", "low", TASKS[0].1, "opus"),
+            Backend::Claude => ("sonnet", "high", TASKS[0].1, "opus"),
             Backend::Agy => (AGY_MODEL, AGY_EFFORT, AGY_DEEP_MODEL, AGY_STRONG_MODEL),
         };
         Ok(Config {
@@ -293,11 +300,14 @@ impl Config {
                 s_days: num("s_dias").unwrap_or(14.0),
                 floor: num("piso_recencia").unwrap_or(FLOOR),
             },
-            tz_hours: num("fuso_horas").unwrap_or(0.0) as i64,
+            tz_hours: num("fuso_horas").map_or_else(platform::tz_hours, |h| h as i64),
             repos,
             extractor,
-            model: resolve_model(backend, &text("modelo", def_model)),
-            effort: text("esforco", def_effort),
+            // A sessão única: `modelo_sessao` e `esforco_sessao` (no `agy`, com o sufixo `_agy`),
+            // chaves próprias para o `modelo`/`esforco` de um `config.toml` antigo não baixarem o
+            // esforço dela. O `pensar_fundo` sobe para o modelo forte só no turno difícil.
+            model: resolve_model(backend, &text(session_key("modelo"), def_model)),
+            effort: text(session_key("esforco"), def_effort),
             deep: {
                 let d = Deep::default();
                 Deep {
@@ -353,6 +363,19 @@ impl Config {
                 }
             },
         })
+    }
+
+    /// A raiz das sessões do Claude Code que o leme lê (a memória ingere dela, o cérebro a lê):
+    /// `LEME_SESSOES`, ou `<conta>/projects`. O benchmark a aponta para uma cópia congelada.
+    pub fn sessions_root(&self) -> PathBuf {
+        std::env::var_os("LEME_SESSOES")
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| self.claude_dir.join("projects"), PathBuf::from)
+    }
+
+    /// A ingestão ao vivo da memória; `LEME_INGEST=0` a desliga e a memória fica congelada.
+    pub fn ingest_live(&self) -> bool {
+        std::env::var("LEME_INGEST").is_ok_and(|v| v == "0").not()
     }
 
     /// Cria a pasta de dados com permissão 0700.

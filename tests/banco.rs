@@ -329,7 +329,8 @@ fn the_first_ingest_never_locks_the_chat_the_brains_or_the_watcher() {
     ];
     let mut problems = Vec::new();
     let (mut turns, mut approved, mut refused) = (0, 0, 0);
-    while !ingest.is_finished() || turns == 0 {
+    // Até a ingestão acabar e haver decisões de cada lado (ela termina cedo numa máquina livre).
+    while (!ingest.is_finished() || approved < 3 || refused < 3) && turns < 60 {
         for l in lines {
             screen.core.send(json!({"t": "line", "text": l}));
         }
