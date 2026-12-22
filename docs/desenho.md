@@ -619,7 +619,8 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   `motivo` da proposta é o raciocínio que o cartão mostra (por que este quadro, e qual era a
   alternativa). Sem um quadro claro, ele pergunta numa frase. A coluna só vai quando ele pede uma;
   sem ela, o card nasce na coluna de entrada do quadro. O operador troca o quadro no cartão antes do
-  Enter (`q <quadro>`, ou o botão «Trocar quadro» no app): a proposta continua pendente, sem a
+  Enter (`q <quadro>`, o botão «Trocar quadro» no app, ou um clique num dos que o cartão oferece: a alternativa e
+  aqueles em que ele já criou card, `cards::boards`): a proposta continua pendente, sem a
   coluna, e pede o Enter de novo. Dois `claude -p` Sonnet com esforço médio pelo `worker::run`, como no Slack: o
   escritor só com a ferramenta de criar do conector de cards da conta, e o portão só deixa passar o
   quadro e o texto aprovados, uma vez; o leitor só com a de ler, que relê o card criado e confere o

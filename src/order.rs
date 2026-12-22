@@ -291,10 +291,13 @@ pub fn way_out(t: &Value, quote: &str, way: &str) -> Res<()> {
 const WAITS: &str = "Não diga que começou: diga em uma frase que o trabalho espera o Enter no cartão, \
      sem pedir palavra nenhuma.";
 
-/// Uma pasta fechada que o leme pode liberar: o cartão é o de liberar.
-fn closed(cfg: &Config, a: &Value) -> bool {
-    let dir = Path::new(a["pasta"].as_str().unwrap_or_default());
-    crate::trust::eligible(cfg, dir) && !crate::trust::trusted(cfg, dir)
+/// Uma pasta fechada que o leme pode liberar: o cartão é o de liberar. A que o operador liberou só para
+/// outro trabalho está fechada para este.
+fn closed(cfg: &Config, c: &rusqlite::Connection, a: &Value) -> bool {
+    let folder = a["pasta"].as_str().unwrap_or_default();
+    let dir = Path::new(folder);
+    crate::trust::eligible(cfg, dir)
+        && (!crate::trust::trusted(cfg, dir) || crate::trust::only_once(c, folder))
 }
 
 /// O que dizer ao modelo quando o trabalho `name` já está nesta frente: o Enter dele acabou de ser dado,
@@ -429,7 +432,7 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         if !tainted {
             a[DOUBT] = true.into();
         }
-        let kind = match closed(cfg, &a) {
+        let kind = match closed(cfg, &c, &a) {
             true => "liberar",
             false => "trabalho",
         };
@@ -447,7 +450,7 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
             h.id
         ));
     }
-    if h.closed && closed(cfg, &h.args) {
+    if h.closed && closed(cfg, &c, &h.args) {
         not_started(cfg)?;
         return Ok(format!(
             "Não começou: a pasta do repositório continua fechada, e o cartão que a libera está na tela \
@@ -490,7 +493,11 @@ fn start(
         );
     }
     actions::decide(c, cfg, id, "aprovada")?;
+    let folder = a["pasta"].as_str().unwrap_or_default();
     let ran = actions::execute(c, cfg, id, |p| {
+        if crate::trust::only_once(c, folder) {
+            return Err(agents::Untrusted(folder.into()).into());
+        }
         agents::launch(cfg, &p.args).map(|s| actions::Done::new(s, None))
     });
     let error = match ran {

@@ -3101,6 +3101,9 @@ pub fn watch(cfg: &Config, quit: &AtomicBool) {
         if at.is_none_or(|t| t.elapsed() >= every) {
             at = Some(Instant::now());
             let _ = refresh(cfg, &mut last);
+            if let Err(e) = crate::trust::close_once(cfg) {
+                eprintln!("leme: não fechei de novo a pasta liberada só uma vez: {e}");
+            }
         }
         if told.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
             told = Some(Instant::now());

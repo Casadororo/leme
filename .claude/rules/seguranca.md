@@ -221,6 +221,10 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
   mesmo diretório de trava do CLI (`<arquivo>.lock`), relendo sob a trava e trocando o arquivo por
   inteiro (temporário + rename). É um formato interno do CLI (o 2.1.355 não tem comando nem flag para
   isso): se ele mudar, o trabalho volta a ser recusado e a mensagem de sempre aparece.
+- **«Só desta vez» vale para o trabalho daquele cartão.** O leme guarda que abriu a pasta antes de abri-la
+  e tira a marca quando encerra o trabalho, ou um dia depois do fim dele, também se tiver sido fechado no meio
+  (`trust::close_once`). Até lá, outro trabalho do leme nela pede o cartão dele, mas um `claude` aberto à mão
+  na pasta não pergunta. A pasta que o operador já tinha liberado, ele nunca fecha.
 
 ## O que o projeto pede e ninguém aprovou
 

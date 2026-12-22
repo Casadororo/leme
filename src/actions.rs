@@ -919,6 +919,8 @@ pub struct Proposal {
     pub result: String,
     /// O uuid da mensagem que a pediu, quando se sabe (`order::asker`).
     pub from: Option<String>,
+    /// «Só desta vez», no cartão de liberar uma pasta (`trust::open`).
+    pub once: bool,
 }
 
 /// Grava uma proposta pendente. Recusa se não há turno aberto pelo operador. `asked`: o operador pediu
@@ -992,6 +994,7 @@ pub fn get(c: &Connection, id: i64) -> Res<Proposal> {
                 status: r.get(6)?,
                 at: pre["turno"].as_i64().unwrap_or(0),
                 from: pre["de"].as_str().map(String::from),
+                once: pre[ONCE] == true,
                 result: r.get(8)?,
             })
         },
@@ -1122,6 +1125,20 @@ pub const NOT_EDITABLE: &str = "este cartão não se edita: recuse e peça outro
 /// O texto do cartão é o que vai sair, e não a descrição do alvo (T3) nem a de uma troca de regra.
 pub fn editable(p: &Proposal) -> bool {
     confirm(p).is_none() && p.kind != "regra"
+}
+
+/// Nas pré-condições de um cartão de liberar: o operador escolheu «Só desta vez».
+pub const ONCE: &str = "uma_vez";
+
+/// Liga ou desliga uma marca nas pré-condições da proposta.
+pub fn mark(c: &Connection, id: i64, key: &str, on: bool) -> Res<()> {
+    c.execute(
+        "UPDATE proposal SET preconditions =
+           json_set(coalesce(preconditions, '{}'), '$.' || ?2, json(iif(?3, 'true', 'false')))
+         WHERE id = ?1",
+        params![id, key, on],
+    )?;
+    Ok(())
 }
 
 /// O operador editou o texto: a proposta continua pendente e pede o Enter de novo. Um T3 não se

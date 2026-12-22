@@ -450,6 +450,43 @@ fn the_day_has_every_pr_and_the_summary_has_its_items() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// O cartão de um card oferece os quadros a um clique, e o de uma pasta fechada, «só desta vez».
+#[test]
+fn the_cards_offer_the_boards_and_a_folder_only_once() {
+    let dir = std::env::temp_dir().join(format!("leme-serve-opcoes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut cmd = demo(&dir);
+    cmd.env("LEME_DEMO_FECHADA", "1");
+    let mut s = Core::start(cmd);
+    let card = |s: &mut Core, said: &str| {
+        s.send(json!({"t": "line", "text": said}));
+        until(s, "proposal").pop().unwrap()
+    };
+    let p = card(&mut s, "abre um card para a dedup em lote");
+    let all = json!(["acme-loja", "acme-dados", "acme-site", "acme-fretes"]);
+    assert_eq!((&p["boards"], &p["once"]), (&all, &json!(false)));
+    s.send(json!({"t": "decide", "id": p["id"], "choice": "board", "text": "acme-site"}));
+    let p = until(&mut s, "proposal").pop().unwrap();
+    assert_eq!(p["boards"][0], "acme-site");
+    assert_eq!(p["to"], "acme-site · coluna de entrada");
+    // Num card, «só desta vez» não aprova nada.
+    s.send(json!({"t": "decide", "id": p["id"], "choice": "once"}));
+    assert_eq!(until(&mut s, "proposal").pop().unwrap()["id"], p["id"]);
+
+    let p = card(
+        &mut s,
+        "começa um trabalho na loja para contar os arquivos da raiz",
+    );
+    assert_eq!((&p["once"], &p["boards"]), (&json!(true), &json!([])));
+    s.send(json!({"t": "decide", "id": p["id"], "choice": "once"}));
+    let end = until(&mut s, "decided").pop().unwrap();
+    assert_eq!(end["status"], "feita", "{end}");
+    let line = end["line"].as_str().unwrap();
+    assert!(line.ends_with("a pasta foi liberada só para ele"), "{line}");
+    close(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// O `/fundo` não prende o chat: a ferramenta volta na hora com o id e o turno fecha; a pesquisa
 /// roda em segundo plano como tarefa do painel, com o andamento, enquanto outra frente conversa; no
 /// fim ela fica `pronto` com o resumo, e a linha «terminou» chega na conversa. Fechado o núcleo no

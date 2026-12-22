@@ -155,6 +155,30 @@ pub fn target(args: &Value) -> String {
     }
 }
 
+/// Quantos quadros o cartão oferece de uma vez.
+const BOARDS: usize = 6;
+
+/// Os quadros que o cartão oferece num clique: o dele, a alternativa que o cérebro deu e aqueles em que o
+/// operador já criou card, o mais recente primeiro. Os outros ele escreve.
+pub fn boards(c: &Connection, p: &Proposal) -> Res<Vec<String>> {
+    let used: Vec<String> = c
+        .prepare_cached(
+            "SELECT json_extract(args, '$.quadro') AS q FROM proposal
+             WHERE kind = 'card' AND status = 'feita' AND q IS NOT NULL
+             GROUP BY q ORDER BY max(id) DESC LIMIT ?1",
+        )?
+        .query_map([BOARDS as i64], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let own = ["quadro", "alternativa"].map(|k| p.args[k].as_str().map(String::from));
+    let mut out: Vec<String> = Vec::new();
+    for b in own.into_iter().flatten().chain(used) {
+        if out.len() < BOARDS && !out.contains(&b) {
+            out.push(b);
+        }
+    }
+    Ok(out)
+}
+
 /// A entrada da criação aprovada: o quadro, a coluna (se houver) e o texto, nada a mais.
 pub fn approved(cfg: &Config, args: &Value) -> Res<Value> {
     if !enabled(cfg) {
