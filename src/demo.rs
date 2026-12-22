@@ -76,10 +76,19 @@ pub fn run_gh(args: &[String]) -> Res<()> {
             println!(
                 "{}",
                 json!({
+                    "number": num.parse::<u64>().unwrap_or_default(),
                     "state": state,
+                    "createdAt": match num {
+                        "91" | "93" => time::iso(time::now_ms()),
+                        _ => "2026-11-17T12:00:00Z".into(),
+                    },
                     "mergedAt": merged,
                     "headRefOid": "5e1f0c2a9b",
-                    "title": "Dedup na importação em lote",
+                    "title": match num {
+                        "91" => "Importação confere a chave antes de gravar",
+                        "93" => "Settings: o backend",
+                        _ => "Dedup na importação em lote",
+                    },
                     "isDraft": false,
                     "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}],
                     "reviewDecision": "APPROVED",
@@ -109,6 +118,7 @@ pub fn run_gh(args: &[String]) -> Res<()> {
                         "number": 91,
                         "title": "Importação confere a chave antes de gravar",
                         "state": "OPEN",
+                        "createdAt": time::iso(time::now_ms()),
                         "statusCheckRollup": [{"status": "IN_PROGRESS"}],
                         "latestReviews": [],
                         "reviewRequests": []
@@ -291,12 +301,17 @@ fn demo_tell(demo_dir: &Path, jobs: &Path, id: &str, msg: &str) {
     let folder = demo_dir.join("claude/projects").join(slug);
     let _ = std::fs::create_dir_all(&folder);
     let conv = folder.join(format!("{id}-0000-4000-8000-000000000000.jsonl"));
-    let line = if let Some(tid) = msg.strip_prefix("TOOL:") {
+    let at = time::iso(time::now_ms());
+    let conversation = format!("{id}-0000-4000-8000-000000000000");
+    let uuid = std::fs::metadata(&conv).map_or(0, |m| m.len());
+    let line = if let Some(said) = msg.strip_prefix("SAID:") {
+        json!({"type":"user","timestamp":at,"uuid":format!("{id}-{uuid}"),"sessionId":conversation,"message":{"role":"user","content":said}})
+    } else if let Some(tid) = msg.strip_prefix("TOOL:") {
         json!({"type":"assistant","sessionId":id,"message":{"content":[{"type":"tool_use","id":tid,"name":"Bash","input":{"command":"cargo test"}}]}})
     } else if let Some(tid) = msg.strip_prefix("BACK:") {
         json!({"type":"user","sessionId":id,"message":{"content":[{"type":"tool_result","tool_use_id":tid,"content":"ok"}]}})
     } else {
-        json!({"type":"assistant","timestamp":"2026-12-15T12:00:00Z","sessionId":format!("{id}-0000-4000-8000-000000000000"),"message":{"content":[{"type":"text","text":msg}]}})
+        json!({"type":"assistant","timestamp":at,"uuid":format!("{id}-{uuid}"),"sessionId":conversation,"message":{"stop_reason":"end_turn","content":[{"type":"text","text":msg}]}})
     };
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
@@ -353,15 +368,27 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
     let said: String = last.chars().filter(|c| !matches!(c, '"' | '\\')).collect();
     if !resume.is_empty() {
         let id = resume.split('-').next().unwrap_or(&resume);
-        let _ = std::fs::remove_file(jobs.join(format!("{id}.pergunta")));
+        let asked = jobs.join(format!("{id}.pergunta"));
+        let waiting = asked.exists();
+        let _ = std::fs::remove_file(&asked);
         let _ = std::fs::remove_file(jobs.join(format!("{id}.parado")));
-        std::fs::write(jobs.join(format!("{id}.inicio")), now.to_string())?;
+        demo_tell(demo_dir, jobs, id, &format!("SAID:{last}"));
         std::fs::write(jobs.join(format!("{id}.fim")), (now + 3000).to_string())?;
-        let told = said
-            .lines()
-            .next()
-            .and_then(|l| l.strip_prefix("O operador diz, no meio do trabalho: "))
-            .unwrap_or_default();
+        // As palavras do operador, sem o que o leme pôs em volta delas.
+        let said = said.strip_prefix("O operador diz: ").unwrap_or(&said);
+        let said = said.split("\n\n(Isto é").next().unwrap_or(said).trim();
+        // Uma pergunta sobre o trabalho: ele responde e continua onde estava.
+        if said.contains("modelo") {
+            let mut reply = "Estou no **Sonnet 5.6**, com esforço alto.".to_string();
+            if waiting {
+                std::fs::write(&asked, (now + 1500).to_string())?;
+                reply += "\n\nVoltando à pergunta: confiro também as pastas ocultas (.git e .claude) ou só as visíveis?\n- Só as visíveis\n- Incluir as ocultas";
+            }
+            demo_script(demo_dir, jobs, id, now, &[(1200, reply)]);
+            demo_out(&format!("woke session {resume} with its saved options"));
+            demo_out(&format!("backgrounded · {id}"));
+            return Ok(());
+        }
         let job_name = std::fs::read_to_string(jobs.join(format!("{id}.nome"))).unwrap_or_default();
         if job_name.contains("settings") {
             std::fs::write(jobs.join(format!("{id}.fim")), (now + 3500).to_string())?;
@@ -375,7 +402,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
                         0,
                         format!(
                             "Anotado: {}. Sigo só com o backend das settings; a tela de configurações fica para outro PR.",
-                            told.trim_end_matches('.')
+                            said.replace("\n\n", "; ").trim_end_matches('.')
                         ),
                     ),
                     (
@@ -436,6 +463,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
         pwd.to_string_lossy().as_ref(),
     )?;
     std::fs::write(jobs.join(format!("{id}.inicio")), now.to_string())?;
+    demo_tell(demo_dir, jobs, &id, &format!("SAID:{last}"));
     if name.contains("contar") {
         std::fs::write(jobs.join(format!("{id}.fim")), (now + 3000).to_string())?;
         demo_script(
@@ -2245,6 +2273,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
                 file: f.to_string(),
                 add: *add,
                 del: *del,
+                generated: false,
             })
             .collect();
         (s.cli, s.conversa, s.pasta) = (Some(cli.to_string()), Some(session), Some(pasta));

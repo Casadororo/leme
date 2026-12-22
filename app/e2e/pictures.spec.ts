@@ -5,6 +5,7 @@ import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
 import { demoDir, launch, order, picture } from './app'
+import { seedLongAsk } from './longo'
 
 const dir = process.env.LEME_PICTURES
 
@@ -257,8 +258,14 @@ test('o trabalho que precisa de você: a pergunta no painel e na conversa, e a c
     await shot(page, 'pergunta.png')
     await job.getByRole('button', { name: 'responder' }).click()
     await expect(page.getByTestId('responda')).toBeVisible()
-    await box.fill('Só as visíveis.')
     await shot(page, 'pergunta-aberta.png')
+    await box.fill('qual modelo foi usado?')
+    await box.press('Enter')
+    await expect(page.getByTestId('escrevendo')).toBeVisible()
+    await shot(page, 'pergunta-escrevendo.png')
+    await expect(page.locator('.column > .text').last()).toContainText('Sonnet', { timeout: 20_000 })
+    await expect(job.locator('.state')).toHaveText('precisa de você', { timeout: 20_000 })
+    await box.fill('Só as visíveis.')
     await box.press('Enter')
     await expect(job.locator('.state')).toHaveText('pronto', { timeout: 30_000 })
     await shot(page, 'pergunta-respondida.png')
@@ -449,9 +456,32 @@ test('a conversa da tarefa: o resultado inteiro no topo da coluna, e uma pergunt
   }
 })
 
-// Dizer ao trabalho que roda: pela conversa principal e pela da tarefa, as mensagens na fila acima da
-// caixa até a próxima pausa (o teste demorado do trabalho do demo), e depois lidas no bloco vivo.
-test('dizer ao trabalho que roda: a fila até a pausa, e lida no bloco', async () => {
+// Um trabalho que só leu e pergunta no fim de uma mensagem longa: a pergunta inteira na conversa
+// principal e no painel, e a conversa dele.
+test('a pergunta no fim de uma mensagem longa', async () => {
+  const demo = demoDir()
+  const { page, close } = await launch({ demo, scale: 2 })
+  try {
+    seedLongAsk(demo)
+    const job = page.locator('[data-testid^="tarefa-trabalho:"]')
+    await expect(job.locator('.state')).toHaveText('precisa de você', { timeout: 20_000 })
+    await expect(page.locator('[data-testid^="pergunta-"] .q')).toBeVisible()
+    await page.waitForTimeout(3_000)
+    await shot(page, 'trabalho-pergunta-longa.png')
+    await job.getByRole('button', { name: 'responder' }).click()
+    await expect(page.getByTestId('tarefa-aberta')).toBeVisible()
+    await shot(page, 'trabalho-pergunta-longa-fim.png')
+    await page.locator('.talk').evaluate((el) => (el.scrollTop = 0))
+    await shot(page, 'trabalho-pergunta-longa-aberta.png')
+  } finally {
+    await close()
+    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+// A conversa com o trabalho que roda: as mensagens que ele ainda não recebeu, com «editar» e «tirar», e
+// depois a resposta dele e o resultado, com os arquivos e o plano recolhidos.
+test('a conversa com o trabalho: as mensagens antes da pausa, e a resposta', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
@@ -460,25 +490,16 @@ test('dizer ao trabalho que roda: a fila até a pausa, e lida no bloco', async (
     await box.press('Enter')
     const block = page.locator('[data-testid^="bloco-trabalho:"]')
     await expect(block.locator('.now')).toHaveText('mudando o backend das settings e rodando os testes.', { timeout: 25_000 })
-    await box.fill('diz ao trabalho das settings: só o backend')
-    await box.press('Enter')
-    await expect(block.getByTestId('dito')).toBeVisible()
     await block.getByRole('button', { name: 'abrir a conversa do trabalho' }).click()
-    await box.fill('a tela de configurações fica para outro PR')
-    await box.press('Enter')
-    await expect(page.getByTestId('dizer-fila').locator('.t-text')).toHaveCount(2)
-    await page.locator('.talk').evaluate((el) => (el.scrollTop = 0))
-    await page.screenshot({ path: path.join(dir!, 'dizer-na-fila.png') })
-    await expect(page.getByTestId('dizer-fila')).toHaveCount(0, { timeout: 30_000 })
-    await page.getByRole('button', { name: '← conversa principal' }).click()
-    await expect(block.getByTestId('dito')).toContainText('lida')
-    // A volta à conversa principal chega como uma linha, e a conversa rola até ela: o bloco se
-    // centraliza depois.
-    await expect(page.getByText('de volta à conversa principal')).toBeVisible()
-    await page.waitForTimeout(400)
-    await block.evaluate((el) => el.scrollIntoView({ block: 'center' }))
-    await page.waitForTimeout(400)
-    await page.screenshot({ path: path.join(dir!, 'dizer-lida.png') })
+    for (const line of ['só o backend', 'a tela de configurações fica para outro PR']) {
+      await box.fill(line)
+      await box.press('Enter')
+    }
+    await expect(page.locator('.column > .mine')).toHaveCount(2)
+    await shot(page, 'trabalho-conversa-antes-da-pausa.png')
+    await expect(page.locator('.column > .text').last()).toContainText('Pronto: abri', { timeout: 40_000 })
+    await expect(page.getByTestId('tarefa-aberta').locator('.state-pill')).toHaveText('pronto')
+    await shot(page, 'trabalho-conversa.png')
   } finally {
     await close()
   }

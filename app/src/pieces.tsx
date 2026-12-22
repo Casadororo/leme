@@ -36,6 +36,8 @@ const NAMES: Record<string, [string, string]> = {
   merge: ['merge', 'merges'],
   tarefa: ['tarefa', 'tarefas'],
   fonte: ['fonte', 'fontes'],
+  arquivo: ['arquivo', 'arquivos'],
+  passo: ['passo', 'passos'],
 }
 /** `2 trabalhos`, `1 pesquisa`. */
 export const count = (n: number, kind: string) => `${n} ${(NAMES[kind] ?? [kind, kind])[n === 1 ? 0 : 1]}`
@@ -152,6 +154,22 @@ export function Steps({ plan, focus, moving }: { plan: Step[]; focus?: boolean; 
   )
 }
 
+/** O plano inteiro na conversa da tarefa: aberto enquanto ela roda; acabada, ou parada numa pergunta, uma
+ * linha que o abre. O passo que não chegou a acontecer diz isso, em vez de parecer que ainda vem. */
+export function Plan({ plan, state }: { plan: Step[]; state: string }) {
+  const running = state === 'rodando'
+  if (plan.length === 0) return null
+  if (running) return <Steps plan={plan} moving />
+  const done = plan.filter((s) => s.state === 'feito').length
+  const over = state !== ASKS
+  return (
+    <details className="plan" data-testid="plano">
+      <summary>{done === plan.length ? `plano · ${count(done, 'passo')}` : `plano · ${done} de ${count(plan.length, 'passo')} feitos`}</summary>
+      <Steps plan={over ? plan.map((s) => (s.state === 'depois' ? { ...s, note: 'não feito' } : s)) : plan} />
+    </details>
+  )
+}
+
 /** As fontes que a tarefa leu, em pílulas: até `max`, e o resto conta no «+N fontes». */
 export function Sources({ list, max = 4 }: { list: Source[]; max?: number }) {
   if (list.length === 0) return null
@@ -205,33 +223,33 @@ function Bars({ add, del }: { add: number; del: number }) {
   )
 }
 
-/** Os arquivos que o trabalho mudou, os maiores primeiro: até `max`, o resto no «abrir». */
-export function Diff({ files, max = 4, open }: { files: Changed[]; max?: number; open?: () => void }) {
+/** Os arquivos que o trabalho mudou, na ordem do núcleo (os maiores primeiro, os gerados no fim): uma
+ * linha que abre a lista. Os gerados (a trava das dependências, o build) não entram no total. */
+export function Diff({ files }: { files: Changed[] }) {
   if (files.length === 0) return null
-  const sorted = [...files].sort((a, b) => b.add + b.del - a.add - a.del)
-  const add = files.reduce((n, f) => n + f.add, 0)
-  const del = files.reduce((n, f) => n + f.del, 0)
+  const own = files.filter((f) => !f.generated)
+  const counted = own.length ? own : files
+  const add = counted.reduce((n, f) => n + f.add, 0)
+  const del = counted.reduce((n, f) => n + f.del, 0)
+  const rest = files.length - counted.length
   return (
-    <div className="diff" data-testid="arquivos">
-      <p className="diff-head">
-        {files.length === 1 ? '1 arquivo' : `${files.length} arquivos`} · <span className="add">+{add}</span> <span className="del">−{del}</span>
-      </p>
+    <details className="diff" data-testid="arquivos">
+      <summary className="diff-head">
+        {/* O núcleo manda no máximo 40, os maiores. */}
+        {files.length >= 40 ? '40 arquivos ou mais' : count(counted.length, 'arquivo')} · <span className="add">+{add}</span> <span className="del">−{del}</span>
+        {rest > 0 && ` · ${rest} ${rest === 1 ? 'gerado' : 'gerados'}`}
+      </summary>
       <ul>
-        {sorted.slice(0, max).map((f) => (
-          <li key={f.file}>
-            <code>{f.file}</code>
+        {files.map((f) => (
+          <li key={f.file} className={f.generated ? 'gen' : ''}>
+            <code title={f.file}>{f.file}</code>
             <span className="add">+{f.add}</span>
             <span className="del">−{f.del}</span>
             <Bars add={f.add} del={f.del} />
           </li>
         ))}
       </ul>
-      {files.length > max && (
-        <button className="link more" onClick={open}>
-          +{files.length - max} arquivos · abrir
-        </button>
-      )}
-    </div>
+    </details>
   )
 }
 
@@ -427,7 +445,7 @@ export function Block({ t, open, stop, now, line }: { t: Task; open: (line: stri
       <Said told={t.told} over={!live} />
       {live && <Steps plan={t.plan} focus moving={t.state === 'rodando'} />}
       {!live && t.summary && <Summary text={t.summary} />}
-      <Diff files={t.files} open={go} />
+      <Diff files={t.files} />
       <Sources list={t.sources} />
       <PrList prs={t.prs} open={go} />
       <footer>

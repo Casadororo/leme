@@ -439,36 +439,49 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   um trabalho que não acabou, acha os do leme pelo id curto e copia para a tarefa o estado, a linha
   ao vivo e, quando ele para numa pergunta, a pergunta. Quando acaba, grava o resultado: a última
   mensagem como texto e um resumo de duas linhas de um Haiku com esforço baixo e nenhuma ferramenta
-  (`--tools ""`), que só lê a mensagem no prompt. Um arquivo `<id>.fim` criado só uma vez garante um
+  (`--tools ""`), que só lê a mensagem no prompt. A trava do sistema em `<id>.fim` garante um
   resumo só com o app e a TUI abertos. O resultado vai como texto de terceiros (o trabalho pode ter
   lido a web, o Slack ou um card), então o turno que o recebe fica contaminado. O trabalho que
-  sai da lista (`claude rm`) vira `parado`. Se o Claude Code não confia na pasta (`Workspace not
+  fica um minuto seguido fora da lista (`claude rm`), ou nela sem processo, vira `parado`: uma
+  listagem ruim, ou a sessão que acaba de acordar, não é o fim dele. Se o Claude Code não confia na pasta (`Workspace not
   trusted`), nada começa e o leme diz ao operador para abrir `claude` nela uma vez. Clonar é outra
   ação.
-- **A resposta a um trabalho que precisa do operador:** a mensagem na conversa da tarefa vai ao
-  trabalho, sem cérebro. O núcleo grava antes, na tarefa, `rodando`, a hora da resposta
-  (`respondido`) e mais uma resposta (`respostas`), e então roda `claude stop <id curto>` e `claude
-  --bg --name "leme · <nome>" --resume <conversa> <resposta>` na pasta do trabalho: o CLI acorda a
-  mesma conversa, com o mesmo modelo e esforço (medido no Claude Code 2.1.348: o `--resume` de uma
-  conversa ainda viva começaria uma cópia, por isso o `stop` antes). No 2.1.350 ele pode continuar
-  numa cópia com outro id curto, que o leme passa a seguir, e com um nome dado por ele; por isso o
-  `--name` vai de novo, e o trabalho fica com o «leme · …» na lista do `claude agents`. O vigia
-  ignora as linhas da lista anteriores à resposta. Se o CLI recusa, a tarefa volta como estava e o operador lê o erro.
-- **Dizer a uma tarefa que roda (fase 5):** a mensagem do operador na conversa de uma pesquisa ou de
-  um trabalho que roda (`tasks::tell`), ou a ferramenta `dizer_ao_trabalho` do cérebro, só com as
-  palavras do operador no turno (`actions::asked`), entra numa fila ao lado da tarefa,
-  `tarefas/<id>.dizer.json`, com trava (`<id>.dizer.lock`) porque quem roda reescreve a tarefa
-  inteira. Até 20 mensagens de até 2000 caracteres, redigidas; editar ou tirar (`In::Told`) só vale
-  até ela sair. Na pausa, as que esperam saem juntas num texto só («O operador diz, no meio do
+- **A conversa com um trabalho:** o que o operador escreve na conversa dele, com ele rodando, parado
+  numa pergunta ou já acabado, vai a ele sem cérebro (`tasks::tell`), e o que ele responde volta à
+  mesma conversa. Ela fica em `tarefas/<id>.dizer.json`, na ordem: as mensagens do operador e as
+  respostas do trabalho (`from`, o uuid da linha no transcript). Das falas dele entram a primeira
+  depois de cada mensagem e a que fechou a vez; o resto é narração, que fica na linha ao vivo. O app a
+  recebe inteira a cada mudança (`Out::Talk`). A ferramenta `dizer_ao_trabalho` do cérebro põe a
+  mensagem na mesma fila, só com as palavras do operador no turno (`actions::asked`).
+- **A entrega ao trabalho** (`agents::deliver`, a cada 1 s): o Claude Code não deixa outro programa
+  escrever numa conversa em background, então o leme a para (`claude stop <id curto>`) e a acorda com
+  a mensagem (`claude --bg --resume <conversa> <texto>`), **sem nenhuma outra opção**. Medido no Claude
+  Code 2.1.355: assim ela volta com o mesmo id, o mesmo modelo e o mesmo esforço, em ~0,6 s; com
+  qualquer opção, até o `--name`, o CLI abre uma cópia com outro id e o modelo padrão da conta. Rodando,
+  a hora é a pausa: o fim do transcript sem `tool_use` sem `tool_result` (fora dos subagentes).
+  Mandada e parada logo em seguida, a mensagem some do CLI; por isso ela só fica `read` quando aparece
+  no transcript, a seguinte espera a anterior chegar e ser respondida, e a que não aparece em 2 min
+  volta ao operador com «tentar de novo». O texto cru do erro vai para o stderr, nunca para a tela.
+- **O que a lista diz no meio disso não vale:** enquanto leva a mensagem, a tarefa fica `acordando`, e a
+  lista pedida antes de o trabalho acordar é ignorada. A hora de começo que o CLI dá não entra na
+  conta: a da sessão que continua é a de antes.
+- **A gravação de uma tarefa** (`tasks::edit`) relê, muda e troca o arquivo com a trava do sistema em
+  `<id>.trava`: o vigia do app, o da TUI, o MCP e a entrega mexem na mesma tarefa, e a leitura velha de
+  um apagava o que o outro acabara de gravar.
+- **A pergunta** sai da última seção da mensagem do trabalho: o último parágrafo com «?», sem código,
+  apêndice nem P.S.; sem «?», o que o CLI diz que falta (`needs`, em `jobs/<id>/state.json`) e, sem
+  isso, a seção final. Inteira, como a mensagem.
+- **Os arquivos de um trabalho** são os dos commits que ele fez desde que começou (sem os que vieram do
+  remoto ou de um merge) e os que estão por commitar e mudaram depois disso. A trava das dependências e
+  o que o build gera ficam no fim da lista e fora do total. **Os PRs** são os que o pedido cita e os que
+  ele abriu: os da branch dele e os que ele cita, criados depois do começo.
+- **Dizer a uma pesquisa que roda (fase 5):** a mensagem entra na mesma fila, com a trava
+  `<id>.dizer.trava`, até 20 por ler, de até 8000 caracteres, redigidas; editar ou tirar (`In::Told`)
+  só vale até ela sair. Na pausa, as que esperam saem juntas num texto só («O operador diz, no meio do
   trabalho: …»), marcadas `sent`, e viram `read` quando chegam. A pesquisa, que roda em stream-json,
   recebe a mensagem como `user` no stdin, com um uuid: o CLI a põe na fila e a entrega depois da
   ferramenta que roda, e o eco (`--replay-user-messages`, `isReplay` com o mesmo uuid) é a prova de
-  leitura; se o turno acaba antes, o leme segura o fim e ela responde num turno novo. O trabalho
-  (`claude --bg`) não tem entrada documentada para outro processo (medido no Claude Code 2.1.349):
-  o vigia (`agents::deliver`, a cada 1 s) lê o fim do transcript, e sem `tool_use` sem
-  `tool_result` (fora dos subagentes) é a pausa; então roda o mesmo `claude stop` e `--bg --resume`
-  da resposta, com a mensagem. Parado numa pergunta, a mensagem conta como a resposta. Se o CLI
-  recusa, o erro fica na mensagem e editar a põe de volta.
+  leitura; se o turno acaba antes, o leme segura o fim e ela responde num turno novo.
 - **Parar:** `/parar <id>` (o botão «parar» do painel) e a ferramenta `parar_tarefa` do cérebro,
   só com as palavras do operador no turno. A pesquisa recebe `<id>.parar` e devolve o que tinha; o
   trabalho, `claude stop` e o estado `parado`. Card, mensagem e merge aprovados não se param no meio.
@@ -660,14 +673,15 @@ mostra o fim (a pesquisa vira o cartão do resultado, com as fontes em blocos; a
 onde parou), e o evento do fim não ganha outra linha. Cinco minutos depois, o bloco terminado vira
 uma linha que abre com um clique. A pergunta de um trabalho vem logo abaixo do bloco, em âmbar, com
 as opções que ele deu e uma caixa para responder com as próprias palavras; o clique manda
-`In::Answer` e o trabalho continua, sem abrir nada. Enquanto a tarefa roda, o «abrir» do bloco leva à
-conversa dela, onde a caixa vira «Dizer ao trabalho» e as mensagens que esperam a pausa ficam acima
-dela, com editar e tirar; o bloco e a conversa dizem «você disse «…» · lida» quando a última chegou.
+`In::Answer` e o trabalho continua, sem abrir nada. O «abrir» do bloco leva à conversa dela. A do
+trabalho é uma conversa como a principal: a mensagem aparece na hora (com editar e tirar até ele a
+receber), «escrevendo…» enquanto ele pensa, e a resposta inteira. Na da pesquisa que roda, a caixa vira
+«Dizer à pesquisa» e as mensagens que esperam a pausa ficam acima dela.
 
 **A conversa não enche:** o que aparece é o que o leme junta, nunca o fluxo cru. Começos seguidos
 (um pedido que sobe vários trabalhos) viram um bloco só, com uma linha por trabalho (até 4) e o
 resto no painel; avisos seguidos viram uma linha («4 terminaram: 3 trabalhos e 1 pesquisa · ver»).
-No bloco vivo: até 4 arquivos, até 4 fontes, até 3 PRs, um passo de agora e altura máxima; o resto
+No bloco vivo: os arquivos numa linha que abre a lista, até 4 fontes, até 3 PRs, um passo de agora e altura máxima; o resto
 fica no «abrir». O painel, até 6 tarefas, é uma lista; acima disso, grupos: «Precisa de você» no
 topo, em âmbar e com a pergunta e as opções; «Rodando», por frente quando passa de 5 (2 de cada e
 «+N em X»); «Terminado hoje» (3 e «+N»); e «Parou», fechado. Os PRs que esperam o operador têm a seção «Esperam você», que vem do vigia. O topo
@@ -724,13 +738,13 @@ as perguntas sobre o resultado. A próxima mensagem da conversa leva o resultado
 - **A conversa da tarefa:** «abrir» e «responder» (no painel e na linha do evento) mandam `/abrir
   <id>`. Ela é uma frente efêmera, com o id da tarefa por nome: não tem cartão, o `@` não a
   alcança, e o cartão dela é o resultado. O cérebro dela começa sabendo a pergunta (ou o pedido do
-  trabalho) e o resultado inteiro, e cada turno dela fica contaminado se o resultado leu a web. Com
-  o trabalho em «precisa de você», a mensagem vai a ele como resposta (acima), sem cérebro. Enquanto
+  trabalho) e o resultado inteiro, e cada turno dela fica contaminado se o resultado leu a web. A do
+  trabalho é com ele (acima), sem cérebro. Enquanto
   ela está aberta, a mensagem sem `@` vai para ela; `@frente` ou `/frente <nome>` saem dela, e
   `/frente` sozinho (ou «← conversa principal») volta à frente de antes. No app, a conversa dela
   ocupa a coluna do chat, com o cartão no topo (que segue o estado do painel): o pedido que o leme
-  fez, fechado; o plano inteiro; as fontes, os arquivos e os PRs, todos; e o resultado no tema de
-  leitura das respostas. Na TUI, o cartão entra na conversa com o título.
+  fez, fechado; o plano, que se recolhe quando ela para ou acaba; as fontes; os arquivos numa linha que
+  abre a lista; os PRs; e o resultado no tema de leitura das respostas (no trabalho, a conversa). Na TUI, o cartão entra na conversa com o título.
 
 **A agenda (fase 5, `src/agenda.rs`):** uma ordem que o operador deu na conversa e que roda sozinha
 na hora marcada ou a cada intervalo. O cérebro a grava pela ferramenta `agendar`, com as palavras do

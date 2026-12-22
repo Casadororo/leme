@@ -26,10 +26,10 @@ test('precisa de você, respondido na conversa: a opção leva a resposta e o tr
     await expect(page.getByTestId('contador')).toHaveText('1 precisa de você')
     await expect(page.getByTestId('contador')).toHaveClass(/has-att/)
     await ask.getByRole('button', { name: 'Ficar com o primeiro' }).click()
-    // Respondida: fica o registro, e o núcleo confirma que levou.
+    // Respondida: fica o registro, sem nota nenhuma do leme.
     await expect(ask.locator('header b')).toHaveText('Você respondeu')
     await expect(ask.locator('.a')).toHaveText('Ficar com o primeiro · o trabalho continuou')
-    await expect(page.locator('.note').last()).toHaveText(/^levei a sua resposta a «importação confere a chave»/)
+    await expect(page.locator('.note')).toHaveCount(0)
     // Ele termina: o bloco mostra o resumo, os arquivos e o PR.
     await expect(block.locator('.verb')).toHaveText('Pronto', { timeout: 30_000 })
     await expect(block.locator('.prs')).toContainText('acme/loja#91')

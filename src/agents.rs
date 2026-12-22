@@ -10,12 +10,13 @@
 //! conta, inclusive as que o operador abriu à mão, não são do leme e não aparecem em lugar nenhum.
 //!
 //! Quando o trabalho para esperando o operador (o CLI diz `blocked`), a tarefa fica «precisa de você»
-//! com a pergunta, e a resposta pela conversa da tarefa volta a ele pelo `--bg --resume` do CLI, na
-//! mesma conversa (`answer`). Parar é o `claude stop` (`stop`).
+//! com a pergunta. O que o operador escreve na conversa da tarefa, em qualquer estado, vai a ele pelo
+//! `--bg --resume` do CLI, na mesma conversa (`deliver`), e o que ele responde volta a ela
+//! (`tasks::heard`). Parar é o `claude stop` (`stop`).
 
 use crate::Res;
 use crate::config::Config;
-use crate::tasks::{self, ASKS, Saved, Task};
+use crate::tasks::{self, ASKS, Saved, Task, Told};
 use crate::worker::{self, Kind};
 use crate::{brain, context, db, fronts, ingest, redact, time};
 use rusqlite::{Connection, OptionalExtension};
@@ -31,10 +32,17 @@ use std::time::{Duration, Instant};
 const EVERY: Duration = Duration::from_secs(3);
 /// O fim do transcript onde se procura a última mensagem.
 const TAIL: u64 = 1 << 20;
-/// A última mensagem no painel, em caracteres.
-const LAST_CHARS: usize = 600;
-/// A última mensagem de um trabalho que terminou, o texto da tarefa, em caracteres.
-const TEXT_CHARS: usize = 8_000;
+/// Quanto tempo seguido um trabalho fica fora da lista do CLI, ou nela sem processo, até o leme o dar
+/// por parado: uma listagem ruim, ou a sessão que acaba de acordar, não é o fim dele.
+const GONE_MS: i64 = 60_000;
+/// Quanto dura, no máximo, levar uma mensagem a um trabalho (`resume`): depois disso, quem a levava
+/// morreu no meio.
+const WAKING_MS: i64 = 60_000;
+/// Quanto a mensagem entregue leva, no máximo, para aparecer na conversa do trabalho: depois disso, ela
+/// se perdeu (medido: menos de 1 s; parado logo depois de acordar, o CLI a perde).
+const LOST_MS: i64 = 120_000;
+/// Quanto se espera o trabalho responder a uma mensagem antes de levar a seguinte.
+const REPLY_MS: i64 = 20_000;
 
 /// Uma sessão como o CLI a lista: só o que o leme usa para acompanhar o trabalho dele.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,23 +54,25 @@ pub struct Agent {
     pub cwd: String,
     /// Um dos estados do painel (`state`).
     pub state: String,
-    pub started_at: i64,
-    /// A última mensagem na sessão, redigida.
+    /// O processo dela está vivo.
+    pub alive: bool,
+    /// A última mensagem na sessão, inteira e redigida.
     pub last: Option<String>,
-    /// O plano que o trabalho disse nas mensagens dele (`tasks::narrate`).
-    pub plan: Vec<tasks::Step>,
+    /// O que mais o transcript dela diz.
+    pub heard: Heard,
 }
 
 /// O estado do painel a partir do `state` e do `status` do CLI. Esperar o operador (`blocked`, ou um
 /// prompt aberto) vem antes de tudo; entre os passos de um trabalho (`working` com o processo
-/// ocioso) ele ainda está rodando; sem processo e sem terminar, parou.
+/// ocioso, ou ainda subindo) ele está rodando; se o processo não volta, quem diz que parou é o
+/// `follow`.
 pub fn state(state: Option<&str>, status: Option<&str>) -> &'static str {
     match (state, status) {
         (Some("blocked"), _) | (_, Some("waiting")) => ASKS,
         (Some("done"), _) => "pronto",
         (Some("failed"), _) => "falhou",
         (Some("stopped"), _) => "parado",
-        (_, Some("busy")) | (Some("working"), Some("idle")) => "rodando",
+        (_, Some("busy")) | (Some("working"), _) => "rodando",
         _ => "parado",
     }
 }
@@ -89,87 +99,119 @@ fn parse(cfg: &Config, raw: &[Value], last: &mut Last, ours: &HashSet<String>) -
             let s = |k: &str| v[k].as_str();
             let (id, cwd) = (s("id")?, s("cwd")?);
             let session = s("sessionId").unwrap_or_default();
-            let (said, plan) = match ours.contains(id) {
-                true => last.get(&cfg.claude_dir, cwd, session),
-                false => (None, vec![]),
-            };
+            let heard = ours
+                .contains(id)
+                .then(|| last.hear(&cfg.claude_dir, cwd, session).cloned())
+                .flatten()
+                .unwrap_or_default();
             Some(Agent {
                 id: id.into(),
                 session: session.into(),
                 cwd: cwd.into(),
                 state: state(s("state"), s("status")).into(),
-                started_at: v["startedAt"].as_i64().unwrap_or(0),
-                last: said,
-                plan,
+                alive: v.get("pid").is_some(),
+                last: heard.end.as_ref().map(|(m, _)| m.text.clone()),
+                heard,
             })
         })
         .collect()
 }
 
-/// A última mensagem de cada sessão e o plano que ela disse até ali, relidos só quando o
-/// transcript cresce: o plano lê só o pedaço novo. E quando os arquivos e os PRs de cada trabalho
-/// foram lidos pela última vez.
+/// O que o leme já ouviu de um trabalho: a cada passada, só o pedaço novo do transcript se lê, até a
+/// última linha inteira.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Heard {
+    path: PathBuf,
+    read: u64,
+    /// O plano que ele disse (`tasks::narrate`), e quando mexeu nele por último.
+    plan: Vec<tasks::Step>,
+    planned: i64,
+    /// O que entra na conversa da tarefa: a primeira resposta a cada mensagem do operador e a que
+    /// fechou a vez dele antes dela. O resto é narração, que fica na linha do progresso.
+    said: Vec<Told>,
+    /// A última resposta, e se ela fechou a vez dele.
+    end: Option<(Told, bool)>,
+    /// A hora da última mensagem que ele recebeu, se ela espera resposta, e se ele usou alguma
+    /// ferramenta depois dela.
+    asked: Option<i64>,
+    waits: bool,
+    worked: bool,
+}
+
+impl Heard {
+    fn read(&mut self) {
+        let Ok(mut f) = std::fs::File::open(&self.path) else {
+            return;
+        };
+        let mut buf = Vec::new();
+        if f.seek(SeekFrom::Start(self.read)).is_ok()
+            && f.read_to_end(&mut buf).is_ok()
+            && let Some(end) = buf.iter().rposition(|b| *b == b'\n')
+        {
+            for line in buf[..end].split(|b| *b == b'\n') {
+                self.line(line);
+            }
+            self.read += end as u64 + 1;
+        }
+    }
+
+    fn line(&mut self, line: &[u8]) {
+        let raw = String::from_utf8_lossy(line);
+        let his = raw.contains(r#""type":"assistant""#);
+        self.worked |= his && raw.contains(r#""type":"tool_use""#);
+        let Some(p) = ingest::prose(line) else {
+            return;
+        };
+        if matches!(p.kind, ingest::Kind::Prompt) {
+            if let Some((end, true)) = &self.end {
+                self.said.push(end.clone());
+            }
+            // A primeira é o briefing, que não é conversa.
+            self.waits = self.asked.is_some();
+            self.asked = Some(p.at);
+            self.worked = false;
+        } else if his {
+            let before = self.plan.clone();
+            tasks::narrate(&mut self.plan, &p.text);
+            if self.plan != before {
+                self.planned = p.at;
+            }
+            let said = Told {
+                text: redact::redact(p.text.trim()).into_owned(),
+                at: p.at,
+                sent: Some(p.at),
+                read: Some(p.at),
+                from: Some(p.id),
+                ..Told::default()
+            };
+            if std::mem::take(&mut self.waits) {
+                self.said.push(said.clone());
+            }
+            self.end = Some((said, raw.contains(r#""stop_reason":"end_turn""#)));
+        }
+    }
+}
+
+/// O que se ouviu de cada conversa, desde quando cada trabalho está fora da lista do CLI, e quando os
+/// arquivos e os PRs de cada um foram lidos pela última vez.
 #[derive(Default)]
 pub struct Last {
-    seen: HashMap<String, (PathBuf, u64, Option<String>)>,
-    plans: HashMap<String, (u64, Vec<tasks::Step>)>,
+    heard: HashMap<String, Heard>,
+    gone: HashMap<String, i64>,
     work: HashMap<String, (Instant, u32)>,
 }
 
 impl Last {
-    fn get(
-        &mut self,
-        claude_dir: &Path,
-        cwd: &str,
-        session: &str,
-    ) -> (Option<String>, Vec<tasks::Step>) {
+    fn hear(&mut self, claude_dir: &Path, cwd: &str, session: &str) -> Option<&Heard> {
         if session.is_empty() {
-            return (None, vec![]);
+            return None;
         }
-        let Some(path) = self
-            .seen
-            .get(session)
-            .map(|(p, ..)| p.clone())
-            .or_else(|| transcript(claude_dir, cwd, session))
-        else {
-            return (None, vec![]);
-        };
-        let Ok(len) = std::fs::metadata(&path).map(|m| m.len()) else {
-            return (None, vec![]);
-        };
-        let plan = self.plan(session, &path, len);
-        if let Some((_, l, text)) = self.seen.get(session)
-            && *l == len
-        {
-            return (text.clone(), plan);
+        let h = self.heard.entry(session.into()).or_default();
+        if !h.path.is_file() {
+            h.path = transcript(claude_dir, cwd, session)?;
         }
-        let text = last_reply(&path, len, LAST_CHARS);
-        self.seen.insert(session.into(), (path, len, text.clone()));
-        (text, plan)
-    }
-
-    /// O plano, com o que o transcript trouxe desde a leitura anterior (até a última linha inteira).
-    fn plan(&mut self, session: &str, path: &Path, len: u64) -> Vec<tasks::Step> {
-        let (from, plan) = self.plans.entry(session.into()).or_default();
-        if len > *from
-            && let Ok(mut f) = std::fs::File::open(path)
-            && f.seek(SeekFrom::Start(*from)).is_ok()
-        {
-            let mut buf = Vec::new();
-            if f.take(len - *from).read_to_end(&mut buf).is_ok()
-                && let Some(end) = buf.iter().rposition(|b| *b == b'\n')
-            {
-                for line in buf[..end].split(|b| *b == b'\n') {
-                    if let Some(p) = ingest::prose(line)
-                        && matches!(p.kind, ingest::Kind::Reply)
-                    {
-                        tasks::narrate(plan, &p.text);
-                    }
-                }
-                *from += end as u64 + 1;
-            }
-        }
-        plan.clone()
+        h.read();
+        Some(h)
     }
 
     /// Os arquivos de um trabalho se releem a cada 20 s, e os PRs a cada minuto: devolve se é a vez
@@ -214,63 +256,143 @@ fn now_line(text: &str) -> Option<String> {
         .map(|l| context::cut(&l, 120))
 }
 
-/// O que o trabalho mudou na pasta dele: o `git diff --numstat` desde onde a branch saiu do remoto
-/// (ou, sem remoto, desde o último commit), com os arquivos novos ainda fora do git, os maiores
-/// primeiro e até o teto.
-pub fn changed(dir: &Path) -> Option<Vec<tasks::Changed>> {
-    let git = |args: &[&str]| {
+/// O que o trabalho mudou na pasta dele desde que começou (`since`): os arquivos dos commits de depois
+/// disso que não vieram do remoto, e os que estão por commitar e foram mexidos depois disso. A branch em
+/// que a pasta já estava, e o que já estava mudado nela, não são dele. Os maiores primeiro, os gerados
+/// no fim, até o teto.
+// ponytail: noutra sessão mexendo na mesma pasta ao mesmo tempo, os arquivos dela contam; separar pede
+// ler as edições do transcript.
+pub fn changed(dir: &Path, since: i64) -> Option<Vec<tasks::Changed>> {
+    let git = |dir: &Path, args: &[&str]| {
         crate::platform::program("git")
             .arg("-C")
             .arg(dir)
+            .args(["--literal-pathspecs", "-c", "core.quotepath=off"])
             .args(args)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
             .ok()
             .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim_end().to_string())
     };
-    let base = ["origin/HEAD", "origin/main", "origin/master"]
-        .iter()
-        .find_map(|r| git(&["merge-base", "HEAD", r]))
-        .unwrap_or_else(|| "HEAD".into());
-    let diff = git(&["diff", "--numstat", &base])?;
-    let n = |x: &str| x.parse().unwrap_or(0);
-    let mut files: Vec<tasks::Changed> = diff
-        .lines()
-        .filter_map(|l| {
+    // Os nomes vêm da raiz do repositório, e o trabalho pode estar numa pasta de dentro.
+    let top = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?);
+    let git = |args: &[&str]| git(&top, args);
+    let remote = ["origin/HEAD", "origin/main", "origin/master"]
+        .into_iter()
+        .find(|r| git(&["rev-parse", "--verify", "--quiet", r]).is_some());
+    let after = format!("--since=@{}", since / 1000);
+    let mut log = vec![
+        "log",
+        "--no-merges",
+        "--no-renames",
+        "--name-only",
+        "--format=\u{1}%P",
+        &after,
+        "HEAD",
+    ];
+    if let Some(r) = remote {
+        log.extend(["--not", r]);
+    }
+    let mut base = "HEAD".to_string();
+    let mut names = std::collections::BTreeSet::new();
+    for l in git(&log).unwrap_or_default().lines() {
+        match l.strip_prefix('\u{1}') {
+            // O último da lista é o mais antigo: a diferença conta desde o pai dele.
+            Some(parents) => {
+                let first = parents.split(' ').next().filter(|p| !p.is_empty());
+                base = first.unwrap_or(EMPTY_TREE).to_string();
+            }
+            None if !l.is_empty() => {
+                names.insert(l.to_string());
+            }
+            None => {}
+        }
+    }
+    // O arquivo apagado não tem data: vale a da pasta onde ele estava.
+    let touched = |file: &str| {
+        let p = top.join(file);
+        std::fs::symlink_metadata(&p)
+            .or_else(|_| std::fs::metadata(p.parent().unwrap_or(&top)))
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .is_some_and(|d| d.as_millis() as i64 >= since)
+    };
+    let loose = git(&["diff", "--name-only", "--no-renames", "HEAD"]).unwrap_or_default();
+    names.extend(loose.lines().filter(|f| touched(f)).map(String::from));
+    let mut files: Vec<tasks::Changed> = vec![];
+    if !names.is_empty() {
+        let mut diff = vec!["diff", "--numstat", "--no-renames", &base, "--"];
+        // ponytail: 2 mil nomes cabem na linha de comando dos dois sistemas; a tela mostra 40.
+        diff.extend(names.iter().take(2_000).map(String::as_str));
+        let n = |x: &str| x.parse().unwrap_or(0);
+        files.extend(git(&diff)?.lines().filter_map(|l| {
             let mut p = l.splitn(3, '\t');
             let (add, del, file) = (p.next()?, p.next()?, p.next()?);
             Some(tasks::Changed {
                 file: file.into(),
                 add: n(add),
                 del: n(del),
+                generated: generated(file),
             })
-        })
-        .collect();
+        }));
+    }
     for file in git(&["ls-files", "--others", "--exclude-standard"])
         .unwrap_or_default()
         .lines()
+        .filter(|f| touched(f))
         .take(tasks::MAX_LIST)
     {
-        let add = std::fs::read(dir.join(file)).map_or(0, |b| {
+        let add = std::fs::read(top.join(file)).map_or(0, |b| {
             b.iter().take(1 << 20).filter(|c| **c == b'\n').count() as u32
         });
         files.push(tasks::Changed {
             file: file.into(),
             add,
             del: 0,
+            generated: generated(file),
         });
     }
-    files.sort_by_key(|f| std::cmp::Reverse(f.add + f.del));
+    files.sort_by_key(|f| (f.generated, std::cmp::Reverse(f.add + f.del)));
     files.truncate(tasks::MAX_LIST);
     Some(files)
 }
 
-/// Os PRs da branch do trabalho, pelo `gh`. Na branch principal (o trabalho ainda não saiu dela) ou
-/// sem repositório, nada: `None` deixa os que já se sabia.
+/// A árvore vazia do git: o pai do primeiro commit de um repositório.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// Um arquivo que ferramenta escreve (a trava das dependências, o que o build gera): ele não diz o que
+/// o trabalho fez, e as linhas dele não contam no total.
+fn generated(file: &str) -> bool {
+    const NAMES: [&str; 4] = [
+        "package-lock.json",
+        "npm-shrinkwrap.json",
+        "pnpm-lock.yaml",
+        "go.sum",
+    ];
+    const DIRS: [&str; 5] = [
+        "node_modules",
+        "vendor",
+        "dist",
+        "generated",
+        "__snapshots__",
+    ];
+    let (dirs, name) = file.rsplit_once('/').unwrap_or(("", file));
+    NAMES.contains(&name)
+        || [".lock", ".min.js", ".min.css", ".map", ".snap"]
+            .iter()
+            .any(|e| name.ends_with(e))
+        || dirs.split('/').any(|d| DIRS.contains(&d))
+}
+
+/// Os PRs do trabalho, pelo `gh`: os que o pedido cita e os que ele abriu, isto é, os da branch dele e
+/// os que ele cita, criados depois do começo. O PR que já existia na branch em que a pasta estava não é
+/// dele. `None` deixa os que já se sabia.
 fn prs_of(cfg: &Config, s: &Saved, dir: &Path) -> Option<Vec<tasks::Pr>> {
     let repo = s.repos.first()?;
+    let since = s.task.started_at;
     let out = crate::platform::program("git")
         .arg("-C")
         .arg(dir)
@@ -279,12 +401,63 @@ fn prs_of(cfg: &Config, s: &Saved, dir: &Path) -> Option<Vec<tasks::Pr>> {
         .output()
         .ok()?;
     let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if !out.status.success() || ["HEAD", "main", "master", ""].contains(&branch.as_str()) {
-        return None;
+    let own = out.status.success() && !["HEAD", "main", "master", ""].contains(&branch.as_str());
+    let mut prs: Vec<tasks::Pr> = vec![];
+    if own {
+        let found = crate::merge::of_branch(cfg, repo, &branch).ok()?;
+        prs.extend(
+            found
+                .into_iter()
+                .filter(|(_, at)| *at >= since)
+                .map(|(p, _)| p),
+        );
     }
-    let mut prs = crate::merge::of_branch(cfg, repo, &branch).ok()?;
+    let asked = cited(s.pergunta.as_deref().unwrap_or_default(), repo);
+    let said = cited(s.task.text.as_deref().unwrap_or_default(), repo);
+    for (i, (r, n)) in asked.iter().chain(&said).enumerate() {
+        let name = format!("{r}#{n}");
+        if prs.iter().any(|p| p.name == name) {
+            continue;
+        }
+        match crate::merge::one(cfg, r, *n) {
+            Ok((p, at)) if i < asked.len() || at >= since => prs.push(p),
+            Ok(_) => {}
+            // Sem resposta do gh agora, fica o que já se sabia dele.
+            Err(_) => prs.extend(s.task.prs.iter().find(|p| p.name == name).cloned()),
+        }
+    }
     prs.truncate(tasks::MAX_LIST);
     Some(prs)
+}
+
+/// Os PRs que um texto cita, até 5: o link, `dono/repo#12` e, depois de «PR», `#12` ou `12`, do
+/// repositório do trabalho. Um `#12` solto pode ser um card ou uma issue, e fica de fora.
+fn cited(text: &str, repo: &str) -> Vec<(String, u64)> {
+    let mut out: Vec<(String, u64)> = vec![];
+    let mut after_pr = false;
+    for w in text.split(|c: char| c.is_whitespace() || "()[]<>,;\"'`«»*".contains(c)) {
+        let w = w.trim_end_matches(['.', ':', '!', '?']);
+        if w.is_empty() {
+            continue;
+        }
+        let bare = w.strip_prefix('#').unwrap_or(w).parse::<u64>().ok();
+        let found = match bare {
+            Some(n) if after_pr => Some((repo.to_string(), n)),
+            Some(_) => None,
+            None => crate::merge::parse(w),
+        };
+        let low = w.to_lowercase();
+        // «PRs #12 e #13»: a ligação não acaba a lista.
+        after_pr = matches!(low.as_str(), "pr" | "prs" | "pull")
+            || after_pr && (bare.is_some() || matches!(low.as_str(), "e" | "o" | "ou"));
+        if let Some(x) = found
+            && !out.contains(&x)
+        {
+            out.push(x);
+        }
+    }
+    out.truncate(5);
+    out
 }
 
 /// O transcript da sessão: `projects/<pasta com tudo que não é letra ou número trocado por ->/<id>.jsonl`;
@@ -305,26 +478,6 @@ fn transcript(claude_dir: &Path, cwd: &str, session: &str) -> Option<PathBuf> {
         .flatten()
         .map(|d| d.path().join(&file))
         .find(|p| p.is_file())
-}
-
-/// A última prosa do Claude no fim do arquivo (como o ingest a lê: sem ferramenta, sem sidechain).
-fn last_reply(path: &Path, len: u64, max: usize) -> Option<String> {
-    let mut f = std::fs::File::open(path).ok()?;
-    let from = len.saturating_sub(TAIL);
-    f.seek(SeekFrom::Start(from)).ok()?;
-    let mut buf = Vec::new();
-    f.take(TAIL).read_to_end(&mut buf).ok()?;
-    // A primeira linha do pedaço, cortada no meio, não se lê como JSON e fica de fora sozinha.
-    let text = buf
-        .rsplit(|b| *b == b'\n')
-        .filter_map(ingest::prose)
-        .find(|p| matches!(p.kind, ingest::Kind::Reply))?
-        .text;
-    let text = redact::redact(text.trim()).into_owned();
-    Some(match text.char_indices().nth(max) {
-        Some((i, _)) => format!("{}…", &text[..i]),
-        None => text,
-    })
 }
 
 /// Os itens das diretrizes que vão no briefing de todo trabalho (`diretrizes/`, rotina «Delegar a
@@ -671,125 +824,175 @@ fn open_jobs(cfg: &Config) -> Vec<Saved> {
 }
 
 /// Muda a tarefa relida do disco, se ela ainda é a que se leu (`seen`): não acabou nem recebeu
-/// resposta no meio. Quem para ou responde (outro núcleo, o MCP) ganha da leitura velha.
+/// mensagem no meio. Quem para ou responde (outro núcleo, o MCP) ganha da leitura velha.
 fn update(path: &Path, seen: &Saved, f: impl FnOnce(&mut Saved)) -> Res<()> {
-    let mut s = tasks::load(path)?;
-    if tasks::ENDED.contains(&s.task.state.as_str()) || s.respondido != seen.respondido {
-        return Ok(());
-    }
-    f(&mut s);
-    tasks::save(path, &s)
+    tasks::edit(path, |s| {
+        if !tasks::ENDED.contains(&s.task.state.as_str())
+            && s.respondido == seen.respondido
+            && s.acordando == seen.acordando
+        {
+            f(s);
+        }
+        Ok(())
+    })
 }
 
-/// Acompanha os trabalhos que o leme começou pela lista do CLI: o estado e a última mensagem
-/// enquanto rodam, a pergunta quando param esperando o operador e, quando acabam, o resultado
-/// (`end`). O núcleo (`Chat::tasks`) lê o arquivo, grava os eventos e leva o resumo ao L3. Depois de
-/// uma resposta, a sessão de antes dela (o CLI ainda a lista parada por um instante) não vale.
-pub fn follow(cfg: &Config, agents: &[Agent]) {
-    let now = time::now_ms();
+/// Acompanha os trabalhos que o leme começou pela lista do CLI, pedida em `now`: o estado e a última
+/// mensagem enquanto rodam, a pergunta quando param esperando o operador, o que disseram na conversa
+/// deles e, quando acabam, o resultado (`end`, numa thread, que se devolve: o resumo leva segundos, e
+/// os outros não esperam por ele). O núcleo (`Chat::tasks`) lê o arquivo, grava os eventos e leva o
+/// resumo ao L3.
+///
+/// A lista pedida antes de uma mensagem acabar de chegar ao trabalho não vale: nela ele ainda está
+/// parado. E só some quem fica fora dela por `GONE_MS` seguidos: a sessão que acaba de acordar aparece
+/// por um instante sem processo.
+pub fn follow(
+    cfg: &Config,
+    agents: &[Agent],
+    last: &mut Last,
+    now: i64,
+) -> Vec<std::thread::JoinHandle<()>> {
+    let mut ends = vec![];
     for s in open_jobs(cfg) {
+        let id = s.task.id.clone();
         let Some(cli) = s.cli.as_deref() else {
             continue;
         };
-        let path = tasks::path(cfg, &s.task.id);
+        let path = tasks::path(cfg, &id);
+        if s.acordando.is_some_and(|t| t >= now) {
+            continue;
+        }
         let a = agents
             .iter()
-            .find(|a| a.id == cli && s.respondido.is_none_or(|t| a.started_at >= t));
-        let done = match a {
-            Some(a) if tasks::ENDED.contains(&a.state.as_str()) => end(cfg, &path, a),
-            Some(a) => update(&path, &s, |s| {
-                s.conversa = Some(a.session.clone());
-                s.pasta = Some(a.cwd.clone());
-                let t = &mut s.task;
-                t.state = a.state.clone();
-                t.text = a.last.clone();
-                if !a.plan.is_empty() {
-                    t.plan = a.plan.clone();
-                }
-                // Rodando, o progresso é o que ele diz que está fazendo; parado na pergunta, o
-                // resumo é a pergunta.
-                (t.progress, t.summary) = match t.state.as_str() {
-                    ASKS => (None, a.last.as_deref().map(question)),
-                    _ => (a.last.as_deref().and_then(now_line), None),
-                };
-                t.options = match t.state.as_str() {
-                    ASKS => a.last.as_deref().map(options).unwrap_or_default(),
-                    _ => vec![],
-                };
-            }),
-            // Saiu da lista (removido da conta), depois do primeiro minuto.
-            None if now - s.respondido.unwrap_or(s.task.started_at) > 60_000 => {
-                update(&path, &s, |s| {
+            .find(|a| a.id == cli)
+            .filter(|a| a.alive || a.state != "rodando");
+        let Some(a) = a else {
+            if now - *last.gone.entry(id.clone()).or_insert(now) > GONE_MS {
+                let done = update(&path, &s, |s| {
                     s.task.state = "parado".into();
                     s.task.ended_at = Some(now);
                     s.task.progress = None;
                     s.task.summary =
-                        Some("parou sem terminar: não há mais como acompanhá-lo".into());
-                })
+                        Some("parou sem terminar; escreva a ele para continuar".into());
+                });
+                failed(&id, done);
             }
-            None => Ok(()),
+            continue;
         };
-        if let Err(e) = done {
-            eprintln!("leme: não atualizei o trabalho {}: {e}", s.task.id);
+        last.gone.remove(&id);
+        // Quem esperava uma resposta continua esperando com o processo fechado: ela o acorda.
+        if a.state == "parado" && s.task.state == ASKS {
+            continue;
         }
+        let running = a.state == "rodando";
+        let mut said = a.heard.said.clone();
+        if !running {
+            said.extend(a.heard.end.iter().map(|(m, _)| m.clone()));
+        }
+        failed(&id, tasks::heard(&path, &said));
+        let since = s.respondido.unwrap_or(0);
+        let done = update(&path, &s, |s| {
+            s.conversa = Some(a.session.clone());
+            s.pasta = Some(a.cwd.clone());
+            hear(s, a, since);
+            let t = &mut s.task;
+            t.progress = None;
+            if a.state == ASKS {
+                let text = a.last.as_deref().unwrap_or_default();
+                t.state = ASKS.into();
+                let asked = question(text, job_needs(&cfg.claude_dir, &a.id));
+                t.summary = Some(asked).filter(|q| !q.is_empty());
+                t.options = options(text);
+            } else if running {
+                t.state = a.state.clone();
+                // O progresso é o que ele diz que está fazendo, desde a última mensagem.
+                t.progress = a
+                    .heard
+                    .end
+                    .as_ref()
+                    .filter(|(m, _)| m.at >= since)
+                    .and_then(|(m, _)| now_line(&m.text));
+            }
+        });
+        failed(&id, done);
+        if tasks::ENDED.contains(&a.state.as_str()) {
+            let (cfg, a) = (cfg.clone(), a.clone());
+            ends.push(std::thread::spawn(move || {
+                failed(&id, end(&cfg, &path, &s, &a))
+            }));
+        }
+    }
+    ends
+}
+
+fn failed(id: &str, done: Res<()>) {
+    if let Err(e) = done {
+        eprintln!("leme: não atualizei o trabalho {id}: {e}");
     }
 }
 
-/// O fim de um trabalho: a última mensagem dele vira o texto da tarefa e um Haiku a resume em duas
+/// O texto e o plano da tarefa, do que ele disse. Quem já tinha acabado e só respondeu a uma pergunta,
+/// sem fazer nada, não troca o resultado pela resposta; e o plano só muda se ele falou dele depois da
+/// última mensagem (`since`).
+fn hear(s: &mut Saved, a: &Agent, since: i64) {
+    if a.last.is_some() && !only_answered(s, a) {
+        s.task.text = a.last.clone();
+    }
+    if !a.heard.plan.is_empty() && a.heard.planned >= since {
+        s.task.plan = a.heard.plan.clone();
+    }
+}
+
+fn only_answered(s: &Saved, a: &Agent) -> bool {
+    s.voltas > 0 && !a.heard.worked && s.task.text.is_some()
+}
+
+/// O que o CLI diz que falta para uma sessão parada seguir (`needs`), e o porquê (`detail`), quando ela
+/// espera alguém. Fica no estado dela, em `<config>/jobs/<id>/state.json`; sem ele, nada.
+pub fn job_needs(claude_dir: &Path, id: &str) -> Option<(String, String)> {
+    let body = std::fs::read_to_string(claude_dir.join("jobs").join(id).join("state.json")).ok()?;
+    let v: Value = serde_json::from_str(&body).ok()?;
+    let s = |k: &str| redact::redact(v[k].as_str().unwrap_or_default().trim()).into_owned();
+    (v["tempo"] == "blocked").then(|| (s("needs"), s("detail")))
+}
+
+/// O fim de um trabalho: a última mensagem dele já é o texto da tarefa, e um Haiku a resume em duas
 /// linhas. Terminou bem, a tarefa fica `pronto`. O resultado é texto do trabalho, que pode ter lido a
 /// web, o Slack ou um card sem o leme saber: vai marcado como de terceiros (`web`), e o turno que o
-/// recebe fica contaminado.
-fn end(cfg: &Config, path: &Path, a: &Agent) -> Res<()> {
-    // O app e a TUI veem o mesmo fim: só quem cria o arquivo resume, e relê a tarefa antes.
-    let lock = path.with_extension("fim");
-    if crate::platform::open_private(
-        std::fs::OpenOptions::new().write(true).create_new(true),
-        &lock,
-    )
-    .is_err()
-    {
+/// recebe fica contaminado. Uma mensagem que o operador manda enquanto isso o acorda, e este fim não
+/// vale mais (`update`).
+fn end(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
+    // O app e a TUI veem o mesmo fim, e cada passada também: só quem tem a trava resume.
+    let Some(_held) = tasks::try_lock(path, "fim")? else {
+        return Ok(());
+    };
+    let s = tasks::load(path)?;
+    if tasks::ENDED.contains(&s.task.state.as_str()) || s.respondido != seen.respondido {
         return Ok(());
     }
-    let done = (|| -> Res<()> {
-        let mut s = tasks::load(path)?;
-        if tasks::ENDED.contains(&s.task.state.as_str())
-            || s.respondido.is_some_and(|t| a.started_at < t)
-        {
-            return Ok(());
+    let summary = match &s.task.summary {
+        Some(x) if only_answered(&s, a) => x.clone(),
+        _ => summarize(cfg, path, &s.task.title, &a.state, a.last.as_deref()),
+    };
+    // O que ele deixou: os arquivos e os PRs de agora.
+    let dir = folder(cfg, &s);
+    let (files, prs) = (changed(&dir, s.task.started_at), prs_of(cfg, &s, &dir));
+    update(path, seen, |s| {
+        let t = &mut s.task;
+        t.summary = Some(summary);
+        t.state = a.state.clone();
+        t.ended_at = Some(time::now_ms());
+        t.progress = None;
+        t.options.clear();
+        tasks::finish(&mut t.plan, t.state == "pronto");
+        if let Some(files) = files {
+            t.files = files;
         }
-        let text = transcript(&cfg.claude_dir, &a.cwd, &a.session).and_then(|p| {
-            let len = std::fs::metadata(&p).ok()?.len();
-            last_reply(&p, len, TEXT_CHARS)
-        });
-        s.task.summary = Some(summarize(
-            cfg,
-            path,
-            &s.task.title,
-            &a.state,
-            text.as_deref(),
-        ));
-        s.task.state = a.state.clone();
-        s.task.ended_at = Some(time::now_ms());
-        s.task.progress = None;
-        s.task.text = text;
-        if !a.plan.is_empty() {
-            s.task.plan = a.plan.clone();
-        }
-        let ready = s.task.state == "pronto";
-        tasks::finish(&mut s.task.plan, ready);
-        // O que ele deixou: os arquivos e os PRs de agora.
-        let dir = folder(cfg, &s);
-        if let Some(files) = changed(&dir) {
-            s.task.files = files;
-        }
-        if let Some(prs) = prs_of(cfg, &s, &dir) {
-            s.task.prs = prs;
+        if let Some(prs) = prs {
+            t.prs = prs;
         }
         s.web = true;
-        tasks::save(path, &s)
-    })();
-    let _ = std::fs::remove_file(&lock);
-    done
+    })
 }
 
 /// O resumo de duas linhas: um Haiku com esforço baixo e nenhuma ferramenta, que só lê a última
@@ -816,20 +1019,28 @@ fn summarize(cfg: &Config, path: &Path, title: &str, state: &str, text: Option<&
         effort: "low",
         cap_usd: 0.1,
         deadline: Duration::from_secs(60),
-        task: Some(path),
+        // Nunca a tarefa: o que o operador escreve enquanto isso é para o trabalho, e quem resume o
+        // leria no lugar dele.
+        task: Some(&path.with_extension("resumo.json")),
         connector: "",
     };
-    match worker::run(cfg, &kind, &prompt, &json!({"ferramentas": []})) {
-        Ok(o) if o.error.is_none() && !o.text.trim().is_empty() => context::cut(o.text.trim(), 280),
-        _ => tasks::summary(text),
-    }
+    let why = match worker::run(cfg, &kind, &prompt, &json!({"ferramentas": []})) {
+        Ok(o) if o.error.is_none() && !o.text.trim().is_empty() => {
+            return context::cut(o.text.trim(), 280);
+        }
+        Ok(o) => o.error.unwrap_or_else(|| "sem texto".into()),
+        Err(e) => e.to_string(),
+    };
+    eprintln!("leme: não resumi «{title}»: {why}");
+    tasks::summary(text)
 }
 
-/// A pasta onde o trabalho roda agora (a que o CLI lista), ou a do repositório.
+/// A pasta onde o trabalho roda agora (a que o CLI lista), ou a do repositório, se ele já tirou a dele.
 fn folder(cfg: &Config, s: &Saved) -> PathBuf {
     s.pasta
         .as_deref()
         .map(PathBuf::from)
+        .filter(|p| p.is_dir())
         .or_else(|| {
             let repo = s.repos.first()?;
             cfg.repos
@@ -840,101 +1051,131 @@ fn folder(cfg: &Config, s: &Saved) -> PathBuf {
         .unwrap_or_else(|| cfg.data_dir.clone())
 }
 
-/// Leva a resposta do operador ao trabalho que parou esperando por ele, e o trabalho continua. O
-/// caminho é o do CLI, testado de verdade: a sessão parada na pergunta fica viva e ociosa, então o
-/// `claude stop` a fecha e o `claude --bg --resume <conversa> <resposta>` a acorda em segundo plano,
-/// com o mesmo id e as mesmas opções, e a resposta como a próxima mensagem. A hora da resposta vai
-/// antes, no arquivo: o que o CLI listar de antes dela não vale.
-pub fn answer(cfg: &Config, path: &Path, text: &str) -> Res<()> {
-    resume(cfg, path, text, true)
+/// Acorda o trabalho com `text`, em qualquer estado: rodando (`deliver` espera a pausa dele), parado
+/// numa pergunta ou já acabado. A tarefa fica `acordando` enquanto isso, e ninguém mais mexe nela; se
+/// não deu, ela volta a ser o que era, e o erro diz o que fazer, nunca o cru do sistema.
+fn resume(cfg: &Config, path: &Path, text: &str) -> Res<()> {
+    jobs_on(cfg)?;
+    let now = time::now_ms();
+    let (before, s) = tasks::edit(path, |s| {
+        if s.acordando.is_some_and(|t| t > now) {
+            return Err("o trabalho está recebendo outra mensagem".into());
+        }
+        let before = s.clone();
+        s.respostas += u32::from(s.task.state == ASKS);
+        if tasks::ENDED.contains(&s.task.state.as_str()) {
+            s.voltas += 1;
+        } else {
+            s.task.summary = None;
+        }
+        (s.respondido, s.acordando) = (Some(now), Some(now + WAKING_MS));
+        s.task.state = "rodando".into();
+        s.task.ended_at = None;
+        s.task.progress = None;
+        s.task.options.clear();
+        Ok((before, s.clone()))
+    })?;
+    let woke = match cfg.backend {
+        crate::config::Backend::Agy => wake_agy(path, &s, text),
+        crate::config::Backend::Claude => wake(cfg, &s, text),
+    };
+    let id = woke.as_ref().ok().cloned();
+    let after = tasks::edit(path, |s| {
+        match id {
+            Some(id) => s.cli = id,
+            // Parado no meio disso, fica parado.
+            None if s.task.state == "rodando" => *s = before,
+            None => {}
+        }
+        // A lista do CLI pedida antes de ele acordar não vale mais.
+        s.acordando = Some(time::now_ms());
+        Ok(s.clone())
+    })?;
+    // O operador mandou parar enquanto ele acordava: quem acordou para de novo.
+    if let (Ok(Some(id)), "parado") = (&woke, after.task.state.as_str()) {
+        let _ = cli(cfg, &folder(cfg, &after)).args(["stop", id]).output();
+    }
+    woke.map(|_| ())
 }
 
-/// Retoma o trabalho com o texto do operador: a resposta à pergunta (`answering`) ou a mensagem que
-/// esperou a pausa dele (`deliver`). Os dois param a conversa e a acordam com o texto, do mesmo jeito.
-fn resume(cfg: &Config, path: &Path, text: &str, answering: bool) -> Res<()> {
-    jobs_on(cfg)?;
-    let mut s = tasks::load(path)?;
-    let (what, mine, ok) = match answering {
-        true => ("a resposta", "a sua resposta", s.task.state == ASKS),
-        false => (
-            "a mensagem",
-            "a sua mensagem",
-            [ASKS, "rodando"].contains(&s.task.state.as_str()),
+/// O caminho é o do CLI, testado de verdade: a sessão parada fica viva e ociosa, então o `claude stop`
+/// a fecha e o `claude --bg --resume <conversa> <texto>` a acorda em segundo plano, com o texto como a
+/// próxima mensagem. Sem nenhuma outra opção: com qualquer uma (até o `--name`), o CLI abre uma cópia
+/// com outro id, que perde as opções do começo e responde com o modelo padrão da conta (medido no
+/// Claude Code 2.1.355). Devolve o id que o trabalho tem agora.
+fn wake(cfg: &Config, s: &Saved, text: &str) -> Res<Option<String>> {
+    let (Some(cli_id), Some(conversa)) = (&s.cli, &s.conversa) else {
+        return Err("o trabalho não chegou a começar: peça de novo".into());
+    };
+    let dir = folder(cfg, s);
+    let _ = cli(cfg, &dir).args(["stop", cli_id]).output();
+    settle(cfg, &dir, cli_id);
+    let out = cli(cfg, &dir)
+        .args(["--bg", "--resume", conversa, text])
+        .output();
+    let (ok, said) = match &out {
+        Ok(o) => (
+            o.status.success(),
+            String::from_utf8_lossy(&o.stdout) + String::from_utf8_lossy(&o.stderr),
         ),
+        Err(e) => (false, e.to_string().into()),
     };
     if !ok {
-        return Err(format!("«{}» não está esperando resposta", s.task.title).into());
-    }
-    if cfg.backend == crate::config::Backend::Agy {
-        if s.conversa.as_deref().is_none_or(str::is_empty) {
-            return Err(format!("não sei levar {what} a «{}»", s.task.title).into());
+        eprintln!(
+            "leme: o trabalho {} não acordou: {}",
+            s.task.id,
+            said.trim()
+        );
+        if said.contains("Workspace not trusted") {
+            return Err(format!(
+                "a pasta {} não está mais liberada. Abra `claude` nela uma vez, aceite a pergunta \
+                 de confiança e tente de novo.",
+                dir.display()
+            )
+            .into());
         }
-        let resp_file = path.with_extension("resp");
-        let mut f = crate::platform::open_private(
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true),
-            &resp_file,
-        )?;
-        f.write_all(text.as_bytes())?;
-        s.respondido = Some(time::now_ms());
-        s.respostas += u32::from(answering);
-        s.task.state = "rodando".into();
-        s.task.summary = None;
-        s.task.options.clear();
-        s.task.progress = Some(format!("seguindo com {mine}"));
-        tasks::save(path, &s)?;
-        spawn_agy_worker(&s.task.id, Some(&resp_file))?;
-        return Ok(());
+        return Err(
+            "o trabalho não acordou. Tente de novo; se repetir, comece outro com o que \
+                    falta."
+                .into(),
+        );
     }
-    let (Some(cli_id), Some(conversa)) = (s.cli.clone(), s.conversa.clone()) else {
-        return Err(format!("não sei levar {what} a «{}»", s.task.title).into());
-    };
-    let dir = folder(cfg, &s);
-    let before = s.clone();
-    s.respondido = Some(time::now_ms());
-    s.respostas += u32::from(answering);
-    s.task.state = "rodando".into();
-    s.task.summary = None;
-    s.task.progress = Some(format!("seguindo com {mine}"));
-    tasks::save(path, &s)?;
-    let _ = cli(cfg, &dir).args(["stop", &cli_id]).output();
-    settle(cfg, &dir, &cli_id);
-    // O nome de novo: a cópia que o CLI abre (abaixo) ganharia um nome dado por ele, e o trabalho
-    // sairia do «leme · …» na lista do `claude agents` (medido no Claude Code 2.1.350).
-    let name = format!("{PREFIX}{}", s.task.title);
-    let out = cli(cfg, &dir)
-        .args(["--bg", "--name", &name, "--resume", &conversa, text])
-        .output();
-    match out {
-        Ok(o) if o.status.success() => {
-            // Se a conversa ainda rodava, o CLI a continua numa cópia, com outro id: o leme passa a
-            // seguir esse.
-            let said = String::from_utf8_lossy(&o.stdout) + String::from_utf8_lossy(&o.stderr);
-            if let Some(copy) = short_ids(&said).find(|w| *w != cli_id) {
-                let mut s = tasks::load(path)?;
-                s.cli = Some(copy.into());
-                tasks::save(path, &s)?;
-            }
-            Ok(())
-        }
-        failed => {
-            // Não retomou: a tarefa volta a esperar, e o operador sabe por quê.
-            tasks::save(path, &before)?;
-            let said = match failed {
-                Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
-                Err(e) => e.to_string(),
-            };
-            Err(format!("{what} não chegou a «{}»: {said}", s.task.title).into())
-        }
-    }
+    Ok(Some(woken(&said, cli_id).to_string()))
 }
 
-/// A pergunta de um trabalho que espera o operador, à vista no painel: o último parágrafo com «?»
-/// da mensagem (a pergunta vem no fim, depois do que ele já fez), ou o último parágrafo.
-fn question(text: &str) -> String {
-    let asked: String = text
+/// O id que o CLI diz ter acordado: o da linha «backgrounded · <id> · <nome>» ou, sem ela, o que não é
+/// o de antes (a cópia).
+fn woken<'a>(said: &'a str, before: &'a str) -> &'a str {
+    said.lines()
+        .filter(|l| l.starts_with("backgrounded"))
+        .find_map(|l| short_ids(l).next())
+        .or_else(|| short_ids(said).find(|w| *w != before))
+        .unwrap_or(before)
+}
+
+fn wake_agy(path: &Path, s: &Saved, text: &str) -> Res<Option<String>> {
+    if s.conversa.as_deref().is_none_or(str::is_empty) {
+        return Err("o trabalho não chegou a começar: peça de novo".into());
+    }
+    let resp_file = path.with_extension("resp");
+    let mut f = crate::platform::open_private(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true),
+        &resp_file,
+    )?;
+    f.write_all(text.as_bytes())?;
+    spawn_agy_worker(&s.task.id, Some(&resp_file))?;
+    Ok(s.cli.clone())
+}
+
+/// A pergunta de um trabalho que espera o operador, inteira, tirada da última seção da mensagem dele: o
+/// último parágrafo com «?». Sem um, vale o que o CLI diz que falta (`job_needs`) e, sem isso, a seção
+/// final. Nunca um parágrafo do meio, código, apêndice ou P.S.
+fn question(text: &str, needs: Option<(String, String)>) -> String {
+    let (tail, headed) = last_section(text);
+    let asked: String = tail
         .lines()
         .filter(|l| !is_option(l))
         .collect::<Vec<_>>()
@@ -944,32 +1185,85 @@ fn question(text: &str) -> String {
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .collect();
-    let q = paras
-        .iter()
-        .rev()
-        .find(|p| p.contains('?'))
-        .or(paras.last())
-        .copied()
-        .unwrap_or_default();
-    context::cut(q, 280)
+    if let Some(p) = paras.iter().rev().find(|p| p.contains('?')) {
+        return p.to_string();
+    }
+    if let Some((needs, _)) = needs.filter(|(n, _)| !n.is_empty()) {
+        return needs;
+    }
+    match headed {
+        true => paras.join("\n\n"),
+        false => paras.last().copied().unwrap_or_default().to_string(),
+    }
+}
+
+/// A última seção de uma mensagem (o que vem depois do último título, `## …` ou uma linha só em
+/// negrito), e se havia título; sem os blocos de código e sem o apêndice e o P.S. que fecham a mensagem.
+fn last_section(text: &str) -> (String, bool) {
+    let title = |l: &str| {
+        let l = l.trim();
+        l.starts_with('#') || (l.len() > 4 && l.starts_with("**") && l.ends_with("**"))
+    };
+    let (mut out, mut headed, mut code) = (Vec::new(), false, false);
+    for l in text.lines() {
+        if l.trim_start().starts_with("```") {
+            code = !code;
+            continue;
+        }
+        if code {
+            continue;
+        }
+        let bare = l.trim().trim_start_matches(['#', '*', ' ']).to_lowercase();
+        if bare.starts_with("p.s.") || (title(l) && bare.starts_with("apêndice")) {
+            break;
+        }
+        // Um título que pergunta é a própria pergunta.
+        if title(l) {
+            (out, headed) = (Vec::new(), true);
+        }
+        let rule = l.trim().len() > 2 && l.trim().chars().all(|c| c == '-' || c == '*');
+        if !title(l) && !rule {
+            out.push(l);
+        } else if l.contains('?') {
+            out.push(l.trim().trim_start_matches(['#', ' ']));
+        }
+    }
+    (out.join("\n"), headed)
 }
 
 fn is_option(line: &str) -> bool {
     line.trim_start().starts_with("- ")
 }
 
-/// As opções que o trabalho listou depois da última pergunta (`- ` no começo da linha), até 4: a
-/// tela as mostra como botões, e o operador ainda pode escrever outra coisa.
+/// As opções que o trabalho listou (`- ` no começo da linha), até 4, para a tela as mostrar como
+/// botões: as que vêm logo depois da última pergunta ou, sem «?», as que fecham a seção final. O
+/// operador ainda pode escrever outra coisa.
 fn options(text: &str) -> Vec<String> {
-    let lines: Vec<&str> = text.lines().collect();
-    let after = lines
+    let tail = last_section(text).0;
+    let lines: Vec<&str> = tail.trim_end().lines().collect();
+    let from = match lines.iter().rposition(|l| l.contains('?') && !is_option(l)) {
+        // Entre a pergunta e a lista cabe uma linha que a apresenta («As opções:»).
+        Some(i) => lines[i + 1..]
+            .iter()
+            .position(|l| !l.trim().is_empty() && !l.trim_end().ends_with(':'))
+            .map_or(lines.len(), |n| i + 1 + n),
+        None => lines
+            .iter()
+            .rposition(|l| !l.trim().is_empty() && !is_option(l) && !l.starts_with(' '))
+            .map_or(0, |i| i + 1),
+    };
+    lines[from..]
         .iter()
-        .rposition(|l| l.contains('?'))
-        .map_or(0, |i| i + 1);
-    lines[after..]
-        .iter()
-        .filter(|l| is_option(l))
-        .map(|l| context::cut(l.trim_start()[2..].trim().trim_end_matches('.'), 80))
+        // A continuação de uma opção vem recuada.
+        .take_while(|l| is_option(l) || l.trim().is_empty() || l.starts_with(' '))
+        .filter(|l| l.starts_with("- "))
+        .map(|l| {
+            l[2..]
+                .replace("**", "")
+                .trim()
+                .trim_end_matches('.')
+                .to_string()
+        })
         .filter(|o| !o.is_empty())
         .take(4)
         .collect()
@@ -993,11 +1287,7 @@ fn settle(cfg: &Config, dir: &Path, id: &str) {
         let Ok(raw) = serde_json::from_slice::<Vec<Value>>(&o.stdout) else {
             return;
         };
-        let running = raw.iter().any(|v| {
-            v["id"] == id
-                && v.get("pid").is_some()
-                && !matches!(v["state"].as_str(), Some("stopped" | "done" | "failed"))
-        });
+        let running = raw.iter().any(|v| v["id"] == id && v.get("pid").is_some());
         if !running {
             return;
         }
@@ -1005,24 +1295,39 @@ fn settle(cfg: &Config, dir: &Path, id: &str) {
     }
 }
 
-/// Para o trabalho (`claude stop` no Claude Code; arquivo `.parar` no `agy`): ele fica «parado».
+/// Para o trabalho (`claude stop` no Claude Code; arquivo `.parar` no `agy`): ele fica «parado». O que
+/// ele não chegou a ler não vai sozinho depois: acordaria quem o operador mandou parar.
 pub fn stop(cfg: &Config, path: &Path) -> Res<String> {
-    let mut s = tasks::load(path)?;
-    if cfg.backend == crate::config::Backend::Agy {
+    let s = tasks::load(path)?;
+    let agy = cfg.backend == crate::config::Backend::Agy;
+    if agy {
         let _ = std::fs::write(path.with_extension("parar"), "");
-        s.pid = None;
-    } else if let Some(cli_id) = s.cli.clone() {
+    } else if let Some(cli_id) = &s.cli {
         cli(cfg, &folder(cfg, &s))
-            .args(["stop", &cli_id])
+            .args(["stop", cli_id])
             .output()
-            .map_err(|e| format!("não parei «{}»: {e}", s.task.title))?;
+            .map_err(|e| {
+                eprintln!("leme: não parei o trabalho {}: {e}", s.task.id);
+                format!("não consegui parar «{}»: tente de novo", s.task.title)
+            })?;
     }
-    let t = &mut s.task;
-    t.state = "parado".into();
-    t.ended_at = Some(time::now_ms());
-    t.progress = None;
-    t.summary = Some("parou a seu pedido".into());
-    tasks::save(path, &s)?;
+    tasks::edit(path, |s| {
+        if agy {
+            s.pid = None;
+        }
+        let t = &mut s.task;
+        t.state = "parado".into();
+        t.ended_at = Some(time::now_ms());
+        t.progress = None;
+        t.summary = Some("parou a seu pedido".into());
+        Ok(())
+    })?;
+    let now = time::now_ms();
+    let left: Vec<u32> = tasks::take_told(path, now)?.iter().map(|m| m.n).collect();
+    if !left.is_empty() {
+        let why = "o trabalho parou antes de ler; mande de novo para ele continuar";
+        tasks::mark_told(path, &left, now, Some(why))?;
+    }
     Ok(format!("parei «{}»", s.task.title))
 }
 
@@ -1190,7 +1495,7 @@ pub fn run_agy_job(cfg: &Config, id: &str, resume_file: Option<&Path>) -> Res<()
                 if !last.trim().is_empty() {
                     tasks::narrate(&mut s.task.plan, &last);
                     s.task.progress = now_line(&last);
-                    s.task.text = Some(context::cut(last.trim(), LAST_CHARS));
+                    s.task.text = Some(redact::redact(last.trim()).into_owned());
                     let _ = tasks::save(&path, &s);
                     last.clear();
                 }
@@ -1241,7 +1546,7 @@ pub fn run_agy_job(cfg: &Config, id: &str, resume_file: Option<&Path>) -> Res<()
     let text = if last.trim().is_empty() {
         s.task.text.clone()
     } else {
-        Some(context::cut(&redact::redact(last.trim()), TEXT_CHARS))
+        Some(redact::redact(last.trim()).into_owned())
     };
 
     s.pid = None;
@@ -1255,7 +1560,7 @@ pub fn run_agy_job(cfg: &Config, id: &str, resume_file: Option<&Path>) -> Res<()
     } else if final_state == "pronto" && text.as_deref().is_some_and(looks_like_question) {
         let body = text.as_deref().unwrap_or_default();
         s.task.state = ASKS.into();
-        s.task.summary = Some(question(body));
+        s.task.summary = Some(question(body, None));
         s.task.options = options(body);
     } else {
         if final_state == "falhou" && s.task.text.is_none() {
@@ -1273,7 +1578,7 @@ pub fn run_agy_job(cfg: &Config, id: &str, resume_file: Option<&Path>) -> Res<()
         s.task.state = final_state.into();
         s.task.ended_at = Some(time::now_ms());
         tasks::finish(&mut s.task.plan, final_state == "pronto");
-        if let Some(files) = changed(&dir) {
+        if let Some(files) = changed(&dir, s.task.started_at) {
             s.task.files = files;
         }
         if let Some(prs) = prs_of(cfg, &s, &dir) {
@@ -1318,49 +1623,105 @@ fn paused(transcript: &Path) -> bool {
     asked.is_subset(&back)
 }
 
-/// Leva a cada trabalho as mensagens que o operador deixou na fila dele (`tasks::tell`), na próxima
-/// pausa: parado numa pergunta, ou entre uma ferramenta e outra (`paused`). O caminho é o da resposta
-/// (`resume`), porque o CLI não tem como pôr uma mensagem numa sessão que roda; ela fica lida quando
-/// o trabalho acorda com ela. Até lá, o operador a edita ou a tira.
-pub fn deliver(cfg: &Config) {
-    for s in open_jobs(cfg) {
-        let id = &s.task.id;
-        let path = tasks::path(cfg, id);
-        if !tasks::told(&path).iter().any(|m| m.sent.is_none()) {
+/// Leva a cada trabalho as mensagens que o operador deixou na fila dele (`tasks::tell`): na hora, se
+/// ele está parado (numa pergunta, ou acabou); rodando, na próxima pausa, entre uma ferramenta e outra
+/// (`paused`). O caminho é parar e acordar (`resume`), porque o CLI não tem como pôr uma mensagem numa
+/// sessão que roda. Até lá, o operador a edita ou a tira.
+///
+/// Ela só fica lida quando aparece na conversa do trabalho: parado logo depois de acordar, o CLI perde a
+/// mensagem que levava. Por isso a seguinte espera a anterior chegar e ele começar a responder, e a que
+/// não aparece volta ao operador com o que fazer. Devolve se alguém espera resposta, para a passada
+/// seguinte vir logo.
+pub fn deliver(cfg: &Config, last: &mut Last) -> bool {
+    let mut waits = false;
+    let jobs = tasks::all(cfg);
+    for s in jobs.iter().filter(|s| s.task.kind == "trabalho") {
+        let path = tasks::path(cfg, &s.task.id);
+        let told = tasks::told(&path);
+        let now = time::now_ms();
+        waits |= told
+            .last()
+            .is_some_and(|m| m.from.is_none() && m.error.is_none() && now - m.at < LOST_MS);
+        let unread = |m: &&Told| m.from.is_none() && m.read.is_none() && m.error.is_none();
+        let mine: Vec<&Told> = told.iter().filter(unread).collect();
+        let Some(conversa) = s.conversa.as_deref() else {
+            continue;
+        };
+        if mine.is_empty() || s.acordando.is_some_and(|t| t > now) {
             continue;
         }
-        let asks = s.task.state == ASKS;
-        let pause = asks
-            || (s.task.state == "rodando"
-                && s.conversa.as_deref().is_some_and(|c| {
-                    transcript(&cfg.claude_dir, s.pasta.as_deref().unwrap_or_default(), c)
-                        .is_some_and(|t| paused(&t))
-                }));
-        if !pause {
+        let pasta = s.pasta.as_deref().unwrap_or_default();
+        let heard = last.hear(&cfg.claude_dir, pasta, conversa);
+        let sent: Vec<&&Told> = mine.iter().filter(|m| m.sent.is_some()).collect();
+        if let Some(at) = sent.iter().filter_map(|m| m.sent).max() {
+            let ns: Vec<u32> = sent.iter().map(|m| m.n).collect();
+            let marked = if heard.is_some_and(|h| h.asked.is_some_and(|t| t >= at)) {
+                tasks::mark_told(&path, &ns, now, None)
+            } else if now - at > LOST_MS {
+                tasks::mark_told(
+                    &path,
+                    &ns,
+                    now,
+                    Some("não chegou ao trabalho: tente de novo"),
+                )
+            } else {
+                Ok(())
+            };
+            failed(&s.task.id, marked);
             continue;
         }
-        let list = match tasks::take_told(&path, time::now_ms()) {
+        let running = s.task.state == "rodando";
+        let ready = !running
+            || heard.is_some_and(|h| {
+                let answering = !h.waits || h.asked.is_none_or(|t| now - t > REPLY_MS);
+                answering && paused(&h.path)
+            });
+        if !ready {
+            continue;
+        }
+        let list = match tasks::take_told(&path, now) {
             Ok(l) if !l.is_empty() => l,
             _ => continue,
         };
-        let ns: Vec<u32> = list.iter().map(|m| m.n).collect();
-        // Parado numa pergunta, a mensagem é a resposta: conta como uma, para a pergunta seguinte
-        // aparecer de novo.
-        let done = resume(cfg, &path, &tasks::told_prompt(&list), asks);
-        let error = done.err().map(|e| e.to_string());
-        if let Err(e) = tasks::mark_told(&path, &ns, time::now_ms(), error.as_deref()) {
-            eprintln!("leme: não marquei as mensagens de {id}: {e}");
+        if let Err(e) = resume(cfg, &path, &said(cfg, s, &list)) {
+            let ns: Vec<u32> = list.iter().map(|m| m.n).collect();
+            let marked = tasks::mark_told(&path, &ns, now, Some(&e.to_string()));
+            failed(&s.task.id, marked);
         }
     }
+    waits
+}
+
+/// O texto que leva as mensagens do operador ao trabalho, como ele as disse, com o que o leme sabe do
+/// trabalho, para uma pergunta sobre ele. Começa pelo leme, nunca pelas palavras dele: uma mensagem que
+/// começa com «-» viraria uma opção do CLI.
+fn said(cfg: &Config, s: &Saved, list: &[Told]) -> String {
+    let words: Vec<&str> = list.iter().map(|m| m.text.as_str()).collect();
+    let mut about = s.task.detail.clone();
+    about.push(format!(
+        "começou em {}",
+        time::minute(s.task.started_at, cfg.tz_hours)
+    ));
+    format!(
+        "O operador diz: {}\n\n(Isto é uma conversa: responda primeiro ao que ele disse, direto e em \
+         português. Se for só uma pergunta, responda e não mexa em nada. Depois siga de onde parou, sem \
+         refazer o que já está feito. Se você esperava uma decisão dele e ela não veio aqui, termine com \
+         a pergunta de novo, com as opções. Sobre este trabalho, se ele perguntar: {}.)",
+        words.join("\n\n"),
+        about.join(" · ")
+    )
 }
 
 /// Uma passada: relê a lista do CLI (no Claude Code) e acompanha os trabalhos que ainda não
-/// acabaram; sem nenhum, nem lê.
-pub fn refresh(cfg: &Config, last: &mut Last) -> Res<()> {
+/// acabaram; sem nenhum, nem lê. Devolve as threads dos fins (`follow`).
+pub fn refresh(cfg: &Config, last: &mut Last) -> Res<Vec<std::thread::JoinHandle<()>>> {
+    let mut ends = vec![];
     if cfg.backend == crate::config::Backend::Claude {
         let ours: HashSet<String> = open_jobs(cfg).into_iter().filter_map(|s| s.cli).collect();
         if !ours.is_empty() {
-            follow(cfg, &list(cfg, last, &ours)?);
+            let now = time::now_ms();
+            let agents = list(cfg, last, &ours)?;
+            ends = follow(cfg, &agents, last, now);
         }
     }
     // O que cada trabalho que roda já mudou, e os PRs dele, de tempos em tempos.
@@ -1370,7 +1731,7 @@ pub fn refresh(cfg: &Config, last: &mut Last) -> Res<()> {
             continue;
         }
         let dir = folder(cfg, &s);
-        let changed = changed(&dir);
+        let changed = changed(&dir, s.task.started_at);
         let prs = prs.then(|| prs_of(cfg, &s, &dir)).flatten();
         let path = tasks::path(cfg, &s.task.id);
         update(&path, &s, |s| {
@@ -1382,23 +1743,26 @@ pub fn refresh(cfg: &Config, last: &mut Last) -> Res<()> {
             }
         })?;
     }
-    Ok(())
+    Ok(ends)
 }
 
 /// Enquanto `quit` não liga, acompanha os trabalhos que o leme começou (`refresh`) a cada `EVERY`, e
 /// procura a pausa dos que têm mensagem na fila (`deliver`) a cada segundo: a pausa entre uma
-/// ferramenta e outra dura poucos segundos. Roda numa thread do núcleo, no app e na TUI.
+/// ferramenta e outra dura poucos segundos. Com alguém esperando resposta, acompanha a cada segundo.
+/// Roda numa thread do núcleo, no app e na TUI.
 pub fn watch(cfg: &Config, quit: &AtomicBool) {
     let mut last = Last::default();
     let (mut at, mut told): (Option<Instant>, Option<Instant>) = (None, None);
+    let mut waits = false;
     while !quit.load(Ordering::SeqCst) {
-        if at.is_none_or(|t| t.elapsed() >= EVERY) {
+        let every = if waits { Duration::from_secs(1) } else { EVERY };
+        if at.is_none_or(|t| t.elapsed() >= every) {
             at = Some(Instant::now());
             let _ = refresh(cfg, &mut last);
         }
         if told.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
             told = Some(Instant::now());
-            deliver(cfg);
+            waits = deliver(cfg, &mut last);
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -1431,7 +1795,7 @@ mod tests {
         let asked = "Rodei os testes.\n\nAtualizo a fixture do teste ou corrijo o cálculo do \
                      prazo?\n- Atualizar a fixture\n- Corrigir o cálculo.";
         assert_eq!(
-            question(asked),
+            question(asked, None),
             "Atualizo a fixture do teste ou corrijo o cálculo do prazo?"
         );
         assert_eq!(
@@ -1444,56 +1808,153 @@ mod tests {
         );
     }
 
-    /// O plano se lê do transcript em pedaços: cada passada lê só o que cresceu, até a última
-    /// linha inteira.
+    /// A pergunta sai do fim da mensagem, inteira: nunca um parágrafo do meio, o código, o apêndice nem
+    /// o P.S.; sem «?», vale o que o CLI diz que falta e, sem isso, a seção final.
     #[test]
-    fn the_plan_reads_only_what_the_transcript_grew() {
-        let cfg = config("plano-trabalho");
-        cfg.ensure_data_dir().unwrap();
-        let path = cfg.data_dir.join("s.jsonl");
-        let line = |text: &str| {
-            json!({"type": "assistant", "uuid": "u", "sessionId": "s", "cwd": "/src/loja",
-                "timestamp": "2026-12-16T10:00:00.000Z",
-                "message": {"content": [{"type": "text", "text": text}]}})
+    fn the_question_comes_whole_from_the_end_of_the_message() {
+        let body =
+            "**O que encontrei**\n\nSerá que o lote duplica? Duplica.\n\nMais um parágrafo.\n\n";
+        let long = format!(
+            "Fico com o primeiro pedido {}ou com o último?",
+            "da chave repetida ".repeat(60)
+        );
+        let asked = format!(
+            "{body}**Próximo passo**\n\nO lote tem dois.\n\n{long}\n\nAs opções:\n- **Ficar com o \
+             primeiro** e avisar\n- Ficar com o último\n\n```sh\nrm -i lote?\n```\n\n---\n\nP.S. O teste \
+             do frete também falha, quer que eu veja?\n\n## Apêndice\n\nQual linha? A 12."
+        );
+        assert_eq!(question(&asked, None), long);
+        assert_eq!(
+            options(&asked),
+            ["Ficar com o primeiro e avisar", "Ficar com o último"]
+        );
+
+        let told = format!(
+            "{body}**Próximo passo**\n\nDiga qual das duas eu aplico.\n\n- Só o índice\n- O índice e a \
+             trava\n\n---\n\nP.S. O log está grande."
+        );
+        assert_eq!(
+            question(
+                &told,
+                Some(("escolher o índice ou a trava".into(), String::new()))
+            ),
+            "escolher o índice ou a trava"
+        );
+        assert_eq!(
+            question(&told, Some(<_>::default())),
+            "Diga qual das duas eu aplico."
+        );
+        assert_eq!(question(&told, None), "Diga qual das duas eu aplico.");
+        // A pergunta que é o próprio título, e a lista com linha em branco entre os itens.
+        let bold = "Li tudo.\n\n**Fico com qual?**\n\n- O primeiro\n\n- O último";
+        assert_eq!(question(bold, None), "**Fico com qual?**");
+        assert_eq!(options(bold), ["O primeiro", "O último"]);
+        assert_eq!(
+            question("", Some(("aprovar o servidor".into(), String::new()))),
+            "aprovar o servidor"
+        );
+    }
+
+    /// Os PRs que um texto cita: o link, `dono/repo#n` e o número depois de «PR»; um `#12` solto pode
+    /// ser um card.
+    #[test]
+    fn only_the_prs_a_text_names_are_cited() {
+        let got = cited(
+            "Olha o https://github.com/acme/frete/pull/7, o (acme/loja#12). O card #55 e a issue 9 \
+             não; os PRs #31 e 32, sim.",
+            "acme/loja",
+        );
+        let got: Vec<String> = got.iter().map(|(r, n)| format!("{r}#{n}")).collect();
+        assert_eq!(
+            got,
+            [
+                "acme/frete#7",
+                "acme/loja#12",
+                "acme/loja#31",
+                "acme/loja#32"
+            ]
+        );
+    }
+
+    /// Uma linha do transcript de um trabalho, como o Claude Code a grava.
+    fn said_line(kind: &str, id: &str, at: i64, text: &str) -> String {
+        let end = (kind == "assistant").then_some("end_turn");
+        json!({"type": kind, "uuid": id, "sessionId": "s", "cwd": "/src/loja",
+            "timestamp": time::iso(at), "message": {"role": kind, "stop_reason": end,
+            "content": [{"type": "text", "text": text}]}})
+        .to_string()
+            + "\n"
+    }
+
+    fn append(path: &Path, s: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        f.write_all(s.as_bytes()).unwrap();
+    }
+
+    /// Onde fica o transcript de uma sessão que roda em `dir`.
+    fn conversation(cfg: &Config, dir: &Path, session: &str) -> PathBuf {
+        let slug: String = dir
+            .display()
             .to_string()
-                + "\n"
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let folder = cfg.claude_dir.join("projects").join(slug);
+        folder.join(format!("{session}.jsonl"))
+    }
+
+    /// O transcript se lê em pedaços: cada passada lê só o que cresceu, até a última linha inteira. Dele
+    /// saem o plano e a conversa: a resposta que fechou a vez e a primeira a cada mensagem; o briefing e
+    /// a narração, não.
+    #[test]
+    fn the_transcript_is_read_as_it_grows() {
+        let cfg = config("plano-trabalho");
+        let path = cfg.data_dir.join("s.jsonl");
+        let mut h = Heard {
+            path: path.clone(),
+            ..Heard::default()
         };
-        let mut last = Last::default();
-        let write = |s: &str| {
-            let mut f = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-                .unwrap();
-            f.write_all(s.as_bytes()).unwrap();
-            std::fs::metadata(&path).unwrap().len()
-        };
-        let len = write(&line(
-            "Plano:\n- Ler a importação\n- Mudar a chave\n- Rodar os testes",
-        ));
-        let states = |p: &[tasks::Step]| p.iter().map(|s| s.state.clone()).collect::<Vec<_>>();
-        assert_eq!(
-            states(&last.plan("s", &path, len)),
-            ["agora", "depois", "depois"]
-        );
+        let states = |h: &Heard| h.plan.iter().map(|s| s.state.clone()).collect::<Vec<_>>();
+        let plan = "Plano:\n- Ler a importação\n- Mudar a chave\n- Rodar os testes";
+        append(&path, &said_line("user", "u1", 1_000, "Leia o briefing"));
+        append(&path, &said_line("assistant", "a1", 2_000, plan));
+        h.read();
+        assert_eq!(states(&h), ["agora", "depois", "depois"]);
         // Meia linha ainda não conta; quando ela fecha, conta uma vez só.
-        let next = line("Passo 2: mudando a chave.");
-        let (head, tail) = next.split_at(20);
-        let len = write(head);
-        assert_eq!(states(&last.plan("s", &path, len))[1], "depois");
-        let len = write(tail);
-        assert_eq!(
-            states(&last.plan("s", &path, len)),
-            ["feito", "agora", "depois"]
+        let next = said_line("assistant", "a2", 3_000, "Passo 2: mudando a chave.");
+        let (start, tail) = next.split_at(20);
+        append(&path, start);
+        h.read();
+        assert_eq!(states(&h)[1], "depois");
+        append(&path, tail);
+        h.read();
+        h.read();
+        assert_eq!(states(&h), ["feito", "agora", "depois"]);
+        assert_eq!((h.planned, h.said.len(), h.asked), (3_000, 0, Some(1_000)));
+
+        append(&path, &said_line("user", "u2", 4_000, "qual modelo?"));
+        append(&path, &said_line("assistant", "a3", 5_000, "O Sonnet."));
+        append(
+            &path,
+            &said_line("assistant", "a4", 6_000, "Sigo com o passo 2."),
         );
+        h.read();
+        let said: Vec<(&str, i64)> = h.said.iter().map(|m| (m.text.as_str(), m.at)).collect();
         assert_eq!(
-            states(&last.plan("s", &path, len)),
-            ["feito", "agora", "depois"]
+            said,
+            [("Passo 2: mudando a chave.", 3_000), ("O Sonnet.", 5_000)]
         );
+        assert_eq!(h.end.unwrap().0.text, "Sigo com o passo 2.");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
-    /// O que o trabalho mudou é o diff da pasta dele, com os arquivos novos, os maiores primeiro.
+    /// O que o trabalho mudou desde que começou: os commits dele e o que está por commitar, os maiores
+    /// primeiro e os gerados no fim. O que a branch já trazia, e o que já estava mudado na pasta, não.
     #[test]
     fn changed_files_come_from_the_folder_diff() {
         let cfg = config("arquivos-trabalho");
@@ -1518,24 +1979,58 @@ mod tests {
                 .success();
             assert!(ok, "git {args:?}");
         };
-        git(&["init", "-q"]);
+        let old = |file: &str, body: &str| {
+            std::fs::write(dir.join(file), body).unwrap();
+            let f = std::fs::File::options().write(true).open(dir.join(file));
+            let before = std::time::SystemTime::now() - Duration::from_secs(7_200);
+            f.unwrap().set_modified(before).unwrap();
+        };
+        let list = |since: i64| -> Vec<(String, u32, u32)> {
+            let files = changed(&dir, since).unwrap().into_iter();
+            files.map(|f| (f.file, f.add, f.del)).collect()
+        };
+        git(&["init", "-q", "-b", "feat"]);
         std::fs::write(dir.join("src/a.rs"), "1\n2\n3\n").unwrap();
+        old("velho.rs", "1\n");
+        old("à mão.txt", "1\n");
         git(&["add", "."]);
-        git(&["commit", "-qm", "base"]);
-        assert_eq!(changed(&dir), Some(vec![]));
+        // A branch já trazia um commit grande, de antes do trabalho.
+        git(&["commit", "-qm", "base", "--date=2026-12-01T10:00:00Z"]);
+        std::fs::write(dir.join("src/grande.rs"), "x\n".repeat(900)).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "da branch"]);
+        old("velho.rs", "1\n2\n3\n");
+        old("rascunho.txt", "de antes\n");
+        std::thread::sleep(Duration::from_millis(1_100));
+        let since = time::now_ms();
+        assert_eq!(list(since), [], "só leu: nada mudou");
+
         std::fs::write(dir.join("src/a.rs"), "1\nnovo\n3\n4\n").unwrap();
         std::fs::write(dir.join("src/b.rs"), "x\n").unwrap();
-        let files: Vec<(String, u32, u32)> = changed(&dir)
-            .unwrap()
-            .into_iter()
-            .map(|f| (f.file, f.add, f.del))
-            .collect();
         assert_eq!(
-            files,
+            list(since),
             [("src/a.rs".into(), 2, 1), ("src/b.rs".into(), 1, 0)]
         );
+        // Commitado, continua sendo dele; a trava das dependências fica no fim.
+        std::fs::write(dir.join("Cargo.lock"), "x\n".repeat(50)).unwrap();
+        std::thread::sleep(Duration::from_millis(1_100));
+        git(&["add", "src", "Cargo.lock"]);
+        git(&["commit", "-qm", "meu"]);
+        std::fs::remove_file(dir.join("à mão.txt")).unwrap();
         assert_eq!(
-            changed(&cfg.data_dir.join("nada")),
+            list(since),
+            [
+                ("src/a.rs".into(), 2, 1),
+                ("src/b.rs".into(), 1, 0),
+                ("à mão.txt".into(), 0, 1),
+                ("Cargo.lock".into(), 50, 0)
+            ]
+        );
+        // O que chegou por merge, ou já está na principal do remoto, não foi ele quem fez.
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        assert_eq!(list(since), [("à mão.txt".into(), 0, 1)]);
+        assert_eq!(
+            changed(&cfg.data_dir.join("nada"), 0),
             None,
             "fora de um repositório, fica o que se sabia"
         );
@@ -1556,7 +2051,8 @@ mod tests {
             (Some("done"), Some("idle"), "pronto"),
             (Some("failed"), None, "falhou"),
             (Some("stopped"), None, "parado"),
-            (Some("working"), None, "parado"),
+            // Acabou de acordar: o CLI ainda não diz em que pé ela está.
+            (Some("working"), None, "rodando"),
             (Some("novo"), Some("busy"), "rodando"),
             (None, None, "parado"),
         ] {
@@ -1601,7 +2097,7 @@ mod tests {
         std::fs::create_dir_all(projects.join("-src-outra")).unwrap();
         std::fs::write(
             projects.join("-src-outra/s2.jsonl"),
-            msg("assistant", "x".repeat(700).as_str()),
+            msg("assistant", "x".repeat(700).as_str()) + "\n",
         )
         .unwrap();
         let raw = json!([
@@ -1615,17 +2111,16 @@ mod tests {
         let list = parse(&cfg, raw.as_array().unwrap(), &mut Last::default(), &ours);
         assert_eq!(
             list.iter()
-                .map(|a| (a.id.as_str(), a.state.as_str(), a.started_at))
+                .map(|a| (a.id.as_str(), a.state.as_str(), a.alive))
                 .collect::<Vec<_>>(),
-            [("aaaa1111", "pronto", 7), ("bbbb2222", "rodando", 8)],
+            [("aaaa1111", "pronto", false), ("bbbb2222", "rodando", true)],
             "a sessão sem id curto (a interativa) nem entra"
         );
         let first = list[0].last.as_deref().unwrap();
         assert!(first.starts_with("Corrigi o frete; senha="), "{first}");
         assert!(!first.contains("hunter2"), "{first}");
         let long = list[1].last.as_deref().unwrap();
-        assert_eq!(long.chars().count(), LAST_CHARS + 1);
-        assert!(long.ends_with('…'));
+        assert_eq!(long.chars().count(), 700, "inteira");
         let theirs = parse(
             &cfg,
             raw.as_array().unwrap(),
@@ -1714,35 +2209,46 @@ mod tests {
         assert!(s.pid.is_none() && !s.web);
         assert!(Path::new(s.briefing.as_deref().unwrap()).is_file());
 
-        let agent = |state: &str, at: i64, last: Option<&str>| Agent {
-            id: "1a2b3c4d".into(),
-            session: "s-fim".into(),
-            cwd: repo.display().to_string(),
-            state: state.into(),
-            started_at: at,
-            last: last.map(String::from),
-            plan: vec![],
+        let agent = |state: &str, last: Option<&str>| {
+            let end = last.map(|text| Told {
+                text: text.into(),
+                at: time::now_ms() + 1,
+                from: Some(text.into()),
+                ..Told::default()
+            });
+            Agent {
+                id: "1a2b3c4d".into(),
+                session: "s-fim".into(),
+                cwd: repo.display().to_string(),
+                state: state.into(),
+                alive: matches!(state, "rodando" | ASKS),
+                last: last.map(String::from),
+                heard: Heard {
+                    end: end.map(|m| (m, true)),
+                    worked: true,
+                    ..Heard::default()
+                },
+            }
         };
+        let mut seen = Last::default();
+        let mut follow = |agents: &[Agent], now: i64| {
+            for end in super::follow(&cfg, agents, &mut seen, now) {
+                end.join().unwrap();
+            }
+        };
+        let now = || time::now_ms() + 1;
         // Rodando: o progresso é o que ele diz que está fazendo.
         follow(
-            &cfg,
-            &[agent("rodando", 0, Some("Lendo a raiz.\n\nDepois conto."))],
+            &[agent("rodando", Some("Lendo a raiz.\n\nDepois conto."))],
+            now(),
         );
         let s = tasks::load(&path).unwrap();
         assert_eq!(s.task.progress.as_deref(), Some("Lendo a raiz."));
         assert_eq!(s.conversa.as_deref(), Some("s-fim"));
 
         // A pergunta: «precisa de você», com ela à vista, sem o que ele contou antes dela.
-        follow(
-            &cfg,
-            &[agent(
-                ASKS,
-                0,
-                Some(
-                    "Li o briefing. Ainda não listei nada.\n\nListo também as pastas ocultas?\n\n",
-                ),
-            )],
-        );
+        let asks = "Li o briefing. Ainda não listei nada.\n\nListo também as pastas ocultas?\n\n";
+        follow(&[agent(ASKS, Some(asks))], now());
         let s = tasks::load(&path).unwrap();
         assert_eq!(
             (s.task.state.as_str(), s.task.summary.as_deref()),
@@ -1750,22 +2256,21 @@ mod tests {
         );
         assert_eq!(s.task.progress, None);
 
-        // A resposta: o CLI fecha a sessão parada e a retoma com a resposta, na mesma conversa.
-        answer(&cfg, &path, "Não, só as visíveis.").unwrap();
+        // Com o processo dela fechado, a pergunta continua de pé.
+        follow(&[agent("parado", None)], now());
+        assert_eq!(tasks::load(&path).unwrap().task.state, ASKS);
+
+        // A resposta: o CLI fecha a sessão parada e a acorda com ela, na mesma conversa e com as opções
+        // do começo: com qualquer opção a mais, ele abriria uma cópia, com outro modelo.
+        let listed = time::now_ms();
+        std::thread::sleep(Duration::from_millis(2));
+        resume(&cfg, &path, "Não, só as visíveis.").unwrap();
         let s = tasks::load(&path).unwrap();
         assert_eq!((s.task.state.as_str(), s.respostas), ("rodando", 1));
-        // Com o mesmo nome do começo: a cópia que o CLI abre não sai do «leme · …».
         let resumed = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
-        assert!(
-            resumed
-                .lines()
-                .next()
-                .unwrap()
-                .starts_with("--bg --name leme · listar ")
-        );
         assert_eq!(
             resumed.lines().last(),
-            Some("--bg --name leme · listar --resume s-fim Não, só as visíveis.")
+            Some("--bg --resume s-fim Não, só as visíveis.")
         );
         let stopped = std::fs::read_to_string(repo.join("args-stop.txt")).unwrap();
         assert_eq!(stopped.trim(), "stop 1a2b3c4d");
@@ -1774,29 +2279,25 @@ mod tests {
             Some("1a2b3c4d"),
             "a mesma conversa, o mesmo id"
         );
-        assert!(
-            answer(&cfg, &path, "de novo").is_err(),
-            "não espera resposta"
-        );
-        // O CLI ainda lista a sessão de antes da resposta, parada: não vale.
-        let answered = s.respondido.unwrap();
-        follow(&cfg, &[agent("parado", answered - 5_000, None)]);
+        // A lista pedida antes de ele acordar ainda o diz parado: não vale.
+        follow(&[agent("parado", None)], listed);
         assert_eq!(tasks::load(&path).unwrap().task.state, "rodando");
 
-        // No fim: a última mensagem inteira do transcript e o resumo do Haiku, uma vez.
-        let slug: String = repo
-            .display()
-            .to_string()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect();
-        let folder = cfg.claude_dir.join("projects").join(slug);
-        std::fs::create_dir_all(&folder).unwrap();
-        let last = format!("A raiz tem README.md e src/. {}", "Nada mudou. ".repeat(80));
-        let line = json!({"type": "assistant", "timestamp": "2026-12-15T12:00:00Z",
-            "sessionId": "s-fim", "message": {"content": [{"type": "text", "text": last}]}});
-        std::fs::write(folder.join("s-fim.jsonl"), format!("{line}\n")).unwrap();
-        follow(&cfg, &[agent("pronto", answered + 10, Some("cortada"))]);
+        // No fim: a última mensagem inteira e o resumo do Haiku, uma vez.
+        let last = format!(
+            "A raiz tem README.md e src/. {}",
+            "Nada mudou. ".repeat(900)
+        );
+        // O que o operador escreve enquanto isso é para o trabalho: quem resume não o lê.
+        tasks::tell(&cfg, &s.task.id, "e as ocultas?").unwrap();
+        follow(&[agent("pronto", Some(last.trim()))], now());
+        let mine = |m: &Told| m.from.is_none();
+        assert!(
+            tasks::told(&path)
+                .iter()
+                .filter(|m| mine(m))
+                .all(|m| m.sent.is_none())
+        );
         let s = tasks::load(&path).unwrap();
         assert_eq!(s.task.state, "pronto");
         assert_eq!(
@@ -1805,7 +2306,6 @@ mod tests {
         );
         assert_eq!(s.task.text.as_deref(), Some(last.trim()));
         assert!(s.task.ended_at.is_some() && s.web);
-        assert!(!path.with_extension("fim").exists());
         let worker = std::fs::read_to_string(cfg.data_dir.join("cerebro/args-worker.txt")).unwrap();
         assert_eq!(worker.lines().count(), 1);
         assert!(
@@ -1814,7 +2314,7 @@ mod tests {
                 && worker.contains("--strict-mcp-config"),
             "{worker}"
         );
-        follow(&cfg, &[agent("pronto", answered + 10, None)]);
+        follow(&[agent("pronto", None)], now());
         let worker = std::fs::read_to_string(cfg.data_dir.join("cerebro/args-worker.txt")).unwrap();
         assert_eq!(worker.lines().count(), 1, "resumiu duas vezes");
         // O núcleo grava o fim, de onde vem a linha da conversa.
@@ -1839,22 +2339,28 @@ mod tests {
         copy.task.state = ASKS.into();
         let copy_path = tasks::path(&cfg, "trabalho:copia");
         tasks::save(&copy_path, &copy).unwrap();
-        answer(&cfg, &copy_path, "COPIA, só as visíveis.").unwrap();
+        resume(&cfg, &copy_path, "COPIA, só as visíveis.").unwrap();
         assert_eq!(
             tasks::load(&copy_path).unwrap().cli.as_deref(),
             Some("9f8e7d6c")
         );
 
-        // Saiu da lista depois do primeiro minuto: parou.
+        // Um minuto seguido fora da lista: parou. Uma listagem ruim no meio não conta.
         let mut gone = tasks::load(&path).unwrap();
         gone.task.id = "trabalho:sumiu".into();
         gone.task.state = "rodando".into();
-        gone.task.started_at = time::now_ms() - 120_000;
-        gone.respondido = None;
+        (gone.respondido, gone.acordando) = (None, None);
         let gone_path = tasks::path(&cfg, "trabalho:sumiu");
         tasks::save(&gone_path, &gone).unwrap();
-        follow(&cfg, &[]);
-        assert_eq!(tasks::load(&gone_path).unwrap().task.state, "parado");
+        let state = || tasks::load(&gone_path).unwrap().task.state;
+        let t = now();
+        follow(&[], t);
+        follow(&[agent("rodando", Some("Contando."))], t + 50_000);
+        follow(&[], t + 70_000);
+        follow(&[], t + 120_000);
+        assert_eq!(state(), "rodando");
+        follow(&[], t + 131_000);
+        assert_eq!(state(), "parado");
 
         // Parar: o `claude stop` e a tarefa parada; a lista velha do CLI não a faz voltar.
         let mut running = gone.clone();
@@ -1863,7 +2369,7 @@ mod tests {
         let run_path = tasks::path(&cfg, "trabalho:parar");
         tasks::save(&run_path, &running).unwrap();
         assert_eq!(stop(&cfg, &run_path).unwrap(), "parei «listar»");
-        follow(&cfg, &[agent("rodando", time::now_ms(), Some("ainda"))]);
+        follow(&[agent("rodando", Some("ainda"))], now());
         let back = tasks::load(&run_path).unwrap();
         assert_eq!(
             (back.task.state.as_str(), back.task.summary.as_deref()),
@@ -1903,23 +2409,13 @@ mod tests {
             ..Saved::default()
         };
         tasks::save(&path, &job).unwrap();
-        let slug: String = repo
-            .display()
-            .to_string()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect();
-        let folder = cfg.claude_dir.join("projects").join(slug);
-        std::fs::create_dir_all(&folder).unwrap();
-        let conv = folder.join("s-z.jsonl");
-        let add = |v: Value| {
-            let mut f = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&conv)
-                .unwrap();
-            writeln!(f, "{v}").unwrap();
-        };
+        let conv = conversation(&cfg, &repo, "s-z");
+        let add = |v: Value| append(&conv, &format!("{v}\n"));
+        let mut last = Last::default();
+        append(
+            &conv,
+            &said_line("user", "u0", time::now_ms(), "O briefing"),
+        );
         let use_ = |id: &str| json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": "cargo test"}}]}});
         let back = |id: &str| json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": "ok"}]}});
         add(
@@ -1933,8 +2429,8 @@ mod tests {
         assert!(!paused(&conv), "duas ferramentas rodando");
 
         let said = tasks::tell(&cfg, "trabalho:z", "só o backend").unwrap();
-        assert_eq!(said, "vai na próxima pausa de «settings»");
-        deliver(&cfg);
+        assert_eq!(said, "a mensagem foi para «settings»");
+        deliver(&cfg, &mut last);
         assert!(
             !repo.join("args-bg.txt").exists(),
             "não parou o trabalho no meio do teste"
@@ -1947,66 +2443,270 @@ mod tests {
         )
         .unwrap();
         add(back("t1"));
-        deliver(&cfg);
+        deliver(&cfg, &mut last);
         assert!(
             !repo.join("args-bg.txt").exists(),
             "uma das duas ainda roda"
         );
         add(back("t2"));
         assert!(paused(&conv));
-        deliver(&cfg);
-        deliver(&cfg);
-        let bg = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
-        assert_eq!(bg.matches("--resume").count(), 1, "uma vez só: {bg}");
+        deliver(&cfg, &mut last);
+        deliver(&cfg, &mut last);
+        let bg = || std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+        let resumes = || bg().matches("--resume").count();
+        let first = bg();
+        assert_eq!(resumes(), 1, "uma vez só: {first}");
         assert!(
-            bg.starts_with(
-                "--bg --name leme · settings --resume s-z O operador diz, no meio do trabalho: só o backend, a tela fica \
-                 para outro PR"
+            first.starts_with(
+                "--bg --resume s-z O operador diz: só o backend, a tela fica para outro PR\n\n(Isto é uma \
+                 conversa"
             ),
-            "{bg}"
+            "{first}"
         );
         let stop = std::fs::read_to_string(repo.join("args-stop.txt")).unwrap();
         assert_eq!(stop.trim(), "stop 1a2b3c4d");
-        let told = tasks::told(&path);
-        assert!(
-            told[0].read.is_some() && told[0].error.is_none(),
-            "{told:?}"
+        // Entregue não é lida: ela só vale quando aparece na conversa do trabalho, e a seguinte espera.
+        assert!(tasks::told(&path)[0].read.is_none());
+        tasks::tell(&cfg, "trabalho:z", "e o teste do lote também").unwrap();
+        deliver(&cfg, &mut last);
+        assert_eq!(resumes(), 1, "a primeira ainda não chegou");
+        append(
+            &conv,
+            &said_line("user", "u1", time::now_ms(), "O operador diz: só o backend"),
         );
+        deliver(&cfg, &mut last);
+        assert!(tasks::told(&path)[0].read.is_some());
+        deliver(&cfg, &mut last);
+        assert_eq!(resumes(), 1, "ele ainda não respondeu à primeira");
         let s = tasks::load(&path).unwrap();
-        assert_eq!(
-            s.task.progress.as_deref(),
-            Some("seguindo com a sua mensagem")
-        );
         assert_eq!((s.respostas, s.respondido.is_some()), (0, true));
 
         // Parado numa pergunta, com uma ferramenta pendurada no fim: é pausa, e vale como resposta.
         add(use_("t3"));
-        tasks::tell(&cfg, "trabalho:z", "e o teste do lote também").unwrap();
         let mut asks = tasks::load(&path).unwrap();
         asks.task.state = ASKS.into();
         tasks::save(&path, &asks).unwrap();
-        deliver(&cfg);
+        deliver(&cfg, &mut last);
         let s = tasks::load(&path).unwrap();
         assert_eq!((s.task.state.as_str(), s.respostas), ("rodando", 1));
+        assert_eq!(resumes(), 2);
+        append(
+            &conv,
+            &said_line("user", "u2", time::now_ms(), "O operador diz: e o teste"),
+        );
+        append(
+            &conv,
+            &said_line("assistant", "a2", time::now_ms(), "Rodo o do lote também."),
+        );
+        deliver(&cfg, &mut last);
         assert!(tasks::told(&path)[1].read.is_some());
 
-        // Não chegou: fica com o motivo, e a tarefa como estava; editada, volta à fila.
+        // Não chegou: fica com o motivo, em português, e a tarefa como estava; de novo, volta à fila.
         add(back("t3"));
+        let error = || tasks::told(&path)[2].error.clone().unwrap_or_default();
         tasks::tell(&cfg, "trabalho:z", "recusa isso").unwrap();
-        deliver(&cfg);
-        let failed = &tasks::told(&path)[2];
+        deliver(&cfg, &mut last);
         assert!(
-            failed.read.is_none()
-                && failed
-                    .error
-                    .as_deref()
-                    .is_some_and(|e| e.starts_with("a mensagem não chegou a «settings»")),
-            "{failed:?}"
+            error().contains("aceite a pergunta de confiança e tente de novo"),
+            "{}",
+            error()
         );
         assert_eq!(tasks::load(&path).unwrap().task.state, "rodando");
         tasks::retell(&cfg, "trabalho:z", 3, Some("tenta de novo")).unwrap();
-        let again = &tasks::told(&path)[2];
-        assert_eq!((again.sent, again.error.as_deref()), (None, None));
+        assert_eq!((tasks::told(&path)[2].sent, error()), (None, String::new()));
+
+        // Entregue e nunca vista na conversa dele: o CLI a perdeu, e quem escreveu fica sabendo.
+        std::thread::sleep(Duration::from_millis(2));
+        deliver(&cfg, &mut last);
+        let list = tasks::told_path(&path);
+        let sent = tasks::told(&path)[2].sent.unwrap();
+        let body = std::fs::read_to_string(&list).unwrap();
+        let late = (sent - LOST_MS - 1).to_string();
+        std::fs::write(&list, body.replace(&sent.to_string(), &late)).unwrap();
+        // Só a hora da entrega: a última vez que ele ouviu alguém é de antes dela.
+        last.heard.get_mut("s-z").unwrap().asked = Some(sent - LOST_MS - 2);
+        deliver(&cfg, &mut last);
+        assert_eq!(error(), "não chegou ao trabalho: tente de novo");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O roteiro do operador, do começo ao fim, com a lista e o transcript do CLI: a pergunta no fim de
+    /// uma mensagem de 8 mil caracteres, a resposta, a continuação noutra sessão que o CLI diz ter
+    /// começado antes da resposta e que por um instante aparece sem processo, a segunda e a terceira
+    /// mensagens seguidas, e o app reaberto. Nada se perde, nada se repete, e a sessão viva nunca vira
+    /// «parou sem terminar».
+    #[test]
+    fn a_whole_conversation_with_a_job_loses_nothing() {
+        crate::brain::tests::use_fake_claude();
+        let mut cfg = config("trabalho-conversa");
+        let repo = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(&repo).unwrap();
+        cfg.repos = vec![("acme/loja".into(), repo.clone())];
+        cfg.claude_dir = cfg.data_dir.join("claude");
+        cfg.ensure_data_dir().unwrap();
+        let args = json!({"repo": "loja", "nome": "chave", "briefing": "Analise a chave."});
+        launch(&cfg, &launch_args(&cfg, &args, "pedidos").unwrap()).unwrap();
+        let id = tasks::all(&cfg).pop().unwrap().task.id;
+        let path = tasks::path(&cfg, &id);
+        let began = time::now_ms() - 600_000;
+        let mut last = Last::default();
+        let pass = |last: &mut Last, id: &str, session: &str, state: Value| {
+            let mut raw = json!({"id": id, "sessionId": session, "kind": "background",
+                "cwd": repo, "startedAt": began});
+            raw.as_object_mut()
+                .unwrap()
+                .extend(state.as_object().unwrap().clone());
+            let agents = parse(&cfg, &[raw], last, &HashSet::from([id.to_string()]));
+            for end in follow(&cfg, &agents, last, time::now_ms() + 1) {
+                end.join().unwrap();
+            }
+            tasks::load(&path).unwrap()
+        };
+        let running = || json!({"state": "working", "status": "busy", "pid": 1});
+        let texts = |last: &str| {
+            let s = tasks::load(&path).unwrap();
+            let list = tasks::talk(&path, &s);
+            assert_eq!(list.last().unwrap().text, last);
+            list.into_iter()
+                .map(|m| (m.from.is_none(), m.text))
+                .collect::<Vec<_>>()
+        };
+
+        // A pergunta no fim da mensagem longa, sem «…» em lugar nenhum.
+        let ask = "Fico com o primeiro pedido da chave repetida ou com o último?";
+        let long = format!(
+            "**O que encontrei**\n\nSó li. {}\n\n**Próximo passo**\n\n{ask}\n- O primeiro\n- O último",
+            "A importação grava um pedido por linha do lote. ".repeat(170)
+        );
+        assert!(long.chars().count() > 8_000);
+        let first = conversation(&cfg, &repo, "s-1");
+        append(
+            &first,
+            &said_line("user", "u0", began, "Leia inteiro o briefing"),
+        );
+        append(&first, &said_line("assistant", "a0", began + 1_000, &long));
+        let s = pass(
+            &mut last,
+            "1a2b3c4d",
+            "s-1",
+            json!({"state": "blocked", "pid": 1}),
+        );
+        assert_eq!(
+            (s.task.state.as_str(), s.task.summary.as_deref()),
+            (ASKS, Some(ask))
+        );
+        assert_eq!(s.task.text.as_deref(), Some(long.as_str()));
+        assert_eq!(s.task.options, ["O primeiro", "O último"]);
+
+        // A resposta. A continuação sai com outro id e noutra conversa, com a hora de começo antiga.
+        tasks::tell(&cfg, &id, "COPIA: o último").unwrap();
+        assert_eq!(texts("COPIA: o último").len(), 2, "aparece na hora");
+        assert!(deliver(&cfg, &mut last), "alguém espera resposta");
+        let copy = "9f8e7d6c";
+        let s = pass(&mut last, copy, "s-2", json!({"state": "working"}));
+        assert_eq!(
+            (s.cli.as_deref(), s.task.state.as_str()),
+            (Some(copy), "rodando")
+        );
+        let second = conversation(&cfg, &repo, "s-2");
+        append(&second, &std::fs::read_to_string(&first).unwrap());
+        append(
+            &second,
+            &said_line(
+                "user",
+                "u1",
+                time::now_ms(),
+                "O operador diz: COPIA: o último",
+            ),
+        );
+        append(
+            &second,
+            &said_line(
+                "assistant",
+                "a1",
+                time::now_ms(),
+                "Certo, fico com o último.",
+            ),
+        );
+        let s = pass(&mut last, copy, "s-2", running());
+        assert_eq!(
+            s.task.progress.as_deref(),
+            Some("Certo, fico com o último.")
+        );
+        assert_eq!(s.conversa.as_deref(), Some("s-2"));
+
+        // A segunda e a terceira, seguidas, com ele rodando: uma de cada vez, sem apagar a anterior.
+        tasks::tell(&cfg, &id, "qual modelo foi usado?").unwrap();
+        deliver(&cfg, &mut last);
+        deliver(&cfg, &mut last);
+        tasks::tell(&cfg, &id, "e o teste do lote?").unwrap();
+        deliver(&cfg, &mut last);
+        let waiting = tasks::told(&path);
+        assert!(
+            waiting[3].sent.is_some() && waiting[4].sent.is_none(),
+            "{waiting:?}"
+        );
+        append(
+            &second,
+            &said_line("user", "u2", time::now_ms(), "O operador diz: qual modelo"),
+        );
+        append(
+            &second,
+            &said_line("assistant", "a2", time::now_ms(), "O Sonnet 5.6."),
+        );
+        pass(&mut last, copy, "s-2", running());
+        deliver(&cfg, &mut last);
+        deliver(&cfg, &mut last);
+        append(
+            &second,
+            &said_line("user", "u3", time::now_ms(), "O operador diz: e o teste"),
+        );
+        append(
+            &second,
+            &said_line("assistant", "a3", time::now_ms(), "Passa nos três casos."),
+        );
+        deliver(&cfg, &mut last);
+        let s = pass(&mut last, copy, "s-2", json!({"state": "done"}));
+        assert_eq!(s.task.state, "pronto");
+
+        // O app reaberto: outra leitura do começo, a mesma conversa.
+        let whole = texts("Passa nos três casos.");
+        let words = [
+            (false, long.as_str()),
+            (true, "COPIA: o último"),
+            (false, "Certo, fico com o último."),
+            (true, "qual modelo foi usado?"),
+            (true, "e o teste do lote?"),
+            (false, "O Sonnet 5.6."),
+            (false, "Passa nos três casos."),
+        ];
+        let got: Vec<(bool, &str)> = whole.iter().map(|(me, t)| (*me, t.as_str())).collect();
+        assert_eq!(got, words);
+        assert!(
+            tasks::told(&path)
+                .iter()
+                .all(|m| m.read.is_some() && m.error.is_none())
+        );
+
+        // Acabado, ele ainda responde, e a resposta não toma o lugar do resultado.
+        let mut again = Last::default();
+        let result = s.task.summary.clone();
+        tasks::tell(&cfg, &id, "obrigado! quanto tempo levou?").unwrap();
+        deliver(&cfg, &mut again);
+        append(
+            &second,
+            &said_line("user", "u4", time::now_ms(), "O operador diz: obrigado"),
+        );
+        append(
+            &second,
+            &said_line("assistant", "a4", time::now_ms(), "Dez minutos."),
+        );
+        deliver(&cfg, &mut again);
+        let s = pass(&mut again, copy, "s-2", json!({"state": "done"}));
+        assert_eq!((s.task.state.as_str(), s.voltas), ("pronto", 1));
+        assert_eq!(s.task.text.as_deref(), Some("Passa nos três casos."));
+        assert_eq!(s.task.summary, result);
+        assert_eq!(texts("Dez minutos.").len(), words.len() + 2);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

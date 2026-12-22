@@ -127,7 +127,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "dizer_ao_trabalho",
-            "description": "Deixa uma mensagem do operador para uma tarefa do leme que está rodando (uma pesquisa ou um trabalho num repositório): ela entra na fila e vai na próxima pausa dele, sem parar nem perder o que ele já fez, e o operador a edita ou a tira até ela ser lida. Só com as palavras do operador neste turno, literais, em texto: «diz ao trabalho das settings: só o backend» leva «só o backend». Nunca para dizer algo seu. Ache o id com tarefa, sem id.",
+            "description": "Deixa uma mensagem do operador para uma pesquisa que está rodando ou para um trabalho num repositório, rodando, esperando resposta ou já acabado: ela vai na próxima pausa dele, sem perder o que ele já fez, e ele responde na conversa dele. Só com as palavras do operador neste turno, literais, em texto: «diz ao trabalho das settings: só o backend» leva «só o backend». Nunca para dizer algo seu. Ache o id com tarefa, sem id.",
             "inputSchema": {"type": "object", "properties": {
                 "id": {"type": "string", "description": "o id da tarefa, como a lista de tarefa o mostra"},
                 "texto": {"type": "string", "description": "o que o operador mandou dizer, com as palavras dele, literais"}},
