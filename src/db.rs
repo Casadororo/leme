@@ -26,6 +26,7 @@ const LOCKED: &str = "database is locked";
 /// `pr` guarda o que o vigia sabia de cada PR aberto na passada anterior (o CI, o conflito, o review
 /// pedido ao operador e o último review recebido), para avisar só o que mudou; `waiting` guarda os
 /// PRs parados por causa do operador na última passada (`watch::waiting`), que a tela mostra.
+/// `pull` guarda o painel dos PRs da última passada (`watch::pulls`).
 /// `request` guarda cada mensagem do operador ao chegar e o destino dela, e `born`, o que nasceu de cada uma
 /// (`requests.rs`).
 /// `invalid` guarda o «não vale mais» do operador: o fato (pelo id) e o trecho (a rodada, pelo id
@@ -85,6 +86,9 @@ CREATE TABLE IF NOT EXISTS pr(
 CREATE TABLE IF NOT EXISTS waiting(
   url TEXT PRIMARY KEY, name TEXT NOT NULL, title TEXT NOT NULL, kind INTEGER NOT NULL,
   at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS pull(
+  url TEXT PRIMARY KEY, name TEXT NOT NULL, title TEXT NOT NULL, state TEXT NOT NULL,
+  what TEXT NOT NULL, task TEXT, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS invalid(
   kind TEXT NOT NULL CHECK(kind IN ('fato','trecho')), id TEXT NOT NULL, at INTEGER NOT NULL,
   PRIMARY KEY(kind, id)) WITHOUT ROWID;

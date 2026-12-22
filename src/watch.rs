@@ -11,11 +11,16 @@
 //!   mais de `QUIET`), um evento `resumo` diz numa linha o que essa passada achou desde a anterior:
 //!   os merges e o que mudou nos PRs abertos. A conversa mostra só ele, no lugar dos eventos que ele
 //!   cobre (`cobre`); os eventos continuam no banco, e o cérebro os recebe como sempre.
+//! - A aprovação e o merge de um PR que nasceu de um trabalho do leme viram um evento `pr`, que a
+//!   conversa mostra (`of_job`).
+//! - Todos os PRs do operador, os que pedem a revisão dele e os que entraram hoje ficam na tabela
+//!   `pull`, para o painel (`pulls`).
 
 use crate::Res;
 use crate::config::Config;
 use crate::db::{self, Event, Fact, Log};
 use crate::redact::redact;
+use crate::tasks::{self, Saved};
 use crate::time::{self, DAY_MS, now_ms};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -48,11 +53,15 @@ const QUERY: &str =
   asked: search(query: $asked, type: ISSUE, first: 100) @skip(if: $more) { nodes { ...pr } }
   merged: search(query: $merged, type: ISSUE, first: 100, after: $after) {
     pageInfo { hasNextPage endCursor }
-    nodes { ... on PullRequest { number url mergedAt repository { nameWithOwner } } }
+    nodes { ... on PullRequest {
+      number url title createdAt mergedAt repository { nameWithOwner }
+      latestReviews(first: 20) { nodes { author { login } state submittedAt } }
+    } }
   }
 }
 fragment pr on PullRequest {
-  number url title mergeable isDraft updatedAt repository { nameWithOwner }
+  number url title mergeable isDraft createdAt updatedAt repository { nameWithOwner }
+  reviewRequests { totalCount }
   commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
   latestReviews(first: 20) { nodes { author { login } state submittedAt } }
 }";
@@ -106,6 +115,36 @@ pub struct Waiting {
     pub kind: String,
 }
 
+/// Um PR do painel: os abertos do operador, os que pedem a revisão dele e os que entraram hoje.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+pub struct Pull {
+    /// `dono/repositorio#número`.
+    pub name: String,
+    pub title: String,
+    pub url: String,
+    /// `vermelho` (o CI), `revisao`, `aberto`, `entrou` (hoje) ou `review` (o PR é de outra pessoa e
+    /// pede a revisão do operador).
+    pub state: String,
+    /// O que fazer, ou o detalhe («rascunho»), em palavras; pode ser vazio.
+    pub what: String,
+    /// O trabalho do leme de que ele nasceu.
+    pub task: Option<String>,
+    /// A última mudança, em ms; no que entrou, a hora do merge.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub at: i64,
+}
+
+/// Um item do resumo do dia: o PR e o que mudou nele («mergeado», «CI vermelho»).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+pub struct DayItem {
+    pub name: String,
+    pub title: String,
+    pub url: String,
+    pub what: Vec<String>,
+}
+
 pub struct Stats {
     pub repos: usize,
     /// O texto de cada fato novo.
@@ -117,7 +156,7 @@ pub struct Stats {
     pub failed: Vec<String>,
 }
 
-/// Um PR aberto como a busca o trouxe.
+/// Um PR como a busca o trouxe.
 #[derive(Debug, Default)]
 struct Open {
     url: String,
@@ -129,13 +168,18 @@ struct Open {
     conflict: Option<bool>,
     /// Pede review ao operador.
     asked: bool,
-    /// Os reviews de outras pessoas num PR do operador: quando e o estado.
-    reviews: Vec<(i64, String)>,
+    /// Os reviews de outras pessoas num PR do operador: quando, o estado e de quem.
+    reviews: Vec<(i64, String, String)>,
+    /// Alguém foi chamado a revisar.
+    called: bool,
     /// Rascunho: um PR do operador em rascunho não espera ninguém.
     draft: bool,
     /// Quando o último commit foi feito, e quando o PR mudou pela última vez, em ms.
     pushed: Option<i64>,
+    created: i64,
     updated: i64,
+    /// Quando entrou; num aberto, `None`.
+    merged: Option<i64>,
 }
 
 impl Open {
@@ -155,7 +199,7 @@ impl Open {
         let pending = self
             .reviews
             .iter()
-            .any(|(at, s)| s == "CHANGES_REQUESTED" && self.pushed.is_none_or(|p| p <= *at));
+            .any(|(at, s, _)| s == "CHANGES_REQUESTED" && self.pushed.is_none_or(|p| p <= *at));
         if kept.ci.as_deref() == Some("vermelho") {
             Some(0)
         } else if kept.conflict == Some(true) {
@@ -168,6 +212,30 @@ impl Open {
         } else {
             None
         }
+    }
+}
+
+impl Open {
+    /// O grupo do painel e o que se diz do PR (`Pull`).
+    fn shown(&self, kept: &Kept) -> (&'static str, &'static str) {
+        let state = if self.merged.is_some() {
+            return ("entrou", "");
+        } else if self.asked {
+            "review"
+        } else if kept.ci.as_deref() == Some("vermelho") {
+            "vermelho"
+        } else if self.called || !self.reviews.is_empty() {
+            "revisao"
+        } else {
+            "aberto"
+        };
+        let what = match self.waits(kept) {
+            Some(k) => WAITS[k],
+            None if self.draft => "rascunho",
+            None if self.reviews.iter().any(|r| r.1 == "APPROVED") => "aprovado",
+            None => "",
+        };
+        (state, what)
     }
 }
 
@@ -316,6 +384,14 @@ pub fn pass(cfg: &Config, gh: impl Fn(&[&str]) -> Option<String> + Sync) -> Res<
         }
     }
     let open = opened(&first["data"], &repos);
+    let me = first["data"]["viewer"]["login"]
+        .as_str()
+        .unwrap_or_default();
+    let merged: BTreeMap<String, Open> = (merged.iter())
+        .filter_map(|n| read(n, me, &repos, false))
+        .map(|pr| (pr.url.clone(), pr))
+        .collect();
+    let jobs = tasks::all(cfg);
 
     // O log (a verdade) vai para o disco antes do banco. A transação pega a escrita logo, para duas
     // passadas ao mesmo tempo não gravarem o mesmo PR, nem a mesma mudança, duas vezes.
@@ -325,6 +401,9 @@ pub fn pass(cfg: &Config, gh: impl Fn(&[&str]) -> Option<String> + Sync) -> Res<
     let before = db::cursor(&tx, PRS)?.0 as i64;
     let morning =
         before > 0 && before < time::day_start(now, cfg.tz_hours) && now - before >= QUIET;
+    // Os que nasceram de um trabalho do leme: a aprovação e o merge vão à conversa. Na primeira passada
+    // de todas não há o que comparar.
+    let mut told: Vec<&Open> = open.values().collect();
     let (mut covered, mut merges) = (Vec::new(), Vec::new());
     for (mut fact, ents, mut event) in found {
         if known(&tx, fact.source_ref.as_deref().unwrap_or_default())? {
@@ -338,6 +417,7 @@ pub fn pass(cfg: &Config, gh: impl Fn(&[&str]) -> Option<String> + Sync) -> Res<
         log.append(event.at, &event.to_log())?;
         st.new.push(fact.text);
         covered.push(event.id);
+        told.extend(merged.get(&event.ref_));
         let n = event.payload["number"].as_i64().unwrap_or_default();
         let repo = event.ref_.split("/pull/").next().unwrap_or_default();
         merges.push(json!({
@@ -345,11 +425,19 @@ pub fn pass(cfg: &Config, gh: impl Fn(&[&str]) -> Option<String> + Sync) -> Res<
             "url": event.ref_, "titulo": event.payload["title"], "mudou": [KINDS[7].0],
         }));
     }
+    for pr in told.iter().filter(|_| before > 0) {
+        if let Some(mut event) = of_job(&tx, &jobs, pr)? {
+            event.id = db::next_id(&tx, "event")?;
+            db::insert_event(&tx, &event)?;
+            log.append(event.at, &event.to_log())?;
+            covered.push(event.id);
+        }
+    }
     for r in repos.iter().filter(|r| !broken.contains(**r)) {
         db::set_cursor(&tx, &format!("gh:{r}"), now as u64, 0)?;
     }
     let mut items = Vec::new();
-    if let Some(mut event) = changed(&tx, &open, now)? {
+    if let Some(mut event) = changed(&tx, &open, &merged, &jobs, now)? {
         event.id = db::next_id(&tx, "event")?;
         db::insert_event(&tx, &event)?;
         log.append(event.at, &event.to_log())?;
@@ -384,71 +472,123 @@ pub fn pass(cfg: &Config, gh: impl Fn(&[&str]) -> Option<String> + Sync) -> Res<
     Ok(st)
 }
 
-/// Os PRs abertos da busca, dos repositórios do `repos.toml`, pelo link; o que pede review ao
-/// operador e é dele vem uma vez só.
+/// Um PR da busca, se é de um repositório do `repos.toml`. Com `asked`, é de outra pessoa e pede
+/// review ao operador: dele só conta o pedido, e não o CI, o conflito nem os reviews.
+fn read(n: &Value, me: &str, repos: &[&str], asked: bool) -> Option<Open> {
+    let (url, num) = (n["url"].as_str()?, n["number"].as_i64()?);
+    let repo = n["repository"]["nameWithOwner"].as_str()?;
+    if !repos.contains(&repo) {
+        return None;
+    }
+    let ms = |v: &Value| v.as_str().and_then(time::parse_iso_ms);
+    let commit = &n["commits"]["nodes"][0]["commit"];
+    let reviews = n["latestReviews"]["nodes"].as_array().into_iter().flatten();
+    let reviews = reviews.filter_map(|r| {
+        let who = r["author"]["login"].as_str().filter(|a| *a != me)?;
+        Some((
+            ms(&r["submittedAt"])?,
+            r["state"].as_str()?.to_string(),
+            who.to_string(),
+        ))
+    });
+    Some(Open {
+        url: url.into(),
+        name: format!("{repo}#{num}"),
+        title: redact(n["title"].as_str().unwrap_or_default()).into_owned(),
+        ci: match commit["statusCheckRollup"]["state"].as_str() {
+            Some("FAILURE" | "ERROR") if !asked => Some("vermelho"),
+            Some("SUCCESS") if !asked => Some("verde"),
+            _ => None,
+        },
+        conflict: match n["mergeable"].as_str() {
+            Some("CONFLICTING") if !asked => Some(true),
+            Some("MERGEABLE") if !asked => Some(false),
+            _ => None,
+        },
+        asked,
+        reviews: if asked { vec![] } else { reviews.collect() },
+        called: n["reviewRequests"]["totalCount"].as_i64() > Some(0),
+        draft: n["isDraft"] == true,
+        pushed: ms(&commit["committedDate"]),
+        created: ms(&n["createdAt"]).unwrap_or_default(),
+        updated: ms(&n["updatedAt"]).unwrap_or_default(),
+        merged: ms(&n["mergedAt"]),
+    })
+}
+
+/// Os PRs abertos da busca, pelo link; o que pede review ao operador e é dele vem uma vez só.
 fn opened(d: &Value, repos: &[&str]) -> BTreeMap<String, Open> {
     let me = d["viewer"]["login"].as_str().unwrap_or_default();
-    let mut out = BTreeMap::new();
+    let mut out: BTreeMap<String, Open> = BTreeMap::new();
     for (set, asked) in [("mine", false), ("asked", true)] {
         for n in d[set]["nodes"].as_array().into_iter().flatten() {
-            let (Some(url), Some(num), Some(repo)) = (
-                n["url"].as_str(),
-                n["number"].as_i64(),
-                n["repository"]["nameWithOwner"].as_str(),
-            ) else {
+            let Some(pr) = read(n, me, repos, asked) else {
                 continue;
             };
-            if !repos.contains(&repo) {
-                continue;
-            }
-            // O CI e o conflito são do operador: do PR alheio que pede review a ele, só o pedido.
-            let own = !asked;
-            let rollup = &n["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"];
-            let reviews = if asked {
-                Vec::new()
-            } else {
-                n["latestReviews"]["nodes"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|r| r["author"]["login"].as_str().is_some_and(|a| a != me))
-                    .filter_map(|r| {
-                        let at = time::parse_iso_ms(r["submittedAt"].as_str()?)?;
-                        Some((at, r["state"].as_str()?.to_string()))
-                    })
-                    .collect()
-            };
-            let pr = out.entry(url.to_string()).or_insert_with(|| Open {
-                url: url.into(),
-                name: format!("{repo}#{num}"),
-                title: redact(n["title"].as_str().unwrap_or_default()).into_owned(),
-                ci: match rollup.as_str() {
-                    Some("FAILURE" | "ERROR") if own => Some("vermelho"),
-                    Some("SUCCESS") if own => Some("verde"),
-                    _ => None,
-                },
-                conflict: match n["mergeable"].as_str() {
-                    Some("CONFLICTING") if own => Some(true),
-                    Some("MERGEABLE") if own => Some(false),
-                    _ => None,
-                },
-                draft: n["isDraft"] == true,
-                pushed: n["commits"]["nodes"][0]["commit"]["committedDate"]
-                    .as_str()
-                    .and_then(time::parse_iso_ms),
-                updated: n["updatedAt"]
-                    .as_str()
-                    .and_then(time::parse_iso_ms)
-                    .unwrap_or_default(),
-                ..Default::default()
-            });
-            pr.asked |= asked;
-            if !asked {
-                pr.reviews = reviews;
+            match out.get_mut(&pr.url) {
+                Some(p) => p.asked |= asked,
+                None => _ = out.insert(pr.url.clone(), pr),
             }
         }
     }
     out
+}
+
+/// O trabalho do leme de que o PR nasceu: o único que o tem entre os seus (`agents::linked`), se o PR
+/// foi criado depois do começo dele. O que o pedido só cita é de antes; o que dois trabalhos citam não
+/// se sabe de qual é, e fica sem dono.
+fn born_of<'a>(jobs: &'a [Saved], pr: &Open) -> Option<&'a Saved> {
+    let mut of = jobs.iter().filter(|s| {
+        s.task.kind == "trabalho"
+            && s.task.started_at <= pr.created
+            && s.task.prs.iter().any(|p| p.name == pr.name)
+    });
+    of.next().filter(|_| of.next().is_none())
+}
+
+/// O evento `pr`, sem id: a aprovação nova e o merge de um PR que nasceu de um trabalho do leme, na
+/// frente dele. Os dois na mesma passada são uma linha só. O merge que o próprio leme fez já se disse
+/// no fim da ação.
+fn of_job(tx: &Connection, jobs: &[Saved], pr: &Open) -> Res<Option<Event>> {
+    let Some(job) = born_of(jobs, pr) else {
+        return Ok(None);
+    };
+    let ours = jobs
+        .iter()
+        .any(|s| s.task.kind == "merge" && s.task.link.as_ref().is_some_and(|l| l.url == pr.url));
+    if ours && pr.merged.is_some() {
+        return Ok(None);
+    }
+    let seen: i64 = tx
+        .prepare_cached("SELECT review FROM pr WHERE url = ?1")?
+        .query_row([&pr.url], |r| r.get(0))
+        .optional()?
+        .unwrap_or_default();
+    let new = || (pr.reviews.iter()).filter(|(at, state, _)| state == "APPROVED" && *at > seen);
+    let who: Vec<&str> = new().map(|r| r.2.as_str()).collect();
+    let approved = match who.split_last() {
+        None => None,
+        Some((one, [])) => Some(format!("{one} aprovou")),
+        Some((last, more)) => Some(format!("{} e {last} aprovaram", more.join(", "))),
+    };
+    let name = &pr.name;
+    let (at, line) = match (pr.merged, approved) {
+        (Some(at), Some(a)) => (at, format!("{a}, e {name} entrou")),
+        (Some(at), None) => (at, format!("{name} entrou")),
+        (None, Some(a)) => {
+            let at = new().map(|r| r.0).max().unwrap_or_default();
+            (at, format!("{a} {name}"))
+        }
+        (None, None) => return Ok(None),
+    };
+    Ok(Some(Event {
+        id: 0,
+        ws: job.task.ws.clone(),
+        at,
+        kind: "pr".into(),
+        ref_: pr.url.clone(),
+        payload: json!({"linha": line, "tarefa": job.task.id}),
+    }))
 }
 
 /// O que mudou num PR desde a passada anterior (`KINDS`), e o que se guarda para a próxima. O CI
@@ -469,7 +609,7 @@ fn diff(old: &Kept, pr: &Open) -> (Vec<&'static str>, Kept) {
     if pr.asked && !old.asked {
         what.push(KINDS[3].0);
     }
-    for (at, state) in &pr.reviews {
+    for (at, state, _) in &pr.reviews {
         let kind = match state.as_str() {
             "CHANGES_REQUESTED" => KINDS[2].0,
             "APPROVED" => KINDS[4].0,
@@ -492,9 +632,36 @@ fn diff(old: &Kept, pr: &Open) -> (Vec<&'static str>, Kept) {
 
 /// Dentro da transação da passada: compara os PRs abertos com a tabela `pr`, grava o estado novo,
 /// tira os PRs que saíram (mergeados, fechados, review dado) e devolve o evento `github` sem id, se
-/// algo mudou. Na primeira passada, só grava.
-fn changed(tx: &Connection, open: &BTreeMap<String, Open>, now: i64) -> Res<Option<Event>> {
+/// algo mudou. Na primeira passada, só grava. O painel (`pull`) se refaz inteiro, com os `merged`.
+fn changed(
+    tx: &Connection,
+    open: &BTreeMap<String, Open>,
+    merged: &BTreeMap<String, Open>,
+    jobs: &[Saved],
+    now: i64,
+) -> Res<Option<Event>> {
     let quiet = db::cursor(tx, PRS)?.0 == 0;
+    tx.execute("DELETE FROM pull", [])?;
+    let panel = |pr: &Open, kept: &Kept| -> Res<()> {
+        let (state, what) = pr.shown(kept);
+        tx.prepare_cached(
+            "INSERT OR REPLACE INTO pull(url, name, title, state, what, task, at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?
+        .execute(params![
+            pr.url,
+            pr.name,
+            pr.title,
+            state,
+            what,
+            born_of(jobs, pr).map(|s| &s.task.id),
+            pr.merged.unwrap_or(pr.updated)
+        ])?;
+        Ok(())
+    };
+    for pr in merged.values() {
+        panel(pr, &Kept::default())?;
+    }
     let mut items = Vec::new();
     let mut waits = Vec::new();
     for pr in open.values() {
@@ -511,6 +678,7 @@ fn changed(tx: &Connection, open: &BTreeMap<String, Open>, now: i64) -> Res<Opti
             .optional()?
             .unwrap_or_default();
         let (what, kept) = diff(&old, pr);
+        panel(pr, &kept)?;
         if let Some(k) = pr.waits(&kept) {
             waits.push((pr, k));
         }
@@ -596,6 +764,50 @@ pub fn waiting(c: &Connection) -> Res<Vec<Waiting>> {
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// O painel dos PRs: os da última olhada que deu certo, o que mudou por último primeiro, e a hora dela
+/// (`None` se nunca houve). O que entrou antes de `today` sai.
+pub fn pulls(c: &Connection, today: i64) -> Res<(Vec<Pull>, Option<i64>)> {
+    let mut st = c.prepare_cached(
+        "SELECT name, title, url, state, what, task, at FROM pull
+         WHERE state <> 'entrou' OR at >= ?1 ORDER BY at DESC, name",
+    )?;
+    let rows = st.query_map([today], |r| {
+        Ok(Pull {
+            name: r.get(0)?,
+            title: r.get(1)?,
+            url: r.get(2)?,
+            state: r.get(3)?,
+            what: r.get(4)?,
+            task: r.get(5)?,
+            at: r.get(6)?,
+        })
+    })?;
+    let looked = db::cursor(c, PRS)?.0 as i64;
+    Ok((
+        rows.collect::<Result<_, _>>()?,
+        (looked > 0).then_some(looked),
+    ))
+}
+
+/// Os itens do resumo do dia, do evento dele.
+pub fn day_items(payload: &Value) -> Vec<DayItem> {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let items = payload["itens"].as_array().into_iter().flatten();
+    items
+        .map(|i| DayItem {
+            name: text(&i["pr"]),
+            title: text(&i["titulo"]),
+            url: text(&i["url"]),
+            what: i["mudou"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(text)
+                .collect(),
+        })
+        .collect()
 }
 
 /// «ontem às 19:07», ou «14/12 às 19:07» mais para trás.
@@ -1383,6 +1595,167 @@ mod tests {
         let _ = std::fs::remove_dir_all(cfg.data_dir.parent().unwrap());
     }
 
+    /// O painel tem todos, cada um no seu grupo e com o trabalho de que nasceu; a conversa só ouve da
+    /// aprovação e do merge do que nasceu de um trabalho, com certeza de qual.
+    #[test]
+    fn the_panel_has_every_pr_and_only_a_job_s_own_pr_speaks_in_the_conversation() {
+        let cfg = config("painel");
+        cfg.ensure_data_dir().unwrap();
+        std::fs::create_dir_all(tasks::dir(&cfg)).unwrap();
+        let (now, day) = (now_ms(), time::day_start(now_ms(), 0));
+        let job = |id: &str, kind: &str, prs: &[i64]| {
+            let mut s = Saved::default();
+            (s.task.id, s.task.kind) = (id.into(), kind.into());
+            (s.task.state, s.task.ws) = ("pronto".into(), Some("pedidos".into()));
+            s.task.started_at = now - 60_000;
+            let pr = |n: &i64| tasks::Pr {
+                name: format!("acme/loja#{n}"),
+                ..Default::default()
+            };
+            s.task.prs = prs.iter().map(pr).collect();
+            if kind == "merge" {
+                s.task.link = Some(crate::actions::Link {
+                    url: "https://github.com/acme/loja/pull/65".into(),
+                    label: "GitHub".into(),
+                });
+            }
+            tasks::save(&tasks::path(&cfg, id), &s).unwrap();
+        };
+        // O 60 os dois trabalhos citam; o 64 é de antes do começo do trabalho; o 65 o leme mergeou.
+        job("trabalho:a", "trabalho", &[60, 61, 62, 64, 65]);
+        job("trabalho:b", "trabalho", &[60]);
+        job("merge:m", "merge", &[]);
+        let ok = |who: &str| json!([{"author": {"login": who}, "state": "APPROVED", "submittedAt": time::iso(now)}]);
+        let pr = |n: i64, ci: &str, reviews: Value| {
+            let mut v = open(n, ci, "MERGEABLE", reviews);
+            let created = if n == 64 { now - DAY_MS } else { now };
+            v["createdAt"] = time::iso(created).into();
+            v["updatedAt"] = time::iso(now - n).into();
+            v
+        };
+        let entered = |n: i64, at: i64, reviews: Value| {
+            let mut v = pr(n, "SUCCESS", reviews);
+            v["mergedAt"] = time::iso(at).into();
+            v
+        };
+        let world = Mutex::new((json!([]), json!([]), json!([])));
+        let gh = |a: &[&str]| -> Option<String> {
+            let (mine, asked, merged) = world.lock().unwrap().clone();
+            if a[0] == "api" {
+                return Some(answer(mine, asked, merged, None));
+            }
+            let n: i64 = a[2].parse().unwrap();
+            Some(
+                json!({"number": n, "url": format!("https://github.com/acme/loja/pull/{n}"),
+                       "title": "x", "body": "", "files": [], "mergedAt": time::iso(now),
+                       "mergeCommit": {"oid": "abc1234"}})
+                .to_string(),
+            )
+        };
+        let c = db::open(&cfg.db_path()).unwrap();
+        assert_eq!(pulls(&c, day).unwrap(), (vec![], None), "nunca olhou");
+        let quiet = || json!([]);
+        *world.lock().unwrap() = (
+            json!([pr(61, "SUCCESS", quiet()), pr(62, "SUCCESS", quiet())]),
+            quiet(),
+            json!([entered(59, now - 2 * DAY_MS, ok("ana"))]),
+        );
+        pass(&cfg, gh).unwrap();
+        let (mut called, mut draft) = (pr(67, "SUCCESS", quiet()), pr(68, "PENDING", quiet()));
+        called["reviewRequests"] = json!({"totalCount": 1});
+        draft["isDraft"] = true.into();
+        *world.lock().unwrap() = (
+            json!([
+                pr(60, "SUCCESS", ok("ana")),
+                pr(61, "SUCCESS", ok("ana")),
+                pr(64, "SUCCESS", ok("ana")),
+                pr(66, "FAILURE", quiet()),
+                called,
+                draft
+            ]),
+            json!([pr(70, "FAILURE", quiet())]),
+            json!([
+                entered(62, now, ok("bia")),
+                entered(63, now, ok("ana")),
+                entered(65, now, ok("ana")),
+                entered(59, now - 2 * DAY_MS, ok("ana"))
+            ]),
+        );
+        pass(&cfg, gh).unwrap();
+        let said = |c: &Connection| -> Vec<(String, Option<String>, String, Option<String>)> {
+            crate::chat::events_after(&cfg, c, 0)
+                .unwrap()
+                .into_iter()
+                .map(|o| match o {
+                    crate::chat::Out::Event {
+                        kind,
+                        ws,
+                        line,
+                        link,
+                        task,
+                        ..
+                    } if kind == "pr" => {
+                        assert_eq!(task.as_deref(), Some("trabalho:a"));
+                        let line = line.split_once(" · ").unwrap().1.to_string();
+                        (kind, ws, line, link.map(|l| l.url))
+                    }
+                    o => panic!("{o:?}"),
+                })
+                .collect()
+        };
+        let line = |text: &str, n: i64| {
+            (
+                "pr".to_string(),
+                Some("pedidos".to_string()),
+                format!("pedidos · {text}"),
+                Some(format!("https://github.com/acme/loja/pull/{n}")),
+            )
+        };
+        let first = [
+            line("ana aprovou acme/loja#61", 61),
+            line("bia aprovou, e acme/loja#62 entrou", 62),
+        ];
+        assert_eq!(said(&c), first);
+        let (items, at) = pulls(&c, day).unwrap();
+        assert!(at.unwrap() >= now);
+        let mut got: Vec<(i64, &str, &str, bool)> = (items.iter())
+            .map(|p| {
+                let n = p.name.split('#').nth(1).unwrap().parse().unwrap();
+                (n, p.state.as_str(), p.what.as_str(), p.task.is_some())
+            })
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                (60, "revisao", WAITS[4], false),
+                (61, "revisao", WAITS[4], true),
+                (62, "entrou", "", true),
+                (63, "entrou", "", false),
+                (64, "revisao", WAITS[4], false),
+                (65, "entrou", "", true),
+                (66, "vermelho", WAITS[0], false),
+                (67, "revisao", "", false),
+                (68, "aberto", "rascunho", false),
+                (70, "review", WAITS[3], false),
+            ],
+            "o que entrou anteontem fica de fora"
+        );
+        // Outra passada igual não repete nada; o merge do que já se disse aprovado diz só o merge.
+        pass(&cfg, gh).unwrap();
+        assert_eq!(said(&c), first);
+        *world.lock().unwrap() = (quiet(), quiet(), json!([entered(61, now, ok("ana"))]));
+        pass(&cfg, gh).unwrap();
+        assert_eq!(said(&c)[2..], [line("acme/loja#61 entrou", 61)]);
+        // Amanhã, os de hoje saem do painel mesmo sem outra passada.
+        assert!(pulls(&c, day + DAY_MS).unwrap().0.is_empty());
+        // Sem o gh, o painel fica com o que tinha e com a hora de antes.
+        let before = pulls(&c, day).unwrap();
+        pass(&cfg, |_: &[&str]| None).unwrap();
+        assert_eq!(pulls(&c, day).unwrap(), before);
+        let _ = std::fs::remove_dir_all(cfg.data_dir.parent().unwrap());
+    }
+
     /// A abertura do dia: a primeira passada depois de o leme ficar fechado desde ontem resume, numa
     /// linha, os merges e o que mudou nos PRs, e a conversa mostra só ela.
     #[test]
@@ -1438,12 +1811,26 @@ mod tests {
         let shown = crate::chat::events_after(&cfg, &c, 0).unwrap();
         assert_eq!(shown.len(), 1, "{shown:?}");
         let crate::chat::Out::Event {
-            kind, line, detail, ..
+            kind,
+            line,
+            detail,
+            items,
+            since,
+            ..
         } = &shown[0]
         else {
             panic!("{shown:?}")
         };
         assert_eq!(kind, "resumo");
+        assert_eq!(*since, Some(yesterday));
+        let items: Vec<_> = items.iter().map(|i| (&*i.name, i.what.join("·"))).collect();
+        assert_eq!(
+            items,
+            [
+                ("acme/loja#20", "CI vermelho".to_string()),
+                ("acme/loja#12", "mergeado".to_string())
+            ]
+        );
         assert!(line.ends_with(&format!(" · {want}")), "{line}");
         assert_eq!(
             detail,

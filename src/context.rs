@@ -161,7 +161,7 @@ pub fn results(c: &Connection, ws: &str, tz: i64) -> Res<(String, bool, bool)> {
     let after = last_message(c, ws)?;
     let mut st = c.prepare_cached(
         "SELECT at, ref, coalesce(payload, ''), kind FROM event
-         WHERE kind IN ('tarefa', 'lembrete', 'pergunta') AND (ws = ?1 OR ws IS NULL) AND at > ?2
+         WHERE kind IN ('tarefa', 'lembrete', 'pergunta', 'pr') AND (ws = ?1 OR ws IS NULL) AND at > ?2
          ORDER BY at",
     )?;
     let (mut out, mut web, mut marked) = (String::new(), false, false);
@@ -176,7 +176,7 @@ pub fn results(c: &Connection, ws: &str, tz: i64) -> Res<(String, bool, bool)> {
         let (at, id, payload, kind) = row?;
         let p: serde_json::Value = serde_json::from_str(&payload).unwrap_or_default();
         // O que a tela mostrou sem ser resposta a nada: sem isto, a resposta do operador a um
-        // lembrete ou à pergunta de um trabalho chega sem o assunto.
+        // lembrete, à pergunta de um trabalho ou à aprovação de um PR chega sem o assunto.
         if kind != "tarefa" {
             web |= kind == "pergunta";
             let line = p["linha"].as_str().unwrap_or(&kind);

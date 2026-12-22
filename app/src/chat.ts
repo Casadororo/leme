@@ -250,6 +250,8 @@ function apply(c: Chat, o: Action): Chat {
       return { ...c, rules: o.rules }
     case 'waiting':
       return { ...c, waiting: o.items }
+    case 'prs':
+      return c // o painel dos PRs, que esta tela ainda não mostra
     case 'asking':
       return { ...c, asking: o.items }
     case 'got':
