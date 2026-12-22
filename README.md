@@ -866,13 +866,15 @@ npm --prefix app run dev:window             # a janela de verdade, só quando vo
   `/agenda` e `/cancelar <id>`.
 - **Acaba sozinha:** «até achar», «até as 18:00», «hoje». Uma ordem de intervalo sem fim dito acaba no
   fim do dia. O intervalo mínimo é de 5 min, e cabem 20 ordens ativas. Três vezes seguidas sem
-  conclusão (o teto, a pesquisa que não concluiu, um erro), ela para e diz isso numa linha.
+  conclusão (a pesquisa que não concluiu, um erro), ela para e diz isso numa linha.
 - **Com o leme fechado, nada roda.** Ao abrir, uma linha só, logo abaixo da abertura, diz o que passou
   («com o leme fechado: o lembrete «revisar o PR do frete» era hoje às 19:25»), e cada ordem segue da
   próxima vez, sem rodar as que perdeu.
 - **Teto de custo** por vez (US$ 0,30) e por dia (US$ 3,00, todas as ordens somadas), em Configurações
-  › Agenda. A pesquisa de uma vez para no teto dela; no teto do dia, nenhuma roda até amanhã, e o
-  leme avisa uma vez.
+  › Agenda. Passou do teto por vez, a ordem para
+  de se repetir, diz o motivo numa linha e guarda o que achou, marcado como incompleto; no teto do
+  dia, nenhuma roda até amanhã (a de uma vez só fica para o dia seguinte, à mesma hora), e o leme
+  avisa uma vez.
 - Roda uma de cada vez, e com o app e a TUI abertos juntos, só um dos núcleos roda cada vez.
 
 ![A conversa ao abrir: logo abaixo da linha de abertura, em laranja, «com o leme fechado: o lembrete «revisar o PR do frete» era hoje às 19:25»; depois, a ordem de toda segunda, a pergunta «o que está agendado?» e a resposta «Tem 1 ordem agendada: estão no painel, embaixo, com a próxima vez de cada uma»; no fim, a linha âmbar com o relógio «19:35 · lembrete: conferir a versão no ar». À direita, «Agendado 1» com «PRs parados»](docs/agenda-conversa.png)

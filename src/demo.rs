@@ -1021,6 +1021,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
             .split_once("[leme · cartões que esperam")
             .map_or(line, |(said, _)| said);
         n += 1;
+        demo_out(r#"{"type":"user","isReplay":true,"message":{"role":"user","content":"dito"}}"#);
         if line.contains(r#""type":"image""#) {
             let k = line.matches(r#""type":"image""#).count();
             say(
@@ -1028,6 +1029,36 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 &format!("Recebi {k} imagem(ns) junto com a mensagem e olhei antes de responder."),
             );
             end(15);
+        } else if line.contains("dez leituras") {
+            // Uma frase antes de cada leitura: as dez viram um parágrafo só, e nada some.
+            for i in 1..=10 {
+                say(n, &format!("Vou ver o ponto {i}."));
+                step(n, "recall");
+            }
+            say(
+                n,
+                "Li os dez pontos: a duplicação está na importação em lote.",
+            );
+            end(21);
+        } else if line.contains("passo a passo") || line.contains("até eu parar") {
+            // Texto, ferramentas, a resposta antes de uma que grava, e o fim: tudo fica na tela.
+            say(n, "Vou ver o PR da importação.");
+            step(n, "recall");
+            step(n, "entity");
+            step(n, "recall");
+            if line.contains("até eu parar") {
+                demo_out(
+                    &json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"A duplicação voltou pela"}}}).to_string(),
+                );
+                continue;
+            }
+            say(
+                n,
+                "A duplicação voltou pela importação em lote, e não pelo webhook: o lote grava sem conferir a chave.\n\nA correção está no acme/loja#31, que entrou ontem à noite.",
+            );
+            step(n, "guardar_na_memoria");
+            say(n, "Guardei isso para a próxima vez.");
+            end(21);
         } else if line.contains("guarda na memória") {
             step(n, "recall");
             step(n, "guardar_na_memoria");
@@ -2390,6 +2421,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
     screen.push(Out::Text {
         ws: "geral".into(),
         text: "Subi 4 trabalhos, um por PR com CI vermelho. Daqui eu só aviso o que terminar ou precisar de você; o resto fica no painel.".into(),
+        brief: false,
     });
     screen.extend((1..=4).filter_map(|i| event(&format!("trabalho:w{i:02}"))));
     let lines: String = screen
