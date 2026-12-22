@@ -20,6 +20,7 @@ mod eval;
 mod fake_cli;
 mod field;
 mod fronts;
+mod git;
 mod history;
 mod images;
 mod ingest;

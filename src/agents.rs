@@ -274,8 +274,9 @@ fn now_line(text: &str) -> Option<String> {
 // ponytail: noutra sessão mexendo na mesma pasta ao mesmo tempo, os arquivos dela contam; separar pede
 // ler as edições do transcript.
 pub fn changed(dir: &Path, since: i64) -> Option<Vec<tasks::Changed>> {
+    use crate::git::STAY_OUT;
     let git = |dir: &Path, args: &[&str]| {
-        crate::platform::program("git")
+        crate::git::git()
             .arg("-C")
             .arg(dir)
             .args(["--literal-pathspecs", "-c", "core.quotepath=off"])
@@ -332,11 +333,11 @@ pub fn changed(dir: &Path, since: i64) -> Option<Vec<tasks::Changed>> {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .is_some_and(|d| d.as_millis() as i64 >= since)
     };
-    let loose = git(&["diff", "--name-only", "--no-renames", "HEAD"]).unwrap_or_default();
+    let loose = git(&["diff", "--name-only", "--no-renames", STAY_OUT, "HEAD"]).unwrap_or_default();
     names.extend(loose.lines().filter(|f| touched(f)).map(String::from));
     let mut files: Vec<tasks::Changed> = vec![];
     if !names.is_empty() {
-        let mut diff = vec!["diff", "--numstat", "--no-renames", &base, "--"];
+        let mut diff = vec!["diff", "--numstat", "--no-renames", STAY_OUT, &base, "--"];
         // ponytail: 2 mil nomes cabem na linha de comando dos dois sistemas; a tela mostra 40.
         diff.extend(names.iter().take(2_000).map(String::as_str));
         let n = |x: &str| x.parse().unwrap_or(0);
@@ -405,7 +406,7 @@ fn generated(file: &str) -> bool {
 fn prs_of(cfg: &Config, s: &Saved, dir: &Path) -> Option<Vec<tasks::Pr>> {
     let repo = s.repos.first()?;
     let since = s.task.started_at;
-    let out = crate::platform::program("git")
+    let out = crate::git::git()
         .arg("-C")
         .arg(dir)
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
@@ -643,6 +644,7 @@ fn cli(cfg: &Config, dir: &Path) -> Command {
     }
     cmd.env_remove("ENABLE_CLAUDEAI_MCP_SERVERS")
         .env_remove("DISABLE_AUTOUPDATER");
+    crate::git::unguard(&mut cmd);
     cmd.current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

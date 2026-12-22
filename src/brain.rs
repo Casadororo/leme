@@ -511,8 +511,8 @@ pub fn run_dir(cfg: &Config) -> Res<std::path::PathBuf> {
     Ok(dir)
 }
 
-/// O `claude -p` stream-json comum a cérebros e trabalhadores: a conta do `config.toml`, sem git
-/// nem atualização, num grupo de processos próprio (o Ctrl+C do terminal vai só para o leme).
+/// O `claude -p` stream-json comum a cérebros e trabalhadores: a conta do `config.toml`, sem as
+/// instruções de git nem atualização, com o `git` que ele roda protegido (`git::guard`), num grupo de processos próprio (o Ctrl+C do terminal vai só para o leme).
 pub fn command(cfg: &Config, dir: &std::path::Path) -> Command {
     let mut cmd = claude(cfg);
     cmd.args([
@@ -531,6 +531,7 @@ pub fn command(cfg: &Config, dir: &std::path::Path) -> Command {
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::null());
+    crate::git::guard(&mut cmd);
     crate::platform::detach(&mut cmd);
     cmd
 }
