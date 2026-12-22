@@ -767,7 +767,10 @@ operador em `ordem` (como o T1, o núcleo confere que estão na mensagem do turn
   pedido» vale: a novidade é uma tarefa, e o que fazer com ela é um turno do operador.
 - **Teto:** por vez e por dia, em `app.toml` (`[agenda]`, `per_run_usd` 0,30 e `per_day_usd` 3,00). A
   vez roda com o menor entre o teto da vez e o que sobra do dia; no teto do dia, nenhuma roda até
-  amanhã, e o evento `agenda` avisa uma vez. Três vezes seguidas sem conclusão, a ordem para
+  amanhã (a de uma vez só fica para o dia seguinte, à mesma hora), e o evento `agenda` avisa uma vez,
+  já na vez que o alcança. Passou do teto da vez, a ordem
+  para na primeira (repetir só gastaria de novo), o que achou vira uma tarefa «sem conclusão» e o
+  evento `tarefa` diz a causa e onde o limite muda. Três vezes seguidas sem conclusão, a ordem para
   (`parou`), com uma linha.
 - **Com o leme fechado, nada roda:** ao subir, o que venceu antes do núcleo (mais de 60 s antes) vira
   uma nota só, logo abaixo da abertura («com o leme fechado: …»), e cada ordem passa à próxima vez
