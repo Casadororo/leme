@@ -335,9 +335,24 @@ const DIRETRIZES: &str = include_str!("../diretrizes/diretrizes.md");
 /// começou. No leme, o nome vai sem ele.
 const PREFIX: &str = "leme · ";
 
+/// Com o `agy` o trabalho em segundo plano está desligado: ele não testa, não commita e não faz
+/// push, porque o `agy` headless não tem a quem perguntar.
+fn jobs_on(cfg: &Config) -> Res<()> {
+    if cfg.backend == crate::config::Backend::Agy {
+        return Err(
+            "com o agy o leme não roda trabalho em segundo plano. Ele continua \
+                    conversando aqui e abrindo análises no repositório, que leem o código e o \
+                    histórico sem mudar nada."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// O pedido de começar um trabalho, conferido: o repositório do `repos.toml` e a pasta dele, o nome,
 /// o briefing (`texto`, que o operador pode editar no cartão), o modelo e a frente.
 pub fn launch_args(cfg: &Config, args: &Value, ws: &str) -> Res<Value> {
+    jobs_on(cfg)?;
     let s = |k: &str| args[k].as_str().map(str::trim).filter(|v| !v.is_empty());
     let repo = s("repo").ok_or("falta repo")?;
     let Some((full, dir)) = cfg
@@ -493,6 +508,7 @@ pub fn bg(
 /// `agentes/<quando>-<nome>.md` (0600), roda o `claude --bg`, grava o evento `trabalho` na frente e a
 /// tarefa `trabalho:<id>`, que o painel mostra e `watch` acompanha. Devolve a linha do resultado.
 pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
+    jobs_on(cfg)?;
     let s = |k: &str| args[k].as_str().unwrap_or_default();
     let c = db::open(&cfg.db_path())?;
     let folder = cfg.data_dir.join("agentes");
@@ -837,6 +853,7 @@ pub fn answer(cfg: &Config, path: &Path, text: &str) -> Res<()> {
 /// Retoma o trabalho com o texto do operador: a resposta à pergunta (`answering`) ou a mensagem que
 /// esperou a pausa dele (`deliver`). Os dois param a conversa e a acordam com o texto, do mesmo jeito.
 fn resume(cfg: &Config, path: &Path, text: &str, answering: bool) -> Res<()> {
+    jobs_on(cfg)?;
     let mut s = tasks::load(path)?;
     let (what, mine, ok) = match answering {
         true => ("a resposta", "a sua resposta", s.task.state == ASKS),

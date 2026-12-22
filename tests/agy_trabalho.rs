@@ -254,6 +254,22 @@ fn the_background_job_on_agy_cannot_write_out_without_the_card() {
     let _ = std::fs::remove_dir_all(&t.root);
 }
 
+/// Com o `agy`, pedir um trabalho em segundo plano diz o que o leme ainda faz, e nada começa.
+#[test]
+fn the_background_job_is_off_on_agy() {
+    let t = Setup::new("desligado");
+    let out = t.leme(&["trabalho", "loja", "corrija"]).output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("não roda trabalho em segundo plano") && err.contains("análises"),
+        "{err}"
+    );
+    assert!(!t.root.join("data/tarefas").exists());
+    assert!(!t.root.join("data/agentes").exists());
+    let _ = std::fs::remove_dir_all(&t.root);
+}
+
 /// Grava a análise `s1` (já com `cost` gasto) e um pedido, roda o dono dela até a resposta e o
 /// encerra.
 fn analysis(t: &Setup, cost: f64, text: &str) -> Value {

@@ -215,8 +215,12 @@ pub(crate) fn tools(cfg: &Config) -> Value {
     {
         t["description"] = AGY_ANALYSIS.into();
     }
-    // O `agy` não tem os conectores da conta: ele lê cards e Slack pelos leitores do leme.
+    // O `agy` não tem os conectores da conta: ele lê cards e Slack pelos leitores do leme. E não
+    // roda trabalho em segundo plano.
     if cfg.backend == crate::config::Backend::Agy {
+        list.as_array_mut()
+            .unwrap()
+            .retain(|t| t["name"] != "comecar_trabalho");
         list.as_array_mut()
             .unwrap()
             .push(json!({
@@ -905,6 +909,8 @@ mod tests {
         };
         assert!(described(&cfg).contains("testa localmente"));
         assert!(described(&agy).contains("não roda teste nem comando"));
+        // E não oferece trabalho em segundo plano.
+        assert!(!tools(&agy).to_string().contains("\"comecar_trabalho\""));
         let list = handle(&cfg, &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
         let names: Vec<&str> = list["result"]["tools"]
             .as_array()
