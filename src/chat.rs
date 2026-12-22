@@ -207,11 +207,16 @@ pub enum Out {
         tools: Vec<String>,
         line: String,
     },
-    /// Um trecho da resposta do cérebro, inteiro: substitui os `Partial` dele.
+    /// Um bloco de texto do cérebro, inteiro: substitui os `Partial` dele e fica na conversa. Um
+    /// turno tem vários quando ele escreve antes de uma ferramenta.
     Text {
         #[serde(default)]
         ws: String,
         text: String,
+        /// Só uma frase de andamento antes de uma ferramenta: a tela a mostra mais apagada, sem
+        /// «Ouvir».
+        #[serde(default)]
+        brief: bool,
     },
     /// Um pedaço do texto enquanto o cérebro escreve, para somar ao que já veio. O `Text` seguinte
     /// (ou o fim do turno) o substitui; não se grava em `tela.jsonl`.
@@ -1187,20 +1192,8 @@ impl<'a> Chat<'a> {
 
     /// Uma linha, como a REPL a recebe. Devolve `true` para sair.
     pub fn handle(&mut self, line: &str) -> Res<bool> {
-        // Na conversa de um trabalho, o que não é comando nem `@frente` é para ele, sem cérebro.
-        if let Some(o) = &self.opened
-            && o.kind == "trabalho"
-            && self.editing.is_none()
-            && !line.is_empty()
-            && !line.starts_with('/')
-            && !line.trim_start().starts_with('@')
-        {
-            let id = o.id.clone();
-            self.near = None;
-            self.say_to(&id, line)?;
-            return Ok(false);
-        }
-        if !line.is_empty() {
+        let job = self.job_of(line);
+        if !line.is_empty() && job.is_none() {
             self.out(Out::Mine {
                 text: line.into(),
                 images: vec![],
@@ -1262,12 +1255,26 @@ impl<'a> Chat<'a> {
         self.said(line)
     }
 
-    /// Uma mensagem ou um comando.
+    /// Na conversa de um trabalho, o que não é comando nem `@frente` é para ele, sem cérebro.
+    fn job_of(&self, line: &str) -> Option<String> {
+        let o = self.opened.as_ref().filter(|o| o.kind == "trabalho")?;
+        let his = self.editing.is_none()
+            && !line.is_empty()
+            && !line.starts_with('/')
+            && !line.trim_start().starts_with('@');
+        his.then(|| o.id.clone())
+    }
+
+    /// Uma mensagem ou um comando; as teclas do cartão que espera vêm antes (`handle`).
     fn said(&mut self, line: &str) -> Res<bool> {
         if line.is_empty() {
             return Ok(false);
         }
         self.near = None;
+        if let Some(id) = self.job_of(line) {
+            self.say_to(&id, line)?;
+            return Ok(false);
+        }
         if !line.starts_with('/') {
             self.send(line, None, false, vec![])?;
             return Ok(false);
@@ -1877,16 +1884,22 @@ impl<'a> Chat<'a> {
                         }
                         None => return,
                     },
-                    // A narração entra na lista dos passos que a ferramenta logo depois manda; os
-                    // `Steps` tiram da tela o texto que ela tinha escrito.
-                    Event::Said(t) => {
-                        told.push(t.into());
+                    // O texto de antes de uma ferramenta fica na conversa; os passos dela entram
+                    // embaixo, mesmo que a linha deles se repita.
+                    Event::Said(t, brief) => {
+                        tx.send(Out::Text {
+                            ws: ws.clone(),
+                            text: t.into(),
+                            brief,
+                        });
+                        shown.clear();
                         return;
                     }
                     Event::Text(t) => {
                         tx.send(Out::Text {
                             ws: ws.clone(),
                             text: t.into(),
+                            brief: false,
                         });
                         return;
                     }
@@ -2093,10 +2106,16 @@ impl<'a> Chat<'a> {
                 }
                 return Ok(());
             }
-            self.out(Out::Text {
-                ws: ws.clone(),
-                text: out.text.clone(),
-            });
+            // O turno ao lado não escreveu ao vivo: os blocos dele vão agora.
+            let before = out.before.iter().map(|(t, brief)| (t.as_str(), *brief));
+            let blocks = before.chain([(out.text.as_str(), false)]);
+            for (text, brief) in blocks.filter(|(t, _)| !t.trim().is_empty()) {
+                self.out(Out::Text {
+                    ws: ws.clone(),
+                    text: text.into(),
+                    brief,
+                });
+            }
         }
         let memory = memory::of_turn(&turn);
         self.out(Out::Done {
@@ -2156,8 +2175,10 @@ impl<'a> Chat<'a> {
         // O turno acabou, com rodada ou sem ela (erro, vazio, remetido): a anotação do `/mover` vale
         // só para ele.
         let unlearned = self.unlearn.remove(&(ws.clone(), body.clone()));
-        let reply = out.text.trim();
-        let marker = reply
+        let reply = out.reply();
+        let marker = out
+            .text
+            .trim()
             .strip_prefix("[rota:")
             .and_then(|r| r.split(']').next())
             .map(slug);
@@ -2263,6 +2284,7 @@ impl<'a> Chat<'a> {
         self.out(Out::Text {
             ws: ws.into(),
             text: text.clone(),
+            brief: false,
         });
         let now = time::now_ms();
         let r = db::Round {
@@ -2451,13 +2473,16 @@ impl<'a> Chat<'a> {
             }
             t.told = told;
             if t.kind == "trabalho" {
-                // A conversa é dele (`Out::Talk`): aqui, só a mensagem que não chegou, até outra chegar.
+                // A conversa é dele (`Out::Talk`): aqui, só a mensagem que ainda vai, e a que não chegou,
+                // até outra chegar.
                 let mine = t
                     .told
                     .iter()
                     .filter(|m| m.from.is_none() && m.read.is_some());
                 let got = mine.map(|m| m.at).max();
-                t.told.retain(|m| m.error.is_some() && Some(m.at) > got);
+                t.told.retain(|m| {
+                    m.from.is_none() && m.read.is_none() && (m.error.is_none() || Some(m.at) > got)
+                });
             }
             if t.state == "rodando"
                 && t.kind == "pesquisa"
@@ -6482,6 +6507,32 @@ pub mod tests {
         assert_eq!(notes(&mut r, &rx, "e agora?"), [] as [&str; 0]);
         assert_eq!(tasks::told(&path).last().unwrap().text, "e agora?");
         assert_eq!(r.last_prompt, "", "nenhum cérebro no meio");
+        // O painel leva a que ainda vai e a que não chegou, nunca as já lidas.
+        let going = |t: tasks::Task| {
+            let told = t.told.into_iter();
+            told.map(|m| (m.text, m.error)).collect::<Vec<_>>()
+        };
+        let [first, second] = ["e agora?", "e o lote?"].map(String::from);
+        tasks::tell(&cfg, "trabalho:s", &second).unwrap();
+        let t = panel(&mut r, &rx).unwrap();
+        assert_eq!(going(t), [(first, None), (second.clone(), None)]);
+        tasks::mark_told(&path, &[2], time::now_ms(), None).unwrap();
+        tasks::mark_told(&path, &[3], time::now_ms(), Some("caiu")).unwrap();
+        let t = panel(&mut r, &rx).unwrap();
+        assert_eq!(going(t), [(second, Some("caiu".to_string()))]);
+
+        // Com um cartão esperando perto, as teclas são dele, e não do trabalho.
+        actions::open_turn(&cfg, "geral", "avisa o time").unwrap();
+        let args = json!({"canal": "C1", "texto": "a importação voltou"});
+        let id = actions::propose(&r.c, &cfg, "envio", &args, "avisar", true).unwrap();
+        actions::close_turn(&cfg);
+        read(&mut r, id);
+        r.say("x").unwrap();
+        assert_eq!(actions::get(&r.c, id).unwrap().status, "recusada");
+        assert_eq!(tasks::told(&path).last().unwrap().text, "e o lote?");
+        // Sem cartão, é uma mensagem como outra.
+        r.say("x").unwrap();
+        assert_eq!(tasks::told(&path).last().unwrap().text, "x");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -6659,8 +6710,8 @@ pub mod tests {
     }
 
     /// Palavra a palavra: os pedaços vão à tela antes e depois da ferramenta. O texto de antes dela
-    /// é narração: os passos o tiram da tela e o guardam numa frase, e `tela.jsonl`, o log e o banco
-    /// guardam só a resposta, o texto inteiro de depois da última ferramenta.
+    /// fica: vai inteiro à tela e a `tela.jsonl`, na ordem, antes dos passos. A memória guarda a
+    /// resposta sem a frase que era só andamento.
     /// Pensar a fundo pela conversa: o passo aparece na linha do fim, o registro do turno guarda os
     /// dois modelos, e só a mensagem seguinte da frente leva o aviso de que o turno anterior pensou a
     /// fundo, sem o alerta de cache quebrado que a volta ao modelo da frente daria.
@@ -6710,7 +6761,7 @@ pub mod tests {
     }
 
     #[test]
-    fn the_reply_goes_out_in_pieces_and_only_the_answer_is_kept() {
+    fn the_text_before_a_tool_stays_and_the_steps_come_after_it() {
         brain::tests::use_fake_claude();
         let cfg = config("palavra");
         cfg.ensure_data_dir().unwrap();
@@ -6721,7 +6772,8 @@ pub mod tests {
         assert_eq!(
             kinds(&outs),
             [
-                "mine", "route", "front", "partial", "partial", "steps", "partial", "text", "done"
+                "mine", "route", "front", "partial", "partial", "text", "steps", "partial", "text",
+                "done"
             ]
         );
         assert_eq!(
@@ -6731,21 +6783,31 @@ pub mod tests {
                 text: "Antes ".into()
             }
         );
-        let Out::Steps { tools, .. } = &outs[5] else {
-            panic!("{:?}", outs[5])
-        };
-        assert_eq!(tools, &["Antes da busca", "consultou a memória"]);
         assert_eq!(
-            outs[7],
+            outs[5],
             Out::Text {
                 ws: "geral".into(),
-                text: "Depois.".into()
+                text: "Antes da busca.".into(),
+                brief: true,
             }
         );
-        let Out::Done { tools, .. } = &outs[8] else {
-            panic!("{:?}", outs[8])
+        let Out::Steps { tools, .. } = &outs[6] else {
+            panic!("{:?}", outs[6])
         };
-        assert_eq!(tools, &["Antes da busca", "consultou a memória"]);
+        // A frase já está na conversa: os passos não a repetem.
+        assert_eq!(tools, &["consultou a memória"]);
+        assert_eq!(
+            outs[8],
+            Out::Text {
+                ws: "geral".into(),
+                text: "Depois.".into(),
+                brief: false,
+            }
+        );
+        let Out::Done { tools, .. } = &outs[9] else {
+            panic!("{:?}", outs[9])
+        };
+        assert_eq!(tools, &["consultou a memória"]);
         r.pool.shutdown();
         let file = std::fs::read_to_string(cfg.data_dir.join(SCREEN)).unwrap();
         assert!(!file.contains("partial"), "{file}");
@@ -6756,11 +6818,86 @@ pub mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(texts, ["Depois."]);
+        assert_eq!(texts, ["Antes da busca.", "Depois."]);
         let round: String =
             r.c.query_row("SELECT text FROM round", [], |x| x.get(0))
                 .unwrap();
-        assert_eq!(round, "escreve parcial\n\nDepois.");
+        assert_eq!(round, "escreve parcial\n\nAntes da busca.\n\nDepois.");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O texto e a ordem do que a conversa reaberta mostra.
+    fn kept_texts(cfg: &Config) -> Vec<(String, bool)> {
+        saved(&cfg.data_dir.join(SCREEN), KEEP)
+            .into_iter()
+            .filter_map(|o| match o {
+                Out::Text { text, brief, .. } => Some((text, brief)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Várias ferramentas seguidas e uma resposta antes da última delas: tudo o que foi escrito fica
+    /// na conversa reaberta e na memória.
+    #[test]
+    fn an_answer_written_before_the_last_tool_is_not_lost() {
+        brain::tests::use_fake_claude();
+        let cfg = config("varias");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.say("VARIAS").unwrap();
+        unbusy(&rx);
+        r.pool.shutdown();
+        assert_eq!(
+            kept_texts(&cfg),
+            [
+                ("A dedup fica na importação.".to_string(), false),
+                ("Vou ver o card.".to_string(), true),
+                ("Pronto.".to_string(), false),
+            ]
+        );
+        let round: String =
+            r.c.query_row("SELECT text FROM round", [], |x| x.get(0))
+                .unwrap();
+        assert_eq!(
+            round,
+            "VARIAS\n\nA dedup fica na importação.\n\nVou ver o card.\n\nPronto."
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Interrompido no meio do último bloco, o que já tinha passado na tela fica, e o pedaço também.
+    #[test]
+    fn stopping_midway_keeps_what_was_on_the_screen() {
+        brain::tests::use_fake_claude();
+        let cfg = config("para-no-meio");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.handle("PARA_NO_MEIO").unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !rx
+            .try_iter()
+            .any(|o| matches!(&o, Out::Partial { text, .. } if text == "Meia resposta"))
+        {
+            assert!(std::time::Instant::now() < until, "o pedaço não chegou");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        r.say("/parar").unwrap();
+        unbusy(&rx);
+        r.pool.shutdown();
+        assert_eq!(
+            kept_texts(&cfg)
+                .iter()
+                .map(|t| t.0.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "A dedup fica na importação.",
+                "Vou ver o card.",
+                "Meia resposta"
+            ]
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -7123,6 +7260,7 @@ pub mod tests {
             s.send(Out::Text {
                 ws: String::new(),
                 text: format!("r{i}"),
+                brief: false,
             });
         }
         s.send(event.clone());

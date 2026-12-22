@@ -74,3 +74,30 @@ for (const layout of ['fio', 'doca']) {
     }
   })
 }
+
+test('a resposta que espera a vez na fila não reabre a pergunta, demore o que demorar', async () => {
+  // Acordar o primeiro segura a fila: a resposta ao segundo espera por ele.
+  const { page, close } = await launch({ env: { LEME_DEMO_LENTO_ACORDAR: '8' } })
+  try {
+    await page.clock.install()
+    const box = page.getByLabel('mensagem')
+    const ask = page.locator('[data-testid^="pergunta-"]')
+    for (const n of [1, 2]) {
+      await box.fill('começa um trabalho na loja para conferir a raiz')
+      await box.press('Enter')
+      await expect(ask).toHaveCount(n, { timeout: 30_000 })
+    }
+    await ask.first().getByRole('button', { name: 'Só as visíveis' }).click()
+    await expect(ask.first().locator('.a')).toHaveText('Só as visíveis · o trabalho continuou', { timeout: 20_000 })
+    await ask.last().getByRole('button', { name: 'Incluir as ocultas' }).click()
+    await expect(ask.last().locator('.a')).toHaveText('Incluir as ocultas · entregando…')
+    await page.waitForTimeout(1_500) // o núcleo já disse que ela está na fila
+    await page.clock.fastForward(60_000)
+    await page.waitForTimeout(500)
+    await expect(ask.last().locator('.a')).toHaveText('Incluir as ocultas · entregando…')
+    await expect(ask.last().getByRole('button')).toHaveCount(0)
+    await expect(ask.last().locator('.a')).toHaveText('Incluir as ocultas · o trabalho continuou', { timeout: 30_000 })
+  } finally {
+    await close()
+  }
+})

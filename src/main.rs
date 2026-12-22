@@ -151,7 +151,7 @@ fn run(args: &[String]) -> Res<()> {
         return research::run_task(&Config::load()?.for_research(complex), id);
     }
     if cmd == "_trabalho" {
-        // O trabalho em segundo plano no `agy` (`agents::launch` / `agents::answer`).
+        // O trabalho em segundo plano no `agy` (`agents::launch` / `agents::resume`).
         let id = rest.first().ok_or("_trabalho <id> [--resume <arquivo>]")?;
         let resume = rest
             .windows(2)

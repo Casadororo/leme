@@ -378,6 +378,8 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
     let last = args.last().map(String::as_str).unwrap_or_default();
     let said: String = last.chars().filter(|c| !matches!(c, '"' | '\\')).collect();
     if !resume.is_empty() {
+        // Segundos: um trabalho que demora a acordar segura a fila das mensagens dos outros.
+        env_sleep("LEME_DEMO_LENTO_ACORDAR");
         let id = resume.split('-').next().unwrap_or(&resume);
         let asked = jobs.join(format!("{id}.pergunta"));
         let waiting = asked.exists();
@@ -432,7 +434,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
                     (
                         0,
                         format!(
-                            "Passo 4: abrindo o PR, ficando com {}.",
+                            "MEIO:Passo 4: abrindo o PR, ficando com {}.",
                             said.trim_end_matches('.')
                         ),
                     ),
@@ -487,7 +489,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
                     0,
                     "Plano:\n- Listar a raiz\n- Contar os itens\n\nListando a raiz da loja.".into(),
                 ),
-                (1500, "Passo 2: contando os itens.".into()),
+                (1500, "MEIO:Passo 2: contando os itens.".into()),
                 (
                     2900,
                     "Pronto: a raiz da loja tem 3 itens (README.md, src/ e docs/). Não mudei nada."
@@ -509,7 +511,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
                 ),
                 (
                     1200,
-                    "Passo 2: mudando o backend das settings e rodando os testes.".into(),
+                    "MEIO:Passo 2: mudando o backend das settings e rodando os testes.".into(),
                 ),
                 (1500, "TOOL:t1".into()),
                 (14000, "BACK:t1".into()),
@@ -565,7 +567,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
                 ),
                 (
                     1800,
-                    "Passo 2: mudando a importação para conferir a chave antes de gravar.".into(),
+                    "MEIO:Passo 2: mudando a importação para conferir a chave antes de gravar.".into(),
                 ),
                 (
                     3600,
@@ -574,7 +576,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
                 ),
                 (
                     5000,
-                    "Passo 3: escrevendo o teste do lote com chave repetida.".into(),
+                    "MEIO:Passo 3: escrevendo o teste do lote com chave repetida.".into(),
                 ),
                 (
                     6900,
@@ -1060,6 +1062,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
             .split_once("[leme · cartões que esperam")
             .map_or(line, |(said, _)| said);
         n += 1;
+        demo_out(r#"{"type":"user","isReplay":true,"message":{"role":"user","content":"dito"}}"#);
         if line.contains(r#""type":"image""#) {
             let k = line.matches(r#""type":"image""#).count();
             say(
@@ -1067,6 +1070,36 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 &format!("Recebi {k} imagem(ns) junto com a mensagem e olhei antes de responder."),
             );
             end(15);
+        } else if line.contains("dez leituras") {
+            // Uma frase antes de cada leitura: as dez viram um parágrafo só, e nada some.
+            for i in 1..=10 {
+                say(n, &format!("Vou ver o ponto {i}."));
+                step(n, "recall");
+            }
+            say(
+                n,
+                "Li os dez pontos: a duplicação está na importação em lote.",
+            );
+            end(21);
+        } else if line.contains("passo a passo") || line.contains("até eu parar") {
+            // Texto, ferramentas, a resposta antes de uma que grava, e o fim: tudo fica na tela.
+            say(n, "Vou ver o PR da importação.");
+            step(n, "recall");
+            step(n, "entity");
+            step(n, "recall");
+            if line.contains("até eu parar") {
+                demo_out(
+                    &json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"A duplicação voltou pela"}}}).to_string(),
+                );
+                continue;
+            }
+            say(
+                n,
+                "A duplicação voltou pela importação em lote, e não pelo webhook: o lote grava sem conferir a chave.\n\nA correção está no acme/loja#31, que entrou ontem à noite.",
+            );
+            step(n, "guardar_na_memoria");
+            say(n, "Guardei isso para a próxima vez.");
+            end(21);
         } else if line.contains("guarda na memória") {
             step(n, "recall");
             step(n, "guardar_na_memoria");
@@ -2447,6 +2480,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
     screen.push(Out::Text {
         ws: "geral".into(),
         text: "Subi 4 trabalhos, um por PR com CI vermelho. Daqui eu só aviso o que terminar ou precisar de você; o resto fica no painel.".into(),
+        brief: false,
     });
     screen.extend((1..=4).filter_map(|i| event(&format!("trabalho:w{i:02}"))));
     let lines: String = screen
