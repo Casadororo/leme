@@ -1,8 +1,9 @@
 //! O trabalhador de pesquisa (`aprofundar`), o «Pesquisa» de `docs/desenho.md`: um `claude -p` com
 //! o modelo da tarefa «entender», só de leitura e sem memória, que lê o código e os docs das pastas
-//! dos repositórios, o histórico deles (`git` e `gh` de leitura, `history.rs`) e, quando a pergunta
-//! pede, a web, e devolve a resposta com as fontes. Roda pelo mesmo `worker::run` e o mesmo portão
-//! dos trabalhadores do Slack.
+//! dos repositórios e o histórico deles (`git` e `gh` de leitura, `history.rs`), ou só a web, e
+//! devolve a resposta com as fontes. Nunca os dois: um texto plantado no código ou numa página faria
+//! a mesma sessão ler o código e mandá-lo para fora num endereço. Roda pelo mesmo `worker::run` e o
+//! mesmo portão dos trabalhadores do Slack.
 
 use crate::Res;
 use crate::config::Config;
@@ -67,14 +68,25 @@ pub fn repos_of(cfg: &Config, dirs: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
-/// A regra do portão: as ferramentas de leitura (e as da web, se pedidas), as pastas e os
-/// repositórios que o `git` e o `gh` leem.
+/// A regra do portão: as ferramentas de leitura, as pastas e os repositórios que o `git` e o `gh`
+/// leem; com a web, só as duas dela, sem pasta nem repositório nenhum.
 pub fn rule(dirs: &[PathBuf], repos: &[String], web: bool) -> Value {
-    let mut tools = READ.to_vec();
     if web {
-        tools.extend(WEB);
+        return json!({"ferramentas": WEB});
     }
-    json!({"ferramentas": tools, "pastas": dirs, "repos": repos})
+    json!({"ferramentas": READ, "pastas": dirs, "repos": repos})
+}
+
+/// O pedido não mistura a web com repositório: a recusa diz como pedir.
+pub fn only_one(repos: &[&str], web: bool) -> Res<()> {
+    if web && !repos.is_empty() {
+        return Err(
+            "a pesquisa com web não lê repositório: leia o código você, ponha na pergunta o \
+                    que ela precisa saber e peça sem repos; ou peça sem web"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 /// Como ler o histórico pela ferramenta de comandos, igual para a pesquisa e o cérebro.
@@ -100,7 +112,7 @@ pub fn history_help(dirs: &[PathBuf], repos: &[String]) -> String {
              --jq .status` diz se o commit já está na branch (behind ou identical: está); `gh api \
              'repos/{repo}/contents/<caminho>?ref=<branch>' -H 'Accept: application/vnd.github.raw'` \
              lê o arquivo como ele está hoje na branch do remoto. Uma consulta com mais de um \
-             parâmetro (&) não passa: use um só.\n",
+             parâmetro (&) não passa: use um só. O diff não vem pelo --jq: use gh pr diff ou git show.\n",
             repos.join(", ")
         );
     }
@@ -112,14 +124,20 @@ fn prompt(question: &str, dirs: &[PathBuf], repos: &[String], web: bool) -> Stri
         .iter()
         .map(|d| format!("- {}\n", d.display()))
         .collect();
-    let web = if web {
-        "Pode usar a web (WebSearch, WebFetch) para o que a pergunta pede de fora."
+    let how = if web {
+        "na web (WebSearch, WebFetch). Você não lê o código nem os docs do operador: o que é preciso \
+         saber deles está na pergunta; se faltar algo, diga o que falta. Num endereço ou numa busca, \
+         ponha só termos públicos, nunca um trecho da pergunta que seja do operador.\n"
+            .to_string()
     } else {
-        "Sem web."
+        format!(
+            "lendo o código e os docs destas pastas (Read, Grep, Glob):\n{list}\n{}\nSem web.\n",
+            history_help(dirs, repos)
+        )
     };
     format!(
         "Você é a pesquisa do leme: só lê, não tem a memória do operador e não escreve nada. Responda \
-         à pergunta lendo o código e os docs destas pastas (Read, Grep, Glob):\n{list}\n{}\n{web}\n\n\
+         à pergunta {how}\n\
          O operador acompanha o andamento pelo que você escreve entre uma leitura e outra, sem nome \
          de ferramenta nem de modelo:\n\
          - antes da primeira leitura, o plano: uma linha «Plano:» e de 3 a 5 passos curtos, de gente, \
@@ -138,12 +156,11 @@ fn prompt(question: &str, dirs: &[PathBuf], repos: &[String], web: bool) -> Stri
          **O que encontrei**: o raciocínio que liga as fontes.\n\
          Termine com «Fontes:», uma por linha: caminho absoluto com a linha (arquivo:linha), o \
          comando git ou gh que leu, ou a URL. O que não tem fonte vai marcado como hipótese.\n\n\
-         Pergunta: {question}",
-        history_help(dirs, repos)
+         Pergunta: {question}"
     )
 }
 
-/// Um título curto, de gente, para a pergunta que veio sem um: um Haiku sem ferramenta nenhuma, que
+/// Um título curto, de gente, para a pergunta que veio sem um: um modelo leve sem ferramenta, que
 /// só lê a pergunta. Falhou, `None` (fica o provisório; nunca o começo da pergunta).
 pub fn title(cfg: &Config, question: &str) -> Option<String> {
     let prompt = format!(
@@ -155,7 +172,7 @@ pub fn title(cfg: &Config, question: &str) -> Option<String> {
     );
     let kind = Kind {
         model: cfg.fast_model(),
-        effort: "low",
+        effort: cfg.fast_effort(),
         cap_usd: 0.05,
         deadline: Duration::from_secs(60),
         task: None,
@@ -196,6 +213,9 @@ fn task_title(title: Option<&str>) -> String {
         .map_or(UNTITLED.into(), |t| crate::context::cut(t, 80))
 }
 
+/// O segundo argumento do `leme pesquisa`: a sessão a marcou como complexa (`Config::complex`).
+pub const COMPLEX: &str = "complexa";
+
 /// Começa a pesquisa em segundo plano (o `aprofundar`): grava a tarefa em `tarefas/<id>.json` e sobe
 /// `leme pesquisa <id>`, que roda solto do cérebro e do turno. Devolve o id na hora. `turn` é o turno
 /// que pediu: a frente e o núcleo, que, fechado, cancela a pesquisa. O título é o que o cérebro deu;
@@ -206,9 +226,12 @@ pub fn start(
     title: Option<&str>,
     repos: &[&str],
     web: bool,
+    complex: bool,
     turn: &Value,
 ) -> Res<String> {
-    // Um repositório que não existe falha agora, na resposta da ferramenta.
+    let cfg = &cfg.for_research(complex);
+    // Um repositório que não existe, ou pedido junto com a web, falha agora, na resposta da ferramenta.
+    only_one(repos, web)?;
     dirs(cfg, repos)?;
     let now = time::now_ms();
     let id = tasks::new_id("pesquisa", now);
@@ -220,7 +243,9 @@ pub fn start(
             title: task_title(title),
             ws: turn["ws"].as_str().map(String::from),
             state: "rodando".into(),
-            place: if repos.is_empty() {
+            place: if web {
+                "web".into()
+            } else if repos.is_empty() {
                 "todos os repositórios".into()
             } else {
                 repos.join(", ")
@@ -252,6 +277,7 @@ pub fn start(
     // pisar no resultado de uma pesquisa que acaba logo.
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.args(["pesquisa", &id])
+        .args(complex.then_some(COMPLEX))
         .env_remove("LEME_TURNO")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -317,15 +343,23 @@ pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
     t.ended_at = Some(time::now_ms());
     match done {
         Ok((text, mut step, mut plan, sources)) => {
-            let summary = tasks::summary(&text);
+            let mut summary = tasks::summary(&text);
+            let capped = step["capped"] == true;
             t.state = if step["stopped"] == true {
                 "parado"
-            } else if summary.starts_with(tasks::INCONCLUSIVE) {
+            } else if capped || summary.starts_with(tasks::INCONCLUSIVE) {
                 tasks::OPEN
             } else {
                 "pronto"
             }
             .into();
+            // Cortada no teto, o que ela achou fica, e nunca passa por resultado pronto.
+            if capped {
+                summary = format!(
+                    "Parou no limite de US$ {} e está incompleta. {summary}",
+                    comma(cfg.deep.cap_usd, 2)
+                );
+            }
             tasks::finish(&mut plan, t.state == "pronto");
             t.plan = plan;
             t.sources = sources;
@@ -382,8 +416,10 @@ pub fn ask_full(
     web: bool,
     task: Option<&Path>,
 ) -> Res<Asked> {
-    let dirs = dirs(cfg, repos)?;
-    if dirs.is_empty() {
+    // Com a web, nenhuma pasta: quem busca fora não lê o código (uma ordem antiga da agenda pode ter
+    // os dois, e roda só com a web).
+    let dirs = if web { Vec::new() } else { dirs(cfg, repos)? };
+    if dirs.is_empty() && !web {
         return Err("nenhuma pasta para ler: confira o repos.toml".into());
     }
     let names = repos_of(cfg, &dirs);
@@ -475,7 +511,8 @@ mod tests {
     }
 
     /// A montagem: o modelo da tarefa «entender», o teto do config, só leitura nas pastas pedidas e
-    /// na do leme, nenhum servidor MCP; com `web`, as duas ferramentas da web.
+    /// na do leme, nenhum servidor MCP; com `web`, só as duas ferramentas da web, sem pasta nem
+    /// histórico, e o pedido que junta a web com um repositório é recusado.
     #[test]
     fn the_worker_reads_only_the_asked_folders() {
         let (cfg, repo) = setup("pesquisa");
@@ -497,17 +534,17 @@ mod tests {
                 progress["model"].as_str(),
                 progress["tools"].as_array().map(Vec::len)
             ),
-            (Some("haiku"), Some(0))
+            (Some("sonnet"), Some(0))
         );
         assert!(!crate::actions::progress_path(&cfg).exists());
         let calls = std::fs::read_to_string(cfg.data_dir.join("cerebro/args-worker.txt")).unwrap();
         let call = calls.lines().next().unwrap();
         for part in [
             "--restricted --tools Read,Grep,Glob,Bash --permission-prompts none".to_string(),
-            "--allowedTools Read,Grep,Glob,Bash(git -C *),Bash(gh pr view *),".into(),
-            "Bash(gh api *) --settings".into(),
+            "--allowedTools Read,Grep,Glob,Bash('".into(),
+            ".json' *) --settings".into(),
             format!(
-                "--add-dir {} {leme} --model haiku --effort high",
+                "--add-dir {} {leme} --model sonnet --effort high",
                 repo.display()
             ),
             "--max-budget-usd 1 --strict-mcp-config".into(),
@@ -532,14 +569,29 @@ mod tests {
         ask(&cfg, "e a tabela de preços do correio?", &[], true, None).unwrap();
         let calls = std::fs::read_to_string(cfg.data_dir.join("cerebro/args-worker.txt")).unwrap();
         let call = calls.lines().nth(1).unwrap();
+        assert!(call.contains("--tools WebSearch,WebFetch "), "{call}");
         assert!(
-            call.contains("--tools Read,Grep,Glob,Bash,WebSearch,WebFetch "),
+            call.contains("--allowedTools WebSearch,WebFetch --settings"),
             "{call}"
         );
         assert!(
-            call.contains(&format!("--add-dir {} {leme} ", repo.display())),
+            !call.contains("--add-dir") && !call.contains(&repo.display().to_string()),
             "{call}"
         );
+        let web = rules(&cfg)
+            .into_iter()
+            .find(|r| r["ferramentas"] == json!(WEB))
+            .unwrap();
+        for (tool, input) in [
+            ("Read", json!({"file_path": repo.join("src/main.rs")})),
+            ("Grep", json!({"pattern": "frete", "path": repo})),
+            ("Bash", json!({"command": "gh pr view 12 -R acme/loja"})),
+        ] {
+            assert!(worker::gate(&web, 0, tool, &input).is_err(), "{tool}");
+        }
+        assert!(!prompt("x", &[], &[], true).contains("git -C"));
+        let both = only_one(&["loja"], true).unwrap_err().to_string();
+        assert!(both.contains("não lê repositório"), "{both}");
         let err = ask(&cfg, "x", &["outra"], false, None)
             .unwrap_err()
             .to_string();
@@ -618,6 +670,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// Cortada no teto, a pesquisa não é «pronto»: diz o limite, onde mudar, e guarda o que achou.
+    #[test]
+    fn a_capped_research_is_not_ready() {
+        let (cfg, _) = setup("pesquisa-cortada");
+        cfg.ensure_data_dir().unwrap();
+        let mut s = tasks::tests::research("pesquisa:c", "pedidos");
+        s.pergunta = Some("TETO: leia tudo".into());
+        tasks::save(&tasks::path(&cfg, "pesquisa:c"), &s).unwrap();
+        run_task(&cfg, "pesquisa:c").unwrap();
+        let s = tasks::load(&tasks::path(&cfg, "pesquisa:c")).unwrap();
+        assert_eq!(s.task.state, tasks::OPEN);
+        let summary = s.task.summary.unwrap();
+        assert_eq!(
+            summary,
+            "Parou no limite de US$ 1,00 e está incompleta. achei metade"
+        );
+        assert!(s.task.text.unwrap().ends_with("achei metade"));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// `/parar` (ou Ctrl+C): o trabalhador recebe o interrupt e devolve o que tinha.
     #[test]
     fn stop_interrupts_the_worker() {
@@ -677,7 +749,7 @@ mod tests {
             s.task
                 .detail
                 .last()
-                .is_some_and(|d| d.starts_with("haiku · custou US$ 0,21 em ")),
+                .is_some_and(|d| d.starts_with("sonnet · custou US$ 0,21 em ")),
             "o modelo, o custo e o tempo ficam no detalhe: {:?}",
             s.task.detail
         );

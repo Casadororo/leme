@@ -28,6 +28,11 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: node --version
+      # The spelling dictionaries the tests serve from this machine (app/e2e/dicionarios.ts).
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/leme-dicionarios
+          key: dicionarios-${{ runner.os }}-${{ hashFiles('app/e2e/dicionarios.ts') }}
       - run: npm --prefix app ci --ignore-scripts
       # The version comes from the tag (v0.1.2 builds 0.1.2); a PR builds package.json's.
       - name: Package
@@ -60,6 +65,11 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - run: rustup default stable
       - run: node --version
+      # The spelling dictionaries the tests serve from this machine (app/e2e/dicionarios.ts).
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/leme-dicionarios
+          key: dicionarios-${{ runner.os }}-${{ hashFiles('app/e2e/dicionarios.ts') }}
       - run: npm --prefix app ci --ignore-scripts
       # The version comes from the tag (v0.1.2 builds 0.1.2); a PR builds package.json's.
       - name: Package

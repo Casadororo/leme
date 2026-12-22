@@ -104,6 +104,14 @@ fn opts(args: &[String]) -> Res<Opts> {
     Ok(o)
 }
 
+/// O texto guardado (prompt, transcript, título de PR) sem o que comandaria o terminal: ESC e os outros
+/// caracteres de controle, fora a quebra de linha e o tab.
+fn shown(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect()
+}
+
 fn run(args: &[String]) -> Res<()> {
     let Some((cmd, rest)) = args.split_first() else {
         println!("{USAGE}");
@@ -122,6 +130,10 @@ fn run(args: &[String]) -> Res<()> {
         let rule = rest.first().ok_or("portao <regra>")?;
         std::process::exit(worker::gate_main(std::path::Path::new(rule)));
     }
+    if cmd == "_ler" {
+        // O `git` e o `gh` que o portão liberou ao Claude Code.
+        std::process::exit(agy_read::reader_main(rest)?);
+    }
     if cmd == "_demo-claude" {
         return demo::run_claude(rest);
     }
@@ -135,7 +147,8 @@ fn run(args: &[String]) -> Res<()> {
     if cmd == "pesquisa" {
         // A pesquisa em segundo plano que o `aprofundar` sobe (`research::start`).
         let id = rest.first().ok_or("pesquisa <id>")?;
-        return research::run_task(&Config::load()?, id);
+        let complex = rest.get(1).is_some_and(|a| a == research::COMPLEX);
+        return research::run_task(&Config::load()?.for_research(complex), id);
     }
     if cmd == "_trabalho" {
         // O trabalho em segundo plano no `agy` (`agents::launch` / `agents::answer`).
@@ -204,13 +217,13 @@ fn run(args: &[String]) -> Res<()> {
                 println!("nenhum repositório dono/nome no repos.toml");
             }
             for t in &st.new {
-                println!("  {t}");
+                println!("  {}", shown(t));
             }
             if let Some(prs) = &st.prs {
-                println!("  PRs abertos: {prs}");
+                println!("  PRs abertos: {}", shown(prs));
             }
             if let Some(day) = &st.day {
-                println!("  resumo do dia: {day}");
+                println!("  resumo do dia: {}", shown(day));
             }
             for f in &st.failed {
                 eprintln!("leme: não li {f}");
@@ -225,7 +238,10 @@ fn run(args: &[String]) -> Res<()> {
             } else {
                 // O que o operador mandou guardar vem antes, como no `recall` do cérebro.
                 let kept = recall::kept_text(&cfg, &recall::kept(&c, &text, 3)?);
-                print!("{kept}{}", recall::hits_text(&cfg, &hits));
+                print!(
+                    "{}",
+                    shown(&format!("{kept}{}", recall::hits_text(&cfg, &hits)))
+                );
             }
         }
         "entity" => {
@@ -235,7 +251,7 @@ fn run(args: &[String]) -> Res<()> {
             if o.json {
                 println!("{}", recall::entity_json(&cfg, &found));
             } else {
-                print!("{}", recall::entity_text(&cfg, &found));
+                print!("{}", shown(&recall::entity_text(&cfg, &found)));
             }
         }
         "mcp" => {
@@ -257,12 +273,12 @@ fn run(args: &[String]) -> Res<()> {
             let _ = agents::refresh(&cfg, &mut agents::Last::default());
             let pick = o.words.join(" ");
             for l in tasks::lines(&cfg, &pick, time::now_ms()) {
-                println!("{l}");
+                println!("{}", shown(&l));
             }
         }
         "fundo" => println!(
             "{}",
-            research::ask(&cfg, &o.words.join(" "), &[], false, None)?.0
+            shown(&research::ask(&cfg, &o.words.join(" "), &[], false, None)?.0)
         ),
         "frentes" => {
             cfg.ensure_data_dir()?;
@@ -273,12 +289,12 @@ fn run(args: &[String]) -> Res<()> {
                 println!(
                     "{} · {} · {} · {}",
                     f.id,
-                    f.name,
+                    shown(&f.name),
                     f.state.as_str(),
                     fronts::ago(now - f.last_active)
                 );
             }
-            println!("{}", fronts::index_line(&fs, now));
+            println!("{}", shown(&fronts::index_line(&fs, now)));
         }
         "frente" => {
             let name = o.words.join(" ");
@@ -292,9 +308,14 @@ fn run(args: &[String]) -> Res<()> {
         }
         "voz" => match o.words.first().map(String::as_str).unwrap_or("status") {
             "baixar" => {
+                let mut last = None;
                 let st = audio::download_models(&cfg, |s| {
-                    if let Some(m) = &s.message {
+                    // O andamento chega várias vezes por segundo: só a etapa nova sai.
+                    if let Some(m) = &s.message
+                        && last.as_ref() != Some(m)
+                    {
                         eprintln!("leme voz: {m}");
+                        last = Some(m.clone());
                     }
                 });
                 println!(
@@ -379,8 +400,19 @@ fn main() -> ExitCode {
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("leme: {e}");
+            eprintln!("leme: {}", shown(&e.to_string()));
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// O que veio de fora não comanda o terminal: nem ESC, nem o CSI de um byte, nem o `\r` que
+    /// reescreve a linha.
+    #[test]
+    fn shown_text_never_commands_the_terminal() {
+        let text = "PR \u{1b}]52;c;eA==\u{7} \u{9b}2J\rfim\n\tação";
+        assert_eq!(super::shown(text), "PR ]52;c;eA== 2Jfim\n\tação");
     }
 }

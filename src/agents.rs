@@ -377,9 +377,13 @@ pub fn launch_args(cfg: &Config, args: &Value, ws: &str) -> Res<Value> {
     }
     let name = s("nome").ok_or("falta nome")?;
     let text = s("briefing").or(s("texto")).ok_or("falta briefing")?;
-    // O modelo e o esforço do tipo da tarefa (`config::TASKS`), salvo o que o operador forçou.
+    // O modelo e o esforço do tipo da tarefa (`config::TASKS`), ou os do trabalho complexo, salvo o
+    // que o operador forçou.
     let kind = s("tipo").unwrap_or("implementar");
-    let (model, effort) = cfg.task(kind);
+    let (model, effort) = cfg
+        .complex()
+        .filter(|_| args["complexo"] == true)
+        .unwrap_or_else(|| cfg.task(kind));
     Ok(json!({
         "repo": full, "pasta": dir, "nome": name.chars().take(60).collect::<String>(),
         "texto": text, "tipo": kind, "modelo": s("modelo").unwrap_or(model),
@@ -581,7 +585,8 @@ pub fn bg(
     prompt: &str,
 ) -> Command {
     let mut cmd = cli(cfg, dir);
-    cmd.args(["--bg", "--name", name, "--model", model]);
+    cmd.args(["--bg", "--name", name]);
+    brain::pick_model(&mut cmd, model);
     if !effort.is_empty() {
         cmd.args(["--effort", effort]);
     }
@@ -677,8 +682,42 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
         let _ = std::fs::remove_file(&file);
         return Err(refused(s("pasta"), said.trim()));
     }
-    crate::order::release(cfg, s("frente"), s("repo"));
+    // Daqui em diante o trabalho está no ar: ele se grava antes de esperar o primeiro passo, para não
+    // ficar sem dono se o leme fechar, e uma gravação que falha não vira erro, que mandaria pedir outro.
     let cli_id = short_ids(&said).next().map(String::from);
+    let ws = Some(s("frente"))
+        .filter(|w| !w.is_empty())
+        .map(String::from);
+    let id = tasks::new_id("trabalho", now);
+    let task = Saved {
+        task: Task {
+            id: id.clone(),
+            kind: "trabalho".into(),
+            title: s("nome").into(),
+            ws: ws.clone(),
+            state: "rodando".into(),
+            place: cfg.project_name(s("pasta")),
+            started_at: now,
+            detail: vec![
+                format!("pasta {}", s("pasta")),
+                format!("modelo {} · esforço {}", s("modelo"), s("esforco")),
+            ],
+            ..Task::default()
+        },
+        pergunta: Some(s("texto").into()),
+        briefing: Some(file.display().to_string()),
+        repos: vec![s("repo").into()],
+        cli: cli_id.clone(),
+        pasta: Some(s("pasta").into()),
+        modelo: Some(s("modelo").into()),
+        esforco: Some(s("esforco").into()),
+        ..Saved::default()
+    };
+    let mut kept = match cli_id {
+        Some(_) => tasks::save(&tasks::path(cfg, &id), &task),
+        None => Ok(()),
+    };
+    kept = kept.and(crate::actions::started(&c, cfg, args));
     // «Comecei» só depois de começar: o `--bg` volta antes do primeiro passo.
     let birth = cli_id
         .as_deref()
@@ -696,55 +735,30 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
             s("repo")
         ),
     };
-    let tail = match birth {
-        Birth::Stuck => "; o painel diz o que dá para fazer",
-        _ => "; ele aparece no painel",
-    };
-    let ws = Some(s("frente"))
-        .filter(|w| !w.is_empty())
-        .map(String::from);
-    let id = tasks::new_id("trabalho", now);
     let event = db::Event {
         id: 0,
-        ws: ws.clone(),
+        ws,
         at: now,
         kind: "trabalho".into(),
-        ref_: id.clone(),
+        ref_: id,
         payload: json!({"linha": line, "nome": s("nome"), "repo": s("repo"), "pasta": s("pasta"),
             "modelo": s("modelo"), "briefing": file, "cli": cli_id}),
     };
-    record(cfg, &c, event)?;
-    let Some(cli_id) = cli_id else {
+    kept = kept.and(record(cfg, &c, event));
+    if cli_id.is_none() {
         return Ok(format!(
             "{line}, mas não consigo acompanhá-lo: o leme não entendeu a resposta do CLI ({})",
             said.trim()
         ));
+    }
+    let tail = match (kept, birth) {
+        (Err(e), _) => {
+            eprintln!("leme: não gravei o registro de «{}»: {e}", s("nome"));
+            "; não consegui gravar o registro dele, então ele pode não aparecer no painel"
+        }
+        (Ok(()), Birth::Stuck) => "; o painel diz o que dá para fazer",
+        (Ok(()), _) => "; ele aparece no painel",
     };
-    let task = Saved {
-        task: Task {
-            id,
-            kind: "trabalho".into(),
-            title: s("nome").into(),
-            ws,
-            state: "rodando".into(),
-            place: cfg.project_name(s("pasta")),
-            started_at: now,
-            detail: vec![
-                format!("pasta {}", s("pasta")),
-                format!("modelo {} · esforço {}", s("modelo"), s("esforco")),
-            ],
-            ..Task::default()
-        },
-        pergunta: Some(s("texto").into()),
-        briefing: Some(file.display().to_string()),
-        repos: vec![s("repo").into()],
-        cli: Some(cli_id),
-        pasta: Some(s("pasta").into()),
-        modelo: Some(s("modelo").into()),
-        esforco: Some(s("esforco").into()),
-        ..Saved::default()
-    };
-    tasks::save(&tasks::path(cfg, &task.task.id), &task)?;
     Ok(format!("{line}{tail}{without}"))
 }
 
@@ -977,7 +991,7 @@ pub fn follow(cfg: &Config, agents: &[Agent]) {
     }
 }
 
-/// O fim de um trabalho: a última mensagem dele vira o texto da tarefa e um Haiku a resume em duas
+/// O fim de um trabalho: a última mensagem dele vira o texto da tarefa e um modelo leve a resume em duas
 /// linhas. Terminou bem, a tarefa fica `pronto`. O resultado é texto do trabalho, que pode ter lido a
 /// web, o Slack ou um card sem o leme saber: vai marcado como de terceiros (`web`), e o turno que o
 /// recebe fica contaminado.
@@ -1034,7 +1048,7 @@ fn end(cfg: &Config, path: &Path, a: &Agent) -> Res<()> {
     done
 }
 
-/// O resumo de duas linhas: um Haiku com esforço baixo e nenhuma ferramenta, que só lê a última
+/// O resumo de duas linhas: o modelo leve, sem ferramenta nenhuma, que só lê a última
 /// mensagem que vai no prompt. Sem ele (falhou, passou do teto), as duas primeiras frases do texto.
 fn summarize(cfg: &Config, path: &Path, title: &str, state: &str, text: Option<&str>) -> String {
     let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
@@ -1055,7 +1069,7 @@ fn summarize(cfg: &Config, path: &Path, title: &str, state: &str, text: Option<&
     );
     let kind = Kind {
         model: cfg.fast_model(),
-        effort: "low",
+        effort: cfg.fast_effort(),
         cap_usd: 0.1,
         deadline: Duration::from_secs(60),
         task: Some(path),
@@ -1146,8 +1160,14 @@ fn resume(cfg: &Config, path: &Path, text: &str, answering: bool) -> Res<()> {
     // O nome de novo: a cópia que o CLI abre (abaixo) ganharia um nome dado por ele, e o trabalho
     // sairia do «leme · …» na lista do `claude agents` (medido no Claude Code 2.1.350).
     let name = format!("{PREFIX}{}", s.task.title);
+    // Um texto que começa com «-» (a opção que o trabalho escreveu, uma lista) o CLI leria como uma
+    // opção dele.
+    let text = match text.trim_start().starts_with('-') {
+        true => format!("Resposta:\n{text}"),
+        false => text.to_string(),
+    };
     let out = cli(cfg, &dir)
-        .args(["--bg", "--name", &name, "--resume", &conversa, text])
+        .args(["--bg", "--name", &name, "--resume", &conversa, &text])
         .output();
     match out {
         Ok(o) if o.status.success() => {
@@ -1921,11 +1941,23 @@ mod tests {
             assert!(removed.contains(&k.to_string()), "{k} passou: {removed:?}");
         }
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+        // O Claude Code escolhe o Haiku sozinho em subagentes e tarefas de fundo: o apelido vai no
+        // Sonnet, a não ser que o operador tenha pedido o Haiku.
+        let small = |c: &Command| {
+            c.get_envs()
+                .find(|(k, _)| *k == "ANTHROPIC_DEFAULT_HAIKU_MODEL")
+                .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        assert_eq!(small(&cmd).as_deref(), Some("claude-sonnet-5-6"));
+        for haiku in ["haiku", "Haiku"] {
+            let asked = bg(&cfg, Path::new("/src/loja"), "x", haiku, "", None, "leia");
+            assert_eq!(small(&asked), None, "{haiku}");
+        }
     }
 
     /// O trabalho que o leme começa vira uma tarefa em `tarefas/`, que acompanha o estado dele pelo
     /// CLI; a pergunta vira «precisa de você» e a resposta o faz continuar na mesma conversa; no fim,
-    /// ganha a última mensagem e o resumo de um Haiku sem ferramenta nenhuma, uma vez; o que sai da
+    /// ganha a última mensagem e o resumo de um modelo leve sem ferramenta nenhuma, uma vez; o que sai da
     /// lista para; e parar é o `claude stop`.
     #[test]
     fn a_job_asks_gets_the_answer_and_ends() {
@@ -2026,7 +2058,7 @@ mod tests {
         follow(&cfg, &[agent("parado", answered - 5_000, None)]);
         assert_eq!(tasks::load(&path).unwrap().task.state, "rodando");
 
-        // No fim: a última mensagem inteira do transcript e o resumo do Haiku, uma vez.
+        // No fim: a última mensagem inteira do transcript e o resumo do modelo leve, uma vez.
         let slug: String = repo
             .display()
             .to_string()
@@ -2053,7 +2085,7 @@ mod tests {
         assert_eq!(worker.lines().count(), 1);
         assert!(
             worker.contains("--tools  --permission-prompts none")
-                && worker.contains("--model haiku --effort low")
+                && worker.contains("--model sonnet --effort medium")
                 && worker.contains("--strict-mcp-config"),
             "{worker}"
         );
@@ -2075,6 +2107,16 @@ mod tests {
         assert_eq!(payload["linha"], "trabalho terminou: listar");
         let line: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(line["linha"], "comecei «listar» no acme/loja");
+
+        // A opção que começa com «-» chega como mensagem: sozinha, o CLI a leria como opção dele.
+        let mut dash = tasks::load(&path).unwrap();
+        dash.task.id = "trabalho:traco".into();
+        dash.task.state = ASKS.into();
+        let dash_path = tasks::path(&cfg, "trabalho:traco");
+        tasks::save(&dash_path, &dash).unwrap();
+        answer(&cfg, &dash_path, "--model outro").unwrap();
+        let said = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+        assert!(said.contains(" s-fim Resposta:\n--model outro"), "{said}");
 
         // A conversa ainda rodava e o CLI a continuou numa cópia: o leme segue o id da cópia.
         let mut copy = tasks::load(&path).unwrap();
@@ -2336,6 +2378,61 @@ mod tests {
     }
 
     #[test]
+    fn a_started_job_is_kept_before_its_first_step_and_never_an_error() {
+        crate::brain::tests::use_fake_claude();
+        let mut cfg = config("bg-no-ar");
+        cfg.claude_dir = cfg.data_dir.join("conta");
+        let state = cfg.claude_dir.join("jobs/1a2b3c4d/state.json");
+        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+        let repo = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(&repo).unwrap();
+        cfg.repos = vec![("acme/loja".into(), repo.clone())];
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        let args = |name: &str| {
+            let a = json!({"repo": "loja", "nome": name, "briefing": "y"});
+            launch_args(&cfg, &a, "geral").unwrap()
+        };
+        // Sem o primeiro passo, o começo ainda espera, e o trabalho já tem dono.
+        std::thread::scope(|t| {
+            let start = t.spawn(|| launch(&cfg, &args("animação")).map_err(|e| e.to_string()));
+            let until = Instant::now() + Duration::from_secs(15);
+            while tasks::all(&cfg).is_empty() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!start.is_finished(), "ainda espera o primeiro passo");
+            assert_eq!(tasks::all(&cfg)[0].cli.as_deref(), Some("1a2b3c4d"));
+            std::fs::write(&state, r#"{"linkScanPath": "x"}"#).unwrap();
+            assert_eq!(
+                start.join().unwrap().unwrap(),
+                "comecei «animação» no acme/loja; ele aparece no painel"
+            );
+        });
+        // Nem a tarefa nem o evento se gravam: ele começou, e pedir de novo subiria outro.
+        std::fs::remove_dir_all(cfg.data_dir.join("tarefas")).unwrap();
+        std::fs::write(cfg.data_dir.join("tarefas"), "").unwrap();
+        c.execute_batch(
+            "CREATE TRIGGER cheio BEFORE INSERT ON event BEGIN SELECT RAISE(FAIL, 'cheio'); END",
+        )
+        .unwrap();
+        crate::actions::open_turn(&cfg, "geral", "arruma o frete da loja").unwrap();
+        let said = crate::order::work(
+            &cfg,
+            &crate::actions::turn(&cfg).unwrap(),
+            &json!({"repo": "loja", "nome": "frete", "briefing": "y", "ordem": "arruma o frete"}),
+        )
+        .unwrap();
+        assert!(
+            said.starts_with("comecei «frete» no acme/loja; não consegui gravar o registro"),
+            "{said}"
+        );
+        assert!(crate::actions::waiting(&c).unwrap().is_empty());
+        let bg = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+        assert_eq!(bg.lines().count(), 2, "{bg}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[test]
     fn comecar_trabalho_runs_when_asked_and_never_on_its_own() {
         crate::brain::tests::use_fake_claude();
         let mut cfg = config("bg-subir");
@@ -2427,7 +2524,14 @@ mod tests {
             "Quer que eu arrume a importação na loja?",
         );
         crate::actions::open_turn(&cfg, "pedidos", "Pode!").unwrap();
-        crate::order::open(&cfg, "pedidos", &crate::actions::turn_path(&cfg), "s");
+        crate::order::open(
+            &cfg,
+            "pedidos",
+            &crate::actions::turn_path(&cfg),
+            "s",
+            false,
+        )
+        .unwrap();
         let (err, text) = call(ask("importação", "pode"));
         assert!(!err, "{text}");
         assert_eq!(
@@ -2452,13 +2556,20 @@ mod tests {
         assert_eq!(pick(json!({})), ("sonnet".into(), "high".into()));
         assert_eq!(
             pick(json!({"tipo": "revisar"})),
-            ("haiku".into(), "high".into())
+            ("opus".into(), "high".into())
         );
         assert_eq!(
             pick(json!({"tipo": "entender", "modelo": "opus", "esforco": "max"})),
             ("opus".into(), "max".into())
         );
-
+        // O planejar e o trabalho complexo vão no Opus xhigh; o que o operador forçou ainda vence.
+        let opus = || ("opus".into(), "xhigh".into());
+        assert_eq!(pick(json!({"tipo": "planejar"})), opus());
+        assert_eq!(pick(json!({"complexo": true})), opus());
+        assert_eq!(
+            pick(json!({"complexo": true, "modelo": "sonnet"})),
+            ("sonnet".into(), "xhigh".into())
+        );
         // Turno contaminado: mesmo pedido pelo operador, cartão.
         crate::actions::open_turn(&cfg, "pedidos", "Começa um trabalho na loja de novo").unwrap();
         crate::actions::contaminate(&cfg).unwrap();
@@ -2470,6 +2581,7 @@ mod tests {
                 .unwrap(),
             "Enter começa · x recusa · e edita"
         );
+        crate::actions::decide(&c, &cfg, 3, "recusada").unwrap();
 
         // A pasta que o CLI não libera: a mensagem diz o que fazer, e o briefing não fica.
         crate::actions::open_turn(&cfg, "pedidos", "começa um trabalho na loja: recusa").unwrap();
@@ -2487,10 +2599,25 @@ mod tests {
             .count();
         assert_eq!(briefs, 2, "só o briefing dos trabalhos que começaram");
         assert_eq!(crate::actions::get(&c, 4).unwrap().status, "falhou");
+        crate::actions::decide(&c, &cfg, 5, "recusada").unwrap();
         let (err, text) = call(
             json!({"repo": "outra", "nome": "x", "briefing": "y", "ordem": "começa um trabalho na loja", "motivo": "z"}),
         );
         assert!(err && text.contains("acme/loja"), "{text}");
+
+        // Haiku que o operador não escreveu não sobe; o que ele escreveu, sobe.
+        let haiku = |said: &str| {
+            crate::actions::open_turn(&cfg, "pedidos", said).unwrap();
+            let mut a = ask("leitura", said);
+            a["modelo"] = "haiku".into();
+            call(a)
+        };
+        let (err, text) = haiku("faz a leitura do livro");
+        assert!(err && text.contains("Haiku só quando"), "{text}");
+        let (err, text) = haiku("faz a leitura do livro, mas não usa haiku");
+        assert!(err && text.contains("Haiku só quando"), "{text}");
+        let (err, text) = haiku("faz a leitura do livro no Haiku");
+        assert!(!err, "{text}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

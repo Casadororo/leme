@@ -160,6 +160,18 @@ pub const SECRETS: &[&str] = &[
     "**/*secret*",
     "**/.kamal/secrets*",
     "**/tmp/local_secret.txt",
+    "**/.netrc",
+    "**/_netrc",
+    "**/.npmrc",
+    "**/.pypirc",
+    "**/.aws/**",
+    "**/.git/config*",
+    "**/.git/modules/**",
+    "**/*.p12",
+    "**/*.pfx",
+    "**/*.tfvars*",
+    "**/*kubeconfig*",
+    "**/.kube/config*",
 ];
 
 /// As regras de permissão do cérebro (`--settings`): Read e Grep negados nos segredos.
@@ -237,10 +249,8 @@ pub fn settings(cfg: &Config, run: &std::path::Path, cwd: &std::path::Path) -> R
     let rule = run.join("portao-cerebro.json");
     let r = gate_rule(cfg, cwd);
     std::fs::write(&rule, r.to_string())?;
-    let hook = crate::platform::hook_command(&std::env::current_exe()?, &rule);
     let mut s = deny_secrets();
-    s["hooks"] =
-        json!({"PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": hook}]}]});
+    s["hooks"] = crate::worker::hook(&rule)?;
     // Os outros conectores da conta e, nos dele, as ferramentas que não são de leitura. Sem a lista
     // (ou sem o conector na conta), sobe sem conector: o cérebro diz que não alcança cards ou Slack.
     let reading = reading_tools(cfg);
@@ -515,7 +525,21 @@ pub fn claude_at(account: &std::path::Path) -> Command {
     } else {
         cmd.env("CLAUDE_CONFIG_DIR", account);
     }
+    // O Claude Code escolhe o Haiku sozinho em subagentes embutidos e tarefas de fundo: o apelido
+    // `haiku` passa a ser o Sonnet. Quem pede o Haiku pelo nome desfaz isso (`pick_model`).
+    cmd.env(SMALL_MODEL_VAR, crate::config::SMALL_MODEL);
     cmd
+}
+
+/// Para onde o Claude Code leva o apelido `haiku` e as tarefas de fundo.
+const SMALL_MODEL_VAR: &str = "ANTHROPIC_DEFAULT_HAIKU_MODEL";
+
+/// O `--model` de uma chamada. O Haiku pedido pelo nome (pelo operador) é o Haiku de verdade.
+pub fn pick_model(cmd: &mut Command, model: &str) {
+    cmd.args(["--model", model]);
+    if model.to_lowercase().contains("haiku") {
+        cmd.env_remove(SMALL_MODEL_VAR);
+    }
 }
 
 /// Sobe o processo e lê o stdout numa thread: cada linha JSON vira uma mensagem do canal.
@@ -566,13 +590,13 @@ impl Brain {
         let work = work_dir(cfg)?;
         let mut cmd = command(cfg, &work);
         let reading = reading_tools(cfg);
-        // As ferramentas que rodam sem perguntar: as do leme, a leitura dos conectores e os começos de
-        // leitura da ferramenta de comandos (o portão confere o resto). O que não está aqui é negado.
+        // As ferramentas que rodam sem perguntar: as do leme, a leitura dos conectores e, na de
+        // comandos, só o `leme _ler`, pelo qual o portão troca cada `git` e `gh`. O resto é negado.
         // Os filtros depois de um `|` não entram: o próprio CLI os aceita só quando só leem, e um
         // portão que não roda não libera nada a mais.
         let allowed = std::iter::once("mcp__leme".to_string())
             .chain(reading.iter().cloned())
-            .chain(crate::history::ALLOWED.iter().map(|s| s.to_string()))
+            .chain([crate::history::allowed(&dir.join("portao-cerebro.json"))?])
             .collect::<Vec<_>>()
             .join(",");
         // `--disable-slash-commands`: a lista de skills da conta só ocupa o contexto de cada turno.
@@ -596,7 +620,8 @@ impl Brain {
         if !dirs.is_empty() {
             cmd.arg("--add-dir").args(&dirs);
         }
-        cmd.args(["--model", model, "--effort", &cfg.effort])
+        pick_model(&mut cmd, model);
+        cmd.args(["--effort", &cfg.effort])
             .args(["--system-prompt", &system_prompt(cfg)])
             .args(match fork {
                 Some(source) => vec![
@@ -1608,7 +1633,7 @@ pub mod tests {
             asked,
             [
                 json!({"subtype": "set_model", "model": "opus"}),
-                json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "high"}}),
+                json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "xhigh"}}),
                 json!({"subtype": "set_model", "model": "sonnet"}),
                 json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "low"}}),
             ]
@@ -1640,7 +1665,7 @@ pub mod tests {
             "--restricted",
             "--tools Read,Grep,Glob,Bash",
             "--allowedTools mcp__leme,mcp__claude_ai_Slack__slack_search_public,",
-            ",Bash(git -C *),Bash(gh pr view *),",
+            "/portao-cerebro.json' *)",
             "--system-prompt # leme",
             "--permission-prompts none",
             "--model sonnet",

@@ -634,7 +634,7 @@ fn demo_rule_path(settings: &str) -> Option<PathBuf> {
     let v: Value = serde_json::from_str(&body).ok()?;
     let cmd = v["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str()?;
     let (_, after) = cmd.split_once(" portao ")?;
-    let after = after.trim();
+    let after = after.trim_end_matches(" || exit 2").trim();
     let inner = after
         .strip_prefix('\'')
         .and_then(|s| s.strip_suffix('\''))
@@ -663,6 +663,24 @@ fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
         }
         line = l;
         break;
+    }
+    // O leitor que confere de quem é o id do canal (`slack::resolve`): só os canais do demo existem.
+    if line.contains("Você confere um destino do Slack") {
+        let said = if line.contains("C0LOJA42") && line.contains("slack_read_thread") {
+            "Channel: #loja-suporte (C0LOJA42)\n\nTHREAD: [Ana Lima]\n> > Alguém viu pedido duplicado de novo hoje?\n\nNo thread messages\n"
+        } else if line.contains("C0LOJA42") {
+            "Channel: #loja-suporte (C0LOJA42)\n\n"
+        } else if line.contains("C0GERAL77") {
+            "Channel: #geral (C0GERAL77)\n\n"
+        } else {
+            "channel_not_found"
+        };
+        demo_out(
+            &json!({"type":"user","message":{"content":[{"type":"tool_result","content":said}]}})
+                .to_string(),
+        );
+        demo_out(r#"{"type":"result","is_error":false,"total_cost_usd":0.001,"result":"ok"}"#);
+        return Ok(());
     }
     let settings = args
         .windows(2)
@@ -968,6 +986,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
     let re_deploy_id = regex::Regex::new(r"deploy de hoje[^\\]*?(agenda:[a-z0-9]+)").unwrap();
     let re_analise_id = regex::Regex::new(r"análise (s[0-9a-f]+)").unwrap();
     let re_trabalho_id = regex::Regex::new(r"trabalho:[a-z0-9]+").unwrap();
+    let re_waiting = regex::Regex::new(r"decisão do operador: (\d+)").unwrap();
     let stdin = std::io::stdin();
     let mut lines = stdin.lock().lines();
     while let Some(Ok(raw)) = lines.next() {
@@ -997,6 +1016,10 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
         let line = line
             .split_once("[leme · formato")
             .map_or(line, |(before, _)| before);
+        // O aviso dos cartões que esperam cita o tipo deles («envio no Slack»), e não é pedido.
+        let line = line
+            .split_once("[leme · cartões que esperam")
+            .map_or(line, |(said, _)| said);
         n += 1;
         if line.contains(r#""type":"image""#) {
             let k = line.matches(r#""type":"image""#).count();
@@ -1132,6 +1155,29 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 "Comecei a pesquisa; ela aparece no painel, e o resultado chega na sua próxima mensagem.",
             );
             end(12);
+        } else if line.contains("na verdade, manda assim") {
+            // A correção: tira o cartão que o núcleo disse que espera e propõe o outro no lugar.
+            let old: i64 = re_waiting
+                .captures(&raw)
+                .and_then(|c| c[1].parse().ok())
+                .unwrap_or(0);
+            step(n, "retirar_cartao");
+            demo_mcp(
+                &exe,
+                "retirar_cartao",
+                json!({"id":old,"ordem":"na verdade, manda assim"}),
+            );
+            step(n, "propor_envio");
+            demo_mcp(
+                &exe,
+                "propor_envio",
+                json!({"canal":"C0LOJA42","fio":"1765800000.000100","canal_nome":"loja-suporte","fio_inicio":"Alguém viu pedido duplicado de novo hoje?","texto":"Foi a importação em lote; o PR acme/loja#31 corrige.","motivo":"o operador pediu o texto mais curto"}),
+            );
+            say(
+                n,
+                "Troquei o texto: o cartão antigo saiu, e o novo espera a sua decisão.",
+            );
+            end(20);
         } else if line.contains("só a Ana") {
             step(n, "propor_envio");
             demo_mcp(
@@ -1142,6 +1188,19 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
             say(
                 n,
                 "Propus o aviso abaixo no canal; nada sai sem a sua decisão.",
+            );
+            end(30);
+        } else if line.contains("canal trocado") {
+            // O nome é de um canal e o id, de outro: o cartão mostra o do id.
+            step(n, "propor_envio");
+            demo_mcp(
+                &exe,
+                "propor_envio",
+                json!({"canal":"C0GERAL77","canal_nome":"loja-suporte","texto":"A importação em lote parou de duplicar pedido.","motivo":"o time da loja pediu o aviso"}),
+            );
+            say(
+                n,
+                "Propus o aviso abaixo; confira o canal, porque o Slack diz outro nome.",
             );
             end(30);
         } else if line.contains("todo mundo") {
@@ -1430,6 +1489,10 @@ pub fn setup(dir: &Path) -> Res<()> {
     for (name, card) in CARDS {
         std::fs::write(data.join("cards").join(format!("{name}.md")), card)?;
     }
+    // O motor de voz «instalado» são arquivos vazios; `LEME_DEMO_VOZ=ausente` (ou `falha`) começa sem.
+    if std::env::var_os("LEME_DEMO_VOZ").is_none() {
+        crate::audio::fake_engines(&data.join("modelos"))?;
+    }
     let exe = std::env::current_exe()?;
     let dir_str = dir.to_string_lossy().into_owned();
     let claude = platform::write_wrapper(&dir, "claude", &exe, &["_demo-claude", &dir_str])?;
@@ -1640,6 +1703,8 @@ fn memory(cfg: &Config) -> Res<()> {
 /// lugar do merge, o que mudou nos PRs abertos (`prs_later`); com `LEME_DEMO_RESUMO`, o resumo do dia
 /// de quem abre o leme fechado desde ontem.
 pub fn events_later(cfg: &Config) {
+    // `LEME_DEMO_LENTO_ABRIR` (segundos): o núcleo demora a responder, como num disco lento.
+    env_sleep("LEME_DEMO_LENTO_ABRIR");
     if let Err(e) = memory(cfg) {
         eprintln!("leme serve: a memória do demo falhou: {e}");
     }
@@ -2273,6 +2338,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
                 &format!("LONGA: {title}"),
                 Some(title),
                 &["acme/loja"],
+                false,
                 false,
                 &turn,
             )?;

@@ -28,25 +28,28 @@ declare global {
   }
 }
 
-export type Link = 'ligando' | 'ligado' | 'religando'
+export type Link = 'abrindo' | 'ligado' | 'religando'
 
 export type Core = { send(i: In): void; notify(n: Notice): void; close(): void }
 
 /** A cada ligação, o núcleo manda a conversa desde o começo: `fresh` avisa a tela para esquecer a
- * anterior antes de recebê-la de novo. Fora do Electron não há ponte, e a tela fica em «ligando». */
+ * anterior antes de recebê-la de novo. «ligado» só quando o núcleo respondeu, com as configurações (a
+ * primeira coisa que ele manda): o processo dele nasce bem antes. Fora do Electron não há ponte, e a tela
+ * fica em «abrindo». */
 export function connect(on: { out(o: Out): void; link(l: Link): void; fresh(): void; live(): void; app(a: AppInfo): void; show(): void; goto(to: Goto): void }): Core {
   const bridge = window.leme
   if (!bridge) return { send() {}, notify() {}, close() {} }
   const close = bridge.listen((m) => {
-    if (m.t === 'fresh') {
-      on.fresh()
-      on.link('ligado')
-    } else if (m.t === 'down') on.link('religando')
+    if (m.t === 'fresh') on.fresh()
+    else if (m.t === 'down') on.link('religando')
     else if (m.t === 'live') on.live()
     else if (m.t === 'app') on.app(m)
     else if (m.t === 'show') on.show()
     else if (m.t === 'goto') on.goto(m.to)
-    else on.out(m)
+    else {
+      if (m.t === 'settings') on.link('ligado')
+      on.out(m)
+    }
   })
   return { send: (i) => bridge.send(i), notify: (n) => bridge.notify(n), close }
 }

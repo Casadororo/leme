@@ -534,6 +534,7 @@ fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
     cmd.env_remove("ENABLE_CLAUDEAI_MCP_SERVERS");
     crate::git::unguard(&mut cmd);
     let budget = (limits.per_session_usd - s.cost).max(0.01);
+    brain::pick_model(&mut cmd, &cfg.strong.model);
     cmd.args([
         "-p",
         "--input-format",
@@ -543,7 +544,7 @@ fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
         "--verbose",
     ])
     .args(["--name", &format!("leme · {}", s.subject)])
-    .args(["--model", &cfg.strong.model, "--effort", &cfg.strong.effort])
+    .args(["--effort", &cfg.strong.effort])
     .args(["--max-budget-usd", &format!("{budget:.2}")])
     .arg("--replay-user-messages")
     .arg("--settings")
@@ -869,23 +870,14 @@ fn next_request(folder: &Path) -> Option<(String, Value)> {
     found.sort();
     let n = found.into_iter().next()?;
     let path = folder.join(format!("pedido-{n}.json"));
-    let v = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+    let v = serde_json::from_str(&crate::platform::read(&path).ok()?).ok()?;
     let _ = std::fs::remove_file(&path);
     Some((n, v))
 }
 
 /// Grava ao lado e renomeia: quem lê nunca vê o arquivo pela metade. 0600.
 fn put(path: &Path, v: &Value) -> Res<()> {
-    let tmp = path.with_extension("tmp");
-    let mut f = crate::platform::open_private(
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true),
-        &tmp,
-    )?;
-    f.write_all(v.to_string().as_bytes())?;
-    std::fs::rename(&tmp, path)?;
+    crate::platform::replace(path, &v.to_string(), false)?;
     Ok(())
 }
 
@@ -1397,7 +1389,7 @@ fn ask(cfg: &Config, args: &Value, open: bool, t: &Value) -> Res<String> {
     let text = text + &note;
     // A caixa viva da conversa nasce já, antes do primeiro passo; o dono da sessão grava o andamento
     // dela ao lado.
-    let (task, saved) = begin(cfg, &c, &s, t["nucleo"].as_u64())?;
+    let (task, mut saved) = begin(cfg, &c, &s, t["nucleo"].as_u64())?;
     let n = format!("{:020}", time::now_ms());
     put(
         &dir.join(format!("pedido-{n}.json")),
@@ -1405,18 +1397,17 @@ fn ask(cfg: &Config, args: &Value, open: bool, t: &Value) -> Res<String> {
     )?;
     let _ = std::fs::remove_file(tasks::told_path(&queue(&dir)));
     let waited = wait(cfg, &dir, &n, &s.id, &s.ws, &task);
+    // Confirmada no cartão, nenhum turno a espera: a resposta fica na tarefa, e o próximo turno da
+    // frente a lê por ela, como texto de terceiros. Vai na mesma gravação do fim: a conversa lê a tarefa
+    // que acabou uma vez só.
+    if t["cartao_aprovado"] == true
+        && let Ok(r) = &waited
+    {
+        saved.web = true;
+        saved.task.text = Some(r.text.clone());
+    }
     finish(&task, saved, waited.as_ref().map_err(|e| e.to_string()));
     let reply = waited?;
-    // Confirmada no cartão, nenhum turno a espera: a resposta fica na tarefa, e o próximo turno da
-    // frente a lê por ela, como texto de terceiros.
-    if t["cartao_aprovado"] == true
-        && let Ok(mut done) = tasks::load(&task)
-    {
-        done.web = true;
-        done.task.summary = Some(crate::context::cut(reply.text.trim(), 200));
-        done.task.text = Some(reply.text.clone());
-        tasks::save(&task, &done)?;
-    }
     let at = time::now_ms();
     // O que o operador disse enquanto ela trabalhava: o que ela leu, e o que chegou tarde.
     let told = tasks::told(&queue(&dir));
@@ -1612,7 +1603,10 @@ fn finish(path: &Path, mut s: tasks::Saved, reply: Result<&Reply, String>) {
                 None => ("pronto", None),
             };
             t.state = state.into();
-            t.summary = why.map(String::from);
+            let said = t.text.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            t.summary = why
+                .map(String::from)
+                .or_else(|| said.map(|s| crate::context::cut(s, 200)));
         }
         Err(e) => {
             t.state = "falhou".into();

@@ -14,11 +14,16 @@
 //! [[verificar]]
 //! nome = "consulta_leitura"
 //! sobre = "roda a consulta no banco local, só leitura, com 30 s de teto"
-//! comando = ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", "loja_dev", "-f", "{arquivo}"]
+//! comando = ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-U", "leme_leitura", "-d", "loja_dev", "-f", "{arquivo}"]
 //! extensao = "sql"
 //! prazo_s = 40
 //! ambiente = { PGOPTIONS = "-c default_transaction_read_only=on -c statement_timeout=30000" }
 //! ```
+//!
+//! Quem garante que a consulta só lê é o usuário do banco (`leme_leitura`: só `SELECT`, nunca
+//! superusuário). O `default_transaction_read_only` pega um engano, não uma consulta escrita para
+//! sair dele: um `SET` no próprio texto o desliga. No `psql`, a `\` abre os comandos do programa, e
+//! um deles roda o shell: um texto com ela não roda (`accept`).
 
 use crate::config::{Config, expand};
 use crate::worker::BLOCKED;
@@ -92,10 +97,12 @@ pub fn list(cfg: &Config) -> Vec<Verify> {
         .collect()
 }
 
-/// Roda o comando `name` com o texto num arquivo (`{arquivo}`), sem shell, numa pasta nova dentro da
-/// `run/`, com prazo, e devolve a saída redigida. Só os comandos da lista; um texto que cita arquivo
-/// de segredo não roda.
-pub fn run(cfg: &Config, name: &str, text: &str) -> Res<String> {
+/// O comando `name` da lista, se o texto pode ir para ele: só os comandos do operador, e nem um texto
+/// que cita arquivo de segredo nem um com `\` para o `psql`. Devolve o texto como o cartão o mostra e o
+/// comando o recebe (`actions::plain_text`).
+// ponytail: só o `psql`; `mysql` e `sqlite3` também têm comandos próprios que rodam o shell, e para
+// eles a trava é o comando do operador (o README avisa).
+pub fn accept(cfg: &Config, name: &str, text: &str) -> Res<(Verify, String)> {
     let v = list(cfg)
         .into_iter()
         .find(|v| v.name == name)
@@ -103,6 +110,7 @@ pub fn run(cfg: &Config, name: &str, text: &str) -> Res<String> {
     if text.len() > IN_MAX {
         return Err(format!("{BLOCKED} o texto passa de {IN_MAX} bytes").into());
     }
+    let text = crate::actions::plain_text(text)?;
     // Só o que parece caminho: `t.key_id` numa consulta não é a chave `*.key`.
     if let Some(w) = text
         .split(|c: char| c.is_whitespace() || "'\"`(),;=".contains(c))
@@ -111,6 +119,21 @@ pub fn run(cfg: &Config, name: &str, text: &str) -> Res<String> {
     {
         return Err(format!("{BLOCKED} {w} é arquivo de segredo: o leme não lê").into());
     }
+    let psql = |w: &String| w.to_ascii_lowercase().contains("psql");
+    if text.contains('\\') && v.argv.iter().any(psql) {
+        return Err(format!(
+            "{BLOCKED} no psql, a «\\» abre comandos do programa, e o leme não a manda: escreva a \
+             consulta sem ela ([0-9] no lugar de \\d, chr(10) no lugar de \\n)"
+        )
+        .into());
+    }
+    Ok((v, text))
+}
+
+/// Roda o comando `name` com o texto num arquivo (`{arquivo}`), sem shell, numa pasta nova dentro da
+/// `run/`, com prazo, e devolve a saída redigida. Só o que `accept` deixa.
+pub fn run(cfg: &Config, name: &str, text: &str) -> Res<String> {
+    let (v, text) = accept(cfg, name, text)?;
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let dir = crate::brain::run_dir(cfg)?.join(format!(
         "verificar-{}-{}",
@@ -118,7 +141,7 @@ pub fn run(cfg: &Config, name: &str, text: &str) -> Res<String> {
         SEQ.fetch_add(1, Ordering::SeqCst)
     ));
     crate::platform::create_dir_private(&dir)?;
-    let out = exec(&v, &dir, text);
+    let out = exec(&v, &dir, &text);
     let _ = std::fs::remove_dir_all(&dir);
     out
 }
@@ -221,13 +244,40 @@ comando = [{bin}, "lento"]
 prazo_s = 1
 
 [[verificar]]
+nome = "banco"
+comando = ["/nao/existe/bin/psql", "-f", "{{arquivo}}"]
+
+[[verificar]]
+nome = "banco no container"
+comando = [{bin}, "eco", "{{arquivo}}", "sh -c PSQL"]
+
+[[verificar]]
 nome = "sem comando"
 "#
             ),
         )
         .unwrap();
         let names: Vec<String> = list(&cfg).into_iter().map(|v| v.name).collect();
-        assert_eq!(names, ["contar", "eco", "lento"]);
+        assert_eq!(
+            names,
+            ["contar", "eco", "lento", "banco", "banco no container"]
+        );
+        // No `psql`, a `\` abre comandos do programa, um deles o shell: não vai, em parte nenhuma do
+        // texto. Sem ela, o comando do operador sobe; em outro programa, ela é só texto.
+        for name in ["banco", "banco no container"] {
+            for text in [
+                "\\! ls",
+                "SELECT 1 \\g | ls",
+                "SELECT 1;\n  \\o x",
+                "SELECT E'a\\n'",
+            ] {
+                let err = run(&cfg, name, text).unwrap_err().to_string();
+                assert!(err.contains("no psql"), "{name}: {text}: {err}");
+            }
+        }
+        let err = run(&cfg, "banco", "SELECT 1").unwrap_err().to_string();
+        assert!(err.contains("não rodou"), "{err}");
+        assert!(run(&cfg, "contar", "SELECT E'a\\n'").is_ok());
         assert_eq!(
             run(&cfg, "contar", "SELECT 1\nFROM t;\n").unwrap(),
             "«contar» terminou bem:\n2 entrada.sql"
@@ -246,6 +296,26 @@ nome = "sem comando"
         );
         assert!(t0.elapsed() < Duration::from_secs(3));
         assert!(run(&cfg, "contar", "SELECT t.key_id FROM t").is_ok());
+        // O que o operador aprova é o que ele lê: nada que o terminal obedeça nem que não apareça.
+        for c in [
+            '\r',
+            '\u{1b}',
+            '\u{8}',
+            '\u{85}',
+            '\u{200b}',
+            '\u{202e}',
+            '\u{2066}',
+            '\u{feff}',
+            '\u{e0041}',
+        ] {
+            let err = run(&cfg, "contar", &format!("SELECT 1{c} -- x")).unwrap_err();
+            assert!(
+                err.to_string().contains("não aparece na tela"),
+                "{c:?}: {err}"
+            );
+        }
+        let (_, text) = accept(&cfg, "contar", "SELECT\t1\r\nFROM ação;\r\n").unwrap();
+        assert_eq!(text, "SELECT\t1\nFROM ação;\n");
         for refused in [
             ("contar", "SELECT pg_read_file('/srv/loja/.env')"),
             ("contar", "\\i .env.production"),

@@ -59,7 +59,7 @@ você ─ app desktop (Electron + React/TS; no terminal, a TUI do leme chat)
      vigias (gh, claude agents --json) e conferência (gh, git)
           │
           ├─ a sessão: claude -p stream-json (ou agy), no máx. 5 quentes com os @frente
-          └─ trabalhadores: claude --bg na pasta certa · Haiku com 1 ferramenta (cards)
+          └─ trabalhadores: claude --bg na pasta certa · Sonnet com 1 ferramenta (cards)
                             · Slack enviador · pesquisa (aprofundar)
 ```
 
@@ -341,7 +341,7 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   segunda vez a mesma coisa, o modelo chama `pensar_fundo`. A primeira correção se resolve no modelo
   de sempre: o modelo forte custa várias vezes o turno. Ao ver a chamada no stream, o núcleo manda ao mesmo processo os pedidos de controle
   `set_model` (o `modelo_forte`, padrão Opus) e `apply_flag_settings` com o `effortLevel`
-  (`esforco_forte`, padrão alto); a ferramenta, no `leme mcp`, só volta quando o turno ganha a marca
+  (`esforco_forte`, padrão xhigh); a ferramenta, no `leme mcp`, só volta quando o turno ganha a marca
   `forte` (o CLI aceitou), então a próxima chamada do mesmo turno já sai no modelo forte, com a
   conversa inteira. No fim do turno, o processo volta ao modelo e ao esforço da frente, e a mensagem
   seguinte leva a linha `chat::THOUGHT`: o cérebro decide se o fio continua difícil e pensa a fundo de
@@ -356,7 +356,10 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   (`verify.rs`): manda o nome e o texto (a consulta), o `leme mcp` grava o texto num arquivo novo
   0600 dentro de uma pasta 0700 da `run/`, troca `{arquivo}` no comando por ele, roda com o prazo e
   devolve a saída redigida e com teto; a pasta some no fim. Nome fora da lista, texto que cita um
-  arquivo de segredo (`.env`, chave) e chamada fora de um turno do operador são recusados. A ferramenta
+  arquivo de segredo (`.env`, chave), texto com `\` para o `psql` e chamada fora de um turno do
+  operador são recusados. Com texto de terceiros no turno, ela vira um cartão (`conferencia`, T1) e
+  roda com o Enter; a saída vira o resultado de uma tarefa, que a mensagem seguinte leva ao cérebro. A
+  ferramenta
   de comandos do cérebro continua só com o `git` e o `gh` de leitura: a consulta tem `;`, `<` e `>`, que
   o portão do histórico recusa, e o cérebro não escreve arquivo. O que volta de um banco pode ser
   texto de outras pessoas: o turno fica contaminado.
@@ -427,18 +430,19 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   (`tipo`: entender, planejar, implementar, revisar; padrão implementar), pela tabela medida na fase
   4 (`config::TASKS`, `docs/medidas.md`, seção 6) com o `[tarefas.<tipo>]` do `config.toml` por
   cima, ou do que o operador pediu. É T1 e só começa pedido pelo operador: o cérebro cita em `ordem`
-  as palavras dele no turno, ou o «sim» dele («pode», «manda», a mensagem inteira) à oferta do turno
-  anterior, e o núcleo confere na mensagem guardada no turno (`actions::asked`, `actions::agreed`).
-  Sem isso, a ferramenta recusa e nada vira cartão: a ideia do leme é uma frase de oferta no fim da
-  resposta. Pedido e com o turno limpo, começa direto; com texto de terceiros no turno, vira cartão
-  com o briefing e o Enter. O evento `trabalho` («comecei «x» no
+  as palavras dele no turno, e o núcleo confere (`order::work`; as condições estão em
+  `.claude/rules/seguranca.md`, «Quando a palavra do operador basta»). Sem isso, a ferramenta recusa e
+  nada vira cartão: a ideia do leme é uma frase de oferta no fim da resposta. Com texto de terceiros ao
+  alcance, vira cartão com o briefing e o Enter. O que um impedimento de fora segura (a pasta fechada, o
+  CLI que falhou) também fica num cartão, que é o pedido esperando: o núcleo o lembra ao cérebro a cada
+  mensagem (`order::reminder`), e só o cérebro, ou o Enter, o começa. O evento `trabalho` («comecei «x» no
   dono/repo», a frente) vai ao livro e à conversa, e o trabalho vira a tarefa
   `tarefas/trabalho:<id>.json`, com o id curto do CLI (`cli`), a conversa (`conversa`, o
   `sessionId`) e a pasta guardados só no arquivo. O vigia (`agents::watch`, uma thread do núcleo, no
   app e na TUI; `agents::refresh` no `leme tarefas`) relê a lista do CLI a cada 3 s só enquanto há
   um trabalho que não acabou, acha os do leme pelo id curto e copia para a tarefa o estado, a linha
   ao vivo e, quando ele para numa pergunta, a pergunta. Quando acaba, grava o resultado: a última
-  mensagem como texto e um resumo de duas linhas de um Haiku com esforço baixo e nenhuma ferramenta
+  mensagem como texto e um resumo de duas linhas de um Sonnet com esforço médio e nenhuma ferramenta
   (`--tools ""`), que só lê a mensagem no prompt. Um arquivo `<id>.fim` criado só uma vez garante um
   resumo só com o app e a TUI abertos. O resultado vai como texto de terceiros (o trabalho pode ter
   lido a web, o Slack ou um card), então o turno que o recebe fica contaminado. O trabalho que
@@ -479,7 +483,7 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   alternativa). Sem um quadro claro, ele pergunta numa frase. A coluna só vai quando ele pede uma;
   sem ela, o card nasce na coluna de entrada do quadro. O operador troca o quadro no cartão antes do
   Enter (`q <quadro>`, ou o botão «Trocar quadro» no app): a proposta continua pendente, sem a
-  coluna, e pede o Enter de novo. Dois `claude -p` Haiku pelo `worker::run`, como no Slack: o
+  coluna, e pede o Enter de novo. Dois `claude -p` Sonnet com esforço médio pelo `worker::run`, como no Slack: o
   escritor só com a ferramenta de criar do conector de cards da conta, e o portão só deixa passar o
   quadro e o texto aprovados, uma vez; o leitor só com a de ler, que relê o card criado e confere o
   quadro e o texto. O card criado (o quadro, o título e o motivo) e a troca de quadro (como do
@@ -503,18 +507,22 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   mensagem); o núcleo só aprova com o nome do PR digitado (`dono/repo#n`), venha a aprovação da TUI,
   do app ou de uma linha; e, na hora, confere de novo que o PR está aberto e no mesmo head. Depois do
   merge, relê o PR e só diz «mergeado e conferido» com ele `MERGED`. Um T3 não se edita.
-- **Pesquisa (`aprofundar`):** um `claude -p` com o modelo da tarefa «entender» (Haiku e alto;
-  `modelo_fundo` e `esforco_fundo` do `config.toml` trocam), sem memória e sem escrita: Read, Grep e Glob nas pastas dos
+- **Pesquisa (`aprofundar`):** um `claude -p` com o modelo da tarefa «entender» (Sonnet e alto;
+  `modelo_fundo` e `esforco_fundo` do `config.toml` trocam; marcada como complexa pelo cérebro, o
+  modelo forte), sem memória e sem escrita: Read, Grep e Glob nas pastas dos
   repositórios que a pergunta envolve e na do leme, o histórico delas e o GitHub (`git` e `gh` só de
-  leitura, pelo portão do histórico de `.claude/rules/seguranca.md`), WebSearch e WebFetch só quando
-  a pergunta pede a web, nenhum MCP. O cérebro lê o mesmo histórico, pelo mesmo portão, dentro do
+  leitura, pelo portão do histórico de `.claude/rules/seguranca.md`), nenhum MCP. Quando a pergunta
+  pede a web, só WebSearch e WebFetch, sem pasta nem GitHub; o que é do código o cérebro lê e junta.
+  Num turno contaminado, a pesquisa com a web vira um cartão (`pesquisa`, T1) e começa com o Enter.
+  O cérebro lê o mesmo histórico, pelo mesmo portão, dentro do
   turno: uma pergunta sobre um PR ou uma branch se responde em segundos, sem tarefa. O cérebro o chama sozinho quando a pergunta pede ler muito código ou docs, juntar
   fontes ou raciocinar em vários passos, ou quando a memória voltou fraca; o operador força com
-  `/fundo`. Um teto de custo por chamada (`teto_fundo_usd`, padrão US$ 1, pelo `--max-budget-usd`):
+  `/fundo`. Um teto de custo por chamada (`teto_fundo_usd`, padrão US$ 1, e US$ 6 na complexa, pelo
+  `--max-budget-usd`):
   passou dele, o trabalhador para e o resultado diz o que ele tinha. **Roda em segundo plano (fase
   4.1):** o `leme mcp` grava a tarefa em `tarefas/<id>.json` e sobe `leme pesquisa <id>`, solto do
   cérebro, e a ferramenta volta na hora; o turno fecha. O título da tarefa é o que o cérebro
-  passa em `titulo`; sem ele, um Haiku sem ferramentas o gera ao lado da pesquisa, nunca o começo da
+  passa em `titulo`; sem ele, um Sonnet com esforço médio e sem ferramentas o gera ao lado da pesquisa, nunca o começo da
   pergunta. O processo grava o andamento ao lado da tarefa: a narração do trabalhador entre uma
   ferramenta e outra («agora vou ler o PR») é a linha ao vivo dela. No fim, grava o estado (`pronto`,
   `parado` com o que tinha, `falhou`), o texto (só a resposta final, o `result` do fim ou a última
@@ -562,9 +570,27 @@ um trabalho do leme que não acabou (~50 ms por leitura, sem modelo); cards só 
 
 **Nas duas telas,** a conversa continua ao reabrir: o núcleo grava o que mandou para a tela em
 `tela.jsonl` e, ao subir, manda de novo tudo desde o último `/clear` (até as últimas 200 mensagens do
-operador). Um cartão de uma execução anterior volta expirado e sem teclas, porque a aprovação só vale
-na execução em que a proposta nasceu. O `/clear` só limpa a tela: o log, o banco e as sessões dos
-cérebros ficam como estão.
+operador). O `/clear` só limpa a tela: o log, o banco e as sessões dos cérebros ficam como estão.
+
+**Um cartão espera até o operador decidir.** Nenhuma mensagem o expira, vários ficam abertos ao mesmo
+tempo, e nem fechar o leme, nem o `/clear`, nem o `leme rebuild` o tira: ao abrir, os que esperam vêm no
+fim da conversa, e um que não é de agora diz de quando é («de ontem às 14:10»). O que segura a aprovação
+não é o prazo, são estas quatro coisas:
+
+- **Só vale o que se viu:** a aprovação leva a impressão digital dos argumentos que a tela mostrou, e o
+  banco a recusa se outra janela trocou o texto ou o destino. O cartão volta com o texto novo.
+- **As pré-condições se conferem na hora de executar,** e não quando o cartão nasceu: o merge confere de
+  novo o commit, o CI e o conflito, e para se apareceu um aviso ruim que o cartão não mostrava.
+- **Uma tecla (Enter, `x`, `e`) nunca decide o que não foi lido.** Ela é de um cartão só, o primeiro que
+  chegou depois da última mensagem (se todos são de antes dela, o último); o que chega ao lado não a
+  toma, porque quem empilha pedidos apertaria o Enter do anterior no novo. No app ela vai com o número do
+  cartão, e fora da vista só leva até ele; na TUI, com mensagens ou outro cartão no meio, ela o traz de
+  volta. Um cartão que chega, muda, volta para perto ou ganha as teclas abre um intervalo de 1 s em que a
+  tecla não vale, a tecla presa nunca passa, e com o texto em edição nenhuma tecla decide. Toda tecla que
+  não valeu diz por quê, no rodapé da caixa (na TUI, numa nota).
+- **Uma correção não deixa dois:** cada mensagem diz ao cérebro quais cartões esperam (o número e o
+  tipo), e `retirar_cartao` tira o antigo, só com as palavras do operador naquele turno, que o cartão
+  cita. Num turno que leu texto de outras pessoas nenhum sai: o cérebro diz qual o operador pode recusar.
 
 **No app (fase 3):** à esquerda o chat, à direita as tarefas, na direção «Fio» do desenho aprovado
 (papel quente, uma cor só) com duas peças da «Doca»: o cartão do resultado com as fontes em blocos e
@@ -747,7 +773,10 @@ operador em `ordem` (como o T1, o núcleo confere que estão na mensagem do turn
   pedido» vale: a novidade é uma tarefa, e o que fazer com ela é um turno do operador.
 - **Teto:** por vez e por dia, em `app.toml` (`[agenda]`, `per_run_usd` 0,30 e `per_day_usd` 3,00). A
   vez roda com o menor entre o teto da vez e o que sobra do dia; no teto do dia, nenhuma roda até
-  amanhã, e o evento `agenda` avisa uma vez. Três vezes seguidas sem conclusão, a ordem para
+  amanhã (a de uma vez só fica para o dia seguinte, à mesma hora), e o evento `agenda` avisa uma vez,
+  já na vez que o alcança. Passou do teto da vez, a ordem
+  para na primeira (repetir só gastaria de novo), o que achou vira uma tarefa «sem conclusão» e o
+  evento `tarefa` diz a causa e onde o limite muda. Três vezes seguidas sem conclusão, a ordem para
   (`parou`), com uma linha.
 - **Com o leme fechado, nada roda:** ao subir, o que venceu antes do núcleo (mais de 60 s antes) vira
   uma nota só, logo abaixo da abertura («com o leme fechado: …»), e cada ordem passa à próxima vez

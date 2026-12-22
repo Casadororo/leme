@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { render } from '../src/markdown'
-import { demoDir, launch } from './app'
+import { demoDir, launch, removeDir } from './app'
 
 /** Uma tag de verdade (não escapada) com `attr` no HTML. */
 const tagWith = (html: string, attr: string) => new RegExp(`<[a-z][^>]*\\s${attr}`, 'i').test(html)
@@ -153,7 +153,7 @@ test('no app: a resposta em markdown, o link fora da janela, o cartão com o tex
     await expect.poll(() => page.locator('.talk').evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight)).toBeLessThan(40)
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -197,6 +197,6 @@ test('no app: o HTML de um texto aparece como texto, e a janela só roda o que �
     expect(page.url()).toBe('leme://app/index.html')
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })

@@ -3,19 +3,16 @@
 //! Quem entende a frase é o modelo; o núcleo confere o que é dele conferir: a citação é literal e do
 //! operador, um «sim» curto responde à oferta do turno anterior, não há negação nem adiamento, e não
 //! há texto de terceiros ao alcance. O que sobra em dúvida vira um cartão com Enter, nunca um pedido
-//! de palavra. O pedido que não começou por um impedimento de fora fica guardado aqui e começa quando
-//! o impedimento sai (`.claude/rules/seguranca.md`).
+//! de palavra. O pedido que não começou por um impedimento de fora é o cartão que ficou esperando: nada
+//! o começa sozinho, e quem entende que o impedimento saiu é o modelo (`.claude/rules/seguranca.md`).
 
 use crate::config::Config;
 use crate::worker::{self, Kind};
-use crate::{Res, actions, agents, db, time};
+use crate::{Res, actions, agents, db};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Quanto tempo um pedido guardado vale: depois disso o operador pede de novo (o cartão que ficou na
-/// tela ainda vale com Enter).
-pub const HELD_MS: i64 = 2 * 3_600_000;
 /// A citação deste tamanho em diante é um pedido; menor, é a resposta a uma oferta.
 const ORDER_CHARS: usize = 8;
 /// A mensagem deste tamanho em palavras, ou menor, é um aceite («pode sim, toca ficha aí»).
@@ -48,23 +45,25 @@ fn write(path: &Path, v: &Value) {
 
 /// Leva ao turno que abre (`turn`) o que o anterior da frente deixou: se ele leu texto de terceiros
 /// (`herdado`), se a sessão já leu algum (`antes`) e a oferta que o operador pode estar aceitando.
-pub fn open(cfg: &Config, ws: &str, turn: &Path, session: &str) {
-    let Some(last) = read(&file(cfg, "antes", ws)) else {
-        return;
-    };
-    let Some(mut t) = actions::read_at(turn) else {
-        return;
-    };
-    let own = last["proprio"] == true;
-    t["herdado"] = own.into();
-    t["herdado_de_fora"] = last["de_fora"].clone();
-    t["herdado_analises"] = last["analises"].clone();
-    // Vazia: o turno ao lado, que bifurca a sessão da frente.
-    t["antes"] =
-        (last["antes"] == true && (session.is_empty() || last["sessao"] == session)).into();
-    t["oferta"] = json!({"pedido": last["pedido"], "resposta": last["resposta"],
-        "limpa": !own && last["herdado"] != true});
-    write(turn, &t);
+/// `unseen`: a mensagem leva à sessão trocas que ela não viu, de qualquer frente, e a resposta de uma
+/// delas pode citar o que outra pessoa escreveu.
+pub fn open(cfg: &Config, ws: &str, turn: &Path, session: &str, unseen: bool) -> Res<()> {
+    let last = read(&file(cfg, "antes", ws)).unwrap_or_default();
+    actions::edit_turn(turn, |t| {
+        // Sessão vazia: o turno ao lado, que bifurca a da frente.
+        let same = session.is_empty() || last["sessao"] == session;
+        t["antes"] = (unseen || last["antes"] == true && same).into();
+        if !last.is_object() {
+            return;
+        }
+        let own = last["proprio"] == true;
+        t["herdado"] = own.into();
+        t["herdado_so_conferencia"] = last["so_conferencia"].clone();
+        t["herdado_de_fora"] = last["de_fora"].clone();
+        t["herdado_analises"] = last["analises"].clone();
+        t["oferta"] = json!({"pedido": last["pedido"], "resposta": last["resposta"],
+            "limpa": !own && last["herdado"] != true});
+    })
 }
 
 /// Guarda o que o turno que fechou deixa ao próximo.
@@ -74,76 +73,74 @@ pub fn close(cfg: &Config, ws: &str, session: &str, turn: &Value, message: &str,
         &file(cfg, "antes", ws),
         &json!({"sessao": session, "proprio": own, "herdado": turn["herdado"] == true,
             "de_fora": turn["de_fora"], "analises": turn["analises"],
+            "so_conferencia": turn["so_conferencia"],
             "antes": own || turn["antes"] == true,
             "pedido": message, "resposta": reply}),
     );
 }
 
-// ── O pedido guardado ───────────────────────────────────────────────────────
+// ── O pedido que espera ─────────────────────────────────────────────────────
 
-/// O pedido do operador que um impedimento de fora segurou.
-pub struct Held {
+/// O pedido do operador que ainda não começou: o cartão dele, que espera na tela.
+struct Held {
+    id: i64,
     /// O repositório, sem o dono.
-    pub repo: String,
-    pub name: String,
-    /// Nasceu num turno sem texto de terceiros: começa direto quando o impedimento sai.
-    pub clean: bool,
-    /// A proposta dele: o cartão de liberar a pasta, ou a que falhou.
-    pub proposal: Option<i64>,
-    /// A pasta que falta liberar.
-    pub folder: Option<PathBuf>,
-    /// O que se ia começar, como nasceu (`agents::launch_args`): texto que a sessão leu depois não o
-    /// troca. `Null` quando nem chegou a ser montado.
-    pub args: Value,
+    repo: String,
+    name: String,
+    /// Nasceu num turno sem texto de terceiros: a palavra do operador basta.
+    clean: bool,
+    /// O cartão existe porque não deu para saber se a mensagem pedia isto: ainda se confere.
+    doubt: bool,
+    /// Falta liberar a pasta.
+    closed: bool,
+    /// O que se vai começar, como nasceu (`agents::launch_args`): texto que a sessão leu depois não o
+    /// troca.
+    args: Value,
 }
 
 fn short(repo: &str) -> String {
     repo.rsplit('/').next().unwrap_or(repo).to_lowercase()
 }
 
-/// Guarda o pedido da frente (um por frente: o mais novo vale).
-pub fn hold(cfg: &Config, ws: &str, h: &Held) {
-    write(
-        &file(cfg, "pedido", ws),
-        &json!({"at": time::now_ms(), "repo": short(&h.repo), "nome": h.name, "limpo": h.clean,
-            "proposta": h.proposal, "pasta": h.folder, "args": h.args}),
-    );
+fn held(c: &rusqlite::Connection, ws: &str) -> Res<Vec<Held>> {
+    let held = |p: actions::Proposal| Held {
+        id: p.id,
+        repo: short(p.args["repo"].as_str().unwrap_or_default()),
+        name: p.args["nome"].as_str().unwrap_or_default().into(),
+        clean: !p.contaminated,
+        doubt: p.args[DOUBT] == true,
+        closed: p.kind == "liberar",
+        args: p.args,
+    };
+    Ok(actions::waiting_work(c, ws)?
+        .into_iter()
+        .map(held)
+        .collect())
 }
 
-/// O pedido guardado da frente, se ainda vale.
-pub fn held(cfg: &Config, ws: &str) -> Option<Held> {
-    let v = read(&file(cfg, "pedido", ws))?;
-    (time::now_ms() - v["at"].as_i64()? < HELD_MS).then(|| Held {
-        repo: v["repo"].as_str().unwrap_or_default().into(),
-        name: v["nome"].as_str().unwrap_or_default().into(),
-        clean: v["limpo"] == true,
-        proposal: v["proposta"].as_i64(),
-        folder: v["pasta"].as_str().map(PathBuf::from),
-        args: v["args"].clone(),
-    })
-}
+/// Nos argumentos do cartão: `Held::doubt`.
+const DOUBT: &str = "duvida";
 
-/// Tira o pedido guardado: começou, ou o operador o recusou. `repo` vazio: qualquer um.
-pub fn release(cfg: &Config, ws: &str, repo: &str) {
-    if held(cfg, ws).is_some_and(|h| repo.is_empty() || h.repo == short(repo)) {
-        let _ = std::fs::remove_file(file(cfg, "pedido", ws));
+/// O que o cérebro lê sobre os pedidos desta frente que esperam num cartão, para começá-los ou
+/// deixá-los de lado quando a mensagem disser isso. O cartão que nasceu de texto de terceiros fica de
+/// fora: ele só começa com o Enter, e o nome dele pode citar esse texto.
+pub fn reminder(c: &rusqlite::Connection, ws: &str) -> Res<String> {
+    let list: Vec<String> = held(c, ws)?
+        .iter()
+        .filter(|h| h.clean)
+        .map(|h| format!("{} («{}» no {})", h.id, h.name, h.repo))
+        .collect();
+    if list.is_empty() {
+        return Ok(String::new());
     }
-}
-
-/// O pedido que esperava a pasta e pode começar agora, com a mensagem que acabou de chegar. Uma
-/// mensagem que nega ou adia o deixa de lado: ele não começa mais sozinho (o cartão continua).
-pub fn ready(cfg: &Config, ws: &str, message: &str) -> Option<Held> {
-    let h = held(cfg, ws)?;
-    if negated(message, message) {
-        release(cfg, ws, "");
-        return None;
-    }
-    (h.clean
-        && h.proposal.is_some()
-        && h.folder
-            .as_ref()
-            .is_some_and(|f| crate::trust::trusted(cfg, f)))
-    .then_some(h)
+    Ok(format!(
+        " Destes, o pedido do operador que ainda não começou: {}. Se a mensagem diz que ele resolveu o \
+         que faltava, ou manda começar, chame comecar_trabalho com as palavras dela, o mesmo repo e o \
+         mesmo nome, sem perguntar de novo. Se ele desistiu ou vai fazer ele mesmo, tire o cartão com \
+         retirar_cartao e diga em uma frase que deixou de lado. Se é dúvida ou outro assunto, nem uma \
+         coisa nem outra.",
+        list.join("; ")
+    ))
 }
 
 // ── A conferência ───────────────────────────────────────────────────────────
@@ -219,9 +216,7 @@ pub fn negated(message: &str, quote: &str) -> bool {
             .any(|w| w.1 == said[at].1 && stop(&w.0))
 }
 
-/// Confere a ordem de um trabalho ou de uma análise no `repo`. `name`: o que se vai fazer, como o
-/// modelo o chamou. `own_analysis`: a análise que a mensagem segue (o texto que ela própria trouxe não
-/// é novidade para ela).
+/// A ordem de uma análise (`judge`), que nunca é um pedido de trabalho que espera.
 pub fn verdict(
     cfg: &Config,
     t: &Value,
@@ -230,20 +225,39 @@ pub fn verdict(
     name: &str,
     own_analysis: Option<&str>,
 ) -> Verdict {
+    judge(cfg, t, quote, repo, name, own_analysis, None)
+}
+
+/// A citação é um pedido, e não só a resposta curta a uma oferta.
+fn is_order(quote: &str) -> bool {
+    quote
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .chars()
+        .count()
+        >= ORDER_CHARS
+}
+
+/// Confere a ordem de um trabalho ou de uma análise no `repo`. `name`: o que se vai fazer, como o
+/// modelo o chamou. `own_analysis`: a análise que a mensagem segue (o texto que ela própria trouxe não
+/// é novidade para ela). `held`: o cartão deste pedido, que já espera.
+fn judge(
+    cfg: &Config,
+    t: &Value,
+    quote: &str,
+    repo: &str,
+    name: &str,
+    own_analysis: Option<&str>,
+    held: Option<&Held>,
+) -> Verdict {
     let message = t["pedido"].as_str().unwrap_or_default();
     let (said, cited) = (words(message), words(quote));
     if quoted(&said, &cited).is_none() || negated(message, quote) {
         return Verdict::No;
     }
     let repo = short(repo);
-    let order = quote
-        .trim_matches(|c: char| !c.is_alphanumeric())
-        .chars()
-        .count()
-        >= ORDER_CHARS;
-    // É o pedido guardado: o mesmo nome, ou a resposta curta numa sessão sem texto de terceiros.
-    let held = held(cfg, t["ws"].as_str().unwrap_or_default())
-        .filter(|h| h.repo == repo && (h.name == name || (!order && t["antes"] != true)));
+    let order = is_order(quote);
+    // O cartão em dúvida não conta como pedido conferido.
+    let held = held.filter(|h| !h.doubt);
     let offer = &t["oferta"];
     let answer = !order && held.is_none();
     if answer && !offer.is_object() {
@@ -259,11 +273,11 @@ pub fn verdict(
         || (held.is_none()
             && !offered
             && (answer || (offer.is_object() && cited.len() <= 3 && said.len() <= ACCEPT_WORDS)))
-        || held.as_ref().is_some_and(|h| !h.clean)
+        || held.is_some_and(|h| !h.clean)
     {
         return Verdict::Card { tainted: true };
     }
-    // O pedido guardado já passou por aqui.
+    // O pedido que espera já passou por aqui.
     if held.is_some() {
         return Verdict::Go;
     }
@@ -313,7 +327,7 @@ fn tainted(t: &Value, key: &str, own_analysis: Option<&str>) -> bool {
 }
 
 /// O juiz: um modelo rápido, sem ferramenta e sem o que a sessão leu. Sem resposta, é não.
-fn asks_for(cfg: &Config, t: &Value, question: &str) -> bool {
+pub(crate) fn asks_for(cfg: &Config, t: &Value, question: &str) -> bool {
     let offer = t["oferta"]["resposta"].as_str().unwrap_or_default();
     let offer: String = offer
         .chars()
@@ -347,9 +361,9 @@ const WAITS: &str = "Não diga que começou: diga em uma frase que o trabalho es
      sem pedir palavra nenhuma.";
 
 /// Uma pasta fechada que o leme pode liberar: o cartão é o de liberar.
-fn closed(cfg: &Config, a: &Value) -> Option<PathBuf> {
-    let dir = PathBuf::from(a["pasta"].as_str()?);
-    (crate::trust::eligible(cfg, &dir) && !crate::trust::trusted(cfg, &dir)).then_some(dir)
+fn closed(cfg: &Config, a: &Value) -> bool {
+    let dir = Path::new(a["pasta"].as_str().unwrap_or_default());
+    crate::trust::eligible(cfg, dir) && !crate::trust::trusted(cfg, dir)
 }
 
 /// Põe o cartão de uma proposta que só roda com Enter. `tainted`: é o texto de terceiros que o pede, e
@@ -358,201 +372,168 @@ fn propose_card(
     cfg: &Config,
     c: &rusqlite::Connection,
     kind: &str,
-    a: &Value,
+    mut a: Value,
     rationale: &str,
     tainted: bool,
 ) -> Res<i64> {
+    for k in ["nome", "texto"] {
+        a[k] = actions::plain_text(a[k].as_str().unwrap_or_default())?.into();
+    }
     if tainted {
         actions::flag_turn(cfg, "cartao")?;
     }
-    actions::propose(c, cfg, kind, a, rationale, tainted)
+    actions::propose(c, cfg, kind, &a, rationale, tainted)
 }
 
-/// Põe o cartão do trabalho e guarda o pedido dele.
-fn card(
-    cfg: &Config,
-    c: &rusqlite::Connection,
-    mut a: Value,
-    rationale: &str,
-    clean: bool,
-    tainted: bool,
-    folder: Option<PathBuf>,
-) -> Res<i64> {
-    let kind = match folder {
-        Some(_) => "liberar",
-        None => "trabalho",
-    };
-    if folder.is_some() {
-        a["liberar"] = true.into();
-    }
-    let ws = a["frente"].as_str().unwrap_or_default().to_string();
-    // O cartão que já está na tela serve: um só por pedido.
-    if let Some(id) = held(cfg, &ws)
-        .filter(|h| {
-            h.repo == short(a["repo"].as_str().unwrap_or_default())
-                && h.name == a["nome"].as_str().unwrap_or_default()
-        })
-        .and_then(|h| h.proposal)
-        && actions::get(c, id).is_ok_and(|p| p.status == "pendente")
-    {
-        return Ok(id);
-    }
-    let id = propose_card(cfg, c, kind, &a, rationale, tainted)?;
-    // Um cartão não é trabalho começado: a linha do turno não o conta.
-    actions::push_turn(cfg, "recusadas", &"comecar_trabalho".into())?;
-    hold(
-        cfg,
-        &ws,
-        &Held {
-            repo: a["repo"].as_str().unwrap_or_default().into(),
-            name: a["nome"].as_str().unwrap_or_default().into(),
-            clean,
-            proposal: Some(id),
-            folder,
-            args: a,
-        },
-    );
-    Ok(id)
+/// Um cartão não é trabalho começado: a linha do turno não o conta.
+fn not_started(cfg: &Config) -> Res<()> {
+    actions::push_turn(cfg, "recusadas", &"comecar_trabalho".into())
 }
 
-/// `comecar_trabalho`: confere a ordem (`verdict`), e começa, põe o cartão ou não faz nada. Devolve o
-/// que o cérebro lê.
+/// `comecar_trabalho`: confere a ordem (`judge`), e começa, põe o cartão ou não faz nada. Devolve o que
+/// o cérebro lê.
 pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
     let s = |k: &str| args[k].as_str().unwrap_or_default();
     let ws = t["ws"].as_str().unwrap_or_default();
-    let repo = short(s("repo"));
-    // O núcleo já começou este pedido ao abrir o turno (`resume`).
-    if t["comecados"]
-        .as_array()
-        .is_some_and(|a| a.iter().any(|r| *r == repo))
-    {
-        return Ok("esse trabalho já está começando: diga isso em uma frase".into());
-    }
-    let verdict = verdict(cfg, t, s("ordem"), s("repo"), s("nome"), None);
+    let (repo, quote) = (short(s("repo")), s("ordem"));
+    // Como `agents::launch_args` o corta.
+    let name: String = s("nome").trim().chars().take(60).collect();
+    let c = db::open(&cfg.db_path())?;
+    let waiting: Vec<Held> = held(&c, ws)?
+        .into_iter()
+        .filter(|h| h.repo == repo)
+        .collect();
+    // O cartão deste pedido: o do mesmo nome, ou o único, na resposta curta («pronto») de uma sessão sem
+    // texto de terceiros.
+    let same = waiting.iter().find(|h| h.name == name).or_else(|| {
+        (waiting.len() == 1 && !is_order(quote) && t["antes"] != true).then(|| &waiting[0])
+    });
+    let verdict = judge(cfg, t, quote, s("repo"), &name, None, same);
     if verdict == Verdict::No {
         return Err(REFUSED.into());
     }
-    let clean = verdict == Verdict::Go;
-    // O mesmo pedido que estava guardado começa como nasceu.
-    let kept = held(cfg, ws)
-        .filter(|h| h.repo == repo && h.name == s("nome") && h.args.is_object())
-        .map(|h| h.args);
-    let a = match kept.map_or_else(|| agents::launch_args(cfg, args, ws), Ok) {
-        Ok(a) => a,
-        Err(e) => {
-            hold(
-                cfg,
-                ws,
-                &Held {
-                    repo: s("repo").into(),
-                    name: s("nome").into(),
-                    clean,
-                    proposal: None,
-                    folder: None,
-                    args: Value::Null,
-                },
-            );
-            return Err(format!("{e}. {KEPT_ORDER}").into());
+    let Some(h) = same else {
+        // O mesmo pedido com outro nome subiria em dobro: o modelo diz, uma vez, se é o que espera.
+        let told = t["avisados"].as_array().cloned().unwrap_or_default();
+        let new: Vec<&Held> = waiting
+            .iter()
+            .filter(|h| !told.contains(&h.id.into()))
+            .collect();
+        if !new.is_empty() {
+            not_started(cfg)?;
+            let mut names = vec![];
+            for h in new {
+                actions::push_turn(cfg, "avisados", &h.id.into())?;
+                names.push(format!("«{}» (proposta {})", h.name, h.id));
+            }
+            return Ok(format!(
+                "Nada começou ainda: neste repositório já espera num cartão {}. Se é esse o pedido, \
+                 chame de novo com esse nome; se é outro trabalho, chame de novo do mesmo jeito.",
+                names.join(" e ")
+            ));
         }
-    };
-    let rationale = s("motivo");
-    let c = db::open(&cfg.db_path())?;
-    if let Verdict::Card { tainted } = verdict {
-        let mut a = a;
-        a.as_object_mut().map(|o| o.remove("liberar"));
-        let folder = closed(cfg, &a);
-        let id = card(cfg, &c, a, rationale, clean, tainted, folder)?;
+        // Haiku só quando o operador o escreveu.
+        if s("modelo").to_lowercase().contains("haiku")
+            && !crate::mcp::asks_haiku(t["pedido"].as_str().unwrap_or_default())
+        {
+            return Err(
+                "Haiku só quando o operador escreve «haiku» no pedido deste turno: chame de novo sem \
+                 modelo, ou peça a ele que escreva o nome do modelo."
+                    .into(),
+            );
+        }
+        let mut a = agents::launch_args(cfg, args, ws)?;
+        let Verdict::Card { tainted } = verdict else {
+            return start(cfg, &c, a, s("motivo"));
+        };
+        if !tainted {
+            a[DOUBT] = true.into();
+        }
+        let kind = match closed(cfg, &a) {
+            true => "liberar",
+            false => "trabalho",
+        };
+        let id = propose_card(cfg, &c, kind, a, s("motivo"), tainted)?;
+        not_started(cfg)?;
         return Ok(format!(
             "Proposta {id} criada: o operador vê o cartão. {WAITS}"
         ));
+    };
+    if verdict != Verdict::Go {
+        not_started(cfg)?;
+        return Ok(format!(
+            "O cartão deste pedido já está na tela (proposta {}), como nasceu. {WAITS} Se ele corrigiu o \
+             pedido, tire esse cartão com retirar_cartao e chame de novo.",
+            h.id
+        ));
     }
-    let id = actions::propose(&c, cfg, "trabalho", &a, rationale, true)?;
-    actions::decide(&c, cfg, id, "aprovada")?;
-    let ran = actions::execute(&c, cfg, id, |p| {
+    if h.closed && closed(cfg, &h.args) {
+        not_started(cfg)?;
+        return Ok(format!(
+            "Não começou: a pasta do repositório continua fechada, e o cartão que a libera está na tela \
+             (proposta {}). {WAITS}",
+            h.id
+        ));
+    }
+    if actions::supersede(&c, cfg, h.id).is_err() {
+        not_started(cfg)?;
+        return Ok(
+            "Ele acabou de decidir esse cartão na tela: não comece outro e diga isso em uma frase."
+                .into(),
+        );
+    }
+    let mut a = h.args.clone();
+    a.as_object_mut().map(|o| o.remove(DOUBT));
+    // ponytail: o briefing novo da chamada não entra; o modelo leva o que mudou por dizer_ao_trabalho.
+    start(cfg, &c, a, s("motivo")).map(|said| format!("{said}, com o pedido como estava no cartão"))
+}
+
+/// Começa o trabalho conferido. O que um impedimento de fora segura vira um cartão, que é o pedido
+/// esperando: o de liberar a pasta, ou o de tentar de novo.
+fn start(cfg: &Config, c: &rusqlite::Connection, a: Value, rationale: &str) -> Res<String> {
+    let id = actions::propose(c, cfg, "trabalho", &a, rationale, true)?;
+    actions::decide(c, cfg, id, "aprovada")?;
+    let ran = actions::execute(c, cfg, id, |p| {
         agents::launch(cfg, &p.args).map(|s| actions::Done::new(s, None))
     });
     let error = match ran {
         Ok(d) => return Ok(d.said),
         Err(e) => e,
     };
-    let folder = a["pasta"].as_str().map(PathBuf::from);
-    if error.downcast_ref::<agents::Untrusted>().is_some()
-        && let Some(dir) = folder.clone().filter(|d| crate::trust::eligible(cfg, d))
-    {
-        let id = card(cfg, &c, a, rationale, clean, false, Some(dir))?;
-        return Ok(format!(
+    let dir = PathBuf::from(a["pasta"].as_str().unwrap_or_default());
+    let free = error.is::<agents::Untrusted>() && crate::trust::eligible(cfg, &dir);
+    let why = crate::context::cut(&error.to_string(), 200);
+    let (kind, rationale) = match free {
+        true => ("liberar", rationale.to_string()),
+        false => ("trabalho", format!("{rationale} (não começou: {why})")),
+    };
+    not_started(cfg)?;
+    let Ok(id) = propose_card(cfg, c, kind, a, &rationale, false) else {
+        return Err(error);
+    };
+    match free {
+        true => Ok(format!(
             "A pasta do repositório ainda não está liberada. Proposta {id} criada: o cartão diz o que \
              liberar significa, e Enter libera e começa. {WAITS}"
-        ));
+        )),
+        false => Err(format!(
+            "{error} O pedido continua valendo no cartão (proposta {id}), e Enter tenta de novo. Diga o \
+             que falta; quando ele disser que resolveu, chame de novo com o mesmo nome, sem pedir \
+             confirmação nem palavra."
+        )
+        .into()),
     }
-    hold(
-        cfg,
-        ws,
-        &Held {
-            repo: s("repo").into(),
-            name: s("nome").into(),
-            clean,
-            proposal: Some(id),
-            folder: error.downcast_ref::<agents::Untrusted>().and(folder),
-            args: a,
-        },
-    );
-    Err(format!("{error} {KEPT_ORDER}").into())
 }
 
 /// O cartão de uma análise que só roda com Enter.
 pub fn analysis_card(cfg: &Config, a: &Value, rationale: &str, tainted: bool) -> Res<String> {
     let c = db::open(&cfg.db_path())?;
-    let id = propose_card(cfg, &c, "analise", a, rationale, tainted)?;
+    let id = propose_card(cfg, &c, "analise", a.clone(), rationale, tainted)?;
     Ok(format!(
         "Proposta {id} criada: o operador vê o cartão. Não diga que a análise começou: diga em uma \
          frase que ela espera o Enter no cartão, sem pedir palavra nenhuma."
     ))
 }
-
-/// Na abertura do turno: o pedido que esperava a pasta e pode começar agora (a proposta a executar), e
-/// a linha que o cérebro lê sobre ele. `turn` leva a marca de que o repositório já começou.
-pub fn resume(
-    cfg: &Config,
-    c: &rusqlite::Connection,
-    ws: &str,
-    message: &str,
-    turn: &Path,
-) -> Res<(Option<i64>, String)> {
-    let ready = ready(cfg, ws, message);
-    if let Some(h) = &ready
-        && let Some(id) = h.proposal
-        && actions::revive(c, cfg, id)?
-    {
-        actions::push_at(turn, "comecados", &h.repo.clone().into())?;
-        release(cfg, ws, &h.repo);
-        let line = format!(
-            "\n[leme · o pedido «{}» no {}, que esperava a pasta, começa agora. Diga isso em uma \
-             frase, não pergunte nada e não chame comecar_trabalho para ele]",
-            h.name, h.repo
-        );
-        return Ok((Some(id), line));
-    }
-    let line = held(cfg, ws).map_or_else(String::new, |h| {
-        format!(
-            "\n[leme · pedido do operador que ainda não começou: «{}» no {}. Se esta mensagem diz que \
-             ele resolveu o que faltava, chame comecar_trabalho com as palavras dela e o mesmo nome, \
-             sem perguntar de novo; se ela é sobre outra coisa, não chame]",
-            h.name, h.repo
-        )
-    });
-    Ok((None, line))
-}
-
-/// O operador recusou o cartão: o pedido não fica guardado.
-pub fn refused(cfg: &Config, args: &Value) {
-    if let (Some(ws), Some(repo)) = (args["frente"].as_str(), args["repo"].as_str()) {
-        release(cfg, ws, repo);
-    }
-}
-
-const KEPT_ORDER: &str = "O pedido ficou guardado: quando ele disser que resolveu, chame de novo, sem \
-     pedir confirmação nem palavra.";
 
 /// Para o que o cérebro lê quando nada começa: sem regra interna e sem palavra a pedir.
 pub const REFUSED: &str = "não comecei: isto só começa quando o operador pede. Não peça a ele nenhuma \
@@ -672,43 +653,230 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// O repositório `loja`, com a conta do CLI à parte; `closed`: a pasta espera ser liberada.
+    fn shop(name: &str, closed: bool) -> (Config, PathBuf, rusqlite::Connection) {
+        crate::brain::tests::use_fake_claude();
+        let mut cfg = config(name);
+        cfg.claude_dir = cfg.data_dir.join("conta");
+        std::fs::create_dir_all(&cfg.claude_dir).unwrap();
+        let repo = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        if closed {
+            std::fs::write(repo.join("fechada"), "").unwrap();
+        }
+        cfg.repos = vec![("acme/loja".into(), repo.clone())];
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        (cfg, repo, c)
+    }
+
+    /// Uma mensagem do operador, e o modelo chama `comecar_trabalho` com ela inteira em `ordem`.
+    fn ask(cfg: &Config, message: &str, name: &str) -> Res<String> {
+        actions::open_turn(cfg, "geral", message).unwrap();
+        call(cfg, message, name)
+    }
+
+    fn call(cfg: &Config, quote: &str, name: &str) -> Res<String> {
+        let args = json!({"repo": "loja", "nome": name, "briefing": "y", "ordem": quote,
+            "motivo": "z"});
+        work(cfg, &actions::turn(cfg).unwrap(), &args)
+    }
+
+    fn started(repo: &Path) -> usize {
+        std::fs::read_to_string(repo.join("args-bg.txt")).map_or(0, |t| t.lines().count())
+    }
+
+    /// O pedido segurado é o cartão que espera: sem prazo, da frente dele, e uma palavra curta o começa
+    /// só com a pasta aberta, uma vez, no lugar do cartão.
     #[test]
-    fn a_held_order_is_of_its_front_expires_and_is_dropped_by_a_refusal() {
-        let cfg = config("ordem-guardada");
-        let h = Held {
-            repo: "acme/loja".into(),
-            name: "x".into(),
-            clean: true,
-            proposal: Some(1),
-            folder: Some(cfg.data_dir.join("loja")),
-            args: Value::Null,
-        };
-        hold(&cfg, "geral", &h);
-        assert_eq!(held(&cfg, "geral").unwrap().repo, "loja");
-        assert!(held(&cfg, "outra").is_none(), "outra frente");
-        let mut t = turn("pronto");
-        assert_eq!(verdict(&cfg, &t, "pronto", "loja", "x", None), Verdict::Go);
-        assert_eq!(
-            verdict(&cfg, &t, "pronto", "fretes", "x", None),
-            Verdict::No,
-            "outro repositório"
+    fn a_waiting_card_is_the_held_order_and_starts_once() {
+        let (cfg, repo, c) = shop("ordem-espera", true);
+        let said = ask(&cfg, "otimiza a animação da loja", "animação").unwrap();
+        assert!(
+            said.contains("ainda não está liberada. Proposta 2"),
+            "{said}"
         );
-        t["contaminado"] = true.into();
+        assert_eq!(started(&repo), 1, "o CLI recusou a pasta");
+        let line = reminder(&c, "geral").unwrap();
+        assert!(line.contains("2 («animação» no loja)"), "{line}");
+        assert_eq!(reminder(&c, "outra").unwrap(), "", "outra frente");
+
+        // Fechada, nada começa nem se tenta, e o cartão é o mesmo.
+        let said = ask(&cfg, "pronto", "animação").unwrap();
+        assert!(said.contains("continua fechada"), "{said}");
+        assert_eq!(started(&repo), 1);
+        assert_eq!(actions::waiting(&c).unwrap(), [2]);
+
+        crate::trust::grant(&cfg, &repo).unwrap();
+        // Texto de terceiros neste turno: só com o Enter, e a linha do turno não conta um trabalho.
+        actions::open_turn(&cfg, "geral", "pronto").unwrap();
+        actions::contaminate(&cfg).unwrap();
+        let said = call(&cfg, "pronto", "animação").unwrap();
+        assert!(said.contains("já está na tela (proposta 2)"), "{said}");
+        let t = actions::turn(&cfg).unwrap();
+        assert_eq!(t["recusadas"], json!(["comecar_trabalho"]));
         assert_eq!(
-            verdict(&cfg, &t, "pronto", "loja", "x", None),
+            (started(&repo), actions::waiting(&c).unwrap()),
+            (1, vec![2])
+        );
+
+        let said = ask(&cfg, "já liberei", "arrumar a animação").unwrap();
+        assert!(
+            said.contains("já espera num cartão «animação»"),
+            "outro nome: {said}"
+        );
+        let said = call(&cfg, "já liberei", "animação").unwrap();
+        assert!(
+            said.starts_with("comecei «animação» no acme/loja"),
+            "{said}"
+        );
+        assert_eq!(started(&repo), 2);
+        assert!(actions::waiting(&c).unwrap().is_empty());
+        let p = actions::get(&c, 2).unwrap();
+        assert_eq!(p.result, "o pedido seguiu pela sua mensagem");
+        assert_eq!(reminder(&c, "geral").unwrap(), "");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O CLI falhou: o cartão fica esperando, para o Enter ou para a mensagem que diz que resolveu, e
+    /// outro trabalho no mesmo repositório não o apaga.
+    #[test]
+    fn a_failed_start_waits_in_a_card() {
+        let (cfg, repo, c) = shop("ordem-falha", false);
+        let mut off = cfg.clone();
+        off.repos = vec![("acme/loja".into(), repo.clone())];
+        std::fs::write(repo.join("args-bg.txt"), "").unwrap();
+        // Sem `.git`, a pasta fechada não é das que o leme libera: o cartão é o de tentar de novo.
+        std::fs::remove_dir(repo.join(".git")).unwrap();
+        std::fs::write(repo.join("fechada"), "").unwrap();
+        let e = ask(&off, "otimiza a animação da loja", "animação").unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("continua valendo no cartão (proposta 2)"),
+            "{e}"
+        );
+        let p = actions::get(&c, 2).unwrap();
+        assert_eq!((p.kind.as_str(), p.contaminated), ("trabalho", false));
+        assert!(p.rationale.contains("não começou"), "{}", p.rationale);
+        assert_eq!(
+            actions::card_lines(&p).last().unwrap(),
+            "Enter começa · x recusa · e edita"
+        );
+        std::fs::remove_file(repo.join("fechada")).unwrap();
+        // Outro trabalho: o modelo confirma que é outro, e o cartão do primeiro continua.
+        assert!(
+            ask(&off, "agora arruma o frete da loja", "frete")
+                .unwrap()
+                .contains("«animação»")
+        );
+        assert!(
+            call(&off, "agora arruma o frete", "frete")
+                .unwrap()
+                .starts_with("comecei «frete»")
+        );
+        assert_eq!(actions::waiting(&c).unwrap(), [2]);
+        assert!(
+            ask(&off, "voltou, pode ir", "animação")
+                .unwrap()
+                .starts_with("comecei «animação»")
+        );
+        assert!(actions::waiting(&c).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Um «bora» que não se sabe se é deste repositório vira cartão sem culpar texto de terceiros, e a
+    /// dúvida continua sendo conferida depois.
+    #[test]
+    fn a_doubt_is_not_third_party_text() {
+        let (cfg, repo, c) = shop("ordem-duvida", false);
+        crate::trust::grant(&cfg, &repo).unwrap();
+        close(
+            &cfg,
+            "geral",
+            "s",
+            &json!({}),
+            "e aí?",
+            "Quer que eu arrume a animação?",
+        );
+        actions::open_turn(&cfg, "geral", "bora").unwrap();
+        open(&cfg, "geral", &actions::turn_path(&cfg), "s", false).unwrap();
+        call(&cfg, "bora", "animação").unwrap();
+        let p = actions::get(&c, 1).unwrap();
+        assert_eq!((p.contaminated, actions::warning(&p)), (false, None));
+        let said = call(&cfg, "bora", "animação").unwrap();
+        assert!(said.contains("já está na tela"), "{said}");
+        assert_eq!(actions::warning(&actions::get(&c, 1).unwrap()), None);
+        assert_eq!(started(&repo), 0);
+        // O leme citou o repositório ao falar do cartão, e o «pode» responde a isso.
+        close(
+            &cfg,
+            "geral",
+            "s",
+            &json!({}),
+            "bora",
+            "O trabalho na loja espera o Enter.",
+        );
+        actions::open_turn(&cfg, "geral", "pode").unwrap();
+        open(&cfg, "geral", &actions::turn_path(&cfg), "s", false).unwrap();
+        assert!(
+            call(&cfg, "pode", "animação")
+                .unwrap()
+                .starts_with("comecei «animação»")
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O que o turno anterior leu alcança este: toda porta que sai da máquina pede o Enter, e a
+    /// conferência só não pede quando nada além de conferência o marcou.
+    #[test]
+    fn the_turn_after_outside_text_is_marked_for_every_door() {
+        let cfg = config("ordem-portas");
+        let path = actions::turn_path(&cfg);
+        let next = |mark: &dyn Fn()| {
+            actions::open_turn(&cfg, "geral", "lê isso").unwrap();
+            mark();
+            let t = actions::turn(&cfg).unwrap();
+            close(&cfg, "geral", "s", &t, "lê isso", "li");
+            actions::open_turn(&cfg, "geral", "e agora?").unwrap();
+            open(&cfg, "geral", &path, "s", false).unwrap();
+            let next = actions::turn(&cfg).unwrap();
+            (
+                actions::check_needs_enter(&t),
+                actions::outside(&next),
+                actions::check_needs_enter(&next),
+            )
+        };
+        let check = || actions::contaminate_by_check(&cfg).unwrap();
+        let slack = || actions::contaminate(&cfg).unwrap();
+        let analysis = || actions::contaminate_by_analysis(&cfg, "s1").unwrap();
+        assert_eq!(next(&|| ()), (false, false, false));
+        assert_eq!(next(&slack), (true, true, true));
+        assert_eq!(next(&check), (false, true, false));
+        // A ordem não importa: a análise entre duas conferências conta.
+        let mixed = (true, true, true);
+        assert_eq!(
+            next(&|| [check(), analysis(), check()].into_iter().collect()),
+            mixed
+        );
+        assert_eq!(next(&|| [analysis(), check()].into_iter().collect()), mixed);
+        // O que a conferência trouxe não é da análise: segui-la pede o Enter.
+        assert_eq!(actions::turn(&cfg).unwrap()["herdado_de_fora"], true);
+        assert_eq!(
+            verdict(
+                &cfg,
+                &actions::turn(&cfg).unwrap(),
+                "e agora?",
+                "loja",
+                "x",
+                Some("s1")
+            ),
             Verdict::Card { tainted: true }
         );
-        // A pasta segue fechada: nada começa sozinho.
-        assert!(ready(&cfg, "geral", "pronto").is_none() && held(&cfg, "geral").is_some());
-        assert!(ready(&cfg, "geral", "não, espera").is_none());
-        assert!(held(&cfg, "geral").is_none(), "a recusa deixa de lado");
 
-        hold(&cfg, "geral", &h);
-        let path = file(&cfg, "pedido", "geral");
-        let mut v = read(&path).unwrap();
-        v["at"] = (time::now_ms() - HELD_MS - 1).into();
-        write(&path, &v);
-        assert!(held(&cfg, "geral").is_none(), "antigo");
+        // Trocas que a sessão não viu, de outra frente: o juiz confere, mesmo sem turno anterior aqui.
+        actions::open_turn(&cfg, "outra", "arruma a loja").unwrap();
+        open(&cfg, "outra", &path, "s", true).unwrap();
+        assert_eq!(actions::turn(&cfg).unwrap()["antes"], true);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }
