@@ -2628,6 +2628,11 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
     .map(|p| format!("conferiu {p}"))
     .chain(std::iter::repeat_n("subiu um trabalho".to_string(), 4))
     .collect();
+    screen.push(Out::Text {
+        ws: "geral".into(),
+        text: "Subi 4 trabalhos, um por PR com CI vermelho. Daqui eu só aviso o que terminar ou precisar de você; o resto fica na barra ao lado.".into(),
+        brief: false,
+    });
     screen.push(Out::Done {
         ws: "geral".into(),
         tools,
@@ -2640,11 +2645,6 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
         interrupted: false,
         contaminated: false,
         error: None,
-    });
-    screen.push(Out::Text {
-        ws: "geral".into(),
-        text: "Subi 4 trabalhos, um por PR com CI vermelho. Daqui eu só aviso o que terminar ou precisar de você; o resto fica no painel.".into(),
-        brief: false,
     });
     screen.extend((1..=4).filter_map(|i| event(&format!("trabalho:w{i:02}"))));
     let lines: String = screen

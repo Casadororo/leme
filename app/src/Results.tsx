@@ -33,7 +33,7 @@ export function Block({ t, open, now, folded = false }: { t: Task; open: Open; n
     // Por que acabou, em palavras: o limite que parou o pedido, ou «parada» (o operador) e «falhou».
     const why = t.summary ?? (t.state === 'parado' ? 'parada' : t.state === 'falhou' ? 'falhou' : '')
     return (
-      <p className={`nota analise r-${look(t)}`} data-testid={id}>
+      <p className={`nota analise r-${look(t)}`} data-testid={id} data-m={`t:${t.id}`} data-home="conversa">
         {[`Análise «${t.title}» no ${t.place}`, why].filter(Boolean).join(' · ')}
       </p>
     )
@@ -41,7 +41,7 @@ export function Block({ t, open, now, folded = false }: { t: Task; open: Open; n
   const fresh = t.ended_at === null || now - t.ended_at <= FOLD
   if (!(on ?? (fresh && (!folded || t.state !== 'pronto')))) {
     return (
-      <button className={`linha r-${look(t)}`} data-testid={id} aria-expanded={false} onClick={() => setOn(true)}>
+      <button className={`linha r-${look(t)}`} data-testid={id} data-m={`t:${t.id}`} data-home="conversa" aria-expanded={false} onClick={() => setOn(true)}>
         <Mark look={look(t)} share={share(t)} size={18} />
         <b>{t.title}</b>
         <span>{t.summary ?? named(t.kind, t.state)}</span>
@@ -51,7 +51,7 @@ export function Block({ t, open, now, folded = false }: { t: Task; open: Open; n
   }
   const part = look(t) === 'parte'
   return (
-    <section className={`resultado r-${look(t)}`} data-testid={id} aria-label={t.title}>
+    <section className={`resultado r-${look(t)}`} data-testid={id} data-m={`t:${t.id}`} data-home="conversa" aria-label={t.title}>
       <header>
         <Mark look={look(t)} share={share(t)} size={20} />
         <b>{t.title}</b>
@@ -139,7 +139,7 @@ export function Ask({ e, t, open, answer, go }: { e: Event; t?: Task; open: bool
   // Fechada, a que está a caminho já é outra conversa, e não a resposta a ela.
   const said = sent?.text ?? (open ? going?.text : undefined)
   return (
-    <div className="minha respondida" data-testid={`pergunta-${e.id}`}>
+    <div className="minha respondida" data-testid={`pergunta-${e.id}`} data-m={`r:${e.id}`} data-home="conversa">
       <div className="balao">
         <span className="cita">
           {title}: {question}
@@ -157,7 +157,7 @@ export function Ask({ e, t, open, answer, go }: { e: Event; t?: Task; open: bool
 /** A pergunta que espera, igual na conversa e na ficha. */
 export function Question({ t, text, lost, reply, go, testid }: { t: Task; text: string | null; lost?: string | null; reply: (text: string) => void; go?: (() => void) | null; testid: string }) {
   return (
-    <section className="pergunta" data-testid={testid} aria-label={`${t.title} precisa de você`}>
+    <section className="pergunta" data-testid={testid} data-m={go ? `t:${t.id}` : undefined} data-home="conversa" aria-label={`${t.title} precisa de você`}>
       <header>
         <Mark look="espera" size={18} />
         <b>{t.title}</b>

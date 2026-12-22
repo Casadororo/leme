@@ -1,20 +1,22 @@
 // A conversa: cada item como veio do núcleo, a resposta que cresce no ritmo de leitura, o pensamento e o que se pode
 // fazer com cada mensagem.
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ActionCard } from './ActionCard'
-import { age, layout, nextAge, type Chat, type Item, type Row, type Turn } from './chat'
+import { age, layout, nextAge, type Chat, type Item, type Proposal, type Row, type Turn } from './chat'
 import { Icon } from './icons'
-import { Helm } from './Mark'
+import { Fold, Helm } from './Mark'
 import { render } from './markdown'
-import { ASKS, useTick } from './pieces'
+import { ASKS } from './pieces'
 import { Thumb } from './pictures'
 import type { Asking } from './protocol/Asking'
 import type { Choice } from './protocol/Choice'
 import type { Memo } from './protocol/Memo'
-import type { Proposal } from './protocol/Proposal'
 import type { Task } from './protocol/Task'
 import type { Told } from './protocol/Told'
 import { Ask, Batch, Block, FOLD, Notice, Notices, Question } from './Results'
+
+/** Quando a janela abriu: a divisa entre a conversa de antes e a de agora. */
+const OPENED = new Date(performance.timeOrigin).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
 
 /** O que se faz com uma peça da conversa. */
 export type Does = {
@@ -54,8 +56,12 @@ export function Rows({ rows: { list, lastAsk, now }, tasks, keyCard, asked, spea
     switch (r.k) {
       case 'item': {
         const { it } = r
+        // O fim do turno é o rodapé da resposta que ele escreveu.
+        const [before, after] = [list[i - 1], list[i + 1]]
+        if (it.k === 'done' && before?.k === 'item' && before.it.k === 'text') return null
+        const turn = it.k === 'text' && after?.k === 'item' && after.it.k === 'done' ? after.it.turn : undefined
         return (
-          <Entry key={i} it={it} keys={it.k === 'card' && it.p === keyCard} age={it.k === 'card' ? age(it.p.at, now) : null} asked={it.k === 'mine' && it.id ? asked.get(it.id) : undefined} speaking={it.k === 'text' && it.id === speaking} does={does} />
+          <Entry key={i} it={it} turn={turn} keys={it.k === 'card' && it.p === keyCard} age={it.k === 'card' ? age(it.p.at, now) : null} asked={it.k === 'mine' && it.id ? asked.get(it.id) : undefined} speaking={it.k === 'text' && it.id === speaking} does={does} />
         )
       }
       case 'start': {
@@ -83,46 +89,30 @@ export function Rows({ rows: { list, lastAsk, now }, tasks, keyCard, asked, spea
 export function Going({ chat, only, not }: { chat: Chat; only?: string; not?: string | null }) {
   const all = [...new Set([...Object.keys(chat.partial), ...Object.keys(chat.live)])]
   const going = all.filter((ws) => (only ? ws === only : ws !== not)).sort()
-  useTick(Object.keys(chat.live).length > 0)
   // Enquanto a análise de uma frente roda, a caixa dela mostra o que se faz: o «Pensando» não repete.
   const analyzing = new Set(Object.values(chat.tasks).flatMap((t) => (t.kind === 'analise' && t.state === 'rodando' ? [t.ws ?? ''] : [])))
-  if (going.length === 0) {
-    return chat.busy && !only && all.length === 0 && analyzing.size === 0 ? (
-      <div className="think live" data-testid="live">
-        <p className="think-head">
-          <Icon n="pensar" size={14} />
-          Pensando…
-        </p>
-      </div>
-    ) : null
-  }
+  if (going.length === 0) return chat.busy && !only && all.length === 0 && analyzing.size === 0 ? <Thinking /> : null
   return going.map((ws) => {
     const live = chat.live[ws]
+    if (!chat.partial[ws] && live && analyzing.has(ws)) return null
     return (
-      <div key={ws} className="going">
-        {!only && (going.length > 1 || ws !== chat.turnWs) && <p className="going-ws">→ {ws}</p>}
-        {chat.partial[ws] || !live ? (
-          <Paced text={chat.partial[ws] ?? ''} className="text partial" testId="partial" />
-        ) : analyzing.has(ws) ? null : (
-          <div className="think live" data-testid="live">
-            <p className="think-head">
-              <Icon n="pensar" size={14} />
-              Pensando
-              <span className="think-time">{Math.round((Date.now() - live.since) / 1000)} s</span>
-            </p>
-            <ol>
-              {(live.tools.length ? live.tools.slice(chat.spoke[ws] ? -1 : -4) : [live.line]).map((t, i, all) => (
-                <li key={i} className={i === all.length - 1 ? 'last' : ''}>
-                  {t}
-                </li>
-              ))}
-            </ol>
-          </div>
-        )}
+      <div key={ws} className="resposta escreve">
+        {!only && (going.length > 1 || ws !== chat.turnWs) && <p className="de-onde">{ws}</p>}
+        {chat.partial[ws] || !live ? <Paced text={chat.partial[ws] ?? ''} testId="partial" /> : <Thinking tools={live.tools.length ? live.tools : [live.line]} />}
       </div>
     )
   })
 }
+
+/** O que o cérebro faz agora, numa linha: o timão anda um raio a cada passo. */
+const Thinking = ({ tools = [] }: { tools?: string[] }) => (
+  <p className="passo" data-testid="live" role="status">
+    <Helm n={tools.length + 1} />
+    <span key={tools.length} className="entra">
+      {tools.at(-1) || 'pensando'}
+    </span>
+  </p>
+)
 
 /** Quanto de cada resposta já apareceu, pelo começo dela: a resposta inteira, quando chega, continua a
  * revelação do texto que crescia em vez de pular para o fim. Uma resposta curta (abaixo da chave) não
@@ -134,7 +124,7 @@ const key = (text: string) => (text.length >= KEY ? text.slice(0, KEY) : null)
 /** O texto que chega mais rápido do que se lê (o cérebro escreve ~280 letras por segundo) aparece num
  * ritmo de leitura: ~65 letras por segundo, e mais rápido quando fica para trás, nunca mais de 1,5 s
  * atrás do que já chegou. */
-function Paced({ text, from = 0, className = 'text', testId }: { text: string; from?: number; className?: string; testId?: string }) {
+function Paced({ text, from = 0, testId }: { text: string; from?: number; testId?: string }) {
   const [shown, setShown] = useState(from)
   const latest = useRef(text)
   latest.current = text
@@ -155,32 +145,77 @@ function Paced({ text, from = 0, className = 'text', testId }: { text: string; f
     const k = key(text)
     if (k) revealed.set(k, shown)
   }, [shown, text])
-  return <Markdown text={text.slice(0, shown)} className={className} testId={testId} />
+  return <Markdown text={text.slice(0, shown)} testId={testId} />
 }
 
-/** Uma resposta inteira: continua de onde o texto que crescia parou, ou aparece de uma vez (a que veio
- * do histórico, ou curta), com um botão discreto para ouvir ou parar a leitura em voz alta. */
-function Reply({ id, text, brief, speaking, speak }: { id: string; text: string; brief?: boolean; speaking: boolean; speak: (id: string, text: string) => void }) {
+/** Uma resposta inteira: continua de onde o texto que crescia parou, ou aparece de uma vez (a que veio do histórico, ou
+ * curta). No rodapé, o que o turno fez (os passos abrem embaixo), o que a memória trouxe e o «Ouvir». */
+function Reply({ id, text, brief, turn, speaking, does }: { id: string; text: string; brief?: boolean; turn?: Turn; speaking: boolean; does: Does }) {
   const k = key(text)
   const from = k ? revealed.get(k) : undefined
-  // A frase de andamento fica mais apagada e sem o «Ouvir»; só enquanto é lida aparece o «Parar».
-  if (brief && !speaking) return <Markdown text={text} className="text remark" />
+  return (
+    <div className="resposta" data-m={id} data-home="conversa">
+      {/* A frase de andamento antes de uma ferramenta fica mais apagada e sem o «Ouvir». */}
+      {brief || from === undefined || from >= text.length ? <Markdown text={text} className={brief ? 'text remark' : 'text'} /> : <Paced text={text} from={from} />}
+      {turn ? (
+        <Foot turn={turn} recall={does.recall}>
+          {!brief && <Listen speaking={speaking} go={() => does.speak(id, text)} />}
+        </Foot>
+      ) : (
+        (!brief || speaking) && (
+          <div className="rodape so">
+            <Listen speaking={speaking} go={() => does.speak(id, text)} />
+          </div>
+        )
+      )}
+    </div>
+  )
+}
+
+const Listen = ({ speaking, go }: { speaking: boolean; go: () => void }) => (
+  <button className="ouvir" data-testid="ouvir" aria-label={speaking ? 'Parar leitura' : 'Ouvir resposta'} aria-pressed={speaking} title={speaking ? 'Parar' : 'Ouvir'} onClick={go}>
+    <Icon n={speaking ? 'parar' : 'som'} size={15} />
+    {speaking && 'lendo em voz alta'}
+  </button>
+)
+
+/** O fim de um turno: «lembrou 2 · leu 1 arquivo». O «lembrou N» abre a memória no que ela trouxe; o resto abre os
+ * passos, com o tempo e o custo no fim deles. */
+function Foot({ turn, recall, children }: { turn: Turn; recall: (refs: Memo[]) => void; children?: ReactNode }) {
+  const [on, setOn] = useState(false)
+  // Uma conversa gravada por uma versão antiga só tem a linha com o tempo e o custo.
+  const work = (turn.work || turn.line).split(' · ').filter((x) => x && !/^(\d+(,\d+)? s|US\$ .*)$/.test(x))
+  const steps = turn.tools.length > 0
   return (
     <>
-      {from === undefined || from >= text.length ? <Markdown text={text} className={brief ? 'text remark' : 'text'} /> : <Paced text={text} from={from} />}
-      <div className="reply-tools">
-        <button
-          className={`ghost listen ${speaking ? 'on' : ''}`}
-          data-testid="ouvir"
-          aria-label={speaking ? 'Parar leitura' : 'Ouvir resposta'}
-          aria-pressed={speaking}
-          title={speaking ? 'Parar leitura' : 'Ouvir resposta'}
-          onClick={() => speak(id, text)}
-        >
-          <Icon n={speaking ? 'parar' : 'som'} size={14} />
-          {speaking ? 'Parar' : 'Ouvir'}
-        </button>
+      <div className={`rodape ${work.length ? '' : 'so'}`}>
+        {work.map((x) =>
+          x.startsWith('lembrou') && turn.memory.length ? (
+            <button key={x} data-testid="lembrou" title="O que a memória trouxe para esta resposta" onClick={() => recall(turn.memory)}>
+              {x}
+            </button>
+          ) : steps ? (
+            <button key={x} aria-expanded={on} onClick={() => setOn(!on)}>
+              {x}
+            </button>
+          ) : (
+            <span key={x}>{x}</span>
+          ),
+        )}
+        {children}
       </div>
+      {steps && (
+        <Fold on={on}>
+          <ol className="passos-feitos" data-testid="passos-da-resposta">
+            {turn.tools.map((t, i) => (
+              <li key={i}>{t}</li>
+            ))}
+            <li>{`${turn.secs.toFixed(1).replace('.', ',')} s · US$ ${turn.cost.toFixed(2).replace('.', ',')}`}</li>
+          </ol>
+        </Fold>
+      )}
+      {turn.interrupted && <p className="nota">Interrompida.</p>}
+      {turn.error && <p className="nota warn">Não deu certo: {turn.error}</p>}
     </>
   )
 }
@@ -243,17 +278,17 @@ function ToldTools({ m, retell }: { m: Told; retell: (n: number, text?: string) 
     )
   }
   return (
-    <p className={`told-tools ${m.error ? 'erro' : ''}`} data-testid={`dito-${m.n}`}>
+    <p className={`recibo ${m.error ? 'erro' : ''}`} data-testid={`dito-${m.n}`}>
       {m.error && <span>{m.error}</span>}
       {m.error && (
         <button className="link" onClick={() => retell(m.n, m.text)}>
           tentar de novo
         </button>
       )}
-      <button className="link dim" onClick={() => setDraft(m.text)}>
+      <button className="link" onClick={() => setDraft(m.text)}>
         editar
       </button>
-      <button className="link dim" onClick={() => retell(m.n)}>
+      <button className="link" onClick={() => retell(m.n)}>
         tirar
       </button>
     </p>
@@ -264,57 +299,76 @@ function ToldTools({ m, retell }: { m: Told; retell: (n: number, text?: string) 
  * (`replied`), a pergunta que a termina não se repete. */
 export function Asked({ a, replied, dismiss }: { a: Asking; replied?: boolean; dismiss: (id: string) => void }) {
   return (
-    <p className="told-tools waits" data-testid={`pedido-${a.id}`} title={a.note}>
+    <p className="recibo espera" data-testid={`pedido-${a.id}`} title={a.note}>
       <span>precisa de você{replied && a.note.endsWith('?') ? '' : `: ${a.note}`}</span>
-      <button className="link dim" onClick={() => dismiss(a.id)}>
+      <button className="link" onClick={() => dismiss(a.id)}>
         já resolvi
       </button>
     </p>
   )
 }
 
+/** O texto do cérebro em markdown (`markdown.ts`), desenhado de novo só quando ele muda. */
+export const Markdown = memo(function Markdown({ text, className = 'text', testId }: { text: string; className?: string; testId?: string }) {
+  return <div className={`${className} md`} data-testid={testId} dangerouslySetInnerHTML={{ __html: render(text) }} />
+})
+
+/** O que o operador disse, à direita. Embaixo, o que o leme fez com isso ou precisa saber. */
+export function Mine({ id, images = [], text, held, children }: { id?: string | null; images?: string[]; text: string; /** Espera o núcleo que sobe. */ held?: boolean; children?: ReactNode }) {
+  return (
+    <div className="minha" data-m={id ?? undefined} data-home="conversa" data-from="caixa">
+      <div className={`mine balao ${held ? 'held' : ''}`}>
+        {images.length > 0 && (
+          <div className="fotos">
+            {images.map((x, i) => (
+              <Thumb key={x} id={x} n={i + 1} />
+            ))}
+          </div>
+        )}
+        {text && <p>{text}</p>}
+      </div>
+      {children}
+    </div>
+  )
+}
+
 /** Um item da conversa como veio do núcleo, desenhado de novo só quando ele muda. */
-export const Entry = memo(function Entry({ it, keys, age, asked, speaking, does }: { it: Item; keys: boolean; /** De quando é um cartão que não é de agora. */ age: string | null; asked?: Asking; speaking: boolean; does: Does }) {
+export const Entry = memo(function Entry({ it, turn, keys, age, asked, speaking, does }: { it: Item; /** O turno que escreveu a resposta. */ turn?: Turn; keys: boolean; /** De quando é um cartão que não é de agora. */ age: string | null; asked?: Asking; speaking: boolean; does: Does }) {
   switch (it.k) {
     case 'mine':
       return (
-        <>
-          <div className="mine">
-            {it.images.length > 0 && (
-              <div className="thumbs">
-                {it.images.map((id, i) => (
-                  <Thumb key={id} id={id} n={i + 1} />
-                ))}
-              </div>
-            )}
-            {it.text && <p>{it.text}</p>}
-          </div>
+        <Mine id={it.id} images={it.images} text={it.text}>
           {it.told && <ToldTools m={it.told} retell={does.retell} />}
           {asked && <Asked a={asked} replied dismiss={does.dismiss} />}
-        </>
+        </Mine>
       )
     case 'route':
       // A conversa trocou de frente sem o operador pedir: a linha se destaca e oferece voltar.
       return it.back ? (
-        <p className="route switched">
+        <p className="nota route switched">
           {it.line}
-          <button className="chip" data-testid="voltar" onClick={() => does.send(`/mover ${it.back}`)}>
+          <button className="link" data-testid="voltar" onClick={() => does.send(`/mover ${it.back}`)}>
             voltar para {it.back}
           </button>
         </p>
       ) : it.line ? (
-        <p className="route">{it.line}</p>
+        <p className="nota route">{it.line}</p>
       ) : null // a conversa de sempre não se anuncia
     case 'text':
-      return <Reply id={it.id} text={it.text} brief={it.brief} speaking={speaking} speak={does.speak} />
+      return <Reply id={it.id} text={it.text} brief={it.brief} turn={turn} speaking={speaking} does={does} />
     case 'done':
-      return <Think turn={it.turn} recall={does.recall} />
+      // O turno que acabou sem uma resposta escrita: só o rodapé.
+      return (
+        <div className="resposta">
+          <Foot turn={it.turn} recall={does.recall} />
+        </div>
+      )
     case 'card':
       return <ActionCard c={it} decide={does.decide} keys={keys} age={age} />
     case 'event':
       return null
     case 'note':
-      return <p className={`note ${it.level}`}>{it.text}</p>
+      return it.level === 'rule' ? <p className="divisa">reaberto às {OPENED}</p> : <p className={`nota ${it.level}`}>{it.text}</p>
     case 'kept':
       return <Kept id={it.id} text={it.text} invalid={does.invalid} />
   }
@@ -326,82 +380,23 @@ export const Entry = memo(function Entry({ it, keys, age, asked, speaking, does 
 function Kept({ id, text, invalid }: { id: number; text: string; invalid: (memo: Memo, back: boolean) => void }) {
   const [undone, setUndone] = useState(false)
   return (
-    <p className="note kept" data-testid="guardado">
-      {undone ? (
-        <>
-          desfeito: <s>{text}</s>
-        </>
-      ) : (
-        <>
-          guardei na memória: {text}{' '}
-          <button
-            className="ghost undo"
-            onClick={() => {
-              invalid({ kind: 'fato', id: String(id) }, false)
-              setUndone(true)
-            }}
-          >
-            desfazer
-          </button>
-        </>
-      )}
-    </p>
-  )
-}
-
-/** A resposta do cérebro em markdown, no tema de leitura (`markdown.ts`), desenhada de novo só quando
- * o texto muda. */
-export const Markdown = memo(function Markdown({ text, className = 'text', testId }: { text: string; className?: string; testId?: string }) {
-  return <div className={`${className} md`} data-testid={testId} dangerouslySetInnerHTML={{ __html: render(text) }} />
-})
-
-/** O pensamento de um turno que acabou, fechado numa linha («o que fez · quanto levou · quanto
- * custou»), que abre com um clique nos passos em palavras de trabalho. O «lembrou N», que o núcleo
- * põe no começo da linha quando a resposta usou a memória, abre na tela de memória o que pesou nela. */
-function Think({ turn, recall }: { turn: Turn; recall: (refs: Memo[]) => void }) {
-  const [first, ...rest] = turn.line.split(' · ')
-  const line =
-    turn.memory.length === 0 ? (
-      turn.line
-    ) : (
-      <>
+    <p className="nota guardado" data-testid="guardado">
+      <Icon n="memoria" size={14} />
+      <span>
+        {undone ? 'Desfeito: ' : 'Guardei na memória: '}
+        {undone ? <s>{text}</s> : text}
+      </span>
+      {!undone && (
         <button
-          className="recalled"
-          data-testid="lembrou"
-          title="O que a memória trouxe para esta resposta"
-          onClick={(e) => {
-            e.preventDefault()
-            e.stopPropagation()
-            recall(turn.memory)
+          className="link"
+          onClick={() => {
+            invalid({ kind: 'fato', id: String(id) }, false)
+            setUndone(true)
           }}
         >
-          {first}
+          Desfazer
         </button>
-        {rest.map((p) => ` · ${p}`).join('')}
-      </>
-    )
-  return (
-    <div className="done think">
-      {turn.tools.length > 0 ? (
-        <details>
-          <summary>
-            <Icon n="pensar" size={13} />
-            {line}
-          </summary>
-          <ol>
-            {turn.tools.map((t, i) => (
-              <li key={i}>{t}</li>
-            ))}
-          </ol>
-        </details>
-      ) : (
-        <p className="think-head">
-          <Icon n="pensar" size={13} />
-          {line}
-        </p>
       )}
-      {turn.interrupted && <p>(interrompido)</p>}
-      {turn.error && <p className="warn">erro: {turn.error}</p>}
-    </div>
+    </p>
   )
 }

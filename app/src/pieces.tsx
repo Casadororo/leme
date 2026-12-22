@@ -102,7 +102,7 @@ export function OpenLink({ l }: { l: { url: string; label: string } }) {
     // o núcleo só manda http(s); o que não lê fica como veio
   }
   return (
-    <a className="link open-link" data-testid="abrir-link" href={l.url} target="_blank" rel="noreferrer" title={host}>
+    <a className="open-link" data-testid="abrir-link" href={l.url} target="_blank" rel="noreferrer" title={host}>
       Abrir no {l.label}
     </a>
   )

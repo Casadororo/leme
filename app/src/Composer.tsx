@@ -1,6 +1,6 @@
 // A caixa de mensagem: texto, imagens, microfone e «A fundo»; em cima dela, o que se precisa saber antes de escrever, e
 // embaixo, por que a tecla não valeu. A da ficha fala com a tarefa aberta, só com texto.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type RefObject } from 'react'
 import { keyFor, nextCard, type Chat } from './chat'
 import { Icon } from './icons'
 import { pick, type Picked } from './pictures'
@@ -10,18 +10,6 @@ import type { Task } from './protocol/Task'
 import type { Told } from './protocol/Told'
 import type { Need } from './VoiceModal'
 import { MAX_RECORD_SECS, startRecording, type Recording } from './voice'
-
-/** A caixa cresce com o texto, até o teto do CSS. */
-function useGrow(text: string, on: unknown = null) {
-  const ref = useRef<HTMLTextAreaElement>(null)
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
-    el.style.height = '0'
-    el.style.height = `${el.scrollHeight}px`
-  }, [text, on])
-  return ref
-}
 
 /** Quantas medidas do som a onda mostra, da mais velha à de agora. */
 const WAVE = 48
@@ -69,7 +57,7 @@ export default function Composer({
   const [wave, setWave] = useState<number[]>([])
   const [micErr, setMicErr] = useState<string | null>(null)
   const recRef = useRef<Recording | null>(null)
-  const inputRef = useGrow(text, recState)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
   const file = useRef<HTMLInputElement>(null)
   const textRef = useRef(text)
   textRef.current = text
@@ -366,14 +354,12 @@ export function SideBox({
 }) {
   const [text, setText] = useState(drafts[t.id] ?? '')
   drafts[t.id] = text
-  const ref = useGrow(text)
   const go = () => send(text) && setText('')
   return (
     <footer className="caixa do-lado">
       {t.kind !== 'trabalho' && <ToldQueue t={t} retell={retell} />}
       <div className="caixa-dentro">
         <textarea
-          ref={ref}
           aria-label={`mensagem sobre ${t.title}`}
           placeholder="Pergunte sobre isto"
           disabled={off}

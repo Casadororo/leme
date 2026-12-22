@@ -1,7 +1,7 @@
 // A janela do leme: a barra do seu trabalho, a folha da conversa, a ficha ao lado dela e os painéis por cima. Aqui se
 // liga o núcleo à tela (o que chega vai ao estado, o que se faz vai a ele) e se decide o que está aberto; cada peça
 // desenha a si mesma.
-import { Fragment, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { early, empty, keyFor, nextCard, step, talkItems } from './chat'
 import Composer, { SideBox } from './Composer'
 import { connect, type AppInfo, type Core, type Link } from './core'
@@ -22,7 +22,7 @@ import SettingsView from './SettingsView'
 import Sheet from './Sheet'
 import Sidebar, { type Side } from './Sidebar'
 import { listener } from './sound'
-import { Answering, Asked, Going, Rows, useRows, type Does } from './Talk'
+import { Answering, Asked, Going, Mine, Rows, useRows, type Does } from './Talk'
 import { asked } from './tasks'
 import { useVoice } from './useVoice'
 import VoiceModal, { voiceReady } from './VoiceModal'
@@ -323,7 +323,7 @@ export default function App() {
   const drafts = useRef<Record<string, string>>({})
   const close = () => show(null)
   return (
-    <div className="corpo" data-link={link}>
+    <div className="corpo">
       <Sidebar
         tasks={chat.tasks}
         needs={needs}
@@ -344,6 +344,9 @@ export default function App() {
         send={send}
         dismiss={dismiss}
       />
+      <span className="sr-only" role="status" data-testid="link">
+        {link}
+      </span>
       <span className="sr-only" role="status" data-testid="aviso-contador">
         {needs.length > 0 && `${needs.length} ${needs.length === 1 ? 'precisa' : 'precisam'} de você`}
       </span>
@@ -352,18 +355,13 @@ export default function App() {
           <div className="talk" ref={reading.talk} onScroll={reading.scroll} data-rola tabIndex={-1}>
             <div className="column">
               {older.map((a) => (
-                <Fragment key={a.id}>
-                  <div className="mine">
-                    <p>{a.text}</p>
-                  </div>
+                <Mine key={a.id} text={a.text}>
                   <Asked a={a} dismiss={dismiss} />
-                </Fragment>
+                </Mine>
               ))}
               <Rows rows={rows} tasks={chat.tasks} keyCard={nextCard(chat)} asked={waiting} speaking={voice.speakingId} does={does} />
               {waits.map(({ id, text }) => (
-                <div className="mine held" key={id}>
-                  <p>{text}</p>
-                </div>
+                <Mine key={id} text={text} held />
               ))}
               <Going chat={chat} not={sheet} />
             </div>

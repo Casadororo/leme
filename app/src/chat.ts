@@ -274,8 +274,6 @@ function apply(c: Chat, o: Action): Chat {
       return { ...c, live: without(c.live, o.ws), partial: { ...c.partial, [o.ws]: (c.partial[o.ws] ?? '') + o.text } }
     case 'task':
       return { ...c, tasks: { ...c.tasks, [o.task.id]: o.task } }
-    case 'side':
-      return c // a ficha ao lado: a tela de hoje não a abre (`In::Open`)
     case 'talk':
       return { ...c, talks: { ...c.talks, [o.id]: o.items } }
     case 'taskgone': {

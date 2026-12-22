@@ -1,17 +1,22 @@
-// O cartão de uma ação que o leme prepara (um card, uma mensagem, um merge, um trabalho). Um
-// componente só: ele não pergunta o tipo da ação. O que muda vem do núcleo no protocolo: o verbo
-// («Criar»), o verbo em andamento («Criando…»), o feito («Criado»), o que se pode trocar e o link do
-// que a ação criou. Nasce pequeno (o título, o destino e um resumo de até 2 linhas, cortado do próprio
-// texto pelo núcleo); «ver tudo» abre o resto.
-import { useState } from 'react'
+// O cartão de uma ação que o leme prepara (um card, uma mensagem, um merge, um trabalho). Um componente só: ele não
+// pergunta o tipo da ação. O que muda vem do núcleo no protocolo: o verbo («Criar»), o verbo em andamento («Criando…»),
+// o feito («Criado»), o que se pode trocar e o link do que a ação criou. Nasce pequeno (o título, o destino e um resumo
+// cortado do próprio texto pelo núcleo), e «ver tudo» abre o resto; decidido, vira uma linha.
+import { useEffect, useState } from 'react'
+import type { Card } from './chat'
 import { Icon, KIND_ICON } from './icons'
+import { Fold } from './Mark'
 import { OpenLink } from './pieces'
 import type { Choice } from './protocol/Choice'
-import type { Card } from './chat'
+
+type Decide = (id: number, choice: Choice, text?: string) => void
+
+/** Quanto o «Enviado» fica no botão antes de o cartão virar uma linha. */
+const SETTLE = 1300
 
 /** `keys`: as teclas da caixa vazia decidem este cartão (`nextCard`); com vários esperando, os outros não
  * as mostram. `age`: de quando ele é, se não é de agora. */
-export function ActionCard({ c, decide, keys, age }: { c: Card; decide: (id: number, choice: Choice, text?: string) => void; keys: boolean; age: string | null }) {
+export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; keys: boolean; age: string | null }) {
   const { p, decided, run, tap } = c
   const [open, setOpen] = useState(p.open)
   const [draft, setDraft] = useState<string | null>(null)
@@ -22,260 +27,224 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: (id: num
   const named = !p.confirm || typed.trim() === p.confirm
   const waiting = decided === null && run === null && tap === null
   // O botão apertado, na hora: o cartão recolhe e mostra o andamento sem esperar o núcleo.
-  const busy = decided === null && (run !== null || tap === 'approve')
-  const cancelling = tap === 'cancel'
+  const busy = tap === 'retry' || (decided === null && (run !== null || tap === 'approve'))
   const refused = decided === null && tap === 'refuse'
-  const retrying = tap === 'retry'
-  const status = refused ? 'recusada' : busy || retrying ? 'rodando' : (decided?.status ?? 'pendente')
+  const status = refused ? 'recusada' : busy ? 'rodando' : (decided?.status ?? 'pendente')
+  const done = status === 'feita'
+  const trouble = status === 'falhou' || status === 'incerta'
+  const [settled, settle] = useState(done)
+  useEffect(() => {
+    if (!done || settled) return
+    const t = setTimeout(() => settle(true), SETTLE)
+    return () => clearTimeout(t)
+  }, [done, settled])
+  if ((done && settled) || (!waiting && !busy && !done && !trouble)) return <Line c={c} status={status} />
+
   const approve = () => named && decide(p.id, 'approve', p.confirm ? typed.trim() : undefined)
   const saveSwap = () => swap?.trim() && (decide(p.id, 'board', swap.trim()), setSwap(null))
   const editing = waiting && (draft !== null || swap !== null)
   const expanded = waiting && (open || editing)
-  // O núcleo diz quais avisos são ruins; a tela só os pinta.
-  const warns = p.bad
-  const ok = p.checks.filter((x) => !p.bad.includes(x))
-  const more = !p.whole || !!p.rationale || !!p.alt || !!p.detail || !!p.opens || ok.length > 0
+  // O núcleo diz quais avisos são ruins; a tela só os pinta. O que é ruim fica à vista, recolhido ou aberto.
+  const checks = p.checks.filter((x) => expanded || (waiting && p.bad.includes(x)))
+  const more = !p.whole || !!p.rationale || !!p.alt || !!p.detail || !!p.opens || p.checks.some((x) => !p.bad.includes(x))
   return (
-    <article className={`proposal ${p.tier.toLowerCase()} ${status} ${expanded ? 'aberto' : 'recolhido'}`} data-testid={`proposta-${p.id}`}>
+    <section className={`cartao proposal k-${p.kind} ${p.tier.toLowerCase()} ${status} ${expanded ? 'aberto' : 'recolhido'}`} data-testid={`proposta-${p.id}`} data-m={`c:${p.id}`} data-home="conversa" aria-label={p.title}>
       <header>
-        <span className="kind-ic">
-          <Icon n={KIND_ICON[p.kind] ?? 'envio'} size={14} />
+        <span className="selo">
+          <Icon n={KIND_ICON[p.kind] ?? 'envio'} size={16} />
         </span>
-        <strong>{p.title}</strong>
+        <span className="dim">{p.title}</span>
+        <b className="to">{p.to}</b>
         {waiting && age && (
-          <span className="age" data-testid="idade">
+          <span className="dim" data-testid="idade">
             {age}
           </span>
         )}
-        <span className="tier">{p.tier_label}</span>
+        {p.tier === 'T3' && <span className="tier">{p.tier_label}</span>}
       </header>
-      <p className="to-line">
-        <span className="dt">para</span> <span className="to">{p.to}</span>
-      </p>
-      {!expanded && p.summary && (
-        <p className="summary" data-testid="resumo-do-cartao">
-          {p.summary}
-        </p>
+      {draft !== null && waiting ? (
+        <textarea className="edita" aria-label="texto da proposta" data-edicao autoFocus value={draft} rows={2} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && (e.preventDefault(), setDraft(null))} />
+      ) : expanded ? (
+        <blockquote className="cartao-texto exact">{p.text}</blockquote>
+      ) : (
+        p.summary && (
+          <p className="cartao-texto resumo" data-testid="resumo-do-cartao">
+            {p.summary}
+          </p>
+        )
       )}
       {expanded && (
         <>
-          <dl>
-            {p.rationale && (
-              <>
-                <dt>por quê</dt>
-                <dd className="why">{p.rationale}</dd>
-              </>
-            )}
-            {p.alt && (
-              <>
-                <dt>outra opção</dt>
-                <dd className="alt">{p.alt}</dd>
-              </>
-            )}
-            {p.opens && (
-              <>
-                <dt>depois</dt>
-                <dd className="opens">botão «Abrir no {p.opens}»</dd>
-              </>
-            )}
-          </dl>
-          {ok.length > 0 && (
-            <ul className="checks">
-              {ok.map((x) => (
-                <li key={x}>
-                  <Icon n="check" size={13} />
-                  {x}
-                </li>
-              ))}
-            </ul>
-          )}
-          {draft === null ? (
-            <blockquote className="exact">{p.text}</blockquote>
-          ) : (
-            <textarea className="exact" aria-label="texto da proposta" data-edicao autoFocus value={draft} rows={2} onChange={(e) => setDraft(e.target.value)} />
-          )}
-          {p.detail && (
-            <details className="ids">
-              <summary>detalhes</summary>
-              <p>{p.detail}</p>
-            </details>
-          )}
+          {p.rationale && <p className="porque why">{p.rationale}</p>}
+          {p.alt && <p className="porque alt">Outra opção: {p.alt}</p>}
+          {p.opens && <p className="porque opens">Depois, um botão «Abrir no {p.opens}».</p>}
         </>
       )}
-      {/* O que é ruim fica à vista, recolhido ou aberto. */}
-      {waiting && warns.length > 0 && (
-        <ul className="checks">
-          {warns.map((x) => (
-            <li key={x} className="bad">
-              <Icon n="alerta" size={13} />
+      {checks.length > 0 && (
+        <ul className="provas checks">
+          {checks.map((x) => (
+            <li key={x} className={p.bad.includes(x) ? 'bad' : ''}>
+              <Icon n={p.bad.includes(x) ? 'alerta' : 'check'} size={13} />
               {x}
             </li>
           ))}
         </ul>
       )}
-      {waiting && p.warn && <p className="warn">⚠ {p.warn}</p>}
-      <footer>
-        {refused && (
-          <span className="result recusada" data-testid="decisao">
-            Recusado
+      {expanded && p.detail && (
+        <details className="ids">
+          <summary>detalhes</summary>
+          <p>{p.detail}</p>
+        </details>
+      )}
+      {waiting && p.warn && <p className="porque aviso warn">{p.warn}</p>}
+      {waiting && p.confirm && !editing && (
+        <label className="confirma">
+          <span>
+            Digite <b>{p.confirm}</b> para liberar
           </span>
-        )}
-        {decided !== null && !busy && !retrying && <Done c={c} decide={decide} />}
-        {(busy || retrying) && (
-          <>
-            <button className="primary working" disabled data-testid="executando">
-              <span className="spin" aria-hidden />
-              {cancelling ? 'Cancelando…' : p.doing}
-            </button>
-            {run?.cancel && !cancelling && (
-              <button className="ghost" data-testid="cancelar" onClick={() => decide(p.id, 'cancel')}>
-                Cancelar
-              </button>
-            )}
-          </>
-        )}
-        {waiting && draft !== null && (
+          <input className={`campo ${named ? 'ok' : ''}`} aria-label="nome do alvo" value={typed} spellCheck={false} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && approve()} />
+        </label>
+      )}
+      {trouble && <Trouble c={c} />}
+      <div className="acoes">
+        {draft !== null && waiting ? (
           <>
             <button className="primary" onClick={() => (decide(p.id, 'edit', draft), setDraft(null))}>
-              Salvar
+              Guardar o texto
             </button>
-            <button onClick={() => setDraft(null)}>Cancelar</button>
+            <button className="ghost" onClick={() => setDraft(null)}>
+              Descartar
+            </button>
           </>
-        )}
-        {waiting && swap !== null && (
+        ) : swap !== null && waiting ? (
           <>
             <input
-              className="confirm"
+              className="campo troca"
               aria-label={p.swap?.hint ?? 'novo valor'}
               placeholder={p.swap?.hint}
               data-edicao
               autoFocus
               value={swap}
               onChange={(e) => setSwap(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && saveSwap()}
+              onKeyDown={(e) => (e.key === 'Enter' ? saveSwap() : e.key === 'Escape' && (e.preventDefault(), setSwap(null)))}
             />
             <button className="primary" onClick={saveSwap}>
               Trocar
             </button>
-            <button onClick={() => setSwap(null)}>Cancelar</button>
+            <button className="ghost" onClick={() => setSwap(null)}>
+              Descartar
+            </button>
           </>
-        )}
-        {waiting && draft === null && swap === null && p.needs_enter && (
+        ) : waiting && p.needs_enter ? (
           <>
-            {p.confirm && (
-              <input
-                className="confirm"
-                aria-label="nome do alvo"
-                placeholder={`digite ${p.confirm}`}
-                value={typed}
-                onChange={(e) => setTyped(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && approve()}
-              />
-            )}
             <button className="primary" disabled={!named} onClick={approve}>
-              {p.verb} {keys && <kbd>Enter</kbd>}
+              {p.verb}
+              {keys && !p.confirm && <kbd>Enter</kbd>}
+            </button>
+            {p.swap && (
+              <button title={keys ? `${p.swap.label} (${p.swap.key})` : undefined} onClick={() => (setOpen(true), setSwap(''))}>
+                {p.swap.label}
+              </button>
+            )}
+            {p.editable && (
+              <button data-key="e" title={keys ? 'Editar (e)' : undefined} onClick={() => (setOpen(true), setDraft(p.text))}>
+                Editar
+              </button>
+            )}
+            <button className="ghost" title={keys ? 'Recusar (x)' : undefined} onClick={() => decide(p.id, 'refuse')}>
+              Recusar
             </button>
             {more && (
               <button className="ghost" data-testid="ver-tudo" aria-expanded={expanded} onClick={() => setOpen(!open)}>
-                {expanded ? 'recolher' : 'ver tudo'}
+                {expanded ? 'Recolher' : 'Ver tudo'}
               </button>
             )}
             {!expanded && p.hides && (
-              <span className="hides" data-testid="o-que-esconde">
+              <span className="porque" data-testid="o-que-esconde">
                 {p.hides}
               </span>
             )}
-            {p.editable && (
-              <button
-                data-key="e"
-                onClick={() => {
-                  setOpen(true)
-                  setDraft(p.text)
-                }}
-              >
-                Editar {keys && <kbd>e</kbd>}
-              </button>
-            )}
-            {p.swap && (
-              <button
-                onClick={() => {
-                  setOpen(true)
-                  setSwap('')
-                }}
-              >
-                {p.swap.label} {keys && <kbd>{p.swap.key}</kbd>}
-              </button>
-            )}
-            <button className="ghost" onClick={() => decide(p.id, 'refuse')}>
-              Recusar {keys && <kbd>x</kbd>}
-            </button>
-            {c.edited && <span className="edited">editado · pede o Enter de novo</span>}
-            {p.confirm && <span className="hint">Enter sozinho não aprova</span>}
+            {c.edited && <span className="porque aviso">Texto trocado: confirme de novo.</span>}
           </>
+        ) : waiting ? (
+          <span className="porque">Vai sem pedir confirmação.</span>
+        ) : busy || done ? (
+          <>
+            <button className={`primary v-${status}`} disabled data-testid={busy ? 'executando' : 'decisao'}>
+              <span key={status} className="entra">
+                {done && <Icon n="check" size={14} />}
+                {tap === 'cancel' ? 'Cancelando…' : done ? p.done : p.doing}
+              </span>
+              {busy && <i className="corre" />}
+            </button>
+            {busy && run?.cancel && tap !== 'cancel' && (
+              <button className="ghost" data-testid="cancelar" onClick={() => decide(p.id, 'cancel')}>
+                Cancelar
+              </button>
+            )}
+          </>
+        ) : (
+          decided?.retry && (
+            <button className="primary" data-testid="tentar-de-novo" onClick={() => decide(p.id, 'retry')}>
+              Tentar de novo
+            </button>
+          )
         )}
-        {waiting && !p.needs_enter && <span className="hint">roda direto</span>}
-      </footer>
-    </article>
+      </div>
+    </section>
   )
 }
 
-/** O fim da ação: o feito com o link do que ela criou e a conferência que chega atrás, a falha com o
- * motivo e o «tentar de novo», a parada em dúvida (que nunca se refaz sozinha), ou a linha do que não
- * foi adiante. */
-function Done({ c, decide }: { c: Card; decide: (id: number, choice: Choice, text?: string) => void }) {
-  const { p, decided, checked } = c
-  if (!decided) return null
-  if (decided.status === 'feita') {
-    const l = decided.link
-    return (
-      <>
-        <span className="result feita" data-testid="decisao">
-          <Icon n="check" size={14} />
-          {p.done}
-        </span>
-        {l && <OpenLink l={l} />}
-        <span className={`checked ${checked ? (checked.ok ? 'ok' : 'bad') : 'wait'}`} data-testid="conferencia">
-          {checked ? checked.line : 'conferindo…'}
-        </span>
-      </>
-    )
-  }
-  if (decided.status === 'falhou') {
-    return (
-      <>
-        <span className="result falhou" data-testid="decisao">
-          <Icon n="alerta" size={14} />
-          Não deu certo: {decided.line}
-        </span>
-        {decided.retry && (
-          <button className="primary" data-testid="tentar-de-novo" onClick={() => decide(p.id, 'retry')}>
-            Tentar de novo
-          </button>
-        )}
-      </>
-    )
-  }
-  if (decided.status === 'incerta') {
-    // A frase primeiro; o texto da própria ferramenta (um timeout, um 502) fica em «ver tudo».
-    const [said, ...rest] = decided.line.split('\n')
-    return (
-      <>
-        <span className="result incerta" data-testid="decisao">
-          <Icon n="alerta" size={14} />
-          {said}
-        </span>
-        {rest.length > 0 && (
-          <details className="tool-text">
-            <summary>ver tudo</summary>
-            <pre data-testid="texto-da-ferramenta">{rest.join('\n')}</pre>
-          </details>
-        )}
-      </>
-    )
-  }
+/** O que falhou antes de escrever, com o motivo, ou a parada em dúvida, que nunca se refaz sozinha: a frase primeiro, e o
+ * texto da própria ferramenta (um timeout, um 502) guardado embaixo. */
+function Trouble({ c }: { c: Card }) {
+  const [said, ...rest] = c.decided!.line.split('\n')
   return (
-    <span className={`result ${decided.status}`} data-testid="decisao">
-      {decided.status === 'recusada' ? 'Recusado' : decided.line}
-    </span>
+    <>
+      <p className="porque aviso" data-testid="decisao">
+        {c.decided!.status === 'falhou' && 'Não deu certo: '}
+        {said}
+      </p>
+      {rest.length > 0 && (
+        <details className="ids tool-text">
+          <summary>ver tudo</summary>
+          <pre data-testid="texto-da-ferramenta">{rest.join('\n')}</pre>
+        </details>
+      )}
+    </>
+  )
+}
+
+/** O cartão decidido: o feito, com o link do que ele criou e a conferência que chega atrás, ou a linha do que não foi
+ * adiante. O clique mostra o texto que saiu. */
+function Line({ c, status }: { c: Card; status: string }) {
+  const { p, decided, checked } = c
+  const [on, setOn] = useState(false)
+  const done = status === 'feita'
+  return (
+    <div className={`cartao-linha proposal ${status}`} data-testid={`proposta-${p.id}`} data-m={`c:${p.id}`} data-home="conversa">
+      <div className="linha-com">
+        <button className="linha" aria-expanded={on} onClick={() => setOn(!on)}>
+          <span className={`sinal-linha ${done ? 'ok' : ''}`}>
+            <Icon n={done ? 'check' : status === 'expirada' ? 'relogio' : 'x'} size={14} />
+          </span>
+          <b data-testid="decisao">{done ? p.done : status === 'recusada' ? 'Recusado' : decided?.line}</b>
+          <span className="to">{p.to}</span>
+          <Icon n="baixo" size={14} className="abre" />
+        </button>
+        {decided?.link && <OpenLink l={decided.link} />}
+        {done && (
+          <span className={`checked ${checked ? (checked.ok ? 'ok' : 'bad') : 'wait'}`} data-testid="conferencia">
+            {checked ? checked.line : 'conferindo…'}
+          </span>
+        )}
+      </div>
+      <Fold on={on}>
+        <div className="cartao-texto">
+          <p className="dim">{p.title}</p>
+          <p className="exact">{p.text}</p>
+        </div>
+      </Fold>
+    </div>
   )
 }

@@ -1,0 +1,37 @@
+/* A caixa de escrever, a da conversa e a da ficha. */
+.caixa { width: min(var(--col), 100% - 2 * var(--side)); margin: 0 auto; flex: none; display: flex; flex-direction: column; gap: 10px; }
+.caixa-dentro { background: var(--surface); border: 1px solid color-mix(in srgb, var(--edge) 60%, var(--line)); border-radius: 13px; padding: 11px 9px 8px 14px; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 2px 8px rgb(20 22 30 / 5%); transition: border-color .15s; }
+.caixa-dentro:focus-within { border-color: var(--edge); }
+.caixa textarea, .caixa textarea:focus-visible { width: 100%; border: 0; outline: none; background: none; resize: none; padding: 1px 0; line-height: 1.5; field-sizing: content; min-height: 24px; max-height: 160px; }
+.caixa textarea::placeholder { color: var(--dim); }
+.caixa textarea:disabled { opacity: .6; }
+.botoes { display: flex; align-items: center; gap: 4px; margin-left: -8px; }
+button.fundo-b { min-height: 30px; padding: 0 11px; border-color: transparent; background: none; color: var(--dim); }
+button.fundo-b:hover { background: var(--surface2); }
+button.fundo-b.on { background: var(--accent-soft); color: var(--accent); }
+button.manda { width: 32px; min-height: 32px; padding: 0; border-radius: 8px; background: var(--prim); border-color: var(--prim); color: var(--prim-fg); }
+button.manda:hover { background: color-mix(in srgb, var(--prim) 88%, var(--fg)); }
+button.manda:disabled { background: var(--surface2); border-color: var(--surface2); color: var(--dim); opacity: 1; }
+.anexos { display: flex; gap: 8px; flex-wrap: wrap; }
+.anexos > span { position: relative; }
+.anexos img { display: block; height: 60px; width: auto; max-width: 200px; object-fit: cover; border: 1px solid var(--line); border-radius: 9px; }
+button.tira { position: absolute; top: -7px; right: -7px; width: 20px; min-height: 20px; padding: 0; border-radius: 50%; }
+.grava { display: flex; align-items: center; gap: 14px; height: 40px; }
+.grava .tempo { font-size: var(--t); color: var(--fg); }
+.onda { flex: 1; display: flex; align-items: center; gap: 3px; height: 36px; overflow: hidden; }
+.onda i { flex: 1; max-width: 5px; height: 100%; border-radius: 3px; background: var(--accent); transition: transform .09s linear; }
+
+/* O que se precisa saber antes de escrever, em cima da caixa. */
+.faixa { display: flex; align-items: center; gap: 8px; font-size: var(--t-s); color: var(--dim); min-width: 0; }
+.faixa > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.told { display: grid; gap: 3px; font-size: var(--t-s); }
+.told-row { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--dim); }
+.told-row .t-text { color: var(--fg); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.told-row .t-state { flex: none; }
+.told-row.erro .t-state { color: var(--fail); }
+/* O que ela tem a dizer embaixo: o respiro sob a caixa já tem o tamanho da frase. */
+.sob { display: flex; align-items: center; gap: 8px; margin-top: -4px; padding-left: 14px; font-size: var(--t-xs); line-height: 16px; color: var(--dim); }
+.sob button.link { font-size: inherit; }
+.sob.mal { color: var(--fail); }
+.sob.tecla { height: 18px; margin-top: -10px; align-items: flex-end; }
+.caixa.do-lado .sob.tecla { height: 14px; }
