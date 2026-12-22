@@ -1002,9 +1002,9 @@ mod tests {
         let (root, loja, _, dep) = embedded("git-chaves");
         let (dir, config) = (dep.to_str().unwrap(), dep.join(".git/config"));
         let clean = std::fs::read_to_string(&config).unwrap();
-        // Com uma destas, o próprio `git` não abre o repositório (a primeira, pelo nome; a segunda, com
-        // esse valor): vão sozinhas.
-        let broken = ["gitweb.remote_heads", "extensions.compatObjectFormat"];
+        // Com uma destas, o próprio `git` não lê o arquivo, por causa do nome: vão sozinhas. A segunda
+        // é uma condição do `includeIf`, que a ajuda do git novo lista junto.
+        let broken = ["gitweb.remote_heads", "hasconfig:remote.x.url"];
         keys.retain(|k| !broken.contains(&k.as_str()));
         let all: String = keys.iter().map(|k| entry(k, "1")).collect();
         std::fs::write(&config, clean.clone() + &all).unwrap();
