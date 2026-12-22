@@ -28,9 +28,15 @@ trabalho, revisa e faz o merge dos PRs, corta a release e instala. O trabalho em
    - como provar;
    - como trabalhar: o worktree, o PR parado no CI verde, quem mais trabalha em paralelo e em que
      arquivos, a máquina leve e nada de parar para perguntar.
-2. **A sessão:** `claude --bg --name "leme: <assunto>" "Leia o briefing em <caminho> e faça o que ele
-   pede…"`, aberta de uma pasta confiável e com caminhos absolutos. Nunca com uma flag que desliga
-   as permissões.
+2. **A sessão:** `claude --bg --name "leme: <assunto>" --model <modelo> --effort <esforço> "Leia o
+   briefing em <caminho> e faça o que ele pede…"`, aberta de dentro do repositório (o clone ou o
+   worktree da tarefa) e com caminhos absolutos. Nunca com uma flag que desliga as permissões.
+   - **Um filho é uma sessão, nunca um subagente.** A sessão aparece no `claude agents`, e o operador
+     entra nela e conversa. O subagente só ajuda quem o chamou (procura, lê, confere, revisa): não tem
+     branch nem PR.
+   - **O modelo e o esforço vão sempre escritos,** no filho e no subagente: Sonnet `high` por padrão, `medium` só para o que é
+     muito simples, e Opus `xhigh` para o complexo (arquitetura, segurança, mudança em várias partes).
+     Revisar ou testar um PR é Opus `high`. Haiku, nunca.
 3. **Um pedido com várias partes independentes vira vários filhos em paralelo,** um por parte, e não
    um filho com todas. Dividir pelo que cada parte entrega (o menu, as configurações, as imagens),
    não por camada. O medo de conflito num arquivo central (`app/src/App.tsx`) não junta as partes:
