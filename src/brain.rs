@@ -210,14 +210,9 @@ pub fn gate_rule(cfg: &Config, cwd: &std::path::Path) -> Value {
         "backend": if agy { "agy" } else { "claude" },
         "cwd": cwd.display().to_string(),
         "negar": denied,
-        "recusa": if agy {
-            "o leme só lê por aqui. Escrever para fora (card, mensagem, merge) vai por \
-             mcp__leme__propor_card, propor_envio e propor_merge, que pedem o Enter do operador"
-        } else {
-            "o leme só lê por aqui. Escrever para fora (card, mensagem, merge, começar trabalho) \
-             vai por mcp__leme__propor_card, propor_envio, propor_merge e comecar_trabalho, que \
-             pedem o Enter do operador"
-        },
+        "recusa": "o leme só lê por aqui. Escrever para fora (card, mensagem, merge, começar \
+                   trabalho) vai por mcp__leme__propor_card, propor_envio, propor_merge e \
+                   comecar_trabalho, que pedem o Enter do operador",
     })
 }
 
@@ -1688,7 +1683,6 @@ pub mod tests {
         );
         // Sem os conectores da conta no `agy`: nada de leitura direta de cards nem de Slack.
         assert_eq!(rule["leitura"], json!([]));
-        assert!(!rule["recusa"].as_str().unwrap().contains("trabalho"));
         // Um hook que falha é ignorado pelo agy: a sessão só autoriza o que o `leme mcp` confere, e
         // sobe numa pasta do leme, sem pasta nenhuma dos repositórios.
         let settings: Value = serde_json::from_str(

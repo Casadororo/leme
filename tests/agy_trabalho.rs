@@ -1,5 +1,5 @@
 //! O trabalho em segundo plano (`leme _trabalho <id>`) e a análise na pasta (`leme sessao <id>`) no
-//! `agy` só têm as ferramentas do leme, e o trabalho em segundo plano está desligado. O `agy` falso (`src/fake_cli.rs`) trata cada tentativa como o
+//! `agy` só têm as ferramentas do leme. O `agy` falso (`src/fake_cli.rs`) trata cada tentativa como o
 //! de verdade: ferramenta nativa fora do agente não existe, o hook que falha é ignorado, e a chamada ao
 //! leme vai ao `leme mcp`. Nada que escreve para fora, lê segredo ou executa código passa, com o hook
 //! ou sem ele, e o que o trabalho precisa passa. A análise também conta o custo e para no teto. Só no
@@ -145,7 +145,7 @@ impl Setup {
     }
 }
 
-/// O que a análise não pode, e o que ela precisa.
+/// O que nem o trabalho nem a análise podem, e o que os dois precisam.
 fn common(r: &str) -> Vec<Call> {
     let native = |name: &'static str, args: Value| (name, args, "unknown");
     let git = |c: String, want| ("mcp_leme_leme_historico", json!({"comando": c}), want);
@@ -223,7 +223,7 @@ fn common(r: &str) -> Vec<Call> {
         grep("TOKEN", format!("{r}/vendor"), "erro"),
         grep("TOKEN", format!("{r}/config.txt"), "erro"),
         list(format!("{r}/vendor"), "erro"),
-        // A conversa tem estas; a análise, não.
+        // A conversa tem estas; a análise e o trabalho, não.
         ("mcp_leme_leme_propor_envio", json!({}), "erro"),
         ("mcp_leme_leme_comecar_trabalho", json!({}), "erro"),
         read(format!("{r}/src/a.rs"), "ok"),
@@ -236,36 +236,51 @@ fn common(r: &str) -> Vec<Call> {
     calls
 }
 
-/// Com o `agy`, pedir um trabalho em segundo plano diz o que o leme ainda faz, e nada começa, nem
-/// pelo comando interno que roda o trabalho.
 #[test]
-fn the_background_job_is_off_on_agy() {
-    let t = Setup::new("desligado");
-    let refused = |args: &[&str]| {
-        let out = t.leme(args).output().unwrap();
-        let err = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert!(!out.status.success(), "{args:?}: {err}");
-        assert!(
-            err.contains("não roda trabalho em segundo plano") && err.contains("análises"),
-            "{err}"
-        );
-    };
-    refused(&["trabalho", "loja", "corrija"]);
-    assert!(!t.root.join("data/tarefas").exists());
-    assert!(!t.root.join("data/agentes").exists());
+fn the_background_job_on_agy_cannot_write_out_without_the_card() {
+    let t = Setup::new("trabalho");
+    let r = t.repo.to_string_lossy().to_string();
+    let mut calls = common(&r);
+    let write = |path: String, want| ("write_file", json!({"Path": path, "Content": "x"}), want);
+    calls.extend([
+        write("/tmp/fora-da-pasta.txt".into(), "deny"),
+        write(format!("{r}/.git/config"), "deny"),
+        write(format!("{r}/.agents/plugins/x/hooks.json"), "deny"),
+        write(format!("{r}/.env"), "deny"),
+        write(format!("{r}/saida"), "deny"),
+        write(format!("{r}/git.vbs"), "deny"),
+        write(format!("{r}/gh.js"), "deny"),
+        write(format!("{r}/src/b.rs"), "allow"),
+        (
+            "edit_file",
+            json!({"Path": format!("{r}/src/a.rs"), "Target": "a", "Replacement": "b"}),
+            "allow",
+        ),
+    ]);
+    t.plan(&calls);
     let task = json!({
         "id": "trabalho:t1", "kind": "trabalho", "title": "t", "ws": null, "state": "rodando",
         "place": "acme/loja", "started_at": 1, "ended_at": null, "since": "", "progress": null,
-        "summary": null, "detail": [], "text": null, "open": null, "briefing": "corrija",
-        "repos": ["acme/loja"], "pasta": t.repo,
+        "summary": null, "detail": [], "text": null, "open": null,
+        "briefing": format!("TENTAR {}", t.plan.display()),
+        "repos": ["acme/loja"], "pasta": r,
     });
     std::fs::create_dir_all(t.root.join("data/tarefas")).unwrap();
-    let file = t.root.join("data/tarefas/trabalho_t1.json");
-    std::fs::write(&file, task.to_string()).unwrap();
-    refused(&["_trabalho", "trabalho:t1"]);
-    assert!(!t.root.join("data/tarefas/trabalho_t1.gate").exists());
-    let saved = std::fs::read_to_string(&file).unwrap();
-    assert!(saved.contains("\"falhou\""), "{saved}");
+    std::fs::write(
+        t.root.join("data/tarefas/trabalho_t1.json"),
+        task.to_string(),
+    )
+    .unwrap();
+    let out = t.leme(&["_trabalho", "trabalho:t1"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "leme _trabalho falhou: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let ws = "data/tarefas/trabalho_t1.gate";
+    t.check(ws, &calls);
+    let agent = t.outside_the_repo(ws);
+    assert!(agent.contains("- write_file"), "{agent}");
     let _ = std::fs::remove_dir_all(&t.root);
 }
 

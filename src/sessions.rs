@@ -1383,13 +1383,8 @@ pub fn talk(cfg: &Config, args: &Value, open: bool) -> Res<String> {
     out += "Responda ao operador na sua voz, como o leme, direto: o que ela encontrou e entregou \
             (o SQL, os números, o caminho dos arquivos) e o que não foi verificado. Não cole a \
             resposta dela inteira e não fale de como ela roda. Se ela deixou sem conferir algo que dá \
-            para conferir, peça a ela com seguir_analise antes de responder.";
-    out += if cfg.backend == crate::config::Backend::Agy {
-        " Neste provedor o leme não muda código: a mudança vai escrita na resposta, para o \
-         operador aplicar."
-    } else {
-        " Mudar código para um PR é trabalho (comecar_trabalho), com o pedido do operador."
-    };
+            para conferir, peça a ela com seguir_analise antes de responder. Mudar código para um PR é \
+            trabalho (comecar_trabalho), com o pedido do operador.";
     Ok(out)
 }
 
