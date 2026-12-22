@@ -321,9 +321,9 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   a vaga, não economiza cache: passada a hora, o próximo turno reescreve a conversa inteira de
   qualquer jeito.
 - Ctrl+C cancela os turnos pelo interrupt documentado, sem matar o processo.
-- **Pensar a fundo, no mesmo processo:** quando o operador traz o erro do que o leme escreveu, ou
-  pede uma análise com várias partes ou uma decisão, o modelo chama
-  `pensar_fundo`. Ao ver a chamada no stream, o núcleo manda ao mesmo processo os pedidos de controle
+- **Pensar a fundo, no mesmo processo:** quando o operador pede que pense melhor, ou corrige pela
+  segunda vez a mesma coisa, o modelo chama `pensar_fundo`. A primeira correção se resolve no modelo
+  de sempre: o modelo forte custa várias vezes o turno. Ao ver a chamada no stream, o núcleo manda ao mesmo processo os pedidos de controle
   `set_model` (o `modelo_forte`, padrão Opus) e `apply_flag_settings` com o `effortLevel`
   (`esforco_forte`, padrão alto); a ferramenta, no `leme mcp`, só volta quando o turno ganha a marca
   `forte` (o CLI aceitou), então a próxima chamada do mesmo turno já sai no modelo forte, com a
@@ -344,8 +344,8 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   de comandos do cérebro continua só com o `git` e o `gh` de leitura: a consulta tem `;`, `<` e `>`, que
   o portão do histórico recusa, e o cérebro não escreve arquivo. O que volta de um banco pode ser
   texto de outras pessoas: o turno fica contaminado.
-- **A análise na pasta** (`sessions.rs`): um pedido de várias etapas dentro de um repositório do
-  `repos.toml` vai a uma sessão do Claude Code aberta na pasta dele, com o CLAUDE.md, as regras, as
+- **A análise na pasta** (`sessions.rs`): um pedido que exige rodar ou testar algo dentro de um
+  repositório do `repos.toml` (ler código e escrever uma consulta, o leme faz na própria conversa) vai a uma sessão do Claude Code aberta na pasta dele, com o CLAUDE.md, as regras, as
   skills, os plugins e os conectores de lá. O cérebro chama `abrir_analise` (repositório, assunto,
   briefing e as palavras do operador) e segue o assunto com `seguir_analise`; a ferramenta espera a
   resposta (até 12 min, dentro do `MCP_TOOL_TIMEOUT` de 15 min que o cérebro ganha) e a devolve ao
