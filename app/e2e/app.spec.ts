@@ -32,3 +32,17 @@ test('o app instalado ignora o endereço de desenvolvimento do ambiente', async 
     await close()
   }
 })
+
+test('Ctrl+R recarrega a própria página, e a conversa volta', async () => {
+  const { page, close } = await launch()
+  try {
+    await page.evaluate(() => void document.body.setAttribute('data-antes', ''))
+    await page.keyboard.press('Control+r')
+    await expect(page.locator('body[data-antes]')).toHaveCount(0)
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await expect(page.getByText(/^leme · frentes: /)).toBeVisible()
+    expect(page.url()).toBe('leme://app/index.html')
+  } finally {
+    await close()
+  }
+})

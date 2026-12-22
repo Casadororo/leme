@@ -368,7 +368,8 @@ function createWindow() {
     openOutside(url)
     return { action: 'deny' }
   })
-  win.webContents.on('will-navigate', (e) => e.preventDefault())
+  // Recarregar (Ctrl+R) também é uma navegação, e só ela passa: é para o endereço em que a página já está.
+  win.webContents.on('will-navigate', (e) => e.url !== win.webContents.getURL() && e.preventDefault())
   if (devUrl) {
     // o Electron pode subir antes do Vite: tente de novo até ele responder
     win.webContents.on('did-fail-load', () => setTimeout(() => win.loadURL(devUrl), 200))
