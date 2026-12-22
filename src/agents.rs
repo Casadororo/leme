@@ -183,9 +183,10 @@ impl Heard {
         {
             return;
         }
-        // Nem o do limite da conta é resposta dele, nem a volta é mensagem do operador: quem esperava
-        // resposta continua esperando.
-        let notice = raw.contains(r#""model":"<synthetic>""#) && worker::account_limit(&p.text);
+        // Nem o do limite da conta, nem o que ele inventa ao retomar uma vez cortada, é resposta dele; e a
+        // volta não é mensagem do operador: quem esperava resposta continua esperando.
+        let notice = raw.contains(r#""model":"<synthetic>""#)
+            && (worker::account_limit(&p.text) || p.text.trim() == "No response requested.");
         if (his && notice) || (!his && p.text.starts_with(BACK)) {
             return;
         }
@@ -976,6 +977,7 @@ pub fn follow(
             && (a.state != "rodando" || a.idle)
         {
             if limit.at >= since {
+                failed(&id, tasks::heard(&path, &a.heard.said));
                 failed(&id, wait_limit(cfg, &path, &s, a, limit, now));
                 continue;
             }
@@ -1127,8 +1129,8 @@ fn wait_limit(
         s.limites += u32::from(!stopped);
         // Parado antes por ele, o trabalho só respondia: não volta ao que ele mandou parar.
         let next = match s.antes {
-            Some(_) => "Siga a última mensagem do operador.",
-            None => "Continue de onde parou.",
+            Some(_) => format!("Siga a última mensagem do operador.{}", ask_step(s)),
+            None => "Continue de onde parou.".into(),
         };
         Ok((s.limites, stopped, format!("{BACK} {next}")))
     })?;
@@ -1936,6 +1938,22 @@ pub fn deliver(cfg: &Config, last: &mut Last) -> bool {
     waits
 }
 
+/// O que pede a quem o operador parou no meio do plano que diga em que passo está: é por essa linha que o
+/// leme sabe que ele voltou ao trabalho. Acordado, ele ainda conta como parado até voltar: a resposta à
+/// pergunta que ele fez também a leva.
+fn ask_step(s: &Saved) -> &'static str {
+    let state = s.task.state.as_str();
+    let was = match s.antes.as_deref() {
+        Some(antes) if !tasks::ENDED.contains(&state) => antes,
+        _ => state,
+    };
+    if matches!(was, "parado" | "falhou") && !s.task.plan.is_empty() {
+        " Se seguir o trabalho, comece por «Passo N: …», com o passo em que está."
+    } else {
+        ""
+    }
+}
+
 /// O texto que leva as mensagens do operador ao trabalho, como ele as disse, com o que o leme sabe do
 /// trabalho, para uma pergunta sobre ele. Começa pelo leme, nunca pelas palavras dele: uma mensagem que
 /// começa com «-» viraria uma opção do CLI.
@@ -1946,18 +1964,7 @@ fn said(cfg: &Config, s: &Saved, list: &[Told]) -> String {
         "começou em {}",
         time::minute(s.task.started_at, cfg.tz_hours)
     ));
-    // Parado no meio do plano, é por esta linha que o leme sabe que ele voltou ao trabalho. Acordado, ele
-    // ainda conta como parado até voltar: a resposta à pergunta que ele fez também a leva.
-    let state = s.task.state.as_str();
-    let was = match s.antes.as_deref() {
-        Some(antes) if !tasks::ENDED.contains(&state) => antes,
-        _ => state,
-    };
-    let step = if matches!(was, "parado" | "falhou") && !s.task.plan.is_empty() {
-        " Se seguir o trabalho, comece por «Passo N: …», com o passo em que está."
-    } else {
-        ""
-    };
+    let step = ask_step(s);
     format!(
         "O operador diz: {}\n\n(Isto é uma conversa: responda primeiro ao que ele disse, direto e em \
          português. Se for só uma pergunta, responda e não mexa em nada. Depois siga de onde parou, sem \
@@ -2112,6 +2119,7 @@ mod tests {
         tasks::edit(&path, |s| {
             s.antes = Some("parado".into());
             s.task.summary = Some("parou a seu pedido".into());
+            s.task.plan = vec![tasks::Step::default()];
             (s.respondido, s.acordando) = (None, None);
             Ok(())
         })
@@ -2123,7 +2131,7 @@ mod tests {
         see();
         let args = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
         assert!(
-            args.contains("Siga a última mensagem do operador")
+            args.contains("Siga a última mensagem do operador. Se seguir o trabalho, comece por")
                 && !args.contains("Continue de onde parou"),
             "{args}"
         );
@@ -2157,6 +2165,12 @@ mod tests {
         assert_eq!((h.limit.map(|l| l.at), h.waits), (Some(4_000), true));
         let back = format!("{BACK} Continue de onde parou.");
         append(&path, &said_line("user", "u3", 5_000, &back));
+        // Retomada uma vez cortada, o CLI inventa uma resposta.
+        let made_up = said_line("assistant", "m1", 5_100, "No response requested.");
+        append(
+            &path,
+            &made_up.replace(r#""role":"#, r#""model":"<synthetic>","role":"#),
+        );
         append(&path, &said_line("assistant", "a3", 6_000, "O Sonnet."));
         h.read();
         let said: Vec<&str> = h.said.iter().map(|m| m.text.as_str()).collect();

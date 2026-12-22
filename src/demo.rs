@@ -1444,11 +1444,17 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                     "Comecei a contar os arquivos na acme/loja; o resultado chega no painel quando terminar.",
                 );
             } else if line.contains("conferir") {
+                // Dois trabalhos abertos ao mesmo tempo têm nomes diferentes.
+                let again = if line.contains("de novo") {
+                    "conferir a raiz de novo"
+                } else {
+                    "conferir a raiz"
+                };
                 step(n, "comecar_trabalho");
                 demo_mcp(
                     &exe,
                     "comecar_trabalho",
-                    json!({"repo":"acme/loja","nome":"conferir a raiz","briefing":"Confira as pastas da raiz da loja, sem mudar nada; se precisar de uma decisão, pergunte.","ordem":"começa um trabalho","motivo":"o operador pediu"}),
+                    json!({"repo":"acme/loja","nome":again,"briefing":"Confira as pastas da raiz da loja, sem mudar nada; se precisar de uma decisão, pergunte.","ordem":"começa um trabalho","motivo":"o operador pediu"}),
                 );
                 say(
                     n,

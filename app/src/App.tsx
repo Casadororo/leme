@@ -794,8 +794,8 @@ function TaskCard({ task, live, cards, back }: { task: Opened; live?: Task; card
  * mais longe se repete ali. */
 const LONG = 600
 
-/** O fim da conversa com um trabalho: o que ele faz agora, «escrevendo…» enquanto a última mensagem não
- * tem resposta e, com ele parado numa pergunta, as opções para responder com um clique. */
+/** O fim da conversa com um trabalho: o que ele faz agora (ou por que espera), «escrevendo…» enquanto ele
+ * não o disse depois da última mensagem e, com ele parado numa pergunta, as opções para responder com um clique. */
 function Answering({ t, talk, answer }: { t?: Task; talk: Told[]; answer: (id: string, text: string) => void }) {
   const last = talk.at(-1)
   const mine = last && last.from === null && last.error === null
@@ -803,7 +803,7 @@ function Answering({ t, talk, answer }: { t?: Task; talk: Told[]; answer: (id: s
     return (
       <p className="answering" data-testid="escrevendo" role="status">
         <i className="dots" aria-hidden />
-        {(!mine && t?.progress) || 'escrevendo…'}
+        {(!(mine && last.read === null) && t?.progress) || 'escrevendo…'}
       </p>
     )
   }

@@ -1,4 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import fs from 'node:fs'
+import path from 'node:path'
 import { demoDir, launch, removeDir } from './app'
 import { ASKED, seedLongAsk } from './longo'
 
@@ -102,6 +104,32 @@ test('a pergunta no fim de uma mensagem longa aparece inteira, e o que a branch 
     // Ele só leu: nenhum arquivo. O plano é uma linha.
     await expect(page.getByTestId('arquivos')).toHaveCount(0)
     await expect(page.getByTestId('plano').locator('summary')).toHaveText('plano · 3 de 4 passos feitos')
+  } finally {
+    await close()
+    await removeDir(demo)
+  }
+})
+
+test('o trabalho que bate no limite da conta antes de responder diz por que espera, e não que escreve', async () => {
+  const demo = demoDir()
+  const { page, close } = await launch({ demo })
+  try {
+    const { transcript, line } = seedLongAsk(demo)
+    const job = page.locator('[data-testid^="tarefa-trabalho:"]')
+    await expect(job.locator('.state')).toHaveText('precisa de você', { timeout: 20_000 })
+    // Ele leu a mensagem do operador, e a conta bateu no limite antes da resposta.
+    const at = Date.now()
+    const text = 'crie o índice já'
+    fs.writeFileSync(path.join(demo, 'data', 'tarefas', 'trabalho_longa.dizer.json'), JSON.stringify([{ n: 1, text, at, sent: at, read: at, error: null, from: null }]))
+    const notice = JSON.parse(line('assistant', 'l1', at + 10, "You've hit your 5-hour limit · resets 3:20pm"))
+    notice.message.model = '<synthetic>'
+    notice.quotaLimits = { status: 'rejected', resetsAt: Math.round(at / 1000) + 3_600 }
+    fs.appendFileSync(transcript, line('user', 'u1', at, `O operador diz: ${text}`) + JSON.stringify(notice) + '\n')
+    await expect(job.locator('.state')).toHaveText('rodando', { timeout: 20_000 })
+    await job.getByRole('button').first().click()
+    await expect(page.locator('.column > .mine')).toHaveText([text])
+    await expect(page.getByTestId('escrevendo')).toHaveText(/^parou no limite de uso da conta; o limite volta .*, e continuo sozinho$/)
+    await expect(page.locator('.column').getByText('hit your 5-hour limit')).toHaveCount(0)
   } finally {
     await close()
     await removeDir(demo)

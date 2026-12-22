@@ -82,9 +82,11 @@ test('a resposta que espera a vez na fila não reabre a pergunta, demore o que d
     await page.clock.install()
     const box = page.getByLabel('mensagem')
     const ask = page.locator('[data-testid^="pergunta-"]')
-    for (const n of [1, 2]) {
-      await box.fill('começa um trabalho na loja para conferir a raiz')
+    for (const [n, more] of [[1, ''], [2, ' de novo']] as const) {
+      await box.fill(`começa um trabalho na loja para conferir a raiz${more}`)
       await box.press('Enter')
+      // A pergunta do primeiro já está na conversa, e é texto dele: o segundo pede o Enter.
+      if (n === 2) await page.getByRole('button', { name: /^Subir/ }).click()
       await expect(ask).toHaveCount(n, { timeout: 30_000 })
     }
     await ask.first().getByRole('button', { name: 'Só as visíveis' }).click()
