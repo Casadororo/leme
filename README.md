@@ -340,9 +340,10 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 - Um pedido de várias etapas dentro de um repositório do `repos.toml` (seguir um procedimento de lá,
   ler o schema e os dados, rodar e testar localmente, iterar) vira uma **análise na pasta**: o leme
   abre o Claude Code na pasta do repositório, com as instruções, as regras, os procedimentos e os
-  conectores daquela pasta, conversa com ele por trás e responde na voz dele. Você continua falando
-  só com o leme; na linha do pensamento aparece «trabalhou numa análise no <repositório>», com o
-  tempo e o custo.
+  conectores daquela pasta e conversa com ele por trás. Ele diz que começou, e a conversa segue livre:
+  quando a análise acaba, ele responde na voz dele. Você continua falando só com o leme; na linha do
+  pensamento aparece «trabalhou numa análise no <repositório>», com o tempo e o custo. Quem para a
+  análise não recebe resposta dela.
 - Quem decide abrir é o cérebro, só com as suas palavras no turno (texto de Slack, card ou web não
   abre nem guia uma análise), e sem pedir «pode»: analisar e testar localmente é como pesquisar. A
   análise não abre PR, não faz commit nem push e não manda mensagem; mudar código para um PR continua
@@ -420,8 +421,17 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 - **Precisa de você, na conversa:** a pergunta do trabalho vem logo abaixo do bloco dele, em âmbar,
   com as opções que ele deu. Um clique responde ali mesmo, e o trabalho continua. O topo conta, em
   âmbar, quantas tarefas precisam de você.
-- **A caixa de mensagem** tem o «A fundo» (manda a pergunta como pesquisa, o `/fundo`) e, acima, a
-  fila: a mensagem para uma frente que ainda responde espera ali, à vista, até a vez dela.
+- **Várias mensagens seguidas.** Mande a segunda sem esperar a primeira: ela entra na resposta em
+  andamento, na próxima pausa do leme, e ele responde as duas. A que ele não chegou a ler espera acima da
+  caixa, à vista, e vai em seguida. Cada mensagem se grava ao chegar e só sai da conta quando tem um
+  destino: respondida, virou um trabalho ou um cartão, ou espera você. Fechar o app no meio não perde
+  nenhuma: ao abrir, ele segue com as que ficaram.
+- **O que espera você fica marcado.** Uma pergunta que o leme fez e você não respondeu aparece embaixo da
+  sua mensagem («precisa de você: …», com «já resolvi»), e o topo conta quantas são, junto das tarefas e
+  dos cartões. Cada clique no «precisam de você» do topo leva à seguinte.
+
+  ![A conversa com o pedido «o total está cortado» e, embaixo dele, a linha «precisa de você: Corrijo na acme/loja? · já resolvi»; no topo, «1 precisa de você»](docs/pedido-espera.png)
+- **A caixa de mensagem** tem o «A fundo» (manda a pergunta como pesquisa, o `/fundo`).
 - **A resposta em markdown, num tema de leitura** no estilo do Obsidian: uma coluna de ~70
   caracteres, entrelinha 1,6, a fonte sem serifa do sistema na prosa e a monoespaçada no código,
   títulos em tamanhos e pesos distintos, um violeta discreto nos links e títulos, código com fundo

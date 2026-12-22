@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 /// milissegundos).
 const THINK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
 
-const AGY_ANALYSIS: &str = "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela lê e procura no código e nos docs daquela pasta e lê o histórico (git e gh, só leitura). As instruções de lá não carregam sozinhas. Aqui ela não roda teste nem comando, não grava arquivo, não consulta banco e não lê Slack nem cards: leia você o que ela precisar e ponha no briefing. Use quando o pedido precisa de várias etapas de leitura dentro de um repositório: achar a causa de um erro, levantar onde algo é usado, escrever uma consulta ou um ajuste que o operador vai rodar. Não use para pergunta simples (responda você) nem para raciocínio difícil que não precisa do repositório (pensar_fundo). A ferramenta espera a resposta dela (de segundos a alguns minutos) e devolve o texto; você responde ao operador na sua voz. Não pede «pode»: só passe em ordem as palavras do operador neste turno.";
+const AGY_ANALYSIS: &str = "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela lê e procura no código e nos docs daquela pasta e lê o histórico (git e gh, só leitura). As instruções de lá não carregam sozinhas. Aqui ela não roda teste nem comando, não grava arquivo, não consulta banco e não lê Slack nem cards: leia você o que ela precisar e ponha no briefing. Use quando o pedido precisa de várias etapas de leitura dentro de um repositório: achar a causa de um erro, levantar onde algo é usado, escrever uma consulta ou um ajuste que o operador vai rodar. Não use para pergunta simples (responda você) nem para raciocínio difícil que não precisa do repositório (pensar_fundo). Ela roda fora da conversa: a ferramenta volta na hora, e quando ela acaba o leme abre outro turno do mesmo pedido com o resultado, em que você responde ao operador na sua voz. Não pede «pode»: só passe em ordem as palavras do operador neste turno.";
 
 pub(crate) fn tools(cfg: &Config) -> Value {
     let ro = json!({"readOnlyHint": true, "openWorldHint": false});
@@ -150,7 +150,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "abrir_analise",
-            "description": "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela trabalha lá como o operador trabalharia, com as instruções, as regras, os procedimentos e os conectores daquela pasta; lê código e dados, roda comandos, testa localmente e itera. Use só quando o pedido exige rodar ou testar algo dentro de um repositório: rodar uma consulta no banco local, medir um relatório lento com dados, testar ajustes, montar um lote. Ela custa várias vezes um turno seu: ler código, diagnosticar e escrever uma consulta ou um texto pelas regras de lá, você faz aqui. A ferramenta espera a resposta dela (de segundos a alguns minutos) e devolve o texto; você responde ao operador na sua voz. Não pede «pode»: só passe em ordem as palavras do operador neste turno. Mudar código para um PR continua sendo trabalho (comecar_trabalho).",
+            "description": "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela trabalha lá como o operador trabalharia, com as instruções, as regras, os procedimentos e os conectores daquela pasta; lê código e dados, roda comandos, testa localmente e itera. Use só quando o pedido exige rodar ou testar algo dentro de um repositório: rodar uma consulta no banco local, medir um relatório lento com dados, testar ajustes, montar um lote. Ela custa várias vezes um turno seu: ler código, diagnosticar e escrever uma consulta ou um texto pelas regras de lá, você faz aqui. Ela roda fora da conversa: a ferramenta volta na hora, e quando ela acaba o leme abre outro turno do mesmo pedido com o resultado, em que você responde ao operador na sua voz. Neste, feche com uma frase dizendo o que ela vai ver. Não pede «pode»: só passe em ordem as palavras do operador neste turno. Mudar código para um PR continua sendo trabalho (comecar_trabalho).",
             "inputSchema": {"type": "object", "properties": {
                 "repositorio": repos,
                 "assunto": {"type": "string", "description": "o assunto em poucas palavras, como o painel mostra e o operador chama («relatório de rastreio lento»)"},
@@ -161,7 +161,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "seguir_analise",
-            "description": "Manda uma mensagem a uma análise que o leme já abriu (a linha «análises desta frente» da mensagem traz o id e o assunto). Use quando a mensagem do operador segue o assunto dela (o resultado de uma consulta, um erro, «ajusta», «agora melhora a performance», «volta naquela análise»), ou para pedir a ela que confira o que deixou sem verificar antes de você responder. Se ela parou por tempo, o leme a retoma de onde parou, com o que ela já sabia. Espera a resposta e devolve o texto; você responde ao operador na sua voz.",
+            "description": "Manda uma mensagem a uma análise que o leme já abriu (a linha «análises desta frente» da mensagem traz o id e o assunto). Use quando a mensagem do operador segue o assunto dela (o resultado de uma consulta, um erro, «ajusta», «agora melhora a performance», «volta naquela análise»), ou para pedir a ela que confira o que deixou sem verificar. Se ela parou por tempo, o leme a retoma de onde parou, com o que ela já sabia. Trabalhando ainda num pedido, ela lê as palavras do operador na próxima pausa, sem recomeçar. Volta na hora: o resultado chega num turno novo do mesmo pedido.",
             "inputSchema": {"type": "object", "properties": {
                 "analise": {"type": "string", "description": "o id da análise, como a linha das análises o mostra"},
                 "mensagem": {"type": "string", "description": "o que dizer a ela: o que o operador trouxe agora (o resultado, o erro, o pedido) e o contexto que falta"},
@@ -302,7 +302,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
     list
 }
 
-fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
+pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
     match name {
         "ler_cards" => {
             let request = args["pedido"].as_str().ok_or("falta pedido")?;
@@ -352,7 +352,7 @@ fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
         "abrir_analise" | "seguir_analise" => {
             // A sessão na pasta, que o operador vê como uma análise: como a pesquisa, só num turno
             // aberto por ele e com as palavras dele, nos tetos das Configurações (`sessions.rs`).
-            return crate::sessions::talk(cfg, args, name == "abrir_analise");
+            return crate::sessions::ask(cfg, args, name == "abrir_analise");
         }
         "pensar_fundo" => {
             // T0: muda só o modelo do próprio cérebro, e só num turno aberto pelo operador. O núcleo
@@ -712,8 +712,8 @@ fn must_map(t: &Value, reads: usize) -> bool {
 const MAP_FIRST: &str = "mapeie antes: o operador pediu neste turno para mapear o problema antes \
     do card, e você não leu código nem abriu análise. Descubra de que tela e de que repositório é o \
     problema (a imagem, o fio, a memória, os repositórios) e abra uma análise lá com abrir_analise, \
-    ou siga a que já está aberta, até a causa geral no código; depois proponha o card com o que ela \
-    achou. Se nenhum repositório tem a tela, diga isso ao operador numa frase em vez de propor.";
+    ou siga a que já está aberta, até a causa geral no código; o card você propõe no turno em que ela \
+    responder, com o que ela achou. Se nenhum repositório tem a tela, diga isso ao operador numa frase em vez de propor.";
 
 /// As palavras do operador pedem para olhar antes: «mapeia», «investiga», «olha antes», «descobre»,
 /// «causa raiz», «mapear o problema». «mapear» sozinho não conta: pode ser o nome de um quadro.

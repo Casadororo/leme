@@ -1122,6 +1122,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
         r"\[leme · (?:cartões que esperam|trabalhos em curso|ficou sem destino|espera o operador|pedido )[^\]]*\]",
     )
     .unwrap();
+    let mut checked = false;
     let stdin = std::io::stdin();
     let mut lines = stdin.lock().lines();
     while let Some(Ok(raw)) = lines.next() {
@@ -1162,7 +1163,35 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
             demo_out(&json!({"type":"user","isReplay":true,"uuid":uuid}).to_string());
         }
         n += 1;
-        if line.contains(r#""type":"image""#) {
+        if line.contains("acabou a análise do pedido") {
+            if line.contains("confere de novo") && !std::mem::replace(&mut checked, true) {
+                let sid = re_analise_id
+                    .captures(line)
+                    .and_then(|c| c.get(1))
+                    .map_or("", |m| m.as_str());
+                step(n, "seguir_analise");
+                demo_mcp(
+                    &exe,
+                    "seguir_analise",
+                    json!({"analise":sid,"mensagem":"Confira de novo o que ficou sem medir.","ordem":"investiga na loja"}),
+                );
+                say(
+                    n,
+                    "A primeira passada achou a causa; pedi para conferir de novo o que ficou sem medir.",
+                );
+            } else if line.contains("o webhook repete") {
+                say(
+                    n,
+                    "O webhook repete porque a dedup confere a chave fora da transação: o reenvio chega antes da gravação terminar. O teste do webhook passa; não deu para medir o tempo de reenvio do provedor.",
+                );
+            } else {
+                say(
+                    n,
+                    "A importação está lenta porque confere a chave pedido a pedido: no lote de exemplo são 500 consultas. O teste da importação passa; não deu para medir com o banco de verdade.",
+                );
+            }
+            end(30);
+        } else if line.contains(r#""type":"image""#) {
             let k = line.matches(r#""type":"image""#).count();
             say(
                 n,
@@ -1370,35 +1399,16 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
             demo_out(
                 &json!({"type":"assistant","message":{"id":format!("m{n}a"),"usage":{},"content":[{"type":"tool_use","name":"mcp__leme__abrir_analise","input":{"repositorio":"acme/loja"}}]}}).to_string(),
             );
-            let r = demo_mcp(
+            demo_mcp(
                 &exe,
                 "abrir_analise",
                 json!({"repositorio":"acme/loja","assunto":subj,"briefing":"Entender o caso na loja: leia o código e rode os testes, sem mudar nada.","ordem":"investiga na loja"}),
             );
-            if line.contains("confere de novo") {
-                let sid = re_analise_id
-                    .captures(&r)
-                    .and_then(|c| c.get(1))
-                    .map(|m| m.as_str())
-                    .unwrap_or_default();
-                demo_mcp(
-                    &exe,
-                    "seguir_analise",
-                    json!({"analise":sid,"mensagem":"Confira de novo o que ficou sem medir.","ordem":"investiga na loja"}),
-                );
-            }
-            if subj.starts_with("webhook") {
-                say(
-                    n,
-                    "O webhook repete porque a dedup confere a chave fora da transação: o reenvio chega antes da gravação terminar. O teste do webhook passa; não deu para medir o tempo de reenvio do provedor.",
-                );
-            } else {
-                say(
-                    n,
-                    "A importação está lenta porque confere a chave pedido a pedido: no lote de exemplo são 500 consultas. O teste da importação passa; não deu para medir com o banco de verdade.",
-                );
-            }
-            end(30);
+            say(
+                n,
+                "Abri uma análise na loja: ela lê o código, roda o teste e procura a causa. Eu respondo aqui com o que ela achar.",
+            );
+            end(10);
         } else if line.contains("consulta genérica") {
             step(n, "pensar_fundo");
             if let Some(Ok(a)) = lines.next() {

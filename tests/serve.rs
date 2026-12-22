@@ -230,6 +230,39 @@ fn the_core_opens_no_port() {
 /// um abre, contamina e fecha o seu turno (o `leme mcp` do cérebro acha o do seu núcleo por
 /// `LEME_TURNO`): os dois leem o fio, saem contaminados e propõem o cartão. Com um turno só para os
 /// dois, o que fechava primeiro apagava o do outro.
+/// Fechar o app não perde nada: o pedido que o leme lia volta sozinho, e a análise que rodava também, cada
+/// um com a resposta. E a mesma mensagem mandada de novo pela tela não entra duas vezes.
+#[test]
+fn closing_in_the_middle_loses_no_request() {
+    let dir = std::env::temp_dir().join(format!("leme-serve-volta-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let line = json!({"t": "line", "text": "a tabela_pedidos voltou a duplicar?", "id": "m1"});
+    let mut s = serve(&dir);
+    until(&mut s, "note");
+    s.send(line.clone());
+    until(&mut s, "steps");
+    close(s);
+
+    let mut s = serve(&dir);
+    let back = until(&mut s, "done");
+    assert!(
+        format!("{back:?}").contains("1 pedido ficou por responder"),
+        "{back:?}"
+    );
+    assert!(!said(&back).is_empty(), "{back:?}");
+    s.send(line);
+    assert_eq!(kinds(&until(&mut s, "got")), ["got"]);
+
+    s.send(json!({"t": "line", "text": "investiga na loja por que o webhook repete", "id": "m2"}));
+    assert!(said(&until(&mut s, "done")).contains("Abri uma análise"));
+    close(s);
+    let mut s = serve(&dir);
+    let back = until(&mut s, "done");
+    assert!(said(&back).contains("O webhook repete porque"), "{back:?}");
+    close(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn two_cores_at_once_keep_their_own_turns() {
     let dir = std::env::temp_dir().join(format!("leme-serve-dois-{}", std::process::id()));

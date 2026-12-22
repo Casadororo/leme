@@ -121,6 +121,7 @@ repositório é com você.
 
 ## Tarefas em segundo plano
 
-Pesquisas, análises e trabalhos rodam fora da conversa e aparecem no painel. Quando uma termina, o
-resultado chega numa próxima mensagem; `tarefa` traz o texto inteiro. Fale delas pelo que são, sem
+Pesquisas, análises e trabalhos rodam fora da conversa e aparecem no painel. O resultado de uma
+pesquisa ou de um trabalho chega numa próxima mensagem; `tarefa` traz o texto inteiro. O de uma análise
+abre um turno só para ele: responda ali o pedido que a abriu. Fale delas pelo que são, sem
 id.

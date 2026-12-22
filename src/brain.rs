@@ -506,7 +506,8 @@ pub fn run_dir(cfg: &Config) -> Res<std::path::PathBuf> {
     std::fs::create_dir_all(&dir)?;
     let exe = std::env::current_exe()?;
     let mcp = json!({"mcpServers": {"leme": {"command": exe, "args": ["mcp"]}}});
-    std::fs::write(dir.join("mcp.json"), mcp.to_string())?;
+    // De uma vez só: um cérebro e um trabalhador sobem juntos, e um leria o arquivo do outro pela metade.
+    crate::platform::replace(&dir.join("mcp.json"), &mcp.to_string(), false)?;
     Ok(dir)
 }
 
@@ -575,23 +576,6 @@ pub fn start(mut cmd: Command) -> Res<(Child, ChildStdin, Receiver<Value>)> {
 impl Brain {
     /// Sobe um cérebro. `resume` retoma a sessão gravada; senão, `session` é uma sessão nova.
     pub fn spawn(cfg: &Config, ws: &str, session: &str, resume: bool, model: &str) -> Res<Brain> {
-        Brain::spawn_from(cfg, ws, session, resume, None, model)
-    }
-
-    /// Um cérebro ao lado de um que está ocupado: parte do que a sessão dele já tem (`--fork-session`,
-    /// só no Claude Code) sem tocar nela. Serve para um turno só.
-    pub fn fork(cfg: &Config, ws: &str, source: &str, model: &str) -> Res<Brain> {
-        Brain::spawn_from(cfg, ws, &uuid()?, false, Some(source), model)
-    }
-
-    fn spawn_from(
-        cfg: &Config,
-        ws: &str,
-        session: &str,
-        resume: bool,
-        fork: Option<&str>,
-        model: &str,
-    ) -> Res<Brain> {
         let dir = run_dir(cfg)?;
         let dirs = cfg.read_dirs();
         let turn_file = crate::actions::turn_file(cfg, ws);
@@ -633,17 +617,7 @@ impl Brain {
         }
         cmd.args(["--model", model, "--effort", &cfg.effort])
             .args(["--system-prompt", &system_prompt(cfg)])
-            .args(match fork {
-                Some(source) => vec![
-                    "--resume",
-                    source,
-                    "--fork-session",
-                    "--session-id",
-                    session,
-                ],
-                None if resume => vec!["--resume", session],
-                None => vec!["--session-id", session],
-            })
+            .args([if resume { "--resume" } else { "--session-id" }, session])
             // Conectores da conta (cards, Slack) só se o cérebro usa algum; os que ele não usa vão
             // negados no `--settings`. Sem nenhum, nenhum servidor além do leme.
             .env("MCP_TOOL_TIMEOUT", "900000");
@@ -928,10 +902,8 @@ impl Brain {
         let mut sent = Vec::<Extra>::new();
         let (mut over, mut before) = (None::<Instant>, String::new());
         loop {
-            // A análise segura o turno por minutos: quem responde no meio dela é o turno ao lado.
             if !out.interrupted
                 && !open.is_empty()
-                && open.iter().all(|(_, name)| !name.ends_with("_analise"))
                 && let Some(m) = self.next_extra()
             {
                 crate::actions::also_at(&self.turn_file, &m.said)?;

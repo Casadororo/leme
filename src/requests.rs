@@ -19,7 +19,7 @@ const ASKS: i64 = 2;
 const FRESH_MS: i64 = 12 * 3_600_000;
 /// Quantas vezes o leme retoma sozinho um pedido que ele lia quando fechou: um que derruba o núcleo não
 /// pode subir com ele para sempre.
-const RETRIES: i64 = 2;
+pub const RETRIES: i64 = 2;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Request {
@@ -119,9 +119,20 @@ pub fn read(c: &Connection, n: i64) -> Res<bool> {
     Ok(new == 0)
 }
 
-/// O turno ao lado a leu só para dizer que ela espera outra resposta: ela ainda vai ao cérebro.
-pub fn unread(c: &Connection, n: i64) -> Res<()> {
-    c.execute("UPDATE request SET read_at = NULL WHERE n = ?1", [n])?;
+/// O pedido da frente `ws` a que a análise responde: o que tem as palavras `said`, ou o último.
+pub fn asked_with(c: &Connection, ws: &str, said: &str) -> Res<Option<Request>> {
+    let mut l = list(c, "n > (SELECT max(n) - 200 FROM request)")?;
+    l.retain(|r| r.ws == ws);
+    let at = l.iter().rposition(|r| crate::actions::asked(&r.text, said));
+    Ok(at.map(|i| l.swap_remove(i)).or_else(|| l.pop()))
+}
+
+/// A análise que estava com o pedido `n` acabou: quem diz o destino dele é o turno que responde.
+pub fn reopen(c: &Connection, n: i64) -> Res<()> {
+    c.execute(
+        "UPDATE request SET fate = NULL WHERE n = ?1 AND fate = 'trabalho'",
+        [n],
+    )?;
     Ok(())
 }
 

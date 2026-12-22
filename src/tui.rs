@@ -776,6 +776,8 @@ pub fn run(cfg: &Config, watch: bool) -> Res<()> {
         }
         let shown = screen(cfg, history, line_tx, out_rx);
         quit.store(true, Ordering::SeqCst);
+        // Sair não é desistir: o pedido no meio volta quando o leme abrir.
+        chat::CLOSING.store(true, Ordering::SeqCst);
         chat::STOP.store(true, Ordering::SeqCst);
         let core = core
             .join()

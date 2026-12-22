@@ -284,7 +284,9 @@ pontos sobre o pedido do operador, a resposta que contamina o turno e os tetos v
   terceiros não abre nem guia uma análise. Analisar e testar localmente é T0, como a pesquisa; a
   primeira mensagem diz a ela que não abre PR, não faz commit nem push e não manda mensagem, e o que
   sai para outras pessoas continua pelo cartão + Enter.
-- A resposta dela contamina o turno: ela lê conectores e a web.
+- A resposta dela contamina o turno: ela lê conectores e a web. Ela não segura a conversa: chega num
+  turno do mesmo pedido, aberto pelo núcleo quando ela acaba, com as palavras do operador que a pediram, e
+  por isso toda saída dele pede o Enter.
 - Tetos de custo por análise (`--max-budget-usd`) e por dia, e um máximo de abertas, nas
   Configurações; um prazo por pedido, com o interrupt documentado e, depois, o fim do processo.
 

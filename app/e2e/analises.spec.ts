@@ -1,5 +1,5 @@
 // A análise na pasta de um repositório, no app de verdade com o núcleo do demo: o leme abre uma na
-// loja e responde ele mesmo, com o passo na linha do pensamento; o painel lista as análises; com o
+// loja, diz isso e segue livre; quando ela acaba, responde ele mesmo; o painel lista as análises; com o
 // máximo de abertas em 1 nas configurações, a segunda para a primeira, que fica para retomar; o
 // «retomar» a traz de volta (e para a outra) e o «encerrar» a tira do painel. Em nenhum lugar a tela
 // fala de como ela roda.
@@ -19,11 +19,11 @@ test('a análise na pasta: o passo, o painel, parar por falta de vaga, retomar e
   const demo = demoDir()
   const { page, close } = await launch({ demo })
   try {
-    await ask(page, 'investiga na loja por que a importação em lote está lenta', 1)
+    await ask(page, 'investiga na loja por que a importação em lote está lenta', 2)
     const done = page.locator('.done')
     // A linha do fim não repete a análise: a caixa recolhida dela já diz o assunto, o tempo e o custo.
-    await expect(done.first()).not.toContainText(/análise no loja \(\d+ s/)
-    await expect(done.first()).toContainText(/^\d+,\d s · US\$ 0,150/)
+    await expect(done.last()).not.toContainText(/análise no loja \(\d+ s/)
+    await expect(done.last()).toContainText(/^\d+,\d s · US\$ 0,150/)
     await expect(page.locator('.folded.analysis').first()).toContainText(/análise «importação lenta» no loja · \d+ s · US\$ 0,12/)
     await expect(page.locator('.column > .text:not(.partial):not(.note)').last()).toContainText('500 consultas')
 
@@ -54,7 +54,7 @@ test('a análise na pasta: o passo, o painel, parar por falta de vaga, retomar e
     await expect.poll(saved).toContain('idle_min = 15')
     await settings.getByRole('button', { name: 'Fechar' }).click()
 
-    await ask(page, 'investiga na loja por que o webhook repete', 2)
+    await ask(page, 'investiga na loja por que o webhook repete', 4)
     const hook = panel.locator('.sched', { hasText: 'webhook repetido' })
     await expect(hook).toContainText('ativa · agora')
     await expect(slow).toContainText('parada agora · US$ 0,24', { timeout: 15_000 })
@@ -115,11 +115,13 @@ test('a análise que roda: a caixa viva, a linha que troca no lugar, o recolhido
     expect([...steps].every((s) => !s.includes('\n'))).toBe(true)
     expect([...heights]).toHaveLength(1)
     expect(times.size).toBeGreaterThanOrEqual(2)
+    // Com ela rodando, a conversa seguiu: o turno que a abriu já tinha acabado.
+    await expect(page.getByText('Eu respondo aqui com o que ela achar')).toBeVisible()
     // No fim, uma linha, e a resposta do leme vem embaixo dela.
     const folded = page.locator('.folded.analysis')
     await expect(folded).toHaveCount(1)
     await expect(folded).toContainText(line)
-    await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
+    await expect(page.locator('.done')).toHaveCount(2, { timeout: 30_000 })
     const reply = page.locator('.column > .text:not(.partial):not(.note)').last()
     await expect(reply).toContainText('500 consultas')
     expect((await folded.boundingBox())!.y).toBeLessThan((await reply.boundingBox())!.y)
@@ -134,7 +136,7 @@ test('a análise que roda: a caixa viva, a linha que troca no lugar, o recolhido
     await expect(live).toBeVisible({ timeout: 15_000 })
     await expect(live).toContainText('importação lenta')
     await expect(page.locator('.folded.analysis')).toHaveCount(3, { timeout: 40_000 })
-    await expect(page.locator('.done')).toHaveCount(2, { timeout: 30_000 })
+    await expect(page.locator('.done')).toHaveCount(5, { timeout: 30_000 })
     await expect(page.getByTestId('analises').locator('.sched')).toHaveCount(2)
   } finally {
     await first.close()
@@ -164,6 +166,11 @@ test('parar a caixa da análise: para só aquele pedido, e a conversa dela fica 
     await expect(page.locator('.folded.analysis')).toContainText(/análise «webhook repetido» no loja · parada · \d+ s/, { timeout: 30_000 })
     const hook = page.getByTestId('analises').locator('.sched', { hasText: 'webhook repetido' })
     await expect(hook).toBeVisible()
+    // Quem parou não recebe resposta dela: a conversa fica com o turno que a abriu.
+    await box.fill('oi')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(2, { timeout: 15_000 })
+    await expect(page.getByText('dedup confere a chave fora da transação')).toHaveCount(0)
   } finally {
     await close()
   }

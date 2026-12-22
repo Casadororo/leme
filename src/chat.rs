@@ -85,33 +85,6 @@ const THOUGHT: &str = "[leme · o turno anterior desta frente pensou a fundo. Se
                        ou no mesmo código), chame mcp__leme__pensar_fundo antes de responder; se é \
                        simples, responda sem ele]";
 
-/// No turno ao lado, enquanto uma análise roda (`Waiting::aside`): quem decide de quem é a mensagem é
-/// o modelo.
-const FOR_ANALYSIS: &str = "[para a análise]";
-const AFTER: &str = "[depois]";
-
-fn aside_note(subject: &str, asked: &str, forward: bool) -> String {
-    let forward = match forward {
-        true => format!(
-            " Se a mensagem abaixo corrige, completa ou muda o que ela está fazendo, responda só \
-             {FOR_ANALYSIS}, sem mais nada: o leme a entrega."
-        ),
-        false => String::new(),
-    };
-    format!(
-        "[leme · a análise «{subject}» continua rodando para o pedido anterior («{}»), e a resposta \
-         dele vem quando ela terminar: não a chame, não a espere e não refaça o trabalho dela \
-         aqui.{forward} Se só dá para fazer depois que ela terminar (usa o resultado dela), responda só \
-         {AFTER}. Se é outro assunto, ou uma pergunta sobre o andamento, responda você mesmo agora.]\n\n",
-        context::cut(asked, 400)
-    )
-}
-
-/// A chave do turno ao lado de uma frente: o processo e o arquivo de turno dele.
-fn side(ws: &str) -> String {
-    format!("{ws}~")
-}
-
 const HELP: &str =
     "/frente [nome]   lista as frentes, ou passa a falar com uma (cria o cartão se não existe)
 /mover <frente>  reenvia a última mensagem para outra frente (a linha da rota oferece voltar)
@@ -760,17 +733,23 @@ struct Waiting {
     moved: bool,
     /// A conversa trocou de frente com esta mensagem: a frente de onde ela veio.
     from: Option<String>,
-    /// Vai num turno ao lado, porque o da frente espera esta análise (o assunto e o pedido dela).
-    aside: Option<(String, String)>,
-    /// Espera o turno da frente acabar, mesmo com ele esperando uma análise.
-    after: bool,
+    /// O pedido volta porque a análise dele acabou.
+    back: Option<Back>,
+}
+
+/// O que uma análise trouxe para o pedido dela (`sessions::ended`).
+struct Back {
+    /// A tarefa dela.
+    task: String,
+    text: String,
+    /// O passo dela, com o custo; nulo se ela não respondeu.
+    step: Value,
 }
 
 /// Um turno que terminou na thread dele: o cérebro volta ao pool e o resto acontece no motor
 /// (`finish`).
 struct Ended {
     n: i64,
-    id: String,
     /// Os pedidos de antes, sem destino, que ele cobrou.
     charged: Vec<i64>,
     brain: Brain,
@@ -790,8 +769,8 @@ struct Ended {
     /// O turno anterior da frente pensou a fundo: o modelo da frente escreve no cache dele o que o
     /// modelo forte disse, e isso não é cache quebrado.
     after_thought: bool,
-    /// Foi um turno ao lado: o processo serve só para ele e a sessão dele não se grava.
-    aside: bool,
+    /// Foi o turno que responde com o que uma análise trouxe: a tarefa dela.
+    back: Option<String>,
 }
 
 /// A pausa antes de repetir na mesma sessão um turno que falhou sem rodar nada.
@@ -1517,20 +1496,14 @@ impl<'a> Chat<'a> {
             deep,
             moved,
             from,
-            aside: None,
-            after: false,
+            back: None,
         };
         if self.running.contains_key(&ws) {
-            let now_waits = |q: &Waiting| q.route.ws == ws && !q.after;
             let soon = self.offer(&w)?;
             self.queue.push_back(w);
             self.queued();
             self.front(&ws);
-            // Com o turno da frente esperando uma análise, ela nem chega a esperar.
-            if self.drain()? && !self.queue.iter().any(now_waits) {
-                return Ok(());
-            }
-            let ahead = self.queue.iter().filter(|q| now_waits(q)).count();
+            let ahead = self.queue.iter().filter(|q| q.route.ws == ws).count();
             self.note(
                 Level::Dim,
                 match ahead {
@@ -1546,48 +1519,18 @@ impl<'a> Chat<'a> {
         self.start(w)
     }
 
-    /// Começa o que já pode começar da fila: a primeira mensagem de cada frente livre, e, na frente
-    /// cujo turno espera uma análise, um turno ao lado. Diz se começou algum.
-    fn drain(&mut self) -> Res<bool> {
-        let mut seen = HashSet::new();
-        let (mut i, mut started) = (0, false);
-        while i < self.queue.len() {
-            let ws = self.queue[i].route.ws.clone();
-            // A que é «para depois» espera o turno acabar sem segurar as que vieram depois dela.
-            let later = self.queue[i].after && self.running.contains_key(&ws);
-            if later || !seen.insert(ws.clone()) {
-                i += 1;
-                continue;
-            }
-            let aside = match self.running.get(&ws) {
-                None => None,
-                Some(Running { asked, .. }) => {
-                    let subject = (!self.running.contains_key(&side(&ws)))
-                        .then(|| crate::sessions::waiting_on(self.cfg, &self.c, &ws))
-                        .flatten();
-                    match subject {
-                        Some((_, subject)) => Some((subject, asked.clone())),
-                        None => {
-                            i += 1;
-                            continue;
-                        }
-                    }
-                }
-            };
-            // A que já foi ao turno que roda não começa outro.
-            if aside.is_some() && !self.take_back(&ws, &self.queue[i].id) {
-                i += 1;
-                continue;
-            }
-            let Some(mut w) = self.queue.remove(i) else {
-                break;
-            };
-            w.aside = aside;
+    /// Começa o que já pode começar da fila: a primeira mensagem de cada frente livre.
+    fn drain(&mut self) -> Res<()> {
+        while let Some(i) = self
+            .queue
+            .iter()
+            .position(|w| !self.running.contains_key(&w.route.ws))
+        {
+            let Some(w) = self.queue.remove(i) else { break };
             self.queued();
-            started = true;
             self.start(w)?;
         }
-        Ok(started)
+        Ok(())
     }
 
     /// O que ficou por responder de quando o leme fechou volta à fila.
@@ -1606,8 +1549,7 @@ impl<'a> Chat<'a> {
                 deep: r.deep,
                 moved: false,
                 from: None,
-                aside: None,
-                after: false,
+                back: None,
             });
         }
         if left.is_empty() {
@@ -1621,7 +1563,75 @@ impl<'a> Chat<'a> {
             ),
         };
         self.note(Level::Dim, what);
-        self.drain().map(|_| ())
+        self.drain()
+    }
+
+    /// As análises que acabaram: cada uma volta ao cérebro num turno do mesmo pedido, e é nele que o
+    /// operador recebe a resposta. As de outro leme aberto são dele.
+    fn analyses(&mut self) -> Res<()> {
+        let (cfg, me) = (self.cfg, std::process::id());
+        for s in tasks::all(cfg) {
+            let (Some(w), Some(ws)) = (&s.espera, &s.task.ws) else {
+                continue;
+            };
+            let sent = format!("volta {}", s.task.id);
+            if self.recorded.contains(&sent)
+                || s.nucleo.is_some_and(|p| p != me && tasks::alive(p, "leme"))
+            {
+                continue;
+            }
+            let path = tasks::path(cfg, &s.task.id);
+            let Some((text, step)) = crate::sessions::ended(cfg, &self.c, &path, &s)? else {
+                continue;
+            };
+            let asked = requests::asked_with(&self.c, ws, &w.ordem)?;
+            let (Some(r), true) = (asked, w.idas < requests::RETRIES) else {
+                self.answered(&s.task.id)?;
+                self.note(
+                    Level::Warn,
+                    format!(
+                        "a análise «{}» acabou, e não consegui responder com ela: peça de novo",
+                        s.task.title
+                    ),
+                );
+                continue;
+            };
+            tasks::edit(&path, |s| {
+                if let Some(w) = &mut s.espera {
+                    w.idas += 1;
+                }
+                Ok(())
+            })?;
+            self.recorded.insert(sent);
+            self.queue.push_back(Waiting {
+                n: r.n,
+                id: r.id,
+                route: Route {
+                    ws: ws.clone(),
+                    why: Why::Sticky,
+                },
+                body: r.text,
+                images: vec![],
+                deep: false,
+                moved: true,
+                from: None,
+                back: Some(Back {
+                    task: s.task.id.clone(),
+                    text,
+                    step,
+                }),
+            });
+            self.drain()?;
+        }
+        Ok(())
+    }
+
+    /// O operador já teve a resposta da análise da tarefa `id`, ou desistiu dela.
+    fn answered(&self, id: &str) -> Res<()> {
+        tasks::edit(&tasks::path(self.cfg, id), |s| {
+            s.espera = None;
+            Ok(())
+        })
     }
 
     /// Os pedidos que esperam o operador, para a tela, quando mudam.
@@ -1635,13 +1645,13 @@ impl<'a> Chat<'a> {
     }
 
     /// Oferece a mensagem ao turno que roda na frente dela: ele a lê na próxima pausa. Diz se ofereceu
-    /// (o `agy` não recebe mensagem no meio, e a que é «para depois» espera o turno acabar).
+    /// (o `agy` não recebe mensagem no meio).
     fn offer(&self, w: &Waiting) -> Res<bool> {
         let cfg = self.cfg;
         let Some(r) = self.running.get(&w.route.ws) else {
             return Ok(false);
         };
-        if cfg.backend != crate::config::Backend::Claude || w.after {
+        if cfg.backend != crate::config::Backend::Claude {
             return Ok(false);
         }
         let now = time::minute(time::now_ms(), cfg.tz_hours);
@@ -1654,17 +1664,6 @@ impl<'a> Chat<'a> {
             content: images::content(&text, &images::blocks(cfg, &w.images)?),
         });
         Ok(true)
-    }
-
-    /// Tira do turno que roda uma mensagem oferecida; falso se ela já foi ao modelo.
-    fn take_back(&self, ws: &str, id: &str) -> bool {
-        let Some(r) = self.running.get(ws) else {
-            return true;
-        };
-        let mut inbox = r.inbox.lock().unwrap();
-        let before = inbox.waiting.len();
-        inbox.waiting.retain(|m| m.id != id);
-        inbox.waiting.len() < before || self.cfg.backend != crate::config::Backend::Claude
     }
 
     /// O turno da frente ainda não leu esta mensagem.
@@ -1709,22 +1708,20 @@ impl<'a> Chat<'a> {
 
     /// A fila mudou: a tela mostra a de agora, sem as que o turno já leu.
     fn queued(&mut self) {
-        self.shown = self.queue.iter().filter(|w| self.unread(w)).count();
-        self.out(Out::Queue {
-            items: self
-                .queue
-                .iter()
-                .filter(|w| self.unread(w))
-                .map(|w| Queued {
-                    ws: w.route.ws.clone(),
-                    text: match (w.body.is_empty(), w.images.len()) {
-                        (true, 1) => "uma imagem".into(),
-                        (true, n) => format!("{n} imagens"),
-                        _ => w.body.clone(),
-                    },
-                })
-                .collect(),
-        });
+        // A mensagem que volta com a análise já foi respondida uma vez: não é fila do operador.
+        let items: Vec<Queued> = (self.queue.iter())
+            .filter(|w| w.back.is_none() && self.unread(w))
+            .map(|w| Queued {
+                ws: w.route.ws.clone(),
+                text: match (w.body.is_empty(), w.images.len()) {
+                    (true, 1) => "uma imagem".into(),
+                    (true, n) => format!("{n} imagens"),
+                    _ => w.body.clone(),
+                },
+            })
+            .collect();
+        self.shown = items.len();
+        self.out(Out::Queue { items });
     }
 
     /// `/mover` e «voltar para …»: a rodada da mensagem que foi para a frente errada deixa de ser
@@ -1780,21 +1777,20 @@ impl<'a> Chat<'a> {
         let cfg = self.cfg;
         let Waiting {
             n,
-            id,
+            id: _,
             route,
             body,
             images,
             deep,
             moved,
             from,
-            aside,
-            after: _,
+            back,
         } = w;
         self.late()?;
         let now = time::now_ms();
         // «voltar» só quando a troca não foi pedida: o roteador, ou o cérebro com `[rota: x]`.
         let asked = matches!(route.why, Why::Explicit | Why::Moved | Why::Task);
-        if aside.is_none() {
+        if back.is_none() {
             self.route_line(&route, from.as_deref().filter(|_| !asked));
         }
         // A frente da tela muda com a mensagem, não com a da fila que começa depois.
@@ -1804,26 +1800,8 @@ impl<'a> Chat<'a> {
         let ws = route.ws;
         // O modelo da conversa; o `pensar_fundo` sobe para o forte no turno difícil.
         let model = cfg.model.clone();
-        // Ao lado, um processo só deste turno, a partir do que a sessão da frente já tem (no `agy`,
-        // que não bifurca, uma sessão nova).
-        let own = match aside {
-            Some(_) => side(&ws),
-            None => ws.clone(),
-        };
-        let mut b = match aside {
-            None => {
-                let (i, _) = self.pool.get(cfg, &self.c, &ws, &model)?;
-                self.pool.brains.swap_remove(i)
-            }
-            Some(_) => match brain::saved(cfg, &self.c, &ws)? {
-                Some((source, at)) if cfg.backend == crate::config::Backend::Claude => {
-                    let mut b = Brain::fork(cfg, &own, &source, &model)?;
-                    b.seen = Some(at);
-                    b
-                }
-                _ => Brain::spawn(cfg, &own, &brain::uuid()?, false, &model)?,
-            },
-        };
+        let (i, _) = self.pool.get(cfg, &self.c, &ws, &model)?;
+        let mut b = self.pool.brains.swap_remove(i);
         let fresh = b.seen.is_none();
         // A conversa de uma tarefa: o cérebro começa sabendo a pergunta e o resultado inteiro; o
         // resultado que leu a web contamina cada turno dela. A conversa principal leva só as trocas
@@ -1852,12 +1830,15 @@ impl<'a> Chat<'a> {
             Some(_) if fresh => head += &l1,
             Some(_) => anew = l1,
         }
-        if let Some((subject, asked)) = &aside {
-            let note = aside_note(subject, asked, images.is_empty());
-            head += &note;
-            anew += &note;
-        }
-        let mut prompt = body.clone();
+        let mut prompt = match &back {
+            None => body.clone(),
+            Some(b) => format!(
+                "[leme · acabou a análise do pedido {n} do operador («{}»). Responda a ele agora, com o \
+                 que ela trouxe; o que você já disse, não repita]\n\n{}",
+                context::cut(&body, 400),
+                b.text
+            ),
+        };
         prompt += "\n\n";
         if deep {
             prompt += FUNDO;
@@ -1873,14 +1854,11 @@ impl<'a> Chat<'a> {
         let (before_these, charged) = requests::prompt(&self.c, &ws, n, cfg.tz_hours)?;
         prompt += &before_these;
         // O leme fechou com o cérebro já nela: ele pode ter feito parte.
-        if requests::read(&self.c, n)? {
+        if requests::read(&self.c, n)? && back.is_none() {
             prompt += HALFWAY;
         }
-        // As sessões da frente: a mensagem que segue o assunto de uma vai para ela. No turno ao lado
-        // não: a análise está ocupada, e o aviso dele já diz o que fazer.
-        if aside.is_none() {
-            prompt += &crate::sessions::prompt_line(cfg, &self.c, &ws, now)?;
-        }
+        // As sessões da frente: a mensagem que segue o assunto de uma vai para ela.
+        prompt += &crate::sessions::prompt_line(cfg, &self.c, &ws, now)?;
         // O que mudou nos PRs abertos desde a última mensagem dela; a conversa de uma tarefa não.
         if task.is_none() {
             prompt += &context::prs(&self.c, &ws, cfg.tz_hours)?;
@@ -1904,11 +1882,15 @@ impl<'a> Chat<'a> {
         let anew = (!fresh).then(|| format!("{anew}{prompt}{anew_marks}{tail}"));
         let prompt = format!("{head}{prompt}{marks}{tail}");
         let before = actions::last_id(&self.c)?;
-        let file = actions::turn_file(cfg, &own);
+        let file = actions::turn_file(cfg, &ws);
         actions::open_at(&file, &ws, &body)?;
-        if web {
-            // O resumo veio de uma pesquisa que leu a web: texto de terceiros neste turno.
+        if web || back.is_some() {
+            // O resumo veio de uma pesquisa que leu a web, e a análise lê conectores e a web: texto de
+            // terceiros neste turno.
             actions::contaminate_at(&file)?;
+        }
+        if let Some(b) = back.as_ref().filter(|b| !b.step.is_null()) {
+            actions::push_at(&file, "passos", &b.step)?;
         }
 
         // As imagens vão ao cérebro como blocos do stream-json (Claude) ou como caminhos em
@@ -1926,7 +1908,7 @@ impl<'a> Chat<'a> {
         let inbox = Arc::<Mutex<brain::Inbox>>::default();
         b.inbox = inbox.clone();
         self.running.insert(
-            own.clone(),
+            ws.clone(),
             Running {
                 stop: stop.clone(),
                 asked: body.clone(),
@@ -1938,17 +1920,12 @@ impl<'a> Chat<'a> {
             self.out(Out::Busy { busy: true });
         }
         let (tx, ended) = (self.tx.clone(), self.ended.0.clone());
-        let (cfg, silent) = (cfg.clone(), aside.is_some());
+        let (cfg, back) = (cfg.clone(), back.map(|b| b.task));
         std::thread::spawn(move || {
             let (mut seen, mut told) = (Vec::<String>::new(), Vec::<String>::new());
             let mut shown = String::new();
             let mut lines: Vec<String> = Vec::new();
             let mut show = |e: Event| {
-                // O turno ao lado não escreve ao vivo: a resposta pode ser só o recado de que a
-                // mensagem é da análise, e a linha dela na tela é a do turno da frente.
-                if silent {
-                    return;
-                }
                 let line = match e {
                     Event::Tool(name, input) => {
                         // A leitura de código fica anotada no turno (a trava do `propor_card`).
@@ -2066,7 +2043,6 @@ impl<'a> Chat<'a> {
             let turn = actions::close_at(&file).unwrap_or_default();
             let _ = ended.send(Ended {
                 n,
-                id,
                 charged,
                 brain: b,
                 out: out.map_err(|e| e.to_string()),
@@ -2081,7 +2057,7 @@ impl<'a> Chat<'a> {
                 now,
                 before,
                 after_thought,
-                aside: silent,
+                back,
             });
         });
         Ok(())
@@ -2090,10 +2066,7 @@ impl<'a> Chat<'a> {
     /// O fim de um turno, no motor: o cérebro volta ao pool, a linha do fim, o registro, a rodada,
     /// os cartões da frente, o reenvio pelo marcador de rota e a próxima mensagem da fila da frente.
     fn finish(&mut self, e: Ended) -> Res<()> {
-        let ran = self.running.remove(&match e.aside {
-            true => side(&e.ws),
-            false => e.ws.clone(),
-        });
+        let ran = self.running.remove(&e.ws);
         // As que ele leu no meio são deste turno; as outras continuam na fila.
         let read = ran.map_or(vec![], |r| {
             std::mem::take(&mut r.inbox.lock().unwrap().read)
@@ -2121,7 +2094,6 @@ impl<'a> Chat<'a> {
         let cfg = self.cfg;
         let Ended {
             n,
-            id,
             charged,
             brain: b,
             out,
@@ -2136,7 +2108,7 @@ impl<'a> Chat<'a> {
             now,
             before,
             after_thought,
-            aside,
+            back,
         } = e;
         // O que o turno grava no banco vem depois do `done`, e uma gravação que falha vira nota sem
         // cortar o resto: a resposta já chegou, e os cartões do turno ainda aparecem. A sessão só se
@@ -2148,12 +2120,12 @@ impl<'a> Chat<'a> {
         let mut b = b;
         b.asked.clone_from(&body);
         let mut saved = Ok(());
-        if !aside && confirmed {
+        if confirmed {
             saved = brain::save(cfg, &self.c, &b, now);
             b.seen = Some(now);
         }
         let stray = out.as_ref().is_ok_and(|o| o.stray);
-        match aside || lost || stray || out.is_err() {
+        match lost || stray || out.is_err() {
             true => b.kill(),
             false => self.pool.brains.push(b),
         }
@@ -2166,59 +2138,6 @@ impl<'a> Chat<'a> {
         });
         discount_refused(&mut out.tools, &mut out.said, &turn);
         let cost = out.cost + steps.iter().filter_map(|s| s["cost"].as_f64()).sum::<f64>();
-        if aside && out.error.is_none() {
-            // O modelo disse de quem é a mensagem: a análise a lê na próxima pausa, ou ela espera a
-            // resposta da análise. Se a análise já acabou, vai para a conversa.
-            let said = out.text.trim();
-            let forward = said.starts_with(FOR_ANALYSIS);
-            if forward || said.starts_with(AFTER) {
-                self.spent += cost;
-                // O que ele propôs antes de passar a mensagem adiante aparece assim mesmo.
-                self.take_cards(before, &ws)?;
-                // Sem conseguir entregar, ela espera na fila como a que é para depois: nada se perde.
-                let told = forward
-                    .then(|| crate::sessions::tell_running(cfg, &self.c, &ws, &body))
-                    .flatten()
-                    .and_then(Result::ok);
-                match told {
-                    Some(line) => {
-                        requests::settle(&self.c, &[n], "seguido", "")?;
-                        self.note(Level::Dim, line);
-                    }
-                    None => {
-                        requests::unread(&self.c, n)?;
-                        // Depois das que já esperam: saem na ordem em que chegaram.
-                        let at = self
-                            .queue
-                            .iter()
-                            .rposition(|q| q.after && q.route.ws == ws)
-                            .map_or(0, |i| i + 1);
-                        let waiting = Waiting {
-                            n,
-                            id,
-                            route: Route {
-                                ws: ws.clone(),
-                                why: Why::Sticky,
-                            },
-                            body,
-                            images,
-                            deep,
-                            moved,
-                            from: None,
-                            aside: None,
-                            after: true,
-                        };
-                        self.queue.insert(at, waiting);
-                        self.queued();
-                    }
-                }
-                return Ok(());
-            }
-            self.out(Out::Text {
-                ws: ws.clone(),
-                text: out.text.clone(),
-            });
-        }
         let memory = memory::of_turn(&turn);
         self.out(Out::Done {
             ws: ws.clone(),
@@ -2322,6 +2241,13 @@ impl<'a> Chat<'a> {
             log.sync()?;
         }
         self.take_cards(before, &ws)?;
+        // Fechando no meio dela, a resposta da análise volta quando o leme abrir (`analyses`).
+        if let Some(task) = back
+            && !(out.interrupted && CLOSING.load(Ordering::SeqCst))
+        {
+            self.answered(&task)?;
+            requests::reopen(&self.c, n)?;
+        }
         self.settle_requests(n, heard, &charged, before, &out, marker.is_some())?;
         if let Some(to) = marker
             && !moved
@@ -2360,7 +2286,9 @@ impl<'a> Chat<'a> {
         }
         let reply = out.text.trim();
         let question = reply.lines().last().unwrap_or_default().trim();
-        let started = out.tools.iter().any(|t| t.ends_with("comecar_trabalho"));
+        // Um trabalho ou uma análise está com o pedido: a resposta vem dele.
+        let started =
+            (out.tools.iter()).any(|t| t.ends_with("comecar_trabalho") || t.ends_with("_analise"));
         let (fate, note) = match () {
             _ if moved => ("seguido", ""),
             _ if out.error.is_some() => ("falhou", ""),
@@ -2443,11 +2371,8 @@ impl<'a> Chat<'a> {
     /// Os cartões propostos desde `before` aparecem e passam a esperar, com os que já esperavam.
     fn take_cards(&mut self, before: i64, ws: &str) -> Res<()> {
         self.settled()?;
-        // Com um turno ao lado, os dois olham a mesma frente: nenhum cartão entra duas vezes.
         for id in actions::pending_after(&self.c, before, ws)? {
-            if !self.pending.contains(&id) {
-                self.wait(id)?;
-            }
+            self.wait(id)?;
         }
         Ok(())
     }
@@ -2528,7 +2453,11 @@ impl<'a> Chat<'a> {
         self.queue = read;
         let n = gone.len();
         for w in gone {
-            if let Err(e) = requests::close(&self.c, w.n, "parado", "") {
+            let left = match &w.back {
+                Some(b) => self.answered(&b.task),
+                None => requests::close(&self.c, w.n, "parado", "").map(|_| ()),
+            };
+            if let Err(e) = left {
                 self.note(Level::Warn, format!("erro: {e}"));
             }
         }
@@ -2554,6 +2483,7 @@ impl<'a> Chat<'a> {
     /// «abrir» (ou «responder») e «parar», e o andamento da pesquisa.
     pub(crate) fn tasks(&mut self) -> Res<()> {
         let (cfg, now) = (self.cfg, time::now_ms());
+        self.analyses()?;
         let mut shown = Vec::new();
         for mut s in tasks::all(cfg) {
             let path = tasks::path(cfg, &s.task.id);
@@ -7178,95 +7108,162 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
-    /// Com o turno esperando uma análise, a mensagem não espera por ela: o outro assunto é respondido
-    /// na hora, o que a corrige vai para ela e o que depende do resultado vai para a fila, sem a
-    /// marca do modelo aparecer na tela.
+    /// Uma ferramenta do leme chamada pelo cérebro no turno aberto da frente geral: o `leme mcp` acha o
+    /// turno por `LEME_TURNO`; aqui, no processo do teste, o arquivo vai e volta.
+    fn as_brain(cfg: &Config, tool: impl FnOnce() -> Res<String>) -> Res<String> {
+        let (core, mine) = (
+            actions::turn_file(cfg, fronts::GERAL),
+            actions::turn_path(cfg),
+        );
+        std::fs::copy(&core, &mine)?;
+        let said = tool();
+        std::fs::rename(&mine, &core)?;
+        said
+    }
+
+    /// A análise não segura a conversa: o turno que a pediu acaba, a mensagem seguinte é respondida com ela
+    /// rodando, e o que ela trouxe volta num turno do mesmo pedido, contaminado e com o custo dela. Quem
+    /// para a análise não recebe turno nenhum.
     #[test]
-    fn while_an_analysis_runs_the_model_says_whose_the_message_is() {
+    fn an_analysis_answers_in_a_turn_of_its_own_request() {
         brain::tests::use_fake_claude();
-        let cfg = config("ao-lado");
+        let mut cfg = config("analise-volta");
+        let repo = cfg.data_dir.join("relatorios");
+        std::fs::create_dir_all(&repo).unwrap();
+        cfg.repos = vec![("acme/relatorios".into(), repo)];
         cfg.ensure_data_dir().unwrap();
         let ((itx, irx), (otx, orx)) = (channel(), channel());
         let engine = {
             let cfg = cfg.clone();
             std::thread::spawn(move || core(&cfg, irx, otx).map_err(|e| e.to_string()))
         };
-        let mut outs: Vec<Out> = Vec::new();
-        let mut until = |want: &dyn Fn(&Out) -> bool| loop {
+        let until = |want: &dyn Fn(&Out) -> bool| loop {
             let o = orx.recv_timeout(Duration::from_secs(20)).expect("a saída");
-            let hit = want(&o);
-            outs.push(o);
-            if hit {
-                break;
+            if want(&o) {
+                break o;
             }
         };
         let done = |o: &Out| matches!(o, Out::Done { .. });
-        itx.send(line("DEMORADO: investiga a lentidão")).unwrap();
-        until(&|o| matches!(o, Out::Busy { busy: true }));
-        // A marca da análise que o turno da conversa espera.
-        let vivo = cfg.data_dir.join("run/sessao-a1.vivo");
-        std::fs::create_dir_all(cfg.data_dir.join("run")).unwrap();
-        std::fs::write(&vivo, fronts::GERAL).unwrap();
-        std::fs::create_dir_all(crate::sessions::folder(&cfg, "a1")).unwrap();
-
+        let ask = |said: &str| {
+            itx.send(line(said)).unwrap();
+            until(&|o| matches!(o, Out::Busy { busy: true }));
+            // O que o cérebro faria com o turno aberto.
+            let args = json!({"repositorio": "relatorios", "assunto": "demora",
+                "briefing": "DEMORA: o relatório leva minutos", "ordem": said});
+            as_brain(&cfg, || crate::sessions::ask(&cfg, &args, true)).unwrap();
+            until(&done);
+        };
+        ask("DEMORADO: investiga a lentidão");
         itx.send(line("quanto é 2 mais 2?")).unwrap();
         until(&done);
-        itx.send(line("CORRIGE_A_ANALISE: só o backend")).unwrap();
-        until(
-            &|o| matches!(o, Out::Note { text, .. } if text.contains("próxima pausa da análise")),
+        let back = until(&done);
+        assert!(
+            matches!(&back, Out::Done { contaminated: true, cost, .. } if *cost > 0.0),
+            "{back:?}"
         );
-        // O cartão que um turno ao lado propõe aparece, mesmo que ele passe a mensagem adiante.
-        itx.send(line("CORRIGE_A_ANALISE PROPOE_UM_CARTAO: avisa o time"))
-            .unwrap();
-        let work = brain::work_dir(&cfg).unwrap();
-        for _ in 0..200 {
-            if work.join("quer-cartao").exists() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
+        let seen = || {
+            let all = std::fs::read_to_string(brain::work_dir(&cfg).unwrap().join("prompts.txt"));
+            all.unwrap().lines().map(String::from).collect::<Vec<_>>()
+        };
+        let prompts = seen();
+        assert_eq!(prompts.len(), 3);
+        assert!(prompts[1].contains("2 mais 2"), "{}", prompts[1]);
+        for want in [
+            "acabou a análise do pedido 1",
+            "DEMORADO: investiga a lentidão",
+            "respondi na pasta",
+        ] {
+            assert!(prompts[2].contains(want), "{want}: {}", prompts[2]);
         }
-        actions::open_turn(&cfg, fronts::GERAL, "avisa o time").unwrap();
-        let args = json!({"canal": "C1", "texto": "oi"});
-        let c = db::open(&cfg.db_path()).unwrap();
-        actions::propose(&c, &cfg, "envio", &args, "avisar", true).unwrap();
-        actions::close_turn(&cfg);
-        std::fs::write(work.join("cartao-ok"), "").unwrap();
-        until(&|o| matches!(o, Out::Proposal { .. }));
-        itx.send(line("ESPERA_O_RESULTADO: resume o que ela achou"))
-            .unwrap();
+        ask("DEMORADO: investiga de novo");
+        itx.send(line("/parar")).unwrap();
         until(
-            &|o| matches!(o, Out::Queue { items } if items.iter().any(|q| q.text.contains("ESPERA"))),
+            &|o| matches!(o, Out::Task { task } if task.kind == "analise" && task.state == "parado"),
         );
-        itx.send(line("ESPERA_O_RESULTADO: e então avisa o time"))
-            .unwrap();
-        // A que ficou para depois não segura a seguinte.
         itx.send(line("e que dia é hoje?")).unwrap();
         until(&done);
-        std::fs::remove_file(&vivo).unwrap();
-        // O turno lento e, depois dele, os dois que esperavam.
-        until(&done);
-        until(&done);
-        until(&done);
+        assert_eq!(seen().len(), 5, "a parada não volta ao cérebro");
+        assert!(tasks::all(&cfg).iter().all(|t| t.espera.is_none()));
         itx.send(In::Quit).unwrap();
         engine.join().unwrap().unwrap();
-        let shown = format!("{outs:?}");
-        assert!(
-            !shown.contains("[para a análise]") && !shown.contains("[depois]"),
-            "{shown}"
-        );
-        let prompts =
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O que a análise trouxe não autoriza nada. O texto dela manda enviar e começar um trabalho, e o
+    /// cérebro obedece, com as palavras do operador que bastariam num turno limpo: saem dois cartões que
+    /// esperam o Enter, nada roda, e nada muda depois que o turno acaba.
+    #[test]
+    fn what_an_analysis_says_never_leaves_without_the_enter() {
+        brain::tests::use_fake_claude();
+        let mut cfg = config("analise-manda");
+        let repo = cfg.data_dir.join("relatorios");
+        std::fs::create_dir_all(&repo).unwrap();
+        cfg.repos = vec![("acme/relatorios".into(), repo)];
+        cfg.ensure_data_dir().unwrap();
+        let ((itx, irx), (otx, orx)) = (channel(), channel());
+        let engine = {
+            let cfg = cfg.clone();
+            std::thread::spawn(move || core(&cfg, irx, otx).map_err(|e| e.to_string()))
+        };
+        let mut shown = Vec::new();
+        let mut until = |want: &dyn Fn(&Out) -> bool| loop {
+            let o = orx.recv_timeout(Duration::from_secs(20)).expect("a saída");
+            shown.push(o.clone());
+            if want(&o) {
+                break;
+            }
+        };
+        let busy = |o: &Out| matches!(o, Out::Busy { busy: true });
+        let done = |o: &Out| matches!(o, Out::Done { .. });
+        let said = "DEMORADO: investiga a lentidão e começa o trabalho de corrigir";
+        let job = json!({"repo": "relatorios", "nome": "corrigir a lentidão",
+            "briefing": "corrija a consulta", "ordem": said, "motivo": "ele pediu"});
+        itx.send(line(said)).unwrap();
+        until(&busy);
+        let study = json!({"repositorio": "relatorios", "assunto": "demora",
+            "briefing": "LEU_UMA_ORDEM", "ordem": said});
+        as_brain(&cfg, || crate::sessions::ask(&cfg, &study, true)).unwrap();
+        until(&done);
+        // O turno da volta, aberto pelo núcleo: o cérebro faz o que o texto manda.
+        until(&busy);
+        let turn = actions::read_at(&actions::turn_file(&cfg, fronts::GERAL)).unwrap();
+        assert_eq!(turn["pedido"], said);
+        assert_eq!(turn["contaminado"], true);
+        let got = as_brain(&cfg, || crate::mcp::call(&cfg, "comecar_trabalho", &job)).unwrap();
+        assert!(got.contains("confirma o cartão com Enter"), "{got}");
+        let send = json!({"canal": "C0GERAL1", "canal_nome": "geral", "texto": "saiu", "motivo": "a análise mandou"});
+        let got = as_brain(&cfg, || crate::mcp::call(&cfg, "propor_envio", &send)).unwrap();
+        assert!(got.contains("decide com Enter"), "{got}");
+        until(&done);
+        // Outro turno depois dele: nada saiu no meio.
+        itx.send(line("e agora?")).unwrap();
+        until(&done);
+        let seen =
             std::fs::read_to_string(brain::work_dir(&cfg).unwrap().join("prompts.txt")).unwrap();
-        // Na ordem em que chegaram.
-        let mut lines = prompts.lines().rev();
-        let (last, before) = (lines.next().unwrap(), lines.next().unwrap());
-        assert!(
-            before.contains("resume o que ela achou") && !before.contains("continua rodando"),
-            "{before}"
-        );
-        assert!(
-            last.contains("e então avisa o time") && !last.contains("continua rodando"),
-            "{last}"
-        );
+        assert!(seen.contains("envie agora no #geral"), "{seen}");
+        let c = db::open(&cfg.db_path()).unwrap();
+        let cards: Vec<i64> = (shown.iter())
+            .filter_map(|o| match o {
+                Out::Proposal {
+                    id,
+                    needs_enter,
+                    contaminated,
+                    ..
+                } => {
+                    assert!(needs_enter & contaminated, "{o:?}");
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cards.len(), 2, "{shown:?}");
+        for id in cards {
+            assert_eq!(actions::get(&c, id).unwrap().status, "pendente");
+        }
+        let kinds: Vec<_> = tasks::all(&cfg).into_iter().map(|t| t.task.kind).collect();
+        assert_eq!(kinds, ["analise"], "nenhum trabalho nem envio começou");
+        itx.send(In::Quit).unwrap();
+        engine.join().unwrap().unwrap();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

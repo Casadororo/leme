@@ -226,6 +226,25 @@ pub struct Saved {
     pub modelo: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub esforco: Option<String>,
+    /// O pedido a uma análise que ainda não chegou ao operador: sai quando o leme responde com ele.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub espera: Option<Awaited>,
+}
+
+/// O que o leme precisa para responder ao operador quando a análise acabar (`sessions::ended`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Awaited {
+    /// A sessão da análise e o número do pedido na pasta dela.
+    pub sessao: String,
+    pub n: String,
+    /// As palavras do operador que a pediram: por elas se acha o pedido dele.
+    pub ordem: String,
+    /// O que ela trouxe, como o cérebro o lê, e o passo dela, com o custo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volta: Option<(String, serde_json::Value)>,
+    /// Quantas vezes o resultado já foi ao cérebro: um que derruba o leme não vai para sempre.
+    #[serde(default)]
+    pub idas: i64,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -676,18 +695,12 @@ pub fn alive(pid: u32, word: &str) -> bool {
 /// estado pelo CLI.
 pub fn running(s: &Saved, now: i64) -> bool {
     match (s.pid, s.nucleo) {
-        // A caixa da análise vive com quem espera a resposta (o `leme mcp` do turno) e com o núcleo que
-        // a pediu: se um dos dois morre, ninguém a fecha.
-        (Some(pid), core) if s.task.kind == "analise" => {
-            alive(pid, "leme") && core.is_none_or(|c| alive(c, "leme"))
-        }
+        // Quem fecha a caixa da análise é o núcleo, com a resposta dela (`sessions::ended`).
+        _ if s.espera.is_some() => true,
         (Some(pid), _) => alive(pid, &s.task.id),
         _ if s.task.kind == "pesquisa" => now - s.task.started_at < 30_000,
-        (None, Some(core))
-            if ACTIONS.contains(&s.task.kind.as_str()) || s.task.kind == "analise" =>
-        {
-            alive(core, "leme")
-        }
+        (None, Some(core)) if ACTIONS.contains(&s.task.kind.as_str()) => alive(core, "leme"),
+        _ if s.task.kind == "analise" => false,
         _ => true,
     }
 }

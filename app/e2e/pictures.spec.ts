@@ -863,6 +863,23 @@ test('a agenda na conversa: o que passou fechado, a pergunta e o lembrete na hor
   }
 })
 
+// O pedido que espera uma resposta do operador: a marca embaixo da mensagem e o contador do topo.
+test('o pedido que espera: a marca na mensagem e o contador', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    const box = page.getByLabel('mensagem')
+    await box.fill('olha esse print, o total está cortado')
+    await box.press('Enter')
+    await expect(page.locator('[data-testid^="pedido-"]')).toBeVisible({ timeout: 15_000 })
+    await box.fill('responde no fio do time que voltou por outro motivo')
+    await box.press('Enter')
+    await expect(page.getByTestId('espera')).toHaveText('2 precisam de você', { timeout: 15_000 })
+    await shot(page, 'pedido-espera.png')
+  } finally {
+    await close()
+  }
+})
+
 // A análise na pasta: o passo na linha do pensamento aberto, a resposta do leme e as análises no
 // painel, uma parada para retomar e uma ativa.
 test('a análise na pasta: o passo, a resposta e o painel', async () => {
@@ -874,10 +891,10 @@ test('a análise na pasta: o passo, a resposta e o painel', async () => {
     const box = page.getByLabel('mensagem')
     await box.fill('investiga na loja por que o webhook repete')
     await box.press('Enter')
-    await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
+    await expect(page.locator('.done')).toHaveCount(2, { timeout: 30_000 })
     await box.fill('investiga na loja por que a importação em lote está lenta')
     await box.press('Enter')
-    await expect(page.locator('.done')).toHaveCount(2, { timeout: 30_000 })
+    await expect(page.locator('.done')).toHaveCount(4, { timeout: 30_000 })
     const panel = page.getByTestId('analises')
     await expect(panel.locator('.sched', { hasText: 'webhook repetido' })).toContainText('parada', { timeout: 15_000 })
     await page.locator('.done summary').last().click()
@@ -899,7 +916,7 @@ test('a análise na pasta: rodando na caixa viva, e recolhida no fim', async () 
     const live = page.locator('.block.analysis.is-live')
     await expect(live.getByTestId('passo')).toContainText(/leu \d+ arquivo/, { timeout: 20_000 })
     await page.screenshot({ path: path.join(dir!, 'analise-rodando.png') })
-    await expect(page.locator('.folded.analysis')).toHaveCount(1, { timeout: 30_000 })
+    await expect(page.locator('.done')).toHaveCount(2, { timeout: 30_000 })
     await shot(page, 'analise-recolhida.png')
   } finally {
     await close()
