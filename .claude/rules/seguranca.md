@@ -176,7 +176,7 @@ núcleo, com teste.
   - **O que o operador ditou dispensa o Enter** na pesquisa e na ordem da agenda com a web
     (`actions::dictated`): numa mensagem de uma linha, o texto é tudo o que vem depois de «pesquisa» (ou
     «busca», «procura»), até o fim dela, e sai como ele o escreveu. A ordem é uma lista fechada, no começo da
-    frase. Um pedaço da mensagem não conta, porque quem escolhe o trecho é o cérebro. O núcleo não distingue o
+    frase, sem negação, dois-pontos nem aspas antes dela. Um pedaço da mensagem não conta, porque quem escolhe o trecho é o cérebro. O núcleo não distingue o
     que ele digitou do que colou numa linha só. Não vale para o trabalho, a conferência nem
     a análise, porque ali o texto é do cérebro.
   - O aviso da tela e o «retirar» de um cartão continuam olhando só o que o próprio turno leu.
