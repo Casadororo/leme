@@ -851,6 +851,14 @@ as perguntas sobre o resultado. A próxima mensagem da conversa leva o resultado
   ocupa a coluna do chat, com o cartão no topo (que segue o estado do painel): o pedido que o leme
   fez, fechado; o plano, que se recolhe quando ela para ou acaba; as fontes; os arquivos numa linha que
   abre a lista; os PRs; e o resultado no tema de leitura das respostas (no trabalho, a conversa). Na TUI, o cartão entra na conversa com o título.
+- **A mesma conversa ao lado da principal** (`In::Open`, a ficha): o núcleo manda o cartão da tarefa
+  (`Out::Side`) e, no trabalho, a conversa dele, e os manda de novo quando mudam; a tela pede outra vez
+  ao recarregar. A linha escrita ali (`In::Line` com `task`) vai a ela em qualquer estado: ao trabalho,
+  à pesquisa que ainda roda ou a um turno do cérebro na frente dela, quando a pesquisa acabou. É sempre
+  texto: nem comando, nem `@frente`, nem decisão de cartão. A conversa principal não se mexe (a frente,
+  o turno que roda nela, o cartão que tem as teclas, o que o `/mover` alcança), e tudo o que é da ficha
+  vem com o id da tarefa em `ws`, também os avisos. O que não dá para abrir, ou só dá para ler, vem com o
+  motivo escrito para a pessoa.
 
 **A agenda (fase 5, `src/agenda.rs`):** uma ordem que o operador deu na conversa e que roda sozinha
 na hora marcada ou a cada intervalo. O cérebro a grava pela ferramenta `agendar`, com as palavras do
