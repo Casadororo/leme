@@ -838,6 +838,7 @@ pub fn why(kind: &str, e: &(dyn std::error::Error + 'static)) -> String {
     };
     let what = match io.kind() {
         std::io::ErrorKind::StorageFull => "o disco está cheio",
+        std::io::ErrorKind::BrokenPipe => "o trabalhador fechou antes de receber o pedido",
         std::io::ErrorKind::PermissionDenied => {
             "o leme não tem permissão para gravar na pasta dele"
         }
