@@ -1139,7 +1139,12 @@ mod tests {
         })
         .unwrap();
         assert_eq!(sent.said, "bom dia, time");
+        assert!(
+            execute(&c, &cfg, id, |_| Ok(Done::new("", None))).is_err(),
+            "feita não roda de novo"
+        );
 
+        open_turn(&cfg, "pedidos", "avisa o time").unwrap();
         // Saiu, e só o registro falhou: continua feito, com o aviso, e nunca «falhou».
         let kept = propose(&c, &cfg, "envio", &args, "", true).unwrap();
         decide(&c, &cfg, kept, "aprovada").unwrap();
@@ -1153,13 +1158,8 @@ mod tests {
         );
         std::fs::remove_dir(&log).unwrap();
         std::fs::rename(log.with_extension("fora"), &log).unwrap();
-        assert!(
-            execute(&c, &cfg, id, |_| Ok(Done::new("", None))).is_err(),
-            "feita não roda de novo"
-        );
 
         // Argumentos trocados depois da aprovação não rodam.
-        open_turn(&cfg, "pedidos", "avisa o time").unwrap();
         let id = propose(&c, &cfg, "envio", &args, "", true).unwrap();
         decide(&c, &cfg, id, "aprovada").unwrap();
         c.execute(
