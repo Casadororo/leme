@@ -145,9 +145,8 @@ fn quoted(message: &[(String, usize)], quote: &[(String, usize)]) -> Option<usiz
 /// A mensagem nega ou adia o que a citação pediria: «não, espera», «agora não», «depois», «não quero
 /// que suba». Um «não» que descreve o problema («o botão não aparece») não conta.
 pub fn negated(message: &str, quote: &str) -> bool {
-    let no = |w: &str| ["não", "nao", "nem", "nunca"].contains(&w);
-    let wait = |w: &str| ["espera", "espere", "aguarda", "aguarde"].contains(&w);
-    let stop = |w: &str| no(w) || wait(w);
+    let wait = |w: &str| WAIT.contains(&w);
+    let stop = |w: &str| NO.contains(&w) || wait(w);
     let said = words(message);
     let Some(first) = said.first().map(|w| w.1) else {
         return false;
@@ -170,14 +169,21 @@ pub fn negated(message: &str, quote: &str) -> bool {
     let Some(at) = quoted(&said, &words(quote)) else {
         return false;
     };
-    stop(&said[at].0)
-        || said[at.saturating_sub(3)..at]
-            .iter()
-            .any(|w| w.1 == said[at].1 && stop(&w.0))
+    stop(&said[at].0) || held_back(&said, at)
+}
+
+const NO: &[&str] = &["não", "nao", "nem", "nunca"];
+const WAIT: &[&str] = &["espera", "espere", "aguarda", "aguarde"];
+
+/// Um «não» ou um «espera» logo antes do que se citou, na mesma oração: «não quero cancelar».
+fn held_back(said: &[(String, usize)], at: usize) -> bool {
+    said[at.saturating_sub(3)..at]
+        .iter()
+        .any(|w| w.1 == said[at].1 && (NO.contains(&&*w.0) || WAIT.contains(&&*w.0)))
 }
 
 /// A citação é um pedido, e não só a resposta curta a uma oferta.
-fn is_order(quote: &str) -> bool {
+pub fn is_order(quote: &str) -> bool {
     quote
         .trim_matches(|c: char| !c.is_alphanumeric())
         .chars()
@@ -227,7 +233,8 @@ fn judge(t: &Value, quote: &str, repo: &str, held: Option<&Held>) -> Verdict {
 /// Confere a saída (`agents::RETRY` ou `agents::GIVE_UP`) que o modelo tirou das palavras do operador para
 /// o trabalho que parou antes de começar. Tentar de novo sobe uma sessão, então vale o que vale para
 /// começar: sem negação e sem texto de terceiros na conversa. Desistir é como tirar um cartão
-/// (`actions::withdraw`): só não vale no turno que leu.
+/// (`actions::withdraw`): só não vale no turno que leu, nem com o «não» colado ao que se citou («não
+/// quero cancelar»). O resto da frase pode negar: «não precisa mais, cancela».
 pub fn way_out(t: &Value, quote: &str, way: &str) -> Res<()> {
     let (retry, give_up) = (way == agents::RETRY, way == agents::GIVE_UP);
     if retry && actions::third_party(t) || give_up && t["contaminado"] == true {
@@ -239,7 +246,10 @@ pub fn way_out(t: &Value, quote: &str, way: &str) -> Res<()> {
         )
         .into());
     }
-    if retry && negated(t["pedido"].as_str().unwrap_or_default(), quote) {
+    let message = t["pedido"].as_str().unwrap_or_default();
+    let said = words(message);
+    let kept = give_up && quoted(&said, &words(quote)).is_some_and(|at| held_back(&said, at));
+    if retry && negated(message, quote) || kept {
         return Err(
             "a mensagem não pede isso agora: não faça nada com esse trabalho e siga a conversa, sem \
              falar desta conferência."

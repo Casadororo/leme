@@ -192,7 +192,8 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
 - **Sem negação nem adiamento** («não», «espera», «depois»): na abertura da mensagem, numa mensagem
   curta, ou logo antes do que foi citado, na mesma oração.
 - **Um «sim» curto** (menos de 8 caracteres citados), com qualquer palavra, precisa de uma resposta
-  anterior nesta frente, e num trabalho a oferta tem de nomear o repositório.
+  anterior nesta frente. Se ela ofereceu algo, quem lê é o modelo; o núcleo exige, num trabalho, que ela
+  nomeie o repositório. Numa conversa marcada, o «sim» curto não abre nem segue uma análise.
 - **Um trabalho, só com a conversa limpa** (`actions::third_party`): na marcada, o texto que iria a ele
   pode ter saído do que outra pessoa escreveu, então vira cartão e o operador o lê. A análise não vira
   cartão: na conversa marcada ela perde a web (abaixo, «Análise na pasta»).
@@ -227,7 +228,9 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
 - «Comecei» só se diz depois do primeiro passo da sessão. Parada antes dele, a linha diz o que falta
   e oferece tentar de novo ou cancelar: nos botões, ou com quaisquer palavras do operador, e o modelo diz
   qual das duas elas pedem. Pela conversa, o núcleo confere como num começo (`order::way_out`): numa
-  conversa marcada, tentar de novo é só no clique, e cancelar também, no turno que leu.
+  conversa marcada, tentar de novo é só no clique, e cancelar também, no turno que leu. Desistir, daqui
+  ou de um cartão, aceita uma palavra só («esquece»), se ela é a mensagem inteira: nada roda, e a tela diz
+  quem tirou e por quais palavras.
 
 ## Executar uma ação aprovada
 

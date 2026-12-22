@@ -3755,6 +3755,8 @@ mod tests {
         let log = repo.join("args-bg.txt");
         let bgs = || std::fs::read_to_string(&log).unwrap().lines().count();
         let before = bgs();
+        crate::actions::open_turn(&cfg, "geral", "não quero cancelar o trabalho").unwrap();
+        assert!(say("quero cancelar", Some(GIVE_UP)).contains("não pede isso"));
         crate::actions::open_turn(&cfg, "geral", "vê se vale tentar de novo").unwrap();
         crate::actions::contaminate(&cfg).unwrap();
         assert!(say("vê se vale", Some(GIVE_UP)).contains("só vale pelo clique"));
