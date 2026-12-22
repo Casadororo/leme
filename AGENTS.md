@@ -24,7 +24,8 @@ trabalha nela à mão: nenhuma sessão troca de branch nela nem deixa mudança n
 
   O clone ignora `.claude/worktrees/` pelo `.git/info/exclude` (confira com
   `git check-ignore -q .claude/worktrees/x`; se faltar, acrescente lá, nunca no `.gitignore`).
-  Numa sessão em background, o worktree pode ir em `$CLAUDE_JOB_DIR/tmp/wt`.
+  Vale também para a sessão em background, para a revisão e para o checkout descartável: nunca numa
+  pasta temporária (`/tmp`, `$CLAUDE_JOB_DIR/tmp`), que some com o job e fica fora do repositório.
 - **Uma branch nasce da `origin/main`**, ou da branch do PR de que ela depende de fato, nunca do
   `HEAD` de uma pasta. Antes do PR, `git log <base>..HEAD` mostra só os seus commits.
 - **O que não é seu fica como está.** Antes de `checkout`, `stash`, `reset` ou `clean`, confira
