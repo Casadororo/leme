@@ -1309,8 +1309,8 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     let said = a.last.as_deref().unwrap_or_default();
     let dir = folder(cfg, &s);
     let mut review = None;
-    // Quem esperava era a conferência, e não o trabalho: ela roda agora, sem o acordar.
-    let theirs = d.is_none_or(|d| d.passing().is_some());
+    // Sem o impedimento entregue, quem esperava era a conferência: ela roda agora, sem o acordar.
+    let theirs = d.is_some_and(|d| d.passing().is_some());
     let waited = c.espera.take().filter(|_| theirs);
     let next = if let Some(h) = &waited {
         Next::Return(contract::again(h))
@@ -3333,7 +3333,8 @@ mod tests {
         assert!(text.contains("o trabalho parou sem entregar"), "{text}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
 
-        // Chegou em parte, e o operador só pergunta: a resposta chega, e o trabalho não recomeça.
+        // Chegou em parte, e o operador só pergunta: a resposta chega, e o trabalho não recomeça, nem com
+        // a conferência no limite antes.
         let (cfg, repo, path) = contract_job("pergunta-depois");
         contract::edit(&path, |c| c.voltas = 99).unwrap();
         deliver(&path, "Revisei o export.", not_done.clone());
@@ -3343,10 +3344,18 @@ mod tests {
             &cfg,
             &path,
             "O operador diz: por quê?",
-            Some("por que nao_feito?"),
+            Some("por que nao_feito? REVISOR_NO_LIMITE"),
         )
         .unwrap();
-        let s = stop(&cfg, &path, ended(&repo, "Porque a base estava ocupada."));
+        let answer = || ended(&repo, "Porque a base estava ocupada.");
+        let line = stop(&cfg, &path, answer()).task.progress.unwrap();
+        assert!(line.starts_with("espera: o limite"), "{line}");
+        expire(&path);
+        contract::edit(&path, |c| {
+            *c.palavras.last_mut().unwrap() = "por que nao_feito?".into();
+        })
+        .unwrap();
+        let s = stop(&cfg, &path, answer());
         assert_eq!((s.task.state.as_str(), resumes(&repo)), (tasks::OPEN, 1));
         let said = tasks::told(&path).last().unwrap().text.clone();
         assert!(said.starts_with("Porque a base estava ocupada."), "{said}");
@@ -3355,10 +3364,11 @@ mod tests {
         // O processo morreu com a espera gravada e o CLI em `working`: ela continua, e volta na hora. O
         // trabalho que não acorda chega dizendo o que faltou, e não fica rodando para sempre.
         let (cfg, repo, path) = contract_job("espera-sem-processo");
-        contract::edit(&path, |c| {
-            contract::hold(c, "recusa do CI", 30);
-        })
-        .unwrap();
+        let block = json!({"o_que": "recusa do CI", "tentei": ["rodei de novo"],
+            "passa_sozinho": true, "tentar_em_min": 30});
+        let d = json!({"resposta": "Esperando o CI.", "impedimento": block,
+            "itens": [{"id": 1, "estado": "feito", "prova": "x"}, not_done]});
+        contract::deliver(&path, contract::load(&path).unwrap().vez, &d).unwrap();
         let dead = || Agent {
             state: "rodando".into(),
             ..ended(&repo, "Esperando o CI.")

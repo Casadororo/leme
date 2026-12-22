@@ -814,7 +814,8 @@ fn brain_mode(args: &[String], all: &str) {
         }
         // Uma falha passageira da API: sempre, ou só na primeira tentativa.
         let once = line.contains("TROPECO") && !std::path::Path::new("tropecou").exists();
-        if once || line.contains("SOBRECARGA") {
+        let down = line.contains("acabou a análise") && std::path::Path::new("fora-do-ar").exists();
+        if once || down || line.contains("SOBRECARGA") {
             let _ = fs::write("tropecou", "");
             out(
                 "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"API Error: 529 Overloaded\"}",

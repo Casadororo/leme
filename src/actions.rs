@@ -1070,7 +1070,8 @@ pub fn edit_text(c: &Connection, cfg: &Config, id: i64, text: &str) -> Res<()> {
     let text = plain_text(text)?;
     edit(c, cfg, id, |a| {
         a["texto"] = text.as_str().into();
-        if a["itens"].is_array() {
+        // Só o trabalho tem as palavras; os itens já somem na primeira edição.
+        if a["palavras"].is_string() {
             (a["itens"], a["palavras"]) = (Value::Null, text.into());
         }
     })
@@ -1746,6 +1747,16 @@ mod tests {
                 "decisao"
             ]
         );
+        // Editado duas vezes, o cartão de um trabalho só cobra o último texto, que é o aprovado.
+        let job = json!({"texto": "Frete e merge.", "palavras": "arruma o frete e faz o merge",
+            "itens": [{"texto": "Fazer o merge"}]});
+        open_turn(&cfg, "pedidos", "arruma o frete e faz o merge").unwrap();
+        let id = propose(&c, &cfg, "trabalho", &job, "x", true).unwrap();
+        for text in ["Corrija o frete e faça o merge.", "Corrija só o frete."] {
+            edit_text(&c, &cfg, id, text).unwrap();
+            let a = get(&c, id).unwrap().args;
+            assert_eq!((&a["palavras"], &a["itens"]), (&json!(text), &Value::Null));
+        }
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

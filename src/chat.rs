@@ -703,6 +703,9 @@ pub struct Chat<'a> {
     /// As tarefas em segundo plano que o painel já recebeu, e as que já tiveram o fim gravado.
     tasks: Seen,
     recorded: HashSet<String>,
+    /// As análises cuja resposta não saiu porque o Claude falhou: voltam depois do próximo turno que der
+    /// certo (`analyses`), e não a cada passada, que gastaria as tentativas em instantes.
+    held: Vec<String>,
     /// A conversa do trabalho aberto, como a tela já a tem.
     talked: Option<(String, Vec<tasks::Told>)>,
     /// A tarefa aberta numa conversa própria (`/abrir`), e a frente para onde se volta.
@@ -1040,6 +1043,7 @@ impl<'a> Chat<'a> {
             ended: std::sync::mpsc::channel(),
             tasks: Seen::default(),
             recorded: HashSet::new(),
+            held: Vec::new(),
             talked: None,
             opened: None,
             acting: Arc::default(),
@@ -1618,7 +1622,6 @@ impl<'a> Chat<'a> {
     /// o núcleo de antes pode ainda estar saindo.
     fn pick_up(&mut self, opening: bool) -> Res<()> {
         let left = requests::left(&self.c, opening)?;
-        self.asking()?;
         for r in &left {
             self.queue.push_back(Waiting {
                 n: r.n,
@@ -1635,6 +1638,7 @@ impl<'a> Chat<'a> {
                 back: None,
             });
         }
+        self.asking()?;
         if left.is_empty() {
             return Ok(());
         }
@@ -1725,6 +1729,14 @@ impl<'a> Chat<'a> {
             s.espera = None;
             Ok(())
         })
+    }
+
+    /// O turno que traria a resposta da análise `id` falhou: o que ela trouxe continua gravado.
+    fn hold(&mut self, id: String) {
+        self.held.push(id);
+        let kept =
+            "guardei o que a análise trouxe: respondo com ela quando o Claude voltar a responder";
+        self.note(Level::Warn, kept.to_string());
     }
 
     /// Os pedidos que esperam o operador, para a tela, quando mudam.
@@ -1879,15 +1891,13 @@ impl<'a> Chat<'a> {
 
     /// Começa o turno da mensagem. O que não começou fica à vista, com o motivo: sem isso ele sumiria agora
     /// e rodaria sozinho na próxima abertura, com o operador já tendo pedido de novo. A volta de uma análise
-    /// tenta outra vez (`analyses`).
+    /// fica guardada (`hold`).
     fn start(&mut self, w: Waiting) -> Res<()> {
         let (n, back) = (w.n, w.back.as_ref().map(|b| b.task.clone()));
         let done = self.open_turn(w);
         if let Err(e) = &done {
             match back {
-                Some(task) => {
-                    self.recorded.remove(&format!("volta {task}"));
-                }
+                Some(task) => self.hold(task),
                 None => {
                     let why = format!("não comecei: {}", plain_error(&e.to_string()));
                     requests::close(&self.c, n, requests::WAITS, &why)?;
@@ -2400,12 +2410,19 @@ impl<'a> Chat<'a> {
             log.sync()?;
         }
         self.take_cards(before, &ws)?;
-        // Fechando no meio dela, a resposta da análise volta quando o leme abrir (`analyses`).
-        if let Some(task) = back
-            && !(out.interrupted && CLOSING.load(Ordering::SeqCst))
-        {
-            self.answered(&task)?;
-            requests::reopen(&self.c, n)?;
+        if out.error.is_none() {
+            for id in std::mem::take(&mut self.held) {
+                self.recorded.remove(&format!("volta {id}"));
+            }
+        }
+        match back {
+            Some(task) if out.error.is_some() => self.hold(task),
+            // Fechando no meio dela, a resposta da análise volta quando o leme abrir (`analyses`).
+            Some(task) if !(out.interrupted && CLOSING.load(Ordering::SeqCst)) => {
+                self.answered(&task)?;
+                requests::reopen(&self.c, n)?;
+            }
+            _ => {}
         }
         let card = !actions::pending_after(&self.c, before, &ws)?.is_empty();
         // Ele tentou passar o pedido a um trabalho, e o núcleo não deixou.
@@ -7976,6 +7993,9 @@ pub mod tests {
             as_brain(&cfg, || crate::sessions::ask(&cfg, &args, open)).unwrap();
         };
         let study = |how: &str, said: &str| json!({"repositorio": "relatorios", "assunto": "demora", "briefing": how, "ordem": said});
+        // O Claude sai do ar só na hora de responder com ela.
+        let down = brain::work_dir(&cfg).unwrap().join("fora-do-ar");
+        std::fs::write(&down, "").unwrap();
         // A análise espera a correção para responder: até lá, ela roda.
         let first = "devagar: investiga a lentidão";
         ask(first, study("DEVAGAR", first), true);
@@ -7995,6 +8015,10 @@ pub mod tests {
             false,
         );
         until(&done);
+        until(&|o| matches!(o, Out::Done { error: Some(_), .. }));
+        std::fs::remove_file(&down).unwrap();
+        itx.send(line("voltou?")).unwrap();
+        until(&done);
         let back = until(&done);
         assert!(
             matches!(&back, Out::Done { contaminated: true, cost, .. } if *cost > 0.0),
@@ -8005,7 +8029,8 @@ pub mod tests {
             all.unwrap().lines().map(String::from).collect::<Vec<_>>()
         };
         let prompts = seen();
-        assert_eq!(prompts.len(), 4);
+        // A volta que falhou (tentada duas vezes), a mensagem seguinte e a volta que deu certo.
+        assert_eq!(prompts.len(), 7);
         assert!(prompts[1].contains("2 mais 2"), "{}", prompts[1]);
         for want in [
             "acabou a análise do pedido 1",
@@ -8013,6 +8038,7 @@ pub mod tests {
             "li no meio: devagar: só o backend",
         ] {
             assert!(prompts[3].contains(want), "{want}: {}", prompts[3]);
+            assert!(prompts[6].contains(want), "{want}: {}", prompts[6]);
         }
         let last = "devagar: investiga de novo";
         ask(last, study("DEMORA", last), true);
@@ -8030,7 +8056,7 @@ pub mod tests {
                 }
             )
         });
-        assert_eq!(seen().len(), 6, "a parada não volta ao cérebro");
+        assert_eq!(seen().len(), 9, "a parada não volta ao cérebro");
         assert!(tasks::all(&cfg).iter().all(|t| t.espera.is_none()));
         itx.send(In::Quit).unwrap();
         engine.join().unwrap().unwrap();

@@ -923,7 +923,7 @@ pub fn run(cfg: &Config, id: &str, core: Option<u32>) -> Res<()> {
     if alive(&dir) {
         return Ok(());
     }
-    beat(&dir);
+    std::fs::write(dir.join("vivo"), std::process::id().to_string())?;
     let limits = settings::load(&cfg.conf_dir).sessions;
     let mut live = match start(cfg, &s, &limits) {
         Ok(l) => l,

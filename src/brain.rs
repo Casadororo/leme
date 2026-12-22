@@ -944,8 +944,8 @@ impl Brain {
     ///
     /// O que o operador diz no meio (`inbox`) vai ao CLI enquanto uma ferramenta roda, e o modelo o lê
     /// quando ela volta; o eco, com o uuid, prova que leu. Sem ferramenta rodando fica na fila do motor.
-    /// Com texto de terceiros no turno também: ali a palavra do operador já não basta para começar um
-    /// trabalho, e no turno seguinte basta (`.claude/rules/seguranca.md`).
+    /// Com texto de terceiros no turno também: ali nenhum cartão sai da espera, nem com as palavras dele
+    /// (`actions::withdraw`), e a mensagem do meio costuma ser uma correção.
     pub fn turn(
         &mut self,
         text: &str,

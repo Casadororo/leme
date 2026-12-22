@@ -308,7 +308,8 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   - **No meio de um turno** ela vai ao modelo na próxima pausa entre ferramentas, pelo stdin, e o eco do
     Claude Code (`--replay-user-messages`, com o uuid) prova que ele a leu. As palavras dela contam como
     as do turno (`actions::also_at`). A que ele não leu até o fim abre o turno seguinte. No `agy`, que não
-    recebe mensagem no meio, ela espera o turno acabar.
+    recebe mensagem no meio, ela espera o turno acabar; e também num turno que leu texto de terceiros, porque
+    nele nenhum cartão sai da espera, e a mensagem do meio costuma ser uma correção.
   - **O destino.** Cada pedido termina com um: respondido, seguido, virou trabalho ou cartão, ou `espera`
     (o operador decide). Com um pedido só no turno, o núcleo tira o destino do próprio turno (propôs um
     cartão, começou um trabalho, perguntou no último parágrafo, respondeu). O pedido que o cérebro tentou passar
@@ -386,7 +387,8 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   na hora, e a conversa segue livre. Quando ela acaba (até 12 min), o núcleo abre outro turno **do mesmo
   pedido**, com as palavras do operador que a pediram, o que ela trouxe e a marca de texto de terceiros, e
   é nele que o cérebro responde na voz do leme. O resultado fica gravado na tarefa até essa resposta
-  chegar: fechar o leme no meio não o perde. A que o operador parou não abre turno. Na linha do pensamento, só o passo «trabalhou numa análise no
+  chegar: fechar o leme no meio não o perde, e, se o Claude falhar nessa hora, ela volta depois do próximo turno
+  que der certo (até duas vezes). A que o operador parou não abre turno. Na linha do pensamento, só o passo «trabalhou numa análise no
   <repositório> (tempo · custo)»; no `/custo`, as análises contam à parte (o registro `sessao` do log).
   - **Por que stream-json num processo quente, e não `claude --bg`:** a conversa é de ida e volta,
     e o `--bg` pediria parar e retomar a cada mensagem. Medido no Claude Code 2.1.350, numa pasta
