@@ -843,7 +843,8 @@ impl std::error::Error for Untrusted {}
 
 /// Os servidores MCP do projeto (`.mcp.json` da pasta) que ninguém aprovou nem recusou: com um deles,
 /// o `--bg` nasce parado num diálogo que ninguém vê (medido no 2.1.355). O leme não aprova: começa o
-/// trabalho sem eles (`disabledMcpjsonServers` no `--settings`).
+/// trabalho sem eles (`disabledMcpjsonServers` no `--settings`). Numa cópia do repositório, vale também o
+/// que foi respondido na raiz dele, que é onde o CLI guarda (medido no 2.1.356).
 pub fn unapproved_mcp(cfg: &Config, dir: &Path) -> Vec<String> {
     let read = |p: PathBuf| -> Value {
         std::fs::read_to_string(p)
@@ -856,13 +857,19 @@ pub fn unapproved_mcp(cfg: &Config, dir: &Path) -> Vec<String> {
         return vec![];
     };
     let account = crate::trust::file(cfg).map(read).unwrap_or_default();
-    let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let settings = [
+    let common = git(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    );
+    let root = common.and_then(|c| Path::new(&c).parent().map(Path::to_path_buf));
+    let mut settings = vec![
         read(cfg.claude_dir.join("settings.json")),
         read(dir.join(".claude/settings.json")),
-        read(dir.join(".claude/settings.local.json")),
-        account["projects"][real.to_string_lossy().as_ref()].clone(),
     ];
+    for at in [Some(dir.to_path_buf()), root].into_iter().flatten() {
+        settings.push(read(at.join(".claude/settings.local.json")));
+        settings.push(account["projects"][crate::trust::name(&at)].clone());
+    }
     if settings
         .iter()
         .any(|s| s["enableAllProjectMcpServers"] == true)
@@ -1349,13 +1356,13 @@ fn rebirth(cfg: &Config, path: &Path, s: &Saved) -> Res<(Option<String>, String)
     let prompt = format!(
         "Leia inteiro o briefing em {file} e siga-o: ele traz o pedido, o contexto e como trabalhar."
     );
-    let (model, effort) = cfg.task("implementar");
+    let (model, effort) = model_of(cfg, s);
     let out = bg(
         cfg,
         &dir,
         &format!("{PREFIX}{}", s.task.title),
-        s.modelo.as_deref().unwrap_or(model),
-        s.esforco.as_deref().unwrap_or(effort),
+        &model,
+        &effort,
         &start_args(cfg, path, copy.as_deref(), &dir, &off)?,
         &prompt,
     )
@@ -2084,21 +2091,49 @@ fn resume(cfg: &Config, path: &Path, text: &str, words: Option<&str>) -> Res<()>
             if asked.is_some() {
                 contract::edit(path, |c| c.turn(words))?;
             }
-            // A sessão que a limpeza tirou não guarda mais as opções do começo: a entrega e a cobrança
-            // vão de novo.
-            let more = match asked.is_some() && swept {
-                true => contract::session_args(cfg, path, &unapproved_mcp(cfg, &folder(cfg, s))),
-                false => Ok(vec![]),
-            };
-            let woke = more.and_then(|more| match cfg.backend {
+            let woke = match cfg.backend {
                 crate::config::Backend::Agy => wake_agy(path, s, text),
-                crate::config::Backend::Claude => wake(cfg, s, text, &more),
-            });
+                crate::config::Backend::Claude => wake(cfg, path, s, text, swept),
+            };
             if let (Err(_), Some(was)) = (&woke, asked) {
                 contract::edit(path, |c| *c = was)?;
             }
             Ok((woke?, ()))
         },
+    )
+}
+
+/// As opções do começo, para a sessão que a limpeza tirou, que não as guarda mais: o modelo, o esforço, os
+/// servidores do projeto que ficam de fora e, se o pedido dele é conferido, a entrega. Sem elas, ele
+/// voltaria com o modelo padrão da conta e pararia na pergunta de um servidor.
+fn come_back(cfg: &Config, path: &Path, s: &Saved, dir: &Path, cmd: &mut Command) -> Res<()> {
+    let off = unapproved_mcp(cfg, dir);
+    let (model, effort) = model_of(cfg, s);
+    brain::pick_model(cmd, &model);
+    if !effort.is_empty() {
+        cmd.args(["--effort", &effort]);
+    }
+    if contract::load(path).is_ok() {
+        cmd.args(contract::session_args(cfg, path, &off)?);
+    } else if !off.is_empty() {
+        let rules = json!({"disabledMcpjsonServers": off}).to_string();
+        cmd.args(["--settings", &rules]);
+    }
+    cmd.arg("--");
+    Ok(())
+}
+
+/// O modelo e o esforço com que o trabalho começou. O de antes de o leme os guardar só os tem na linha
+/// que o painel mostra.
+fn model_of(cfg: &Config, s: &Saved) -> (String, String) {
+    let shown = s.task.detail.iter().find_map(|d| {
+        let (model, effort) = d.strip_prefix("modelo ")?.split_once(" · esforço ")?;
+        Some((model, effort))
+    });
+    let (model, effort) = shown.unwrap_or_else(|| cfg.task("implementar"));
+    (
+        s.modelo.as_deref().unwrap_or(model).into(),
+        s.esforco.as_deref().unwrap_or(effort).into(),
     )
 }
 
@@ -2186,8 +2221,8 @@ fn again<'a>(cfg: &'a Config, s: &Saved) -> Res<Option<&'a Path>> {
 /// com outro id, que perde as opções do começo e responde com o modelo padrão da conta (medido no
 /// Claude Code 2.1.355). Devolve o id que o trabalho tem agora.
 ///
-/// `more`: as opções da entrega, só para a sessão que a limpeza já tirou, que volta com outro id de todo jeito.
-fn wake(cfg: &Config, s: &Saved, text: &str, more: &[String]) -> Res<Option<String>> {
+/// `swept`: a limpeza já tirou a sessão, que volta com as opções do começo (`come_back`).
+fn wake(cfg: &Config, path: &Path, s: &Saved, text: &str, swept: bool) -> Res<Option<String>> {
     let (Some(cli_id), Some(conversa)) = (&s.cli, &s.conversa) else {
         return Err("o trabalho não chegou a começar: peça de novo".into());
     };
@@ -2211,11 +2246,12 @@ fn wake(cfg: &Config, s: &Saved, text: &str, more: &[String]) -> Res<Option<Stri
     let _ = cli(cfg, &dir).args(["stop", cli_id]).output();
     pid.inspect(|p| settle(*p));
     let mut cmd = cli(cfg, &dir);
-    cmd.args(["--bg", "--resume", conversa]).args(more);
-    if !more.is_empty() {
-        cmd.arg("--");
-    }
-    let out = cmd.arg(text).output();
+    cmd.args(["--bg", "--resume", conversa]);
+    let ready = match swept {
+        true => come_back(cfg, path, s, &dir, &mut cmd),
+        false => Ok(()),
+    };
+    let out: Res<_> = ready.and_then(|()| Ok(cmd.arg(text).output()?));
     let (ok, said) = match &out {
         Ok(o) => (
             o.status.success(),
@@ -2964,13 +3000,14 @@ pub fn sweep(cfg: &Config) {
         let head = |rev: &[&str]| git(&dir, &[&["rev-parse"], rev].concat()).filter(|_| copy);
         let (branch, at) = (head(&["--abbrev-ref", "HEAD"]), head(&["HEAD"]));
         // Daqui até sair, a mensagem que o operador mandar espera (`deliver`). Se ele já o acordou, ou se
-        // outro núcleo o limpa, a tarefa não é mais a que se leu.
+        // outro núcleo o limpa, a tarefa não é mais a que se leu. A sessão já conta como tirada: se o
+        // `claude rm` passa da reserva, quem o acordar no meio leva as opções do começo (`come_back`).
         let free = time::now_ms();
         let held = Some(free + WAKING_MS);
         let mine = tasks::edit(&path, |x| {
             let same = *x == s && x.acordando.is_none_or(|t| t <= free);
             if same {
-                x.acordando = held;
+                (x.limpo, x.acordando) = (Some(true), held);
             }
             Ok(same)
         });
@@ -2981,7 +3018,7 @@ pub fn sweep(cfg: &Config) {
         if !ran.is_ok_and(|o| o.status.success()) {
             let undone = tasks::edit(&path, |x| {
                 if x.acordando == held {
-                    x.acordando = None;
+                    (x.limpo, x.acordando) = (Some(false), None);
                 }
                 Ok(())
             });
@@ -3019,7 +3056,7 @@ pub fn sweep(cfg: &Config) {
         }
         // A pasta continua a dele: se o operador escrever, ele volta nela (`again`).
         let done = tasks::edit(&path, |x| {
-            (x.limpo, x.acordando) = (Some(true), None);
+            x.acordando = None;
             x.task.prs = prs
                 .into_iter()
                 .filter_map(|l| l.shown.then_some(l.pr))
@@ -4686,6 +4723,31 @@ mod tests {
         cfg.repos = vec![("acme/loja".into(), repo.clone())];
         cfg.ensure_data_dir().unwrap();
         assert_eq!(unapproved_mcp(&cfg, &repo), ["leme-app"]);
+        // Numa cópia do repositório, a resposta que vale é a da raiz.
+        let run = |args: &[&str]| assert!(git(&repo, args).is_some(), "{args:?}");
+        run(&["init", "-q"]);
+        run(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "a",
+        ]);
+        let copy = repo.join(".claude/worktrees/x");
+        run(&["worktree", "add", "-q", &copy.display().to_string()]);
+        std::fs::copy(repo.join(".mcp.json"), copy.join(".mcp.json")).unwrap();
+        assert_eq!(unapproved_mcp(&cfg, &copy), ["leme-app"]);
+        std::fs::create_dir_all(&cfg.claude_dir).unwrap();
+        let account = cfg.claude_dir.join(".claude.json");
+        let answers = json!({"projects": {crate::trust::name(&repo): {"enabledMcpjsonServers": ["leme-app"]}}});
+        std::fs::write(&account, answers.to_string()).unwrap();
+        assert!(unapproved_mcp(&cfg, &copy).is_empty(), "aprovado na conta");
+        std::fs::remove_file(&account).unwrap();
+        std::fs::remove_dir_all(repo.join(".git")).unwrap();
 
         let job = cfg.claude_dir.join("jobs/1a2b3c4d");
         std::fs::create_dir_all(&job).unwrap();
@@ -5530,6 +5592,13 @@ mod tests {
             std::fs::write(&slow, format!("{}\n{woken}", path.display())).unwrap();
         }));
         assert!(copy.exists() && repo.join("args-rm.txt").exists());
+        let during = std::fs::read_to_string(repo.join("tarefa-no-rm.json")).unwrap();
+        let during: Saved = serde_json::from_str(&during).unwrap();
+        assert_eq!(during.limpo, Some(true), "quem o acorda sabe que saiu");
+        std::fs::remove_file(repo.join("tarefa-no-rm.json")).unwrap();
+        std::fs::write(&slow, "recusa").unwrap();
+        assert!(!job(&|_| ()), "o CLI recusou: a sessão continua lá");
+        assert_eq!(tasks::load(&path).unwrap().acordando, None);
         std::fs::remove_file(&slow).unwrap();
         std::fs::remove_file(repo.join("args-rm.txt")).unwrap();
 
@@ -5550,6 +5619,58 @@ mod tests {
         assert!(resume(&cfg, &path, "recusa", Some("recusa")).is_err());
         assert!(!copy.exists());
         assert_eq!(tasks::load(&path).unwrap().limpo, Some(true));
+        // Volta com o que tinha: o modelo e o esforço, e sem o servidor que ninguém aprovou. Quem diz os
+        // servidores é a cópia, que nasce da principal do remoto: a pasta do operador ainda não a puxou.
+        let project = r#"{"mcpServers":{"ja-aprovado":{},"leme-app":{}}}"#;
+        std::fs::write(repo.join(".mcp.json"), project).unwrap();
+        run(&repo, &["add", ".mcp.json"]);
+        run(&repo, &["commit", "-q", "-m", "servidores"]);
+        run(&repo, &["push", "-q", "origin", "main"]);
+        run(&repo, &["remote", "set-head", "origin", "main"]);
+        run(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+        std::fs::create_dir_all(repo.join(".claude")).unwrap();
+        std::fs::write(
+            repo.join(".claude/settings.local.json"),
+            r#"{"enabledMcpjsonServers":["ja-aprovado"]}"#,
+        )
+        .unwrap();
+        // De antes de o leme guardar o modelo e conferir o pedido: o que o painel mostra basta. O Haiku é o
+        // de verdade, como no começo.
+        let shown = Saved {
+            task: Task {
+                detail: vec!["pasta x".into(), "modelo haiku · esforço high".into()],
+                ..Task::default()
+            },
+            ..Saved::default()
+        };
+        let there = cfg.data_dir.join("com-servidor");
+        std::fs::create_dir_all(&there).unwrap();
+        std::fs::write(there.join(".mcp.json"), project).unwrap();
+        let mut cmd = cli(&cfg, &there);
+        come_back(&cfg, &path, &shown, &there, &mut cmd).unwrap();
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
+        let rules = r#"{"disabledMcpjsonServers":["ja-aprovado","leme-app"]}"#;
+        assert_eq!(
+            args[args.len() - 7..],
+            [
+                "--model",
+                "haiku",
+                "--effort",
+                "high",
+                "--settings",
+                rules,
+                "--"
+            ]
+        );
+        assert!(
+            cmd.get_envs()
+                .any(|(k, v)| k == "ANTHROPIC_DEFAULT_HAIKU_MODEL" && v.is_none())
+        );
+        tasks::edit(&path, |s| {
+            (s.modelo, s.esforco) = (Some("opus".into()), Some("xhigh".into()));
+            Ok(())
+        })
+        .unwrap();
         contract::save(&path, &Contract::new("soma", &Value::Null)).unwrap();
         // Nem se o operador o para enquanto ele tenta acordar: a mensagem seguinte ainda leva a entrega.
         std::thread::scope(|t| {
@@ -5569,9 +5690,14 @@ mod tests {
         });
         let said = "o teste cobre o lote vazio?";
         resume(&cfg, &path, said, Some(said)).unwrap();
+        let settings = std::fs::read_to_string(path.with_extension("ajustes.json")).unwrap();
+        assert!(
+            settings.contains(r#""disabledMcpjsonServers":["leme-app"]"#),
+            "{settings}"
+        );
         let args = std::fs::read_to_string(copy.join("args-bg.txt")).unwrap();
         assert!(
-            args.contains("--resume conversa-1 --mcp-config ")
+            args.contains("--resume conversa-1 --model opus --effort xhigh --mcp-config ")
                 && args
                     .contains(" --allowedTools mcp__leme_contrato -- o teste cobre o lote vazio?")
                 && args.contains("Esta, no mesmo lugar, é nova"),
