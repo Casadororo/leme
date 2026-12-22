@@ -89,14 +89,14 @@ if (devUrl) {
   win.webContents.on('did-fail-load', () => setTimeout(() => win.loadURL(devUrl), 200))
   win.loadURL(devUrl)
 } else {
-  win.loadFile(path.join(__dirname, 'dist/index.html'))
+  win.loadURL('leme://app/index.html') // protocol.handle: só o que está em dist/, nunca file://
 }
 ```
 
 - Em desenvolvimento, o núcleo vem de `target/debug/leme` e o `main.cjs` o reinicia quando o
   binário muda (`fs.watchFile`). No pacote, vem de `process.resourcesPath` (`extraResources`).
 - O CDP só abre quando a flag `--remote-debugging-port` é passada, nunca por padrão.
-- Interface com CSP, sem `nodeIntegration`, e o preload expõe só o necessário (`contextBridge`).
+- Interface com CSP, num esquema próprio (`.claude/rules/seguranca.md`), sem `nodeIntegration`, e o preload expõe só o necessário (`contextBridge`).
 
 ## Testar o app de verdade
 
