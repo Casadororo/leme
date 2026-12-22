@@ -196,9 +196,18 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
 - **Um «sim» curto** (menos de 8 caracteres citados), com qualquer palavra, precisa de uma resposta
   anterior nesta frente. Se ela ofereceu algo, quem lê é o modelo; o núcleo exige, num trabalho, que ela
   nomeie o repositório. O que já estava na fila quando ela saiu não a responde. Numa conversa marcada, o «sim» curto não abre nem segue uma análise.
-- **Um trabalho, só com a conversa limpa** (`actions::third_party`): na marcada, o texto que iria a ele
-  pode ter saído do que outra pessoa escreveu, então vira cartão e o operador o lê. A análise não vira
-  cartão: na conversa marcada ela perde a web (abaixo, «Análise na pasta»).
+- **Um trabalho, na conversa marcada** (`actions::third_party`): o que o modelo escreve pode ter saído do
+  que outra pessoa escreveu. Então só a ordem do operador com todas as letras começa sem cartão
+  (`Verdict::Own`), e o trabalho recebe:
+  - como ordem, só a mensagem dele, inteira, que o núcleo copia; dos itens, só os que são trecho dela;
+  - à parte, entre `>`, o que o modelo escreveu, com o aviso de que não é ordem e pode trazer texto de
+    outras pessoas. O nome do trabalho não entra no briefing.
+
+  O repositório tem de estar na mensagem, ou já ter tido trabalho desta frente, porque quem o escolhe é o
+  modelo. O «sim» curto, o «espera» que chega depois, o cartão que já esperava e a dúvida continuam no
+  Enter. **O que resta:** a separação é um texto no briefing, e não uma trava. Um trabalho enganado pelo
+  contexto age com as permissões da conta, como o que lê sozinho um comentário de PR.
+  A análise não vira cartão: na conversa marcada ela perde a web (abaixo, «Análise na pasta»).
 - **Na dúvida, cartão com Enter.** O leme nunca pede uma palavra certa nem explica esta conferência.
 - **O pedido que não começou é o cartão que espera** (a pasta fechada, uma falha do CLI), sem prazo e
   com os argumentos com que nasceu. **O núcleo nunca o começa sozinho:** ele só lembra ao modelo, a cada

@@ -500,7 +500,9 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   as palavras dele no turno, e o núcleo confere (`order::work`; as condições estão em
   `.claude/rules/seguranca.md`, «Quando a palavra do operador basta»). Sem isso, a ferramenta recusa e
   nada vira cartão: a ideia do leme é uma frase de oferta no fim da resposta. Com texto de
-  terceiros na conversa, vira cartão com o briefing e o Enter. O que um impedimento de fora segura (a pasta fechada, o
+  terceiros na conversa, só a ordem dele com todas as letras começa, e o briefing leva as palavras dele como a
+  única ordem e o que o cérebro escreveu à parte, como contexto não conferido; o resto vira cartão com o
+  briefing e o Enter. O que um impedimento de fora segura (a pasta fechada, o
   CLI que falhou) também fica num cartão, que é o pedido esperando: o núcleo o lembra ao cérebro a cada
   mensagem (`order::reminder`), e só o cérebro, ou o Enter, o começa. O evento `trabalho` («comecei «x» no
   dono/repo», a frente) vai ao livro e à conversa, e o trabalho vira a tarefa
