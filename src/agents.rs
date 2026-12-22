@@ -1704,9 +1704,23 @@ mod tests {
         let dir = cfg.data_dir.join("loja");
         std::fs::create_dir_all(dir.join("src")).unwrap();
         let git = |args: &[&str]| {
-            let mut cmd = Command::new("git");
-            cmd.args(args).stderr(Stdio::null()).stdout(Stdio::null());
-            assert!(cmd.status().unwrap().success(), "{args:?}");
+            let ok = Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
         };
         git(&["init", "-q"]);
         std::fs::write(dir.join("src/a.rs"), "1\n2\n3\n").unwrap();
@@ -2359,11 +2373,9 @@ mod tests {
     fn repo_with_remote(cfg: &Config) -> PathBuf {
         let (remote, repo) = (cfg.data_dir.join("loja.git"), cfg.data_dir.join("loja"));
         let run = |args: &[&str]| {
-            let ok = Command::new("git")
-                .args(args)
-                .stderr(Stdio::null())
-                .stdout(Stdio::null());
-            assert!(ok.status().unwrap().success(), "{args:?}");
+            let mut cmd = Command::new("git");
+            cmd.args(args).stderr(Stdio::null()).stdout(Stdio::null());
+            assert!(cmd.status().unwrap().success(), "{args:?}");
         };
         let (r, d) = (remote.display().to_string(), repo.display().to_string());
         run(&["init", "-q", "--bare", "-b", "main", &r]);
