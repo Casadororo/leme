@@ -57,6 +57,13 @@ impl Setup {
         )
         .unwrap();
         std::fs::create_dir_all(root.join("data")).unwrap();
+        // O leitor de `git` só lê pasta que é repositório de verdade.
+        let init = Command::new("git")
+            .args(["init", "-q"])
+            .arg(&repo)
+            .status()
+            .unwrap();
+        assert!(init.success());
         let plan = root.join("tentativas.txt");
         Setup { root, repo, plan }
     }

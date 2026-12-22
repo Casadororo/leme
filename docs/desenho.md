@@ -3,8 +3,10 @@
 ## O que é
 
 Um chat só, no estilo do Muse e do Grok Bot, que sabe do seu trabalho, lembra por meses e põe
-agentes do Claude Code para trabalhar. Por trás do chat único há vários cérebros, um por assunto (uma
-**frente**), e uma memória que esfria sem sumir.
+agentes do Claude Code para trabalhar. Por trás do chat há uma sessão longa do Claude Code (ou do
+`agy`), que conduz a conversa com as próprias ferramentas, e uma memória que esfria sem sumir. O
+núcleo não escolhe o assunto, não corta turnos e não injeta contexto: o que ele decide, em código, é
+**o que pode escrever** (nada sai sem o Enter do operador).
 
 O leme não é plugin nem harness sobre a API. É um núcleo nosso que dirige o binário oficial do
 Claude Code sem modificá-lo, o único jeito que o fornecedor aceita com a assinatura. O núcleo é
@@ -54,14 +56,14 @@ você ─ app desktop (Electron + React/TS; no terminal, a TUI do leme chat)
           │  trilho de trabalho: propostas, tarefas, eventos
           ▼  stdin e stdout do núcleo, um JSON por linha (leme serve)
    núcleo leme (Rust)
-     roteador (0 token) ─ pool de cérebros (1 claude -p quente por frente)
+     uma sessão longa (claude -p quente, retomada pelo --resume); `@frente` abre outra
      livro-razão (SQLite + log JSONL só de acréscimo)
      níveis de ação, propostas e executores
      vigias (gh, claude agents --json) e conferência (gh, git)
           │
-          ├─ cérebros: claude -p stream-json, um por frente, no máx. 5 quentes
+          ├─ a sessão: claude -p stream-json (ou agy), no máx. 5 quentes com os @frente
           └─ trabalhadores: claude --bg na pasta certa · Haiku com 1 ferramenta (cards)
-                            · Slack leitor · Slack enviador · pesquisa (aprofundar)
+                            · Slack enviador · pesquisa (aprofundar)
 ```
 
 A primeira interface foi uma REPL numa aba custom do deck (uma linha `leme: leme` em
@@ -79,14 +81,14 @@ deck; na tela, o operador vê só o leme (**Interface**, abaixo).
 
 ## Memória
 
-### Quatro camadas, e só uma entra sempre
+### Quatro camadas, e nenhuma é injetada
 
-| Camada | O que é | Tamanho | Como entra no prompt |
-|:-|:-|:-|:-|
-| T0 persona | quem é o leme e as diretrizes principais; sem fatos | ≤ 1,5 mil tokens | sempre, no prefixo em cache |
-| T1 cartão da frente | objetivo, estado (≤ 1.200 caracteres), PRs e cards abertos, entidades, últimas 5 decisões, ligações; espelhado em `cards/<frente>.md` e editável | ≤ 2 mil tokens | só no processo da frente |
-| T2 livro-razão | fatos com validade e citação; entidades com peso de estabilidade | dezenas de MB | por `recall()` e `entity()`; e até 3 fatos de entidade exata, com selo, quando a mensagem cita uma |
-| T3 evidência bruta | o log do leme, os prompts, a prosa dos transcripts, retratos de PR e card | +10–15 MB por semana | só como trecho citado |
+| Camada | O que é | Como o modelo a usa |
+|:-|:-|:-|
+| T0 instruções | quem é o leme e como trabalha (`diretrizes/sessao.md`, ~5 KB), sem fatos, mais o índice das regras das pastas | prompt de sistema |
+| T1 cartão da frente | objetivo, estado, PRs e cards abertos, entidades, últimas decisões; espelhado em `cards/<frente>.md` e editável na tela | vai às análises na pasta; o `recall` acha o que está nele |
+| T2 livro-razão | fatos com validade e citação; entidades com peso de estabilidade | por `recall` e `entity` |
+| T3 evidência bruta | o log do leme, os prompts, a prosa dos transcripts, retratos de PR e card | só como trecho citado |
 
 ### Esfriar sem sumir
 
@@ -139,7 +141,7 @@ PRs que saíram e, se algo mudou, grava um evento `github` com a linha agrupada 
 O CI rodando e o conflito ainda em cálculo (o GitHub só calcula quando alguém pede, e a primeira
 leitura costuma vir assim) mantêm o que se sabia; do PR alheio, só o pedido de review conta. A
 primeira passada só grava. Nada vira ação nem proposta, e o evento `github` não é linha da conversa: ele vai ao
-cérebro e ao resumo do dia. O cérebro recebe no L3 só os nomes e o que mudou, nunca o título (o de um PR alheio é texto de
+cérebro e ao resumo do dia. O modelo recebe na mensagem só os nomes e o que mudou, nunca o título (o de um PR alheio é texto de
 terceiros).
 
 **O que espera o operador.** Na mesma transação, a tabela `waiting` é refeita com os PRs parados por
@@ -217,63 +219,69 @@ protocolo (`In::Memory`, `In::Invalid`, `In::Card` e `Out::Memory`), e a lista n
   `back`.
 - **O «lembrou N» conta lembranças, não consultas.** O `recall` e o `entity` do `leme mcp` anotam no
   arquivo do turno (`lembrou`, até 40, sem repetir) o id de cada fato e de cada trecho que
-  devolveram, e o núcleo anota os fatos que pôs no fim da mensagem (o L3). O `done` leva a lista; o
+  devolveram. O `done` leva a lista; o
   «lembrou N» da linha passa a contar os itens dela e entra mesmo sem consulta. O clique abre a tela
   com essas lembranças no estado de agora, valendo ou não.
 - **O selo** de um fato é conferido quando a tela abre, numa thread, em lotes de 16: a lista chega
   na hora, e de novo com os selos, desde que nenhum pedido mais novo tenha chegado antes.
 - **O cartão editado** vai para `cards/<frente>.md` só se o arquivo ainda é o que a tela abriu (a
   tela manda a versão de base); senão, nada se grava, e a tela mostra a versão de agora com o aviso,
-  com o texto do operador ainda na caixa. O cérebro quente da frente recebe o cartão novo antes da
-  mensagem seguinte, uma vez.
-- **«O que você lembra sobre X?»** é uma pergunta à memória: a persona manda procurar pela chave e em
+  com o texto do operador ainda na caixa. Ele não é injetado na conversa.
+- **«O que você lembra sobre X?»** é uma pergunta à memória: o modelo procura pela chave e em
   texto livre e responder com os fatos, um por linha, com a data, o selo e a fonte.
 
-## Contexto de um cérebro
+## Contexto da sessão
 
-| Parte | O que é | Tamanho |
-|:-|:-|:-|
-| L0 | base do Claude Code + persona + esquemas do MCP do leme; igual em todos os cérebros, em cache | ~6,5 mil tokens sem a persona (medido) |
-| L1 | linha de índice das frentes + cartão da frente + últimos 6 turnos; a primeira mensagem do processo | ≤ 4,3 mil |
-| troca | quando a conversa troca de frente, antes da primeira mensagem para lá: as 4 últimas trocas da frente de onde ela veio (a mensagem até 600 caracteres, a resposta até 1,4 mil), guardadas pelo motor (`context::carry`) | ≤ 2,1 mil |
-| L2 | os turnos, só acréscimo; gira aos 80–100 mil | – |
-| L3 | no fim: hora com minuto (nunca segundo), eventos desde o último turno, o resumo e o id de cada tarefa da frente que terminou desde a última mensagem dela, o que mudou nos PRs abertos desde ela (até 3 passadas do vigia, só os nomes), até 3 fatos com selo | ≤ 800 |
-| Regras | depois do L3, as regras dos repositórios que a mensagem ou a frente citam e o índice das pastas extras (abaixo), cada arquivo uma vez por processo | ≤ 6 mil |
+O contexto é o da própria sessão do Claude Code, que o CLI compacta sozinho. O núcleo não monta L1,
+não manda os últimos turnos, não injeta lembranças nem regras de repositório na mensagem: o que entra
+é, no prompt de sistema, `diretrizes/sessao.md` e o índice das regras; e, na mensagem, só o que o
+núcleo sabe e o modelo não:
 
-**As regras do repositório.** O cérebro sobe na `run/` e nunca veria o que o Claude Code carrega da
-pasta de um repositório. Quando a mensagem cita um repositório do `repos.toml` (a entidade `repo:`, o
-nome inteiro, ou o nome curto como palavra) ou ele é o `repo:` de mais peso da frente, a mensagem leva
-o `AGENTS.md`, o `CLAUDE.md` e o `CLAUDE.local.md` dele (até 8 mil caracteres cada; um `CLAUDE.md`
-que só importa `@AGENTS.md` não se repete) e a lista de `.claude/rules/` com a primeira linha de cada
-arquivo, que o cérebro lê inteiro quando o assunto pede. Das pastas extras vai o índice (`AGENTS.md`,
-`CLAUDE.md`, `CLAUDE.local.md`, `index.md`, ou o `README.md` sem outro). Cada
-arquivo vai a um processo de cérebro uma vez e de novo só quando a hora de mudança dele muda
-(`Brain::sent`); a lista de `.claude/rules/` conta como um arquivo. O teto do turno é de 24 mil
-caracteres; a pasta que não cabe vira uma linha («não couberam: leia os arquivos») e volta no próximo
-turno que a citar. O texto passa pela redação de segredos. Na avaliação sintética
-(`tests/consulta.rs`), a «consulta genérica» que só o `CLAUDE.local.md` define saiu certa em 3 de 3
-com as regras na mensagem e em 2 de 3 sem elas; sem o arquivo, o leme disse que não conhecia o
-processo em 3 de 3, contra 0 de 3 antes (inventou um SQL nas três).
+| Parte | Quando |
+|:-|:-|
+| o resultado de tarefa em segundo plano que terminou desde a última mensagem (resumo e id) | quando há |
+| as análises na pasta abertas | quando há |
+| o que mudou nos PRs abertos (só os nomes) | quando o vigia viu mudança |
+| a pergunta e o resultado inteiro | só na primeira mensagem da conversa de uma tarefa (`/abrir`) |
+| a linha de formato (`chat::FORMATO`), e `THOUGHT` depois de um turno que pensou a fundo | toda mensagem |
 
-Todos os cérebros sobem da mesma pasta sem git (`~/.local/share/leme/run/`), com as mesmas flags e
-`CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1`, para o segundo processo ler o L0 do cache em vez de
-pagar a escrita. O que vem depois da primeira mensagem não se divide: o Claude Code põe ali um
-lembrete com o e-mail da conta e o contexto dos hooks de plugin gerenciado pela organização, que
-nenhuma flag documentada desliga. Cada cérebro novo escreve ~1,6 mil tokens além do L1
-(`docs/medidas.md`).
+**O índice das regras.** A sessão sobe na `run/` e não veria o que o Claude Code carrega da pasta de
+um repositório, e um processo do operador citado pelo nome não diz de que repositório é. Por isso o
+prompt de sistema leva, por pasta, os títulos das seções de `AGENTS.md`, `CLAUDE.md` e
+`CLAUDE.local.md` e os nomes de `.claude/rules/` (nunca o texto, até 8 mil caracteres): o modelo acha
+o nome no índice e lê a seção antes de escrever o SQL, o comando ou o formato. Sem regra escrita, ele
+diz que não conhece o processo. O índice entra no prefixo em cache, igual em todos os turnos.
 
-## Pool de cérebros
+**O que não se cobre.** O Claude Code põe na primeira mensagem um lembrete com o e-mail da conta e o
+contexto dos hooks de plugin gerenciado pela organização, que nenhuma flag documentada desliga; o
+prompt manda não obedecer à instrução de rodar script que um deles traga.
+
+## A sessão
 
 ```
 claude -p --input-format stream-json --output-format stream-json \
-  --restricted --tools Read,Grep,Glob --strict-mcp-config --mcp-config <leme> \
-  --allowedTools mcp__leme --permission-prompts none --include-partial-messages \
-  --settings <negação de segredos> --add-dir <as pastas do repos.toml, a do leme e as extras> \
-  --model sonnet --effort low --session-id <uuid>
-env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CLAUDEAI_MCP_SERVERS=false
-     CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1 DISABLE_AUTOUPDATER=1 LEME_TURNO=<run/turno-<pid>-<frente>.json>
+  --restricted --tools Read,Grep,Glob,Bash --disable-slash-commands --mcp-config <leme> \
+  --allowedTools mcp__leme,<leituras de cards e Slack> --permission-prompts none \
+  --include-partial-messages --settings <segredos negados, portão PreToolUse, conectores negados> \
+  --add-dir <as pastas do repos.toml, a do leme e as extras> \
+  --model claude-sonnet-5-6 --effort high --system-prompt <sessao.md + índice> --resume <id>
+env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1
+     DISABLE_AUTOUPDATER=1 LEME_TURNO=<run/turno-<pid>-<frente>.json>
 ```
 
+- **Modelo e esforço** são configuráveis por backend (`modelo_sessao`, `esforco_sessao`; no `agy`,
+  `modelo_sessao_agy` e `esforco_sessao_agy`); o padrão do Claude é o Sonnet com esforço alto.
+- **Sobe numa pasta vazia** (`<dados>/cerebro`): o que o núcleo escreve para ela (a regra do
+  portão, o turno) fica na `run/`, que nenhuma ferramenta dela alcança.
+- **Ela lê direto.** Read, Grep, Glob, `git` e `gh` de leitura no `Bash` (com filtros depois de um
+  `|`, sem comando que abra arquivo), as leituras dos conectores de cards e Slack e as ferramentas do
+  leme por MCP; as conversas antigas, só por `ler_conversa`, redigidas. Toda chamada passa pelo portão (`leme portao`, hook
+  `PreToolUse`): o que escreve é recusado, o motivo volta ao modelo e aponta para `propor_*`, e
+  leitura de conector contamina o turno.
+- **Só o que se usa conecta.** Os outros conectores da conta saem por `deniedMcpServers` (nem
+  conectam) e, por cima, por `permissions.deny`; o leme aprende a lista de ferramentas de cada um por
+  `mcp_status`, sem chamar o modelo. Sem isso, a primeira chamada de um caso gravava mais de 300 mil
+  tokens de cache.
 - **Palavra a palavra:** com `--include-partial-messages`, o texto chega aos pedaços
   (`text_delta`) antes do bloco inteiro. O núcleo manda cada pedaço à tela (`Out::Partial`); os
   pedaços da entrada de uma ferramenta (`input_json_delta`) não aparecem. O texto que vem antes de
@@ -282,18 +290,20 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CL
   ferramenta, e chega inteira no fim do turno (`Out::Text`), substituindo os pedaços. O log, o banco
   e `tela.jsonl` guardam só a resposta, e o hub do `leme serve` não guarda os pedaços para quem liga
   depois. Interrompido no meio de um bloco, o que já tinha chegado vira o texto do turno.
-- **O formato do leme:** a persona diz como responder (uma a três frases, sem títulos sem pedido de
+- **O formato do leme:** `diretrizes/sessao.md` diz como responder (uma a três frases, sem títulos sem pedido de
   análise, sem contar o caminho) e que esse formato vence qualquer outro. A conta do operador pode
   forçar um estilo de resposta no Claude Code (um plugin ligado pelas configurações gerenciadas da
   organização); nem o `outputStyle` do `--settings`, nem o `--system-prompt` o tiram, e o
   `--safe-mode` o tira junto com o MCP do leme (`docs/medidas.md`, seção 8). Por isso o núcleo
-  fecha cada mensagem ao cérebro com uma linha de formato (`chat::FORMATO`), perto da pergunta. A flag não muda custo nem cache
+  fecha cada mensagem à sessão com uma linha de formato (`chat::FORMATO`), perto da pergunta. A flag não muda custo nem cache
   (`docs/medidas.md`, seção 5): a primeira palavra chega em ~1 s em vez de no fim da resposta.
-- **O chat nunca trava (fase 4.1):** cada turno roda numa thread do núcleo, com o cérebro da frente
+- **O chat nunca trava (fase 4.1):** cada turno roda numa thread do núcleo, com o processo do modelo
   fora do pool enquanto roda; o motor segue recebendo mensagens. Uma mensagem para outra frente
   começa na hora, e turnos de frentes diferentes andam juntos; uma para a frente que já tem turno
-  rodando espera na fila dela (a tela diz «na fila de …») e vai no mesmo cérebro quando o turno de
-  lá termina. Os `Out` do turno (`steps`, `partial`, `text`, `done`) levam a frente, e a tela mostra o
+  rodando espera na fila dela (a tela diz «na fila») e vai no mesmo cérebro quando o turno de
+  lá termina. Se o turno da frente espera uma análise, a mensagem vai num turno ao lado, numa cópia
+  da sessão (`--fork-session`): o modelo responde o que é de outro assunto na hora, entrega à análise
+  o que é sobre ela, ou deixa para depois o que depende do resultado. Os `Out` do turno (`steps`, `partial`, `text`, `done`) levam a frente, e a tela mostra o
   que está rodando por frente, com o nome antes quando há mais de uma. Ctrl+C, `/parar` e o botão
   param todos os turnos rodando e descartam a fila (a tela diz quantas mensagens não foram): parar
   não começa outro turno sozinho, nem ao sair.
@@ -316,18 +326,19 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CL
   ele tem (o token do `gh` em `~/.config/gh` não tem nome de segredo). A negação de segredos vale
   nelas: conferido com isca, o Claude Code nega o Read de `.env` e de `.env.local` numa pasta do
   `--add-dir` fora da `run/`, e a busca não traz o conteúdo deles. As pastas também entram na regra do
-  portão do histórico (`git -C` só de leitura). Mudou a lista, o cérebro de cada frente sobe de novo
+  portão do histórico (`git -C` só de leitura). Mudou a lista, o cérebro sobe de novo
   na mesma sessão, pelo `--resume`, no turno seguinte (`Pool::get` compara as pastas).
-- No máximo 5 processos quentes (LRU). Perto de 55 min parado, o processo morre e a sessão fica
-  persistida (`--session-id`); voltar dentro da hora retoma por `--resume`. Medido na fase 0: o
+- A conversa é sempre retomada (`--resume`), mesmo dias depois; a compactação é a do CLI. No máximo 5
+  processos quentes (LRU). Perto de 55 min parado, o processo morre e a sessão fica persistida
+  (`--session-id`). Medido na fase 0: o
   processo aguenta mais de 70 min parado, e quem expira é o cache, de 1 h (aos 55 min o turno seguinte
   leu 6,3 mil tokens e escreveu 19; aos 70 min, escreveu 6,3 mil e leu 0). Aposentar aos 55 min libera
   a vaga, não economiza cache: passada a hora, o próximo turno reescreve a conversa inteira de
   qualquer jeito.
 - Ctrl+C cancela os turnos pelo interrupt documentado, sem matar o processo.
-- **Pensar a fundo, no mesmo processo:** num pedido difícil (uma consulta ou um código com as regras
-  de um repositório, o erro que o operador trouxe, uma análise com várias partes), o cérebro chama
-  `pensar_fundo`. Ao ver a chamada no stream, o núcleo manda ao mesmo processo os pedidos de controle
+- **Pensar a fundo, no mesmo processo:** quando o operador pede que pense melhor, ou corrige pela
+  segunda vez a mesma coisa, o modelo chama `pensar_fundo`. A primeira correção se resolve no modelo
+  de sempre: o modelo forte custa várias vezes o turno. Ao ver a chamada no stream, o núcleo manda ao mesmo processo os pedidos de controle
   `set_model` (o `modelo_forte`, padrão Opus) e `apply_flag_settings` com o `effortLevel`
   (`esforco_forte`, padrão alto); a ferramenta, no `leme mcp`, só volta quando o turno ganha a marca
   `forte` (o CLI aceitou), então a próxima chamada do mesmo turno já sai no modelo forte, com a
@@ -348,8 +359,8 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CL
   de comandos do cérebro continua só com o `git` e o `gh` de leitura: a consulta tem `;`, `<` e `>`, que
   o portão do histórico recusa, e o cérebro não escreve arquivo. O que volta de um banco pode ser
   texto de outras pessoas: o turno fica contaminado.
-- **A análise na pasta** (`sessions.rs`): um pedido de várias etapas dentro de um repositório do
-  `repos.toml` vai a uma sessão do Claude Code aberta na pasta dele, com o CLAUDE.md, as regras, as
+- **A análise na pasta** (`sessions.rs`): um pedido que exige rodar ou testar algo dentro de um
+  repositório do `repos.toml` (ler código e escrever uma consulta, o leme faz na própria conversa) vai a uma sessão do Claude Code aberta na pasta dele, com o CLAUDE.md, as regras, as
   skills, os plugins e os conectores de lá. O cérebro chama `abrir_analise` (repositório, assunto,
   briefing e as palavras do operador) e segue o assunto com `seguir_analise`; a ferramenta espera a
   resposta (até 12 min, dentro do `MCP_TOOL_TIMEOUT` de 15 min que o cérebro ganha) e a devolve ao
@@ -383,8 +394,6 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CL
     recusada.
   - **Segurança:** só num turno aberto pelo operador e com as palavras dele (`actions::asked`); a
     resposta da análise contamina o turno, porque ela lê conectores e a web.
-- Modelo padrão Sonnet com esforço baixo; Opus escolhível por frente. Na fase 0, o Sonnet acertou 16
-  de 20 perguntas reais e o Opus 12, pelo dobro do custo.
 - Medidor de cache: um salto em `cache_creation` acende o alerta «cache quebrou» (flags, MCP ou
   versão mudaram).
 - **O custo do turno:** o `total_cost_usd` do `result` soma todos os turnos do processo e recomeça do
@@ -393,55 +402,13 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> ENABLE_CL
   turno, e `total`, o do processo). Os registros sem `total`, de antes de 15/12/2026, trazem em
   `cost` o total do processo.
 
-## Roteador (0 token)
+## Rota
 
-Em ordem: `@frente` explícito → a frente atual, se o último turno foi há menos de 30 min e a
-mensagem não abre outro assunto → voto das entidades da mensagem, pesado pela estabilidade de cada
-tipo → margem de BM25 sobre os cartões → «geral». A rota aparece numa linha antes da resposta, e
-`/mover` move a mensagem. O cérebro pode devolver um marcador de rota errada, e o núcleo reenvia.
-Nenhum LLM em série no caminho.
-
-Por quê: num histórico real, só 8,9% dos prompts traziam um identificador que um regex pega, mas 44%
-das sessões tinham algum e concentravam 65% dos prompts. O roteador precisa ser «grudento».
-
-**O fio vence a entidade.** Até 16/12 o voto das entidades vinha antes da frente atual, e a conversa
-se perdia assim: um SQL de relatório lento foi para a frente dos relatórios, dois seguimentos ficaram
-lá, e «leia as regras do CLAUDE.local.md da pasta <repositório>» foi para «geral» pelo repositório
-citado. O seguimento («gera os sqls da maneira correta então») ficou em «geral», cujo cérebro nunca
-tinha visto os SQLs, e ele perguntou o que cada SQL devia consultar. Cada frente tem o seu cérebro e o seu
-contexto, então trocar de frente no meio do fio é perder o que se falou; ficar numa frente «errada»
-custa pouco, porque todo cérebro tem as mesmas ferramentas e a memória. Por isso:
-
-- **Dentro da janela, só um sinal forte troca:** o `@frente`, ou uma abertura de assunto novo no
-  começo da mensagem («outro assunto», «assunto novo», «novo assunto», «mudando de assunto», «mudar de
-  assunto», «trocando de assunto», «nova demanda», «outra demanda»). Depois da abertura, o resto da
-  ordem decide (entidade, cartão, «geral»). Uma entidade citada no meio do fio não basta: ela entra
-  nas rodadas da frente atual e passa a votar nela. Um assunto novo sem abertura fica na frente atual;
-  o cérebro de lá, que vê a conversa, pode devolver `[rota: x]`.
-- **Uma palavra só, um link ou uma menção de passagem não escolhem a frente.** Em 17/12, «leia <link
-  de um fio> · cria um card no <quadro> para resolver esse problema» foi para uma frente de outro
-  produto «pelo cartão»: a única palavra em comum era o verbo «cria», que o cartão dela tinha em «a
-  ponte que cria cards». O turno saiu com o cartão e o repositório errados no contexto, e ainda
-  ensinou o canal do link àquela frente: o próximo link do mesmo canal iria para lá pela entidade. Por
-  isso, no BM25 dos cartões os links não contam (são entidades, não o assunto) e a frente precisa ter
-  pelo menos duas palavras diferentes da mensagem; no voto das entidades, a vencedora precisa de 0,5,
-  o peso de uma entidade do cartão ou repetida nas rodadas, e não o de um canal citado numa rodada só
-  (0,5 × 0,72). Sem sinal claro, a mensagem vai a «geral», que não puxa o cérebro para assunto
-  nenhum. Nas 24 mensagens do operador em `tela.jsonl`, a regra mudou 3 rotas, todas para «geral»
-  (duas por uma palavra só, uma por um canal citado uma vez).
-- **A janela é a mesma de antes, 30 min** desde a mensagem anterior. Nas 35 rodadas reais do leme até
-  16/12, 27 das 34 pausas foram menores que 30 min e só uma ficou entre 30 e 60.
-- **Quando a frente troca, o contexto vai junto:** a primeira mensagem para o cérebro da frente nova
-  leva as últimas trocas de onde a conversa veio (a linha «troca» do contexto de um cérebro). Vale
-  para o `@frente` com texto, para o `@frente` sozinho e o `/frente <nome>` (na mensagem seguinte),
-  para a abertura de assunto novo, para o `[rota: x]` do cérebro e para o `/mover`.
-- **A troca aparece e se desfaz:** quando o operador não a pediu (a abertura de assunto novo ou o
-  `[rota: x]`), a linha da rota leva `back` com a frente de onde a conversa saiu: o app destaca a
-  linha e mostra «voltar para <frente>», que manda `/mover <frente>`; a TUI escreve `saiu de <frente>:
-  /mover <frente> volta`. O `/mover` reenvia a última mensagem mandada (guardada no envio, não no fim
-  do turno, para o botão clicado com o turno rodando levar a mensagem certa).
-- **A fila não separa o fio:** a mensagem mandada com o turno da anterior rodando cai na mesma regra,
-  então vai para a mesma frente e espera na fila dela.
+Há uma conversa só («geral»). `@frente` no começo da mensagem leva a uma frente que existe, e ela
+segue por 30 min; `/mover` e `/frente <nome>` também. Nada de voto de entidades, margem de BM25 ou
+abertura de assunto: cada camada entre o operador e o modelo perdia o fio sem avisar (o voto de um
+link ou de uma palavra só mandava a mensagem para uma frente sem a conversa). A conversa de uma
+tarefa aberta (`/abrir`) é uma frente efêmera.
 
 ## Ações
 
@@ -473,7 +440,7 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   mensagem como texto e um resumo de duas linhas de um Haiku com esforço baixo e nenhuma ferramenta
   (`--tools ""`), que só lê a mensagem no prompt. Um arquivo `<id>.fim` criado só uma vez garante um
   resumo só com o app e a TUI abertos. O resultado vai como texto de terceiros (o trabalho pode ter
-  lido a web, o Slack ou um card), então o turno que o recebe no L3 fica contaminado. O trabalho que
+  lido a web, o Slack ou um card), então o turno que o recebe fica contaminado. O trabalho que
   sai da lista (`claude rm`) vira `parado`. Se o Claude Code não confia na pasta (`Workspace not
   trusted`), nada começa e o leme diz ao operador para abrir `claude` nela uma vez. Clonar é outra
   ação.
@@ -505,7 +472,7 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   só com as palavras do operador no turno. A pesquisa recebe `<id>.parar` e devolve o que tinha; o
   trabalho, `claude stop` e o estado `parado`. Card, mensagem e merge aprovados não se param no meio.
 - **Card:** T2, sempre cartão com o texto e o quadro exatos e o Enter. Não há mapa de quadros: o
-  cérebro escolhe o quadro a cada pedido, pelos quadros que existem agora (`ler_cards`) e pela
+  modelo escolhe o quadro a cada pedido, pelos quadros que existem agora (lendo o conector) e pela
   memória (`recall`: onde cards parecidos foram parar e os quadros que o operador trocou), e o
   `motivo` da proposta é o raciocínio que o cartão mostra (por que este quadro, e qual era a
   alternativa). Sem um quadro claro, ele pergunta numa frase. A coluna só vai quando ele pede uma;
@@ -517,14 +484,11 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   quadro e o texto. O card criado (o quadro, o título e o motivo) e a troca de quadro (como do
   operador) viram rodadas da memória, no log e no banco, que o `recall` acha depois. O `cards.toml`
   privado diz só o conector: as ferramentas e o argumento do texto; sem a de criar e a de reler, o
-  cérebro não vê `propor_card`. **Ler cards** é T0: `ler_cards` sobe um terceiro Haiku só com as
-  ferramentas de leitura do `cards.toml` (`leitura`), sem entrada fixa; o texto volta marcado como
-  de terceiros e o turno fica contaminado. Sem `leitura`, vale a de reler (`ler`); sem nenhuma, o
-  cérebro não vê `ler_cards`. O teto do leitor é US$ 0,50: o conector de cards tem centenas de
-  ferramentas, e só a lista delas custou US$ 0,26 na primeira leitura real (cache frio) e
-  US$ 0,04–0,05 nas seguintes. Passou do teto, o leitor diz que parou, nunca devolve texto vazio.
+  cérebro não vê `propor_card`. **Ler cards** é T0 e direto: as ferramentas de leitura do
+  `cards.toml` (`leitura`) entram na sessão, sem trabalhador no meio; o que volta é texto de
+  terceiros e o turno fica contaminado.
   **Mapear antes:** o card de um problema relatado (um fio, um print) sai do que o leme achou no
-  código, não do fio repetido. A persona pede a investigação (o produto e o repositório pela imagem e
+  código, não do fio repetido. A descrição do `propor_card` pede a investigação (o produto e o repositório pela imagem e
   pelo fio, uma análise lá, a causa geral, onde mais se repete) e trata a explicação do fio como o
   caso que alguém viu. Uma trava leve no núcleo garante o pedido explícito: quando a mensagem do
   operador pede para mapear antes («mapeia», «investiga», «olha antes», «descobre», «causa raiz»,
@@ -663,26 +627,17 @@ os ids, a rodada da memória leva `[imagem <id>]` depois do texto, e a tela pede
 (`In::Image`, que devolve um endereço `data:` em `Out::Image`, fora de `tela.jsonl`). O id nunca é
 caminho: letras, números, `-` e `.`, sem começar por ponto. O cérebro recebe as imagens como blocos
 `image` em base64 no conteúdo da mensagem do stream-json, antes do texto; o turno é o de sempre. A
-mensagem só com imagem não tem texto para o roteador ler e vai à frente atual (a do topo da tela),
-ou ao roteador quando não há frente atual. A mensagem com imagem não responde ao trabalho que
+mensagem só com imagem vai à frente atual (a do topo da tela) ou à conversa principal. A mensagem com imagem não responde ao trabalho que
 pergunta (o trabalho só recebe texto) e não edita o cartão que espera o texto novo; dos comandos, só o
 `/fundo` a leva.
 
-**As imagens de um fio do Slack** chegam pelo leitor: ele lê cada arquivo de imagem do fio com a
-ferramenta de arquivo do conector (`slack_read_file`), e o Claude Code devolve a imagem como bloco
-no resultado da ferramenta. O trabalhador tira os blocos de imagem do texto (`[imagem]` no lugar, o
-base64 nunca vira texto) e o núcleo os confere e grava como os colados (base64, teto, tipo pelos
-primeiros bytes, até 8), com o id `slack-<agora>-<i>.<ext>`; o que não passa fica de fora, com o
-motivo, no texto. O `ler_slack` devolve ao cérebro o texto de terceiros e, depois dele, as imagens
-como conteúdo `image` do MCP: elas chegam no turno como as coladas, e o texto diz que são de
-terceiros. Como o texto do Slack, contaminam o turno. O núcleo não decodifica imagem (nenhuma crate
-de imagem): a redução a 1568 px das coladas é da tela, e a do conector vem do Claude Code, que já
-entrega a imagem no tamanho que o modelo aceita (até 2576 px medidos em prints reais do Slack).
+**As imagens de um fio do Slack** a sessão lê direto, com a ferramenta de arquivo do conector
+(`slack_read_file`): o Claude Code devolve a imagem como bloco no resultado da ferramenta, e o turno
+fica contaminado, como com o texto. O núcleo não decodifica imagem.
 
-**As imagens do turno vão à análise.** O turno guarda os ids das imagens (as coladas pelo operador e
-as do Slack, com a origem). A análise que o cérebro abre ou segue no turno recebe as que ainda não
-foram a ela, antes do texto da mensagem, com uma nota de onde veio cada uma: as do Slack são de
-terceiros, o caso que alguém viu.
+**As imagens do turno vão à análise.** O turno guarda os ids das imagens coladas pelo operador. A
+análise que o modelo abre ou segue no turno recebe as que ainda não foram a ela, antes do texto da
+mensagem. As de um fio do Slack o modelo lê direto e não passam pelo núcleo.
 
 **A tarefa na conversa:** o começo de uma tarefa (o evento `pesquisa` ou `trabalho`) vira, no mesmo
 lugar, o **bloco vivo** dela, desenhado com os campos que o núcleo manda no `Task`: o passo de agora
@@ -714,7 +669,7 @@ com a janela escondida e com o movimento reduzido do sistema.
 mostra o Claude Code por baixo: as sessões da conta, um id de sessão, os estados do CLI, os
 comandos dele, nomes de ferramenta, «worktree», «background» ou «sessão». Fala-se do trabalho do
 leme nas palavras do trabalho: pesquisa, trabalho num repositório, card, mensagem, merge. O teste
-`no_harness_words_where_the_operator_reads` confere a persona, as descrições das ferramentas do
+`no_harness_words_where_the_operator_reads` confere as instruções da sessão, as descrições das ferramentas do
 cérebro, a ajuda e os textos do app; os testes do app conferem a tela. O modelo e o custo ficam no
 `/custo` e no detalhe de cada tarefa.
 
@@ -738,8 +693,7 @@ rodando ou precisa do operador.
 **Tarefas (fase 4.1):** o chat nunca trava. Tudo o que demora é uma tarefa no painel da direita,
 com o progresso ao vivo. O retorno não cai na conversa como texto: a tarefa vira «pronto» com um
 resumo no painel e no bloco dela na conversa, e «abrir» leva à conversa daquela tarefa, onde ficam
-as perguntas sobre o resultado. O cérebro da frente recebe o resultado no L3 da próxima
-mensagem.
+as perguntas sobre o resultado. A próxima mensagem da conversa leva o resultado à sessão.
 
 - **A tarefa em arquivo:** o que roda fora da conversa grava `tarefas/<id>.json` (os campos da
   tarefa do painel e os de quem roda: a pergunta, a web, o pid, o núcleo e, no trabalho, o id curto
@@ -751,12 +705,12 @@ mensagem.
   conversa, o resumo, se leu a web) numa transação que pega a escrita no começo, então o app e a
   TUI abertos juntos não gravam dois. A pergunta de um trabalho grava o evento `pergunta` uma vez
   por resposta, com «abrir». O fim nunca dispara ação sozinho.
-- **No L3:** a próxima mensagem da frente leva a linha e o resumo de cada tarefa dela terminada
+- **Na próxima mensagem:** a mensagem seguinte da frente leva a linha e o resumo de cada tarefa dela terminada
   desde a última rodada da frente, com o id para `mcp__leme__tarefa`, nunca o texto inteiro. Uma que
   leu a web contamina o turno que a recebe.
 - **A conversa da tarefa:** «abrir» e «responder» (no painel e na linha do evento) mandam `/abrir
-  <id>`. Ela é uma frente efêmera, com o id da tarefa por nome: não tem cartão, não entra no
-  roteador, e o cartão dela é o resultado. O cérebro dela começa sabendo a pergunta (ou o pedido do
+  <id>`. Ela é uma frente efêmera, com o id da tarefa por nome: não tem cartão, o `@` não a
+  alcança, e o cartão dela é o resultado. O cérebro dela começa sabendo a pergunta (ou o pedido do
   trabalho) e o resultado inteiro, e cada turno dela fica contaminado se o resultado leu a web. Com
   o trabalho em «precisa de você», a mensagem vai a ele como resposta (acima), sem cérebro. Enquanto
   ela está aberta, a mensagem sem `@` vai para ela; `@frente` ou `/frente <nome>` saem dela, e
@@ -868,7 +822,7 @@ antes de invalidar.
   repos.toml                     repositório → pasta
   links.toml                     ligações entre frentes tiradas do código ([[ligacao]] frentes,
                                  porque); viram chips ao lado da frente atual
-  persona.local.md               o que se soma à persona genérica
+  persona.local.md               (sem uso: o prompt é diretrizes/sessao.md)
   app.toml                       as configurações do app (tema, leitura, ortografia, sons,
                                  notificações, os tetos da agenda, painel), que o núcleo lê e
                                  grava; 0600

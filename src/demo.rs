@@ -273,7 +273,7 @@ pub fn run_claude(args: &[String]) -> Res<()> {
         return demo_worker(demo_dir, &loja, rest);
     }
 
-    demo_brain(&loja)
+    demo_brain(&loja, rest)
 }
 
 fn demo_out(line: &str) {
@@ -624,8 +624,14 @@ fn env_sleep(var: &str) {
     }
 }
 
-fn demo_rule_path(settings_path: &str) -> Option<PathBuf> {
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(settings_path).ok()?).ok()?;
+fn demo_rule_path(settings: &str) -> Option<PathBuf> {
+    // `--settings` leva o JSON inline (o cérebro) ou o caminho de um arquivo (os trabalhadores).
+    let body = if settings.starts_with('{') {
+        settings.to_string()
+    } else {
+        std::fs::read_to_string(settings).ok()?
+    };
+    let v: Value = serde_json::from_str(&body).ok()?;
     let cmd = v["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str()?;
     let (_, after) = cmd.split_once(" portao ")?;
     let after = after.trim();
@@ -891,7 +897,7 @@ fn demo_mcp(exe: &Path, name: &str, args: Value) -> String {
     line
 }
 
-fn demo_brain(loja: &Path) -> Res<()> {
+fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
     let exe = std::env::current_exe()?;
     demo_out(r#"{"type":"system","subtype":"init"}"#);
     let (mut n, spent) = (0u64, std::cell::Cell::new(0u64));
@@ -929,6 +935,35 @@ fn demo_brain(loja: &Path) -> Res<()> {
             &json!({"type":"control_response","response":{"subtype":"success","request_id":id,"response":{}}}).to_string(),
         );
     };
+    // A leitura direta de um conector: a chamada passa pelo portão do cérebro, que é quem marca o
+    // turno como contaminado (o hook do Claude Code, aqui feito à mão).
+    let rule = args
+        .windows(2)
+        .find(|w| w[0] == "--settings")
+        .and_then(|w| demo_rule_path(&w[1]));
+    let reads = |n: u64, tool: &str| {
+        demo_out(
+            &json!({"type":"assistant","message":{"id":format!("m{n}r"),"usage":{},"content":[{"type":"tool_use","name":tool,"input":{}}]}}).to_string(),
+        );
+        if let Some(rule) = &rule {
+            let mut cmd = Command::new(&exe);
+            crate::platform::no_window(&mut cmd);
+            if let Ok(mut child) = cmd
+                .arg("portao")
+                .arg(rule)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = write!(stdin, "{}", json!({"tool_name":tool,"tool_input":{}}));
+                }
+                let _ = child.wait();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
     let re_agenda_count = regex::Regex::new(r"[0-9]+ orde[mn]s? agendadas?").unwrap();
     let re_deploy_id = regex::Regex::new(r"deploy de hoje[^\\]*?(agenda:[a-z0-9]+)").unwrap();
     let re_analise_id = regex::Regex::new(r"análise (s[0-9a-f]+)").unwrap();
@@ -940,6 +975,12 @@ fn demo_brain(loja: &Path) -> Res<()> {
             ctl(&raw);
             continue;
         }
+        if raw.contains("mcp_status") {
+            demo_out(
+                &json!({"type":"control_response","response":{"subtype":"success","request_id":"x","response":{"mcpServers":[{"name":"cartoes","status":"connected"},{"name":"claude.ai Slack","status":"connected"}]}}}).to_string(),
+            );
+            continue;
+        }
         if raw.contains("control_request") {
             let total = spent.get() as f64 / 1000.0;
             demo_out(
@@ -948,9 +989,14 @@ fn demo_brain(loja: &Path) -> Res<()> {
             );
             continue;
         }
+        // Só a mensagem e o que vem depois dela: as trocas de antes, que uma sessão nova leva, não
+        // escolhem a resposta.
         let line = raw
+            .split_once("[leme · fim das trocas")
+            .map_or(raw.as_str(), |(_, after)| after);
+        let line = line
             .split_once("[leme · formato")
-            .map_or(raw.as_str(), |(before, _)| before);
+            .map_or(line, |(before, _)| before);
         n += 1;
         if line.contains(r#""type":"image""#) {
             let k = line.matches(r#""type":"image""#).count();
@@ -1083,7 +1129,7 @@ fn demo_brain(loja: &Path) -> Res<()> {
             );
             say(
                 n,
-                "Comecei a pesquisa; ela aparece no painel, e o resultado chega na próxima mensagem desta frente.",
+                "Comecei a pesquisa; ela aparece no painel, e o resultado chega na sua próxima mensagem.",
             );
             end(12);
         } else if line.contains("só a Ana") {
@@ -1111,12 +1157,7 @@ fn demo_brain(loja: &Path) -> Res<()> {
             );
             end(30);
         } else if line.contains("fio") || line.contains("Slack") || line.contains("slack") {
-            step(n, "ler_slack");
-            demo_mcp(
-                &exe,
-                "ler_slack",
-                json!({"pedido":"o fio do time no canal C0LOJA42"}),
-            );
+            reads(n, "mcp__claude_ai_Slack__slack_read_thread");
             step(n, "entity");
             step(n, "propor_envio");
             demo_mcp(
@@ -1208,7 +1249,7 @@ fn demo_brain(loja: &Path) -> Res<()> {
             end(240);
         } else if line.contains("card") {
             step(n, "recall");
-            step(n, "ler_cards");
+            reads(n, "mcp__cartoes__ler_card");
             step(n, "propor_card");
             demo_mcp(
                 &exe,
@@ -1349,10 +1390,15 @@ pub fn setup(dir: &Path) -> Res<()> {
     let (conf, data) = (dir.join("config"), dir.join("data"));
     std::fs::create_dir_all(&conf)?;
     std::fs::create_dir_all(data.join("cards"))?;
+    // `LEME_DEMO_FUSO`: o `fuso_horas` do demo, com que um teste fixa a hora que o núcleo vê.
+    let tz: i64 = std::env::var("LEME_DEMO_FUSO")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     std::fs::write(
         conf.join("config.toml"),
         format!(
-            "config_dir = {}\nmodelo = \"sonnet\"\n",
+            "config_dir = {}\nmodelo_sessao = \"sonnet\"\nfuso_horas = {tz}\n",
             toml_str(&dir.join("claude"))
         ),
     )?;
@@ -2247,9 +2293,9 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
         images: vec![],
     });
     screen.push(Out::Route {
-        ws: "fretes".into(),
-        why: "pelo CI".into(),
-        line: "→ fretes · pelo CI".into(),
+        ws: "geral".into(),
+        why: "continua".into(),
+        line: String::new(),
         back: None,
     });
     let tools: Vec<String> = [
@@ -2263,7 +2309,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
     .chain(std::iter::repeat_n("subiu um trabalho".to_string(), 4))
     .collect();
     screen.push(Out::Done {
-        ws: "fretes".into(),
+        ws: "geral".into(),
         tools,
         line: "conferiu 4 PRs · subiu 4 trabalhos · 2,1 s · US$ 0,031".into(),
         work: "conferiu 4 PRs · subiu 4 trabalhos".into(),
@@ -2276,7 +2322,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
         error: None,
     });
     screen.push(Out::Text {
-        ws: "fretes".into(),
+        ws: "geral".into(),
         text: "Subi 4 trabalhos, um por PR com CI vermelho. Daqui eu só aviso o que terminar ou precisar de você; o resto fica no painel.".into(),
     });
     screen.extend((1..=4).filter_map(|i| event(&format!("trabalho:w{i:02}"))));

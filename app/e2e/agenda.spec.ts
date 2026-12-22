@@ -40,8 +40,12 @@ function spy() {
   }
 }
 
+/** O fuso que põe o núcleo do demo por volta do meio-dia. Perto da meia-noite, a ordem sem «até»
+ * acaba na primeira vez, e o que venceu há 10 min já não é de «hoje». */
+const noon = () => ({ LEME_DEMO_FUSO: String(12 - new Date().getUTCHours()) })
+
 test('a ordem dada na conversa: no painel, quieta sem novidade, listada e cancelada pelo painel', async () => {
-  const { page, close } = await launch()
+  const { page, close } = await launch({ env: noon() })
   try {
     await ask(page, 'de 15 em 15 minutos, confere a versão no ar e me chama quando subir', 1)
     const agenda = page.getByTestId('agendado')
@@ -111,7 +115,7 @@ test('a novidade vira tarefa pronta, e o lembrete chega na hora, com o som e a n
 test('com o leme fechado nada roda: ao abrir, uma linha diz o que passou', async () => {
   const demo = demoDir()
   order(demo, { id: 'agenda:passou', kind: 'lembrete', title: 'revisar o PR do frete', next: Date.now() - 10 * 60_000 })
-  const { page, close } = await launch({ demo })
+  const { page, close } = await launch({ demo, env: noon() })
   try {
     await expect(page.locator('.note', { hasText: 'com o leme fechado: o lembrete «revisar o PR do frete» era hoje às' })).toBeVisible({ timeout: 10_000 })
     await expect(page.locator('.event.lembrete')).toHaveCount(0)

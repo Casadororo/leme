@@ -257,7 +257,11 @@ impl App {
                     Some(b) => format!("{line} · saiu de {b}: /mover {b} volta"),
                     None => line,
                 };
-                vec![(Kind::Dim, line)]
+                // A conversa de sempre vem sem linha.
+                match line.is_empty() {
+                    true => Vec::new(),
+                    false => vec![(Kind::Dim, line)],
+                }
             }
             // O «ver» do app, aqui à vista: uma linha recuada por item, já com teto.
             Out::Event {

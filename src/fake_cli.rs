@@ -142,7 +142,10 @@ fn extract_rule_from_settings(settings_path: &str) -> Option<String> {
 }
 
 fn copy_turno_andamento(dest: &str) {
-    let Ok(rd) = fs::read_dir(".") else { return };
+    // Os turnos ficam na `run/`, ao lado da pasta de onde o trabalhador sobe.
+    let Ok(rd) = fs::read_dir("../run") else {
+        return;
+    };
     let mut content = String::new();
     let mut paths: Vec<PathBuf> = rd
         .flatten()
@@ -604,6 +607,12 @@ fn brain_mode(args: &[String], all: &str) {
             ctl(&line, &mut model);
             continue;
         }
+        if line.contains("mcp_status") {
+            out(
+                "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"x\",\"response\":{\"mcpServers\":[{\"name\":\"claude.ai Slack\",\"status\":\"connected\",\"tools\":[{\"name\":\"slack_read_channel\"},{\"name\":\"slack_send_message\"}]},{\"name\":\"cartoes\",\"status\":\"connected\"}]}}}",
+            );
+            continue;
+        }
         if line.contains("control_request") {
             out(&format!(
                 "{{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":{},\"usage\":{{}}}}",
@@ -612,6 +621,95 @@ fn brain_mode(args: &[String], all: &str) {
             continue;
         }
         n += 1;
+        append_line("prompts.txt", &line);
+        // Como o CLI de verdade: retomar uma sessão que não existe devolve erro sem texto e sai.
+        if all.contains("--resume sumida") {
+            out(
+                "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"errors\":[\"No conversation found with session ID: sumida\"]}",
+            );
+            std::process::exit(1);
+        }
+        if line.contains("FALHA_DE_CLI") {
+            out("{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0}");
+            std::process::exit(1);
+        }
+        // Um 400 que o leme não conhece: do histórico guardado (só a sessão retomada) ou do pedido.
+        if line.contains("PEDIDO_RECUSADO")
+            || (line.contains("HISTORICO_RECUSADO") && all.contains("--resume"))
+        {
+            out(
+                "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"API Error: 400 due to tool use concurrency issues.\"}",
+            );
+            continue;
+        }
+        // Uma falha passageira da API: sempre, ou só na primeira tentativa.
+        let once = line.contains("TROPECO") && !std::path::Path::new("tropecou").exists();
+        if once || line.contains("SOBRECARGA") {
+            let _ = fs::write("tropecou", "");
+            out(
+                "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"API Error: 529 Overloaded\"}",
+            );
+            continue;
+        }
+        // Um turno que o CLI abre sozinho (um comando em segundo plano que terminou).
+        let alone = |text: &str, origin: &str| {
+            out(&format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"z{n}\",\"usage\":{{}},\"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}]}}}}"
+            ));
+            out(&format!(
+                "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":{},\"result\":\"{text}\"{origin},\"usage\":{{}}}}",
+                total(n)
+            ));
+        };
+        // Ele está em andamento quando a mensagem chega: vem antes do eco dela, marcado.
+        if line.contains("NA_CORRIDA") {
+            alone(
+                "resposta atrasada",
+                ",\"origin\":{\"kind\":\"task-notification\"}",
+            );
+        }
+        if all.contains("--replay-user-messages") {
+            out("{\"type\":\"user\",\"isReplay\":true,\"message\":{\"content\":\"x\"}}");
+        }
+        // Termina o turno e, depois, abre outro sem ninguém pedir.
+        if line.contains("SEGUNDO_PLANO") {
+            alone("estou confirmando", "");
+            std::thread::sleep(Duration::from_millis(200));
+            alone("eram 406 commits", "");
+            continue;
+        }
+        // No turno ao lado de uma análise, o modelo diz de quem é a mensagem. O aviso dele cita o
+        // pedido anterior, então só o turno de lá demora.
+        let aside = line.contains("continua rodando");
+        if line.contains("DEMORADO") && !aside {
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        let whose = match () {
+            _ if aside && line.contains("CORRIGE_A_ANALISE") => Some("[para a análise]"),
+            _ if aside && line.contains("ESPERA_O_RESULTADO") => Some("[depois]"),
+            _ => None,
+        };
+        if let Some(whose) = whose {
+            // O turno ao lado que propõe: o teste cria o cartão no lugar do `leme mcp`, e só então
+            // o turno termina.
+            if line.contains("PROPOE_UM_CARTAO") {
+                let _ = fs::write("quer-cartao", "");
+                for _ in 0..200 {
+                    if std::path::Path::new("cartao-ok").exists() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+            out(&format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"q{n}\",\"usage\":{{}},\"content\":[{{\"type\":\"text\",\"text\":\"{whose}\"}}]}}}}"
+            ));
+            out(&format!(
+                "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":{},\"usage\":{{\"output_tokens\":5}}}}",
+                total(n)
+            ));
+            continue;
+        }
         if line.contains("parcial") {
             delta("Antes ");
             delta("da busca.");

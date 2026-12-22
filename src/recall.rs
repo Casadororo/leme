@@ -5,6 +5,7 @@ use crate::time::{self, DAY_MS};
 use crate::{Res, check, db};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 pub struct Hit {
     pub n: i64,
@@ -175,6 +176,96 @@ pub fn recall(
         add_seals(cfg, &mut hits);
     }
     Ok(hits)
+}
+
+/// O quanto de uma rodada o `recall` e o `entity` do cérebro trazem: a rodada inteira até aqui, e
+/// `abrir` traz o resto. Antes eram 200 caracteres em volta da palavra, e o número de um card que
+/// estava longe dela nunca chegava ao modelo.
+pub const WHOLE: usize = 6_000;
+
+/// Troca o trecho de cada achado pela rodada inteira (até `WHOLE` caracteres; a rodada maior termina
+/// com a indicação de abri-la pelo id).
+pub fn widen(c: &Connection, hits: &mut [Hit]) -> Res<()> {
+    let mut st = c.prepare_cached("SELECT text FROM round WHERE id = ?1")?;
+    for h in hits {
+        let text: String = st.query_row([&h.id], |r| r.get(0))?;
+        h.snippet = match text.char_indices().nth(WHOLE) {
+            Some((i, _)) => format!(
+                "{}… (a rodada continua: abrir_memoria {})",
+                &text[..i],
+                h.id
+            ),
+            None => text,
+        };
+    }
+    Ok(())
+}
+
+/// A rodada inteira pelo id (`abrir_memoria`): a data, o repositório, a origem, a fonte e o texto.
+pub fn open(c: &Connection, cfg: &Config, id: &str) -> Res<Option<String>> {
+    if marked(c)?.contains(id) {
+        return Ok(Some(
+            "o operador marcou que esta lembrança não vale mais: não a afirme nem use".into(),
+        ));
+    }
+    let row = c.query_row(
+        "SELECT at, origin, project, src, text FROM round WHERE id = ?1",
+        [id],
+        |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        },
+    );
+    match row {
+        Ok((at, origin, project, src, text)) => Ok(Some(format!(
+            "{} · {} · {} · {}\n{text}\n",
+            time::date(at, cfg.tz_hours),
+            cfg.project_name(&project),
+            origin,
+            src
+        ))),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Os ids das rodadas que o operador marcou «não vale mais».
+pub fn marked(c: &Connection) -> Res<HashSet<String>> {
+    let mut st = c.prepare_cached("SELECT id FROM invalid WHERE kind = 'trecho'")?;
+    let ids = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    Ok(ids)
+}
+
+/// Os cartões das frentes que casam com a pergunta, no máximo dois: é o que o operador escreveu
+/// sobre cada assunto, na tela de memória ou no arquivo.
+pub fn cards_of(c: &Connection, text: &str) -> Res<String> {
+    const CARD: usize = 1_500;
+    let Some(q) = fts_query(text) else {
+        return Ok(String::new());
+    };
+    // Sem a tabela (nenhum núcleo sincronizou os cartões neste banco), não há o que achar.
+    let Ok(mut st) = c.prepare_cached(
+        "SELECT id, card FROM ws_fts WHERE ws_fts MATCH ?1 ORDER BY bm25(ws_fts) LIMIT 2",
+    ) else {
+        return Ok(String::new());
+    };
+    let rows = st.query_map([q], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut out = String::new();
+    for row in rows {
+        let (id, card) = row?;
+        out += &format!(
+            "cartão da frente «{id}», escrito pelo operador:\n{}\n\n",
+            crate::context::cut(card.trim(), CARD)
+        );
+    }
+    Ok(out)
 }
 
 /// Um fato que o operador mandou guardar (`guardar_na_memoria`) e a frente onde ele o disse.
@@ -442,6 +533,7 @@ pub fn hits_text(cfg: &Config, hits: &[Hit]) -> String {
             h.src,
             h.snippet.split_whitespace().collect::<Vec<_>>().join(" ")
         ));
+        out.push_str(&format!("   id: {}\n", h.id));
         let sealed: Vec<String> = h.seals.iter().map(|(e, s)| format!("{e} {s}")).collect();
         let rest: Vec<&str> = h
             .entities
@@ -624,5 +716,41 @@ mod tests {
             w.starts_with('…') && w.ends_with('…') && w.contains("tabela_pedidos"),
             "{w}"
         );
+    }
+    /// A rodada que o operador marcou «não vale mais» não abre, e o cartão que ele escreveu é achado.
+    #[test]
+    fn marked_rounds_stay_closed_and_front_cards_are_found() {
+        let cfg = crate::fronts::tests::config("recall-marcada");
+        cfg.ensure_data_dir().unwrap();
+        let cards = crate::fronts::cards_dir(&cfg);
+        std::fs::create_dir_all(&cards).unwrap();
+        std::fs::write(
+            cards.join("faturas.md"),
+            "# Faturas\nO lote de faturas fecha na sexta.\n",
+        )
+        .unwrap();
+        let c = crate::db::open(&cfg.db_path()).unwrap();
+        crate::fronts::sync(&c, &cfg).unwrap();
+        let found = cards_of(&c, "quando fecha o lote de faturas?").unwrap();
+        assert!(
+            found.contains("frente «faturas»") && found.contains("na sexta"),
+            "{found}"
+        );
+        assert!(cards_of(&c, "kubernetes").unwrap().is_empty());
+
+        c.execute(
+            "INSERT INTO round(id, session, at, ws, origin, src, text) VALUES('r1','s1',1,'geral','terminal','x','o prazo é quinta')",
+            [],
+        )
+        .unwrap();
+        assert!(open(&c, &cfg, "r1").unwrap().unwrap().contains("quinta"));
+        crate::db::invalidate(&c, "trecho", "r1", 2, false).unwrap();
+        let shut = open(&c, &cfg, "r1").unwrap().unwrap();
+        assert!(
+            shut.contains("não vale mais") && !shut.contains("quinta"),
+            "{shut}"
+        );
+        assert!(marked(&c).unwrap().contains("r1"));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

@@ -136,10 +136,10 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
             "mine", "route", "front", "steps", "steps", "steps", "text", "done"
         ]
     );
-    assert_eq!(turn[1]["ws"], "pedidos");
+    assert_eq!(turn[1]["ws"], "geral");
     assert_eq!(turn[5]["line"], "lembrou 3");
     assert_eq!(turn[7]["contaminated"], false);
-    assert_eq!(turn[7]["ws"], "pedidos");
+    assert_eq!(turn[7]["ws"], "geral");
 
     s.send(json!({"t": "line", "text": "responde no fio do time que voltou por outro motivo"}));
     let turn = until(&mut s, "proposal");
@@ -199,7 +199,7 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
         )),
         "{last}"
     );
-    assert_eq!(last["ws"], "pedidos");
+    assert_eq!(last["ws"], "geral");
 
     close(s);
     let _ = std::fs::remove_dir_all(&dir);
@@ -339,7 +339,7 @@ fn the_deep_research_runs_in_the_background() {
         .expect("fretes respondeu");
     assert!(fretes < got.len() - 1, "fretes esperou a pesquisa");
     let last = tasks.last().unwrap();
-    assert_eq!(last["ws"], "pedidos");
+    assert_eq!(last["ws"], "geral");
     assert_eq!(
         last["summary"],
         "A importação em lote duplica porque grava o pedido antes de conferir a chave \
@@ -350,7 +350,7 @@ fn the_deep_research_runs_in_the_background() {
         event["line"]
             .as_str()
             .unwrap()
-            .ends_with(" · pedidos · pesquisa terminou: Por que a importação em lote duplica pedido e o webhook não?"),
+            .ends_with(" · geral · pesquisa terminou: Por que a importação em lote duplica pedido e o webhook não?"),
         "{event}"
     );
     eprintln!(
@@ -454,10 +454,18 @@ fn serve_demo_transcribes_and_speaks_without_persisting_audio() {
     assert_eq!(vs["status"]["stt_ready"], true);
     assert_eq!(vs["status"]["tts_local_ready"], true);
 
-    // Um WAV PCM 16-bit mono mínimo válido (16 kHz, 4 amostras) em base64.
-    const MINI_WAV_B64: &str =
+    // Um WAV só de silêncio não vira texto: a tela diz que não ouviu fala e não envia nada.
+    const SILENT_WAV_B64: &str =
         "UklGRiwAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQgAAAAAAAAAAAAAAAA=";
-    c.send(json!({"t": "transcribe", "wav_b64": MINI_WAV_B64, "lang": "pt"}));
+    c.send(json!({"t": "transcribe", "wav_b64": SILENT_WAV_B64, "lang": "pt"}));
+    let quiet = until(&mut c, "transcript").pop().unwrap();
+    assert_eq!(
+        (&quiet["text"], &quiet["error"]),
+        (&json!(""), &Value::Null),
+        "{quiet}"
+    );
+
+    c.send(json!({"t": "transcribe", "wav_b64": sound_wav_b64(), "lang": "pt"}));
     let tr = until(&mut c, "transcript").pop().unwrap();
     assert_eq!(tr["error"], Value::Null, "{tr}");
     assert_eq!(tr["text"], "qual é o estado do PR do frete?");
@@ -479,11 +487,59 @@ fn serve_demo_transcribes_and_speaks_without_persisting_audio() {
         "{sp}"
     );
 
+    // O texto longo sai em vários áudios, um por trecho, e o primeiro não espera o último.
+    let long = "Uma frase da resposta do leme. ".repeat(40);
+    c.send(json!({"t": "speak", "id": 7, "text": long}));
+    let first = until(&mut c, "speech").pop().unwrap();
+    assert_eq!(
+        (&first["id"], &first["more"]),
+        (&json!(7), &json!(true)),
+        "{first}"
+    );
+    while until(&mut c, "speech").pop().unwrap()["more"] == true {}
+
     // Áudio nunca vai para `tela.jsonl`.
     let saved = std::fs::read_to_string(dir.join("data/tela.jsonl")).unwrap_or_default();
     assert!(!saved.contains("UklGR"), "{saved}");
     close(c);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Um WAV PCM 16-bit mono a 16 kHz com 0,4 s de som entre dois silêncios, em base64.
+fn sound_wav_b64() -> String {
+    let samples: Vec<i16> = (0..16_000)
+        .map(|i| match i {
+            4_800..11_200 => {
+                let volume = if i < 6_720 { 2_500 } else { 6_000 };
+                if i % 40 < 20 { volume } else { -volume }
+            }
+            _ => 0,
+        })
+        .collect();
+    let size = samples.len() as u32 * 2;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + size).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend([1u16, 1].iter().flat_map(|v| v.to_le_bytes()));
+    wav.extend([16_000u32, 32_000].iter().flat_map(|v| v.to_le_bytes()));
+    wav.extend([2u16, 16].iter().flat_map(|v| v.to_le_bytes()));
+    wav.extend(b"data");
+    wav.extend(size.to_le_bytes());
+    wav.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
+    const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    wav.chunks(3)
+        .flat_map(|c| {
+            let n = c
+                .iter()
+                .enumerate()
+                .fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
+            (0..4).map(move |i| match i <= c.len() {
+                true => ABC[(n >> (18 - 6 * i)) as usize & 63] as char,
+                false => '=',
+            })
+        })
+        .collect()
 }
 
 /// O texto das respostas de um turno.

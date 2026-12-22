@@ -1578,10 +1578,8 @@ pub fn prompt_line(cfg: &Config, c: &Connection, ws: &str, now: i64) -> Res<Stri
     ))
 }
 
-/// O operador escreveu à frente `ws` enquanto o turno dela espera uma sessão: a mensagem vai para a
-/// sessão, na próxima pausa (`tasks::Delivery`), em vez da fila da frente. Sem sessão trabalhando
-/// para a frente, nada.
-pub fn tell_running(cfg: &Config, c: &Connection, ws: &str, text: &str) -> Option<Res<String>> {
+/// A sessão que o turno da frente `ws` está esperando agora: o id e o assunto.
+pub fn waiting_on(cfg: &Config, c: &Connection, ws: &str) -> Option<(String, String)> {
     let run = cfg.data_dir.join("run");
     let id = std::fs::read_dir(&run).ok()?.flatten().find_map(|e| {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -1595,6 +1593,13 @@ pub fn tell_running(cfg: &Config, c: &Connection, ws: &str, text: &str) -> Optio
         .ok()
         .flatten()
         .map_or(id.clone(), |s| s.subject);
+    Some((id, subject))
+}
+
+/// Uma mensagem do operador que é sobre a análise que a frente espera: vai para a sessão, na próxima
+/// pausa (`tasks::Delivery`). Sem sessão trabalhando para a frente, nada.
+pub fn tell_running(cfg: &Config, c: &Connection, ws: &str, text: &str) -> Option<Res<String>> {
+    let (id, subject) = waiting_on(cfg, c, ws)?;
     Some(
         tasks::queue_told(&queue(&folder(cfg, &id)), text, &subject)
             .map(|()| format!("vai na próxima pausa da análise «{subject}»")),

@@ -41,7 +41,16 @@ const PLAIN: &str = "-_./:=@^~,%+";
 
 /// As palavras do comando como o shell as entregaria ao programa, ou o motivo da recusa.
 pub fn words(cmd: &str) -> Result<Vec<String>, String> {
-    if let Some(c) = cmd.chars().find(|c| CHAINS.contains(c)) {
+    words_in(cmd, false)
+}
+
+/// `relaxed`: um pedaço já separado por `segments`. `; | & < > $` entre aspas simples são texto (o
+/// padrão de um `grep 'a|b'`); entre aspas duplas, `$` e a crase expandem e continuam recusados.
+fn words_in(cmd: &str, relaxed: bool) -> Result<Vec<String>, String> {
+    if let Some(c) = cmd
+        .chars()
+        .find(|c| CHAINS.contains(c) && (!relaxed || matches!(c, '\n' | '\r')))
+    {
         let c = if c == '\n' || c == '\r' {
             "quebra de linha".to_string()
         } else {
@@ -66,9 +75,9 @@ pub fn words(cmd: &str) -> Result<Vec<String>, String> {
                 loop {
                     match chars.next() {
                         Some(q) if q == c => break,
-                        Some('\\' | '!') if c == '"' => {
-                            return Err("barra invertida ou «!» entre aspas duplas: use aspas \
-                                        simples"
+                        Some('\\' | '!' | '$' | '`') if c == '"' => {
+                            return Err("barra invertida, «!», «$» ou crase entre aspas duplas: \
+                                        use aspas simples"
                                 .into());
                         }
                         Some(x) => word.push(x),
@@ -347,6 +356,14 @@ fn plain(arg: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// O próprio git diz se a pasta está numa árvore de trabalho.
+fn work_tree(dir: &str) -> bool {
+    std::process::Command::new("git")
+        .args(["-C", dir, "rev-parse", "--is-inside-work-tree"])
+        .output()
+        .is_ok_and(|o| o.status.success() && o.stdout.starts_with(b"true"))
+}
+
 fn git(w: &[String], rule: &Value) -> Result<(), String> {
     let use_ = "use git -C <pasta> <subcomando> …";
     if w.len() < 4 || w[1] != "-C" {
@@ -358,6 +375,11 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
         .unwrap_or_default();
     if !inside(&w[2], dirs) {
         return Err(format!("{} fica fora das pastas deste trabalhador", w[2]));
+    }
+    // Fora de um repositório o `git diff a b` vira `--no-index`: compara dois arquivos quaisquer e
+    // imprime um `.env` inteiro.
+    if std::path::Path::new(&w[2]).is_dir() && !work_tree(&w[2]) {
+        return Err(format!("{} não está num repositório git", w[2]));
     }
     let sub = GIT.iter().find(|g| g.sub == w[3]).ok_or_else(|| {
         let subs: Vec<&str> = GIT.iter().map(|g| g.sub).collect();
@@ -493,11 +515,6 @@ fn gh_args(w: &[String]) -> Result<(Vec<Flag<'_>>, Vec<&str>), String> {
                 None => (long, None),
             }
         } else if let Some(short) = a.strip_prefix('-') {
-            if short.chars().count() != 1 {
-                return Err(format!(
-                    "{a}: uma opção curta por vez, com o valor separado (-L 50)"
-                ));
-            }
             (short, None)
         } else {
             loose.push(a.as_str());
@@ -530,6 +547,27 @@ fn known_repo(rule: &Value, name: &str) -> bool {
         .any(|r| r.eq_ignore_ascii_case(name))
 }
 
+/// A palavra é a opção, curta, longa ou longa com `=`.
+fn flag(word: &str, short: &str, long: &str) -> bool {
+    word == short
+        || word
+            .strip_prefix(long)
+            .is_some_and(|r| r.is_empty() || r.starts_with('='))
+}
+
+/// A expressão usa `env` ou `$ENV` (e não um campo `.env`).
+fn reads_env(expr: &str) -> bool {
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let b = expr.as_bytes();
+    ["env", "ENV"].iter().any(|word| {
+        expr.match_indices(word).any(|(i, _)| {
+            let before = i.checked_sub(1).map(|j| b[j]);
+            !before.is_some_and(|c| ident(c) || c == b'.')
+                && !b.get(i + 3).copied().is_some_and(ident)
+        })
+    })
+}
+
 /// O caminho da `api` sem a barra do começo e sem a consulta.
 fn endpoint(e: &str) -> &str {
     let e = e.trim_start_matches('/');
@@ -544,16 +582,37 @@ fn gh(w: &[String], rule: &Value) -> Result<(), String> {
     if !api && !GH.contains(&pair.as_str()) {
         return Err(format!("gh {pair} não é leitura: {use_}"));
     }
-    let (flags, loose) = gh_args(&w[if api { 2 } else { 3 }..])?;
-    for f in &flags {
-        if matches!(f.name, "web" | "w" | "hostname") {
-            let dash = if f.name.len() == 1 { "-" } else { "--" };
+    let args = &w[if api { 2 } else { 3 }..];
+    // O que muda o alcance se confere nas palavras cruas: quais opções levam valor muda com o
+    // subcomando, e o que se toma aqui por valor de uma o gh pode ler como outra opção. Na dúvida,
+    // recusa.
+    for a in args {
+        if a.len() > 2 && a.starts_with('-') && !a.starts_with("--") {
             return Err(format!(
-                "gh {dash}{} abre o navegador ou outro servidor: leia pela linha de comando",
-                f.name
+                "{a}: uma opção curta por vez, com o valor separado (-L 50); busca que começa por - \
+                 vai junto (--search=-label:x)"
+            ));
+        }
+        let bad = [("-w", "--web"), ("--hostname", "--hostname")]
+            .iter()
+            .any(|(short, long)| flag(a, short, long));
+        if bad {
+            return Err(format!(
+                "gh {a} abre o navegador ou outro servidor: leia pela linha de comando"
+            ));
+        }
+        let lower = a.to_ascii_lowercase();
+        if !api && (lower.starts_with("http:") || lower.starts_with("https:")) {
+            return Err(format!(
+                "{a}: passe o número ou a branch, com -R para o repositório"
             ));
         }
     }
+    // O `jq` do gh lê o ambiente do processo (`env`, `$ENV`), onde podem estar tokens.
+    if args.iter().any(|a| flag(a, "-q", "--jq")) && w.iter().any(|a| reads_env(a)) {
+        return Err("--jq com env lê o ambiente do leme: não vale".into());
+    }
+    let (flags, loose) = gh_args(args)?;
     if api {
         for f in &flags {
             if !API.contains(&f.name) {
@@ -584,13 +643,23 @@ fn gh(w: &[String], rule: &Value) -> Result<(), String> {
         }
         return Ok(());
     }
-    let repo = flags
-        .iter()
-        .find(|f| matches!(f.name, "R" | "repo"))
-        .and_then(|f| f.value)
-        .ok_or(format!("falta -R <dono/repo>: {use_}"))?;
-    if !known_repo(rule, repo) {
-        return Err(format!("{repo} não é um repositório desta pergunta"));
+    // Todo `-R`, e não o primeiro: o gh usa o último.
+    let mut named = false;
+    for (i, a) in args.iter().enumerate() {
+        if !flag(a, "-R", "--repo") {
+            continue;
+        }
+        let repo = match a.strip_prefix("--repo=") {
+            Some(v) => v,
+            None => args.get(i + 1).ok_or(format!("{a} sem valor"))?,
+        };
+        if !known_repo(rule, repo) {
+            return Err(format!("{repo} não é um repositório desta pergunta"));
+        }
+        named = true;
+    }
+    if !named {
+        return Err(format!("falta -R <dono/repo>: {use_}"));
     }
     if let Some(a) = loose.iter().find(|a| a.contains(':')) {
         return Err(format!(
@@ -613,6 +682,202 @@ pub fn check(cmd: &str, rule: &Value) -> Result<(), String> {
         _ => Err("só git e gh de leitura".into()),
     };
     checked.map_err(|e| format!("{BLOCKED} {e}"))
+}
+
+/// Divide o comando nos `;`, `|`, `&&` e `||` que ficam fora de aspas. Recusa o resto que o shell
+/// interpretaria: um `&` sozinho (segundo plano), `<`, `>` (redirecionamento), `$` e crase fora de
+/// aspas simples, e a quebra de linha em qualquer lugar. Cada pedaço é conferido sozinho, e diz se
+/// lê o anterior por um `|`.
+pub fn segments(cmd: &str) -> Result<Vec<(bool, String)>, String> {
+    let (mut out, mut cur, mut piped) = (Vec::new(), String::new(), false);
+    let (mut quote, mut chars) = (None::<char>, cmd.chars().peekable());
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (_, '\n' | '\r') => return Err("quebra de linha encadeia: rode numa linha só".into()),
+            (Some(q), c) if c == q => {
+                quote = None;
+                cur.push(c);
+            }
+            (Some('"'), '$' | '`') => {
+                return Err("«$» ou crase entre aspas duplas expande: use aspas simples".into());
+            }
+            (Some(_), c) => cur.push(c),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                cur.push(c);
+            }
+            (None, '$' | '`') => return Err(format!("«{c}» substitui ou expande: não use")),
+            (None, '<' | '>') => return Err(format!("«{c}» redireciona: o leme só lê")),
+            (None, ';') => {
+                out.push((piped, std::mem::take(&mut cur)));
+                piped = false;
+            }
+            (None, '|') => {
+                out.push((piped, std::mem::take(&mut cur)));
+                piped = chars.next_if_eq(&'|').is_none();
+            }
+            (None, '&') => {
+                if chars.next_if_eq(&'&').is_none() {
+                    return Err("«&» sozinho roda em segundo plano: não use".into());
+                }
+                out.push((piped, std::mem::take(&mut cur)));
+                piped = false;
+            }
+            (None, c) => cur.push(c),
+        }
+    }
+    if quote.is_some() {
+        return Err("aspas sem fechar".into());
+    }
+    out.push((piped, cur));
+    let out: Vec<(bool, String)> = out
+        .into_iter()
+        .map(|(piped, s)| (piped, s.trim().to_string()))
+        .filter(|(_, s)| !s.is_empty())
+        .collect();
+    if out.is_empty() {
+        return Err("comando vazio".into());
+    }
+    Ok(out)
+}
+
+/// Um filtro que o cérebro da sessão única põe depois de um `|`: só lê o que o comando de antes
+/// escreveu. A lista é fechada: as opções curtas sem valor e as que levam um valor (colado, ou na
+/// palavra seguinte, que o programa consome como valor). Fora dela nada passa: nem opção longa (o
+/// GNU aceita abreviação), nem `-` ou `--`, nem argumento solto, que seria um arquivo. Ler, listar e
+/// procurar arquivo é com Read, Glob e Grep.
+pub struct Filter {
+    pub name: &'static str,
+    flags: &'static str,
+    values: &'static str,
+    /// `-50`: quantas linhas (`head`, `tail`) ou o contexto (`grep`).
+    digits: bool,
+}
+
+const fn filter_of(
+    name: &'static str,
+    flags: &'static str,
+    values: &'static str,
+    digits: bool,
+) -> Filter {
+    Filter {
+        name,
+        flags,
+        values,
+        digits,
+    }
+}
+
+pub const FILTERS: &[Filter] = &[
+    filter_of("head", "qv", "nc", true),
+    filter_of("tail", "qv", "nc", true),
+    filter_of("wc", "lwcmL", "", false),
+    filter_of("cut", "s", "dfcb", false),
+    filter_of("grep", "ivncowxqshaEFP", "emABC", true),
+    filter_of("sort", "nrufbdgiMhVs", "kt", false),
+    filter_of("uniq", "cdui", "fsw", false),
+];
+
+fn filter(w: &[String]) -> Result<(), String> {
+    let name = w[0].as_str();
+    let f = FILTERS
+        .iter()
+        .find(|f| f.name == name)
+        .ok_or_else(|| not_a_filter(name))?;
+    let no = |a: &str| {
+        format!(
+            "{name} {a}: depois do «|» só as opções curtas de filtro, sem arquivo. Para ler ou \
+             procurar arquivo, use Read, Grep ou Glob"
+        )
+    };
+    let (mut loose, mut pattern_given) = (Vec::new(), false);
+    let mut args = w[1..].iter();
+    while let Some(a) = args.next() {
+        let Some(short) = a.strip_prefix('-') else {
+            loose.push(a);
+            continue;
+        };
+        if short.is_empty() {
+            return Err(no(a));
+        }
+        if f.digits && short.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        for (i, c) in short.char_indices() {
+            if f.values.contains(c) {
+                pattern_given |= c == 'e';
+                if i + c.len_utf8() == short.len() && args.next().is_none() {
+                    return Err(format!("{name} -{c} sem valor"));
+                }
+                break;
+            }
+            if !f.flags.contains(c) {
+                return Err(no(a));
+            }
+        }
+    }
+    // Só o `grep` leva um argumento solto, o padrão, e só quando não veio em `-e`.
+    let operands = usize::from(name == "grep" && !pattern_given);
+    match loose.get(operands) {
+        Some(a) => Err(no(a)),
+        None => Ok(()),
+    }
+}
+
+fn not_a_filter(name: &str) -> String {
+    let filters: Vec<&str> = FILTERS.iter().map(|f| f.name).collect();
+    format!(
+        "{name} não roda: só git e gh de leitura e, depois de um «|», {}. Para ler, listar ou \
+         procurar arquivo (um resultado salvo também), use Read, Glob ou Grep",
+        filters.join(", ")
+    )
+}
+
+/// Um caminho absoluto que o cérebro ou um trabalhador pode ler: dentro de uma pasta da regra
+/// (`pastas`) e longe das `negar` (a `run/` do leme, onde ficam a regra e o turno, e as conversas do
+/// Claude Code): nem dentro delas, nem uma pasta que as contém, que o Grep e o Glob varreriam. Das
+/// conversas do próprio cérebro (`propria`) só os resultados grandes que o CLI salva.
+pub fn readable(path: &str, rule: &Value) -> bool {
+    let list = |k: &str| rule[k].as_array().map(Vec::as_slice).unwrap_or_default();
+    let p = std::path::Path::new(path);
+    if let Some(own) = rule["propria"].as_str()
+        && inside(path, &[Value::from(own)])
+    {
+        return p.components().any(|c| c.as_os_str() == "tool-results");
+    }
+    // Um link dentro de uma pasta liberada não leva para dentro de uma negada.
+    let real = std::fs::canonicalize(p).ok();
+    let denied = list("negar").iter().filter_map(Value::as_str).any(|d| {
+        let d = std::path::Path::new(d);
+        p.starts_with(d)
+            || d.starts_with(p)
+            || real.as_ref().is_some_and(|r| {
+                std::fs::canonicalize(d).is_ok_and(|d| r.starts_with(&d) || d.starts_with(r))
+            })
+    });
+    let secret_link = real.is_some_and(|r| secret(&r.to_string_lossy()));
+    inside(path, list("pastas")) && !denied && !secret_link
+}
+
+/// Confere o comando que o cérebro da sessão única roda: um ou vários `git` e `gh` de leitura,
+/// encadeados com `|`, `&&`, `||` e `;`, sem redirecionamento nem substituição, cada um pelas mesmas
+/// regras de um comando só. Depois de um `|`, também um filtro de `FILTERS`; no `agy`, nenhum.
+pub fn check_read(cmd: &str, rule: &Value) -> Result<(), String> {
+    let segs = segments(cmd).map_err(|e| format!("{BLOCKED} {e}"))?;
+    for (piped, seg) in &segs {
+        let w = words_in(seg, true).map_err(|e| format!("{BLOCKED} {e}"))?;
+        let checked = match w.first().map(String::as_str) {
+            Some("git" | "gh") => match w.iter().find(|a| secret(a)) {
+                Some(a) => Err(format!("{a} é arquivo de segredo: o leme não lê")),
+                None if w[0] == "git" => git(&w, rule),
+                None => gh(&w, rule),
+            },
+            Some(_) if *piped && rule["backend"] != "agy" => filter(&w),
+            name => Err(not_a_filter(name.unwrap_or_default())),
+        };
+        checked.map_err(|e| format!("{BLOCKED} {e}"))?;
+    }
+    Ok(())
 }
 
 /// Os campos do `--json` do gh que são estado, não texto livre de outras pessoas.
@@ -669,10 +934,25 @@ const API_TEXT: &[&str] = &[
 /// contaminado. O git é conteúdo do repositório; no gh, só o que está nas listas de estado não
 /// contamina, e o que não se conhece contamina.
 pub fn third_party(cmd: &str) -> bool {
+    // Encadeado (a sessão única): contamina se algum pedaço contamina; só `git`, `gh` e os filtros do
+    // que eles escrevem passam o portão.
+    if words(cmd).is_err()
+        && let Ok(segs) = segments(cmd)
+    {
+        return segs.iter().any(|(_, s)| {
+            words_in(s, true)
+                .is_ok_and(|w| w.first().is_some_and(|f| f == "gh") && third_party_gh(&w))
+        });
+    }
     let Ok(w) = words(cmd) else { return true };
-    if w.first().is_some_and(|p| p == "git") {
+    // O git é conteúdo do repositório; só o gh traz texto de outras pessoas.
+    if !w.first().is_some_and(|p| p == "gh") {
         return false;
     }
+    third_party_gh(&w)
+}
+
+fn third_party_gh(w: &[String]) -> bool {
     let api = w.get(1).is_some_and(|s| s == "api");
     let Ok((flags, loose)) = gh_args(w.get(if api { 2 } else { 3 }..).unwrap_or_default()) else {
         return true;
@@ -859,6 +1139,38 @@ mod tests {
             ("gh pr view 12 -R acme/loja --web", "--web"),
             ("gh pr view 12 -R acme/loja -w", "-w abre"),
             ("gh pr view 12 -R acme/loja -cw", "uma opção curta por vez"),
+            // Uma opção liga/desliga que o portão tomava por opção com valor escondia a seguinte.
+            (
+                "gh run list -R acme/loja --json databaseId -a --jq env.GH_TOKEN",
+                "lê o ambiente",
+            ),
+            (
+                "gh pr view 1 -R acme/loja --json url -c -q env",
+                "lê o ambiente",
+            ),
+            ("gh run list -R acme/loja -a --jq=env", "lê o ambiente"),
+            (
+                "gh run list -R acme/loja -a -qenv",
+                "uma opção curta por vez",
+            ),
+            ("gh run list -R acme/loja -a --web", "--web"),
+            ("gh pr view 1 -R acme/loja -c -w", "-w abre"),
+            (
+                "gh pr list -R acme/loja -R acme/outra",
+                "não é um repositório",
+            ),
+            (
+                "gh pr list -R acme/loja --repo=acme/outra",
+                "não é um repositório",
+            ),
+            (
+                "gh pr view 1 -R acme/loja -c -R acme/outra",
+                "não é um repositório",
+            ),
+            (
+                "gh pr view -R acme/loja -c https://github.com/evil/x/pull/1",
+                "passe o número",
+            ),
             (
                 "gh pr view 12 -R acme/loja --hostname evil.example",
                 "--hostname",
@@ -954,6 +1266,52 @@ mod tests {
             let err = check(bad, &win_rule).expect_err(bad);
             assert!(err.starts_with(BLOCKED), "{bad}: {err}");
             assert!(err.contains(why), "{bad}: «{why}» não está em «{err}»");
+        }
+    }
+
+    /// A lista é fechada: de cada filtro, toda letra fora dela, toda opção longa, `-`, `--` e
+    /// qualquer arquivo são recusados.
+    #[test]
+    fn nothing_outside_the_filter_list_passes() {
+        let rule = serde_json::json!({"pastas": ["/r"], "encadear": true});
+        let ok = |tail: &str| check_read(&format!("git -C /r log | {tail}"), &rule).is_ok();
+        let letters = ('a'..='z').chain('A'..='Z');
+        for f in FILTERS {
+            let name = f.name;
+            let pattern = if name == "grep" { " x" } else { "" };
+            for c in letters.clone() {
+                let listed = f.flags.contains(c);
+                let takes = f.values.contains(c);
+                if takes {
+                    // Com `-e`, o padrão já veio: um argumento solto seria um arquivo.
+                    let rest = if c == 'e' { "" } else { pattern };
+                    assert!(ok(&format!("{name} -{c} 1{rest}")), "{name} -{c}");
+                } else {
+                    assert_eq!(ok(&format!("{name} -{c}{pattern}")), listed, "{name} -{c}");
+                }
+            }
+            for bad in [
+                "-",
+                "--",
+                "--help",
+                "--output=x",
+                "--files0-from=x",
+                "-o/x",
+                "--o=x",
+                "x y",
+                "/etc/passwd",
+                "../x",
+                "./x",
+                "''",
+            ] {
+                assert!(!ok(&format!("{name}{pattern} {bad}")), "{name} {bad}");
+            }
+        }
+        for name in [
+            "cat", "find", "diff", "date", "stat", "ls", "du", "echo", "tee", "xargs", "sed",
+            "awk", "sh", "env", "tr", "nl", "tac", "rev",
+        ] {
+            assert!(!ok(name), "{name}");
         }
     }
 

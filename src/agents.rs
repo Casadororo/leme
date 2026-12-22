@@ -1785,7 +1785,7 @@ mod tests {
         assert_eq!(s.task.text.as_deref(), Some(last.trim()));
         assert!(s.task.ended_at.is_some() && s.web);
         assert!(!path.with_extension("fim").exists());
-        let worker = std::fs::read_to_string(cfg.data_dir.join("run/args-worker.txt")).unwrap();
+        let worker = std::fs::read_to_string(cfg.data_dir.join("cerebro/args-worker.txt")).unwrap();
         assert_eq!(worker.lines().count(), 1);
         assert!(
             worker.contains("--tools  --permission-prompts none")
@@ -1794,7 +1794,7 @@ mod tests {
             "{worker}"
         );
         follow(&cfg, &[agent("pronto", answered + 10, None)]);
-        let worker = std::fs::read_to_string(cfg.data_dir.join("run/args-worker.txt")).unwrap();
+        let worker = std::fs::read_to_string(cfg.data_dir.join("cerebro/args-worker.txt")).unwrap();
         assert_eq!(worker.lines().count(), 1, "resumiu duas vezes");
         // O núcleo grava o fim, de onde vem a linha da conversa.
         let c = db::open(&cfg.db_path()).unwrap();

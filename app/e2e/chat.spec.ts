@@ -16,7 +16,7 @@ test('o bloco de uma tarefa entra depois da resposta que a começou', () => {
     { k: 'mine', text: '/fundo x', images: [] },
     { k: 'route', ws: 'geral', why: '', line: '' },
     start('geral', 'pesquisa:1'),
-    { k: 'text', text: 'Comecei a pesquisa.' },
+    { k: 'text', id: 'r', text: 'Comecei a pesquisa.' },
     done('geral'),
   ]
   expect(kinds(turn)).toEqual(['mine', 'route', 'text', 'done', 'start'])
@@ -44,13 +44,10 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await say(page, 'a tabela_pedidos voltou a duplicar?')
     await expect(page.locator('.mine').last()).toHaveText('a tabela_pedidos voltou a duplicar?')
-    const route = page.locator('.route').last()
-    await expect(route).toHaveText('→ pedidos · por tabela:tabela_pedidos')
     await expect(reply(page)).toHaveText(FINAL)
-    await expect(page.getByTestId('front')).toHaveText('pedidos')
-    // A rota vem antes da resposta.
-    const order = await page.locator('.column > *').evaluateAll((els) => els.map((e) => e.className))
-    expect(order.indexOf('route')).toBeLessThan(order.indexOf('text md'))
+    // Uma conversa só: citar a tabela de um assunto não troca de frente, e a de sempre não se anuncia.
+    await expect(page.getByTestId('front')).toHaveText('geral')
+    await expect(page.locator('.route')).toHaveCount(0)
 
     // Os passos dobram numa linha que abre com um clique.
     const steps = page.locator('.done summary').last()
@@ -88,7 +85,7 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
     // Recarregar a interface traz a conversa de volta do núcleo.
     await page.reload()
     await expect(page.getByTestId('proposta-1').getByTestId('decisao')).toHaveText('Enviado')
-    await expect(page.locator('.route')).toHaveCount(3)
+    await expect(page.locator('.done')).toHaveCount(3)
   } finally {
     await close()
   }
@@ -220,7 +217,7 @@ test('o chat nunca trava: outra frente vai na hora, a mesma frente espera na fil
   const { page, close } = await launch()
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
-    await say(page, 'a tabela_pedidos voltou a duplicar?')
+    await say(page, '@pedidos a tabela_pedidos voltou a duplicar?')
     // Com pedidos pensando, a caixa envia e oferece parar; a mensagem para fretes sai na hora.
     await expect(page.getByRole('button', { name: /^Parar/ })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Enviar' })).toBeVisible()
@@ -229,40 +226,39 @@ test('o chat nunca trava: outra frente vai na hora, a mesma frente espera na fil
     expect(await page.locator('.done').count()).toBe(0)
     // Para a mesma frente, a mensagem espera na fila dela, e a tela diz.
     await say(page, '@pedidos e a importação em lote?')
-    await expect(page.getByText('na fila de pedidos: vai quando o turno de lá terminar')).toBeVisible()
+    await expect(page.getByText('na fila: vai quando o anterior terminar')).toBeVisible()
     // As três terminam: a de fretes sem esperar pedidos, e a segunda de pedidos depois da primeira.
     await expect(page.locator('.done')).toHaveCount(3, { timeout: 20_000 })
     const rows = await page.locator('.column > *').evaluateAll((els) => els.map((e) => `${e.className}|${e.textContent}`))
     const at = (want: string) => rows.findIndex((r) => r.startsWith(want))
     // A de fretes começou antes de qualquer turno acabar; a segunda de pedidos, só depois do primeiro.
     expect(at('route|→ fretes · pedida com @')).toBeLessThan(at('done think|'))
-    expect(at('route|→ pedidos · pedida com @')).toBeGreaterThan(at('done think|'))
+    expect(rows.slice(at('done think|')).filter((r) => r.startsWith('route|→ pedidos · pedida com @'))).toHaveLength(1)
     await expect(page.getByRole('button', { name: /^Parar/ })).toHaveCount(0)
   } finally {
     await close()
   }
 })
 
-test('o fio fica na frente; a troca que o operador não pediu se destaca e se desfaz', async () => {
+test('uma conversa só: assunto novo não troca de frente sozinho; só o @frente separa', async () => {
   const { page, close } = await launch()
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await say(page, 'a tabela_pedidos voltou a duplicar?')
     await expect(page.locator('.done')).toHaveCount(1)
-    // A tabela de fretes no meio do fio não tira a conversa de pedidos.
-    await say(page, 'e a tabela_fretes, também duplica?')
-    await expect(page.locator('.route').last()).toHaveText('→ pedidos · continua')
-    await expect(page.locator('.done')).toHaveCount(2)
-    await expect(page.getByTestId('voltar')).toHaveCount(0)
-    // Uma abertura de assunto novo troca sozinha: a linha diz e oferece voltar.
+    // Nem a tabela de outro assunto, nem «outro assunto» dito com todas as letras, trocam a conversa.
     await say(page, 'outro assunto: a cotação da tabela_fretes atrasou')
-    const switched = page.locator('.route.switched')
-    await expect(switched).toHaveText('→ fretes · por tabela:tabela_fretesvoltar para pedidos')
-    await expect(page.getByTestId('front')).toHaveText('fretes')
+    await expect(page.locator('.done')).toHaveCount(2)
+    await expect(page.locator('.route')).toHaveCount(0)
+    await expect(page.getByTestId('voltar')).toHaveCount(0)
+    await expect(page.getByTestId('front')).toHaveText('geral')
+    // Quem quer separar pede a frente, e ela segue nas mensagens seguintes.
+    await say(page, '@fretes a cotação atrasou de novo?')
+    await expect(page.locator('.route').last()).toHaveText('→ fretes · pedida com @')
     await expect(page.locator('.done')).toHaveCount(3)
-    await page.getByTestId('voltar').click()
-    await expect(page.locator('.route').last()).toHaveText('→ pedidos · movida')
-    await expect(page.getByTestId('front')).toHaveText('pedidos')
+    await say(page, 'e a de ontem?')
+    await expect(page.locator('.route').last()).toHaveText('→ fretes · continua')
+    await expect(page.getByTestId('front')).toHaveText('fretes')
     await expect(page.locator('.done')).toHaveCount(4)
   } finally {
     await close()

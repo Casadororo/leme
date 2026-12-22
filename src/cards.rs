@@ -1,8 +1,9 @@
 //! Cards pelo conector da conta (`.claude/rules/seguranca.md`). Criar card é visível a outras
 //! pessoas: T2, cartão com o texto e o quadro exatos e o Enter. Dois trabalhadores, como no Slack: o
 //! escritor só tem a ferramenta de criar, e o portão só deixa passar o texto e o quadro aprovados,
-//! uma vez; o leitor só tem a de ler e relê o card criado. Ler cards é T0: o cérebro chama o leitor
-//! (`read`), só com as ferramentas de leitura do `cards.toml`, e o que ele traz é texto de terceiros.
+//! uma vez; o leitor só tem a de ler e relê o card criado. Ler cards é T0: no Claude Code, a sessão
+//! tem as ferramentas de leitura do `cards.toml`; no `agy`, o cérebro chama o leitor (`read`). O que
+//! vem é texto de terceiros.
 
 use crate::actions::{self, Done, Proposal};
 use crate::config::Config;
@@ -22,7 +23,7 @@ const KIND: Kind = Kind {
     connector: "de cards",
 };
 
-/// O leitor do cérebro: o mesmo Haiku, com um teto maior. O conector de cards traz centenas de
+/// O leitor do cérebro do `agy`, que não tem os conectores: o mesmo Haiku, com um teto maior. O conector de cards traz centenas de
 /// ferramentas, e só a lista delas custa ~US$ 0,26 na primeira leitura (medido em 15/12, com os
 /// outros conectores negados).
 // ponytail: teto alto pela lista de ferramentas; cai quando o trabalhador negar também as
@@ -369,9 +370,12 @@ pub mod tests {
             "mcp__cartoes__ler_card".into(),
             "mcp__cartoes__estado_quadro".into(),
         ];
+        // A ferramenta só existe no `agy`; o Claude Code lê pelo conector.
         let tools = |cfg: &Config| -> Vec<String> {
+            let mut cfg = cfg.clone();
+            cfg.backend = crate::config::Backend::Agy;
             let list =
-                crate::mcp::handle(cfg, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+                crate::mcp::handle(&cfg, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
                     .unwrap();
             list["result"]["tools"]
                 .as_array()
@@ -391,7 +395,7 @@ pub mod tests {
             crate::actions::close_turn(&cfg).unwrap()["contaminado"],
             true
         );
-        let calls = std::fs::read_to_string(cfg.data_dir.join("run/args-worker.txt")).unwrap();
+        let calls = std::fs::read_to_string(cfg.data_dir.join("cerebro/args-worker.txt")).unwrap();
         assert!(
             calls.contains(
                 "--allowedTools mcp__cartoes__ler_card,mcp__cartoes__estado_quadro --settings"
@@ -423,7 +427,7 @@ pub mod tests {
         use_fake_claude();
         let mut cfg = with_connector("cards-sem-conector");
         cfg.cards.reading = vec!["mcp__cartoes__list_boards".into()];
-        let run = crate::brain::run_dir(&cfg).unwrap();
+        let run = crate::brain::work_dir(&cfg).unwrap();
         std::fs::write(run.join("conector-pendente"), "").unwrap();
         let t0 = std::time::Instant::now();
         let e = read(&cfg, "os quadros").unwrap_err().to_string();
@@ -507,7 +511,7 @@ pub mod tests {
         );
         // A conferência é à parte: o «feito» já voltou sem ela.
         assert!(done.check.unwrap()().starts_with("conferido"));
-        let calls = std::fs::read_to_string(cfg.data_dir.join("run/args-worker.txt")).unwrap();
+        let calls = std::fs::read_to_string(cfg.data_dir.join("cerebro/args-worker.txt")).unwrap();
         let calls: Vec<&str> = calls.lines().collect();
         assert!(
             calls[0].contains("--allowedTools mcp__cartoes__criar_card --settings"),

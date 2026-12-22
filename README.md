@@ -2,7 +2,7 @@
 
 Um chat só que lembra do seu trabalho e põe agentes do Claude Code para trabalhar.
 
-Um núcleo em Rust dirige o binário oficial do Claude Code sem modificá-lo: um cérebro por assunto,
+Um núcleo em Rust dirige o binário oficial do Claude Code sem modificá-lo: uma sessão longa que conduz a conversa,
 uma memória local que esfria sem sumir e confere na fonte antes de afirmar, e ações que rodam
 direto quando são internas e pedem uma tecla quando atingem outras pessoas.
 
@@ -57,7 +57,7 @@ config_dir = "~/.claude"   # a conta do Claude Code de onde vem o histórico
 agy_dir = "~/.gemini/antigravity-cli" # a pasta do agy de onde vêm os transcripts (quando backend = "agy")
 s_dias = 14                # S do ranking de texto livre
 piso_recencia = 0.9        # o texto livre esfria até 90% do BM25, nunca abaixo
-fuso_horas = -3            # fuso das datas mostradas
+fuso_horas = -3            # fuso das datas e da hora; sem ela, o da máquina
 teto_fundo_usd = 1.0       # teto de custo por chamada do trabalhador de pesquisa (aprofundar)
 modelo_forte = "opus"      # no agy, padrão "gemini-4-neon-high" (aceita aliases: neon, carbon, hydrogen, helium)
 esforco_forte = "high"
@@ -191,30 +191,27 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 
 ![A TUI do leme a 100 colunas: a pergunta, a rota, a resposta, os passos dobrados, o aviso de turno contaminado, o cartão de envio e, embaixo, a linha de estado com a frente e a mensagem sendo escrita](docs/tui.png)
 
-- Cada mensagem passa pelo roteador (`@frente`, as entidades citadas, a frente atual há menos de
-  30 min, o BM25 dos cartões, «geral»), e a rota aparece numa linha antes da resposta.
-- Cada frente tem o seu `claude -p` quente, com as flags de `docs/desenho.md` e a persona de
-  [`diretrizes/persona.md`](diretrizes/persona.md), no máximo 5 ao mesmo tempo. Ele consulta a
-  memória e lê (Read, Grep, Glob) as pastas do `repos.toml`, a do próprio leme e as pastas de
-  Configurações › Leitura, com os arquivos de segredo negados em todas; não escreve nem roda nada.
-  Parado há 55 min, o cérebro morre, e a frente volta pelo `--resume` da mesma sessão.
-- **As regras do repositório vão junto.** Quando a mensagem ou a frente cita um repositório do
-  `repos.toml`, a mensagem leva o `AGENTS.md`, o `CLAUDE.md`, o `CLAUDE.local.md` e a lista de
-  `.claude/rules/` dele, como o agente veria aberto naquela pasta, e o índice das pastas extras; cada
-  arquivo vai uma vez por cérebro, e de novo só quando muda. Antes de escrever um SQL, um comando ou
-  um formato sobre um termo seu, o leme procura a fonte (a memória, as regras, as pastas) e diz qual
-  usou; sem fonte, diz que não conhece o processo, em vez de inventar.
+- Há uma conversa só, e quem conduz é o modelo: uma sessão longa do Claude Code, retomada quando o
+  app reabre, com o contexto que o próprio CLI compacta. O leme não escolhe assunto, não corta turnos
+  e não injeta memória nem regras na mensagem. `@frente` e `/mover` separam um assunto, se você
+  quiser. O que o núcleo decide, em código, é o que pode escrever: nada sai sem o seu Enter.
+- Ela lê direto (Read, Grep, Glob e comandos de só leitura) as pastas do `repos.toml`, a do próprio
+  leme e as de Configurações › Leitura, com os arquivos de segredo negados em todas, além dos fios do
+  Slack e dos cards. Consulta a memória e não escreve nem roda nada que mude algo. Parada há 55 min,
+  o processo morre e a conversa volta pelo `--resume` da mesma sessão.
+- **As regras dos repositórios.** O prompt leva o índice das seções de `AGENTS.md`, `CLAUDE.md`,
+  `CLAUDE.local.md` e `.claude/rules/` de cada pasta, e o modelo lê a seção antes de escrever um SQL,
+  um comando ou um formato sobre um termo seu. Sem regra escrita, diz que não conhece o processo, em
+  vez de inventar.
 - **Guardar na memória:** «guarda na memória o essencial» depois de ler um arquivo grava o fato, e a
   conversa mostra «guardei na memória: …» depois da resposta. O «desfazer» da linha marca o fato
   como «não vale mais», como a tela de memória, e risca o texto.
 
   ![A conversa com o pedido de ler as regras da loja e guardar o essencial: a resposta curta, o pensamento com «guardou 1 fato» e, embaixo, a linha «guardei na memória: A consulta de pedidos da loja lê a tabela_pedidos sem UNION e sem HAVING, com um nome de aba por consulta.», com o «desfazer» no fim](docs/memoria-guardada.png)
-- A primeira mensagem de um cérebro leva o L1: a linha de índice das frentes, o cartão e os últimos 6
-  turnos da frente. Toda mensagem leva no fim o L3: a hora, os eventos desde o último turno, o que
-  mudou nos PRs abertos desde a mensagem anterior da frente e até 3 fatos das entidades citadas, com
-  o selo da conferência.
-- `modelo: opus` numa linha do cartão troca o modelo da frente; o padrão é o `modelo` do
-  `config.toml` (`sonnet`).
+- A mensagem leva só o que o núcleo sabe e o modelo não: o que uma tarefa em segundo plano trouxe,
+  as análises abertas e o que mudou nos PRs.
+- O modelo e o esforço da sessão são do `config.toml`: `modelo_sessao` e `esforco_sessao` (no `agy`,
+  com o sufixo `_agy`). O padrão é o Sonnet com esforço alto.
 - A cada 5 min, ao lado da conversa, rodam o `ingest` e o vigia do `gh`.
 - Cada turno vai para o log: a rodada (mensagem e resposta, redigidas, com a frente) e um registro
   com custo, tempo e o cache do começo do turno. Do 3º turno de um cérebro em diante, um começo que
@@ -240,8 +237,8 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 - **Um cartão de uma execução anterior volta expirado**, sem as teclas: a aprovação só vale na
   execução em que a proposta nasceu. Enter na linha vazia não o envia.
 - **`/clear` limpa a tela, e só ela**: grava a marca em `tela.jsonl`, e reabrir continua vazio. O log,
-  o banco e as sessões dos cérebros não mudam, então o cérebro de cada frente continua lembrando da
-  conversa, e a memória continua achando tudo pelo `recall`.
+  o banco e a sessão do modelo não mudam, então ele continua lembrando da conversa, e a memória
+  continua achando tudo pelo `recall`.
 - A linha de estado, entre a conversa e a mensagem, mostra a frente atual e o que as teclas fazem
   naquele momento.
 - A edição segue o prompt do Claude Code: Alt+Backspace ou Ctrl+W apagam a palavra antes do cursor,
@@ -275,19 +272,16 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 
 ![A mesma conversa a 40 colunas, a largura de um celular: o cérebro leu o fio, propôs o texto, o turno ficou contaminado e o cartão pede Enter; as linhas do cartão quebram mantendo o recuo](docs/tui-celular.png)
 
-- O cérebro lê o Slack com `ler_slack`. Quem lê é um trabalhador à parte, um `claude -p` sem
-  ferramentas embutidas e com os conectores da conta, em que cada pedido de ferramenta vem ao leme
-  (`--permission-prompts host`). O leme libera só as de leitura e busca do Slack. O que volta vai
-  marcado como texto de terceiros e deixa o turno contaminado.
+- O modelo lê o Slack direto, pelo conector da conta, com as imagens do fio. O que volta é texto de
+  terceiros e deixa o turno contaminado.
 - Para mandar uma mensagem, o cérebro só propõe (`propor_envio`). O leme recusa a proposta que não
   nasceu num turno aberto por uma mensagem sua. A proposta vira um cartão com o destino e o texto
   exatos: Enter envia, `x` recusa, `e` edita (e o cartão pede o Enter de novo). Qualquer outra linha
   faz o cartão expirar sem enviar.
 - No Enter, o leme confere de novo que a proposta está aprovada e com o texto que você viu. Então o
   enviador, outro trabalhador que só pode chamar o envio do Slack, uma vez, manda a mensagem com a
-  entrada aprovada no lugar da que o modelo escreveu. Depois o leitor confere no destino.
+  entrada aprovada no lugar da que o modelo escreveu. Depois um leitor confere no destino.
 - Tudo vai para `log/acoes.jsonl`, só de acréscimo: a proposta, a edição, a decisão e o resultado.
-- `leme slack <pedido>` roda o leitor sozinho.
 
 ### Aprofundar
 
@@ -316,7 +310,7 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 ![O turno difícil: a consulta respondida pelo leme, com «pensou a fundo» no pensamento aberto](docs/pensar-fundo.png)
 
 - Num pedido difícil, como uma consulta SQL que segue as regras de um repositório ou o erro que você
-  trouxe dela, o cérebro da frente pensa a fundo: o resto daquele turno roda no modelo forte
+  trouxe dela, o modelo pensa a fundo: o resto daquele turno roda no modelo forte
   (`modelo_forte`, padrão Opus, com `esforco_forte`, padrão alto), na mesma conversa e sem reiniciar
   nada. O turno seguinte começa no modelo de sempre, e o cérebro pensa a fundo de novo só se o fio
   continua difícil. A resposta é do leme; na linha do pensamento aparece «pensou a fundo».
@@ -485,8 +479,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 - **O selo** de um fato que cita um PR é conferido com o `gh` quando a tela abre, em segundo plano, e
   fica guardado por um dia.
 - **O cartão editado na tela** vai para `cards/<frente>.md`. Se o arquivo mudou enquanto você
-  editava, nada se grava: a tela avisa, mostra a versão de agora, e o seu texto continua na caixa. O
-  cérebro da frente recebe o cartão novo na mensagem seguinte.
+  editava, nada se grava: a tela avisa, mostra a versão de agora, e o seu texto continua na caixa.
 - **Pela conversa,** «o que você lembra sobre o 215?» responde com os fatos, um por linha, com a
   data, o selo e a fonte.
 
@@ -516,10 +509,9 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   a memória guardam só a referência; a conversa que volta ao reabrir pede cada imagem de novo para
   mostrar a miniatura.
 - Só com imagem, sem texto, a mensagem vai à frente em que você está, a do topo da tela.
-- As imagens de um fio do Slack também chegam ao cérebro: o leitor baixa cada imagem do fio, o leme
-  a confere e guarda como as coladas, e o cérebro a enxerga como imagem de terceiros, que deixa o
-  turno contaminado como o texto do Slack.
-- A análise que o leme abre no turno recebe as imagens dele, as suas e as do fio.
+- As imagens de um fio do Slack o modelo lê direto, pelo conector; o turno fica contaminado como com
+  o texto do Slack.
+- A análise que o leme abre no turno recebe as imagens que você mandou.
 
 ![A mensagem na conversa com as duas miniaturas acima do texto, a rota «→ pedidos · pedida com @» e a resposta](docs/imagens-na-conversa.png)
 
@@ -659,8 +651,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   com o nome `leme · <nome>`, que segue o `CLAUDE.md` daquela pasta, inclusive o fluxo de worktree;
   na tela, é «trabalho», na frente em que nasceu, com o bloco vivo dele na conversa.
 - Quando ele termina, a tarefa fica «pronto» com um resumo de duas linhas, o bloco dele na conversa
-  mostra o resumo, os arquivos e o PR, e o clique no painel mostra a última mensagem dele inteira. O cérebro da frente
-  recebe o resumo na próxima mensagem. O resumo é de um Haiku sem ferramenta nenhuma, que só lê a
+  mostra o resumo, os arquivos e o PR, e o clique no painel mostra a última mensagem dele inteira. A conversa recebe o
+  resumo na próxima mensagem. O resumo é de um Haiku sem ferramenta nenhuma, que só lê a
   última mensagem.
 - O leme acompanha os trabalhos que começou a cada 3 s, no app e na TUI, só enquanto há um que não
   acabou (~50 ms por leitura, nenhuma chamada ao modelo).
@@ -734,7 +726,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 ![O operador pede um card para a dedup em lote e o cartão «card novo», marcado «T2 · visível a outras pessoas», mostra o quadro que o leme escolheu na coluna de entrada, o porquê, a outra opção que ele pesou, o texto exato com o título na primeira linha e os botões Criar, Editar, Trocar quadro e Recusar](docs/card.png)
 
 - Peça na conversa («abre um card para a dedup em lote»). O leme escolhe o quadro a cada pedido,
-  sem lista fixa: olha os quadros que existem agora (o leitor de cards) e o que a memória diz de
+  sem lista fixa: olha os quadros que existem agora e o que a memória diz de
   onde cards parecidos foram parar. O cartão mostra o quadro e o porquê, com a alternativa que ele
   pesou. Sem um quadro claro, ele pergunta numa frase.
 - Card de um problema que alguém relatou (um fio, um print) sai mapeado: o leme descobre de que
@@ -753,11 +745,10 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   é assim que o leme aprende onde as coisas vão.
 - O conector vem do `cards.toml` (acima): sem a ferramenta de criar e a de reler, o leme não oferece
   card.
-- Cole o link ou diga o número de um card na conversa e o cérebro o lê: um trabalhador com só as
-  ferramentas de `leitura` do `cards.toml` traz o card com os comentários (ou o estado do quadro, a
-  caixa de entrada). Ponha ali só ferramentas de leitura, e nenhuma que conte presença no quadro ou
-  assuma card. O que ele traz é texto de terceiros, como o do Slack. `leme cards <pedido>` roda o
-  leitor sozinho.
+- Cole o link ou diga o número de um card na conversa e o modelo o lê direto, com os comentários (ou
+  o estado do quadro, a caixa de entrada), pelas ferramentas de `leitura` do `cards.toml`. Ponha ali só
+  ferramentas de leitura, e nenhuma que conte presença no quadro ou assuma card. O que volta é texto
+  de terceiros, como o do Slack.
 
 #### Mergear um PR (T3)
 

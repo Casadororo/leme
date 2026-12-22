@@ -50,11 +50,12 @@ export default function App() {
   const speaker = useRef<ReturnType<typeof createSpeaker> | null>(null)
   if (!speaker.current) {
     speaker.current = createSpeaker(
-      (text, voice, rate) => core.current?.send({ t: 'speak', text, voice: voice || undefined, rate }),
+      (id, text, voice, rate) => core.current?.send({ t: 'speak', id, text, voice: voice || undefined, rate }),
       (id, err) => {
         setSpeakingId(id)
         if (err !== null) setVoiceError(err)
       },
+      () => core.current?.send({ t: 'hush' }),
     )
   }
   const speakReply = useCallback((id: string, text: string) => {
@@ -96,7 +97,7 @@ export default function App() {
         if (o.t === 'memory') return setMemory(o.memory)
         if (o.t === 'voicestatus') return setVoiceStatus(o.status)
         if (o.t === 'transcript') return onTranscript.current?.(o.text, o.error ?? null)
-        if (o.t === 'speech') return speaker.current?.onSpeech(o.wav_b64, o.error ?? null)
+        if (o.t === 'speech') return speaker.current?.onSpeech(o.id, o.wav_b64, o.error ?? null, o.more)
         if (o.t === 'settings' && unsaved.current > 0 && --unsaved.current > 0) return
         ear.hear(o)
         autoVoice.hear(o)
@@ -293,7 +294,6 @@ export default function App() {
                   return (
                     <Entry
                       key={i}
-                      idx={i}
                       it={r.it}
                       decide={decide}
                       send={send}
@@ -616,7 +616,6 @@ function TaskCard({ task, live, back, answer }: { task: Opened; live?: Task; bac
 
 /** Um item da conversa como veio do núcleo, desenhado de novo só quando ele muda. */
 const Entry = memo(function Entry({
-  idx,
   it,
   decide,
   send,
@@ -625,7 +624,6 @@ const Entry = memo(function Entry({
   speakingId,
   speak,
 }: {
-  idx: number
   it: Item
   decide: (id: number, c: Choice, text?: string) => void
   send: (text: string) => void
@@ -657,13 +655,11 @@ const Entry = memo(function Entry({
             voltar para {it.back}
           </button>
         </p>
-      ) : (
+      ) : it.line ? (
         <p className="route">{it.line}</p>
-      )
-    case 'text': {
-      const id = `reply-${idx}`
-      return <Reply id={id} text={it.text} speaking={speakingId === id} speak={speak} />
-    }
+      ) : null // a conversa de sempre não se anuncia
+    case 'text':
+      return <Reply id={it.id} text={it.text} speaking={speakingId === it.id} speak={speak} />
     case 'done':
       return <Think turn={it.turn} recall={recall} />
     case 'card':
@@ -904,7 +900,7 @@ function Composer({
       }
       const clean = spoken.trim()
       if (!clean) {
-        setMicErr('não entendi fala no áudio')
+        setMicErr('não ouvi fala no áudio')
         return
       }
       setMicErr(null)
@@ -972,7 +968,7 @@ function Composer({
       {q.length > 0 && (
         <p className="queue" data-testid="fila">
           <Icon n="fila" size={13} />
-          {q.length} na fila de {[...new Set(q.map((x) => x.ws))].join(' e ')} · «{q[0].text}» sai quando a resposta de lá terminar
+          {q.length} na fila · «{q[0].text}» sai quando a resposta em andamento terminar
         </p>
       )}
       {live && <ToldQueue t={live} retell={retell} />}

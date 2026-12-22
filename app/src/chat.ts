@@ -23,7 +23,8 @@ export type Item =
   | { k: 'mine'; text: string; images: string[] }
   /** `back`: a frente de onde a conversa saiu sem o operador pedir; a linha oferece voltar. */
   | { k: 'route'; ws: string; why: string; line: string; back?: string | null }
-  | { k: 'text'; text: string }
+  /** `id`: o da leitura em voz alta desta resposta. */
+  | { k: 'text'; id: string; text: string }
   | { k: 'done'; turn: Turn }
   /** `edited`: o operador editou o texto e ele voltou do núcleo; pede o Enter de novo. `tap`: o clique
    * que a tela já mostra, antes de o núcleo responder. `run`: o núcleo confirmou que roda (`cancel`:
@@ -75,6 +76,17 @@ export type Chat = {
 }
 
 export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], tapAt: 0 }
+
+const replyIds = new WeakMap<object, string>()
+let replies = 0
+
+/** O id de uma resposta para a leitura em voz alta: um por `text` que o núcleo manda, o mesmo no botão
+ * «Ouvir» e na leitura automática, também quando duas respostas dizem o mesmo. */
+export function replyId(line: object): string {
+  let id = replyIds.get(line)
+  if (!id) replyIds.set(line, (id = `reply-${++replies}`))
+  return id
+}
 
 /** O registro sem a frente. */
 function without<T>(r: Record<string, T>, ws: string): Record<string, T> {
@@ -173,7 +185,7 @@ export function step(c: Chat, o: Action): Chat {
     case 'route':
       return { ...add({ k: 'route', ws: o.ws, why: o.why, line: o.line, back: o.back ?? null }, o.ws), turnWs: o.ws }
     case 'text':
-      return answer(o.ws, { k: 'text', text: o.text })
+      return answer(o.ws, { k: 'text', id: replyId(o), text: o.text })
     case 'done':
       return answer(o.ws, { k: 'done', turn: o })
     case 'event':
