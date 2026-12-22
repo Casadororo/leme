@@ -4,7 +4,7 @@
 import { expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { again, demoDir, launch } from './app'
+import { again, demoDir, launch, removeDir } from './app'
 
 const asked = (demo: string) => {
   const f = path.join(demo, 'atalho.txt')
@@ -29,7 +29,7 @@ test('no X11 e no Windows, o leme pede Ctrl+Alt+Espaço ao sistema, e as configu
       await close()
     }
   } finally {
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -73,6 +73,6 @@ test('a segunda instância (--mostrar) acorda o leme aberto com o cursor na caix
       await close()
     }
   } finally {
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
