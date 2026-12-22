@@ -657,9 +657,9 @@ const Entry = memo(function Entry({
             voltar para {it.back}
           </button>
         </p>
-      ) : (
+      ) : it.line ? (
         <p className="route">{it.line}</p>
-      )
+      ) : null // a conversa de sempre não se anuncia
     case 'text': {
       const id = `reply-${idx}`
       return <Reply id={id} text={it.text} speaking={speakingId === id} speak={speak} />
@@ -972,7 +972,7 @@ function Composer({
       {q.length > 0 && (
         <p className="queue" data-testid="fila">
           <Icon n="fila" size={13} />
-          {q.length} na fila de {[...new Set(q.map((x) => x.ws))].join(' e ')} · «{q[0].text}» sai quando a resposta de lá terminar
+          {q.length} na fila · «{q[0].text}» sai quando a resposta em andamento terminar
         </p>
       )}
       {live && <ToldQueue t={live} retell={retell} />}

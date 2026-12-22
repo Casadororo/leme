@@ -4,7 +4,7 @@
 use crate::Res;
 use crate::config::Config;
 use crate::time;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -243,6 +243,15 @@ pub(crate) const CONNECT_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 
 /// tela mostrar o tempo e o andamento.
 const TICK: Duration = Duration::from_secs(1);
 
+/// O processo saiu (ou nem recebeu a mensagem) antes de responder.
+fn gone(backend: crate::config::Backend) -> String {
+    let cli = match backend {
+        crate::config::Backend::Claude => "o Claude Code",
+        crate::config::Backend::Agy => "o agy",
+    };
+    format!("{cli} saiu antes de responder: mande a mensagem de novo")
+}
+
 /// O que um turno mostra enquanto acontece.
 pub enum Event<'a> {
     /// A resposta do turno, inteira, no fim: o texto depois da última ferramenta. Substitui os
@@ -282,6 +291,15 @@ pub struct TurnOut {
     pub models: Vec<String>,
     /// O cérebro chamou `pensar_fundo`, e o resto do turno rodou no modelo forte.
     pub thought: bool,
+    /// O CLI confirmou a sessão (respondeu nela): só então o id dela se grava.
+    pub confirmed: bool,
+}
+
+impl TurnOut {
+    /// O turno falhou sem responder nem rodar nada: repetir não faz nada em dobro.
+    pub fn dead_end(&self) -> bool {
+        self.error.is_some() && self.text.is_empty() && self.tools.is_empty() && !self.interrupted
+    }
 }
 
 pub struct Brain {
@@ -290,6 +308,9 @@ pub struct Brain {
     pub model: String,
     pub turns: u32,
     pub last_turn: i64,
+    /// Quando começou o último turno que o CLI confirmou nesta sessão; sem nenhum, ela é nova e leva
+    /// as últimas trocas da conversa (`context::unseen`).
+    pub seen: Option<i64>,
     backend: crate::config::Backend,
     /// A pasta de onde ele e os trabalhadores sobem.
     run: std::path::PathBuf,
@@ -411,6 +432,23 @@ pub fn start(mut cmd: Command) -> Res<(Child, ChildStdin, Receiver<Value>)> {
 impl Brain {
     /// Sobe um cérebro. `resume` retoma a sessão gravada; senão, `session` é uma sessão nova.
     pub fn spawn(cfg: &Config, ws: &str, session: &str, resume: bool, model: &str) -> Res<Brain> {
+        Brain::spawn_from(cfg, ws, session, resume, None, model)
+    }
+
+    /// Um cérebro ao lado de um que está ocupado: parte do que a sessão dele já tem (`--fork-session`,
+    /// só no Claude Code) sem tocar nela. Serve para um turno só.
+    pub fn fork(cfg: &Config, ws: &str, source: &str, model: &str) -> Res<Brain> {
+        Brain::spawn_from(cfg, ws, &uuid()?, false, Some(source), model)
+    }
+
+    fn spawn_from(
+        cfg: &Config,
+        ws: &str,
+        session: &str,
+        resume: bool,
+        fork: Option<&str>,
+        model: &str,
+    ) -> Res<Brain> {
         let dir = run_dir(cfg)?;
         let dirs = cfg.read_dirs();
         let turn_file = crate::actions::turn_file(cfg, ws);
@@ -450,10 +488,16 @@ impl Brain {
         cmd.arg("--add-dir").args(&dirs).arg(cfg.sessions_root());
         cmd.args(["--model", model, "--effort", &cfg.effort])
             .args(["--system-prompt", &system_prompt(cfg)])
-            .args(if resume {
-                ["--resume", session]
-            } else {
-                ["--session-id", session]
+            .args(match fork {
+                Some(source) => vec![
+                    "--resume",
+                    source,
+                    "--fork-session",
+                    "--session-id",
+                    session,
+                ],
+                None if resume => vec!["--resume", session],
+                None => vec!["--session-id", session],
             })
             // Conectores da conta (cards, Slack) só se o cérebro usa algum; os que ele não usa vão
             // negados no `--settings`. Sem nenhum, nenhum servidor além do leme.
@@ -478,6 +522,7 @@ impl Brain {
             model: model.into(),
             turns: 0,
             last_turn: time::now_ms(),
+            seen: None,
             backend: crate::config::Backend::Claude,
             run: dir,
             dirs,
@@ -601,6 +646,7 @@ impl Brain {
             model: model.into(),
             turns: 0,
             last_turn: time::now_ms(),
+            seen: None,
             backend: crate::config::Backend::Agy,
             run: dir,
             dirs,
@@ -690,8 +736,14 @@ impl Brain {
         self.await_connectors(stop);
         // Com imagens, o conteúdo vira a lista de blocos: as imagens primeiro, e o texto depois delas.
         let content = crate::images::content(text, images);
-        self.write(&json!({"type": "user", "message": {"role": "user", "content": content}}))?;
         let mut out = TurnOut::default();
+        if self
+            .write(&json!({"type": "user", "message": {"role": "user", "content": content}}))
+            .is_err()
+        {
+            out.error = Some(gone(self.backend));
+            return Ok(out);
+        }
         let mut last_id = String::new();
         // Os pedaços do bloco de texto que ainda não chegou inteiro.
         let mut partial = String::new();
@@ -716,7 +768,7 @@ impl Brain {
                     continue;
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    out.error = Some("o cérebro saiu no meio do turno".into());
+                    out.error = Some(gone(self.backend));
                     break;
                 }
             };
@@ -749,6 +801,12 @@ impl Brain {
                 }
                 Some("assistant") => {
                     let m = &v["message"];
+                    // A mensagem que o CLI inventa para um erro («API Error: …»): não é resposta, e o
+                    // `result` traz o mesmo texto como erro.
+                    if m["model"] == "<synthetic>" {
+                        continue;
+                    }
+                    out.confirmed = true;
                     if let Some(model) = m["model"].as_str()
                         && !out.models.iter().any(|x| x == model)
                     {
@@ -803,9 +861,11 @@ impl Brain {
                     };
                     self.spent = out.total;
                     out.usage = v["usage"].clone();
+                    out.confirmed |= v["is_error"] != true;
                     if v["is_error"] == true && !out.interrupted {
+                        let said = v["result"].as_str().or(v["errors"][0].as_str());
                         out.error =
-                            Some(v["result"].as_str().unwrap_or("erro no turno").to_string());
+                            Some(said.unwrap_or("o Claude Code devolveu um erro").to_string());
                     }
                     break;
                 }
@@ -850,8 +910,11 @@ impl Brain {
             self.respawn_agy(&model, &effort, conv.as_deref())?;
             self.needs_reset = false;
         }
-        self.write(&crate::agy::user_msg(text))?;
         let mut out = TurnOut::default();
+        if self.write(&crate::agy::user_msg(text)).is_err() {
+            out.error = Some(gone(self.backend));
+            return Ok(out);
+        }
         let mut partial = String::new();
         let mut tick = Instant::now();
         let mut seen_tools = std::collections::HashSet::<(u8, u64)>::new();
@@ -878,7 +941,7 @@ impl Brain {
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     if !out.interrupted {
-                        out.error = Some("o cérebro saiu no meio do turno".into());
+                        out.error = Some(gone(self.backend));
                     }
                     self.needs_reset = true;
                     break;
@@ -966,12 +1029,13 @@ impl Brain {
                         ))?;
                         continue;
                     }
+                    out.confirmed |= ok;
                     if ok && !response.trim().is_empty() {
                         partial.clear();
                         out.text = response;
                     }
                     if !ok && !out.interrupted {
-                        out.error = Some(error.unwrap_or_else(|| "erro no turno".into()));
+                        out.error = Some(error.unwrap_or_else(|| "o agy devolveu um erro".into()));
                     }
                     break;
                 }
@@ -999,17 +1063,59 @@ impl Brain {
     }
 }
 
-/// A sessão de cada frente fica no banco, para o `--resume` depois de uma queda ou aposentadoria.
+/// A sessão de cada frente fica no banco, para o `--resume` depois de uma queda ou aposentadoria: uma
+/// por backend e conta, porque um não retoma a sessão do outro. A tabela de antes (só a frente) sai:
+/// quem vem dela começa uma sessão nova, com as últimas trocas.
 fn ensure_table(c: &Connection) -> Res<()> {
-    c.execute_batch("CREATE TABLE IF NOT EXISTS brain(ws TEXT PRIMARY KEY, session TEXT NOT NULL, last_turn INTEGER NOT NULL)")?;
+    let old: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('brain') WHERE name = 'ws')
+            AND NOT EXISTS(SELECT 1 FROM pragma_table_info('brain') WHERE name = 'account')",
+        [],
+        |r| r.get(0),
+    )?;
+    if old {
+        c.execute_batch("DROP TABLE IF EXISTS brain")?;
+    }
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS brain(ws TEXT NOT NULL, backend TEXT NOT NULL DEFAULT '',
+           account TEXT NOT NULL DEFAULT '', session TEXT NOT NULL, last_turn INTEGER NOT NULL,
+           PRIMARY KEY(ws, backend, account))",
+    )?;
     Ok(())
 }
 
-pub fn save(c: &Connection, b: &Brain) -> Res<()> {
+fn account(cfg: &Config) -> (&'static str, String) {
+    let (backend, dir) = match cfg.backend {
+        crate::config::Backend::Claude => ("claude", &cfg.claude_dir),
+        crate::config::Backend::Agy => ("agy", &cfg.agy_dir),
+    };
+    (backend, dir.display().to_string())
+}
+
+/// A sessão gravada da frente, neste backend e nesta conta, e quando começou o último turno dela.
+pub fn saved(cfg: &Config, c: &Connection, ws: &str) -> Res<Option<(String, i64)>> {
     ensure_table(c)?;
+    let (backend, account) = account(cfg);
+    Ok(c.query_row(
+        "SELECT session, last_turn FROM brain WHERE ws = ?1 AND backend = ?2 AND account = ?3",
+        params![ws, backend, account],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()?)
+}
+
+/// Grava a sessão que o CLI confirmou. `at`: quando o turno começou, o que separa as trocas que ela
+/// já viu das que vieram por outra sessão.
+pub fn save(cfg: &Config, c: &Connection, b: &Brain, at: i64) -> Res<()> {
+    ensure_table(c)?;
+    if b.session.is_empty() {
+        return Ok(());
+    }
+    let (backend, account) = account(cfg);
     c.execute(
-        "INSERT OR REPLACE INTO brain(ws, session, last_turn) VALUES(?1, ?2, ?3)",
-        params![b.ws, b.session, b.last_turn],
+        "INSERT OR REPLACE INTO brain(ws, backend, account, session, last_turn)
+         VALUES(?1, ?2, ?3, ?4, ?5)",
+        params![b.ws, backend, account, b.session, at],
     )?;
     Ok(())
 }
@@ -1021,7 +1127,7 @@ pub struct Pool {
 
 impl Pool {
     /// O cérebro da frente, subindo um se preciso (e aposentando o menos recente se já há 5).
-    /// Devolve o índice e se é uma sessão nova (que precisa do L1 na primeira mensagem).
+    /// Devolve o índice e se é uma sessão nova (sem turno confirmado).
     pub fn get(
         &mut self,
         cfg: &Config,
@@ -1030,12 +1136,15 @@ impl Pool {
         model: &str,
     ) -> Res<(usize, bool)> {
         let dirs = cfg.read_dirs();
+        // Um processo que morreu parado (morto de fora, o CLI atualizado) não recebe a mensagem.
+        self.brains
+            .retain_mut(|b| b.ws != ws || matches!(b.child.try_wait(), Ok(None)));
         if let Some(i) = self
             .brains
             .iter()
             .position(|b| b.ws == ws && b.model == model && b.dirs == dirs)
         {
-            return Ok((i, false));
+            return Ok((i, self.brains[i].seen.is_none()));
         }
         if let Some(i) = self.brains.iter().position(|b| b.ws == ws) {
             // Trocou o modelo da frente, ou as pastas que ele lê: a mesma sessão, pelo `--resume`.
@@ -1046,22 +1155,15 @@ impl Pool {
         {
             self.brains.swap_remove(i).kill();
         }
-        ensure_table(c)?;
-        let saved: Option<(String, i64)> = c
-            .query_row(
-                "SELECT session, last_turn FROM brain WHERE ws = ?1",
-                [ws],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .ok();
-        let (session, resume) = match saved {
+        let (session, seen) = match saved(cfg, c, ws)? {
             // A conversa é uma só e vive muito: retoma sempre (a compactação é a do próprio CLI).
-            Some((s, _)) => (s, true),
-            _ => (uuid()?, false),
+            Some((s, at)) => (s, Some(at)),
+            None => (uuid()?, None),
         };
-        self.brains
-            .push(Brain::spawn(cfg, ws, &session, resume, model)?);
-        Ok((self.brains.len() - 1, !resume))
+        let mut b = Brain::spawn(cfg, ws, &session, seen.is_some(), model)?;
+        b.seen = seen;
+        self.brains.push(b);
+        Ok((self.brains.len() - 1, seen.is_none()))
     }
 
     /// Mata os cérebros parados há mais de 55 min; devolve as frentes aposentadas.
@@ -1234,7 +1336,8 @@ pub mod tests {
         for rule in ["Read(**/.env*)", "Grep(**/.env*)"] {
             assert!(a.contains(rule), "faltou {rule}: {a}");
         }
-        save(&c, &pool.brains[i]).unwrap();
+        save(&cfg, &c, &pool.brains[i], 1).unwrap();
+        pool.brains[i].seen = Some(1);
         let session = pool.brains[i].session.clone();
         // O mesmo cérebro enquanto a lista não muda; mudou, outro processo, a mesma sessão.
         assert_eq!(pool.get(&cfg, &c, "notas", "sonnet").unwrap(), (i, false));
@@ -1385,7 +1488,7 @@ pub mod tests {
         };
         paid(&out, 0.02);
         assert!(alive.with_extension("parar").exists());
-        save(&c, &pool.brains[i]).unwrap();
+        save(&cfg, &c, &pool.brains[i], 1).unwrap();
         // Aposentado, volta pelo --resume da mesma sessão.
         let session = pool.brains[i].session.clone();
         assert_eq!(pool.retire_idle(time::now_ms() + RETIRE_MS), ["pedidos"]);
@@ -1519,7 +1622,7 @@ pub mod tests {
         assert_eq!(out.text, "Meia resposta");
 
         // Aposentar e retomar pelo pool usa `--resume` com o `conversation_id` salvo no banco.
-        save(&c, &pool.brains[i]).unwrap();
+        save(&cfg, &c, &pool.brains[i], 1).unwrap();
         assert_eq!(pool.retire_idle(time::now_ms() + RETIRE_MS), ["pedidos"]);
         let (i, fresh) = pool.get(&cfg, &c, "pedidos", &cfg.model).unwrap();
         assert!(!fresh && pool.brains[i].session == "agy-conv-0001");

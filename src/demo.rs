@@ -989,9 +989,14 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
             );
             continue;
         }
+        // Só a mensagem e o que vem depois dela: as trocas de antes, que uma sessão nova leva, não
+        // escolhem a resposta.
         let line = raw
+            .split_once("[leme · fim das trocas")
+            .map_or(raw.as_str(), |(_, after)| after);
+        let line = line
             .split_once("[leme · formato")
-            .map_or(raw.as_str(), |(before, _)| before);
+            .map_or(line, |(before, _)| before);
         n += 1;
         if line.contains(r#""type":"image""#) {
             let k = line.matches(r#""type":"image""#).count();
@@ -2285,7 +2290,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
     screen.push(Out::Route {
         ws: "geral".into(),
         why: "continua".into(),
-        line: "→ geral · continua".into(),
+        line: String::new(),
         back: None,
     });
     let tools: Vec<String> = [
