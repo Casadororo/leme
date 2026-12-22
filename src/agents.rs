@@ -473,7 +473,9 @@ fn linked(cfg: &Config, s: &Saved, dir: &Path, by_branch: bool) -> Option<Vec<Li
     let known: Vec<(String, u64)> = known.collect();
     for (i, (r, n)) in asked.iter().chain(&said).chain(&known).enumerate() {
         let name = format!("{r}#{n}");
-        if prs.iter().any(|l| l.pr.name == name) {
+        if let Some(l) = prs.iter_mut().find(|l| l.pr.name == name) {
+            // O que o pedido cita vai ao painel também quando a branch dele é a da pasta.
+            l.shown |= i < asked.len();
             continue;
         }
         let before = s.task.prs.iter().find(|p| p.name == name);
@@ -484,7 +486,8 @@ fn linked(cfg: &Config, s: &Saved, dir: &Path, by_branch: bool) -> Option<Vec<Li
             }
             Ok((pr, at)) => Linked {
                 pr,
-                own: at >= since && before.is_some(),
+                // O que já estava fechado quando se soube dele pode ser só uma citação.
+                own: at >= since && before.is_some_and(|p| !gone(p)),
                 shown: i < asked.len() || at >= since,
             },
             // Sem resposta do gh agora, fica o que já se sabia dele; do que não se sabia, conta como
@@ -1515,18 +1518,24 @@ fn resume(cfg: &Config, path: &Path, text: &str) -> Res<()> {
 
 /// A cópia que a limpeza tirou volta ao mesmo lugar, quando o operador escreve ao trabalho: é pela pasta
 /// que o CLI acha a conversa, e sem ela ele acordaria na pasta do operador. Devolve o repositório, se a
-/// criou agora.
-fn again<'a>(cfg: &'a Config, s: &Saved) -> Option<&'a Path> {
-    let dir = PathBuf::from(s.pasta.as_deref()?);
-    let (_, repo) = cfg.repos.iter().find(|(k, _)| s.repos.first() == Some(k))?;
-    if dir.exists() || !own_copy(cfg, s, &dir) {
-        return None;
-    }
+/// criou agora; se não conseguiu, é um erro, e ninguém acorda.
+fn again<'a>(cfg: &'a Config, s: &Saved) -> Res<Option<&'a Path>> {
+    let dir = PathBuf::from(s.pasta.as_deref().unwrap_or_default());
+    let repo = cfg.repos.iter().find(|(k, _)| s.repos.first() == Some(k));
+    let Some((_, repo)) = repo.filter(|_| !dir.exists() && own_copy(cfg, s, &dir)) else {
+        return Ok(None);
+    };
     let at = dir.display().to_string();
-    ["origin/HEAD", "HEAD"]
-        .iter()
-        .any(|rev| git(repo, &["worktree", "add", "-q", "--detach", &at, rev]).is_some())
-        .then_some(repo)
+    // O `-f` vale para a cópia apagada à mão, que o git ainda tem como dele: a pasta não existe.
+    let add = |rev| git(repo, &["worktree", "add", "-q", "-f", "--detach", &at, rev]);
+    match add("origin/HEAD").or_else(|| add("HEAD")) {
+        Some(_) => Ok(Some(repo)),
+        None => Err(
+            "a cópia em que ele trabalhava já saiu, e não consegui criar outra. Comece um trabalho \
+             novo com o que falta."
+                .into(),
+        ),
+    }
 }
 
 /// O caminho é o do CLI, testado de verdade: a sessão parada fica viva e ociosa, então o `claude stop`
@@ -1538,12 +1547,13 @@ fn wake(cfg: &Config, s: &Saved, text: &str) -> Res<Option<String>> {
     let (Some(cli_id), Some(conversa)) = (&s.cli, &s.conversa) else {
         return Err("o trabalho não chegou a começar: peça de novo".into());
     };
-    let fresh = again(cfg, s);
+    let fresh = again(cfg, s)?;
     let dir = folder(cfg, s);
     let text = &match &fresh {
         Some(_) => format!(
             "{text}\n\n(A cópia em que você trabalhava saiu na limpeza. Esta, no mesmo lugar, é nova e \
-             está no estado de agora da principal do remoto: para mudar algo, crie uma branch nela.)"
+             parte da principal: antes de olhar o código, faça `git fetch` e vá para a principal do \
+             remoto; para mudar algo, crie uma branch nela.)"
         ),
         None => text.to_string(),
     };
@@ -2301,10 +2311,12 @@ pub fn sweep(cfg: &Config) {
         let (branch, at) = (head(&["--abbrev-ref", "HEAD"]), head(&["HEAD"]));
         // Daqui até sair, a mensagem que o operador mandar espera (`deliver`). Se ele já o acordou, ou se
         // outro núcleo o limpa, a tarefa não é mais a que se leu.
+        let free = time::now_ms();
+        let held = Some(free + WAKING_MS);
         let mine = tasks::edit(&path, |x| {
-            let same = *x == s;
+            let same = *x == s && x.acordando.is_none_or(|t| t <= free);
             if same {
-                x.acordando = Some(time::now_ms() + WAKING_MS);
+                x.acordando = held;
             }
             Ok(same)
         });
@@ -2313,11 +2325,13 @@ pub fn sweep(cfg: &Config) {
         }
         let ran = cli(cfg, repo).args(["rm", cli_id]).output();
         if !ran.is_ok_and(|o| o.status.success()) {
-            let free = tasks::edit(&path, |x| {
-                x.acordando = None;
+            let undone = tasks::edit(&path, |x| {
+                if x.acordando == held {
+                    x.acordando = None;
+                }
                 Ok(())
             });
-            failed(&s.task.id, free);
+            failed(&s.task.id, undone);
             continue;
         }
         // A cópia que o leme pediu às vezes fica: a sessão que parou antes do primeiro passo, ou que o
@@ -2338,6 +2352,10 @@ pub fn sweep(cfg: &Config) {
         }
         // A pasta continua a dele: se o operador escrever, ele volta nela (`again`).
         let done = tasks::edit(&path, |x| {
+            // Demorou mais que a reserva, e alguém já o acordou: ele não está limpo.
+            if x.acordando != held {
+                return Ok(());
+            }
             (x.limpo, x.acordando) = (Some(true), None);
             x.task.prs = prs
                 .into_iter()
@@ -4132,7 +4150,7 @@ mod tests {
                     kind: "trabalho".into(),
                     state: "pronto".into(),
                     ended_at: Some(time::now_ms()),
-                    prs: vec![pr("mergeado")],
+                    prs: vec![pr("aberto")],
                     ..Task::default()
                 },
                 repos: vec!["acme/loja".into()],
@@ -4185,8 +4203,26 @@ mod tests {
             }),
             "PR aberto que só a branch mostra"
         );
+        // O PR que o pedido cita, de antes do começo, na branch em que ele trabalha.
+        let asked = Saved {
+            task: Task {
+                started_at: 1,
+                ..Task::default()
+            },
+            repos: vec!["acme/loja".into()],
+            pergunta: Some("Conserte o PR #7".into()),
+            ..Saved::default()
+        };
+        let shown = prs_of(&cfg, &asked, &copy).unwrap();
+        assert_eq!(shown.len(), 1, "{shown:?}");
         std::fs::remove_file(gh.join("pr-list.json")).unwrap();
         std::fs::write(gh.join("merged-1"), "").unwrap();
+        assert!(
+            !job(&|s| s.task.prs = vec![pr("mergeado")]),
+            "já fechado quando se soube dele, espera o dia"
+        );
+        let soon = time::now_ms() + WAKING_MS;
+        assert!(!job(&|s| s.acordando = Some(soon)), "outro núcleo o limpa");
         // O operador pôs a sessão para rodar de novo, ou abriu outra na mesma cópia.
         let alive = cfg.claude_dir.join("agents.json");
         let cwd = Value::from(path_of.clone());
@@ -4273,9 +4309,17 @@ mod tests {
                 && args.contains("saiu na limpeza"),
             "{args}"
         );
-        assert!(!repo.join("args-bg.txt").exists());
         assert_eq!(tasks::load(&path).unwrap().limpo, Some(false));
-        run(&repo, &["worktree", "remove", &path_of]);
+        // Apagada à mão, ela volta; se o git se recusa a criá-la, ninguém acorda.
+        std::fs::remove_dir_all(&copy).unwrap();
+        resume(&cfg, &path, "e agora?").unwrap();
+        assert!(copy.join("args-bg.txt").exists());
+        run(&repo, &["worktree", "lock", &path_of]);
+        std::fs::remove_dir_all(&copy).unwrap();
+        assert!(resume(&cfg, &path, "e agora?").is_err());
+        assert!(!repo.join("args-bg.txt").exists(), "na pasta do operador");
+        run(&repo, &["worktree", "unlock", &path_of]);
+        run(&repo, &["worktree", "prune"]);
 
         // Um dia depois do fim, o que acabou sem PR também sai, e sem cópia só a sessão.
         assert!(job(&|s| {

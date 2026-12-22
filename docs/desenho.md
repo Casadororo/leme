@@ -440,9 +440,11 @@ padrão pela conversa ou em Configurações › Regras.
   com ele a cópia e a branch local, só se não há arquivo sem commit e o último commit está no remoto. O
   estado dos PRs vem do número de cada um, porque a pasta pode estar na branch de outro, e a sessão que
   o operador pôs para rodar de novo fica.
-  A conversa dele fica no disco, e o operador ainda escreve a ele: a cópia volta ao mesmo lugar, no
-  estado de agora da principal do remoto, e o trabalho acorda nela, nunca na pasta do operador. A
-  mensagem que chega durante a limpeza espera por ela. Um trabalho de antes desta versão fica como está.
+  A conversa dele fica no disco, e o operador ainda escreve a ele: a cópia que o leme pediu volta ao mesmo
+  lugar, a partir da principal do remoto, e o trabalho acorda nela, nunca na pasta do operador. Se o git
+  não a cria, ele não acorda, e a mensagem volta com o motivo. O trabalho que criou a própria cópia acorda
+  na pasta em que começou. A mensagem que chega durante a limpeza espera por ela, e só um núcleo limpa cada
+  trabalho. Um trabalho de antes desta versão fica como está.
 - **Com o texto do operador,** o núcleo sai do caminho nessas duas, porque não sabe o que o texto pede,
   e quem segue a regra é o trabalho. A tela diz isso ao lado da regra. O briefing tira das diretrizes o
   que diria o contrário e avisa que a regra dele vence.
