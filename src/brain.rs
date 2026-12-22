@@ -327,11 +327,20 @@ impl TurnOut {
     pub fn passing(&self) -> bool {
         let Some(e) = &self.error else { return false };
         let lower = e.to_lowercase();
-        // O código vale só como número inteiro: «240301 tokens» não é um 403.
-        if lower
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|w| ["401", "403", "429", "529"].contains(&w))
-        {
+        // O código do erro é só o que vem logo depois de «api error:»: o resto do texto cita números
+        // («messages.429.content») e palavras do pedido. Um 400 é o pedido recusado, e nunca passa.
+        if let Some((_, rest)) = lower.split_once("api error:") {
+            let code: String = rest
+                .trim_start()
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            if let Ok(code) = code.parse::<u16>() {
+                return matches!(code, 401 | 403 | 408 | 429 | 500..=599);
+            }
+        }
+        // «You've hit your Opus limit»: o nome do limite muda.
+        if lower.contains("hit your ") && lower.contains("limit") {
             return true;
         }
         [
@@ -342,11 +351,10 @@ impl TurnOut {
             "usage limit",
             "session limit",
             "weekly limit",
-            "hit your limit",
             "quota",
             "resource_exhausted",
             // Servidor e rede.
-            "api error: 5",
+            "unable to connect to api",
             "internal server error",
             "bad gateway",
             "service unavailable",
@@ -372,6 +380,7 @@ impl TurnOut {
             "api key",
             "credit balance",
             "billing",
+            "has been disabled",
         ]
         .iter()
         .any(|m| lower.contains(m))
@@ -1392,6 +1401,12 @@ pub mod tests {
             "Credit balance is too low",
             "You've hit your limit · resets 3pm",
             "RESOURCE_EXHAUSTED: quota",
+            "API Error: 403 {\"type\":\"permission_error\"}",
+            "API Error: 408 Request Timeout",
+            "Unable to connect to API. Check your internet connection",
+            "API Error: Unable to connect to API (EPROTO)",
+            "You've hit your Opus limit · resets 3pm",
+            "Your organization has been disabled.",
         ] {
             assert!(out(e).passing(), "{e}");
         }
@@ -1401,6 +1416,13 @@ pub mod tests {
             "API Error: 400 due to tool use concurrency issues.",
             "Request too large (max 20MB). Try with a smaller file.",
             "input token count exceeds the maximum",
+            // O número é a posição da mensagem recusada, não o código: um 400 nunca passa sozinho.
+            "API Error: 400 messages.429.content.1: text content blocks must be non-empty",
+            "API Error: 400 messages.401.content.0: invalid",
+            "API Error: 400 messages.403.content.0: invalid",
+            "API Error: 400 messages.529.content.0: invalid",
+            "API Error: 400 {\"error\":{\"message\":\"tool_use ids must be unique: timeout_1\"}}",
+            "API Error: 413 request_too_large at line 429",
         ] {
             assert!(!out(e).passing(), "{e}");
         }
