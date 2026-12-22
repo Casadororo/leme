@@ -354,6 +354,8 @@ export default function App() {
           stopVoice={stopVoice}
           setupVoice={setupVoice}
           change={change}
+          rules={chat.rules}
+          changeRule={(c) => core.current?.send({ t: 'rule', change: c })}
           close={() => setSetting(false)}
         />
       )}

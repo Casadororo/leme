@@ -582,6 +582,7 @@ test('as configurações, uma seção por print', async () => {
       ['Notificações', 'configuracoes-notificacoes.png'],
       ['Agenda', 'configuracoes-agenda.png'],
       ['Análises', 'configuracoes-analises.png'],
+      ['Regras', 'configuracoes-regras.png'],
       ['Atalho', 'configuracoes-atalho.png'],
       ['Sobre', 'configuracoes-sobre.png'],
     ]) {
@@ -597,6 +598,32 @@ test('as configurações, uma seção por print', async () => {
       if (name === 'Editor') await expect(dialog.locator('.langs li.warn')).toHaveCount(0, { timeout: 30_000 })
       await shot(page, file)
     }
+  } finally {
+    await close()
+  }
+})
+
+// As regras inteiras (a lista passa da altura da janela): a cópia mudada, a limpeza desligada, o modelo
+// trocado e uma regra do operador.
+test('as regras de trabalho, com as do operador', async () => {
+  const { page, close } = await launch({ scale: 2 })
+  try {
+    await page.setViewportSize({ width: 1280, height: 1500 })
+    await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Configurações' })
+    await dialog.evaluate((d) => (d.style.height = '1440px'))
+    await dialog.getByRole('navigation').getByRole('button', { name: 'Regras' }).click()
+    const copy = dialog.getByLabel('Texto de Cada trabalho na sua cópia')
+    await copy.fill('Trabalhe direto na pasta do repositório, numa branch nova, sem cópia.')
+    await copy.press('Enter')
+    await dialog.getByRole('switch', { name: 'O leme limpa o que abriu' }).click()
+    await dialog.getByLabel('Modelo de Implementar').selectOption('opus')
+    await dialog.getByRole('button', { name: 'Acrescentar uma regra' }).click()
+    await dialog.getByLabel('Regra nova').fill('O PR sempre traz como testar, em até três passos.')
+    await dialog.getByLabel('Regra nova').press('Enter')
+    await expect(dialog.getByText('sua', { exact: true })).toHaveCount(3)
+    await expect(dialog.getByLabel('Regra sua')).toBeVisible()
+    await shot(page, 'configuracoes-regras-suas.png')
   } finally {
     await close()
   }

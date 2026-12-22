@@ -31,6 +31,7 @@ mod recall;
 mod redact;
 mod research;
 mod router;
+mod rules;
 mod serve;
 mod sessions;
 mod settings;

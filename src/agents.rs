@@ -29,6 +29,9 @@ use std::time::{Duration, Instant};
 
 /// De quanto em quanto tempo se relê o estado dos trabalhos (medido: a listagem leva ~50 ms).
 const EVERY: Duration = Duration::from_secs(3);
+/// De quanto em quanto o leme procura trabalho acabado para limpar, e quanto guarda o que acabou sem PR.
+const SWEEP_EVERY: Duration = Duration::from_secs(10 * 60);
+const KEEP_MS: i64 = 24 * 60 * 60 * 1000;
 /// O fim do transcript onde se procura a última mensagem.
 const TAIL: u64 = 1 << 20;
 /// A última mensagem no painel, em caracteres.
@@ -371,9 +374,15 @@ pub fn launch_args(cfg: &Config, args: &Value, ws: &str) -> Res<Value> {
     }
     let name = s("nome").ok_or("falta nome")?;
     let text = s("briefing").or(s("texto")).ok_or("falta briefing")?;
-    // O modelo e o esforço do tipo da tarefa (`config::TASKS`), salvo o que o operador forçou.
+    // O modelo e o esforço do tipo da tarefa (`config::TASKS`), ou os que o operador pôs nas regras de
+    // trabalho, salvo o que ele forçou neste pedido.
     let kind = s("tipo").unwrap_or("implementar");
     let (model, effort) = cfg.task(kind);
+    let mine = crate::rules::model(cfg, kind);
+    let (model, effort) = (
+        mine.0.as_deref().unwrap_or(model),
+        mine.1.as_deref().unwrap_or(effort),
+    );
     Ok(json!({
         "repo": full, "pasta": dir, "nome": name.chars().take(60).collect::<String>(),
         "texto": text, "tipo": kind, "modelo": s("modelo").unwrap_or(model),
@@ -382,8 +391,9 @@ pub fn launch_args(cfg: &Config, args: &Value, ws: &str) -> Res<Value> {
 }
 
 /// O briefing em arquivo (D42): o pedido, o contexto da frente, como trabalhar e como pedir o
-/// operador. É para o Claude Code que faz o trabalho, nunca vai à tela.
-pub fn briefing(c: &Connection, args: &Value) -> Res<String> {
+/// operador. É para o Claude Code que faz o trabalho, nunca vai à tela. `copy` é a cópia em que ele já
+/// sobe, se foi o leme que a pediu.
+pub fn briefing(cfg: &Config, c: &Connection, args: &Value, copy: Option<&str>) -> Res<String> {
     let s = |k: &str| args[k].as_str().unwrap_or_default();
     let ws = s("frente");
     let card: String = c
@@ -427,6 +437,20 @@ pub fn briefing(c: &Connection, args: &Value) -> Res<String> {
     }
     out += "\n## Como trabalhar\n\nDas diretrizes do leme, rotina «Delegar a um agente em background»:\n\n";
     out += &rules();
+    out += &crate::rules::for_work(cfg, false);
+    if copy.is_some() {
+        out += &format!(
+            "\nVocê já está numa cópia só sua do repositório, numa branch nova a partir da principal \
+             do remoto: não crie outra. A pasta do operador é {}: não mexa nela nem no que há nela \
+             sem commit. Antes do primeiro push, dê à branch o nome que o repositório usa (`git \
+             branch -m <tipo>/<assunto>`).\n",
+            s("pasta")
+        );
+    } else if crate::rules::enforced(cfg, crate::rules::COPY) {
+        out += "\nSiga o jeito deste repositório de separar os trabalhos, escrito nas instruções dele. \
+                Se ele não diz onde a cópia fica, ela é um worktree em `.claude/worktrees/<nome>`, dentro \
+                do repositório, nunca numa pasta temporária.\n";
+    }
     out += "\nO operador acompanha pelo que você escreve entre um passo e outro. Antes de começar, \
             escreva o plano: uma linha «Plano:» e de 3 a 6 passos curtos, de gente, um por linha \
             começando com «- ». A cada passo novo, comece a mensagem com «Passo N:» e diga numa \
@@ -482,13 +506,105 @@ fn cli(cfg: &Config, dir: &Path) -> Command {
     cmd
 }
 
-/// O `claude --bg` de um trabalho: a pasta do repositório, o nome, o modelo, o esforço (vazio: o da
-/// conta) e o prompt curto que manda ler o briefing. Só essas flags: o modo de permissão fica o
+/// Onde ficam as cópias dos trabalhos, dentro do repositório: a pasta que o próprio CLI usa.
+const COPIES: &str = ".claude/worktrees";
+
+/// A cópia do repositório em que um trabalho roda (`claude --bg --worktree <nome>`): o CLI a cria em
+/// `.claude/worktrees/<nome>`, dentro do repositório, a partir da branch principal do remoto. Um nome
+/// que já existe reaproveita a cópia (medido no Claude Code 2.1.355), então ele leva a hora. `None`,
+/// quem cuida é o trabalho: o operador mudou a regra, a pasta não é a raiz de um repositório, ou o
+/// repositório tem o jeito dele.
+fn copy_of(cfg: &Config, dir: &Path, name: &str, now: i64) -> Option<String> {
+    if !crate::rules::enforced(cfg, crate::rules::COPY)
+        || !dir.join(".git").exists()
+        || own_flow(dir)
+    {
+        return None;
+    }
+    let ascii: String = name
+        .to_lowercase()
+        .chars()
+        .map(crate::recall::unaccent)
+        .collect();
+    let slug: String = fronts::slug(&ascii)
+        .chars()
+        .filter(char::is_ascii)
+        .take(40)
+        .collect();
+    Some(
+        format!("{}-{:06x}", slug.trim_matches('-'), now & 0xff_ffff)
+            .trim_matches('-')
+            .into(),
+    )
+}
+
+/// O repositório diz nas instruções dele como separar os trabalhos.
+// ponytail: basta a palavra aparecer. Uma instrução que só a cita desliga a cópia do leme, e aí o
+// briefing manda o trabalho criar a dele: o pior caso é o de antes.
+fn own_flow(dir: &Path) -> bool {
+    let rules = std::fs::read_dir(dir.join(".claude/rules"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path());
+    [
+        "CLAUDE.md",
+        "CLAUDE.local.md",
+        "AGENTS.md",
+        ".claude/CLAUDE.md",
+    ]
+    .iter()
+    .map(|f| dir.join(f))
+    .chain(rules)
+    .filter_map(|f| std::fs::read_to_string(f).ok())
+    .any(|t| t.to_lowercase().contains("worktree"))
+}
+
+/// O git numa pasta, sem rodar programa do config dela: a saída, ou nada se falhou.
+fn git(dir: &Path, args: &[&str]) -> Option<String> {
+    crate::platform::program("git")
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-C",
+        ])
+        .arg(dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+/// As cópias não aparecem como arquivo novo no repositório do operador: se ele não as ignora, entram
+/// no `.git/info/exclude`, que é só desta máquina.
+fn ignore_copies(dir: &Path) {
+    if git(dir, &["check-ignore", "-q", ".claude/worktrees/x"]).is_some() {
+        return;
+    }
+    if let Some(file) = git(dir, &["rev-parse", "--git-path", "info/exclude"]) {
+        let file = dir.join(file);
+        let _ = file.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(file)
+            .and_then(|mut f| f.write_all(format!("\n{COPIES}/\n").as_bytes()));
+    }
+}
+
+/// O `claude --bg` de um trabalho: a pasta do repositório, a cópia dele (`copy_of`), o nome, o modelo,
+/// o esforço (vazio: o da conta) e o prompt curto que manda ler o briefing. Só essas flags: o modo de permissão fica o
 /// padrão da conta, nunca `--dangerously-skip-permissions`, `--permission-mode` ou
 /// `--allow-dangerously-skip-permissions`.
 pub fn bg(
     cfg: &Config,
     dir: &Path,
+    copy: Option<&str>,
     name: &str,
     model: &str,
     effort: &str,
@@ -498,6 +614,9 @@ pub fn bg(
     cmd.args(["--bg", "--name", name, "--model", model]);
     if !effort.is_empty() {
         cmd.args(["--effort", effort]);
+    }
+    if let Some(copy) = copy {
+        cmd.args(["--worktree", copy]);
     }
     cmd.arg(prompt);
     cmd
@@ -518,7 +637,12 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
         std::fs::OpenOptions::new().write(true).create_new(true),
         &file,
     )?;
-    f.write_all(briefing(&c, args)?.as_bytes())?;
+    let dir = Path::new(s("pasta"));
+    let copy = match cfg.backend {
+        crate::config::Backend::Claude => copy_of(cfg, dir, s("nome"), now),
+        crate::config::Backend::Agy => None,
+    };
+    f.write_all(briefing(cfg, &c, args, copy.as_deref())?.as_bytes())?;
     let prompt = format!(
         "Leia inteiro o briefing em {} e siga-o: ele traz o pedido, o contexto e como trabalhar.",
         file.display()
@@ -567,9 +691,13 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
         spawn_agy_worker(&id, None)?;
         return Ok(format!("{line}; ele aparece no painel"));
     }
+    if copy.is_some() {
+        ignore_copies(dir);
+    }
     let out = bg(
         cfg,
-        Path::new(s("pasta")),
+        dir,
+        copy.as_deref(),
         &format!("{PREFIX}{}", s("nome")),
         s("modelo"),
         s("esforco"),
@@ -628,6 +756,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
         repos: vec![s("repo").into()],
         cli: Some(cli_id),
         pasta: Some(s("pasta").into()),
+        limpo: Some(false),
         ..Saved::default()
     };
     tasks::save(&tasks::path(cfg, &task.task.id), &task)?;
@@ -1385,12 +1514,83 @@ pub fn refresh(cfg: &Config, last: &mut Last) -> Res<()> {
     Ok(())
 }
 
+/// Encerra os trabalhos que acabaram e tira a cópia deles, enquanto a regra vale no texto padrão: o PR
+/// mergeado ou fechado, ou um dia depois do fim sem PR. Só os que o leme abriu, e nunca uma cópia com
+/// mudança sem commit ou com commit que o remoto não tem: essa fica até o operador decidir. O
+/// `claude rm` tira a sessão e a cópia que ele mesmo criou; a conversa fica no disco.
+pub fn sweep(cfg: &Config) {
+    if cfg.backend != crate::config::Backend::Claude
+        || !crate::rules::enforced(cfg, crate::rules::CLEAN)
+    {
+        return;
+    }
+    let now = time::now_ms();
+    for s in tasks::all(cfg) {
+        let (Some(cli_id), Some(ended), Some(false)) = (&s.cli, s.task.ended_at, s.limpo) else {
+            continue;
+        };
+        let dir = folder(cfg, &s);
+        let Some((_, repo)) = cfg.repos.iter().find(|(k, _)| s.repos.first() == Some(k)) else {
+            continue;
+        };
+        let prs = prs_of(cfg, &s, &dir).unwrap_or_else(|| s.task.prs.clone());
+        let over = match prs.is_empty() {
+            true => now - ended > KEEP_MS,
+            false => prs
+                .iter()
+                .all(|p| ["mergeado", "fechado"].contains(&p.state.as_str())),
+        };
+        let copy = dir != *repo && dir.exists();
+        if !over || (copy && !sent(&dir)) {
+            continue;
+        }
+        let branch = git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).filter(|_| copy);
+        let ran = cli(cfg, repo).args(["rm", cli_id]).output();
+        if !ran.is_ok_and(|o| o.status.success()) {
+            continue;
+        }
+        // A cópia que o leme pediu às vezes fica: a sessão que parou antes do primeiro passo, ou que o
+        // CLI continuou com outro id (medido no Claude Code 2.1.355). Sem `--force`: o git recusa a
+        // que tem mudança.
+        let ours = format!("-{:06x}", s.task.started_at & 0xff_ffff);
+        if dir.exists()
+            && dir.parent() == Some(&repo.join(COPIES))
+            && dir.to_string_lossy().ends_with(&ours)
+        {
+            let at = dir.display().to_string();
+            git(repo, &["worktree", "unlock", &at]);
+            git(repo, &["worktree", "remove", &at]);
+        }
+        // O CLI apaga a branch que ele criou, mas não a que o trabalho renomeou. O último commit dela
+        // já está no remoto (`sent`), e o git recusa apagar uma que outra cópia usa.
+        if let Some(b) = branch.filter(|b| !["HEAD", "main", "master"].contains(&b.as_str())) {
+            git(repo, &["branch", "-D", "--", &b]);
+        }
+        let path = tasks::path(cfg, &s.task.id);
+        if let Ok(mut s) = tasks::load(&path) {
+            s.limpo = Some(true);
+            s.pasta = Some(repo.display().to_string());
+            s.task.prs = prs;
+            let _ = tasks::save(&path, &s);
+        }
+    }
+}
+
+/// Nada se perde se a cópia sair: nenhum arquivo mudado ou novo, e o último commit está no remoto.
+// ponytail: um merge com squash cuja branch já sumiu do remoto (`fetch --prune`) conta como não enviado,
+// e a cópia fica. Comparar com o head do PR resolve, se isso juntar cópias demais.
+fn sent(dir: &Path) -> bool {
+    git(dir, &["status", "--porcelain"]).is_some_and(|o| o.is_empty())
+        && git(dir, &["branch", "-r", "--contains", "HEAD"]).is_some_and(|o| !o.is_empty())
+}
+
 /// Enquanto `quit` não liga, acompanha os trabalhos que o leme começou (`refresh`) a cada `EVERY`, e
 /// procura a pausa dos que têm mensagem na fila (`deliver`) a cada segundo: a pausa entre uma
 /// ferramenta e outra dura poucos segundos. Roda numa thread do núcleo, no app e na TUI.
 pub fn watch(cfg: &Config, quit: &AtomicBool) {
     let mut last = Last::default();
-    let (mut at, mut told): (Option<Instant>, Option<Instant>) = (None, None);
+    let (mut at, mut told, mut swept): (Option<Instant>, Option<Instant>, Option<Instant>) =
+        (None, None, None);
     while !quit.load(Ordering::SeqCst) {
         if at.is_none_or(|t| t.elapsed() >= EVERY) {
             at = Some(Instant::now());
@@ -1399,6 +1599,10 @@ pub fn watch(cfg: &Config, quit: &AtomicBool) {
         if told.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
             told = Some(Instant::now());
             deliver(cfg);
+        }
+        if swept.is_none_or(|t| t.elapsed() >= SWEEP_EVERY) {
+            swept = Some(Instant::now());
+            sweep(cfg);
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -2161,6 +2365,191 @@ mod tests {
             json!({"repo": "outra", "nome": "x", "briefing": "y", "ordem": "começa um trabalho na loja", "motivo": "z"}),
         );
         assert!(err && text.contains("acme/loja"), "{text}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Um repositório de verdade com o remoto ao lado: `(clone, git)`.
+    fn repo_with_remote(cfg: &Config) -> PathBuf {
+        let (remote, repo) = (cfg.data_dir.join("loja.git"), cfg.data_dir.join("loja"));
+        let run = |args: &[&str]| {
+            let ok = Command::new("git")
+                .args(args)
+                .stderr(Stdio::null())
+                .stdout(Stdio::null());
+            assert!(ok.status().unwrap().success(), "{args:?}");
+        };
+        let (r, d) = (remote.display().to_string(), repo.display().to_string());
+        run(&["init", "-q", "--bare", "-b", "main", &r]);
+        run(&["init", "-q", "-b", "main", &d]);
+        run(&["-C", &d, "config", "user.email", "t@example.test"]);
+        run(&["-C", &d, "config", "user.name", "t"]);
+        run(&["-C", &d, "commit", "-q", "--allow-empty", "-m", "a"]);
+        run(&["-C", &d, "remote", "add", "origin", &r]);
+        run(&["-C", &d, "push", "-q", "-u", "origin", "main"]);
+        repo
+    }
+
+    /// Um trabalho sobe dentro do repositório, na cópia dele, com as regras no briefing. O repositório
+    /// que tem o jeito dele e a regra que o operador mudou tiram o leme do caminho; e o modelo que ele
+    /// pôs num tipo vale no trabalho seguinte, sem vencer o que ele pede na hora.
+    #[test]
+    fn a_job_starts_in_its_own_copy_with_the_rules() {
+        crate::brain::tests::use_fake_claude();
+        let mut cfg = config("bg-copia");
+        cfg.ensure_data_dir().unwrap();
+        let repo = repo_with_remote(&cfg);
+        cfg.repos = vec![("acme/loja".into(), repo.clone())];
+        let ask = |extra: Value| {
+            let mut a = json!({"repo": "loja", "nome": "Correção da soma", "briefing": "Corrija."});
+            a.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            launch(&cfg, &launch_args(&cfg, &a, "pedidos").unwrap()).unwrap();
+            let bg = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+            let s = tasks::all(&cfg)
+                .into_iter()
+                .max_by_key(|s| s.task.id.clone())
+                .unwrap();
+            let brief = std::fs::read_to_string(s.briefing.unwrap()).unwrap();
+            (bg.lines().last().unwrap().to_string(), brief)
+        };
+        let (bg, brief) = ask(json!({}));
+        assert!(bg.contains(" --worktree correcao-da-soma-"), "{bg}");
+        assert!(brief.contains("Você já está numa cópia só sua"), "{brief}");
+        assert!(brief.contains("- **Um trabalho por PR.**"), "{brief}");
+        let ignored = std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
+        ask(json!({}));
+        assert!(ignored.ends_with("\n.claude/worktrees/\n"), "{ignored}");
+        assert_eq!(
+            std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap(),
+            ignored,
+            "só uma vez"
+        );
+
+        let set = |id: &str, text: Option<&str>, model: Option<&str>| {
+            let change = crate::rules::RuleChange {
+                id: id.into(),
+                text: text.map(String::from),
+                model: model.map(String::from),
+                effort: None,
+            };
+            crate::rules::apply(&cfg, &change).unwrap();
+        };
+        set("implementar", None, Some("opus"));
+        assert!(ask(json!({})).0.contains("--model opus "));
+        assert!(
+            ask(json!({"modelo": "sonnet"}))
+                .0
+                .contains("--model sonnet ")
+        );
+        set("implementar", None, None);
+        assert!(ask(json!({})).0.contains("--model sonnet "));
+
+        std::fs::write(
+            repo.join("AGENTS.md"),
+            "Use `bin/vaga` para o seu worktree.",
+        )
+        .unwrap();
+        let (bg, brief) = ask(json!({}));
+        assert!(!bg.contains("--worktree"), "{bg}");
+        assert!(brief.contains("Siga o jeito deste repositório"), "{brief}");
+        std::fs::remove_file(repo.join("AGENTS.md")).unwrap();
+
+        set("copia", Some("Trabalhe direto na pasta."), None);
+        let (bg, brief) = ask(json!({}));
+        assert!(!bg.contains("--worktree"), "{bg}");
+        assert!(brief.contains("Trabalhe direto na pasta."), "{brief}");
+        assert!(!brief.contains("Siga o jeito deste repositório"), "{brief}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A limpeza: só o trabalho que o leme abriu e que acabou, com o PR fechado ou um dia depois, e
+    /// nunca com mudança que o remoto não tem. A branch que o trabalho renomeou sai junto.
+    #[test]
+    fn the_sweep_removes_only_finished_jobs_with_nothing_unsent() {
+        crate::brain::tests::use_fake_claude();
+        crate::merge::tests::use_fake_gh();
+        let mut cfg = config("limpeza");
+        cfg.ensure_data_dir().unwrap();
+        let repo = repo_with_remote(&cfg);
+        cfg.repos = vec![("acme/loja".into(), repo.clone())];
+        let copy = repo.join(".claude/worktrees/soma-1");
+        let path_of = copy.display().to_string();
+        let run = |dir: &Path, args: &[&str]| {
+            git(dir, args).unwrap_or_else(|| panic!("{args:?}"));
+        };
+        run(
+            &repo,
+            &["worktree", "add", "-q", "-b", "fix/soma", &path_of],
+        );
+        run(&copy, &["commit", "-q", "--allow-empty", "-m", "b"]);
+        let pr = |state: &str| tasks::Pr {
+            name: "acme/loja#1".into(),
+            title: "Soma".into(),
+            state: state.into(),
+        };
+        let path = tasks::path(&cfg, "trabalho:1");
+        let job = |f: &dyn Fn(&mut Saved)| {
+            let mut s = Saved {
+                task: Task {
+                    id: "trabalho:1".into(),
+                    kind: "trabalho".into(),
+                    state: "pronto".into(),
+                    ended_at: Some(time::now_ms()),
+                    prs: vec![pr("mergeado")],
+                    ..Task::default()
+                },
+                repos: vec!["acme/loja".into()],
+                cli: Some("1a2b3c4d".into()),
+                pasta: Some(path_of.clone()),
+                limpo: Some(false),
+                ..Saved::default()
+            };
+            f(&mut s);
+            tasks::save(&path, &s).unwrap();
+            sweep(&cfg);
+            tasks::load(&path).unwrap().limpo == Some(true)
+        };
+        let removed = || repo.join("args-rm.txt").exists() || !copy.exists();
+
+        assert!(!job(&|_| ()), "o commit não foi enviado");
+        run(&copy, &["push", "-q", "-u", "origin", "fix/soma"]);
+        std::fs::write(copy.join("novo.txt"), "x").unwrap();
+        assert!(!job(&|_| ()), "há arquivo sem commit");
+        std::fs::remove_file(copy.join("novo.txt")).unwrap();
+        assert!(!job(&|s| s.task.prs = vec![pr("aberto")]), "PR aberto");
+        assert!(!job(&|s| s.task.prs.clear()), "acabou agora, sem PR");
+        assert!(!job(&|s| s.task.ended_at = None), "ainda roda");
+        assert!(!job(&|s| s.limpo = None), "de antes de o leme limpar");
+        let off = crate::rules::RuleChange {
+            id: crate::rules::CLEAN.into(),
+            text: Some(String::new()),
+            ..Default::default()
+        };
+        crate::rules::apply(&cfg, &off).unwrap();
+        assert!(!job(&|_| ()), "o operador desligou a regra");
+        assert!(!removed(), "nada saiu até aqui");
+        crate::rules::apply(&cfg, &crate::rules::RuleChange { text: None, ..off }).unwrap();
+
+        assert!(job(&|_| ()));
+        assert_eq!(
+            std::fs::read_to_string(repo.join("args-rm.txt")).unwrap(),
+            "rm 1a2b3c4d\n"
+        );
+        assert!(!copy.exists());
+        assert_eq!(
+            git(&repo, &["branch", "--format=%(refname:short)"]).unwrap(),
+            "main"
+        );
+        assert_eq!(
+            tasks::load(&path).unwrap().pasta.unwrap(),
+            repo.display().to_string()
+        );
+        // Um dia depois do fim, o que acabou sem PR também sai, e sem cópia só a sessão.
+        assert!(job(&|s| {
+            s.task.prs.clear();
+            s.task.ended_at = Some(time::now_ms() - KEEP_MS - 1);
+        }));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

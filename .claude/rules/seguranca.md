@@ -120,7 +120,7 @@ núcleo, com teste.
   | Nível | Exemplos | Como roda |
   |:-|:-|:-|
   | T0 descobrir | memória, conferência, ler código e docs, ler Slack, ler cards, aprofundar (o trabalhador de pesquisa, só dentro de um turno aberto pelo operador) | direto |
-  | T1 interno e reversível | começar um trabalho num repositório | só pedido pelo operador: as palavras dele no turno, ou o «sim» dele («pode», «manda», a mensagem inteira) à oferta do turno anterior; direto e cancelável, ou cartão + Enter com o turno contaminado. A ideia do leme não vira ação nem cartão: vira uma frase de oferta na resposta |
+  | T1 interno e reversível | começar um trabalho num repositório, mudar uma regra de trabalho | só pedido pelo operador: as palavras dele no turno, ou o «sim» dele («pode», «manda», a mensagem inteira) à oferta do turno anterior; direto e cancelável, ou cartão + Enter com o turno contaminado. A ideia do leme não vira ação nem cartão: vira uma frase de oferta na resposta |
   | T2 visível a outras pessoas | mensagem no Slack, abrir card, comentário em PR ou card | cartão com o texto e o destino exatos + Enter; editou, pede de novo |
   | T3 difícil de desfazer | merge, deploy, mover, arquivar ou decidir card, apagar | ordem explícita + o nome do alvo digitado (o núcleo recusa a aprovação sem ele, venha de onde vier) |
 
@@ -277,6 +277,17 @@ pontos sobre o pedido do operador, a resposta que contamina o turno e os tetos v
 - A resposta dela contamina o turno: ela lê conectores e a web.
 - Tetos de custo por análise (`--max-budget-usd`) e por dia, e um máximo de abertas, nas
   Configurações; um prazo por pedido, com o interrupt documentado e, depois, o fim do processo.
+
+## Regras de trabalho
+
+- As regras que o operador muda (`src/rules.rs`, `regras.toml`) dizem como o trabalho é feito e não
+  afrouxam nada: os níveis de ação, o Enter e os portões estão no código e não leem o texto delas.
+- **Só o operador muda uma regra:** `mudar_regra` exige as palavras dele no turno (nem o «sim» solto
+  basta), e com texto de terceiros no turno vira cartão com Enter. O nome do modelo e o esforço são
+  conferidos antes de ir para a linha de comando.
+- **A limpeza só tira o que o leme abriu** (`agents::sweep`), depois do PR fechado ou de um dia, e nunca
+  uma cópia com arquivo sem commit ou com commit que o remoto não tem. Nada de `--discard-unpushed` nem
+  de `--force`.
 
 ## Memória
 

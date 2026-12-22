@@ -1031,6 +1031,18 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 "Comecei a corrigir a importação em lote na acme/loja; ele aparece no painel.",
             );
             end(20);
+        } else if line.contains("a partir de agora usa opus") {
+            step(n, "mudar_regra");
+            demo_mcp(
+                &exe,
+                "mudar_regra",
+                json!({"regra":"implementar","modelo":"opus","ordem":"a partir de agora usa opus","motivo":"o operador pediu"}),
+            );
+            say(
+                n,
+                "Pronto: a partir de agora, o que muda código vai no Opus. Para voltar, é só dizer.",
+            );
+            end(10);
         } else if line.contains("o que está agendado") {
             step(n, "agenda");
             let resp = demo_mcp(&exe, "agenda", json!({}));

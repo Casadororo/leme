@@ -229,6 +229,7 @@ impl App {
             | Out::Agenda { .. }
             | Out::Sessions { .. }
             | Out::Waiting { .. }
+            | Out::Rules { .. }
             | Out::Image { .. }
             | Out::Transcript { .. }
             | Out::Speech { .. }

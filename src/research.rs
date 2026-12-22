@@ -143,6 +143,15 @@ fn prompt(question: &str, dirs: &[PathBuf], repos: &[String], web: bool) -> Stri
     )
 }
 
+/// O modelo e o esforço da pesquisa: os que o operador pôs em «Entender», ou os do `config.toml`.
+fn model(cfg: &Config) -> (String, String) {
+    let (model, effort) = crate::rules::model(cfg, "entender");
+    (
+        model.unwrap_or_else(|| cfg.deep.model.clone()),
+        effort.unwrap_or_else(|| cfg.deep.effort.clone()),
+    )
+}
+
 /// Um título curto, de gente, para a pergunta que veio sem um: um Haiku sem ferramenta nenhuma, que
 /// só lê a pergunta. Falhou, `None` (fica o provisório; nunca o começo da pergunta).
 pub fn title(cfg: &Config, question: &str) -> Option<String> {
@@ -211,6 +220,7 @@ pub fn start(
     // Um repositório que não existe falha agora, na resposta da ferramenta.
     dirs(cfg, repos)?;
     let now = time::now_ms();
+    let (model, effort) = model(cfg);
     let id = tasks::new_id("pesquisa", now);
     let path = tasks::path(cfg, &id);
     let s = Saved {
@@ -227,9 +237,7 @@ pub fn start(
             },
             started_at: now,
             detail: vec![format!(
-                "modelo {} · esforço {} · até US$ {}",
-                cfg.deep.model,
-                cfg.deep.effort,
+                "modelo {model} · esforço {effort} · até US$ {}",
                 comma(cfg.deep.cap_usd, 2)
             )],
             ..Task::default()
@@ -387,9 +395,10 @@ pub fn ask_full(
         return Err("nenhuma pasta para ler: confira o repos.toml".into());
     }
     let names = repos_of(cfg, &dirs);
+    let (model, effort) = model(cfg);
     let kind = Kind {
-        model: &cfg.deep.model,
-        effort: &cfg.deep.effort,
+        model: &model,
+        effort: &effort,
         cap_usd: cfg.deep.cap_usd,
         deadline: DEADLINE,
         task,
@@ -398,7 +407,7 @@ pub fn ask_full(
     let out = worker::run(
         cfg,
         &kind,
-        &prompt(question, &dirs, &names, web),
+        &(prompt(question, &dirs, &names, web) + &crate::rules::for_work(cfg, true)),
         &rule(&dirs, &names, web),
     )?;
     let used_web = out.tools.iter().any(|t| WEB.contains(&t.as_str()));

@@ -24,7 +24,7 @@ pub enum Tier {
 /// O nível de cada tipo de proposta; um tipo desconhecido vale o mais alto.
 pub fn tier(kind: &str) -> Tier {
     match kind {
-        "trabalho" => Tier::T1,
+        "trabalho" | "regra" => Tier::T1,
         "envio" | "card" => Tier::T2,
         _ => Tier::T3,
     }
@@ -180,6 +180,7 @@ pub fn verbs(kind: &str) -> (&'static str, &'static str, &'static str) {
         "card" => ("Criar", "Criando…", "Criado"),
         "trabalho" => ("Subir", "Subindo…", "Subiu"),
         "merge" => ("Mergear", "Mergeando…", "Mergeado"),
+        "regra" => ("Mudar", "Mudando…", "Mudou"),
         _ => ("Aprovar", "Executando…", "Feito"),
     }
 }
@@ -713,8 +714,8 @@ pub fn edit_text(c: &Connection, cfg: &Config, id: i64, text: &str) -> Res<()> {
 /// o Enter de novo, e a troca vai para o log de ações.
 pub fn edit(c: &Connection, cfg: &Config, id: i64, change: impl FnOnce(&mut Value)) -> Res<()> {
     let mut p = get(c, id)?;
-    if confirm(&p).is_some() {
-        return Err("um T3 não se edita: recuse e peça outro".into());
+    if confirm(&p).is_some() || p.kind == "regra" {
+        return Err("este cartão não se edita: recuse e peça outro".into());
     }
     change(&mut p.args);
     c.execute(
@@ -815,6 +816,7 @@ pub fn title(kind: &str) -> &str {
         "trabalho" => "trabalho num repositório",
         "card" => "card novo",
         "merge" => "merge de PR",
+        "regra" => "mudança numa regra de trabalho",
         k => k,
     }
 }
@@ -844,6 +846,9 @@ pub fn target(p: &Proposal) -> String {
     if p.kind == "trabalho" {
         let s = |k: &str| p.args[k].as_str().unwrap_or("?");
         return format!("{} · {}", s("nome"), s("repo"));
+    }
+    if p.kind == "regra" {
+        return p.args["regra"].as_str().unwrap_or("?").to_string();
     }
     if p.kind == "card" {
         return p.args["destino"].as_str().unwrap_or("?").to_string();
@@ -886,6 +891,8 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
         "roda direto".into()
     } else if p.kind == "trabalho" {
         "Enter começa · x recusa · e edita".into()
+    } else if p.kind == "regra" {
+        "Enter muda · x recusa".into()
     } else if let Some(name) = confirm(p) {
         format!("digite {name} e Enter para aprovar · x recusa")
     } else if p.kind == "card" {

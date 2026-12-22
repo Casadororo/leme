@@ -7,18 +7,21 @@ import type { AppInfo } from './core'
 import { Icon } from './icons'
 import type { Notifications } from './protocol/Notifications'
 import type { Reading } from './protocol/Reading'
+import type { Rule } from './protocol/Rule'
+import type { RuleChange } from './protocol/RuleChange'
 import type { Settings } from './protocol/Settings'
 import type { Sound } from './protocol/Sound'
 import type { Theme } from './protocol/Theme'
 import type { Tone } from './protocol/Tone'
 import type { Voice } from './protocol/Voice'
 import type { VoiceStatus } from './protocol/VoiceStatus'
+import Rules from './Rules'
 import { play, type Kind } from './sound'
 import { LAYOUTS, PALETTES } from './themes'
 import { observeSystemVoices } from './voice'
 import './settings.css'
 
-const SECTIONS = ['Aparência', 'Conversa', 'Leitura', 'Editor', 'Sons', 'Voz', 'Notificações', 'Agenda', 'Análises', 'Atalho', 'Sobre'] as const
+const SECTIONS = ['Aparência', 'Conversa', 'Leitura', 'Editor', 'Sons', 'Voz', 'Notificações', 'Agenda', 'Análises', 'Regras', 'Atalho', 'Sobre'] as const
 type Section = (typeof SECTIONS)[number]
 
 const THEMES: [Theme, string][] = [
@@ -91,10 +94,12 @@ type Props = {
   stopVoice: () => void
   setupVoice: () => void
   change: (s: Settings) => void
+  rules: Rule[]
+  changeRule: (c: RuleChange) => void
   close: () => void
 }
 
-export default function SettingsView({ s, app, voiceStatus, speaking, testVoice, stopVoice, setupVoice, change, close }: Props) {
+export default function SettingsView({ s, app, voiceStatus, speaking, testVoice, stopVoice, setupVoice, change, rules, changeRule, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [at, setAt] = useState<Section>('Aparência')
   useEffect(() => {
@@ -185,6 +190,7 @@ export default function SettingsView({ s, app, voiceStatus, speaking, testVoice,
         {at === 'Notificações' && <Notifying s={s} change={change} />}
         {at === 'Agenda' && <Agenda s={s} change={change} />}
         {at === 'Análises' && <Analyses s={s} change={change} />}
+        {at === 'Regras' && <Rules rules={rules} change={changeRule} />}
         {at === 'Atalho' && <Shortcut app={app} />}
         {at === 'Sobre' && (
           <>

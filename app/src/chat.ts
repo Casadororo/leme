@@ -6,6 +6,7 @@ import type { Opened } from './protocol/Opened'
 import type { Linked } from './protocol/Linked'
 import type { Out } from './protocol/Out'
 import type { Queued } from './protocol/Queued'
+import type { Rule } from './protocol/Rule'
 import type { Scheduled } from './protocol/Scheduled'
 import type { SessionRow } from './protocol/SessionRow'
 import type { Settings } from './protocol/Settings'
@@ -70,12 +71,14 @@ export type Chat = {
   analyses: SessionRow[]
   /** Os PRs parados por causa do operador, o que mais trava primeiro. */
   waiting: Waiting[]
+  /** As regras de trabalho que valem agora, as padrão e as do operador. */
+  rules: Rule[]
   /** Quando o operador decidiu um cartão por último: o Enter da caixa vazia logo depois é o segundo
    * Enter do mesmo gesto e não decide o próximo (o núcleo faz o mesmo). */
   tapAt: number
 }
 
-export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], tapAt: 0 }
+export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], rules: [], tapAt: 0 }
 
 const replyIds = new WeakMap<object, string>()
 let replies = 0
@@ -141,13 +144,15 @@ export function step(c: Chat, o: Action): Chat {
   const put = (i: number, it: Item): Chat => ({ ...c, items: c.items.map((x, j) => (j === i ? it : x)) })
   switch (o.t) {
     case 'fresh':
-      return { ...empty, settings: c.settings }
+      return { ...empty, settings: c.settings, rules: c.rules }
     case 'settings':
       return { ...c, settings: o.settings }
     case 'agenda':
       return { ...c, agenda: o.items }
     case 'sessions':
       return { ...c, analyses: o.items }
+    case 'rules':
+      return { ...c, rules: o.rules }
     case 'waiting':
       return { ...c, waiting: o.items }
     case 'steps':

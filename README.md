@@ -653,7 +653,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 - Peça na conversa («começa um trabalho na loja para corrigir a importação»): o cérebro escreve o
   briefing e o leme começa o trabalho na pasta do repositório (`repos.toml`), com o modelo e o
   esforço do tipo da tarefa e o modo de permissão padrão da sua conta. Por baixo, é um `claude --bg`
-  com o nome `leme · <nome>`, que segue o `CLAUDE.md` daquela pasta, inclusive o fluxo de worktree;
+  com o nome `leme · <nome>`, numa cópia só dele dentro do repositório, que segue o `CLAUDE.md`
+  daquela pasta e, se ela tem o jeito dela de separar os trabalhos, o jeito dela;
   na tela, é «trabalho», na frente em que nasceu, com o bloco vivo dele na conversa.
 - Quando ele termina, a tarefa fica «pronto» com um resumo de duas linhas, o bloco dele na conversa
   mostra o resumo, os arquivos e o PR, e o clique no painel mostra a última mensagem dele inteira. A conversa recebe o
@@ -686,7 +687,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   mesmo nome, modelo e esforço.
 - O tipo da tarefa escolhe o modelo e o esforço, pela medição da fase 4 (`docs/medidas.md`, seção
   6): entender, planejar e revisar no Haiku, implementar (o padrão) no Sonnet, todos com esforço
-  alto. «Começa um trabalho no Opus» força outro; o `[tarefas.<tipo>]` do `config.toml` troca o
+  alto. «Começa um trabalho no Opus» força outro; «a partir de agora usa Opus para isso», ou
+  Configurações › Regras, muda dali para a frente; o `[tarefas.<tipo>]` do `config.toml` troca o
   padrão.
 - Quando a ideia é do leme, ele a diz numa frase no fim da resposta («se for para corrigir já, abro
   um trabalho na loja que…»), sem cartão. «pode», «manda» ou «sim» na mensagem seguinte começam o
@@ -698,6 +700,21 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 - Se a pasta do repositório ainda não está liberada, nada começa e o leme diz o que fazer: abrir
   `claude` nela uma vez e aceitar a pergunta de confiança.
 - `leme trabalho <repo> <pedido>` começa um trabalho pela linha de comando.
+
+#### As regras de trabalho
+
+![A seção Regras das Configurações com o que o operador mudou: o texto da cópia é o dele, a limpeza está desligada, Implementar vai no Opus e há uma regra só dele; cada uma diz se é «padrão» ou «sua»](docs/configuracoes-regras-suas.png)
+
+- O leme já vem com quatro: um trabalho por PR, com ajudantes só para procurar, ler e conferir; cada
+  trabalho na sua cópia, dentro do repositório; o modelo e o esforço por tipo de trabalho; e o leme
+  limpa o que abriu quando o PR fecha, ou um dia depois se não houve PR.
+- Mude pela conversa («a partir de agora usa Opus para isso», «não faz mais cópia») ou em
+  Configurações › Regras. Cada uma diz se é a padrão ou a sua e volta ao padrão num clique. Dá para
+  desligar uma e acrescentar as suas.
+- O que você mudou fica em `~/.config/leme/regras.toml`, e uma versão nova do leme não toca nele.
+- Uma regra vale no trabalho seguinte e na próxima mensagem. Ela não libera nada: o seu Enter e os
+  bloqueios continuam iguais, e só as suas palavras mudam uma regra.
+- A limpeza nunca descarta: com arquivo sem commit ou commit que não foi enviado, a cópia fica.
 
 #### Dizer ao trabalho que roda (fase 5)
 

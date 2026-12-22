@@ -207,6 +207,10 @@ pub struct Saved {
     pub modelo: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub esforco: Option<String>,
+    /// O trabalho: o leme já o encerrou e tirou a cópia (`agents::sweep`). Sem valor, ele começou
+    /// antes de o leme limpar o que abre, e fica como está.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limpo: Option<bool>,
 }
 
 fn is_zero(n: &u32) -> bool {

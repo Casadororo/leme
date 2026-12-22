@@ -260,6 +260,21 @@ fn fake_claude(args: &[String]) {
         out("[]");
         return;
     }
+    // O `claude rm` tira a cópia que o CLI criou.
+    if first == Some("rm") {
+        append_line("args-rm.txt", &all);
+        for copy in fs::read_dir(".claude/worktrees")
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let _ = std::process::Command::new("git")
+                .args(["worktree", "remove"])
+                .arg(copy.path())
+                .status();
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--bg") {
         append_line("args-bg.txt", &all);
         if all.contains("--resume") && all.contains("COPIA") {

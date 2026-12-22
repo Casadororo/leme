@@ -1,0 +1,145 @@
+// Configurações › Regras: como o leme trabalha num pedido. Cada regra diz se é a padrão ou a do
+// operador, muda aqui ou pela conversa, e volta ao padrão. Quem guarda e confere é o núcleo
+// (`rules.rs`): cada troca vai sozinha a ele, e a tela mostra a lista que ele devolve.
+import { useState } from 'react'
+import type { Rule } from './protocol/Rule'
+import type { RuleChange } from './protocol/RuleChange'
+
+const MODELS: [string, string][] = [
+  ['opus', 'Opus'],
+  ['sonnet', 'Sonnet'],
+  ['haiku', 'Haiku'],
+]
+
+const EFFORTS: [string, string][] = [
+  ['low', 'Esforço baixo'],
+  ['medium', 'Esforço médio'],
+  ['high', 'Esforço alto'],
+  ['xhigh', 'Esforço muito alto'],
+  ['max', 'Esforço máximo'],
+]
+
+/** O mesmo limite do núcleo (`rules::TEXT_MAX`). */
+const MAX = 600
+
+type Change = (c: RuleChange) => void
+
+export default function Rules({ rules, change }: { rules: Rule[]; change: Change }) {
+  const [adding, setAdding] = useState(false)
+  const kinds = rules.filter((r) => r.model !== null)
+  const own = rules.filter((r) => r.standard === null)
+  return (
+    <>
+      <p className="r-intro">Valem para todo trabalho, análise e pesquisa que o leme abre. Mude aqui ou diga na conversa («a partir de agora…»).</p>
+      {rules
+        .filter((r) => r.model === null && r.standard !== null)
+        .map((r) => (
+          <TextRule key={r.id} r={r} change={change} />
+        ))}
+      <h3 className="r-group">Modelo por tipo de trabalho</h3>
+      {kinds.map((r) => (
+        <div className="setting" key={r.id} data-testid={`regra-${r.id}`}>
+          <div className="s-info">
+            <b>
+              {r.name} <Whose r={r} />
+            </b>
+            <p>{r.text}</p>
+            {r.mine && <Back r={r} change={change} label={`Voltar ao padrão (${r.standard})`} />}
+          </div>
+          <div className="s-ctl">
+            <Pick label={`Modelo de ${r.name}`} value={r.model!} list={MODELS} pick={(model) => change({ id: r.id, model })} />
+            <Pick label={`Esforço de ${r.name}`} value={r.effort!} list={EFFORTS} pick={(effort) => change({ id: r.id, effort })} />
+          </div>
+        </div>
+      ))}
+      <h3 className="r-group">Suas regras</h3>
+      {own.map((r) => (
+        <div className="setting wide" key={r.id} data-testid={`regra-${r.id}`}>
+          <Text key={r.text} label="Regra sua" text={r.text} save={(text) => change({ id: r.id, text })} />
+          <Back r={r} change={change} label="Tirar esta regra" />
+        </div>
+      ))}
+      <div className="setting wide">
+        {adding ? (
+          <Text
+            label="Regra nova"
+            text=""
+            focus
+            save={(text) => {
+              setAdding(false)
+              if (text) change({ id: '', text })
+            }}
+          />
+        ) : (
+          <button className="r-add" onClick={() => setAdding(true)}>
+            Acrescentar uma regra
+          </button>
+        )}
+      </div>
+    </>
+  )
+}
+
+function TextRule({ r, change }: { r: Rule; change: Change }) {
+  const on = r.text !== ''
+  return (
+    <div className="setting wide" data-testid={`regra-${r.id}`}>
+      <div className="r-head">
+        <b>
+          {r.name} <Whose r={r} />
+        </b>
+        <input type="checkbox" role="switch" className="switch" aria-label={r.name} checked={on} onChange={() => change(on ? { id: r.id, text: '' } : { id: r.id })} />
+      </div>
+      {on ? <Text key={r.text} label={`Texto de ${r.name}`} text={r.text} save={(text) => change({ id: r.id, text })} /> : <p className="r-note">Desligada.</p>}
+      {r.note && <p className="r-note">{r.note}</p>}
+      {r.mine && on && <Back r={r} change={change} label="Voltar ao padrão" />}
+    </div>
+  )
+}
+
+function Whose({ r }: { r: Rule }) {
+  return <small className={r.mine ? 'r-whose mine' : 'r-whose'}>{r.mine ? 'sua' : 'padrão'}</small>
+}
+
+function Back({ r, change, label }: { r: Rule; change: Change; label: string }) {
+  return (
+    <button className="r-back" onClick={() => change({ id: r.id })}>
+      {label}
+    </button>
+  )
+}
+
+/** O texto de uma regra, que cresce com o que se escreve: vai ao núcleo quando se sai do campo ou com
+ * Enter. Um texto igual não vai. */
+function Text({ label, text, save, focus }: { label: string; text: string; save: (t: string) => void; focus?: boolean }) {
+  const [draft, setDraft] = useState(text)
+  return (
+    <textarea
+      className="r-text"
+      aria-label={label}
+      value={draft}
+      maxLength={MAX}
+      rows={1}
+      autoFocus={focus}
+      onChange={(e) => setDraft(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key !== 'Enter') return
+        e.preventDefault()
+        e.currentTarget.blur()
+      }}
+      onBlur={() => (focus || draft.trim() !== text) && save(draft.trim())}
+    />
+  )
+}
+
+function Pick({ label, value, list, pick }: { label: string; value: string; list: [string, string][]; pick: (v: string) => void }) {
+  return (
+    <select aria-label={label} value={value} onChange={(e) => pick(e.target.value)}>
+      {(list.some(([v]) => v === value) ? list : [...list, [value, value] as [string, string]]).map(([v, n]) => (
+        <option key={v} value={v}>
+          {n}
+        </option>
+      ))}
+    </select>
+  )
+}
