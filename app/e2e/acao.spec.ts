@@ -76,7 +76,7 @@ test('cancelar antes da escrita: o cartão volta a esperar a decisão, com os bo
 
 test('depois da escrita não há cancelar; criado com o link, e a conferência chega atrás', async () => {
   const demo = demoDir()
-  const { page, close } = await launch({ demo, env: { LEME_DEMO_LENTO_DEPOIS: '2', LEME_DEMO_LENTO_LEITOR: '4' } })
+  const { page, close } = await launch({ demo, env: { LEME_DEMO_LENTO_ANTES: '2', LEME_DEMO_LENTO_DEPOIS: '2', LEME_DEMO_LENTO_LEITOR: '4' } })
   try {
     const { card } = await propose(page)
     await card.getByRole('button', { name: /^Criar/ }).click()
