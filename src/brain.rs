@@ -1629,7 +1629,7 @@ pub mod tests {
         );
         assert!(args.contains(&reads), "faltou {reads} em {args}");
         assert!(args.contains("\"matcher\":\".*\""), "{args}");
-        let rule: Value = serde_json::from_str(
+        let mut rule: Value = serde_json::from_str(
             &std::fs::read_to_string(run.join("portao-cerebro.json")).unwrap(),
         )
         .unwrap();
@@ -1640,6 +1640,15 @@ pub mod tests {
                 .contains(&json!(env!("CARGO_MANIFEST_DIR")))
         );
         assert_eq!(rule["encadear"], true);
+        // O portão só libera o `git -C` num repositório, e a pasta do leme pode ser uma cópia sem
+        // `.git`: o repositório da conferência é do teste.
+        let repo = std::env::temp_dir().join(format!("leme-pool-repo-{}", std::process::id()));
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&repo)
+            .status();
+        assert!(init.unwrap().success());
+        rule["pastas"].as_array_mut().unwrap().push(json!(repo));
         let ok = |cmd: &str| crate::worker::gate(&rule, 9, "Bash", &json!({"command": cmd}));
         let turn = crate::actions::turn_file(&cfg, "geral");
         for path in [
@@ -1665,9 +1674,9 @@ pub mod tests {
             .join("s/tool-results/x.txt");
         let read = crate::worker::gate(&rule, 0, "Read", &json!({"file_path": saved}));
         assert_eq!(read, Ok(()));
-        let leme = env!("CARGO_MANIFEST_DIR");
-        assert_eq!(ok(&format!("git -C '{leme}' log -1")), Ok(()));
-        assert!(ok(&format!("git -C '{leme}' push")).is_err());
+        let dir = repo.display();
+        assert_eq!(ok(&format!("git -C '{dir}' log -1")), Ok(()));
+        assert!(ok(&format!("git -C '{dir}' push")).is_err());
         assert!(ok("rm -rf /").is_err());
         let deny = deny_secrets()["permissions"]["deny"].clone();
         for rule in [
@@ -1714,6 +1723,7 @@ pub mod tests {
         let args = std::fs::read_to_string(cfg.data_dir.join("cerebro/args.txt")).unwrap();
         assert!(args.contains(&format!("--resume {session}")), "{args}");
         pool.shutdown();
+        let _ = std::fs::remove_dir_all(&repo);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
