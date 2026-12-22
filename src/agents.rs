@@ -16,7 +16,7 @@
 use crate::Res;
 use crate::config::Config;
 use crate::tasks::{self, ASKS, Saved, Task};
-use crate::worker::{self, Kind};
+use crate::worker::{self, Kind, Limit};
 use crate::{brain, context, db, fronts, ingest, redact, time};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
@@ -51,6 +51,8 @@ pub struct Agent {
     pub last: Option<String>,
     /// O plano que o trabalho disse nas mensagens dele (`tasks::narrate`).
     pub plan: Vec<tasks::Step>,
+    /// A conversa acaba no aviso de que o limite de uso da conta acabou.
+    pub limit: Option<Limit>,
 }
 
 /// O estado do painel a partir do `state` e do `status` do CLI. Esperar o operador (`blocked`, ou um
@@ -89,9 +91,9 @@ fn parse(cfg: &Config, raw: &[Value], last: &mut Last, ours: &HashSet<String>) -
             let s = |k: &str| v[k].as_str();
             let (id, cwd) = (s("id")?, s("cwd")?);
             let session = s("sessionId").unwrap_or_default();
-            let (said, plan) = match ours.contains(id) {
+            let (said, plan, limit) = match ours.contains(id) {
                 true => last.get(&cfg.claude_dir, cwd, session),
-                false => (None, vec![]),
+                false => (None, vec![], None),
             };
             Some(Agent {
                 id: id.into(),
@@ -101,6 +103,7 @@ fn parse(cfg: &Config, raw: &[Value], last: &mut Last, ours: &HashSet<String>) -
                 started_at: v["startedAt"].as_i64().unwrap_or(0),
                 last: said,
                 plan,
+                limit,
             })
         })
         .collect()
@@ -111,7 +114,7 @@ fn parse(cfg: &Config, raw: &[Value], last: &mut Last, ours: &HashSet<String>) -
 /// foram lidos pela última vez.
 #[derive(Default)]
 pub struct Last {
-    seen: HashMap<String, (PathBuf, u64, Option<String>)>,
+    seen: HashMap<String, (PathBuf, u64, Option<String>, Option<Limit>)>,
     plans: HashMap<String, (u64, Vec<tasks::Step>)>,
     work: HashMap<String, (Instant, u32)>,
 }
@@ -122,9 +125,9 @@ impl Last {
         claude_dir: &Path,
         cwd: &str,
         session: &str,
-    ) -> (Option<String>, Vec<tasks::Step>) {
+    ) -> (Option<String>, Vec<tasks::Step>, Option<Limit>) {
         if session.is_empty() {
-            return (None, vec![]);
+            return (None, vec![], None);
         }
         let Some(path) = self
             .seen
@@ -132,20 +135,22 @@ impl Last {
             .map(|(p, ..)| p.clone())
             .or_else(|| transcript(claude_dir, cwd, session))
         else {
-            return (None, vec![]);
+            return (None, vec![], None);
         };
         let Ok(len) = std::fs::metadata(&path).map(|m| m.len()) else {
-            return (None, vec![]);
+            return (None, vec![], None);
         };
         let plan = self.plan(session, &path, len);
-        if let Some((_, l, text)) = self.seen.get(session)
+        if let Some((_, l, text, limit)) = self.seen.get(session)
             && *l == len
         {
-            return (text.clone(), plan);
+            return (text.clone(), plan, *limit);
         }
         let text = last_reply(&path, len, LAST_CHARS);
-        self.seen.insert(session.into(), (path, len, text.clone()));
-        (text, plan)
+        let limit = limit_at(&path, len);
+        self.seen
+            .insert(session.into(), (path, len, text.clone(), limit));
+        (text, plan, limit)
     }
 
     /// O plano, com o que o transcript trouxe desde a leitura anterior (até a última linha inteira).
@@ -307,13 +312,39 @@ fn transcript(claude_dir: &Path, cwd: &str, session: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// A última prosa do Claude no fim do arquivo (como o ingest a lê: sem ferramenta, sem sidechain).
-fn last_reply(path: &Path, len: u64, max: usize) -> Option<String> {
+/// O fim do arquivo, até `TAIL`.
+fn tail(path: &Path, len: u64) -> Option<Vec<u8>> {
     let mut f = std::fs::File::open(path).ok()?;
     let from = len.saturating_sub(TAIL);
     f.seek(SeekFrom::Start(from)).ok()?;
     let mut buf = Vec::new();
     f.take(TAIL).read_to_end(&mut buf).ok()?;
+    Some(buf)
+}
+
+/// A conta bateu o limite no fim da conversa: a última mensagem é o aviso que o CLI inventa, com a
+/// hora da volta em `quotaLimits`.
+fn limit_at(path: &Path, len: u64) -> Option<Limit> {
+    let v = tail(path, len)?
+        .rsplit(|b| *b == b'\n')
+        .filter_map(|l| serde_json::from_slice::<Value>(l).ok())
+        .find(|v| {
+            matches!(v["type"].as_str(), Some("user" | "assistant")) && v["isSidechain"] != true
+        })?;
+    let said = v["message"]["content"][0]["text"].as_str()?;
+    if v["message"]["model"] != "<synthetic>" || !worker::account_limit(said) {
+        return None;
+    }
+    let at = v["timestamp"].as_str().and_then(time::parse_iso_ms);
+    Some(Limit {
+        at: at.unwrap_or_else(time::now_ms),
+        resets: v["quotaLimits"]["resetsAt"].as_i64().map(|s| s * 1000),
+    })
+}
+
+/// A última prosa do Claude no fim do arquivo (como o ingest a lê: sem ferramenta, sem sidechain).
+fn last_reply(path: &Path, len: u64, max: usize) -> Option<String> {
+    let buf = tail(path, len)?;
     // A primeira linha do pedaço, cortada no meio, não se lê como JSON e fica de fora sozinha.
     let text = buf
         .rsplit(|b| *b == b'\n')
@@ -702,6 +733,7 @@ pub fn follow(cfg: &Config, agents: &[Agent]) {
             .iter()
             .find(|a| a.id == cli && s.respondido.is_none_or(|t| a.started_at >= t));
         let done = match a {
+            Some(a @ Agent { limit: Some(l), .. }) => wait_limit(cfg, &path, &s, a, *l, now),
             Some(a) if tasks::ENDED.contains(&a.state.as_str()) => end(cfg, &path, a),
             Some(a) => update(&path, &s, |s| {
                 s.conversa = Some(a.session.clone());
@@ -739,6 +771,46 @@ pub fn follow(cfg: &Config, agents: &[Agent]) {
             eprintln!("leme: não atualizei o trabalho {}: {e}", s.task.id);
         }
     }
+}
+
+/// O que o trabalho ouve quando o limite volta.
+const BACK: &str = "O limite de uso da conta voltou. Continue de onde parou.";
+
+/// O trabalho que parou no limite da conta não acabou nem pergunta nada: espera a volta, dizendo
+/// quando, e o leme o retoma sozinho.
+fn wait_limit(cfg: &Config, path: &Path, s: &Saved, a: &Agent, limit: Limit, now: i64) -> Res<()> {
+    let note = format!(
+        "parou no limite de uso da conta; {}, e continuo sozinho",
+        limit.back(now, cfg.tz_hours)
+    );
+    update(path, s, |s| {
+        s.conversa = Some(a.session.clone());
+        s.pasta = Some(a.cwd.clone());
+        let t = &mut s.task;
+        (t.state, t.progress, t.summary) = ("rodando".into(), Some(note), None);
+        t.options.clear();
+    })?;
+    worker::say_limit(cfg, &db::open(&cfg.db_path())?, limit)?;
+    // O app e a TUI veem o mesmo limite: só quem cria o arquivo retoma.
+    let lock = path.with_extension(format!("limite-{}", limit.at));
+    if now < limit.retry()
+        || crate::platform::open_private(
+            std::fs::OpenOptions::new().write(true).create_new(true),
+            &lock,
+        )
+        .is_err()
+    {
+        return Ok(());
+    }
+    if let Err(e) = resume(cfg, path, BACK, false) {
+        let mut s = tasks::load(path)?;
+        s.task.state = "parado".into();
+        s.task.ended_at = Some(now);
+        s.task.progress = None;
+        s.task.summary = Some(format!("o limite voltou, mas não consegui continuar: {e}"));
+        tasks::save(path, &s)?;
+    }
+    Ok(())
 }
 
 /// O fim de um trabalho: a última mensagem dele vira o texto da tarefa e um modelo leve a resume em duas
@@ -1422,6 +1494,81 @@ mod tests {
     use crate::fronts::tests::config;
     use serde_json::json;
 
+    /// O trabalho que parou no limite da conta não fica pronto nem vira pergunta: espera a volta e
+    /// o leme o retoma, uma vez.
+    #[test]
+    fn a_job_stopped_by_the_account_limit_resumes_by_itself() {
+        crate::brain::tests::use_fake_claude();
+        let mut cfg = config("trabalho-limite");
+        let repo = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(&repo).unwrap();
+        cfg.repos = vec![("acme/loja".into(), repo.clone())];
+        cfg.claude_dir = cfg.data_dir.join("claude");
+        cfg.ensure_data_dir().unwrap();
+        let folder = cfg.claude_dir.join("projects/x");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = tasks::path(&cfg, "trabalho:l");
+        let job = Saved {
+            task: Task {
+                id: "trabalho:l".into(),
+                kind: "trabalho".into(),
+                title: "frete".into(),
+                state: "rodando".into(),
+                started_at: time::now_ms(),
+                ..Task::default()
+            },
+            cli: Some("1a2b3c4d".into()),
+            conversa: Some("s-l".into()),
+            pasta: Some(repo.display().to_string()),
+            repos: vec!["acme/loja".into()],
+            ..Saved::default()
+        };
+        tasks::save(&path, &job).unwrap();
+        // Como o Claude Code grava o aviso na conversa.
+        let stop = |at: &str, resets: i64| {
+            let v = json!({"type": "assistant", "timestamp": at, "message": {"model": "<synthetic>",
+                "content": [{"type": "text",
+                    "text": "You've hit your 5-hour limit · resets 3:20pm (America/Sao_Paulo)"}]},
+                "error": "rate_limit", "isApiErrorMessage": true, "apiErrorStatus": 429,
+                "quotaLimits": {"status": "rejected", "resetsAt": resets}});
+            std::fs::write(folder.join("s-l.jsonl"), format!("{v}\n")).unwrap();
+        };
+        let ours = HashSet::from(["1a2b3c4d".to_string()]);
+        let see = || {
+            let raw = json!({"id": "1a2b3c4d", "cwd": repo.display().to_string(),
+                "sessionId": "s-l", "state": "done"});
+            follow(&cfg, &parse(&cfg, &[raw], &mut Last::default(), &ours));
+        };
+        // O `started_at` da lista é 0: depois de retomado, a sessão de antes não vale mais.
+        let now = time::now_ms() / 1000;
+        stop("2026-12-22T10:00:00.000Z", now + 3600);
+        see();
+        let s = tasks::load(&path).unwrap();
+        assert_eq!(s.task.state, "rodando");
+        let note = s.task.progress.unwrap();
+        assert!(
+            note.starts_with("parou no limite de uso da conta; o limite volta"),
+            "{note}"
+        );
+        assert!(!repo.join("args-bg.txt").exists(), "retomou antes da hora");
+        // A volta já passou.
+        stop(
+            "2026-12-22T10:00:00.001Z",
+            time::parse_iso_ms("2026-12-22T11:00:00Z").unwrap() / 1000,
+        );
+        see();
+        see();
+        let s = tasks::load(&path).unwrap();
+        assert!(s.respondido.is_some(), "não retomou");
+        assert_eq!(s.task.state, "rodando");
+        let args = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+        assert!(
+            args.contains("--resume") && args.contains("Continue de onde parou"),
+            "{args}"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// A linha ao vivo de um trabalho pula o plano e tira as marcas de passo e de desvio.
     #[test]
     fn the_live_line_skips_the_plan_and_the_marks() {
@@ -1746,6 +1893,7 @@ mod tests {
             started_at: at,
             last: last.map(String::from),
             plan: vec![],
+            limit: None,
         };
         // Rodando: o progresso é o que ele diz que está fazendo.
         follow(

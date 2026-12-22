@@ -471,6 +471,29 @@ fn worker_mode(args: &[String], all: &str) {
         );
         return;
     }
+    if line.contains("LIMITE") && !line.contains("Você já tinha começado") {
+        out(
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"w\",\"content\":[{\"type\":\"text\",\"text\":\"achei metade\"}]}}",
+        );
+        let resets = now_ms() / 1000 + 2;
+        out(&format!(
+            "{{\"type\":\"rate_limit_event\",\"rate_limit_info\":{{\"status\":\"rejected\",\"resetsAt\":{resets},\"rateLimitType\":\"five_hour\"}}}}"
+        ));
+        out(
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"s\",\"model\":\"<synthetic>\",\"content\":[{\"type\":\"text\",\"text\":\"You've hit your limit · resets 3pm\"}]},\"error\":\"rate_limit\"}",
+        );
+        out(
+            "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"total_cost_usd\":0.1,\"result\":\"You've hit your limit · resets 3pm\"}",
+        );
+        return;
+    }
+    if line.contains("LIMITE") {
+        out(
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"w\",\"content\":[{\"type\":\"text\",\"text\":\"## Resposta direta\\n\\nTerminei.\"}]}}",
+        );
+        out("{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.2}");
+        return;
+    }
     if line.contains("numa ordem que o operador agendou") {
         let (nov, txt) = if line.contains("SUBIU") {
             ("sim", "A versão no ar é a 1.5.0: subiu.")

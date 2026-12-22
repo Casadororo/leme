@@ -335,7 +335,50 @@ pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
             Some(t)
         })
     });
-    let done = ask_full(cfg, &question, &repos, s.web, Some(&path));
+    let mut done = ask_full(cfg, &question, &repos, s.web, Some(&path));
+    // No limite da conta, a pesquisa espera a volta e continua, sem o operador pedir.
+    let mut had = String::new();
+    while let Ok((partial, step, ..)) = &mut done
+        && step["limit"] == true
+        && step["stopped"] != true
+    {
+        let now = time::now_ms();
+        let limit = worker::Limit {
+            at: now,
+            resets: step["resets_at"].as_i64(),
+        };
+        worker::say_limit(cfg, &crate::db::open(&cfg.db_path())?, limit)?;
+        let note = format!(
+            "parou no limite de uso da conta; {}, e continuo sozinho",
+            limit.back(now, cfg.tz_hours)
+        );
+        let progress = json!({"nota": note, "since": s.task.started_at}).to_string();
+        crate::platform::replace(&path.with_extension("andamento.json"), &progress, false)?;
+        step["at"] = now.into();
+        step["ws"] = s.task.ws.clone().into();
+        step["tarefa"] = id.into();
+        actions::record_step(cfg, step)?;
+        had = [had.as_str(), partial.as_str()].join("\n\n").trim().into();
+        while time::now_ms() < limit.retry() && !stop.exists() {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        if stop.exists() {
+            // Parada na espera: fica o que ela tinha, e o custo já foi ao log.
+            step["stopped"] = true.into();
+            step["cost"] = 0.0.into();
+            partial.clone_from(&had);
+            break;
+        }
+        let again = if had.is_empty() {
+            question.clone()
+        } else {
+            format!(
+                "{question}\n\nVocê já tinha começado e parou no limite de uso da conta. Continue \
+                 daí e responda a pergunta inteira. O que tinha até ali:\n{had}"
+            )
+        };
+        done = ask_full(cfg, &again, &repos, s.web, Some(&path));
+    }
     if let Some(t) = naming.and_then(|h| h.join().ok().flatten()) {
         s.task.title = t;
     }
@@ -359,6 +402,9 @@ pub fn run_task(cfg: &Config, id: &str) -> Res<()> {
                     "Parou no limite de US$ {} e está incompleta. {summary}",
                     comma(cfg.deep.cap_usd, 2)
                 );
+            }
+            if step["limit"] == true {
+                summary = format!("Parou no limite de uso da conta e está incompleta. {summary}");
             }
             tasks::finish(&mut plan, t.state == "pronto");
             t.plan = plan;
@@ -403,7 +449,11 @@ pub fn ask(
     web: bool,
     task: Option<&Path>,
 ) -> Res<(String, Value)> {
-    ask_full(cfg, question, repos, web, task).map(|(text, step, ..)| (text, step))
+    let (text, step, ..) = ask_full(cfg, question, repos, web, task)?;
+    if step["limit"] == true {
+        return Err("o limite de uso da conta acabou: peça de novo quando ele voltar".into());
+    }
+    Ok((text, step))
 }
 
 /// O `ask` com o plano e as fontes de quem pesquisou, para a tarefa.
@@ -438,9 +488,16 @@ pub fn ask_full(
         &rule(&dirs, &names, web),
     )?;
     let used_web = out.tools.iter().any(|t| WEB.contains(&t.as_str()));
-    let step = json!({"t": "fundo", "model": kind.model, "secs": out.secs, "cost": out.cost,
+    let mut step = json!({"t": "fundo", "model": kind.model, "secs": out.secs, "cost": out.cost,
         "capped": out.capped, "stopped": out.stopped, "web": used_web,
         "terceiros": out.third_party});
+    // No limite da conta, o texto é só o que o trabalhador tinha (vazio, se nada): quem chamou
+    // decide quando tentar de novo.
+    if let Some(l) = out.limit {
+        step["limit"] = true.into();
+        step["resets_at"] = l.resets.into();
+        return Ok((out.text, step, out.plan, out.sources));
+    }
     // O texto é a resposta: o modelo, o tempo e o custo ficam no passo e no detalhe da tarefa.
     let mut notes = Vec::new();
     if out.capped {
@@ -687,6 +744,32 @@ mod tests {
             "Parou no limite de US$ 1,00 e está incompleta. achei metade"
         );
         assert!(s.task.text.unwrap().ends_with("achei metade"));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Cortada pelo limite da conta, a pesquisa não é «pronto»: diz que parou, espera a volta e
+    /// continua do que tinha.
+    #[test]
+    fn a_research_cut_by_the_account_limit_waits_and_continues() {
+        let (cfg, _) = setup("pesquisa-limite");
+        cfg.ensure_data_dir().unwrap();
+        let mut s = tasks::tests::research("pesquisa:l", "pedidos");
+        s.pergunta = Some("LIMITE: leia tudo".into());
+        tasks::save(&tasks::path(&cfg, "pesquisa:l"), &s).unwrap();
+        run_task(&cfg, "pesquisa:l").unwrap();
+        let s = tasks::load(&tasks::path(&cfg, "pesquisa:l")).unwrap();
+        assert_eq!(s.task.state, "pronto");
+        assert!(s.task.text.unwrap().ends_with("Terminei."));
+        let db = crate::db::open(&cfg.db_path()).unwrap();
+        let said: String = db
+            .query_row("SELECT payload FROM event WHERE kind = 'limite'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(
+            said.contains("o limite de uso da conta acabou; o limite volta às "),
+            "{said}"
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

@@ -16,7 +16,7 @@
 use crate::config::Config;
 use crate::settings::Settings;
 use crate::tasks::{self, Saved, Task};
-use crate::{Res, actions, research, time};
+use crate::{Res, actions, research, time, worker};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -824,6 +824,28 @@ pub fn finish(cfg: &Config, c: &Connection, r: Ran) -> Res<()> {
             if step["stopped"] == true {
                 o.last_said = Some("parou no meio".into());
                 None
+            } else if step["limit"] == true {
+                // Nem feita, nem novidade, nem falha: roda de novo quando o limite voltar.
+                let limit = worker::Limit {
+                    at: now,
+                    resets: step["resets_at"].as_i64(),
+                };
+                worker::say_limit(cfg, c, limit)?;
+                o.last_said = Some(LIMITED.into());
+                o.next = Some(limit.retry());
+                if !text.is_empty() {
+                    tasks::finish(&mut plan, false);
+                    let summary =
+                        format!("Parou no limite de uso da conta e está incompleta. {summary}");
+                    let cut = Some(format!(
+                        "a ordem «{}»: o que achou está incompleto.",
+                        o.title
+                    ));
+                    found_task(
+                        cfg, &o, r.started, now, cut, text, summary, &step, plan, sources,
+                    )?;
+                }
+                None
             } else if step["capped"] == true {
                 let limit = if r.day {
                     format!("no teto de hoje (US$ {})", comma(per_day))
@@ -937,6 +959,8 @@ pub fn finish(cfg: &Config, c: &Connection, r: Ran) -> Res<()> {
 
 /// O que a ordem cortada no limite de gasto diz no painel.
 const CUT: &str = "parou no limite de gasto";
+/// O que a ordem diz da vez que o limite de uso da conta cortou.
+const LIMITED: &str = "parou no limite da conta";
 
 /// A novidade vira uma tarefa pronta do painel; com `cut` (a causa do corte, a frase da conversa),
 /// o que ela achou vira uma «sem conclusão»: a linha da conversa e o resultado no L3 da frente
@@ -1453,6 +1477,33 @@ mod tests {
             ["a ordem «deploy»: o que achou está incompleto, e ela não roda mais."]
         );
         assert_eq!(load(&c, &o.id).unwrap().state, "acabou");
+    }
+
+    /// Cortada pelo limite da conta: nem feita, nem novidade, nem falha; a de uma vez só roda de
+    /// novo quando o limite volta.
+    #[test]
+    fn a_run_cut_by_the_account_limit_runs_again_when_it_returns() {
+        let (c, db, o, now) = due("agenda-limite", true, 0.0);
+        assert!(starts(&c, &db, now));
+        let resets = now + 3_600_000;
+        let mut r = cut_run(&o.id, 0.1, false);
+        if let Ok((text, step, ..)) = &mut r.out {
+            text.clear();
+            step["capped"] = false.into();
+            step["limit"] = true.into();
+            step["resets_at"] = resets.into();
+        }
+        finish(&c, &db, r).unwrap();
+        let after = load(&c, &o.id).unwrap();
+        assert_eq!(
+            (after.state.as_str(), after.next, after.fails),
+            (ACTIVE, Some(resets), 0)
+        );
+        assert_eq!(after.last_said.as_deref(), Some(LIMITED));
+        assert!(tasks::all(&c).is_empty());
+        assert_eq!(lines(&db, "limite").len(), 1);
+        assert!(lines(&db, "agenda").is_empty());
+        assert!(starts(&c, &db, resets + 100));
     }
 
     /// A vez que termina inteira e gasta o que faltava do dia também avisa.

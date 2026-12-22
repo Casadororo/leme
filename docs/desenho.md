@@ -777,6 +777,12 @@ operador em `ordem` (como o T1, o núcleo confere que estão na mensagem do turn
   para na primeira (repetir só gastaria de novo), o que achou vira uma tarefa «sem conclusão» e o
   evento `tarefa` diz a causa e onde o limite muda. Três vezes seguidas sem conclusão, a ordem para
   (`parou`), com uma linha.
+- **Limite de uso da conta** (vale também para a pesquisa e o trabalho): o CLI avisa no stream
+  (`rate_limit_event` recusado e o erro do `result`) e na conversa do trabalho (a mensagem
+  `<synthetic>`, com `quotaLimits.resetsAt`). Nada conta como feito, achado nem falha, o evento
+  `limite` diz uma vez por período quando volta, e na volta a ordem roda de novo, a pesquisa continua
+  do que tinha e o trabalho recebe «continue de onde parou» pelo `--resume`. Sem a hora, tenta a cada
+  30 min.
 - **Com o leme fechado, nada roda:** ao subir, o que venceu antes do núcleo (mais de 60 s antes) vira
   uma nota só, logo abaixo da abertura («com o leme fechado: …»), e cada ordem passa à próxima vez
   sem rodar as perdidas.
