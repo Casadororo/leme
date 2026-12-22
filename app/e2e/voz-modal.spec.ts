@@ -1,0 +1,202 @@
+// O modal do motor de voz: sem o motor o microfone nem é aberto; o download mostra o andamento,
+// sobrevive a fechar o modal, falha com o motivo e tenta de novo. O demo simula tudo sem rede
+// (`LEME_DEMO_VOZ`), e o estado vem dos arquivos da pasta, conferidos a cada clique.
+import { expect, test, type Page } from '@playwright/test'
+import fs from 'node:fs'
+import path from 'node:path'
+import { demoDir, launch } from './app'
+import { installVoiceMocks } from './voice-mocks'
+
+const ENGINE = ['runtime/libsherpa-onnx-c-api.so', 'runtime/sherpa-onnx-c-api.dll', 'runtime/libsherpa-onnx-c-api.dylib', 'whisper/base-encoder.int8.onnx', 'whisper/base-decoder.int8.onnx', 'whisper/base-tokens.txt'].concat(
+  ['duration_predictor.int8.onnx', 'text_encoder.int8.onnx', 'vector_estimator.int8.onnx', 'vocoder.int8.onnx', 'tts.json', 'unicode_indexer.bin', 'voice.bin'].map((f) => `supertonic/${f}`),
+)
+
+/** O motor instalado por fora do app (o `leme voz baixar` do terminal). */
+function installOutside(demo: string) {
+  for (const f of ENGINE) {
+    const to = path.join(demo, 'data', 'modelos', f)
+    fs.mkdirSync(path.dirname(to), { recursive: true })
+    fs.writeFileSync(to, '')
+  }
+}
+
+async function open(voz?: 'ausente' | 'falha') {
+  const demo = demoDir()
+  const app = await launch({ demo, env: voz ? { LEME_DEMO_VOZ: voz } : {} })
+  await app.page.addInitScript(installVoiceMocks)
+  await app.page.reload()
+  await expect(app.page.getByTestId('link')).toHaveText('ligado')
+  return {
+    ...app,
+    demo,
+    async close() {
+      await app.close()
+      fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    },
+  }
+}
+
+const voice = (page: Page) => page.evaluate(() => (window as unknown as { __voice: { opened: number; spoken: unknown[] } }).__voice)
+const modal = (page: Page) => page.getByTestId('modal-voz')
+const value = (page: Page) => modal(page).locator('progress').evaluate((p: HTMLProgressElement) => p.value)
+const button = (page: Page, name: string) => modal(page).getByRole('button', { name })
+
+test('sem o motor, o microfone e o atalho abrem o modal sem abrir o microfone; «Agora não» fecha', async () => {
+  const { page, close } = await open('ausente')
+  try {
+    await page.getByTestId('mic').click()
+    await expect(modal(page)).toHaveAttribute('data-state', 'ausente')
+    await expect(modal(page)).toContainText('347 MB')
+    await expect(modal(page)).not.toContainText(/whisper|sherpa|supertonic|STT|TTS/i)
+    await button(page, 'Agora não').click()
+    await expect(modal(page)).toBeHidden()
+
+    await page.keyboard.press('Control+Shift+M')
+    await expect(modal(page)).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(modal(page)).toBeHidden()
+    await expect(page.getByTestId('gravando')).toBeHidden()
+    expect((await voice(page)).opened).toBe(0)
+  } finally {
+    await close()
+  }
+})
+
+test('baixar: andamento, fechar no meio, reabrir no mesmo download, instalar e «Gravar agora»', async () => {
+  const { page, close } = await open('ausente')
+  try {
+    await page.getByTestId('mic').click()
+    await button(page, 'Baixar e instalar').click()
+    await expect.poll(() => value(page)).toBeGreaterThan(30_000_000)
+    await expect(page.getByTestId('andamento-voz')).toContainText('de 347 MB')
+    const before = await value(page)
+    await button(page, 'Fechar').click()
+    await expect(modal(page)).toBeHidden()
+
+    // O chat segue com o download rodando.
+    await page.getByLabel('mensagem').fill('a tabela_pedidos voltou a duplicar linha?')
+    await page.getByLabel('mensagem').press('Enter')
+
+    await page.getByTestId('mic').click()
+    await expect(modal(page)).toHaveAttribute('data-state', /baixando|instalando/)
+    expect(await value(page)).toBeGreaterThanOrEqual(before)
+    await expect(modal(page)).toHaveAttribute('data-state', 'instalando')
+    await expect(modal(page)).toHaveAttribute('data-state', 'pronto', { timeout: 30_000 })
+    // Pronto não grava sozinho.
+    expect((await voice(page)).opened).toBe(0)
+    await expect(page.getByTestId('gravando')).toBeHidden()
+    await button(page, 'Gravar agora').click()
+    await expect(page.getByTestId('gravando')).toBeVisible()
+    await expect(modal(page)).toBeHidden()
+    expect((await voice(page)).opened).toBe(1)
+  } finally {
+    await close()
+  }
+})
+
+test('falha: diz o motivo em português e «Tentar de novo» termina', async () => {
+  const { page, close } = await open('falha')
+  try {
+    await page.getByTestId('mic').click()
+    await button(page, 'Baixar e instalar').click()
+    await expect(modal(page)).toHaveAttribute('data-state', 'falhou', { timeout: 30_000 })
+    await expect(page.getByTestId('motivo-voz')).toHaveText('A conexão caiu no meio do download; confira a internet.')
+    // Fechado e reaberto, o motivo continua lá.
+    await button(page, 'Agora não').click()
+    await page.getByTestId('mic').click()
+    await expect(modal(page)).toHaveAttribute('data-state', 'falhou')
+    await button(page, 'Tentar de novo').click()
+    await expect(modal(page)).toHaveAttribute('data-state', 'pronto', { timeout: 30_000 })
+    expect((await voice(page)).opened).toBe(0)
+  } finally {
+    await close()
+  }
+})
+
+test('o estado é o da hora do clique: instalado por fora grava direto, pasta apagada mostra o modal', async () => {
+  const { page, demo, close } = await open('ausente')
+  try {
+    installOutside(demo)
+    await page.getByTestId('mic').click()
+    await expect(page.getByTestId('gravando')).toBeVisible()
+    await expect(modal(page)).toBeHidden()
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('gravando')).toBeHidden()
+
+    fs.rmSync(path.join(demo, 'data', 'modelos'), { recursive: true, force: true })
+    await page.getByTestId('mic').click()
+    await expect(modal(page)).toHaveAttribute('data-state', 'ausente')
+    expect((await voice(page)).opened).toBe(1)
+  } finally {
+    await close()
+  }
+})
+
+test('configurações e «Ouvir» offline passam pelo modal; a leitura automática sem o motor não o abre', async () => {
+  const { page, demo, close } = await open()
+  try {
+    const toml = () => {
+      const f = path.join(demo, 'config', 'app.toml')
+      return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : ''
+    }
+    // Com o motor: liga a leitura offline e automática. Depois a pasta some.
+    await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Configurações' })
+    await dialog.getByRole('navigation').getByRole('button', { name: 'Voz', exact: true }).click()
+    await dialog.getByLabel('Motor de voz').selectOption('local')
+    await dialog.getByRole('switch', { name: 'Ler respostas automaticamente' }).click()
+    await expect.poll(toml).toContain('tts_auto = true')
+    await page.keyboard.press('Escape')
+    fs.rmSync(path.join(demo, 'data', 'modelos'), { recursive: true, force: true })
+
+    const box = page.getByLabel('mensagem')
+    await box.fill('a tabela_pedidos voltou a duplicar linha?')
+    await box.press('Enter')
+    await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
+    await expect(page.getByTestId('erro-voz')).toContainText('clique em «Ouvir»')
+    await expect(modal(page)).toBeHidden()
+
+    await page.getByTestId('ouvir').last().click()
+    await expect(modal(page)).toHaveAttribute('data-state', 'ausente')
+    await button(page, 'Agora não').click()
+    await expect(page.getByTestId('ouvir').last()).toHaveText('Ouvir')
+
+    // Ligar uma opção que depende do motor abre o modal; só liga com ele pronto.
+    await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
+    await dialog.getByRole('navigation').getByRole('button', { name: 'Voz', exact: true }).click()
+    await expect(dialog.getByTestId('voz-estado')).toContainText('não instalado')
+    await expect(dialog).not.toContainText(/whisper|sherpa|supertonic|STT|TTS|modelos\//i)
+    const auto = dialog.getByRole('switch', { name: 'Enviar automaticamente após falar' })
+    await auto.click()
+    await expect(modal(page)).toHaveAttribute('data-state', 'ausente')
+    await expect(auto).not.toBeChecked()
+    await button(page, 'Baixar e instalar').click()
+    await expect(modal(page)).toHaveAttribute('data-state', 'pronto', { timeout: 30_000 })
+    await button(page, 'Ligar agora').click()
+    await expect(auto).toBeChecked()
+    await expect.poll(toml).toContain('stt_auto_send = true')
+    // A outra opção não se perdeu no caminho.
+    expect(toml()).toContain('tts_auto = true')
+
+    // O botão das configurações usa o mesmo modal.
+    fs.rmSync(path.join(demo, 'data', 'modelos'), { recursive: true, force: true })
+    await dialog.getByRole('navigation').getByRole('button', { name: 'Sons' }).click()
+    await dialog.getByRole('navigation').getByRole('button', { name: 'Voz', exact: true }).click()
+    await dialog.getByTestId('baixar-voz').click()
+    await expect(modal(page)).toHaveAttribute('data-state', 'ausente')
+  } finally {
+    await close()
+  }
+})
+
+test('comando próprio em [voz]: nunca vê o modal', async () => {
+  const { page, demo, close } = await open('ausente')
+  try {
+    fs.appendFileSync(path.join(demo, 'config', 'config.toml'), '\n[voz]\ncomando_stt = ["true"]\ncomando_tts = ["true"]\n')
+    await page.getByTestId('mic').click()
+    await expect(page.getByTestId('gravando')).toBeVisible()
+    await expect(modal(page)).toBeHidden()
+  } finally {
+    await close()
+  }
+})

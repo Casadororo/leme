@@ -431,3 +431,11 @@ textarea.exact { width: 100%; resize: vertical; field-sizing: content; min-heigh
 .rec-meter > i { display: block; height: 100%; background: var(--accent); border-radius: inherit; transition: width 0.08s linear; }
 .rec-act { font-size: 12.5px; padding: 3px 10px; }
 .voice-err { font-size: 12.5px; color: var(--warn); padding: 0 2px; }
+.voice-modal { width: min(430px, 92vw); margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--fg); box-shadow: var(--shadow-modal); }
+.voice-modal::backdrop { background: var(--scrim); }
+.voice-modal > div { display: flex; flex-direction: column; gap: 10px; padding: 20px 22px 18px; }
+.voice-modal h2 { font-size: 17px; color: var(--title); margin: 0; }
+.voice-modal p { font-size: 13.5px; color: var(--dim); line-height: 1.5; margin: 0; }
+.voice-modal progress { width: 100%; height: 8px; accent-color: var(--accent); }
+.voice-modal .voice-step { display: flex; align-items: center; gap: 8px; color: var(--fg); font-variant-numeric: tabular-nums; }
+.voice-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }

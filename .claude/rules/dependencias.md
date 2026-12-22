@@ -21,9 +21,10 @@ compilada no binário é revisável no diff.
   app sobe só o próprio núcleo (`leme`), que vai dentro do pacote. A exceção são os comandos de
   conferência que o próprio operador lista no `config.toml` (`[[verificar]]`): o leme não traz
   nenhum.
-  A outra exceção é o motor de voz offline, que o operador baixa quando clica em «Baixar motor
-  offline» (ou roda `leme voz baixar`): o núcleo chama `curl` e `tar` só para isso, cada arquivo tem o
-  SHA-256 fixado no código e conferido antes de extrair e de carregar; hash diferente, o arquivo é
-  apagado e nada é instalado.
+  A outra exceção é o motor de voz offline, que o operador baixa quando clica em «Baixar e
+  instalar» no modal (o que o microfone, o «Ouvir» e as configurações abrem sem o motor) ou roda
+  `leme voz baixar`: o núcleo chama `curl` e `tar` só para isso, cada arquivo tem o SHA-256 e o
+  tamanho fixados no código, e o hash é conferido antes de extrair e de carregar; diferente, o arquivo
+  é apagado e nada é instalado. Fechar o app para o download.
 - **No CI, só actions da própria GitHub** (`actions/checkout`). O Rust vem do `rustup` e o Node do
   que o runner já tem.

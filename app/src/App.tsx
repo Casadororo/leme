@@ -21,6 +21,7 @@ import type { Pasted } from './protocol/Pasted'
 import { listener } from './sound'
 import type { Voice } from './protocol/Voice'
 import type { VoiceStatus } from './protocol/VoiceStatus'
+import VoiceModal, { voiceReady, type Need } from './VoiceModal'
 import { autoVoiceListener, createSpeaker, MAX_RECORD_SECS, SAMPLE_TEXT, startRecording, type Recording } from './voice'
 import Work from './Work'
 import { WaitLine } from './Waiting'
@@ -58,17 +59,54 @@ export default function App() {
       () => core.current?.send({ t: 'hush' }),
     )
   }
-  const speakReply = useCallback((id: string, text: string) => {
-    const v = settings.current?.voice
-    if (!v) return
-    if (speaker.current?.current() === id) speaker.current.stop()
-    else speaker.current?.speak(id, text, v)
+  // O modal do motor de voz, aberto: do que o clique precisava e o que fazer depois de instalado.
+  const [voiceAsk, setVoiceAsk] = useState<{ need: Need; then: { label: string; go: () => void } | null } | null>(null)
+  const checks = useRef(new Map<number, (s: VoiceStatus) => void>())
+  const checkId = useRef(0)
+  const checkVoice = useCallback((answer: (s: VoiceStatus) => void) => {
+    const id = ++checkId.current
+    checks.current.set(id, answer)
+    core.current?.send({ t: 'voicecheck', id })
   }, [])
-  const testVoice = useCallback((v: Voice) => {
-    speaker.current?.speak('teste-voz', SAMPLE_TEXT, v)
+  // O único ponto que decide se algo que usa o motor de voz pode seguir. O estado é o do disco na
+  // hora do clique; sem o motor, abre o modal e `go` não roda (o microfone nem é aberto).
+  const withVoice = useCallback(
+    (need: Need, label: string | null, go: () => void) =>
+      checkVoice((s) => {
+        if (!voiceReady(s, need)) return setVoiceAsk({ need, then: label ? { label, go } : null })
+        setVoiceAsk(null)
+        go()
+      }),
+    [checkVoice],
+  )
+  const refreshVoice = useCallback(() => checkVoice(() => {}), [checkVoice])
+  const setupVoice = useCallback(() => {
+    // A barra aparece no clique; o núcleo confirma logo em seguida.
+    setVoiceStatus((s) => s && { ...s, downloading: true, installing: false, done: 0, error: null })
+    core.current?.send({ t: 'voicesetup' })
   }, [])
+  const speakReply = useCallback(
+    (id: string, text: string) => {
+      const v = settings.current?.voice
+      if (!v) return
+      const say = () => speaker.current?.speak(id, text, settings.current?.voice ?? v)
+      if (speaker.current?.current() === id) speaker.current.stop()
+      else if (v.tts_engine === 'local') withVoice('tts', 'Ouvir', say)
+      else say()
+    },
+    [withVoice],
+  )
+  const testVoice = useCallback(
+    (v: Voice) => {
+      const say = () => speaker.current?.speak('teste-voz', SAMPLE_TEXT, v)
+      if (v.tts_engine === 'local') withVoice('tts', 'Ouvir', say)
+      else say()
+    },
+    [withVoice],
+  )
   const stopVoice = useCallback(() => speaker.current?.stop(), [])
-  const setupVoice = useCallback(() => core.current?.send({ t: 'voicesetup' }), [])
+  // A leitura automática sem o motor não abre o modal a cada resposta: avisa uma vez só.
+  const toldNoVoice = useRef(false)
   const transcribe = useCallback((wav_b64: string) => {
     const lang = settings.current?.voice.stt_lang || 'pt'
     core.current?.send({ t: 'transcribe', wav_b64, lang })
@@ -89,13 +127,26 @@ export default function App() {
     )
     const autoVoice = autoVoiceListener(
       () => settings.current,
-      (id, text, v) => speaker.current?.speak(id, text, v),
+      (id, text, v) => {
+        if (v.tts_engine !== 'local') return speaker.current?.speak(id, text, v)
+        checkVoice((s) => {
+          if (s.tts_local_ready) return speaker.current?.speak(id, text, v)
+          if (!toldNoVoice.current) setVoiceError('a leitura automática precisa baixar o motor de voz: clique em «Ouvir» numa resposta')
+          toldNoVoice.current = true
+        })
+      },
     )
     const c = connect({
       out: (o) => {
         if (o.t === 'image') return arrived(o.id, o.data)
         if (o.t === 'memory') return setMemory(o.memory)
-        if (o.t === 'voicestatus') return setVoiceStatus(o.status)
+        if (o.t === 'voicestatus') {
+          setVoiceStatus(o.status)
+          if (o.asked === undefined) return
+          const answer = checks.current.get(o.asked)
+          checks.current.delete(o.asked)
+          return answer?.(o.status)
+        }
         if (o.t === 'transcript') return onTranscript.current?.(o.text, o.error ?? null)
         if (o.t === 'speech') return speaker.current?.onSpeech(o.id, o.wav_b64, o.error ?? null, o.more)
         if (o.t === 'settings' && unsaved.current > 0 && --unsaved.current > 0) return
@@ -338,6 +389,7 @@ export default function App() {
           micToggleTick={micToggleTick}
           voiceError={voiceError}
           clearVoiceError={() => setVoiceError(null)}
+          withVoice={withVoice}
         />
       </main>
       {(!doca || drawer) && (
@@ -352,11 +404,14 @@ export default function App() {
           speaking={speakingId === 'teste-voz'}
           testVoice={testVoice}
           stopVoice={stopVoice}
-          setupVoice={setupVoice}
+          withVoice={withVoice}
+          refreshVoice={refreshVoice}
+          patchVoice={(part) => settings.current && change({ ...settings.current, voice: { ...settings.current.voice, ...part } })}
           change={change}
           close={() => setSetting(false)}
         />
       )}
+      {voiceAsk && voiceStatus && <VoiceModal status={voiceStatus} {...voiceAsk} install={setupVoice} close={() => setVoiceAsk(null)} />}
     </div>
   )
 }
@@ -776,6 +831,7 @@ function Composer({
   micToggleTick,
   voiceError,
   clearVoiceError,
+  withVoice,
 }: {
   drawer: boolean
   chat: Chat
@@ -789,6 +845,7 @@ function Composer({
   micToggleTick: number
   voiceError: string | null
   clearVoiceError: () => void
+  withVoice: (need: Need, label: string | null, go: () => void) => void
 }) {
   const [text, setText] = useState('')
   const [deep, setDeep] = useState(false)
@@ -836,9 +893,11 @@ function Composer({
     }
   }, [transcribe])
 
-  const beginRec = useCallback(async () => {
-    setMicErr(null)
-    clearVoiceError()
+  const opening = useRef(false)
+  const record = useCallback(async () => {
+    // Dois cliques seguidos não abrem dois microfones.
+    if (recRef.current || opening.current) return
+    opening.current = true
     try {
       const r = await startRecording((lvl) => setRecLevel(lvl))
       recRef.current = r
@@ -846,8 +905,15 @@ function Composer({
       setRecState('recording')
     } catch (e) {
       setMicErr(e instanceof Error ? e.message : 'não foi possível abrir o microfone')
+    } finally {
+      opening.current = false
     }
-  }, [clearVoiceError])
+  }, [])
+  const beginRec = useCallback(() => {
+    setMicErr(null)
+    clearVoiceError()
+    withVoice('stt', 'Gravar agora', () => void record())
+  }, [clearVoiceError, withVoice, record])
 
   // Atalho Ctrl+Shift+M alterna gravação.
   const firstTick = useRef(true)
@@ -856,7 +922,7 @@ function Composer({
       firstTick.current = false
       return
     }
-    if (recState === 'idle') void beginRec()
+    if (recState === 'idle') beginRec()
     else if (recState === 'recording') void finishRec()
   }, [micToggleTick]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1025,7 +1091,7 @@ function Composer({
             aria-pressed={recState === 'recording'}
             title={recState === 'recording' ? 'Parar e transcrever (Ctrl+Shift+M)' : 'Falar pelo microfone (Ctrl+Shift+M)'}
             disabled={recState === 'transcribing'}
-            onClick={() => (recState === 'recording' ? void finishRec() : void beginRec())}
+            onClick={() => (recState === 'recording' ? void finishRec() : beginRec())}
           >
             <Icon n={recState === 'recording' ? 'parar' : 'microfone'} size={15} />
           </button>
