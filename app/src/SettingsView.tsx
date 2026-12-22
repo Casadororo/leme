@@ -561,7 +561,8 @@ function VoiceSection({
       ? LOCAL_SPEAKERS
       : [
           ['', 'Automática (pt-BR)'],
-          ...sysVoices.map((sv) => [sv.name, `${sv.name} (${sv.lang})`] as [string, string]),
+          // Só as locais: uma voz `localService === false` nunca é usada (`pickSystemVoice`).
+          ...sysVoices.filter((sv) => sv.localService).map((sv) => [sv.name, `${sv.name} (${sv.lang})`] as [string, string]),
         ]
   const currentVoice = voiceOptions.some(([id]) => id === v.tts_voice) ? v.tts_voice : voiceOptions[0][0]
   const needsDownload = status ? !status.stt_ready || !status.tts_local_ready : false
