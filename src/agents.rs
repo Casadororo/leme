@@ -1522,11 +1522,15 @@ fn resume(cfg: &Config, path: &Path, text: &str) -> Res<()> {
 fn again<'a>(cfg: &'a Config, s: &Saved) -> Res<Option<&'a Path>> {
     let dir = PathBuf::from(s.pasta.as_deref().unwrap_or_default());
     let repo = cfg.repos.iter().find(|(k, _)| s.repos.first() == Some(k));
-    let Some((_, repo)) = repo.filter(|_| !dir.exists() && own_copy(cfg, s, &dir)) else {
+    // Sem a pasta do repositório (um disco fora do ar), o que falta não é a cópia: ele nem sobe (`wake`).
+    let Some((_, repo)) =
+        repo.filter(|(_, r)| r.is_dir() && !dir.exists() && own_copy(cfg, s, &dir))
+    else {
         return Ok(None);
     };
     let at = dir.display().to_string();
-    // O `-f` vale para a cópia apagada à mão, que o git ainda tem como dele: a pasta não existe.
+    // A cópia apagada à mão ainda é do git, e às vezes trancada pelo CLI: a trava sai, e o `-f` a refaz.
+    git(repo, &["worktree", "unlock", &at]);
     let add = |rev| git(repo, &["worktree", "add", "-q", "-f", "--detach", &at, rev]);
     match add("origin/HEAD").or_else(|| add("HEAD")) {
         Some(_) => Ok(Some(repo)),
@@ -1551,9 +1555,15 @@ fn wake(cfg: &Config, s: &Saved, text: &str) -> Res<Option<String>> {
     let dir = folder(cfg, s);
     let text = &match &fresh {
         Some(_) => format!(
-            "{text}\n\n(A cópia em que você trabalhava saiu na limpeza. Esta, no mesmo lugar, é nova e \
-             parte da principal: antes de olhar o código, faça `git fetch` e vá para a principal do \
-             remoto; para mudar algo, crie uma branch nela.)"
+            "{text}\n\n(A cópia em que você trabalhava saiu. Esta, no mesmo lugar, é nova e parte da \
+             principal: antes de olhar o código, faça `git fetch` e vá para a principal do remoto; para \
+             mudar algo, crie uma branch nela. A branch que você não enviou continua no repositório.)"
+        ),
+        // A cópia que ele mesmo criou, do jeito do repositório, não é do leme para refazer.
+        None if s.pasta.as_deref().is_some_and(|p| dir != Path::new(p)) => format!(
+            "{text}\n\n(A cópia em que você trabalhava saiu, e agora você está em {}, a pasta do \
+             operador: antes de mudar algo, crie outra cópia.)",
+            dir.display()
         ),
         None => text.to_string(),
     };
@@ -2334,6 +2344,19 @@ pub fn sweep(cfg: &Config) {
             failed(&s.task.id, undone);
             continue;
         }
+        // O `claude rm` pode demorar mais que a reserva: se alguém o acordou no meio, a cópia é dele de
+        // novo; se não, ela se renova até o fim.
+        let (before, held) = (held, Some(time::now_ms() + WAKING_MS));
+        let kept = tasks::edit(&path, |x| {
+            let same = x.acordando == before;
+            if same {
+                x.acordando = held;
+            }
+            Ok(same)
+        });
+        if !kept.unwrap_or(false) {
+            continue;
+        }
         // A cópia que o leme pediu às vezes fica: a sessão que parou antes do primeiro passo, ou que o
         // CLI continuou com outro id (medido no Claude Code 2.1.355). Sem `--force`: o git recusa a
         // que tem mudança.
@@ -2352,10 +2375,6 @@ pub fn sweep(cfg: &Config) {
         }
         // A pasta continua a dele: se o operador escrever, ele volta nela (`again`).
         let done = tasks::edit(&path, |x| {
-            // Demorou mais que a reserva, e alguém já o acordou: ele não está limpo.
-            if x.acordando != held {
-                return Ok(());
-            }
             (x.limpo, x.acordando) = (Some(true), None);
             x.task.prs = prs
                 .into_iter()
@@ -3150,7 +3169,7 @@ mod tests {
         assert_eq!(tasks::load(&path).unwrap().task.state, ASKS);
 
         // A pasta do trabalho já foi apagada (o PR dele entrou, e ele tirou o worktree): ele acorda a
-        // partir da do repositório.
+        // partir da do repositório, avisado de que ela é do operador.
         tasks::edit(&path, |s| {
             s.pasta = Some(repo.join("apagada").display().to_string());
             Ok(())
@@ -3164,9 +3183,10 @@ mod tests {
         let s = tasks::load(&path).unwrap();
         assert_eq!((s.task.state.as_str(), s.respostas), ("rodando", 1));
         let resumed = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
-        assert_eq!(
-            resumed.lines().last(),
-            Some("--bg --resume s-fim Não, só as visíveis.")
+        assert!(
+            resumed.contains("\n--bg --resume s-fim Não, só as visíveis.\n\n(A cópia")
+                && resumed.trim_end().ends_with("crie outra cópia.)"),
+            "{resumed}"
         );
         let stopped = std::fs::read_to_string(repo.join("args-stop.txt")).unwrap();
         assert_eq!(stopped.trim(), "stop 1a2b3c4d");
@@ -4285,6 +4305,20 @@ mod tests {
         )
         .unwrap();
 
+        // O `claude rm` demora, e o operador o acorda no meio: a cópia é dele de novo.
+        let slow = repo.join("no-meio-do-rm.txt");
+        assert!(!job(&|s| {
+            let woken = Saved {
+                acordando: Some(1),
+                ..s.clone()
+            };
+            let woken = serde_json::to_string(&woken).unwrap();
+            std::fs::write(&slow, format!("{}\n{woken}", path.display())).unwrap();
+        }));
+        assert!(copy.exists() && repo.join("args-rm.txt").exists());
+        std::fs::remove_file(&slow).unwrap();
+        std::fs::remove_file(repo.join("args-rm.txt")).unwrap();
+
         assert!(job(&|_| ()));
         assert_eq!(
             std::fs::read_to_string(repo.join("args-rm.txt")).unwrap(),
@@ -4306,19 +4340,23 @@ mod tests {
         let args = std::fs::read_to_string(copy.join("args-bg.txt")).unwrap();
         assert!(
             args.contains("--resume conversa-1 o teste cobre o lote vazio?")
-                && args.contains("saiu na limpeza"),
+                && args.contains("Esta, no mesmo lugar, é nova"),
             "{args}"
         );
         assert_eq!(tasks::load(&path).unwrap().limpo, Some(false));
-        // Apagada à mão, ela volta; se o git se recusa a criá-la, ninguém acorda.
+        // Apagada à mão, ela volta, também com a trava do CLI; se o git não consegue criá-la, ninguém
+        // acorda.
+        run(&repo, &["worktree", "lock", &path_of]);
         std::fs::remove_dir_all(&copy).unwrap();
         resume(&cfg, &path, "e agora?").unwrap();
         assert!(copy.join("args-bg.txt").exists());
-        run(&repo, &["worktree", "lock", &path_of]);
-        std::fs::remove_dir_all(&copy).unwrap();
-        assert!(resume(&cfg, &path, "e agora?").is_err());
+        let copies = repo.join(COPIES);
+        std::fs::remove_dir_all(&copies).unwrap();
+        std::fs::write(&copies, "").unwrap();
+        let why = resume(&cfg, &path, "e agora?").unwrap_err().to_string();
+        assert!(why.contains("não consegui criar outra"), "{why}");
         assert!(!repo.join("args-bg.txt").exists(), "na pasta do operador");
-        run(&repo, &["worktree", "unlock", &path_of]);
+        std::fs::remove_file(&copies).unwrap();
         run(&repo, &["worktree", "prune"]);
 
         // Um dia depois do fim, o que acabou sem PR também sai, e sem cópia só a sessão.

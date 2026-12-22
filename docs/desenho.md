@@ -436,15 +436,17 @@ padrão pela conversa ou em Configurações › Regras.
   trabalho sobe com `claude --bg --worktree <nome>`, que a cria em `.claude/worktrees/<nome>` a partir
   da branch principal do remoto, e a pasta entra no `.git/info/exclude`. O repositório que fala de
   worktree nas instruções dele segue o jeito dele. A limpeza (`agents::sweep`, a cada 10 min): o
-  trabalho que acabou, com o PR mergeado ou fechado, ou um dia depois sem PR, sai com `claude rm`, e
+  trabalho que acabou, com o PR mergeado ou fechado, ou um dia depois sem PR (ou com um que já estava
+  fechado quando se soube dele, porque pode ser só uma citação), sai com `claude rm`, e
   com ele a cópia e a branch local, só se não há arquivo sem commit e o último commit está no remoto. O
   estado dos PRs vem do número de cada um, porque a pasta pode estar na branch de outro, e a sessão que
   o operador pôs para rodar de novo fica.
   A conversa dele fica no disco, e o operador ainda escreve a ele: a cópia que o leme pediu volta ao mesmo
-  lugar, a partir da principal do remoto, e o trabalho acorda nela, nunca na pasta do operador. Se o git
-  não a cria, ele não acorda, e a mensagem volta com o motivo. O trabalho que criou a própria cópia acorda
-  na pasta em que começou. A mensagem que chega durante a limpeza espera por ela, e só um núcleo limpa cada
-  trabalho. Um trabalho de antes desta versão fica como está.
+  lugar, a partir da principal do remoto, e o trabalho acorda nela. Se o git não a cria, ele não acorda, e
+  a mensagem volta com o motivo. A exceção é o trabalho que criou a própria cópia, do jeito do
+  repositório: ele acorda na pasta em que começou, a do operador, com o aviso de criar outra cópia antes de
+  mudar algo. A mensagem que chega durante a limpeza espera por ela, e só um núcleo limpa cada trabalho.
+  Um trabalho de antes desta versão fica como está.
 - **Com o texto do operador,** o núcleo sai do caminho nessas duas, porque não sabe o que o texto pede,
   e quem segue a regra é o trabalho. A tela diz isso ao lado da regra. O briefing tira das diretrizes o
   que diria o contrário e avisa que a regra dele vence.
