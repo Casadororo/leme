@@ -110,6 +110,9 @@ if (devUrl) {
   enxerga a janela: `list_pages`, `take_snapshot`, `fill`, `click`, `wait_for`, `take_screenshot`.
   Na versão fixada, toda ferramenta de página pede o `pageId`, e o print fora da pasta temporária pede
   `--allow-unrestricted-paths`.
+- **Os dicionários da ortografia** o teste serve desta máquina (`e2e/dicionarios.ts`), nunca do servidor
+  do Google: os arquivos ficam em `~/.cache/leme-dicionarios`, no CI pelo `actions/cache`, e não no
+  repositório.
 - **No CI:** o job `app` roda os testes headless no `ubuntu-latest` e o job `windows` roda no
   `windows-latest`. Se o `--ozone-platform=headless` falhar no Linux, o fallback é `xvfb-run`, só no CI.
 - Toda tela nova ganha um caso no `pictures` e um teste e2e do caminho principal.

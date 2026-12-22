@@ -5,6 +5,7 @@ import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
 import { demoDir, killCore, launch } from './app'
+import { dictionaries } from './dicionarios'
 
 /** Abre a tela de configurações (se fechada) na seção. */
 async function section(page: Page, name: string) {
@@ -203,11 +204,12 @@ test('as configurações: abrir pela engrenagem e por Ctrl+,, mudar cada uma, e 
 
 test('a verificação ortográfica em português: a frase certa sem marca, a palavra errada com sugestões', async () => {
   const demo = demoDir()
-  const { page, close } = await launch({ demo })
+  const local = await dictionaries()
+  const { page, close } = await launch({ demo, env: local.env })
   try {
-    // Os dicionários vêm do servidor do Google na primeira vez: a tela diz enquanto baixam.
+    // A tela diz enquanto baixam. Se cair, o erro traz o texto do aviso de cada idioma.
     const editor = await section(page, 'Editor')
-    await expect(editor.getByTestId('idiomas').locator('li.warn')).toHaveCount(0, { timeout: 30_000 })
+    await expect(editor.getByTestId('idiomas').locator('li.warn small')).toHaveText([], { timeout: 30_000 })
     await page.keyboard.press('Escape')
 
     const box = page.getByLabel('mensagem')
@@ -233,7 +235,32 @@ test('a verificação ortográfica em português: a frase certa sem marca, a pal
     }
   } finally {
     await close()
+    local.close()
     fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('o dicionário que não baixa: a tela diz, e o leme tenta de novo sozinho, cada vez mais espaçado e quando a rede volta', async () => {
+  const local = await dictionaries()
+  local.up = false
+  const { page, close } = await launch({ env: local.env })
+  try {
+    const says = (await section(page, 'Editor')).getByTestId('idiomas').locator('li.warn small')
+    await expect(says).toHaveText([/^sem dicionário: /, /^sem dicionário: /])
+    const asked = () => local.asked.filter((a) => a.name.startsWith('pt-br')).map((a) => a.at)
+    await expect.poll(() => asked().length, { timeout: 20_000 }).toBe(3)
+    const [first, second, third] = asked()
+    expect(second - first).toBeGreaterThan(1900)
+    expect(third - second).toBeGreaterThan(3900)
+    // A próxima seria só dali a 8 s: a rede que volta não espera por ela.
+    local.up = true
+    await page.context().setOffline(true)
+    await page.context().setOffline(false)
+    await expect(says).toHaveText([], { timeout: 4_000 })
+    expect(asked()).toHaveLength(4)
+  } finally {
+    await close()
+    local.close()
   }
 })
 

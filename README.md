@@ -538,7 +538,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
     ![A seção Leitura das configurações: «Pastas que o leme lê», a frase que explica, as fichas ~/notas e ~/base-de-conhecimento e o campo para acrescentar outra](docs/configuracoes-leitura.png)
   - **Editor:** a verificação ortográfica da caixa de mensagem, ligada, e os idiomas dela, português
     do Brasil e inglês de começo. Na primeira vez, o Chromium baixa cada dicionário do servidor do
-    Google e o guarda no perfil do app; sem rede, a linha do idioma diz que o dicionário não baixou;
+    Google e o guarda no perfil do app; enquanto um não baixa, a linha do idioma diz que ele está sem
+    dicionário, e o leme tenta de novo sozinho;
   - **Sons:** o volume e, para cada acontecimento, ligar ou desligar, escolher entre quatro sons
     (gota, sino, bolha, acorde) e ouvir;
   - **Notificações:** a notificação do sistema para cada caso (um trabalho pergunta algo, um cartão

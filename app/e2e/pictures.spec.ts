@@ -5,6 +5,7 @@ import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
 import { demoDir, launch, order, picture } from './app'
+import { dictionaries } from './dicionarios'
 
 const dir = process.env.LEME_PICTURES
 
@@ -564,7 +565,8 @@ test('o dia cheio', async () => {
 })
 
 test('as configurações, uma seção por print', async () => {
-  const { page, close } = await launch({ scale: 2, env: { XDG_SESSION_TYPE: 'x11' } })
+  const local = await dictionaries()
+  const { page, close } = await launch({ scale: 2, env: { XDG_SESSION_TYPE: 'x11', ...local.env } })
   try {
     const box = page.getByLabel('mensagem')
     await box.fill('a tabela_pedidos voltou a duplicar linha?')
@@ -599,6 +601,23 @@ test('as configurações, uma seção por print', async () => {
     }
   } finally {
     await close()
+    local.close()
+  }
+})
+
+test('as configurações com o dicionário que não baixou', async () => {
+  const local = await dictionaries()
+  local.up = false
+  const { page, close } = await launch({ scale: 2, env: local.env })
+  try {
+    await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Configurações' })
+    await dialog.getByRole('navigation').getByRole('button', { name: 'Editor', exact: true }).click()
+    await expect(dialog.locator('.langs li.warn small')).toHaveText([/^sem dicionário/, /^sem dicionário/])
+    await shot(page, 'configuracoes-editor-sem-dicionario.png')
+  } finally {
+    await close()
+    local.close()
   }
 })
 
