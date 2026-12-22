@@ -4726,7 +4726,17 @@ mod tests {
         // Numa cópia do repositório, a resposta que vale é a da raiz.
         let run = |args: &[&str]| assert!(git(&repo, args).is_some(), "{args:?}");
         run(&["init", "-q"]);
-        run(&["commit", "-q", "--allow-empty", "-m", "a"]);
+        run(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "a",
+        ]);
         let copy = repo.join(".claude/worktrees/x");
         run(&["worktree", "add", "-q", &copy.display().to_string()]);
         std::fs::copy(repo.join(".mcp.json"), copy.join(".mcp.json")).unwrap();
