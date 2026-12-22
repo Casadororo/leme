@@ -385,8 +385,8 @@ fn propose_card(
     actions::propose(c, cfg, kind, &a, rationale, tainted)
 }
 
-/// Um cartão não é trabalho começado: a linha do turno não o conta.
-fn not_started(cfg: &Config) -> Res<()> {
+/// Um cartão, ou um trabalho parado num aviso, não é trabalho começado: a linha do turno não o conta.
+pub fn not_started(cfg: &Config) -> Res<()> {
     actions::push_turn(cfg, "recusadas", &"comecar_trabalho".into())
 }
 

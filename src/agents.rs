@@ -895,6 +895,9 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
     let birth = cli_id
         .as_deref()
         .map_or(Birth::Unknown, |id| first_step(cfg, id, FIRST_STEP));
+    if birth == Birth::Stuck {
+        kept = kept.and(crate::order::not_started(cfg));
+    }
     let line = match birth {
         Birth::Started | Birth::Unknown => format!("comecei «{}» no {}", s("nome"), s("repo")),
         Birth::Stuck => format!(
@@ -1013,7 +1016,7 @@ fn stuck_text(needs: &str) -> String {
             .map_or(String::new(), |(n, _)| format!(" «{n}»"));
         format!("o projeto quer ligar o servidor{name}, que você ainda não aprovou")
     } else if needs.contains("continue setup") {
-        "o Claude Code abriu um aviso antes de começar, que só se responde num terminal".into()
+        "o Claude Code abriu um aviso que só se responde num terminal".into()
     } else {
         "ele não disse o que falta".into()
     };

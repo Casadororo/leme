@@ -476,6 +476,11 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
         pwd.to_string_lossy().as_ref(),
     )?;
     std::fs::write(jobs.join(format!("{id}.inicio")), now.to_string())?;
+    // Parado num aviso de abertura (os testes o põem): não diz nada.
+    if demo_dir.join("claude/jobs").join(&id).exists() {
+        demo_out(&format!("Background session {id} started"));
+        return Ok(());
+    }
     demo_tell(demo_dir, jobs, &id, &format!("SAID:{last}"));
     if name.contains("contar") {
         std::fs::write(jobs.join(format!("{id}.fim")), (now + 3000).to_string())?;
