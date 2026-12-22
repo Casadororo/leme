@@ -86,6 +86,16 @@ impl Contract {
             vez: 1,
             ..Contract::default()
         };
+        c.more(items);
+        if c.itens.is_empty() {
+            c.add(words.trim().into(), None);
+        }
+        c
+    }
+
+    /// Os itens que o cérebro escreveu: os do começo, e os que uma mensagem do operador acrescenta no meio.
+    /// Com o item já na lista, a ferramenta recusa a entrega que não fala dele, sem gastar uma volta.
+    pub fn more(&mut self, items: &Value) {
         for i in items.as_array().into_iter().flatten() {
             let s = |k: &str| {
                 i[k].as_str()
@@ -94,13 +104,9 @@ impl Contract {
                     .map(String::from)
             };
             if let Some(texto) = s("texto") {
-                c.add(texto, s("conferir"));
+                self.add(texto, s("conferir"));
             }
         }
-        if c.itens.is_empty() {
-            c.add(words.trim().into(), None);
-        }
-        c
     }
 
     pub fn add(&mut self, texto: String, conferir: Option<String>) {
@@ -960,6 +966,21 @@ mod tests {
         let c = Contract::new(" arruma o frete ", &Value::Null);
         assert_eq!(c.list(), "1. arruma o frete\n");
         assert_eq!(c.palavras, ["arruma o frete"]);
+    }
+
+    /// O que a mensagem do operador acrescenta no meio entra na lista, e a entrega sem ele não passa.
+    #[test]
+    fn what_a_message_adds_is_part_of_the_delivery() {
+        let p = task("contrato-mais");
+        let extra = json!([{"texto": "Pôr o nome do cliente"}, {"texto": " "}]);
+        edit(&p, |c| c.more(&extra)).unwrap();
+        assert!(call(&p, 1, good()).0.contains("falta o item 3: Pôr o nome"));
+        let mut all = good();
+        all["itens"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": 3, "estado": "feito", "prova": "relatorios/export.py"}));
+        assert!(!call(&p, 1, all).1);
     }
 
     /// A ferramenta diz de uma vez tudo o que está errado, e nada errado se grava.

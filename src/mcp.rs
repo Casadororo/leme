@@ -133,7 +133,9 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             "description": "Deixa uma mensagem do operador para uma pesquisa que está rodando ou para um trabalho num repositório, rodando, esperando resposta ou já acabado: ela vai na próxima pausa dele, sem perder o que ele já fez, e ele responde na conversa dele. Só com as palavras do operador neste turno, literais, em texto: «diz ao trabalho das settings: só o backend» leva «só o backend». Nunca para dizer algo seu. Ache o id com tarefa, sem id.",
             "inputSchema": {"type": "object", "properties": {
                 "id": {"type": "string", "description": "o id da tarefa, como a lista de tarefa o mostra"},
-                "texto": {"type": "string", "description": "o que o operador mandou dizer, com as palavras dele, literais"}},
+                "texto": {"type": "string", "description": "o que o operador mandou dizer, com as palavras dele, literais"},
+                "itens": {"type": "array", "description": "o que a mensagem acrescenta ao pedido do trabalho, como os itens de comecar_trabalho: o leme confere cada um. Vazio quando ela só corrige, responde ou pergunta", "items": {"type": "object", "properties": {
+                    "texto": {"type": "string"}, "conferir": {"type": "string"}}, "required": ["texto"]}}},
                 "required": ["id", "texto"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
         },
@@ -554,7 +556,12 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                         .into(),
                 );
             }
-            let line = tasks::tell(cfg, args["id"].as_str().ok_or("falta id")?, text)?;
+            let id = args["id"].as_str().ok_or("falta id")?;
+            let line = tasks::tell(cfg, id, text)?;
+            let path = tasks::path(cfg, id);
+            if args["itens"].is_array() && crate::contract::load(&path).is_ok() {
+                crate::contract::edit(&path, |c| c.more(&args["itens"]))?;
+            }
             return Ok(format!(
                 "{line}. Diga isso numa frase, sem prometer o que a tarefa vai fazer com a mensagem."
             ));
