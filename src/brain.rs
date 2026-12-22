@@ -160,6 +160,18 @@ pub const SECRETS: &[&str] = &[
     "**/*secret*",
     "**/.kamal/secrets*",
     "**/tmp/local_secret.txt",
+    "**/.netrc",
+    "**/_netrc",
+    "**/.npmrc",
+    "**/.pypirc",
+    "**/.aws/**",
+    "**/.git/config*",
+    "**/.git/modules/**",
+    "**/*.p12",
+    "**/*.pfx",
+    "**/*.tfvars*",
+    "**/*kubeconfig*",
+    "**/.kube/config*",
 ];
 
 /// As regras de permissão do cérebro (`--settings`): Read e Grep negados nos segredos.
@@ -237,10 +249,8 @@ pub fn settings(cfg: &Config, run: &std::path::Path, cwd: &std::path::Path) -> R
     let rule = run.join("portao-cerebro.json");
     let r = gate_rule(cfg, cwd);
     std::fs::write(&rule, r.to_string())?;
-    let hook = crate::platform::hook_command(&std::env::current_exe()?, &rule);
     let mut s = deny_secrets();
-    s["hooks"] =
-        json!({"PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": hook}]}]});
+    s["hooks"] = crate::worker::hook(&rule)?;
     // Os outros conectores da conta e, nos dele, as ferramentas que não são de leitura. Sem a lista
     // (ou sem o conector na conta), sobe sem conector: o cérebro diz que não alcança cards ou Slack.
     let reading = reading_tools(cfg);
@@ -580,13 +590,13 @@ impl Brain {
         let work = work_dir(cfg)?;
         let mut cmd = command(cfg, &work);
         let reading = reading_tools(cfg);
-        // As ferramentas que rodam sem perguntar: as do leme, a leitura dos conectores e os começos de
-        // leitura da ferramenta de comandos (o portão confere o resto). O que não está aqui é negado.
+        // As ferramentas que rodam sem perguntar: as do leme, a leitura dos conectores e, na de
+        // comandos, só o `leme _ler`, pelo qual o portão troca cada `git` e `gh`. O resto é negado.
         // Os filtros depois de um `|` não entram: o próprio CLI os aceita só quando só leem, e um
         // portão que não roda não libera nada a mais.
         let allowed = std::iter::once("mcp__leme".to_string())
             .chain(reading.iter().cloned())
-            .chain(crate::history::ALLOWED.iter().map(|s| s.to_string()))
+            .chain([crate::history::allowed(&dir.join("portao-cerebro.json"))?])
             .collect::<Vec<_>>()
             .join(",");
         // `--disable-slash-commands`: a lista de skills da conta só ocupa o contexto de cada turno.
@@ -1655,7 +1665,7 @@ pub mod tests {
             "--restricted",
             "--tools Read,Grep,Glob,Bash",
             "--allowedTools mcp__leme,mcp__claude_ai_Slack__slack_search_public,",
-            ",Bash(git -C *),Bash(gh pr view *),",
+            "/portao-cerebro.json' *)",
             "--system-prompt # leme",
             "--permission-prompts none",
             "--model sonnet",

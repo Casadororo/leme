@@ -60,6 +60,23 @@ impl Gate {
 
     /// O código de saída (0 libera, 2 bloqueia) e o motivo.
     fn call(&self, tool: &str, input: Value) -> (i32, String) {
+        let out = self.run(tool, input);
+        (
+            out.status.code().unwrap(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    /// O código de saída e o JSON que o portão respondeu.
+    fn said(&self, tool: &str, input: Value) -> (i32, Value) {
+        let out = self.run(tool, input);
+        (
+            out.status.code().unwrap(),
+            serde_json::from_slice(&out.stdout).unwrap_or_default(),
+        )
+    }
+
+    fn run(&self, tool: &str, input: Value) -> std::process::Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_leme"))
             .args(["portao", self.dir.join("regra.json").to_str().unwrap()])
             .env("LEME_TURNO", self.dir.join("turno.json"))
@@ -75,11 +92,33 @@ impl Gate {
             .unwrap()
             .write_all(call.to_string().as_bytes())
             .unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    /// O comando que o portão põe no lugar do que o modelo pediu.
+    #[cfg(unix)]
+    fn rewritten(&self, cmd: &str) -> String {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_leme"))
+            .args(["portao", self.dir.join("regra.json").to_str().unwrap()])
+            .env("LEME_TURNO", self.dir.join("turno.json"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let call =
+            json!({"tool_name": "Bash", "tool_input": {"command": cmd, "description": "ler"}});
+        write!(child.stdin.take().unwrap(), "{call}").unwrap();
         let out = child.wait_with_output().unwrap();
-        (
-            out.status.code().unwrap(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        )
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let hook = &v["hookSpecificOutput"];
+        assert_eq!(hook["hookEventName"], "PreToolUse");
+        // Quem decide o que roda continua sendo a regra de permissão do Claude Code.
+        assert!(hook.get("permissionDecision").is_none(), "{v}");
+        assert_eq!(hook["updatedInput"]["description"], "ler");
+        hook["updatedInput"]["command"]
+            .as_str()
+            .unwrap()
+            .to_string()
     }
 
     fn contaminated(&self) -> bool {
@@ -431,5 +470,182 @@ fn reads_pass_and_a_connector_read_taints_the_turn() {
         let (code, why) = g.call(tool, json!({"q": "x"}));
         assert_eq!(code, 0, "{tool}: {why}");
         assert!(g.contaminated(), "{tool} traz texto de terceiros");
+    }
+}
+
+/// O segredo que alguém versionou não sai pelo histórico no Claude Code: o portão troca cada `git` e
+/// `gh` pelo `leme _ler`, que tira o trecho dele do diff e recusa o objeto. O resto da saída, o filtro
+/// depois do `|` e o código de saída continuam os do comando.
+#[cfg(unix)]
+#[test]
+fn a_versioned_secret_never_leaves_the_history() {
+    let g = Gate::new("versionado");
+    g.turn();
+    let loja = g.dir.join("loja");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&loja)
+            .args(["-c", "user.name=x", "-c", "user.email=x@x"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    std::fs::create_dir_all(loja.join(".aws")).unwrap();
+    for (file, text) in [
+        (".npmrc", "ISCA-NPM\n"),
+        (".aws/config", "ISCA-AWS\n"),
+        ("frete.txt", "o frete voltou\n"),
+    ] {
+        std::fs::write(loja.join(file), text).unwrap();
+    }
+    git(&["add", "-A", "-f"]);
+    git(&["commit", "-qm", "primeiro; com | no nome"]);
+    let run = |cmd: &str| {
+        let out = Command::new("sh").args(["-c", cmd]).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned()
+                + &String::from_utf8_lossy(&out.stderr),
+        )
+    };
+    let at = format!("git -C '{}'", loja.display());
+    for tail in ["log -p", "show HEAD", "show --format='%s; %h | x' HEAD"] {
+        let asked = format!("{at} {tail}");
+        assert!(run(&asked).1.contains("ISCA"), "o git sozinho mostra");
+        let (ok, said) = run(&g.rewritten(&asked));
+        assert!(ok, "{tail}: {said}");
+        assert!(said.contains("o frete voltou"), "{tail}: {said}");
+        assert!(
+            said.contains("diff de arquivo de segredo omitido"),
+            "{said}"
+        );
+        assert!(!said.contains("ISCA"), "{tail}: {said}");
+    }
+    // Encadeado: cada `git` passa pelo leme, e o filtro lê o que sobrou.
+    let chain = g.rewritten(&format!(
+        "{at} log -p | grep -c ISCA; {at} log --oneline | wc -l"
+    ));
+    assert_eq!(chain.matches(" _ler ").count(), 2, "{chain}");
+    assert_eq!(run(&chain).1.trim(), "0\n1");
+    // O objeto, pelo id: o portão não sabe de que arquivo é; quem recusa é o leitor.
+    let blob = git(&["rev-parse", "HEAD:.npmrc"]);
+    let (ok, said) = run(&g.rewritten(&format!("{at} cat-file -p {blob}")));
+    assert!(!ok && !said.contains("ISCA"), "{said}");
+    let (ok, said) = run(&g.rewritten(&format!("{at} cat-file -p -- {blob}")));
+    assert!(!ok && !said.contains("ISCA"), "{said}");
+    // O JSON da `gh api` sai sem o diff do segredo, inteiro e pelo `| head`.
+    let gh = g.dir.join("gh-falso");
+    let files =
+        r#"[{"filename":".npmrc","patch":"ISCA"},{"filename":"a.rb","patch":"o frete voltou"}]"#;
+    std::fs::write(&gh, format!("#!/bin/sh\necho '{files}'\n")).unwrap();
+    let exec = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&gh, exec).unwrap();
+    let api = g.rewritten("gh api repos/acme/loja/pulls/1/files | head -c 5000");
+    let (ok, said) = run(&format!("export LEME_GH='{}'; {api}", gh.display()));
+    assert!(ok && said.contains("o frete voltou"), "{said}");
+    assert!(!said.contains("ISCA"), "{said}");
+    // Sem o portão, o leitor confere sozinho: outra pasta, outro comando e o próprio segredo.
+    let rule = g.dir.join("regra.json");
+    let outside = env!("CARGO_MANIFEST_DIR");
+    for args in [
+        vec!["git", "-C", outside, "log", "-1"],
+        vec!["git", "-C", loja.to_str().unwrap(), "show", "HEAD:.npmrc"],
+        vec!["git", "-C", loja.to_str().unwrap(), "branch", "nova"],
+        vec!["cat", "/etc/hostname"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_leme"))
+            .arg("_ler")
+            .arg(&rule)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+    }
+}
+
+/// Sem conseguir decidir no prazo (aqui, a chamada nunca chega inteira), a resposta é não, nos dois
+/// backends: um hook que passa do prazo deles não bloqueia nada.
+#[test]
+fn a_gate_that_cannot_decide_refuses() {
+    let g = Gate::new("prazo");
+    let start = std::time::Instant::now();
+    let held: Vec<_> = [json!({}), json!({"backend": "agy"})]
+        .into_iter()
+        .enumerate()
+        .map(|(i, rule)| {
+            let path = g.dir.join(format!("prazo-{i}.json"));
+            std::fs::write(&path, rule.to_string()).unwrap();
+            let mut child = Command::new(env!("CARGO_BIN_EXE_leme"))
+                .args(["portao", path.to_str().unwrap()])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            // Aberto até o fim: o portão fica esperando.
+            (child.stdin.take(), child)
+        })
+        .collect();
+    let mut said = held.into_iter().map(|(stdin, mut child)| {
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed().as_secs() >= 25 {
+                let _ = child.kill();
+                panic!("o portão não respondeu em 25 s");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let out = child.wait_with_output().unwrap();
+        drop(stdin);
+        out
+    });
+    let (claude, agy) = (said.next().unwrap(), said.next().unwrap());
+    assert_eq!(claude.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&claude.stderr).contains("não respondeu a tempo"));
+    assert_eq!(agy.status.code(), Some(0));
+    let v: Value = serde_json::from_slice(&agy.stdout).unwrap();
+    assert_eq!(v["decision"], "deny", "{v}");
+}
+
+/// A permissão da escrita aprovada vem só da resposta do portão: ela não está no `--allowedTools`, e
+/// com ele calado o Claude Code a nega. O que não foi aprovado não ganha nada.
+#[test]
+fn only_the_gate_gives_the_approved_write_its_permission() {
+    let g = Gate::new("permissao");
+    g.turn();
+    let send = "mcp__claude_ai_Slack__slack_send_message";
+    let input = json!({"channel_id": "C0LOJA42", "message": "oi"});
+    let rule = json!({"ferramentas": [send], "entrada": input});
+    std::fs::write(g.dir.join("regra.json"), rule.to_string()).unwrap();
+    let other = json!({"channel_id": "C0OUTRO", "message": "oi"});
+    assert_eq!(g.said(send, other), (2, Value::Null));
+    let (code, said) = g.said(send, input.clone());
+    assert_eq!(code, 0);
+    assert_eq!(said["hookSpecificOutput"]["permissionDecision"], "allow");
+    assert_eq!(g.said(send, input), (2, Value::Null));
+}
+
+/// Uma ação aprovada roda uma vez, mesmo com as chamadas chegando ao mesmo tempo ao portão.
+#[test]
+fn an_approved_call_passes_once_even_side_by_side() {
+    let g = Gate::new("uma-vez");
+    g.turn();
+    let send = "mcp__claude_ai_Slack__slack_send_message";
+    let input = json!({"channel_id": "C0LOJA42", "message": "oi"});
+    let rule = json!({"ferramentas": [send], "entrada": input});
+    for round in 0..5 {
+        std::fs::write(g.dir.join("regra.json"), rule.to_string()).unwrap();
+        let _ = std::fs::remove_file(g.dir.join("regra.usado"));
+        let codes: Vec<i32> = std::thread::scope(|s| {
+            let calls: Vec<_> = (0..8)
+                .map(|_| s.spawn(|| g.call(send, input.clone()).0))
+                .collect();
+            calls.into_iter().map(|c| c.join().unwrap()).collect()
+        });
+        let passed = codes.iter().filter(|c| **c == 0).count();
+        assert_eq!(passed, 1, "rodada {round}: {codes:?}");
     }
 }
