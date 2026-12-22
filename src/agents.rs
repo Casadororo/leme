@@ -1795,9 +1795,14 @@ fn said(cfg: &Config, s: &Saved, list: &[Told]) -> String {
         "começou em {}",
         time::minute(s.task.started_at, cfg.tz_hours)
     ));
-    // Parado no meio do plano, é por esta linha que o leme sabe que ele voltou ao trabalho.
-    let stopped = matches!(s.task.state.as_str(), "parado" | "falhou");
-    let step = if stopped && !s.task.plan.is_empty() {
+    // Parado no meio do plano, é por esta linha que o leme sabe que ele voltou ao trabalho. Acordado, ele
+    // ainda conta como parado até voltar: a resposta à pergunta que ele fez também a leva.
+    let state = s.task.state.as_str();
+    let was = match s.antes.as_deref() {
+        Some(antes) if !tasks::ENDED.contains(&state) => antes,
+        _ => state,
+    };
+    let step = if matches!(was, "parado" | "falhou") && !s.task.plan.is_empty() {
         " Se seguir o trabalho, comece por «Passo N: …», com o passo em que está."
     } else {
         ""
@@ -2986,6 +2991,23 @@ mod tests {
         assert_eq!(s.task.plan, plan);
         assert_eq!(s.task.text.as_deref(), Some("Passa nos três casos."));
         assert_eq!(texts(falta).len(), words.len() + 7);
+
+        // Enquanto ele não volta ao trabalho, toda mensagem pede o passo, também a que responde a uma
+        // pergunta dele e a segunda, com ele ainda na primeira.
+        for (antes, state, step) in [
+            (None, "parado", true),
+            (Some("parado"), ASKS, true),
+            (Some("parado"), "rodando", true),
+            (Some("pronto"), "parado", true),
+            (Some("pronto"), ASKS, false),
+            (None, ASKS, false),
+        ] {
+            let mut s = s.clone();
+            s.antes = antes.map(String::from);
+            s.task.state = state.into();
+            let text = super::said(&cfg, &s, &[]);
+            assert_eq!(text.contains("«Passo N: …»"), step, "{antes:?} {state}");
+        }
 
         // Mandado seguir, ele diz em que passo está, ainda que seja o mesmo, e aí o fim é o do trabalho.
         tasks::tell(&cfg, &id, "então segue").unwrap();
