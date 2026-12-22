@@ -187,6 +187,11 @@ impl Screen {
         while let Some(left) = end.checked_duration_since(Instant::now()) {
             let v = self.core.rx.recv_timeout(left).ok()?;
             self.all.push(v.clone());
+            // Um cartão por número, como na tela: o que volta a aparecer troca o de antes, e o decidido
+            // sai.
+            if v["t"] == "proposal" || v["t"] == "decided" {
+                self.cards.retain(|c| c["id"] != v["id"]);
+            }
             if v["t"] == "proposal" {
                 self.cards.push_back(v.clone());
             }
