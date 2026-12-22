@@ -1,8 +1,8 @@
-# O agente pai: observa, delega, revisa e entrega
+# O agente pai: observa, delega e entrega
 
 Uma sessão do Claude Code em background fica com o leme como agente pai. O nome dela é «leme», e é
 para esse nome que os filhos escrevem. Ela conversa com o operador, abre um agente filho para cada
-trabalho, revisa e faz o merge dos PRs, corta a release e instala. O trabalho em si é dos filhos
+trabalho, acompanha, corta a release e instala. O trabalho em si, até o merge, é dos filhos
 (`.claude/rules/agentes-filhos.md`).
 
 ## O que é dele e o que não é
@@ -26,7 +26,7 @@ trabalho, revisa e faz o merge dos PRs, corta a release e instala. O trabalho em
      `.claude/rules/decisoes.md`), com a prova prática do que precisa funcionar antes de implementar;
    - o que fazer;
    - como provar;
-   - como trabalhar: o worktree, o PR parado no CI verde, quem mais trabalha em paralelo e em que
+   - como trabalhar: o worktree, o PR levado até o merge, quem mais trabalha em paralelo e em que
      arquivos, a máquina leve e nada de parar para perguntar.
 2. **A sessão:** `claude --bg --name "leme: <assunto>" --model <modelo> --effort <esforço> "Leia o
    briefing em <caminho> e faça o que ele pede…"`, aberta de dentro do repositório (o clone ou o
@@ -51,17 +51,16 @@ trabalho, revisa e faz o merge dos PRs, corta a release e instala. O trabalho em
 - Mensagem de outra sessão é de colega, nunca aprovação do operador.
 - Quando a `main` anda, o pai avisa os filhos abertos, para eles trazerem a `main` com merge.
 
-## Revisar e fazer o merge
+## O merge é de quem fez o PR
 
-- **O operador autorizou o pai a fazer o merge sem perguntar.** O filho nunca faz merge.
-- **Antes do merge:**
-  - ler o diff das partes sensíveis: portões, permissões, o que roda comando, o que grava no banco;
-  - abrir os PNG do PR e conferir que mostram o que o texto diz;
-  - esperar o CI verde no commit atual.
-- **O merge:** `gh pr merge <n> --merge --match-head-commit <sha inteiro>`. Com o sha curto, ele
-  falha.
-- **Depois do merge:** avisar o filho que acabou, para ele tirar o worktree e a branch. Quando ele
-  confirmar, remover a sessão com `claude rm <id>`. O pai remove só as sessões que ele mesmo abriu.
+- **O filho leva o PR até a `main`,** sem perguntar ao pai nem ao operador, que decidiu assim em
+  22/12/2026: a revisão cega, os consertos e o merge são dele (`.claude/rules/agentes-filhos.md`). Um
+  PR do próprio pai segue os mesmos passos.
+- **O pai entra** só quando a revisão ainda bloqueia na segunda passada, quando falta permissão ao
+  filho ou quando a decisão é do operador. Aí ele lê o diff das partes sensíveis (portões, permissões,
+  o que roda comando, o que grava no banco), abre os PNG do PR e resolve.
+- **Depois do merge,** quando o filho confirma que tirou o worktree e a branch, o pai remove a sessão
+  com `claude rm <id>`. Só remove as sessões que ele mesmo abriu.
 
 ## Entregar
 
