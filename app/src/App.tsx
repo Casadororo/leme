@@ -502,6 +502,8 @@ export default function App() {
           refreshVoice={refreshVoice}
           patchVoice={(part) => settings.current && change({ ...settings.current, voice: { ...settings.current.voice, ...part } })}
           change={change}
+          rules={chat.rules}
+          changeRule={(c) => core.current?.send({ t: 'rule', change: c })}
           close={() => setSetting(false)}
         />
       )}

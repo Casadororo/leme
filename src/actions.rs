@@ -24,7 +24,7 @@ pub enum Tier {
 /// O nível de cada tipo de proposta; um tipo desconhecido vale o mais alto.
 pub fn tier(kind: &str) -> Tier {
     match kind {
-        "trabalho" | "conferencia" | "pesquisa" => Tier::T1,
+        "trabalho" | "regra" | "conferencia" | "pesquisa" => Tier::T1,
         "envio" | "card" => Tier::T2,
         _ => Tier::T3,
     }
@@ -180,6 +180,7 @@ pub fn verbs(kind: &str) -> (&'static str, &'static str, &'static str) {
         "card" => ("Criar", "Criando…", "Criado"),
         "trabalho" => ("Subir", "Subindo…", "Subiu"),
         "merge" => ("Mergear", "Mergeando…", "Mergeado"),
+        "regra" => ("Mudar", "Mudando…", "Mudou"),
         "conferencia" => ("Rodar", "Rodando…", "Rodou"),
         "pesquisa" => ("Pesquisar", "Começando…", "Começou"),
         _ => ("Aprovar", "Executando…", "Feito"),
@@ -359,9 +360,10 @@ pub fn tier_words(t: Tier) -> &'static str {
 }
 
 /// O aviso do cartão: só quando o texto de terceiros é o que faz a ação pedir o Enter (T1 pedido pelo
-/// operador). Em T2 e T3 o Enter é a regra, e a linha do turno não diz nada.
+/// operador), e na mudança de uma regra, que pede sempre: um texto de fora pode ter escrito a dela. Em T2
+/// e T3 o Enter é a regra, e a linha do turno não diz nada.
 pub fn taint_warning(p: &Proposal) -> Option<&'static str> {
-    (p.contaminated && tier(&p.kind) == Tier::T1 && p.asked)
+    (p.contaminated && tier(&p.kind) == Tier::T1 && (p.asked || p.kind == "regra"))
         .then_some("o leme leu mensagens de outras pessoas; confira antes de confirmar")
 }
 
@@ -1026,6 +1028,13 @@ pub fn approve(
     decide_as(c, cfg, id, "aprovada", Some(&p.args_hash), None)
 }
 
+pub const NOT_EDITABLE: &str = "este cartão não se edita: recuse e peça outro";
+
+/// O texto do cartão é o que vai sair, e não a descrição do alvo (T3) nem a de uma troca de regra.
+pub fn editable(p: &Proposal) -> bool {
+    confirm(p).is_none() && p.kind != "regra"
+}
+
 /// O operador editou o texto: a proposta continua pendente e pede o Enter de novo. Um T3 não se
 /// edita: o texto dele é só a descrição do alvo.
 pub fn edit_text(c: &Connection, cfg: &Config, id: i64, text: &str) -> Res<()> {
@@ -1037,8 +1046,8 @@ pub fn edit_text(c: &Connection, cfg: &Config, id: i64, text: &str) -> Res<()> {
 /// o Enter de novo, e a troca vai para o log de ações.
 pub fn edit(c: &Connection, cfg: &Config, id: i64, change: impl FnOnce(&mut Value)) -> Res<()> {
     let mut p = get(c, id)?;
-    if confirm(&p).is_some() {
-        return Err("um T3 não se edita: recuse e peça outro".into());
+    if !editable(&p) {
+        return Err(NOT_EDITABLE.into());
     }
     change(&mut p.args);
     c.execute(
@@ -1171,6 +1180,7 @@ pub fn title(kind: &str) -> &str {
         "trabalho" => "trabalho num repositório",
         "card" => "card novo",
         "merge" => "merge de PR",
+        "regra" => "mudança numa regra de trabalho",
         "conferencia" => "conferência",
         "pesquisa" => "pesquisa na web",
         k => k,
@@ -1202,6 +1212,9 @@ pub fn target(p: &Proposal) -> String {
     if p.kind == "trabalho" {
         let s = |k: &str| p.args[k].as_str().unwrap_or("?");
         return format!("{} · {}", s("nome"), s("repo"));
+    }
+    if p.kind == "regra" {
+        return p.args["regra"].as_str().unwrap_or("?").to_string();
     }
     if p.kind == "card" {
         return p.args["destino"].as_str().unwrap_or("?").to_string();
@@ -1250,6 +1263,8 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
         "roda direto".into()
     } else if p.kind == "trabalho" {
         "Enter começa · x recusa · e edita".into()
+    } else if p.kind == "regra" {
+        "Enter muda · x recusa".into()
     } else if p.kind == "conferencia" {
         "Enter roda · x recusa · e edita".into()
     } else if p.kind == "pesquisa" {

@@ -205,6 +205,10 @@ fn fake_gh(args: &[String]) {
                 "{{\"state\":\"{state}\",\"headRefOid\":\"{head}\",\"title\":\"Dedup na importação em lote\",\"isDraft\":{draft},\"statusCheckRollup\":[{{\"status\":\"COMPLETED\",\"conclusion\":\"{ci}\"}}]}}"
             ));
         }
+        // Os PRs de uma branch: os que o teste pôs em `pr-list.json`.
+        (Some("pr"), Some("list")) => {
+            out(&fs::read_to_string("pr-list.json").unwrap_or_else(|_| "[]".into()));
+        }
         (Some("pr"), Some("merge")) => {
             let n = args.get(2).map(String::as_str).unwrap_or_default();
             append_line("gh-merge.txt", &args.join(" "));
@@ -266,8 +270,27 @@ fn fake_claude(args: &[String]) {
         ));
         return;
     }
+    // As sessões da conta: as que o teste pôs em `agents.json` na pasta dela.
     if first == Some("agents") {
-        out("[]");
+        let list = std::env::var("CLAUDE_CONFIG_DIR")
+            .ok()
+            .and_then(|d| fs::read_to_string(Path::new(&d).join("agents.json")).ok());
+        out(list.as_deref().unwrap_or("[]"));
+        return;
+    }
+    // O `claude rm` tira a cópia que o CLI criou.
+    if first == Some("rm") {
+        append_line("args-rm.txt", &all);
+        for copy in fs::read_dir(".claude/worktrees")
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let _ = std::process::Command::new("git")
+                .args(["worktree", "remove"])
+                .arg(copy.path())
+                .status();
+        }
         return;
     }
     if args.iter().any(|a| a == "--bg") {
@@ -373,6 +396,7 @@ fn worker_mode(args: &[String], all: &str) {
         return;
     }
     append_line("args-worker.txt", all);
+    append_line("pedidos-worker.txt", &line);
     let settings = args
         .windows(2)
         .find(|w| w[0] == "--settings")

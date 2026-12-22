@@ -16,6 +16,7 @@ use crate::fronts::{self, slug};
 use crate::images::{self, Pasted};
 use crate::memory::{self, Memo, Memory};
 use crate::router::{self, Route, Why};
+use crate::rules::{Rule, RuleChange};
 use crate::settings::{self, Settings};
 use crate::tasks::{self, Seen, Task};
 use crate::worker;
@@ -294,6 +295,9 @@ pub enum Out {
         /// O que o operador pode trocar antes do Enter, além do texto (o quadro de um card).
         #[serde(default)]
         swap: Option<Swap>,
+        /// O texto se edita antes do Enter.
+        #[serde(default)]
+        editable: bool,
         /// Dá para cancelar enquanto roda, até a escrita passar pelo portão.
         #[serde(default)]
         cancelable: bool,
@@ -413,6 +417,11 @@ pub enum Out {
     /// grava em `tela.jsonl`, e o app guarda a última para a tela que recarrega.
     Settings {
         settings: Settings,
+    },
+    /// As regras de trabalho (`rules.rs`), a lista inteira ao subir e a cada mudança. Estado, como as
+    /// configurações: não se grava em `tela.jsonl`, e o app guarda a última.
+    Rules {
+        rules: Vec<Rule>,
     },
     /// As ordens agendadas e os lembretes ativos (`agenda.rs`), a lista inteira a cada mudança.
     /// Estado, como a tarefa: não se grava em `tela.jsonl`, e o app guarda a última.
@@ -591,6 +600,8 @@ pub enum In {
     },
     /// Troca as configurações do app: o núcleo grava e manda de volta (`Out::Settings`).
     Settings { settings: Settings },
+    /// Muda uma regra de trabalho (`rules::apply`): o núcleo grava e manda a lista (`Out::Rules`).
+    Rule { change: RuleChange },
     /// Para os turnos em andamento (o mesmo que ligar `STOP`).
     Stop,
     /// Termina o motor: os cérebros morrem e sai `Out::Quit`.
@@ -714,6 +725,10 @@ pub struct Chat<'a> {
     sessions: Vec<crate::sessions::SessionRow>,
     /// Os PRs que esperam o operador e que a tela já recebeu.
     waiting: Vec<crate::watch::Waiting>,
+    /// As regras de trabalho que a tela já recebeu: a conversa as muda noutro processo (`leme mcp`).
+    rules: Vec<Rule>,
+    /// O que impede de ler o arquivo das regras, já dito na conversa.
+    rules_trouble: Option<String>,
     /// O número do pedido de leitura em voz alta que vale: a thread de outro (mais velho) desiste.
     speech: Arc<AtomicU64>,
 }
@@ -814,6 +829,7 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
     chat.tx.show(Out::Settings {
         settings: settings::load(&cfg.conf_dir),
     });
+    chat.rules_panel();
     chat.tx.show(Out::VoiceStatus {
         status: crate::audio::status(cfg),
         asked: None,
@@ -845,7 +861,8 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
             fronts::index_line(&fronts, time::now_ms())
         ),
     });
-    if let Some(text) = old_keys(cfg) {
+    let rules = chat.rules_trouble.as_deref().map(rules_unread);
+    for text in old_keys(cfg).into_iter().chain(rules) {
         chat.tx.show(Out::Note {
             level: Level::Warn,
             text,
@@ -922,6 +939,7 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
                         if let Err(e) = chat.sessions_panel() {
                             chat.note(Level::Warn, format!("erro nas análises: {e}"));
                         }
+                        chat.rules_panel();
                         if let Err(e) = chat.waiting_panel() {
                             chat.note(Level::Warn, format!("erro nos PRs: {e}"));
                         }
@@ -1001,6 +1019,8 @@ impl<'a> Chat<'a> {
             since: time::now_ms(),
             sessions: Vec::new(),
             waiting: Vec::new(),
+            rules: Vec::new(),
+            rules_trouble: crate::rules::trouble(cfg),
             speech: Arc::default(),
         }
     }
@@ -1051,6 +1071,15 @@ impl<'a> Chat<'a> {
             In::Settings { settings } => {
                 let settings = settings::save(&self.cfg.conf_dir, settings)?;
                 self.out(Out::Settings { settings });
+                Ok(false)
+            }
+            In::Rule { change } => {
+                if let Err(e) = crate::rules::apply(self.cfg, &change) {
+                    self.note(Level::Warn, e.to_string());
+                    // A tela volta a mostrar o que vale.
+                    self.rules.clear();
+                }
+                self.rules_panel();
                 Ok(false)
             }
             In::Memory { query, refs } => {
@@ -1746,6 +1775,15 @@ impl<'a> Chat<'a> {
             prompt += "\n\n";
         }
         prompt += &format!("[leme · agora {}]", time::minute(now, cfg.tz_hours));
+        let rules = crate::rules::for_chat(cfg);
+        if b.rules != rules {
+            // Vale a última lista da conversa: o CLI guarda o prompt da primeira mensagem dela e o
+            // repete ao retomar, com as regras de quando ela nasceu (`Brain::rules`).
+            prompt += "\n\n[leme · as regras de trabalho que valem agora, no lugar de qualquer lista \
+                       anterior:]\n";
+            prompt += &rules;
+            b.rules = rules;
+        }
         // O que as tarefas em segundo plano da frente trouxeram desde a última mensagem dela.
         let (results, web, marked) = context::results(&self.c, &ws, cfg.tz_hours)?;
         // O pedido da tarefa, que o começo da conversa dela leva, também foi o cérebro que escreveu.
@@ -2499,6 +2537,22 @@ impl<'a> Chat<'a> {
         Ok(())
     }
 
+    /// As regras de trabalho, quando mudaram desde a última vez que a tela as recebeu.
+    fn rules_panel(&mut self) {
+        let trouble = crate::rules::trouble(self.cfg);
+        if trouble != self.rules_trouble {
+            if let Some(e) = &trouble {
+                self.note(Level::Warn, rules_unread(e));
+            }
+            self.rules_trouble = trouble;
+        }
+        let rules = crate::rules::list(self.cfg);
+        if rules != self.rules {
+            self.rules.clone_from(&rules);
+            self.out(Out::Rules { rules });
+        }
+    }
+
     /// A pesquisa da ordem que terminou: grava o resultado (`agenda::finish`).
     fn agenda_done(&mut self) -> Res<()> {
         let Some((_, rx)) = &self.agenda_run else {
@@ -2793,6 +2847,9 @@ impl Chat<'_> {
                 actions::edit_text(&self.c, self.cfg, id, t.trim())?;
                 self.show(id)?;
             }
+            (Choice::Edit, None) if !actions::editable(&actions::get(&self.c, id)?) => {
+                self.note(Level::Warn, actions::NOT_EDITABLE);
+            }
             (Choice::Edit, None) => {
                 self.editing = Some(id);
                 self.note(Level::Text, "texto novo, numa linha:");
@@ -2856,8 +2913,9 @@ impl Chat<'_> {
         let p = actions::get(&self.c, id)?;
         let task = action_task(&cfg, &p)?;
         let (cancel, kind) = (actions::cancelable(&p.kind), p.kind.clone());
-        // Com o trabalho desligado, tentar de novo só repetiria a recusa.
-        let retry = !(p.kind == "trabalho" && agents::jobs_on(&cfg).is_err());
+        // Com o trabalho desligado, ou com a regra que mudou depois do cartão, tentar de novo só
+        // repetiria a recusa.
+        let retry = p.kind != "regra" && !(p.kind == "trabalho" && agents::jobs_on(&cfg).is_err());
         let (tx, acting, acts, back) = (
             self.tx.clone(),
             self.acting.clone(),
@@ -2884,6 +2942,7 @@ impl Chat<'_> {
                     }
                     "card" => cards::create(&c, &cfg, p, Some(&watch)),
                     "merge" => merge::run(&cfg, &p.args),
+                    "regra" => crate::rules::run(&cfg, &p.args),
                     "conferencia" => checked_run(&cfg, &p.args, task.as_deref()),
                     "pesquisa" => web_research(&cfg, p),
                     k => Err(format!("o leme ainda não executa «{k}»").into()),
@@ -3153,6 +3212,7 @@ impl Screen {
                 | Out::Task { .. }
                 | Out::TaskGone { .. }
                 | Out::Settings { .. }
+                | Out::Rules { .. }
                 | Out::Agenda { .. }
                 | Out::Sessions { .. }
                 | Out::Waiting { .. }
@@ -3342,6 +3402,7 @@ fn card_out(p: &actions::Proposal) -> Res<Out> {
         whole,
         warn: actions::warning(p),
         swap: actions::swap(p),
+        editable: actions::editable(p),
         cancelable: actions::cancelable(&p.kind),
         tier_label: actions::tier_words(t).into(),
         opens: p.args["rotulo"].as_str().and_then(actions::clean_label),
@@ -3351,6 +3412,11 @@ fn card_out(p: &actions::Proposal) -> Res<Out> {
             || hidden.as_ref().is_some_and(|h| h.1),
         hides: hidden.map(|h| h.0),
     })
+}
+
+/// O aviso de que o arquivo das regras não se lê.
+fn rules_unread(e: &str) -> String {
+    format!("não li as suas regras de trabalho, e até o arquivo ser corrigido valem as padrão: {e}")
 }
 
 /// A tarefa de uma ação aprovada que roda ao lado (o envio, o card, o merge), gravada antes de ela
@@ -3519,6 +3585,7 @@ pub fn said(name: &str, input: &Value) -> String {
         "seguir_analise" => "seguiu na análise".into(),
         "parar_tarefa" => "parou uma tarefa".into(),
         "retirar_cartao" => "tirou um cartão".into(),
+        "mudar_regra" => "propôs mudar uma regra de trabalho".into(),
         "guardar_na_memoria" => "guardou na memória".into(),
         "dizer_ao_trabalho" => "deixou uma mensagem para uma tarefa".into(),
         "pensar_fundo" => "pensou a fundo".into(),
@@ -3594,6 +3661,7 @@ fn words(tool: &str) -> (&'static str, &'static str, &'static str) {
         "pensar_fundo" => ("pensou a fundo", "vez", "vezes"),
         "verificar" => ("rodou", "conferência", "conferências"),
         "agendar" => ("agendou", "ordem", "ordens"),
+        "mudar_regra" => ("propôs", "mudança de regra", "mudanças de regra"),
         "agenda" => ("leu", "agenda", "agendas"),
         "cancelar_agendada" => ("cancelou", "ordem", "ordens"),
         _ => ("deu", "passo", "passos"),
@@ -4225,6 +4293,53 @@ pub mod tests {
             _ => None,
         });
         assert_eq!(line.as_deref(), Some("✓ acme/loja#12 mergeado"));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O `regras.toml` que quebra com o leme aberto: a conversa avisa uma vez. E o `e` no cartão de uma
+    /// regra diz na hora que ele não se edita, antes de o operador escrever.
+    #[test]
+    fn a_broken_rules_file_is_said_once_and_a_rule_card_is_not_edited() {
+        let cfg = config("regras-aviso");
+        cfg.ensure_data_dir().unwrap();
+        std::fs::create_dir_all(&cfg.conf_dir).unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let warned = || {
+            rx.try_iter()
+                .filter(|o| {
+                    matches!(
+                        o,
+                        Out::Note {
+                            level: Level::Warn,
+                            ..
+                        }
+                    )
+                })
+                .count()
+        };
+        r.rules_panel();
+        assert_eq!(warned(), 0);
+        std::fs::write(cfg.conf_dir.join("regras.toml"), "[regras").unwrap();
+        r.rules_panel();
+        r.rules_panel();
+        assert_eq!(warned(), 1);
+        std::fs::write(cfg.conf_dir.join("regras.toml"), "").unwrap();
+        r.rules_panel();
+
+        actions::open_turn(&cfg, "geral", "usa opus").unwrap();
+        let opus = RuleChange {
+            id: "implementar".into(),
+            model: Some("opus".into()),
+            ..Default::default()
+        };
+        let args = crate::rules::proposal(&cfg, &opus).unwrap();
+        let id = actions::propose(&r.c, &cfg, "regra", &args, "x", false).unwrap();
+        actions::close_turn(&cfg);
+        read(&mut r, id);
+        assert_eq!(warned(), 0);
+        r.say("e").unwrap();
+        assert!(warned() == 1 && r.editing.is_none());
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -5356,6 +5471,7 @@ pub mod tests {
             kinds(&again),
             [
                 "settings",
+                "rules",
                 "voicestatus",
                 "mine",
                 "route",
@@ -5369,28 +5485,28 @@ pub mod tests {
             "{again:#?}"
         );
         assert_eq!(
-            again[2],
+            again[3],
             Out::Mine {
                 text: "a tabela_pedidos duplicou? senha=[redigido]".into(),
                 images: vec![]
             }
         );
         assert!(matches!(
-            &again[6],
+            &again[7],
             Out::Done {
                 contaminated: true,
                 ..
             }
         ));
         assert!(
-            matches!(&again[7], Out::Proposal { id: p, lines, .. }
+            matches!(&again[8], Out::Proposal { id: p, lines, .. }
                 if *p == id && lines.contains(&"  │ oi".to_string())
                     && lines.iter().any(|l| l.starts_with("Enter "))),
             "{:?}",
-            again[7]
+            again[8]
         );
         assert!(
-            matches!(&again[8], Out::Note { text, .. } if text.starts_with("leme · ")),
+            matches!(&again[9], Out::Note { text, .. } if text.starts_with("leme · ")),
             "a abertura vem depois da conversa"
         );
 
@@ -5402,7 +5518,14 @@ pub mod tests {
         );
         assert_eq!(
             kinds(&run(&cfg, vec![])),
-            ["settings", "voicestatus", "proposal", "note", "quit"]
+            [
+                "settings",
+                "rules",
+                "voicestatus",
+                "proposal",
+                "note",
+                "quit"
+            ]
         );
         // O Enter desta execução vale para o cartão que nasceu na outra, depois de dar tempo de o ler.
         run(&cfg, vec![line("")]);
@@ -5436,12 +5559,12 @@ pub mod tests {
         );
         assert_eq!(
             kinds(&run(&cfg, vec![])),
-            ["settings", "voicestatus", "note", "quit"],
+            ["settings", "rules", "voicestatus", "note", "quit"],
             "nada volta"
         );
         assert_eq!(
             kinds(&run(&cfg, vec![])),
-            ["settings", "voicestatus", "note", "quit"],
+            ["settings", "rules", "voicestatus", "note", "quit"],
             "nem de novo"
         );
         assert_eq!(std::fs::read(&month).unwrap(), before, "o log não muda");
@@ -5454,6 +5577,7 @@ pub mod tests {
             kinds(&after),
             [
                 "settings",
+                "rules",
                 "voicestatus",
                 "mine",
                 "route",
@@ -5464,7 +5588,7 @@ pub mod tests {
             ]
         );
         assert_eq!(
-            after[2],
+            after[3],
             Out::Mine {
                 text: "e agora?".into(),
                 images: vec![]
@@ -7573,6 +7697,79 @@ pub mod tests {
         assert!(
             outs.iter().any(|o| matches!(o, Out::Text { text, .. }
                 if text.contains("primeiro atrasado") && text.contains("segundo atrasado"))),
+            "{outs:#?}"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A regra que o operador muda vai ao cérebro na mensagem seguinte, uma vez, sem outro processo; a
+    /// tela recebe a lista, e uma troca inválida não grava nada e diz por quê.
+    #[test]
+    fn a_changed_rule_reaches_the_next_message_once() {
+        brain::tests::use_fake_claude();
+        let cfg = config("regra-conversa");
+        cfg.ensure_data_dir().unwrap();
+        let rule = |id: &str, text: &str| In::Rule {
+            change: RuleChange {
+                id: id.into(),
+                text: Some(text.into()),
+                ..Default::default()
+            },
+        };
+        let outs = run(
+            &cfg,
+            vec![
+                line("oi"),
+                rule("pr", "Um trabalho pode abrir dois PRs."),
+                rule("nenhuma", "x"),
+                line("e agora?"),
+                line("de novo"),
+            ],
+        );
+        let sent =
+            std::fs::read_to_string(brain::work_dir(&cfg).unwrap().join("prompts.txt")).unwrap();
+        let sent: Vec<&str> = sent.lines().collect();
+        let told = |s: &str| s.contains("as regras de trabalho que valem agora");
+        assert_eq!(sent.len(), 3, "{sent:#?}");
+        assert!(
+            !told(sent[0]) && told(sent[1]) && !told(sent[2]),
+            "{sent:#?}"
+        );
+        assert!(
+            sent[1].contains("Um trabalho pode abrir dois PRs."),
+            "{}",
+            sent[1]
+        );
+        // O núcleo fechou, a regra mudou com ele fechado, e a conversa retoma: o CLI repete o prompt da
+        // primeira mensagem, então a de agora vai na primeira deste processo, e só nela.
+        crate::rules::apply(
+            &cfg,
+            &RuleChange {
+                id: "pr".into(),
+                text: Some("Cada PR com o seu trabalho.".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        run(&cfg, vec![line("voltei"), line("mais uma")]);
+        let again =
+            std::fs::read_to_string(brain::work_dir(&cfg).unwrap().join("prompts.txt")).unwrap();
+        let again: Vec<&str> = again.lines().skip(3).collect();
+        assert!(
+            told(again[0]) && again[0].contains("Cada PR com o seu trabalho.") && !told(again[1]),
+            "{again:#?}"
+        );
+        let lists: Vec<&Vec<Rule>> = outs
+            .iter()
+            .filter_map(|o| match o {
+                Out::Rules { rules } => Some(rules),
+                _ => None,
+            })
+            .collect();
+        assert!(lists.last().unwrap()[0].mine);
+        assert!(
+            outs.iter()
+                .any(|o| matches!(o, Out::Note { text, .. } if text.contains("não há a regra"))),
             "{outs:#?}"
         );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);

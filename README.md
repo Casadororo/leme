@@ -554,7 +554,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ### Configurações, sons, notificações, leitura, o atalho e o painel recolhido
 
-![A tela de configurações sobre o app, na seção Sons: à esquerda, as seções Aparência, Conversa, Leitura, Editor, Sons, Notificações, Agenda, Análises, Atalho e Sobre; à direita, uma linha por configuração, com o nome em negrito, a frase que explica e o controle no fim: o volume e, para «A resposta terminou», «Uma tarefa terminou» e «Precisa de você», o botão de ouvir, a lista com o som e a chave de ligar](docs/configuracoes-sons.png)
+![A tela de configurações sobre o app, na seção Sons: à esquerda, as seções Aparência, Conversa, Leitura, Editor, Sons, Voz, Notificações, Agenda, Análises, Regras, Atalho e Sobre; à direita, uma linha por configuração, com o nome em negrito, a frase que explica e o controle no fim: o volume e, para «A resposta terminou», «Uma tarefa terminou» e «Precisa de você», o botão de ouvir, a lista com o som e a chave de ligar](docs/configuracoes-sons.png)
 
 - **Configurações** pela engrenagem do topo ou Ctrl+, (Esc fecha), no desenho do Obsidian: as
   seções à esquerda e uma linha por configuração. Só aparece o que existe:
@@ -703,7 +703,8 @@ no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o modal.
 - Peça na conversa («começa um trabalho na loja para corrigir a importação»): o cérebro escreve o
   briefing e o leme começa o trabalho na pasta do repositório (`repos.toml`), com o modelo e o
   esforço do tipo da tarefa e o modo de permissão padrão da sua conta. Por baixo, é um `claude --bg`
-  com o nome `leme · <nome>`, que segue o `CLAUDE.md` daquela pasta, inclusive o fluxo de worktree;
+  com o nome `leme · <nome>`, numa cópia só dele dentro do repositório, que segue o `CLAUDE.md`
+  daquela pasta e, se ela tem o jeito dela de separar os trabalhos, o jeito dela;
   na tela, é «trabalho», na frente em que nasceu, com o bloco vivo dele na conversa.
 - Quando ele termina, a tarefa fica «pronto» com um resumo de duas linhas, o bloco dele na conversa
   mostra o resumo, os arquivos e o PR, e o clique no painel mostra a última mensagem dele inteira. A conversa recebe o
@@ -744,10 +745,11 @@ no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o modal.
   | planejar, o trabalho ou a pesquisa marcados como complexos, o turno difícil e as análises | Opus, xhigh |
   | o muito simples: título, resumo, Slack e cards | Sonnet, médio |
 
-  Haiku só quando você o escreve, no pedido ou no `config.toml` (nem os subagentes do Claude Code o
+  Haiku só quando você o escreve, no pedido ou no `config.toml`, ou o escolhe em Configurações › Regras (nem os subagentes do Claude Code o
   usam por conta própria), e nenhum padrão usa esforço baixo.
-  «Começa um trabalho no Opus» força outro modelo; o `[tarefas.<tipo>]` do `config.toml` troca o
-  padrão de um tipo.
+  «Começa um trabalho no Opus» força outro modelo; «a partir de agora usa Opus para isso», ou
+  Configurações › Regras, muda dali para a frente, e vale também para o que for marcado como
+  complexo; o `[tarefas.<tipo>]` do `config.toml` troca o padrão de um tipo.
 - Quando a ideia é do leme, ele a diz numa frase no fim da resposta («se for para corrigir já, abro
   um trabalho na loja que…»), sem cartão. «pode», «manda» ou «sim» na mensagem seguinte começam o
   trabalho como pedido seu; se você mudar de assunto, a oferta morre.
@@ -758,6 +760,24 @@ no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o modal.
 - Se a pasta do repositório ainda não está liberada, nada começa e o leme diz o que fazer: abrir
   `claude` nela uma vez e aceitar a pergunta de confiança.
 - `leme trabalho <repo> <pedido>` começa um trabalho pela linha de comando.
+
+#### As regras de trabalho
+
+![A seção Regras das Configurações com o que o operador mudou: o texto da cópia é o dele, a limpeza está desligada, Implementar vai no Opus e há uma regra só dele; cada uma diz se é «padrão» ou «sua»](docs/configuracoes-regras-suas.png)
+
+- O leme já vem com estas: um trabalho por PR, com ajudantes só para procurar, ler e conferir; cada
+  trabalho na sua cópia, dentro do repositório; o modelo e o esforço por tipo de trabalho; e o leme
+  limpa o que abriu quando o PR fecha, ou um dia depois se não houve PR.
+- Mude em Configurações › Regras, e vale na hora, ou pela conversa («a partir de agora usa Opus para
+  isso», «não faz mais cópia»), e aí a mudança vira um cartão que espera o seu Enter. Cada uma diz se é
+  a padrão ou a sua e volta ao padrão num clique. Dá para acrescentar as suas e desligar uma: o texto
+  que você escreveu fica guardado e volta quando você a liga.
+- O que você mudou fica em `~/.config/leme/regras.toml`, e uma versão nova do leme não toca nele.
+- Uma regra vale no trabalho seguinte e na próxima mensagem. Ela não libera nada: o seu Enter e os
+  bloqueios continuam iguais, e a pesquisa na web nunca recebe as suas regras.
+- A limpeza nunca descarta: com arquivo sem commit, commit que não foi enviado, PR aberto ou sessão
+  rodando (também a que você abriu num terminal, dentro da cópia), ela fica. O que o git ignora, como
+  um `.env.local`, sai com a cópia.
 
 #### Dizer ao trabalho que roda (fase 5)
 

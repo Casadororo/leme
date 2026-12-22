@@ -45,7 +45,7 @@ fn view(cfg: &Config, repo: &str, n: u64) -> Res<Value> {
             "--repo",
             repo,
             "--json",
-            "state,headRefOid,title,isDraft,statusCheckRollup,reviewDecision,latestReviews,mergeable,additions,deletions,changedFiles",
+            "state,headRefOid,title,isDraft,statusCheckRollup,reviewDecision,latestReviews,reviewRequests,mergeable,additions,deletions,changedFiles",
         ],
     )?;
     Ok(serde_json::from_str(&out)?)
@@ -133,6 +133,21 @@ pub fn state(v: &Value) -> &'static str {
     }
 }
 
+/// Um PR como o painel o mostra.
+fn shown(repo: &str, n: &Value, v: &Value) -> crate::tasks::Pr {
+    crate::tasks::Pr {
+        name: format!("{repo}#{n}"),
+        title: v["title"].as_str().unwrap_or_default().into(),
+        state: state(v).into(),
+    }
+}
+
+/// O estado de agora de um PR pelo nome dele (`dono/repo#12`).
+pub fn of_name(cfg: &Config, name: &str) -> Res<crate::tasks::Pr> {
+    let (repo, n) = parse(name).ok_or("não é um PR")?;
+    Ok(shown(&repo, &n.into(), &view(cfg, &repo, n)?))
+}
+
 /// Os PRs de uma branch (a do trabalho), com o estado de cada um.
 pub fn of_branch(cfg: &Config, repo: &str, branch: &str) -> Res<Vec<crate::tasks::Pr>> {
     let out = gh(
@@ -151,14 +166,7 @@ pub fn of_branch(cfg: &Config, repo: &str, branch: &str) -> Res<Vec<crate::tasks
         ],
     )?;
     let list: Vec<Value> = serde_json::from_str(&out)?;
-    Ok(list
-        .iter()
-        .map(|v| crate::tasks::Pr {
-            name: format!("{repo}#{}", v["number"]),
-            title: v["title"].as_str().unwrap_or_default().into(),
-            state: state(v).into(),
-        })
-        .collect())
+    Ok(list.iter().map(|v| shown(repo, &v["number"], v)).collect())
 }
 
 /// A proposta de um merge: o PR aberto, o head que o operador vai ver e o nome que ele digita

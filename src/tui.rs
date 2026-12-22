@@ -232,6 +232,7 @@ impl App {
             | Out::Agenda { .. }
             | Out::Sessions { .. }
             | Out::Waiting { .. }
+            | Out::Rules { .. }
             | Out::Image { .. }
             | Out::Transcript { .. }
             | Out::Speech { .. }
@@ -1221,6 +1222,7 @@ mod tests {
                 whole: true,
                 warn: None,
                 swap: None,
+                editable: true,
                 cancelable: true,
             },
         ] {
