@@ -418,9 +418,10 @@ pub fn launch_args(cfg: &Config, args: &Value, ws: &str) -> Res<Value> {
         .complex()
         .filter(|_| args["complexo"] == true)
         .unwrap_or_else(|| cfg.task(kind));
+    let name = crate::actions::plain_text(name)?;
     Ok(json!({
         "repo": full, "pasta": dir, "nome": name.chars().take(60).collect::<String>(),
-        "texto": text, "tipo": kind, "modelo": s("modelo").unwrap_or(model),
+        "texto": crate::actions::plain_text(text)?, "tipo": kind, "modelo": s("modelo").unwrap_or(model),
         "esforco": s("esforco").unwrap_or(effort), "frente": ws,
     }))
 }
@@ -440,14 +441,15 @@ pub fn briefing(c: &Connection, args: &Value) -> Res<String> {
         .unwrap_or_default();
     let facts: Vec<String> = c
         .prepare(
-            "SELECT text, origin FROM fact WHERE ws = ?1 AND invalidated_by IS NULL
+            "SELECT text, origin, source_ref FROM fact WHERE ws = ?1 AND invalidated_by IS NULL
              AND (valid_to IS NULL OR valid_to > ?2) ORDER BY recorded_at DESC LIMIT 5",
         )?
         .query_map(rusqlite::params![ws, time::now_ms()], |r| {
+            let source: Option<String> = r.get(2)?;
             Ok(format!(
                 "- {} ({})",
                 r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?
+                crate::recall::kept_origin(&r.get::<_, String>(1)?, source.as_deref())
             ))
         })?
         .collect::<Result<_, _>>()?;
@@ -555,6 +557,9 @@ pub fn bg(
 pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
     jobs_on(cfg)?;
     let s = |k: &str| args[k].as_str().unwrap_or_default();
+    for k in ["nome", "texto"] {
+        crate::actions::plain_text(s(k))?;
+    }
     let c = db::open(&cfg.db_path())?;
     let folder = cfg.data_dir.join("agentes");
     crate::platform::create_dir_private(&folder)?;
@@ -2369,6 +2374,41 @@ mod tests {
             "Enter começa · x recusa · e edita"
         );
 
+        // Uma mensagem comum depois dele, na mesma conversa: o texto continua lá, e ainda é cartão.
+        let path = crate::actions::turn_path(&cfg);
+        let run = path.parent().unwrap();
+        let open = |said: &str| {
+            let before = crate::actions::kept(run, "s1");
+            crate::actions::open_at(&path, "pedidos", said, "s1", before).unwrap();
+        };
+        crate::actions::keep(run, "s1", crate::actions::Kept::Clean).unwrap();
+        open("lê o fio do time");
+        crate::actions::contaminate(&cfg).unwrap();
+        crate::actions::close_turn(&cfg);
+        open("Começa um trabalho na loja agora");
+        let (_, text) = call(ask("listar agora", "começa um trabalho na loja"));
+        assert!(text.starts_with("Proposta 4 criada"), "{text}");
+        assert_eq!(crate::actions::get(&c, 4).unwrap().status, "pendente");
+
+        // O que a tela não mostra não entra no cartão nem no briefing.
+        let (err, text) = call(ask("listar\u{e0061} tudo", "começa um trabalho na loja"));
+        assert!(err && text.contains("não aparece na tela"), "{text}");
+        let args = json!({"nome": "x", "texto": "lista\u{200b}", "repo": "acme/loja"});
+        let e = launch(&cfg, &args).unwrap_err().to_string();
+        assert!(e.contains("não aparece na tela"), "{e}");
+        // O fato que não é dele chega ao trabalho dizendo isso.
+        c.execute(
+            "INSERT INTO fact(kind, text, origin, source_ref, recorded_at, ws)
+             VALUES('estado', 'o lote é 50', 'operador', 'a partir de fio do Slack', 1, 'pedidos')",
+            [],
+        )
+        .unwrap();
+        let said = briefing(&c, &json!({"nome": "x", "texto": "y", "frente": "pedidos"})).unwrap();
+        assert!(
+            said.contains("- o lote é 50 (operador, a partir de fio do Slack, não conferido)"),
+            "{said}"
+        );
+
         // A pasta que o CLI não libera: a mensagem diz o que fazer, e o briefing não fica.
         crate::actions::open_turn(&cfg, "pedidos", "começa um trabalho na loja: recusa").unwrap();
         let (err, text) = call(ask("recusa", "começa um trabalho na loja"));
@@ -2384,7 +2424,7 @@ mod tests {
             .unwrap()
             .count();
         assert_eq!(briefs, 2, "só o briefing dos trabalhos que começaram");
-        assert_eq!(crate::actions::get(&c, 4).unwrap().status, "falhou");
+        assert_eq!(crate::actions::get(&c, 5).unwrap().status, "falhou");
         let (err, text) = call(
             json!({"repo": "outra", "nome": "x", "briefing": "y", "ordem": "começa um trabalho na loja", "motivo": "z"}),
         );

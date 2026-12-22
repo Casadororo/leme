@@ -180,6 +180,10 @@ pub struct Saved {
     /// Pediu (antes) ou usou (depois) a web: o resultado é texto de terceiros.
     #[serde(default)]
     pub web: bool,
+    /// A conversa que a pediu não tinha texto de outras pessoas. Quem escreve o pedido é o cérebro: sem isto
+    /// (e numa tarefa de antes desta versão), quem lê a tarefa fica com a marca (`actions::Kept`).
+    #[serde(default)]
+    pub limpa: bool,
     /// O processo que a roda; sem ele vivo, a que dizia «rodando» parou (o app fechou, a máquina
     /// caiu). Quem roda fora do leme (o `claude --bg` do trabalho) não o põe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -877,7 +881,8 @@ pub fn record_end(cfg: &Config, c: &Connection, s: &Saved) -> Res<bool> {
         _ => format!("{} {verb}: {}", t.kind, t.title),
     };
     let at = t.ended_at.unwrap_or_else(time::now_ms);
-    let payload = json!({"linha": line, "estado": t.state, "resumo": t.summary, "web": s.web});
+    let payload = json!({"linha": line, "estado": t.state, "resumo": t.summary, "web": s.web,
+        "limpa": s.limpa});
     once(cfg, c, "tarefa", &t.id, t.ws.clone(), at, payload)
 }
 
