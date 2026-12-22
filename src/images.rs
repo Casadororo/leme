@@ -33,7 +33,7 @@ pub struct Pasted {
 }
 
 /// O tipo pelos primeiros bytes, e a extensão do arquivo.
-fn sniff(b: &[u8]) -> Option<(&'static str, &'static str)> {
+pub(crate) fn sniff(b: &[u8]) -> Option<(&'static str, &'static str)> {
     if b.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some(("image/png", "png"))
     } else if b.starts_with(&[0xff, 0xd8, 0xff]) {
@@ -165,7 +165,7 @@ pub fn mention(ids: &[String]) -> String {
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn encode(b: &[u8]) -> String {
+pub(crate) fn encode(b: &[u8]) -> String {
     let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
     for c in b.chunks(3) {
         let n = (u32::from(c[0]) << 16)

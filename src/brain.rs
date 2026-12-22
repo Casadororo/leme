@@ -210,9 +210,14 @@ pub fn gate_rule(cfg: &Config, cwd: &std::path::Path) -> Value {
         "backend": if agy { "agy" } else { "claude" },
         "cwd": cwd.display().to_string(),
         "negar": denied,
-        "recusa": "o leme só lê por aqui. Escrever para fora (card, mensagem, merge, começar \
-                   trabalho) vai por mcp__leme__propor_card, propor_envio, propor_merge e \
-                   comecar_trabalho, que pedem o Enter do operador",
+        "recusa": if agy {
+            "o leme só lê por aqui. Escrever para fora (card, mensagem, merge) vai por \
+             mcp__leme__propor_card, propor_envio e propor_merge, que pedem o Enter do operador"
+        } else {
+            "o leme só lê por aqui. Escrever para fora (card, mensagem, merge, começar trabalho) \
+             vai por mcp__leme__propor_card, propor_envio, propor_merge e comecar_trabalho, que \
+             pedem o Enter do operador"
+        },
     })
 }
 
@@ -409,7 +414,6 @@ pub struct Brain {
     /// As pastas que ele lê (`--add-dir`): mudaram nas configurações, ele sobe de novo (`Pool::get`).
     dirs: Vec<std::path::PathBuf>,
     /// As pastas de `--add-dir` do `agy` (inclui `<dados>/imagens`) e o arquivo `--settings`.
-    agy_add_dirs: Vec<std::path::PathBuf>,
     agy_settings: Option<std::path::PathBuf>,
     /// No `agy`, depois de `pensar_fundo` (ou interrupção), o próximo turno sobe de novo no modelo
     /// da frente retomando a mesma conversa (`--resume`).
@@ -633,7 +637,6 @@ impl Brain {
             run: dir,
             work,
             dirs,
-            agy_add_dirs: Vec::new(),
             agy_settings: None,
             needs_reset: false,
             turn_file,
@@ -707,30 +710,17 @@ impl Brain {
     ) -> Res<Brain> {
         let images_dir = cfg.data_dir.join(crate::images::DIR);
         crate::platform::create_dir_private(&images_dir)?;
-        let mut add_dirs = dirs.clone();
-        if !add_dirs.iter().any(|d| images_dir.starts_with(d)) {
-            add_dirs.push(images_dir);
-        }
-        let rule_path = dir.join("portao-cerebro.json");
         let work = work_dir(cfg)?;
         // A mesma regra do Claude Code (só lê; escrever vai pelo cartão), mais a pasta das imagens.
         let mut rule = gate_rule(cfg, &work);
         if let Some(list) = rule["pastas"].as_array_mut() {
-            list.push(Value::from(
-                cfg.data_dir.join(crate::images::DIR).display().to_string(),
-            ));
+            list.push(Value::from(images_dir.display().to_string()));
         }
-        std::fs::write(&rule_path, rule.to_string())?;
-        let exe = std::env::current_exe()?;
-        crate::agy::write_brain_plugin(&work, &exe, &rule_path, &system_prompt(cfg))?;
-        let settings_path = dir.join("agy-cerebro-settings.json");
-        crate::agy::write_settings(
-            &settings_path,
-            &[
-                "mcp(leme_leme/*)".into(),
-                "shell(git *)".into(),
-                "shell(gh *)".into(),
-            ],
+        let settings_path = crate::agy::write_session(
+            &work,
+            &dir.join("portao-cerebro.json"),
+            &rule,
+            Some(&system_prompt(cfg)),
         )?;
         let resolved = cfg.resolve_model(model);
         let mut cmd = crate::agy::stream_command(
@@ -738,9 +728,7 @@ impl Brain {
             &resolved,
             &cfg.effort,
             resume.then_some(session),
-            &add_dirs,
-            Some(&settings_path),
-            false,
+            &settings_path,
         );
         cmd.env("LEME_TURNO", &turn_file);
         let (child, stdin, rx) = start(cmd)?;
@@ -760,7 +748,6 @@ impl Brain {
             run: dir,
             work,
             dirs,
-            agy_add_dirs: add_dirs,
             agy_settings: Some(settings_path),
             needs_reset: false,
             turn_file,
@@ -781,15 +768,12 @@ impl Brain {
         let _ = self.child.kill();
         let _ = self.child.wait();
         let resolved = crate::config::resolve_model(crate::config::Backend::Agy, model);
-        let mut cmd = crate::agy::stream_command(
-            &self.work,
-            &resolved,
-            effort,
-            resume_id,
-            &self.agy_add_dirs,
-            self.agy_settings.as_deref(),
-            false,
-        );
+        let settings = self
+            .agy_settings
+            .as_deref()
+            .ok_or("sem o --settings do agy")?;
+        let mut cmd =
+            crate::agy::stream_command(&self.work, &resolved, effort, resume_id, settings);
         cmd.env("LEME_TURNO", &self.turn_file);
         let (child, stdin, rx) = start(cmd)?;
         self.child = child;
@@ -1256,7 +1240,8 @@ pub(crate) fn ensure_table(c: &Connection) -> Res<()> {
 fn account(cfg: &Config) -> (&'static str, String) {
     let (backend, dir) = match cfg.backend {
         crate::config::Backend::Claude => ("claude", &cfg.claude_dir),
-        crate::config::Backend::Agy => ("agy", &cfg.agy_dir),
+        // Com a marca, a sessão que um leme anterior gravou não é achada, e a conversa segue numa nova.
+        crate::config::Backend::Agy => (crate::agy::MARK, &cfg.agy_dir),
     };
     (backend, dir.display().to_string())
 }
@@ -1786,6 +1771,15 @@ pub mod tests {
     /// separa narração de resposta, normaliza `call_mcp_tool`, persiste e retoma `conversation_id`,
     /// escala `pensar_fundo` no modelo forte via `--resume` (voltando ao modelo da frente depois)
     /// e interrompe de forma limpa preservando o que já chegou.
+    /// O que o `agy` roda mesmo com o portão quebrado: só as ferramentas do leme. Nenhum comando,
+    /// nenhum arquivo.
+    pub(crate) fn only_leme(settings: &Value) {
+        assert_eq!(
+            *settings,
+            json!({"permissions": {"allow": ["mcp(leme_leme/*)"]}})
+        );
+    }
+
     #[test]
     fn agy_brain_streams_resumes_thinks_deep_and_interrupts() {
         use_fake_agy();
@@ -1821,12 +1815,24 @@ pub mod tests {
         );
         // Sem os conectores da conta no `agy`: nada de leitura direta de cards nem de Slack.
         assert_eq!(rule["leitura"], json!([]));
+        assert!(!rule["recusa"].as_str().unwrap().contains("trabalho"));
+        // Um hook que falha é ignorado pelo agy: a sessão só autoriza o que o `leme mcp` confere, e
+        // sobe numa pasta do leme, sem pasta nenhuma dos repositórios.
+        let settings: Value = serde_json::from_str(
+            &std::fs::read_to_string(cfg.data_dir.join("run/portao-cerebro.settings.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        only_leme(&settings);
 
         let stop = AtomicBool::new(false);
         let mut seen = Vec::new();
         let out = pool.brains[i]
             .turn("escreve parcial", &[], &stop, |e| seen.push(event(e)))
             .unwrap();
+        let args = std::fs::read_to_string(cfg.data_dir.join("cerebro/agy-args.txt")).unwrap();
+        assert!(!args.contains("--add-dir"), "{args}");
+        assert!(args.contains("--agent leme "), "{args}");
         assert_eq!(
             seen,
             [
@@ -1860,6 +1866,7 @@ pub mod tests {
         assert_eq!(crate::actions::close_at(&turn_file).unwrap()["forte"], true);
         let args = std::fs::read_to_string(cfg.data_dir.join("cerebro/agy-args.txt")).unwrap();
         assert!(args.contains("--resume agy-conv-0001"), "{args}");
+        assert!(!args.contains("--mode "), "{args}");
         assert!(args.contains("--model gemini-4-neon-high"), "{args}");
         assert!(!args.contains("--dangerously-skip-permissions"), "{args}");
 

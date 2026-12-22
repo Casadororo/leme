@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 /// milissegundos).
 const THINK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
 
+const AGY_ANALYSIS: &str = "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela lê e procura no código e nos docs daquela pasta e lê o histórico (git e gh, só leitura). As instruções de lá não carregam sozinhas. Aqui ela não roda teste nem comando, não grava arquivo, não consulta banco e não lê Slack nem cards: leia você o que ela precisar e ponha no briefing. Use quando o pedido precisa de várias etapas de leitura dentro de um repositório: achar a causa de um erro, levantar onde algo é usado, escrever uma consulta ou um ajuste que o operador vai rodar. Não use para pergunta simples (responda você) nem para raciocínio difícil que não precisa do repositório (pensar_fundo). A ferramenta espera a resposta dela (de segundos a alguns minutos) e devolve o texto; você responde ao operador na sua voz. Não pede «pode»: só passe em ordem as palavras do operador neste turno.";
+
 pub(crate) fn tools(cfg: &Config) -> Value {
     let ro = json!({"readOnlyHint": true, "openWorldHint": false});
     let mut repos = json!({"type": "string"});
@@ -205,8 +207,20 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             "annotations": {"readOnlyHint": true, "openWorldHint": false},
         }
     ]);
-    // O `agy` não tem os conectores da conta: ele lê cards e Slack pelos leitores do leme.
+    // No `agy` a análise só lê (`agy_read`): a descrição não promete o que ela não faz.
+    if cfg.backend == crate::config::Backend::Agy
+        && let Some(t) = list
+            .as_array_mut()
+            .and_then(|l| l.iter_mut().find(|t| t["name"] == "abrir_analise"))
+    {
+        t["description"] = AGY_ANALYSIS.into();
+    }
+    // O `agy` não tem os conectores da conta: ele lê cards e Slack pelos leitores do leme. E não
+    // roda trabalho em segundo plano.
     if cfg.backend == crate::config::Backend::Agy {
+        list.as_array_mut()
+            .unwrap()
+            .retain(|t| t["name"] != "comecar_trabalho" && t["name"] != "dizer_ao_trabalho");
         list.as_array_mut()
             .unwrap()
             .push(json!({
@@ -816,7 +830,7 @@ pub fn handle(cfg: &Config, msg: &Value) -> Option<Value> {
     Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
 }
 
-pub fn serve(cfg: &Config) -> Res<()> {
+pub fn serve(cfg: &Config, mut agy: Option<crate::agy_read::Server>) -> Res<()> {
     let stdout = std::io::stdout();
     for line in std::io::stdin().lock().lines() {
         let line = line?;
@@ -824,7 +838,10 @@ pub fn serve(cfg: &Config) -> Res<()> {
             continue;
         }
         let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) => handle(cfg, &msg),
+            Ok(msg) => match &mut agy {
+                Some(server) => server.handle(cfg, &msg),
+                None => handle(cfg, &msg),
+            },
             Err(e) => Some(json!({"jsonrpc": "2.0", "id": null,
                 "error": {"code": -32700, "message": e.to_string()}})),
         };
@@ -879,6 +896,26 @@ mod tests {
             )
             .is_none()
         );
+        // No `agy` a análise só lê, e a descrição dela diz isso.
+        let agy = Config {
+            backend: crate::config::Backend::Agy,
+            ..cfg.clone()
+        };
+        let described = |c: &Config| {
+            tools(c)
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == "abrir_analise")
+                .unwrap()["description"]
+                .to_string()
+        };
+        assert!(described(&cfg).contains("testa localmente"));
+        assert!(described(&agy).contains("não roda teste nem comando"));
+        // E não oferece trabalho em segundo plano.
+        let listed = tools(&agy).to_string();
+        assert!(!listed.contains("\"comecar_trabalho\""));
+        assert!(!listed.contains("\"dizer_ao_trabalho\""));
         let list = handle(&cfg, &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
         let names: Vec<&str> = list["result"]["tools"]
             .as_array()

@@ -162,7 +162,8 @@ pub fn send(cfg: &Config, args: &Value, watch: Option<&worker::Watch>) -> Res<Do
     );
     let rule = json!({"ferramentas": [full(SEND)], "entrada": input});
     let out = worker::run_watched(cfg, &kind(cfg), &prompt, &rule, watch)?;
-    let result = worker::written(&out, watch, "o enviador", "enviar", "a mensagem")?;
+    let at = format!("em {}", self::place(args));
+    let result = worker::written(&out, watch, "o enviador", "enviar", "a mensagem", &at)?;
     // O link vem do resultado da ferramenta, no campo dele: nunca da resposta do enviador nem do
     // leitor. Sem link, não há botão.
     let link = actions::link_from(&result, args, "");

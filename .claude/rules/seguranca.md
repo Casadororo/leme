@@ -12,18 +12,56 @@ núcleo, com teste.
   `--dangerously-skip-permissions` nunca entra.
 - **Uma conta só:** o `CLAUDE_CONFIG_DIR` (ou o login ativo do `agy`) vale para cérebros,
   trabalhadores e agentes. Nada de rodízio de contas.
-- **Portão no `agy`:** como o `agy` não tem `--restricted`/`--tools`/`--allowedTools`, o cérebro e
-  os trabalhadores estreitos sobem com um plugin de workspace (`.agents/plugins/leme/` ou
-  `run/w-<id>/.agents/plugins/leme-worker/`) cujo hook `PreToolUse` (`matcher: "*"`) chama
-  `leme portao <regra>` em toda ferramenta. O portão aplica allowlist rígida (só leitura dentro de
-  `pastas` sem segredos, `run_command` conferido por `history.rs`, web só na pesquisa com web e MCP
-  do servidor/conector aprovado com argumentos conferidos) e recusa todo o resto (escrita, browser,
-  subagente, MCP desconhecido, segredos). Como hooks de workspace do `agy` são *fail-open* se o
-  processo sair com código diferente de `0` ou stdout inválido, no modo `agy` o `leme portao` **sempre**
-  sai com código `0` e imprime JSON válido (`{"decision":"allow"}` ou
-  `{"decision":"deny","reason":"portão do leme: ..."}`), inclusive em erro de parsing. Análises na
-  pasta injetam o portão de negação de segredos via `--add-dir` sem tocar em arquivos versionados
-  do repositório.
+- **No `agy`, quem segura não é o hook.** O `agy` 1.6.1 ignora um hook que sai com erro, demora mais
+  de 30 s, responde o que não é JSON ou não existe (medido com um modelo de mentira). Então nada pode
+  depender dele, e são três as travas, todas no núcleo, com o hook mudo ou ausente:
+  - **Só ferramentas do leme.** Toda sessão sobe com um agente próprio (`--agent leme`) sem
+    ferramenta nativa de terminal, de busca nem de escrita: para o `agy` elas não existem. O
+    `permissions.allow` do `--settings` não tem nenhum `command(...)` nem `read_file(...)`: só
+    `mcp(leme_leme/*)` e, num trabalhador de conector, `mcp(<servidor>/<ferramenta>)` da ação. O
+    `--settings` substitui as permissões globais do operador, que não entram.
+  - **A análise e a pesquisa não têm ferramenta nativa de leitura.** Só a conversa (e o trabalhador
+    de um conector) tem o `read_file`, sem autorização nenhuma: assim o `agy` só o deixa ler o que ele
+    mesmo guardou e a pasta de partida, que é do leme. É por ele que a conversa vê uma imagem de mais
+    de 8 mil bytes, que o `agy` grava em arquivo. Mas o `agy` deixa ler também o que guardou de
+    **outras** conversas (medido); quem prende à própria é o hook.
+  - **O `leme mcp --regra` confere cada chamada** (`src/agy_read.rs`): `ler_arquivo`, `listar_pasta`,
+    `procurar_texto` (`git grep`) e `historico`. Arquivo só dentro das pastas da regra, também depois
+    de seguir as ligações, sem segredo, sem `.git`, `.netrc`, `.npmrc` nem `.pypirc`, e a busca pula
+    cada um deles. O segredo versionado também não sai do histórico: o trecho dele some do diff
+    (`log -p`, `show`, `diff`, `gh pr diff`), `revisão:caminho` de um segredo é recusado, e um
+    conteúdo pedido pelo id também, porque o id não diz o arquivo. O config do repositório não muda
+    a saída (cor e colunas desligadas) nem faz o `git` rodar `diff.external`, driver de diff,
+    `textconv`, hook, `ext::` ou o `uploadpack` do remoto. O `continuar` leva a marca de texto de
+    terceiros do resultado cortado. O `historico` passa pela mesma conferência da conversa no Claude Code
+    (`history::check_read`), um comando por chamada, e quem executa é o leme, sem shell. A análise e
+    os trabalhadores têm só essas; a conversa, também as ferramentas do leme (memória, propostas).
+  - **A sessão sobe numa pasta do leme, sem `--add-dir`.** O `agy` executa os hooks e os servidores
+    MCP de `.agents/` da pasta de partida e de toda pasta acrescentada, e lê o `AGENTS.md` delas como
+    instrução. Nenhum repositório é uma das duas, então nada disso roda nem chega ao modelo. Em
+    troca, as instruções do repositório não carregam sozinhas na análise.
+  - **Só se retoma conversa desta versão.** A sessão que um leme anterior criou no `agy` nasceu na
+    pasta do repositório, com o agente padrão, e o `--resume` traria os dois de volta. O id que o
+    leme grava leva a marca `agy::MARK`; sem ela, a conversa segue numa sessão nova com as últimas
+    trocas, e a análise, com o último resumo dela.
+- **O hook é a segunda barreira:** `leme portao <regra>` em toda ferramenta (`matcher: "*"`), que
+  recusa o que não é ferramenta do leme nem o que a regra daquela sessão pede (a web só na pesquisa
+  com web; o conector aprovado, com os argumentos conferidos). Ele **sempre** sai com código `0` e
+  imprime JSON válido (`{"decision":"allow"}` ou
+  `{"decision":"deny","reason":"portão do leme: ..."}`), inclusive em erro de parsing. Com o
+  executável do leme sumido (trocado com o processo vivo), o plugin não se grava, e o hook já gravado
+  imprime a negação.
+- **O que o hook mudo ainda deixa no `agy`:** a pesquisa com web busca o que quiser (ela já pode); e
+  um trabalhador de leitura de um conector usa a própria ferramenta sem a conferência dos argumentos (a
+  escrita tem a trava própria, em «Executar uma ação aprovada»); e o `read_file` da
+  conversa e do conector alcança o registro de outra conversa do `agy`, para quem souber o
+  identificador aleatório dela (o `agy` não lista a pasta nem deixa ler os índices).
+- **Com o `agy`, o trabalho em segundo plano está desligado** (`agents::jobs_on`): começar, executar
+  uma proposta, retomar e o `leme _trabalho` são recusados, e o cérebro nem vê a ferramenta. O chat
+  e as análises seguem. Religar tem condições (`docs/plano.md`).
+- **A análise na pasta no `agy` só lê.** Ela não grava, não roda código, não fala com outro MCP, não
+  abre subagente e não tem web. O teto por análise vale sobre uma estimativa tirada dos tokens de
+  cada passo (`agy::USD_PER_MTOKEN`); o `usage` do `result` é o acumulado da conversa e não se soma.
 
 ## O app fala com o núcleo só pelos tubos
 
@@ -60,7 +98,7 @@ núcleo, com teste.
 - **Só os conectores que ela lê conectam:** os outros da conta saem por `deniedMcpServers` e por
   `permissions.deny`. Sem leitura de conector configurada, `--strict-mcp-config` e
   `ENABLE_CLAUDEAI_MCP_SERVERS=false`.
-- No `agy`, a sessão usa o mesmo portão e não lê conector: propõe pelo cartão.
+- No `agy`, a sessão tem só as ferramentas do leme (acima) e não lê conector: propõe pelo cartão.
 - **Pensar a fundo** (`pensar_fundo`) só troca o modelo e o esforço do próprio processo, pelos
   pedidos de controle do stream-json: as ferramentas, o portão e os segredos negados ficam os mesmos.
 - **Conferir** (`verificar`) roda só os comandos que o operador listou em `[[verificar]]` no
@@ -107,6 +145,16 @@ núcleo, com teste.
   conferir no destino, e **nada a refaz em silêncio** (nem «tentar de novo»): um card ou uma mensagem
   em dobro é o pior resultado. «Tentar de novo» só existe para a falha de antes da escrita, e um T3 pede
   o nome digitado outra vez.
+- **No `agy`, a escrita só é autorizada com o hook respondendo.** A autorização de enviar ou criar
+  vale mesmo com o hook mudo, e só ele confere o destino, o texto e a vez única. Então, antes de cada
+  escrita, o leme abre o `agy` com o mesmo plugin e nenhuma autorização, e o modelo chama uma leitura
+  que o portão tem de negar. Sem a recusa do hook vista no stream (ausente, mudo, lento, lixo, erro,
+  modelo que não chamou, prazo), nada é autorizado, e o cartão diz que não enviou e por quê. A prova
+  vale só para aquele envio.
+- **«Feita» só com a marca do portão.** No `agy`, a marca conta só a chamada ao conector, e uma
+  escrita vista no stream sem a marca (o hook falhou depois da prova) é `incerta`: a tela diz que
+  pode ter saído e onde conferir, sem «tentar de novo». O merge quem faz é o leme, pelo `gh`, com o
+  head conferido: não passa pelo `agy`.
 - **O link do que a ação criou** vem do que a ferramenta ou o escritor devolveu, nunca do leitor, e só
   vale `http(s)`; o rótulo é o dito ao propor (limpo pelo núcleo), o da configuração ou o host.
 - **O que o corte esconde se diz.** O núcleo põe ao lado de «ver tudo» o que o resumo não mostra («mais 2
@@ -168,7 +216,8 @@ rodar e recusa, com o motivo de volta ao modelo:
   redirecionamento em qualquer lugar, nem entre aspas. **O cérebro encadeia** comandos de leitura com
   `|`, `&&`, `||` e `;`, fora de aspas, e cada pedaço é conferido sozinho. `$`, crase, `>`, `<`, `&`
   sozinho e quebra de linha são recusados nos dois.
-- **Filtros só depois de um `|`,** e só no cérebro do Claude Code (no `agy`, nenhum): `head`, `tail`,
+- **Filtros só depois de um `|`,** e só no cérebro do Claude Code (no `agy`, nenhum:
+  o `historico` recebe um comando por chamada): `head`, `tail`,
   `wc`, `cut`, `grep`, `sort` e `uniq`, cada um com uma lista fechada de opções curtas (`FILTERS`).
   Nenhuma opção longa, nem `-` ou `--`, nem argumento que seja arquivo; o único solto é o padrão do
   `grep`. **Nenhum comando que abre arquivo** (`cat`, `ls`, `find`, `diff`, `date`, `stat`…): ler,
@@ -209,6 +258,9 @@ rodar e recusa, com o motivo de volta ao modelo:
   contaminado.
 
 ## Análise na pasta (`abrir_analise`, `seguir_analise`)
+
+No `agy` ela só lê, como descrito em «O CLI oficial»; o que segue é o do Claude Code, e os
+pontos sobre o pedido do operador, a resposta que contamina o turno e os tetos valem nos dois.
 
 - Uma sessão do Claude Code na pasta de um repositório do `repos.toml`, com as permissões da conta e
   as da pasta (as mesmas dos trabalhos) e os segredos negados no `--settings`. Nunca com uma flag que

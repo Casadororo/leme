@@ -335,9 +335,23 @@ const DIRETRIZES: &str = include_str!("../diretrizes/diretrizes.md");
 /// começou. No leme, o nome vai sem ele.
 const PREFIX: &str = "leme · ";
 
+/// Com o `agy` o trabalho em segundo plano está desligado: ele não testa, não commita e não faz
+/// push, porque o `agy` headless não tem a quem perguntar.
+pub(crate) fn jobs_on(cfg: &Config) -> Res<()> {
+    if cfg.backend == crate::config::Backend::Agy {
+        return Err(
+            "com o agy o leme não roda trabalho em segundo plano. Ele continua conversando \
+             aqui e abrindo análises no repositório, que leem o código e o histórico sem mudar nada."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// O pedido de começar um trabalho, conferido: o repositório do `repos.toml` e a pasta dele, o nome,
 /// o briefing (`texto`, que o operador pode editar no cartão), o modelo e a frente.
 pub fn launch_args(cfg: &Config, args: &Value, ws: &str) -> Res<Value> {
+    jobs_on(cfg)?;
     let s = |k: &str| args[k].as_str().map(str::trim).filter(|v| !v.is_empty());
     let repo = s("repo").ok_or("falta repo")?;
     let Some((full, dir)) = cfg
@@ -493,6 +507,7 @@ pub fn bg(
 /// `agentes/<quando>-<nome>.md` (0600), roda o `claude --bg`, grava o evento `trabalho` na frente e a
 /// tarefa `trabalho:<id>`, que o painel mostra e `watch` acompanha. Devolve a linha do resultado.
 pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
+    jobs_on(cfg)?;
     let s = |k: &str| args[k].as_str().unwrap_or_default();
     let c = db::open(&cfg.db_path())?;
     let folder = cfg.data_dir.join("agentes");
@@ -837,6 +852,7 @@ pub fn answer(cfg: &Config, path: &Path, text: &str) -> Res<()> {
 /// Retoma o trabalho com o texto do operador: a resposta à pergunta (`answering`) ou a mensagem que
 /// esperou a pausa dele (`deliver`). Os dois param a conversa e a acordam com o texto, do mesmo jeito.
 fn resume(cfg: &Config, path: &Path, text: &str, answering: bool) -> Res<()> {
+    jobs_on(cfg)?;
     let mut s = tasks::load(path)?;
     let (what, mine, ok) = match answering {
         true => ("a resposta", "a sua resposta", s.task.state == ASKS),
@@ -1045,11 +1061,21 @@ pub fn run_agy_job(cfg: &Config, id: &str, resume_file: Option<&Path>) -> Res<()
     s.pid = Some(std::process::id());
     tasks::save(&path, &s)?;
 
+    // A conversa que um leme anterior criou não se retoma: o trabalho relê o briefing.
+    let resume_conv = s.conversa.as_deref().and_then(crate::agy::resumable);
     let prompt = match resume_file {
         Some(f) => {
             let body = std::fs::read_to_string(f)?;
             let _ = std::fs::remove_file(f);
-            body
+            match resume_conv {
+                Some(_) => body,
+                None => format!(
+                    "Você já começou o trabalho do briefing em {}: releia-o e siga de onde \
+                     parou. Até aqui você tinha dito: {}\n\n{body}",
+                    s.briefing.as_deref().unwrap_or_default(),
+                    s.task.text.as_deref().unwrap_or_default()
+                ),
+            }
         }
         None => {
             let briefing = s.briefing.as_deref().unwrap_or_default();
@@ -1069,8 +1095,42 @@ pub fn run_agy_job(cfg: &Config, id: &str, resume_file: Option<&Path>) -> Res<()
         .esforco
         .as_deref()
         .unwrap_or_else(|| cfg.task("implementar").1);
-    let resume_conv = s.conversa.as_deref().filter(|c| !c.trim().is_empty());
-    let cmd = crate::agy::stream_command(&dir, &model, effort, resume_conv, &[], None, false);
+    // O portão: o plugin vai numa pasta de controle ao lado da tarefa (`--add-dir`), sem tocar no
+    // repositório. O trabalho lê e escreve na pasta dele e lê o histórico; nada sai dali.
+    let gate_dir = path.with_extension("gate");
+    let mut read = vec![dir.display().to_string()];
+    read.extend(s.briefing.clone());
+    // Sem repositório, `folder` cai na pasta de dados do leme, onde mora a regra do próprio portão:
+    // ali o trabalho não escreve.
+    let write: Vec<String> = (dir != cfg.data_dir)
+        .then(|| dir.display().to_string())
+        .into_iter()
+        .collect();
+    let rule = json!({"backend": "agy", "ferramentas": ["Read", "Grep", "Glob", "Bash"],
+        "pastas": read, "escreve": write, "repos": s.repos});
+    let rule_path = gate_dir.join("portao.json");
+    // Desligado também aqui, para o `leme _trabalho` chamado direto.
+    let ready =
+        jobs_on(cfg).and_then(|()| crate::agy::write_session(&gate_dir, &rule_path, &rule, None));
+    let settings = match ready {
+        Ok(x) => x,
+        Err(e) => {
+            s.pid = None;
+            s.task.state = "falhou".into();
+            s.task.ended_at = Some(time::now_ms());
+            s.task.summary = Some(format!("o trabalho não subiu: {e}"));
+            let _ = tasks::save(&path, &s);
+            return Err(e);
+        }
+    };
+    let cmd = crate::agy::stream_command(&gate_dir, &model, effort, resume_conv, &settings);
+    let prompt = format!(
+        "{prompt}{}\n\nA pasta do repositório é {}: edite os arquivos dela com o caminho absoluto. \
+         Não roda teste nem outro comando e não faz commit nem push: no fim, diga o que o operador \
+         precisa rodar.",
+        crate::agy::TOOLS_NOTE,
+        dir.display()
+    );
     let (mut child, mut stdin, rx) = match brain::start(cmd) {
         Ok(x) => x,
         Err(e) => {
@@ -1114,8 +1174,9 @@ pub fn run_agy_job(cfg: &Config, id: &str, resume_file: Option<&Path>) -> Res<()
             crate::agy::AgyEvent::Init {
                 conversation_id, ..
             } => {
-                if !conversation_id.is_empty() && s.conversa.as_deref() != Some(&conversation_id) {
-                    s.conversa = Some(conversation_id);
+                let conversa = Some(crate::agy::marked(&conversation_id));
+                if !conversation_id.is_empty() && s.conversa != conversa {
+                    s.conversa = conversa;
                     let _ = tasks::save(&path, &s);
                 }
             }
@@ -1143,7 +1204,7 @@ pub fn run_agy_job(cfg: &Config, id: &str, resume_file: Option<&Path>) -> Res<()
                 ..
             } => {
                 if !conversation_id.is_empty() {
-                    s.conversa = Some(conversation_id);
+                    s.conversa = Some(crate::agy::marked(&conversation_id));
                 }
                 if ok && !response.trim().is_empty() {
                     last = response;

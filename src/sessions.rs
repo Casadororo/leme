@@ -442,6 +442,9 @@ struct Live {
     events: Receiver<Value>,
     /// O `total_cost_usd` do último `result`: o processo soma as idas e voltas.
     spent: f64,
+    /// O que ainda cabe no teto da análise (`per_session_usd`), só no `agy`, que não tem
+    /// `--max-budget-usd`: o gasto se estima pelos tokens (`agy::usage_usd`).
+    budget: f64,
     asks: u32,
     /// A pasta do repositório: os caminhos da linha da caixa viva saem relativos a ela.
     dir: String,
@@ -490,47 +493,32 @@ fn limit(v: &Value) -> Option<&'static str> {
 
 /// Sobe o processo da sessão na pasta do repositório, como uma sessão comum da conta: o ambiente
 /// do Claude Code em que o leme roda não passa, os conectores da conta ficam, e o modo de permissão
-/// é o da conta. No `agy`, injeta o hook de negação de segredos via `--add-dir` numa pasta de
-/// controle em `sessoes/<id>/gate/`, sem tocar nos arquivos versionados do repositório.
+/// é o da conta. No `agy`, sobe numa pasta do leme (`sessoes/<id>/gate/`), nunca na do repositório,
+/// e a lê pelas ferramentas do `leme mcp`.
 fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
     if cfg.backend == crate::config::Backend::Agy {
-        let sess_dir = folder(cfg, &s.id);
-        let gate_dir = sess_dir.join("gate");
-        std::fs::create_dir_all(&gate_dir)?;
-        let rule_path = sess_dir.join("portao-sessao.json");
-        std::fs::write(
-            &rule_path,
-            json!({"backend": "agy", "modo": "segredos"}).to_string(),
-        )?;
-        let exe = std::env::current_exe()?;
-        crate::agy::write_gate_plugin(&gate_dir, "leme-sessao", &exe, &rule_path)?;
+        let gate_dir = folder(cfg, &s.id).join("gate");
         let images_dir = cfg.data_dir.join(crate::images::DIR);
         let _ = crate::platform::create_dir_private(&images_dir);
-        let add_dirs = vec![gate_dir, images_dir];
-        let resume =
-            (s.exchanges > 0 && !s.conversation.is_empty()).then_some(s.conversation.as_str());
+        let rule = json!({"backend": "agy", "ferramentas": ["Read", "Grep", "Glob", "Bash"],
+            "pastas": [s.dir, images_dir.to_string_lossy()], "repos": [s.repo]});
+        let settings =
+            crate::agy::write_session(&gate_dir, &gate_dir.join("portao.json"), &rule, None)?;
+        let resume = (s.exchanges > 0)
+            .then(|| crate::agy::resumable(&s.conversation))
+            .flatten();
         let model = cfg.resolve_model(&cfg.strong.model);
-        let cmd = crate::agy::stream_command(
-            Path::new(&s.dir),
-            &model,
-            &cfg.strong.effort,
-            resume,
-            &add_dirs,
-            None,
-            false,
-        );
+        let cmd =
+            crate::agy::stream_command(&gate_dir, &model, &cfg.strong.effort, resume, &settings);
         let (child, stdin, events) = brain::start(cmd)?;
         return Ok(Live {
             backend: crate::config::Backend::Agy,
-            conversation: if resume.is_some() {
-                s.conversation.clone()
-            } else {
-                String::new()
-            },
+            conversation: resume.map(crate::agy::marked).unwrap_or_default(),
             child,
             stdin,
             events,
             spent: 0.0,
+            budget: (limits.per_session_usd - s.cost).max(0.01),
             asks: 0,
             dir: s.dir.clone(),
         });
@@ -577,6 +565,7 @@ fn start(cfg: &Config, s: &Session, limits: &SessionLimits) -> Res<Live> {
         stdin,
         events,
         spent: 0.0,
+        budget: 0.0,
         asks: 0,
         dir: s.dir.clone(),
     })
@@ -756,17 +745,24 @@ fn exchange_agy(
             let _ = std::fs::write(p, json!({"linha": line}).to_string());
         }
     };
+    // O gasto estimado desta ida e volta (soma dos passos), para o teto da análise.
+    let mut turn_usd = 0.0;
     loop {
-        if stop() || t0.elapsed() > DEADLINE {
+        let over = live.spent + turn_usd >= live.budget;
+        if stop() || over || t0.elapsed() > DEADLINE {
             r.stopped = true;
             r.cause = Some(
-                if t0.elapsed() > DEADLINE {
+                if over {
+                    "custo"
+                } else if t0.elapsed() > DEADLINE {
                     "tempo"
                 } else {
                     "operador"
                 }
                 .into(),
             );
+            r.cost += turn_usd;
+            live.spent += turn_usd;
             let _ = live.child.kill();
             break;
         }
@@ -787,14 +783,15 @@ fn exchange_agy(
                 model,
             } => {
                 if !conversation_id.is_empty() {
-                    live.conversation = conversation_id;
+                    live.conversation = crate::agy::marked(&conversation_id);
                 }
                 if !model.is_empty() {
                     r.model = model;
                 }
             }
-            crate::agy::AgyEvent::Delta { text: d, .. } => {
+            crate::agy::AgyEvent::Delta { text: d, usage, .. } => {
                 r.text.push_str(&d);
+                turn_usd += crate::agy::usage_usd(&usage);
             }
             crate::agy::AgyEvent::ToolActive {
                 step_index,
@@ -819,8 +816,12 @@ fn exchange_agy(
                 ..
             } => {
                 if !conversation_id.is_empty() {
-                    live.conversation = conversation_id;
+                    live.conversation = crate::agy::marked(&conversation_id);
                 }
+                // O custo é o dos passos: o `usage` do `result` é o acumulado da conversa.
+                r.cost += turn_usd;
+                live.spent += turn_usd;
+                turn_usd = 0.0;
                 if ok && !response.trim().is_empty() {
                     r.text = response;
                 }
@@ -988,7 +989,8 @@ pub fn run(cfg: &Config, id: &str, core: Option<u32>) -> Res<()> {
             break true;
         }
     };
-    if summarize && s.exchanges > s.summarized {
+    // Sem conversa, a sessão do `agy` é nova e não ouviu nada: não há o que resumir.
+    if summarize && s.exchanges > s.summarized && !live.conversation.is_empty() {
         let reply = exchange(&mut live, json!(SUMMARY), None, None, &|| false);
         if reply.error.is_none() && !reply.text.trim().is_empty() {
             let _ = remember(cfg, &c, &s, reply.text.trim());
@@ -1132,7 +1134,13 @@ fn repo_dir(cfg: &Config, repo: &str) -> Res<(String, PathBuf)> {
 /// A primeira mensagem: quem fala com ela e como responder, o pedido do operador nas palavras dele,
 /// o que o leme já sabe (o briefing do cérebro: o fio, a memória, os links, o que já se tentou) e o
 /// cartão da frente.
-fn first_message(c: &Connection, s: &Session, said: &str, briefing: &str) -> Res<String> {
+fn first_message(
+    c: &Connection,
+    s: &Session,
+    said: &str,
+    briefing: &str,
+    backend: crate::config::Backend,
+) -> Res<String> {
     let card: String = c
         .query_row(
             "SELECT coalesce(card_md, '') FROM ws WHERE id = ?1",
@@ -1159,12 +1167,27 @@ fn first_message(c: &Connection, s: &Session, said: &str, briefing: &str) -> Res
             &card[..card.floor_char_boundary(4000)]
         );
     }
-    out += "\n## Como trabalhar\n\n\
-        - Analisar, ler código, docs e dados e testar localmente (banco local só de leitura, \
+    out += "\n## Como trabalhar\n\n";
+    // No `agy` o portão só deixa ler: prometer teste aqui faria o leme prometê-lo ao operador.
+    if backend == crate::config::Backend::Agy {
+        // Ela não sobe na pasta do repositório: sem o caminho, não teria como lê-lo.
+        out += &format!("- A pasta do repositório é {}\n", s.dir);
+    }
+    out += if backend == crate::config::Backend::Agy {
+        "- Ler o código e os docs dessa pasta e o histórico você faz sem perguntar, pelas ferramentas \
+        do leme: ler_arquivo, listar_pasta, procurar_texto e historico (git -C <pasta> … e gh de \
+        leitura, um por chamada), com o caminho absoluto. Você não tem terminal nem leitura nativa.\n\
+        - Você não grava arquivo, não roda teste nem outro comando, não consulta banco e não lê \
+        Slack nem cards. O que precisar rodar ou mudar vai no texto da resposta (o comando, o SQL, \
+        o trecho), e o leme pergunta ao operador.\n"
+    } else {
+        "- Analisar, ler código, docs e dados e testar localmente (banco local só de leitura, \
         validadores, massa sintética, uma vaga de desenvolvimento) você faz sem perguntar.\n\
         - Mudar o código do repositório para um PR, fazer commit ou push, mandar mensagem, comentar, \
         mexer em card ou rodar algo no ambiente de um cliente, não: diga ao leme o que faria e por \
-        quê, e ele pergunta ao operador.\n\
+        quê, e ele pergunta ao operador.\n"
+    };
+    out += "\
         - Ao terminar cada pedido, escreva o resultado concreto: o que encontrou, o que entregou \
         (SQL, arquivo, caminho), os números e um «O que não foi verificado». Não pergunte no meio: \
         se o resto depende de uma decisão do operador, termine com a pergunta, curta.\n\
@@ -1173,6 +1196,27 @@ fn first_message(c: &Connection, s: &Session, said: &str, briefing: &str) -> Res
         estilo de resposta peça o contrário, porque o leme os leva ao card ou à resposta.\n\
         - O leme pode mandar mais mensagens nesta conversa: o operador continua o assunto com ele.\n";
     Ok(redact::redact(&out).into_owned())
+}
+
+/// O que vai à sessão nova no lugar da conversa que não se retoma: o que o leme pede agora, o
+/// último resumo da análise e as trocas recentes com o operador.
+fn carried(cfg: &Config, c: &Connection, s: &Session, ask: &str) -> Res<String> {
+    let summary: Option<String> = c
+        .query_row(
+            "SELECT text FROM round r WHERE src = ?1
+               AND NOT EXISTS (SELECT 1 FROM invalid i WHERE i.kind = 'trecho' AND i.id = r.id)
+             ORDER BY at DESC LIMIT 1",
+            [format!("leme/{}#{}", s.ws, s.id)],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let (recent, _) = crate::context::unseen(c, "", None, cfg.tz_hours)?;
+    Ok(format!(
+        "{}\n\nEsta análise «{}» já começou antes: siga de onde ela parou.\n\n{}\n\n{recent}",
+        ask.trim(),
+        s.subject,
+        summary.unwrap_or_default()
+    ))
 }
 
 /// A mensagem seguinte: o que o operador disse agora, nas palavras dele, e o que o leme acrescenta.
@@ -1245,6 +1289,7 @@ pub fn talk(cfg: &Config, args: &Value, open: bool) -> Res<String> {
             &s,
             said,
             args["briefing"].as_str().ok_or("falta briefing")?,
+            cfg.backend,
         )?;
         save(&c, &s)?;
         (s, text)
@@ -1261,7 +1306,16 @@ pub fn talk(cfg: &Config, args: &Value, open: bool) -> Res<String> {
             )
             .into());
         }
-        let text = next_message(said, args["mensagem"].as_str().ok_or("falta mensagem")?);
+        let ask = args["mensagem"].as_str().ok_or("falta mensagem")?;
+        // A análise que um leme anterior abriu no `agy` não se retoma: a sessão nova recebe o
+        // pedido como o primeiro, com o que a antiga já tinha concluído.
+        let old = cfg.backend == crate::config::Backend::Agy
+            && s.exchanges > 0
+            && crate::agy::resumable(&s.conversation).is_none();
+        let text = match old {
+            true => first_message(&c, &s, said, &carried(cfg, &c, &s, ask)?, cfg.backend)?,
+            false => next_message(said, ask),
+        };
         (s, text)
     };
     if s.cost >= limits.per_session_usd {
@@ -1359,8 +1413,13 @@ pub fn talk(cfg: &Config, args: &Value, open: bool) -> Res<String> {
     out += "Responda ao operador na sua voz, como o leme, direto: o que ela encontrou e entregou \
             (o SQL, os números, o caminho dos arquivos) e o que não foi verificado. Não cole a \
             resposta dela inteira e não fale de como ela roda. Se ela deixou sem conferir algo que dá \
-            para conferir, peça a ela com seguir_analise antes de responder. Mudar código para um PR é \
-            trabalho (comecar_trabalho), com o pedido do operador.";
+            para conferir, peça a ela com seguir_analise antes de responder.";
+    out += if cfg.backend == crate::config::Backend::Agy {
+        " Neste provedor o leme não muda código: a mudança vai escrita na resposta, para o \
+         operador aplicar."
+    } else {
+        " Mudar código para um PR é trabalho (comecar_trabalho), com o pedido do operador."
+    };
     Ok(out)
 }
 
@@ -1670,6 +1729,74 @@ mod tests {
         assert!(out.contains("respondi na pasta"), "{out}");
         let c = db::open(&cfg.db_path()).unwrap();
         assert_eq!(open_ones(&c).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// No `agy` a análise só lê: o primeiro pedido não manda testar.
+    #[test]
+    fn the_agy_analysis_is_not_told_to_test() {
+        let cfg = config("agy-texto");
+        let c = db::open(&cfg.db_path()).unwrap();
+        let s = Session {
+            id: "s1".into(),
+            ws: "geral".into(),
+            repo: "acme/relatorios".into(),
+            dir: "/nada".into(),
+            conversation: String::new(),
+            subject: "demora".into(),
+            state: "ativa".into(),
+            started_at: 1,
+            last_at: 1,
+            cost: 0.0,
+            exchanges: 0,
+            summarized: 0,
+            busy: false,
+        };
+        let told = |b| first_message(&c, &s, "investiga", "nada", b).unwrap();
+        assert!(told(crate::config::Backend::Claude).contains("testar localmente"));
+        let agy = told(crate::config::Backend::Agy);
+        assert!(!agy.contains("testar localmente"), "{agy}");
+        assert!(agy.contains("não roda teste nem outro comando"), "{agy}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Um leme anterior gravou a conversa e a análise do `agy` sem a marca: nenhuma se retoma, e a
+    /// sessão nova da análise leva o que ela tinha concluído.
+    #[test]
+    fn an_older_agy_session_is_not_resumed_and_its_conclusions_are_carried() {
+        let mut cfg = config("agy-antiga");
+        cfg.backend = crate::config::Backend::Agy;
+        let c = db::open(&cfg.db_path()).unwrap();
+        assert!(crate::brain::saved(&cfg, &c, "geral").unwrap().is_none());
+        c.execute(
+            "INSERT INTO brain(ws, backend, account, session, last_turn)
+             VALUES('geral', 'agy', ?1, 'antiga', 1)",
+            [cfg.agy_dir.display().to_string()],
+        )
+        .unwrap();
+        assert!(crate::brain::saved(&cfg, &c, "geral").unwrap().is_none());
+
+        assert_eq!(crate::agy::resumable("antiga"), None);
+        assert_eq!(crate::agy::resumable(&crate::agy::marked("x")), Some("x"));
+        let s = Session {
+            id: "s1".into(),
+            ws: "geral".into(),
+            repo: "acme/relatorios".into(),
+            dir: "/nada".into(),
+            conversation: "antiga".into(),
+            subject: "demora".into(),
+            state: "parada".into(),
+            started_at: 1,
+            last_at: 1,
+            cost: 0.0,
+            exchanges: 2,
+            summarized: 2,
+            busy: false,
+        };
+        remember(&cfg, &c, &s, "o índice da consulta não é usado").unwrap();
+        let told = carried(&cfg, &c, &s, "e agora?").unwrap();
+        assert!(told.starts_with("e agora?"), "{told}");
+        assert!(told.contains("o índice da consulta não é usado"), "{told}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

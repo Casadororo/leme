@@ -209,6 +209,44 @@ quadro, não chega ao cérebro na hora certa. A capacidade tira as duas coisas d
 Portão: o operador ensina uma ferramenta nova ao leme sem tocar no código. Os cards funcionam como
 capacidade, e um card pedido sem o número sai em uma ou duas leituras.
 
+## Religar o trabalho no `agy`
+
+Com o `agy`, o trabalho em segundo plano está desligado (`agents::jobs_on`). Ele é o único que usa
+ferramenta nativa de escrita, e o `agy` ignora um hook que falha. Só se religa com os três resolvidos,
+cada um com o teste que o prova:
+
+1. **git forjado numa pasta sem `.git`:** o portão deixa gravar `HEAD`, `config`, `objects/` e
+   `refs/`, e o `git` de quem abrir a pasta executa o que o `config` mandar.
+2. **ganchos do repositório:** `.husky`, `.githooks` e `.pre-commit-config.yaml` se gravam, e o
+   próximo commit do operador os executa.
+3. **a pasta principal:** o trabalho edita o clone do operador, sem branch nem worktree.
+
+E a escrita nativa autorizada é a pasta inteira: com o hook mudo, entram o `.git` e o `.env` dela. A
+escrita precisa passar pelo `leme mcp`, como a leitura.
+
+## Pendências do `agy`
+
+Achadas na segunda revisão do #92 e deixadas para depois:
+
+- Com o hook quebrado, a conversa lê, pelo `read_file`, o que o `agy` guardou de outras conversas.
+- O trabalhador que dá título à pesquisa (`tools: []`) ainda enxerga as ferramentas MCP globais do
+  `agy`; o portão as nega, e sem autorização o `agy` também.
+- Um FIFO dentro do repositório prende o `ler_arquivo`; `gh pr checks --watch` para nos 60 s.
+- O config do repositório ainda pode fazer o `historico` rodar um programa por `filter.*`,
+  `core.sshCommand` ou `core.gitProxy`; e `log -S`/`-G` diz se um segredo versionado tem um trecho.
+
+Achadas na terceira:
+
+- A omissão do segredo no diff engole a linha do commit seguinte em `log -p --oneline` e
+  `--format=%s` (o diff dos outros arquivos aparece sob o commit anterior), e
+  `log --grep 'fix: secret'` é recusado.
+- Uma escrita que saiu certa vira «incerta» se o modelo tropeça antes de acertar (parâmetro a mais,
+  nome errado, outra ferramenta, envio chamado duas vezes); o detalhe anexado vem em inglês.
+- Na prova do hook, um erro ao escrever no `agy` sai sem matar o processo, e o custo da prova não
+  entra no custo da ação (lido no código, não exercitado).
+- Uma análise de antes desta versão que fechou sem gravar resumo recomeça sem o que achou.
+- A análise retomada em sessão nova recebe os turnos recentes de todas as frentes.
+
 ## Fora do plano
 
 O polo Gemini (até haver como testar), e-mail, várias contas.

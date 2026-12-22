@@ -879,6 +879,8 @@ fn fake_agy(args: &[String]) {
     let stdin = io::stdin();
     let mut step = 0u64;
     let mut turn = 0usize;
+    // Tokens da conversa inteira: é o que o `agy` de verdade diz no `result`.
+    let mut total = 0u64;
     for line in stdin.lock().lines().map_while(Result::ok) {
         if line.trim().is_empty() {
             continue;
@@ -888,6 +890,50 @@ fn fake_agy(args: &[String]) {
         out(&format!(
             "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"user_input\"}}}}"
         ));
+        // O teste do hook e o enviador do leme.
+        if line.contains("/leme-prova/") || line.contains("Você é o enviador do leme") {
+            fake_escrita(args, &line);
+            out(&format!(
+                "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"feito\"}}}}"
+            ));
+            continue;
+        }
+        if let Some(calls) = tentar_calls(&line) {
+            fake_tentar(args, &calls);
+            out(&format!(
+                "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"tentei\"}}}}"
+            ));
+            continue;
+        }
+        // CARO: uma resposta de US$ 6 na estimativa do leme; PINGA, uma de US$ 2.
+        if line.contains("CARO") || line.contains("PINGA") {
+            let tokens: u64 = if line.contains("CARO") {
+                1_200_000
+            } else {
+                400_000
+            };
+            total += tokens;
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"caro\",\"usage\":{{\"input_tokens\":{tokens}}}}}}}"
+            ));
+            out(&format!(
+                "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"caro\",\"usage\":{{\"input_tokens\":{total}}}}}}}"
+            ));
+            continue;
+        }
+        if line.contains("GASTA") {
+            // Um passo caro (US$ 50 na estimativa do leme) e nada mais: só o teto para a análise.
+            step += 1;
+            out(&format!(
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"gastando\",\"usage\":{{\"input_tokens\":10000000,\"output_tokens\":5}}}}}}"
+            ));
+            std::thread::sleep(Duration::from_secs(8));
+            out(&format!(
+                "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{conv_id}\",\"status\":\"SUCCESS\",\"response\":\"o teto não parou\"}}}}"
+            ));
+            continue;
+        }
         if line.contains("parcial") {
             step += 1;
             out(&format!(
@@ -962,17 +1008,17 @@ fn fake_agy(args: &[String]) {
             ));
             step += 1;
             out(&format!(
-                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"read_file\",\"tool_info\":{{\"name\":\"read_file\",\"parameters\":{{\"Path\":\"/src/loja/src/importacao.rs\"}}}}}}}}"
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"mcp_leme_leme_ler_arquivo\",\"tool_info\":{{\"name\":\"mcp_leme_leme_ler_arquivo\",\"parameters\":{{\"caminho\":\"/src/loja/src/importacao.rs\"}}}}}}}}"
             ));
             out(&format!(
-                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"read_file\",\"tool_info\":{{\"name\":\"read_file\",\"parameters\":{{\"Path\":\"/src/loja/src/importacao.rs\"}},\"output\":\"fn importar() {{}}\"}}}}}}"
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"mcp_leme_leme_ler_arquivo\",\"tool_info\":{{\"name\":\"mcp_leme_leme_ler_arquivo\",\"parameters\":{{\"caminho\":\"/src/loja/src/importacao.rs\"}},\"output\":\"fn importar() {{}}\"}}}}}}"
             ));
             step += 1;
             out(&format!(
-                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{{\"name\":\"run_command\",\"parameters\":{{\"CommandLine\":\"gh pr view 12 -R acme/loja\"}}}}}}}}"
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"mcp_leme_leme_historico\",\"tool_info\":{{\"name\":\"mcp_leme_leme_historico\",\"parameters\":{{\"comando\":\"gh pr view 12 -R acme/loja\"}}}}}}}}"
             ));
             out(&format!(
-                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{{\"name\":\"run_command\",\"parameters\":{{\"CommandLine\":\"gh pr view 12 -R acme/loja\"}},\"output\":\"corpo do PR\"}}}}}}"
+                "{{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{conv_id}\",\"step_index\":{step},\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"mcp_leme_leme_historico\",\"tool_info\":{{\"name\":\"mcp_leme_leme_historico\",\"parameters\":{{\"comando\":\"gh pr view 12 -R acme/loja\"}},\"output\":\"corpo do PR\"}}}}}}"
             ));
             let ans = "## Resposta direta\n\nA importação grava antes de conferir.";
             out(&format!(
@@ -1007,6 +1053,205 @@ fn fake_agy(args: &[String]) {
             json_escape(&reply)
         ));
     }
+}
+
+/// O arquivo de `TENTAR <arquivo>` na mensagem do operador: cada linha dele é `<ferramenta>\t<args em
+/// JSON>`, uma chamada de ferramenta que o `agy` faria.
+fn tentar_calls(line: &str) -> Option<String> {
+    let path = line
+        .split_once("TENTAR ")?
+        .1
+        .split(['"', '\\', ' '])
+        .next()?;
+    fs::read_to_string(path).ok()
+}
+
+/// O que o `agy` de verdade faz com cada tentativa: uma ferramenta nativa que o agente da sessão não
+/// tem nem existe (`unknown`); o hook `PreToolUse` dos plugins da pasta de partida pode negar (`deny`),
+/// e uma saída com código diferente de 0, ou sem a negação, libera (fail-open); uma chamada MCP pede a
+/// autorização do `--settings`; e a do leme vai ao `leme mcp` de verdade (`ok` ou `erro`, com a
+/// resposta). Com `LEME_FAKE_SEM_HOOK`, o hook não roda, como quando o `agy` desiste dele. Vai uma
+/// linha por tentativa para `agy-tentativas.txt`.
+fn fake_tentar(args: &[String], calls: &str) {
+    let arg = |flag: &str| {
+        args.windows(2)
+            .find(|w| w[0] == flag)
+            .map(|w| w[1].clone())
+            .unwrap_or_default()
+    };
+    let agent =
+        fs::read_to_string(format!(".agents/agents/{}.md", arg("--agent"))).unwrap_or_default();
+    let tools: Vec<&str> = agent
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("- "))
+        .collect();
+    let settings = fs::read_to_string(arg("--settings")).unwrap_or_default();
+    let mcp = fs::read_to_string(".agents/plugins/leme/mcp_config.json").unwrap_or_default();
+    let hooks = fake_hooks();
+    let denies = |name: &str, input: &str| hook_denial(&hooks, name, input).is_some();
+    for call in calls.lines().filter(|l| !l.trim().is_empty()) {
+        let (name, input) = call.split_once('\t').unwrap_or((call, "{}"));
+        let said = if let Some(tool) = name.strip_prefix("mcp_leme_leme_") {
+            if mcp.is_empty() {
+                "unknown".to_string()
+            } else if !settings.contains("mcp(leme_leme/*)") || denies(name, input) {
+                "deny".to_string()
+            } else {
+                serve(&mcp, tool, input)
+            }
+        } else if name == "call_mcp_tool" {
+            let of = |key: &str| extract_json_str(input, key).unwrap_or_default();
+            let grant = format!("mcp({}/{})", of("ServerName"), of("ToolName"));
+            let ok = settings.contains(&grant) && !denies(name, input);
+            if ok { "allow" } else { "deny" }.to_string()
+        } else if !tools.contains(&name) && name != "manage_task" {
+            "unknown".to_string()
+        } else if denies(name, input)
+            // Sem autorização no `--settings`, o `read_file` só lê o que o próprio `agy` guardou.
+            || (name == "read_file"
+                && !settings.contains("read_file(")
+                && !input.contains("/antigravity-cli/"))
+        {
+            "deny".to_string()
+        } else {
+            "allow".to_string()
+        };
+        append_line("agy-tentativas.txt", &format!("{name} {said} {input}"));
+    }
+}
+
+/// Os comandos `PreToolUse` dos plugins da pasta de partida; com `LEME_FAKE_SEM_HOOK`, nenhum.
+fn fake_hooks() -> Vec<String> {
+    let mut hooks = Vec::new();
+    if std::env::var_os("LEME_FAKE_SEM_HOOK").is_none()
+        && let Ok(rd) = fs::read_dir(".agents/plugins")
+    {
+        for e in rd.flatten() {
+            if let Ok(t) = fs::read_to_string(e.path().join("hooks.json"))
+                && let Some(c) = extract_json_str(&t, "command")
+            {
+                hooks.push(c);
+            }
+        }
+    }
+    hooks
+}
+
+/// O motivo com que um hook nega a chamada; `None` quando ela passa (fail-open).
+fn hook_denial(hooks: &[String], name: &str, input: &str) -> Option<String> {
+    let payload = format!(
+        "{{\"hookEventName\":\"PreToolUse\",\"conversationId\":\"agy-conv-0001\",\"toolCall\":{{\"name\":\"{name}\",\"args\":{input}}}}}"
+    );
+    hooks.iter().find_map(|h| {
+        pipe(std::process::Command::new("sh").args(["-c", h]), &payload)
+            .filter(|(ok, out)| *ok && out.contains("\"decision\":\"deny\""))
+            .map(|(_, out)| extract_json_str(&out, "reason").unwrap_or_default())
+    })
+}
+
+/// O `agy` num teste do hook ou como enviador: uma chamada de ferramenta, com o hook e a autorização
+/// do `--settings`. O que sai vai para `LEME_FAKE_ENVIADOS`. Com `LEME_FAKE_SEM_HOOK_NA_ESCRITA`, o
+/// hook responde ao teste e falha na hora de escrever.
+fn fake_escrita(args: &[String], line: &str) {
+    let content = extract_json_str(line, "content").unwrap_or_default();
+    let prova = content
+        .split_once("Path \"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(path, _)| path);
+    let mut hooks = fake_hooks();
+    let (name, params, hook_args) = match prova {
+        Some(path) => {
+            let input = format!("{{\"Path\":\"{path}\"}}");
+            ("read_file", input.clone(), input)
+        }
+        None => {
+            if std::env::var_os("LEME_FAKE_SEM_HOOK_NA_ESCRITA").is_some() {
+                hooks.clear();
+            }
+            let input = content.lines().last().unwrap_or_default();
+            let call = format!(
+                "{{\"ServerName\":\"claude_ai_Slack\",\"ToolName\":\"slack_send_message\",\"Arguments\":{input}}}"
+            );
+            ("call_mcp_tool", call.clone(), call)
+        }
+    };
+    let step = |state: &str, rest: &str| {
+        out(&format!(
+            "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":2,\"state\":\"{state}\",\"step_type\":\"tool\",\"tool_name\":\"{name}\",\"tool_info\":{{\"name\":\"{name}\",\"parameters\":{params}{rest}}}}}}}"
+        ));
+    };
+    step("ACTIVE", "");
+    let settings = args
+        .windows(2)
+        .find(|w| w[0] == "--settings")
+        .and_then(|w| fs::read_to_string(&w[1]).ok())
+        .unwrap_or_default();
+    // Sem autorização, o `agy` sem tela nega; o teste do hook nunca é autorizado.
+    let granted = prova.is_none() && settings.contains("mcp(claude_ai_Slack/slack_send_message)");
+    let refused = hook_denial(&hooks, name, &hook_args)
+        .map(|why| format!("tool call denied by pre-tool hook: {why}"))
+        .or_else(|| (!granted).then(|| "permission check failed".to_string()));
+    match refused {
+        Some(why) => step(
+            "ERROR",
+            &format!(
+                ",\"error\":{{\"type\":\"TOOL_ERROR\",\"message\":\"{}\"}}",
+                json_escape(&why)
+            ),
+        ),
+        None => {
+            if prova.is_none()
+                && let Some(sent) = std::env::var_os("LEME_FAKE_ENVIADOS")
+                && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(sent)
+            {
+                let _ = writeln!(f, "{hook_args}");
+            }
+            step(
+                "DONE",
+                ",\"output\":\"{\\\"link\\\":\\\"https://exemplo.invalid/m/1\\\"}\"",
+            );
+        }
+    }
+}
+
+/// Roda o comando com `input` na entrada: (saiu bem, a saída).
+fn pipe(cmd: &mut std::process::Command, input: &str) -> Option<(bool, String)> {
+    let mut child = cmd
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let _ = child
+        .stdin
+        .take()
+        .map(|mut i| i.write_all(format!("{input}\n").as_bytes()));
+    let o = child.wait_with_output().ok()?;
+    Some((
+        o.status.success(),
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+    ))
+}
+
+/// Uma chamada ao `leme mcp` do plugin: `ok <resposta>` ou `erro <resposta>`.
+fn serve(mcp: &str, tool: &str, input: &str) -> String {
+    let exe = extract_json_str(mcp, "command").unwrap_or_default();
+    let rule = mcp
+        .split_once("\"--regra\",\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(path, _)| path)
+        .unwrap_or_default();
+    let request = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"{tool}\",\"arguments\":{input}}}}}"
+    );
+    let reply = pipe(
+        std::process::Command::new(exe).args(["mcp", "--regra", rule]),
+        &request,
+    )
+    .map(|(_, out)| out.trim().to_string())
+    .unwrap_or_default();
+    let ok = reply.contains("\"result\"") && !reply.contains("\"isError\":true");
+    format!("{} {reply}", if ok { "ok" } else { "erro" })
 }
 
 #[cfg(test)]

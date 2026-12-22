@@ -30,13 +30,20 @@ dono da conversa, da memória e das ações; o Claude Code pensa e executa.
 5. **Uma conta, um provedor por vez.** Suporta `backend = "claude"` (padrão, Claude Code) e
    `backend = "agy"` (Google Antigravity CLI, modelos Gemini), pelo mesmo contrato: memória e
    ferramentas por MCP, cérebro quente por stream NDJSON, trabalhadores estreitos e portão
-   `PreToolUse` no núcleo. No `agy`, o cérebro e os trabalhadores usam o plugin de workspace
-   (`.agents/plugins/leme/`), `agy --input-format stream-json --output-format stream-json --mode
-   auto --no-server`, e um hook `PreToolUse` (`*` → `leme portao <regra>`) com allowlist rígida que
-   sempre devolve exit `0` + JSON (`{"decision":"allow"}` / `{"decision":"deny","reason":…}`);
-   `pensar_fundo` escala o turno via `--resume <conversation_id> --model <modelo_forte>`, análises
-   na pasta injetam o portão de segredos via `--add-dir` sem sujar o repositório, e trabalhos em
-   background rodam por `leme _trabalho <id>` destacado.
+   `PreToolUse` no núcleo. O `agy` ignora um hook que falha, então no `agy` a sessão só tem as
+   ferramentas do leme: sobe numa pasta do leme (nunca num repositório, nem com `--add-dir`), com um
+   agente próprio (`--agent leme`) sem terminal, leitura nem escrita nativos (só a conversa tem o
+   `read_file`, sem autorização, para a imagem que o `agy` guarda em arquivo), e lê arquivo, procura
+   texto e vê o histórico pelo `leme mcp --regra <regra>`, que confere cada chamada no núcleo.
+   Só se retoma a conversa que esta versão criou, e uma escrita aprovada (mensagem, card) só é
+   autorizada depois de o hook recusar uma chamada de teste. O
+   `--settings` autoriza só essas ferramentas (`mcp(leme_leme/*)`), e o hook `PreToolUse`
+   (`*` → `leme portao <regra>`, sempre exit `0` + JSON) é a segunda barreira. `pensar_fundo` escala
+   o turno via `--resume <conversation_id> --model <modelo_forte>`. Com o `agy`, o trabalho em
+   segundo plano está desligado (`agents::jobs_on`; o código dele fica, para religar pelas condições
+   de `docs/plano.md`). Teste, commit e push ficam com o operador. O `agy` informa tokens e não dólares, então o teto da análise
+   (`per_session_usd`) vale sobre uma estimativa (`agy::USD_PER_MTOKEN`). Sem o executável do leme,
+   o plugin não se grava.
 
 ## Arquitetura
 

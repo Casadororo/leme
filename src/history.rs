@@ -46,7 +46,7 @@ pub fn words(cmd: &str) -> Result<Vec<String>, String> {
 
 /// `relaxed`: um pedaço já separado por `segments`. `; | & < > $` entre aspas simples são texto (o
 /// padrão de um `grep 'a|b'`); entre aspas duplas, `$` e a crase expandem e continuam recusados.
-fn words_in(cmd: &str, relaxed: bool) -> Result<Vec<String>, String> {
+pub(crate) fn words_in(cmd: &str, relaxed: bool) -> Result<Vec<String>, String> {
     if let Some(c) = cmd
         .chars()
         .find(|c| CHAINS.contains(c) && (!relaxed || matches!(c, '\n' | '\r')))
@@ -357,7 +357,7 @@ fn plain(arg: &str) -> Result<(), String> {
 }
 
 /// O próprio git diz se a pasta está numa árvore de trabalho.
-fn work_tree(dir: &str) -> bool {
+pub(crate) fn work_tree(dir: &str) -> bool {
     std::process::Command::new("git")
         .args(["-C", dir, "rev-parse", "--is-inside-work-tree"])
         .output()
@@ -1110,7 +1110,6 @@ mod tests {
             "repos": ["acme/loja"]})
     }
 
-    /// As leituras do histórico passam, como o modelo as escreve.
     #[test]
     fn the_gate_lets_history_reads_through() {
         for cmd in [
@@ -1392,8 +1391,6 @@ mod tests {
         }
     }
 
-    /// O git e o estado do gh não contaminam; o texto livre de outras pessoas e o que não se conhece,
-    /// sim.
     /// O Git Bash apaga a `\` solta: o git receberia outro caminho. Só entre aspas simples, em
     /// qualquer sistema.
     #[test]
@@ -1494,6 +1491,8 @@ mod tests {
         }
     }
 
+    /// O git e o estado do gh não contaminam; o texto livre de outras pessoas e o que não se conhece,
+    /// sim.
     #[test]
     fn third_party_text_from_github_contaminates() {
         for cmd in [
