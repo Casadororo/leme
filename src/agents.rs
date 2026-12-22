@@ -219,7 +219,7 @@ fn now_line(text: &str) -> Option<String> {
 /// primeiro e até o teto.
 pub fn changed(dir: &Path) -> Option<Vec<tasks::Changed>> {
     let git = |args: &[&str]| {
-        crate::platform::program("git")
+        crate::git::git()
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -234,7 +234,7 @@ pub fn changed(dir: &Path) -> Option<Vec<tasks::Changed>> {
         .iter()
         .find_map(|r| git(&["merge-base", "HEAD", r]))
         .unwrap_or_else(|| "HEAD".into());
-    let diff = git(&["diff", "--numstat", &base])?;
+    let diff = git(&["diff", "--numstat", crate::git::STAY_OUT, &base])?;
     let n = |x: &str| x.parse().unwrap_or(0);
     let mut files: Vec<tasks::Changed> = diff
         .lines()
@@ -271,7 +271,7 @@ pub fn changed(dir: &Path) -> Option<Vec<tasks::Changed>> {
 /// sem repositório, nada: `None` deixa os que já se sabia.
 fn prs_of(cfg: &Config, s: &Saved, dir: &Path) -> Option<Vec<tasks::Pr>> {
     let repo = s.repos.first()?;
-    let out = crate::platform::program("git")
+    let out = crate::git::git()
         .arg("-C")
         .arg(dir)
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
@@ -475,6 +475,7 @@ fn cli(cfg: &Config, dir: &Path) -> Command {
     }
     cmd.env_remove("ENABLE_CLAUDEAI_MCP_SERVERS")
         .env_remove("DISABLE_AUTOUPDATER");
+    crate::git::unguard(&mut cmd);
     cmd.current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
