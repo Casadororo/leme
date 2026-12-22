@@ -261,13 +261,18 @@ claude -p --input-format stream-json --output-format stream-json \
   --allowedTools mcp__leme,<leituras de cards e Slack> --permission-prompts none \
   --include-partial-messages --settings <segredos negados, portão PreToolUse, conectores negados> \
   --add-dir <as pastas do repos.toml, a do leme e as extras> \
-  --model claude-sonnet-5-6 --effort high --system-prompt <sessao.md + índice> --resume <id>
+  --model claude-sonnet-5-6 --effort high --system-prompt <sessao.md + índice> \
+  --system-prompt-snapshot off --resume <id>
 env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1
      DISABLE_AUTOUPDATER=1 LEME_TURNO=<run/turno-<pid>-<frente>.json>
 ```
 
 - **Modelo e esforço** são configuráveis por backend (`modelo_sessao`, `esforco_sessao`; no `agy`,
   `modelo_sessao_agy` e `esforco_sessao_agy`); o padrão do Claude é o Sonnet com esforço alto.
+- **O prompt é sempre o de agora.** O Claude Code grava o prompt na primeira mensagem de uma conversa e o
+  repete ao retomar, e a do leme é uma só, que vive muito: sem o `--system-prompt-snapshot off`, ela seguiria
+  com as instruções da versão em que nasceu. O cache continua valendo entre as mensagens
+  (`docs/medidas.md`, seção 10). O CLI que não conhece a opção (antes do 2.1.267) sobe sem ela.
 - **Sobe numa pasta vazia** (`<dados>/cerebro`): o que o núcleo escreve para ela (a regra do
   portão, o turno) fica na `run/`, que nenhuma ferramenta dela alcança.
 - **Ela lê direto.** Read, Grep, Glob, `git` e `gh` de leitura no `Bash` (com filtros depois de um
@@ -423,9 +428,8 @@ padrão pela conversa ou em Configurações › Regras.
   trabalho, análise e pesquisa (`rules::for_work`): a análise e a pesquisa, que só leem, levam os
   modelos e as que são só do operador, e a pesquisa na web, nenhuma, porque o texto dele pode ter nome
   interno. O processo da conversa que já está de pé recebe a lista na mensagem seguinte à mudança, uma
-  vez, sem subir de novo. A conversa retomada a recebe na primeira mensagem de cada processo, porque o
-  Claude Code grava o prompt na primeira mensagem dela e o repete ao retomar, com as regras de quando ela
-  nasceu.
+  vez, sem subir de novo. A conversa retomada a recebe na primeira mensagem de cada processo, porque a
+  lista que ela já recebeu vence a do prompt (`docs/medidas.md`, seção 10).
 - **O que o núcleo garante, no texto padrão.** O modelo e o esforço vão na linha de comando. A cópia: o
   trabalho sobe com `claude --bg --worktree <nome>`, que a cria em `.claude/worktrees/<nome>` a partir
   da branch principal do remoto, e a pasta entra no `.git/info/exclude`. O repositório que fala de
