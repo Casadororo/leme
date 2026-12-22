@@ -421,6 +421,16 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
             "{a} pode mostrar o endereço do remoto, com a credencial: use @{{upstream}}"
         ));
     }
+    // O campo `raw` de um formato é o conteúdo do que a tag aponta, e nada diz de que arquivo ele é.
+    let raw = |a: &&String| {
+        let a = a.to_ascii_lowercase();
+        sub.lists && (a.contains("%(raw") || a.contains("%(*raw"))
+    };
+    if let Some(a) = w[4..].iter().find(raw) {
+        return Err(format!(
+            "{a} mostra o conteúdo de um arquivo sem dizer qual: leia-o com git show <revisão>:<caminho>"
+        ));
+    }
     let (mut listing, mut paths, mut stays_out) = (false, false, false);
     let (mut graph, mut patch) = (false, false);
     let mut loose: Option<&str> = None;
@@ -1367,6 +1377,18 @@ mod tests {
                 "credencial",
             ),
             ("git -C /src/loja log 'main@{push}..'", "credencial"),
+            (
+                "git -C /src/loja tag -l --format='%(raw)'",
+                "sem dizer qual",
+            ),
+            (
+                "git -C /src/loja tag --list --format '%(refname) %(*raw)'",
+                "sem dizer qual",
+            ),
+            (
+                "git -C /src/loja branch --format='%(if)%(raw:size)%(then)x%(end)'",
+                "sem dizer qual",
+            ),
             (
                 "git -C /src/loja ls-remote https://x.example/r",
                 "pelo nome",

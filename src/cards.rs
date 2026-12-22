@@ -120,7 +120,7 @@ fn card(args: &Value) -> Res<Value> {
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .ok_or("falta o texto")?;
-    let mut out = json!({"quadro": board, "texto": text});
+    let mut out = json!({"quadro": board, "texto": actions::plain_text(text)?});
     if let Some(col) = args["coluna"]
         .as_str()
         .map(str::trim)
@@ -631,6 +631,14 @@ pub mod tests {
                 .unwrap_err()
                 .contains("qual era a alternativa")
         );
+        // O que a tela não mostra não entra no cartão nem no card.
+        let unseen = json!({"quadro": "acme-loja", "texto": "T\u{200b}", "motivo": "m"});
+        for e in [
+            ask(unseen.clone()).unwrap_err(),
+            approved(&cfg, &unseen).unwrap_err().to_string(),
+        ] {
+            assert!(e.contains("não aparece na tela"), "{e}");
+        }
         let off = config("cards-sem");
         assert!(
             proposal(
