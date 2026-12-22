@@ -1263,8 +1263,18 @@ pub fn talk(cfg: &Config, args: &Value, open: bool) -> Res<String> {
     let quote = args["ordem"].as_str().unwrap_or_default();
     // A análise não tem cartão: numa conversa que leu texto de outras pessoas, um «sim» curto não diz o
     // que o operador aceitou, e quem escreveu a oferta foi o cérebro, com o texto à vista.
-    let vague = actions::third_party(&t) && !crate::order::is_order(quote);
-    if vague || !crate::order::ordered(&t, quote) {
+    if crate::order::ordered(&t, quote)
+        && actions::third_party(&t)
+        && !crate::order::is_order(quote)
+    {
+        return Err(
+            "a análise ainda não começou. Diga ao operador, em uma frase, o que ela faria e em que \
+             repositório, e pergunte o que ele quer que ela veja; a resposta dele a abre. Não peça \
+             palavra certa nem fale desta conferência."
+                .into(),
+        );
+    }
+    if !crate::order::ordered(&t, quote) {
         return Err(
             "a análise é do operador: passe em ordem as palavras dele, literais, deste turno, que \
              pediram a análise, aceitaram a sua oferta ou seguem o assunto. Não peça a ele palavra \
@@ -2245,7 +2255,7 @@ mod tests {
         other["ordem"] = json!("sim");
         for (before, says) in [
             (actions::Kept::Clean, "não conheço"),
-            (actions::Kept::Others, "Texto de terceiros"),
+            (actions::Kept::Others, "ainda não começou"),
         ] {
             let path = actions::turn_path(&cfg);
             actions::open_at(&path, "pedidos", "sim", "", before).unwrap();

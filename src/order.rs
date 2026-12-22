@@ -184,11 +184,8 @@ fn held_back(said: &[(String, usize)], at: usize) -> bool {
 
 /// A citação é um pedido, e não só a resposta curta a uma oferta.
 pub fn is_order(quote: &str) -> bool {
-    quote
-        .trim_matches(|c: char| !c.is_alphanumeric())
-        .chars()
-        .count()
-        >= ORDER_CHARS
+    let words: Vec<String> = words(quote).into_iter().map(|w| w.0).collect();
+    words.join(" ").chars().count() >= ORDER_CHARS
 }
 
 /// O operador pediu isto neste turno: a citação é literal, sem negação nem adiamento, e a curta aceita uma
@@ -520,6 +517,11 @@ mod tests {
         assert_eq!(go(&order, ""), Verdict::No);
 
         assert_eq!(go(&turn("bora"), "bora"), Verdict::No, "sem oferta");
+        assert_eq!(
+            go(&turn("ok vai"), "ok      vai"),
+            Verdict::No,
+            "só espaços"
+        );
         // Nenhuma lista de palavras: qualquer aceite.
         for yes in ["bora", "sim", "toca ficha", "vamos nessa", "isso, segue"] {
             let mut t = turn(yes);
