@@ -12,8 +12,10 @@ const path = require('node:path')
 const readline = require('node:readline')
 
 const win32 = process.platform === 'win32'
-const devUrl = process.env.VITE_DEV_URL
-const demo = process.env.LEME_DEMO
+// O app instalado ignora as variáveis de desenvolvimento, que um terminal passaria sem ninguém pedir: o
+// demo dele só abre com `--leme-demo=<pasta>` (os testes do pacote).
+const devUrl = app.isPackaged ? undefined : process.env.VITE_DEV_URL
+const demo = app.commandLine.getSwitchValue('leme-demo') || (app.isPackaged ? undefined : process.env.LEME_DEMO)
 const headless = process.argv.includes('--leme-headless') || (win32 && Boolean(demo))
 // O perfil do Chromium (cache, cookies) iria para ~/.config/leme, que é a configuração do leme, pelo
 // nome do pacote. Fica em ~/.config/leme-app, e no demo dentro da pasta dele.
@@ -27,6 +29,7 @@ if (process.platform === 'linux' && !demo) app.commandLine.appendSwitch('enable-
 if ((app.isPackaged || demo) && !app.requestSingleInstanceLock()) process.exit(0)
 // O núcleo não herda o token que a atualização põe no ambiente.
 const coreEnv = { ...process.env }
+if (!demo) delete coreEnv.LEME_DEMO
 const coreName = win32 ? 'leme.exe' : 'leme'
 const coreBin = app.isPackaged
   ? path.join(process.resourcesPath, coreName)
@@ -438,10 +441,10 @@ startCore()
 if (!app.isPackaged) fs.watchFile(coreBin, { interval: 200 }, restartCore)
 app.whenReady().then(() => {
   const ses = session.defaultSession
-  // Libera apenas o microfone ('media') para a própria janela do leme; todas as demais permissões
-  // (câmera/geolocalização/etc. ou outras origens) ficam negadas.
-  ses.setPermissionRequestHandler((wc, permission, callback) => {
-    callback(wc === win?.webContents && permission === 'media')
+  // Libera só o microfone, e só para a janela do leme. A câmera chega no mesmo pedido (`media`), e quem
+  // a separa é o `mediaTypes`.
+  ses.setPermissionRequestHandler((wc, permission, callback, details) => {
+    callback(wc === win?.webContents && permission === 'media' && details.mediaTypes?.join() === 'audio')
   })
   const dict = (state) => (_e, l) => tell({ dictionaries: { ...about.dictionaries, [l]: state } })
   ses.on('spellcheck-dictionary-download-begin', dict('baixando'))

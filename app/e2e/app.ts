@@ -106,10 +106,9 @@ export function demoDir(): string {
 
 /** O ambiente do app de teste: sem tela, com a pasta de demo e o que o teste somar. */
 function appEnv(demo: string, more: Record<string, string> = {}): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, ...more, LEME_DEMO: demo }
+  const env: NodeJS.ProcessEnv = { ...process.env, VITE_DEV_URL: undefined, ...more, LEME_DEMO: demo }
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
-  delete env.VITE_DEV_URL
   return env
 }
 
@@ -121,6 +120,8 @@ function start(env: NodeJS.ProcessEnv, more: string[]): ChildProcess {
   const flags = win32
     ? ['--mute-audio', '--leme-headless', '--disable-gpu', ...more]
     : ['--mute-audio', '--no-sandbox', '--ozone-platform=headless', '--disable-gpu', ...more]
+  // O app empacotado ignora o LEME_DEMO: a pasta do demo vai na linha de comando.
+  flags.push(`--leme-demo=${env.LEME_DEMO}`)
   if (!flags.includes('--mute-audio')) throw new Error('o app de teste sobe sempre mudo (--mute-audio)')
   const packaged = process.env.LEME_APP
   return packaged
@@ -149,7 +150,7 @@ export function again(demo: string, env: Record<string, string> = {}): Promise<n
  * escuro, para os prints de cada tela nos dois temas. `click()` clica na última notificação pedida: no
  * demo nenhuma sai na área de trabalho, o processo principal anota o pedido em notificacoes.txt e clica
  * na última quando `<demo>/clicar-notificacao` muda (`main.cjs`). */
-export async function launch(opts: { scale?: number; demo?: string; env?: Record<string, string> } = {}): Promise<{ page: Page; click(): void; close(): Promise<void> }> {
+export async function launch(opts: { scale?: number; demo?: string; env?: Record<string, string>; flags?: string[] } = {}): Promise<{ page: Page; click(): void; close(): Promise<void> }> {
   for (const [app, demo] of open) {
     killApp(app)
     kill(demo)
@@ -158,7 +159,7 @@ export async function launch(opts: { scale?: number; demo?: string; env?: Record
   const demo = opts.demo ?? demoDir()
   demos.add(demo)
   const cdp = await freePort()
-  const flags = [`--remote-debugging-port=${cdp}`]
+  const flags = [`--remote-debugging-port=${cdp}`, ...(opts.flags ?? [])]
   if (opts.scale) flags.push(`--force-device-scale-factor=${opts.scale}`)
   const app = start(appEnv(demo, opts.env), flags)
   open.set(app, demo)
