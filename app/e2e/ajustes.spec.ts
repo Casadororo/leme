@@ -4,7 +4,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, killCore, launch } from './app'
+import { demoDir, killCore, launch, removeDir } from './app'
 
 /** Abre a tela de configurações (se fechada) na seção. */
 async function section(page: Page, name: string) {
@@ -94,7 +94,7 @@ test('a janela sem menu, e as teclas que eram dele: copiar, colar, desfazer, sel
     await expect.poll(width).toBe(1280)
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -197,7 +197,7 @@ test('as configurações: abrir pela engrenagem e por Ctrl+,, mudar cada uma, e 
       await again.close()
     }
   } finally {
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -233,7 +233,7 @@ test('a verificação ortográfica em português: a frase certa sem marca, a pal
     }
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -290,7 +290,7 @@ test('o som toca no fim da resposta e não pela conversa que volta ao recarregar
     expect(await tones()).toBe(quiet)
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -329,7 +329,7 @@ test('o painel recolhe numa faixa que conta em âmbar o que precisa de você, ab
       await again.close()
     }
   } finally {
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 

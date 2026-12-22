@@ -5,7 +5,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, killCore, launch } from './app'
+import { demoDir, killCore, launch, removeDir } from './app'
 
 type Notice = { group: string; title: string; body: string; to: { k: string; id: string } }
 
@@ -85,7 +85,7 @@ test('fora de foco, a pergunta, o cartão e a tarefa que terminou notificam; seg
     await expect(page.locator(`[data-testid="bloco-${done.to.id}"]`)).toBeInViewport()
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
 
@@ -142,6 +142,6 @@ test('nunca pela conversa que volta ao recarregar ou quando o núcleo sobe de no
     expect(notices(demo)[0]).toMatchObject({ group: 'terminou', title: 'Pronto · contar os arquivos', body: COUNTED })
   } finally {
     await close()
-    fs.rmSync(demo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeDir(demo)
   }
 })
