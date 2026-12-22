@@ -252,6 +252,17 @@ fn fake_claude(args: &[String]) {
     let all = args.join(" ");
     let first = args.first().map(String::as_str);
     let second = args.get(1).map(String::as_str);
+    // A ajuda diz se o CLI conhece a opção; o de antes dela é o da conta com `cli-antigo`.
+    if first == Some("--help") {
+        let old = std::env::var("CLAUDE_CONFIG_DIR")
+            .is_ok_and(|d| Path::new(&d).join("cli-antigo").exists());
+        out(if old {
+            "--system-prompt <prompt>"
+        } else {
+            "--system-prompt-snapshot <on|off>"
+        });
+        return;
+    }
     if first == Some("mcp") && second == Some("list") {
         append_line("mcp-list.txt", "x");
         print!(

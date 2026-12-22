@@ -1807,8 +1807,8 @@ impl<'a> Chat<'a> {
         prompt += &format!("[leme · agora {}]", time::minute(now, cfg.tz_hours));
         let rules = crate::rules::for_chat(cfg);
         if b.rules != rules {
-            // Vale a última lista da conversa: o CLI guarda o prompt da primeira mensagem dela e o
-            // repete ao retomar, com as regras de quando ela nasceu (`Brain::rules`).
+            // Vale a última lista da conversa, e não a do prompt: por isso a retomada, que pode ter uma
+            // antiga, a recebe de novo (`Brain::rules`).
             prompt += "\n\n[leme · as regras de trabalho que valem agora, no lugar de qualquer lista \
                        anterior:]\n";
             prompt += &rules;
@@ -7823,8 +7823,8 @@ pub mod tests {
             "{}",
             sent[1]
         );
-        // O núcleo fechou, a regra mudou com ele fechado, e a conversa retoma: o CLI repete o prompt da
-        // primeira mensagem, então a de agora vai na primeira deste processo, e só nela.
+        // O núcleo fechou, a regra mudou com ele fechado, e a conversa retoma: a lista que ela já
+        // recebeu venceria a do prompt, então a de agora vai na primeira deste processo, e só nela.
         crate::rules::apply(
             &cfg,
             &RuleChange {
