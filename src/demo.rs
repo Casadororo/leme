@@ -664,10 +664,12 @@ fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
         line = l;
         break;
     }
-    // O leitor que confere de quem é o id do canal (`slack::resolve`): só o canal do demo existe.
+    // O leitor que confere de quem é o id do canal (`slack::resolve`): só os canais do demo existem.
     if line.contains("Você confere um destino do Slack") {
         let said = if line.contains("C0LOJA42") {
             "Channel: #loja-suporte (C0LOJA42)\n\n"
+        } else if line.contains("C0GERAL77") {
+            "Channel: #geral (C0GERAL77)\n\n"
         } else {
             "channel_not_found"
         };
@@ -1156,6 +1158,19 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
             say(
                 n,
                 "Propus o aviso abaixo no canal; nada sai sem a sua decisão.",
+            );
+            end(30);
+        } else if line.contains("canal trocado") {
+            // O nome é de um canal e o id, de outro: o cartão mostra o do id.
+            step(n, "propor_envio");
+            demo_mcp(
+                &exe,
+                "propor_envio",
+                json!({"canal":"C0GERAL77","canal_nome":"loja-suporte","texto":"A importação em lote parou de duplicar pedido.","motivo":"o time da loja pediu o aviso"}),
+            );
+            say(
+                n,
+                "Propus o aviso abaixo; confira o canal, porque o Slack diz outro nome.",
             );
             end(30);
         } else if line.contains("todo mundo") {

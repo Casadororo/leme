@@ -182,6 +182,17 @@ test('o corte diz o que esconde, e uma menção a todo mundo escondida abre o ca
   }
 })
 
+test('o cartão mostra o canal do id, e não o nome que o modelo deu', async () => {
+  const { page, close } = await launch()
+  try {
+    const { card } = await proposeSlack(page, 'avisa no canal trocado que o lote voltou')
+    await expect(card.locator('.to')).toHaveText('#geral')
+    await expect(card.locator('.warn')).toContainText('chamou este destino de «loja-suporte», mas o id é de #geral')
+  } finally {
+    await close()
+  }
+})
+
 test('não sei se saiu: o escritor parou depois do portão; o cartão manda conferir e nada oferece refazer', async () => {
   const demo = demoDir()
   fs.writeFileSync(path.join(demo, 'muda'), '')

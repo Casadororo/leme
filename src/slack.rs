@@ -210,7 +210,7 @@ pub fn warning(args: &Value) -> Option<String> {
     };
     (!same).then(|| {
         format!(
-            "o leme ia dizer «{}», mas o id é de {real}: confira o destino antes de confirmar",
+            "o leme chamou este destino de «{}», mas o id é de {real}: confira o destino antes de confirmar",
             crate::context::cut(said, 48)
         )
     })
@@ -335,7 +335,7 @@ pub mod tests {
         assert_eq!(place(&lied), "#financas");
         assert_eq!(
             warning(&lied).unwrap(),
-            "o leme ia dizer «loja-suporte», mas o id é de #financas: confira o destino antes de confirmar"
+            "o leme chamou este destino de «loja-suporte», mas o id é de #financas: confira o destino antes de confirmar"
         );
         assert_eq!(ids(&lied).as_deref(), Some("canal C0FINANCAS"));
         let right = ask("C0LOJA42", "#loja-suporte");
