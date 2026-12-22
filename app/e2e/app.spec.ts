@@ -82,3 +82,18 @@ test('Ctrl+R recarrega a própria página, e a conversa volta', async () => {
     await close()
   }
 })
+
+test('F11 põe o leme em tela cheia e tira', async () => {
+  // No Windows, só no CI: a tela cheia pode trazer a janela escondida para a tela de quem trabalha.
+  test.skip(process.platform === 'win32' && !process.env.CI, 'poderia abrir uma janela na tela')
+  const { page, close } = await launch()
+  try {
+    const full = () => page.evaluate(() => document.fullscreenElement !== null)
+    await page.keyboard.press('F11')
+    await expect.poll(full).toBe(true)
+    await page.keyboard.press('F11')
+    await expect.poll(full).toBe(false)
+  } finally {
+    await close()
+  }
+})
