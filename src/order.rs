@@ -444,7 +444,7 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         }
         let mut a = agents::launch_args(cfg, args, ws)?;
         let Verdict::Card { tainted } = verdict else {
-            return start(cfg, &c, a, s("motivo"));
+            return start(cfg, &c, a, s("motivo"), None);
         };
         if !tainted {
             a[DOUBT] = true.into();
@@ -475,28 +475,42 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
             h.id
         ));
     }
-    if actions::supersede(&c, cfg, h.id).is_err() {
+    let mut a = h.args.clone();
+    a.as_object_mut().map(|o| o.remove(DOUBT));
+    start(cfg, &c, a, s("motivo"), Some(h.id))
+}
+
+/// Começa o trabalho conferido. O que um impedimento de fora segura vira um cartão, que é o pedido
+/// esperando: o de liberar a pasta, ou o de tentar de novo. `card`: o cartão que o pedido substitui, que
+/// só sai com o pedido já gravado, para uma falha do banco não perder os dois.
+fn start(
+    cfg: &Config,
+    c: &rusqlite::Connection,
+    a: Value,
+    rationale: &str,
+    card: Option<i64>,
+) -> Res<String> {
+    let id = actions::propose(c, cfg, "trabalho", &a, rationale, true)?;
+    if card.is_some_and(|old| actions::supersede(c, cfg, old).is_err()) {
+        actions::decide(c, cfg, id, "recusada")?;
         not_started(cfg)?;
         return Ok(
             "Ele acabou de decidir esse cartão na tela: não comece outro e diga isso em uma frase."
                 .into(),
         );
     }
-    let mut a = h.args.clone();
-    a.as_object_mut().map(|o| o.remove(DOUBT));
-    // ponytail: o briefing novo da chamada não entra; o modelo leva o que mudou por dizer_ao_trabalho.
-    start(cfg, &c, a, s("motivo")).map(|said| format!("{said}, com o pedido como estava no cartão"))
-}
-
-/// Começa o trabalho conferido. O que um impedimento de fora segura vira um cartão, que é o pedido
-/// esperando: o de liberar a pasta, ou o de tentar de novo.
-fn start(cfg: &Config, c: &rusqlite::Connection, a: Value, rationale: &str) -> Res<String> {
-    let id = actions::propose(c, cfg, "trabalho", &a, rationale, true)?;
     actions::decide(c, cfg, id, "aprovada")?;
     let ran = actions::execute(c, cfg, id, |p| {
         agents::launch(cfg, &p.args).map(|s| actions::Done::new(s, None))
     });
     let error = match ran {
+        Ok(d) if card.is_some() => {
+            return Ok(format!(
+                "{}. O pedido foi como estava no cartão: o que ele acrescentou agora, leve com \
+                 dizer_ao_trabalho",
+                d.said
+            ));
+        }
         Ok(d) => return Ok(d.said),
         Err(e) => e,
     };

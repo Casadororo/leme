@@ -4219,10 +4219,9 @@ pub mod tests {
                 msg["params"]["arguments"]["ordem"] = "pronto".into();
                 let made = crate::mcp::handle(&cfg, &msg).unwrap();
                 let made = made["result"]["content"][0]["text"].as_str().unwrap();
-                assert_eq!(
-                    made,
-                    "comecei «animação» no acme/loja; ele aparece no painel, com o pedido como estava \
-                     no cartão"
+                assert!(
+                    made.starts_with("comecei «animação» no acme/loja; ele aparece no painel. "),
+                    "{made}"
                 );
                 actions::close_turn(&cfg);
                 let _ = rx.try_iter().count();
