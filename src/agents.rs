@@ -970,9 +970,11 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
     let birth = cli_id
         .as_deref()
         .map_or(Birth::Unknown, |id| first_step(cfg, id, FIRST_STEP));
-    if matches!(birth, Birth::Stuck | Birth::Slow) {
-        kept = kept.and(crate::order::not_started(cfg));
-    }
+    kept = kept.and(match birth {
+        Birth::Stuck => crate::order::not_started(cfg),
+        Birth::Slow => crate::order::with_a_job(cfg),
+        _ => Ok(()),
+    });
     let line = match birth {
         Birth::Started | Birth::Unknown => format!("comecei «{}» no {}", s("nome"), s("repo")),
         Birth::Stuck => format!("«{}» no {} {STUCK}", s("nome"), s("repo")),
@@ -4555,7 +4557,7 @@ mod tests {
             "Quer que eu arrume a importação na loja?",
         );
         crate::actions::open_turn(&cfg, "pedidos", "Pode!").unwrap();
-        crate::order::open(&cfg, "pedidos", &crate::actions::turn_path(&cfg)).unwrap();
+        crate::order::open(&cfg, "pedidos", &crate::actions::turn_path(&cfg), i64::MAX).unwrap();
         let mut yes = ask("importação", "pode");
         yes["palavras"] = "apaga a tabela inteira".into();
         let (err, text) = call(yes);

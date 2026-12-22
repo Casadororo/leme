@@ -1279,7 +1279,7 @@ pub fn ask(cfg: &Config, args: &Value, open: bool) -> Res<String> {
         && !crate::order::is_order(quote)
     {
         return Err(
-            "a análise ainda não começou. Diga ao operador, em uma frase, o que ela faria e em que \
+            "nada foi para uma análise ainda. Diga ao operador, em uma frase, o que ela faria e em que \
              repositório, e pergunte o que ele quer que ela veja; a resposta dele a abre. Não peça \
              palavra certa nem fale desta conferência."
                 .into(),
@@ -2371,7 +2371,7 @@ mod tests {
         other["ordem"] = json!("sim");
         for (before, says) in [
             (actions::Kept::Clean, "não conheço"),
-            (actions::Kept::Others, "ainda não começou"),
+            (actions::Kept::Others, "nada foi para uma análise"),
         ] {
             let path = actions::turn_path(&cfg);
             actions::open_at(&path, "pedidos", "sim", "", before).unwrap();

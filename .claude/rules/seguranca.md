@@ -191,11 +191,11 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
 - **A citação (`ordem`) é literal,** palavra inteira, e da mensagem deste turno.
 - **Sem negação nem adiamento** («não», «espera», «depois»): na abertura da mensagem, numa mensagem
   curta, ou logo antes do que foi citado, na mesma oração.
-- **Cada mensagem do turno se confere inteira,** também a que chega com ele rodando. Um «não» ou um
-  «espera» que chega depois do pedido segura o trabalho num cartão, e a análise não abre.
+- **Cada mensagem do turno se confere inteira,** também a que chega com ele rodando. Um «não» curto
+  ou um «espera» que chega depois do pedido segura o trabalho num cartão, e a análise não abre.
 - **Um «sim» curto** (menos de 8 caracteres citados), com qualquer palavra, precisa de uma resposta
   anterior nesta frente. Se ela ofereceu algo, quem lê é o modelo; o núcleo exige, num trabalho, que ela
-  nomeie o repositório. Numa conversa marcada, o «sim» curto não abre nem segue uma análise.
+  nomeie o repositório. O que já estava na fila quando ela saiu não a responde. Numa conversa marcada, o «sim» curto não abre nem segue uma análise.
 - **Um trabalho, só com a conversa limpa** (`actions::third_party`): na marcada, o texto que iria a ele
   pode ter saído do que outra pessoa escreveu, então vira cartão e o operador o lê. A análise não vira
   cartão: na conversa marcada ela perde a web (abaixo, «Análise na pasta»).
@@ -464,7 +464,7 @@ pontos sobre o pedido do operador, a resposta que contamina o turno e os tetos v
   sai para outras pessoas continua pelo cartão + Enter.
 - A resposta dela contamina o turno: ela lê conectores e a web. Ela não segura a conversa: chega num
   turno do mesmo pedido, aberto pelo núcleo quando ela acaba, com as palavras do operador que a pediram, e
-  por isso toda saída dele pede o Enter.
+  por isso toda saída dele pede o Enter. Outra análise ele ainda abre, sem a web e nos tetos de sempre.
 - **Aberta ou guiada de uma conversa contaminada, ela roda sem a web** (`--disallowedTools
   WebSearch,WebFetch`, o arquivo `sem-web` na pasta de troca): o que vai a ela quem escreve é o cérebro, e
   uma página ou uma busca levaria o código embora. Vale dali em diante, porque o texto fica na conversa

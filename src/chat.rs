@@ -1681,7 +1681,7 @@ impl<'a> Chat<'a> {
                     continue;
                 }
             };
-            let asked = requests::asked_with(&self.c, ws, &w.ordem)?;
+            let asked = requests::asked_with(&self.c, ws, &w.ordem, s.task.started_at)?;
             let (Some(r), true) = (asked, w.idas < requests::RETRIES) else {
                 self.answered(&s.task.id)?;
                 self.note(
@@ -2058,8 +2058,10 @@ impl<'a> Chat<'a> {
         let before = actions::last_id(&self.c)?;
         let file = actions::turn_file(cfg, &ws);
         actions::open_at(&file, &ws, &body, &b.session, kept)?;
-        // A oferta do turno anterior da frente, que um «sim» curto aceita.
-        order::open(cfg, &ws, &file)?;
+        // A oferta do turno anterior da frente, que um «sim» curto aceita. O da volta de uma análise já valeu.
+        if back.is_none() {
+            order::open(cfg, &ws, &file, requests::came(&self.c, n)?)?;
+        }
         if web || back.is_some() {
             // O resumo veio de uma pesquisa que leu a web, e a análise lê conectores e a web: texto de
             // terceiros neste turno.
@@ -2449,7 +2451,11 @@ impl<'a> Chat<'a> {
         };
         let fate = match &to {
             Some(_) => ("seguido", ""),
-            None => fate_of(&out, card, refused),
+            None => match fate_of(&out, card, refused) {
+                // Nada começou neste turno, mas um trabalho está com o pedido (`order::with_a_job`).
+                ("respondido" | requests::WAITS, _) if turn["no_ar"].is_array() => ("trabalho", ""),
+                fate => fate,
+            },
         };
         self.settle_requests(n, heard, &charged, &out, fate)?;
         // As que ele leu no meio seguem com a que abriu o turno: ele não respondeu nenhuma.

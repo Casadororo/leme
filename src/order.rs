@@ -22,18 +22,21 @@ fn offer_path(cfg: &Config, ws: &str) -> PathBuf {
     ))
 }
 
-/// Leva ao turno que abre (`turn`) a oferta do anterior da frente.
-pub fn open(cfg: &Config, ws: &str, turn: &Path) -> Res<()> {
+/// Leva ao turno que abre (`turn`) a oferta do anterior da frente. A mensagem que chegou (`came`) antes de
+/// a oferta existir não responde a ela: o «ok» já estava na fila.
+pub fn open(cfg: &Config, ws: &str, turn: &Path, came: i64) -> Res<()> {
     let last = std::fs::read_to_string(offer_path(cfg, ws)).unwrap_or_default();
-    let Ok(last) = serde_json::from_str::<Value>(&last) else {
-        return Ok(());
-    };
-    actions::edit_turn(turn, |t| t["oferta"] = last)
+    match serde_json::from_str::<Value>(&last) {
+        Ok(last) if last["at"].as_i64().is_some_and(|at| at <= came) => {
+            actions::edit_turn(turn, |t| t["oferta"] = last)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Guarda o que o turno que fechou deixa ao próximo. Sem conseguir, um «sim» só não acha a oferta.
 pub fn close(cfg: &Config, ws: &str, message: &str, reply: &str) {
-    let v = json!({"pedido": message, "resposta": reply}).to_string();
+    let v = json!({"pedido": message, "resposta": reply, "at": crate::time::now_ms()}).to_string();
     if let Err(e) = std::fs::write(offer_path(cfg, ws), v) {
         eprintln!("leme: não gravei a oferta de «{ws}»: {e}");
     }
@@ -142,6 +145,11 @@ fn quoted(message: &[(String, usize)], quote: &[(String, usize)]) -> Option<usiz
         .flatten()
 }
 
+/// A mensagem traz a citação, palavra por palavra.
+pub fn quotes(message: &str, quote: &str) -> bool {
+    quoted(&words(message), &words(quote)).is_some()
+}
+
 /// A mensagem nega ou adia o que a citação pediria: «não, espera», «agora não», «depois», «não quero
 /// que suba». Um «não» que descreve o problema («o botão não aparece») não conta.
 pub fn negated(message: &str, quote: &str) -> bool {
@@ -189,10 +197,8 @@ pub fn is_order(quote: &str) -> bool {
 
 /// A mensagem do turno que traz a citação, e se uma que chegou depois dela a nega ou adia.
 fn cited<'a>(t: &'a Value, quote: &str) -> Option<(&'a str, bool)> {
-    let (all, quote) = (actions::messages(t), words(quote));
-    let at = all
-        .iter()
-        .rposition(|m| quoted(&words(m), &quote).is_some())?;
+    let all = actions::messages(t);
+    let at = all.iter().rposition(|m| quotes(m, quote))?;
     Some((all[at], all[at + 1..].iter().any(|m| stops(&words(m)))))
 }
 
@@ -250,10 +256,12 @@ pub fn way_out(t: &Value, quote: &str, way: &str) -> Res<()> {
         )
         .into());
     }
-    let (message, off) = cited(t, quote).unwrap_or_default();
-    let said = words(message);
-    let kept = give_up && quoted(&said, &words(quote)).is_some_and(|at| held_back(&said, at));
-    if retry && (off || negated(message, quote)) || kept {
+    let asks = cited(t, quote).is_some_and(|(message, off)| {
+        let said = words(message);
+        let kept = give_up && quoted(&said, &words(quote)).is_some_and(|at| held_back(&said, at));
+        !(retry && (off || negated(message, quote)) || kept)
+    });
+    if !asks {
         return Err(
             "a mensagem não pede isso agora: não faça nada com esse trabalho e siga a conversa, sem \
              falar desta conferência."
@@ -275,14 +283,15 @@ fn closed(cfg: &Config, a: &Value) -> bool {
 }
 
 /// O que dizer ao modelo quando o trabalho `name` já está nesta frente: o Enter dele acabou de ser dado,
-/// ou ele ainda não acabou. Outro igual seria o segundo.
+/// ou ele ainda não acabou. Outro igual seria o segundo. O segundo valor: ele está no ar, e não parado à
+/// espera do operador.
 fn under_way(
     cfg: &Config,
     c: &rusqlite::Connection,
     ws: &str,
     repo: &str,
     name: &str,
-) -> Res<Option<String>> {
+) -> Res<Option<(String, bool)>> {
     let job = tasks::all(cfg).into_iter().find(|s| {
         s.task.kind == "trabalho"
             && !tasks::ENDED.contains(&s.task.state.as_str())
@@ -291,21 +300,24 @@ fn under_way(
             && s.repos.iter().any(|r| short(r) == repo)
     });
     if let Some(s) = job {
-        let how = match agents::unborn(&s) {
+        let stuck = agents::unborn(&s);
+        let how = match stuck {
             true => {
                 "parou antes de começar, e outro igual não resolve: para tentar de novo ou desistir"
             }
             false => "já começou, e outro igual seria o segundo: para dizer algo a ele",
         };
-        return Ok(Some(format!(
+        let line = format!(
             "«{name}» {how}, é dizer_ao_trabalho, com o id {}.",
             s.task.id
-        )));
+        );
+        return Ok(Some((line, !stuck)));
     }
     let same =
         |a: &Value| a["nome"] == name && short(a["repo"].as_str().unwrap_or_default()) == repo;
     Ok(actions::starting_work(c, ws)?.iter().any(same).then(|| {
-        format!("«{name}» está começando agora, pelo Enter dele no cartão: não comece outro.")
+        let line = "está começando agora, pelo Enter dele no cartão: não comece outro.";
+        (format!("«{name}» {line}"), true)
     }))
 }
 
@@ -313,6 +325,12 @@ fn under_way(
 /// chamada que volta como erro o `mcp::handle` já desconta.
 pub fn not_started(cfg: &Config) -> Res<()> {
     actions::push_turn(cfg, "recusadas", &"comecar_trabalho".into())
+}
+
+/// O mesmo, com um trabalho já cuidando do pedido, ou ainda abrindo: ele não espera o operador.
+pub fn with_a_job(cfg: &Config) -> Res<()> {
+    not_started(cfg)?;
+    actions::push_turn(cfg, "no_ar", &true.into())
 }
 
 /// `comecar_trabalho`: confere a ordem (`judge`), e começa, põe o cartão ou não faz nada. Devolve o que
@@ -328,8 +346,11 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         .into_iter()
         .filter(|h| h.repo == repo)
         .collect();
-    if let Some(line) = under_way(cfg, &c, ws, &repo, &name)? {
-        not_started(cfg)?;
+    if let Some((line, on)) = under_way(cfg, &c, ws, &repo, &name)? {
+        match on {
+            true => with_a_job(cfg)?,
+            false => not_started(cfg)?,
+        }
         return Ok(line);
     }
     let same = waiting.iter().find(|h| h.name == name);
@@ -370,10 +391,9 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         }
         // A régua de quem confere o trabalho são as palavras que o pediram, gravadas pelo núcleo; as outras
         // mensagens do turno podem ser de outro assunto. O «sim» a uma oferta não diz nada: vale o briefing.
-        let quote = words(quote);
         let (own, rest): (Vec<&str>, Vec<&str>) = actions::messages(t)
             .into_iter()
-            .partition(|m| is_order(s("ordem")) && quoted(&words(m), &quote).is_some());
+            .partition(|m| is_order(quote) && quotes(m, quote));
         let mut args = args.clone();
         args["palavras"] = (!own.is_empty()).then(|| own.join("\n\n")).into();
         args["junto"] = rest.join("\n\n").into();
@@ -754,7 +774,10 @@ mod tests {
         let offer = "Na loja, quer que eu arrume o frete?";
         close(&cfg, "geral", "e o frete?", offer);
         actions::open_turn(&cfg, "geral", "sim").unwrap();
-        open(&cfg, "geral", &actions::turn_path(&cfg)).unwrap();
+        // O «sim» que já estava na fila quando o leme ofereceu não responde à oferta.
+        open(&cfg, "geral", &actions::turn_path(&cfg), 0).unwrap();
+        assert!(actions::turn(&cfg).unwrap()["oferta"].is_null());
+        open(&cfg, "geral", &actions::turn_path(&cfg), i64::MAX).unwrap();
         assert!(call(&cfg, "sim", "frete").unwrap().contains("«animação»"));
         let said = call(&cfg, "sim", "frete").unwrap();
         assert!(said.starts_with("comecei «frete»"), "{said}");
@@ -829,7 +852,7 @@ mod tests {
         crate::trust::grant(&cfg, &repo).unwrap();
         close(&cfg, "geral", "e aí?", "Quer que eu arrume a animação?");
         actions::open_turn(&cfg, "geral", "bora").unwrap();
-        open(&cfg, "geral", &actions::turn_path(&cfg)).unwrap();
+        open(&cfg, "geral", &actions::turn_path(&cfg), i64::MAX).unwrap();
         call(&cfg, "bora", "animação").unwrap();
         let p = actions::get(&c, 1).unwrap();
         assert_eq!((p.contaminated, actions::warning(&p)), (false, None));
@@ -840,7 +863,7 @@ mod tests {
         // O leme citou o repositório ao falar do cartão, e o «pode» responde a isso.
         close(&cfg, "geral", "bora", "O trabalho na loja espera o Enter.");
         actions::open_turn(&cfg, "geral", "pode").unwrap();
-        open(&cfg, "geral", &actions::turn_path(&cfg)).unwrap();
+        open(&cfg, "geral", &actions::turn_path(&cfg), i64::MAX).unwrap();
         assert!(
             call(&cfg, "pode", "animação")
                 .unwrap()
