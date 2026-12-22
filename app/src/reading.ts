@@ -1,0 +1,103 @@
+// A rolagem da conversa: os três modos de leitura e o botão que conta o que chegou fora da vista.
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type UIEvent } from 'react'
+import type { Item } from './chat'
+
+const near = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight < 40
+
+/** Os três modos de leitura (`Reading`): `no-fim` segue o fim só se o operador estava nele; `sempre`
+ * vai ao fim a cada coisa nova; `no-lugar` nunca anda sozinho. Fora do fim, o que chegou conta no
+ * botão «N novas ↓». O texto que chega palavra por palavra é coisa nova, e a mensagem do próprio
+ * operador sempre leva ao fim. `count` é quanto há na conversa (as linhas e o que está sendo escrito):
+ * o que passa do que o operador viu no fim são as novas. */
+export function useReading(mode: string, shown: Item[], count: number, partial: Record<string, string>, live: Record<string, unknown>) {
+  const talk = useRef<HTMLDivElement>(null)
+  // Segue o fim: o operador está nele e não rolou para cima. Um bloco alto que o navegador só desenha
+  // ao aparecer (content-visibility) cresce depois da rolagem e a afasta do fim sem ser o operador:
+  // só rolar para cima deixa de seguir.
+  const follow = useRef(true)
+  const lastTop = useRef(0)
+  // O operador mandou uma mensagem: quando ela aparecer (uma mensagem dele a mais na conversa), a
+  // conversa vai ao fim, em qualquer modo.
+  const mine = shown.filter((it) => it.k === 'mine').length
+  const mines = useRef(mine)
+  mines.current = mine
+  const jump = useRef<number | null>(null)
+  const seen = useRef(0)
+  const counted = useRef(count)
+  counted.current = count
+  const modeRef = useRef(mode)
+  modeRef.current = mode
+  const [news, setNews] = useState(0)
+  const end = useCallback(() => {
+    const el = talk.current
+    if (!el) return
+    follow.current = true
+    seen.current = counted.current
+    setNews(0)
+    // O que o navegador só desenha ao aparecer (content-visibility) cresce no caminho e afasta o fim:
+    // vai de novo, quadro a quadro, até chegar, ou até o operador rolar para cima.
+    let n = 0
+    const go = () => {
+      el.scrollTop = el.scrollHeight
+      requestAnimationFrame(() => follow.current && !near(el) && n++ < 30 && go())
+    }
+    go()
+  }, [])
+  // Pelo tamanho, e não pela mensagem: um cartão ou os passos abertos crescem depois de chegar, e o
+  // texto aparece aos poucos (`Paced`).
+  useEffect(() => {
+    const el = talk.current
+    if (!el?.firstElementChild) return
+    const grow = new ResizeObserver(() => {
+      if (follow.current && modeRef.current !== 'no-lugar') el.scrollTop = el.scrollHeight
+    })
+    grow.observe(el.firstElementChild)
+    return () => grow.disconnect()
+  }, [])
+  // Coisa nova: a linha que chegou, o pedaço de texto, o passo do pensamento. Seguir o fim é do
+  // observador de tamanho, que roda depois de o navegador entregar a rolagem do operador: rolar aqui,
+  // na hora em que a mensagem chega, desfaria a rolagem para cima que ainda não virou evento.
+  useLayoutEffect(() => {
+    const el = talk.current
+    if (!el) return
+    if (jump.current !== null && mine > jump.current) {
+      jump.current = null
+      return end()
+    }
+    if (mode === 'sempre') return end()
+    if (follow.current && mode === 'no-fim') {
+      seen.current = counted.current
+      return
+    }
+    // Parado: o que chegou fica abaixo e entra no botão, se ficou fora da vista.
+    if (!near(el)) setNews(Math.max(1, counted.current - seen.current))
+    else seen.current = counted.current
+  }, [shown, partial, live, mode, end, mine])
+  const scroll = useCallback((e: UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget
+    if (near(el)) {
+      follow.current = true
+      seen.current = counted.current
+      setNews(0)
+    } else if (el.scrollTop < lastTop.current) follow.current = false
+    lastTop.current = el.scrollTop
+  }, [])
+  const sent = useCallback(() => {
+    jump.current = mines.current
+  }, [])
+  return { talk, sent, scroll, news, toEnd: end }
+}
+
+/** O cartão inteiro está à vista na conversa? Se não, a conversa rola até ele. Num mais alto que a tela, o
+ * que conta são os botões, no fim dele. A folga é menor que a margem de dentro do cartão: um pixel cortado
+ * na borda não esconde nada, e não gasta uma tecla. */
+export function inView(selector: string): boolean {
+  const el = document.querySelector(`.column ${selector}`)
+  const talk = el?.closest('.talk')?.getBoundingClientRect()
+  if (!el || !talk) return false
+  const box = el.getBoundingClientRect()
+  const tall = box.height > talk.height
+  if (box.bottom <= talk.bottom + 8 && (tall ? box.bottom > talk.top : box.top >= talk.top - 8)) return true
+  el.scrollIntoView({ block: tall ? 'end' : 'center' })
+  return false
+}
