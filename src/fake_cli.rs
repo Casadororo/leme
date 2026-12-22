@@ -642,6 +642,15 @@ fn brain_mode(args: &[String], all: &str) {
             );
             continue;
         }
+        // Uma falha que o leme não conhece: sempre na sessão retomada, ou só na primeira tentativa.
+        let stumbled = line.contains("SOLUCO") && !std::path::Path::new("soluçou").exists();
+        if stumbled || (line.contains("SESSAO_QUEBRADA") && all.contains("--resume")) {
+            let _ = fs::write("soluçou", "");
+            out(
+                "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"Request too large (max 20MB). Try with a smaller file.\"}",
+            );
+            continue;
+        }
         // Uma falha passageira da API: sempre, ou só na primeira tentativa.
         let once = line.contains("TROPECO") && !std::path::Path::new("tropecou").exists();
         if once || line.contains("SOBRECARGA") {

@@ -317,27 +317,64 @@ impl TurnOut {
         self.error.is_some() && self.text.is_empty() && self.tools.is_empty() && !self.interrupted
     }
 
-    /// A sessão não serve mais: não existe, o processo morreu ou o histórico não cabe (ou a API o
-    /// recusa). Uma falha passageira (529, rede, limite) não troca a sessão.
-    pub fn session_gone(&self) -> bool {
+    /// O processo saiu (ou nem recebeu a mensagem): a mesma sessão precisa de outro processo.
+    pub fn died(&self) -> bool {
+        self.error.as_ref().is_some_and(|e| e.ends_with(GONE))
+    }
+
+    /// A falha é da API, da rede ou da conta, e não da sessão: passa sozinha, ou só o operador a
+    /// resolve. Todo o resto, duas vezes seguidas, troca a sessão.
+    pub fn passing(&self) -> bool {
         let Some(e) = &self.error else { return false };
         let lower = e.to_lowercase();
-        self.dead_end()
-            && (e.ends_with(GONE)
-                || [
-                    "no conversation found",
-                    "conversation not found",
-                    "session not found",
-                    "too long",
-                    "context window",
-                    "context_length",
-                    "invalid_request_error",
-                    // Um 400 sobre o histórico guardado tem muitos textos; se não for dele, a sessão
-                    // nova falha igual e a antiga continua gravada.
-                    "api error: 400",
-                ]
-                .iter()
-                .any(|m| lower.contains(m)))
+        // O código vale só como número inteiro: «240301 tokens» não é um 403.
+        if lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| ["401", "403", "429", "529"].contains(&w))
+        {
+            return true;
+        }
+        [
+            // Limite e sobrecarga.
+            "overloaded",
+            "rate limit",
+            "rate_limit",
+            "usage limit",
+            "session limit",
+            "weekly limit",
+            "hit your limit",
+            "quota",
+            "resource_exhausted",
+            // Servidor e rede.
+            "api error: 5",
+            "internal server error",
+            "bad gateway",
+            "service unavailable",
+            "unavailable",
+            "gateway timeout",
+            "timed out",
+            "timeout",
+            "deadline_exceeded",
+            "connection error",
+            "econn",
+            "enotfound",
+            "eai_again",
+            "etimedout",
+            "fetch failed",
+            "socket hang up",
+            "network",
+            // Login e crédito.
+            "authentication",
+            "unauthenticated",
+            "permission_denied",
+            "/login",
+            "oauth token",
+            "api key",
+            "credit balance",
+            "billing",
+        ]
+        .iter()
+        .any(|m| lower.contains(m))
     }
 }
 
@@ -1335,6 +1372,35 @@ pub mod tests {
     /// O índice das regras no prompt: os títulos de cada arquivo de instruções e os de
     /// `.claude/rules/`, sem o texto das seções; título dentro de bloco de código não conta, e o
     /// arquivo igual a outro não repete.
+    #[test]
+    fn only_api_network_and_account_failures_pass() {
+        let out = |e: &str| TurnOut {
+            error: Some(e.into()),
+            ..TurnOut::default()
+        };
+        for e in [
+            "API Error: 529 Overloaded",
+            "API Error: 500 Internal server error",
+            "API Error: 429 {\"type\":\"rate_limit_error\"}",
+            "API Error: Connection error.",
+            "Invalid API key · Please run /login",
+            "Credit balance is too low",
+            "You've hit your limit · resets 3pm",
+            "RESOURCE_EXHAUSTED: quota",
+        ] {
+            assert!(out(e).passing(), "{e}");
+        }
+        for e in [
+            "prompt is too long: 240301 tokens > 200000 maximum",
+            "No conversation found with session ID: x",
+            "API Error: 400 due to tool use concurrency issues.",
+            "Request too large (max 20MB). Try with a smaller file.",
+            "input token count exceeds the maximum",
+        ] {
+            assert!(!out(e).passing(), "{e}");
+        }
+    }
+
     #[test]
     fn the_prompt_indexes_the_rules_without_their_text() {
         let cfg = config("indice-regras");

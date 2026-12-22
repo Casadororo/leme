@@ -1750,20 +1750,30 @@ impl<'a> Chat<'a> {
                 }
             };
             let mut out = b.turn(&prompt, &pics, &stop, &mut show);
-            let gone = |out: &Res<TurnOut>| out.as_ref().map_or(true, TurnOut::session_gone);
-            // Uma falha passageira (529, rede): a mesma sessão tenta mais uma vez.
-            if out.as_ref().is_ok_and(TurnOut::dead_end)
-                && !gone(&out)
-                && !stop.load(Ordering::SeqCst)
-            {
+            // Falhou sem responder nem rodar nada: a mesma sessão tenta mais uma vez.
+            if out.as_ref().is_ok_and(TurnOut::dead_end) && !stop.load(Ordering::SeqCst) {
                 std::thread::sleep(RETRY_PAUSE);
                 out = b.turn(&prompt, &pics, &stop, &mut show);
+                // O processo tinha saído, e não houve segunda tentativa: a sessão retomada volta
+                // num processo novo.
+                if anew.is_some()
+                    && out.as_ref().is_ok_and(TurnOut::died)
+                    && let Ok(mut again) = Brain::spawn(&cfg, &b.ws, &b.session, true, &model)
+                {
+                    again.seen = b.seen;
+                    std::mem::replace(&mut b, again).kill();
+                    out = b.turn(&prompt, &pics, &stop, &mut show);
+                }
             }
-            // A sessão retomada não serve mais (não existe, o processo morreu, o histórico não cabe):
-            // o mesmo turno vai numa sessão nova, sem o operador ver a troca.
+            // Duas falhas seguidas que não são passageiras: a sessão retomada não serve mais (não
+            // existe, o processo morreu, a API recusa o histórico). O mesmo turno vai numa sessão
+            // nova, sem o operador ver a troca; ela só se grava se responder.
+            let broken = out
+                .as_ref()
+                .map_or(true, |o| o.dead_end() && !o.passing());
             let mut prompt = prompt;
             if let Some(anew) = anew
-                && gone(&out)
+                && broken
                 && !stop.load(Ordering::SeqCst)
                 && let Ok(new) =
                     brain::uuid().and_then(|id| Brain::spawn(&cfg, &b.ws, &id, false, &model))
@@ -6348,10 +6358,11 @@ pub mod tests {
             outs.iter().any(|o| matches!(o, Out::Done { .. })),
             "{outs:#?}"
         );
+        // A sessão sumida, ela de novo num processo novo e a sessão nova.
         let sent = std::fs::read_to_string(&prompts).unwrap();
         let anew = sent.lines().last().unwrap();
         assert!(
-            sent.lines().count() == 2 && anew.contains("e a outra?"),
+            sent.lines().count() == 3 && anew.contains("e a outra?"),
             "a sessão nova leva a conversa: {sent}"
         );
         assert!(
@@ -6548,6 +6559,31 @@ pub mod tests {
         let outs = run(&cfg, vec![line("PEDIDO_RECUSADO: e isto?")]);
         assert!(last_error(&outs).flatten().is_some(), "{outs:#?}");
         assert_eq!(saved_session(&cfg), Some(second));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A falha que o leme não conhece: uma vez, a mesma sessão responde na segunda; duas seguidas,
+    /// a sessão nova responde e é a que fica.
+    #[test]
+    fn a_session_that_fails_twice_is_replaced() {
+        brain::tests::use_fake_claude();
+        let cfg = config("sessao-quebrada");
+        cfg.ensure_data_dir().unwrap();
+        run(&cfg, vec![line("oi")]);
+        let first = saved_session(&cfg).unwrap();
+        let prompts = brain::work_dir(&cfg).unwrap().join("prompts.txt");
+        let sent = || std::fs::read_to_string(&prompts).unwrap().lines().count();
+
+        std::fs::remove_file(&prompts).unwrap();
+        let outs = run(&cfg, vec![line("SOLUCO: e agora?")]);
+        assert_eq!(last_error(&outs), Some(None), "{outs:#?}");
+        assert_eq!((sent(), saved_session(&cfg)), (2, Some(first.clone())));
+
+        std::fs::remove_file(&prompts).unwrap();
+        let outs = run(&cfg, vec![line("SESSAO_QUEBRADA: de novo")]);
+        assert_eq!(last_error(&outs), Some(None), "{outs:#?}");
+        assert_eq!(sent(), 3);
+        assert_ne!(saved_session(&cfg), Some(first));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
