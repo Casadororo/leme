@@ -508,7 +508,7 @@ fn next(list: &[Told]) -> u32 {
 }
 
 /// A tarefa de um id que veio de fora (a tela, o cérebro): nada de caminho.
-fn by_id(cfg: &Config, id: &str) -> Res<(PathBuf, Saved)> {
+pub fn by_id(cfg: &Config, id: &str) -> Res<(PathBuf, Saved)> {
     let missing = || format!("não há a tarefa «{id}»");
     if id.is_empty() || id.contains(['/', '.', '\\']) {
         return Err(missing().into());
@@ -526,10 +526,7 @@ pub fn tell(cfg: &Config, id: &str, text: &str) -> Res<String> {
     let t = &s.task;
     match t.kind.as_str() {
         "trabalho" => {
-            crate::agents::jobs_on(cfg)?;
-            if t.state != "rodando" && s.conversa.is_none() {
-                return Err(format!("«{}» não chegou a começar: peça de novo", t.title).into());
-            }
+            hears(cfg, &s)?;
             queue_told(&path, text, &t.title)?;
             Ok(format!("a mensagem foi para «{}»", t.title))
         }
@@ -541,6 +538,15 @@ pub fn tell(cfg: &Config, id: &str, text: &str) -> Res<String> {
             Ok(format!("vai na próxima pausa de «{}»", t.title))
         }
         _ => Err(format!("«{}» não recebe mensagem", t.title).into()),
+    }
+}
+
+/// Um trabalho ainda recebe mensagem; o erro diz por que não.
+pub fn hears(cfg: &Config, s: &Saved) -> Res<()> {
+    crate::agents::jobs_on(cfg)?;
+    match s.task.state != "rodando" && s.conversa.is_none() {
+        true => Err(format!("«{}» não chegou a começar: peça de novo", s.task.title).into()),
+        false => Ok(()),
     }
 }
 

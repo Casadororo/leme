@@ -2610,6 +2610,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
         text: "corrige o CI vermelho dos PRs de frete abertos hoje".into(),
         id: None,
         images: vec![],
+        ws: String::new(),
     });
     screen.push(Out::Route {
         ws: "geral".into(),

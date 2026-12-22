@@ -30,7 +30,7 @@ test('o bloco de uma tarefa entra depois da resposta que a começou', () => {
 // que chega ou muda ao lado não as toma.
 test('o cartão que chega não toma as teclas, e o de outra frente vai para a conversa principal', () => {
   const card = (id: number, ws = 'geral', text = '') => ({ t: 'proposal', id, ws, at: 0, text, confirm: null }) as unknown as Proposal & { t: 'proposal' }
-  const mine: Parameters<typeof step>[1] = { t: 'mine', text: 'e no frete?', images: [] }
+  const mine: Parameters<typeof step>[1] = { t: 'mine', text: 'e no frete?', images: [], ws: '' }
   const run = (c: Chat, ...os: Parameters<typeof step>[1][]) => os.reduce(step, c)
   const key = (c: Chat) => nextCard(c)?.id
   const two = run(empty, mine, card(1), card(2))
@@ -44,7 +44,7 @@ test('o cartão que chega não toma as teclas, e o de outra frente vai para a co
   const read = { ...two, tapAt: 0 }
   expect(run(read, card(3)).tapAt).toBeGreaterThan(0)
   expect(run(read, card(1, 'geral', 'outro')).tapAt).toBeGreaterThan(0)
-  expect(run(read, { t: 'note', level: 'dim', text: 'x' }).tapAt).toBe(0)
+  expect(run(read, { t: 'note', level: 'dim', text: 'x', ws: '' }).tapAt).toBe(0)
   // Com uma tarefa aberta, o cartão dela fica nela, e o das outras espera na principal, contado.
   const task = { id: 'trabalho:1' } as unknown as Chat['task']
   const open = run({ ...empty, task }, card(4, 'pedidos'), card(5, 'trabalho:1'))

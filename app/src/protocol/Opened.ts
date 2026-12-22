@@ -13,6 +13,7 @@ question: string,
  */
 text: string, 
 /**
- * A frente da conversa principal, para onde «← conversa principal» e `/frente` voltam.
+ * A frente da conversa principal, para onde «← conversa principal» e `/frente` voltam; vazia na ficha
+ * (`Out::Side`), que não sai dela.
  */
 back: string, };

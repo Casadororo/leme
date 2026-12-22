@@ -113,8 +113,8 @@ function fromCore(line) {
   else if (o.t === 'settings') {
     settings = o
     apply(o.settings)
-  } else if (o.t !== 'partial' && o.t !== 'image' && o.t !== 'memory' && o.t !== 'transcript' && o.t !== 'speech') {
-    // A lista da tela de memória é estado da tela aberta: não volta ao recarregar.
+  } else if (o.t !== 'side' && o.t !== 'partial' && o.t !== 'image' && o.t !== 'memory' && o.t !== 'transcript' && o.t !== 'speech') {
+    // A ficha e a lista da tela de memória são estado da tela aberta, que as pede de novo ao recarregar.
     if (o.t === 'clear') backlog = []
     if (backlog.push(o) > BACKLOG) backlog.shift()
   }
