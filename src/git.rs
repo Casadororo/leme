@@ -100,7 +100,9 @@ fn ask(dir: &str, args: &[&str]) -> Option<String> {
     let out = git().args(["-C", dir]).args(args).output().ok()?;
     out.status
         .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        // Um nome fora do UTF-8 trocado por outro seria o nome de outra pasta.
+        .then(|| String::from_utf8(out.stdout).ok())
+        .flatten()
 }
 
 /// O repositório de uma pasta, se ela está numa árvore de trabalho.
@@ -109,7 +111,7 @@ struct Repo {
     own: PathBuf,
     /// A do clone, num worktree; senão, a mesma.
     common: PathBuf,
-    /// A raiz dos arquivos, que o `core.worktree` pode pôr noutro lugar.
+    /// A raiz dos arquivos, como o `git` a escreve. O `core.worktree` pode pô-la noutro lugar.
     top: PathBuf,
 }
 
@@ -124,24 +126,55 @@ fn repo(dir: &str) -> Option<Repo> {
             "--show-toplevel",
         ],
     )?;
-    let mut lines = out.lines();
-    if lines.next() != Some("true") {
+    // Quatro linhas exatas: uma quebra de linha no nome de uma pasta faria o repositório responder por
+    // outro. O `lines` não serve, porque tira o `\r` do fim de um nome.
+    let lines: Vec<&str> = out.strip_suffix('\n')?.split('\n').collect();
+    let ["true", own, common, top] = lines[..] else {
         return None;
-    }
-    let mut real = || std::fs::canonicalize(Path::new(dir).join(lines.next()?)).ok();
+    };
+    let real = |p: &str| std::fs::canonicalize(Path::new(dir).join(p)).ok();
     Some(Repo {
-        own: real()?,
-        common: real()?,
-        top: real()?,
+        own: real(own)?,
+        common: real(common)?,
+        top: top.into(),
     })
 }
 
-/// O worktree e o clone dele apontam um para o outro? O lado do clone só quem escreve no clone põe lá:
-/// um `.git` que veio de fora e aponta para o clone de alguém não tem a volta.
+/// É um worktree que o clone registrou? A pasta do git dele fica dentro da do clone e aponta de volta:
+/// só quem escreve no clone põe isso lá.
 fn linked(r: &Repo) -> bool {
     let back = std::fs::read_to_string(r.own.join("gitdir")).unwrap_or_default();
     let back = std::fs::canonicalize(r.own.join(back.trim())).ok();
-    back.is_some_and(|b| std::fs::canonicalize(r.top.join(".git")).is_ok_and(|g| g == b))
+    r.own.parent() == Some(&r.common.join("worktrees"))
+        && back.is_some_and(|b| std::fs::canonicalize(r.top.join(".git")).is_ok_and(|g| g == b))
+}
+
+/// A pasta do git guarda tudo nela? Uma ligação ou os objetos emprestados de outro clone trariam um
+/// histórico que o operador não liberou. Os hooks não contam: não rodam nem são lidos. Grande demais
+/// para conferir, não: o portão tem prazo.
+fn closed(git: &Path) -> bool {
+    let (mut dirs, mut left) = (vec![git.to_path_buf()], 200_000);
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return false;
+        };
+        for e in entries {
+            let Ok((e, kind)) = e.and_then(|e| e.file_type().map(|t| (e, t))) else {
+                return false;
+            };
+            if dir == git && e.file_name() == "hooks" {
+                continue;
+            }
+            left -= 1;
+            if kind.is_symlink() || left == 0 {
+                return false;
+            }
+            if kind.is_dir() {
+                dirs.push(e.path());
+            }
+        }
+    }
+    !git.join("objects/info/alternates").exists()
 }
 
 /// O repositório de `dir` tem submódulo registrado? Sem conseguir saber, sim.
@@ -151,8 +184,8 @@ pub fn has_submodules(dir: &str) -> bool {
 }
 
 /// O modelo pode ler o repositório de `dir`? O de uma pasta da regra, com os worktrees e os
-/// submódulos dele, é do operador. Outro, que pode ter vindo num PR ou numa dependência, só dentro
-/// das pastas e sem nada no config que execute um programa.
+/// submódulos dele, é do operador. Outro, que pode ter vindo num PR ou numa dependência, só com tudo
+/// dentro das pastas e nada no config que execute um programa. Na dúvida, recusa e diz o que fazer.
 pub fn check(dir: &str, folders: &[Value]) -> Result<(), String> {
     let r = repo(dir).ok_or_else(|| format!("{dir} não está num repositório git"))?;
     let mine = folders
@@ -164,19 +197,36 @@ pub fn check(dir: &str, folders: &[Value]) -> Result<(), String> {
         return Ok(());
     }
     let within = |p: &Path| {
+        let p = std::fs::canonicalize(p).unwrap_or_default();
         folders
             .iter()
             .filter_map(|f| std::fs::canonicalize(f.as_str()?).ok())
             .any(|f| p.starts_with(f))
     };
-    // O worktree de um clone que fica fora das pastas: o config é o do clone, que é do operador.
-    if within(&r.top) && !within(&r.own) && !within(&r.common) && linked(&r) {
-        return Ok(());
-    }
-    if ![&r.top, &r.own, &r.common].into_iter().all(|p| within(p)) {
+    let refuse = |why: &str, folder: &Path| {
+        Err(format!(
+            "{why}, e o leme não sabe se o repositório de {dir} é do operador. Leia os arquivos com as \
+             ferramentas de leitura e diga ao operador: se o repositório é dele, basta acrescentar {} \
+             em Configurações, «Pastas que o leme lê»",
+            folder.display()
+        ))
+    };
+    // O clone de um worktree pode ficar fora das pastas. Só isso: o resto se confere igual.
+    if !within(&r.top) || !(linked(&r) || within(&r.own) && within(&r.common)) {
         return Err(format!(
             "o repositório de {dir} fica fora das pastas desta sessão"
         ));
+    }
+    // Vista da raiz dos arquivos, a pasta do git é a mesma? Senão, o `git diff` mostraria os arquivos
+    // de outra pasta, como um `.env` que nem versionado é.
+    if r.top.to_str().and_then(repo).is_none_or(|t| t.own != r.own) {
+        return refuse("o config põe os arquivos noutra pasta", Path::new(dir));
+    }
+    if !closed(&r.common) || !(r.own.starts_with(&r.common) || closed(&r.own)) {
+        return refuse(
+            "a pasta do git tem uma ligação ou usa os objetos de outro clone",
+            &r.top,
+        );
     }
     let list = ask(
         dir,
@@ -190,13 +240,10 @@ pub fn check(dir: &str, folders: &[Value]) -> Result<(), String> {
     });
     match runs {
         // Só o fim da chave: o meio é texto de quem escreveu o config.
-        Some(key) => Err(format!(
-            "o config do repositório de {dir} ({key}) faria o git executar um programa, e o leme não \
-             sabe se esse repositório é do operador. Leia os arquivos com as ferramentas de leitura e \
-             diga ao operador: se o repositório é dele, basta acrescentar {} em Configurações, \
-             «Pastas que o leme lê»",
-            r.top.display()
-        )),
+        Some(key) => refuse(
+            &format!("o config ({key}) faria o git executar um programa"),
+            &r.top,
+        ),
         None => Ok(()),
     }
 }
@@ -525,8 +572,6 @@ mod tests {
         let tree = all.join("x");
         let at = tree.to_str().unwrap();
         sh(&fora, &["worktree", "add", "-q", "--detach", at]);
-        // O config do clone de fora é o do operador.
-        sh(&fora, &["config", "core.sshCommand", "ssh -i chave"]);
         let folders = [json!(all)];
         let ok = |dir: &Path| check(dir.to_str().unwrap(), &folders);
         for dir in [&loja, &loja.join("sub"), &tree] {
@@ -538,12 +583,116 @@ mod tests {
         std::fs::copy(tree.join(".git"), fake.join(".git")).unwrap();
         assert!(ok(&fake).unwrap_err().contains("fora das pastas"));
 
-        sh(&loja, &["config", "core.sshCommand", "ssh -i chave"]);
-        let why = ok(&loja).unwrap_err();
-        assert!(why.contains("«Pastas que o leme lê»"), "{why}");
-        // Feito o que a recusa diz, passa.
-        let both = [json!(all), json!(loja)];
-        assert_eq!(check(loja.to_str().unwrap(), &both), Ok(()));
+        // Feito o que a recusa diz, passa: num clone e num worktree de clone de fora.
+        for (clone, dir) in [(&loja, &loja), (&fora, &tree)] {
+            sh(clone, &["config", "core.sshCommand", "ssh -i chave"]);
+            let why = ok(dir).unwrap_err();
+            assert!(why.contains("«Pastas que o leme lê»"), "{why}");
+            let both = [json!(all), json!(dir)];
+            assert_eq!(check(dir.to_str().unwrap(), &both), Ok(()));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Um clone do operador (`loja`), outro que ele não liberou (`fora`) e um repositório que veio
+    /// dentro do primeiro, ainda sem nada de errado.
+    fn embedded(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let root = folder(name);
+        let (loja, fora) = (root.join("loja"), root.join("fora"));
+        let dep = loja.join("vendor/dep");
+        for dir in [&loja, &fora, &dep] {
+            repo(dir);
+        }
+        assert_eq!(check(dep.to_str().unwrap(), &[json!(loja)]), Ok(()));
+        (root, loja, fora, dep)
+    }
+
+    fn refused(dir: &Path, loja: &Path, why: &str) {
+        let said = check(dir.to_str().unwrap(), &[json!(loja)]).unwrap_err();
+        assert!(said.contains(why), "{said}");
+    }
+
+    /// O worktree de um clone de fora não dispensa a conferência do config, nem se diz de um clone que
+    /// não o registrou.
+    #[test]
+    fn a_worktree_from_elsewhere_is_checked_like_the_rest() {
+        let (root, loja, fora, _) = embedded("git-worktree");
+        let tree = loja.join("vendor/x");
+        let at = tree.to_str().unwrap();
+        sh(&fora, &["worktree", "add", "-q", "--detach", at]);
+        assert_eq!(check(at, &[json!(loja)]), Ok(()));
+        sh(&fora, &["config", "filter.x.clean", "true"]);
+        refused(&tree, &loja, "executar um programa");
+        sh(&fora, &["config", "--unset", "filter.x.clean"]);
+
+        let (fake, away) = (loja.join("vendor/y"), root.join("longe"));
+        copy(&fora.join(".git/worktrees/x"), &away);
+        std::fs::create_dir_all(&fake).unwrap();
+        let text = |p: PathBuf| p.display().to_string().replace('\\', "/");
+        std::fs::write(
+            fake.join(".git"),
+            format!("gitdir: {}\n", text(away.clone())),
+        )
+        .unwrap();
+        std::fs::write(away.join("gitdir"), text(fake.join(".git"))).unwrap();
+        std::fs::write(away.join("commondir"), text(fora.join(".git"))).unwrap();
+        refused(&fake, &loja, "fora das pastas");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// O repositório lê os arquivos da pasta dele, e não os da de cima, que podem ser segredos.
+    #[test]
+    fn a_repository_reads_only_its_own_files() {
+        let (root, loja, _, dep) = embedded("git-raiz");
+        for top in ["../../..", "../.."] {
+            sh(&dep, &["config", "core.worktree", top]);
+            refused(&dep, &loja, "os arquivos noutra pasta");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// O histórico de um clone que o operador não liberou não chega por objetos emprestados nem por
+    /// uma ligação.
+    #[test]
+    fn a_repository_brings_no_other_history() {
+        let (root, loja, fora, dep) = embedded("git-emprestado");
+        let lent = dep.join(".git/objects/info/alternates");
+        std::fs::write(&lent, fora.join(".git/objects").to_str().unwrap()).unwrap();
+        refused(&dep, &loja, "objetos de outro clone");
+        std::fs::remove_file(&lent).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            // Um hook por ligação é comum, e nenhum roda.
+            symlink("/bin/true", dep.join(".git/hooks/pre-commit")).unwrap();
+            assert_eq!(check(dep.to_str().unwrap(), &[json!(loja)]), Ok(()));
+            symlink(fora.join(".git/refs/heads"), dep.join(".git/refs/fora")).unwrap();
+            refused(&dep, &loja, "ligação");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// O nome da pasta do git não faz o repositório responder por outro: nem com uma quebra de linha,
+    /// nem com um `\r` no fim, nem fora do UTF-8.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_does_not_pass_for_another() {
+        use std::os::unix::{ffi::OsStrExt, fs::symlink};
+        let (root, loja, _, dep) = embedded("git-nome");
+        for (i, (name, other)) in [(&b"a\nb"[..], "a"), (b"a\r", "a"), (b"a\xff", "a\u{fffd}")]
+            .into_iter()
+            .enumerate()
+        {
+            let x = loja.join(format!("vendor/x{i}"));
+            std::fs::create_dir_all(x.join("b")).unwrap();
+            copy(
+                &dep.join(".git"),
+                &x.join(std::ffi::OsStr::from_bytes(name)),
+            );
+            symlink(loja.join(".git"), x.join(other)).unwrap();
+            std::fs::write(x.join(".git"), [b"gitdir: ", name, b"/."].concat()).unwrap();
+            refused(&x, &loja, "não está num repositório");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }
