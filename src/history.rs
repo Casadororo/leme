@@ -547,6 +547,35 @@ fn known_repo(rule: &Value, name: &str) -> bool {
         .any(|r| r.eq_ignore_ascii_case(name))
 }
 
+/// Os `repo:`, `org:` e `user:` de uma busca alargam o alcance para além do `-R`: só os
+/// repositórios da regra e os donos deles.
+fn search_in_scope(rule: &Value, query: &str) -> bool {
+    let q = query.to_ascii_lowercase();
+    let owned = |owner: &str| {
+        rule["repos"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.as_str()?.split_once('/'))
+            .any(|(o, _)| o.eq_ignore_ascii_case(owner))
+    };
+    ["repo:", "org:", "user:"].iter().all(|name| {
+        q.match_indices(name)
+            .filter(|(i, _)| !q[..*i].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+            .all(|(i, _)| {
+                let value = q[i + name.len()..]
+                    .trim_start_matches(['"', '\''])
+                    .split(|c: char| c.is_whitespace() || "\"'()".contains(c))
+                    .next()
+                    .unwrap_or_default();
+                match *name {
+                    "repo:" => known_repo(rule, value),
+                    _ => owned(value),
+                }
+            })
+    })
+}
+
 /// A palavra é a opção, curta, longa ou longa com `=`.
 fn flag(word: &str, short: &str, long: &str) -> bool {
     word == short
@@ -627,6 +656,16 @@ fn gh(w: &[String], rule: &Value) -> Result<(), String> {
             return Err(format!(
                 "{a}: uma opção curta por vez, com o valor separado (-L 50); busca que começa por - \
                  vai junto (--search=-label:x)"
+            ));
+        }
+        let search = match a.strip_prefix("--search=") {
+            Some(v) => Some(v),
+            None if matches!(before, "-S" | "--search") => Some(a.as_str()),
+            None => None,
+        };
+        if search.is_some_and(|q| !search_in_scope(rule, q)) {
+            return Err(format!(
+                "{a}: a busca cita repo:, org: ou user: fora dos repositórios desta pergunta"
             ));
         }
         let bad = [("-w", "--web"), ("--hostname", "--hostname")]
@@ -1081,6 +1120,8 @@ mod tests {
             "gh pr list -R acme/loja -S '-is:draft' -L 5",
             "gh pr list -R acme/loja --search '-label:\"good first issue\"'",
             "gh pr list -R acme/loja --search env --json url --jq '.[].url'",
+            "gh pr list -R acme/loja --search 'repo:acme/loja is:open'",
+            "gh pr list -R acme/loja --search='-label:wip org:ACME user:\"acme\"'",
             "gh run list -R acme/loja --branch chore/env-vars --json url --jq '.[].url'",
             "gh api 'repos/acme/loja/contents/app/frete.rb?ref=release' -H 'Accept: application/vnd.github.raw'",
             "gh api --paginate repos/acme/loja/commits --method GET",
@@ -1230,6 +1271,30 @@ mod tests {
                 "uma opção curta por vez",
             ),
             ("gh run list -R acme/loja -a --web", "--web"),
+            (
+                "gh pr list -R acme/loja --search 'repo:outra/privada'",
+                "fora dos repositórios",
+            ),
+            (
+                "gh pr list -R acme/loja --search '-label:x repo:outra/privada'",
+                "fora dos repositórios",
+            ),
+            (
+                "gh pr list -R acme/loja --search=REPO:outra/privada",
+                "fora dos repositórios",
+            ),
+            (
+                "gh pr list -R acme/loja -S 'is:open (org:outra)'",
+                "fora dos repositórios",
+            ),
+            (
+                "gh pr list -R acme/loja --search 'user:outra'",
+                "fora dos repositórios",
+            ),
+            (
+                "gh pr list -R acme/loja --search 'repo:\"outra/privada\"'",
+                "fora dos repositórios",
+            ),
             ("gh pr view 1 -R acme/loja -c -w", "-w abre"),
             (
                 "gh pr list -R acme/loja -R acme/outra",
