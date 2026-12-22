@@ -1607,7 +1607,7 @@ pub mod tests {
             asked,
             [
                 json!({"subtype": "set_model", "model": "opus"}),
-                json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "high"}}),
+                json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "xhigh"}}),
                 json!({"subtype": "set_model", "model": "sonnet"}),
                 json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "low"}}),
             ]

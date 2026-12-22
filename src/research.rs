@@ -143,7 +143,7 @@ fn prompt(question: &str, dirs: &[PathBuf], repos: &[String], web: bool) -> Stri
     )
 }
 
-/// Um título curto, de gente, para a pergunta que veio sem um: um Haiku sem ferramenta nenhuma, que
+/// Um título curto, de gente, para a pergunta que veio sem um: um modelo leve sem ferramenta, que
 /// só lê a pergunta. Falhou, `None` (fica o provisório; nunca o começo da pergunta).
 pub fn title(cfg: &Config, question: &str) -> Option<String> {
     let prompt = format!(
@@ -155,7 +155,7 @@ pub fn title(cfg: &Config, question: &str) -> Option<String> {
     );
     let kind = Kind {
         model: cfg.fast_model(),
-        effort: "low",
+        effort: cfg.fast_effort(),
         cap_usd: 0.05,
         deadline: Duration::from_secs(60),
         task: None,
@@ -196,6 +196,9 @@ fn task_title(title: Option<&str>) -> String {
         .map_or(UNTITLED.into(), |t| crate::context::cut(t, 80))
 }
 
+/// O segundo argumento do `leme pesquisa`: a sessão a marcou como complexa (`Config::complex`).
+pub const COMPLEX: &str = "complexa";
+
 /// Começa a pesquisa em segundo plano (o `aprofundar`): grava a tarefa em `tarefas/<id>.json` e sobe
 /// `leme pesquisa <id>`, que roda solto do cérebro e do turno. Devolve o id na hora. `turn` é o turno
 /// que pediu: a frente e o núcleo, que, fechado, cancela a pesquisa. O título é o que o cérebro deu;
@@ -206,8 +209,10 @@ pub fn start(
     title: Option<&str>,
     repos: &[&str],
     web: bool,
+    complex: bool,
     turn: &Value,
 ) -> Res<String> {
+    let cfg = &cfg.for_research(complex);
     // Um repositório que não existe falha agora, na resposta da ferramenta.
     dirs(cfg, repos)?;
     let now = time::now_ms();
@@ -252,6 +257,7 @@ pub fn start(
     // pisar no resultado de uma pesquisa que acaba logo.
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.args(["pesquisa", &id])
+        .args(complex.then_some(COMPLEX))
         .env_remove("LEME_TURNO")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -497,7 +503,7 @@ mod tests {
                 progress["model"].as_str(),
                 progress["tools"].as_array().map(Vec::len)
             ),
-            (Some("haiku"), Some(0))
+            (Some("sonnet"), Some(0))
         );
         assert!(!crate::actions::progress_path(&cfg).exists());
         let calls = std::fs::read_to_string(cfg.data_dir.join("cerebro/args-worker.txt")).unwrap();
@@ -507,7 +513,7 @@ mod tests {
             "--allowedTools Read,Grep,Glob,Bash(git -C *),Bash(gh pr view *),".into(),
             "Bash(gh api *) --settings".into(),
             format!(
-                "--add-dir {} {leme} --model haiku --effort high",
+                "--add-dir {} {leme} --model sonnet --effort high",
                 repo.display()
             ),
             "--max-budget-usd 1 --strict-mcp-config".into(),
@@ -677,7 +683,7 @@ mod tests {
             s.task
                 .detail
                 .last()
-                .is_some_and(|d| d.starts_with("haiku · custou US$ 0,21 em ")),
+                .is_some_and(|d| d.starts_with("sonnet · custou US$ 0,21 em ")),
             "o modelo, o custo e o tempo ficam no detalhe: {:?}",
             s.task.detail
         );

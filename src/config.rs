@@ -28,17 +28,19 @@ impl Backend {
     }
 }
 
-/// O modelo e o esforço de cada tipo de tarefa, da medição da fase 4 (`docs/medidas.md`, seção 6):
-/// o agente que o leme sobe e o trabalhador de pesquisa usam o do tipo dele. `[tarefas.<tipo>]` no
-/// `config.toml` troca um (`modelo`, `esforco`); o operador força outro no pedido. Nas 42 execuções,
-/// os três modelos acertaram tudo, e o Haiku custou 5% do Opus. Implementar fica no Sonnet: a
-/// medição só cobriu mudanças pequenas, e o agente que trabalha horas num PR não foi medido.
+/// O modelo e o esforço de cada tipo de tarefa, por decisão do operador em 22/12 (`docs/medidas.md`,
+/// seção 6): o agente que o leme sobe e o trabalhador de pesquisa usam o do tipo dele.
+/// `[tarefas.<tipo>]` no `config.toml` troca um (`modelo`, `esforco`); o operador força outro no
+/// pedido. Nenhum padrão do Claude é Haiku nem esforço baixo.
 pub const TASKS: [(&str, &str, &str); 4] = [
-    ("entender", "haiku", "high"),
-    ("planejar", "haiku", "high"),
+    ("entender", "sonnet", "high"),
+    ("planejar", "opus", "xhigh"),
     ("implementar", "sonnet", "high"),
-    ("revisar", "haiku", "high"),
+    ("revisar", "opus", "high"),
 ];
+
+/// O modelo e o esforço da sessão única.
+const SESSION: (&str, &str) = ("sonnet", "high");
 
 /// Os padrões de tarefa quando `backend = "agy"` (modelos Gemini do `agy models`).
 pub const AGY_TASKS: [(&str, &str, &str); 4] = [
@@ -156,7 +158,7 @@ impl Default for Strong {
     fn default() -> Strong {
         Strong {
             model: "opus".into(),
-            effort: "high".into(),
+            effort: "xhigh".into(),
         }
     }
 }
@@ -217,12 +219,38 @@ fn read_toml(path: &Path) -> Res<toml::Table> {
 }
 
 impl Config {
-    /// O modelo leve usado em trabalhadores rápidos (título de pesquisa, resumo, Slack, cards).
+    /// O modelo leve usado em trabalhadores rápidos (título de pesquisa, resumo, Slack, cards): o
+    /// trabalho muito simples.
     pub fn fast_model(&self) -> &'static str {
         match self.backend {
-            Backend::Claude => "haiku",
+            Backend::Claude => "sonnet",
             Backend::Agy => AGY_FAST_MODEL,
         }
+    }
+
+    /// O esforço que acompanha o `fast_model`.
+    pub fn fast_effort(&self) -> &'static str {
+        match self.backend {
+            Backend::Claude => "medium",
+            Backend::Agy => "low",
+        }
+    }
+
+    /// O modelo e o esforço de um trabalho ou de uma pesquisa que a sessão marcou como complexo: os
+    /// do turno difícil (`modelo_forte`, `esforco_forte`). No `agy` a marca não vale.
+    pub fn complex(&self) -> Option<(&str, &str)> {
+        (self.backend == Backend::Claude)
+            .then_some((self.strong.model.as_str(), self.strong.effort.as_str()))
+    }
+
+    /// A configuração com que uma pesquisa roda: marcada como complexa, o trabalhador vai no
+    /// `complex`.
+    pub fn for_research(&self, complex: bool) -> Config {
+        let mut cfg = self.clone();
+        if let Some((model, effort)) = self.complex().filter(|_| complex) {
+            (cfg.deep.model, cfg.deep.effort) = (model.into(), effort.into());
+        }
+        cfg
     }
 
     /// Resolve o nome de um modelo para o backend configurado.
@@ -280,7 +308,7 @@ impl Config {
             (Backend::Agy, _) => "esforco_sessao_agy",
         };
         let (def_model, def_effort, def_deep_model, def_strong_model) = match backend {
-            Backend::Claude => ("sonnet", "high", TASKS[0].1, "opus"),
+            Backend::Claude => (SESSION.0, SESSION.1, TASKS[0].1, "opus"),
             Backend::Agy => (AGY_MODEL, AGY_EFFORT, AGY_DEEP_MODEL, AGY_STRONG_MODEL),
         };
         Ok(Config {
@@ -481,6 +509,50 @@ mod tests {
             resolve_model(Backend::Agy, "haiku"),
             "gemini-4-hydrogen-high"
         );
+    }
+
+    /// Decisão do operador (22/12): Haiku só quando ele o escreve, e nenhum padrão em esforço baixo.
+    #[test]
+    fn no_claude_default_is_haiku_or_low_effort() {
+        let mut cfg = crate::fronts::tests::config("modelos-padrao");
+        cfg.backend = Backend::Claude;
+        let (strong, deep) = (Strong::default(), Deep::default());
+        let mut all: Vec<(&str, &str, &str)> = TASKS.to_vec();
+        all.extend([
+            ("sessão", SESSION.0, SESSION.1),
+            ("forte", &strong.model, &strong.effort),
+            ("pesquisa", &deep.model, &deep.effort),
+            ("leve", cfg.fast_model(), cfg.fast_effort()),
+        ]);
+        let slack = crate::slack::kind(&cfg);
+        let (card, reader) = (crate::cards::kind(&cfg), crate::cards::reader(&cfg));
+        all.extend([
+            ("slack", slack.model, slack.effort),
+            ("card", card.model, card.effort),
+            ("leitor de cards", reader.model, reader.effort),
+        ]);
+        for (who, model, effort) in all {
+            assert!(!model.contains("haiku"), "{who}: {model}");
+            assert_ne!(effort, "low", "{who}");
+        }
+    }
+
+    #[test]
+    fn a_complex_job_runs_on_the_strong_model() {
+        let mut cfg = crate::fronts::tests::config("modelos-complexo");
+        cfg.backend = Backend::Claude;
+        assert_eq!(cfg.complex(), Some(("opus", "xhigh")));
+        let deep = |c: Config| (c.deep.model, c.deep.effort);
+        assert_eq!(
+            deep(cfg.for_research(true)),
+            ("opus".to_string(), "xhigh".to_string())
+        );
+        assert_eq!(
+            deep(cfg.for_research(false)),
+            ("sonnet".to_string(), "high".to_string())
+        );
+        cfg.backend = Backend::Agy;
+        assert_eq!(cfg.complex(), None);
     }
 
     #[test]

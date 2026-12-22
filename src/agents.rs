@@ -371,9 +371,13 @@ pub fn launch_args(cfg: &Config, args: &Value, ws: &str) -> Res<Value> {
     }
     let name = s("nome").ok_or("falta nome")?;
     let text = s("briefing").or(s("texto")).ok_or("falta briefing")?;
-    // O modelo e o esforço do tipo da tarefa (`config::TASKS`), salvo o que o operador forçou.
+    // O modelo e o esforço do tipo da tarefa (`config::TASKS`), ou os do trabalho complexo, salvo o
+    // que o operador forçou.
     let kind = s("tipo").unwrap_or("implementar");
-    let (model, effort) = cfg.task(kind);
+    let (model, effort) = cfg
+        .complex()
+        .filter(|_| args["complexo"] == true)
+        .unwrap_or_else(|| cfg.task(kind));
     Ok(json!({
         "repo": full, "pasta": dir, "nome": name.chars().take(60).collect::<String>(),
         "texto": text, "tipo": kind, "modelo": s("modelo").unwrap_or(model),
@@ -735,7 +739,7 @@ pub fn follow(cfg: &Config, agents: &[Agent]) {
     }
 }
 
-/// O fim de um trabalho: a última mensagem dele vira o texto da tarefa e um Haiku a resume em duas
+/// O fim de um trabalho: a última mensagem dele vira o texto da tarefa e um modelo leve a resume em duas
 /// linhas. Terminou bem, a tarefa fica `pronto`. O resultado é texto do trabalho, que pode ter lido a
 /// web, o Slack ou um card sem o leme saber: vai marcado como de terceiros (`web`), e o turno que o
 /// recebe fica contaminado.
@@ -792,7 +796,7 @@ fn end(cfg: &Config, path: &Path, a: &Agent) -> Res<()> {
     done
 }
 
-/// O resumo de duas linhas: um Haiku com esforço baixo e nenhuma ferramenta, que só lê a última
+/// O resumo de duas linhas: o modelo leve, sem ferramenta nenhuma, que só lê a última
 /// mensagem que vai no prompt. Sem ele (falhou, passou do teto), as duas primeiras frases do texto.
 fn summarize(cfg: &Config, path: &Path, title: &str, state: &str, text: Option<&str>) -> String {
     let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
@@ -813,7 +817,7 @@ fn summarize(cfg: &Config, path: &Path, title: &str, state: &str, text: Option<&
     );
     let kind = Kind {
         model: cfg.fast_model(),
-        effort: "low",
+        effort: cfg.fast_effort(),
         cap_usd: 0.1,
         deadline: Duration::from_secs(60),
         task: Some(path),
@@ -1682,7 +1686,7 @@ mod tests {
 
     /// O trabalho que o leme começa vira uma tarefa em `tarefas/`, que acompanha o estado dele pelo
     /// CLI; a pergunta vira «precisa de você» e a resposta o faz continuar na mesma conversa; no fim,
-    /// ganha a última mensagem e o resumo de um Haiku sem ferramenta nenhuma, uma vez; o que sai da
+    /// ganha a última mensagem e o resumo de um modelo leve sem ferramenta nenhuma, uma vez; o que sai da
     /// lista para; e parar é o `claude stop`.
     #[test]
     fn a_job_asks_gets_the_answer_and_ends() {
@@ -1783,7 +1787,7 @@ mod tests {
         follow(&cfg, &[agent("parado", answered - 5_000, None)]);
         assert_eq!(tasks::load(&path).unwrap().task.state, "rodando");
 
-        // No fim: a última mensagem inteira do transcript e o resumo do Haiku, uma vez.
+        // No fim: a última mensagem inteira do transcript e o resumo do modelo leve, uma vez.
         let slug: String = repo
             .display()
             .to_string()
@@ -1810,7 +1814,7 @@ mod tests {
         assert_eq!(worker.lines().count(), 1);
         assert!(
             worker.contains("--tools  --permission-prompts none")
-                && worker.contains("--model haiku --effort low")
+                && worker.contains("--model sonnet --effort medium")
                 && worker.contains("--strict-mcp-config"),
             "{worker}"
         );
@@ -2122,13 +2126,20 @@ mod tests {
         assert_eq!(pick(json!({})), ("sonnet".into(), "high".into()));
         assert_eq!(
             pick(json!({"tipo": "revisar"})),
-            ("haiku".into(), "high".into())
+            ("opus".into(), "high".into())
         );
         assert_eq!(
             pick(json!({"tipo": "entender", "modelo": "opus", "esforco": "max"})),
             ("opus".into(), "max".into())
         );
-
+        // O planejar e o trabalho complexo vão no Opus xhigh; o que o operador forçou ainda vence.
+        let opus = || ("opus".into(), "xhigh".into());
+        assert_eq!(pick(json!({"tipo": "planejar"})), opus());
+        assert_eq!(pick(json!({"complexo": true})), opus());
+        assert_eq!(
+            pick(json!({"complexo": true, "modelo": "sonnet"})),
+            ("sonnet".into(), "xhigh".into())
+        );
         // Turno contaminado: mesmo pedido pelo operador, cartão.
         crate::actions::open_turn(&cfg, "pedidos", "Começa um trabalho na loja de novo").unwrap();
         crate::actions::contaminate(&cfg).unwrap();
@@ -2161,6 +2172,18 @@ mod tests {
             json!({"repo": "outra", "nome": "x", "briefing": "y", "ordem": "começa um trabalho na loja", "motivo": "z"}),
         );
         assert!(err && text.contains("acme/loja"), "{text}");
+
+        // Haiku que o operador não escreveu não sobe; o que ele escreveu, sobe.
+        let haiku = |said: &str| {
+            crate::actions::open_turn(&cfg, "pedidos", said).unwrap();
+            let mut a = ask("leitura", said);
+            a["modelo"] = "haiku".into();
+            call(a)
+        };
+        let (err, text) = haiku("faz a leitura do livro");
+        assert!(err && text.contains("Haiku só quando"), "{text}");
+        let (err, text) = haiku("faz a leitura do livro no Haiku");
+        assert!(!err, "{text}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

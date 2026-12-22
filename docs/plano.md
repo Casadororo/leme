@@ -130,6 +130,9 @@ desce de modelo sozinho nem nos workflows.
   acertaram tudo, e o Haiku custou 5% do Opus. Padrão: entender, planejar e revisar no Haiku,
   implementar no Sonnet, todos com esforço alto. Falta medir um trabalho longo (um PR de horas)
   antes de descer implementar ao Haiku.
+- **Decidido pelo operador em 22/12** (`docs/medidas.md`, seção 6): Haiku só quando ele o escreve.
+  Sonnet alto no geral, Sonnet médio só no muito simples, Opus alto para revisar e Opus xhigh para
+  planejar e para o que é complexo.
 - Vale também para os workflows que o leme montar: cada etapa com o modelo e o esforço dela.
 
 **Portão:** 4 semanas de uso diário antes de o leme substituir o deck.
