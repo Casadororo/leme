@@ -306,7 +306,7 @@ fn under_way(
     ws: &str,
     repo: &str,
     name: &str,
-) -> Res<Option<(String, bool, Option<String>)>> {
+) -> Res<Option<(String, bool, Option<tasks::Task>)>> {
     let job = tasks::all(cfg).into_iter().find(|s| {
         s.task.kind == "trabalho"
             && !tasks::ENDED.contains(&s.task.state.as_str())
@@ -326,7 +326,7 @@ fn under_way(
             "«{name}» {how}, é dizer_ao_trabalho, com o id {}.",
             s.task.id
         );
-        return Ok(Some((line, !stuck, Some(s.task.id))));
+        return Ok(Some((line, !stuck, Some(s.task))));
     }
     let same =
         |a: &Value| a["nome"] == name && short(a["repo"].as_str().unwrap_or_default()) == repo;
@@ -363,8 +363,13 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         .collect();
     let from = asker(t, quote);
     if let Some((line, on, job)) = under_way(cfg, &c, ws, &repo, &name)? {
-        if let (Some(from), Some(job)) = (&from, &job) {
-            requests::born(&c, from, job, "trabalho", "")?;
+        if let Some(job) = job {
+            // O que outra mensagem começou, esta só segue.
+            let kind = match job.from == from {
+                true => "trabalho",
+                false => "seguido",
+            };
+            requests::link(&c, from.as_deref(), &job.id, kind, "");
         }
         match on {
             true => with_a_job(cfg)?,
@@ -452,13 +457,12 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
     }
     let mut a = h.args.clone();
     a.as_object_mut().map(|o| o.remove(DOUBT));
-    // O «pronto, liberei» segue o pedido que esperava: o trabalho é dos dois.
-    if let (Some(from), Some(first)) = (&from, a["de"].as_str())
-        && from != first
-    {
-        requests::born(&c, from, first, requests::FOLLOWS, "")?;
+    let said = start(cfg, &c, a, s("motivo"), Some(h.id))?;
+    // O trabalho é da mensagem que o pediu e desta, que o fez começar: só ele, e não o resto do pedido.
+    if let Ok(Some((_, _, Some(job)))) = under_way(cfg, &c, ws, &repo, &name) {
+        requests::link(&c, from.as_deref(), &job.id, "trabalho", "");
     }
-    start(cfg, &c, a, s("motivo"), Some(h.id))
+    Ok(said)
 }
 
 /// Começa o trabalho conferido. O que um impedimento de fora segura vira um cartão, que é o pedido
@@ -471,7 +475,7 @@ fn start(
     rationale: &str,
     card: Option<i64>,
 ) -> Res<String> {
-    let id = actions::propose(c, cfg, "trabalho", &a, rationale, true)?;
+    let id = actions::record(c, cfg, "trabalho", &a, rationale, true)?;
     if let Some(old) = card
         && let Err(e) = actions::supersede(c, cfg, old)
     {
@@ -702,6 +706,39 @@ mod tests {
         assert_eq!(asker(&charged, fix), None, "pode ser do pedido de antes");
         let old = json!({"mensagens": [fix]});
         assert_eq!(asker(&old, fix), None, "o turno de um leme anterior");
+    }
+
+    /// O «pronto» que solta um pedido leva só ao trabalho que ele fez começar, e não ao resto do que a
+    /// mensagem antiga pediu; e a que só fala de um trabalho no ar o segue, não o começa.
+    #[test]
+    fn the_message_that_unlocks_a_request_leads_only_to_its_job() {
+        let (cfg, repo, c) = shop("ordem-ligacao", true);
+        let say = |id: &str, message: &str, name: &str| {
+            requests::add(&c, id, "geral", message, &[], false).unwrap();
+            actions::open_turn(&cfg, "geral", message).unwrap();
+            actions::edit_turn(&actions::turn_path(&cfg), |t| t["id"] = id.into()).unwrap();
+            call(&cfg, message, name).unwrap()
+        };
+        let of = |id: &str| {
+            let mut f = requests::fates(&c).unwrap().into_iter();
+            let f = f.find(|f| f.id == id).unwrap();
+            (f.fate, f.to)
+        };
+        say("a", "otimiza a animação da loja", "animação");
+        assert_eq!(of("a"), ("cartao".into(), vec!["proposta:2".into()]));
+        // Outra coisa do mesmo pedido, de antes e de depois do «pronto».
+        requests::born(&c, "a", "agenda:1", "agendado", "").unwrap();
+        crate::trust::grant(&cfg, &repo).unwrap();
+        let said = say("b", "já liberei", "animação");
+        assert!(said.starts_with("comecei"), "{said}");
+        requests::born(&c, "a", "agenda:2", "agendado", "").unwrap();
+        let job = tasks::all(&cfg)[0].task.id.clone();
+        assert_eq!(of("b"), ("trabalho".into(), vec![job.clone()]));
+        let all = ["proposta:2", "agenda:1", &job, "agenda:2"];
+        assert_eq!(of("a").1, all, "na ordem em que nasceram");
+        say("d", "e a animação da loja?", "animação");
+        assert_eq!(of("d"), ("seguido".into(), vec![job]));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
     /// O pedido segurado é o cartão que espera: sem prazo, da frente dele, e uma palavra curta o começa

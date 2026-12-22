@@ -1111,6 +1111,7 @@ pub fn task_of(reference: &str) -> &str {
 /// bloco vivo dela nesse lugar.
 pub fn record_start(cfg: &Config, c: &Connection, s: &Saved, verb: &str) -> Res<bool> {
     let t = &s.task;
+    crate::requests::link(c, t.from.as_deref(), &t.id, "trabalho", "");
     let payload = json!({"linha": format!("{verb} «{}»", t.title)});
     once(cfg, c, &t.kind, &t.id, t.ws.clone(), t.started_at, payload)
 }

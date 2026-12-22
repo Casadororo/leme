@@ -931,12 +931,29 @@ pub fn propose(
     rationale: &str,
     asked: bool,
 ) -> Res<i64> {
+    let id = record(c, cfg, kind, args, rationale, asked)?;
+    let from = get(c, id)?.from;
+    crate::requests::link(c, from.as_deref(), &format!("proposta:{id}"), "cartao", "");
+    Ok(id)
+}
+
+/// A proposta sem a ligação com a mensagem: o trabalho que começa direto também se grava como uma, e não
+/// é cartão.
+pub fn record(
+    c: &Connection,
+    cfg: &Config,
+    kind: &str,
+    args: &Value,
+    rationale: &str,
+    asked: bool,
+) -> Res<i64> {
     let t = require_turn(cfg)?;
     let contaminated = third_party(&t);
     let ws = t["ws"].as_str().unwrap_or_default();
-    let from = match args["de"].as_str() {
-        Some(id) => Some(id.to_string()),
-        None => crate::order::asker(&t, ""),
+    // Num trabalho, quem o pôs nos argumentos foi `order::work`; nos outros, só o modelo o poria.
+    let from = match (kind, args["de"].as_str()) {
+        ("trabalho" | "liberar", Some(id)) => Some(id.to_string()),
+        _ => crate::order::asker(&t, ""),
     };
     let pre = json!({"contaminado": contaminated, "turno": t["at"], "pedido": asked, "espera": true,
         "de": from});
