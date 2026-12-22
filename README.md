@@ -550,7 +550,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ### Configurações, sons, notificações, leitura, o atalho e o painel recolhido
 
-![A tela de configurações sobre o app, na seção Sons: à esquerda, as seções Aparência, Conversa, Leitura, Editor, Sons, Notificações, Agenda, Análises, Atalho e Sobre; à direita, uma linha por configuração, com o nome em negrito, a frase que explica e o controle no fim: o volume e, para «A resposta terminou», «Uma tarefa terminou» e «Precisa de você», o botão de ouvir, a lista com o som e a chave de ligar](docs/configuracoes-sons.png)
+![A tela de configurações sobre o app, na seção Sons: à esquerda, as seções Aparência, Conversa, Leitura, Editor, Sons, Voz, Notificações, Agenda, Análises, Regras, Atalho e Sobre; à direita, uma linha por configuração, com o nome em negrito, a frase que explica e o controle no fim: o volume e, para «A resposta terminou», «Uma tarefa terminou» e «Precisa de você», o botão de ouvir, a lista com o som e a chave de ligar](docs/configuracoes-sons.png)
 
 - **Configurações** pela engrenagem do topo ou Ctrl+, (Esc fecha), no desenho do Obsidian: as
   seções à esquerda e uma linha por configuração. Só aparece o que existe:
@@ -772,7 +772,8 @@ no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o modal.
 - Uma regra vale no trabalho seguinte e na próxima mensagem. Ela não libera nada: o seu Enter e os
   bloqueios continuam iguais, e a pesquisa na web nunca recebe as suas regras.
 - A limpeza nunca descarta: com arquivo sem commit, commit que não foi enviado, PR aberto ou sessão
-  rodando, a cópia fica.
+  rodando (também a que você abriu num terminal, dentro da cópia), ela fica. O que o git ignora, como
+  um `.env.local`, sai com a cópia.
 
 #### Dizer ao trabalho que roda (fase 5)
 

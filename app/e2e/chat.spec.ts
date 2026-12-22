@@ -59,6 +59,7 @@ test('o cartão que chega não toma as teclas, e o de outra frente vai para a co
   expect(keyFor(card(1), 'x')).toEqual({ choice: 'refuse' })
   expect(keyFor(card(1), 'e no frete?')).toBeNull()
   expect(keyFor(merge, 'e')).toBeNull()
+  expect(keyFor({ ...card(8), editable: true }, 'e')).toEqual({ choice: 'edit' })
   expect(keyFor(merge, 'acme/loja#32 ')).toEqual({ choice: 'approve', text: 'acme/loja#32' })
   expect(keyFor(board, 'q acme-dados')).toEqual({ choice: 'board', text: 'acme-dados' })
 })

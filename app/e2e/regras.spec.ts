@@ -61,11 +61,24 @@ test('as regras de trabalho: ver, mudar, desligar, voltar ao padrão, e mudar pe
       await expect(mine).toHaveCount(0)
       expect(saved(demo)).not.toContain('limpeza')
 
-      // A regra só dele, e tirá-la.
+      // O que o núcleo recusa (um caractere que não aparece) não fica no campo como se valesse.
+      const pr = view.getByLabel('Texto de Um trabalho por PR')
+      const whole = await pr.inputValue()
+      await pr.fill('Dois\u200b por PR.')
+      await pr.press('Enter')
+      await expect(pr).toHaveValue(whole)
+      expect(saved(demo)).not.toContain('por PR')
+
+      // A regra só dele, e tirá-la. Recusada, ela continua escrita no campo.
       await view.getByRole('button', { name: 'Acrescentar uma regra' }).click()
+      await view.getByLabel('Regra nova').fill('O PR\u200b diz como testar.')
+      await view.getByLabel('Regra nova').press('Enter')
+      await expect(page.getByText('caractere que não aparece na tela')).toHaveCount(2)
+      await expect(view.getByLabel('Regra nova')).toHaveValue('O PR\u200b diz como testar.')
       await view.getByLabel('Regra nova').fill('O PR diz como testar.')
       await view.getByLabel('Regra nova').press('Enter')
       await expect(view.getByLabel('Regra sua')).toHaveValue('O PR diz como testar.')
+      await expect(view.getByLabel('Regra nova')).toHaveCount(0)
       await view.getByRole('button', { name: 'Tirar esta regra' }).click()
       await expect(view.getByLabel('Regra sua')).toHaveCount(0)
 
@@ -78,6 +91,7 @@ test('as regras de trabalho: ver, mudar, desligar, voltar ao padrão, e mudar pe
       const card = page.getByTestId('proposta-1')
       await expect(card).toContainText('Implementar: Opus, esforço alto')
       expect(saved(demo)).not.toContain('opus')
+      await expect(card.getByRole('button', { name: 'Editar' })).toHaveCount(0)
       await card.getByRole('button', { name: 'Mudar' }).click()
       await expect.poll(() => saved(demo)).toContain('modelo = "opus"')
       const again = await rules(page)

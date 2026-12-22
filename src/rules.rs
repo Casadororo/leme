@@ -152,8 +152,10 @@ pub fn trouble(cfg: &Config) -> Option<String> {
 
 /// O arquivo que não se lê vale como nenhum, com o aviso no stderr; `apply` não grava por cima dele.
 fn load(cfg: &Config) -> File {
+    static SAID: std::sync::Once = std::sync::Once::new();
     read(&cfg.conf_dir).unwrap_or_else(|e| {
-        eprintln!("leme: {e}; valem as regras padrão");
+        // Uma vez: a tela relê as regras a cada segundo.
+        SAID.call_once(|| eprintln!("leme: {e}; valem as regras padrão"));
         File::default()
     })
 }
@@ -399,19 +401,24 @@ pub fn check(cfg: &Config, ch: &RuleChange) -> Res<String> {
     })
 }
 
-/// Os argumentos da proposta de uma troca: ela, o nome da regra e a frase que o cartão mostra.
+/// Os argumentos da proposta de uma troca: ela, a regra como está agora, o nome dela e a frase que o
+/// cartão mostra.
 pub fn proposal(cfg: &Config, ch: &RuleChange) -> Res<serde_json::Value> {
     let said = check(cfg, ch)?;
-    let name = list(cfg)
-        .into_iter()
-        .find(|r| r.id == ch.id)
-        .map_or("Regra nova".into(), |r| r.name);
-    Ok(serde_json::json!({"mudanca": ch, "regra": name, "texto": said}))
+    let now = list(cfg).into_iter().find(|r| r.id == ch.id);
+    let name = now.as_ref().map_or("Regra nova", |r| &r.name);
+    Ok(serde_json::json!({"mudanca": ch, "regra": name, "texto": said, "antes": now}))
 }
 
-/// Executa a proposta aprovada.
+/// Executa a proposta aprovada, se a regra ainda é a que o cartão viu: ele espera dias, e o `sua-1` que
+/// o operador tirou pela tela pode ser hoje o de outra regra.
 pub fn run(cfg: &Config, args: &serde_json::Value) -> Res<crate::actions::Done> {
     let ch: RuleChange = serde_json::from_value(args["mudanca"].clone())?;
+    if list(cfg).iter().find(|r| r.id == ch.id).cloned()
+        != serde_json::from_value(args["antes"].clone())?
+    {
+        return Err("a regra mudou depois deste cartão, e nada foi trocado: peça de novo".into());
+    }
     Ok(crate::actions::Done::new(apply(cfg, &ch)?, None))
 }
 
@@ -580,6 +587,25 @@ mod tests {
         assert!(apply(&cfg, &text("pr", " ")).is_err());
         assert!(apply(&cfg, &text("pr", "a\u{202e}b")).is_err());
         assert_eq!(rule(&cfg, "pr").text, "Dois por PR.");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O cartão que esperou enquanto a regra mudava pela tela não troca nada.
+    #[test]
+    fn a_card_never_changes_a_rule_that_is_no_longer_the_same() {
+        let cfg = config("regras-cartao");
+        apply(&cfg, &text("", "A.")).unwrap();
+        let args = proposal(&cfg, &change("sua-1")).unwrap();
+        let edit = proposal(&cfg, &text("sua-1", "A melhor.")).unwrap();
+        apply(&cfg, &change("sua-1")).unwrap();
+        assert!(run(&cfg, &args).is_err(), "a regra já saiu");
+        apply(&cfg, &text("", "B.")).unwrap();
+        assert!(run(&cfg, &args).is_err() && run(&cfg, &edit).is_err());
+        assert_eq!(rule(&cfg, "sua-1").text, "B.");
+        run(&cfg, &proposal(&cfg, &change("sua-1")).unwrap()).unwrap();
+        assert!(!list(&cfg).iter().any(|r| r.id == "sua-1"));
+        run(&cfg, &proposal(&cfg, &text("", "C.")).unwrap()).unwrap();
+        assert_eq!(rule(&cfg, "sua-1").text, "C.");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

@@ -857,6 +857,13 @@ pub fn approve(
     decide_as(c, cfg, id, "aprovada", Some(&p.args_hash), None)
 }
 
+pub const NOT_EDITABLE: &str = "este cartão não se edita: recuse e peça outro";
+
+/// O texto do cartão é o que vai sair, e não a descrição do alvo (T3) nem a de uma troca de regra.
+pub fn editable(p: &Proposal) -> bool {
+    confirm(p).is_none() && p.kind != "regra"
+}
+
 /// O operador editou o texto: a proposta continua pendente e pede o Enter de novo. Um T3 não se
 /// edita: o texto dele é só a descrição do alvo.
 pub fn edit_text(c: &Connection, cfg: &Config, id: i64, text: &str) -> Res<()> {
@@ -867,8 +874,8 @@ pub fn edit_text(c: &Connection, cfg: &Config, id: i64, text: &str) -> Res<()> {
 /// o Enter de novo, e a troca vai para o log de ações.
 pub fn edit(c: &Connection, cfg: &Config, id: i64, change: impl FnOnce(&mut Value)) -> Res<()> {
     let mut p = get(c, id)?;
-    if confirm(&p).is_some() || p.kind == "regra" {
-        return Err("este cartão não se edita: recuse e peça outro".into());
+    if !editable(&p) {
+        return Err(NOT_EDITABLE.into());
     }
     change(&mut p.args);
     c.execute(

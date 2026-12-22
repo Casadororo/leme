@@ -295,6 +295,9 @@ pub enum Out {
         /// O que o operador pode trocar antes do Enter, além do texto (o quadro de um card).
         #[serde(default)]
         swap: Option<Swap>,
+        /// O texto se edita antes do Enter.
+        #[serde(default)]
+        editable: bool,
         /// Dá para cancelar enquanto roda, até a escrita passar pelo portão.
         #[serde(default)]
         cancelable: bool,
@@ -724,6 +727,8 @@ pub struct Chat<'a> {
     waiting: Vec<crate::watch::Waiting>,
     /// As regras de trabalho que a tela já recebeu: a conversa as muda noutro processo (`leme mcp`).
     rules: Vec<Rule>,
+    /// O que impede de ler o arquivo das regras, já dito na conversa.
+    rules_trouble: Option<String>,
     /// O número do pedido de leitura em voz alta que vale: a thread de outro (mais velho) desiste.
     speech: Arc<AtomicU64>,
 }
@@ -854,11 +859,7 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
             fronts::index_line(&fronts, time::now_ms())
         ),
     });
-    let rules = crate::rules::trouble(cfg).map(|e| {
-        format!(
-            "não li as suas regras de trabalho, e até o arquivo ser corrigido valem as padrão: {e}"
-        )
-    });
+    let rules = chat.rules_trouble.as_deref().map(rules_unread);
     for text in old_keys(cfg).into_iter().chain(rules) {
         chat.tx.show(Out::Note {
             level: Level::Warn,
@@ -1017,6 +1018,7 @@ impl<'a> Chat<'a> {
             sessions: Vec::new(),
             waiting: Vec::new(),
             rules: Vec::new(),
+            rules_trouble: crate::rules::trouble(cfg),
             speech: Arc::default(),
         }
     }
@@ -2506,6 +2508,13 @@ impl<'a> Chat<'a> {
 
     /// As regras de trabalho, quando mudaram desde a última vez que a tela as recebeu.
     fn rules_panel(&mut self) {
+        let trouble = crate::rules::trouble(self.cfg);
+        if trouble != self.rules_trouble {
+            if let Some(e) = &trouble {
+                self.note(Level::Warn, rules_unread(e));
+            }
+            self.rules_trouble = trouble;
+        }
         let rules = crate::rules::list(self.cfg);
         if rules != self.rules {
             self.rules.clone_from(&rules);
@@ -2806,6 +2815,9 @@ impl Chat<'_> {
             (Choice::Edit, Some(t)) => {
                 actions::edit_text(&self.c, self.cfg, id, t.trim())?;
                 self.show(id)?;
+            }
+            (Choice::Edit, None) if !actions::editable(&actions::get(&self.c, id)?) => {
+                self.note(Level::Warn, actions::NOT_EDITABLE);
             }
             (Choice::Edit, None) => {
                 self.editing = Some(id);
@@ -3358,6 +3370,7 @@ fn card_out(p: &actions::Proposal) -> Res<Out> {
         whole,
         warn: actions::warning(p),
         swap: actions::swap(p),
+        editable: actions::editable(p),
         cancelable: actions::cancelable(&p.kind),
         tier_label: actions::tier_words(t).into(),
         opens: p.args["rotulo"].as_str().and_then(actions::clean_label),
@@ -3367,6 +3380,11 @@ fn card_out(p: &actions::Proposal) -> Res<Out> {
             || hidden.as_ref().is_some_and(|h| h.1),
         hides: hidden.map(|h| h.0),
     })
+}
+
+/// O aviso de que o arquivo das regras não se lê.
+fn rules_unread(e: &str) -> String {
+    format!("não li as suas regras de trabalho, e até o arquivo ser corrigido valem as padrão: {e}")
 }
 
 /// A tarefa de uma ação aprovada que roda ao lado (o envio, o card, o merge), gravada antes de ela
@@ -4242,6 +4260,53 @@ pub mod tests {
             _ => None,
         });
         assert_eq!(line.as_deref(), Some("✓ acme/loja#12 mergeado"));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O `regras.toml` que quebra com o leme aberto: a conversa avisa uma vez. E o `e` no cartão de uma
+    /// regra diz na hora que ele não se edita, antes de o operador escrever.
+    #[test]
+    fn a_broken_rules_file_is_said_once_and_a_rule_card_is_not_edited() {
+        let cfg = config("regras-aviso");
+        cfg.ensure_data_dir().unwrap();
+        std::fs::create_dir_all(&cfg.conf_dir).unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let warned = || {
+            rx.try_iter()
+                .filter(|o| {
+                    matches!(
+                        o,
+                        Out::Note {
+                            level: Level::Warn,
+                            ..
+                        }
+                    )
+                })
+                .count()
+        };
+        r.rules_panel();
+        assert_eq!(warned(), 0);
+        std::fs::write(cfg.conf_dir.join("regras.toml"), "[regras").unwrap();
+        r.rules_panel();
+        r.rules_panel();
+        assert_eq!(warned(), 1);
+        std::fs::write(cfg.conf_dir.join("regras.toml"), "").unwrap();
+        r.rules_panel();
+
+        actions::open_turn(&cfg, "geral", "usa opus").unwrap();
+        let opus = RuleChange {
+            id: "implementar".into(),
+            model: Some("opus".into()),
+            ..Default::default()
+        };
+        let args = crate::rules::proposal(&cfg, &opus).unwrap();
+        let id = actions::propose(&r.c, &cfg, "regra", &args, "x", false).unwrap();
+        actions::close_turn(&cfg);
+        read(&mut r, id);
+        assert_eq!(warned(), 0);
+        r.say("e").unwrap();
+        assert!(warned() == 1 && r.editing.is_none());
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

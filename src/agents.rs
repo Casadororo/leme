@@ -90,7 +90,8 @@ fn parse(cfg: &Config, raw: &[Value], last: &mut Last, ours: &HashSet<String>) -
     raw.iter()
         .filter_map(|v| {
             let s = |k: &str| v[k].as_str();
-            let (id, cwd) = (s("id")?, s("cwd")?);
+            // A que o operador abriu num terminal vem sem `id`: só a limpeza olha para ela.
+            let (id, cwd) = (s("id").unwrap_or_default(), s("cwd")?);
             let session = s("sessionId").unwrap_or_default();
             let (said, plan) = match ours.contains(id) {
                 true => last.get(&cfg.claude_dir, cwd, session),
@@ -289,6 +290,38 @@ fn prs_of(cfg: &Config, s: &Saved, dir: &Path, by_branch: bool) -> Option<Vec<ta
     }
     prs.truncate(tasks::MAX_LIST);
     Some(prs)
+}
+
+/// Os PRs de um trabalho que acabou. Sem nenhum pela branch, valem os do repositório dele com link na
+/// mensagem final: quem trabalhou fora da pasta da sessão (o jeito próprio do repositório) só os diz
+/// ali. O estado vem do `gh`; sem ele, contam como abertos.
+fn last_prs(cfg: &Config, s: &mut Saved, dir: &Path) {
+    let mut prs = prs_of(cfg, s, dir, on_branch(cfg, s, dir));
+    if s.task.prs.is_empty()
+        && prs.as_ref().is_none_or(Vec::is_empty)
+        && let (Some(repo), Some(text)) = (s.repos.first(), &s.task.text)
+    {
+        let mut linked: Vec<tasks::Pr> = vec![];
+        for rest in text
+            .split(&format!("https://github.com/{repo}/pull/"))
+            .skip(1)
+        {
+            let n: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            let name = format!("{repo}#{n}");
+            if !n.is_empty() && !linked.iter().any(|p| p.name == name) {
+                linked.push(tasks::Pr {
+                    name,
+                    title: String::new(),
+                    state: "aberto".into(),
+                });
+            }
+        }
+        s.task.prs = linked;
+        prs = prs_of(cfg, s, dir, false);
+    }
+    if let Some(prs) = prs {
+        s.task.prs = prs;
+    }
 }
 
 /// A branch da pasta é a do trabalho, enquanto ele roda: ele está fora da pasta do operador, ou é nela
@@ -904,6 +937,9 @@ fn end(cfg: &Config, path: &Path, a: &Agent) -> Res<()> {
         {
             return Ok(());
         }
+        // Quem terminou com o leme fechado nunca passou pelo `follow` rodando.
+        s.conversa = Some(a.session.clone());
+        s.pasta = Some(a.cwd.clone());
         let text = transcript(&cfg.claude_dir, &a.cwd, &a.session).and_then(|p| {
             let len = std::fs::metadata(&p).ok()?.len();
             last_reply(&p, len, TEXT_CHARS)
@@ -929,9 +965,7 @@ fn end(cfg: &Config, path: &Path, a: &Agent) -> Res<()> {
         if let Some(files) = changed(&dir) {
             s.task.files = files;
         }
-        if let Some(prs) = prs_of(cfg, &s, &dir, on_branch(cfg, &s, &dir)) {
-            s.task.prs = prs;
-        }
+        last_prs(cfg, &mut s, &dir);
         s.web = true;
         tasks::save(path, &s)
     })();
@@ -1429,9 +1463,7 @@ pub fn run_agy_job(cfg: &Config, id: &str, resume_file: Option<&Path>) -> Res<()
         if let Some(files) = changed(&dir) {
             s.task.files = files;
         }
-        if let Some(prs) = prs_of(cfg, &s, &dir, on_branch(cfg, &s, &dir)) {
-            s.task.prs = prs;
-        }
+        last_prs(cfg, &mut s, &dir);
         s.web = true;
     }
     tasks::save(&path, &s)?;
@@ -1600,8 +1632,9 @@ pub fn sweep(cfg: &Config) {
                 }
             }
         }
+        // A que o operador abriu num terminal (sem `id`) está viva enquanto aparece na lista.
         if alive.iter().flatten().any(|a| {
-            ["rodando", ASKS].contains(&a.state.as_str())
+            (a.id.is_empty() || ["rodando", ASKS].contains(&a.state.as_str()))
                 && (a.id == *cli_id
                     || Some(&a.session) == s.conversa.as_ref()
                     || (copy && Path::new(&a.cwd).starts_with(&dir)))
@@ -1645,7 +1678,9 @@ pub fn sweep(cfg: &Config) {
 // O git do leme não entra em submódulo (`git::STAY_OUT`), então a cópia que tem um nunca sai.
 fn sent(dir: &Path) -> bool {
     !dir.join(".gitmodules").exists()
-        && git(dir, &["status", "--porcelain"]).is_some_and(|o| o.is_empty())
+        // Dito aqui, porque o `status.showUntrackedFiles=no` do operador esconderia o arquivo novo.
+        && git(dir, &["status", "--porcelain", "--untracked-files=normal"])
+            .is_some_and(|o| o.is_empty())
         && git(dir, &["branch", "-r", "--contains", "HEAD"]).is_some_and(|o| !o.is_empty())
 }
 
@@ -1886,8 +1921,12 @@ mod tests {
             list.iter()
                 .map(|a| (a.id.as_str(), a.state.as_str(), a.started_at))
                 .collect::<Vec<_>>(),
-            [("aaaa1111", "pronto", 7), ("bbbb2222", "rodando", 8)],
-            "a sessão sem id curto (a interativa) nem entra"
+            [
+                ("aaaa1111", "pronto", 7),
+                ("bbbb2222", "rodando", 8),
+                ("", "parado", 0)
+            ],
+            "a do terminal do operador vem sem id"
         );
         let first = list[0].last.as_deref().unwrap();
         assert!(first.starts_with("Corrigi o frete; senha="), "{first}");
@@ -2590,6 +2629,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// O trabalho que terminou sem o leme o ver rodando: o fim grava a pasta e a conversa dele, e o PR
+    /// que só a mensagem final diz conta, para a limpeza não o tomar por um trabalho sem PR.
+    #[test]
+    fn a_job_that_ends_unseen_keeps_its_folder_and_the_pr_it_wrote() {
+        crate::brain::tests::use_fake_claude();
+        crate::merge::tests::use_fake_gh();
+        let mut cfg = config("fim-sem-ver");
+        cfg.ensure_data_dir().unwrap();
+        cfg.claude_dir = cfg.data_dir.join("conta");
+        let repo = repo_with_remote(&cfg);
+        cfg.repos = vec![("acme/loja".into(), repo.clone())];
+        let cwd = repo.display().to_string();
+        let projects = cfg.claude_dir.join("projects/x");
+        std::fs::create_dir_all(&projects).unwrap();
+        std::fs::create_dir_all(cfg.data_dir.join("run")).unwrap();
+        let said = "Pronto: https://github.com/acme/loja/pull/52. Parecido com \
+                    https://github.com/acme/outra/pull/9 (https://github.com/acme/loja/pull/52).";
+        let line = json!({"type": "assistant", "timestamp": "2026-12-15T12:00:00Z",
+            "sessionId": "s-1", "message": {"content": [{"type": "text", "text": said}]}});
+        std::fs::write(projects.join("s-1.jsonl"), format!("{line}\n")).unwrap();
+        let path = tasks::path(&cfg, "trabalho:1");
+        let s = Saved {
+            task: Task {
+                id: "trabalho:1".into(),
+                kind: "trabalho".into(),
+                state: "rodando".into(),
+                ..Task::default()
+            },
+            repos: vec!["acme/loja".into()],
+            cli: Some("1a2b3c4d".into()),
+            limpo: Some(false),
+            ..Saved::default()
+        };
+        tasks::save(&path, &s).unwrap();
+        let a = Agent {
+            id: "1a2b3c4d".into(),
+            session: "s-1".into(),
+            cwd: cwd.clone(),
+            state: "pronto".into(),
+            started_at: 1,
+            last: None,
+            plan: vec![],
+        };
+        follow(&cfg, &[a]);
+        let mut s = tasks::load(&path).unwrap();
+        assert_eq!((&s.pasta, s.conversa.as_deref()), (&Some(cwd), Some("s-1")));
+        let prs: Vec<_> = s.task.prs.iter().map(|p| (&*p.name, &*p.state)).collect();
+        assert_eq!(prs, [("acme/loja#52", "aberto")]);
+        s.task.ended_at = Some(time::now_ms() - DAY_MS - 1);
+        tasks::save(&path, &s).unwrap();
+        sweep(&cfg);
+        assert!(!repo.join("args-rm.txt").exists(), "o PR dele está aberto");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// A limpeza: só o trabalho que o leme abriu e que acabou, com o PR fechado ou um dia depois, e
     /// nunca com mudança que o remoto não tem. A branch que o trabalho renomeou sai junto.
     #[test]
@@ -2649,6 +2743,11 @@ mod tests {
         run(&copy, &["push", "-q", "-u", "origin", "fix/soma"]);
         std::fs::write(copy.join("novo.txt"), "x").unwrap();
         assert!(!job(&|_| ()), "há arquivo sem commit");
+        run(&repo, &["config", "status.showUntrackedFiles", "no"]);
+        assert!(
+            !job(&|_| ()),
+            "nem com o git dele calado sobre arquivo novo"
+        );
         std::fs::remove_file(copy.join("novo.txt")).unwrap();
         assert!(!job(&|s| s.task.prs.clear()), "acabou agora, sem PR");
         let day = |s: &mut Saved| s.task.ended_at = Some(time::now_ms() - DAY_MS - 1);
@@ -2690,6 +2789,16 @@ mod tests {
                 json!([{"id": id, "sessionId": "c", "cwd": cwd, "state": state, "status": status}]);
             std::fs::write(&alive, list.to_string()).unwrap();
             assert!(!job(&|_| ()), "{id} {status}");
+        }
+        // A que ele abriu no terminal não tem `id` nem `state`.
+        for (dir, session) in [(path_of.as_str(), "outra"), ("/src/outra", "conversa-1")] {
+            let list = json!([{"pid": 3, "kind": "interactive", "cwd": dir, "sessionId": session,
+                               "status": "idle"}]);
+            std::fs::write(&alive, list.to_string()).unwrap();
+            assert!(
+                !job(&|s| s.conversa = Some("conversa-1".into())),
+                "terminal aberto em {dir}"
+            );
         }
         std::fs::write(&alive, "x").unwrap();
         assert!(!job(&|_| ()), "sem saber o que roda, nada sai");

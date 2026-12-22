@@ -98,9 +98,8 @@ pub fn run_gh(args: &[String]) -> Res<()> {
             Ok(())
         }
         (Some("pr"), Some("list")) => {
-            let has = std::fs::read_to_string(demo_dir.join("loja/src/importacao.rs"))
-                .is_ok_and(|s| s.contains("conferir_chave"));
-            if !has {
+            // O trabalho que confere a chave deixa a marca quando muda o código.
+            if !demo_dir.join("pr-91").exists() {
                 println!("[]");
             } else {
                 println!(
@@ -430,7 +429,21 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
         .count();
     let id = format!("d0c0b00{}", count + 1);
     std::fs::write(jobs.join(format!("{id}.nome")), &name)?;
-    let pwd = std::env::current_dir()?;
+    let mut pwd = std::env::current_dir()?;
+    // Como o CLI: `--worktree <nome>` trabalha numa cópia do repositório, numa branch dela.
+    if let Some(w) = args.windows(2).find(|w| w[0] == "--worktree") {
+        let copy = pwd.join(".claude/worktrees").join(&w[1]);
+        let made = crate::platform::program("git")
+            .args(["worktree", "add", "-q", "-b"])
+            .arg(format!("worktree-{}", w[1]))
+            .arg(&copy)
+            .stdin(std::process::Stdio::null())
+            .output()?;
+        if !made.status.success() {
+            return Err("o git não criou a cópia do demo".into());
+        }
+        pwd = copy;
+    }
     std::fs::write(
         jobs.join(format!("{id}.pasta")),
         pwd.to_string_lossy().as_ref(),
@@ -503,13 +516,14 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
         let mut f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open("src/importacao.rs")?;
+            .open(pwd.join("src/importacao.rs"))?;
         f.write_all(b"fn conferir_chave() {}\n// confere a chave antes de gravar\n")?;
-        std::fs::create_dir_all("tests")?;
+        std::fs::create_dir_all(pwd.join("tests"))?;
         std::fs::write(
-            "tests/importacao.rs",
+            pwd.join("tests/importacao.rs"),
             "#[test]\nfn lote_com_chave_repetida() {}\n",
         )?;
+        std::fs::write(demo_dir.join("pr-91"), "")?;
         std::fs::write(
             jobs.join(format!("{id}.pergunta")),
             (now + 7000).to_string(),

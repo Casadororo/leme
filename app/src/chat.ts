@@ -150,7 +150,7 @@ export function keyFor(p: Proposal, text: string): { choice: Choice; text?: stri
   const t = text.trim()
   if (!t) return { choice: 'approve' }
   if (t === 'x') return { choice: 'refuse' }
-  if (t === 'e' && !p.confirm) return { choice: 'edit' }
+  if (t === 'e' && p.editable) return { choice: 'edit' }
   if (p.confirm && t === p.confirm) return { choice: 'approve', text: t }
   if (p.swap && t.startsWith(`${p.swap.key} `)) return { choice: 'board', text: t.slice(p.swap.key.length).trim() }
   return null

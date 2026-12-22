@@ -83,6 +83,10 @@ warn: string | null,
  */
 swap: Swap | null, 
 /**
+ * O texto se edita antes do Enter.
+ */
+editable: boolean, 
+/**
  * Dá para cancelar enquanto roda, até a escrita passar pelo portão.
  */
 cancelable: boolean, 

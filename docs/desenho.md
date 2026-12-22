@@ -413,8 +413,8 @@ Como o operador quer os trabalhos, as análises e as pesquisas que o leme abre. 
 esforço ditos por tipo, e o leme limpa o que abriu. O operador muda, desliga, acrescenta e volta ao
 padrão pela conversa ou em Configurações › Regras.
 
-- **Onde fica.** `regras.toml` guarda só a diferença: o id de uma padrão com o texto dele (vazio:
-  desligada), as regras só dele e o modelo e o esforço que ele escolheu por tipo. Uma versão nova
+- **Onde fica.** `regras.toml` guarda só a diferença: o id de uma padrão com o texto dele, as
+  desligadas, as regras só dele e o modelo e o esforço que ele escolheu por tipo. Uma versão nova
   troca as padrão sem tocar nas dele. Se o arquivo não se lê, valem as padrão no texto, nenhuma troca
   grava por cima, e o núcleo não limpa nem escolhe a cópia sozinho.
 - **Onde entra.** No prompt da conversa (`rules::for_chat`), com o id de cada uma, e no briefing de todo

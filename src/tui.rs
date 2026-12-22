@@ -1222,6 +1222,7 @@ mod tests {
                 whole: true,
                 warn: None,
                 swap: None,
+                editable: true,
                 cancelable: true,
             },
         ] {

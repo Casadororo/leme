@@ -1,7 +1,7 @@
 // Configurações › Regras: como o leme trabalha num pedido. Cada regra diz se é a padrão ou a do
 // operador, muda aqui ou pela conversa, e volta ao padrão. Quem guarda e confere é o núcleo
 // (`rules.rs`): cada troca vai sozinha a ele, e a tela mostra a lista que ele devolve.
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Rule } from './protocol/Rule'
 import type { RuleChange } from './protocol/RuleChange'
 
@@ -28,6 +28,8 @@ export default function Rules({ rules, change }: { rules: Rule[]; change: Change
   const [adding, setAdding] = useState(false)
   const kinds = rules.filter((r) => r.model !== null)
   const own = rules.filter((r) => r.standard === null)
+  // O campo da regra nova só fecha quando ela chega à lista: a que o núcleo recusa continua escrita.
+  useEffect(() => setAdding(false), [own.length])
   return (
     <>
       <p className="r-intro">Dizem como o leme faz os trabalhos que abre. Mude aqui, ou diga na conversa («a partir de agora…») e confirme o cartão.</p>
@@ -70,10 +72,7 @@ export default function Rules({ rules, change }: { rules: Rule[]; change: Change
             label="Regra nova"
             text=""
             focus
-            save={(text) => {
-              setAdding(false)
-              if (text) change({ id: '', text })
-            }}
+            save={(text) => (text ? change({ id: '', text }) : setAdding(false))}
           />
         ) : (
           <button className="r-add" onClick={() => setAdding(true)}>
@@ -114,7 +113,7 @@ function Words({ r, change, label }: { r: Rule; change: Change; label: string })
         <b>Desligada.</b> {r.text}
       </p>
     )
-  return <Text key={r.text} label={label} text={r.text} save={(text) => change(text ? { id: r.id, text } : { id: r.id, on: false })} />
+  return <Text key={r.text} label={label} text={r.text} from={r} save={(text) => change(text ? { id: r.id, text } : { id: r.id, on: false })} />
 }
 
 function Whose({ r }: { r: Rule }) {
@@ -130,11 +129,17 @@ function Back({ r, change, label }: { r: Rule; change: Change; label: string }) 
 }
 
 /** O texto de uma regra, que cresce com o que se escreve: vai ao núcleo quando se sai do campo ou com
- * Enter. Um texto igual não vai. */
-function Text({ label, text, save, focus }: { label: string; text: string; save: (t: string) => void; focus?: boolean }) {
+ * Enter. Um texto igual não vai. O que o núcleo recusa volta ao que vale: ele devolve a lista de novo, e
+ * a regra (`from`) é outro objeto com o mesmo texto. */
+function Text({ label, text, save, focus, from }: { label: string; text: string; save: (t: string) => void; focus?: boolean; from?: Rule }) {
   const [draft, setDraft] = useState(text)
+  const box = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => {
+    if (from && document.activeElement !== box.current) setDraft(text)
+  }, [from])
   return (
     <textarea
+      ref={box}
       className="r-text"
       aria-label={label}
       value={draft}
