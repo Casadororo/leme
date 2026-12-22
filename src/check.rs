@@ -4,7 +4,7 @@
 use crate::time;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -22,14 +22,18 @@ fn cache() -> &'static Cache {
 
 /// Roda um dos programas permitidos (`gh`, `git`) com prazo; `None` se falhar ou demorar. O `gh`
 /// é o de `LEME_GH` nos testes e no demo, como em `merge.rs`.
-/// A saída é lida enquanto ele roda, para uma resposta maior que o pipe não travá-lo.
 pub fn run(prog: &str, args: &[&str]) -> Option<String> {
     let prog = match prog {
         "gh" => std::env::var("LEME_GH").unwrap_or_else(|_| prog.into()),
         _ => prog.into(),
     };
-    let mut child = crate::git::guard(&mut crate::platform::program(&prog))
-        .args(args)
+    output(crate::git::guard(&mut crate::platform::program(&prog)).args(args))
+}
+
+/// A saída de um comando curto, com prazo; `None` se falhar ou demorar. Ela é lida enquanto ele roda,
+/// para uma resposta maior que o pipe não travá-lo.
+pub fn output(cmd: &mut Command) -> Option<String> {
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

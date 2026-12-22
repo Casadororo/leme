@@ -270,9 +270,11 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
 - **Modelo e esforço** são configuráveis por backend (`modelo_sessao`, `esforco_sessao`; no `agy`,
   `modelo_sessao_agy` e `esforco_sessao_agy`); o padrão do Claude é o Sonnet com esforço alto.
 - **O prompt é sempre o de agora.** O Claude Code grava o prompt na primeira mensagem de uma conversa e o
-  repete ao retomar, e a do leme é uma só, que vive muito: sem o `--system-prompt-snapshot off`, ela seguiria
-  com as instruções da versão em que nasceu. O cache continua valendo entre as mensagens
-  (`docs/medidas.md`, seção 10). O CLI que não conhece a opção (antes do 2.1.267) sobe sem ela.
+  repete ao retomar, até ela ser compactada, e a do leme é uma só, que vive muito: sem o
+  `--system-prompt-snapshot off`, ela seguiria com as instruções da versão em que nasceu. O cache continua
+  valendo entre as mensagens (`docs/medidas.md`, seção 10). Quando o prompt muda (uma versão nova, uma regra,
+  uma pasta, os títulos das regras de um repositório), a primeira mensagem do processo seguinte grava o
+  contexto de novo, uma vez. O CLI que não conhece a opção (antes do 2.1.267) sobe sem ela.
 - **Sobe numa pasta vazia** (`<dados>/cerebro`): o que o núcleo escreve para ela (a regra do
   portão, o turno) fica na `run/`, que nenhuma ferramenta dela alcança.
 - **Ela lê direto.** Read, Grep, Glob, `git` e `gh` de leitura no `Bash` (com filtros depois de um

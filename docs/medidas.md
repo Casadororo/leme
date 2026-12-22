@@ -513,7 +513,7 @@ sobe de novo com «VERDE» no `--system-prompt`; a pergunta é qual é a palavra
   (11.806, 11.821, 11.837 e 11.853 tokens) e gravou só o novo (15, 16, 16 e 421), também depois de fechar
   e retomar com o mesmo prompt. Sem a opção é igual (leu 11.389, 11.402 e 11.418; gravou 13, 16 e 420). O
   prompt que mudou se grava de novo uma vez, na primeira mensagem depois da troca.
-- **No leme inteiro** (`leme serve --sem-vigia`, dados à parte): uma conversa nascida na versão anterior,
+- **No leme inteiro** (`leme serve --sem-vigia`, dados à parte, com o Slack da conta ligado): uma conversa nascida na versão anterior,
   com uma pasta a mais no `repos.toml` antes de subir de novo. Na versão nova ela citou a pasta nova; na
   anterior, não. A primeira mensagem depois da troca gravou o contexto de novo (30.170 tokens, US$ 0,12), e
   as seguintes leram tudo do cache (30.170 e 30.356 lidos, 186 e 169 gravados, US$ 0,004 cada).

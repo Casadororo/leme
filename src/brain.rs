@@ -580,17 +580,13 @@ pub fn claude_at(account: &std::path::Path) -> Command {
     cmd
 }
 
-/// O Claude Code grava o prompt na primeira mensagem da conversa e o repete ao retomar, mesmo com outro
-/// no `--system-prompt`: a conversa de antes de uma versão nova do leme seguiria com as instruções velhas.
+/// O Claude Code grava o prompt na primeira mensagem da conversa e o repete ao retomar, até ela ser
+/// compactada, mesmo com outro no `--system-prompt`: a conversa seguiria com as instruções velhas.
 /// O `--system-prompt-snapshot off` manda sempre o de agora. A gravação e a opção chegaram juntas (2.1.267):
-/// o CLI mais velho não a conhece, sairia com erro, e não precisa dela.
+/// o CLI mais velho não a conhece, sairia com erro, e não precisa dela. Sem resposta no prazo, sobe sem ela.
 fn can_refresh_prompt(cfg: &Config) -> bool {
-    claude(cfg)
-        .arg("--help")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("--system-prompt-snapshot"))
+    crate::check::output(claude(cfg).arg("--help"))
+        .is_some_and(|help| help.contains("--system-prompt-snapshot"))
 }
 
 /// Para onde o Claude Code leva o apelido `haiku` e as tarefas de fundo.
