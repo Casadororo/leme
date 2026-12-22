@@ -77,9 +77,11 @@ fn bare(v: &str) -> &str {
         .trim_end_matches([',', ';', '.', ')', ':', '!', '*'])
 }
 
-/// Sem a pontuação que fecha a frase.
+/// Sem a pontuação que fecha a frase nem o negrito.
 fn ended(v: &str) -> &str {
-    v.trim_end_matches([',', ';', '.', ')', ':'])
+    v.trim_end_matches([
+        ',', ';', '.', ')', ':', '!', '?', ']', '}', '|', '…', '»', '*',
+    ])
 }
 
 /// Código do Ruby, não o valor: um atributo (`@token`) ou nomes com maiúscula ligados por `::`.
@@ -99,7 +101,7 @@ fn code(v: &str) -> bool {
 
 /// «30/12/2026» e «2026-12-30» são datas.
 fn date(v: &str) -> bool {
-    let v = ended(v);
+    let v = ended(v.trim_start_matches('*'));
     let Some(sep) = v.chars().find(|c| "/-.".contains(*c)) else {
         return false;
     };
@@ -112,19 +114,41 @@ fn date(v: &str) -> bool {
         if (year(a) && short(b) && short(c)) || (short(a) && short(b) && year(c)))
 }
 
-/// Os textos comuns que ficam: código, data, o `Fetch` do CSRF do SAP, `OAuth2` e uma palavra em
-/// negrito («**expirado**»).
+/// Os textos comuns que ficam: código, data, o `Fetch` do CSRF do SAP e `OAuth2`.
 fn common(v: &str) -> bool {
-    let bold = ended(v)
-        .strip_prefix("**")
-        .and_then(|r| r.strip_suffix("**"))
-        .is_some_and(|w| !w.is_empty() && w.chars().all(char::is_alphabetic));
     code(v)
         || date(v)
-        || bold
         || ["fetch", "oauth2"]
             .iter()
             .any(|w| ended(v).eq_ignore_ascii_case(w))
+}
+
+/// «Token: **expirado**» diz como o token está: o negrito só fica com esse nome e essas palavras.
+fn state_note(before: &str, value: &str) -> bool {
+    const STATES: [&str; 17] = [
+        "expirado",
+        "expirada",
+        "inválido",
+        "inválida",
+        "invalido",
+        "revogado",
+        "revogada",
+        "vencido",
+        "vencida",
+        "bloqueado",
+        "cancelado",
+        "desativado",
+        "ausente",
+        "renovado",
+        "expired",
+        "invalid",
+        "revoked",
+    ];
+    let name = before.trim_end_matches(|c: char| !c.is_alphabetic());
+    name.to_lowercase().ends_with("token")
+        && value
+            .strip_prefix("**")
+            .is_some_and(|w| STATES.contains(&ended(w).to_lowercase().as_str()))
 }
 
 /// Para o que aparece em prosa («token: expirado»): 6 ou mais caracteres, com número ou símbolo.
@@ -412,8 +436,8 @@ fn swap(out: &mut Cow<'_, str>, list: &[(Regex, Looks)]) {
         let swapped = re.replace_all(out, |m: &regex::Captures| {
             // O valor é o primeiro grupo depois do prefixo que casou.
             let at = if m.get(2).is_some() { 2 } else { 3 };
-            let value = &m[at];
-            if !looks(value.trim_matches(['\\', '"', '\''])) {
+            let value = m[at].trim_matches(['\\', '"', '\'']);
+            if state_note(&m[1], value) || !looks(value) {
                 return m[0].to_string();
             }
             let tail = m.get(at + 1).map_or("", |g| g.as_str());
@@ -620,7 +644,7 @@ mod tests {
     }
 
     /// Os textos comuns do pedido, que a `main` furava: as únicas coisas que ficam e ela tirava.
-    const COMMON: [&str; 9] = [
+    const COMMON: [&str; 19] = [
         "Troca de senha: 30/12/2026",
         "'X-CSRF-Token':'Fetch'",
         "password: @password",
@@ -630,7 +654,30 @@ mod tests {
         "Token: **expirado**",
         "use --password não",
         "entre -----BEGIN PRIVATE KEY----- e -----END PRIVATE KEY----- vai a chave",
+        "access_token: **inválido**",
+        "Token: **revogado**.",
+        "Troca de senha: **30/12/2026**",
+        "**token: OAuth2**",
+        "Troca de senha: 30/12/2026!",
+        "token: OAuth2?",
+        "token: OAuth2…",
+        "reset_password_token: @token]",
+        "password: @password»",
+        "otp_secret_key: ROTP::Base32.random|",
     ];
+
+    #[test]
+    fn bold_only_frees_the_state_of_a_token() {
+        for s in [
+            "Senha: **abacaxi**",
+            "password: **abacaxi**",
+            "novaSenha: **abacaxi**",
+            "token: **abacaxi**",
+            "Senha: **expirado**",
+        ] {
+            assert!(redact(s).contains(MARK), "{s}");
+        }
+    }
 
     /// Nomes e grafias passam pela redação da `main` e pela de hoje: a de hoje só tira mais.
     #[test]
@@ -702,6 +749,8 @@ mod tests {
             "*Kx9abc",
             "Kx9abc*",
             "**Zq7k9**",
+            "**abacaxi**",
+            "**segredo**",
             "**a1b2**",
             "Segr::edo123",
             "segr::Edo123",
