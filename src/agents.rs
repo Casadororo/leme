@@ -2230,10 +2230,11 @@ fn wake(cfg: &Config, path: &Path, s: &Saved, text: &str, swept: bool) -> Res<Op
     pid.inspect(|p| settle(*p));
     let mut cmd = cli(cfg, &dir);
     cmd.args(["--bg", "--resume", conversa]);
-    if swept {
-        come_back(cfg, path, s, &dir, &mut cmd)?;
-    }
-    let out = cmd.arg(text).output();
+    let ready = match swept {
+        true => come_back(cfg, path, s, &dir, &mut cmd),
+        false => Ok(()),
+    };
+    let out: Res<_> = ready.and_then(|()| Ok(cmd.arg(text).output()?));
     let (ok, said) = match &out {
         Ok(o) => (
             o.status.success(),
