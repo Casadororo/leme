@@ -4,7 +4,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch, order, picture } from './app'
+import { demoDir, killCore, launch, order, picture } from './app'
 
 const dir = process.env.LEME_PICTURES
 

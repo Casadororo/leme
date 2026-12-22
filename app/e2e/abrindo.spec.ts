@@ -19,7 +19,7 @@ test('abrindo: a mensagem enviada antes de o núcleo responder aparece e é aten
       let seen = false
       w.gap = false
       new MutationObserver(() => {
-        const here = [...document.querySelectorAll('.mine')].some((e) => e.textContent?.includes('voltou a duplicar'))
+        const here = Array.from(document.querySelectorAll('.mine')).some((e) => e.textContent?.includes('voltou a duplicar'))
         if (seen && !here) w.gap = true
         seen ||= here
       }).observe(document.body, { childList: true, subtree: true })
