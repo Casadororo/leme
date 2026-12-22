@@ -180,8 +180,9 @@ pub fn results(c: &Connection, ws: &str, tz: i64) -> Res<(String, bool)> {
         // O id é para a ferramenta: a resposta fala da tarefa pelo que ela é.
         let line = p["linha"].as_str().unwrap_or("tarefa");
         out += &format!(
-            "\n{line} ({estado} às {}): {resumo} · o texto inteiro: mcp__leme__tarefa com o id {id}",
-            &time::minute(at, tz)[11..]
+            "\n{line} ({estado} às {}): {resumo} · o texto inteiro: mcp__leme__tarefa com o id {}",
+            &time::minute(at, tz)[11..],
+            crate::tasks::task_of(&id)
         );
         if p["web"] == true {
             web = true;

@@ -9,7 +9,7 @@
 // fina que ainda conta, em âmbar, o que precisa de você.
 import { useEffect, useRef, useState } from 'react'
 import { Icon } from './icons'
-import { ASKS, TaskButtons, css, ended, rank, sub } from './pieces'
+import { ASKS, Summary, TaskButtons, css, ended, rank, sub } from './pieces'
 import type { Scheduled } from './protocol/Scheduled'
 import type { SessionRow } from './protocol/SessionRow'
 import type { Task } from './protocol/Task'
@@ -302,7 +302,7 @@ function Row({ t, on, toggle, rich, grouped, send, answer }: RowProps) {
       </button>
       {full && <p className="where">{[t.kind, t.place, t.ws, t.since].filter(Boolean).join(' · ')}</p>}
       {t.progress && !ended(t) && !asks && <p className="progress">{t.progress}</p>}
-      {t.summary && <p className={asks ? 'summary question' : 'summary'}>{t.summary}</p>}
+      {t.summary && (asks ? <Summary className="summary question" text={t.summary} /> : <p className="summary">{t.summary}</p>)}
       {!t.summary && ended(t) && <p className="summary">{sub(t)}</p>}
       <TaskButtons t={t} send={send} answer={answer} opts={rich} actions={full} />
       {on && (

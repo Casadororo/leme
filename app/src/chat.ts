@@ -10,6 +10,7 @@ import type { Scheduled } from './protocol/Scheduled'
 import type { SessionRow } from './protocol/SessionRow'
 import type { Settings } from './protocol/Settings'
 import type { Task } from './protocol/Task'
+import type { Told } from './protocol/Told'
 import type { Waiting } from './protocol/Waiting'
 
 type Of<T extends Out['t']> = Extract<Out, { t: T }>
@@ -19,8 +20,9 @@ export type Turn = Of<'done'>
 export type Event = Of<'event'>
 
 export type Item =
-  /** `images`: os ids das imagens da mensagem, que a tela pede ao núcleo para mostrar. */
-  | { k: 'mine'; text: string; images: string[] }
+  /** `images`: os ids das imagens da mensagem, que a tela pede ao núcleo para mostrar. `told`: a
+   * mensagem é para um trabalho, com o pé em que ela está. */
+  | { k: 'mine'; text: string; images: string[]; told?: Told }
   /** `back`: a frente de onde a conversa saiu sem o operador pedir; a linha oferece voltar. */
   | { k: 'route'; ws: string; why: string; line: string; back?: string | null }
   /** `id`: o da leitura em voz alta desta resposta. */
@@ -62,6 +64,8 @@ export type Chat = {
   task: Opened | null
   /** A conversa de cada tarefa aberta, pelo id; a principal fica em `items`. */
   sides: Record<string, Item[]>
+  /** A conversa com cada trabalho aberto, pelo id, como o núcleo a guardou. */
+  talks: Record<string, Told[]>
   /** As mensagens que esperam o turno da frente delas, na ordem. */
   queue: Queued[]
   /** As configurações do app, como o núcleo as guardou; antes da primeira, nenhuma. */
@@ -77,7 +81,7 @@ export type Chat = {
   tapAt: number
 }
 
-export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], tapAt: 0 }
+export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {}, talks: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], tapAt: 0 }
 
 const replyIds = new WeakMap<object, string>()
 let replies = 0
@@ -242,6 +246,8 @@ function apply(c: Chat, o: Action): Chat {
       return { ...c, live: without(c.live, o.ws), partial: { ...c.partial, [o.ws]: (c.partial[o.ws] ?? '') + o.text } }
     case 'task':
       return { ...c, tasks: { ...c.tasks, [o.task.id]: o.task } }
+    case 'talk':
+      return { ...c, talks: { ...c.talks, [o.id]: o.items } }
     case 'taskgone': {
       const tasks = { ...c.tasks }
       delete tasks[o.id]
@@ -254,6 +260,8 @@ function apply(c: Chat, o: Action): Chat {
     case 'clear':
       return { ...c, items: [], live: {}, partial: {} }
     case 'mine':
+      // O «← conversa principal» manda `/frente`: sair da conversa da tarefa não é uma fala nela.
+      if (c.task && o.text === '/frente') return c
       return add({ k: 'mine', text: o.text, images: o.images ?? [] })
     case 'image':
       return c // a imagem vai direto às miniaturas (`pictures.tsx`), não à conversa
@@ -369,3 +377,7 @@ export function layout(items: Item[]): Row[] {
   for (const ws of [...held.keys()]) flush(ws)
   return rows
 }
+
+/** A conversa com um trabalho, nos mesmos itens da principal. */
+export const talkItems = (id: string, talk: Told[]): Item[] =>
+  talk.map((m) => (m.from === null ? { k: 'mine', text: m.text, images: [], told: m } : { k: 'text', id: `${id}-${m.n}`, text: m.text }))

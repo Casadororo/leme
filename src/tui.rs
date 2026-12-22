@@ -23,7 +23,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -73,6 +73,9 @@ pub struct App {
     /// As ações que rodam e se a linha de «executando» deixou cancelar (`Out::Running`): o aviso de
     /// «não dá mais para cancelar» só vem de uma que deixava.
     running: HashMap<i64, bool>,
+    /// O que a tela já mostrou da conversa do trabalho aberto: o número de cada mensagem e se ela não
+    /// chegou.
+    talked: (String, HashSet<(u32, bool)>),
     pub front: String,
     /// As frentes ligadas à atual (`links.toml`).
     pub links: Vec<String>,
@@ -98,6 +101,7 @@ impl App {
             partial: BTreeMap::new(),
             turn_ws: String::new(),
             running: HashMap::new(),
+            talked: Default::default(),
             front: "geral".into(),
             links: Vec::new(),
             busy: false,
@@ -199,11 +203,35 @@ impl App {
                         if !t.question.is_empty() {
                             v.push((Kind::Dim, format!("pergunta: {}", t.question)));
                         }
-                        v.extend(t.text.lines().map(|l| (Kind::Text, l.to_string())));
+                        // A do trabalho é uma conversa, e chega logo atrás (`Out::Talk`).
+                        if t.kind != "trabalho" {
+                            v.extend(t.text.lines().map(|l| (Kind::Text, l.to_string())));
+                        }
+                        self.talked = Default::default();
                         v
                     }
                     _ => return,
                 }
+            }
+            Out::Talk { id, items } => {
+                if self.talked.0 != id {
+                    self.talked = (id, HashSet::new());
+                }
+                let mut v = vec![];
+                for m in items {
+                    let new = self.talked.1.insert((m.n, m.error.is_some()));
+                    match (&m.error, &m.from) {
+                        _ if !new => {}
+                        (Some(e), _) => {
+                            v.push((Kind::Warn, format!("«{}» não chegou: {e}", m.text)));
+                        }
+                        (None, Some(_)) => {
+                            v.push((Kind::Md, m.text));
+                        }
+                        (None, None) => v.push((Kind::Mine, m.text)),
+                    }
+                }
+                v
             }
             Out::Busy { busy } => {
                 self.busy = busy;

@@ -270,7 +270,9 @@ fn run(args: &[String]) -> Res<()> {
         }
         "tarefas" => {
             // O trabalho que terminou ganha o resultado aqui também, sem o app aberto.
-            let _ = agents::refresh(&cfg, &mut agents::Last::default());
+            for end in agents::refresh(&cfg, &mut agents::Last::default()).unwrap_or_default() {
+                let _ = end.join();
+            }
             let pick = o.words.join(" ");
             for l in tasks::lines(&cfg, &pick, time::now_ms()) {
                 println!("{}", shown(&l));

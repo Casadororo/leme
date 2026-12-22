@@ -688,7 +688,8 @@ mod tests {
             assert!(passed[1].1.contains("+Subproject commit"), "{passed:?}");
             assert!(passed[3].1.contains("+Subproject commit"), "{passed:?}");
 
-            crate::agents::changed(dir).unwrap();
+            let files = crate::agents::changed(dir, 0).unwrap();
+            assert!(files.iter().any(|f| f.file == "sub"), "{files:?}");
             assert!(!ran.exists(), "a conta das linhas rodou um programa");
         }
         let _ = std::fs::remove_dir_all(&root);
