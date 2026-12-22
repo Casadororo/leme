@@ -230,6 +230,25 @@ pub struct Saved {
     pub modelo: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub esforco: Option<String>,
+    /// O pedido a uma análise que ainda não chegou ao operador: sai quando o leme responde com ele.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub espera: Option<Awaited>,
+}
+
+/// O que o leme precisa para responder ao operador quando a análise acabar (`sessions::ended`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Awaited {
+    /// A sessão da análise e o número do pedido na pasta dela.
+    pub sessao: String,
+    pub n: String,
+    /// As palavras do operador que a pediram: por elas se acha o pedido dele.
+    pub ordem: String,
+    /// O que ela trouxe, como o cérebro o lê, e o passo dela, com o custo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volta: Option<(String, serde_json::Value)>,
+    /// Quantas vezes o resultado já foi ao cérebro: um que derruba o leme não vai para sempre.
+    #[serde(default)]
+    pub idas: i64,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -702,18 +721,12 @@ pub fn alive(pid: u32, word: &str) -> bool {
 /// estado pelo CLI.
 pub fn running(s: &Saved, now: i64) -> bool {
     match (s.pid, s.nucleo) {
-        // A caixa da análise vive com quem espera a resposta (o `leme mcp` do turno) e com o núcleo que
-        // a pediu: se um dos dois morre, ninguém a fecha.
-        (Some(pid), core) if s.task.kind == "analise" => {
-            alive(pid, "leme") && core.is_none_or(|c| alive(c, "leme"))
-        }
+        // Quem fecha a caixa da análise é o núcleo, com a resposta dela (`sessions::ended`).
+        _ if s.espera.is_some() => true,
         (Some(pid), _) => alive(pid, &s.task.id),
         _ if s.task.kind == "pesquisa" => now - s.task.started_at < 30_000,
-        (None, Some(core))
-            if ACTIONS.contains(&s.task.kind.as_str()) || s.task.kind == "analise" =>
-        {
-            alive(core, "leme")
-        }
+        (None, Some(core)) if ACTIONS.contains(&s.task.kind.as_str()) => alive(core, "leme"),
+        _ if s.task.kind == "analise" => false,
         _ => true,
     }
 }
@@ -1153,6 +1166,24 @@ pub fn head<'a>(tasks: impl Iterator<Item = &'a Task>) -> String {
         "nada rodando".into()
     } else {
         parts.join(" · ")
+    }
+}
+
+/// Os trabalhos em curso, para o cérebro: a correção de um deles vai a ele, e não a um trabalho novo.
+pub fn jobs_line(cfg: &Config) -> String {
+    let list: Vec<String> = all(cfg)
+        .iter()
+        .map(|s| &s.task)
+        .filter(|t| t.kind == "trabalho" && t.ended_at.is_none())
+        .map(|t| format!("«{}» ({}, {}) id {}", t.title, t.place, t.state, t.id))
+        .collect();
+    match list.is_empty() {
+        true => String::new(),
+        false => format!(
+            "\n[leme · trabalhos em curso: {}. O que o operador corrigir ou acrescentar num deles vai a \
+             ele com dizer_ao_trabalho, nunca a um trabalho novo]",
+            list.join("; ")
+        ),
     }
 }
 
@@ -1634,34 +1665,14 @@ pub mod tests {
         assert!(!running(&r, now + 31_000));
         r.pid = Some(std::process::id());
         assert!(!running(&r, now), "o pid não roda esta tarefa");
-        // A caixa da análise: vive com quem espera a resposta; morto ele (killed, sem memória), ela
-        // deixa de rodar, ainda que o núcleo siga vivo.
+        // A caixa da análise roda enquanto a resposta dela é esperada, sem processo nenhum por ela: quem a
+        // fecha é o núcleo.
         r.task.kind = "analise".into();
-        r.pid = Some(std::process::id());
-        r.nucleo = Some(std::process::id());
+        r.pid = None;
+        assert!(!running(&r, now));
+        r.espera = Some(Awaited::default());
         assert!(running(&r, now + 31_000));
-        #[cfg(unix)]
-        let mut dead = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .unwrap();
-        #[cfg(windows)]
-        let mut dead = std::process::Command::new("ping")
-            .args(["-n", "30", "127.0.0.1"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        r.pid = Some(dead.id());
-        // Nome do processo: o `sleep` não é o `leme`, então já não conta como o dono da caixa.
-        assert!(
-            !running(&r, now),
-            "outro processo no pid não segura a caixa"
-        );
-        dead.kill().unwrap();
-        dead.wait().unwrap();
-        assert!(!running(&r, now), "morto o processo, a caixa não roda");
+        r.espera = None;
         r.task.kind = "trabalho".into();
         r.pid = None;
         assert!(running(&r, now + 31_000));

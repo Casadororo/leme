@@ -1,5 +1,8 @@
 // A conversa na tela, feita do que o núcleo manda. Nenhuma regra de produto aqui (o núcleo já
 // decidiu tudo): só onde cada coisa aparece e o que substitui o quê.
+import type { Goto } from './notify'
+import { ASKS } from './pieces'
+import type { Asking } from './protocol/Asking'
 import type { Choice } from './protocol/Choice'
 import type { Level } from './protocol/Level'
 import type { Opened } from './protocol/Opened'
@@ -21,8 +24,8 @@ export type Event = Of<'event'>
 
 export type Item =
   /** `images`: os ids das imagens da mensagem, que a tela pede ao núcleo para mostrar. `told`: a
-   * mensagem é para um trabalho, com o pé em que ela está. */
-  | { k: 'mine'; text: string; images: string[]; told?: Told }
+   * mensagem é para um trabalho, com o pé em que ela está. `id`: o do pedido, quando ela é um (`Asking`). */
+  | { k: 'mine'; text: string; images: string[]; told?: Told; id?: string | null }
   /** `back`: a frente de onde a conversa saiu sem o operador pedir; a linha oferece voltar. */
   | { k: 'route'; ws: string; why: string; line: string; back?: string | null }
   /** `id`: o da leitura em voz alta desta resposta. */
@@ -76,12 +79,14 @@ export type Chat = {
   analyses: SessionRow[]
   /** Os PRs parados por causa do operador, o que mais trava primeiro. */
   waiting: Waiting[]
+  /** Os pedidos que esperam uma resposta do operador, o mais antigo primeiro. */
+  asking: Asking[]
   /** Quando o operador decidiu, ou um cartão chegou, mudou ou ganhou as teclas: uma tecla logo depois não
    * decide nada (`early`). */
   tapAt: number
 }
 
-export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {}, talks: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], tapAt: 0 }
+export const empty: Chat = { items: [], live: {}, partial: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {}, talks: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], asking: [], tapAt: 0 }
 
 const replyIds = new WeakMap<object, string>()
 let replies = 0
@@ -135,6 +140,14 @@ export function nextCard(c: Chat): Proposal | null {
 
 /** Quantos cartões esperam na conversa principal: com uma tarefa aberta, eles ficam fora da vista. */
 export const waitingCards = (c: Chat): number => c.items.filter(waits).length
+
+/** O que espera o operador, em qualquer conversa: os pedidos sem resposta dele, os cartões por decidir e
+ * as tarefas que perguntam. */
+export const needs = (c: Chat): Goto[] => [
+  ...c.asking.map((a) => ({ k: 'request' as const, id: a.id })),
+  ...[c.items, ...Object.values(c.sides)].flatMap((items) => items.filter(waits).map((it) => ({ k: 'card' as const, id: String(it.p.id) }))),
+  ...Object.values(c.tasks).flatMap((t) => (t.state === ASKS ? [{ k: 'question' as const, id: t.id }] : [])),
+]
 
 /** Logo depois de uma decisão, ou de um cartão chegar, mudar ou ganhar as teclas, a tecla não decide: ela
  * foi apertada antes de o operador ver o que está ali. O núcleo faz o mesmo. */
@@ -228,6 +241,10 @@ function apply(c: Chat, o: Action): Chat {
       return { ...c, analyses: o.items }
     case 'waiting':
       return { ...c, waiting: o.items }
+    case 'asking':
+      return { ...c, asking: o.items }
+    case 'got':
+      return c // é do processo principal, que guarda a mensagem até ela chegar ao núcleo
     case 'steps':
       // Uma ferramenta: o texto que estava sendo escrito era narração e sai da tela; ela fica nos passos.
       return { ...c, partial: without(c.partial, o.ws), live: { ...c.live, [o.ws]: { line: o.line, tools: o.tools, since: c.live[o.ws]?.since ?? Date.now() } } }
@@ -262,7 +279,7 @@ function apply(c: Chat, o: Action): Chat {
     case 'mine':
       // O «← conversa principal» manda `/frente`: sair da conversa da tarefa não é uma fala nela.
       if (c.task && o.text === '/frente') return c
-      return add({ k: 'mine', text: o.text, images: o.images ?? [] })
+      return add({ k: 'mine', text: o.text, images: o.images ?? [], id: o.id })
     case 'image':
       return c // a imagem vai direto às miniaturas (`pictures.tsx`), não à conversa
     case 'memory':

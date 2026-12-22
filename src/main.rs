@@ -31,6 +31,7 @@ mod merge;
 mod platform;
 mod recall;
 mod redact;
+mod requests;
 mod research;
 mod router;
 mod serve;

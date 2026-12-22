@@ -1,0 +1,393 @@
+//! As mensagens do operador (a tabela `request`): cada uma se grava ao chegar, com um número, antes de
+//! qualquer resposta. Fechar o app, trocar de sessão ou compactar a conversa não perde nenhuma, e cada
+//! uma termina com um destino: respondida, virou um trabalho ou um cartão, ou espera o operador.
+
+use crate::{Res, redact, tasks, time};
+use rusqlite::{Connection, Row, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// A ferramenta que diz o destino de um pedido: é registro do leme, e não um passo do trabalho.
+pub const TOOL: &str = "mcp__leme__destino";
+/// Os destinos que o cérebro diz (`destino`): o pedido está resolvido, ou alguém está com ele.
+pub const FATES: [&str; 5] = ["respondido", "trabalho", "cartao", "seguido", "espera"];
+/// Quem decide agora é o operador.
+pub const WAITS: &str = "espera";
+/// Quantas vezes o leme cobra um pedido sem destino antes de o deixar à vista, esperando o operador.
+const ASKS: i64 = 2;
+/// Um pedido mais velho que isto não volta sozinho à fila quando o leme abre: fica esperando o operador.
+const FRESH_MS: i64 = 12 * 3_600_000;
+/// Quantas vezes o leme retoma sozinho um pedido que ele lia quando fechou: um que derruba o núcleo não
+/// pode subir com ele para sempre.
+pub const RETRIES: i64 = 2;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Request {
+    pub n: i64,
+    /// O uuid da mensagem: o da tela, e o que o CLI devolve quando o modelo a lê.
+    pub id: String,
+    pub ws: String,
+    pub text: String,
+    pub images: Vec<String>,
+    pub deep: bool,
+    pub at: i64,
+    /// O cérebro já a leu.
+    pub read: bool,
+    pub fate: Option<String>,
+    pub note: String,
+    /// Quantas vezes ele já voltou à fila depois de lido (`RETRIES`).
+    pub tries: i64,
+}
+
+/// Um pedido que espera o operador, como a tela o mostra.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
+pub struct Asking {
+    pub id: String,
+    pub ws: String,
+    pub text: String,
+    /// O que o leme precisa saber dele.
+    pub note: String,
+}
+
+const COLUMNS: &str =
+    "n, id, ws, text, images, deep, at, read_at IS NOT NULL, fate, coalesce(note, ''), tries";
+
+fn row(r: &Row) -> rusqlite::Result<Request> {
+    Ok(Request {
+        n: r.get(0)?,
+        id: r.get(1)?,
+        ws: r.get(2)?,
+        text: r.get(3)?,
+        images: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default(),
+        deep: r.get(5)?,
+        at: r.get(6)?,
+        read: r.get(7)?,
+        fate: r.get(8)?,
+        note: r.get(9)?,
+        tries: r.get(10)?,
+    })
+}
+
+fn list(c: &Connection, which: &str) -> Res<Vec<Request>> {
+    let sql = format!("SELECT {COLUMNS} FROM request WHERE {which} ORDER BY n");
+    Ok(c.prepare(&sql)?
+        .query_map([], row)?
+        .collect::<Result<_, _>>()?)
+}
+
+/// A mensagem com este uuid já chegou: a tela a mandou de novo depois de uma queda.
+pub fn known(c: &Connection, id: &str) -> Res<bool> {
+    Ok(
+        c.query_row("SELECT count(*) FROM request WHERE id = ?1", [id], |r| {
+            r.get::<_, i64>(0)
+        })? > 0,
+    )
+}
+
+/// Grava a mensagem que chegou e devolve o número dela.
+pub fn add(
+    c: &Connection,
+    id: &str,
+    ws: &str,
+    text: &str,
+    images: &[String],
+    deep: bool,
+) -> Res<i64> {
+    c.execute(
+        "INSERT INTO request(id, ws, text, images, deep, at, core)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            id,
+            ws,
+            redact::redact(text),
+            json!(images).to_string(),
+            deep,
+            time::now_ms(),
+            std::process::id(),
+        ],
+    )?;
+    Ok(c.last_insert_rowid())
+}
+
+/// O cérebro leu a mensagem `n`. Devolve se ele já a tinha lido antes.
+pub fn read(c: &Connection, n: i64) -> Res<bool> {
+    let new = c.execute(
+        "UPDATE request SET read_at = ?2 WHERE n = ?1 AND read_at IS NULL",
+        params![n, time::now_ms()],
+    )?;
+    Ok(new == 0)
+}
+
+/// O pedido da frente `ws` a que a análise responde: o que tem as palavras `said`, ou o último.
+pub fn asked_with(c: &Connection, ws: &str, said: &str) -> Res<Option<Request>> {
+    let mut l = list(c, "n > (SELECT max(n) - 200 FROM request)")?;
+    l.retain(|r| r.ws == ws);
+    let at = l.iter().rposition(|r| crate::actions::asked(&r.text, said));
+    Ok(at.map(|i| l.swap_remove(i)).or_else(|| l.pop()))
+}
+
+/// A análise que estava com o pedido `n` acabou: quem diz o destino dele é o turno que responde.
+pub fn reopen(c: &Connection, n: i64) -> Res<()> {
+    c.execute(
+        "UPDATE request SET fate = NULL WHERE n = ?1 AND fate = 'trabalho'",
+        [n],
+    )?;
+    Ok(())
+}
+
+/// O destino da mensagem `n`. Um pedido que esperava o operador muda; um resolvido fica como está.
+pub fn close(c: &Connection, n: i64, fate: &str, note: &str) -> Res<bool> {
+    let done = c.execute(
+        "UPDATE request SET fate = ?2, note = ?3
+         WHERE n = ?1 AND (fate IS NULL OR fate = 'espera')",
+        params![n, fate, redact::redact(note)],
+    )?;
+    Ok(done == 1)
+}
+
+/// O que ficou de um núcleo que não está mais aí: o que ninguém leu volta à fila, e o que ele lia quando
+/// fechou também, para ser conferido (`read`). O velho demais, e o que já voltou `RETRIES` vezes, fica
+/// esperando o operador. O que um turno
+/// inteiro já tratou sem dizer o destino (`asked`) não volta: o próximo turno o cobra.
+pub fn left(c: &Connection) -> Res<Vec<Request>> {
+    let gone: Vec<i64> = c
+        .prepare("SELECT DISTINCT core FROM request WHERE fate IS NULL AND asked = 0")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let me = std::process::id();
+    let mut back = Vec::new();
+    for core in gone {
+        let pid = u32::try_from(core).unwrap_or(0);
+        if pid != me && tasks::alive(pid, "leme") {
+            continue;
+        }
+        back.extend(list(
+            c,
+            &format!("fate IS NULL AND asked = 0 AND core = {core}"),
+        )?);
+        c.execute(
+            "UPDATE request SET core = ?1, tries = tries + (read_at IS NOT NULL)
+             WHERE fate IS NULL AND core = ?2",
+            params![me, core],
+        )?;
+    }
+    back.sort_by_key(|r| r.n);
+    let now = time::now_ms();
+    let (fresh, old): (Vec<_>, Vec<_>) = back
+        .into_iter()
+        .partition(|r| now - r.at < FRESH_MS && r.tries < RETRIES);
+    for r in old {
+        close(c, r.n, WAITS, "o leme fechou antes de responder")?;
+    }
+    Ok(fresh)
+}
+
+/// Os pedidos que esperam o operador, para a tela.
+pub fn waiting(c: &Connection) -> Res<Vec<Asking>> {
+    Ok(list(c, "fate = 'espera'")?
+        .into_iter()
+        .map(|r| Asking {
+            id: r.id,
+            ws: r.ws,
+            text: r.text,
+            note: r.note,
+        })
+        .collect())
+}
+
+/// O operador diz que o pedido `id` já não espera nada dele.
+pub fn dismiss(c: &Connection, id: &str) -> Res<()> {
+    c.execute(
+        "UPDATE request SET fate = 'dispensado' WHERE id = ?1 AND fate = 'espera'",
+        [id],
+    )?;
+    Ok(())
+}
+
+/// O fim de um turno: cada pedido dele (`own`) que o cérebro não disse para onde foi. Com um só, o próprio
+/// fim do turno o diz (`fate`). Com vários, um cartão ou uma resposta não diz qual ficou de fora, então o
+/// próximo turno da frente os cobra, como estes cobraram os de antes (`charged`), até `ASKS` vezes. Um turno
+/// que parou no meio não cobrou nada.
+pub fn settle(c: &Connection, own: &[i64], charged: &[i64], fate: &str, note: &str) -> Res<()> {
+    let cut = matches!(fate, "seguido" | "falhou" | "parado");
+    let ask: Vec<i64> = match (cut, own) {
+        (true, _) | (_, [_]) => {
+            for n in own {
+                close(c, *n, fate, note)?;
+            }
+            charged.iter().filter(|_| !cut).copied().collect()
+        }
+        _ => own.iter().chain(charged).copied().collect(),
+    };
+    for n in ask {
+        c.execute(
+            "UPDATE request SET asked = asked + 1 WHERE n = ?1 AND fate IS NULL",
+            [n],
+        )?;
+        c.execute(
+            "UPDATE request SET fate = 'espera', note = 'não sei se ficou resolvido'
+             WHERE n = ?1 AND fate IS NULL AND asked > ?2",
+            params![n, ASKS],
+        )?;
+    }
+    Ok(())
+}
+
+/// O que o turno da frente `ws` precisa saber dos pedidos de antes: os que ficaram sem destino, que ele
+/// trata agora (os números voltam para entrarem no turno), e os que esperam o operador.
+pub fn prompt(c: &Connection, ws: &str, now: i64, tz: i64) -> Res<(String, Vec<i64>)> {
+    let line = |r: &Request| {
+        let when = time::minute(r.at, tz);
+        let text = r.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let asked = match r.note.trim() {
+            "" => String::new(),
+            n => format!(" ({n})"),
+        };
+        format!(
+            "\n- pedido {} ({}): «{}»{asked}",
+            r.n,
+            &when[11..],
+            crate::context::cut(&text, 300)
+        )
+    };
+    let of = |which: &str| -> Res<Vec<Request>> {
+        let mut l = list(c, which)?;
+        l.retain(|r| r.ws == ws && r.n != now);
+        Ok(l)
+    };
+    let loose = of("fate IS NULL AND read_at IS NOT NULL AND asked > 0")?;
+    let waits = of("fate = 'espera'")?;
+    let mut out = String::new();
+    if !loose.is_empty() {
+        out += "\n\n[leme · ficou sem destino:";
+        out.extend(loose.iter().map(line));
+        out += "\nO que ainda falta, trate junto com a mensagem acima. O que já foi tratado, só diga o \
+                destino, sem repetir a resposta.]";
+    }
+    if !waits.is_empty() {
+        out += "\n\n[leme · espera o operador:";
+        out.extend(waits.iter().map(line));
+        out += "\nSe a mensagem acima responde um deles, siga com ele e diga o destino. Se não, não \
+                volte ao assunto.]";
+    }
+    Ok((out, loose.iter().map(|r| r.n).collect()))
+}
+
+/// O que vai junto da mensagem `n` que chega com o turno rodando.
+pub fn between(n: i64, first: i64, when: &str) -> String {
+    format!(
+        "[leme · pedido {n}, chegou às {when} com você no pedido {first}. Se corrige ou completa o que \
+         você está fazendo, vale o mais novo; se é outro assunto, trate também. Responda aos dois numa \
+         resposta só e diga o destino de cada um com a ferramenta destino.]"
+    )
+}
+
+/// A ferramenta `destino`: só de um pedido deste turno, ou de um que esperava na mesma frente.
+pub fn tool(c: &Connection, turn: &Value, args: &Value) -> Res<String> {
+    let n = args["pedido"].as_i64().ok_or("falta o número do pedido")?;
+    let fate = args["como"].as_str().unwrap_or_default();
+    if !FATES.contains(&fate) {
+        return Err(format!("como é um destes: {}", FATES.join(", ")).into());
+    }
+    let ws = turn["ws"].as_str().unwrap_or_default();
+    let known = list(c, &format!("n = {n}"))?;
+    if known.first().is_none_or(|r| r.ws != ws) {
+        return Err(format!("não há pedido {n} nesta conversa").into());
+    }
+    let note = args["nota"].as_str().unwrap_or_default().trim();
+    if fate == WAITS && note.is_empty() {
+        return Err("em espera, diga em nota o que o operador decide".into());
+    }
+    // O que ficou esperando o operador vence o que o cérebro disse antes: o trabalho que ele deu por
+    // começado pode não ter começado.
+    if fate == WAITS {
+        c.execute(
+            "UPDATE request SET fate = NULL WHERE n = ?1 AND fate != 'dispensado'",
+            [n],
+        )?;
+    }
+    Ok(match close(c, n, fate, note)? {
+        true => format!("pedido {n}: {fate}"),
+        false => format!("o pedido {n} já tinha destino"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A ferramenta `destino` só mexe em pedido da própria conversa, a espera diz o que falta, e o que
+    /// já tem destino fica como está.
+    #[test]
+    fn a_fate_is_only_for_a_request_of_this_conversation() {
+        let c = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let n = add(&c, "a", "geral", "conserta o total", &[], false).unwrap();
+        let say = |ws: &str, how: &str, note: &str| {
+            let args = json!({"pedido": n, "como": how, "nota": note});
+            tool(&c, &json!({"ws": ws}), &args).map_err(|e| e.to_string())
+        };
+        assert!(
+            say("fretes", "respondido", "")
+                .unwrap_err()
+                .contains("não há pedido")
+        );
+        assert!(say("geral", "espera", "").unwrap_err().contains("nota"));
+        assert!(say("geral", "feito", "").is_err());
+        say("geral", "espera", "Corrijo o total?").unwrap();
+        assert_eq!(waiting(&c).unwrap()[0].note, "Corrijo o total?");
+        // A resposta do operador chega: o pedido que esperava segue.
+        say("geral", "trabalho", "").unwrap();
+        assert!(waiting(&c).unwrap().is_empty());
+        assert!(
+            say("geral", "respondido", "")
+                .unwrap()
+                .contains("já tinha destino")
+        );
+        // O trabalho não começou, e falta uma decisão: ele volta a esperar, até o operador dispensar.
+        say("geral", "espera", "Em qual repositório?").unwrap();
+        assert_eq!(waiting(&c).unwrap()[0].note, "Em qual repositório?");
+        dismiss(&c, "a").unwrap();
+        say("geral", "espera", "E agora?").unwrap();
+        assert!(waiting(&c).unwrap().is_empty());
+    }
+
+    /// Dois pedidos num turno em que saiu um cartão, sem o cérebro dizer de qual: nenhum se dá por
+    /// resolvido. O pedido sozinho de um turno se resolve por ele, mesmo que o turno cobre outros.
+    #[test]
+    fn one_card_does_not_settle_two_requests() {
+        let c = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let new = |id: &str| add(&c, id, "geral", id, &[], false).unwrap();
+        let fates = || -> Vec<Option<String>> {
+            list(&c, "true")
+                .unwrap()
+                .into_iter()
+                .map(|r| r.fate)
+                .collect()
+        };
+        let (a, b) = (new("a"), new("b"));
+        settle(&c, &[a, b], &[], "cartao", "").unwrap();
+        assert_eq!(fates(), [None, None]);
+        let d = new("d");
+        settle(&c, &[d], &[a, b], "respondido", "").unwrap();
+        assert_eq!(fates(), [None, None, Some("respondido".into())]);
+        // O turno que falhou não cobrou ninguém.
+        let e = new("e");
+        settle(&c, &[e], &[a, b], "falhou", "").unwrap();
+        assert_eq!(fates()[..2], [None, None]);
+        settle(&c, &[new("f")], &[a, b], "respondido", "").unwrap();
+        assert_eq!(waiting(&c).unwrap().len(), 2);
+    }
+
+    /// O pedido que o leme lia quando fechou volta sozinho duas vezes; na terceira, espera o operador.
+    #[test]
+    fn a_request_that_takes_leme_down_stops_coming_back() {
+        let c = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let n = add(&c, "a", "geral", "conserta o total", &[], false).unwrap();
+        for back in [1, 1, 0] {
+            read(&c, n).unwrap();
+            assert_eq!(left(&c).unwrap().len(), back);
+        }
+        assert_eq!(waiting(&c).unwrap().len(), 1);
+    }
+}

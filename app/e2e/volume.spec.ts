@@ -19,7 +19,7 @@ test('o dia cheio legível: avisos juntos, um lote, a pergunta, e o painel em gr
     await expect(page.locator('[data-testid^="pergunta-"]')).toHaveCount(1)
     // Nenhuma linha de começo ou de fim solta: o que aparece é o que o leme juntou.
     await expect(page.locator('.column > .event')).toHaveCount(0)
-    await expect(page.getByTestId('contador')).toHaveText('1 precisa de você')
+    await expect(page.getByTestId('espera')).toHaveText('1 precisa de você')
 
     const panel = page.getByTestId('tarefas')
     await expect(panel.getByTestId('tarefas-conta')).toHaveText('13 rodando · 1 precisa de você')

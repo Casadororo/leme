@@ -490,6 +490,7 @@ pub fn open_at(path: &Path, ws: &str, message: &str) -> Res<()> {
     }
     let _ = std::fs::remove_file(path.with_extension("andamento.json"));
     let _ = std::fs::remove_file(path.with_extension(READS));
+    let _ = std::fs::remove_file(path.with_extension(MORE));
     let t = json!({"ws": ws, "at": time::now_ms(), "contaminado": false, "pedido": message,
         "nucleo": std::process::id()});
     std::fs::write(path, t.to_string())?;
@@ -501,8 +502,17 @@ pub fn turn(cfg: &Config) -> Option<Value> {
     read_at(&turn_path(cfg))
 }
 
-/// O turno do arquivo dado, se estiver aberto e for recente.
+/// O turno do arquivo dado, se estiver aberto e for recente, com o que o operador disse no meio dele.
 pub fn read_at(path: &Path) -> Option<Value> {
+    let mut t = raw_at(path)?;
+    if let Ok(more) = std::fs::read_to_string(path.with_extension(MORE)) {
+        t["pedido"] = format!("{}{more}", t["pedido"].as_str().unwrap_or_default()).into();
+    }
+    Some(t)
+}
+
+/// O turno como está no arquivo dele, para quem o regrava.
+fn raw_at(path: &Path) -> Option<Value> {
     let t: Value = serde_json::from_str(&crate::platform::read(path).ok()?).ok()?;
     let at = t["at"].as_i64()?;
     (time::now_ms() - at < TURN_MAX_MS).then_some(t)
@@ -526,6 +536,7 @@ pub fn close_at(path: &Path) -> Option<Value> {
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(path.with_extension("andamento.json"));
     let _ = std::fs::remove_file(path.with_extension(READS));
+    let _ = std::fs::remove_file(path.with_extension(MORE));
     let _ = std::fs::remove_file(path.with_extension(LOCK));
     t
 }
@@ -549,10 +560,24 @@ fn edit_turn(path: &Path, change: impl FnOnce(&mut Value)) -> Res<()> {
         return Ok(());
     }
     let _held = hold(path);
-    if let Some(mut t) = read_at(path) {
+    if let Some(mut t) = raw_at(path) {
         change(&mut t);
         crate::platform::replace(path, &t.to_string(), false)?;
     }
+    Ok(())
+}
+
+/// Ao lado do turno, o que o operador disse com ele rodando: à parte e só de acréscimo, como o `READS`.
+const MORE: &str = "mais";
+
+/// O operador disse `said` com o turno do arquivo `turn` rodando: as palavras contam como as da
+/// mensagem que o abriu.
+pub fn also_at(turn: &Path, said: &str) -> Res<()> {
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(turn.with_extension(MORE))?;
+    write!(f, "\n\n{said}")?;
     Ok(())
 }
 

@@ -61,6 +61,7 @@ button.link.dim { color: var(--dim); }
 .work-count { margin-left: auto; display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--dim); border: 1px solid var(--line);
   border-radius: 999px; padding: 3px 12px; background: var(--surface); white-space: nowrap; }
 .work-count.has-att { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, var(--line)); font-weight: 600; }
+.work-count + .work-count { margin-left: 0; }
 .work-count .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
 .work-count:not(.has-att) .dot { background: var(--accent); }
 .top > .link { font-size: 12px; color: var(--faint); }
@@ -419,6 +420,8 @@ textarea.exact { width: 100%; resize: vertical; field-sizing: content; min-heigh
 .asked .q { font-weight: 550; }
 .told-tools { align-self: flex-end; display: flex; gap: 10px; font-size: 12px; margin-top: 2px; }
 .told-tools.erro { color: var(--fail); }
+.told-tools.waits { color: var(--warn); }
+.told-tools.waits button { flex: none; }
 .told-edit { align-self: flex-end; width: 78%; display: flex; gap: 8px; align-items: flex-end; margin-top: 4px; }
 .told-edit textarea { flex: 1; min-width: 0; font: inherit; font-size: 14px; padding: 6px 10px; border: 1px solid var(--accent); border-radius: 10px; background: var(--surface); color: var(--fg); resize: vertical; }
 .told-edit button { font-size: 12px; padding: 3px 10px; }

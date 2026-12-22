@@ -252,6 +252,8 @@ impl App {
             | Out::Task { .. }
             | Out::TaskGone { .. }
             | Out::Queue { .. }
+            | Out::Got { .. }
+            | Out::Asking { .. }
             | Out::Settings { .. }
             | Out::Memory { .. }
             | Out::Agenda { .. }
@@ -268,7 +270,7 @@ impl App {
                 self.top = None;
                 return;
             }
-            Out::Mine { text, images } => {
+            Out::Mine { text, images, .. } => {
                 self.top = None;
                 // A TUI não desenha imagem: diz quantas foram.
                 let pics = match images.len() {
@@ -775,6 +777,8 @@ pub fn run(cfg: &Config, watch: bool) -> Res<()> {
         }
         let shown = screen(cfg, history, line_tx, out_rx);
         quit.store(true, Ordering::SeqCst);
+        // Sair não é desistir: o pedido no meio volta quando o leme abrir.
+        chat::CLOSING.store(true, Ordering::SeqCst);
         chat::STOP.store(true, Ordering::SeqCst);
         let core = core
             .join()
@@ -822,7 +826,14 @@ fn screen(cfg: &Config, history: Vec<String>, lines: Sender<In>, outs: Receiver<
                         if !text.is_empty() {
                             save_history(cfg, &text);
                         }
-                        if lines.send(In::Line { text, images: None }).is_err() {
+                        if lines
+                            .send(In::Line {
+                                text,
+                                images: None,
+                                id: None,
+                            })
+                            .is_err()
+                        {
                             return Ok(());
                         }
                     }
@@ -918,6 +929,7 @@ mod tests {
         assert!(app.lines.is_empty(), "o eco vem do núcleo");
         app.out(Out::Mine {
             text: "um\ndois".into(),
+            id: None,
             images: vec![],
         });
         assert_eq!(app.lines.last().unwrap().0, Kind::Mine);
@@ -1181,6 +1193,7 @@ mod tests {
         for o in [
             Out::Mine {
                 text: "responde no fio do time que a duplicação voltou por outro motivo".into(),
+id: None,
                 images: vec![]
             },
             Out::Route {
@@ -1346,6 +1359,7 @@ mod tests {
         let mut app = App::new(vec![]);
         app.out(Out::Mine {
             text: "e a fila?".into(),
+            id: None,
             images: vec![],
         });
         app.out(Out::Busy { busy: true });
@@ -1496,6 +1510,7 @@ mod tests {
             },
             Out::Mine {
                 text: "/fundo por que a importação em lote duplica pedido e o webhook não?".into(),
+id: None,
                 images: vec![]
             },
             Out::Route {
@@ -1523,6 +1538,7 @@ mod tests {
             },
             Out::Mine {
                 text: "/custo".into(),
+id: None,
                 images: vec![]
             },
         ];
@@ -1553,17 +1569,20 @@ mod tests {
         for o in [
             Out::Mine {
                 text: "a tabela_pedidos voltou a duplicar linha?".into(),
+                id: None,
                 images: vec![],
             },
             route("pedidos", "por tabela:tabela_pedidos"),
             Out::Busy { busy: true },
             Out::Mine {
                 text: "@fretes a cotação já usa a tabela_fretes?".into(),
+                id: None,
                 images: vec![],
             },
             route("fretes", "pedida com @"),
             Out::Mine {
                 text: "@pedidos e a importação em lote?".into(),
+                id: None,
                 images: vec![],
             },
             Out::Front {
@@ -1671,6 +1690,7 @@ mod tests {
             },
             Out::Mine {
                 text: "a tabela_pedidos voltou a duplicar linha?".into(),
+id: None,
                 images: vec![]
             },
             Out::Route {
