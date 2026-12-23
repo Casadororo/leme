@@ -563,7 +563,7 @@ O leme inteiro (o núcleo de verdade, com uma cópia dos dados), antes e depois:
 | Até a faixa «Sem rede» | Antes | Recusa | Engole |
 |:-|-:|-:|-:|
 | A rede cai no meio da resposta | 178 s | 6,3 a 7,4 s | 8,6 a 8,8 s |
-| A rede já caiu quando a mensagem sai, com o leme recém-aberto | 65 a 67 s | 5,6 a 7,1 s | 8,2 a 8,3 s |
+| A rede já caiu quando a mensagem sai, com o leme recém-aberto | 65 a 67 s | 5,6 a 7,1 s | 8,1 a 8,3 s |
 | Ninguém escrevendo, e a janela avisa | – | 3,6 s | – |
 
 Na volta, a faixa some em 1,4 a 1,9 s com o aviso da janela, e em 21,5 e 21,7 s sem ele. Na primeira rajada depois de

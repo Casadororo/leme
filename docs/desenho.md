@@ -190,7 +190,7 @@ primeira olhada no GitHub que dá certo depois da falha pede uma na hora: com o 
 - **Só volta sozinha a do turno que escreveu ou leu** (`brain::only_reads`, uma lista fechada). O pedaço escrito dá lugar à
   resposta nova (`Out::Answers`, `again`). O que já tinha pedido uma ação (trabalho, cartão, memória, análise, pesquisa)
   acaba com o erro à vista, porque rodar de novo agiria duas vezes: o texto fica, o recibo diz «a rede caiu no meio», e o
-  «Tentar de novo» (`In::Again`) reabre o mesmo pedido, dizendo ao modelo que confira antes o que já foi feito.
+  «Tentar de novo» (`In::Again`) reabre o mesmo pedido, num turno só dele, dizendo ao modelo que confira antes o que já foi feito.
 - **O turno cortado deixa um enchimento na conversa** («No response requested.», do próprio Claude Code), e o modelo às
   vezes o imita. Uma resposta que é só isso não vai à tela: a mensagem vai de novo, como na falha sem resposta.
 - **A resposta com o resultado de uma análise** também espera: o resultado continua gravado na tarefa, e a resposta sai
