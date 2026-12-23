@@ -504,4 +504,8 @@ scene('voz: gravando', async ({ page, take }) => {
   await expect(page.getByTestId('gravando')).toBeVisible()
   await page.waitForTimeout(1150)
   await take('voz-gravando', 'agora')
+  // Um tom contínuo não é fala: o aviso sai em cima da caixa.
+  await page.getByTestId('transcrever').click()
+  await expect(page.getByTestId('erro-voz')).toBeVisible()
+  await take('voz-sem-fala')
 })
