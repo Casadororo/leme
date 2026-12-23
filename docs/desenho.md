@@ -533,7 +533,8 @@ padrão pela conversa ou em Configurações › Regras.
 ## Rota
 
 Há uma conversa só («geral»). `@frente` no começo da mensagem leva a uma frente que existe, e ela
-segue por 30 min; `/mover` e `/frente <nome>` também. Nada de voto de entidades, margem de BM25 ou
+segue por 30 min; `/mover` e `/frente <nome>` também. A mensagem que ainda espera na fila é ela mesma que o `/mover`
+leva; mandada de novo, seriam dois pedidos iguais. Nada de voto de entidades, margem de BM25 ou
 abertura de assunto: cada camada entre o operador e o modelo perdia o fio sem avisar (o voto de um
 link ou de uma palavra só mandava a mensagem para uma frente sem a conversa). A conversa de uma
 tarefa aberta (`/abrir`) é uma frente efêmera.
@@ -734,7 +735,8 @@ um trabalho do leme que não acabou (~50 ms por leitura, sem modelo); cards só 
 
 **Nas duas telas,** a conversa continua ao reabrir: o núcleo grava o que mandou para a tela em
 `tela.jsonl` e, ao subir, manda de novo tudo desde o último `/clear` (até as últimas 200 mensagens do
-operador). O `/clear` só limpa a tela: o log, o banco e as sessões dos cérebros ficam como estão.
+operador). O `/clear` só limpa a tela: o log, o banco e as sessões dos cérebros ficam como estão, e as
+mensagens que ainda esperam resposta voltam logo abaixo, para a resposta não cair embaixo de outra.
 
 **Um cartão espera até o operador decidir.** Nenhuma mensagem o expira, vários ficam abertos ao mesmo
 tempo, e nem fechar o leme, nem o `/clear`, nem o `leme rebuild` o tira: ao abrir, os que esperam vêm no
