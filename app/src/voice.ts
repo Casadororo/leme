@@ -86,8 +86,6 @@ export async function startRecording(onLevel: (level: number) => void): Promise<
   const chunks: Float32Array[] = []
   const startedAt = Date.now()
   let closed = false
-  // Parando: a hora em que se parou e quem avisar quando o bloco com o fim da fala chegar.
-  let last: { at: number; done: () => void } | null = null
 
   proc.onaudioprocess = (e) => {
     if (closed) return
@@ -99,8 +97,6 @@ export async function startRecording(onLevel: (level: number) => void): Promise<
     for (let i = 0; i < data.length; i++) sum += data[i] * data[i]
     const rms = Math.sqrt(sum / Math.max(1, data.length))
     onLevel(Math.min(1, rms * 4))
-    // `playbackTime` é o fim do que o bloco gravou mais um bloco: um atrasado na fila não conta.
-    if (last && e.playbackTime - BLOCK / RATE >= last.at) last.done()
   }
 
   source.connect(analyser)
@@ -127,11 +123,9 @@ export async function startRecording(onLevel: (level: number) => void): Promise<
   return {
     async stop() {
       const durationMs = Date.now() - startedAt
-      // O bloco em que se parou ainda está enchendo. Se o som parou de chegar, não se espera para sempre.
-      await new Promise<void>((done) => {
-        last = { at: ctx.currentTime, done }
-        setTimeout(done, 1000)
-      })
+      // O bloco em que se parou ainda está enchendo e, com a tela travada, há outros na fila: dois blocos cobrem os
+      // dois. A hora que o Chromium dá a um bloco atrasado não serve para saber qual é o último (medido).
+      await new Promise<void>((done) => setTimeout(done, (2 * BLOCK / RATE) * 1000))
       cleanup()
       const wav = encodeWav16k(chunks)
       return { wav_b64: toBase64(wav), durationMs }

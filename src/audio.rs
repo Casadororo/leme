@@ -967,10 +967,18 @@ fn install(base: &Path, part: &Part, staging: &Path) -> Result<(), Fail> {
 /// A voz de leitura que versões antigas baixavam e o leme não usa mais: sai a pasta que ele mesmo
 /// criou (~130 MB), e só ela.
 pub fn remove_old_voice(cfg: &Config) {
-    let old = models_dir(cfg).join("supertonic");
-    let _ = std::fs::remove_dir_all(old.join("sherpa-onnx-supertonic-3-tts-int8-2026-05-11"));
-    // Só sai vazia: o que mais houver nela é do operador.
-    let _ = std::fs::remove_dir(old);
+    let base = models_dir(cfg);
+    let old = base.join("supertonic");
+    // A ligação leva a uma pasta que não é do leme.
+    if !old.is_symlink() {
+        let _ = std::fs::remove_dir_all(old.join("sherpa-onnx-supertonic-3-tts-int8-2026-05-11"));
+        // Só sai vazia: o que mais houver nela é do operador.
+        let _ = std::fs::remove_dir(old);
+    }
+    // O download dela que parou no meio: com o ditado pronto, nenhum outro passa para apagar.
+    if let Ok(_lock) = lock_models(&base) {
+        remove_leftovers(&base);
+    }
 }
 
 /// Confere o SHA-256 do arquivo baixado e só então o extrai e instala em `base/<sub>`. Hash
@@ -1916,11 +1924,23 @@ mod tests {
         std::fs::create_dir_all(&downloaded).unwrap();
         std::fs::write(downloaded.join("voice.bin"), b"x").unwrap();
         std::fs::write(&theirs, b"x").unwrap();
+        let half = base.join(".supertonic.tmp-1");
+        std::fs::create_dir_all(&half).unwrap();
         remove_old_voice(&cfg);
-        assert!(!downloaded.exists() && theirs.exists());
+        assert!(!downloaded.exists() && theirs.exists() && !half.exists());
         std::fs::remove_file(&theirs).unwrap();
         remove_old_voice(&cfg);
         assert!(!base.join("supertonic").exists());
+        // A ligação para os modelos do operador: nada se apaga através dela.
+        #[cfg(unix)]
+        {
+            let elsewhere = cfg.data_dir.join("meus-modelos");
+            let kept = elsewhere.join("sherpa-onnx-supertonic-3-tts-int8-2026-05-11");
+            std::fs::create_dir_all(&kept).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, base.join("supertonic")).unwrap();
+            remove_old_voice(&cfg);
+            assert!(kept.exists());
+        }
         // O motor de ditar fica: não há o que baixar de novo.
         let st = status(&cfg);
         assert!(st.stt_ready && st.total == 0, "{st:?}");

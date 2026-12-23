@@ -219,7 +219,8 @@ test('comando próprio em [voz]: nunca vê o cartão', async () => {
     // Só quem tem o próprio comando escolhe a língua: o motor do leme a reconhece sozinho.
     const dialog = await openVoiceSettings(page)
     await dialog.getByLabel('Idioma da transcrição').selectOption('en')
-    await expect.poll(() => fs.readFileSync(path.join(demo, 'config', 'app.toml'), 'utf8')).toContain('stt_lang = "en"')
+    const toml = path.join(demo, 'config', 'app.toml')
+    await expect.poll(() => (fs.existsSync(toml) ? fs.readFileSync(toml, 'utf8') : '')).toContain('stt_lang = "en"')
   } finally {
     await close()
   }

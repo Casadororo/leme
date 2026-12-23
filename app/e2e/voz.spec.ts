@@ -306,9 +306,9 @@ test('ditado sem fala, com o envio automático ligado: não envia nada e diz que
 })
 
 // O som chega em blocos: o que ainda enche na hora de parar é o fim da fala. Sem abrir o app: o Web Audio é de mentira.
-test('ao parar, espera o bloco com o fim da fala; um atrasado na fila não conta', async () => {
+test('ao parar, grava ainda o que estava na fila e o fim da fala antes de soltar o microfone', async () => {
   const g = globalThis as unknown as Record<string, unknown>
-  type Block = { playbackTime: number; inputBuffer: { getChannelData: () => Float32Array } }
+  type Block = { inputBuffer: { getChannelData: () => Float32Array } }
   const proc = { onaudioprocess: null as ((e: Block) => void) | null, connect() {}, disconnect() {} }
   const node = { connect() {}, disconnect() {}, gain: { value: 0 } }
   let size = 0
@@ -316,7 +316,6 @@ test('ao parar, espera o bloco com o fim da fala; um atrasado na fila não conta
   const had = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: () => (stopped = true) }] }) } } })
   g.AudioContext = class {
-    currentTime = 1
     createMediaStreamSource = () => node
     createAnalyser = () => node
     createGain = () => node
@@ -325,13 +324,13 @@ test('ao parar, espera o bloco com o fim da fala; um atrasado na fila não conta
   }
   try {
     const rec = await startRecording(() => {})
-    const block = (ends: number) => proc.onaudioprocess?.({ playbackTime: ends + size / 16_000, inputBuffer: { getChannelData: () => new Float32Array(size) } })
+    const block = () => proc.onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array(size) } })
     let wav = ''
     const stopping = rec.stop().then((r) => (wav = r.wav_b64))
-    block(0.9) // acabou antes de parar: estava na fila
+    block() // acabou antes de parar: estava na fila
     await new Promise((r) => setTimeout(r, 20))
     expect([wav, stopped]).toEqual(['', false])
-    block(1.03)
+    block()
     await stopping
     expect(size).toBe(2048)
     expect(Buffer.from(wav, 'base64').length).toBe(44 + 2 * 2 * size)

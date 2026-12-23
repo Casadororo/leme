@@ -654,7 +654,7 @@ termos comuns de quem trabalha com código e os nomes que o leme conhece: reposi
 O modelo é o [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), da NVIDIA (CC-BY-4.0).
 
 Pelo terminal, o mesmo se faz com `leme voz baixar` (`leme voz status` mostra o estado); os arquivos
-ficam em `modelos/`, dentro da pasta de dados. Quem prefere o próprio motor põe os comandos em `[voz]`
+ficam em `modelos/`, dentro da pasta de dados. Quem prefere o próprio motor põe o comando em `[voz]`
 no `config.toml` (`comando_stt`, sem shell) e nunca vê o cartão.
 
 ![O cartão do motor de voz acima da caixa: «Baixando o motor de voz», «133 de 499 MB. Pode continuar usando.», a barra e «Fechar»](docs/voz-motor-baixando.png)
