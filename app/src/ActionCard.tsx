@@ -269,6 +269,7 @@ function told(p: Proposal): [string, string] {
     case 'card':
       return [p.done, p.to]
     case 'trabalho':
+    case 'liberar':
       return ['Trabalho começou', `em ${place}`]
     case 'merge':
       return [place, 'entrou']
