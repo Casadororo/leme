@@ -73,7 +73,7 @@ test('a pasta fechada: o cartão diz o que liberar significa, e o Enter dele lib
     const card = page.locator('[data-testid^="proposta-"]')
     await expect(card).toContainText('Liberar deixa o leme trabalhar')
     await expect(row(page, 'trabalho')).toHaveCount(0)
-    await card.getByRole('button', { name: /^Liberar e começar/ }).click()
+    await card.getByRole('button', { name: /^Liberar de vez/ }).click()
     await expect(row(page, 'trabalho').locator('b')).toHaveText('contar os arquivos', { timeout: 20_000 })
     await expect(row(page, 'trabalho')).toHaveCount(1)
     // Um trabalho não tem conferência atrás: o cartão diz o que aconteceu, e não «conferindo…» para sempre.

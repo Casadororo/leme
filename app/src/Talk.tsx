@@ -8,6 +8,8 @@ import { Fold, Helm } from './Mark'
 import { render } from './markdown'
 import { ASKS, ended } from './pieces'
 import { Thumb } from './pictures'
+import { Day, isToday } from './Day'
+import type { Goto } from './notify'
 import type { Asking } from './protocol/Asking'
 import type { Choice } from './protocol/Choice'
 import type { Memo } from './protocol/Memo'
@@ -26,6 +28,8 @@ const opened = () => {
 export type Does = {
   decide: (id: number, c: Choice, text?: string) => void
   send: (line: string) => boolean
+  /** Leva ao que espera, onde quer que esteja. */
+  go: (to: Goto) => void
   recall: (refs: Memo[]) => void
   invalid: (memo: Memo, back: boolean) => void
   retell: (n: number, text?: string) => boolean
@@ -95,6 +99,7 @@ export function Rows({ rows: { list, lastAsk, now }, going, tasks, opened = null
         return <Ask key={key} e={r.e} t={t} open={t?.state === ASKS && lastAsk.get(t.id) === r.e.id} answer={does.answer} go={does.send} />
       }
       case 'events':
+        if (isToday(r.es[0])) return <Day key={key} e={r.es[0]} chat={going.chat} does={does} />
         return r.es.length === 1 ? <Notice key={key} e={r.es[0]} open={does.send} /> : <Notices key={key} list={r.es} open={does.send} />
     }
   })

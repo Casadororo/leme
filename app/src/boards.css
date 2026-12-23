@@ -1,0 +1,3 @@
+/* Os quadros que o cartão de um card oferece. */
+.quadros { display: flex; flex-wrap: wrap; gap: 6px; }
+.quadros button.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
