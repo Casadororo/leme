@@ -29,6 +29,27 @@ const saved = (demo: string) => {
   return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : ''
 }
 
+// Num quadro que chega antes de a caixa voltar à tela, pedir o cursor não faz nada.
+test('depois de transcrever, o cursor volta à caixa por mais que ela demore a reaparecer', async () => {
+  const { page, close } = await launch()
+  try {
+    await page.addInitScript(installVoiceMocks)
+    await page.addInitScript(() => {
+      window.requestAnimationFrame = (f) => (f(performance.now()), 0)
+    })
+    await page.reload()
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await page.getByTestId('mic').click()
+    await expect(page.getByTestId('gravando')).toBeVisible()
+    await page.waitForTimeout(700)
+    await page.getByTestId('transcrever').click()
+    await expect(page.getByLabel('mensagem')).toHaveValue('qual é o estado do PR do frete?')
+    await expect(page.getByLabel('mensagem')).toBeFocused()
+  } finally {
+    await close()
+  }
+})
+
 test('microfone: gravar, cancelar com Esc soltando as tracks, e transcrever preenchendo a caixa', async () => {
   const { page, close } = await launch()
   try {

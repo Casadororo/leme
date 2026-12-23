@@ -350,6 +350,16 @@ export default function App() {
     [openSheet],
   )
 
+  // Sem rede, o núcleo guarda as mensagens e as manda na volta: a tela é quem vê a rede da máquina cair.
+  useEffect(() => {
+    if (link !== 'ligado') return
+    const net = () => core.current?.send({ t: 'online', on: navigator.onLine })
+    if (!navigator.onLine) net()
+    addEventListener('online', net)
+    addEventListener('offline', net)
+    return () => (removeEventListener('online', net), removeEventListener('offline', net))
+  }, [link])
+
   const needs = asked(chat)
   const acting = Object.values(chat.tasks).some((x) => x.state === 'rodando' && x.kind !== 'trabalho' && x.kind !== 'pesquisa')
   const waiting = new Map(chat.asking.map((a) => [a.id, a]))

@@ -2,7 +2,7 @@
 // fazer com cada mensagem.
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ActionCard } from './ActionCard'
-import { age, layout, nextAge, ofTask, replyId, tail, type Chat, type Item, type Proposal, type Row, type Turn } from './chat'
+import { age, layout, nextAge, ofTask, replyId, spot, type Chat, type Item, type Proposal, type Row, type Turn } from './chat'
 import { Icon } from './icons'
 import { Fold, Helm } from './Mark'
 import { render } from './markdown'
@@ -15,6 +15,7 @@ import type { Choice } from './protocol/Choice'
 import type { Memo } from './protocol/Memo'
 import type { Task } from './protocol/Task'
 import type { Told } from './protocol/Told'
+import { Stub, receipts, type Receipt } from './Receipt'
 import { Ask, Batch, Block, Notice, Notices, Question } from './Results'
 
 /** Quando a janela abriu: a divisa entre a conversa de antes e a de agora. */
@@ -65,15 +66,22 @@ function rowKey(r: Row): string | null {
   return it.k === 'card' ? `c:${it.p.id}` : it.k === 'text' ? it.id : it.k === 'kept' ? `k:${it.id}` : it.k === 'mine' && it.id ? it.id : null
 }
 
-export function Rows({ rows: { list, lastAsk, now }, from = 0, going, tasks, opened = null, keyCard, asked, speaking, does }: { rows: ReturnType<typeof useRows>; /** A primeira linha que se desenha. */ from?: number; /** O que se escreve agora: na principal, o das frentes; na ficha, só o dela (`only`). */ going: Omit<Parameters<typeof Going>[0], 'at'>; tasks: Record<string, Task>; /** A ficha aberta: o resultado dela não oferece abri-la. */ opened?: string | null; /** O cartão que as teclas da caixa vazia decidem. */ keyCard: Proposal | null; /** As mensagens que esperam uma resposta do operador. */ asked: Map<string, Asking>; speaking: string | null; does: Does }) {
+export function Rows({ rows: { list, lastAsk, now }, from = 0, going, tasks, opened = null, keyCard, asked, speaking, does }: { rows: ReturnType<typeof useRows>; /** A primeira linha que se desenha. */ from?: number; /** O que se escreve agora: na principal, o das frentes; na ficha, só o dela (`only`). */ going: { chat: Chat; only?: string }; tasks: Record<string, Task>; /** A ficha aberta: o resultado dela não oferece abri-la. */ opened?: string | null; /** O cartão que as teclas da caixa vazia decidem. */ keyCard: Proposal | null; /** As mensagens que esperam uma resposta do operador. */ asked: Map<string, Asking>; speaking: string | null; does: Does }) {
   // Um resultado entra acima do que espera: a linha segue a mesma (com o que se digitou nela), seja qual for a posição.
   const keys = new Set<string>()
   // O que vem depois e não conta: outra que terminou, uma nota, o fim do turno e o começo de uma que ainda anda.
   const passes = (r: Row) => r.k === 'ends' || (r.k === 'item' && (r.it.k === 'note' || r.it.k === 'done')) || (r.k === 'start' && !!r.e.task && !!tasks[r.e.task] && !ended(tasks[r.e.task]))
   const last = (i: number) => list.slice(i + 1).every(passes)
-  // Uma resposta termina acima do cartão que ela propôs: é lá que ela cresce.
-  const cards = list.length - tail(list.map((r) => (r.k === 'item' ? r.it : ({ k: 'note' } as Item))))
-  const own = new Set(list.slice(list.length - cards).flatMap((r) => (r.k === 'item' && r.it.k === 'card' ? [r.it.p.ws ?? ''] : [])))
+  const { chat, only } = going
+  const items = useMemo(() => list.map((r) => (r.k === 'item' ? r.it : ({ k: 'note', level: 'dim', text: '' } as Item))), [list])
+  const { fates, queue, agenda, offline } = chat
+  const said = useMemo(() => receipts(items, { fates, queue, agenda, offline, tasks }), [items, fates, queue, agenda, offline, tasks])
+  // O que se escreve agora cresce onde a resposta vai ficar: embaixo da mensagem dela, e acima do cartão que ela propôs.
+  const growing = new Map<number, ReactNode[]>()
+  for (const ws of writing(chat, only)) {
+    const at = spot(items, ws, chat.answers[ws])
+    growing.set(at, [...(growing.get(at) ?? []), <Going key={`v:${ws}`} chat={chat} ws={ws} named={!only && !chat.answers[ws] && ws !== chat.turnWs} />])
+  }
   const drawn = list.map((r: Row, i) => {
     let key = rowKey(r) ?? `${i}`
     if (keys.has(key)) key = `${key}:${i}`
@@ -86,7 +94,7 @@ export function Rows({ rows: { list, lastAsk, now }, from = 0, going, tasks, ope
         if (it.k === 'done' && before?.k === 'item' && before.it.k === 'text') return null
         const turn = it.k === 'text' && after?.k === 'item' && after.it.k === 'done' ? after.it.turn : undefined
         return (
-          <Entry key={key} it={it} turn={turn} keys={it.k === 'card' && it.p === keyCard} age={it.k === 'card' ? age(it.p.at, now) : null} asked={it.k === 'mine' && it.id ? asked.get(it.id) : undefined} speaking={it.k === 'text' && it.id === speaking} does={does} />
+          <Entry key={key} it={it} turn={turn} keys={it.k === 'card' && it.p === keyCard} age={it.k === 'card' ? age(it.p.at, now) : null} asked={it.k === 'mine' && it.id ? asked.get(it.id) : undefined} receipt={it.k === 'mine' && it.id ? said.get(it.id) : undefined} speaking={it.k === 'text' && it.id === speaking} does={does} />
         )
       }
       case 'start': {
@@ -104,31 +112,27 @@ export function Rows({ rows: { list, lastAsk, now }, from = 0, going, tasks, ope
         return r.es.length === 1 ? <Notice key={key} e={r.es[0]} open={does.send} /> : <Notices key={key} list={r.es} open={does.send} />
     }
   })
-  // Uma lista só: o cartão decidido, que deixa de esperar, continua a mesma peça.
-  if (cards) drawn.splice(drawn.length - cards, 0, <Going key="acima" {...going} at={(ws) => own.has(ws)} />)
-  return [...drawn.slice(from), <Going key="fim" {...going} at={(ws) => !own.has(ws)} />]
+  return [...drawn, null].flatMap((row, i) => (i < from ? [] : [...(growing.get(i) ?? []), row]))
 }
 
-/** O pensamento do turno em andamento, por frente: «Pensando», o relógio e os últimos passos em
- * palavras de trabalho, embaixo do que o turno já escreveu; quando o texto seguinte começa, ele toma o
- * lugar dos passos. Com mais de uma frente (ou uma que
- * não é a do último turno mostrado), o nome dela vem antes. */
-function Going({ chat, only, at }: { chat: Chat; only?: string; /** As frentes deste lugar da conversa. */ at: (ws: string) => boolean }) {
-  const all = [...new Set([...Object.keys(chat.partial), ...Object.keys(chat.live)])]
-  const going = all.filter((ws) => (only ? ws === only : !ofTask(ws)) && at(ws)).sort()
-  // Enquanto a análise de uma frente roda, a caixa dela mostra o que se faz: o «Pensando» não repete.
+/** As frentes que pensam ou escrevem agora nesta conversa; `only`, a de uma tarefa. A que tem uma análise rodando e ainda
+ * não escreve fica de fora: a linha da análise mostra o que se faz. */
+function writing(chat: Chat, only?: string): string[] {
   const analyzing = new Set(Object.values(chat.tasks).flatMap((t) => (t.kind === 'analise' && t.state === 'rodando' ? [t.ws ?? ''] : [])))
-  if (going.length === 0) return chat.busy && !only && all.length === 0 && analyzing.size === 0 && at('') ? <div className="resposta" data-m="v:" data-home="conversa"><Thinking /></div> : null
-  return going.map((ws) => {
-    const live = chat.live[ws]
-    if (!chat.partial[ws] && live && analyzing.has(ws)) return null
-    return (
-      <div key={ws} className="resposta escreve" data-m={`v:${ws}`} data-era="v:" data-home="conversa">
-        {!only && (going.length > 1 || ws !== chat.turnWs) && <p className="de-onde">{ws}</p>}
-        {chat.partial[ws] || !live ? <Paced text={chat.partial[ws] ?? ''} testId="partial" /> : <Thinking tools={live.tools.length ? live.tools : [live.line]} />}
-      </div>
-    )
-  })
+  const all = [...new Set([...Object.keys(chat.partial), ...Object.keys(chat.live)])]
+  if (!all.length) return chat.busy && !only && !analyzing.size ? [chat.turnWs] : []
+  return all.filter((ws) => (only ? ws === only : !ofTask(ws)) && (chat.partial[ws] || !analyzing.has(ws))).sort()
+}
+
+/** O turno de uma frente em andamento: o que ele faz agora, numa linha, até o texto começar e tomar o lugar dela. */
+function Going({ chat, ws, named }: { chat: Chat; ws: string; /** Não se sabe a que mensagem ela responde: diz de que frente é. */ named: boolean }) {
+  const live = chat.live[ws]
+  return (
+    <div className="resposta escreve" data-m={`v:${ws}`} data-home="conversa">
+      {named && <p className="de-onde">{ws}</p>}
+      {chat.partial[ws] ? <Paced text={chat.partial[ws]} testId="partial" /> : <Thinking tools={live?.tools.length ? live.tools : live?.line ? [live.line] : []} />}
+    </div>
+  )
 }
 
 /** O que o cérebro faz agora, numa linha: o timão anda um raio a cada passo. */
@@ -367,13 +371,13 @@ export function Mine({ id, images = [], text, held, children }: { id?: string | 
 }
 
 /** Um item da conversa como veio do núcleo, desenhado de novo só quando ele muda. */
-export const Entry = memo(function Entry({ it, turn, keys, age, asked, speaking, does }: { it: Item; /** O turno que escreveu a resposta. */ turn?: Turn; keys: boolean; /** De quando é um cartão que não é de agora. */ age: string | null; asked?: Asking; speaking: boolean; does: Does }) {
+export const Entry = memo(function Entry({ it, turn, keys, age, asked, receipt, speaking, does }: { it: Item; /** O turno que escreveu a resposta. */ turn?: Turn; keys: boolean; /** De quando é um cartão que não é de agora. */ age: string | null; asked?: Asking; receipt?: Receipt; speaking: boolean; does: Does }) {
   switch (it.k) {
     case 'mine':
       return (
         <Mine id={it.id ?? (it.told ? `dito:${it.told.n}` : replyId(it))} images={it.images} text={it.text}>
           {it.told && <ToldTools m={it.told} retell={does.retell} />}
-          {asked && <Asked a={asked} replied dismiss={does.dismiss} />}
+          {asked ? <Asked a={asked} replied dismiss={does.dismiss} /> : receipt && <Stub r={receipt} open={does.send} go={(card) => does.go({ k: 'card', id: String(card) })} />}
         </Mine>
       )
     case 'route':
