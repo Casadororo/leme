@@ -50,20 +50,20 @@ pub(crate) fn name(dir: &Path) -> String {
 
 /// A pasta pode ser liberada pelo leme? Só a de um repositório do `repos.toml` que é a raiz do próprio
 /// repositório (o CLI julga pela raiz: marcar outra alargaria a confiança), e nunca a pasta pessoal
-/// nem uma acima dela, que cobriria tudo. O `.git` que é ligação também não: o repositório é o de outra pasta, e
-/// a liberação de lá deixaria um segundo trabalho usar a que se abriu aqui só para um.
+/// nem uma acima dela, que cobriria tudo. O `.git` que é ligação, ou que usa os objetos do de outra pasta
+/// (`commondir`), também não: o repositório é o de lá, e a liberação de lá deixaria um segundo trabalho usar a
+/// que se abriu aqui só para um.
 pub fn eligible(cfg: &Config, dir: &Path) -> bool {
     let Ok(real) = std::fs::canonicalize(dir) else {
         return false;
     };
-    let listed = cfg
-        .repos
-        .iter()
-        .any(|(_, d)| std::fs::canonicalize(d).is_ok_and(|d| d == real));
+    let is = |d: &Path| std::fs::canonicalize(d).is_ok_and(|d| d == real);
+    let listed = cfg.repos.iter().any(|(_, d)| is(d));
     let home = crate::platform::home_dir().and_then(|h| std::fs::canonicalize(h).ok());
     listed
         && !home.is_some_and(|h| h.starts_with(&real))
         && std::fs::symlink_metadata(real.join(".git")).is_ok_and(|m| m.is_dir())
+        && agents::root(&real).is_none_or(|r| is(&r))
 }
 
 /// Alguma marca vale para a pasta.
@@ -714,23 +714,41 @@ mod tests {
         assert!(!other.join("args-bg.txt").exists());
     }
 
-    /// A pasta cujo `.git` é ligação para o de outra: com a outra liberada de vez, a que se abrisse aqui só para um
-    /// trabalho serviria a qualquer um. O leme não a abre.
-    #[cfg(unix)]
+    /// A pasta cujo `.git` é o de outra, por uma ligação ou pelo `commondir`: com a outra liberada de vez, a que se
+    /// abrisse aqui só para um trabalho serviria a qualquer um. O leme não a abre.
     #[test]
     fn a_folder_with_the_git_of_another_is_never_opened() {
         let mut l = lab("confianca-git-ligacao");
+        let git = l.repo.join(".git");
+        let init = |dir: &Path| {
+            let done = std::process::Command::new("git")
+                .args(["init", "-q"])
+                .arg(dir)
+                .status();
+            assert!(done.unwrap().success());
+        };
+        init(&l.repo);
         let twin = l.cfg.data_dir.join("gemea");
-        std::fs::create_dir_all(&twin).unwrap();
-        std::os::unix::fs::symlink(l.repo.join(".git"), twin.join(".git")).unwrap();
+        init(&twin);
         l.cfg.repos.push(("acme/gemea".into(), twin.clone()));
+        assert!(eligible(&l.cfg, &l.repo) && eligible(&l.cfg, &twin));
         l.approved(false);
-        assert!(l.may(None) && !eligible(&l.cfg, &twin));
-        for once in [true, false] {
-            let e = l.open(&l.card_for(&twin, once)).unwrap_err().to_string();
-            assert!(e.contains("não libera a pasta"), "{e}");
+        let refused = |l: &Lab| {
+            assert!(l.may(None) && !eligible(&l.cfg, &twin));
+            for once in [true, false] {
+                let e = l.open(&l.card_for(&twin, once)).unwrap_err().to_string();
+                assert!(e.contains("não libera a pasta"), "{e}");
+            }
+            assert!(!trusted(&l.cfg, &twin) && opened(&l.c).unwrap().is_empty());
+        };
+        std::fs::write(twin.join(".git/commondir"), git.to_str().unwrap()).unwrap();
+        refused(&l);
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir_all(twin.join(".git")).unwrap();
+            std::os::unix::fs::symlink(&git, twin.join(".git")).unwrap();
+            refused(&l);
         }
-        assert!(!trusted(&l.cfg, &twin) && opened(&l.c).unwrap().is_empty());
     }
 
     /// O que não deu para fechar na hora se fecha depois: o arquivo da conta ilegível, a conta trocada nas
