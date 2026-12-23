@@ -104,3 +104,33 @@ test('o cartão que ficou acima do que a tela desenha: a barra e a tecla levam a
     await close()
   }
 })
+
+test('o cartão em edição não perde o rascunho quando a conversa cresce e larga o que ficou para trás', async () => {
+  const { page, main, close } = await launch({ inspect: true })
+  const send = (outs: unknown[]) => main(`(() => { const w = require('electron').BrowserWindow.getAllWindows()[0].webContents; for (const o of ${JSON.stringify(outs)}) w.send('leme:out', o) })()`)
+  const drawn = () => page.locator('main .mine').count()
+  /** Chega mais conversa, com o operador no fim dela. */
+  const more = async (n: number) => {
+    await send(past(n))
+    const last = page.getByText(`pergunta ${n - 1}`, { exact: true }).last()
+    await expect(async () => {
+      await page.locator('.meio .talk').evaluate((el) => el.scrollTo({ top: el.scrollHeight }))
+      await expect(last).toBeInViewport({ timeout: 300 })
+    }).toPass()
+  }
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await say(page, 'abre um card no quadro da loja para a dedup em lote')
+    await page.getByTestId('proposta-1').getByRole('button', { name: /^Editar/ }).click()
+    await page.getByLabel('texto da proposta').fill('o texto que eu estava escrevendo')
+    await more(151)
+    await more(6)
+    await expect(page.getByLabel('texto da proposta')).toHaveValue('o texto que eu estava escrevendo')
+    // Acabada a edição, ela volta a largar.
+    await page.getByLabel('texto da proposta').press('Escape')
+    await more(1)
+    await expect.poll(drawn).toBeLessThan(120)
+  } finally {
+    await close()
+  }
+})

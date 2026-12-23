@@ -64,7 +64,7 @@ export function useReading(mode: string, shown: Item[], keys: (string | null)[],
   }, [down])
 
   // A primeira linha desenhada, pela identidade: o que chega ou sai não a troca. Vazia, a conversa inteira. Só quem está
-  // no fim perde as de cima, que ninguém vê.
+  // no fim perde as de cima, que ninguém vê, e nunca com um texto em edição nelas: o rascunho iria junto.
   const first = useRef<string | null>(null)
   const [, redraw] = useState(0)
   /** A primeira linha com identidade a partir de `i`. */
@@ -76,7 +76,7 @@ export function useReading(mode: string, shown: Item[], keys: (string | null)[],
   const asked = useRef(0)
   let from = first.current === '' ? 0 : first.current === null ? -1 : keys.indexOf(first.current)
   const long = keys.length - from > 2 * SPAN && keys.length !== asked.current && mode !== 'no-lugar'
-  if (from < 0 || (long && follow.current && talk.current && near(talk.current))) from = at(keys.length - SPAN)
+  if (from < 0 || (long && follow.current && talk.current && near(talk.current) && !talk.current.querySelector('[data-edicao]'))) from = at(keys.length - SPAN)
   first.current = from ? keys[from] : ''
   // Quem não segue o fim tem a linha que lê parada, chegue o que chegar em cima dela: as mensagens de antes, ou a resposta
   // que entra embaixo de outra mensagem. A rolagem anda o tanto que a primeira peça à vista andou.
