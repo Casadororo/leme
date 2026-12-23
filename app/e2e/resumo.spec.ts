@@ -12,6 +12,17 @@ test('o resumo fica sozinho na linha dele, sem se juntar aos avisos seguintes', 
   expect(rows.map((r) => r.k)).toEqual(['day', 'events'])
 })
 
+test('a aprovação e o merge do PR de um trabalho ficam na conversa, cada um na linha dele', async () => {
+  const { page, close } = await launch({ env: { LEME_DEMO_PRS: 'entrou' } })
+  try {
+    const line = (text: string) => page.locator('.column .event', { hasText: text })
+    await expect(line('ana aprovou acme/loja#61')).toBeVisible({ timeout: 20_000 })
+    await expect(line('ana aprovou, e acme/loja#62 entrou')).toBeVisible()
+  } finally {
+    await close()
+  }
+})
+
 test('na abertura do dia, uma linha diz o que mudou desde ontem e abre o detalhe', async () => {
   const { page, close } = await launch({ env: { LEME_DEMO_RESUMO: '1' } })
   try {

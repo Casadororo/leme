@@ -426,7 +426,7 @@ pub fn pass(cfg: &Config, gh: impl Fn(&[&str]) -> Option<String> + Sync) -> Res<
         }));
     }
     for pr in told.iter().filter(|_| before > 0) {
-        if let Some(mut event) = of_job(&tx, &jobs, pr)? {
+        if let Some(mut event) = of_job(&tx, &jobs, pr, now)? {
             event.id = db::next_id(&tx, "event")?;
             db::insert_event(&tx, &event)?;
             log.append(event.at, &event.to_log())?;
@@ -516,7 +516,8 @@ fn read(n: &Value, me: &str, repos: &[&str], asked: bool) -> Option<Open> {
     })
 }
 
-/// Os PRs abertos da busca, pelo link; o que pede review ao operador e é dele vem uma vez só.
+/// Os PRs abertos da busca, pelo link. O que pede review ao operador e é dele (o pedido foi ao time dele) vem
+/// uma vez só, como dele.
 fn opened(d: &Value, repos: &[&str]) -> BTreeMap<String, Open> {
     let me = d["viewer"]["login"].as_str().unwrap_or_default();
     let mut out: BTreeMap<String, Open> = BTreeMap::new();
@@ -525,10 +526,7 @@ fn opened(d: &Value, repos: &[&str]) -> BTreeMap<String, Open> {
             let Some(pr) = read(n, me, repos, asked) else {
                 continue;
             };
-            match out.get_mut(&pr.url) {
-                Some(p) => p.asked |= asked,
-                None => _ = out.insert(pr.url.clone(), pr),
-            }
+            out.entry(pr.url.clone()).or_insert(pr);
         }
     }
     out
@@ -548,8 +546,9 @@ fn born_of<'a>(jobs: &'a [Saved], pr: &Open) -> Option<&'a Saved> {
 
 /// O evento `pr`, sem id: a aprovação nova e o merge de um PR que nasceu de um trabalho do leme, na
 /// frente dele. Os dois na mesma passada são uma linha só. O merge que o próprio leme fez já se disse
-/// no fim da ação.
-fn of_job(tx: &Connection, jobs: &[Saved], pr: &Open) -> Res<Option<Event>> {
+/// no fim da ação. A hora é a da passada: com a da aprovação, uma mensagem do operador entre as duas
+/// esconderia a linha do cérebro (`context::results`).
+fn of_job(tx: &Connection, jobs: &[Saved], pr: &Open, now: i64) -> Res<Option<Event>> {
     let Some(job) = born_of(jobs, pr) else {
         return Ok(None);
     };
@@ -564,27 +563,26 @@ fn of_job(tx: &Connection, jobs: &[Saved], pr: &Open) -> Res<Option<Event>> {
         .query_row([&pr.url], |r| r.get(0))
         .optional()?
         .unwrap_or_default();
-    let new = || (pr.reviews.iter()).filter(|(at, state, _)| state == "APPROVED" && *at > seen);
-    let who: Vec<&str> = new().map(|r| r.2.as_str()).collect();
+    let who: Vec<&str> = (pr.reviews.iter())
+        .filter(|(at, state, _)| state == "APPROVED" && *at > seen)
+        .map(|r| r.2.as_str())
+        .collect();
     let approved = match who.split_last() {
         None => None,
         Some((one, [])) => Some(format!("{one} aprovou")),
         Some((last, more)) => Some(format!("{} e {last} aprovaram", more.join(", "))),
     };
     let name = &pr.name;
-    let (at, line) = match (pr.merged, approved) {
-        (Some(at), Some(a)) => (at, format!("{a}, e {name} entrou")),
-        (Some(at), None) => (at, format!("{name} entrou")),
-        (None, Some(a)) => {
-            let at = new().map(|r| r.0).max().unwrap_or_default();
-            (at, format!("{a} {name}"))
-        }
+    let line = match (pr.merged, approved) {
+        (Some(_), Some(a)) => format!("{a}, e {name} entrou"),
+        (Some(_), None) => format!("{name} entrou"),
+        (None, Some(a)) => format!("{a} {name}"),
         (None, None) => return Ok(None),
     };
     Ok(Some(Event {
         id: 0,
         ws: job.task.ws.clone(),
-        at,
+        at: now,
         kind: "pr".into(),
         ref_: pr.url.clone(),
         payload: json!({"linha": line, "tarefa": job.task.id}),
@@ -631,7 +629,8 @@ fn diff(old: &Kept, pr: &Open) -> (Vec<&'static str>, Kept) {
 }
 
 /// Dentro da transação da passada: compara os PRs abertos com a tabela `pr`, grava o estado novo,
-/// tira os PRs que saíram (mergeados, fechados, review dado) e devolve o evento `github` sem id, se
+/// tira os PRs que saíram (fechados, review dado, mergeados há mais tempo do que `merged` cobre: até lá o
+/// merge pode não ter sido dito ainda, e a aprovação já foi) e devolve o evento `github` sem id, se
 /// algo mudou. Na primeira passada, só grava. O painel (`pull`) se refaz inteiro, com os `merged`.
 fn changed(
     tx: &Connection,
@@ -707,7 +706,7 @@ fn changed(
         .prepare("SELECT url FROM pr")?
         .query_map([], |r| r.get(0))?
         .filter_map(Result::ok)
-        .filter(|u: &String| !open.contains_key(u))
+        .filter(|u: &String| !open.contains_key(u) && !merged.contains_key(u))
         .collect();
     for u in gone {
         tx.execute("DELETE FROM pr WHERE url = ?1", [u])?;
@@ -975,6 +974,7 @@ mod tests {
     use crate::recall;
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn config(name: &str) -> Config {
         let root = std::env::temp_dir().join(format!("leme-watch-{name}-{}", std::process::id()));
@@ -1625,7 +1625,7 @@ mod tests {
         job("trabalho:a", "trabalho", &[60, 61, 62, 64, 65]);
         job("trabalho:b", "trabalho", &[60]);
         job("merge:m", "merge", &[]);
-        let ok = |who: &str| json!([{"author": {"login": who}, "state": "APPROVED", "submittedAt": time::iso(now)}]);
+        let ok = |who: &str| json!([{"author": {"login": who}, "state": "APPROVED", "submittedAt": time::iso(now - 30_000)}]);
         let pr = |n: i64, ci: &str, reviews: Value| {
             let mut v = open(n, ci, "MERGEABLE", reviews);
             let created = if n == 64 { now - DAY_MS } else { now };
@@ -1639,13 +1639,14 @@ mod tests {
             v
         };
         let world = Mutex::new((json!([]), json!([]), json!([])));
+        let detail = AtomicBool::new(false);
         let gh = |a: &[&str]| -> Option<String> {
             let (mine, asked, merged) = world.lock().unwrap().clone();
             if a[0] == "api" {
                 return Some(answer(mine, asked, merged, None));
             }
             let n: i64 = a[2].parse().unwrap();
-            Some(
+            (n != 61 || detail.load(Ordering::SeqCst)).then_some(
                 json!({"number": n, "url": format!("https://github.com/acme/loja/pull/{n}"),
                        "title": "x", "body": "", "files": [], "mergedAt": time::iso(now),
                        "mergeCommit": {"oid": "abc1234"}})
@@ -1673,7 +1674,8 @@ mod tests {
                 called,
                 draft
             ]),
-            json!([pr(70, "FAILURE", quiet())]),
+            // O 66 é do operador, e o pedido de review foi ao time dele.
+            json!([pr(70, "FAILURE", quiet()), pr(66, "FAILURE", quiet())]),
             json!([
                 entered(62, now, ok("bia")),
                 entered(63, now, ok("ana")),
@@ -1716,6 +1718,12 @@ mod tests {
             line("bia aprovou, e acme/loja#62 entrou", 62),
         ];
         assert_eq!(said(&c), first);
+        let oldest: i64 = c
+            .query_row("SELECT min(at) FROM event WHERE kind = 'pr'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(oldest >= now, "a hora da passada, e não a da aprovação");
         let (items, at) = pulls(&c, day).unwrap();
         assert!(at.unwrap() >= now);
         let mut got: Vec<(i64, &str, &str, bool)> = (items.iter())
@@ -1745,6 +1753,10 @@ mod tests {
         pass(&cfg, gh).unwrap();
         assert_eq!(said(&c), first);
         *world.lock().unwrap() = (quiet(), quiet(), json!([entered(61, now, ok("ana"))]));
+        // O detalhe do merge falhou nesta passada: ele se diz na seguinte.
+        pass(&cfg, gh).unwrap();
+        assert_eq!(said(&c), first);
+        detail.store(true, Ordering::SeqCst);
         pass(&cfg, gh).unwrap();
         assert_eq!(said(&c)[2..], [line("acme/loja#61 entrou", 61)]);
         // Amanhã, os de hoje saem do painel mesmo sem outra passada.
