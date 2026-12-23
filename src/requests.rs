@@ -144,6 +144,15 @@ pub fn came(c: &Connection, n: i64) -> Res<i64> {
     Ok(c.query_row("SELECT at FROM request WHERE n = ?1", [n], |r| r.get(0))?)
 }
 
+/// O operador disse algo à frente `ws` entre `after` e `until`.
+pub fn any(c: &Connection, ws: &str, after: &Value, until: &Value) -> Res<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM request WHERE ws = ?1 AND at > ?2 AND at <= ?3)",
+        params![ws, after.as_i64(), until.as_i64()],
+        |r| r.get(0),
+    )?)
+}
+
 /// O uuid da mensagem `n` como a tela a conhece: o da primeira vez que ela chegou.
 pub fn origin(c: &Connection, n: i64) -> Res<String> {
     Ok(c.query_row(
@@ -414,40 +423,78 @@ pub fn settle(c: &Connection, own: &[i64], charged: &[i64], fate: &str, note: &s
     Ok(())
 }
 
-/// O que o turno da frente `ws` precisa saber dos pedidos de antes: os que ficaram sem destino, que ele
-/// trata agora (os números voltam para entrarem no turno), e os que esperam o operador.
-pub fn prompt(c: &Connection, ws: &str, now: i64, tz: i64) -> Res<(String, Vec<i64>)> {
-    let line = |r: &Request| {
-        let when = time::minute(r.at, tz);
-        let text = r.text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let asked = match r.note.trim() {
-            "" => String::new(),
-            n => format!(" ({n})"),
-        };
-        format!(
-            "\n- pedido {} ({}): «{}»{asked}",
-            r.n,
-            &when[11..],
-            crate::context::cut(&text, 300)
-        )
+/// A linha de um pedido, para o cérebro.
+fn line(r: &Request, tz: i64) -> String {
+    let when = time::minute(r.at, tz);
+    let text = r.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let asked = match r.note.trim() {
+        "" => String::new(),
+        n => format!(" ({n})"),
     };
+    format!(
+        "\n- pedido {} ({}): «{}»{asked}",
+        r.n,
+        &when[11..],
+        crate::context::cut(&text, 300)
+    )
+}
+
+/// O que vai com a mensagem `n` que começa com os pedidos `others` ainda em outras respostas da mesma frente. Só a
+/// um que chegou antes dela ela pode se juntar (`brain::JOIN`).
+pub fn beside(c: &Connection, others: &[i64], n: i64, tz: i64) -> Res<String> {
+    let all = these(c, others)?;
+    if all.is_empty() {
+        return Ok(String::new());
+    }
+    let mut out =
+        String::from("\n\n[leme · outras respostas suas, ao lado desta, cuidam agora de:");
+    out.extend(all.iter().map(|r| line(r, tz)));
+    out += "\nElas continuam sozinhas, também onde a conversa mostra uma ferramenta interrompida: não responda \
+            nem refaça nada desses pedidos.";
+    if let Some(r) = all.iter().rfind(|r| r.n < n) {
+        out += &format!(
+            " Antes de qualquer ferramenta, decida: se a mensagem acima completa, corrige, cancela ou responde \
+             um deles, ou se você não tem certeza, escreva só {}: {}] (o número do pedido) e mais nada, e quem \
+             cuida dele a recebe. Se é outro assunto, ou só pergunta como um deles anda, responda só a ela, como \
+             sempre, sem falar disto.",
+            crate::brain::JOIN,
+            r.n
+        );
+    }
+    out += "]";
+    Ok(out)
+}
+
+/// O que o turno da frente `ws` precisa saber dos pedidos de antes: os que ficaram sem destino, que ele
+/// trata agora (os números voltam para entrarem no turno), e os que esperam o operador. Os sem destino, só com
+/// `charge`: dois turnos ao mesmo tempo não cobram o mesmo pedido.
+pub fn prompt(
+    c: &Connection,
+    ws: &str,
+    now: i64,
+    tz: i64,
+    charge: bool,
+) -> Res<(String, Vec<i64>)> {
     let of = |which: &str| -> Res<Vec<Request>> {
         let mut l = list(c, which)?;
         l.retain(|r| r.ws == ws && r.n != now);
         Ok(l)
     };
-    let loose = of("fate IS NULL AND read_at IS NOT NULL AND asked > 0")?;
+    let loose = match charge {
+        true => of("fate IS NULL AND read_at IS NOT NULL AND asked > 0")?,
+        false => vec![],
+    };
     let waits = of("fate = 'espera'")?;
     let mut out = String::new();
     if !loose.is_empty() {
         out += "\n\n[leme · ficou sem destino:";
-        out.extend(loose.iter().map(line));
+        out.extend(loose.iter().map(|r| line(r, tz)));
         out += "\nO que ainda falta, trate junto com a mensagem acima. O que já foi tratado, só diga o \
                 destino, sem repetir a resposta.]";
     }
     if !waits.is_empty() {
         out += "\n\n[leme · espera o operador:";
-        out.extend(waits.iter().map(line));
+        out.extend(waits.iter().map(|r| line(r, tz)));
         out += "\nSe a mensagem acima responde um deles, siga com ele e diga o destino. Se não, não \
                 volte ao assunto.]";
     }
@@ -474,6 +521,9 @@ pub fn tool(c: &Connection, turn: &Value, args: &Value) -> Res<String> {
     let known = list(c, &format!("n = {n}"))?;
     if known.first().is_none_or(|r| r.ws != ws) {
         return Err(format!("não há pedido {n} nesta conversa").into());
+    }
+    if (turn["ao_lado"].as_array()).is_some_and(|l| l.contains(&n.into())) {
+        return Err(format!("o pedido {n} é de outra resposta sua, que diz o destino dele").into());
     }
     let note = args["nota"].as_str().unwrap_or_default().trim();
     if fate == WAITS && note.is_empty() {

@@ -783,6 +783,7 @@ fn session_mode(all: &str) {
 
 fn brain_mode(args: &[String], all: &str) {
     let _ = fs::write("args.txt", format!("{all}\n"));
+    append_line("args-todos.txt", all);
     out("{\"type\":\"system\",\"subtype\":\"init\"}");
     let mut model = args
         .windows(2)
@@ -838,6 +839,12 @@ fn brain_mode(args: &[String], all: &str) {
         }
         n += 1;
         append_line("prompts.txt", &line);
+        // O que corre ao lado repete as palavras dos outros pedidos: elas não são ordens para esta resposta.
+        let whole = line;
+        let line = match whole.split_once("\\n\\n[leme · outras respostas suas") {
+            Some((own, rest)) => own.to_string() + rest.split_once("]\"").map_or("", |(_, r)| r),
+            None => whole.clone(),
+        };
         // Como o CLI de verdade: retomar uma sessão que não existe devolve erro sem texto e sai.
         if all.contains("--resume sumida") {
             out(
@@ -969,6 +976,22 @@ fn brain_mode(args: &[String], all: &str) {
             out(&format!(
                 "{{\"type\":\"user\",\"isReplay\":true,\"uuid\":\"{uuid}\",\"message\":{{\"content\":\"x\"}}}}"
             ));
+        }
+        // A mensagem é do pedido que outra resposta já cuida: o modelo devolve o marcador, aos pedaços.
+        if line.contains("JUNTO")
+            && let Some((_, rest)) = whole.split_once("escreva só [junto: ")
+        {
+            let n_of: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            delta("[jun");
+            delta(&format!("to: {n_of}]"));
+            out(&format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"j{n}\",\"usage\":{{}},\"content\":[{{\"type\":\"text\",\"text\":\"[junto: {n_of}]\"}}]}}}}"
+            ));
+            out(&format!(
+                "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":{},\"usage\":{{\"output_tokens\":7}}}}",
+                total(n)
+            ));
+            continue;
         }
         // O modelo imita o enchimento que o CLI põe num turno cortado: uma vez, ou sempre na sessão retomada.
         let once = line.contains("IMITA_UMA") && !Path::new("imitou").exists();

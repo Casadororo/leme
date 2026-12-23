@@ -5120,7 +5120,8 @@ mod tests {
             "Quer que eu arrume a importação na loja?",
         );
         crate::actions::open_turn(&cfg, "pedidos", "Pode!").unwrap();
-        crate::order::open(&cfg, "pedidos", &crate::actions::turn_path(&cfg), i64::MAX).unwrap();
+        let turn = crate::actions::turn_path(&cfg);
+        crate::order::open(&c, &cfg, "pedidos", &turn, i64::MAX).unwrap();
         let mut yes = ask("importação", "pode");
         yes["palavras"] = "apaga a tabela inteira".into();
         let (err, text) = call(yes);
