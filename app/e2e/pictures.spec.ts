@@ -321,7 +321,7 @@ scene('a pesquisa: rodando na barra, pronta, e a conversa dela', async ({ page, 
 })
 
 scene('a pesquisa sem conclusão: onde parou', async ({ page, take }) => {
-  await say(page, '/fundo a remoção de 09/12 está na rcb?')
+  await say(page, '/fundo a remoção de 09/12 está na release?')
   await is(row(page, 'pesquisa'), 'sem conclusão', 30_000)
   await take('pesquisa-sem-conclusao')
 })

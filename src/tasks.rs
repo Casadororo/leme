@@ -1522,7 +1522,7 @@ pub mod tests {
         );
         // A que não concluiu diz isso no resumo, com o que faltou e o próximo passo, ainda que a
         // frase venha depois de outra.
-        let open = "**Resposta direta**\nO bot lê a rcb. Não deu para concluir: o merge não está na \
+        let open = "**Resposta direta**\nO bot lê a release. Não deu para concluir: o merge não está na \
                     cópia local. Próximo passo: ler o PR no GitHub. Certeza média.";
         assert_eq!(
             summary(open),

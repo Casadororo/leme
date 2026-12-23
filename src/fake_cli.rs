@@ -512,7 +512,7 @@ fn worker_mode(args: &[String], all: &str) {
     }
     if line.contains("NARRA") {
         out(
-            "{\"type\":\"assistant\",\"message\":{\"id\":\"n1\",\"content\":[{\"type\":\"text\",\"text\":\"Plano:\\n- Ler o PR\\n- Ler o commit do merge\\n- Conferir a rcb\\n\\nVou começar pelo histórico. Agora vou ler o PR.\"}]}}",
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"n1\",\"content\":[{\"type\":\"text\",\"text\":\"Plano:\\n- Ler o PR\\n- Ler o commit do merge\\n- Conferir a release\\n\\nVou começar pelo histórico. Agora vou ler o PR.\"}]}}",
         );
         out(
             "{\"type\":\"assistant\",\"message\":{\"id\":\"n1\",\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"gh pr view 12 -R acme/loja\"}}]}}",
@@ -528,7 +528,7 @@ fn worker_mode(args: &[String], all: &str) {
         out(
             "{\"type\":\"assistant\",\"message\":{\"id\":\"n4\",\"content\":[{\"type\":\"text\",\"text\":\"Sem saída: o commit do merge não está no clone.\"},{\"type\":\"tool_use\",\"name\":\"Grep\",\"input\":{\"pattern\":\"merge\"}}]}}",
         );
-        let final_txt = "## Resposta direta\\n\\nO aviso lê a rcb. Não deu para concluir: o PR não diz o que o merge levou. Próximo passo: ler o commit do merge.\\n\\nFontes:\\ngh pr view 12 -R acme/loja";
+        let final_txt = "## Resposta direta\\n\\nO aviso lê a release. Não deu para concluir: o PR não diz o que o merge levou. Próximo passo: ler o commit do merge.\\n\\nFontes:\\ngh pr view 12 -R acme/loja";
         out(&format!(
             "{{\"type\":\"assistant\",\"message\":{{\"id\":\"n2\",\"content\":[{{\"type\":\"text\",\"text\":\"{final_txt}\"}}]}}}}"
         ));
