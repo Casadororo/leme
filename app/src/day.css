@@ -1,0 +1,10 @@
+/* O cartão do dia. */
+.dia { display: flex; flex-direction: column; gap: 14px; padding: 18px 20px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow); }
+.dia ul { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 6px; }
+.dia li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; min-width: 0; overflow-wrap: anywhere; }
+.dia li b { font-weight: var(--medium); }
+.dia li span { color: var(--dim); font-size: var(--t-s); }
+.dia .espera h3 { color: var(--warn); }
+.dia .elo { min-height: 0; padding: 0; border: 0; border-radius: 3px; background: none; color: var(--fg); font-size: var(--t); font-weight: var(--medium); line-height: 1.5; text-align: left; white-space: normal; text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 3px; }
+.dia .elo:hover { text-decoration-color: currentColor; }
+.dia .resto { margin-top: 4px; }

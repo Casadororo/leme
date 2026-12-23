@@ -1,10 +1,10 @@
-// O resumo do dia: na primeira abertura depois de o leme ficar fechado desde ontem, uma linha no topo
-// da conversa diz o que mudou nos PRs desde a última sessão e abre o detalhe com um clique. O núcleo
+// O resumo do dia: na primeira abertura depois de o leme ficar fechado desde ontem, um cartão no topo
+// da conversa diz o que espera o operador, o que saiu desde a última sessão e o que vem hoje. O núcleo
 // do demo (`LEME_DEMO_RESUMO`) roda o vigia de verdade com um gh de mentira: a passada anterior foi
 // ontem às 19:07, e desde então dois PRs ficaram vermelhos, um pediu review e dois entraram.
 import { expect, test } from '@playwright/test'
 import { layout, type Event, type Item } from '../src/chat'
-import { launch } from './app'
+import { launch, say } from './app'
 
 test('o resumo fica sozinho na linha dele, sem se juntar aos avisos seguintes', () => {
   const ev = (id: number, kind: string): Item => ({ k: 'event', e: { t: 'event', id, at: 0, ws: null, kind, reference: '', line: '', open: null, link: null, task: null, detail: [], items: [], since: null } as Event })
@@ -23,28 +23,33 @@ test('a aprovação e o merge do PR de um trabalho ficam na conversa, cada um na
   }
 })
 
-test('na abertura do dia, uma linha diz o que mudou desde ontem e abre o detalhe', async () => {
-  const { page, close } = await launch({ env: { LEME_DEMO_RESUMO: '1' } })
+test('na abertura do dia, o cartão diz o que espera você, o que saiu e o que vem hoje', async () => {
+  // Ao meio-dia do núcleo, para o lembrete de daqui a uma hora cair hoje a qualquer hora em que o teste rode.
+  const { page, close } = await launch({ env: { LEME_DEMO_RESUMO: '1', LEME_DEMO_FUSO: String(12 - new Date().getUTCHours()) } })
   try {
-    const resumo = page.getByTestId('aviso-resumo')
-    const line = resumo.locator('.ev-line')
-    await expect(line).toHaveText('Desde ontem às 19:07: 2 PRs com CI vermelho · 1 review pedido · 2 PRs mergeados')
-    // A linha inteira do núcleo, com a hora, fica no `title`.
-    await expect(line).toHaveAttribute('title', /^\d\d:\d\d · desde ontem às 19:07: 2 PRs com CI vermelho · 1 review pedido · 2 PRs mergeados$/)
+    const day = page.getByTestId('dia')
+    await expect(day.getByRole('heading', { level: 2 })).toHaveText('Desde ontem às 19:07')
+    const lines = (name: string) => day.locator('div', { has: page.getByRole('heading', { name, exact: true }) }).getByRole('listitem')
+    // Os PRs parados por causa do operador, com o que fazer e o link; os que entraram, pelo título.
+    await expect(lines('Espera você')).toHaveText([/^acme\/loja#31CI vermelho/, /^acme\/loja#33CI vermelho/, /^acme\/loja#40/])
+    await expect(lines('Espera você').getByRole('link').first()).toHaveAttribute('href', 'https://github.com/acme/loja/pull/31')
+    await expect(lines('Saiu')).toHaveText(['Tira a rota antiga de cuponsacme/loja#28 entrou', 'Log do lote por pedidoacme/loja#29 entrou'])
+    await expect(day.getByRole('heading', { name: 'Vem hoje' })).toHaveCount(0)
     // Os avisos que ele cobre (o dos PRs abertos e os dois merges) não aparecem de novo.
-    await expect(page.locator('.column .event')).toHaveCount(1)
-    await resumo.getByRole('button', { name: 'ver' }).click()
-    await expect(resumo.locator('.evlist li')).toHaveText([
-      'acme/loja#31 «Dedup da importação em lote» · CI vermelho',
-      'acme/loja#33 «Prazo de entrega por CEP» · CI vermelho',
-      'acme/loja#40 «Frete grátis por região» · review pedido',
-      'acme/loja#28 «Tira a rota antiga de cupons» · mergeado',
-      'acme/loja#29 «Log do lote por pedido» · mergeado',
-    ])
+    await expect(page.locator('.column .event')).toHaveCount(0)
+    // O que a tela fica sabendo depois entra nele: um lembrete para hoje, e o cartão que espera a decisão, que sai decidido.
+    await say(page, 'me lembra de conferir a versão no ar daqui a uma hora')
+    await expect(lines('Vem hoje')).toHaveText([/^conferir a versão no arhoje às \d\d:\d\d$/])
+    await say(page, 'abre um card no quadro da loja para a dedup em lote')
+    const card = page.locator('[data-testid^="proposta-"]')
+    await expect(card).toBeVisible()
+    await expect(lines('Espera você').first()).toHaveText('Criar cardacme-loja')
+    await day.getByRole('button', { name: 'Criar card' }).click()
+    await expect(card).toBeInViewport()
+    await card.getByRole('button', { name: 'Recusar' }).click()
+    await expect(lines('Espera você')).toHaveCount(3)
     // O /hoje continua.
-    const box = page.getByLabel('mensagem')
-    await box.fill('/hoje')
-    await box.press('Enter')
+    await say(page, '/hoje')
     await expect(page.locator('.nota', { hasText: /^\s*eventos: .*resumo 1/ })).toHaveCount(1)
   } finally {
     await close()
