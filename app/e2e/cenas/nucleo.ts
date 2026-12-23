@@ -40,7 +40,7 @@ const VERBS: Record<string, [string, string, string]> = {
   card: ['Criar', 'Criando…', 'Criado'],
   trabalho: ['Subir', 'Subindo…', 'Subiu'],
   merge: ['Mergear', 'Mergeando…', 'Mergeado'],
-  pasta: ['Liberar e começar', 'Liberando…', 'Começou'],
+  pasta: ['Liberar de vez', 'Liberando…', 'Começou'],
 }
 const TIER = { T1: 'interno, desfaz fácil', T2: 'visível a outras pessoas', T3: 'difícil de desfazer' }
 const DONE = { feito: 'feita', recusado: 'recusada', expirado: 'expirada' } as const
@@ -189,6 +189,14 @@ export class Nucleo {
     return [...this.state(w), ...this.talk(w), ...this.fates()]
   }
 
+  /** «entrou às 20:15», em ms: a última vez que foram 20:15 antes da cena. */
+  private hora(says: string): number | null {
+    const [, h, m] = /(\d\d):(\d\d)/.exec(says) ?? []
+    if (!h) return null
+    const at = new Date(this.zero).setHours(Number(h), Number(m), 0, 0)
+    return at > this.zero ? at - 86_400_000 : at
+  }
+
   /** Só manda de novo o que mudou, como o núcleo. */
   private changed(key: string, o: Out): Out[] {
     const now = JSON.stringify(o)
@@ -244,6 +252,7 @@ export class Nucleo {
       place: t.place,
       started_at: this.ms(t.start),
       ended_at: over ? this.ms(t.end!) : null,
+      done_at: over ? this.ms(t.end!) : null,
       since: `há ${Math.max(0, Math.round((now - t.start) / 60))} min`,
       progress: over || asks ? null : (t.now ?? null),
       summary: asks ? t.question!.text : (t.summary ?? null),
@@ -372,7 +381,7 @@ export class Nucleo {
           // Do resumo o núcleo só sabe os PRs, e desde quando; as perguntas e a agenda a tela já tem.
           const items = [...it.day.wait, ...it.day.done].flatMap((d) => {
             const pr = /acme\/\w+#\d+/.exec(`${d.title} ${d.what}`)?.[0]
-            return pr ? [{ name: pr, title: d.title === pr ? 'Cupom com data de validade' : d.title, url: url(pr), what: [d.title === pr ? 'mudanças pedidas' : 'mergeado'] }] : []
+            return pr ? [{ name: pr, title: d.title === pr ? 'Cupom com data de validade' : d.title, url: url(pr), what: [d.title === pr ? 'mudanças pedidas' : 'mergeado'], at: this.hora(d.what) }] : []
           })
           const n = (what: string, one: string, many: string) => {
             const x = items.filter((i) => i.what.includes(what)).length

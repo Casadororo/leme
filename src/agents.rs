@@ -1777,6 +1777,7 @@ fn end(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     };
     let state = back.as_deref().unwrap_or(&a.state);
     finish(cfg, path, seen, &s, state, summary, |t| {
+        t.done_at = a.heard.end.as_ref().map(|(m, _)| m.at);
         if back.is_none() {
             tasks::finish(&mut t.plan, t.state == "pronto");
         }
@@ -2001,6 +2002,7 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     let summary = summarize(cfg, path, &s.task.title, state, Some(&text));
     tell(source, text.clone())?;
     finish(cfg, path, seen, &s, state, summary, |t| {
+        t.done_at = a.heard.end.as_ref().map(|(m, _)| m.at);
         t.text = Some(text);
         t.wanted = wanted;
         tasks::finish(&mut t.plan, t.state == "pronto");
@@ -2203,7 +2205,7 @@ fn waking<T>(
         }
         (s.respondido, s.acordando) = (Some(now), Some(now + WAKING_MS));
         s.task.state = "rodando".into();
-        s.task.ended_at = None;
+        (s.task.ended_at, s.task.done_at) = (None, None);
         s.task.progress = progress.map(String::from);
         s.task.options.clear();
         Ok((before, s.clone()))
@@ -3931,7 +3933,9 @@ mod tests {
         );
         // O que o operador escreve enquanto isso é para o trabalho: quem resume não o lê.
         tasks::tell(&cfg, &s.task.id, "e as ocultas?").unwrap();
-        follow(&[agent("pronto", Some(last.trim()))], now());
+        let over = agent("pronto", Some(last.trim()));
+        let done_at = over.heard.end.as_ref().map(|(m, _)| m.at);
+        follow(&[over], now());
         let mine = |m: &Told| m.from.is_none();
         assert!(
             tasks::told(&path)
@@ -3947,6 +3951,7 @@ mod tests {
         );
         assert_eq!(s.task.text.as_deref(), Some(last.trim()));
         assert!(s.task.ended_at.is_some() && s.web);
+        assert_eq!(s.task.done_at, done_at, "a hora da última mensagem dele");
         let worker = std::fs::read_to_string(cfg.data_dir.join("cerebro/args-worker.txt")).unwrap();
         assert_eq!(worker.lines().count(), 1);
         assert!(

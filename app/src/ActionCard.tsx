@@ -2,7 +2,8 @@
 // pergunta o tipo da ação. O que muda vem do núcleo no protocolo: o verbo («Criar»), o verbo em andamento («Criando…»),
 // o feito («Criado»), o que se pode trocar e o link do que a ação criou. O texto exato está sempre à vista: um comprido
 // demais rola dentro do cartão, que diz que ele continua; decidido, vira uma linha.
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Boards } from './Boards'
 import { headed, type Card, type Proposal } from './chat'
 import { Icon, KIND_ICON } from './icons'
 import { Fold } from './Mark'
@@ -24,8 +25,8 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
   const { p, decided, run, tap } = c
   const [open, setOpen] = useState(p.open)
   const [draft, setDraft] = useState<string | null>(null)
-  // Troca do que o núcleo diz que se pode trocar (o quadro de um card): o valor novo, digitado.
-  const [swap, setSwap] = useState<string | null>(null)
+  // A lista do que o núcleo diz que se pode trocar (o quadro de um card).
+  const [pick, setPick] = useState(false)
   // T3: o nome do alvo digitado; o botão só liga quando ele bate (o núcleo confere de novo).
   const [typed, setTyped] = useState('')
   const named = !p.confirm || typed.trim() === p.confirm
@@ -63,13 +64,17 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
   if ((done && settled) || (!waiting && !busy && !done && !trouble)) return <Line c={c} status={status} />
 
   const approve = () => named && decide(p.id, 'approve', p.confirm ? typed.trim() : undefined)
-  const saveSwap = () => swap?.trim() && (decide(p.id, 'board', swap.trim()), setSwap(null))
   // O nome de um card já é a primeira linha do texto dele.
   const titled = headed(p)
-  const editing = waiting && (draft !== null || swap !== null)
+  const editing = waiting && draft !== null
   const expanded = waiting && (open || editing)
   // Por que o leme escolheu aquele quadro se lê antes de confirmar; o porquê do pedido, que foi do operador, em «ver tudo».
   const chose = !!p.swap && !!p.rationale
+  const refuse = (
+    <button className={p.once ? '' : 'ghost'} title={keys ? 'Recusar (x)' : undefined} onClick={() => decide(p.id, 'refuse')}>
+      {p.once ? 'Não' : 'Recusar'}
+    </button>
+  )
   return (
     <section className={`cartao proposal k-${p.kind} ${p.tier.toLowerCase()} ${status} ${expanded ? 'aberto' : 'recolhido'}`} data-testid={`proposta-${p.id}`} data-m={`c:${p.id}`} data-home="conversa" aria-label={p.title}>
       <header>
@@ -85,6 +90,7 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
         )}
         {p.tier === 'T3' && <span className="tier">{p.tier_label}</span>}
       </header>
+      {pick && waiting && p.swap && !editing && <Boards boards={p.boards} swap={p.swap} choose={(b) => (b !== p.boards[0] && decide(p.id, 'board', b), setPick(false), moves())} />}
       {draft !== null && waiting ? (
         <textarea className="edita" aria-label="texto da proposta" data-edicao autoFocus value={draft} rows={2} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && (e.preventDefault(), setDraft(null))} />
       ) : (
@@ -92,7 +98,7 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
           {paragraphs(p.text)}
         </blockquote>
       )}
-      {waiting && (chose || expanded) && (
+      {waiting && ((chose && !pick) || expanded) && (
         <div className="porques">
           {p.rationale && <p className="porque why">{chose ? `Escolhi porque ${p.rationale.replace(/\.$/, '')}.` : `Por quê: ${p.rationale}`}</p>}
           {expanded && p.tier !== 'T3' && <p className="porque tier">{p.tier_label}</p>}
@@ -129,8 +135,10 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
       )}
       {trouble && <Trouble c={c} />}
       <div className="acoes">
+        {/* Cada grupo com a sua `key`: sem ela, «Guardar o texto» viraria «Só desta vez» com o foco nele, e o Enter seguinte
+         * decidiria o cartão. */}
         {draft !== null && waiting ? (
-          <>
+          <Fragment key="edita">
             {/* O texto novo pede a confirmação de novo, no cartão já com ele. */}
             <button className="primary" disabled title="Guarde o texto antes">
               {p.verb}
@@ -139,34 +147,21 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
             <button className="ghost" onClick={() => setDraft(null)}>
               Descartar
             </button>
-          </>
-        ) : swap !== null && waiting ? (
-          <>
-            <input
-              className="campo troca"
-              aria-label={p.swap?.hint ?? 'novo valor'}
-              placeholder={p.swap?.hint}
-              data-edicao
-              autoFocus
-              value={swap}
-              onChange={(e) => setSwap(e.target.value)}
-              onKeyDown={(e) => (e.key === 'Enter' ? saveSwap() : e.key === 'Escape' && (e.preventDefault(), setSwap(null)))}
-            />
-            <button className="primary" onClick={saveSwap}>
-              Trocar
-            </button>
-            <button className="ghost" onClick={() => setSwap(null)}>
-              Descartar
-            </button>
-          </>
+          </Fragment>
         ) : waiting && p.needs_enter ? (
-          <>
+          <Fragment key="espera">
             <button className="primary" disabled={!named} onClick={approve}>
               {p.verb}
               {(p.confirm ? named : keys) && <kbd> Enter</kbd>}
             </button>
+            {p.once && (
+              <button title="Só para este trabalho: quando ele acabar, a pasta fecha de novo" onClick={() => decide(p.id, 'once')}>
+                Só desta vez
+              </button>
+            )}
+            {p.once && refuse}
             {p.swap && (
-              <button title={keys ? `${p.swap.label} (${p.swap.key})` : undefined} onClick={() => (setOpen(true), setSwap(''))}>
+              <button aria-expanded={pick} title={keys ? `${p.swap.label} (${p.swap.key})` : undefined} onClick={() => (setPick(!pick), moves())}>
                 {p.swap.label}
               </button>
             )}
@@ -175,9 +170,7 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
                 Editar
               </button>
             )}
-            <button className="ghost" title={keys ? 'Recusar (x)' : undefined} onClick={() => decide(p.id, 'refuse')}>
-              Recusar
-            </button>
+            {!p.once && refuse}
             <button className="ghost" data-testid="ver-tudo" aria-expanded={expanded} onClick={() => (setOpen(!open), moves())}>
               {expanded ? 'Recolher' : 'Ver tudo'}
             </button>
@@ -187,7 +180,7 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
               </span>
             )}
             {c.edited && <span className="porque aviso">Texto trocado: confirme de novo.</span>}
-          </>
+          </Fragment>
         ) : waiting ? (
           <span className="porque">Vai sem pedir confirmação.</span>
         ) : busy || done ? (

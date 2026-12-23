@@ -8,6 +8,8 @@ import { Fold, Helm } from './Mark'
 import { render } from './markdown'
 import { ASKS, ended } from './pieces'
 import { Thumb } from './pictures'
+import { Day, isToday } from './Day'
+import type { Goto } from './notify'
 import type { Asking } from './protocol/Asking'
 import type { Choice } from './protocol/Choice'
 import type { Memo } from './protocol/Memo'
@@ -26,6 +28,8 @@ const opened = () => {
 export type Does = {
   decide: (id: number, c: Choice, text?: string) => void
   send: (line: string) => boolean
+  /** Leva ao que espera, onde quer que esteja. */
+  go: (to: Goto) => void
   recall: (refs: Memo[]) => void
   invalid: (memo: Memo, back: boolean) => void
   retell: (n: number, text?: string) => boolean
@@ -40,11 +44,12 @@ export function useRows(items: Item[], tasks: Record<string, Task>) {
   const list = useMemo(() => layout(items), [items])
   const lastAsk = useMemo(() => new Map(list.flatMap((r) => (r.k === 'ask' && r.e.task ? [[r.e.task, r.e.id] as const] : []))), [list])
   const said = list.filter((r) => r.k !== 'item' || (r.it.k !== 'route' && r.it.k !== 'done')).length
-  // O cartão que espera diz de quando é: um relógio só, para o próximo que muda.
+  // O cartão que espera diz de quando é, e o do dia vale até a meia-noite: um relógio só, para o próximo que muda.
   const [, bump] = useState(0)
   const now = Date.now()
   const waiting = items.flatMap((it) => (it.k === 'card' && it.decided === null && it.p.at ? [nextAge(it.p.at, now) - now] : []))
-  const next = Math.min(...waiting)
+  const day = list.some((r) => r.k === 'events' && isToday(r.es[0])) ? new Date(now).setHours(24, 0, 0, 0) - now : Infinity
+  const next = Math.min(day, ...waiting)
   useEffect(() => {
     if (!Number.isFinite(next)) return
     const t = setTimeout(() => bump((n) => n + 1), next + 100)
@@ -96,6 +101,7 @@ export function Rows({ rows: { list, lastAsk, now }, from = 0, going, tasks, ope
         return <Ask key={key} e={r.e} t={t} open={t?.state === ASKS && lastAsk.get(t.id) === r.e.id} answer={does.answer} go={does.send} />
       }
       case 'events':
+        if (isToday(r.es[0])) return <Day key={key} e={r.es[0]} chat={going.chat} does={does} />
         return r.es.length === 1 ? <Notice key={key} e={r.es[0]} open={does.send} /> : <Notices key={key} list={r.es} open={does.send} />
     }
   })
