@@ -79,6 +79,7 @@ scene('a resposta que chega depois', async ({ page, take }) => {
   await say(page, ASK)
   await expect(page.getByTestId('cita')).toBeVisible({ timeout: 40_000 })
   await expect(page.locator('.resposta .text').last()).toContainText('medir com o banco de verdade')
+  await answered(page, 3)
   await take('resposta-depois')
 })
 

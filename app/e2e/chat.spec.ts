@@ -33,6 +33,17 @@ test('o resultado de uma tarefa entra onde ela acabou, acima do que espera o ope
   expect(rows(run(empty, answer, event('tarefa', 'envio:x')))).toEqual(['text', 'ends envio:x'])
 })
 
+test('o começo de uma tarefa não entra no meio da resposta que a abriu, chegue quando chegar', () => {
+  const [mine, answers, text, done] = [{ t: 'mine', text: 'investiga', id: 'm', images: [], ws: '' }, { t: 'answers', ws: 'geral', id: 'm' }, { t: 'text', ws: 'geral', text: 'Abri uma análise.', brief: false }, { t: 'done', ws: 'geral', tools: [], memory: [], secs: 1, cost: 0, line: '', work: '' }]
+  const begun = { t: 'event', id: 1, at: 0, ws: 'geral', kind: 'analise', line: '', detail: [], items: [], task: 'a' }
+  const kinds = (...outs: unknown[]) => outs.reduce((c: Chat, o) => step(c, o as Parameters<typeof step>[1]), empty).items.map((it) => it.k)
+  for (const outs of [[begun, text, done], [text, begun, done], [text, done, begun]]) {
+    expect(kinds(mine, answers, ...outs)).toEqual(['mine', 'text', 'done', 'event'])
+    // O que ela achou vem embaixo dela.
+    expect(kinds(mine, answers, ...outs, answers, text, done)).toEqual(['mine', 'text', 'done', 'event', 'text', 'done'])
+  }
+})
+
 test('um aviso se lê sem a hora nem a frente que o núcleo põe antes dele', () => {
   const of = (line: string, ws: string | null) => plain({ line, ws } as unknown as Event)
   expect(of('09:12 · pedidos · lembrete: conferir a versão', 'pedidos')).toBe('Lembrete: conferir a versão')
