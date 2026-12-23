@@ -145,6 +145,9 @@ impl Limit {
     }
 }
 
+/// O erro de quem não respondeu no prazo.
+pub const LATE: &str = "o trabalhador passou do prazo";
+
 /// O texto de um erro do CLI diz que o limite de uso da conta acabou. Só vale para erro: a resposta
 /// do modelo pode citar as mesmas palavras.
 pub fn account_limit(said: &str) -> bool {
@@ -982,6 +985,10 @@ pub fn run_watched(
     crate::brain::pick_model(&mut cmd, kind.model);
     cmd.args(["--effort", kind.effort])
         .args(["--max-budget-usd", &kind.cap_usd.to_string()]);
+    // A que se repete e ninguém relê não deixa uma conversa guardada a cada vez.
+    if rule["avulsa"] == true {
+        cmd.arg("--no-session-persistence");
+    }
     if rule["esquema"].is_object() {
         // O CLI só aceita a resposta neste formato, e ela volta como o texto final.
         cmd.args(["--json-schema", &rule["esquema"].to_string()]);
@@ -1114,7 +1121,7 @@ pub fn run_watched(
             Err(RecvTimeoutError::Timeout) if over.is_some_and(|t| t.elapsed() > GRACE) => break,
             Err(RecvTimeoutError::Timeout) if t0.elapsed() < kind.deadline => continue,
             Err(RecvTimeoutError::Timeout) => {
-                out.error = Some("o trabalhador passou do prazo".into());
+                out.error = Some(LATE.into());
                 break;
             }
             Err(RecvTimeoutError::Disconnected) => {
@@ -1362,7 +1369,7 @@ fn run_watched_agy(
             Ok(v) => v,
             Err(RecvTimeoutError::Timeout) if t0.elapsed() < kind.deadline => continue,
             Err(RecvTimeoutError::Timeout) => {
-                out.error = Some("o trabalhador passou do prazo".into());
+                out.error = Some(LATE.into());
                 break;
             }
             Err(RecvTimeoutError::Disconnected) => {

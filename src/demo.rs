@@ -291,15 +291,9 @@ fn demo_out(line: &str) {
     let _ = lock.flush();
 }
 
-/// A rede do demo cai numa mensagem, e volta quando ela sai de novo: falham as duas tentativas do primeiro turno.
+/// A rede do demo cai numa mensagem, e volta quando ela sai de novo.
 fn back_online() -> bool {
-    let tries = std::fs::read_to_string("sem-rede.txt").unwrap_or_default();
-    if tries.len() >= 2 {
-        let _ = std::fs::remove_file("sem-rede.txt");
-        return true;
-    }
-    let _ = std::fs::write("sem-rede.txt", tries + ".");
-    false
+    std::fs::remove_file("sem-rede.txt").is_ok() || std::fs::write("sem-rede.txt", "").is_err()
 }
 
 fn demo_tell(demo_dir: &Path, jobs: &Path, id: &str, msg: &str) {

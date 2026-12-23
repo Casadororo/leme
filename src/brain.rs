@@ -337,6 +337,8 @@ pub struct TurnOut {
 #[derive(Default)]
 pub struct Inbox {
     pub waiting: VecDeque<Extra>,
+    /// Os uuids das que o motor já pôs aqui: a que não está mais em `waiting` já foi entregue.
+    pub offered: Vec<String>,
     /// Os uuids das que o modelo já leu, pelo eco do CLI.
     pub read: Vec<String>,
     /// A última que ele leu, pelo uuid dela na tela, até a tela saber: a resposta seguinte é a ela.
@@ -407,6 +409,11 @@ impl TurnOut {
     /// O turno falhou sem responder nem rodar nada: repetir não faz nada em dobro.
     pub fn dead_end(&self) -> bool {
         self.error.is_some() && self.text.is_empty() && self.tools.is_empty() && !self.interrupted
+    }
+
+    /// A falha é de não ter rede.
+    pub fn unplugged(&self) -> bool {
+        self.error.as_deref().is_some_and(no_network)
     }
 
     /// O processo saiu (ou nem recebeu a mensagem): a mesma sessão precisa de outro processo.
@@ -1028,6 +1035,7 @@ impl Brain {
         let mut open = Vec::<String>::new();
         let mut sent = Vec::<Extra>::new();
         let mut over = None::<Instant>;
+        let mut unplugged = false;
         loop {
             if !out.interrupted
                 && !open.is_empty()
@@ -1083,6 +1091,22 @@ impl Brain {
                             show(Event::Delta(t));
                         }
                     }
+                }
+                // Sem conexão, o CLI insiste por uns 3 minutos (medido). Se nada rodou nem se escreveu, o turno
+                // acaba na quarta falha, em segundos, e o motor guarda a mensagem (`no_network`). Uma recusa
+                // traz o código, e um certificado recusado nem é tentado de novo.
+                Some("system")
+                    if v["subtype"] == "api_retry"
+                        && v["error_status"].is_null()
+                        && v["attempt"].as_i64() >= Some(4)
+                        && out.text.is_empty()
+                        && out.tools.is_empty()
+                        && partial.is_empty()
+                        && !out.interrupted =>
+                {
+                    out.error = Some("API Error: Unable to connect to API".into());
+                    unplugged = true;
+                    break;
                 }
                 Some("user") if v["isReplay"] == true => {
                     match sent.iter().position(|m| v["uuid"] == m.id.as_str()) {
@@ -1231,7 +1255,8 @@ impl Brain {
             show(Event::Text(&out.text));
         }
         // As que não voltaram lidas são de novo do motor, que as manda noutro processo.
-        out.stray = !sent.is_empty();
+        // O que ficou insistindo sem rede também não serve mais: ele responderia no próximo turno.
+        out.stray = !sent.is_empty() || unplugged;
         for m in sent.into_iter().rev() {
             self.inbox.lock().unwrap().waiting.push_front(m);
         }

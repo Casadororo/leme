@@ -45,7 +45,8 @@ test('sem rede, a mensagem fica guardada e sai sozinha na volta, com a que veio 
     await expect(strip).toHaveCount(0)
     await expect(page.getByTestId('fila')).toHaveCount(0, { timeout: 30_000 })
     await expect(page.getByTestId('rodape')).not.toHaveCount(0, { timeout: 30_000 })
-    await expect(page.locator('.column > :last-child')).toHaveClass(/resposta/)
+    // O resumo do vigia chega quando chega, e não conta.
+    await expect(page.locator('.column > :not(.aviso)').last()).toHaveClass(/resposta/)
   } finally {
     await close()
   }
