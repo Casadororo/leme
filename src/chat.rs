@@ -701,6 +701,8 @@ pub enum In {
     },
     /// O pedido `id` (`Out::Asking`) já não espera nada do operador.
     Dismiss { id: String },
+    /// A máquina ficou sem rede, ou ela voltou, como a tela o vê. Sem rede, as mensagens esperam na fila.
+    Online { on: bool },
     /// Pede uma imagem da conversa pelo id, para mostrar.
     Image { id: String },
     /// A decisão de um cartão pelo id. `edit` com `text` troca o texto; sem, a próxima linha troca.
@@ -892,6 +894,10 @@ pub struct Chat<'a> {
     first: Option<first::First>,
     /// Desde quando está sem rede.
     offline: Option<i64>,
+    /// Quem diz que não há rede é a máquina, e não uma falha.
+    unplugged: bool,
+    /// Quando uma mensagem saiu pela última vez sem rede, para ver se ela voltou.
+    tried: Instant,
     /// As regras de trabalho que a tela já recebeu: a conversa as muda noutro processo (`leme mcp`).
     rules: Vec<Rule>,
     /// O que impede de ler o arquivo das regras, já dito na conversa.
@@ -1254,6 +1260,8 @@ impl<'a> Chat<'a> {
             waiting: Vec::new(),
             pulls: (Vec::new(), None),
             offline: None,
+            unplugged: false,
+            tried: Instant::now(),
             first: None,
             rules: Vec::new(),
             rules_trouble: crate::rules::trouble(cfg),
@@ -1317,6 +1325,12 @@ impl<'a> Chat<'a> {
             In::Dismiss { id } => {
                 requests::dismiss(&self.c, &id)?;
                 self.asking()?;
+                Ok(false)
+            }
+            In::Online { on } => {
+                self.unplugged = !on;
+                self.network(on);
+                self.drain();
                 Ok(false)
             }
             In::Image { id } => {
@@ -1921,7 +1935,7 @@ impl<'a> Chat<'a> {
             from,
             back: None,
         };
-        if self.running.contains_key(&ws) {
+        if self.running.contains_key(&ws) || self.offline.is_some() {
             // Sem conseguir oferecer, ela espera a vez na fila.
             let soon = self.offer(&w).unwrap_or(false);
             self.queue.push_back(w);
@@ -1936,6 +1950,9 @@ impl<'a> Chat<'a> {
                     _ if soon => {
                         "na fila: ele a lê na próxima pausa, ou logo que terminar".to_string()
                     }
+                    _ if self.offline.is_some() => {
+                        "na fila: sem rede, vai sozinha quando ela voltar".to_string()
+                    }
                     0 | 1 => "na fila: vai quando o anterior terminar".to_string(),
                     n => format!("na fila: vai quando os {n} antes dela terminarem"),
                 },
@@ -1946,8 +1963,16 @@ impl<'a> Chat<'a> {
         Ok(shown)
     }
 
-    /// Começa o que já pode começar da fila: a primeira mensagem de cada frente livre.
+    /// Começa o que já pode começar da fila: a primeira mensagem de cada frente livre. Sem rede, nada sai; só a
+    /// primeira tenta de tempo em tempo, e quando ela consegue as outras seguem.
     fn drain(&mut self) {
+        if self.offline.is_some() {
+            let wait = OFFLINE_EVERY * if self.unplugged { 15 } else { 1 };
+            if !self.running.is_empty() || self.tried.elapsed() < wait {
+                return;
+            }
+            self.tried = Instant::now();
+        }
         while let Some(i) = self
             .queue
             .iter()
@@ -1961,7 +1986,39 @@ impl<'a> Chat<'a> {
                     c.note(Level::Warn, format!("erro: {e}"));
                 }
             });
+            if self.offline.is_some() {
+                break;
+            }
         }
+    }
+
+    /// O turno que acabou sem rede e sem rodar nada: a mensagem que o abriu, e as que ele leu no meio, voltam ao
+    /// começo da fila e vão sozinhas quando a rede voltar.
+    fn wait_for_network(&mut self, e: Ended, heard: VecDeque<Waiting>) -> Res<()> {
+        e.brain.kill();
+        let own = Waiting {
+            n: e.n,
+            id: requests::unread(&self.c, e.n)?,
+            route: Route {
+                ws: e.ws,
+                why: Why::Sticky,
+            },
+            body: e.body,
+            images: e.images,
+            deep: e.deep,
+            moved: e.moved,
+            from: None,
+            back: None,
+        };
+        for w in heard.into_iter().rev() {
+            requests::unread(&self.c, w.n)?;
+            self.queue.push_front(w);
+        }
+        self.queue.push_front(own);
+        self.queued();
+        self.network(false);
+        self.tried = Instant::now();
+        Ok(())
     }
 
     /// O que ficou por responder de quando o leme fechou volta à fila: ao abrir, e a cada passada, porque
@@ -2715,8 +2772,14 @@ impl<'a> Chat<'a> {
             self.queued();
         }
         let ws = e.ws.clone();
-        let done = self
-            .about(&ws, |c| match c.finish_turn(e, &Vec::from(heard)) {
+        let unsent = e.back.is_none()
+            && !self.unlearn.contains(&(ws.clone(), e.body.clone()))
+            && (e.out.as_ref())
+                .is_ok_and(|o| o.dead_end() && o.error.as_deref().is_some_and(brain::no_network));
+        let done = if unsent {
+            self.wait_for_network(e, heard)
+        } else {
+            self.about(&ws, |c| match c.finish_turn(e, &Vec::from(heard)) {
                 // O erro de um turno da ficha se diz nela.
                 Err(e) if !c.about.is_empty() => {
                     c.note(Level::Warn, format!("erro: {e}"));
@@ -2724,7 +2787,8 @@ impl<'a> Chat<'a> {
                 }
                 done => done,
             })
-            .and_then(|()| self.asking());
+            .and_then(|()| self.asking())
+        };
         self.drain();
         if self.running.is_empty() {
             self.out(Out::Busy { busy: false });
@@ -3366,6 +3430,8 @@ impl<'a> Chat<'a> {
             return;
         }
         self.offline = (!up).then(time::now_ms);
+        self.unplugged &= !up;
+        self.tried = Instant::now();
         OFFLINE.store(!up, Ordering::SeqCst);
         self.out(Out::Offline { on: !up });
     }
@@ -9561,9 +9627,10 @@ pub mod tests {
     }
 
     /// Sem rede, a tela sabe uma vez, e sabe da volta: por uma mensagem que deu certo ou por uma olhada
-    /// no GitHub que começou depois da falha.
+    /// no GitHub que começou depois da falha. Até lá nenhuma mensagem se perde nem vira erro: a que falhou e
+    /// as seguintes esperam na fila, na ordem, também com o leme fechado, e vão sozinhas.
     #[test]
-    fn a_failure_without_network_shows_until_something_works() {
+    fn without_network_the_messages_wait_and_go_by_themselves() {
         brain::tests::use_fake_claude();
         let cfg = config("sem-rede");
         cfg.ensure_data_dir().unwrap();
@@ -9574,13 +9641,48 @@ pub mod tests {
             };
             outs.iter().filter_map(on).collect()
         };
-        let outs = run_in_turns(&cfg, &["CAI_A_REDE: oi", "CAI_A_REDE: e agora?", "oi"]);
-        assert_eq!(on(&outs), [true, false], "{outs:#?}");
-        let said = outs.iter().find_map(|o| match o {
-            Out::Done { error, .. } => error.clone(),
-            _ => None,
-        });
-        assert!(said.unwrap().contains("confira a internet"));
+        let answered = |outs: &[Out]| {
+            let done = |o: &&Out| matches!(o, Out::Done { error: None, .. });
+            outs.iter().filter(done).count()
+        };
+        let (itx, irx) = channel();
+        let (otx, orx) = channel();
+        let engine = {
+            let cfg = cfg.clone();
+            std::thread::spawn(move || core(&cfg, irx, otx, false).map_err(|e| e.to_string()))
+        };
+        let mut outs = Vec::new();
+        let mut until = |what: &dyn Fn(&Out) -> bool| {
+            while !outs.last().is_some_and(what) {
+                outs.push(orx.recv_timeout(Duration::from_secs(60)).expect("a saída"));
+            }
+        };
+        let held = |n: usize| move |o: &Out| matches!(o, Out::Queue { items } if items.len() == n);
+        itx.send(line("CAI_A_REDE: a tabela duplicou?")).unwrap();
+        until(&|o| matches!(o, Out::Offline { on: true }));
+        itx.send(line("e o frete?")).unwrap();
+        until(&held(2));
+        itx.send(In::Quit).unwrap();
+        engine.join().unwrap().unwrap();
+        outs.extend(orx.try_iter());
+        assert_eq!(on(&outs), [true]);
+        let done = |o: &Out| matches!(o, Out::Done { .. });
+        assert!(!outs.iter().any(done), "nada vira erro: {outs:#?}");
+
+        // Aberto de novo, com a rede de volta: as duas vão, a de antes primeiro.
+        std::fs::write(cfg.data_dir.join("cerebro/a-rede-voltou"), "").unwrap();
+        let outs = run(&cfg, vec![]);
+        assert_eq!(answered(&outs), 2, "{outs:#?}");
+        let sent = std::fs::read_to_string(cfg.data_dir.join("cerebro/prompts.txt")).unwrap();
+        let at = |what: &str| sent.rfind(what).unwrap();
+        assert!(at("a tabela duplicou?") < at("e o frete?"), "{sent}");
+
+        // A tela diz que a máquina ficou sem rede: nem se tenta, até ela voltar. (As duas de antes voltam na conversa.)
+        let outs = run(&cfg, vec![In::Online { on: false }, line("oi")]);
+        assert_eq!((answered(&outs), on(&outs)), (2, vec![true]), "{outs:#?}");
+        let online = [false, true].map(|on| In::Online { on });
+        let outs = run(&cfg, online.into());
+        assert_eq!((answered(&outs), on(&outs)), (3, vec![true, false]));
 
         let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);

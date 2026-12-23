@@ -291,6 +291,17 @@ fn demo_out(line: &str) {
     let _ = lock.flush();
 }
 
+/// A rede do demo cai numa mensagem, e volta quando ela sai de novo: falham as duas tentativas do primeiro turno.
+fn back_online() -> bool {
+    let tries = std::fs::read_to_string("sem-rede.txt").unwrap_or_default();
+    if tries.len() >= 2 {
+        let _ = std::fs::remove_file("sem-rede.txt");
+        return true;
+    }
+    let _ = std::fs::write("sem-rede.txt", tries + ".");
+    false
+}
+
 fn demo_tell(demo_dir: &Path, jobs: &Path, id: &str, msg: &str) {
     let pasta = std::fs::read_to_string(jobs.join(format!("{id}.pasta"))).unwrap_or_default();
     let slug: String = pasta
@@ -1570,7 +1581,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 "Propus o card abaixo no quadro acme-loja; nada é criado sem a sua decisão.",
             );
             end(18);
-        } else if line.contains("cai a rede") {
+        } else if line.contains("cai a rede") && !back_online() {
             demo_out(
                 r#"{"type":"result","is_error":true,"total_cost_usd":0,"result":"API Error: Unable to connect to API (ENOTFOUND)"}"#,
             );

@@ -1,0 +1,134 @@
+// Várias mensagens sem perder o fio: o recibo diz o que cada uma virou, a resposta fica embaixo da mensagem dela sem mover
+// a linha que se lê, e, sem rede, elas esperam e saem sozinhas.
+import { expect, test, type Page } from '@playwright/test'
+import { empty, step } from '../src/chat'
+import { receipts } from '../src/Receipt'
+import { is, launch, row, say } from './app'
+
+const mine = (page: Page, text: string) => page.locator('.column > .minha', { hasText: text })
+
+test('o recibo segue o que nasceu da mensagem: o trabalho anda e termina, o cartão espera e é decidido', async () => {
+  const { page, close } = await launch()
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await say(page, 'começa um trabalho na loja para contar os arquivos da raiz')
+    const job = mine(page, 'contar os arquivos').getByTestId('recibo')
+    await expect(job).toHaveText('virou trabalho', { timeout: 20_000 })
+    await is(row(page, 'trabalho'), 'pronto', 30_000)
+    await expect(job).toHaveText('pronto')
+    await job.click()
+    await expect(page.getByTestId('ficha')).toBeVisible()
+    await page.keyboard.press('Escape')
+
+    await say(page, 'abre um card no quadro da loja para a dedup em lote')
+    const card = mine(page, 'abre um card').getByTestId('recibo')
+    await expect(card).toHaveText('espera você', { timeout: 20_000 })
+    await page.waitForTimeout(1_300) // o intervalo em que uma tecla ainda não decide
+    await page.locator('.cartao').getByRole('button', { name: /^Criar/ }).click()
+    await expect(card).toHaveText('feito', { timeout: 20_000 })
+  } finally {
+    await close()
+  }
+})
+
+test('sem rede, a mensagem fica guardada e sai sozinha na volta, com a que veio depois dela', async () => {
+  const { page, close } = await launch()
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await say(page, 'cai a rede')
+    const strip = page.getByTestId('sem-rede')
+    await expect(strip).toHaveText('Sem rede. Pode escrever: as mensagens saem sozinhas na volta.', { timeout: 20_000 })
+    await say(page, 'e a cotação dos correios?')
+    for (const text of ['cai a rede', 'cotação']) await expect(mine(page, text).getByTestId('fila')).toHaveText('guardada até a rede voltar')
+    await expect(page.locator('.column .resposta')).toHaveCount(0)
+    await page.evaluate(() => dispatchEvent(new Event('online')))
+    await expect(strip).toHaveCount(0)
+    await expect(page.getByTestId('fila')).toHaveCount(0, { timeout: 30_000 })
+    await expect(page.getByTestId('rodape')).not.toHaveCount(0, { timeout: 30_000 })
+    await expect(page.locator('.column > :last-child')).toHaveClass(/resposta/)
+  } finally {
+    await close()
+  }
+})
+
+test('a máquina ficou sem rede: a mensagem nem tenta sair até ela voltar', async () => {
+  const { page, close } = await launch()
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await page.context().setOffline(true)
+    await expect(page.getByTestId('sem-rede')).toBeVisible()
+    await say(page, 'e a cotação dos correios?')
+    await expect(mine(page, 'cotação').getByTestId('fila')).toHaveText('guardada até a rede voltar')
+    await page.context().setOffline(false)
+    await expect(page.getByTestId('rodape')).toHaveCount(1, { timeout: 30_000 })
+    await expect(page.getByTestId('sem-rede')).toHaveCount(0)
+  } finally {
+    await close()
+  }
+})
+
+const LINE = 'A importação em lote grava um pedido por linha e só confere a chave depois de gravar, então duas linhas passam. '
+const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+const done = (ws: string) => ({ t: 'done', ws, tools: [], line: '', work: '', secs: 1, cost: 0.01, deep: [], memory: [], interrupted: false, contaminated: false, error: null })
+
+test('duas mensagens lidas de uma vez: a resposta fica embaixo da última, e as duas dizem que foram respondidas', async () => {
+  const at = (n: number) => ({ t: 'mine', text: `pergunta ${n}`, id: uuid(n), images: [], ws: '' })
+  const ours = [at(1), { t: 'answers', ws: 'geral', id: uuid(1) }, at(2), { t: 'answers', ws: 'geral', id: uuid(2) }]
+  const news = { t: 'event', kind: 'merge', text: '1 PR mergeado', ws: null, task: null }
+  const fate = (n: number) => ({ t: 'fate', id: uuid(n), fate: 'respondido', note: '', to: [] })
+  const chat = [...ours, news, { t: 'text', ws: 'geral', text: 'As duas.', brief: false }, done('geral'), fate(1), fate(2), at(3)].reduce((c, o) => step(c, o as never), empty)
+  expect(chat.items.map((it) => (it.k === 'mine' ? it.text : it.k))).toEqual(['pergunta 1', 'pergunta 2', 'text', 'done', 'event', 'pergunta 3'])
+  expect(Array.from(receipts(chat.items, chat), ([id, r]) => [id, r.say])).toEqual([[uuid(1), 'respondida'], [uuid(2), 'respondida']])
+})
+
+test('a resposta que entra no meio da conversa não move a linha que se lê, acima nem abaixo dela', async () => {
+  const { page, main, close } = await launch({ inspect: true })
+  const send = (outs: unknown[]) => main(`(() => { const w = require('electron').BrowserWindow.getAllWindows()[0].webContents; for (const o of ${JSON.stringify(outs)}) w.send('leme:out', o) })()`)
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await send([
+      { t: 'busy', busy: true },
+      ...Array.from({ length: 24 }, (_, i) => [
+        { t: 'mine', text: `pergunta ${i}.`, id: uuid(i), images: [], ws: '' },
+        // A 5 e a 20 ainda esperam a resposta.
+        ...(i === 5 || i === 20 ? [] : [{ t: 'answers', ws: 'geral', id: uuid(i) }, { t: 'text', ws: 'geral', text: LINE.repeat(3), brief: false }, done('geral')]),
+      ]).flat(),
+    ])
+    await expect(page.getByText('pergunta 23.')).toBeInViewport()
+    const talk = page.locator('.meio .talk')
+    await mine(page, 'pergunta 12.').evaluate((el) => el.scrollIntoView({ block: 'center' }))
+    await page.waitForTimeout(300)
+    // Onde a linha está cada vez que a conversa cresce, depois de a tela se acertar e antes de desenhar. O navegador
+    // arredonda a rolagem: um ponto não é a linha andando.
+    await mine(page, 'pergunta 12.').evaluate((el) => {
+      const w = window as unknown as { grew: number; off: number }
+      const at = el.getBoundingClientRect().top
+      w.grew = w.off = 0
+      new ResizeObserver(() => {
+        w.grew++
+        w.off = Math.max(w.off, Math.abs(el.getBoundingClientRect().top - at))
+      }).observe(el.parentElement!)
+    })
+    for (const [ws, n] of [['fretes', 5], ['pedidos', 20]] as const) {
+      const long = await talk.evaluate((el) => el.scrollHeight)
+      await send([{ t: 'answers', ws, id: uuid(n) }])
+      for (let i = 0; i < 5; i++) {
+        await send([{ t: 'partial', ws, text: LINE.repeat(3) }])
+        await page.waitForTimeout(120)
+      }
+      await send([{ t: 'text', ws, text: LINE.repeat(15), brief: false }, done(ws)])
+      await expect.poll(() => talk.evaluate((el) => el.scrollHeight)).toBeGreaterThan(long + 60)
+      await page.waitForTimeout(500)
+      await expect(mine(page, `pergunta ${n}.`).locator('xpath=following-sibling::*[1]')).toHaveClass(/resposta/)
+    }
+    const { grew, off } = await page.evaluate(() => {
+      const { grew, off } = window as unknown as { grew: number; off: number }
+      return { grew, off }
+    })
+    expect(grew).toBeGreaterThan(5)
+    expect(off).toBeLessThanOrEqual(1)
+  } finally {
+    await close()
+  }
+})

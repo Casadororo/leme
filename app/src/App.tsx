@@ -293,7 +293,7 @@ export default function App() {
   }, [wide, show, openSheet, stop, voice.asked, voice.close])
 
   const speak = voice.speak
-  const does = useMemo<Does>(() => ({ decide, send, recall, invalid, answer, dismiss, speak, retell: (n, text) => !!sheetNow.current && retell(sheetNow.current, n, text) }), [decide, send, recall, invalid, answer, dismiss, speak, retell])
+  const does = useMemo<Does>(() => ({ decide, send, recall, invalid, answer, dismiss, speak, go: (card) => setWant({ k: 'card', id: String(card) }), retell: (n, text) => !!sheetNow.current && retell(sheetNow.current, n, text) }), [decide, send, recall, invalid, answer, dismiss, speak, retell])
 
   // A conversa principal, e a da tarefa aberta ao lado.
   const rows = useRows(chat.items, chat.tasks)
@@ -346,6 +346,16 @@ export default function App() {
     },
     [openSheet],
   )
+
+  // Sem rede, o núcleo guarda as mensagens e as manda na volta: a tela é quem vê a rede da máquina cair.
+  useEffect(() => {
+    if (link !== 'ligado') return
+    const net = () => core.current?.send({ t: 'online', on: navigator.onLine })
+    if (!navigator.onLine) net()
+    addEventListener('online', net)
+    addEventListener('offline', net)
+    return () => (removeEventListener('online', net), removeEventListener('offline', net))
+  }, [link])
 
   const needs = asked(chat)
   const acting = Object.values(chat.tasks).some((x) => x.state === 'rodando' && x.kind !== 'trabalho' && x.kind !== 'pesquisa')

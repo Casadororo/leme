@@ -231,6 +231,16 @@ pub fn read(c: &Connection, n: i64) -> Res<bool> {
     Ok(new == 0)
 }
 
+/// O turno que leu a mensagem `n` não chegou a começar (sem rede): é como se ninguém a tivesse lido. Devolve o
+/// uuid dela.
+pub fn unread(c: &Connection, n: i64) -> Res<String> {
+    Ok(c.query_row(
+        "UPDATE request SET read_at = NULL WHERE n = ?1 RETURNING id",
+        [n],
+        |r| r.get(0),
+    )?)
+}
+
 /// O pedido da frente `ws` a que responde a análise que começou em `began`: o que tem as palavras `said`
 /// (só um «sim», às vezes), ou o último. O que chegou depois dela é outro assunto.
 pub fn asked_with(c: &Connection, ws: &str, said: &str, began: i64) -> Res<Option<Request>> {

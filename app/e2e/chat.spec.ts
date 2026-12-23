@@ -399,16 +399,31 @@ test('o chat nunca trava: outra frente vai na hora, e a mesma frente entra na re
     await page.getByLabel('mensagem', { exact: true }).fill('@fretes')
     await expect(page.getByRole('button', { name: 'Enviar' })).toBeVisible()
     await say(page, '@fretes e a cotação dos correios?')
-    // As duas respondem ao mesmo tempo, e cada uma diz de que frente é.
-    await expect(page.locator('.de-onde', { hasText: 'fretes' })).toBeVisible()
-    await expect(page.locator('.de-onde', { hasText: 'pedidos' })).toBeVisible()
+    // As duas respondem ao mesmo tempo, cada uma embaixo da mensagem dela.
+    const asks = (text: string) => page.locator('.column > .minha', { hasText: text })
+    const under = (text: string) => asks(text).locator('xpath=following-sibling::*[1][contains(@class, "resposta")]')
+    await expect(under('voltou a duplicar').locator('.passo, .text')).toBeVisible()
+    await expect(under('cotação').locator('.passo, .text')).toBeVisible()
     expect(await page.getByTestId('rodape').count()).toBe(0)
-    // Para a mesma frente, a mensagem entra na resposta em andamento, e a tela diz.
+    // Para a mesma frente, a mensagem entra na resposta em andamento, e o recibo dela diz que espera.
     await say(page, '@pedidos e a importação em lote?')
-    await expect(page.getByText(/^na fila: ele a lê na próxima pausa/)).toBeVisible()
-    // As duas de pedidos terminam numa resposta só; a de fretes, sem esperar por elas.
+    await expect(asks('importação em lote').getByTestId('fila')).toHaveText('na fila, respondo em seguida')
+    // Cada uma termina com a resposta embaixo dela; a de fretes, sem esperar pelas de pedidos. Com a resposta ali, nenhum
+    // recibo repete que foi respondida.
     await expect(page.getByTestId('rodape')).toHaveCount(2, { timeout: 20_000 })
     await expect(page.getByTestId('fila')).toHaveCount(0)
+    await expect(under('cotação').getByTestId('rodape')).toHaveCount(1)
+    await expect(under('importação em lote').getByTestId('rodape')).toHaveCount(1)
+    await expect(under('voltou a duplicar').locator('.text')).toHaveCount(1)
+    await expect(page.getByTestId('recibo')).toHaveCount(0)
+    // Aberta de novo, a conversa tem a mesma ordem e os mesmos recibos.
+    const order = () => page.locator('.column').evaluate((col) => Array.from(col.querySelectorAll('.mine, .recibo, .resposta .text'), (el) => el.textContent))
+    let before = await order()
+    const still = async () => JSON.stringify(before) === JSON.stringify((before = await order())) // o texto terminou de aparecer
+    await expect.poll(still, { intervals: [700] }).toBe(true)
+    await page.reload()
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await expect.poll(order).toEqual(before)
     await expect(page.getByRole('button', { name: /^Parar/ })).toHaveCount(0)
   } finally {
     await close()

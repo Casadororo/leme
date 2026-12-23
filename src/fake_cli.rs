@@ -872,7 +872,7 @@ fn brain_mode(args: &[String], all: &str) {
             );
             continue;
         }
-        if line.contains("CAI_A_REDE") {
+        if line.contains("CAI_A_REDE") && !std::path::Path::new("a-rede-voltou").exists() {
             out(
                 "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"API Error: Unable to connect to API (ENOTFOUND)\"}",
             );
