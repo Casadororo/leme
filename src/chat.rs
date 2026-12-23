@@ -33,7 +33,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -898,6 +898,8 @@ pub struct Chat<'a> {
     unplugged: bool,
     /// Quando uma mensagem saiu pela última vez sem rede, para ver se ela voltou.
     tried: Instant,
+    /// A conferência que o Enter sem rede pediu (`probe`), rodando.
+    probe: Option<Receiver<bool>>,
     /// As regras de trabalho que a tela já recebeu: a conversa as muda noutro processo (`leme mcp`).
     rules: Vec<Rule>,
     /// O que impede de ler o arquivo das regras, já dito na conversa.
@@ -1262,6 +1264,7 @@ impl<'a> Chat<'a> {
             offline: None,
             unplugged: false,
             tried: Instant::now(),
+            probe: None,
             first: None,
             rules: Vec::new(),
             rules_trouble: crate::rules::trouble(cfg),
@@ -1966,6 +1969,14 @@ impl<'a> Chat<'a> {
     /// Começa o que já pode começar da fila: a primeira mensagem de cada frente livre. Sem rede, nada sai; só a
     /// primeira tenta de tempo em tempo, e quando ela consegue as outras seguem.
     fn drain(&mut self) {
+        // Sem resposta porque ela morreu no meio, também acabou.
+        let probed = self.probe.as_ref().map(Receiver::try_recv);
+        if let Some(Ok(_) | Err(TryRecvError::Disconnected)) = probed {
+            self.probe = None;
+            if probed == Some(Ok(true)) {
+                self.network(true);
+            }
+        }
         if self.offline.is_some() {
             let wait = OFFLINE_EVERY * if self.unplugged { 15 } else { 1 };
             if !self.running.is_empty() || self.tried.elapsed() < wait {
@@ -3444,6 +3455,8 @@ impl<'a> Chat<'a> {
         self.offline = (!up).then(time::now_ms);
         self.unplugged &= !up;
         self.tried = Instant::now();
+        // A conferência de antes não diz mais nada.
+        self.probe = None;
         OFFLINE.store(!up, Ordering::SeqCst);
         self.out(Out::Offline { on: !up });
     }
@@ -3529,6 +3542,39 @@ impl Chat<'_> {
             && !matches!(&*actions::get(&self.c, id)?.kind, "regra" | "conferencia"))
     }
 
+    /// O Enter sem rede confere na hora se ela voltou, com uma pergunta curta ao Claude: sem o `gh` e sem
+    /// mensagem na fila, nada mais conferiria. Só a faixa muda (`drain`): quem aprova é o operador, de novo.
+    fn probe(&mut self) {
+        if self.probe.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.probe = Some(rx);
+        let cfg = self.cfg.clone();
+        std::thread::spawn(move || {
+            let ask = || {
+                let kind = worker::Kind {
+                    model: cfg.fast_model(),
+                    effort: cfg.fast_effort(),
+                    cap_usd: 0.1,
+                    deadline: OFFLINE_EVERY,
+                    // Sem isto, o andamento dele iria ao do turno.
+                    task: Some(&brain::run_dir(&cfg)?.join("rede.json")),
+                    connector: "",
+                };
+                worker::run(
+                    &cfg,
+                    &kind,
+                    "Responda só «ok».",
+                    &json!({"ferramentas": []}),
+                )
+            };
+            // Parado ou no prazo, ele volta sem texto.
+            let up = ask().is_ok_and(|o| o.error.is_none() && !o.text.trim().is_empty());
+            let _ = tx.send(up);
+        });
+    }
+
     /// Aprova o que o operador viu. Um T3 sem o nome digitado continua esperando, com o aviso do que
     /// digitar. Com o banco ocupado além da espera, a aprovação fica guardada e vai de novo sozinha.
     fn approve(&mut self, a: Approval) -> Res<()> {
@@ -3537,8 +3583,9 @@ impl Chat<'_> {
             self.retry.retain(|r| r.id != id);
             self.note(
                 Level::Warn,
-                "sem rede: nada foi feito, e o cartão continua esperando. Confirme de novo quando ela voltar",
+                "sem rede: nada foi feito, e o cartão continua esperando. Estou conferindo a rede: quando ela voltar, confirme de novo",
             );
+            self.probe();
             return self.show(id);
         }
         let ok = actions::approve(&self.c, self.cfg, id, a.typed.as_deref(), a.seen.as_deref());
@@ -3830,6 +3877,7 @@ impl Chat<'_> {
                 retry: true,
                 check: false,
             });
+            self.probe();
             return Ok(());
         }
         match actions::retry(&self.c, self.cfg, id) {
@@ -8263,8 +8311,17 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// As vezes em que a tela soube que a rede caiu (`true`) ou voltou.
+    fn on(outs: &[Out]) -> Vec<bool> {
+        let on = |o: &Out| match o {
+            Out::Offline { on } => Some(*on),
+            _ => None,
+        };
+        outs.iter().filter_map(on).collect()
+    }
+
     /// Sem rede, nenhuma ação sai, nem guardada para depois: o cartão continua esperando, e o «tentar de novo»
-    /// volta a ser oferecido.
+    /// volta a ser oferecido. O Enter confere a rede na hora, e nem a conferência que dá certo aprova.
     #[test]
     fn without_network_an_approval_does_nothing_and_the_card_waits() {
         brain::tests::use_fake_claude();
@@ -8278,10 +8335,8 @@ pub mod tests {
         actions::close_turn(&cfg);
         read(&mut r, id);
         unbusy(&rx);
-        let mut decide = |on: bool, choice: Choice| {
-            r.input(In::Online { on }).unwrap();
-            let text = None;
-            let enter = None;
+        let decide = |r: &mut Chat, choice: Choice| {
+            let (text, enter) = (None, None);
             r.input(In::Decide {
                 id,
                 choice,
@@ -8294,26 +8349,48 @@ pub mod tests {
             r.settle().unwrap();
             (unbusy(&rx), actions::get(&r.c, id).unwrap().status)
         };
-        let (outs, status) = decide(false, Choice::Approve);
+        let probed = |r: &mut Chat| {
+            let t = Instant::now();
+            while r.probe.is_some() {
+                assert!(t.elapsed() < Duration::from_secs(30), "a conferência acaba");
+                r.drain();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            r.settle().unwrap();
+            (unbusy(&rx), actions::get(&r.c, id).unwrap().status)
+        };
+        let down = brain::work_dir(&cfg).unwrap().join("fora-do-ar");
+        std::fs::write(&down, "rede").unwrap();
+        r.input(In::Online { on: false }).unwrap();
+        unbusy(&rx);
+        let (outs, status) = decide(&mut r, Choice::Approve);
         assert_eq!(status, "pendente");
         assert!(
-            matches!(&outs[..], [Out::Offline { on: true }, Out::Note { text, .. }, Out::Proposal { .. }]
-                if text.contains("sem rede")),
+            matches!(&outs[..], [Out::Note { text, .. }, Out::Proposal { .. }] if text.contains("sem rede")),
             "{outs:#?}"
         );
-        // A volta da rede não aprova nada sozinha: quem aprova é ele, de novo.
-        let (outs, status) = decide(true, Choice::Approve);
+        // Ainda sem rede, a conferência não muda nada; com ela de volta, a faixa some e o cartão espera.
+        let (outs, status) = probed(&mut r);
+        assert_eq!((on(&outs), &*status), (vec![], "pendente"));
+        std::fs::remove_file(&down).unwrap();
+        assert_eq!(decide(&mut r, Choice::Approve).1, "pendente");
+        let (outs, status) = probed(&mut r);
+        assert_eq!((on(&outs), &*status), (vec![false], "pendente"));
+        let (outs, status) = decide(&mut r, Choice::Approve);
         assert_eq!(status, "feita", "{outs:#?}");
-        let c = db::open(&cfg.db_path()).unwrap();
-        c.execute("UPDATE proposal SET status = 'falhou'", [])
+
+        r.c.execute("UPDATE proposal SET status = 'falhou'", [])
             .unwrap();
-        let (outs, status) = decide(false, Choice::Retry);
+        r.input(In::Online { on: false }).unwrap();
+        unbusy(&rx);
+        let (outs, status) = decide(&mut r, Choice::Retry);
         assert_eq!(status, "falhou");
         assert!(
-            matches!(&outs[..], [Out::Offline { on: true }, Out::Decided { status, retry: true, .. }]
-                if status == "falhou"),
+            matches!(&outs[..], [Out::Decided { status, retry: true, .. }] if status == "falhou"),
             "{outs:#?}"
         );
+        let (outs, status) = probed(&mut r);
+        assert_eq!((on(&outs), &*status), (vec![false], "falhou"));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -9818,13 +9895,6 @@ pub mod tests {
         brain::tests::use_fake_claude();
         let cfg = config("sem-rede");
         cfg.ensure_data_dir().unwrap();
-        let on = |outs: &[Out]| -> Vec<bool> {
-            let on = |o: &Out| match o {
-                Out::Offline { on } => Some(*on),
-                _ => None,
-            };
-            outs.iter().filter_map(on).collect()
-        };
         let answered = |outs: &[Out]| {
             let done = |o: &&Out| matches!(o, Out::Done { error: None, .. });
             outs.iter().filter(done).count()

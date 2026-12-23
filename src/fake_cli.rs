@@ -435,6 +435,12 @@ fn worker_mode(args: &[String], all: &str) {
     }
     append_line("args-worker.txt", all);
     append_line("pedidos-worker.txt", &line);
+    if fs::read_to_string("fora-do-ar").is_ok_and(|s| s == "rede") {
+        out(
+            "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"API Error: Unable to connect to API (ENOTFOUND)\"}",
+        );
+        return;
+    }
     let settings = args
         .windows(2)
         .find(|w| w[0] == "--settings")
