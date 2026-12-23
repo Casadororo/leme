@@ -51,6 +51,9 @@ pub fn servers_of<'a>(tools: &[&'a str]) -> Vec<&'a str> {
     out
 }
 
+/// O estado do servidor que não está na lista. Sem rede, o CLI não traz nenhum dos da conta (medido).
+pub const ABSENT: &str = "ausente";
+
 /// O primeiro servidor pedido que não está conectado numa lista de estados (`[{name, status}]`, a do
 /// `init` e a do `mcp_status`): o nome como o Claude Code o dá e o estado (`pending`, `failed`,
 /// `needs-auth`, `disabled`; `ausente` se não está na lista).
@@ -60,7 +63,7 @@ pub fn not_connected(list: &Value, need: &[&str]) -> Option<(String, String)> {
         let s = list
             .iter()
             .find(|s| s["name"].as_str().is_some_and(|name| normalize(name) == *n));
-        let status = s.and_then(|s| s["status"].as_str()).unwrap_or("ausente");
+        let status = s.and_then(|s| s["status"].as_str()).unwrap_or(ABSENT);
         let name = s.and_then(|s| s["name"].as_str()).unwrap_or(n);
         (status != "connected").then(|| (name.to_string(), status.to_string()))
     })
@@ -124,12 +127,13 @@ fn save(data_dir: &Path, file: &str, names: &[String]) -> Res<()> {
 
 /// Refaz a lista com `<cli> mcp list`, com a conta, a pasta e os conectores da conta dos
 /// trabalhadores (o `leme mcp` herda do cérebro `ENABLE_CLAUDEAI_MCP_SERVERS=false`).
-fn list(backend: crate::config::Backend, account: &Path, data_dir: &Path) -> Res<Vec<String>> {
+pub fn refresh(cfg: &Config) -> Res<Vec<String>> {
+    let data_dir = &cfg.data_dir;
     let dir = data_dir.join("run");
     std::fs::create_dir_all(&dir)?;
-    let (mut cmd, prog_label) = match backend {
+    let (mut cmd, prog_label) = match cfg.backend {
         crate::config::Backend::Claude => {
-            let mut c = crate::brain::claude_at(account);
+            let mut c = crate::brain::claude_at(&cfg.claude_dir);
             c.env_remove("ENABLE_CLAUDEAI_MCP_SERVERS")
                 .env("DISABLE_AUTOUPDATER", "1");
             (c, "claude mcp list")
@@ -166,20 +170,26 @@ fn list(backend: crate::config::Backend, account: &Path, data_dir: &Path) -> Res
     } else {
         parse_list(&out)
     };
+    // Sem rede, o Claude Code lista só os servidores da máquina, sem dizer nada (medido), e o cérebro subiria sem os
+    // conectores da conta: a lista de antes continua valendo. Com rede, é que ela não tem mais nenhum.
+    let account = |names: &[String]| names.iter().any(|n| n.starts_with("claude.ai "));
+    if cfg.backend == crate::config::Backend::Claude
+        && !account(&names)
+        && let Some(before) = load(data_dir, SERVERS).filter(|b| account(b))
+        && !crate::worker::online(cfg, crate::worker::HURRY, None)
+    {
+        return Ok(before);
+    }
     save(data_dir, SERVERS, &names)?;
     Ok(names)
-}
-
-pub fn refresh(cfg: &Config) -> Res<Vec<String>> {
-    list(cfg.backend, &cfg.claude_dir, &cfg.data_dir)
 }
 
 /// Ao subir o núcleo: refaz a lista em segundo plano. Se falhar, o trabalhador que precisar dela
 /// tenta de novo e diz o erro.
 pub fn refresh_later(cfg: &Config) {
-    let (backend, account, data) = (cfg.backend, cfg.claude_dir.clone(), cfg.data_dir.clone());
+    let cfg = cfg.clone();
     std::thread::spawn(move || {
-        let _ = list(backend, &account, &data);
+        let _ = refresh(&cfg);
     });
 }
 
@@ -423,6 +433,23 @@ mod tests {
             .to_string();
         assert!(err.contains("«claude_ai_Outro»"), "{err}");
         assert_eq!(calls(), 2, "faltou o conector: refaz a lista uma vez");
+
+        std::fs::write(cfg.data_dir.join("run/sem-rede"), "").unwrap();
+        let down = cfg.data_dir.join("cerebro/fora-do-ar");
+        std::fs::create_dir_all(down.parent().unwrap()).unwrap();
+        std::fs::write(&down, "recusada").unwrap();
+        let slack = |l: Vec<String>| l.iter().any(|n| n == "claude.ai Slack");
+        assert!(
+            slack(refresh(&cfg).unwrap()) && slack(cached(&cfg).unwrap()),
+            "sem rede, vale a de antes"
+        );
+        std::fs::remove_file(&down).unwrap();
+        assert_eq!(
+            refresh(&cfg).unwrap(),
+            ["ferramentas-locais"],
+            "com rede, a conta é que não tem mais nenhum"
+        );
+        assert_eq!(cached(&cfg).unwrap(), ["ferramentas-locais"]);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

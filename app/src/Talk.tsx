@@ -36,6 +36,7 @@ export type Does = {
   retell: (n: number, text?: string) => boolean
   answer: (id: string, text: string) => boolean
   dismiss: (id: string) => boolean
+  again: (id: string) => void
   speak: (id: string, text: string) => void
 }
 
@@ -396,7 +397,7 @@ export const Entry = memo(function Entry({ it, turn, still, keys, age, asked, re
       return (
         <Mine id={it.id ?? (it.told ? `dito:${it.told.n}` : replyId(it))} images={it.images} text={it.text}>
           {it.told && <ToldTools m={it.told} retell={does.retell} />}
-          {asked ? <Asked a={asked} replied dismiss={does.dismiss} /> : receipt && <Stub r={receipt} open={does.send} go={does.go} />}
+          {asked ? <Asked a={asked} replied dismiss={does.dismiss} /> : receipt && <Stub r={receipt} open={does.send} go={does.go} again={does.again} />}
         </Mine>
       )
     case 'route':

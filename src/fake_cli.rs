@@ -254,8 +254,14 @@ fn fake_claude(args: &[String]) {
     let second = args.get(1).map(String::as_str);
     // A ajuda diz se o CLI conhece a opção; o de antes dela é o da conta com `cli-antigo`.
     if first == Some("--help") {
-        let old = std::env::var("CLAUDE_CONFIG_DIR")
-            .is_ok_and(|d| Path::new(&d).join("cli-antigo").exists());
+        let has = |f: &str| {
+            std::env::var("CLAUDE_CONFIG_DIR").is_ok_and(|d| Path::new(&d).join(f).exists())
+        };
+        let old = has("cli-antigo");
+        // Numa máquina ocupada, a primeira subida demora.
+        if has("sobe-devagar") {
+            std::thread::sleep(Duration::from_millis(1500));
+        }
         out(if old {
             "--system-prompt <prompt>"
         } else {
@@ -265,6 +271,10 @@ fn fake_claude(args: &[String]) {
     }
     if first == Some("mcp") && second == Some("list") {
         append_line("mcp-list.txt", "x");
+        if Path::new("sem-rede").exists() {
+            out("ferramentas-locais: npx ferramentas - ✔ Connected");
+            return;
+        }
         print!(
             "Checking MCP server health…\n\n\
              claude.ai Slack: https://mcp.example/slack - ✔ Connected\n\
@@ -435,6 +445,16 @@ fn worker_mode(args: &[String], all: &str) {
     }
     append_line("args-worker.txt", all);
     append_line("pedidos-worker.txt", &line);
+    // Como o CLI de verdade com a conexão recusada: avisa cada tentativa e insiste por minutos.
+    if fs::read_to_string("fora-do-ar").is_ok_and(|s| s == "recusada") {
+        for i in 1..=2 {
+            out(&format!(
+                "{{\"type\":\"system\",\"subtype\":\"api_retry\",\"attempt\":{i},\"max_retries\":10,\"error_status\":null}}"
+            ));
+        }
+        std::thread::sleep(Duration::from_secs(60));
+        return;
+    }
     if fs::read_to_string("fora-do-ar").is_ok_and(|s| s == "rede") {
         out(
             "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"API Error: Unable to connect to API (ENOTFOUND)\"}",
@@ -796,6 +816,13 @@ fn brain_mode(args: &[String], all: &str) {
             ctl(&line, &mut model);
             continue;
         }
+        // Sem rede, o CLI de verdade não traz nenhum conector da conta.
+        if line.contains("mcp_status") && Path::new("sem-conectores").exists() {
+            out(
+                "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"x\",\"response\":{\"mcpServers\":[]}}}",
+            );
+            continue;
+        }
         if line.contains("mcp_status") {
             out(
                 "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"x\",\"response\":{\"mcpServers\":[{\"name\":\"claude.ai Slack\",\"status\":\"connected\",\"tools\":[{\"name\":\"slack_read_channel\"},{\"name\":\"slack_send_message\"}]},{\"name\":\"cartoes\",\"status\":\"connected\"}]}}}",
@@ -899,7 +926,7 @@ fn brain_mode(args: &[String], all: &str) {
         {
             if halfway {
                 out(
-                    "{\"type\":\"assistant\",\"message\":{\"id\":\"r\",\"usage\":{},\"content\":[{\"type\":\"tool_use\",\"name\":\"mcp__leme__recall\",\"input\":{}}]}}",
+                    "{\"type\":\"assistant\",\"message\":{\"id\":\"r\",\"usage\":{},\"content\":[{\"type\":\"tool_use\",\"name\":\"mcp__leme__guardar_na_memoria\",\"input\":{}}]}}",
                 );
             }
             // Ela cai logo depois de o turno começar, e não antes.
@@ -942,6 +969,44 @@ fn brain_mode(args: &[String], all: &str) {
             out(&format!(
                 "{{\"type\":\"user\",\"isReplay\":true,\"uuid\":\"{uuid}\",\"message\":{{\"content\":\"x\"}}}}"
             ));
+        }
+        // O modelo imita o enchimento que o CLI põe num turno cortado: uma vez, ou sempre na sessão retomada.
+        let once = line.contains("IMITA_UMA") && !Path::new("imitou").exists();
+        if once || (line.contains("IMITA_SEMPRE") && all.contains("--resume")) {
+            let _ = fs::write("imitou", "");
+            if line.contains("DEPOIS_DE_LER") {
+                out(&format!(
+                    "{{\"type\":\"assistant\",\"message\":{{\"id\":\"l{n}\",\"usage\":{{}},\"content\":[{{\"type\":\"tool_use\",\"name\":\"mcp__leme__recall\",\"input\":{{}}}}]}}}}"
+                ));
+            }
+            delta("No response");
+            delta(" requested.");
+            out(&format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"i{n}\",\"usage\":{{}},\"content\":[{{\"type\":\"text\",\"text\":\"No response requested.\"}}]}}}}"
+            ));
+            out(&format!(
+                "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":{},\"usage\":{{\"output_tokens\":7}}}}",
+                total(n)
+            ));
+            continue;
+        }
+        // A rede cai no meio da resposta: o CLI de verdade fica 3 min mudo, sem aviso nenhum. Antes, ele já leu
+        // algo e, com `AGINDO`, já guardou algo.
+        if line.contains("EMUDECE") && !Path::new("a-rede-voltou").exists() {
+            let used = match line.contains("AGINDO") {
+                true => "mcp__leme__guardar_na_memoria",
+                false => "mcp__leme__recall",
+            };
+            delta("Vou olhar.");
+            out(&format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"q{n}\",\"usage\":{{}},\"content\":[{{\"type\":\"text\",\"text\":\"Vou olhar.\"}},{{\"type\":\"tool_use\",\"id\":\"q1\",\"name\":\"{used}\",\"input\":{{}}}}]}}}}"
+            ));
+            out(
+                "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"q1\",\"content\":\"ok\"}]}}",
+            );
+            delta("A tabela du");
+            std::thread::sleep(Duration::from_secs(90));
+            continue;
         }
         // Termina o turno e, depois, abre outro sem ninguém pedir.
         if line.contains("SEGUNDO_PLANO") {

@@ -11,7 +11,11 @@ place: string,
 /**
  * «trabalhando agora», «ativa · há 2 min», «parada há 40 min».
  */
-state: string, busy: boolean, alive: boolean, 
+state: string, 
+/**
+ * O último pedido ou a última resposta: parada há dias, ela não é de hoje.
+ */
+last_at: number, busy: boolean, alive: boolean, 
 /**
  * «US$ 1,20».
  */

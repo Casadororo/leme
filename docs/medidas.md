@@ -539,4 +539,36 @@ fila. Agora o turno acaba na quarta tentativa, em uns 7 s, se nada se escreveu n
   «ok»; sem ela, insistiu até o corte. Com `--no-session-persistence`, nenhuma conversa ficou em `~/.claude/projects/`.
 - **Uma recusa do servidor** traz o código em `error_status`, e nela o leme deixa o Claude Code insistir.
 - **Um certificado recusado** falha na hora, sem nenhum `api_retry` (testado com um servidor local de certificado próprio).
-- **Não medido:** uma rede que engole a conexão em vez de recusar (cada tentativa pode demorar mais); e um trabalho em segundo plano que perde a rede. Cortar a rede da máquina derrubaria as outras sessões.
+- **Não medido:** um trabalho em segundo plano que perde a rede. Cortar a rede da máquina derrubaria as outras sessões.
+
+### A rede que cai no meio, e a que engole a conexão
+
+Em 23/12, o 2.1.357 atrás de um proxy local que se derruba e se religa, em dois modos: recusar a conexão, ou aceitá-la e
+não responder nada. O Claude Code direto, de uma a seis vezes cada caso:
+
+| O que acontece | Quanto |
+|:-|-:|
+| Maior silêncio enquanto escreve | 0,15 s |
+| Maior silêncio enquanto pensa (`thinking_tokens`) | 1,4 s |
+| Silêncio quando a rede cai no meio do texto, nos dois modos | 180 s |
+| Silêncio com a conexão engolida antes da mensagem | mais de 188 s |
+| Pergunta curta com rede: pronto, e o primeiro sinal do Claude | 0,8 s e 1,4 a 1,7 s |
+| Pergunta curta sem rede: pronto, e a segunda recusa | 2,5 s e 3,1 a 3,8 s |
+
+Sem rede, o `mcp_status` e o `claude mcp list` respondem sem erro, só com os servidores da máquina: os conectores da conta
+somem da lista. Era por eles que o leme esperava um minuto, e abrir sem rede gravava a lista sem eles.
+
+O leme inteiro (o núcleo de verdade, com uma cópia dos dados), antes e depois:
+
+| Até a faixa «Sem rede» | Antes | Recusa | Engole |
+|:-|-:|-:|-:|
+| A rede cai no meio da resposta | 178 s | 6,3 a 7,4 s | 8,6 a 8,8 s |
+| A rede já caiu quando a mensagem sai, com o leme recém-aberto | 65 a 67 s | 5,6 a 7,1 s | 8,1 a 8,3 s |
+| Ninguém escrevendo, e a janela avisa | – | 3,6 s | – |
+
+Na volta, a faixa some em 1,4 a 1,9 s com o aviso da janela, e em 21,5 e 21,7 s sem ele. Na primeira rajada depois de
+abrir, as mensagens 2 a 5 aparecem em menos de 0,1 s; antes, em 2 a 3 s, porque o motor esperava o Claude Code subir.
+
+**O enchimento.** Ao retomar uma conversa com um turno cortado, o Claude Code põe nela «No response requested.» no lugar da
+resposta. Depois de alguns, o Sonnet às vezes responde isso a um pedido de verdade: 5 vezes em umas 100 respostas da
+prova, uma delas depois de três cortes. O leme trata como não ter respondido (`brain::FILLER`).

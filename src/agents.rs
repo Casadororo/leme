@@ -192,7 +192,7 @@ impl Heard {
         // Nem o do limite da conta, nem o que ele inventa ao retomar uma vez cortada, é resposta dele; e a
         // volta não é mensagem do operador: quem esperava resposta continua esperando.
         let notice = raw.contains(r#""model":"<synthetic>""#)
-            && (worker::account_limit(&p.text) || p.text.trim() == "No response requested.");
+            && (worker::account_limit(&p.text) || p.text.trim() == brain::FILLER);
         if (his && notice) || (!his && p.text.starts_with(BACK)) {
             return;
         }

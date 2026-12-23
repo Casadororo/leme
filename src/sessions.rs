@@ -94,6 +94,10 @@ pub struct SessionRow {
     pub place: String,
     /// «trabalhando agora», «ativa · há 2 min», «parada há 40 min».
     pub state: String,
+    /// O último pedido ou a última resposta: parada há dias, ela não é de hoje.
+    #[serde(default)]
+    #[cfg_attr(test, ts(type = "number"))]
+    pub last_at: i64,
     pub busy: bool,
     pub alive: bool,
     /// «US$ 1,20».
@@ -1771,6 +1775,7 @@ pub fn panel(cfg: &Config, c: &Connection, now: i64) -> Res<Vec<SessionRow>> {
             SessionRow {
                 place: format!("{} · frente {}", short(&s.repo), s.ws),
                 state,
+                last_at: s.last_at,
                 busy: s.busy && live,
                 alive: live,
                 cost: if s.cost > 0.0 {

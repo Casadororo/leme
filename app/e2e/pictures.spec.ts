@@ -89,6 +89,16 @@ scene('a resposta sendo escrita', async ({ page, take }) => {
   await take('app-escrevendo', 'agora')
 })
 
+// A rede cai no meio da resposta: a que só leu espera a volta, e a que já agiu oferece tentar de novo.
+for (const [name, text] of [['rede-no-meio', 'cai no meio: a tabela_pedidos duplicou?'], ['rede-tentar-de-novo', 'cai no meio e guarda o motivo da duplicação']]) {
+  scene(name, async ({ page, take }) => {
+    await say(page, text)
+    await expect(page.getByTestId('sem-rede')).toBeVisible({ timeout: 20_000 })
+    await expect(page.locator('.recibo')).toHaveCount(1)
+    await take(name)
+  })
+}
+
 scene('duas frentes ao mesmo tempo, e uma mensagem na fila', async ({ page, take }) => {
   await say(page, `@pedidos ${ASK}`)
   await expect(page.getByRole('button', { name: /^Parar/ })).toBeVisible()
