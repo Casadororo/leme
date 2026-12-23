@@ -339,6 +339,8 @@ pub struct Inbox {
     pub waiting: VecDeque<Extra>,
     /// Os uuids das que o modelo já leu, pelo eco do CLI.
     pub read: Vec<String>,
+    /// A última que ele leu, pelo uuid dela na tela, até a tela saber: a resposta seguinte é a ela.
+    pub asker: Option<String>,
 }
 
 /// Uma mensagem do meio do turno.
@@ -1085,14 +1087,15 @@ impl Brain {
                 Some("user") if v["isReplay"] == true => {
                     match sent.iter().position(|m| v["uuid"] == m.id.as_str()) {
                         Some(i) => {
-                            let id = sent.remove(i).id;
-                            self.inbox.lock().unwrap().read.push(id);
+                            let m = sent.remove(i);
+                            self.inbox.lock().unwrap().read.push(m.id);
                             // Leu depois do fim do turno: a resposta dela vem depois da que já havia.
                             if over.take().is_some() && !out.text.trim().is_empty() {
                                 let block = std::mem::take(&mut out.text);
                                 show(Event::Said(&block, false));
                                 out.before.push((block, false));
                             }
+                            self.inbox.lock().unwrap().asker = Some(m.from);
                         }
                         None => mine = true,
                     }

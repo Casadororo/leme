@@ -190,6 +190,13 @@ pub enum Out {
         #[serde(default)]
         back: Option<String>,
     },
+    /// A que mensagem (`Mine::id`) responde o que vem a seguir da frente `ws`: no começo do turno, e quando
+    /// ele lê outra no meio. Nulo: a nenhuma (a volta de uma análise). Com ela, a tela põe cada resposta
+    /// embaixo da mensagem dela, também com várias ao mesmo tempo.
+    Answers {
+        ws: String,
+        id: Option<String>,
+    },
     /// Os passos de ferramenta enquanto o turno anda; a próxima linha os substitui. Turnos de frentes
     /// diferentes andam ao mesmo tempo: o `ws` de `Steps`, `Text`, `Partial` e `Done` diz de qual turno
     /// é cada um (vazio nas linhas antigas de `tela.jsonl`).
@@ -2529,6 +2536,15 @@ impl<'a> Chat<'a> {
         if self.running.len() == 1 {
             self.out(Out::Busy { busy: true });
         }
+        let asker = match back {
+            Some(_) => None,
+            None => Some(requests::origin(&self.c, n)?),
+        };
+        self.out(Out::Answers {
+            ws: ws.clone(),
+            id: asker,
+        });
+        let heard = self.running[&ws].inbox.clone();
         let (tx, ended) = (self.tx.clone(), self.ended.0.clone());
         let (cfg, back) = (cfg.clone(), back.map(|b| b.task));
         std::thread::spawn(move || {
@@ -2536,6 +2552,10 @@ impl<'a> Chat<'a> {
             let mut shown = String::new();
             let mut lines: Vec<String> = Vec::new();
             let mut show = |e: Event| {
+                // Leu outra mensagem no meio: o que vem agora é a resposta dela.
+                if let id @ Some(_) = heard.lock().unwrap().asker.take() {
+                    tx.send(Out::Answers { ws: ws.clone(), id });
+                }
                 let line = match e {
                     Event::Tool(name, input) => {
                         // A leitura de código fica anotada no turno (a trava do `propor_card`).
@@ -4788,11 +4808,11 @@ pub mod tests {
     /// O que foi à tela, sem os `Busy`.
     pub fn unbusy(rx: &Receiver<Out>) -> Vec<Out> {
         rx.try_iter()
-            .filter(|o| !matches!(o, Out::Busy { .. }))
+            .filter(|o| !matches!(o, Out::Busy { .. } | Out::Answers { .. }))
             .collect()
     }
 
-    /// O nome da variante de cada `Out`, na ordem, sem os `Busy`.
+    /// O nome da variante de cada `Out`, na ordem, sem os `Busy` nem os `Answers`.
     pub fn kinds(outs: &[Out]) -> Vec<String> {
         outs.iter()
             .map(|o| {
@@ -4801,7 +4821,7 @@ pub mod tests {
                     .unwrap()
                     .to_string()
             })
-            .filter(|t| t != "busy")
+            .filter(|t| t != "busy" && t != "answers")
             .collect()
     }
 
@@ -6581,7 +6601,10 @@ pub mod tests {
             );
         }
 
-        let again = run(&cfg, vec![]);
+        let mut again = run(&cfg, vec![]);
+        let to = |o: &Out| matches!(o, Out::Answers { id: Some(_), .. });
+        assert!(again.iter().any(to), "a quem cada resposta é também volta");
+        again.retain(|o| !matches!(o, Out::Answers { .. }));
         assert_eq!(
             kinds(&again),
             [
@@ -6927,22 +6950,33 @@ pub mod tests {
     #[test]
     fn a_message_reaches_the_turn_that_is_running() {
         brain::tests::use_fake_claude();
+        // Cada resposta com o número da mensagem a que ela responde: a última que ele tinha lido.
         for (name, first, replies) in [
             (
                 "meio",
                 "NO_MEIO: a tabela duplicou?",
-                &["respondi aos dois"][..],
+                &[(1, "respondi aos dois")][..],
             ),
             (
                 "meio-fim",
                 "NO_MEIO DEPOIS_DO_FIM: a tabela duplicou?",
-                &["respondi ao primeiro", "e ao segundo"][..],
+                &[(0, "respondi ao primeiro"), (1, "e ao segundo")][..],
             ),
         ] {
             let cfg = config(name);
             cfg.ensure_data_dir().unwrap();
             let outs = run(&cfg, vec![line(first), line("e o frete?")]);
-            assert_eq!(texts(&outs), replies, "{outs:#?}");
+            let mut mine: Vec<Option<String>> = vec![];
+            let (mut asker, mut said) = (None, vec![]);
+            for o in &outs {
+                match o {
+                    Out::Mine { id, .. } => mine.push(id.clone()),
+                    Out::Answers { id, .. } => asker = mine.iter().position(|m| m == id),
+                    Out::Text { text, .. } => said.push((asker.unwrap(), text.as_str())),
+                    _ => {}
+                }
+            }
+            assert_eq!(said, replies, "{outs:#?}");
             let done = |o: &&Out| matches!(o, Out::Done { .. });
             assert_eq!(outs.iter().filter(done).count(), 1, "{outs:#?}");
             let queue = outs.iter().rev().find_map(|o| match o {
