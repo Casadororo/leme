@@ -295,7 +295,10 @@ test('ditado sem fala, com o envio automático ligado: não envia nada e diz que
     await page.waitForTimeout(700)
     await page.getByTestId('transcrever').click()
     await expect(said).toBeVisible()
-    await box.fill('escrevo então')
+    // O cursor voltou à caixa: escreve sem clicar nela.
+    await expect(box).toBeFocused()
+    await page.keyboard.type('escrevo então')
+    await expect(box).toHaveValue('escrevo então')
     await expect(said).toHaveCount(0)
   } finally {
     await close()

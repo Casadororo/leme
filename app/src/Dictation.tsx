@@ -14,21 +14,22 @@ type Said = [string, string?]
 /** O que o atalho chama: a caixa que está ditando ou, sem nenhuma, a que tem o cursor. */
 export type Ears = { main?: () => void; side?: () => void; on?: () => void }
 
-/** `got` recebe o que se falou, também se a caixa saiu da tela enquanto se transcrevia. */
-export function useDictation(slot: 'main' | 'side', ears: RefObject<Ears>, voice: ReturnType<typeof useVoice>, got: (said: string) => void) {
+/** `got` recebe o que se falou, também se a caixa saiu da tela enquanto se transcrevia; `lost`, quando não deu. */
+export function useDictation(slot: 'main' | 'side', ears: RefObject<Ears>, voice: ReturnType<typeof useVoice>, got: (said: string) => void, lost: () => void) {
   const [state, setState] = useState<'idle' | 'recording' | 'transcribing'>('idle')
   const [secs, setSecs] = useState(0)
   const [wave, setWave] = useState<number[]>([])
   const [err, setErr] = useState<Said | null>(null)
   const rec = useRef<Recording | null>(null)
   const gone = useRef(false)
-  const now = useRef({ got, voice })
-  now.current = { got, voice }
+  const now = useRef({ got, lost, voice })
+  now.current = { got, lost, voice }
 
   const idle = (why: Said | null = null) => {
     ears.current.on = undefined
     setState('idle')
     setErr(why)
+    if (why) now.current.lost()
   }
   const cancel = () => {
     rec.current?.cancel()

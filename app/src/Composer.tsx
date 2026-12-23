@@ -68,7 +68,7 @@ export default function Composer({
     if (straight(chat, said, text) && send(deep && !said.startsWith('/') ? `/fundo ${said}` : said)) return setDeep(false)
     setText(after(text, said))
     back()
-  })
+  }, () => back())
   const back = useBack(inputRef, d.on)
 
   const go = () => {
@@ -126,7 +126,8 @@ export default function Composer({
           {strip}
         </p>
       )}
-      {d.err ? <Misheard said={d.err} again={d.toggle} close={() => (d.hush(), inputRef.current?.focus())} /> : voice.error && <Misheard said={[voice.error]} close={() => (voice.clearError(), inputRef.current?.focus())} />}
+      {d.err && <Misheard said={d.err} again={d.toggle} close={() => (d.hush(), inputRef.current?.focus())} />}
+      {voice.error && <Misheard said={[voice.error]} close={() => (voice.clearError(), inputRef.current?.focus())} />}
       <div className={`caixa-dentro ${d.on ? 'gravando' : ''}`} onDragOver={(e) => e.preventDefault()} onDrop={drop}>
         {pics.length > 0 && (
           <div className="anexos" data-testid="na-caixa">
@@ -142,7 +143,7 @@ export default function Composer({
         )}
         <Speaking d={d} />
         {/* Gravando, o que já se escreveu fica guardado e volta com a transcrição. */}
-        <textarea ref={inputRef} hidden={d.on} aria-label="mensagem" placeholder="Peça, pergunte, corrija" value={text} rows={1} onChange={(e) => (setText(e.target.value), d.hush())} onKeyDown={key} onPaste={paste} autoFocus />
+        <textarea ref={inputRef} hidden={d.on} aria-label="mensagem" placeholder="Peça, pergunte, corrija" value={text} rows={1} onChange={(e) => (setText(e.target.value), d.hush(), voice.clearError())} onKeyDown={key} onPaste={paste} autoFocus />
         <div className="botoes">
           {!d.on && (
             <>
@@ -224,7 +225,7 @@ export function SideBox({
     // A ficha pode ter fechado enquanto se transcrevia: o rascunho a espera.
     setText((drafts[t.id] = after(text, said)))
     back()
-  })
+  }, () => back())
   const back = useBack(input, d.on)
   const go = () => send(text) && setText('')
   return (
