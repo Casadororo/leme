@@ -1332,6 +1332,8 @@ impl<'a> Chat<'a> {
             }
             In::Online { on } => {
                 self.unplugged = !on;
+                // A resposta de uma conferência de antes disto não vale mais.
+                self.probe = None;
                 self.network(on);
                 self.drain();
                 Ok(false)
@@ -1966,23 +1968,26 @@ impl<'a> Chat<'a> {
         Ok(shown)
     }
 
-    /// Começa o que já pode começar da fila: a primeira mensagem de cada frente livre. Sem rede, nada sai; só a
-    /// primeira tenta de tempo em tempo, e quando ela consegue as outras seguem.
+    /// Começa o que já pode começar da fila: a primeira mensagem de cada frente livre. Sem rede, nada sai: o
+    /// leme confere de tempo em tempo (`probe`), e quando ela volta tudo segue.
     fn drain(&mut self) {
         // Sem resposta porque ela morreu no meio, também acabou.
         let probed = self.probe.as_ref().map(Receiver::try_recv);
         if let Some(Ok(_) | Err(TryRecvError::Disconnected)) = probed {
             self.probe = None;
+            self.tried = Instant::now();
             if probed == Some(Ok(true)) {
                 self.network(true);
             }
         }
+        // Quem descobre que a rede voltou é a conferência, e não uma mensagem da fila: o Claude Code grava a
+        // mensagem na conversa antes de conseguir enviá-la, e cada tentativa deixaria mais uma cópia lá.
         if self.offline.is_some() {
             let wait = OFFLINE_EVERY * if self.unplugged { 15 } else { 1 };
-            if !self.running.is_empty() || self.tried.elapsed() < wait {
-                return;
+            if self.tried.elapsed() >= wait {
+                self.probe();
             }
-            self.tried = Instant::now();
+            return;
         }
         while let Some(i) = self
             .queue
@@ -1997,9 +2002,6 @@ impl<'a> Chat<'a> {
                     c.note(Level::Warn, format!("erro: {e}"));
                 }
             });
-            if self.offline.is_some() {
-                break;
-            }
         }
     }
 
@@ -2011,6 +2013,7 @@ impl<'a> Chat<'a> {
         e.brain.kill();
         self.network(false);
         self.tried = Instant::now();
+        requests::undo(&self.c, &e.turn["destinos"])?;
         for w in heard.into_iter().rev() {
             requests::unread(&self.c, w.n)?;
             self.queue.push_front(w);
@@ -3542,8 +3545,8 @@ impl Chat<'_> {
             && !matches!(&*actions::get(&self.c, id)?.kind, "regra" | "conferencia"))
     }
 
-    /// O Enter sem rede confere na hora se ela voltou, com uma pergunta curta ao Claude: sem o `gh` e sem
-    /// mensagem na fila, nada mais conferiria. Só a faixa muda (`drain`): quem aprova é o operador, de novo.
+    /// Confere se a rede voltou, com uma pergunta curta ao Claude numa sessão à parte: de tempo em tempo e no
+    /// Enter de um cartão. Só a faixa muda (`drain`): quem aprova é o operador, de novo.
     fn probe(&mut self) {
         if self.probe.is_some() {
             return;
@@ -3566,11 +3569,15 @@ impl Chat<'_> {
                     &cfg,
                     &kind,
                     "Responda só «ok».",
-                    &json!({"ferramentas": []}),
+                    &json!({"ferramentas": [], "avulsa": true}),
                 )
             };
-            // Parado ou no prazo, ele volta sem texto.
-            let up = ask().is_ok_and(|o| o.error.is_none() && !o.text.trim().is_empty());
+            // Um erro que é resposta dele (o limite da conta, o login) também prova que há rede, e na dúvida
+            // também: a mensagem sai e diz o que houve, e sem rede ela volta à fila.
+            let silent = |e: &String| brain::no_network(e) || e == worker::LATE;
+            let up = ask().map_or(true, |o| {
+                !o.stopped && !o.error.as_ref().is_some_and(silent)
+            });
             let _ = tx.send(up);
         });
     }
@@ -8372,7 +8379,14 @@ pub mod tests {
         // Ainda sem rede, a conferência não muda nada; com ela de volta, a faixa some e o cartão espera.
         let (outs, status) = probed(&mut r);
         assert_eq!((on(&outs), &*status), (vec![], "pendente"));
+        // Um erro que o Claude respondeu (aqui, o limite da conta) também prova que há rede.
+        std::fs::write(&down, "limite").unwrap();
+        assert_eq!(decide(&mut r, Choice::Approve).1, "pendente");
+        let (outs, status) = probed(&mut r);
+        assert_eq!((on(&outs), &*status), (vec![false], "pendente"));
         std::fs::remove_file(&down).unwrap();
+        r.input(In::Online { on: false }).unwrap();
+        unbusy(&rx);
         assert_eq!(decide(&mut r, Choice::Approve).1, "pendente");
         let (outs, status) = probed(&mut r);
         assert_eq!((on(&outs), &*status), (vec![false], "pendente"));
@@ -8391,6 +8405,79 @@ pub mod tests {
         );
         let (outs, status) = probed(&mut r);
         assert_eq!((on(&outs), &*status), (vec![false], "falhou"));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Sem rede, quem confere é uma pergunta à parte: cada envio de uma mensagem deixa uma cópia dela na conversa
+    /// do Claude, então a que falhou só sai de novo quando a conferência diz que a rede voltou. E o destino que
+    /// o turno disse antes de cair volta ao que era, também o de um pedido que esperava o operador: senão, com o
+    /// leme aberto de novo, ninguém o responderia.
+    #[test]
+    fn without_network_a_message_is_not_sent_again_until_it_is_back() {
+        brain::tests::use_fake_claude();
+        let cfg = config("sem-rede-uma-vez");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.say("e o frete?").unwrap();
+        unbusy(&rx);
+        r.c.execute("UPDATE request SET fate = 'espera', note = 'qual?'", [])
+            .unwrap();
+        let work = brain::work_dir(&cfg).unwrap();
+        let sent = || {
+            let all = std::fs::read_to_string(work.join("prompts.txt")).unwrap_or_default();
+            all.lines().filter(|l| l.contains("CAI_A_REDE")).count()
+        };
+        let fates = |r: &Chat| -> Vec<Option<String>> {
+            let mut q = r.c.prepare("SELECT fate FROM request ORDER BY n").unwrap();
+            let l = q.query_map([], |r| r.get(0)).unwrap();
+            l.map(Result::unwrap).collect()
+        };
+        std::fs::write(work.join("fora-do-ar"), "rede").unwrap();
+        r.input(line("LOGO CAI_A_REDE: a tabela duplicou?"))
+            .unwrap();
+        for n in [2, 1] {
+            let args = json!({"pedido": n, "como": "respondido"});
+            as_brain(&cfg, || crate::mcp::call(&cfg, "destino", &args)).unwrap();
+        }
+        assert_eq!(
+            fates(&r),
+            [Some("respondido".into()), Some("respondido".into())]
+        );
+        r.settle().unwrap();
+        assert_eq!(on(&unbusy(&rx)), [true]);
+        assert_eq!(fates(&r), [Some("espera".into()), None]);
+        assert_eq!((r.queue.len(), sent()), (1, 1));
+
+        // Passa o tempo de conferir, várias vezes, e ela não sai.
+        let wait = |r: &mut Chat| {
+            r.tried = Instant::now().checked_sub(OFFLINE_EVERY).unwrap();
+            let t = Instant::now();
+            r.drain();
+            assert!(r.probe.is_some(), "é a conferência que vai");
+            while r.probe.is_some() {
+                assert!(t.elapsed() < Duration::from_secs(30), "a conferência acaba");
+                std::thread::sleep(Duration::from_millis(10));
+                r.drain();
+            }
+        };
+        for _ in 0..3 {
+            wait(&mut r);
+            assert_eq!((r.queue.len(), sent()), (1, 1));
+        }
+        std::fs::remove_file(work.join("fora-do-ar")).unwrap();
+        std::fs::write(work.join("a-rede-voltou"), "").unwrap();
+        wait(&mut r);
+        r.settle().unwrap();
+        assert_eq!((r.queue.len(), sent()), (0, 2));
+        assert_eq!(on(&unbusy(&rx)), [false]);
+        assert_eq!(fates(&r)[1].as_deref(), Some("respondido"));
+        let args = std::fs::read_to_string(work.join("args-worker.txt")).unwrap();
+        assert_eq!(args.lines().count(), 4, "{args}");
+        assert!(
+            args.lines().all(|l| l.contains("--no-session-persistence")),
+            "{args}"
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

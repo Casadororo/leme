@@ -165,11 +165,16 @@ ficam como estavam, e a tela diz de quando são. O que entrou sai do painel à m
 
 **Sem rede.** Uma mensagem que falha por não alcançar o Claude (`brain::no_network`: nenhuma resposta
 chegou, nem a de um erro dele) liga o `Out::Offline`, e a tela pode dizer «sem rede». O Claude Code insiste por
-uns 3 minutos; o leme acaba o turno na quarta tentativa sem conexão, em uns 7 s (`docs/medidas.md`, seção 11).
-Enquanto isso, o vigia olha o GitHub a cada 20 s em vez de 5 min. Desliga com a primeira mensagem que dá certo
-ou com a primeira olhada que começou depois da falha. Sem o `gh` e sem mensagem na fila, quem descobre é o Enter num cartão.
+uns 3 minutos; o leme acaba o turno na quarta tentativa sem conexão, em uns 7 s (`docs/medidas.md`, seção 11), ou em até
+um minuto a mais quando ele ainda espera os conectores de cards ou do Slack.
+Enquanto isso, o vigia olha o GitHub a cada 20 s em vez de 5 min, e o leme confere o Claude 20 s depois de cada
+conferência (`probe`): uma pergunta curta numa sessão à parte, sem ferramenta, uma por vez, com 20 s de prazo. Um erro
+que o Claude respondeu (o limite da conta) também prova que há rede. A faixa sai com a conferência que dá certo ou com a
+primeira olhada que começou depois da falha.
 
-- **A mensagem espera na fila** e vai sozinha, na ordem, também depois de fechar e abrir o leme. Só volta à fila a do
+- **A mensagem espera na fila** e vai sozinha, na ordem, também depois de fechar e abrir o leme. Ela não serve para
+  conferir a rede: o Claude Code a grava na conversa antes de conseguir enviá-la, e cada tentativa deixaria uma cópia.
+  O destino que o turno já tinha dito volta ao que era (`requests::undo`), senão ela ficaria «respondida» sem resposta. Só volta à fila a do
   turno que não escreveu nada nem usou ferramenta: o que já tinha usado uma acaba com o erro à vista, porque rodar de novo
   poderia agir duas vezes. A mensagem que chega com um turno rodando só é entregue enquanto uma ferramenta roda, então
   um turno que a leu nunca volta à fila.
@@ -177,8 +182,7 @@ ou com a primeira olhada que começou depois da falha. Sem o `gh` e sem mensagem
   quando a rede volta.
 - **Nenhuma aprovação fica guardada.** Sem rede, o Enter num cartão não faz nada, o cartão continua esperando, e quem
   aprova é o operador, de novo, com a rede de volta. O mesmo vale para o «tentar de novo». O Enter também confere a rede na
-  hora (`probe`): uma pergunta curta ao Claude, sem ferramenta, uma por vez, com 20 s de prazo. Se ele responde, a faixa some, e
-  o cartão continua esperando. A regra de trabalho e a
+  hora: se o Claude responde, a faixa some, e o cartão continua esperando. A regra de trabalho e a
   conferência passam, porque rodam nesta máquina.
 - **Um trabalho em segundo plano que perde a rede** não foi medido, e a tela não promete nada sobre ele.
 

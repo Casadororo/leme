@@ -241,6 +241,27 @@ pub fn unread(c: &Connection, n: i64) -> Res<String> {
     )?)
 }
 
+/// O destino do pedido `n` antes de um turno o mudar (`undo`).
+pub fn before(c: &Connection, n: i64) -> Res<Value> {
+    Ok(c.query_row(
+        "SELECT fate, note FROM request WHERE n = ?1",
+        [n],
+        |r| Ok(json!({"n": n, "fate": r.get::<_, Option<String>>(0)?, "note": r.get::<_, Option<String>>(1)?})),
+    )?)
+}
+
+/// O turno disse o destino destes pedidos e voltou à fila sem responder nada: cada um volta ao que era
+/// (`was`, na ordem em que mudaram). O que o operador dispensou depois fica dispensado.
+pub fn undo(c: &Connection, was: &Value) -> Res<()> {
+    for w in was.as_array().into_iter().flatten().rev() {
+        c.execute(
+            "UPDATE request SET fate = ?2, note = ?3 WHERE n = ?1 AND fate IS NOT 'dispensado'",
+            params![w["n"].as_i64(), w["fate"].as_str(), w["note"].as_str()],
+        )?;
+    }
+    Ok(())
+}
+
 /// O pedido da frente `ws` a que responde a análise que começou em `began`: o que tem as palavras `said`
 /// (só um «sim», às vezes), ou o último. O que chegou depois dela é outro assunto.
 pub fn asked_with(c: &Connection, ws: &str, said: &str, began: i64) -> Res<Option<Request>> {

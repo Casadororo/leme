@@ -441,6 +441,13 @@ fn worker_mode(args: &[String], all: &str) {
         );
         return;
     }
+    // O Claude respondeu, com um erro: há rede.
+    if fs::read_to_string("fora-do-ar").is_ok_and(|s| s == "limite") {
+        out(
+            "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"You've hit your session limit\"}",
+        );
+        return;
+    }
     let settings = args
         .windows(2)
         .find(|w| w[0] == "--settings")
@@ -888,6 +895,10 @@ fn brain_mode(args: &[String], all: &str) {
                 out(
                     "{\"type\":\"assistant\",\"message\":{\"id\":\"r\",\"usage\":{},\"content\":[{\"type\":\"tool_use\",\"name\":\"mcp__leme__recall\",\"input\":{}}]}}",
                 );
+            }
+            // Ela cai logo depois de o turno começar, e não antes.
+            if line.contains("LOGO CAI_A_REDE") {
+                std::thread::sleep(Duration::from_secs(2));
             }
             for i in 1..=4 {
                 out(&format!(
