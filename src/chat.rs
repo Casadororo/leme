@@ -5142,8 +5142,7 @@ pub mod tests {
                         "{}",
                         r.last_prompt
                     );
-                    let tried = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
-                    assert_eq!(tried.lines().count(), 1, "«{said}»: {tried}");
+                    assert!(!repo.join("args-bg.txt").exists(), "«{said}»");
                 }
                 assert_eq!(r.pending, [2]);
                 actions::open_turn(&cfg, "geral", "pronto").unwrap();
@@ -5200,7 +5199,7 @@ pub mod tests {
                 assert!(made.contains("ainda não está liberada"), "{made}");
                 actions::close_turn(&cfg);
                 let tried = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
-                assert_eq!(tried.lines().count(), 2, "{tried}");
+                assert_eq!(tried.lines().count(), 1, "{tried}");
             }
             r.pool.shutdown();
             let _ = std::fs::remove_dir_all(&cfg.data_dir);

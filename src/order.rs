@@ -752,7 +752,7 @@ mod tests {
             said.contains("ainda não está liberada. Proposta 2"),
             "{said}"
         );
-        assert_eq!(started(&repo), 1, "o CLI recusou a pasta");
+        assert_eq!(started(&repo), 0, "o CLI nem foi chamado");
         let line = reminder(&c, "geral").unwrap();
         assert!(line.contains("2 («animação» no loja)"), "{line}");
         assert_eq!(reminder(&c, "outra").unwrap(), "", "outra frente");
@@ -760,7 +760,7 @@ mod tests {
         // Fechada, nada começa nem se tenta, e o cartão é o mesmo.
         let said = ask(&cfg, "pronto", "animação").unwrap();
         assert!(said.contains("continua fechada"), "{said}");
-        assert_eq!(started(&repo), 1);
+        assert_eq!(started(&repo), 0);
         assert_eq!(actions::waiting(&c).unwrap(), [2]);
 
         crate::trust::grant(&cfg, &repo).unwrap();
@@ -773,7 +773,7 @@ mod tests {
         assert_eq!(t["recusadas"], json!(["comecar_trabalho"]));
         assert_eq!(
             (started(&repo), actions::waiting(&c).unwrap()),
-            (1, vec![2])
+            (0, vec![2])
         );
 
         let said = ask(&cfg, "já liberei", "arrumar a animação").unwrap();
@@ -786,7 +786,7 @@ mod tests {
             said.starts_with("comecei «animação» no acme/loja"),
             "{said}"
         );
-        assert_eq!(started(&repo), 2);
+        assert_eq!(started(&repo), 1);
         assert!(actions::waiting(&c).unwrap().is_empty());
         let p = actions::get(&c, 2).unwrap();
         assert_eq!(p.result, "o pedido seguiu pela sua mensagem");

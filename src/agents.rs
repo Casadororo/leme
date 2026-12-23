@@ -824,22 +824,51 @@ fn cli(cfg: &Config, dir: &Path) -> Command {
     cmd
 }
 
-/// O CLI recusou a pasta porque ninguém respondeu à pergunta de confiança nela.
+/// O trabalho não sobe na pasta: ninguém respondeu à pergunta de confiança nela ou, com `other`, o operador
+/// a liberou só para outro trabalho.
 #[derive(Debug)]
-pub struct Untrusted(pub String);
+pub struct Untrusted {
+    pub folder: String,
+    pub other: bool,
+}
 
 impl std::fmt::Display for Untrusted {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(
-            f,
-            "a pasta {} ainda não está liberada, e o trabalho não começou. Abra `claude` nessa \
-             pasta uma vez, aceite a pergunta de confiança e me avise.",
-            self.0
-        )
+        let folder = &self.folder;
+        match self.other {
+            true => write!(
+                f,
+                "a pasta {folder} está liberada só para outro trabalho. Peça um trabalho novo com o que \
+                 falta: o cartão dele libera a pasta."
+            ),
+            false => write!(
+                f,
+                "a pasta {folder} ainda não está liberada, e o trabalho não começou. Abra `claude` nessa \
+                 pasta uma vez, aceite a pergunta de confiança e me avise."
+            ),
+        }
     }
 }
 
 impl std::error::Error for Untrusted {}
+
+/// A pasta que não está mais liberada, com o trabalho já feito nela.
+pub fn closed_since(dir: &Path) -> String {
+    format!(
+        "a pasta {} não está mais liberada. Abra `claude` nela uma vez, aceite a pergunta de confiança e \
+         tente de novo.",
+        dir.display()
+    )
+}
+
+/// A raiz do repositório de que `dir` é uma cópia, ou a dele mesmo: é por ela que o CLI julga.
+pub fn root(dir: &Path) -> Option<PathBuf> {
+    let common = git(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    Path::new(&common).parent().map(Path::to_path_buf)
+}
 
 /// Os servidores MCP do projeto (`.mcp.json` da pasta) que ninguém aprovou nem recusou: com um deles,
 /// o `--bg` nasce parado num diálogo que ninguém vê (medido no 2.1.355). O leme não aprova: começa o
@@ -857,16 +886,11 @@ pub fn unapproved_mcp(cfg: &Config, dir: &Path) -> Vec<String> {
         return vec![];
     };
     let account = crate::trust::file(cfg).map(read).unwrap_or_default();
-    let common = git(
-        dir,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    );
-    let root = common.and_then(|c| Path::new(&c).parent().map(Path::to_path_buf));
     let mut settings = vec![
         read(cfg.claude_dir.join("settings.json")),
         read(dir.join(".claude/settings.json")),
     ];
-    for at in [Some(dir.to_path_buf()), root].into_iter().flatten() {
+    for at in [Some(dir.to_path_buf()), root(dir)].into_iter().flatten() {
         settings.push(read(at.join(".claude/settings.local.json")));
         settings.push(account["projects"][crate::trust::name(&at)].clone());
     }
@@ -1048,9 +1072,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
     }
     let c = db::open(&cfg.db_path())?;
     let card = args["liberou"].as_i64();
-    if !crate::trust::allows(cfg, &c, Path::new(s("pasta")), card)? {
-        return Err(Untrusted(s("pasta").into()).into());
-    }
+    crate::trust::check(cfg, &c, Path::new(s("pasta")), card)?;
     let folder = cfg.data_dir.join("agentes");
     crate::platform::create_dir_private(&folder)?;
     let now = time::now_ms();
@@ -1248,7 +1270,11 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
 /// precisa abri-lo uma vez.
 fn refused(dir: &str, said: &str) -> Box<dyn std::error::Error> {
     if said.contains("Workspace not trusted") {
-        Untrusted(dir.into()).into()
+        Untrusted {
+            folder: dir.into(),
+            other: false,
+        }
+        .into()
     } else {
         format!("o trabalho não começou: {said}").into()
     }
@@ -2064,7 +2090,7 @@ fn summarize(cfg: &Config, path: &Path, title: &str, state: &str, text: Option<&
 }
 
 /// A pasta onde o trabalho roda agora (a que o CLI lista), ou a do repositório, se ele já tirou a dele.
-fn folder(cfg: &Config, s: &Saved) -> PathBuf {
+pub fn folder(cfg: &Config, s: &Saved) -> PathBuf {
     s.pasta
         .as_deref()
         .map(PathBuf::from)
@@ -2280,12 +2306,7 @@ fn wake(cfg: &Config, path: &Path, s: &Saved, text: &str, swept: bool) -> Res<Op
             said.trim()
         );
         if said.contains("Workspace not trusted") {
-            return Err(format!(
-                "a pasta {} não está mais liberada. Abra `claude` nela uma vez, aceite a pergunta \
-                 de confiança e tente de novo.",
-                fresh.unwrap_or(&dir).display()
-            )
-            .into());
+            return Err(closed_since(fresh.unwrap_or(&dir)).into());
         }
         return Err(
             "o trabalho não acordou. Tente de novo; se repetir, comece outro com o que \
@@ -5288,8 +5309,11 @@ mod tests {
         crate::brain::tests::use_fake_claude();
         let mut cfg = config("bg-copia");
         cfg.ensure_data_dir().unwrap();
+        cfg.claude_dir = cfg.data_dir.join("conta");
+        std::fs::create_dir_all(&cfg.claude_dir).unwrap();
         let repo = repo_with_remote(&cfg);
         cfg.repos = vec![("acme/loja".into(), repo.clone())];
+        crate::trust::grant(&cfg, &repo).unwrap();
         let ask = |extra: Value| {
             let mut a = json!({"repo": "loja", "nome": "Correção da soma", "briefing": "Corrija."});
             a.as_object_mut()
@@ -5433,6 +5457,7 @@ mod tests {
         std::fs::create_dir_all(&cfg.claude_dir).unwrap();
         let repo = repo_with_remote(&cfg);
         cfg.repos = vec![("acme/loja".into(), repo.clone())];
+        crate::trust::grant(&cfg, &repo).unwrap();
         // O `gh` de mentira lê o estado de um PR e a lista de uma branch da pasta de onde sobe.
         let gh = cfg.data_dir.join("run");
         std::fs::create_dir_all(&gh).unwrap();
