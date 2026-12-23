@@ -3748,9 +3748,16 @@ impl<'a> Chat<'a> {
         inbox.waiting.clear();
         let offered = inbox.offered.clone();
         drop(inbox);
+        // Também a que segue uma dessas na fila: a correção da correção.
+        let mut left = Vec::new();
         let (gone, rest) = std::mem::take(&mut self.queue)
             .into_iter()
-            .partition::<VecDeque<_>, _>(|w| offered.contains(&w.id) && self.in_line(w));
+            .partition::<VecDeque<_>, _>(|w| {
+                let follows = w.joins.is_some_and(|n| left.contains(&n));
+                let goes = (offered.contains(&w.id) || follows) && self.in_line(w);
+                left.extend(goes.then_some(w.n));
+                goes
+            });
         self.queue = rest;
         for w in &gone {
             self.give_up(w)?;
@@ -7733,7 +7740,7 @@ pub mod tests {
         }
     }
 
-    /// Com três respostas em andamento, a correção ainda chega a quem responde, e o outro assunto espera a vez.
+    /// A que cancela um pedido que ainda está na fila espera atrás dele, e chega só a ele.
     #[test]
     fn what_cancels_a_queued_request_waits_for_it() {
         brain::tests::use_fake_claude();
@@ -7780,6 +7787,7 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// Com três respostas em andamento, a correção ainda chega a quem responde, e o outro assunto espera a vez.
     #[test]
     fn with_no_room_left_a_correction_still_reaches_its_answer() {
         brain::tests::use_fake_claude();
@@ -7943,6 +7951,22 @@ pub mod tests {
         let times = |flag: &str| ran.matches(flag).count();
         let flags = ["--session-id", "--fork-session", "--no-session-persistence"];
         assert_eq!(flags.map(times), [2, 0, 1], "{ran}");
+        // A correção da correção, que ainda não foi oferecida a ninguém, também não começa sozinha.
+        r.input(said(3, "VARIAS devagar: e a nota?")).unwrap();
+        for (n, joins) in [(4, 3), (5, 4)] {
+            requests::add(&r.c, &id(n), "geral", "corrige", &[], false).unwrap();
+            let own = requests::these(&r.c, &[n.into()]).unwrap().remove(0);
+            let mut w = Waiting::kept(own, false);
+            w.joins = Some(joins);
+            r.place(w).unwrap();
+        }
+        assert_eq!(r.queue.len(), 2);
+        r.halt(&id(3)).unwrap();
+        assert!(r.queue.is_empty());
+        r.settle().unwrap();
+        let fates = requests::fates(&r.c).unwrap();
+        assert!(fates[2..].iter().all(|f| f.fate == "parado"), "{fates:?}");
+        assert_eq!(fates.len(), 5);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
