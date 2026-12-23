@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import type { In } from '../src/protocol/In'
-import { demoDir, launch, removeDir, say } from './app'
+import { demoDir, killCore, launch, removeDir, say } from './app'
 
 test('escolher as pastas e começar: o núcleo volta com as marcadas, e a conversa segue', async () => {
   const demo = demoDir()
@@ -67,6 +67,11 @@ test('quando «Começar» falha, a tela não diz que já pode ler as pastas', as
     await expect(page.locator('.nota', { hasText: 'não achei' })).toBeVisible()
     await say(page, 'a tabela_pedidos voltou a duplicar linha?')
     await expect(page.getByTestId('rodape')).toHaveCount(1, { timeout: 30_000 })
+    await expect(page.getByTestId('comecou')).toHaveCount(0)
+    // Nem quando o núcleo volta por outro motivo.
+    killCore(demo)
+    await expect(page.getByTestId('link')).toHaveText('religando')
+    await expect(page.getByTestId('link')).toHaveText('ligado', { timeout: 30_000 })
     await expect(page.getByTestId('comecou')).toHaveCount(0)
   } finally {
     await close()

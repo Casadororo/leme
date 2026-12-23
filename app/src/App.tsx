@@ -239,6 +239,8 @@ export default function App() {
         return true
       }
       jump.current()
+      // Quem já conversa não espera mais as pastas do «Começar» que o núcleo recusou.
+      chosen.current = 0
       // Se o núcleo cair antes de atender a mensagem, o processo principal a manda ao seguinte.
       const id = crypto.randomUUID()
       if (!live.current) {
