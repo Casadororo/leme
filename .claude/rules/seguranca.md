@@ -216,7 +216,8 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
 
 - O CLI não abre trabalho numa pasta sem a confiança respondida. O leme mostra um cartão que diz o
   que liberar significa, e **só o Enter daquele cartão** grava a marca. Só para uma pasta do
-  `repos.toml` que é um repositório git e não é a pasta pessoal nem uma acima dela.
+  `repos.toml` que é um repositório git e não é a pasta pessoal nem uma acima dela. A pasta cujo `.git` é
+  uma ligação, ou usa o de outra pasta (`commondir`), também não: a liberação da outra valeria nela.
 - A escrita muda só `projects[<pasta>].hasTrustDialogAccepted` no `.claude.json` da conta, com o
   mesmo diretório de trava do CLI (`<arquivo>.lock`), relendo sob a trava e trocando o arquivo por
   inteiro (temporário + rename). É um formato interno do CLI (o 2.1.355 não tem comando nem flag para

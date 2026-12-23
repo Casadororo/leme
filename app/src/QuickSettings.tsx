@@ -22,6 +22,7 @@ export default function QuickSettings({ s, change, patchVoice, withVoice, all, c
     ['Avisar com som quando algo precisa de mim', s.sounds.asks.on, (on) => change({ ...s, sounds: { ...s.sounds, asks: { ...s.sounds.asks, on } } })],
     ['Ler as respostas em voz alta', s.voice.tts_auto, (tts_auto) => needing(tts_auto, s.voice.tts_engine === 'local' ? 'tts' : null, { tts_auto })],
     ['Enviar o ditado sem conferir', s.voice.stt_auto_send, (stt_auto_send) => needing(stt_auto_send, 'stt', { stt_auto_send })],
+    ['Abrir o dia com o resumo', s.day_summary, (day_summary) => change({ ...s, day_summary })],
   ]
   return (
     <Panel title="Configurações" close={close} testid="painel-config">
