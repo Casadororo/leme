@@ -9,13 +9,21 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { SCENES } from './cenas/cenas'
-import { comparaTudo, mede, nomeDaPagina, type Dif, type Pecas } from './cenas/comparador'
-import { comparaMovs, espia, gela, movs, noInstante, ritmo, termina, type DifMov, type Mov } from './cenas/filme'
-import { FORA } from './cenas/nucleo'
+import { comparaTudo, letras, mede, nomeDaPagina, type Dif, type Peca, type Pecas } from './cenas/comparador'
+import type { World } from './cenas/engine'
+import { comparaMovs, espia, gela, movs, noInstante, ritmo, segundo, termina, type DifMov, type Mov } from './cenas/filme'
+import { FORA, taskId } from './cenas/nucleo'
 import { Tocador, type Tema } from './cenas/tocador'
 
-const asked = (name: string, all: string[]) => process.env[name]?.split(',') ?? all
-const cenas = SCENES.filter((s) => asked('LEME_CENAS', SCENES.map((x) => x.key)).includes(s.key))
+const asked = (name: string, base: string[], all = base) => {
+  const got = process.env[name]?.split(',').filter(Boolean) ?? []
+  const odd = got.filter((x) => !all.includes(x))
+  // Um nome errado deixaria a cena de fora sem ninguém saber.
+  if (odd.length) throw new Error(`${name}: não conheço ${odd.join(', ')}; as opções são ${all.join(', ')}`)
+  return got.length ? got : base
+}
+const pedidas = asked('LEME_CENAS', SCENES.map((x) => x.key))
+const cenas = SCENES.filter((s) => pedidas.includes(s.key))
 const ALTURA: Record<string, number> = { 1440: 900, 1920: 1080, 900: 800 }
 
 test.skip(process.platform === 'win32' || !!process.env.LEME_APP, 'as cenas trocam o núcleo, e o app instalado só sobe o dele')
@@ -32,12 +40,25 @@ test('cada cena vai até o fim sem erro na tela', async () => {
     await t.cena(s, { hands: false })
     await t.ate(s.end)
     await expect(t.page.getByTestId('link')).toHaveText('ligado')
+    await naTela(s.key, t.world)
     expect(erros, s.key).toEqual([])
   }
 })
 
-/** Espera a tela parar: nenhum movimento, e nada muda de lugar nem de texto. */
-async function parada(page: Page) {
+/** O que o fim da cena tem de mostrar: a última resposta, os cartões que esperam e o que roda ou pergunta. */
+async function naTela(cena: string, w: World) {
+  const last = w.items.filter((i) => i.k === 'text').at(-1)
+  const cards = w.items.flatMap((i) => (i.k === 'proposal' && i.p.status === 'pendente' && i.p.kind !== 'pasta' && i.p.kind !== 'pr' ? [i.p.id] : []))
+  const tasks = Object.values(w.tasks).filter((x) => x.state === 'rodando' || (x.question && !x.question.answer))
+  const says = async () => letras((await t.page.locator('body').textContent()) ?? '')
+  if (last?.k === 'text') await expect.poll(says, `${cena}: a última resposta`).toContain(letras(last.text.split('\n')[0]).slice(0, 30))
+  for (const id of cards) await expect(t.page.getByTestId(`proposta-${id.replace(/\D/g, '')}`), `${cena}: o cartão ${id}`).toBeVisible()
+  for (const x of tasks) await expect(t.page.locator(`[data-testid="tarefa-${taskId(x)}"], [data-testid="espera-${taskId(x)}"]`).first(), `${cena}: o trabalho ${x.title}`).toBeAttached()
+}
+
+/** Espera a tela parar: nenhum movimento, e nada muda de lugar nem de texto. No app, por mais que o tempo em que um cartão
+ * decidido vira uma linha (1,3 s), senão a foto e a medida pegam estados diferentes. */
+async function parada(page: Page, vezes = 4) {
   let was = ''
   let same = 0
   await expect
@@ -56,7 +77,7 @@ async function parada(page: Page) {
       },
       { intervals: [120], timeout: 15_000 },
     )
-    .toBeGreaterThan(4)
+    .toBeGreaterThan(vezes)
 }
 
 test.describe('fotos', () => {
@@ -71,15 +92,16 @@ test.describe('fotos', () => {
     const page = await chrome.newPage()
     const mesa = await chrome.newPage()
     const all: (Dif & { em: string })[] = []
+    const folhas: Folha[] = []
     // Uma cena que para não leva as outras: fica anotada, com o motivo, e a rodada segue.
     const paradas: string[] = []
     const grava = () => {
       fs.writeFileSync(path.join(out, 'diferencas.json'), JSON.stringify(all, null, 1))
-      fs.writeFileSync(path.join(out, 'diferencas.md'), relato(all, paradas))
+      fs.writeFileSync(path.join(out, 'diferencas.md'), relato(all, paradas, folhas))
     }
     t.page.setDefaultTimeout(8000)
     for (const tema of asked('LEME_TEMAS', ['claro', 'escuro']) as Tema[])
-      for (const w of asked('LEME_MEDIDAS', ['1440', '1920', '900'])) {
+      for (const w of asked('LEME_MEDIDAS', Object.keys(ALTURA))) {
         const size = { width: Number(w), height: ALTURA[w] ?? 900 }
         const dir = path.join(out, `${tema}-${w}`)
         fs.mkdirSync(dir, { recursive: true })
@@ -92,18 +114,20 @@ test.describe('fotos', () => {
             for (const [at, name] of s.shots) {
               em = `${s.key}-${at}`
               await t.ate(at)
-              await parada(t.page)
+              await parada(t.page, 12)
               await t.page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
               const app = nomeado(await mede(t.page))
               await page.goto(`${pathToFileURL(process.env.LEME_PAGINA!)}?cena=${s.key}&tema=${tema}&barra=0&modo=auto&t=${at}`)
               await page.evaluate(() => document.fonts.ready)
               await parada(page)
               const pagina = await mede(page)
-              all.push(...comparaTudo(pagina, app).map((d) => ({ ...d, em: `${em} (${name}), ${tema} ${w}` })))
+              const difs = comparaTudo(pagina, app)
+              all.push(...difs.map((d) => ({ ...d, em: `${em} (${name}), ${tema} ${w}` })))
               const shot = (p: Page) => p.screenshot({ animations: 'disabled' })
               const { url, part } = await folha(mesa, await shot(t.page), await shot(page))
               fs.writeFileSync(path.join(dir, `${em}.png`), Buffer.from(url.split(',')[1], 'base64'))
-              console.log(`${tema} ${w} ${em}: ${(part * 100).toFixed(1)}% dos pontos`)
+              folhas.push({ em: `${tema}-${w}/${em}`, part, difs: difs.length })
+              console.log(`${tema} ${w} ${em}: ${(part * 100).toFixed(1)}% dos pontos, ${difs.length} diferenças`)
             }
           } catch (e) {
             const why = String((e as Error).message).replace(/\x1b\[\d+m/g, '').split('\n').filter(Boolean).slice(0, 3).join(' ')
@@ -117,10 +141,11 @@ test.describe('fotos', () => {
     expect(paradas, 'cenas que pararam no meio').toEqual([])
   })
 
-  const nomeado = (p: Pecas): Pecas => Object.fromEntries(Object.entries(p).map(([k, n]) => [nome(k), n]))
+  const nomeado = (p: Pecas): Pecas => Object.fromEntries(Object.entries(p).map(([k, n]) => [nome(k, diz(n)), n]))
 })
 
-const nome = (k: string) => nomeDaPagina(k, { replies: t.nucleo.replies, writing: t.nucleo.writing, asks: t.nucleo.asks, ids: t.ids })
+const diz = (p: Peca) => p.vistas.map((v) => v.text).join(' ')
+const nome = (k: string, texto: string) => nomeDaPagina(k, { textos: t.nucleo.textos, writing: t.nucleo.writing, asks: t.nucleo.asks, ids: t.ids }, texto)
 
 test.describe('filme', () => {
   test.skip(!process.env.LEME_FOTOS || !process.env.LEME_PAGINA, 'só com LEME_FOTOS e LEME_PAGINA')
@@ -140,12 +165,13 @@ test.describe('filme', () => {
     const mesa = await chrome.newPage()
     await page.addInitScript(espia)
     const size = { width: 1440, height: 900 }
-    const [tema] = asked('LEME_TEMAS', ['escuro']) as Tema[]
+    const [tema] = asked('LEME_TEMAS', ['escuro'], ['claro', 'escuro']) as Tema[]
     await page.setViewportSize(size)
     await t.page.setViewportSize(size)
     t.page.setDefaultTimeout(8000)
     const all: (DifMov & { cena: string })[] = []
     const linhas: string[] = []
+    const paradas: string[] = []
     for (const s of cenas) {
       let em = s.key
       try {
@@ -159,9 +185,11 @@ test.describe('filme', () => {
         let was = 0
         for (const at of [...new Set(s.events.map((e) => e.at))].sort((a, b) => a - b)) {
           em = `${s.key}-${at}`
+          await Promise.all(both.map((p) => segundo(p, at)))
           await Promise.all([t.ate(at), pula(at)])
           await page.waitForTimeout(90)
-          const now = (await movs(page)).filter((m) => m.jeito === 'voa' || m.jeito === 'anda').length
+          // Basta um dos lados se mexer.
+          const now = (await Promise.all(both.map(movs))).flat().filter((m) => m.jeito === 'voa' || m.jeito === 'anda').length
           if (now > was) {
             const fotos: string[] = []
             for (const ms of [0, 80, 170, 280, 420]) {
@@ -173,12 +201,13 @@ test.describe('filme', () => {
           was = now
           await Promise.all(both.map((p) => termina(p)))
         }
-        const named = (await movs(t.page)).map((m): Mov => ({ ...m, peca: m.peca && nome(m.peca) }))
+        const named = (await movs(t.page)).map((m): Mov => ({ ...m, peca: m.peca && nome(m.peca, m.texto) }))
         const pagina = await movs(page)
         const difs = comparaMovs(pagina, named)
         all.push(...difs.map((d) => ({ ...d, cena: s.key })))
         linhas.push(`| ${s.key} | ${pagina.length} | ${named.length} | ${difs.length} |`)
       } catch (e) {
+        paradas.push(`${em}: ${String((e as Error).message).slice(0, 200)}`)
         linhas.push(`| ${em} | parou | ${String((e as Error).message).split('\n')[0].slice(0, 160).replace(/\|/g, '/')} | |`)
       }
       console.log(linhas.at(-1))
@@ -188,10 +217,17 @@ test.describe('filme', () => {
         ['# Os movimentos do app e da página\n', '| cena | na página | no app | diferenças |', '|:-|-:|-:|-:|', ...linhas, '\n| cena | peça | jeito | em quê | página | app |', '|:-|:-|:-|:-|:-|:-|', ...all.map((d) => `| ${d.cena} | ${cell(d.peca)} | ${d.jeito} | ${d.que} | ${d.pagina} | ${d.app} |`)].join('\n'),
       )
     }
+    expect(paradas, 'cenas que pararam no meio').toEqual([])
   })
+})
 
-  test('o ritmo: o tempo entre os quadros enquanto algo se move', async () => {
-    test.setTimeout(600_000)
+// Um app só para isto: o relógio de mentira dos outros testes troca também o `requestAnimationFrame`.
+test.describe('ritmo', () => {
+  test.skip(!process.env.LEME_FOTOS, 'só com LEME_FOTOS')
+  test('o tempo entre os quadros enquanto algo se move', async () => {
+    test.setTimeout(900_000)
+    const t = await Tocador.abre()
+    await t.page.addInitScript(espia)
     await t.page.setViewportSize({ width: 1440, height: 900 })
     for (const s of cenas) {
       const zero = Date.now()
@@ -207,6 +243,7 @@ test.describe('filme', () => {
       const q = (x: number) => (f[Math.min(f.length - 1, Math.floor(f.length * x))] ?? 0).toFixed(1)
       console.log(`${s.key}: ${f.length} quadros, metade até ${q(0.5)} ms, 95% até ${q(0.95)} ms, o pior ${q(1)} ms`)
     }
+    await t.fecha()
   })
 })
 
@@ -267,7 +304,8 @@ const folha = (mesa: Page, app: Buffer, pagina: Buffer) =>
   )
 
 /** As diferenças iguais, uma vez só, com quantas vezes apareceram e a primeira cena em que se vê. */
-function relato(all: (Dif & { em: string })[], paradas: string[]): string {
+type Folha = { em: string; part: number; difs: number }
+function relato(all: (Dif & { em: string })[], paradas: string[], folhas: Folha[]): string {
   const groups = new Map<string, { d: Dif & { em: string }; n: number }>()
   for (const d of all) {
     const key = [d.onde.replace(/ «.*/, d.que === 'texto' || / no app$/.test(d.que) ? '$&' : ''), d.que, d.pagina, d.app].join('|')
@@ -279,6 +317,10 @@ function relato(all: (Dif & { em: string })[], paradas: string[]): string {
   const cell = (s: string) => s.replace(/\|/g, '\\|').slice(0, 120)
   return [
     `# O que difere entre o app e a página\n\n${all.length} diferenças, ${rows.length} distintas.\n`,
+    // A imagem é a prova; a lista só explica. O que muda na imagem e não tem linha é um furo da lista.
+    '| folha | pontos que mudam | diferenças na lista | |\n|:-|-:|-:|:-|',
+    ...[...folhas].sort((a, b) => b.part - a.part).map((f) => `| ${f.em} | ${(f.part * 100).toFixed(1)}% | ${f.difs} | ${f.part > 0.003 && !f.difs ? 'A IMAGEM MUDA E A LISTA NÃO DIZ POR QUÊ' : ''} |`),
+    '',
     '| peça | em quê | página | app | vezes | onde ver |\n|:-|:-|:-|:-|-:|:-|',
     ...rows.map(({ d, n }) => `| ${cell(d.onde)} | ${d.que} | ${cell(d.pagina)} | ${cell(d.app)} | ${n} | ${d.em}, ${d.peca} |`),
     ...(paradas.length ? ['\n## Cenas que pararam no meio\n', ...paradas.map((p) => `- ${p}`)] : []),

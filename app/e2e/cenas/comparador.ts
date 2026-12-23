@@ -3,8 +3,8 @@
 import type { Page } from '@playwright/test'
 
 /** Uma coisa à vista. `fim`: até que índice da lista vai o que está dentro dela. */
-export type Vista = { que: 'texto' | 'caixa' | 'ícone'; onde: string; text: string; x: number; y: number; w: number; h: number; css: Record<string, string>; fim: number }
-export type Peca = { nome: string; x: number; w: number; vistas: Vista[] }
+export type Vista = { que: 'texto' | 'caixa' | 'ícone' | 'imagem'; onde: string; text: string; x: number; y: number; w: number; h: number; css: Record<string, string>; fim: number }
+export type Peca = { nome: string; x: number; y: number; w: number; h: number; vistas: Vista[] }
 export type Pecas = Record<string, Peca>
 /** Uma diferença: onde, em quê, e os dois valores. */
 export type Dif = { peca: string; onde: string; que: string; pagina: string; app: string }
@@ -34,23 +34,39 @@ export const mede = (page: Page): Promise<Pecas> =>
       return el.matches('.resposta.escreve') ? `escreve-${writing++}` : el.matches('dialog.voice-modal') ? 'motor' : null
     }
     const nameOf = (el: Element) => (el.classList[0] ? `.${el.classList[0]}` : el.tagName.toLowerCase())
-    const start = (key: string, el: Element) => {
+    const start = (key: string, el: Element, over: number) => {
       const r = el.getBoundingClientRect()
-      const p: Peca = { nome: nameOf(el), x: r.x, w: r.width, vistas: [] }
-      look(el, p, r, [])
-      if (p.vistas.length) pieces[key] = p
+      const p: Peca = { nome: nameOf(el), x: r.x, y: r.y, w: r.width, h: r.height, vistas: [] }
+      look(el, p, r, [], over)
+      if (!p.vistas.length) return
+      // Dois elementos com o nome da mesma peça: a segunda aparece como sobra de um dos lados.
+      let name = key
+      for (let i = 2; pieces[name]; i++) name = `${key}~${i}`
+      pieces[name] = p
     }
-    const look = (el: Element, p: Peca, from: DOMRect, path: string[]) => {
+    const look = (el: Element, p: Peca, from: DOMRect, path: string[], over: number) => {
       const s = getComputedStyle(el)
+      const opacity = over * Number(s.opacity)
       if (s.display === 'none' || s.visibility === 'hidden' || el.classList.contains('sr-only')) return
       const r = el.getBoundingClientRect()
       if (r.height === 0 && s.overflowY !== 'visible') return
       const here = [...path, nameOf(el)].slice(-3)
       const add = (que: Vista['que'], text: string, b: DOMRect, css: Record<string, string>) =>
-        p.vistas.push({ que, onde: here.join(' › '), text, x: b.x - from.x, y: b.y - from.y, w: b.width, h: b.height, css: { ...css, ...(s.opacity === '1' ? {} : { opacidade: s.opacity }) }, fim: 0 })
+        p.vistas.push({ que, onde: here.join(' › '), text, x: b.x - from.x, y: b.y - from.y, w: b.width, h: b.height, css: { ...css, ...(opacity > 0.995 ? {} : { opacidade: opacity.toFixed(2) }) }, fim: 0 })
       if (el instanceof SVGElement) {
-        if (r.width) add('ícone', '', r, { cor: color(s.color) })
+        // O desenho, sem o que o anel do progresso muda: a forma de cada traço, num número curto.
+        const parts = Array.from(el.querySelectorAll('*')).map((e) => ['d', 'points', 'cx', 'cy', 'r', 'x', 'y', 'width', 'height', 'x1', 'y1', 'x2', 'y2'].map((a) => e.getAttribute(a) ?? '').join())
+        const desenho = Array.from(parts.join('|')).reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7).toString(36)
+        if (r.width) add('ícone', '', r, { cor: color(s.color), desenho })
         if (r.width) p.vistas.at(-1)!.fim = p.vistas.length
+        return
+      }
+      if (el instanceof HTMLImageElement) {
+        paint.clearRect(0, 0, 1, 1)
+        if (el.complete && el.naturalWidth) paint.drawImage(el, 0, 0, 1, 1)
+        const [red, green, blue] = Array.from(paint.getImageData(0, 0, 1, 1).data).map((v) => Math.round(v / 16))
+        add('imagem', '', r, { proporção: (el.naturalWidth / (el.naturalHeight || 1)).toFixed(1), 'cor média': `${red},${green},${blue}` })
+        p.vistas.at(-1)!.fim = p.vistas.length
         return
       }
       const lines = ['Top', 'Right', 'Bottom', 'Left'].map((k) => {
@@ -60,9 +76,10 @@ export const mede = (page: Page): Promise<Pecas> =>
       })
       const fundo = color(s.backgroundColor)
       const sombra = s.boxShadow === 'none' ? '' : s.boxShadow.replace(/(rgba?|oklch|oklab|color)\([^)]*\)/g, color)
+      const papel = s.backgroundImage === 'none' ? '' : s.backgroundImage.replace(/(rgba?|oklch|oklab|color)\([^)]*\)/g, color).replace(/url\([^)]*\)/g, 'url')
       let box: Vista | undefined
-      if (r.width && (fundo !== 'nenhuma' || lines.some(Boolean) || (sombra && !sombra.startsWith('nenhuma')))) {
-        add('caixa', '', r, { fundo, borda: lines.every((x) => x === lines[0]) ? lines[0] || 'nenhuma' : lines.map((x) => x || 'nenhuma').join(' / '), sombra: sombra || 'nenhuma', raio: s.borderTopLeftRadius })
+      if (r.width && (fundo !== 'nenhuma' || papel || lines.some(Boolean) || (sombra && !sombra.startsWith('nenhuma')))) {
+        add('caixa', '', r, { fundo, borda: lines.every((x) => x === lines[0]) ? lines[0] || 'nenhuma' : lines.map((x) => x || 'nenhuma').join(' / '), sombra: sombra || 'nenhuma', raio: s.borderTopLeftRadius, ...(papel ? { 'imagem de fundo': papel } : {}) })
         box = p.vistas.at(-1)
       }
       const field = el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement
@@ -89,17 +106,17 @@ export const mede = (page: Page): Promise<Pecas> =>
       if (!field)
         for (const k of Array.from(el.children)) {
           const key = keyOf(k)
-          if (key) start(key, k)
-          else look(k, p, from, here)
+          if (key) start(key, k, opacity)
+          else look(k, p, from, here, opacity)
         }
       if (box) box.fim = p.vistas.length
     }
     const root = document.querySelector('.corpo')
-    if (root) start('tela', root)
+    if (root) start('tela', root, 1)
     for (const el of Array.from(document.querySelectorAll('[data-m], dialog.voice-modal[open]')))
       if (!root?.contains(el) && !el.parentElement?.closest('[data-m]')) {
         const key = keyOf(el)
-        if (key) start(key, el)
+        if (key) start(key, el, 1)
       }
     return pieces
   })
@@ -172,19 +189,43 @@ export function comparaTudo(pagina: Pecas, app: Pecas): Dif[] {
       out.push(...compara(k, n, m))
     }
   }
+  // O lugar de uma peça embaixo da outra: a ordem, a distância entre duas vizinhas e onde a primeira começa.
+  const [ps, as] = [pagina, app].map((x) => Object.keys(x).filter((k) => k !== 'tela'))
+  ps.forEach((k, i) => {
+    const up = ps[i - 1]
+    const [j, u] = [as.indexOf(k), as.indexOf(up)]
+    if (j < 0) return
+    const onde = `${pagina[k].nome} «${says(pagina[k])}»`
+    if (!up) {
+      if (j === 0 && Math.abs(pagina[k].y - app[k].y) > 2) out.push({ peca: k, onde, que: 'altura na tela', pagina: px(pagina[k].y), app: px(app[k].y) })
+    } else if (u > j) out.push({ peca: k, onde, que: 'ordem', pagina: `depois de ${up}`, app: 'antes dela' })
+    else if (u === j - 1) {
+      const gap = (x: Pecas) => (near(x[k].x, x[up].x) || x[k].y >= x[up].y + x[up].h ? x[k].y - x[up].y - x[up].h : x[k].y - x[up].y)
+      if (Math.abs(gap(pagina) - gap(app)) > 2) out.push({ peca: k, onde, que: 'distância da peça de cima', pagina: px(gap(pagina)), app: px(gap(app)) })
+    }
+  })
   for (const [k, n] of Object.entries(app)) if (!pagina[k]) out.push({ peca: k, onde: `${n.nome} «${says(n)}»`, que: 'peça que sobra no app', pagina: '', app: '' })
   return out
 }
 
+/** Só as letras e os números: o texto igual, com ou sem a marcação. */
+export const letras = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+
 /** O nome que a página dá à peça do app: os ids do núcleo levam o tipo, e a resposta, um número de ordem. */
-export function nomeDaPagina(key: string, n: { replies: string[]; writing: string[]; asks: Map<number, string>; ids: Map<string, string> }): string {
+export function nomeDaPagina(full: string, n: { textos: Map<string, string>; writing: string[]; asks: Map<number, string>; ids: Map<string, string> }, texto = ''): string {
+  const [key, twin] = full.split('~')
+  if (twin) return `${nomeDaPagina(key, n, texto)}~${twin}`
   const [, head, , id] = /^(l|t|d|a):(\w+):(\w+)$/.exec(key) ?? []
   if (head) return `${head}:${id}`
   if (/^c:\d+$/.test(key)) return key.replace('c:', 'c:c')
   if (key.startsWith('lc:')) return key.replace('lc:', 'lc:c')
   if (key.startsWith('r:')) return `a:${n.asks.get(Number(key.slice(2))) ?? '?'}`
   if (key.startsWith('escreve-')) return n.writing[Number(key.slice(8))] ?? key
-  if (key.startsWith('reply-')) return n.replies[Number(key.slice(6)) - 1] ?? key
+  if (key.startsWith('reply-')) {
+    // A tela numera também as notas: a resposta se acha pelo que diz.
+    const t = letras(texto).slice(0, 24)
+    return (t && Array.from(n.textos).find(([, x]) => letras(x).startsWith(t))?.[0]) || key
+  }
   for (const [cena, tela] of n.ids) if (tela === key) return cena
   return key
 }

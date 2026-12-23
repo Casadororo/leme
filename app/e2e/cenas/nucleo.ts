@@ -117,6 +117,8 @@ function short(text: string, titled: boolean): { summary: string; whole: boolean
 export class Nucleo {
   /** Os ids das respostas na página, na ordem em que o núcleo as manda: a tela as chama de `reply-1`, `reply-2`… */
   readonly replies: string[] = []
+  /** O texto de cada uma: é por ele que se acha a resposta na tela, e não pela ordem. */
+  readonly textos = new Map<string, string>()
   private last = new Map<string, string>()
   private seen = new Set<string>()
   private events = 0
@@ -257,6 +259,7 @@ export class Nucleo {
         this.turns.delete(front)
         if (th) this.seen.add(`end ${th.id}`)
         this.replies.push(th?.id ?? it.id)
+        this.textos.set(th?.id ?? it.id, it.text)
         const remembered = Number(/lembrou (\d+)/.exec(th?.sum ?? '')?.[1] ?? 0)
         const secs = (th?.end ?? it.start) - (th?.start ?? it.start)
         // A resposta de antes de abrir não cresceu na tela: chega inteira.

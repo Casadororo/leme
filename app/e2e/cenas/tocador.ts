@@ -116,7 +116,7 @@ export class Tocador {
     // O app só esquece a conversa de antes com um núcleo novo; o que a tela guardou por conta dela sai com a página.
     const again = new Promise<void>((r) => (this.came = r))
     this.sock?.destroy()
-    await again
+    await Promise.race([again, new Promise((_, no) => setTimeout(() => no(new Error('o app não subiu o núcleo de novo em 10 s')), 10_000))])
     this.came = null
     this.send(this.nucleo.open(this.world))
     if (o.zero === undefined) await this.page.clock.setFixedTime(ZERO)
