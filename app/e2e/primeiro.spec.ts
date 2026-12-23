@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import type { In } from '../src/protocol/In'
-import { demoDir, killCore, launch, removeDir, say } from './app'
+import { corePid, demoDir, killCore, launch, removeDir, say } from './app'
 
 test('escolher as pastas e começar: o núcleo volta com as marcadas, e a conversa segue', async () => {
   const demo = demoDir()
@@ -50,9 +50,10 @@ test('quando o núcleo morre antes de atender o «Começar», a tela também nã
   try {
     const first = page.getByTestId('primeiro-uso')
     await expect(first).toBeVisible()
-    killCore(demo, 'SIGSTOP')
+    const pid = corePid(demo)!
+    process.kill(pid, 'SIGSTOP')
     await first.getByRole('button', { name: /^Começar/ }).click()
-    killCore(demo, 'SIGKILL')
+    process.kill(pid, 'SIGKILL')
     await expect(page.getByTestId('link')).toHaveText('religando')
     await expect(page.getByTestId('link')).toHaveText('ligado', { timeout: 30_000 })
     await expect(first).toBeVisible()

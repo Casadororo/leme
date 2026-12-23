@@ -136,12 +136,12 @@ export function corePid(demo: string): number | null {
 }
 
 /** Derruba o núcleo do demo para testar a reconexão, sem depender de `pgrep`. */
-export function killCore(demo: string, signal: 'SIGTERM' | 'SIGSTOP' | 'SIGKILL' = 'SIGTERM') {
+export function killCore(demo: string) {
   const pid = corePid(demo)
   if (!pid) throw new Error(`core.pid não encontrado em ${demo}`)
   if (win32) {
     if (isCore(pid)) killPid(pid)
-  } else process.kill(pid, signal)
+  } else process.kill(pid)
 }
 
 process.on('exit', () => {
