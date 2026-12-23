@@ -1,7 +1,7 @@
 // Várias mensagens sem perder o fio: o recibo diz o que cada uma virou, a resposta fica embaixo da mensagem dela sem mover
 // a linha que se lê, e, sem rede, elas esperam e saem sozinhas.
 import { expect, test, type Page } from '@playwright/test'
-import { empty, step } from '../src/chat'
+import { empty, step, type Chat } from '../src/chat'
 import { receipts } from '../src/Receipt'
 import { is, launch, row, say } from './app'
 
@@ -117,6 +117,9 @@ test('a resposta que chegou tarde e o leme fechou antes de escrever: ao voltar, 
   const chat = outs.reduce((c, o) => step(c, o as never), empty)
   // A resposta não entra no meio do que já está junto, e a novidade que chega depois não a separa do cartão que ela propôs.
   expect(chat.items.map((it) => it.k)).toEqual(['mine', 'done', 'mine', 'event', 'done', 'card', 'cite', 'text', 'done', 'card'])
+  // A rede caiu quando ela ia responder, e outra mensagem foi respondida antes da volta: a resposta vai para o fim.
+  const later = [...at(1), ...at(2), turn[0], ...at(3), ...turn].reduce((c, o) => step(c, o as never), empty)
+  expect(later.items.map((it) => it.k)).toEqual(['mine', 'done', 'mine', 'done', 'mine', 'done', 'cite', 'text', 'done'])
 })
 
 test('«Guardei na memória» fica com a resposta que guardou, com outra mensagem já embaixo', () => {
@@ -199,4 +202,13 @@ test('a resposta que entra no meio da conversa não move a linha que se lê, aci
   } finally {
     await close()
   }
+})
+
+test('parar no instante em que a rede cai: a resposta seguinte se escreve como sempre', () => {
+  const [ask, busy, answers, partial, idle] = [(id: string) => ({ t: 'mine', text: 'e o frete?', id, images: [], ws: '' }), { t: 'busy', busy: true }, (id: string) => ({ t: 'answers', ws: 'geral', id }), { t: 'partial', ws: 'geral', text: 'O prazo ' }, { t: 'busy', busy: false }]
+  const run = (...outs: unknown[]) => outs.reduce((c: Chat, o) => step(c, o as never), empty)
+  const stopped = [ask(uuid(1)), busy, answers(uuid(1)), { t: 'halt' }]
+  expect(run(...stopped).halted).toEqual({ geral: true })
+  // Sem rede, o turno acaba sem o fim: a mensagem volta à fila.
+  expect(run(...stopped, { t: 'queue', items: [{ id: uuid(1), ws: 'geral', text: 'e o frete?' }] }, idle, ask(uuid(2)), busy, answers(uuid(2)), partial).halted).toEqual({})
 })

@@ -110,6 +110,62 @@ test('interromper no meio deixa na tela o que já tinha passado', async () => {
   }
 })
 
+/** Parado, o que faltava aparece de uma vez, em menos de 0,3 s aqui; escrevendo no ritmo, levaria perto de 6 s. */
+const SOON = 1500
+
+test('parar é na hora: o texto congela no clique, e o que já tinha chegado aparece de uma vez com o «Interrompida.»', async () => {
+  const { page, main, close } = await launch({ inspect: true })
+  const emit = (outs: unknown[]) => main(`(() => { const w = require('electron').BrowserWindow.getAllWindows()[0].webContents; for (const o of ${JSON.stringify(outs)}) w.send('leme:out', o) })()`)
+  const long = (n: number) => `Resposta ${n}. ${'A importação grava o pedido antes de conferir a chave. '.repeat(60)}`.trim()
+  const id = (n: number) => `a0000000-0000-4000-8000-00000000000${n}`
+  const begin = (n: number) => emit([{ t: 'busy', busy: true }, { t: 'mine', text: `pergunta ${n}`, id: id(n), images: [], ws: '' }, { t: 'answers', ws: 'geral', id: id(n) }, { t: 'partial', ws: 'geral', text: long(n) }])
+  const end = (n: number, how: object) => emit([{ t: 'text', ws: 'geral', text: long(n), brief: false }, { t: 'done', ws: 'geral', tools: [], line: '', work: '', secs: 1, cost: 0, deep: [], memory: [], interrupted: false, contaminated: false, error: null, ...how }, { t: 'busy', busy: false }])
+  const size = async () => (await page.locator('.resposta .text').last().textContent())!.length
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await begin(1)
+    await expect.poll(size).toBeGreaterThan(100)
+    await page.getByRole('button', { name: 'Parar', exact: true }).click()
+    const [was] = [await size(), await page.waitForTimeout(500)]
+    expect(await size()).toBe(was)
+    expect(was).toBeLessThan(long(1).length)
+    await end(1, { interrupted: true })
+    await expect(page.getByText('Interrompida.')).toBeVisible({ timeout: SOON })
+    expect(await size()).toBeGreaterThanOrEqual(long(1).length)
+
+    // A resposta seguinte se escreve como sempre; a rede que cai no meio dela também mostra de uma vez o que chegou.
+    await begin(2)
+    await expect.poll(size).toBeGreaterThan(100)
+    expect(await size()).toBeLessThan(long(2).length)
+    await end(2, { error: 'sem rede' })
+    await expect.poll(size, { timeout: SOON }).toBeGreaterThanOrEqual(long(2).length)
+  } finally {
+    await close()
+  }
+})
+
+test('a resposta de uma análise se escreve embaixo da linha dela, onde vai ficar', async () => {
+  const { page, main, close } = await launch({ inspect: true })
+  const emit = (outs: unknown[]) => main(`(() => { const w = require('electron').BrowserWindow.getAllWindows()[0].webContents; for (const o of ${JSON.stringify(outs)}) w.send('leme:out', o) })()`)
+  const id = 'b0000000-0000-4000-8000-000000000001'
+  const [answers, text, done] = [{ t: 'answers', ws: 'geral', id }, (s: string) => ({ t: 'text', ws: 'geral', text: s, brief: false }), { t: 'done', ws: 'geral', tools: [], line: '', work: '', secs: 1, cost: 0, deep: [], memory: [], interrupted: false, contaminated: false, error: null }]
+  const task = { id: 'analise:a', kind: 'analise', title: 'importação lenta', ws: 'geral', state: 'pronto', place: 'loja', started_at: 1, ended_at: 2, done_at: 2, since: '', progress: null, summary: null, detail: [], text: null, open: null, link: null, stop: null, plan: [], wanted: [], sources: [], files: [], prs: [], options: [], cost: null, told: [], agenda: null, from: id, proposal: null }
+  const begun = { t: 'event', id: 1, at: 0, ws: 'geral', kind: 'analise', reference: '', line: '', open: null, link: null, task: task.id, detail: [], items: [] }
+  /** Se a conclusão está embaixo da linha da análise. */
+  const under = () => page.evaluate(() => !!(document.querySelector('.nota.analise')!.compareDocumentPosition(Array.from(document.querySelectorAll('.resposta .text')).at(-1)!) & Node.DOCUMENT_POSITION_FOLLOWING))
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await emit([{ t: 'busy', busy: true }, { t: 'mine', text: 'investiga', id, images: [], ws: '' }, answers, text('Abri uma análise.'), done, { t: 'task', task }, begun, answers, { t: 'partial', ws: 'geral', text: 'A importação está lenta porque confere a chave pedido a pedido. '.repeat(4) }])
+    await expect(page.locator('.resposta .text').last()).toContainText('A importação')
+    expect(await under()).toBe(true)
+    await emit([text('A importação está lenta porque confere a chave pedido a pedido. '.repeat(4).trim()), done, { t: 'busy', busy: false }])
+    await expect(page.locator('.resposta')).toHaveCount(2)
+    expect(await under()).toBe(true)
+  } finally {
+    await close()
+  }
+})
+
 test('dez leituras com uma frase antes de cada: um parágrafo de andamento só, e nada some', async () => {
   const { page, close } = await launch()
   const all = Array.from({ length: 10 }, (_, i) => `Vou ver o ponto ${i + 1}.`).join(' ')

@@ -485,12 +485,17 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ![O cartão de uma mensagem no Slack esperando a decisão: o destino em destaque, o texto exato, o aviso de que ele usa mensagens de outras pessoas e os botões Enviar, Editar, Recusar e Ver tudo](docs/app-cartao.png)
 
-- Enter envia, Shift+Enter quebra a linha, Esc para o turno em andamento. O chat nunca trava.
+- Enter envia, Shift+Enter quebra a linha, Esc para o turno em andamento: o texto congela na hora, e
+  «Interrompida.» aparece embaixo do que já tinha chegado. O chat nunca trava.
   Ctrl+, abre as configurações, Ctrl+M a memória e Ctrl+B alarga a barra. Ctrl+V cola uma imagem
   na mensagem.
   Ctrl+Alt+Espaço traz o leme de qualquer programa (abaixo).
 
 ![O app no meio de um turno: a pergunta, a resposta chegando no ritmo de leitura e o botão de parar na caixa de mensagem](docs/app-escrevendo.png)
+- A resposta de uma análise que acaba depois de você já ter perguntado outra coisa vai para o fim da
+  conversa, com o pedido citado em cima; o clique na citação leva até ele.
+
+![A resposta de uma análise que chegou depois de outra pergunta: no fim da conversa, com o pedido citado em cima dela](docs/resposta-depois.png)
 - Fechado e reaberto, o app volta com a conversa, como a TUI: o mesmo `tela.jsonl`, desde o último
   `/clear`, e os cartões que ainda esperam a sua decisão vêm no fim.
 - **O app e a TUI abertos ao mesmo tempo** sobem um núcleo cada um, sobre os mesmos dados. Os dois

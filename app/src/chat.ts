@@ -36,7 +36,7 @@ export type Item =
   | { k: 'route'; ws: string; why: string; line: string; back?: string | null }
   /** `id`: o da leitura em voz alta deste bloco. `brief`: só uma frase de andamento antes de uma
    * ferramenta. */
-  | { k: 'text'; id: string; text: string; brief?: boolean; ws?: string }
+  | { k: 'text'; id: string; text: string; brief?: boolean; ws?: string; /** O turno parou no meio: o que chegou aparece de uma vez. */ cut?: boolean }
   | { k: 'done'; turn: Turn }
   /** `edited`: o operador editou o texto e ele voltou do núcleo; pede o Enter de novo. `tap`: o clique
    * que a tela já mostra, antes de o núcleo responder. `run`: o núcleo confirmou que roda (`cancel`:
@@ -72,6 +72,8 @@ export type Chat = {
   turnWs: string
   /** A que mensagem responde o turno de cada frente, pelo id dela. */
   answers: Record<string, string | null>
+  /** As frentes que o operador mandou parar: o texto delas não anda até o núcleo dizer que o turno acabou. */
+  halted: Record<string, true>
   /** O que virou cada mensagem, pelo id dela. */
   fates: Record<string, Fate>
   /** O Claude não responde por falta de rede. */
@@ -114,7 +116,7 @@ export type Chat = {
   moves: number
 }
 
-export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs: '', answers: {}, fates: {}, offline: false, front: 'geral', links: [], busy: false, tasks: {}, side: null, sides: {}, talks: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], prs: [], asking: [], rules: [], first: null, tapAt: 0, moves: 0 }
+export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs: '', answers: {}, halted: {}, fates: {}, offline: false, front: 'geral', links: [], busy: false, tasks: {}, side: null, sides: {}, talks: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], prs: [], asking: [], rules: [], first: null, tapAt: 0, moves: 0 }
 
 const replyIds = new WeakMap<object, string>()
 let replies = 0
@@ -136,7 +138,7 @@ function without<T>(r: Record<string, T>, ws: string): Record<string, T> {
 }
 
 /** `fresh`: o núcleo vai mandar a conversa desde o começo (a tela religou). */
-export type Action = Out | { t: 'fresh' } | { t: 'tap'; id: number; choice: Choice; now: number } | { t: 'hold'; now: number }
+export type Action = Out | { t: 'fresh' } | { t: 'tap'; id: number; choice: Choice; now: number } | { t: 'hold'; now: number } | { t: 'halt' }
 
 /** O mesmo intervalo do núcleo (`ENTER_GUARD`), com folga para a ida e a volta. */
 export const ENTER_GUARD = 1200
@@ -330,12 +332,14 @@ function apply(c: Chat, o: Action): Chat {
     case 'answers': {
       // O turno começou: já se vê que ele pensa, embaixo da mensagem que o abriu.
       const live = c.busy && !c.live[o.ws] && !c.partial[o.ws] ? { ...c.live, [o.ws]: { line: '', tools: [], since: Date.now() } } : c.live
+      // Um turno que começa não nasce parado: o de antes pode ter acabado sem dizer (sem rede, a mensagem volta à fila).
+      const halted = without(c.halted, o.ws)
       const text = side(o.ws) ? null : late(c.items, o.ws, o.id)
-      if (text === null) return { ...c, answers: { ...c.answers, [o.ws]: o.id }, live }
-      // O leme pode ter fechado antes de escrever: a citação que ficou sem resposta serve a esta.
+      if (text === null) return { ...c, answers: { ...c.answers, [o.ws]: o.id }, live, halted }
+      // O leme fechou ou a rede caiu antes de escrever: a citação que ficou sem resposta sai, e a desta vai para o fim.
       const alone = c.items.find((it, i): it is Cite => it.k === 'cite' && it.of === o.id && !answers(c.items[i + 1]))
-      const cite: Cite = alone ?? { k: 'cite', id: replyId(o), of: o.id!, text }
-      return { ...c, items: alone ? c.items : [...c.items, cite], answers: { ...c.answers, [o.ws]: cite.id }, live }
+      const cite: Cite = { k: 'cite', id: replyId(o), of: o.id!, text }
+      return { ...c, items: [...c.items.filter((it) => it !== alone), cite], answers: { ...c.answers, [o.ws]: cite.id }, live, halted }
     }
     case 'fate':
       return { ...c, fates: { ...c.fates, [o.id]: o } }
@@ -373,9 +377,14 @@ function apply(c: Chat, o: Action): Chat {
       return { ...next, spoke: { ...next.spoke, [o.ws]: true } }
     }
     case 'done': {
+      const stopped = o.interrupted || o.error || c.halted[o.ws]
       const next = answer(o.ws, { k: 'done', turn: o })
-      return { ...next, spoke: without(next.spoke, o.ws), answers: without(next.answers, o.ws) }
+      const id = side(o.ws)
+      const whole = stopped ? (id ? { sides: { ...next.sides, [id]: cut(next.sides[id], o) } } : { items: cut(next.items, o) }) : {}
+      return { ...next, ...whole, spoke: without(next.spoke, o.ws), answers: without(next.answers, o.ws), halted: without(next.halted, o.ws) }
     }
+    case 'halt':
+      return { ...c, halted: Object.fromEntries(Object.keys({ ...c.answers, ...c.live, ...c.partial }).map((ws) => [ws, true as const])) }
     case 'event': {
       const at = START.includes(o.kind) || o.kind === 'pergunta' || o.kind === 'resumo' ? c.items.length : above(c)
       return { ...c, items: [...c.items.slice(0, at), { k: 'event', e: o }, ...c.items.slice(at)] }
@@ -445,6 +454,13 @@ export function tail(items: Item[], ws?: string): number {
   let at = items.length
   while (at > 0 && waits(items[at - 1]) && (ws === undefined || (items[at - 1] as Card).p.ws === ws)) at--
   return at
+}
+
+/** O turno `turn` parou no meio: os textos dele, que ainda podiam estar se escrevendo, aparecem inteiros. */
+function cut(items: Item[], turn: Turn): Item[] {
+  const end = items.findIndex((it) => it.k === 'done' && it.turn === turn)
+  const from = items.map((it, i) => (it.k === 'done' && it.turn.ws === turn.ws && i < end ? i : -1)).reduce((a, b) => Math.max(a, b), -1)
+  return items.map((it, i) => (i > from && i < end && it.k === 'text' && it.ws === turn.ws ? { ...it, cut: true } : it))
 }
 
 /** O que uma resposta escreve: o texto ou o fim do turno. */

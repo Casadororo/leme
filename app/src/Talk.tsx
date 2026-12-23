@@ -74,7 +74,8 @@ export function Rows({ rows: { list, lastAsk, now }, from = 0, going, tasks, ope
   const passes = (r: Row) => r.k === 'ends' || (r.k === 'item' && (r.it.k === 'note' || r.it.k === 'done')) || (r.k === 'start' && !!r.e.task && !!tasks[r.e.task] && !ended(tasks[r.e.task]))
   const last = (i: number) => list.slice(i + 1).every(passes)
   const { chat, only } = going
-  const items = useMemo(() => list.map((r) => (r.k === 'item' ? r.it : ({ k: 'note', level: 'dim', text: '' } as Item))), [list])
+  // O começo de uma tarefa segue sendo ele: é embaixo dele que a resposta dela se escreve.
+  const items = useMemo(() => list.map((r): Item => (r.k === 'item' ? r.it : r.k === 'start' ? { k: 'event', e: r.e } : { k: 'note', level: 'dim', text: '' })), [list])
   const { fates, queue, agenda, offline } = chat
   const said = useMemo(() => receipts(items, { fates, queue, agenda, offline, tasks }), [items, fates, queue, agenda, offline, tasks])
   // O que se escreve agora cresce onde a resposta vai ficar: embaixo da mensagem dela, e acima do cartão que ela propôs.
@@ -95,7 +96,7 @@ export function Rows({ rows: { list, lastAsk, now }, from = 0, going, tasks, ope
         if (it.k === 'done' && before?.k === 'item' && before.it.k === 'text') return null
         const turn = it.k === 'text' && after?.k === 'item' && after.it.k === 'done' ? after.it.turn : undefined
         return (
-          <Entry key={key} it={it} turn={turn} keys={it.k === 'card' && it.p === keyCard} age={it.k === 'card' ? age(it.p.at, now) : null} asked={it.k === 'mine' && it.id ? asked.get(it.id) : undefined} receipt={it.k === 'mine' && it.id ? said.get(it.id) : undefined} speaking={it.k === 'text' && it.id === speaking} does={does} />
+          <Entry key={key} it={it} turn={turn} still={it.k === 'text' && !turn && !!chat.halted[it.ws ?? '']} keys={it.k === 'card' && it.p === keyCard} age={it.k === 'card' ? age(it.p.at, now) : null} asked={it.k === 'mine' && it.id ? asked.get(it.id) : undefined} receipt={it.k === 'mine' && it.id ? said.get(it.id) : undefined} speaking={it.k === 'text' && it.id === speaking} does={does} />
         )
       }
       case 'start': {
@@ -134,7 +135,7 @@ function Going({ chat, ws, named }: { chat: Chat; ws: string; /** Não se sabe a
   return (
     <div className="resposta escreve" data-m={`v:${ws}`} data-home="conversa">
       {named && <p className="de-onde">{ws}</p>}
-      {chat.partial[ws] ? <Paced text={chat.partial[ws]} testId="partial" /> : <Thinking tools={live?.tools.length ? live.tools : live?.line ? [live.line] : []} />}
+      {chat.partial[ws] ? <Paced text={chat.partial[ws]} testId="partial" still={!!chat.halted[ws]} /> : <Thinking tools={live?.tools.length ? live.tools : live?.line ? [live.line] : []} />}
     </div>
   )
 }
@@ -162,7 +163,7 @@ const wrote = new Set<string>()
 /** O texto que chega mais rápido do que se lê (o cérebro escreve ~280 letras por segundo) aparece num
  * ritmo de leitura: ~65 letras por segundo, e mais rápido quando fica para trás, nunca mais de 1,5 s
  * atrás do que já chegou. */
-function Paced({ text, from = 0, testId, full }: { text: string; from?: number; testId?: string; /** Apareceu inteiro. */ full?: () => void }) {
+function Paced({ text, from = 0, testId, still, full }: { text: string; from?: number; testId?: string; /** O operador mandou parar: fica no que já se via. */ still?: boolean; /** Apareceu inteiro. */ full?: () => void }) {
   const [shown, setShown] = useState(from)
   const latest = useRef(text)
   latest.current = text
@@ -170,7 +171,7 @@ function Paced({ text, from = 0, testId, full }: { text: string; from?: number; 
   // mandam pedaços mais depressa que o passo do relógio.
   const behind = shown < text.length
   useEffect(() => {
-    if (!behind) return
+    if (!behind || still) return
     const t = setInterval(() => {
       setShown((n) => {
         const len = latest.current.length
@@ -178,7 +179,7 @@ function Paced({ text, from = 0, testId, full }: { text: string; from?: number; 
       })
     }, 30)
     return () => clearInterval(t)
-  }, [behind])
+  }, [behind, still])
   useEffect(() => {
     const k = key(text)
     if (k) revealed.set(k, shown)
@@ -192,17 +193,17 @@ function Paced({ text, from = 0, testId, full }: { text: string; from?: number; 
 /** Uma resposta inteira: continua de onde o texto que crescia parou, ou aparece de uma vez (a que veio do histórico, ou
  * curta). No rodapé, que só entra com o texto todo à vista, o que o turno fez (os passos abrem embaixo), o que a memória
  * trouxe e o «Ouvir». */
-function Reply({ id, ws, text, brief, turn, speaking, does }: { id: string; /** A frente que a escreveu. */ ws?: string; text: string; brief?: boolean; turn?: Turn; speaking: boolean; does: Does }) {
+function Reply({ id, ws, text, brief, cut, still, turn, speaking, does }: { id: string; /** A frente que a escreveu. */ ws?: string; text: string; brief?: boolean; cut?: boolean; still?: boolean; turn?: Turn; speaking: boolean; does: Does }) {
   const k = key(text)
   const from = k ? revealed.get(k) : undefined
   const [, full] = useReducer((n: number) => n + 1, 0)
-  const growing = !brief && from !== undefined && from < text.length
+  const growing = !brief && !cut && from !== undefined && from < text.length
   const [fresh] = useState(() => wrote.has(ws ?? ''))
   useEffect(() => void wrote.delete(ws ?? ''), [ws])
   return (
     <div className={`resposta ${growing ? 'escreve' : ''}`} data-m={id} data-era={`v:${ws}`} data-home="conversa">
       {/* A frase de andamento antes de uma ferramenta fica mais apagada e sem o «Ouvir». */}
-      {growing ? <Paced text={text} from={from} full={full} /> : <Markdown text={text} className={brief ? 'text remark' : 'text'} />}
+      {growing ? <Paced text={text} from={from} full={full} still={still} /> : <Markdown text={text} className={brief ? 'text remark' : 'text'} />}
       {growing ? null : turn ? (
         <Foot turn={turn} recall={does.recall} fresh={fresh}>
           {!brief && <Listen speaking={speaking} go={() => does.speak(id, text)} />}
@@ -387,7 +388,7 @@ export function Mine({ id, images = [], text, held, children }: { id?: string | 
 }
 
 /** Um item da conversa como veio do núcleo, desenhado de novo só quando ele muda. */
-export const Entry = memo(function Entry({ it, turn, keys, age, asked, receipt, speaking, does }: { it: Item; /** O turno que escreveu a resposta. */ turn?: Turn; keys: boolean; /** De quando é um cartão que não é de agora. */ age: string | null; asked?: Asking; receipt?: Receipt; speaking: boolean; does: Does }) {
+export const Entry = memo(function Entry({ it, turn, still, keys, age, asked, receipt, speaking, does }: { it: Item; /** O turno que escreveu a resposta. */ turn?: Turn; /** O operador mandou parar a frente dela. */ still?: boolean; keys: boolean; /** De quando é um cartão que não é de agora. */ age: string | null; asked?: Asking; receipt?: Receipt; speaking: boolean; does: Does }) {
   switch (it.k) {
     case 'mine':
       return (
@@ -407,7 +408,7 @@ export const Entry = memo(function Entry({ it, turn, keys, age, asked, receipt, 
         </p>
       )
     case 'text':
-      return <Reply id={it.id} ws={it.ws} text={it.text} brief={it.brief} turn={turn} speaking={speaking} does={does} />
+      return <Reply id={it.id} ws={it.ws} text={it.text} brief={it.brief} cut={it.cut} still={still} turn={turn} speaking={speaking} does={does} />
     case 'done':
       // O turno que acabou sem uma resposta escrita: só o rodapé.
       return (
