@@ -557,9 +557,9 @@ pub fn turn_path(cfg: &Config) -> PathBuf {
     )
 }
 
-/// O turno de uma frente neste núcleo. Um por núcleo e frente: o app e a TUI abertos juntos sobem
-/// dois núcleos, e cada núcleo roda turnos de frentes diferentes ao mesmo tempo; nenhum abre,
-/// contamina nem fecha o turno de outro.
+/// O arquivo de um turno neste núcleo. `ws` é a frente, ou a chave do turno que corre ao lado dela
+/// (`chat::lane`). O app e a TUI abertos juntos sobem dois núcleos, e cada núcleo roda vários turnos ao
+/// mesmo tempo: nenhum abre, contamina nem fecha o turno de outro.
 pub fn turn_file(cfg: &Config, ws: &str) -> PathBuf {
     cfg.data_dir.join("run").join(format!(
         "turno-{}-{}.json",
@@ -678,6 +678,22 @@ pub fn keep(run: &Path, session: &str, what: Kept) -> Res<()> {
     std::fs::create_dir_all(run.join("conversas"))?;
     crate::platform::replace(&mark, what.name(), true)?;
     Ok(())
+}
+
+/// A conversa do turno `path` é uma cópia da conversa `main`, que segue lendo: o que ela já guardava de outras
+/// pessoas quando a cópia se fez vale também nesta.
+pub fn inherit_at(path: &Path, main: &str) -> Res<()> {
+    let theirs = kept(folder(path), main);
+    let mut session = String::new();
+    edit_turn(path, |t| {
+        let now = Kept::of(t["herdado"].as_str()).max(theirs);
+        t["herdado"] = now.name().into();
+        session = t["sessao"].as_str().unwrap_or_default().into();
+    })?;
+    match theirs {
+        Kept::Clean => Ok(()),
+        _ => keep(folder(path), &session, theirs),
+    }
 }
 
 /// O turno aberto e recente, se houver.
@@ -958,8 +974,29 @@ pub fn record(
         _ => crate::order::asker(&t, ""),
     };
     let pre = json!({"contaminado": contaminated, "turno": t["at"], "pedido": asked, "espera": true,
-        "de": from});
+        "de": from, "sessao": t["sessao"]});
     let tx = db::write(c)?;
+    // Na mesma gravação: dos dois turnos que propõem ao mesmo tempo, um vê o do outro.
+    let twins = beside(&tx, &t, kind)?;
+    if !twins.is_empty() {
+        drop(tx);
+        let mut names = vec![];
+        for p in twins {
+            push_turn(cfg, "avisados", &p.id.into())?;
+            names.push(format!(
+                "{} ({})",
+                p.id,
+                crate::context::cut(&p.args.to_string(), 300)
+            ));
+        }
+        return Err(format!(
+            "nada foi feito ainda: outra resposta sua, ao lado desta, acabou de pedir isto: proposta {}. Se é o \
+             mesmo pedido, não faça de novo: diga em uma frase que já está encaminhado. Se é outro, chame de novo do \
+             mesmo jeito.",
+            names.join("; ")
+        )
+        .into());
+    }
     let id = db::next_id(&tx, "proposal")?;
     tx.execute(
         "INSERT INTO proposal(id, ws, kind, args, args_hash, rationale, preconditions) VALUES(?1,?2,?3,?4,?5,?6,?7)",
@@ -972,6 +1009,35 @@ pub fn record(
         "args": args, "motivo": rationale, "contaminado": contaminated}),
     )?;
     Ok(id)
+}
+
+/// O que outro turno da mesma frente propôs ou começou enquanto este (`t`) roda, da mesma espécie, e que ele
+/// ainda não viu (`avisados`).
+fn beside(c: &Connection, t: &Value, kind: &str) -> Res<Vec<Proposal>> {
+    let Some(since) = t["desde"].as_i64() else {
+        return Ok(vec![]);
+    };
+    // Liberar a pasta é o começo de um trabalho.
+    let same = |k: &str| k.replace("liberar", "trabalho");
+    let ids: Vec<i64> = c
+        .prepare_cached(
+            "SELECT id FROM proposal WHERE id > ?1 AND ws = ?2 AND status != 'recusada'
+               AND json_extract(preconditions, '$.sessao') IS NOT ?3",
+        )?
+        .query_map(
+            params![since, t["ws"].as_str(), t["sessao"].as_str()],
+            |r| r.get(0),
+        )?
+        .collect::<Result<_, _>>()?;
+    let told = t["avisados"].as_array().cloned().unwrap_or_default();
+    let mut all = Vec::new();
+    for id in ids.into_iter().filter(|id| !told.contains(&(*id).into())) {
+        let p = get(c, id)?;
+        if same(&p.kind) == same(kind) {
+            all.push(p);
+        }
+    }
+    Ok(all)
 }
 
 pub fn get(c: &Connection, id: i64) -> Res<Proposal> {
@@ -1003,14 +1069,15 @@ pub fn get(c: &Connection, id: i64) -> Res<Proposal> {
     .ok_or_else(|| format!("não há a proposta {id}").into())
 }
 
-/// As propostas pendentes da frente com id maior que `after`: as do turno que acabou, sem as de um
-/// turno de outra frente que rodou ao mesmo tempo.
-pub fn pending_after(c: &Connection, after: i64, ws: &str) -> Res<Vec<i64>> {
+/// As propostas pendentes da frente com id maior que `after`: as do turno que acabou, na conversa `session`, sem
+/// as de outro turno que rodou ao mesmo tempo.
+pub fn pending_after(c: &Connection, after: i64, ws: &str, session: &str) -> Res<Vec<i64>> {
     let ids = c
         .prepare(
-            "SELECT id FROM proposal WHERE status = 'pendente' AND id > ?1 AND ws = ?2 ORDER BY id",
+            "SELECT id FROM proposal WHERE status = 'pendente' AND id > ?1 AND ws = ?2
+               AND coalesce(json_extract(preconditions, '$.sessao'), '') = ?3 ORDER BY id",
         )?
-        .query_map(params![after, ws], |r| r.get(0))?
+        .query_map(params![after, ws, session], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     Ok(ids)
 }
@@ -1810,6 +1877,50 @@ mod tests {
             "enviada (o leme não conseguiu gravar o registro)"
         );
         assert_eq!(get(&c, id).unwrap().status, "feita");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Dois turnos da mesma frente ao mesmo tempo: a segunda proposta da mesma espécie volta ao modelo uma vez, e
+    /// só vira a segunda se ele disser que é outro pedido. A de outra espécie, de outra frente, a recusada e a de
+    /// antes de os dois correrem juntos não seguram nada.
+    #[test]
+    fn two_turns_at_once_never_propose_the_same_thing_by_accident() {
+        let cfg = crate::fronts::tests::config("proposta-ao-lado");
+        cfg.ensure_data_dir().unwrap();
+        let c = crate::db::open(&cfg.db_path()).unwrap();
+        let card = |title: &str| json!({"quadro": "7", "titulo": title, "texto": "x"});
+        let turn = |ws: &str, session: &str, since: i64| {
+            let path = turn_path(&cfg);
+            open_at(&path, ws, "abre o card", session, Kept::Clean).unwrap();
+            edit_turn(&path, |t| t["desde"] = since.into()).unwrap();
+        };
+        let put = |kind: &str, title: &str| propose(&c, &cfg, kind, &card(title), "", true);
+
+        turn("geral", "antes", 0);
+        let old = put("card", "de antes").unwrap();
+        turn("geral", "a", old);
+        let first = put("card", "frete").unwrap();
+        assert_eq!(pending_after(&c, old, "geral", "a").unwrap(), [first]);
+
+        turn("geral", "b", old);
+        assert_eq!(pending_after(&c, old, "geral", "b").unwrap(), [0i64; 0]);
+        let said = put("card", "o frete").unwrap_err().to_string();
+        assert!(
+            said.contains(&format!("proposta {first}")) && said.contains("frete"),
+            "{said}"
+        );
+        assert!(!said.contains("de antes"), "{said}");
+        assert_eq!(last_id(&c).unwrap(), first, "nada entrou");
+        put("envio", "outra espécie").unwrap();
+        let second = put("card", "a nota").unwrap();
+        assert!(second > first, "outro pedido: ele disse de novo");
+
+        turn("fretes", "c", old);
+        put("card", "de outra frente").unwrap();
+        decide(&c, &cfg, first, "recusada").unwrap();
+        decide(&c, &cfg, second, "recusada").unwrap();
+        turn("geral", "d", old);
+        put("card", "o frete").unwrap();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

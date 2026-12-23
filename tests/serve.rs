@@ -227,20 +227,22 @@ fn the_core_opens_no_port() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// O núcleo aberto, depois da linha de abertura: antes dela vem a conversa que já estava na tela.
+fn opened(dir: &std::path::Path) -> Core {
+    let mut s = serve(dir);
+    while !(until(&mut s, "note").pop())
+        .is_some_and(|v| v["text"].as_str().unwrap().starts_with("leme · frentes:"))
+    {}
+    s
+}
+
 /// Fechar o app não perde nada: o pedido que o leme lia volta sozinho, e a análise que rodava também, cada
 /// um com a resposta. E a mesma mensagem mandada de novo pela tela não entra duas vezes.
 #[test]
 fn closing_in_the_middle_loses_no_request() {
     let dir = std::env::temp_dir().join(format!("leme-serve-volta-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    // Depois da linha de abertura, porque antes dela vem a conversa que já estava na tela.
-    let open = || {
-        let mut s = serve(&dir);
-        while !(until(&mut s, "note").pop())
-            .is_some_and(|v| v["text"].as_str().unwrap().starts_with("leme · frentes:"))
-        {}
-        s
-    };
+    let open = || opened(&dir);
     let line = |n: u8, text: &str| {
         let id = format!("00000000-0000-4000-8000-00000000000{n}");
         json!({"t": "line", "text": text, "id": id})
@@ -275,6 +277,38 @@ fn closing_in_the_middle_loses_no_request() {
     let mut s = open();
     let back = until(&mut s, "done");
     assert!(said(&back).contains("O webhook repete porque"), "{back:?}");
+    close(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Fechado com duas respostas em andamento na mesma frente, as duas voltam ao reabrir, cada uma para a sua mensagem.
+#[test]
+fn closing_in_the_middle_of_two_answers_brings_both_back() {
+    let dir = std::env::temp_dir().join(format!("leme-serve-lado-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let id = |n: u8| format!("00000000-0000-4000-8000-00000000000{n}");
+    let mut s = serve(&dir);
+    s.send(json!({"t": "line", "text": "a tabela_pedidos voltou a duplicar até eu parar?", "id": id(1)}));
+    until(&mut s, "partial");
+    s.send(json!({"t": "line", "text": "e a importação em lote, até eu parar?", "id": id(2)}));
+    let beside = until(&mut s, "answers").pop().unwrap();
+    assert_eq!(beside["id"], id(2));
+    assert_eq!(beside["ws"], "geral#2", "ao lado da primeira");
+    close(s);
+    let mut s = opened(&dir);
+    let mut got: Vec<Value> = Vec::new();
+    // Cada uma volta ao seu texto, que este Claude de mentira não termina.
+    let writes = |got: &[Value], n: u8| {
+        let ws = got.iter().find(|v| v["t"] == "answers" && v["id"] == id(n));
+        ws.is_some_and(|a| {
+            let mut own = got.iter().filter(|v| v["ws"] == a["ws"]);
+            own.any(|v| v["t"] == "partial" && v["text"].as_str().unwrap().contains("voltou pela"))
+        })
+    };
+    while !(writes(&got, 1) && writes(&got, 2)) {
+        got.push(s.recv());
+        assert!(got.iter().all(|v| v["t"] != "done"), "{got:?}");
+    }
     close(s);
     let _ = std::fs::remove_dir_all(&dir);
 }

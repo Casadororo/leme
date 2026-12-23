@@ -879,14 +879,29 @@ fn mark(path: &Path, used: u64, once: bool) -> Result<(), String> {
 /// Pede a cada trabalhador vivo que pare (`/parar`, Ctrl+C): ele manda o interrupt documentado e
 /// devolve o que tinha. Devolve quantos estavam vivos.
 pub fn stop_all(run: &Path) -> usize {
+    stop_those(run, |_| true)
+}
+
+/// O mesmo, só aos que o turno do arquivo `turn` chamou: o do lado continua.
+pub fn stop_of(run: &Path, turn: &Path) -> usize {
+    stop_those(run, |by| by == turn.to_string_lossy())
+}
+
+fn stop_those(run: &Path, which: impl Fn(&str) -> bool) -> usize {
     let Ok(rd) = std::fs::read_dir(run) else {
         return 0;
     };
     rd.flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "vivo"))
+        .filter(|p| which(&std::fs::read_to_string(p).unwrap_or_default()))
         .filter(|p| std::fs::write(p.with_extension("parar"), "").is_ok())
         .count()
+}
+
+/// O turno que chamou este trabalhador, para o marcador dele (`<regra>.vivo`).
+fn caller() -> String {
+    std::env::var("LEME_TURNO").unwrap_or_default()
 }
 
 /// `rede` na regra: a conferência da rede. Com pressa, quem espera é um turno mudo ou uma faixa que não veio.
@@ -1038,7 +1053,7 @@ pub fn run_watched(
             .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
     }
     let (alive, stop) = (stem.with_extension("vivo"), stem.with_extension("parar"));
-    std::fs::write(&alive, "")?;
+    std::fs::write(&alive, caller())?;
     // O andamento, para a conversa mostrar que ele está trabalhando: trocado inteiro a cada
     // ferramenta (escreve ao lado e renomeia), para quem lê nunca pegar meio arquivo.
     let progress = kind.task.map_or_else(
@@ -1352,7 +1367,7 @@ fn run_watched_agy(
     let cmd = crate::agy::stream_command(&work_dir, &model, kind.effort, None, &settings_path);
 
     let (alive, stop) = (stem.with_extension("vivo"), stem.with_extension("parar"));
-    std::fs::write(&alive, "")?;
+    std::fs::write(&alive, caller())?;
     let progress = kind.task.map_or_else(
         || crate::actions::progress_path(cfg),
         |t| t.with_extension("andamento.json"),

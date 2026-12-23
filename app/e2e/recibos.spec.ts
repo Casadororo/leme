@@ -185,6 +185,20 @@ test('a resposta que chegou tarde e o leme fechou antes de escrever: ao voltar, 
   expect(later.items.map((it) => it.k)).toEqual(['mine', 'done', 'mine', 'done', 'mine', 'done', 'cite', 'text', 'done'])
 })
 
+test('a mensagem que se junta a uma resposta em andamento é respondida embaixo dela, com outra já respondida ao lado', () => {
+  const at = (n: number, ws: string) => [{ t: 'mine', text: `pergunta ${n}`, id: uuid(n), images: [], ws: '' }, { t: 'answers', ws, id: uuid(n) }]
+  const say = (ws: string, text: string) => ({ t: 'text', ws, text, brief: false })
+  const back = { t: 'queue', items: [{ ws: 'geral', text: '', id: uuid(2) }] }
+  const outs = [...at(1, 'geral'), ...at(2, 'geral#2'), back, ...at(3, 'geral#3'), say('geral#3', 'Três.'), done('geral#3'), { t: 'answers', ws: 'geral', id: uuid(2) }, say('geral', 'Uma e duas.'), done('geral')]
+  const read = (outs: unknown[]) => outs.reduce((c: Chat, o) => step(c, o as never), empty).items.map((it) => (it.k === 'mine' || it.k === 'text' ? it.text : it.k))
+  const order = ['pergunta 1', 'pergunta 2', 'Uma e duas.', 'done', 'pergunta 3', 'Três.', 'done']
+  expect(read(outs)).toEqual(order)
+  // Ao reabrir, a conversa volta sem o que é da fila.
+  expect(read(outs.filter((o) => o !== back))).toEqual(order)
+  // A análise que a primeira abriu termina depois: a resposta vai para o fim, embaixo da citação.
+  expect(read([...outs, { t: 'answers', ws: 'geral', id: uuid(1) }, say('geral', 'Achei.'), done('geral')])).toEqual([...order, 'cite', 'Achei.', 'done'])
+})
+
 test('«Guardei na memória» fica com a resposta que guardou, com outra mensagem já embaixo', () => {
   const at = (n: number, ws: string) => [{ t: 'mine', text: `pergunta ${n}`, id: uuid(n), images: [], ws: '' }, { t: 'answers', ws, id: uuid(n) }]
   const kept = (id: number) => ({ t: 'remembered', ws: 'pedidos', id, text: 'um fato' })

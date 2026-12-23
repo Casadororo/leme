@@ -14,7 +14,11 @@ use std::path::{Path, PathBuf};
 
 /// A citação deste tamanho em diante é um pedido; menor, é a resposta a uma oferta.
 const ORDER_CHARS: usize = 8;
-/// O que o turno anterior da frente deixou ao que abre: a oferta que o operador pode estar aceitando.
+/// Com duas respostas por responder, a mensagem de até tantas palavras pode ser de qualquer uma delas.
+const FEW: usize = 4;
+/// Quantas respostas a frente guarda: as que podem acabar juntas, e a de antes.
+const OFFERS: usize = 4;
+/// O que as últimas respostas da frente deixaram ao turno que abre: a oferta que o operador pode estar aceitando.
 fn offer_path(cfg: &Config, ws: &str) -> PathBuf {
     cfg.data_dir.join("run").join(format!(
         "oferta-{}.json",
@@ -22,21 +26,38 @@ fn offer_path(cfg: &Config, ws: &str) -> PathBuf {
     ))
 }
 
-/// Leva ao turno que abre (`turn`) a oferta do anterior da frente. A mensagem que chegou (`came`) antes de
-/// a oferta existir não responde a ela: o «ok» já estava na fila.
-pub fn open(cfg: &Config, ws: &str, turn: &Path, came: i64) -> Res<()> {
-    let last = std::fs::read_to_string(offer_path(cfg, ws)).unwrap_or_default();
-    match serde_json::from_str::<Value>(&last) {
-        Ok(last) if last["at"].as_i64().is_some_and(|at| at <= came) => {
-            actions::edit_turn(turn, |t| t["oferta"] = last)
-        }
-        _ => Ok(()),
+fn offers(cfg: &Config, ws: &str) -> Vec<Value> {
+    let kept = std::fs::read_to_string(offer_path(cfg, ws)).unwrap_or_default();
+    match serde_json::from_str(&kept) {
+        Ok(Value::Array(all)) => all,
+        // O arquivo de um leme anterior guarda só a última.
+        Ok(one @ Value::Object(_)) => vec![one],
+        _ => vec![],
     }
 }
 
-/// Guarda o que o turno que fechou deixa ao próximo. Sem conseguir, um «sim» só não acha a oferta.
-pub fn close(cfg: &Config, ws: &str, message: &str, reply: &str) {
-    let v = json!({"pedido": message, "resposta": reply, "at": crate::time::now_ms()}).to_string();
+/// Leva ao turno que abre (`turn`) a oferta da última resposta da frente. A mensagem que chegou (`came`) antes de
+/// a oferta existir não responde a ela: o «ok» já estava na fila. Se duas respostas correram ao mesmo tempo, ou
+/// acabaram sem mensagem nenhuma do operador entre elas, não se sabe a qual ele responde (`varias`).
+pub fn open(c: &rusqlite::Connection, cfg: &Config, ws: &str, turn: &Path, came: i64) -> Res<()> {
+    let mut seen = offers(cfg, ws);
+    seen.retain(|o| o["at"].as_i64().is_some_and(|at| at <= came));
+    let Some(mut last) = seen.pop() else {
+        return Ok(());
+    };
+    if let Some(other) = seen.pop() {
+        let together = last["desde"].as_i64() < other["at"].as_i64() && last["desde"].is_i64();
+        last["varias"] = (together || !requests::any(c, ws, &other["at"], &last["at"])?).into();
+    }
+    actions::edit_turn(turn, |t| t["oferta"] = last)
+}
+
+/// Guarda o que o turno que fechou, aberto em `since`, deixa ao próximo. Sem conseguir, um «sim» só não acha a oferta.
+pub fn close(cfg: &Config, ws: &str, message: &str, reply: &str, since: i64) {
+    let mut all = offers(cfg, ws);
+    let at = crate::time::now_ms();
+    all.push(json!({"pedido": message, "resposta": reply, "desde": since, "at": at}));
+    let v = json!(all[all.len().saturating_sub(OFFERS)..]).to_string();
     if let Err(e) = std::fs::write(offer_path(cfg, ws), v) {
         eprintln!("leme: não gravei a oferta de «{ws}»: {e}");
     }
@@ -181,6 +202,17 @@ fn stops(said: &[(String, usize)]) -> bool {
 
 const NO: &[&str] = &["não", "nao", "nem", "nunca"];
 const WAIT: &[&str] = &["espera", "espere", "aguarda", "aguarde"];
+const DROP: &[&str] = &[
+    "cancela", "cancele", "esquece", "esqueça", "esqueca", "deixa", "para", "pare",
+];
+
+/// Uma oração da mensagem começa mandando parar («cancela», «ops, esquece o frete»). Só para a que ainda não foi lida:
+/// na lida, quem entende é o modelo.
+/// ponytail: uma lista curta; «para mim, qual o prazo?» também segura, e o pior caso é um cartão a mais.
+fn drops(said: &[(String, usize)]) -> bool {
+    let opens = |i: usize| i == 0 || said[i - 1].1 != said[i].1;
+    (0..said.len()).any(|i| opens(i) && DROP.contains(&&*said[i].0))
+}
 
 /// Um «não» ou um «espera» logo antes do que se citou, na mesma oração: «não quero cancelar».
 fn held_back(said: &[(String, usize)], at: usize) -> bool {
@@ -195,11 +227,21 @@ pub fn is_order(quote: &str) -> bool {
     words.join(" ").chars().count() >= ORDER_CHARS
 }
 
+/// O turno com as mensagens da frente que ele ainda não leu (`requests::unheard`): um «não» que está a caminho dele
+/// já segura o que ele ia começar.
+pub fn hearing(c: &rusqlite::Connection, mut t: Value) -> Res<Value> {
+    t["por_ler"] = requests::unheard(c, &t)?.into();
+    Ok(t)
+}
+
 /// A mensagem do turno que traz a citação, e se uma que chegou depois dela a nega ou adia.
 fn cited<'a>(t: &'a Value, quote: &str) -> Option<(&'a str, bool)> {
     let all = actions::messages(t);
     let at = all.iter().rposition(|m| quotes(m, quote))?;
-    Some((all[at], all[at + 1..].iter().any(|m| stops(&words(m)))))
+    let mut coming = (t["por_ler"].as_array().into_iter().flatten()).filter_map(Value::as_str);
+    let off = all[at + 1..].iter().any(|m| stops(&words(m)))
+        || coming.any(|m| stops(&words(m)) || drops(&words(m)));
+    Some((all[at], off))
 }
 
 /// O uuid da mensagem que pediu isto, para a tela ligar uma à outra: a única que traz as palavras `quote`,
@@ -217,11 +259,18 @@ pub fn asker(t: &Value, quote: &str) -> Option<String> {
     Some(id.to_string())
 }
 
+/// Duas respostas esperavam, e a mensagem é curta demais para dizer a qual responde.
+fn which(t: &Value, message: &str) -> bool {
+    t["oferta"]["varias"] == true && words(message).len() <= FEW
+}
+
 /// O operador pediu isto neste turno: a citação é literal, sem negação nem adiamento, e a curta aceita uma
 /// oferta. É o que basta para uma análise; um trabalho confere mais (`judge`).
 pub fn ordered(t: &Value, quote: &str) -> bool {
-    cited(t, quote).is_some_and(|(message, off)| !off && !negated(message, quote))
-        && (is_order(quote) || t["oferta"].is_object())
+    cited(t, quote).is_some_and(|(message, off)| {
+        let accepts = t["oferta"].is_object() && !which(t, message);
+        !off && !negated(message, quote) && (is_order(quote) || accepts)
+    })
 }
 
 /// Confere a ordem de um trabalho no `repo`. `held`: o cartão deste pedido, que já espera.
@@ -247,10 +296,10 @@ fn judge(t: &Value, quote: &str, repo: &str, held: Option<&Held>) -> Verdict {
     let offer = &t["oferta"];
     let clear =
         known || is_order(quote) || names_repo(&offer["resposta"]) || names_repo(&offer["pedido"]);
-    match clear && !off {
+    match clear && !off && (known || !which(t, message)) {
         true => Verdict::Go,
-        // O «sim» a uma oferta que não diz o repositório, ou o «não» que chegou depois do pedido («não,
-        // espera», mas também «não, na de pagamento»): não se sabe o que ele quis.
+        // O «sim» a uma oferta que não diz o repositório, ou com duas respostas por responder, ou o «não» que
+        // chegou depois do pedido («não, espera», mas também «não, na de pagamento»): não se sabe o que ele quis.
         false => Verdict::Card { tainted: false },
     }
 }
@@ -358,6 +407,7 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
     // Como `agents::launch_args` o corta.
     let name: String = s("nome").trim().chars().take(60).collect();
     let c = db::open(&cfg.db_path())?;
+    let t = &hearing(&c, t.clone())?;
     let waiting: Vec<Held> = held(&c, ws)?
         .into_iter()
         .filter(|h| h.repo == repo)
@@ -840,6 +890,105 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// Um «sim» com duas respostas por responder: não se sabe a qual, então cartão, e nem a análise abre. A que diz do
+    /// que fala, ou a que chega depois de o operador já ter respondido à primeira, vale.
+    #[test]
+    fn a_yes_to_two_open_answers_is_never_guessed() {
+        let (cfg, _, c) = shop("ordem-duas-ofertas", true);
+        let path = actions::turn_path(&cfg);
+        let opened = |said: &str| {
+            actions::open_turn(&cfg, "geral", said).unwrap();
+            open(&c, &cfg, "geral", &path, i64::MAX).unwrap();
+            actions::turn(&cfg).unwrap()
+        };
+        let go = |t: &Value, quote: &str| judge(t, quote, "acme/loja", None);
+        let later = || std::thread::sleep(std::time::Duration::from_millis(2));
+        close(
+            &cfg,
+            "geral",
+            "e o frete?",
+            "Quer que eu arrume o frete na loja?",
+            0,
+        );
+        later();
+        close(
+            &cfg,
+            "geral",
+            "e a nota?",
+            "Quer que eu arrume a nota na loja?",
+            crate::time::now_ms(),
+        );
+        for yes in ["sim", "pode ir em frente"] {
+            let t = opened(yes);
+            assert_eq!(go(&t, yes), Verdict::Card { tainted: false }, "{yes}");
+        }
+        assert!(!ordered(&opened("sim"), "sim"));
+        let long = "sim, pode arrumar a nota na loja";
+        assert_eq!(go(&opened(long), "pode arrumar a nota"), Verdict::Go);
+
+        // Ele respondeu à primeira, e só depois veio a segunda oferta.
+        later();
+        requests::add(&c, "r", "geral", "agora não", &[], false).unwrap();
+        later();
+        let since = crate::time::now_ms();
+        let offer = "Quer que eu arrume a nota na loja?";
+        later();
+        close(&cfg, "geral", "agora não", offer, since);
+        assert_eq!(go(&opened("sim"), "sim"), Verdict::Go);
+
+        // Outra pergunta dele no meio não responde a nenhuma das duas, que correram juntas.
+        later();
+        requests::add(&c, "s", "geral", "e o prazo?", &[], false).unwrap();
+        later();
+        close(&cfg, "geral", "e a nota?", offer, since);
+        assert_eq!(go(&opened("sim"), "sim"), Verdict::Card { tainted: false });
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O «não» que ainda espera na fila, ou que uma cópia ainda lê, já segura o trabalho; outra pergunta, não.
+    #[test]
+    fn a_no_on_its_way_holds_the_work() {
+        let (cfg, repo, c) = shop("ordem-nao-a-caminho", false);
+        let said = |id: &str, text: &str| requests::add(&c, id, "geral", text, &[], false).unwrap();
+        let order = "corrige o frete na loja";
+        said("antes", "espera");
+        said("pedido", order);
+        actions::open_turn(&cfg, "geral", order).unwrap();
+        actions::edit_turn(&actions::turn_path(&cfg), |t| t["id"] = "pedido".into()).unwrap();
+        let go = || {
+            let t = hearing(&c, actions::turn(&cfg).unwrap()).unwrap();
+            (judge(&t, order, "acme/loja", None), ordered(&t, order))
+        };
+        said("outra", "e o prazo do correio?");
+        assert_eq!(go(), (Verdict::Go, true));
+        said("nao", "não, faz na outra branch");
+        assert_eq!(go(), (Verdict::Card { tainted: false }, false));
+        let answered = || {
+            c.execute(
+                "UPDATE request SET fate = 'respondido' WHERE id != 'pedido'",
+                [],
+            )
+        };
+        answered().unwrap();
+        assert_eq!(go().0, Verdict::Go, "já respondido, é de outro pedido");
+        // «Cancela» ainda por ler também segura, e o trabalho de verdade não começa.
+        crate::trust::grant(&cfg, &repo).unwrap();
+        for (id, text) in [
+            ("a", "cancela"),
+            ("b", "ops, esquece o frete"),
+            ("c", "para tudo"),
+        ] {
+            said(id, text);
+            assert_eq!(go(), (Verdict::Card { tainted: false }, false), "{text}");
+            let _ = call(&cfg, order, "frete");
+            assert_eq!(started(&repo), 0, "{text}");
+            answered().unwrap();
+        }
+        let line = call(&cfg, order, "frete").unwrap();
+        assert_eq!(started(&repo), 1, "{line}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// Um «sim» a outra oferta, ou com o nome errado, não começa o que espera no cartão; e, na conversa que
     /// leu texto de terceiros depois dele, só o Enter.
     #[test]
@@ -855,12 +1004,12 @@ mod tests {
         assert_eq!(started(&repo), before);
 
         let offer = "Na loja, quer que eu arrume o frete?";
-        close(&cfg, "geral", "e o frete?", offer);
+        close(&cfg, "geral", "e o frete?", offer, 0);
         actions::open_turn(&cfg, "geral", "sim").unwrap();
         // O «sim» que já estava na fila quando o leme ofereceu não responde à oferta.
-        open(&cfg, "geral", &actions::turn_path(&cfg), 0).unwrap();
+        open(&c, &cfg, "geral", &actions::turn_path(&cfg), 0).unwrap();
         assert!(actions::turn(&cfg).unwrap()["oferta"].is_null());
-        open(&cfg, "geral", &actions::turn_path(&cfg), i64::MAX).unwrap();
+        open(&c, &cfg, "geral", &actions::turn_path(&cfg), i64::MAX).unwrap();
         assert!(call(&cfg, "sim", "frete").unwrap().contains("«animação»"));
         let said = call(&cfg, "sim", "frete").unwrap();
         assert!(said.starts_with("comecei «frete»"), "{said}");
@@ -933,9 +1082,9 @@ mod tests {
     fn a_doubt_is_not_third_party_text() {
         let (cfg, repo, c) = shop("ordem-duvida", false);
         crate::trust::grant(&cfg, &repo).unwrap();
-        close(&cfg, "geral", "e aí?", "Quer que eu arrume a animação?");
+        close(&cfg, "geral", "e aí?", "Quer que eu arrume a animação?", 0);
         actions::open_turn(&cfg, "geral", "bora").unwrap();
-        open(&cfg, "geral", &actions::turn_path(&cfg), i64::MAX).unwrap();
+        open(&c, &cfg, "geral", &actions::turn_path(&cfg), i64::MAX).unwrap();
         call(&cfg, "bora", "animação").unwrap();
         let p = actions::get(&c, 1).unwrap();
         assert_eq!((p.contaminated, actions::warning(&p)), (false, None));
@@ -944,9 +1093,17 @@ mod tests {
         assert_eq!(actions::warning(&actions::get(&c, 1).unwrap()), None);
         assert_eq!(started(&repo), 0);
         // O leme citou o repositório ao falar do cartão, e o «pode» responde a isso.
-        close(&cfg, "geral", "bora", "O trabalho na loja espera o Enter.");
+        requests::add(&c, "bora", "geral", "bora", &[], false).unwrap();
+        let since = crate::time::now_ms();
+        close(
+            &cfg,
+            "geral",
+            "bora",
+            "O trabalho na loja espera o Enter.",
+            since,
+        );
         actions::open_turn(&cfg, "geral", "pode").unwrap();
-        open(&cfg, "geral", &actions::turn_path(&cfg), i64::MAX).unwrap();
+        open(&c, &cfg, "geral", &actions::turn_path(&cfg), i64::MAX).unwrap();
         assert!(
             call(&cfg, "pode", "animação")
                 .unwrap()

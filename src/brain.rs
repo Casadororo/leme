@@ -335,6 +335,9 @@ pub struct TurnOut {
     pub acted: bool,
     /// O motor o parou mudo (`Inbox::cut`), e não foi o CLI que desistiu.
     pub cut: bool,
+    /// Não respondeu: a mensagem é do pedido que outro turno responde (`JOIN`), pelo número. `Some(None)`: ele
+    /// não disse qual.
+    pub joins: Option<Option<i64>>,
 }
 
 /// O que o operador diz com o turno rodando. O motor põe aqui, e o turno entrega na próxima pausa.
@@ -362,6 +365,28 @@ pub const QUIET: Duration = Duration::from_secs(3);
 /// O que o Claude Code põe no lugar da resposta de um turno cortado, ao retomar a conversa. Com alguns deles nela, o
 /// modelo às vezes o imita e deixa um pedido sem resposta (4 em 95 na prova da rede, um depois de três cortes).
 pub const FILLER: &str = "No response requested.";
+
+/// O que o cérebro escreve quando a mensagem é do que outro turno já responde (`requests::beside`): `[junto: 41]`.
+pub const JOIN: &str = "[junto";
+
+/// O texto antes do marcador e o pedido a que a mensagem se junta. Ele só vale no começo da resposta ou sozinho
+/// na última linha: no meio dela, é alguém falando dele.
+fn joins(text: &str) -> Option<(&str, Option<i64>)> {
+    let text = text.trim();
+    let mark = match text.starts_with(JOIN) {
+        true => text,
+        false => text.lines().last()?.trim_start(),
+    };
+    let n = mark.strip_prefix(JOIN)?.split(']').next()?;
+    let n = n.trim_matches(|c: char| !c.is_ascii_digit()).parse().ok();
+    Some((text[..text.len() - mark.len()].trim_end(), n))
+}
+
+/// O pedaço ainda não vai à tela: pode ser só o enchimento ou o marcador.
+fn held_back(partial: &str) -> bool {
+    let p = partial.trim();
+    FILLER.starts_with(p) || JOIN.starts_with(p) || p.starts_with(JOIN)
+}
 
 /// O erro do turno que parou por falta de rede (`no_network`).
 pub const UNPLUGGED: &str = "API Error: Unable to connect to API";
@@ -448,7 +473,11 @@ impl TurnOut {
     }
 
     /// Fecha o bloco escrito antes de uma ferramenta: ele fica na resposta e vai à tela inteiro.
-    fn said_before(&mut self, block: String, tool: &str, show: &mut impl FnMut(Event)) {
+    fn said_before(&mut self, mut block: String, tool: &str, show: &mut impl FnMut(Event)) {
+        // O marcador nunca vai à tela, nem com uma ferramenta depois dele.
+        if let Some((said, _)) = joins(&block) {
+            block = said.into();
+        }
         if block.trim().is_empty() {
             return;
         }
@@ -566,8 +595,13 @@ pub fn no_network(e: &str) -> bool {
 }
 
 pub struct Brain {
+    /// A frente, ou a chave do turno ao lado (`chat::lane`).
     pub ws: String,
     pub session: String,
+    /// A sessão de que esta é uma cópia, que só vive neste processo.
+    pub copy_of: Option<String>,
+    /// Os pedidos que outros turnos respondem agora: só com eles o marcador (`JOIN`) vale.
+    pub beside: Vec<i64>,
     pub model: String,
     pub turns: u32,
     pub last_turn: i64,
@@ -746,8 +780,17 @@ pub fn start(mut cmd: Command) -> Res<(Child, ChildStdin, Receiver<Value>)> {
 }
 
 impl Brain {
-    /// Sobe um cérebro. `resume` retoma a sessão gravada; senão, `session` é uma sessão nova.
-    pub fn spawn(cfg: &Config, ws: &str, session: &str, resume: bool, model: &str) -> Res<Brain> {
+    /// Sobe um cérebro na sessão `session`. `from`: a sessão gravada de onde ele parte. A mesma, ele a retoma;
+    /// outra, `session` é uma cópia dela, que não vai ao disco: o que ela disser volta à conversa pela troca gravada
+    /// (`context::unseen`). Sem `from`, a sessão é nova.
+    pub fn spawn(
+        cfg: &Config,
+        ws: &str,
+        session: &str,
+        from: Option<&str>,
+        model: &str,
+    ) -> Res<Brain> {
+        let resume = from.is_some();
         let dir = run_dir(cfg)?;
         let dirs = cfg.read_dirs();
         let turn_file = crate::actions::turn_file(cfg, ws);
@@ -793,7 +836,13 @@ impl Brain {
         }
         cmd.args(["--effort", &cfg.effort])
             .args(["--system-prompt", &system_prompt(cfg)])
-            .args([if resume { "--resume" } else { "--session-id" }, session])
+            .args(match from {
+                None => vec!["--session-id", session],
+                Some(own) if own == session => vec!["--resume", session],
+                Some(main) => vec!["--resume", main, "--fork-session", "--session-id", session],
+            })
+            // O turno ao lado só vive neste processo, também quando a principal ainda não existe e ele nasce sem copiá-la.
+            .args(ws.contains('#').then_some("--no-session-persistence"))
             // Conectores da conta (cards, Slack) só se o cérebro usa algum; os que ele não usa vão
             // negados no `--settings`. Sem nenhum, nenhum servidor além do leme.
             .env("MCP_TOOL_TIMEOUT", "900000");
@@ -814,6 +863,8 @@ impl Brain {
         Ok(Brain {
             ws: ws.into(),
             session: session.into(),
+            copy_of: from.filter(|s| *s != session).map(String::from),
+            beside: vec![],
             model: model.into(),
             turns: 0,
             last_turn: time::now_ms(),
@@ -936,6 +987,8 @@ impl Brain {
             } else {
                 String::new()
             },
+            copy_of: None,
+            beside: vec![],
             model: model.into(),
             turns: 0,
             last_turn: time::now_ms(),
@@ -1134,7 +1187,7 @@ impl Brain {
                 sent.push(m);
             }
             if stop.swap(false, Ordering::SeqCst) && !out.interrupted {
-                crate::worker::stop_all(&self.run);
+                crate::worker::stop_of(&self.run, &self.turn_file);
                 self.asks += 1;
                 let id = format!("leme-{}", self.asks);
                 self.write(&json!({"type": "control_request", "request_id": id, "request": {"subtype": "interrupt"}}))?;
@@ -1175,11 +1228,11 @@ impl Brain {
                         && e["delta"]["type"] == "text_delta"
                         && let Some(t) = e["delta"]["text"].as_str()
                     {
-                        // Enquanto pode ser só o enchimento, o pedaço espera.
-                        let held = FILLER.starts_with(partial.trim());
+                        // Enquanto pode ser só o enchimento ou o marcador, o pedaço espera.
+                        let held = held_back(&partial);
                         partial.push_str(t);
                         // Antes do eco, é um turno que o CLI abriu sozinho: não vai à tela.
-                        if mine && !FILLER.starts_with(partial.trim()) {
+                        if mine && !held_back(&partial) {
                             show(Event::Delta(if held { &partial } else { t }));
                         }
                     }
@@ -1212,7 +1265,14 @@ impl Brain {
                             }
                             self.inbox.lock().unwrap().asker = Some(m.from);
                         }
-                        None => mine = true,
+                        None => {
+                            mine = true;
+                            // A cópia já leu a conversa, também o que o turno de lá trouxe até aqui: a marca vem
+                            // agora, antes de qualquer ferramenta dela.
+                            if let Some(main) = &self.copy_of {
+                                crate::actions::inherit_at(&self.turn_file, main)?;
+                            }
+                        }
                     }
                 }
                 Some("user") => {
@@ -1343,6 +1403,20 @@ impl Brain {
             }
             out.text.push_str(&partial);
         }
+        // O marcador sem outro turno a que se juntar é o modelo a imitar um de antes: também não respondeu.
+        let marker = joins(&out.text).map(|(said, to)| (said.to_string(), to));
+        if let Some((said, to)) = marker.filter(|_| out.error.is_none() && !out.interrupted) {
+            // Se já agiu, o que ele fez e disse fica, e só o marcador sai: repetir faria em dobro, e quem decide é o
+            // operador.
+            if !out.acted && !self.beside.is_empty() {
+                out.joins = Some(to);
+                out.text.clear();
+            } else if said.is_empty() {
+                out.text = FILLER.into();
+            } else {
+                out.text = said;
+            }
+        }
         // Só o enchimento é não ter respondido: quem abriu o turno tenta de novo, como numa falha (`dead_end`). Se
         // ele já usou uma ferramenta, quem tenta de novo é o operador.
         if out.text.trim() == FILLER && out.error.is_none() && !out.interrupted {
@@ -1415,7 +1489,7 @@ impl Brain {
 
         loop {
             if stop.swap(false, Ordering::SeqCst) && !out.interrupted {
-                crate::worker::stop_all(&self.run);
+                crate::worker::stop_of(&self.run, &self.turn_file);
                 let _ = self.child.kill();
                 let _ = self.child.wait();
                 out.interrupted = true;
@@ -1670,7 +1744,8 @@ impl Pool {
             Some(b) => b,
             None => {
                 let (session, seen) = session(cfg, c, ws)?;
-                let mut b = Brain::spawn(cfg, ws, &session, seen.is_some(), model)?;
+                let from = seen.map(|_| session.as_str());
+                let mut b = Brain::spawn(cfg, ws, &session, from, model)?;
                 b.seen = seen;
                 b
             }
@@ -1727,6 +1802,34 @@ pub mod tests {
             Event::Said(t, remark) => format!("({t}{})", if remark { " ·" } else { "" }),
             Event::Tool(t, _) => format!("[{t}]"),
             Event::Tick => "tique".into(),
+        }
+    }
+
+    /// O marcador de quem devolve a mensagem ao outro turno, e o texto que só fala dele.
+    #[test]
+    fn the_join_mark_counts_only_as_the_whole_answer() {
+        assert_eq!(joins("[junto: 41]"), Some(("", Some(41))));
+        assert_eq!(
+            joins(" [junto: pedido 41] é a correção"),
+            Some(("", Some(41)))
+        );
+        assert_eq!(joins("[junto]"), Some(("", None)));
+        assert_eq!(joins("Já vi.\n\n[junto: 7]"), Some(("Já vi.", Some(7))));
+        for no in [
+            "",
+            "O leme escreve [junto: 7] quando",
+            "Sim.\nEle escreve [junto: 7]",
+        ] {
+            assert_eq!(joins(no), None, "{no}");
+        }
+        let mut out = TurnOut::default();
+        out.said_before("[junto: 7]".into(), "Read", &mut |_| panic!("foi à tela"));
+        assert!(out.before.is_empty());
+        for held in ["", "[", "[jun", "[junto: 4", "No resp"] {
+            assert!(held_back(held), "{held}");
+        }
+        for shown in ["[x]", "[j2]", "Sim", "Não"] {
+            assert!(!held_back(shown), "{shown}");
         }
     }
 
@@ -2077,8 +2180,14 @@ pub mod tests {
                 std::fs::write(cfg.claude_dir.join("cli-antigo"), "").unwrap();
             }
             for all in [
-                args(Brain::spawn(&cfg, "geral", &session, false, "sonnet")),
-                args(Brain::spawn(&cfg, "geral", &session, true, "sonnet")),
+                args(Brain::spawn(&cfg, "geral", &session, None, "sonnet")),
+                args(Brain::spawn(
+                    &cfg,
+                    "geral",
+                    &session,
+                    Some(&session),
+                    "sonnet",
+                )),
             ] {
                 assert_eq!(all.contains("--system-prompt-snapshot off"), !old, "{all}");
                 assert!(all.contains("--system-prompt # leme"), "{all}");
@@ -2193,7 +2302,10 @@ pub mod tests {
         }
         // Ctrl+C no meio do turno vira o interrupt documentado e o pedido de parar ao trabalhador vivo.
         let alive = cfg.data_dir.join("run/portao-1.vivo");
-        std::fs::write(&alive, "").unwrap();
+        let mine = pool.brains[i].turn_file.clone();
+        std::fs::write(&alive, mine.to_str().unwrap()).unwrap();
+        let other = cfg.data_dir.join("run/portao-2.vivo");
+        std::fs::write(&other, "outro turno").unwrap();
         stop.store(true, Ordering::SeqCst);
         let out = pool.brains[i].turn("de novo", &[], &stop, |_| {}).unwrap();
         assert!(out.interrupted);
@@ -2206,6 +2318,10 @@ pub mod tests {
         };
         paid(&out, 0.02);
         assert!(alive.with_extension("parar").exists());
+        assert!(
+            !other.with_extension("parar").exists(),
+            "o do turno ao lado continua"
+        );
         save(&cfg, &c, &pool.brains[i], 1).unwrap();
         // Aposentado, volta pelo --resume da mesma sessão.
         let session = pool.brains[i].session.clone();

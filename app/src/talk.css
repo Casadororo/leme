@@ -49,6 +49,9 @@ button.foto { padding: 0; min-height: 0; border-radius: 9px; overflow: hidden; h
 .rodape button:hover { background: var(--surface2); color: var(--fg); }
 /* O turno que não tem o que contar não ganha uma linha. */
 .rodape.so { display: none; }
+/* Com mais de uma resposta em andamento, cada uma se para sozinha. */
+.resposta:has(> button.parar) { padding-right: 36px; }
+.resposta > button.parar { position: absolute; right: 0; top: -1px; }
 .passos-feitos { font-size: var(--t-s); color: var(--dim); border-left: 2px solid var(--line); padding: 2px 0 2px 12px; display: grid; gap: 3px; }
 .text.remark { font-size: var(--t-s); color: var(--dim); }
 /* O cursor de quem escreve, no fim do texto. */

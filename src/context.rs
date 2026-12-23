@@ -16,6 +16,8 @@ const TURNS: i64 = 6;
 const PRS_SEEN: i64 = 3;
 /// As trocas que uma sessão nova (ou atrasada) recebe, e o teto de cada uma (~2 mil tokens no total).
 const UNSEEN: i64 = 6;
+/// E à sessão que continua: enquanto ela respondia uma mensagem demorada, várias podem ter sido respondidas ao lado.
+const UNSEEN_BESIDE: i64 = 20;
 const UNSEEN_MAX: usize = 1_500;
 /// O teto de cada «não vale mais» que uma mensagem leva; vão todos.
 const MARKED_MAX: usize = 600;
@@ -91,9 +93,14 @@ pub fn unseen(
                AND NOT EXISTS (SELECT 1 FROM invalid i WHERE i.kind = 'trecho' AND i.id = r.id)
              ORDER BY at DESC LIMIT ?3",
         )?
-        .query_map(params![session, seen.unwrap_or(0), UNSEEN], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?
+        .query_map(
+            params![
+                session,
+                seen.unwrap_or(0),
+                seen.map_or(UNSEEN, |_| UNSEEN_BESIDE)
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?
         .collect::<Result<_, _>>()?;
     if turns.is_empty() {
         return Ok((String::new(), None, vec![]));
@@ -207,11 +214,12 @@ pub fn results(c: &Connection, ws: &str, tz: i64) -> Res<(String, bool, bool)> {
     Ok((out, web, marked))
 }
 
-/// Quando foi a última mensagem do operador na frente `ws` (a última rodada do leme nela); zero se
-/// nunca houve.
+/// Quando foi a última mensagem do operador na conversa principal da frente `ws` (a última rodada do leme nela);
+/// zero se nunca houve. A rodada do que correu ao lado (`chat::lane`) tem a hora do fim, e não conta: o que chegou
+/// enquanto ele rodava não se perde, e no pior caso se diz duas vezes.
 fn last_message(c: &Connection, ws: &str) -> Res<i64> {
     Ok(c.query_row(
-        "SELECT coalesce(max(at), 0) FROM round WHERE ws = ?1 AND origin = 'leme'",
+        "SELECT coalesce(max(at), 0) FROM round WHERE ws = ?1 AND origin = 'leme' AND src NOT LIKE '%#%#%'",
         [ws],
         |r| r.get(0),
     )?)

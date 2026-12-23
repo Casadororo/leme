@@ -669,6 +669,7 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 .into());
             }
             if let Some(way) = way {
+                let t = crate::order::hearing(&db::open(&cfg.db_path())?, t.clone())?;
                 crate::order::way_out(&t, text, way)?;
             }
             let line = tasks::tell(cfg, id, way.unwrap_or(text))?;
@@ -1480,7 +1481,7 @@ mod tests {
         let (err, text) = call("psql");
         assert!(err && text.contains("não é um comando"), "{text}");
         let c = db::open(&cfg.db_path()).unwrap();
-        let ids = actions::pending_after(&c, 0, "pedidos").unwrap();
+        let ids = actions::pending_after(&c, 0, "pedidos", "").unwrap();
         assert_eq!(ids.len(), 1);
         let p = actions::get(&c, ids[0]).unwrap();
         assert_eq!(
@@ -1545,7 +1546,8 @@ mod tests {
             let (err, text) = call("aprofundar", web(question));
             assert!(!err && text.contains("Ainda não começou"), "{text}");
             assert_eq!(started(), 0, "nada saiu");
-            let ids = actions::pending_after(&c, last, "pedidos").unwrap();
+            let session = if from == "conversa" { "s1" } else { "" };
+            let ids = actions::pending_after(&c, last, "pedidos", session).unwrap();
             assert_eq!(ids.len(), 1);
             last = ids[0];
             let p = actions::get(&c, last).unwrap();
@@ -1587,7 +1589,7 @@ mod tests {
         assert!(!call("aprofundar", web(question)).0);
         assert_eq!(started(), 3);
         assert!(
-            actions::pending_after(&c, last, "pedidos")
+            actions::pending_after(&c, last, "pedidos", "")
                 .unwrap()
                 .is_empty()
         );

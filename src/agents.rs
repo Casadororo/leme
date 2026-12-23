@@ -4911,6 +4911,14 @@ mod tests {
         assert!(say("cancela", Some(GIVE_UP)).contains("é do operador"));
         assert!(say("tenta", Some(RETRY)).contains("não está liberada"));
 
+        // Um «cancela» que ele ainda não leu também segura o «tentar de novo».
+        let c = db::open(&cfg.db_path()).unwrap();
+        crate::requests::add(&c, "tenta", "geral", "Tenta!", &[], false).unwrap();
+        crate::requests::add(&c, "cancela", "geral", "cancela", &[], false).unwrap();
+        let path_now = crate::actions::turn_path(&cfg);
+        crate::actions::edit_turn(&path_now, |t| t["id"] = "tenta".into()).unwrap();
+        assert!(say("tenta", Some(RETRY)).contains("não pede isso"));
+
         // Com texto de terceiros no turno, nenhuma das duas saídas; antes dele, na conversa, tentar de novo
         // também não, nem com um «não».
         std::fs::remove_file(repo.join("fechada")).unwrap();
@@ -5118,9 +5126,11 @@ mod tests {
             "pedidos",
             "o que há?",
             "Quer que eu arrume a importação na loja?",
+            0,
         );
         crate::actions::open_turn(&cfg, "pedidos", "Pode!").unwrap();
-        crate::order::open(&cfg, "pedidos", &crate::actions::turn_path(&cfg), i64::MAX).unwrap();
+        let turn = crate::actions::turn_path(&cfg);
+        crate::order::open(&c, &cfg, "pedidos", &turn, i64::MAX).unwrap();
         let mut yes = ask("importação", "pode");
         yes["palavras"] = "apaga a tabela inteira".into();
         let (err, text) = call(yes);

@@ -362,16 +362,36 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
 - **O chat nunca trava (fase 4.1):** cada turno roda numa thread do núcleo, com o processo do modelo
   fora do pool enquanto roda; o motor segue recebendo mensagens. Uma mensagem para outra frente
   começa na hora, e turnos de frentes diferentes andam juntos; uma para a frente que já tem turno
-  rodando entra nele (abaixo). Nenhum turno espera uma análise: ela roda fora dele e volta num turno próprio
-  (`Chat::analyses`). Os `Out` do turno (`steps`, `partial`, `text`, `done`) levam a frente, e a tela mostra o
-  que está rodando por frente, com o nome antes quando há mais de uma. Ctrl+C, `/parar` e o botão
-  param todos os turnos rodando e descartam a fila (a tela diz quantas mensagens não foram): parar
-  não começa outro turno sozinho, nem ao sair.
+  rodando começa também, ao lado (abaixo). Nenhum turno espera uma análise: ela roda fora dele e volta num turno próprio
+  (`Chat::analyses`). Os `Out` do turno (`steps`, `partial`, `text`, `done`, `answers`) levam a frente dele, e o
+  que corre ao lado, a frente e o número da mensagem (`geral#12`): a tela mostra cada um embaixo da mensagem
+  dele. Ctrl+C, `/parar` e o botão param todos os turnos rodando e descartam a fila (a tela diz quantas
+  mensagens não foram): parar não começa outro turno sozinho, nem ao sair. Com mais de um rodando, cada um
+  tem o seu «parar» na tela.
+- **A mensagem nova começa ao lado** (`Chat::copy`). A frente tem uma conversa só (a sessão principal). Com ela
+  ocupada, a mensagem abre numa **cópia**: `--resume <principal> --fork-session --no-session-persistence`, que
+  nasce com tudo o que a principal já leu, também no turno que roda, e não deixa arquivo.
+  - **Quem decide se é outro assunto é a própria cópia.** A mensagem leva os pedidos em andamento
+    (`requests::beside`). Se ela completa, corrige, cancela ou responde um deles, ou na dúvida, a cópia escreve só
+    `[junto: <número>]`, que nunca vai à tela: a mensagem segue para quem responde aquele pedido, que a lê na
+    próxima pausa, ou espera ele acabar. Se é outro assunto, a cópia já é a resposta, sem outra chamada.
+  - **O fio volta à principal.** A troca da cópia se grava com a hora em que acabou, e a próxima mensagem da
+    principal (e a próxima cópia) a leva no começo, com a marca de texto de terceiros que ela tiver
+    (`context::unseen`).
+  - **Três ao mesmo tempo** (`TOGETHER`). Sem vaga, a mensagem ainda abre uma cópia, uma por vez, que só diz de quem
+    ela é (`Chat::sorts`): a correção chega a quem responde em segundos, e o outro assunto (`[junto: 0]`) espera a
+    primeira vaga. A cópia também vê os pedidos que esperam na fila: a que cancela ou corrige um deles fica atrás dele
+    e chega a ele assim que ele começa (`Chat::drain`), nunca a outra resposta. A volta de uma análise, a conversa de uma tarefa e o `agy`, que não copia sessão, seguem um por vez.
+  - **Um pedido, uma ação.** Cada turno tem o seu arquivo e a sua trava. O que um propõe ou começa com o outro
+    no ar volta ao segundo uma vez, dentro da mesma gravação do banco, para ele dizer se é o mesmo pedido
+    (`actions::record`). Um «sim» curto com duas respostas por responder não começa nada sozinho: vira cartão
+    (`order::open`). O «não» que ainda espera na fila, ou que uma cópia ainda lê, já segura o trabalho num cartão
+    (`order::hearing`).
 - **Nenhuma mensagem se perde** (`requests.rs`, a tabela `request`). A mensagem se grava ao chegar, com o
   uuid que a tela lhe deu, antes de qualquer resposta. A tela a guarda até o núcleo confirmar (`got`) e
   a manda de novo se ele cair ou o app fechar; o mesmo uuid não entra duas vezes.
-  - **No meio de um turno** ela vai ao modelo na próxima pausa entre ferramentas, pelo stdin, e o eco do
-    Claude Code (`--replay-user-messages`, com o uuid) prova que ele a leu. As palavras dela contam como
+  - **No meio de um turno,** a que é dele (acima) vai ao modelo na próxima pausa entre ferramentas, pelo stdin, e
+    o eco do Claude Code (`--replay-user-messages`, com o uuid) prova que ele a leu. As palavras dela contam como
     as do turno (`actions::also_at`). A que ele não leu até o fim abre o turno seguinte. No `agy`, que não
     recebe mensagem no meio, ela espera o turno acabar; e também num turno que leu texto de terceiros, porque
     nele nenhum cartão sai da espera, e a mensagem do meio costuma ser uma correção.
@@ -397,10 +417,10 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   trabalho) executa numa thread própria, com a sua conexão ao banco; o motor segue, e o fim chega como
   `decided`. O envio, o card e o merge viram tarefa da barra enquanto rodam («mensagem», «card»,
   «merge»), com o fim numa linha da conversa. Sair espera a ação que está no meio, para a proposta não ficar sem o resultado.
-- **O turno de cada frente, em cada núcleo:** o núcleo abre o turno num arquivo só da frente
-  (`run/turno-<pid>-<frente>.json`) e põe o caminho em `LEME_TURNO` no ambiente do cérebro daquela
-  frente; o `leme mcp` que o cérebro sobe o herda. Dois turnos ao mesmo tempo (de frentes diferentes,
-  ou do app e da TUI abertos juntos) não abrem, contaminam nem fecham o turno um do outro, e um
+- **O arquivo de cada turno, em cada núcleo:** o núcleo abre o turno num arquivo só dele
+  (`run/turno-<pid>-<frente>.json`, e com o número da mensagem no que corre ao lado) e põe o caminho em
+  `LEME_TURNO` no ambiente do cérebro daquele turno; o `leme mcp` que o cérebro sobe o herda. Dois turnos ao
+  mesmo tempo (da mesma frente, de frentes diferentes, ou do app e da TUI abertos juntos) não abrem, contaminam nem fecham o turno um do outro, e um
   `leme mcp` de fora não acha turno nenhum. O que a conversa guarda de um turno para o outro fica por
   sessão, em `run/conversas/<sessão>`: o turno nasce sabendo se ela já leu texto de outras pessoas.
 

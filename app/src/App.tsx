@@ -217,6 +217,16 @@ export default function App() {
     core.current?.send({ t: 'stop' })
   }, [])
 
+  const halt = useCallback((ws: string) => {
+    const { answers, items } = chatNow.current
+    // A resposta que chegou tarde fica embaixo da citação: o núcleo conhece a mensagem.
+    const cite = items.find((it) => it.k === 'cite' && it.id === answers[ws])
+    const id = cite?.k === 'cite' ? cite.of : answers[ws]
+    if (!id) return
+    dispatch({ t: 'halt', ws })
+    core.current?.send({ t: 'halt', id })
+  }, [])
+
   // `false` diz a quem enviou que o texto fica na caixa, com o motivo embaixo: a tecla não valeu, ou o núcleo está
   // religando. `task`: a caixa da ficha, que fala com aquela tarefa.
   const jump = useRef(() => {})
@@ -319,7 +329,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', key)
   }, [wide, show, openSheet, stop, voice.asked, voice.close])
 
-  const does = useMemo<Does>(() => ({ decide, send, go: setWant, recall, invalid, answer, dismiss, again, retell: (n, text) => !!sheetNow.current && retell(sheetNow.current, n, text) }), [decide, send, recall, invalid, answer, dismiss, again, retell])
+  const does = useMemo<Does>(() => ({ decide, halt, send, go: setWant, recall, invalid, answer, dismiss, again, retell: (n, text) => !!sheetNow.current && retell(sheetNow.current, n, text) }), [decide, halt, send, recall, invalid, answer, dismiss, again, retell])
 
   // A conversa principal, e a da tarefa aberta ao lado.
   const rows = useRows(chat.items, chat.tasks)

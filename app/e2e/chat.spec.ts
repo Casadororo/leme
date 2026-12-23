@@ -269,13 +269,16 @@ test('três cartões: o que chega na hora do Enter não é aprovado, e cada tecl
     const main = (n: number) => card(n).locator('.acoes .primary')
     /** O cartão diz que as teclas são dele: num merge, o Enter não o aprova, e só o «x» aparece. */
     const keyed = (n: number) => expect(card(n).getByTitle('Recusar (x)')).toHaveCount(1)
-    // Três pedidos empilhados: a mensagem, o merge e o card, que chega por último.
+    // Três pedidos empilhados: a mensagem, o merge e o card, que chega por último. Com duas respostas abertas, sobra uma
+    // vaga: os três vão um por vez, e os cartões chegam na ordem deles.
+    for (const what of ['os pedidos', 'a cotação']) await say(page, `confere ${what} até eu parar`)
     await say(page, 'responde no fio do time que voltou por outro motivo')
     await say(page, 'mergeia o acme/loja#32')
     await say(page, 'cria um card para a dedup da importação')
     await expect(card(1)).toBeVisible()
     await expect(main(3)).toBeVisible()
     await box.press('Enter')
+    await page.getByRole('button', { name: 'Parar', exact: true }).click()
     await reads(page)
     await expect(main(1)).toHaveText('Enviar Enter')
     await expect(main(2)).toHaveText('Fazer merge')
@@ -402,7 +405,35 @@ test('palavra a palavra: a resposta aparece enquanto é escrita, e o texto intei
   }
 })
 
-test('o chat nunca trava: outra frente vai na hora, e a mesma frente entra na resposta em andamento', async () => {
+test('na mesma frente, cada mensagem começa na hora, embaixo dela, e uma se para sem parar a outra', async () => {
+  const { page, close } = await launch()
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const under = (text: string) => page.locator('.column > .minha', { hasText: text }).locator('xpath=following-sibling::*[contains(@class, "resposta")][last()]')
+    const stop = page.getByRole('button', { name: 'Parar só esta resposta' })
+    await say(page, 'confere os pedidos até eu parar')
+    await expect(under('os pedidos').getByTestId('partial')).toContainText('A duplicação voltou pela')
+    // Sozinha, quem para é o botão da caixa.
+    await expect(stop).toHaveCount(0)
+    await say(page, 'confere a cotação até eu parar')
+    await expect(page.getByTestId('partial')).toHaveCount(2)
+    await expect(page.getByTestId('fila')).toHaveCount(0)
+    await expect(stop).toHaveCount(2)
+    await stop.first().click()
+    await expect(page.locator('.column').getByText('Interrompida.')).toHaveCount(1)
+    await expect(under('a cotação').getByTestId('partial')).toBeVisible()
+    await expect(page.getByTestId('partial')).toHaveCount(1)
+    await expect(stop).toHaveCount(0)
+    await page.getByRole('button', { name: 'Parar', exact: true }).click()
+    await expect(page.locator('.column').getByText('Interrompida.')).toHaveCount(2)
+    // O nome de dentro do turno não aparece em lugar nenhum.
+    await expect(page.locator('.column')).not.toContainText('geral')
+  } finally {
+    await close()
+  }
+})
+
+test('o chat nunca trava: outra frente vai na hora, e a correção entra na resposta em andamento', async () => {
   const { page, close } = await launch()
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
@@ -418,8 +449,8 @@ test('o chat nunca trava: outra frente vai na hora, e a mesma frente entra na re
     await expect(under('voltou a duplicar').locator('.passo, .text')).toBeVisible()
     await expect(under('cotação').locator('.passo, .text')).toBeVisible()
     expect(await page.getByTestId('rodape').count()).toBe(0)
-    // Para a mesma frente, a mensagem entra na resposta em andamento, e o recibo dela diz que espera.
-    await say(page, '@pedidos e a importação em lote?')
+    // A que corrige o que se responde entra naquela resposta, e o recibo dela diz que espera.
+    await say(page, '@pedidos na verdade, é na importação em lote')
     await expect(asks('importação em lote').getByTestId('fila')).toHaveText('na fila, respondo em seguida')
     // Cada uma termina com a resposta embaixo dela; a de fretes, sem esperar pelas de pedidos. Com a resposta ali, nenhum
     // recibo repete que foi respondida.
