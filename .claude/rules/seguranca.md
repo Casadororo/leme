@@ -216,11 +216,36 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
 
 - O CLI não abre trabalho numa pasta sem a confiança respondida. O leme mostra um cartão que diz o
   que liberar significa, e **só o Enter daquele cartão** grava a marca. Só para uma pasta do
-  `repos.toml` que é um repositório git e não é a pasta pessoal nem uma acima dela.
+  `repos.toml` que é um repositório git e não é a pasta pessoal nem uma acima dela. A pasta cujo `.git` é
+  uma ligação, ou usa o de outra pasta (`commondir`), também não: a liberação da outra valeria nela.
 - A escrita muda só `projects[<pasta>].hasTrustDialogAccepted` no `.claude.json` da conta, com o
   mesmo diretório de trava do CLI (`<arquivo>.lock`), relendo sob a trava e trocando o arquivo por
   inteiro (temporário + rename). É um formato interno do CLI (o 2.1.355 não tem comando nem flag para
   isso): se ele mudar, o trabalho volta a ser recusado e a mensagem de sempre aparece.
+- **«Só desta vez» vale para o trabalho daquele cartão.** O leme guarda que abriu a pasta antes de abri-la,
+  e a fecha assim que o trabalho acaba (`trust::close_once`); se o leme estava fechado, quando ele voltar.
+  - A permissão é do trabalho, e não da pasta: outro trabalho nela não começa nem continua (`trust::check`,
+    em `agents::launch` e ao retomar), e o pedido dele vira o cartão dele. A pasta que ninguém liberou se
+    recusa ali mesmo, sem esperar o CLI: até ele olhar, o cartão de outro trabalho poderia abri-la.
+  - O CLI só aceita a marca da pasta até a raiz do repositório (medido no 2.1.356), e o leme confere igual: a da
+    pasta que guarda os clones não libera nenhum deles.
+  - O registro e a marca mudam e se leem com a mesma trava na mão. Ele guarda o arquivo da conta e o nome da
+    pasta lá, e só sai depois de a marca sair: com o arquivo ilegível ou a conta trocada, a próxima passada
+    tenta de novo.
+  - Continuar aquele mesmo trabalho abre a pasta de novo, sem outro cartão, até ele acabar outra vez.
+  - Enquanto ela está aberta, um `claude` aberto à mão na pasta não faz a pergunta de confiança.
+  - A pasta que o operador liberou de vez, antes, durante ou depois, o leme nunca fecha.
+
+## As pastas do primeiro uso (`src/first.rs`)
+
+- Até a pessoa escolher, o leme só lista os lugares óbvios, um nível, e lê a data do `.git` de cada pasta. Não abre
+  arquivo nenhum delas, não segue as ligações que acha ali, e a tela diz onde ele olhou. As conversas antigas
+  do Claude Code também esperam a escolha, ou a primeira mensagem de quem segue sem escolher.
+- Só o clique em «Começar» grava as pastas, só as da lista e só enquanto é o primeiro uso. O modelo não tem
+  ferramenta para isso.
+- A pasta pessoal, uma acima dela e uma escondida dentro dela (`~/.config`, `~/.ssh`, `AppData`) são recusadas, também quando
+  escolhidas à mão. Do `.git/config` da pasta escolhida sai só o `dono/nome`, porque o endereço pode ter a
+  credencial.
 
 ## O que o projeto pede e ninguém aprovou
 

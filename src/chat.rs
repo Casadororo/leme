@@ -22,8 +22,8 @@ use crate::settings::{self, Settings};
 use crate::tasks::{self, Seen, Task};
 use crate::worker;
 use crate::{
-    Res, actions, cards, check, context, db, ingest, merge, order, redact, research, slack, time,
-    trust, watch,
+    Res, actions, cards, check, context, db, first, ingest, merge, order, redact, research, slack,
+    time, trust, watch,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -267,6 +267,13 @@ pub enum Out {
         /// Card: o outro quadro que serviria, para trocar com um clique.
         #[serde(default)]
         alt: Option<String>,
+        /// Card: os quadros para trocar com um clique (`Choice::Board`): o de agora primeiro, a alternativa
+        /// e aqueles em que o operador já criou card. Só no cartão que espera.
+        #[serde(default)]
+        boards: Vec<String>,
+        /// O cartão de liberar uma pasta também aceita «só desta vez» (`Choice::Once`).
+        #[serde(default)]
+        once: bool,
         /// Merge: o que o leme conferiu no PR («CI verde», «1 aprovação», «sem conflito»).
         #[serde(default)]
         checks: Vec<String>,
@@ -496,6 +503,11 @@ pub enum Out {
     Offline {
         on: bool,
     },
+    /// O primeiro uso: as pastas que o leme achou, para a pessoa marcar o que ele pode ler (`first.rs`). Vazio
+    /// quando não é, ou deixou de ser. Estado, como a agenda.
+    Welcome {
+        first: Option<first::First>,
+    },
     /// Uma imagem que a tela pediu (`In::Image`), como endereço `data:`; vazio se não há mais. Não se
     /// grava em `tela.jsonl`: a conversa guarda só o id.
     Image {
@@ -574,6 +586,9 @@ impl Deep {
 #[serde(rename_all = "lowercase")]
 pub enum Choice {
     Approve,
+    /// Aprova o cartão de liberar uma pasta só para o trabalho dele: o leme a fecha depois
+    /// (`trust::close_once`).
+    Once,
     Refuse,
     Edit,
     /// Troca o quadro de um card (`text` é o quadro novo).
@@ -701,6 +716,16 @@ pub enum In {
         #[cfg_attr(test, ts(optional))]
         text: Option<String>,
     },
+    /// O primeiro uso, «Escolher outra». A tela manda sem a pasta; o app abre a escolha de pasta do sistema e
+    /// a põe aqui. Ela volta na lista, marcada (`Out::Welcome`).
+    Pick {
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional))]
+        folder: Option<String>,
+    },
+    /// O primeiro uso, «Começar»: grava as pastas marcadas, como vieram na lista. O núcleo sai, e o app o
+    /// sobe de novo já com elas.
+    Start { folders: Vec<String> },
     /// Troca as configurações do app: o núcleo grava e manda de volta (`Out::Settings`).
     Settings { settings: Settings },
     /// Muda uma regra de trabalho (`rules::apply`): o núcleo grava e manda a lista (`Out::Rules`).
@@ -850,6 +875,8 @@ pub struct Chat<'a> {
     /// Os PRs que esperam o operador e que a tela já recebeu.
     waiting: Vec<crate::watch::Waiting>,
     pulls: (Vec<crate::watch::Pull>, Option<i64>),
+    /// O que a tela do primeiro uso oferece, enquanto ele dura.
+    first: Option<first::First>,
     /// Desde quando está sem rede.
     offline: Option<i64>,
     /// As regras de trabalho que a tela já recebeu: a conversa as muda noutro processo (`leme mcp`).
@@ -973,6 +1000,10 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
         settings: settings::load(&cfg.conf_dir),
     });
     chat.rules_panel();
+    if !keys && let Some(first) = first::welcome(cfg, &chat.c)? {
+        chat.first = Some(first.clone());
+        chat.tx.show(Out::Welcome { first: Some(first) });
+    }
     chat.tx.show(Out::VoiceStatus {
         status: crate::audio::status(cfg),
         asked: None,
@@ -1135,8 +1166,11 @@ fn due(last: Option<Duration>, looked: Option<Duration>, offline: bool) -> (bool
 /// A cada 5 min, ao lado da conversa: o vigia do gh (os merges e o que mudou nos PRs abertos viram
 /// eventos; na abertura do dia, o resumo) e o ingest (a memória acompanha as outras sessões). A
 /// primeira passada roda ao abrir, o vigia antes, para o resumo chegar logo; para quando `quit` liga.
-/// Sem rede, só o vigia, a cada 20 s.
+/// Sem rede, só o vigia, a cada 20 s. No primeiro uso, espera a escolha das pastas.
 pub fn watcher(cfg: &Config, quit: &AtomicBool) {
+    if let Err(e) = first::wait(cfg, quit) {
+        eprintln!("leme: não conferi o primeiro uso: {e}");
+    }
     let mut last: Option<Instant> = None;
     let mut looked: Option<Instant> = None;
     while !quit.load(Ordering::SeqCst) {
@@ -1207,6 +1241,7 @@ impl<'a> Chat<'a> {
             waiting: Vec::new(),
             pulls: (Vec::new(), None),
             offline: None,
+            first: None,
             rules: Vec::new(),
             rules_trouble: crate::rules::trouble(cfg),
             speech: Arc::default(),
@@ -1223,6 +1258,10 @@ impl<'a> Chat<'a> {
                 task,
             } => {
                 let id = id.filter(|id| brain::is_uuid(id));
+                // Quem já conversa não está mais no primeiro uso.
+                if self.first.take().is_some() {
+                    self.out(Out::Welcome { first: None });
+                }
                 // Mandada de novo depois de uma queda do núcleo: já está gravada.
                 if let Some(id) = &id
                     && requests::known(&self.c, id)?
@@ -1301,6 +1340,30 @@ impl<'a> Chat<'a> {
                 }
                 self.tasks()?;
                 Ok(false)
+            }
+            In::Pick { folder } => {
+                if let (Some(first), Some(f)) = (&mut self.first, folder) {
+                    match first::pick(first, &f) {
+                        Ok(()) => {
+                            let first = self.first.clone();
+                            self.out(Out::Welcome { first });
+                        }
+                        Err(e) => self.note(Level::Warn, e.to_string()),
+                    }
+                }
+                Ok(false)
+            }
+            In::Start { folders } => {
+                let Some(first) = &self.first else {
+                    return Ok(false);
+                };
+                match first::home().and_then(|h| first::start(self.cfg, &h, first, &folders)) {
+                    Ok(()) => Ok(true),
+                    Err(e) => {
+                        self.note(Level::Warn, e.to_string());
+                        Ok(false)
+                    }
+                }
             }
             In::Settings { settings } => {
                 let settings = settings::save(&self.cfg.conf_dir, settings)?;
@@ -3479,6 +3542,11 @@ impl Chat<'_> {
         self.warned = false;
         self.seen.insert(id, p.args_hash.clone());
         let mut card = card_out(&p)?;
+        if let Out::Proposal { boards, .. } = &mut card
+            && p.kind == "card"
+        {
+            *boards = cards::boards(&self.c, &p)?;
+        }
         // Um que não é de agora diz de quando é. O app faz a conta dele (`at`), que muda com o relógio.
         if let Out::Proposal { lines, .. } = &mut card
             && let Some(age) = age(p.at, time::now_ms(), self.cfg.tz_hours)
@@ -3558,7 +3626,18 @@ impl Chat<'_> {
             return Ok(());
         }
         match (choice, text.filter(|t| !t.trim().is_empty())) {
-            (Choice::Approve, typed) => {
+            (Choice::Approve | Choice::Once, typed) => {
+                let folder = actions::get(&self.c, id)?.kind == "liberar";
+                let once = choice == Choice::Once;
+                let marked = match (folder, once) {
+                    (true, _) => actions::set_once(&self.c, id, once),
+                    (false, true) => Err("só a liberação de uma pasta vale por uma vez".into()),
+                    (false, false) => Ok(()),
+                };
+                if let Err(e) = marked {
+                    self.note(Level::Warn, e.to_string());
+                    return self.show(id);
+                }
                 let seen = self.seen.get(&id).cloned();
                 self.approve(Approval { id, typed, seen })?;
             }
@@ -3671,9 +3750,17 @@ impl Chat<'_> {
                         agents::launch(&cfg, &p.args).map(|s| actions::Done::new(s, None))
                     }
                     "liberar" => {
-                        let folder = p.args["pasta"].as_str().ok_or("o cartão sem a pasta")?;
-                        trust::grant(&cfg, std::path::Path::new(folder))?;
-                        agents::launch(&cfg, &p.args).map(|s| actions::Done::new(s, None))
+                        trust::open(&cfg, &c, p)?;
+                        if !p.once {
+                            return agents::launch(&cfg, &p.args)
+                                .map(|s| actions::Done::new(s, None));
+                        }
+                        let mut args = p.args.clone();
+                        args["liberou"] = p.id.into();
+                        let said = agents::launch(&cfg, &args)
+                            .inspect_err(|_| drop(trust::unused(&c, p.id)))?;
+                        let said = format!("{said}; a pasta foi liberada só para ele");
+                        Ok(actions::Done::new(said, None))
                     }
                     "card" => cards::create(&c, &cfg, p, Some(&watch)),
                     "merge" => merge::run(&cfg, &p.args),
@@ -3974,6 +4061,7 @@ impl Screen {
                 | Out::Waiting { .. }
                 | Out::Prs { .. }
                 | Out::Offline { .. }
+                | Out::Welcome { .. }
                 | Out::Image { .. }
                 | Out::Memory { .. }
                 | Out::Transcript { .. }
@@ -4153,6 +4241,8 @@ fn card_out(p: &actions::Proposal) -> Res<Out> {
         lines: actions::card_lines(p),
         confirm: actions::confirm(p).map(String::from),
         alt: p.args["alternativa"].as_str().map(String::from),
+        boards: vec![],
+        once: p.kind == "liberar",
         checks,
         bad,
         detail: actions::detail(p),
@@ -5048,12 +5138,8 @@ pub mod tests {
     #[test]
     fn a_held_order_starts_by_the_card_or_by_the_model_never_by_itself() {
         brain::tests::use_fake_claude();
-        for by_card in [true, false] {
-            let mut cfg = config(if by_card {
-                "libera-enter"
-            } else {
-                "libera-pronto"
-            });
+        for by_card in [Some(Choice::Approve), Some(Choice::Once), None] {
+            let mut cfg = config(&format!("libera-{by_card:?}"));
             cfg.claude_dir = cfg.data_dir.join("conta");
             std::fs::create_dir_all(&cfg.claude_dir).unwrap();
             let repo = cfg.data_dir.join("loja");
@@ -5088,10 +5174,10 @@ pub mod tests {
                 "{warn:?}"
             );
             assert!(!crate::trust::trusted(&cfg, &repo), "nada sozinho");
-            if by_card {
+            if let Some(choice) = by_card {
                 r.input(In::Decide {
                     id: 2,
-                    choice: Choice::Approve,
+                    choice,
                     text: None,
                     enter: None,
                 })
@@ -5110,8 +5196,7 @@ pub mod tests {
                         "{}",
                         r.last_prompt
                     );
-                    let tried = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
-                    assert_eq!(tried.lines().count(), 1, "«{said}»: {tried}");
+                    assert!(!repo.join("args-bg.txt").exists(), "«{said}»");
                 }
                 assert_eq!(r.pending, [2]);
                 actions::open_turn(&cfg, "geral", "pronto").unwrap();
@@ -5139,13 +5224,37 @@ pub mod tests {
                 Out::Decided { status, line, .. } if status == "feita" => Some(line),
                 _ => None,
             });
+            let once = by_card == Some(Choice::Once);
+            let only = match once {
+                true => "; a pasta foi liberada só para ele",
+                false => "",
+            };
             assert_eq!(
-                line.as_deref(),
-                Some("✓ comecei «animação» no acme/loja; ele aparece no painel")
+                line,
+                Some(format!(
+                    "✓ comecei «animação» no acme/loja; ele aparece no painel{only}"
+                ))
             );
             assert!(crate::trust::trusted(&cfg, &repo));
             assert!(order::reminder(&r.c, "geral").unwrap().is_empty());
             assert!(r.pending.is_empty());
+            if once {
+                // A pasta é do trabalho deste cartão. Outro nela pede o cartão dele, e nada começa, nem
+                // por um cartão de trabalho que já esperava.
+                assert_eq!(tasks::all(&cfg)[0].liberou, Some(2));
+                let args = actions::get(&r.c, 2).unwrap().args;
+                let e = agents::launch(&cfg, &args).unwrap_err();
+                assert!(e.is::<agents::Untrusted>(), "{e}");
+                let mut msg = msg.clone();
+                msg["params"]["arguments"]["nome"] = "frete".into();
+                actions::open_turn(&cfg, "geral", "otimiza a animação do frete").unwrap();
+                let made = crate::mcp::handle(&cfg, &msg).unwrap();
+                let made = made["result"]["content"][0]["text"].as_str().unwrap();
+                assert!(made.contains("ainda não está liberada"), "{made}");
+                actions::close_turn(&cfg);
+                let tried = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+                assert_eq!(tried.lines().count(), 1, "{tried}");
+            }
             r.pool.shutdown();
             let _ = std::fs::remove_dir_all(&cfg.data_dir);
         }
@@ -5892,11 +6001,22 @@ pub mod tests {
             json!({"quadro": "acme-loja", "texto": "Dedup em lote", "motivo": "a dedup foi para acme-loja"}),
         );
         read(&mut r, p.id);
+        // Os quadros a um clique: o dele e os de cards que já saíram, sem repetir.
+        for (id, board) in [(90, "acme-dados"), (91, "acme-loja"), (92, "acme-site")] {
+            r.c.execute(
+                "INSERT INTO proposal(id, kind, args, args_hash, status)
+                 VALUES(?1, 'card', json_object('quadro', ?2), '', 'feita')",
+                rusqlite::params![id, board],
+            )
+            .unwrap();
+        }
         r.say("q acme-fretes").unwrap();
         assert_eq!(r.pending, [p.id], "trocou, pede o Enter de novo");
         let shown: Vec<Out> = rx.try_iter().collect();
         assert!(
-            matches!(shown.last(), Some(Out::Proposal { to, needs_enter: true, .. }) if to == "acme-fretes · coluna de entrada"),
+            matches!(shown.last(), Some(Out::Proposal { to, needs_enter: true, boards, .. })
+                if to == "acme-fretes · coluna de entrada"
+                    && *boards == ["acme-fretes", "acme-loja", "acme-site", "acme-dados"]),
             "{shown:?}"
         );
         let board = |text: &str| In::Decide {

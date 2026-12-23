@@ -266,6 +266,7 @@ impl App {
             | Out::Waiting { .. }
             | Out::Prs { .. }
             | Out::Offline { .. }
+            | Out::Welcome { .. }
             | Out::Rules { .. }
             | Out::Image { .. }
             | Out::Transcript { .. }
@@ -1255,6 +1256,8 @@ id: None,
             opens: None,
             open: false,
                 alt: None,
+                boards: vec![],
+                once: false,
                 checks: vec![],
                 detail: None,
                 id: 1,

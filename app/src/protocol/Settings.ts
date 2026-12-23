@@ -39,4 +39,9 @@ agenda: Agenda,
 /**
  * O tempo parado, os tetos de custo e quantas sessões ficam vivas (`sessions.rs`).
  */
-sessions: SessionLimits, };
+sessions: SessionLimits, 
+/**
+ * Abrir o dia com o resumo do que mudou no GitHub (`watch.rs`). Desligado, a conversa abre sem ele, e o
+ * painel mostra os PRs como sempre.
+ */
+day_summary: boolean, };

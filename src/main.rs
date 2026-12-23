@@ -19,6 +19,7 @@ mod eval;
 #[cfg(test)]
 mod fake_cli;
 mod field;
+mod first;
 mod fronts;
 mod git;
 mod history;

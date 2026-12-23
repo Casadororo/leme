@@ -369,6 +369,14 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
 - O `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a `run/` e as do
   `--add-dir`. A negação de segredos (`.claude/rules/seguranca.md`) é uma regra de permissão do
   `--settings`, igual em todos os cérebros e trabalhadores.
+- **O primeiro uso** (`first.rs`): sem nenhuma pasta configurada e nenhuma conversa ainda, o leme lista os
+  lugares óbvios da pasta pessoal (`~/Documents/GitHub`, `~/dev`…), um nível só, e oferece as que têm um `.git`,
+  a mexida mais recente primeiro (`Out::Welcome`). Até a pessoa escolher, ele não abre arquivo
+  nenhum delas (a data é a do arquivo) nem lê as conversas antigas, porque sem os repositórios os arquivos
+  citados ficariam na memória com o caminho errado; e a tela diz onde ele olhou. «Escolher outra» é a janela de pasta do sistema (`In::Pick`).
+  «Começar» (`In::Start`) grava as marcadas no `repos.toml`, com o `dono/nome` lido do `origin` de cada uma; a que
+  não é um repositório vira pasta extra. Depois o núcleo sai, e o app o sobe de novo com elas. Quem manda uma
+  mensagem antes disso segue sem pastas, e a oferta some.
 - **As pastas extras:** além das do `repos.toml` e da do leme, o cérebro lê as pastas que o operador
   pôs em Configurações › Leitura (`folders` no `app.toml`, com `~`). Entram as que existem e não estão
   dentro de outra; a casa do operador, ou uma pasta acima dela, não entra, porque abriria tudo o que
@@ -619,7 +627,8 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   `motivo` da proposta é o raciocínio que o cartão mostra (por que este quadro, e qual era a
   alternativa). Sem um quadro claro, ele pergunta numa frase. A coluna só vai quando ele pede uma;
   sem ela, o card nasce na coluna de entrada do quadro. O operador troca o quadro no cartão antes do
-  Enter (`q <quadro>`, ou o botão «Trocar quadro» no app): a proposta continua pendente, sem a
+  Enter (`q <quadro>`, o botão «Trocar quadro» no app, ou um clique num dos que o cartão oferece: a alternativa e
+  aqueles em que ele já criou card, `cards::boards`): a proposta continua pendente, sem a
   coluna, e pede o Enter de novo. Dois `claude -p` Sonnet com esforço médio pelo `worker::run`, como no Slack: o
   escritor só com a ferramenta de criar do conector de cards da conta, e o portão só deixa passar o
   quadro e o texto aprovados, uma vez; o leitor só com a de ler, que relê o card criado e confere o

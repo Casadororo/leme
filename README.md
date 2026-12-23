@@ -681,6 +681,9 @@ no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o modal.
 - `LEME_DEMO_DIA=cheio` sobe o demo com esse dia (12 trabalhos, 2 pesquisas, 12 prontas, 30 PRs).
 - `LEME_DEMO_PRS=entrou` sobe o demo com um PR de cada estado no painel, e a aprovação e o merge de dois
   PRs que nasceram de um trabalho.
+- `LEME_DEMO_FECHADA=1` sobe o demo com a pasta da loja fechada: o primeiro trabalho nela mostra o cartão de liberar.
+- `LEME_DEMO_PRIMEIRO=1` sobe o demo como na primeira vez: nenhuma pasta escolhida, e uma pasta pessoal de mentira com
+  três repositórios para achar.
 
 ![O mesmo dia com o painel rolado até o fim: «+2 em geral» e «+2 em fretes» fecham o «Rodando»; «Terminado hoje 12» mostra 3 e «+9»; e «Parou 2» fica fechado](docs/dia-cheio-painel.png)
 

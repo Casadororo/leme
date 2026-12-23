@@ -400,6 +400,74 @@ fn each_message_leads_to_what_was_born_from_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// O primeiro uso: as pastas achadas, a escolhida à mão e o «Começar», que grava as marcadas e faz o núcleo
+/// sair para o app o subir de novo, já com elas. Uma mensagem também encerra o primeiro uso.
+#[test]
+fn the_first_use_offers_folders_and_starts_with_the_chosen_ones() {
+    let dir = std::env::temp_dir().join(format!("leme-serve-primeiro-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let core = || {
+        let mut cmd = demo(&dir);
+        cmd.env("LEME_DEMO_PRIMEIRO", "1");
+        Core::start(cmd)
+    };
+    let mut s = core();
+    let first = until(&mut s, "welcome").pop().unwrap()["first"].clone();
+    let paths = |v: &Value| -> Vec<String> {
+        let of = |f: &Value| f["path"].as_str().unwrap().to_string();
+        v["folders"].as_array().unwrap().iter().map(of).collect()
+    };
+    assert_eq!(
+        first["looked"],
+        json!(["~/Documents/GitHub", "~/Documents", "~/dev"])
+    );
+    assert_eq!(paths(&first).len(), 3);
+    assert_eq!(
+        paths(&first)[2],
+        "~/dev/etiquetas",
+        "a esquecida por último"
+    );
+    assert_eq!(first["folders"][2]["on"], false);
+    // A pasta que abriria tudo não entra.
+    s.send(json!({"t": "pick", "folder": dir.join("casa")}));
+    assert_eq!(until(&mut s, "note").pop().unwrap()["level"], "rule");
+    assert_eq!(until(&mut s, "note").pop().unwrap()["level"], "warn");
+    s.send(json!({"t": "pick", "folder": dir.join("casa/acme/atendimento")}));
+    let first = until(&mut s, "welcome").pop().unwrap()["first"].clone();
+    assert_eq!(paths(&first)[0], "~/acme/atendimento");
+    assert_eq!(first["folders"][0]["on"], true);
+    s.send(json!({"t": "start", "folders": ["~/acme/atendimento", "~/Documents/GitHub/loja"]}));
+    until(&mut s, "quit");
+    assert!(
+        s.child.wait().unwrap().success(),
+        "sai sem o app fechar o tubo"
+    );
+    let file = std::fs::read_to_string(dir.join("config/repos.toml")).unwrap();
+    assert_eq!(file.lines().count(), 2, "{file}");
+    for repo in ["\"acme/atendimento\" = ", "\"acme/loja\" = "] {
+        assert!(file.contains(repo), "{file}");
+    }
+    // Com as pastas escolhidas, não é mais o primeiro uso.
+    let mut s = core();
+    assert!(until(&mut s, "note").iter().all(|v| v["t"] != "welcome"));
+    close(s);
+
+    std::fs::remove_file(dir.join("config/repos.toml")).unwrap();
+    let mut s = core();
+    until(&mut s, "welcome");
+    s.send(json!({"t": "line", "text": "oi"}));
+    assert_eq!(
+        until(&mut s, "welcome").pop().unwrap()["first"],
+        Value::Null
+    );
+    until(&mut s, "done");
+    close(s);
+    let mut s = core();
+    assert!(until(&mut s, "note").iter().all(|v| v["t"] != "welcome"));
+    close(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// O dia: o painel com um PR de cada estado, a aprovação e o merge dos que nasceram de um trabalho do
 /// leme na conversa, e o resumo da manhã com os itens.
 #[test]
@@ -446,6 +514,43 @@ fn the_day_has_every_pr_and_the_summary_has_its_items() {
     assert_eq!(day["items"].as_array().unwrap().len(), 5, "{day}");
     assert_eq!(day["items"][0]["what"], json!(["CI vermelho"]));
     assert!(day["since"].is_i64(), "{day}");
+    close(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// O cartão de um card oferece os quadros a um clique, e o de uma pasta fechada, «só desta vez».
+#[test]
+fn the_cards_offer_the_boards_and_a_folder_only_once() {
+    let dir = std::env::temp_dir().join(format!("leme-serve-opcoes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut cmd = demo(&dir);
+    cmd.env("LEME_DEMO_FECHADA", "1");
+    let mut s = Core::start(cmd);
+    let card = |s: &mut Core, said: &str| {
+        s.send(json!({"t": "line", "text": said}));
+        until(s, "proposal").pop().unwrap()
+    };
+    let p = card(&mut s, "abre um card para a dedup em lote");
+    let all = json!(["acme-loja", "acme-dados", "acme-site", "acme-fretes"]);
+    assert_eq!((&p["boards"], &p["once"]), (&all, &json!(false)));
+    s.send(json!({"t": "decide", "id": p["id"], "choice": "board", "text": "acme-site"}));
+    let p = until(&mut s, "proposal").pop().unwrap();
+    assert_eq!(p["boards"][0], "acme-site");
+    assert_eq!(p["to"], "acme-site · coluna de entrada");
+    // Num card, «só desta vez» não aprova nada.
+    s.send(json!({"t": "decide", "id": p["id"], "choice": "once"}));
+    assert_eq!(until(&mut s, "proposal").pop().unwrap()["id"], p["id"]);
+
+    let p = card(
+        &mut s,
+        "começa um trabalho na loja para contar os arquivos da raiz",
+    );
+    assert_eq!((&p["once"], &p["boards"]), (&json!(true), &json!([])));
+    s.send(json!({"t": "decide", "id": p["id"], "choice": "once"}));
+    let end = until(&mut s, "decided").pop().unwrap();
+    assert_eq!(end["status"], "feita", "{end}");
+    let line = end["line"].as_str().unwrap();
+    assert!(line.ends_with("a pasta foi liberada só para ele"), "{line}");
     close(s);
     let _ = std::fs::remove_dir_all(&dir);
 }
