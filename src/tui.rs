@@ -257,6 +257,7 @@ impl App {
             | Out::Queue { .. }
             | Out::Got { .. }
             | Out::Side { .. }
+            | Out::Fate { .. }
             | Out::Asking { .. }
             | Out::Settings { .. }
             | Out::Memory { .. }
@@ -1237,6 +1238,7 @@ id: None,
                 error: None,
             },
             Out::Proposal {
+                from: None,
                 ws: String::new(),
                 at: 0,
             tier_label: String::new(),

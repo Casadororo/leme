@@ -152,6 +152,9 @@ pub struct Task {
     /// A ordem agendada que achou esta novidade (`agenda.rs`): o app a notifica como a agenda.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agenda: Option<String>,
+    /// O uuid da mensagem do operador que a pediu. Sem ele, não se sabe qual foi.
+    #[serde(default)]
+    pub from: Option<String>,
 }
 
 /// Uma mensagem na conversa de uma tarefa. A do operador fica na fila até a próxima pausa de quem
@@ -1108,6 +1111,7 @@ pub fn task_of(reference: &str) -> &str {
 /// bloco vivo dela nesse lugar.
 pub fn record_start(cfg: &Config, c: &Connection, s: &Saved, verb: &str) -> Res<bool> {
     let t = &s.task;
+    crate::requests::link(c, t.from.as_deref(), &t.id, "trabalho", "");
     let payload = json!({"linha": format!("{verb} «{}»", t.title)});
     once(cfg, c, &t.kind, &t.id, t.ws.clone(), t.started_at, payload)
 }

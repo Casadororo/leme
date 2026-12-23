@@ -344,6 +344,8 @@ pub struct Inbox {
 /// Uma mensagem do meio do turno.
 pub struct Extra {
     pub id: String,
+    /// O uuid dela na tela (`requests::origin`), que vai ao turno com as palavras.
+    pub from: String,
     /// As palavras do operador, que entram no turno (`actions::also_at`).
     pub said: String,
     /// As imagens dela, que ficam no turno para a análise.
@@ -1010,7 +1012,7 @@ impl Brain {
                 && !open.is_empty()
                 && let Some(m) = self.next_extra()
             {
-                crate::actions::also_at(&self.turn_file, &m.said)?;
+                crate::actions::also_at(&self.turn_file, &m.from, &m.said)?;
                 for id in &m.images {
                     let im = json!({"id": id, "origem": "operador"});
                     crate::actions::push_at(&self.turn_file, "imagens", &im)?;

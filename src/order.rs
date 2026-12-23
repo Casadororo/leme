@@ -8,7 +8,7 @@
 //! (`.claude/rules/seguranca.md`).
 
 use crate::config::Config;
-use crate::{Res, actions, agents, db, tasks};
+use crate::{Res, actions, agents, db, requests, tasks};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -202,6 +202,21 @@ fn cited<'a>(t: &'a Value, quote: &str) -> Option<(&'a str, bool)> {
     Some((all[at], all[at + 1..].iter().any(|m| stops(&words(m)))))
 }
 
+/// O uuid da mensagem que pediu isto, para a tela ligar uma à outra: a única que traz as palavras `quote`,
+/// ou a única do turno. Com mais de uma, ou com o turno cobrando um pedido de antes, não se sabe, e
+/// ninguém adivinha.
+pub fn asker(t: &Value, quote: &str) -> Option<String> {
+    let all = actions::messages(t);
+    let mut with = (0..all.len()).filter(|&i| quotes(all[i], quote));
+    let at = match (with.next(), with.next()) {
+        (Some(i), None) => i,
+        (None, _) if all.len() == 1 && t["cobra"] != true => 0,
+        _ => return None,
+    };
+    let id = t["ids"][at].as_str().filter(|id| !id.is_empty())?;
+    Some(id.to_string())
+}
+
 /// O operador pediu isto neste turno: a citação é literal, sem negação nem adiamento, e a curta aceita uma
 /// oferta. É o que basta para uma análise; um trabalho confere mais (`judge`).
 pub fn ordered(t: &Value, quote: &str) -> bool {
@@ -284,14 +299,14 @@ fn closed(cfg: &Config, a: &Value) -> bool {
 
 /// O que dizer ao modelo quando o trabalho `name` já está nesta frente: o Enter dele acabou de ser dado,
 /// ou ele ainda não acabou. Outro igual seria o segundo. O segundo valor: ele está no ar, e não parado à
-/// espera do operador.
+/// espera do operador. O terceiro: o id dele, se já tem um.
 fn under_way(
     cfg: &Config,
     c: &rusqlite::Connection,
     ws: &str,
     repo: &str,
     name: &str,
-) -> Res<Option<(String, bool)>> {
+) -> Res<Option<(String, bool, Option<tasks::Task>)>> {
     let job = tasks::all(cfg).into_iter().find(|s| {
         s.task.kind == "trabalho"
             && !tasks::ENDED.contains(&s.task.state.as_str())
@@ -311,13 +326,13 @@ fn under_way(
             "«{name}» {how}, é dizer_ao_trabalho, com o id {}.",
             s.task.id
         );
-        return Ok(Some((line, !stuck)));
+        return Ok(Some((line, !stuck, Some(s.task))));
     }
     let same =
         |a: &Value| a["nome"] == name && short(a["repo"].as_str().unwrap_or_default()) == repo;
     Ok(actions::starting_work(c, ws)?.iter().any(same).then(|| {
         let line = "está começando agora, pelo Enter dele no cartão: não comece outro.";
-        (format!("«{name}» {line}"), true)
+        (format!("«{name}» {line}"), true, None)
     }))
 }
 
@@ -346,7 +361,16 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         .into_iter()
         .filter(|h| h.repo == repo)
         .collect();
-    if let Some((line, on)) = under_way(cfg, &c, ws, &repo, &name)? {
+    let from = asker(t, quote);
+    if let Some((line, on, job)) = under_way(cfg, &c, ws, &repo, &name)? {
+        if let Some(job) = job {
+            // O que outra mensagem começou, esta só segue.
+            let kind = match job.from == from {
+                true => "trabalho",
+                false => "seguido",
+            };
+            requests::link(&c, from.as_deref(), &job.id, kind, "");
+        }
         match on {
             true => with_a_job(cfg)?,
             false => not_started(cfg)?,
@@ -398,6 +422,7 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         args["palavras"] = (!own.is_empty()).then(|| own.join("\n\n")).into();
         args["junto"] = rest.join("\n\n").into();
         let mut a = agents::launch_args(cfg, &args, ws)?;
+        a["de"] = from.into();
         let Verdict::Card { tainted } = verdict else {
             return start(cfg, &c, a, s("motivo"), None);
         };
@@ -432,7 +457,12 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
     }
     let mut a = h.args.clone();
     a.as_object_mut().map(|o| o.remove(DOUBT));
-    start(cfg, &c, a, s("motivo"), Some(h.id))
+    let said = start(cfg, &c, a, s("motivo"), Some(h.id))?;
+    // O trabalho é da mensagem que o pediu e desta, que o fez começar: só ele, e não o resto do pedido.
+    if let Ok(Some((_, _, Some(job)))) = under_way(cfg, &c, ws, &repo, &name) {
+        requests::link(&c, from.as_deref(), &job.id, "trabalho", "");
+    }
+    Ok(said)
 }
 
 /// Começa o trabalho conferido. O que um impedimento de fora segura vira um cartão, que é o pedido
@@ -445,7 +475,7 @@ fn start(
     rationale: &str,
     card: Option<i64>,
 ) -> Res<String> {
-    let id = actions::propose(c, cfg, "trabalho", &a, rationale, true)?;
+    let id = actions::record(c, cfg, "trabalho", &a, rationale, true)?;
     if let Some(old) = card
         && let Err(e) = actions::supersede(c, cfg, old)
     {
@@ -649,13 +679,65 @@ mod tests {
 
         let (cfg, _, c) = shop("ordem-varias", false);
         actions::open_turn(&cfg, "geral", "qual a previsão?").unwrap();
-        actions::also_at(&actions::turn_path(&cfg), fix).unwrap();
+        actions::also_at(&actions::turn_path(&cfg), "b", fix).unwrap();
         let mut args = json!({"repo": "loja", "nome": "frete", "briefing": "y", "ordem": fix});
         args["palavras"] = "o que o modelo inventou".into();
         work(&cfg, &actions::turn(&cfg).unwrap(), &args).unwrap();
         let args = actions::get(&c, 1).unwrap().args;
         assert_eq!(args["palavras"], fix);
         assert_eq!(args["junto"], "qual a previsão?");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A ligação de uma mensagem com o que nasceu dela é certa, ou não há: com duas que podem ter pedido, ou
+    /// com o turno cobrando um pedido de antes, ninguém adivinha.
+    #[test]
+    fn only_a_sure_message_is_the_one_that_asked() {
+        let fix = "arruma o frete da loja";
+        let t = |said: &[&str]| json!({"mensagens": said, "ids": ["a", "b", "c"], "cobra": false});
+        let one = |said: &[&str], quote: &str| asker(&t(said), quote);
+        assert_eq!(one(&[fix], fix).as_deref(), Some("a"));
+        assert_eq!(one(&["e o total?", fix], fix).as_deref(), Some("b"));
+        assert_eq!(one(&[fix], "").as_deref(), Some("a"), "é a única do turno");
+        assert_eq!(one(&["e o total?", fix], ""), None);
+        assert_eq!(one(&[fix, fix], fix), None);
+        let mut charged = t(&["e aí?"]);
+        charged["cobra"] = true.into();
+        assert_eq!(asker(&charged, fix), None, "pode ser do pedido de antes");
+        let old = json!({"mensagens": [fix]});
+        assert_eq!(asker(&old, fix), None, "o turno de um leme anterior");
+    }
+
+    /// O «pronto» que solta um pedido leva só ao trabalho que ele fez começar, e não ao resto do que a
+    /// mensagem antiga pediu; e a que só fala de um trabalho no ar o segue, não o começa.
+    #[test]
+    fn the_message_that_unlocks_a_request_leads_only_to_its_job() {
+        let (cfg, repo, c) = shop("ordem-ligacao", true);
+        let say = |id: &str, message: &str, name: &str| {
+            requests::add(&c, id, "geral", message, &[], false).unwrap();
+            actions::open_turn(&cfg, "geral", message).unwrap();
+            actions::edit_turn(&actions::turn_path(&cfg), |t| t["id"] = id.into()).unwrap();
+            call(&cfg, message, name).unwrap()
+        };
+        let of = |id: &str| {
+            let mut f = requests::fates(&c).unwrap().into_iter();
+            let f = f.find(|f| f.id == id).unwrap();
+            (f.fate, f.to)
+        };
+        say("a", "otimiza a animação da loja", "animação");
+        assert_eq!(of("a"), ("cartao".into(), vec!["proposta:2".into()]));
+        // Outra coisa do mesmo pedido, de antes e de depois do «pronto».
+        requests::born(&c, "a", "agenda:1", "agendado", "").unwrap();
+        crate::trust::grant(&cfg, &repo).unwrap();
+        let said = say("b", "já liberei", "animação");
+        assert!(said.starts_with("comecei"), "{said}");
+        requests::born(&c, "a", "agenda:2", "agendado", "").unwrap();
+        let job = tasks::all(&cfg)[0].task.id.clone();
+        assert_eq!(of("b"), ("trabalho".into(), vec![job.clone()]));
+        let all = ["proposta:2", "agenda:1", &job, "agenda:2"];
+        assert_eq!(of("a").1, all, "na ordem em que nasceram");
+        say("d", "e a animação da loja?", "animação");
+        assert_eq!(of("d"), ("seguido".into(), vec![job]));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

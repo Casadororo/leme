@@ -73,6 +73,8 @@ pub struct Order {
     pub limpa: bool,
     /// As palavras do operador que deram a ordem, literais.
     pub ordem: String,
+    /// O uuid da mensagem que a trouxe, quando se sabe (`order::asker`).
+    pub from: Option<String>,
     pub created_at: i64,
     /// A próxima vez; sem ela, não roda mais.
     pub next: Option<i64>,
@@ -114,6 +116,9 @@ pub struct Scheduled {
     pub running: bool,
     /// A linha que «cancelar» manda ao núcleo.
     pub cancel: String,
+    /// O uuid da mensagem do operador que a pediu. Sem ele, não se sabe qual foi.
+    #[serde(default)]
+    pub from: Option<String>,
 }
 
 pub fn dir(cfg: &Config) -> PathBuf {
@@ -346,6 +351,7 @@ pub fn create(cfg: &Config, args: &Value, ws: Option<String>, now: i64) -> Res<O
         limpa: args["limpa"] == true,
         repos,
         ordem: s("ordem").unwrap_or_default(),
+        from: s("de"),
         created_at: now,
         state: ACTIVE.into(),
         ..Order::default()
@@ -445,6 +451,14 @@ pub fn when(o: &Order, now: i64, tz: i64) -> String {
     s
 }
 
+/// O `when` do recibo da mensagem que a pediu: ele se lê dias depois, então o que não é do dia dela leva a
+/// data.
+pub fn promised(o: &Order, tz: i64) -> String {
+    let date = time::date(o.created_at + time::DAY_MS, tz);
+    let tomorrow = format!("amanhã, {}/{}, ", &date[8..10], &date[5..7]);
+    when(o, o.created_at, tz).replace("amanhã ", &tomorrow)
+}
+
 /// A ordem no painel.
 pub fn shown(o: &Order, now: i64, tz: i64, running: bool) -> Scheduled {
     let repeats = o.every.is_some() || !o.days.is_empty();
@@ -470,6 +484,7 @@ pub fn shown(o: &Order, now: i64, tz: i64, running: bool) -> Scheduled {
         }),
         running,
         cancel: format!("/cancelar {}", o.id),
+        from: o.from.clone(),
     }
 }
 
@@ -1116,6 +1131,13 @@ mod tests {
         assert_eq!(after(&o, NOW + 45 * 60_000, -3), Some(NOW + 60 * 60_000));
         assert_eq!(after(&o, NOW + 60 * 60_000, -3), None);
         assert_eq!(when(&o, NOW, -3), "a cada 15 min até achar ou 16:00");
+        // No recibo, que se lê dias depois, o «amanhã» leva a data, também o do prazo.
+        let mut late = o.clone();
+        (late.until_found, late.until) = (false, Some(at("2026-12-17", "18:00")));
+        assert_eq!(
+            promised(&late, -3),
+            "a cada 15 min até amanhã, 17/12, 18:00"
+        );
         let o = create(&c, &json!({"texto": "x", "cada_min": 60}), None, NOW).unwrap();
         assert_eq!(o.until, Some(at("2026-12-17", "00:00") - 1));
         assert_eq!(when(&o, NOW, -3), "a cada 1 h até 23:59");

@@ -51,6 +51,10 @@ work: string, secs: number, cost: number, deep: Array<Deep>,
  */
 memory: Array<Memo>, interrupted: boolean, contaminated: boolean, error: string | null, } | { "t": "proposal", id: number, 
 /**
+ * O uuid da mensagem do operador que o pediu. Sem ele, não se sabe qual foi.
+ */
+from: string | null, 
+/**
  * A frente que o propôs: com uma tarefa aberta, o cartão de outra frente vai para a principal.
  */
 ws: string, 
@@ -162,7 +166,21 @@ links: Array<Linked>,
 /**
  * A conversa de uma tarefa (`/abrir`): o resultado é o cartão dela, e `/frente` volta.
  */
-task: Opened | null, } | { "t": "side", id: string, task: Opened | null, note: string | null, } | { "t": "talk", id: string, items: Array<Told>, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "settings", settings: Settings, } | { "t": "rules", rules: Array<Rule>, } | { "t": "agenda", items: Array<Scheduled>, } | { "t": "sessions", items: Array<SessionRow>, } | { "t": "waiting", items: Array<Waiting>, } | { "t": "image", id: string, data: string, } | { "t": "clear" } | { "t": "quit" } | { "t": "memory", memory: Memory, } | { "t": "transcript", text: string, error: string | null, } | { "t": "speech", 
+task: Opened | null, } | { "t": "side", id: string, task: Opened | null, note: string | null, } | { "t": "fate", id: string, 
+/**
+ * `respondido`, `trabalho` (uma pesquisa ou uma análise também), `cartao`, `seguido` (foi a um que
+ * já rodava), `agendado`, `espera` (falta o operador decidir), `falhou`, `parado` ou `dispensado`.
+ */
+fate: string, 
+/**
+ * O que falta decidir, em `espera`; quando, em `agendado` («hoje às 17:30»).
+ */
+note: string, 
+/**
+ * O que nasceu dela, na ordem: o id da tarefa, `proposta:<n>` ou o id na agenda. Vazio: nada, ou
+ * não se sabe o quê.
+ */
+to: Array<string>, } | { "t": "talk", id: string, items: Array<Told>, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "settings", settings: Settings, } | { "t": "rules", rules: Array<Rule>, } | { "t": "agenda", items: Array<Scheduled>, } | { "t": "sessions", items: Array<SessionRow>, } | { "t": "waiting", items: Array<Waiting>, } | { "t": "image", id: string, data: string, } | { "t": "clear" } | { "t": "quit" } | { "t": "memory", memory: Memory, } | { "t": "transcript", text: string, error: string | null, } | { "t": "speech", 
 /**
  * O id do pedido (`In::Speak`) a que o áudio responde: a tela ignora o de um pedido velho.
  */
