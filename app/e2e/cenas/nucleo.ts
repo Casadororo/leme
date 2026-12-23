@@ -281,10 +281,13 @@ export class Nucleo {
   private talk(w: World): Out[] {
     const outs: Out[] = []
     const side = w.opened ? taskId(w.tasks[w.opened]) : ''
-    for (const it of w.items) outs.push(...this.item(it, w, ''))
+    // O núcleo não fala sozinho: o que a página diz antes da primeira mensagem não sai (`FORA.primeiro`).
+    const said = w.items.findIndex((i) => i.k === 'mine')
+    const items = w.items.filter((it, i) => (it.k !== 'think' && it.k !== 'text') || (said >= 0 && i > said))
+    for (const it of items) outs.push(...this.item(it, w, ''))
     for (const it of w.side) outs.push(...this.item(it, w, side))
     // Um turno está aberto do primeiro passo até o fim do texto dele.
-    const open = [...w.items, ...w.side].some((it) => (it.k === 'think' ? !this.seen.has(`end ${it.id}`) : it.k === 'text' && w.t < it.start + it.dur))
+    const open = [...items, ...w.side].some((it) => (it.k === 'think' ? !this.seen.has(`end ${it.id}`) : it.k === 'text' && w.t < it.start + it.dur))
     const busy = this.changed('busy', { t: 'busy', busy: open })
     return open ? [...busy, ...outs] : [...outs, ...busy]
   }
@@ -320,8 +323,6 @@ export class Nucleo {
   private answered = new Set<string>()
 
   private item(it: Item, w: World, side: string): Out[] {
-    // Ninguém falou ainda, e o núcleo não fala sozinho (`FORA.primeiro`).
-    if (!side && (it.k === 'think' || it.k === 'text') && !w.items.some((i) => i.k === 'mine')) return []
     const front = 'frente' in it ? side || it.frente : ''
     switch (it.k) {
       case 'mine':
