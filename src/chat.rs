@@ -239,6 +239,9 @@ pub enum Out {
     Proposal {
         #[cfg_attr(test, ts(type = "number"))]
         id: i64,
+        /// O uuid da mensagem do operador que o pediu. Sem ele, não se sabe qual foi.
+        #[serde(default)]
+        from: Option<String>,
         /// A frente que o propôs: com uma tarefa aberta, o cartão de outra frente vai para a principal.
         #[serde(default)]
         ws: String,
@@ -411,6 +414,18 @@ pub enum Out {
         id: String,
         task: Option<Opened>,
         note: Option<String>,
+    },
+    /// O recibo da mensagem `id` do operador (`Mine::id`), que muda enquanto o pedido anda: vale o último.
+    Fate {
+        id: String,
+        /// `respondido`, `trabalho` (uma pesquisa ou uma análise também), `cartao`, `seguido` (foi a um que
+        /// já rodava), `agendado`, `espera` (falta o operador decidir), `falhou`, `parado` ou `dispensado`.
+        fate: String,
+        /// O que falta decidir, em `espera`; quando, em `agendado` («hoje às 17:30»).
+        note: String,
+        /// O que nasceu dela, na ordem: o id da tarefa, `proposta:<n>` ou o id na agenda. Vazio: nada, ou
+        /// não se sabe o quê.
+        to: Vec<String>,
     },
     /// A conversa com o trabalho aberto (na principal ou na ficha), inteira e na ordem (`tasks::talk`): o
     /// que o operador disse e o que ele respondeu. Vem ao abrir e sempre que muda; fica guardada com a
@@ -591,6 +606,9 @@ impl Opened {
 pub struct Queued {
     pub ws: String,
     pub text: String,
+    /// O uuid da mensagem (`Mine::id`).
+    #[serde(default)]
+    pub id: Option<String>,
 }
 
 /// Uma frente ligada à atual (`links.toml`): o chip que leva a ela, e o porquê.
@@ -726,6 +744,12 @@ pub struct Chat<'a> {
     last: Option<(String, Vec<String>)>,
     /// A frente, o texto e o id da rodada (depois que o turno a grava) da última mensagem mandada.
     last_round: Option<(String, String, Option<String>)>,
+    /// O uuid da última mensagem da conversa principal, para o `/mover`.
+    last_id: Option<String>,
+    /// A mensagem que `send` vai mandar já está na tela com este uuid: o recibo continua nela.
+    resent: Option<String>,
+    /// O recibo de cada mensagem, como a tela já o tem.
+    fated: HashMap<String, requests::Fate>,
     /// Turnos que o `/mover` tirou da frente errada antes de gravarem a rodada: a frente e o texto.
     unlearn: HashSet<(String, String)>,
     /// Um `@frente` sem texto (ou `/frente`) trocou a frente: (para onde, de onde). A linha da
@@ -961,6 +985,10 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
         ),
         ws: String::new(),
     });
+    // Os recibos de antes já estão na conversa guardada: daqui em diante vai só o que mudar.
+    // ponytail: um que mudou no último segundo antes de uma queda só vai quando mudar de novo.
+    let sent = requests::fates(&chat.c)?.into_iter();
+    chat.fated = sent.map(|f| (f.id.clone(), f)).collect();
     // Os pedidos que o leme não terminou antes de fechar voltam à fila, na ordem.
     if let Err(e) = chat.pick_up(true) {
         chat.note(Level::Warn, format!("erro nos pedidos: {e}"));
@@ -1046,6 +1074,9 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
                         if let Err(e) = chat.agenda() {
                             chat.note(Level::Warn, format!("erro na agenda: {e}"));
                         }
+                        if let Err(e) = chat.fates() {
+                            chat.note(Level::Warn, format!("erro nos recibos: {e}"));
+                        }
                         if let Err(e) = chat.sessions_panel() {
                             chat.note(Level::Warn, format!("erro nas análises: {e}"));
                         }
@@ -1100,6 +1131,9 @@ impl<'a> Chat<'a> {
             current: None,
             last: None,
             last_round: None,
+            last_id: None,
+            resent: None,
+            fated: HashMap::new(),
             unlearn: HashSet::new(),
             came: None,
             last_prompt: String::new(),
@@ -1522,15 +1556,12 @@ impl<'a> Chat<'a> {
                                 format!("não consegui tirar a resposta da frente errada: {e}"),
                             );
                         }
-                        self.send(
-                            &msg,
-                            Some(Route {
-                                ws,
-                                why: Why::Moved,
-                            }),
-                            false,
-                            pics,
-                        )?;
+                        let route = Route {
+                            ws,
+                            why: Why::Moved,
+                        };
+                        let id = self.last_id.clone();
+                        self.resend(id, &msg, route, false, pics)?;
                     }
                 }
             },
@@ -1681,7 +1712,25 @@ impl<'a> Chat<'a> {
         }
         self.last = Some((body.clone(), images.clone()));
         self.last_round = Some((route.ws.clone(), body.clone(), None));
-        self.enter(route, body, images, deep, moved, from)
+        // Se ela não entrar, o `/mover` não a leva com o uuid da anterior.
+        self.last_id = None;
+        self.last_id = Some(self.enter(route, body, images, deep, moved, from)?);
+        Ok(())
+    }
+
+    /// Manda de novo a mensagem que a tela já tem com o uuid `id`.
+    fn resend(
+        &mut self,
+        id: Option<String>,
+        text: &str,
+        route: Route,
+        deep: bool,
+        images: Vec<String>,
+    ) -> Res<()> {
+        self.resent = id;
+        let sent = self.send(text, Some(route), deep, images);
+        self.resent = None;
+        sent
     }
 
     /// Uma linha da ficha (`In::Line` com `task`): vai para aquele trabalho ou pesquisa, como ele estiver, e
@@ -1707,7 +1756,8 @@ impl<'a> Chat<'a> {
             ws: id.into(),
             why: Why::Task,
         };
-        self.enter(route, text.into(), vec![], false, false, None)
+        self.enter(route, text.into(), vec![], false, false, None)?;
+        Ok(())
     }
 
     /// Roda `f` com o que ele disser marcado como da conversa `ws`, se ela é a de uma ficha.
@@ -1728,7 +1778,8 @@ impl<'a> Chat<'a> {
         ws.contains(':') && self.opened.as_ref().is_none_or(|o| o.id != ws)
     }
 
-    /// Grava a mensagem e a põe a andar na conversa dela: agora, ou na fila do turno que roda ali.
+    /// Grava a mensagem e a põe a andar na conversa dela: agora, ou na fila do turno que roda ali. Devolve
+    /// o uuid dela na tela.
     fn enter(
         &mut self,
         route: Route,
@@ -1737,10 +1788,14 @@ impl<'a> Chat<'a> {
         deep: bool,
         moved: bool,
         from: Option<String>,
-    ) -> Res<()> {
+    ) -> Res<String> {
         // Gravada antes de tudo: daqui em diante ela não se perde.
         let id = self.line_id.take().map_or_else(brain::uuid, Ok)?;
         let n = requests::add(&self.c, &id, &route.ws, &body, &images, deep)?;
+        let shown = self.resent.take().unwrap_or_else(|| id.clone());
+        if shown != id {
+            requests::born(&self.c, &shown, &id, requests::SAME, "")?;
+        }
         let ws = route.ws.clone();
         let w = Waiting {
             n,
@@ -1772,9 +1827,10 @@ impl<'a> Chat<'a> {
                     n => format!("na fila: vai quando os {n} antes dela terminarem"),
                 },
             );
-            return Ok(());
+            return Ok(shown);
         }
-        self.start(w)
+        self.start(w)?;
+        Ok(shown)
     }
 
     /// Começa o que já pode começar da fila: a primeira mensagem de cada frente livre.
@@ -1851,10 +1907,8 @@ impl<'a> Chat<'a> {
                 Ok(None) => continue,
                 // Uma que deu errado não segura as outras nem o painel.
                 Err(e) => {
-                    self.note(
-                        Level::Warn,
-                        format!("erro na análise «{}»: {e}", s.task.title),
-                    );
+                    let said = format!("erro na análise «{}»: {e}", s.task.title);
+                    self.about(ws, |c| c.note(Level::Warn, said));
                     continue;
                 }
             };
@@ -1904,13 +1958,12 @@ impl<'a> Chat<'a> {
     /// Não deu para responder com a análise `t`: ela não volta mais, e a tela diz.
     fn gave_up(&mut self, t: &tasks::Task) -> Res<()> {
         self.answered(&t.id)?;
-        self.note(
-            Level::Warn,
-            format!(
-                "a análise «{}» acabou, e não consegui responder com ela: peça de novo",
-                t.title
-            ),
+        let said = format!(
+            "a análise «{}» acabou, e não consegui responder com ela: peça de novo",
+            t.title
         );
+        let ws = t.ws.as_deref().unwrap_or_default();
+        self.about(ws, |c| c.note(Level::Warn, said));
         Ok(())
     }
 
@@ -1966,8 +2019,10 @@ impl<'a> Chat<'a> {
         let deep = if w.deep { FUNDO } else { "" };
         let note = requests::between(w.n, r.n, &now[11..]);
         let text = format!("{}\n\n{deep}\n{note}", w.body);
+        let from = requests::origin(&self.c, w.n)?;
         r.inbox.lock().unwrap().waiting.push_back(brain::Extra {
             id: w.id.clone(),
+            from,
             said: w.body.clone(),
             images: w.images.clone(),
             content: images::content(&text, &images::blocks(cfg, &w.images)?),
@@ -2093,6 +2148,7 @@ impl<'a> Chat<'a> {
         let items: Vec<Queued> = (self.queue.iter())
             .filter(|w| self.in_line(w))
             .map(|w| Queued {
+                id: requests::origin(&self.c, w.n).ok(),
                 ws: w.route.ws.clone(),
                 text: match (w.body.is_empty(), w.images.len()) {
                     (true, 1) => "uma imagem".into(),
@@ -2315,6 +2371,18 @@ impl<'a> Chat<'a> {
         let before = actions::last_id(&self.c)?;
         let file = actions::turn_file(cfg, &ws);
         actions::open_at(&file, &ws, &body, &b.session, kept)?;
+        // A volta de uma análise é da mensagem que a pediu, se se sabe qual; o pedido reencontrado pelas
+        // palavras (`asked_with`) pode ser outro.
+        let id = match &back {
+            Some(b) => tasks::load(&tasks::path(cfg, &b.task))
+                .ok()
+                .and_then(|s| s.task.from)
+                .unwrap_or_default(),
+            None => requests::origin(&self.c, n)?,
+        };
+        actions::edit_turn(&file, |t| {
+            (t["id"], t["cobra"]) = (id.into(), (!charged.is_empty()).into());
+        })?;
         // A oferta do turno anterior da frente, que um «sim» curto aceita. O da volta de uma análise já valeu.
         if back.is_none() {
             order::open(cfg, &ws, &file, requests::came(&self.c, n)?)?;
@@ -2520,7 +2588,14 @@ impl<'a> Chat<'a> {
         }
         let ws = e.ws.clone();
         let done = self
-            .about(&ws, |c| c.finish_turn(e, &Vec::from(heard)))
+            .about(&ws, |c| match c.finish_turn(e, &Vec::from(heard)) {
+                // O erro de um turno da ficha se diz nela.
+                Err(e) if !c.about.is_empty() => {
+                    c.note(Level::Warn, format!("erro: {e}"));
+                    Ok(())
+                }
+                done => done,
+            })
             .and_then(|()| self.asking());
         self.drain();
         if self.running.is_empty() {
@@ -2729,15 +2804,16 @@ impl<'a> Chat<'a> {
         self.settle_requests(n, heard, &charged, &out, fate)?;
         // As que ele leu no meio seguem com a que abriu o turno: ele não respondeu nenhuma.
         if let Some(to) = to {
-            let own = std::iter::once((&body, deep, &images));
-            for (text, deep, images) in
-                own.chain(heard.iter().map(|w| (&w.body, w.deep, &w.images)))
+            let own = std::iter::once((n, &body, deep, &images));
+            for (n, text, deep, images) in
+                own.chain(heard.iter().map(|w| (w.n, &w.body, w.deep, &w.images)))
             {
                 let route = Route {
                     ws: to.id.clone(),
                     why: Why::Brain,
                 };
-                self.send(text, Some(route), deep, images.clone())?;
+                let id = requests::origin(&self.c, n)?;
+                self.resend(Some(id), text, route, deep, images.clone())?;
             }
         }
         Ok(())
@@ -3076,6 +3152,19 @@ impl<'a> Chat<'a> {
         }
         self.beside();
         self.talk();
+        Ok(())
+    }
+
+    /// O recibo de cada mensagem, quando muda, depois do que nasceu dela.
+    fn fates(&mut self) -> Res<()> {
+        for f in requests::fates(&self.c)? {
+            if self.fated.get(&f.id) == Some(&f) {
+                continue;
+            }
+            self.fated.insert(f.id.clone(), f.clone());
+            let requests::Fate { id, fate, note, to } = f;
+            self.out(Out::Fate { id, fate, note, to });
+        }
         Ok(())
     }
 
@@ -3974,6 +4063,7 @@ fn card_out(p: &actions::Proposal) -> Res<Out> {
     let (verb, doing, done) = actions::verbs(&p.kind);
     Ok(Out::Proposal {
         id,
+        from: p.from.clone(),
         ws: p.ws.clone(),
         at: p.at,
         kind: p.kind.clone(),
@@ -4084,7 +4174,7 @@ fn web_research(cfg: &Config, p: &actions::Proposal) -> Res<actions::Done> {
         &[],
         true,
         p.args["complexo"] == true,
-        &json!({"ws": p.ws, "nucleo": std::process::id()}),
+        &json!({"ws": p.ws, "nucleo": std::process::id(), "de": p.from}),
     )?;
     Ok(actions::Done::new("a pesquisa na web começou", None))
 }
@@ -6003,15 +6093,20 @@ pub mod tests {
     /// Como `run`, uma mensagem por vez: cada uma só vai com a resposta da anterior na tela, então nenhuma
     /// entra no turno da outra.
     fn run_in_turns(cfg: &Config, said: &[&str]) -> Vec<Out> {
+        run_each(cfg, said.iter().map(|text| line(text)).collect())
+    }
+
+    fn run_each(cfg: &Config, inputs: Vec<In>) -> Vec<Out> {
         let ((itx, irx), (otx, orx)) = (channel(), channel());
         let mut outs = Vec::new();
         let engine = {
             let cfg = cfg.clone();
             std::thread::spawn(move || core(&cfg, irx, otx, true).map_err(|e| e.to_string()))
         };
-        for text in said {
-            itx.send(line(text)).unwrap();
-            while !matches!(outs.last(), Some(Out::Done { .. })) {
+        for i in inputs {
+            let answers = matches!(i, In::Line { .. });
+            itx.send(i).unwrap();
+            while answers && !matches!(outs.last(), Some(Out::Done { .. })) {
                 outs.push(
                     orx.recv_timeout(Duration::from_secs(60))
                         .expect("o fim do turno"),
@@ -6458,12 +6553,10 @@ pub mod tests {
             })
             .collect();
         assert_eq!(queues.len(), 2, "{queues:?}");
-        assert_eq!(
-            queues[0].1,
-            [Queued {
-                ws: "pedidos".into(),
-                text: "e depois?".into()
-            }]
+        let first = &queues[0].1[..];
+        assert!(
+            matches!(first, [Queued { ws, text, id: Some(_) }] if ws == "pedidos" && text == "e depois?"),
+            "{first:?}"
         );
         assert!(queues[1].1.is_empty() && queues[1].0 < pedidos[0]);
         assert!(texts(&outs).contains(&"resposta 2"), "{outs:#?}");
@@ -7268,6 +7361,26 @@ pub mod tests {
         // Aberta de novo (a tela recarregou), vem tudo outra vez.
         r.input(open("trabalho:b")).unwrap();
         assert_eq!(kinds(&unbusy(&rx)), ["side", "talk"]);
+        // O aviso de uma análise é da conversa que a pediu, mesmo que saia com o operador escrevendo na ficha.
+        for (id, ws) in [("analise:p", "pedidos"), ("analise:q", "pesquisa:a")] {
+            let mut s = tasks::tests::research(id, ws);
+            (s.task.title, s.task.started_at) = (id.into(), 0);
+            s.espera = Some(tasks::Awaited::default());
+            tasks::save(&tasks::path(&cfg, id), &s).unwrap();
+        }
+        r.input(to("trabalho:b", "e isto?")).unwrap();
+        let outs = unbusy(&rx);
+        let of = |id: &str| {
+            outs.iter().find_map(|o| match o {
+                Out::Note { text, ws, .. } if text.contains(id) => Some(ws.as_str()),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            (of("analise:p"), of("analise:q")),
+            (Some(""), Some("pesquisa:a")),
+            "{outs:#?}"
+        );
 
         // O que dá para ler e não para conversar, e o que não abre: o motivo vai na ficha.
         r.input(open("trabalho:c")).unwrap();
@@ -8864,6 +8977,15 @@ pub mod tests {
         as_brain(&cfg, || crate::sessions::ask(&cfg, &args, true)).unwrap();
         std::fs::remove_file(&mine).unwrap();
         until(&done);
+        // A volta é da mensagem que pediu a análise, e não da que abriu o turno em que ela entrou.
+        until(&|o| matches!(o, Out::Busy { busy: true }));
+        let back = actions::read_at(&actions::turn_file(&cfg, fronts::GERAL)).unwrap();
+        let asked = tasks::all(&cfg)
+            .into_iter()
+            .find(|t| t.task.id != "analise:1");
+        let asked = asked.unwrap().task.from;
+        assert_eq!(back["id"].as_str(), asked.as_deref());
+        assert!(asked.is_some());
         until(&done);
         itx.send(In::Quit).unwrap();
         engine.join().unwrap().unwrap();
@@ -9103,7 +9225,7 @@ pub mod tests {
                 ..Default::default()
             },
         };
-        let outs = run(
+        let outs = run_each(
             &cfg,
             vec![
                 line("oi"),

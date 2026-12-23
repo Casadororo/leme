@@ -1568,7 +1568,34 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
             );
             end(18);
         } else if line.contains("trabalho") {
-            if line.contains("diz ao trabalho") {
+            if line.contains("três trabalhos") {
+                // Uma mensagem que vira três: o recibo dela leva aos três.
+                for (name, brief) in [
+                    (
+                        "contar os arquivos",
+                        "Conte os arquivos da raiz da loja, sem mudar nada.",
+                    ),
+                    (
+                        "listar a raiz",
+                        "Liste os arquivos da raiz da loja, sem mudar nada.",
+                    ),
+                    (
+                        "conferir a raiz",
+                        "Confira as pastas da raiz da loja, sem mudar nada; se precisar de uma decisão, pergunte.",
+                    ),
+                ] {
+                    step(n, "comecar_trabalho");
+                    demo_mcp(
+                        &exe,
+                        "comecar_trabalho",
+                        json!({"repo":"acme/loja","nome":name,"briefing":brief,"ordem":"começa três trabalhos","motivo":"o operador pediu"}),
+                    );
+                }
+                say(
+                    n,
+                    "Comecei os três na acme/loja, um para cada pedido. Eu aviso o que terminar ou precisar de você.",
+                );
+            } else if line.contains("diz ao trabalho") {
                 step(n, "tarefa");
                 let resp = demo_mcp(&exe, "tarefa", json!({}));
                 let id = re_trabalho_id

@@ -212,9 +212,10 @@ async function inMain(port: number, expression: string): Promise<void> {
  * escuro, para os prints de cada tela nos dois temas. `click()` clica na última notificação pedida: no
  * demo nenhuma sai na área de trabalho, o processo principal anota o pedido em notificacoes.txt e clica
  * na última quando `<demo>/clicar-notificacao` muda (`main.cjs`). O app empacotado ignora o LEME_DEMO, então
- * a pasta do demo vai também em `--leme-demo`; com `demoFlag: false`, só a variável, e abre o leme de verdade. */
+ * a pasta do demo vai também em `--leme-demo`; com `demoFlag: false`, só a variável, e abre o leme de verdade. As peças
+ * só se movem com `motion`: nos outros testes, uma animação só atrasaria o clique. */
 export async function launch(
-  opts: { scale?: number; demo?: string; env?: Record<string, string>; flags?: string[]; demoFlag?: false; until?: 'abrindo'; inspect?: boolean } = {},
+  opts: { scale?: number; demo?: string; motion?: boolean; env?: Record<string, string>; flags?: string[]; demoFlag?: false; until?: 'abrindo'; inspect?: boolean } = {},
 ): Promise<{ page: Page; click(): void; main(expression: string): Promise<void>; close(): Promise<void> }> {
   for (const [app, demo] of open) {
     killApp(app)
@@ -244,7 +245,7 @@ export async function launch(
           // Sem LEME_SCHEME, o tema é o da janela (o das configurações): o Playwright, ao se ligar, fixa o
           // claro na página.
           const scheme = process.env.LEME_SCHEME
-          await page.emulateMedia({ colorScheme: scheme === 'dark' || scheme === 'light' ? scheme : null })
+          await page.emulateMedia({ colorScheme: scheme === 'dark' || scheme === 'light' ? scheme : null, reducedMotion: opts.motion ? 'no-preference' : 'reduce' })
           return {
             page,
             click: () => fs.writeFileSync(path.join(demo, 'clicar-notificacao'), `${++clicks}\n`),
