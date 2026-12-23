@@ -157,10 +157,30 @@ com os PRs dele (até 4 e «+N») e os reviews numa linha que abre. O merge tamb
 conversa (continua na memória e no resumo), e as linhas antigas do vigia em `tela.jsonl` não voltam ao
 reabrir. Se a busca falha, a lista fica como estava.
 
+**O painel dos PRs.** Também na mesma transação, a tabela `pull` é refeita com todos: os abertos do
+operador, os que pedem a revisão dele e os que entraram hoje, cada um no seu grupo (`vermelho`,
+`revisao`, `aberto`, `entrou`, `review`), com o que fazer em palavras e o trabalho do leme de que
+nasceu. O `Out::Prs` leva a lista e a hora da última olhada que deu certo; se a busca falha, os dois
+ficam como estavam, e a tela diz de quando são. O que entrou sai do painel à meia-noite.
+
+**Sem rede.** Uma mensagem que falha por não alcançar o Claude (`brain::no_network`: nenhuma resposta
+chegou, nem a de um erro dele) liga o `Out::Offline`, e a tela pode dizer «sem rede». Enquanto isso, o vigia
+olha o GitHub a cada 20 s em vez de 5 min. Desliga com a primeira mensagem que dá certo ou com a primeira
+olhada que começou depois da falha. É um aviso, e nada se segura por ele: sem o `gh`, só uma mensagem que
+dá certo diz que a rede voltou.
+
+**O PR que nasceu de um trabalho.** Só dele a aprovação e o merge viram linha da conversa (o evento
+`pr`), na frente do trabalho e com o link; os dois na mesma passada são uma linha só. Nasceu do trabalho
+o PR que está entre os dele (`agents::linked`) e foi criado depois do começo; o que dois trabalhos têm
+fica sem dono, porque não se sabe de qual é. O merge que o próprio leme fez já se disse no fim da ação,
+e na manhã o resumo cobre os dois. O cérebro recebe a linha na mensagem seguinte, como a de um lembrete,
+para um «então mergeia» não chegar sem assunto.
+
 **O resumo do dia.** A passada cuja anterior foi num dia antes e há mais de uma hora (o leme ficou
 fechado, ou a máquina dormiu) é a da abertura do dia. Na mesma transação, ela grava também um evento
 `resumo`: a linha «desde ontem às 19:07: …» com as mudanças dos PRs abertos e os merges que achou, um
-item por PR, e a lista dos eventos que cobre (`cobre`). A conversa mostra só o resumo, numa linha que
+item por PR, e a lista dos eventos que cobre (`cobre`). O `Out::Event` dele leva os itens e o começo do
+período (`items` e `since`), para a tela separar o que entrou do resto. A conversa mostra só o resumo, numa linha que
 não se junta às outras; os eventos cobertos ficam no banco, e o cérebro recebe os do vigia como
 sempre. A anterior é lida dentro da transação: dois núcleos abertos não resumem duas vezes. Sem
 mudança, não há linha. No `watcher`, o vigia roda antes do ingest, e os retratos dos merges novos vão

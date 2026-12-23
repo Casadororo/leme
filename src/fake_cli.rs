@@ -872,6 +872,12 @@ fn brain_mode(args: &[String], all: &str) {
             );
             continue;
         }
+        if line.contains("CAI_A_REDE") {
+            out(
+                "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"API Error: Unable to connect to API (ENOTFOUND)\"}",
+            );
+            continue;
+        }
         // Uma falha passageira da API: sempre, ou só na primeira tentativa.
         let once = line.contains("TROPECO") && !std::path::Path::new("tropecou").exists();
         if once || down.is_some() || line.contains("SOBRECARGA") {

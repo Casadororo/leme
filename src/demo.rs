@@ -1567,6 +1567,10 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 "Propus o card abaixo no quadro acme-loja; nada é criado sem a sua decisão.",
             );
             end(18);
+        } else if line.contains("cai a rede") {
+            demo_out(
+                r#"{"type":"result","is_error":true,"total_cost_usd":0,"result":"API Error: Unable to connect to API (ENOTFOUND)"}"#,
+            );
         } else if line.contains("trabalho") {
             if line.contains("três trabalhos") {
                 // Uma mensagem que vira três: o recibo dela leva aos três.
@@ -1999,7 +2003,8 @@ fn memory(cfg: &Config) -> Res<()> {
 /// O resumo de um merge que chega logo depois de abrir, para a linha de evento aparecer; uma vez por pasta, como
 /// um merge de verdade, para o demo reaberto não ver o mesmo merge de novo. Com `LEME_DEMO_PRS`, no
 /// lugar do merge, o que mudou nos PRs abertos (`prs_later`); com `LEME_DEMO_RESUMO`, o resumo do dia
-/// de quem abre o leme fechado desde ontem.
+/// de quem abre o leme fechado desde ontem; com `LEME_DEMO_PRS=entrou`, a aprovação e o merge de dois
+/// PRs que nasceram de um trabalho do leme.
 pub fn events_later(cfg: &Config) {
     // `LEME_DEMO_LENTO_ABRIR` (segundos): o núcleo demora a responder, como num disco lento.
     env_sleep("LEME_DEMO_LENTO_ABRIR");
@@ -2022,7 +2027,7 @@ pub fn events_later(cfg: &Config) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(1500));
         if let Some(cfg) = prs {
-            if let Err(e) = prs_later(&cfg, day) {
+            if let Err(e) = prs_later(&cfg, day, full) {
                 eprintln!("leme serve: os PRs do demo falharam: {e}");
             }
             return;
@@ -2053,8 +2058,9 @@ pub fn events_later(cfg: &Config) {
 /// O vigia de verdade, em duas passadas, com um `gh` de mentira: a primeira grava o estado dos PRs
 /// abertos, a segunda vê dois CIs vermelhos e um review pedido, e a conversa ganha a linha deles.
 /// Com `day`, a segunda é a da abertura do dia: a anterior foi ontem às 19:07, dois PRs entraram
-/// desde então, e a conversa ganha o resumo. Uma vez por pasta.
-fn prs_later(cfg: &Config, day: bool) -> Res<()> {
+/// desde então, e a conversa ganha o resumo. O painel dos PRs tem um de cada estado (`Pull`). Uma vez
+/// por pasta.
+fn prs_later(cfg: &Config, day: bool, full: bool) -> Res<()> {
     let c = db::open(&cfg.db_path())?;
     let seen: i64 = c.query_row(
         "SELECT count(*) FROM event WHERE kind = 'github'",
@@ -2065,8 +2071,31 @@ fn prs_later(cfg: &Config, day: bool) -> Res<()> {
         return Ok(());
     }
     let now = time::now_ms();
-    let at = time::minute(now - 2 * 3_600_000, 0).replace(' ', "T") + ":00Z";
-    let merged: Vec<(i64, &str)> = if day {
+    // Os que entraram, hoje, a qualquer hora em que o demo rode.
+    let today = time::day_start(now, cfg.tz_hours);
+    let at = time::iso((now - 2 * 3_600_000).max(today));
+    // O trabalho do leme de que nasceram dois PRs: um aprovado, e um aprovado e mergeado.
+    let born = std::env::var("LEME_DEMO_PRS").as_deref() == Ok("entrou");
+    if born {
+        let mut s = tasks::Saved::default();
+        let t = &mut s.task;
+        (t.id, t.kind) = ("trabalho:etiqueta".into(), "trabalho".into());
+        (t.title, t.ws) = ("Etiqueta de frete".into(), Some("pedidos".into()));
+        (t.state, t.place) = ("pronto".into(), "acme/loja".into());
+        t.started_at = now - 3 * 3_600_000;
+        t.ended_at = Some(now - 3_600_000);
+        t.summary = Some("A etiqueta aparece no resumo do pedido.".into());
+        t.prs = [(61, "Etiqueta no resumo"), (62, "Etiqueta no e-mail")]
+            .map(|(n, title)| tasks::Pr {
+                name: format!("acme/loja#{n}"),
+                title: title.into(),
+                state: "em revisão".into(),
+            })
+            .into();
+        s.repos = vec!["acme/loja".into()];
+        tasks::save(&tasks::path(cfg, &s.task.id), &s)?;
+    }
+    let mut merged: Vec<(i64, &str)> = if day || full || born {
         vec![
             (28, "Tira a rota antiga de cupons"),
             (29, "Log do lote por pedido"),
@@ -2074,11 +2103,21 @@ fn prs_later(cfg: &Config, day: bool) -> Res<()> {
     } else {
         Vec::new()
     };
+    if born {
+        merged.push((62, "Etiqueta no e-mail"));
+    }
+    let ana = |minutes: i64| {
+        json!({"nodes": [{"author": {"login": "ana"}, "state": "APPROVED",
+                          "submittedAt": time::iso((now - minutes * 60_000).max(today))}]})
+    };
+    let created = time::iso(now - 150 * 60_000);
     let nodes: Vec<serde_json::Value> = merged
         .iter()
-        .map(|(n, _)| {
+        .map(|(n, title)| {
             json!({"number": n, "url": format!("https://github.com/acme/loja/pull/{n}"),
-                   "mergedAt": at, "repository": {"nameWithOwner": "acme/loja"}})
+                   "title": title, "createdAt": created, "mergedAt": at,
+                   "repository": {"nameWithOwner": "acme/loja"},
+                   "latestReviews": if *n == 62 { ana(130) } else { json!({"nodes": []}) }})
         })
         .collect();
     let view = |n: &str| {
@@ -2104,8 +2143,29 @@ fn prs_later(cfg: &Config, day: bool) -> Res<()> {
         .to_string()
     };
     let (lote, cep) = ("Dedup da importação em lote", "Prazo de entrega por CEP");
+    // Um em revisão, um rascunho e, do trabalho, o que a Ana vai aprovar: nada disso espera o operador.
+    let with = |mut mine: Vec<serde_json::Value>, approved: bool| {
+        let mut review = pr(34, "Aviso de estoque baixo", "SUCCESS");
+        review["reviewRequests"] = json!({"totalCount": 1});
+        let mut draft = pr(35, "Cache do catálogo", "PENDING");
+        draft["isDraft"] = true.into();
+        mine.extend([review, draft]);
+        if born {
+            let mut p = pr(61, "Etiqueta no resumo", "SUCCESS");
+            p["createdAt"] = created.as_str().into();
+            p["reviewRequests"] = json!({"totalCount": 1});
+            if approved {
+                p["latestReviews"] = ana(5);
+            }
+            mine.push(p);
+        }
+        for p in &mut mine {
+            p["updatedAt"] = time::iso(now - 20 * 60_000).into();
+        }
+        json!(mine)
+    };
     let calm = world(
-        json!([pr(31, lote, "SUCCESS"), pr(33, cep, "PENDING")]),
+        with(vec![pr(31, lote, "SUCCESS"), pr(33, cep, "PENDING")], false),
         json!([]),
         &[],
     );
@@ -2135,7 +2195,7 @@ fn prs_later(cfg: &Config, day: bool) -> Res<()> {
         json!([pr(40, "Frete grátis por região", "SUCCESS")])
     };
     let news = world(
-        json!([pr(31, lote, "FAILURE"), pr(33, cep, "FAILURE")]),
+        with(vec![pr(31, lote, "FAILURE"), pr(33, cep, "FAILURE")], true),
         asked,
         &nodes,
     );

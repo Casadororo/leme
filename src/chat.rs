@@ -47,6 +47,10 @@ pub static CLOSING: AtomicBool = AtomicBool::new(false);
 /// ~20 tokens além delas). Bem mais que isso é o prefixo inteiro de novo.
 const CACHE_ALERT: i64 = 4_000;
 const WATCH_EVERY: Duration = Duration::from_secs(5 * 60);
+/// Sem rede, o vigia olha mais vezes: é a primeira olhada que dá certo que diz que ela voltou.
+const OFFLINE_EVERY: Duration = Duration::from_secs(20);
+/// O último turno falhou por falta de rede, e nada deu certo depois (`Chat::network`).
+static OFFLINE: AtomicBool = AtomicBool::new(false);
 /// Parado, o motor olha o banco por eventos novos (os vigias gravam de outra thread).
 const EVENTS_EVERY: Duration = Duration::from_secs(1);
 /// Depois de falar com um trabalho na conversa dele, por quanto tempo a resposta não vira também uma
@@ -369,6 +373,12 @@ pub enum Out {
         /// O que o «ver» abre, uma linha por item (os PRs que mudaram); vazio, não há «ver».
         #[serde(default)]
         detail: Vec<String>,
+        /// O resumo do dia (`kind` «resumo»): o que mudou em cada PR, e desde quando.
+        #[serde(default)]
+        items: Vec<crate::watch::DayItem>,
+        #[serde(default)]
+        #[cfg_attr(test, ts(type = "number | null"))]
+        since: Option<i64>,
     },
     /// O cérebro guardou na memória o que o operador mandou (`guardar_na_memoria`): a linha
     /// «guardei na memória», com o desfazer, que tira o fato do que vale.
@@ -472,6 +482,19 @@ pub enum Out {
     /// conversa mostra uma linha só e o painel a lista. Estado, como a agenda.
     Waiting {
         items: Vec<crate::watch::Waiting>,
+    },
+    /// O painel dos PRs (`watch::pulls`): os abertos do operador, os que pedem a revisão dele e os que
+    /// entraram hoje, a lista inteira a cada olhada no GitHub. `at` é a hora da última que deu certo.
+    /// Estado, como a agenda.
+    Prs {
+        items: Vec<crate::watch::Pull>,
+        #[cfg_attr(test, ts(type = "number | null"))]
+        at: Option<i64>,
+    },
+    /// Sem rede: uma mensagem falhou por falta de conexão com o Claude, e nada deu certo depois. Sai a
+    /// cada mudança. Estado, como a agenda.
+    Offline {
+        on: bool,
     },
     /// Uma imagem que a tela pediu (`In::Image`), como endereço `data:`; vazio se não há mais. Não se
     /// grava em `tela.jsonl`: a conversa guarda só o id.
@@ -826,6 +849,9 @@ pub struct Chat<'a> {
     sessions: Vec<crate::sessions::SessionRow>,
     /// Os PRs que esperam o operador e que a tela já recebeu.
     waiting: Vec<crate::watch::Waiting>,
+    pulls: (Vec<crate::watch::Pull>, Option<i64>),
+    /// Desde quando está sem rede.
+    offline: Option<i64>,
     /// As regras de trabalho que a tela já recebeu: a conversa as muda noutro processo (`leme mcp`).
     rules: Vec<Rule>,
     /// O que impede de ler o arquivo das regras, já dito na conversa.
@@ -919,13 +945,7 @@ fn plain_error(e: &str) -> String {
         || crate::worker::account_limit(e)
     {
         "o limite de uso da conta foi atingido por agora"
-    } else if has(&[
-        "connection error",
-        "econn",
-        "enotfound",
-        "fetch failed",
-        "network",
-    ]) {
+    } else if brain::no_network(e) {
         "não consegui falar com o Claude: confira a internet"
     } else if has(&["authentication", "401", "please run /login"]) {
         "a conta do Claude não está conectada: abra o `claude` e entre de novo"
@@ -1104,15 +1124,30 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
     Ok(())
 }
 
+/// O que está na hora de fazer: olhar o GitHub e a passada inteira, com o ingest. `last` e `looked`: há
+/// quanto tempo foi a última passada inteira e a última olhada.
+fn due(last: Option<Duration>, looked: Option<Duration>, offline: bool) -> (bool, bool) {
+    let whole = last.is_none_or(|t| t >= WATCH_EVERY);
+    let back = offline && looked.is_none_or(|t| t >= OFFLINE_EVERY);
+    (whole || back, whole)
+}
+
 /// A cada 5 min, ao lado da conversa: o vigia do gh (os merges e o que mudou nos PRs abertos viram
 /// eventos; na abertura do dia, o resumo) e o ingest (a memória acompanha as outras sessões). A
 /// primeira passada roda ao abrir, o vigia antes, para o resumo chegar logo; para quando `quit` liga.
+/// Sem rede, só o vigia, a cada 20 s.
 pub fn watcher(cfg: &Config, quit: &AtomicBool) {
     let mut last: Option<Instant> = None;
+    let mut looked: Option<Instant> = None;
     while !quit.load(Ordering::SeqCst) {
-        if last.is_none_or(|t| t.elapsed() >= WATCH_EVERY) {
-            last = Some(Instant::now());
+        let since = |t: Option<Instant>| t.map(|t| t.elapsed());
+        let (look, whole) = due(since(last), since(looked), OFFLINE.load(Ordering::SeqCst));
+        if look {
+            looked = Some(Instant::now());
             let _ = watch::pass(cfg, |a| check::run("gh", a));
+        }
+        if whole {
+            last = looked;
             if cfg.ingest_live() {
                 let _ = ingest::ingest(cfg);
             }
@@ -1170,6 +1205,8 @@ impl<'a> Chat<'a> {
             since: time::now_ms(),
             sessions: Vec::new(),
             waiting: Vec::new(),
+            pulls: (Vec::new(), None),
+            offline: None,
             rules: Vec::new(),
             rules_trouble: crate::rules::trouble(cfg),
             speech: Arc::default(),
@@ -2681,6 +2718,11 @@ impl<'a> Chat<'a> {
             contaminated,
             error: out.error.as_deref().map(plain_error),
         });
+        match &out.error {
+            Some(e) if brain::no_network(e) => self.network(false),
+            None if confirmed && !out.interrupted => self.network(true),
+            _ => {}
+        }
         if let Some(late) = &out.late {
             self.continuation(&ws, &asked_before, &session, late)?;
         }
@@ -3205,14 +3247,36 @@ impl<'a> Chat<'a> {
         Ok(())
     }
 
-    /// Os PRs que esperam o operador, para a linha da conversa e o painel: só quando mudou.
+    /// Os PRs que esperam o operador, para a linha da conversa e o painel, e o painel de todos: cada um
+    /// só quando mudou.
     pub(crate) fn waiting_panel(&mut self) -> Res<()> {
         let items = watch::waiting(&self.c)?;
         if items != self.waiting {
             self.waiting = items.clone();
             self.out(Out::Waiting { items });
         }
+        let today = time::day_start(time::now_ms(), self.cfg.tz_hours);
+        let pulls = watch::pulls(&self.c, today)?;
+        if pulls != self.pulls {
+            self.pulls = pulls.clone();
+            let (items, at) = pulls;
+            // Uma olhada no GitHub que começou depois da falha e deu certo: a rede voltou.
+            if self.offline.is_some_and(|since| at > Some(since)) {
+                self.network(true);
+            }
+            self.out(Out::Prs { items, at });
+        }
         Ok(())
+    }
+
+    /// Há rede ou não, para a tela: só quando muda.
+    fn network(&mut self, up: bool) {
+        if self.offline.is_none() == up {
+            return;
+        }
+        self.offline = (!up).then(time::now_ms);
+        OFFLINE.store(!up, Ordering::SeqCst);
+        self.out(Out::Offline { on: !up });
     }
 
     /// As regras de trabalho, quando mudaram desde a última vez que a tela as recebeu.
@@ -3809,7 +3873,14 @@ fn scan_events(cfg: &Config, c: &Connection, seen: i64) -> Res<(Vec<Out>, i64)> 
             .then(|| tasks::load(&tasks::path(cfg, tasks::task_of(&reference))).ok())
             .flatten()
             .filter(|s| matches!(s.task.kind.as_str(), "card" | "mensagem" | "merge"));
-        let link = made.as_ref().and_then(|s| s.task.link.clone());
+        let link = match &made {
+            Some(s) => s.task.link.clone(),
+            None if kind == "pr" => Some(Link {
+                url: reference.clone(),
+                label: "GitHub".into(),
+            }),
+            None => None,
+        };
         let open = match kind.as_str() {
             "tarefa" if made.is_some() => None,
             "tarefa" => Some(format!("/abrir {}", tasks::task_of(&reference))),
@@ -3820,9 +3891,10 @@ fn scan_events(cfg: &Config, c: &Connection, seen: i64) -> Res<(Vec<Out>, i64)> 
             "tarefa" | "trabalho" | "pesquisa" | "analise" => {
                 Some(tasks::task_of(&reference).to_string())
             }
-            "pergunta" => p["tarefa"].as_str().map(String::from),
+            "pergunta" | "pr" => p["tarefa"].as_str().map(String::from),
             _ => None,
         };
+        let day = kind == "resumo";
         out.push(Out::Event {
             id,
             at,
@@ -3834,6 +3906,8 @@ fn scan_events(cfg: &Config, c: &Connection, seen: i64) -> Res<(Vec<Out>, i64)> 
             link,
             task,
             detail: watch::detail(&p),
+            items: if day { watch::day_items(&p) } else { vec![] },
+            since: p["desde"].as_i64().filter(|_| day),
         });
     }
     Ok((out, last))
@@ -3898,6 +3972,8 @@ impl Screen {
                 | Out::Agenda { .. }
                 | Out::Sessions { .. }
                 | Out::Waiting { .. }
+                | Out::Prs { .. }
+                | Out::Offline { .. }
                 | Out::Image { .. }
                 | Out::Memory { .. }
                 | Out::Transcript { .. }
@@ -8445,6 +8521,8 @@ pub mod tests {
         let s = Screen::open(&path, tx.clone());
         let event = Out::Event {
             task: None,
+            items: vec![],
+            since: None,
             id: 9,
             at: 0,
             ws: None,
@@ -9314,6 +9392,58 @@ pub mod tests {
         );
         assert_eq!(saved_session(&cfg), Some(first));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Sem rede, a tela sabe uma vez, e sabe da volta: por uma mensagem que deu certo ou por uma olhada
+    /// no GitHub que começou depois da falha.
+    #[test]
+    fn a_failure_without_network_shows_until_something_works() {
+        brain::tests::use_fake_claude();
+        let cfg = config("sem-rede");
+        cfg.ensure_data_dir().unwrap();
+        let on = |outs: &[Out]| -> Vec<bool> {
+            let on = |o: &Out| match o {
+                Out::Offline { on } => Some(*on),
+                _ => None,
+            };
+            outs.iter().filter_map(on).collect()
+        };
+        let outs = run_in_turns(&cfg, &["CAI_A_REDE: oi", "CAI_A_REDE: e agora?", "oi"]);
+        assert_eq!(on(&outs), [true, false], "{outs:#?}");
+        let said = outs.iter().find_map(|o| match o {
+            Out::Done { error, .. } => error.clone(),
+            _ => None,
+        });
+        assert!(said.unwrap().contains("confira a internet"));
+
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let looked = |r: &Chat, at: i64| {
+            db::set_cursor(&r.c, watch::PRS, at as u64, 0).unwrap();
+        };
+        r.network(false);
+        assert!(OFFLINE.load(Ordering::SeqCst), "o vigia sabe");
+        let since = r.offline.unwrap();
+        looked(&r, since - 1);
+        r.waiting_panel().unwrap();
+        assert_eq!(
+            on(&unbusy(&rx)),
+            [true],
+            "a olhada de antes da falha não conta"
+        );
+        looked(&r, since + 1);
+        r.waiting_panel().unwrap();
+        assert_eq!(on(&unbusy(&rx)), [false]);
+        assert!(!OFFLINE.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+
+        // O que o vigia faz: a passada inteira no tempo dela, e sem rede só a olhada, mais vezes.
+        let ago = |s: u64| Some(Duration::from_secs(s));
+        assert_eq!(due(None, None, false), (true, true));
+        assert_eq!(due(ago(60), ago(60), false), (false, false));
+        assert_eq!(due(ago(60), ago(60), true), (true, false));
+        assert_eq!(due(ago(60), ago(5), true), (false, false));
+        assert_eq!(due(ago(300), ago(5), true), (true, true));
     }
 
     /// Só duas falhas que não passam trocam a sessão: uma passageira e outra desconhecida, não.

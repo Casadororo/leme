@@ -264,6 +264,8 @@ impl App {
             | Out::Agenda { .. }
             | Out::Sessions { .. }
             | Out::Waiting { .. }
+            | Out::Prs { .. }
+            | Out::Offline { .. }
             | Out::Rules { .. }
             | Out::Image { .. }
             | Out::Transcript { .. }
@@ -1075,6 +1077,8 @@ mod tests {
         assert_eq!(app.top, Some(32));
         app.out(Out::Event {
             task: None,
+            items: vec![],
+            since: None,
             id: 1,
             at: 0,
             ws: Some("pedidos".into()),
@@ -1124,6 +1128,8 @@ mod tests {
         assert_eq!(app.front, "pesquisa:a");
         app.out(Out::Event {
             task: None,
+            items: vec![],
+            since: None,
             id: 2,
             at: 0,
             ws: Some("pedidos".into()),
@@ -1140,6 +1146,8 @@ mod tests {
         );
         app.out(Out::Event {
             task: None,
+            items: vec![],
+            since: None,
             id: 3,
             at: 0,
             ws: None,
