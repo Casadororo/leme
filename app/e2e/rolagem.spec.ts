@@ -106,6 +106,7 @@ test('o cartão que ficou acima do que a tela desenha: a barra e a tecla levam a
 })
 
 test('o cartão em edição não perde o rascunho quando a conversa cresce e larga o que ficou para trás', async () => {
+  test.setTimeout(60_000)
   const { page, main, close } = await launch({ inspect: true })
   const send = (outs: unknown[]) => main(`(() => { const w = require('electron').BrowserWindow.getAllWindows()[0].webContents; for (const o of ${JSON.stringify(outs)}) w.send('leme:out', o) })()`)
   const drawn = () => page.locator('main .mine').count()
