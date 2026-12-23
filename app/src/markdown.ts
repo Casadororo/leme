@@ -27,8 +27,49 @@ const md = new Marked({
   },
 })
 
-/** O HTML de `text`. Markdown pela metade (a resposta ainda chegando) sai como o que já dá para
- * desenhar: uma cerca de código aberta é código até o fim, um `**` sem par fica como está. */
+/** O HTML de `text`. Uma cerca de código aberta é código até o fim; o resto do que ainda chega passa antes por `tidy`. */
 export function render(text: string): string {
   return md.parse(text, { async: false })
+}
+
+const FENCE = /^\s*(?:>\s*)*(`{3,}|~{3,})(.*)$/
+
+/** Uma cerca de código ainda aberta no fim do texto. */
+function fenced(lines: string[]): boolean {
+  let open = ''
+  for (const l of lines) {
+    const [, mark = '', rest = ''] = l.match(FENCE) ?? []
+    if (!open) open = mark
+    else if (mark.startsWith(open) && !rest.trim()) open = ''
+  }
+  return !!open
+}
+
+/** O texto enquanto chega, sem markdown pela metade: a tabela entra com a primeira linha inteira e cresce de linha em
+ * linha, o que abriu sem fechar (`**`, `*`, crase, link) se fecha, e a marca sem texto (`-`, `>`, `#`) espera. O que fica
+ * de fora aparece quando chega o resto, ou no fim, com o texto como veio. */
+export function tidy(text: string): string {
+  const lines = text.trimEnd().split('\n')
+  if (fenced(lines)) return text
+  let i = lines.length
+  while (i > 0 && lines[i - 1].startsWith('|')) i--
+  const table = lines.splice(i)
+  // Com menos barras que o cabeçalho, a linha sumiria e voltaria a cada palavra.
+  const bars = (l: string) => l.split('|').length
+  if (table.length && (!/\|\s*$/.test(table.at(-1)!) || bars(table.at(-1)!) < bars(table[0]))) table.pop()
+  if (table.length >= 3 && /^[|:\-\s]+$/.test(table[1])) return [...lines, ...table].join('\n')
+  if (!lines.length) return ''
+  let l = lines.pop()!.trimEnd().replace(/^\s*(#{1,6}|>|[-=]+|[-*+] \[.?\]?|[*+]|\d{1,3}[.)]|`{1,2}|~{1,2})$/, '')
+  const odd = (s: string, re: RegExp) => (s.match(re)?.length ?? 0) % 2 === 1
+  if (odd(l, /`/g)) l = l.endsWith('`') ? l.slice(0, -1).trimEnd() : `${l}\``
+  else l = l.replace(/\[([^\]`]*)\]\([^)`]*$/, '$1')
+  // Só o asterisco que pode abrir ou fechar algo: nem o da lista, nem o de dentro do código, nem o de uma conta.
+  const stars = () => l.replace(/`[^`]*`/g, '').replace(/^\s*\* /, '').replace(/\\\*|(?<=\s)\*(?=\s)/g, '')
+  const loose = () => [odd(stars(), /\*\*/g), odd(stars().replaceAll('**', ''), /\*/g)]
+  if (loose().includes(true)) {
+    l = l.replace(/\s*\*+$/, '')
+    const [strong, em] = loose()
+    l += (em ? '*' : '') + (strong ? '**' : '')
+  }
+  return [...lines, l].join('\n')
 }

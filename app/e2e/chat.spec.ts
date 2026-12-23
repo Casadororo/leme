@@ -360,7 +360,8 @@ test('palavra a palavra: a resposta aparece enquanto é escrita, e o texto intei
         const p = document.querySelector('[data-testid="partial"]')
         if (p) {
           w.seen = true
-          const n = p.textContent!.length
+          // A tabela entra de linha em linha, cada uma inteira: o ritmo é o do texto corrido.
+          const n = p.textContent!.length - (p.querySelector('table')?.textContent!.length ?? 0)
           if (n !== w.sizes.at(-1)) w.sizes.push(n)
         } else if (w.seen && document.querySelectorAll('.column .md').length === before) w.gap = true
       }).observe(document.body, { childList: true, subtree: true, characterData: true })
@@ -381,8 +382,7 @@ test('palavra a palavra: a resposta aparece enquanto é escrita, e o texto intei
     await expect(partial).toHaveCount(0)
     await expect(page.getByTestId('rodape')).toHaveCount(1)
     expect(await page.evaluate(() => (window as unknown as { gap: boolean }).gap)).toBe(false)
-    // No ritmo de leitura: o texto cresce em muitos passos pequenos, nunca de uma vez. (Ele pode
-    // encolher umas letras quando um negrito fecha e os asteriscos somem.)
+    // No ritmo de leitura: o texto cresce em muitos passos pequenos, nunca de uma vez.
     const sizes = await page.evaluate(() => (window as unknown as { sizes: number[] }).sizes)
     expect(sizes.slice(1).filter((n, i) => n > sizes[i]).length).toBeGreaterThan(10)
     expect(Math.max(...sizes.slice(1).map((n, i) => n - sizes[i]))).toBeLessThan(60)

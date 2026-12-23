@@ -4,7 +4,7 @@ import { expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { render } from '../src/markdown'
+import { render, tidy } from '../src/markdown'
 import { demoDir, launch, removeDir } from './app'
 
 /** Uma tag de verdade (não escapada) com `attr` no HTML. */
@@ -14,6 +14,49 @@ const tagWith = (html: string, attr: string) => new RegExp(`<[a-z][^>]*\\s${attr
 const OURS =
   /^<(\/?(p|h[1-6]|strong|em|del|code|pre|blockquote|[uo]l|li|table|thead|tbody|tr|t[hd])|\/(a|span)|br|hr|t[hd] align="(left|right|center)"|ol start="\d+"|code class="language-[^"<>]*"|span class="img"|input (checked="" )?disabled="" type="checkbox"|a href="(https?|mailto):[^"<>]*" title="[^"<>]*" target="_blank" rel="noopener noreferrer")>$/
 const foreign = (html: string) => (html.match(/<[^>]*>?/g) ?? []).filter((t) => !OURS.test(t))
+
+test.describe('o texto que chega', () => {
+  const plain = (md: string) => render(tidy(md)).replace(/<code>.*?<\/code>/g, '').replace(/<[^>]*>/g, '')
+
+  test('nenhum pedaço mostra marca solta, e a tabela cresce de linha em linha', () => {
+    const text = [
+      'Voltou, mas **não pelo mesmo motivo**: é a *importação em lote* e o `a * b`.',
+      '',
+      '## Onde está',
+      '',
+      '| PR | o quê |',
+      '|:-|:-|',
+      '| #12 | dedup do **webhook** |',
+      '| #31 | dedup da importação |',
+      '',
+      '* grava antes de conferir (`src/importacao.rs`)',
+      '- [x] confere',
+      '1. um',
+      '> uma citação',
+      '',
+      '---',
+      'Mais no [desenho](https://ex.dev/a) e no **fim**.',
+    ].join('\n')
+    const rows = new Set<number>()
+    for (let n = 0; n <= text.length; n++) {
+      const cut = text.slice(0, n)
+      const html = render(tidy(cut))
+      expect(plain(cut), `até «${cut.slice(-30)}»`).not.toMatch(/\*|\||`|\]\(|^\s*(#|&#62;|-)\s*$/m)
+      // Uma linha com o traço de baixo («texto» e, na seguinte, «-») não vira título.
+      expect(html.match(/<h\d/g)?.length ?? 0).toBeLessThanOrEqual(1)
+      rows.add(html.match(/<tr>/g)?.length ?? 0)
+      for (const row of html.match(/<tr>[\s\S]*?<\/tr>/g) ?? []) expect(row).toMatch(/PR|webhook|importação/)
+    }
+    expect([...rows]).toEqual([0, 2, 3])
+    // Inteiro, é o que o modelo escreveu.
+    expect(render(tidy(text))).toBe(render(text))
+  })
+
+  test('dentro de uma cerca de código aberta, nada se mexe', () => {
+    for (const text of ['```sh\nls **/*.rs | wc', '~~~\n| a', '```\na\n```\n\n```md\n- **x\n```js', '```sql\nselect `']) expect(tidy(text)).toBe(text)
+    expect(tidy('```\na\n```\n**x')).toBe('```\na\n```\n**x**')
+  })
+})
 
 test.describe('render', () => {
   test('HTML cru sai escapado: <script> e onerror não viram tag', () => {

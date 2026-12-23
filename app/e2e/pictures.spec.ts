@@ -72,6 +72,16 @@ scene('a resposta', async ({ page, take }) => {
   await take('app')
 })
 
+// A análise acaba depois de outra pergunta: a resposta dela vai para o fim, com o pedido citado.
+scene('a resposta que chega depois', async ({ page, take }) => {
+  await say(page, 'investiga na loja por que a importação está lenta')
+  await answered(page, 1)
+  await say(page, ASK)
+  await expect(page.getByTestId('cita')).toBeVisible({ timeout: 40_000 })
+  await expect(page.locator('.resposta .text').last()).toContainText('medir com o banco de verdade')
+  await take('resposta-depois')
+})
+
 scene('a resposta sendo escrita', async ({ page, take }) => {
   await say(page, ASK)
   await expect(page.getByTestId('partial')).toHaveText(/acme\/loja#12/)

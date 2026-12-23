@@ -5,7 +5,7 @@ import { ActionCard } from './ActionCard'
 import { age, layout, nextAge, ofTask, replyId, spot, type Chat, type Item, type Proposal, type Row, type Turn } from './chat'
 import { Icon } from './icons'
 import { Fold, Helm } from './Mark'
-import { render } from './markdown'
+import { render, tidy } from './markdown'
 import { ASKS, ended } from './pieces'
 import { Thumb } from './pictures'
 import { Day, isToday } from './Day'
@@ -186,7 +186,7 @@ function Paced({ text, from = 0, testId, full }: { text: string; from?: number; 
   useEffect(() => {
     if (!behind) full?.()
   }, [behind, full])
-  return <Markdown text={text.slice(0, shown)} testId={testId} />
+  return <Markdown text={tidy(text.slice(0, shown))} testId={testId} />
 }
 
 /** Uma resposta inteira: continua de onde o texto que crescia parou, ou aparece de uma vez (a que veio do histórico, ou
