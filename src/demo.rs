@@ -1323,13 +1323,13 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
         } else if line.contains("o que está agendado") {
             step(n, "agenda");
             let resp = demo_mcp(&exe, "agenda", json!({}));
-            let found = re_agenda_count
-                .find(&resp)
-                .map(|m| m.as_str())
-                .unwrap_or("nada agendado");
+            let found = re_agenda_count.find(&resp).map(|m| m.as_str());
             say(
                 n,
-                &format!("Tem {found}: estão na barra ao lado, com a próxima vez de cada uma."),
+                &match found {
+                    Some(n) => format!("Tem {n}: na barra ao lado, com a próxima vez de cada uma."),
+                    None => "Não tem nada agendado.".into(),
+                },
             );
             end(8);
         } else if line.contains("cancela a do deploy") {
@@ -1406,7 +1406,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
             );
             say(
                 n,
-                "Comecei a pesquisa; ela aparece aqui embaixo enquanto roda.",
+                "Comecei a pesquisa; ela aparece na barra ao lado enquanto roda.",
             );
             end(12);
         } else if line.contains("/fundo") {
@@ -1633,7 +1633,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 );
                 say(
                     n,
-                    "Comecei as settings na acme/loja; o plano e o que ele muda aparecem aqui embaixo.",
+                    "Comecei as settings na acme/loja; o plano e o que ele muda aparecem na barra ao lado.",
                 );
             } else if line.contains("para o trabalho") {
                 step(n, "tarefa");
@@ -1664,7 +1664,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                     if made.contains("ainda não está liberada") {
                         "O trabalho de contar os arquivos ainda não começou: a pasta da acme/loja não está liberada. O Enter no cartão libera a pasta e começa."
                     } else if made.contains("não começou") {
-                        "O trabalho de contar os arquivos parou num aviso antes de começar; dá para tentar de novo ou cancelar aqui embaixo."
+                        "O trabalho de contar os arquivos parou num aviso antes de começar; dá para tentar de novo ou cancelar aqui."
                     } else {
                         "Comecei a contar os arquivos na acme/loja; o resultado chega aqui quando terminar."
                     },
@@ -1700,7 +1700,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 );
                 say(
                     n,
-                    "Comecei a corrigir a importação na acme/loja; o plano e o que ele muda aparecem aqui embaixo.",
+                    "Comecei a corrigir a importação na acme/loja; o plano e o que ele muda aparecem na barra ao lado.",
                 );
             } else {
                 step(n, "comecar_trabalho");

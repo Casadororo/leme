@@ -53,5 +53,5 @@ export function Icon({ n, size = 16, className }: { n: string; size?: number; cl
   )
 }
 
-export const KIND_ICON: Record<string, string> = { pesquisa: 'pesquisa', analise: 'pesquisa', trabalho: 'trabalho', card: 'card', envio: 'envio', mensagem: 'envio', merge: 'merge' }
+export const KIND_ICON: Record<string, string> = { pesquisa: 'pesquisa', analise: 'pesquisa', trabalho: 'trabalho', liberar: 'pasta', card: 'card', envio: 'envio', mensagem: 'envio', merge: 'merge' }
 export const SRC_ICON: Record<string, string> = { pr: 'merge', arquivo: 'arquivo', web: 'web', historico: 'historico', slack: 'slack', card: 'card', tabela: 'tabela' }

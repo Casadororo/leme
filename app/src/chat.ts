@@ -337,8 +337,12 @@ function apply(c: Chat, o: Action): Chat {
       const at = START.includes(o.kind) || o.kind === 'pergunta' || o.kind === 'resumo' ? c.items.length : above(c)
       return { ...c, items: [...c.items.slice(0, at), { k: 'event', e: o }, ...c.items.slice(at)] }
     }
-    case 'note':
-      return add({ k: 'note', level: o.level, text: o.text }, o.ws)
+    case 'note': {
+      if (o.level !== 'rule') return add({ k: 'note', level: o.level, text: o.text }, o.ws)
+      // A divisa entre a conversa de antes e a de agora: o cartão que ainda espera fica abaixo dela.
+      const at = tail(c.items)
+      return { ...c, items: [...c.items.slice(0, at), { k: 'note', level: o.level, text: o.text }, ...c.items.slice(at)] }
+    }
     case 'remembered':
       return add({ k: 'kept', id: o.id, text: o.text }, o.ws)
     case 'tap': {
@@ -412,8 +416,9 @@ export type Row = { k: 'item'; it: Item } | { k: 'start'; e: Event } | { k: 'end
 export function layout(items: Item[]): Row[] {
   const seen = (kinds: string[]) => new Set(items.flatMap((it) => (it.k === 'event' && kinds.includes(it.e.kind) && it.e.task ? [it.e.task] : [])))
   const [analyses, over] = [seen(['analise']), seen(['tarefa'])]
-  // O fim de uma ação cujo cartão está à vista na conversa não se repete: o cartão já tem o link.
-  const shownLinks = new Set(items.flatMap((it) => (it.k === 'card' && it.decided?.link ? [it.decided.link.url] : [])))
+  // O fim de uma ação cujo cartão está à vista na conversa não se repete: o cartão já diz o que houve. O id da tarefa de
+  // uma ação começa pelo tipo dela («card:…»), e só ela não tem o que abrir.
+  const decided = new Set(items.flatMap((it) => (it.k === 'card' && it.decided ? [it.p.kind] : [])))
   const rows: Row[] = []
   let before: Item | undefined
   for (const it of items) {
@@ -431,7 +436,7 @@ export function layout(items: Item[]): Row[] {
     else if (START.includes(e.kind) && e.task) {
       if (e.kind === 'analise' || !over.has(e.task)) rows.push({ k: 'start', e })
     } else if (e.kind === 'tarefa') {
-      if ((e.task && analyses.has(e.task)) || (e.link && shownLinks.has(e.link.url))) continue
+      if ((e.task && analyses.has(e.task)) || (!e.open && decided.has(e.task?.split(':')[0] ?? ''))) continue
       if (last?.k === 'ends') last.es.push(e)
       else rows.push({ k: 'ends', es: [e] })
       // O lembrete e o resumo do dia ficam numa linha só deles, nunca no meio dos avisos seguidos.
@@ -439,6 +444,13 @@ export function layout(items: Item[]): Row[] {
     else rows.push({ k: 'events', es: [e] })
   }
   return rows
+}
+
+/** O que um aviso diz, sem a hora nem a frente que o núcleo põe na frente da linha: elas ficam no `title`. */
+export function plain(e: Event): string {
+  const said = e.line.replace(/^(\d{4}-\d\d-\d\d )?\d\d:\d\d · /, '')
+  const text = e.ws && said.startsWith(`${e.ws} · `) ? said.slice(e.ws.length + 3) : said
+  return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
 /** A conversa com um trabalho, nos mesmos itens da principal. */

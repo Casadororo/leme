@@ -229,16 +229,18 @@ function To({ to }: { to: string }) {
 /** O que falhou antes de escrever, com o motivo, ou a parada em dúvida, que nunca se refaz sozinha: a frase primeiro, e o
  * texto da própria ferramenta (um timeout, um 502) guardado embaixo. */
 function Trouble({ c }: { c: Card }) {
-  const [said, ...rest] = c.decided!.line.split('\n')
+  const [first, ...rest] = c.decided!.line.split('\n')
+  const failed = c.decided!.status === 'falhou'
+  const said = failed ? first : first.charAt(0).toUpperCase() + first.slice(1)
   return (
     <>
       <p className="porque aviso" data-testid="decisao">
-        {c.decided!.status === 'falhou' && 'Não deu certo: '}
+        {failed && 'Não deu certo: '}
         {said}
       </p>
       {rest.length > 0 && (
         <details className="ids tool-text">
-          <summary>ver tudo</summary>
+          <summary>O que a ferramenta respondeu</summary>
           <pre data-testid="texto-da-ferramenta">{rest.join('\n')}</pre>
         </details>
       )}
@@ -251,7 +253,7 @@ function told(p: Proposal): [string, string] {
   const place = p.to.split(' · ')[0]
   switch (p.kind) {
     case 'envio':
-      return [`${p.done} em ${place}`, p.text]
+      return [`${p.done} em ${place}`, p.text.replace(/\*/g, '')]
     case 'card':
       return [p.done, p.to]
     case 'trabalho':

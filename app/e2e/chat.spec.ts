@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
-import { age, empty, keyFor, layout, needs, nextCard, step, type Chat, type Event, type Item, type Proposal } from '../src/chat'
+import { age, empty, keyFor, layout, needs, nextCard, plain, step, type Chat, type Event, type Item, type Proposal } from '../src/chat'
 import { demoDir, launch, reads, removeDir, say } from './app'
 
 // A ordem da conversa, no Node, sem o app: o começo de uma tarefa não aparece, o resultado entra quando ela acaba, e o
@@ -23,6 +23,18 @@ test('o resultado de uma tarefa entra onde ela acabou, acima do que espera o ope
   expect(rows(run(waits, event('tarefa', 'a'), event('tarefa', 'b')))).toEqual(['ends a+b', 'ask', 'start', 'text', 'card'])
   // Respondida, a pergunta já é conversa: o que chega vem depois dela.
   expect(rows(run(waits, task('c', 'rodando'), event('tarefa', 'a')))).toEqual(['start', 'ask', 'start', 'ends a', 'text', 'card'])
+  // Ao reabrir, o cartão que espera fica abaixo da divisa.
+  expect(rows(run(empty, answer, card, { t: 'note', level: 'rule', text: '' }))).toEqual(['text', 'note', 'card'])
+  // O fim de uma ação não se repete embaixo do cartão dela, tenha dado certo ou não; sem o cartão à vista, aparece.
+  const failed = { t: 'decided', id: 1, status: 'falhou', line: 'não enviou', link: null, retry: true, check: false }
+  expect(rows(run(empty, answer, card, failed, event('tarefa', 'envio:x')))).toEqual(['text', 'card'])
+  expect(rows(run(empty, answer, event('tarefa', 'envio:x')))).toEqual(['text', 'ends envio:x'])
+})
+
+test('um aviso se lê sem a hora nem a frente que o núcleo põe antes dele', () => {
+  const of = (line: string, ws: string | null) => plain({ line, ws } as unknown as Event)
+  expect(of('09:12 · pedidos · lembrete: conferir a versão', 'pedidos')).toBe('Lembrete: conferir a versão')
+  expect(of('2026-12-21 19:07 · desde ontem: 1 PR mergeado', null)).toBe('Desde ontem: 1 PR mergeado')
 })
 
 // De quem são as teclas, no Node: do primeiro cartão que chegou depois da última mensagem do operador, e o
@@ -89,7 +101,7 @@ test('a conversa: a resposta com os passos dobrados, evento e o cartão decidido
     // No rodapé da resposta, só o que ela usou: o tempo e o custo ficam nos passos.
     await expect(page.getByTestId('rodape')).toHaveText('lembrou 5')
 
-    await expect(page.locator('.event').last()).toHaveText(/desde ontem às 19:07: 1 PR mergeado \(acme\/loja#31\)$/)
+    await expect(page.locator('.event').last()).toHaveText('Desde ontem às 19:07: 1 PR mergeado (acme/loja#31)')
 
     // O cartão: editar troca o texto e pede a decisão de novo; Enviar manda pelo enviador.
     await say(page, 'responde no fio do time que voltou por outro motivo')

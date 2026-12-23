@@ -1,7 +1,7 @@
 // O que uma tarefa deixa na conversa: o resultado quando acaba, a pergunta que espera uma resposta e os avisos. O que
 // anda está na barra e na ficha.
 import { useContext, useEffect, useState } from 'react'
-import type { Event } from './chat'
+import { plain, type Event } from './chat'
 import { Files, Parts, Prs } from './details'
 import { Icon, KIND_ICON } from './icons'
 import { Mark } from './Mark'
@@ -12,8 +12,9 @@ import { elapsed, look, share } from './tasks'
 
 type Open = (line: string) => void
 
-/** O que você disse a ela e não chegou: a única notícia de uma tarefa que ainda anda. */
-const lost = (t: Task) => (ended(t) ? undefined : t.told.find((m) => m.error))
+/** O que você disse a ela e não chegou: a única notícia de uma tarefa que ainda anda. Parada numa pergunta, quem o diz é a
+ * própria pergunta. */
+const lost = (t: Task) => (ended(t) || t.state === ASKS ? undefined : t.told.find((m) => m.error))
 
 /** O resultado de uma tarefa, e, quando a conversa segue, uma linha, que o clique abre. */
 export function Block({ t, opened, open, last }: { t: Task; opened: string | null; open: Open; /** É a última coisa da conversa. */ last: boolean }) {
@@ -221,7 +222,9 @@ export function Notice({ e, open }: { e: Event; open: Open }) {
     <div className="aviso" data-testid={`aviso-${e.kind}`} data-m={`e:${e.id}`} data-home="conversa">
       <p className={`event ${e.kind}`}>
         <Icon n={e.kind === 'tarefa' ? 'check' : e.kind === 'lembrete' ? 'sino' : e.kind === 'github' || e.kind === 'resumo' ? 'merge' : 'seta'} size={14} />
-        <span className="ev-line">{e.line}</span>
+        <span className="ev-line" title={e.line}>
+          {plain(e)}
+        </span>
         {e.open && (
           <button className="link" onClick={() => open(e.open!)}>
             abrir
@@ -255,7 +258,7 @@ export function Notices({ list, open }: { list: Event[]; open: Open }) {
       <p className="event">
         <Icon n="sino" size={14} />
         <b>{list.length} avisos</b>
-        <span className="evnames">{list.map((e) => e.line).join(' · ')}</span>
+        <span className="evnames">{list.map(plain).join(' · ')}</span>
         <button className="link" aria-expanded={shown} onClick={() => setShown(!shown)}>
           {shown ? 'fechar' : 'ver'}
         </button>
@@ -264,7 +267,7 @@ export function Notices({ list, open }: { list: Event[]; open: Open }) {
         <ul className="evlist">
           {list.map((e) => [
             <li key={e.id}>
-              <span>{e.line}</span>
+              <span title={e.line}>{plain(e)}</span>
               {e.open && (
                 <button className="link" onClick={() => open(e.open!)}>
                   abrir

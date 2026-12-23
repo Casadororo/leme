@@ -16,7 +16,7 @@ import type { Told } from './protocol/Told'
 import { Ask, Batch, Block, Notice, Notices, Question } from './Results'
 
 /** Quando a janela abriu: a divisa entre a conversa de antes e a de agora. */
-const OPENED = new Date(performance.timeOrigin)
+const OPENED = new Date()
 const opened = () => {
   const day = OPENED.toDateString() === new Date().toDateString() ? 'hoje' : OPENED.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })
   return `reaberto ${day} às ${OPENED.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
@@ -252,7 +252,7 @@ export function Answering({ t, talk, answer }: { t?: Task; talk: Told[]; answer:
   const mine = last && last.from === null && last.error === null
   if (t?.state === 'rodando' || (mine && last.read === null)) {
     return (
-      <p className="answering" data-testid="escrevendo" role="status">
+      <p className="passo" data-testid="escrevendo" role="status">
         <Helm />
         {(!(mine && last.read === null) && t?.progress) || 'escrevendo…'}
       </p>

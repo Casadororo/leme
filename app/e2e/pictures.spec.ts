@@ -66,12 +66,10 @@ const ASK = 'a tabela_pedidos voltou a duplicar linha?'
 const THREAD = 'responde no fio do time que a duplicação voltou por outro motivo'
 
 // A conversa.
-scene('a resposta, com os passos abertos', async ({ page, take }) => {
+scene('a resposta', async ({ page, take }) => {
   await say(page, ASK)
   await answered(page, 1)
   await take('app')
-  await page.getByTestId('rodape').getByRole('button').last().click()
-  await take('passos')
 })
 
 scene('a resposta sendo escrita', async ({ page, take }) => {
@@ -97,10 +95,10 @@ scene('a frente da conversa, e as ligadas a ela', async ({ page, take }) => {
   await take('frente')
 })
 
-scene('o turno difícil, com «pensou a fundo» nos passos', async ({ page, take }) => {
+scene('o turno difícil, com os passos abertos', async ({ page, take }) => {
   await say(page, 'me dá a consulta genérica dos pedidos repetidos por chave')
   await answered(page, 1)
-  await page.getByTestId('rodape').getByRole('button').last().click()
+  await page.getByTestId('rodape').getByRole('button', { name: /^pensou a fundo/ }).click()
   await take('pensar-fundo')
 })
 
@@ -300,7 +298,7 @@ scene('a pesquisa: rodando na barra, pronta, e a conversa dela', async ({ page, 
   await expect(task.locator('.agora')).toContainText(/Vou procurar|Agora vou comparar/, { timeout: 20_000 })
   await expect(task.getByTestId('fontes')).toBeVisible({ timeout: 20_000 })
   await take('pesquisa-rodando', 'agora')
-  await is(task, 'pronta', 30_000)
+  await is(task, 'pronto', 30_000)
   await take('pesquisa-pronta')
   await openRow(task)
   await tell(page, 'e o webhook, precisa mudar também?')
@@ -374,8 +372,10 @@ scene('a agenda: as ordens na barra e a novidade que virou resultado', async ({ 
 })
 
 scene('a agenda na conversa: o que passou com o leme fechado, e o lembrete na hora', async ({ page, demo, take }) => {
-  await say(page, 'o que está agendado?')
+  await say(page, 'toda segunda às 9h, os meus PRs abertos há mais de 3 dias')
   await answered(page, 1)
+  await say(page, 'o que está agendado?')
+  await answered(page, 2)
   order(demo, { id: 'agenda:agora', kind: 'lembrete', title: 'conferir a versão no ar', next: Date.now() + 1000 })
   await expect(page.locator('.event.lembrete')).toBeVisible({ timeout: 10_000 })
   await take('agenda-conversa')
