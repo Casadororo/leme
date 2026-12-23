@@ -63,5 +63,7 @@ button.frente:hover { color: var(--fg); background: color-mix(in srgb, var(--fg)
   .lateral:not(.larga) section + section { border-top: 1px solid var(--line); padding-top: 10px; }
   .lateral:not(.larga) .item { padding: 7px 10px; }
   .lateral:not(.larga) > footer button { padding: 0; justify-content: center; }
+  /* Por cima da folha, que fica onde estava. */
+  .lateral.larga ~ .folha { margin-left: 54px; }
   .lateral.larga { position: absolute; z-index: 8; left: 0; top: 0; bottom: 0; width: 340px; background: var(--bg); box-shadow: var(--shadow-pop); }
 }
