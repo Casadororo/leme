@@ -78,8 +78,7 @@ export function useDictation(slot: 'main' | 'side', ears: RefObject<Ears>, voice
   const toggle = () => {
     if (ears.current.on) return ears.current.on()
     setErr(null)
-    voice.clearError()
-    voice.withVoice('stt', 'Gravar agora', () => void record())
+    voice.withVoice('Gravar agora', () => void record())
   }
   ears.current[slot] = toggle
 
@@ -146,7 +145,7 @@ export const SpeakingButtons = ({ d }: { d: Dictation }) => (
   </>
 )
 
-/** O que deu errado ao ouvir a pessoa ou ao ler em voz alta, em cima da caixa como o «Sem rede»: fica até ela gravar de
+/** O que deu errado ao ouvir a pessoa, em cima da caixa como o «Sem rede»: fica até ela gravar de
  * novo, escrever ou fechar. */
 export const Misheard = ({ said: [what, then], again, close }: { said: Said; again?: () => void; close: () => void }) => (
   <div className="faixa aviso entra" role="status">

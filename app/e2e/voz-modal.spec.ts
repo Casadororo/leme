@@ -7,9 +7,7 @@ import path from 'node:path'
 import { demoDir, launch, removeDir } from './app'
 import { installVoiceMocks } from './voice-mocks'
 
-const ENGINE = ['runtime/libsherpa-onnx-c-api.so', 'runtime/sherpa-onnx-c-api.dll', 'runtime/libsherpa-onnx-c-api.dylib', 'parakeet/encoder.int8.onnx', 'parakeet/decoder.int8.onnx', 'parakeet/joiner.int8.onnx', 'parakeet/tokens.txt', 'parakeet/bpe.vocab'].concat(
-  ['duration_predictor.int8.onnx', 'text_encoder.int8.onnx', 'vector_estimator.int8.onnx', 'vocoder.int8.onnx', 'tts.json', 'unicode_indexer.bin', 'voice.bin'].map((f) => `supertonic/${f}`),
-)
+const ENGINE = ['runtime/libsherpa-onnx-c-api.so', 'runtime/sherpa-onnx-c-api.dll', 'runtime/libsherpa-onnx-c-api.dylib', 'parakeet/encoder.int8.onnx', 'parakeet/decoder.int8.onnx', 'parakeet/joiner.int8.onnx', 'parakeet/tokens.txt', 'parakeet/bpe.vocab']
 
 /** O motor instalado por fora do app (o `leme voz baixar` do terminal). */
 function installOutside(demo: string) {
@@ -36,7 +34,7 @@ async function open(voz?: 'ausente' | 'falha', inspect = false) {
   }
 }
 
-const voice = (page: Page) => page.evaluate(() => (window as unknown as { __voice: { opened: number; spoken: unknown[] } }).__voice)
+const voice = (page: Page) => page.evaluate(() => (window as unknown as { __voice: { opened: number } }).__voice)
 const modal = (page: Page) => page.getByTestId('modal-voz')
 /** Quanto já baixou, em MB, como o leitor de tela o diz. */
 const value = async (page: Page) => Number(await modal(page).getByRole('progressbar').getAttribute('aria-valuenow'))
@@ -57,7 +55,7 @@ test('sem o motor, o microfone e o atalho abrem o cartão sem abrir o microfone;
     await page.getByTestId('mic').click()
     await expect(modal(page)).toHaveAttribute('data-state', 'ausente')
     // O tamanho muda um pouco por sistema (a parte que roda o motor é de cada um).
-    await expect(modal(page)).toContainText(/62\d MB/)
+    await expect(modal(page)).toContainText(/(49|50)\d MB/)
     await expect(modal(page)).toContainText('a sua voz não sai do computador.')
     await expect(modal(page)).not.toContainText(/whisper|parakeet|sherpa|supertonic|STT|TTS/i)
     await button(page, 'Agora não').click()
@@ -82,7 +80,7 @@ test('baixar: andamento, fechar no meio, reabrir no mesmo download, instalar e �
     await page.getByTestId('mic').click()
     await button(page, 'Baixar e instalar').click()
     await expect.poll(() => value(page)).toBeGreaterThan(30)
-    await expect(modal(page)).toContainText(/\d+ de 62\d MB/)
+    await expect(modal(page)).toContainText(/\d+ de (49|50)\d MB/)
     const before = await value(page)
     await button(page, 'Fechar').click()
     await expect(modal(page)).toBeHidden()
@@ -174,37 +172,17 @@ test('o estado é o da hora do clique: instalado por fora grava direto, pasta ap
   }
 })
 
-test('configurações e «Ouvir» offline passam pelo cartão; a leitura automática sem o motor não o abre', async () => {
+test('as configurações passam pelo cartão: a opção só liga com o motor pronto', async () => {
   const { page, demo, close } = await open()
   try {
     const toml = () => {
       const f = path.join(demo, 'config', 'app.toml')
       return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : ''
     }
-    // Com o motor: liga a leitura offline e automática. Depois a pasta some.
-    const dialog = await openVoiceSettings(page)
-    await dialog.getByLabel('Motor de voz').selectOption('local')
-    await dialog.getByRole('switch', { name: 'Ler respostas automaticamente' }).click()
-    await expect.poll(toml).toContain('tts_auto = true')
-    await page.keyboard.press('Escape')
     fs.rmSync(path.join(demo, 'data', 'modelos'), { recursive: true, force: true })
-
-    const box = page.getByLabel('mensagem')
-    await box.fill('a tabela_pedidos voltou a duplicar linha?')
-    await box.press('Enter')
-    await expect(page.locator('.column').getByTestId('rodape')).toHaveCount(1, { timeout: 30_000 })
-    await expect(page.getByTestId('erro-voz')).toContainText('clique em «Ouvir»')
-    await expect(modal(page)).toBeHidden()
-
-    await page.getByTestId('ouvir').last().click()
-    await expect(modal(page)).toHaveAttribute('data-state', 'ausente')
-    await button(page, 'Agora não').click()
-    await expect(page.getByTestId('ouvir').last()).toHaveAccessibleName('Ouvir resposta')
-
-    // Ligar uma opção que depende do motor abre o cartão; só liga com ele pronto.
-    await openVoiceSettings(page)
+    const dialog = await openVoiceSettings(page)
     await expect(dialog.getByTestId('voz-estado')).toContainText('não instalado')
-    await expect(dialog).not.toContainText(/whisper|parakeet|sherpa|supertonic|STT|TTS|modelos\//i)
+    await expect(dialog).not.toContainText(/whisper|parakeet|sherpa|STT|modelos\//i)
     const auto = dialog.getByRole('switch', { name: 'Enviar automaticamente após falar' })
     await auto.click()
     await expect(modal(page)).toHaveAttribute('data-state', 'ausente')
@@ -218,8 +196,6 @@ test('configurações e «Ouvir» offline passam pelo cartão; a leitura automá
     await button(page, 'Ligar agora').click()
     await expect(auto).toBeChecked()
     await expect.poll(toml).toContain('stt_auto_send = true')
-    // A outra opção não se perdeu no caminho.
-    expect(toml()).toContain('tts_auto = true')
 
     // O botão das configurações usa o mesmo cartão.
     fs.rmSync(path.join(demo, 'data', 'modelos'), { recursive: true, force: true })
@@ -235,7 +211,7 @@ test('configurações e «Ouvir» offline passam pelo cartão; a leitura automá
 test('comando próprio em [voz]: nunca vê o cartão', async () => {
   const { page, demo, close } = await open('ausente')
   try {
-    fs.appendFileSync(path.join(demo, 'config', 'config.toml'), '\n[voz]\ncomando_stt = ["true"]\ncomando_tts = ["true"]\n')
+    fs.appendFileSync(path.join(demo, 'config', 'config.toml'), '\n[voz]\ncomando_stt = ["true"]\n')
     await page.getByTestId('mic').click()
     await expect(page.getByTestId('gravando')).toBeVisible()
     await expect(modal(page)).toBeHidden()
@@ -243,7 +219,8 @@ test('comando próprio em [voz]: nunca vê o cartão', async () => {
     // Só quem tem o próprio comando escolhe a língua: o motor do leme a reconhece sozinho.
     const dialog = await openVoiceSettings(page)
     await dialog.getByLabel('Idioma da transcrição').selectOption('en')
-    await expect.poll(() => fs.readFileSync(path.join(demo, 'config', 'app.toml'), 'utf8')).toContain('stt_lang = "en"')
+    const toml = path.join(demo, 'config', 'app.toml')
+    await expect.poll(() => (fs.existsSync(toml) ? fs.readFileSync(toml, 'utf8') : '')).toContain('stt_lang = "en"')
   } finally {
     await close()
   }

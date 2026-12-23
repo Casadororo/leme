@@ -100,7 +100,6 @@ export default function App() {
         if (voice.hear(o)) return
         if (o.t === 'settings' && unsaved.current > 0 && --unsaved.current > 0) return
         ear.hear(o)
-        voice.auto.hear(o)
         dispatch(o)
         // Com as pastas ainda por escolher, o «Começar» de antes não valeu.
         if (o.t === 'welcome' && o.first) {
@@ -124,7 +123,6 @@ export default function App() {
         setLively(false)
         unsaved.current = 0
         ear.fresh()
-        voice.auto.fresh()
         dispatch({ t: 'fresh' })
         if (chosen.current) setBegan(chosen.current)
         chosen.current = 0
@@ -133,7 +131,6 @@ export default function App() {
         live.current = true
         setLively(true)
         ear.live()
-        voice.auto.live()
         // O núcleo novo não sabe que ficha está aberta.
         if (sheetNow.current) c.send({ t: 'open', id: sheetNow.current })
       },
@@ -332,8 +329,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', key)
   }, [wide, show, openSheet, stop, voice.asked, voice.close])
 
-  const speak = voice.speak
-  const does = useMemo<Does>(() => ({ decide, halt, send, go: setWant, recall, invalid, answer, dismiss, again, speak, retell: (n, text) => !!sheetNow.current && retell(sheetNow.current, n, text) }), [decide, halt, send, recall, invalid, answer, dismiss, again, speak, retell])
+  const does = useMemo<Does>(() => ({ decide, halt, send, go: setWant, recall, invalid, answer, dismiss, again, retell: (n, text) => !!sheetNow.current && retell(sheetNow.current, n, text) }), [decide, halt, send, recall, invalid, answer, dismiss, again, retell])
 
   // A conversa principal, e a da tarefa aberta ao lado.
   const rows = useRows(chat.items, chat.tasks)
@@ -405,7 +401,7 @@ export default function App() {
   const drafts = useRef<Record<string, string>>({})
   const close = () => show(null)
   // Nas configurações, que cobrem a janela, o cartão aparece nelas.
-  const motor = voice.asked && voice.status && <VoiceCard status={voice.status} need={voice.asked.need} then={voice.asked.then} install={voice.install} close={voice.close} />
+  const motor = voice.asked && voice.status && <VoiceCard status={voice.status} then={voice.asked.then} install={voice.install} close={voice.close} />
   return (
     <Mover className="corpo" step={[chat.moves, sheet, panel, wide, link, waits.length, !!motor].join()} still={!lively} settle={reading.settle}>
       <Sidebar
@@ -445,7 +441,7 @@ export default function App() {
                   <Asked a={a} dismiss={dismiss} />
                 </Mine>
               ))}
-              <Rows rows={rows} from={reading.from} going={{ chat }} tasks={chat.tasks} opened={sheet} keyCard={nextCard(chat)} asked={waiting} speaking={voice.speakingId} does={does} />
+              <Rows rows={rows} from={reading.from} going={{ chat }} tasks={chat.tasks} opened={sheet} keyCard={nextCard(chat)} asked={waiting} does={does} />
               {waits.map(({ id, text }) => (
                 <Mine key={id} text={text} held />
               ))}
@@ -476,7 +472,7 @@ export default function App() {
             note={side?.note ?? null}
             ask={(t.state === ASKS || !!talk?.length) && <Answering t={t} talk={talk ?? []} answer={answer} />}
             talk={
-              <Rows rows={sideRows} going={{ chat, only: t.id }} tasks={chat.tasks} keyCard={nextCard(chat, t.id)} asked={waiting} speaking={voice.speakingId} does={does} />
+              <Rows rows={sideRows} going={{ chat, only: t.id }} tasks={chat.tasks} keyCard={nextCard(chat, t.id)} asked={waiting} does={does} />
             }
             talked={sideItems.length > 0}
             box={
@@ -520,9 +516,6 @@ export default function App() {
           app={app}
           motor={motor}
           voiceStatus={voice.status}
-          speaking={voice.speakingId === 'teste-voz'}
-          testVoice={voice.test}
-          stopVoice={voice.stop}
           withVoice={voice.withVoice}
           refreshVoice={voice.refresh}
           patchVoice={patchVoice}

@@ -3,9 +3,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import { empty, step, type Action } from '../src/chat'
-import { autoVoiceListener } from '../src/voice'
 import type { Out } from '../src/protocol/Out'
-import type { Settings } from '../src/protocol/Settings'
 import { demoDir, launch } from './app'
 
 const INTRO = 'Vou ver o PR da importação.'
@@ -56,9 +54,8 @@ test('texto, ferramentas, texto: nada some nem muda de lugar, e a conversa recar
   const texts = (page: Page) => page.locator('.column .resposta > .text')
   const same = async (page: Page) => {
     await expect(texts(page)).toHaveText([INTRO, ANSWER, LAST])
-    // Só a frase de andamento é mais apagada, e só ela não tem «Ouvir».
+    // Só a frase de andamento é mais apagada.
     await expect(page.locator('.column .resposta > .text.remark')).toHaveText([INTRO])
-    await expect(page.getByTestId('ouvir')).toHaveCount(2)
     // A frase não se repete nos passos.
     await page.getByTestId('rodape').last().locator('button[aria-expanded]').first().click()
     const steps = page.getByTestId('passos-da-resposta').last().locator('li')
@@ -200,7 +197,6 @@ test('dez leituras com uma frase antes de cada: um parágrafo de andamento só, 
     expect((await remarks.allTextContents()).map((t) => t.trim()).join(' ')).toBe(all)
     expect(await remarks.count()).toBeLessThanOrEqual(2)
     await expect(page.locator('.column .resposta > .text').last()).toHaveText('Li os dez pontos: a duplicação está na importação em lote.')
-    await expect(page.getByTestId('ouvir')).toHaveCount(1)
   }
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
@@ -219,17 +215,4 @@ test('dez leituras com uma frase antes de cada: um parágrafo de andamento só, 
 test('um bloco só de quebras de linha não tapa os passos', () => {
   const blank = step(empty, { t: 'partial', ws: 'geral', text: '\n\n' } as Action)
   expect(step(blank, { t: 'steps', ws: 'geral', tools: ['leu'], line: 'leu' } as Action).partial).toEqual({})
-})
-
-test('a leitura automática lê tudo o que ficou na tela, a frase de andamento também', () => {
-  const read: string[] = []
-  const ear = autoVoiceListener(
-    () => ({ voice: { tts_auto: true } }) as unknown as Settings,
-    (_, text) => read.push(text),
-  )
-  const text = (text: string, brief: boolean): Out => ({ t: 'text', ws: 'geral', text, brief })
-  const done = { t: 'done', ws: 'geral', interrupted: false } as unknown as Out
-  ear.live()
-  for (const o of [text('Vou ver.', true), text('Achei.', false), text('Guardei.', false), done, text('Vou ver.', true), done]) ear.hear(o)
-  expect(read).toEqual(['Vou ver.\n\nAchei.\n\nGuardei.', 'Vou ver.'])
 })

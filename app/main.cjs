@@ -22,8 +22,6 @@ const headless = process.argv.includes('--leme-headless') || (win32 && Boolean(d
 // nome do pacote. Fica em ~/.config/leme-app, e no demo dentro da pasta dele.
 app.setPath('userData', demo ? path.join(demo, 'electron') : path.join(app.getPath('appData'), 'leme-app'))
 if (win32) app.setAppUserModelId('dev.leme.app')
-// No Linux, o Chromium só expõe vozes em `window.speechSynthesis` com o speech-dispatcher ligado.
-if (process.platform === 'linux' && !demo) app.commandLine.appendSwitch('enable-speech-dispatcher')
 // A interface vem de um esquema próprio, `leme://app/`, e não de `file://`: ali o `'self'` da CSP
 // (vite.config.ts) valeria para qualquer arquivo do disco. `secure` é o que o microfone exige.
 protocol.registerSchemesAsPrivileged([{ scheme: 'leme', privileges: { standard: true, secure: true } }])
@@ -67,7 +65,7 @@ let asking = null
 // A conversa com o trabalho aberto, inteira a cada mudança: estado, como a agenda.
 const talks = new Map()
 let rules = null
-// O estado dos motores locais de voz (STT/TTS): estado, como a agenda.
+// O estado do motor de voz: estado, como a agenda.
 let voiceStatus = null
 // As mensagens da caixa que o núcleo ainda não confirmou (`got`), na ordem. Com ele caído, elas esperam
 // o que sobe, que recebe todas de novo e ignora a que já tinha gravado (o `id`). As que sobram quando o
@@ -126,7 +124,7 @@ function fromCore(line) {
   else if (o.t === 'settings') {
     settings = o
     apply(o.settings)
-  } else if (o.t !== 'side' && o.t !== 'partial' && o.t !== 'image' && o.t !== 'memory' && o.t !== 'transcript' && o.t !== 'speech') {
+  } else if (o.t !== 'side' && o.t !== 'partial' && o.t !== 'image' && o.t !== 'memory' && o.t !== 'transcript') {
     // A ficha e a lista da tela de memória são estado da tela aberta, que as pede de novo ao recarregar.
     if (o.t === 'clear') backlog = []
     if (backlog.push(o) > BACKLOG) backlog.shift()
