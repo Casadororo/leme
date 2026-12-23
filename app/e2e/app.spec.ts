@@ -1,13 +1,16 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch, removeDir } from './app'
+import { demoDir, launch, removeDir, say } from './app'
+
+/** A linha que o núcleo escreve ao subir: na tela é a divisa da conversa, escondida enquanto não há nada antes. */
+const started = (page: Page) => page.locator('.column .divisa')
 
 test('abre, sobe o núcleo e liga a ele', async () => {
   const { page, close } = await launch()
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
-    await expect(page.getByText(/^leme · frentes: /)).toBeVisible()
+    await expect(started(page)).toBeAttached()
   } finally {
     await close()
   }
@@ -38,7 +41,7 @@ test('o app instalado ignora o endereço de desenvolvimento do ambiente', async 
   test.skip(!process.env.LEME_APP, 'só no app empacotado: em desenvolvimento, a interface vem dele')
   const { page, close } = await launch({ env: { VITE_DEV_URL: 'data:text/html,outra página' } })
   try {
-    await expect(page.getByText(/^leme · frentes: /)).toBeVisible()
+    await expect(started(page)).toBeAttached()
   } finally {
     await close()
   }
@@ -77,11 +80,16 @@ test('o app instalado ignora o LEME_DEMO do ambiente: abre o leme de verdade, e 
 test('Ctrl+R recarrega a própria página, e a conversa volta', async () => {
   const { page, close } = await launch()
   try {
+    const mine = page.locator('.column .mine')
+    const answers = page.locator('.column').getByTestId('rodape')
+    await say(page, 'a tabela_pedidos voltou a duplicar linha?')
+    await expect(answers).toHaveCount(1, { timeout: 30_000 })
     await page.evaluate(() => void document.body.setAttribute('data-antes', ''))
     await page.keyboard.press('Control+r')
     await expect(page.locator('body[data-antes]')).toHaveCount(0)
     await expect(page.getByTestId('link')).toHaveText('ligado')
-    await expect(page.getByText(/^leme · frentes: /)).toBeVisible()
+    await expect(mine).toHaveText(['a tabela_pedidos voltou a duplicar linha?'])
+    await expect(answers).toHaveCount(1)
     expect(page.url()).toBe('leme://app/index.html')
   } finally {
     await close()

@@ -1,0 +1,70 @@
+/* A barra ao lado: 288 px, 420 larga, e só os ícones na janela estreita, onde a larga passa por cima da folha. */
+.lateral { width: 288px; flex: none; display: flex; flex-direction: column; min-height: 0; transition: width .3s var(--ease); }
+.lateral.larga { width: 420px; }
+.lateral > header { display: flex; align-items: center; gap: 6px; padding: 14px 10px 8px 18px; }
+.lateral > header > .icone { margin-left: auto; }
+.marca-leme { display: inline-flex; align-items: center; gap: 8px; font-weight: 650; }
+/* A frente da conversa, ao lado do nome, quando não é a de sempre. */
+button.frente { min-height: 22px; min-width: 0; margin-top: 1px; padding: 0 7px; gap: 4px; border: 0; border-radius: 6px; background: none; color: var(--dim); font-size: var(--t-xs); anchor-name: --frente; }
+button.frente:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 6%, transparent); }
+.frente > span { overflow: hidden; text-overflow: ellipsis; }
+.menu { position-anchor: --frente; position-area: bottom span-right; inset: auto; margin: 4px 0 0; min-width: 220px; max-width: 340px; padding: 5px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); color: var(--fg); box-shadow: var(--shadow-pop); }
+.menu[popover]:popover-open { display: grid; gap: 1px; }
+.menu button { justify-content: flex-start; gap: 8px; color: var(--fg); }
+.menu b { font-weight: var(--medium); }
+.menu .dim { overflow: hidden; text-overflow: ellipsis; }
+
+.lateral > .rola { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; padding: 4px 8px 12px; display: flex; flex-direction: column; gap: 20px; }
+.lateral section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; }
+.lateral h3 { padding: 4px 10px; font-weight: var(--medium); }
+.lateral .vazio { padding: 4px 10px; }
+.lateral section > .ghost { justify-self: start; min-height: 28px; }
+
+.item { position: relative; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 10px; min-height: 31px; padding: 6px 6px 6px 10px; border-radius: 7px; }
+.item:hover { background: color-mix(in srgb, var(--fg) 5%, transparent); }
+.item.escolhido { background: color-mix(in srgb, var(--fg) 8%, transparent); }
+.item > .marca { margin-top: 1.5px; }
+.item > .ponto { margin: 6px 4px 0; }
+.item b { font-weight: 450; font-size: var(--t-s); line-height: 19px; }
+.item .tempo { line-height: 19px; }
+.item .agora { font-size: var(--t-xs); line-height: 17px; }
+/* O nome quebra, e, na linha aberta e na que espera você, a frase também, até um teto. */
+.item b, .item:is(.tudo, .espera) :is(.agora, .agora > span) { overflow: hidden; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.lateral:not(.larga) .item.tudo .agora { min-height: 34px; }
+.item:is(.r-pronto, .r-cancelado) b { color: var(--dim); }
+.item.espera { background: var(--warn-soft); }
+.item.espera b { font-weight: var(--medium); }
+.item button.parar { position: absolute; right: 4px; top: 3px; opacity: 0; background: var(--bg); }
+.item.espera button.parar { background: var(--warn-soft); }
+.item:is(:hover, :focus-within) button.parar { opacity: 1; }
+.item:is(:hover, :focus-within):has(button.parar) .tempo { opacity: 0; }
+/* O que a linha aberta mostra não rouba o clique da linha. */
+.item .miolo { flex-basis: 100%; min-width: 0; position: relative; display: grid; gap: 9px; justify-items: start; padding: 8px 4px 6px 27px; pointer-events: none; }
+.item .miolo button { pointer-events: auto; }
+.item .passos { gap: 4px; }
+.item .passos li { font-size: var(--t-xs); }
+.item .passos i { width: 13px; height: 13px; }
+.item .passos .p-agora i { border-width: 4px; }
+.item .passos em { padding-left: 22px; font-size: var(--t-xs); }
+.item .fontes li { background: color-mix(in srgb, var(--fg) 6%, transparent); }
+.item .acoes { position: relative; margin: 6px 0 2px; }
+.item .acoes button { min-height: 26px; }
+
+.lateral > footer { display: grid; padding: 8px 8px 12px; border-top: 1px solid var(--line); }
+.lateral > footer button { justify-content: flex-start; gap: 10px; min-height: 30px; padding: 0 10px; border: 0; background: none; color: var(--dim); }
+.lateral > footer button:is(:hover, [aria-pressed='true']) { background: color-mix(in srgb, var(--fg) 6%, transparent); color: var(--fg); }
+.lateral > footer em { margin-left: auto; font-style: normal; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 1000px) {
+  .lateral:not(.larga) { width: 54px; }
+  .lateral:not(.larga) :is(h3, .cresce, .tempo, .vazio, .miolo, .frente, footer span, footer em, .marca-leme > span:last-child, section > .ghost, button.parar) { display: none; }
+  .lateral:not(.larga) > header { flex-direction: column; gap: 8px; padding: 14px 0 6px; }
+  .lateral:not(.larga) > header > .icone { margin: 0; }
+  .lateral:not(.larga) > .rola { gap: 10px; }
+  .lateral:not(.larga) section + section { border-top: 1px solid var(--line); padding-top: 10px; }
+  .lateral:not(.larga) .item { padding: 7px 10px; }
+  .lateral:not(.larga) > footer button { padding: 0; justify-content: center; }
+  /* Por cima da folha, que fica onde estava. */
+  .lateral.larga ~ .folha { margin-left: 54px; }
+  .lateral.larga { position: absolute; z-index: 8; left: 0; top: 0; bottom: 0; width: 340px; background: var(--bg); box-shadow: var(--shadow-pop); }
+}

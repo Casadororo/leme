@@ -1,6 +1,6 @@
 //! As configurações do app (o tema, o modo de leitura da conversa, a verificação ortográfica, as pastas
-//! que o leme lê além dos repositórios, os sons, as notificações do sistema, o painel recolhido, os
-//! tetos de custo da agenda, os limites das análises nas pastas dos repositórios e o resumo do dia), em
+//! que o leme lê além dos repositórios, os sons, as notificações do sistema, os tetos de custo da
+//! agenda, os limites das análises nas pastas dos repositórios e o resumo do dia), em
 //! `app.toml` na pasta da configuração (`~/.config/leme`). Quem lê e grava é o núcleo: o app mostra a
 //! tela de configurações e pede a troca (`In::Settings`), e a TUI pode ler o mesmo arquivo. Um campo
 //! que falta vale o padrão; um arquivo que não se lê também, com o aviso no stderr.
@@ -16,11 +16,6 @@ pub const FILE: &str = "app.toml";
 #[serde(default)]
 pub struct Settings {
     pub theme: Theme,
-    /// As cores: o conjunto de valores das variáveis de `app/src/themes.css` (vale no claro e no escuro).
-    pub palette: Palette,
-    /// A disposição da tela: o Fio (o painel das tarefas à direita) ou a Doca (as tarefas em ladrilhos acima da
-    /// caixa de mensagem e o painel numa gaveta). As cores valem nos dois.
-    pub layout: Layout,
     pub reading: Reading,
     /// A verificação ortográfica da caixa de mensagem, e os idiomas dela (`pt-BR`, `en-US`…).
     pub spellcheck: bool,
@@ -31,8 +26,6 @@ pub struct Settings {
     pub sounds: Sounds,
     pub voice: Voice,
     pub notifications: Notifications,
-    /// O painel das tarefas recolhido numa faixa fina.
-    pub panel_closed: bool,
     /// Os tetos de custo das ordens agendadas (`agenda.rs`).
     pub agenda: Agenda,
     /// O tempo parado, os tetos de custo e quantas sessões ficam vivas (`sessions.rs`).
@@ -46,8 +39,6 @@ impl Default for Settings {
     fn default() -> Settings {
         Settings {
             theme: Theme::default(),
-            palette: Palette::default(),
-            layout: Layout::default(),
             reading: Reading::default(),
             spellcheck: true,
             languages: vec!["pt-BR".into(), "en-US".into()],
@@ -55,7 +46,6 @@ impl Default for Settings {
             sounds: Sounds::default(),
             voice: Voice::default(),
             notifications: Notifications::default(),
-            panel_closed: false,
             agenda: Agenda::default(),
             sessions: SessionLimits::default(),
             day_summary: true,
@@ -117,32 +107,6 @@ pub enum Theme {
     Sistema,
     Claro,
     Escuro,
-}
-
-/// A disposição da tela (`app/src/doca.css` guarda a da Doca). Independe do tema de cor.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
-#[serde(rename_all = "lowercase")]
-pub enum Layout {
-    /// A conversa e, à direita, o painel das tarefas.
-    #[default]
-    Fio,
-    /// A conversa inteira, as tarefas que rodam em ladrilhos acima da caixa de mensagem e o painel numa gaveta.
-    Doca,
-}
-
-/// Os temas de cor. Um novo é uma linha aqui, outra em `app/src/themes.ts` e um bloco em `themes.css`.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = crate::chat::PROTOCOL))]
-#[serde(rename_all = "lowercase")]
-pub enum Palette {
-    /// As cores de sempre: papel quente, acento violeta.
-    #[default]
-    Papel,
-    /// Cinza neutro, acento azul.
-    Grafite,
-    /// Fundo azul-esverdeado discreto, acento ciano.
-    Petroleo,
 }
 
 /// Como a conversa anda quando chega coisa nova (a resposta que cresce palavra por palavra conta).
@@ -425,15 +389,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_old_file_without_the_palette_opens_as_today() {
+    fn a_file_with_the_old_looks_keeps_the_rest_and_drops_them_when_saved() {
         let dir = std::env::temp_dir().join(format!("leme-paleta-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(FILE), "theme = \"escuro\"\n").unwrap();
+        std::fs::write(
+            dir.join(FILE),
+            "theme = \"escuro\"\npalette = \"petroleo\"\nlayout = \"doca\"\npanel_closed = true\n",
+        )
+        .unwrap();
         let s = load(&dir);
         assert_eq!(
-            (s.theme, s.palette, s.layout),
-            (Theme::Escuro, Palette::Papel, Layout::Fio)
+            s,
+            Settings {
+                theme: Theme::Escuro,
+                ..Settings::default()
+            }
         );
+        save(&dir, s).unwrap();
+        let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        for old in ["palette", "layout", "panel_closed"] {
+            assert!(!text.contains(old), "{old} saiu do arquivo");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -443,13 +419,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join(FILE),
-            "palette = \"azul\"\ntheme = \"escuro\"\nreading = \"nunca\"\nfolders = [\"~/notas\"]\n\
+            "theme = \"escuro\"\nreading = \"nunca\"\nfolders = [\"~/notas\"]\n\
              languages = [\"es\"]\nfuturo = 1\n[sounds.task]\non = true\ntone = \"trombone\"\n\
              [agenda]\nper_day_usd = 7.0\n",
         )
         .unwrap();
         let s = load(&dir);
-        assert_eq!((s.palette, s.reading), (Palette::Papel, Reading::NoFim));
+        assert_eq!(s.reading, Reading::NoFim);
         assert_eq!(s.theme, Theme::Escuro);
         assert_eq!(
             (s.folders.clone(), s.languages.clone()),
@@ -484,13 +460,10 @@ mod tests {
         assert_eq!(d.reading, Reading::NoFim);
         assert_eq!(d.voice, Voice::default());
         assert!(!d.voice.tts_auto && !d.voice.stt_auto_send && d.voice.stt_lang == "pt");
-        assert_eq!((d.palette, d.layout), (Palette::Papel, Layout::Fio));
         assert!(d.folders.is_empty());
 
         let mut s = d.clone();
         s.theme = Theme::Escuro;
-        s.palette = Palette::Petroleo;
-        s.layout = Layout::Doca;
         s.reading = Reading::NoLugar;
         s.sounds.volume = 3.0;
         s.sounds.task.tone = Tone::Bolha;
@@ -503,7 +476,6 @@ mod tests {
             stt_auto_send: true,
             stt_lang: "../bad".into(),
         };
-        s.panel_closed = true;
         s.notifications.card = false;
         s.notifications.unfocused_only = false;
         s.agenda.per_run_usd = 99.0;

@@ -11,6 +11,8 @@ import type { Out } from './protocol/Out'
 export type AppInfo = {
   version: string
   update: string
+  /** A versão nova já baixada, que entra quando o leme fechar. */
+  ready?: string
   languages: string[]
   dictionaries: Record<string, 'baixando' | 'falhou' | 'pronto'>
   shortcut: { keys: string; state: 'ligado' | 'wayland' | 'ocupado' | 'dev'; command: string } | null

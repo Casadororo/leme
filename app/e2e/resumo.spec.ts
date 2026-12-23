@@ -9,7 +9,7 @@ import { launch } from './app'
 test('o resumo fica sozinho na linha dele, sem se juntar aos avisos seguintes', () => {
   const ev = (id: number, kind: string): Item => ({ k: 'event', e: { t: 'event', id, at: 0, ws: null, kind, reference: '', line: '', open: null, link: null, task: null, detail: [], items: [], since: null } as Event })
   const rows = layout([ev(1, 'resumo'), ev(2, 'merge'), ev(3, 'github')])
-  expect(rows.map((r) => r.k)).toEqual(['day', 'events'])
+  expect(rows.map((r) => (r.k === 'events' ? r.es.map((e) => e.kind) : r.k))).toEqual([['resumo'], ['merge', 'github']])
 })
 
 test('a aprovação e o merge do PR de um trabalho ficam na conversa, cada um na linha dele', async () => {
@@ -27,9 +27,10 @@ test('na abertura do dia, uma linha diz o que mudou desde ontem e abre o detalhe
   const { page, close } = await launch({ env: { LEME_DEMO_RESUMO: '1' } })
   try {
     const resumo = page.getByTestId('aviso-resumo')
-    await expect(resumo.locator('.ev-line')).toHaveText(
-      /^\d\d:\d\d · desde ontem às 19:07: 2 PRs com CI vermelho · 1 review pedido · 2 PRs mergeados$/,
-    )
+    const line = resumo.locator('.ev-line')
+    await expect(line).toHaveText('Desde ontem às 19:07: 2 PRs com CI vermelho · 1 review pedido · 2 PRs mergeados')
+    // A linha inteira do núcleo, com a hora, fica no `title`.
+    await expect(line).toHaveAttribute('title', /^\d\d:\d\d · desde ontem às 19:07: 2 PRs com CI vermelho · 1 review pedido · 2 PRs mergeados$/)
     // Os avisos que ele cobre (o dos PRs abertos e os dois merges) não aparecem de novo.
     await expect(page.locator('.column .event')).toHaveCount(1)
     await resumo.getByRole('button', { name: 'ver' }).click()
@@ -44,7 +45,7 @@ test('na abertura do dia, uma linha diz o que mudou desde ontem e abre o detalhe
     const box = page.getByLabel('mensagem')
     await box.fill('/hoje')
     await box.press('Enter')
-    await expect(page.locator('.note', { hasText: /^\s*eventos: .*resumo 1/ })).toHaveCount(1)
+    await expect(page.locator('.nota', { hasText: /^\s*eventos: .*resumo 1/ })).toHaveCount(1)
   } finally {
     await close()
   }

@@ -102,6 +102,9 @@ pub struct SessionRow {
     pub resume: Option<String>,
     /// A linha que «encerrar» manda.
     pub close: String,
+    /// A tarefa do pedido que ela faz agora: é dela o passo de agora e a linha de «parar».
+    #[serde(default)]
+    pub task: Option<String>,
 }
 
 pub(crate) fn ensure(c: &Connection) -> Res<()> {
@@ -1140,7 +1143,7 @@ fn make_room(cfg: &Config, c: &Connection, limits: &SessionLimits, keep: &str) -
     else {
         return Err(format!(
             "já há {} análises trabalhando, o máximo das Configurações: espere uma terminar ou \
-             peça ao operador para encerrar uma no painel",
+             peça ao operador para encerrar uma na barra",
             live.len()
         )
         .into());
@@ -1749,7 +1752,14 @@ pub fn prompt_line(cfg: &Config, c: &Connection, ws: &str, now: i64) -> Res<Stri
 
 /// As sessões no painel, a mais recente primeiro.
 pub fn panel(cfg: &Config, c: &Connection, now: i64) -> Res<Vec<SessionRow>> {
-    Ok(open_ones(c)?
+    let open = open_ones(c)?;
+    // As tarefas só se leem com alguma trabalhando.
+    let tasks = if open.iter().any(|s| s.busy) {
+        tasks::all(cfg)
+    } else {
+        Vec::new()
+    };
+    Ok(open
         .into_iter()
         .map(|s| {
             let live = alive(&folder(cfg, &s.id));
@@ -1770,6 +1780,11 @@ pub fn panel(cfg: &Config, c: &Connection, now: i64) -> Res<Vec<SessionRow>> {
                 },
                 resume: (!live).then(|| format!("/analise retomar {}", s.id)),
                 close: format!("/analise encerrar {}", s.id),
+                task: tasks
+                    .iter()
+                    .filter(|t| t.task.kind == "analise" && t.task.ended_at.is_none())
+                    .find(|t| t.espera.as_ref().is_some_and(|e| e.sessao == s.id))
+                    .map(|t| t.task.id.clone()),
                 id: s.id,
                 subject: s.subject,
             }

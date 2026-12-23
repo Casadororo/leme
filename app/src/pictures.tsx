@@ -91,10 +91,10 @@ export function Big({ url, close }: { url: string; close: () => void }) {
 export function Thumb({ id, n }: { id: string; n: number }) {
   const url = usePicture(id)
   const [open, setOpen] = useState(false)
-  if (url === '') return <span className="thumb gone">imagem {n} não está mais aqui</span>
+  if (url === '') return <span className="foto gone">imagem {n} não está mais aqui</span>
   return (
     <>
-      <button className="thumb" data-testid="miniatura" aria-label={`Abrir a imagem ${n}`} onClick={() => url && setOpen(true)}>
+      <button className="foto" data-testid="miniatura" aria-label={`Abrir a imagem ${n}`} onClick={() => url && setOpen(true)}>
         {url && <img src={url} alt="" />}
       </button>
       {open && url && <Big url={url} close={() => setOpen(false)} />}

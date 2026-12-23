@@ -5,7 +5,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, killCore, launch, removeDir } from './app'
+import { demoDir, is, killCore, launch, removeDir, row } from './app'
 
 type Notice = { group: string; title: string; body: string; to: { k: string; id: string } }
 
@@ -49,24 +49,24 @@ test('fora de foco, a pergunta, o cartão e a tarefa que terminou notificam; seg
     // Um cartão espera o Enter: junta-se à pergunta numa só, e o clique continua levando à primeira.
     await say(page, 'abre um card no quadro da loja para a dedup em lote')
     await expect.poll(() => notices(demo).length, { timeout: 20_000 }).toBe(2)
-    const card = (await page.locator('[data-testid^="proposta-"] header strong').innerText()).trim()
+    const card = (await page.locator('[data-testid^="proposta-"]').getByTestId('texto-do-cartao').locator('p').first().innerText()).trim()
     expect(notices(demo)[1]).toEqual({ group: 'precisa', title: '2 precisam de você', body: `conferir a raiz · ${card}`, to: ask.to })
 
-    // O clique, com a conversa da tarefa aberta: volta à principal, na pergunta.
-    await page.locator('[data-testid^="tarefa-trabalho:"]').getByRole('button', { name: 'responder' }).click()
-    await expect(page.getByTestId('tarefa-aberta')).toBeVisible()
+    // O clique, com a ficha da tarefa aberta: leva à pergunta na principal, que segue ao lado dela.
+    await page.locator('[data-testid^="pergunta-"]').getByRole('button', { name: 'Abrir' }).click()
+    await expect(page.getByTestId('ficha')).toBeVisible()
+    await page.locator('main .talk').evaluate((el) => el.scrollTo(0, 0))
     click()
-    await expect(page.getByTestId('tarefa-aberta')).toBeHidden()
     const question = page.locator('[data-testid^="pergunta-"]')
     await expect(question).toBeInViewport()
     // A conversa principal voltou sem a lista das frentes: o `/frente` foi uma vez só.
     await page.waitForTimeout(500)
-    await expect(page.locator('.note.text')).toHaveCount(0)
+    await expect(page.locator('.nota.text')).toHaveCount(0)
 
     // De volta à janela: em foco nada sai, nem a tarefa que termina.
     await away(page, false)
     await question.getByRole('button', { name: 'Só as visíveis' }).click()
-    await expect(page.locator('[data-testid^="tarefa-trabalho:"] .state')).toHaveText('pronto', { timeout: 30_000 })
+    await is(row(page, 'trabalho'), 'pronto', 30_000)
     await page.waitForTimeout(500)
     expect(notices(demo)).toHaveLength(2)
 
@@ -80,7 +80,7 @@ test('fora de foco, a pergunta, o cartão e a tarefa que terminou notificam; seg
     // As respostas do leme não notificam: só os três casos.
     expect(notices(demo).map((n) => n.group)).toEqual(['precisa', 'precisa', 'terminou'])
     // O clique leva ao bloco da pesquisa.
-    await page.locator('.talk').evaluate((el) => el.scrollTo(0, 0))
+    await page.locator('main .talk').evaluate((el) => el.scrollTo(0, 0))
     click()
     await expect(page.locator(`[data-testid="bloco-${done.to.id}"]`)).toBeInViewport()
   } finally {
@@ -119,7 +119,8 @@ test('nunca pela conversa que volta ao recarregar ou quando o núcleo sobe de no
     expect(notices(demo)).toHaveLength(0)
 
     // As configurações: os quatro casos e «só com a janela fora de foco» ligados de começo.
-    await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
+    await page.getByRole('button', { name: 'Configurações', exact: true }).click()
+    await page.getByTestId('painel-config').getByRole('button', { name: 'Todas as configurações' }).click()
     const dialog = page.getByRole('dialog', { name: 'Configurações' })
     await dialog.getByRole('navigation').getByRole('button', { name: 'Notificações', exact: true }).click()
     for (const name of ['Um trabalho pergunta algo', 'Um cartão espera o seu Enter', 'Uma tarefa terminou', 'A agenda chama você', 'Só com a janela fora de foco']) {
