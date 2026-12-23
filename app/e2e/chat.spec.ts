@@ -33,6 +33,17 @@ test('o resultado de uma tarefa entra onde ela acabou, acima do que espera o ope
   expect(rows(run(empty, answer, event('tarefa', 'envio:x')))).toEqual(['text', 'ends envio:x'])
 })
 
+test('o começo de uma tarefa não entra no meio da resposta que a abriu, chegue quando chegar', () => {
+  const [mine, answers, text, done] = [{ t: 'mine', text: 'investiga', id: 'm', images: [], ws: '' }, { t: 'answers', ws: 'geral', id: 'm' }, { t: 'text', ws: 'geral', text: 'Abri uma análise.', brief: false }, { t: 'done', ws: 'geral', tools: [], memory: [], secs: 1, cost: 0, line: '', work: '' }]
+  const begun = { t: 'event', id: 1, at: 0, ws: 'geral', kind: 'analise', line: '', detail: [], items: [], task: 'a' }
+  const kinds = (...outs: unknown[]) => outs.reduce((c: Chat, o) => step(c, o as Parameters<typeof step>[1]), empty).items.map((it) => it.k)
+  for (const outs of [[begun, text, done], [text, begun, done], [text, done, begun]]) {
+    expect(kinds(mine, answers, ...outs)).toEqual(['mine', 'text', 'done', 'event'])
+    // O que ela achou vem embaixo dela.
+    expect(kinds(mine, answers, ...outs, answers, text, done)).toEqual(['mine', 'text', 'done', 'event', 'text', 'done'])
+  }
+})
+
 test('um aviso se lê sem a hora nem a frente que o núcleo põe antes dele', () => {
   const of = (line: string, ws: string | null) => plain({ line, ws } as unknown as Event)
   expect(of('09:12 · pedidos · lembrete: conferir a versão', 'pedidos')).toBe('Lembrete: conferir a versão')
@@ -360,7 +371,8 @@ test('palavra a palavra: a resposta aparece enquanto é escrita, e o texto intei
         const p = document.querySelector('[data-testid="partial"]')
         if (p) {
           w.seen = true
-          const n = p.textContent!.length
+          // A tabela entra de linha em linha, cada uma inteira: o ritmo é o do texto corrido.
+          const n = p.textContent!.length - (p.querySelector('table')?.textContent!.length ?? 0)
           if (n !== w.sizes.at(-1)) w.sizes.push(n)
         } else if (w.seen && document.querySelectorAll('.column .md').length === before) w.gap = true
       }).observe(document.body, { childList: true, subtree: true, characterData: true })
@@ -381,8 +393,7 @@ test('palavra a palavra: a resposta aparece enquanto é escrita, e o texto intei
     await expect(partial).toHaveCount(0)
     await expect(page.getByTestId('rodape')).toHaveCount(1)
     expect(await page.evaluate(() => (window as unknown as { gap: boolean }).gap)).toBe(false)
-    // No ritmo de leitura: o texto cresce em muitos passos pequenos, nunca de uma vez. (Ele pode
-    // encolher umas letras quando um negrito fecha e os asteriscos somem.)
+    // No ritmo de leitura: o texto cresce em muitos passos pequenos, nunca de uma vez.
     const sizes = await page.evaluate(() => (window as unknown as { sizes: number[] }).sizes)
     expect(sizes.slice(1).filter((n, i) => n > sizes[i]).length).toBeGreaterThan(10)
     expect(Math.max(...sizes.slice(1).map((n, i) => n - sizes[i]))).toBeLessThan(60)

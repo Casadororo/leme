@@ -467,7 +467,11 @@ export function spot(items: Item[], ws: string, id?: string | null): number {
     it && (it.k === 'text' || it.k === 'done' || it.k === 'kept' || it.k === 'route' || (it.k === 'card' && !waits(it)) || (it.k === 'event' && START.includes(it.e.kind)))
   do at++
   while (told(items[at]))
-  return at
+  // O começo de uma tarefa pode chegar antes do fim do turno que a abriu: fica embaixo do que ele diz, e não no meio.
+  const starts = (it?: Item) => it?.k === 'event' && START.includes(it.e.kind)
+  let up = at
+  while (starts(items[up - 1])) up--
+  return items[up - 1].k === 'done' || items[up - 1].k === 'kept' ? at : up
 }
 
 /** Onde entra o que chega de um trabalho: acima do que espera o operador, com a resposta que o propôs. Assim a pergunta e
