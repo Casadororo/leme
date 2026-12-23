@@ -144,7 +144,7 @@ export function Ask({ e, t, open, answer, go }: { e: Event; t?: Task; open: bool
   // Fechada, a que está a caminho já é outra conversa, e não a resposta a ela.
   const said = sent?.text ?? (open ? going?.text : undefined)
   return (
-    <div className="minha respondida" data-testid={`pergunta-${e.id}`} data-m={`r:${e.id}`} data-era={t && `t:${t.id}`} data-home="conversa">
+    <div className="minha respondida" data-testid={`pergunta-${e.id}`} data-m={`r:${e.id}`} data-home="conversa">
       <div className="balao">
         <span className="cita">
           {title}: {question}

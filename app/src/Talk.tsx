@@ -1,6 +1,6 @@
 // A conversa: cada item como veio do núcleo, a resposta que cresce no ritmo de leitura, o pensamento e o que se pode
 // fazer com cada mensagem.
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import { ActionCard } from './ActionCard'
 import { age, layout, nextAge, ofTask, replyId, spot, type Chat, type Item, type Proposal, type Row, type Turn } from './chat'
 import { Icon } from './icons'
@@ -124,6 +124,7 @@ function writing(chat: Chat, only?: string): string[] {
 /** O turno de uma frente em andamento: o que ele faz agora, numa linha, até o texto começar e tomar o lugar dela. */
 function Going({ chat, ws, named }: { chat: Chat; ws: string; /** Não se sabe a que mensagem ela responde: diz de que frente é. */ named: boolean }) {
   const live = chat.live[ws]
+  useEffect(() => void wrote.add(ws))
   return (
     <div className="resposta escreve" data-m={`v:${ws}`} data-home="conversa">
       {named && <p className="de-onde">{ws}</p>}
@@ -149,10 +150,13 @@ const revealed = new Map<string, number>()
 const KEY = 80
 const key = (text: string) => (text.length >= KEY ? text.slice(0, KEY) : null)
 
+/** As frentes que escreviam nesta tela: o rodapé da resposta que elas terminam entra; o da que já estava lá, não. */
+const wrote = new Set<string>()
+
 /** O texto que chega mais rápido do que se lê (o cérebro escreve ~280 letras por segundo) aparece num
  * ritmo de leitura: ~65 letras por segundo, e mais rápido quando fica para trás, nunca mais de 1,5 s
  * atrás do que já chegou. */
-function Paced({ text, from = 0, testId }: { text: string; from?: number; testId?: string }) {
+function Paced({ text, from = 0, testId, full }: { text: string; from?: number; testId?: string; /** Apareceu inteiro. */ full?: () => void }) {
   const [shown, setShown] = useState(from)
   const latest = useRef(text)
   latest.current = text
@@ -173,25 +177,33 @@ function Paced({ text, from = 0, testId }: { text: string; from?: number; testId
     const k = key(text)
     if (k) revealed.set(k, shown)
   }, [shown, text])
+  useEffect(() => {
+    if (!behind) full?.()
+  }, [behind, full])
   return <Markdown text={text.slice(0, shown)} testId={testId} />
 }
 
 /** Uma resposta inteira: continua de onde o texto que crescia parou, ou aparece de uma vez (a que veio do histórico, ou
- * curta). No rodapé, o que o turno fez (os passos abrem embaixo), o que a memória trouxe e o «Ouvir». */
+ * curta). No rodapé, que só entra com o texto todo à vista, o que o turno fez (os passos abrem embaixo), o que a memória
+ * trouxe e o «Ouvir». */
 function Reply({ id, ws, text, brief, turn, speaking, does }: { id: string; /** A frente que a escreveu. */ ws?: string; text: string; brief?: boolean; turn?: Turn; speaking: boolean; does: Does }) {
   const k = key(text)
   const from = k ? revealed.get(k) : undefined
+  const [, full] = useReducer((n: number) => n + 1, 0)
+  const growing = !brief && from !== undefined && from < text.length
+  const [fresh] = useState(() => wrote.has(ws ?? ''))
+  useEffect(() => void wrote.delete(ws ?? ''), [ws])
   return (
-    <div className="resposta" data-m={id} data-era={`v:${ws}`} data-home="conversa">
+    <div className={`resposta ${growing ? 'escreve' : ''}`} data-m={id} data-era={`v:${ws}`} data-home="conversa">
       {/* A frase de andamento antes de uma ferramenta fica mais apagada e sem o «Ouvir». */}
-      {brief || from === undefined || from >= text.length ? <Markdown text={text} className={brief ? 'text remark' : 'text'} /> : <Paced text={text} from={from} />}
-      {turn ? (
-        <Foot turn={turn} recall={does.recall}>
+      {growing ? <Paced text={text} from={from} full={full} /> : <Markdown text={text} className={brief ? 'text remark' : 'text'} />}
+      {growing ? null : turn ? (
+        <Foot turn={turn} recall={does.recall} fresh={fresh}>
           {!brief && <Listen speaking={speaking} go={() => does.speak(id, text)} />}
         </Foot>
       ) : (
         (!brief || speaking) && (
-          <div className="rodape so">
+          <div className={`rodape so ${fresh ? 'entra' : ''}`}>
             <Listen speaking={speaking} go={() => does.speak(id, text)} />
           </div>
         )
@@ -209,7 +221,7 @@ const Listen = ({ speaking, go }: { speaking: boolean; go: () => void }) => (
 
 /** O fim de um turno: «lembrou 2 · leu 1 arquivo». O «lembrou N» abre a memória no que ela trouxe; o resto abre os
  * passos, com o tempo e o custo no fim deles. */
-function Foot({ turn, recall, children }: { turn: Turn; recall: (refs: Memo[]) => void; children?: ReactNode }) {
+function Foot({ turn, recall, fresh, children }: { turn: Turn; recall: (refs: Memo[]) => void; /** Acabou agora. */ fresh?: boolean; children?: ReactNode }) {
   const [on, setOn] = useState(false)
   // Uma conversa gravada por uma versão antiga só tem a linha com o tempo e o custo.
   // Que dela nasceu um trabalho ou uma pesquisa, quem diz é o recibo da mensagem.
@@ -217,7 +229,7 @@ function Foot({ turn, recall, children }: { turn: Turn; recall: (refs: Memo[]) =
   const steps = turn.tools.length > 0
   return (
     <>
-      <div className={`rodape ${work.length ? '' : 'so'}`} data-testid="rodape">
+      <div className={`rodape ${work.length ? '' : 'so'} ${fresh ? 'entra' : ''}`} data-testid="rodape">
         {work.map((x) =>
           x.startsWith('lembrou') && turn.memory.length ? (
             <button key={x} data-testid="lembrou" title="O que a memória trouxe para esta resposta" onClick={() => recall(turn.memory)}>
