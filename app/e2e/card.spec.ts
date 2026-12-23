@@ -12,10 +12,10 @@ test('card novo: o cartão traz o texto, o quadro e o raciocínio, troca de quad
     // O nome do card é a primeira linha do texto exato; o cabeçalho diz o verbo.
     await expect(card.getByTestId('texto-do-cartao').locator('p').first()).toHaveText('Dedup na importação em lote')
     await expect(card.locator('header')).toContainText('Criar card')
-    // Soft: o nível dito em palavras não aparece em lugar nenhum do cartão novo (defeito anotado); o resto do caso segue.
-    await expect.soft(card.locator('.tier')).toHaveText('visível a outras pessoas', { timeout: 2000 })
     await expect(card.locator('.to b')).toHaveText('acme-loja')
     await expect(card.locator('.to .dim')).toHaveText('coluna de entrada')
+    // O leme leu mensagens de outras pessoas para escrever isto: o cartão diz antes do botão.
+    await expect(card.locator('.aviso')).toHaveText('Este texto usa mensagens de outras pessoas. Confira antes de criar card.')
     // O texto exato e por que o leme escolheu o quadro já estão à vista; a outra opção fica no «Ver tudo».
     await expect(card.getByTestId('texto-do-cartao')).toHaveText(
       'Dedup na importação em lote\n\nConferir a chave antes de gravar na tabela_pedidos, com teste do lote de exemplo.',
@@ -25,6 +25,7 @@ test('card novo: o cartão traz o texto, o quadro e o raciocínio, troca de quad
     await expect(card.locator('.alt')).toHaveCount(0)
     await card.getByTestId('ver-tudo').click()
     await expect(card.locator('.alt')).toHaveText('Outra opção: acme-dados')
+    await expect(card.locator('.tier')).toHaveText('visível a outras pessoas')
     // Trocar o quadro antes do Enter: o cartão volta com o destino novo.
     await card.getByRole('button', { name: /^Trocar quadro/ }).click()
     await card.getByLabel('slug do quadro').fill('acme-fretes')

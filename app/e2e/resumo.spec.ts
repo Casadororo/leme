@@ -16,9 +16,10 @@ test('na abertura do dia, uma linha diz o que mudou desde ontem e abre o detalhe
   const { page, close } = await launch({ env: { LEME_DEMO_RESUMO: '1' } })
   try {
     const resumo = page.getByTestId('aviso-resumo')
-    await expect(resumo.locator('.ev-line')).toHaveText(
-      /^\d\d:\d\d · desde ontem às 19:07: 2 PRs com CI vermelho · 1 review pedido · 2 PRs mergeados$/,
-    )
+    const line = resumo.locator('.ev-line')
+    await expect(line).toHaveText('Desde ontem às 19:07: 2 PRs com CI vermelho · 1 review pedido · 2 PRs mergeados')
+    // A linha inteira do núcleo, com a hora, fica no `title`.
+    await expect(line).toHaveAttribute('title', /^\d\d:\d\d · desde ontem às 19:07: 2 PRs com CI vermelho · 1 review pedido · 2 PRs mergeados$/)
     // Os avisos que ele cobre (o dos PRs abertos e os dois merges) não aparecem de novo.
     await expect(page.locator('.column .event')).toHaveCount(1)
     await resumo.getByRole('button', { name: 'ver' }).click()
