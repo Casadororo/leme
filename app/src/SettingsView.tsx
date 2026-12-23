@@ -142,9 +142,14 @@ export default function SettingsView({ s, app, voiceStatus, motor, speaking, tes
           </Row>
         )}
         {at === 'Conversa' && (
-          <Row name="Modo de leitura" says={READING.find(([r]) => r === s.reading)?.[2] ?? ''}>
-            <Choose label="Modo de leitura" value={s.reading} list={READING.map(([r, n]) => [r, n])} pick={(reading) => change({ ...s, reading })} />
-          </Row>
+          <>
+            <Row name="Modo de leitura" says={READING.find(([r]) => r === s.reading)?.[2] ?? ''}>
+              <Choose label="Modo de leitura" value={s.reading} list={READING.map(([r, n]) => [r, n])} pick={(reading) => change({ ...s, reading })} />
+            </Row>
+            <Row name="Abrir o dia com o resumo" says="Na primeira vez que você abre o leme no dia, a conversa começa com o que espera você, o que saiu desde a última vez e o que vem hoje.">
+              <Switch label="Abrir o dia com o resumo" on={s.day_summary} flip={(day_summary) => change({ ...s, day_summary })} />
+            </Row>
+          </>
         )}
         {at === 'Leitura' && <Folders s={s} change={change} />}
         {at === 'Editor' && <Editor s={s} app={app} change={change} />}

@@ -196,12 +196,17 @@ para um «então mergeia» não chegar sem assunto.
 **O resumo do dia.** A passada cuja anterior foi num dia antes e há mais de uma hora (o leme ficou
 fechado, ou a máquina dormiu) é a da abertura do dia. Na mesma transação, ela grava também um evento
 `resumo`: a linha «desde ontem às 19:07: …» com as mudanças dos PRs abertos e os merges que achou, um
-item por PR, e a lista dos eventos que cobre (`cobre`). O `Out::Event` dele leva os itens e o começo do
-período (`items` e `since`), para a tela separar o que entrou do resto. A conversa mostra só o resumo, numa linha que
-não se junta às outras; os eventos cobertos ficam no banco, e o cérebro recebe os do vigia como
+item por PR (o mergeado com a hora em que entrou), e a lista dos eventos que cobre (`cobre`). O `Out::Event` dele leva
+os itens e o começo do período (`items` e `since`), e com eles o app faz o cartão do dia (`Day.tsx`): «Espera você» são
+as perguntas, os cartões e os PRs que a barra já mostra, e o trabalho ou a pesquisa que falhou ou parou sem o operador mandar; «Saiu», os itens que entraram ou trazem uma novidade boa e os trabalhos que
+terminaram naquele período, pela hora da última mensagem de cada um (`done_at`), e não pela hora em que o leme viu o fim (`ended_at`, de que
+o cérebro depende para receber o resultado); «Vem hoje», a agenda. As três listas são as de agora, então o que se resolve sai, e no dia seguinte
+o resumo volta a ser uma linha. Na TUI ele é sempre a linha. A conversa mostra só o resumo, que
+não se junta aos outros avisos; os eventos cobertos ficam no banco, e o cérebro recebe os do vigia como
 sempre. A anterior é lida dentro da transação: dois núcleos abertos não resumem duas vezes. Sem
-mudança, não há linha. No `watcher`, o vigia roda antes do ingest, e os retratos dos merges novos vão
-até 6 ao mesmo tempo, para a linha chegar logo depois de abrir.
+mudança, não há resumo. Com «Abrir o dia com o resumo» desligado (`day_summary` no `app.toml`), o evento nem se grava. No
+`watcher`, o vigia roda antes do ingest, e os retratos dos merges novos vão até 6 ao mesmo tempo, para o resumo chegar
+logo depois de abrir.
 
 Ficam fora do resumo os cards que mudaram de coluna e as menções no Slack. Os dois só se leem por um
 trabalhador com modelo e o conector da conta: o leitor do Slack mediu US$ 0,012–0,02 e 24–45 s por
@@ -645,8 +650,8 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   `motivo` da proposta é o raciocínio que o cartão mostra (por que este quadro, e qual era a
   alternativa). Sem um quadro claro, ele pergunta numa frase. A coluna só vai quando ele pede uma;
   sem ela, o card nasce na coluna de entrada do quadro. O operador troca o quadro no cartão antes do
-  Enter (`q <quadro>`, o botão «Trocar quadro» no app, ou um clique num dos que o cartão oferece: a alternativa e
-  aqueles em que ele já criou card, `cards::boards`): a proposta continua pendente, sem a
+  Enter (`q <quadro>`, ou o botão «Trocar quadro» do app, que mostra em botões o de agora, a alternativa e
+  aqueles em que ele já criou card, `cards::boards`, e «Outro…» para escrever o nome): a proposta continua pendente, sem a
   coluna, e pede o Enter de novo. Dois `claude -p` Sonnet com esforço médio pelo `worker::run`, como no Slack: o
   escritor só com a ferramenta de criar do conector de cards da conta, e o portão só deixa passar o
   quadro e o texto aprovados, uma vez; o leitor só com a de ler, que relê o card criado e confere o

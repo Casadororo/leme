@@ -180,7 +180,7 @@ pub fn verbs(kind: &str) -> (&'static str, &'static str, &'static str) {
         "envio" => ("Enviar", "Enviando…", "Enviado"),
         "card" => ("Criar card", "Criando…", "Card criado"),
         "trabalho" => ("Subir", "Subindo…", "Subiu"),
-        "liberar" => ("Liberar e começar", "Liberando…", "Começou"),
+        "liberar" => ("Liberar de vez", "Liberando…", "Começou"),
         "merge" => ("Fazer merge", "Fazendo merge…", "Merge feito"),
         "regra" => ("Mudar", "Mudando…", "Mudou"),
         "conferencia" => ("Rodar", "Rodando…", "Rodou"),

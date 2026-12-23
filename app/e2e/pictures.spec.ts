@@ -193,6 +193,9 @@ scene('o cartão de um card: esperando, criando e criado', async ({ page, take }
   await say(page, 'abre um card no quadro da loja para a dedup em lote')
   await expect(button(page, 1, /^Criar/)).toBeVisible()
   await take('card')
+  await button(page, 1, /^Trocar quadro/).click()
+  await take('card-quadros')
+  await button(page, 1, /^acme-loja/).click()
   await button(page, 1, /^Criar/).click()
   await expect(page.getByTestId('cancelar')).toBeVisible()
   await take('cartao-criando')
@@ -349,13 +352,18 @@ for (const [prs, name] of [['1', 'prs'], ['muitos', 'prs-muitos']] as const)
     await take(name)
   }, { env: { LEME_DEMO_PRS: prs } })
 
-scene('o resumo do dia: a linha, e o detalhe aberto', async ({ page, take }) => {
-  const summary = page.getByTestId('aviso-resumo')
-  await expect(summary).toBeVisible()
+scene('o cartão do dia, ao abrir', async ({ page, take }) => {
+  await expect(page.getByTestId('dia')).toBeVisible({ timeout: 20_000 })
   await take('resumo')
-  await summary.getByRole('button', { name: 'ver' }).click()
-  await take('resumo-aberto')
-}, { env: { LEME_DEMO_RESUMO: '1' } })
+}, { env: { LEME_DEMO_RESUMO: '1', LEME_DEMO_DIA: 'cheio' } })
+
+scene('o primeiro uso: as pastas, e a conversa depois delas', async ({ page, take }) => {
+  await expect(page.getByTestId('primeiro-uso')).toBeVisible()
+  await take('primeiro-uso')
+  await page.getByRole('button', { name: /^Começar com/ }).click()
+  await expect(page.getByTestId('comecou')).toBeVisible({ timeout: 20_000 })
+  await take('primeiro-uso-comecou')
+}, { env: { LEME_DEMO_PRIMEIRO: '1' } })
 
 scene('a agenda: as ordens na barra e a novidade que virou resultado', async ({ page, take }) => {
   for (const [i, line] of [

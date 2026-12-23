@@ -3,4 +3,8 @@
 /**
  * Um item do resumo do dia: o PR e o que mudou nele («mergeado», «CI vermelho»).
  */
-export type DayItem = { name: string, title: string, url: string, what: Array<string>, };
+export type DayItem = { name: string, title: string, url: string, what: Array<string>, 
+/**
+ * Quando entrou, o que foi mergeado.
+ */
+at: number | null, };

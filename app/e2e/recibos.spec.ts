@@ -25,7 +25,7 @@ test('o recibo segue o que nasceu da mensagem: o trabalho anda e termina, o cart
     await expect(card).toHaveText('espera você', { timeout: 20_000 })
     await page.waitForTimeout(1_300) // o intervalo em que uma tecla ainda não decide
     await page.locator('.cartao').getByRole('button', { name: /^Criar/ }).click()
-    await expect(card).toHaveText('feito', { timeout: 20_000 })
+    await expect(card).toHaveText('card criado', { timeout: 20_000 })
   } finally {
     await close()
   }
@@ -80,6 +80,29 @@ test('duas mensagens lidas de uma vez: a resposta fica embaixo da última, e as 
   const chat = [...ours, news, { t: 'text', ws: 'geral', text: 'As duas.', brief: false }, done('geral'), fate(1), fate(2), at(3)].reduce((c, o) => step(c, o as never), empty)
   expect(chat.items.map((it) => (it.k === 'mine' ? it.text : it.k))).toEqual(['pergunta 1', 'pergunta 2', 'text', 'done', 'event', 'pergunta 3'])
   expect(Array.from(receipts(chat.items, chat), ([id, r]) => [id, r.say])).toEqual([[uuid(1), 'respondida'], [uuid(2), 'respondida']])
+})
+
+test('«Guardei na memória» fica com a resposta que guardou, com outra mensagem já embaixo', () => {
+  const at = (n: number, ws: string) => [{ t: 'mine', text: `pergunta ${n}`, id: uuid(n), images: [], ws: '' }, { t: 'answers', ws, id: uuid(n) }]
+  const kept = (id: number) => ({ t: 'remembered', ws: 'pedidos', id, text: 'um fato' })
+  const chat = [...at(1, 'pedidos'), ...at(2, 'fretes'), { t: 'text', ws: 'pedidos', text: 'Guardei.', brief: false }, done('pedidos'), kept(1), kept(2)].reduce((c, o) => step(c, o as never), empty)
+  expect(chat.items.map((it) => (it.k === 'mine' ? it.text : it.k === 'kept' ? it.id : it.k))).toEqual(['pergunta 1', 'text', 'done', 1, 2, 'pergunta 2'])
+})
+
+test('o recibo do cartão feito diz o que aconteceu', () => {
+  const said = (kind: string, done: string, to: string) => {
+    const chat = [
+      { t: 'mine', text: 'faz', id: uuid(1), images: [], ws: '' },
+      { t: 'proposal', id: 7, ws: 'geral', kind, done, to, text: '' },
+      { t: 'decided', id: 7, status: 'feita', line: '' },
+      { t: 'fate', id: uuid(1), fate: 'cartao', note: '', to: ['proposta:7'] },
+    ].reduce((c, o) => step(c, o as never), empty)
+    return receipts(chat.items, chat).get(uuid(1))?.say
+  }
+  expect(said('envio', 'Enviado', '#loja-suporte · no fio de ontem')).toBe('enviado no #loja-suporte')
+  expect(said('envio', 'Enviado', 'Ana Lima')).toBe('enviado para Ana Lima')
+  expect(said('card', 'Card criado', 'Loja › Entrada')).toBe('card criado')
+  expect(said('trabalho', 'Subiu', 'acme/loja')).toBe('virou trabalho')
 })
 
 test('a resposta que entra no meio da conversa não move a linha que se lê, acima nem abaixo dela', async () => {
