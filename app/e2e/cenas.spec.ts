@@ -69,7 +69,7 @@ async function naTela(cena: string, w: World) {
   }
   for (const [what, text] of want) await expect.poll(async () => letras(await seen()), `${cena}: ${what}`).toContain(start(text))
   for (const i of w.items) {
-    if (i.k !== 'proposal' || i.p.kind === 'pasta' || i.p.kind === 'pr') continue
+    if (i.k !== 'proposal' || i.p.kind === 'pr') continue
     const card = col.getByTestId(`proposta-${i.p.id.replace(/\D/g, '')}`)
     await expect(card, `${cena}: o cartão ${i.p.id}`).toBeVisible()
     await expect(card.locator('[data-key="n"]'), `${cena}: o cartão ${i.p.id}, ${i.p.status}`).toHaveCount(i.p.status === 'pendente' ? 1 : 0)

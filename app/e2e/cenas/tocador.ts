@@ -18,7 +18,7 @@ export type Tema = 'claro' | 'escuro'
 /** O instante zero de toda cena parada: a mesma hora em toda máquina. */
 export const ZERO = new Date(2026, 11, 16, 14, 30).getTime()
 
-const cards = (w: World) => [...w.items, ...w.side].flatMap((i) => (i.k === 'proposal' && i.p.kind !== 'pasta' && i.p.kind !== 'pr' ? [i.p] : []))
+const cards = (w: World) => [...w.items, ...w.side].flatMap((i) => (i.k === 'proposal' && i.p.kind !== 'pr' ? [i.p] : []))
 const said = (w: World) => [...w.items, ...w.side].filter((i): i is Extract<Item, { k: 'mine' }> => i.k === 'mine')
 
 export class Tocador {
@@ -185,8 +185,11 @@ export class Tocador {
       const css = this.card(p)
       if (!p.ui.picking && q.ui.picking) await this.click(`${css} .acoes button`, 'Trocar quadro')
       if (p.ui.picking && !q.ui.picking) {
-        await page.locator(`${css} input.troca`).fill(q.to)
-        await this.click(`${css} .acoes button`, 'Trocar')
+        // Os quadros numa lista, ou o campo em que se escreve o nome.
+        if (await page.locator(`${css} input.troca`).count()) {
+          await page.locator(`${css} input.troca`).fill(q.to)
+          await this.click(`${css} .acoes button`, 'Trocar')
+        } else await this.click(`${css} button`, q.to)
       }
       if (!p.ui.editing && q.ui.editing) await this.click(`${css} .acoes button`, 'Editar')
       if (q.ui.editing && q.ui.draft !== undefined && q.ui.draft !== p.ui.draft) await page.locator(`${css} textarea`).fill(q.ui.draft)
@@ -199,6 +202,12 @@ export class Tocador {
       if (q && !q.answer && t.question?.answer) await this.click('.pergunta .acoes button', t.question.answer)
     }
     for (const f of b.facts) if (f.gone && !a.facts.find((x) => x.id === f.id)?.gone) await this.click(`[data-testid="fato-${f.id.replace(/\D/g, '')}"] button`)
+    // O primeiro uso: só na tela que já o tem.
+    const oi = page.getByTestId('primeiro-uso')
+    if (a.items.some((i) => i.k === 'welcome') && (await oi.count())) {
+      for (const [i, f] of b.folders.entries()) if (f.on !== a.folders[i]?.on) await oi.locator('li').filter({ hasText: f.path }).locator('input').evaluate((el) => (el as HTMLElement).click())
+      if (!b.items.some((i) => i.k === 'welcome')) await this.click('[data-testid=primeiro-uso] button', 'Começar')
+    }
     if (a.memory && !b.memory) await page.keyboard.press('Escape')
     if (b.voice?.state === 'baixando' && a.voice?.state !== 'baixando') await this.click('[data-testid=modal-voz] button', 'Baixar e instalar')
     if (b.voice?.state === 'transcrevendo' && a.voice?.state !== 'transcrevendo') await this.click('[data-testid=transcrever]')

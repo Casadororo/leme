@@ -15,14 +15,10 @@ type It<K extends Item['k']> = Extract<Item, { k: K }>
 
 /** O que a página mostra e o núcleo ainda não manda, por cena. Cada linha sai daqui quando o núcleo passar a mandar. */
 export const FORA = {
-  recibo: 'o núcleo não diz onde a mensagem foi parar («virou trabalho», «juntou no…», «respondida»)',
   esperando: 'o núcleo não tem uma tarefa que espera outra acontecer',
   prs: 'o núcleo só conta os PRs que esperam a pessoa, e não todos os do dia',
-  resumo: 'o resumo do dia vem numa frase só, sem as listas',
-  rede: 'o núcleo não diz que está sem rede',
-  pasta: 'o núcleo não pede para ler uma pasta num cartão',
+  pasta: 'o núcleo libera a pasta de um trabalho, e não uma só de leitura: o texto do cartão da página não existe nele',
   pr: 'o núcleo não faz cartão de um PR que pede mudanças',
-  primeiro: 'o núcleo não tem o primeiro uso',
 }
 
 export const KIND: Record<Task['kind'], string> = { pesquisa: 'pesquisa', trabalho: 'trabalho', card: 'card', envio: 'mensagem', merge: 'merge', pasta: 'pasta', pr: 'pr' }
@@ -42,6 +38,7 @@ const VERBS: Record<string, [string, string, string]> = {
   card: ['Criar', 'Criando…', 'Criado'],
   trabalho: ['Subir', 'Subindo…', 'Subiu'],
   merge: ['Mergear', 'Mergeando…', 'Mergeado'],
+  pasta: ['Liberar de vez', 'Liberando…', 'Começou'],
 }
 const TIER = { T1: 'interno, desfaz fácil', T2: 'visível a outras pessoas', T3: 'difícil de desfazer' }
 const DONE = { feito: 'feita', recusado: 'recusada', expirado: 'expirada' } as const
@@ -80,7 +77,7 @@ function nasceu(w: World): Map<string, Fim> {
       const t = w.tasks[it.task]
       if (t?.kind === 'trabalho' || t?.kind === 'pesquisa') add(mine.id, 'trabalho', [taskId(t)])
     } else if (it.k === 'batch' && mine) add(mine.id, 'trabalho', it.tasks.map((x) => taskId(w.tasks[x])))
-    else if (it.k === 'proposal' && mine?.answered && em - mine.em < 8 && it.p.kind !== 'pasta' && it.p.kind !== 'pr' && it.p.status !== 'expirado') add(mine.id, 'cartao', [`proposta:${cardId(it.p.id)}`])
+    else if (it.k === 'proposal' && mine?.answered && em - mine.em < 8 && it.p.kind !== 'pr' && it.p.status !== 'expirado') add(mine.id, 'cartao', [`proposta:${cardId(it.p.id)}`])
   }
   for (const id of answered) add(id, 'respondido', [])
   return all
@@ -100,6 +97,7 @@ export function settings(theme: Settings['theme']): Settings {
     folders: [],
     sounds: { volume: 0, reply: { on: false, tone: 'gota' }, task: { on: false, tone: 'sino' }, asks: { on: false, tone: 'acorde' } },
     voice: { tts_auto: false, tts_engine: 'local', tts_voice: '', tts_rate: 1, tts_volume: 1, stt_auto_send: false, stt_lang: 'pt' },
+    day_summary: true,
     notifications: { question: false, card: false, task: false, agenda: false, unfocused_only: true },
     agenda,
     sessions: { idle_min: 15, per_session_usd: 2, per_day_usd: 10, max_alive: 3 },
@@ -198,6 +196,10 @@ export class Nucleo {
     this.born = nasceu(w)
     // O que só espera, ou espera um cartão, o núcleo não conta como tarefa: é o cartão que aparece.
     for (const t of Object.values(w.tasks)) if (t.state !== 'esperando' && (t.state !== 'atenção' || t.question)) outs.push(...this.changed(`task ${t.id}`, { t: 'task', task: this.task(t, w.t) }))
+    // O primeiro uso: a oferta como nasceu (quem marca e desmarca é a tela), até a pessoa começar.
+    const oi = w.items.some((i) => i.k === 'welcome')
+    const at = (note: string) => new Date(this.zero).setMonth(new Date(this.zero).getMonth() - Number(/(\d+) meses/.exec(note)?.[1] ?? 0)) - (note.includes('ontem') ? 86_400_000 : 0)
+    if (oi || this.last.has('welcome')) outs.push(...this.changed('welcome', { t: 'welcome', first: oi ? { folders: w.folders.map((f) => ({ path: f.path, name: f.path.split('/').at(-1)!, at: at(f.note), on: true })), looked: ['~/acme'] } : null }))
     outs.push(...this.changed('offline', { t: 'offline', on: w.offline }))
     const later = w.items.flatMap((i) => (i.k === 'day' ? i.day.next : []))
     outs.push(...this.changed('agenda', { t: 'agenda', items: later.map((n, i): Scheduled => ({ id: `a${i + 1}`, kind: 'lembrete', title: n.title, ws: null, when: n.what, next: '', last: null, running: false, cancel: `/agenda cancelar ${i + 1}`, from: null })) }))
@@ -345,7 +347,7 @@ export class Nucleo {
       case 'event':
         return w.tasks[it.task] ? this.once(it.id, () => [this.event('tarefa', w.tasks[it.task], it.line)]) : []
       case 'proposal':
-        return it.p.kind === 'pasta' || it.p.kind === 'pr' ? [] : this.card(it.p, it.em ?? 0, w.frente)
+        return it.p.kind === 'pr' ? [] : this.card(it.p, it.em ?? 0, w.frente)
       case 'note': {
         const kept = /^Guardei: (.*)$/s.exec(it.text)?.[1]
         return this.once(it.id, () => [kept ? { t: 'remembered', ws: side, id: cardId(it.id), text: kept } : { t: 'note', level: 'dim', text: it.text, ...of(side) }])
@@ -391,7 +393,7 @@ export class Nucleo {
       from: this.from(`proposta:${id}`),
       ws,
       at: this.ms(em),
-      kind: p.kind,
+      kind: p.kind === 'pasta' ? 'liberar' : p.kind,
       title: titled ? p.text.split('\n')[0] : p.title,
       tier: p.tier,
       to: p.to,
@@ -410,8 +412,12 @@ export class Nucleo {
       summary,
       whole,
       warn: null,
+      // O de agora primeiro, como o núcleo.
+      boards: p.boards ? [p.to, ...p.boards.filter((b) => b !== p.to)] : [],
+      // Só o cartão de liberar a pasta oferece «Só desta vez».
+      once: p.kind === 'pasta',
       swap: titled ? { label: 'Trocar quadro', key: 'q', hint: 'slug do quadro' } : null,
-      editable: p.kind !== 'merge',
+      editable: p.kind !== 'merge' && p.kind !== 'pasta',
       cancelable: p.kind === 'envio' || titled,
       tier_label: TIER[p.tier],
       bad: [],
@@ -424,7 +430,7 @@ export class Nucleo {
     if (p.status === 'pendente') return outs
     if (p.status === 'rodando') return [...outs, ...this.changed(`run ${p.id}`, { t: 'running', id, cancel: card.cancelable })]
     const status = DONE[p.status]
-    const check = status === 'feita' && p.kind !== 'trabalho'
+    const check = status === 'feita' && p.kind !== 'trabalho' && p.kind !== 'pasta'
     outs.push(...this.changed(`end ${p.id}`, { t: 'decided', id, status, line: p.result ?? '', link: null, retry: false, check }))
     if (check) outs.push(...this.changed(`check ${p.id}`, { t: 'checked', id, line: 'conferido', ok: true }))
     return outs
