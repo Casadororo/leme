@@ -3475,6 +3475,7 @@ impl<'a> Chat<'a> {
                 continue;
             }
             t.since = fronts::ago(now - t.started_at);
+            t.detail = t.detail.iter().map(|d| crate::rules::told(d)).collect();
             // A pesquisa e o trabalho também se abrem rodando: a conversa deles leva o que o operador
             // tem a dizer, na próxima pausa.
             let talks = matches!(t.kind.as_str(), "pesquisa" | "trabalho");

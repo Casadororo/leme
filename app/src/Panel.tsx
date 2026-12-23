@@ -4,20 +4,33 @@ import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
 import { Icon } from './icons'
 import './panel.css'
 
-/** O foco entra no que abriu e, ao fechar, volta para quem o abriu, ou para a caixa em que se escreveu depois disso.
+/** Quem fica com o foco quando o que vai abrir fechar: a caixa em que se escreve. Só quem chegou a um botão pelo teclado
+ * (Tab e Enter) volta a ele; o clique deixa o foco no botão, e o que se digitasse em seguida não iria a lugar nenhum. */
+export function home(): HTMLElement | null {
+  const at = document.activeElement
+  return at instanceof HTMLElement && at.matches(':focus-visible') ? at : document.querySelector<HTMLElement>('textarea[aria-label=mensagem]')
+}
+
+/** Abre um diálogo por cima de tudo. Ao fechar, o navegador devolve o foco a quem o tinha. */
+export function modal(d: HTMLDialogElement | null) {
+  home()?.focus({ preventScroll: true })
+  d?.showModal()
+}
+
+/** O foco entra no que abriu e, ao fechar, volta para `home`, ou para a caixa em que se escreveu depois disso.
  * `polite`: não o tira de quem escreve. */
 export function useFocus(box: RefObject<HTMLElement | null>, polite = false) {
   useEffect(() => {
-    let back = document.activeElement as HTMLElement | null
+    let back = home()
     const el = box.current
     const went = (e: FocusEvent) => void (e.target instanceof HTMLTextAreaElement && !el?.contains(e.target) && (back = e.target))
     document.addEventListener('focusin', went)
-    if (!polite || !(back instanceof HTMLTextAreaElement)) el?.focus({ preventScroll: true })
+    if (!polite || !(document.activeElement instanceof HTMLTextAreaElement)) el?.focus({ preventScroll: true })
     return () => {
       document.removeEventListener('focusin', went)
-      if (el && !el.contains(document.activeElement) && document.activeElement !== document.body) return
-      if (back && back !== document.body && document.contains(back)) back.focus({ preventScroll: true })
-      else document.querySelector<HTMLElement>('textarea[aria-label=mensagem]')?.focus({ preventScroll: true })
+      const at = document.activeElement
+      if (!el?.contains(at) && at?.matches(':focus-visible')) return
+      ;(back && document.contains(back) ? back : home())?.focus({ preventScroll: true })
     }
   }, [box, polite])
 }

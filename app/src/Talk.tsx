@@ -135,7 +135,7 @@ function Going({ chat, ws, named }: { chat: Chat; ws: string; /** Não se sabe a
   return (
     <div className="resposta escreve" data-m={`v:${ws}`} data-home="conversa">
       {named && <p className="de-onde">{ws}</p>}
-      {chat.partial[ws] ? <Paced text={chat.partial[ws]} testId="partial" still={!!chat.halted[ws]} /> : <Thinking tools={live?.tools.length ? live.tools : live?.line ? [live.line] : []} />}
+      {chat.partial[ws] ? <Paced text={chat.partial[ws]} ws={ws} testId="partial" still={!!chat.halted[ws]} /> : <Thinking tools={live?.tools.length ? live.tools : live?.line ? [live.line] : []} />}
     </div>
   )
 }
@@ -150,12 +150,16 @@ const Thinking = ({ tools = [] }: { tools?: string[] }) => (
   </p>
 )
 
-/** Quanto de cada resposta já apareceu, pelo começo dela: a resposta inteira, quando chega, continua a
- * revelação do texto que crescia em vez de pular para o fim. Uma resposta curta (abaixo da chave) não
- * entra: o que falta dela é pouco. */
-const revealed = new Map<string, number>()
-const KEY = 80
-const key = (text: string) => (text.length >= KEY ? text.slice(0, KEY) : null)
+/** Quanto já se vê do que cada frente escreve agora: a resposta inteira, quando chega, continua dali em vez de pular para
+ * o fim. Uma resposta curta não entra: o que falta dela é pouco. */
+const revealed = new Map<string, { text: string; shown: number }>()
+const SHORT = 80
+/** De onde continua a resposta `text`, que acabou de chegar inteira. O começo do texto a distingue de outra da mesma
+ * frente que volta à tela (ao rolar para cima) enquanto esta se escreve. */
+const resume = (ws: string, text: string) => {
+  const m = revealed.get(ws)
+  return m && text.length >= SHORT && m.shown < text.length && text.startsWith(m.text.slice(0, SHORT)) ? m.shown : null
+}
 
 /** As frentes que escreviam nesta tela: o rodapé da resposta que elas terminam entra; o da que já estava lá, não. */
 const wrote = new Set<string>()
@@ -163,7 +167,7 @@ const wrote = new Set<string>()
 /** O texto que chega mais rápido do que se lê (o cérebro escreve ~280 letras por segundo) aparece num
  * ritmo de leitura: ~65 letras por segundo, e mais rápido quando fica para trás, nunca mais de 1,5 s
  * atrás do que já chegou. */
-function Paced({ text, from = 0, testId, still, full }: { text: string; from?: number; testId?: string; /** O operador mandou parar: fica no que já se via. */ still?: boolean; /** Apareceu inteiro. */ full?: () => void }) {
+function Paced({ text, from = 0, ws, testId, still, full }: { text: string; from?: number; /** A frente que escreve: a resposta dela continua daqui. */ ws?: string; testId?: string; /** O operador mandou parar: fica no que já se via. */ still?: boolean; /** Apareceu inteiro. */ full?: () => void }) {
   const [shown, setShown] = useState(from)
   const latest = useRef(text)
   latest.current = text
@@ -180,10 +184,8 @@ function Paced({ text, from = 0, testId, still, full }: { text: string; from?: n
     }, 30)
     return () => clearInterval(t)
   }, [behind, still])
-  useEffect(() => {
-    const k = key(text)
-    if (k) revealed.set(k, shown)
-  }, [shown, text])
+  useEffect(() => void (ws !== undefined && revealed.set(ws, { text, shown })), [ws, text, shown])
+  useEffect(() => () => void (ws !== undefined && revealed.delete(ws)), [ws])
   useEffect(() => {
     if (!behind) full?.()
   }, [behind, full])
@@ -194,16 +196,16 @@ function Paced({ text, from = 0, testId, still, full }: { text: string; from?: n
  * curta). No rodapé, que só entra com o texto todo à vista, o que o turno fez (os passos abrem embaixo), o que a memória
  * trouxe e o «Ouvir». */
 function Reply({ id, ws, text, brief, cut, still, turn, speaking, does }: { id: string; /** A frente que a escreveu. */ ws?: string; text: string; brief?: boolean; cut?: boolean; still?: boolean; turn?: Turn; speaking: boolean; does: Does }) {
-  const k = key(text)
-  const from = k ? revealed.get(k) : undefined
-  const [, full] = useReducer((n: number) => n + 1, 0)
-  const growing = !brief && !cut && from !== undefined && from < text.length
+  // Lido uma vez, quando ela nasce: o que outra escreve depois não a muda.
+  const [from] = useState(() => resume(ws ?? '', text))
+  const [whole, full] = useReducer(() => true, from === null)
+  const growing = !brief && !cut && !whole
   const [fresh] = useState(() => wrote.has(ws ?? ''))
   useEffect(() => void wrote.delete(ws ?? ''), [ws])
   return (
     <div className={`resposta ${growing ? 'escreve' : ''}`} data-m={id} data-era={`v:${ws}`} data-home="conversa">
       {/* A frase de andamento antes de uma ferramenta fica mais apagada e sem o «Ouvir». */}
-      {growing ? <Paced text={text} from={from} full={full} still={still} /> : <Markdown text={text} className={brief ? 'text remark' : 'text'} />}
+      {growing ? <Paced text={text} from={from ?? 0} full={full} still={still} /> : <Markdown text={text} className={brief ? 'text remark' : 'text'} />}
       {growing ? null : turn ? (
         <Foot turn={turn} recall={does.recall} fresh={fresh}>
           {!brief && <Listen speaking={speaking} go={() => does.speak(id, text)} />}

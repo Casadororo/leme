@@ -21,7 +21,7 @@ test('card novo: o cartão traz o texto, o quadro e o raciocínio, troca de quad
       'Dedup na importação em lote\n\nConferir a chave antes de gravar na tabela_pedidos, com teste do lote de exemplo.',
       { useInnerText: false },
     )
-    await expect(card.locator('.why')).toHaveText(/^Escolhi porque .*a alternativa era acme-dados/)
+    await expect(card.locator('.why')).toHaveText(/^Por quê: .*a alternativa era acme-dados/)
     await expect(card.locator('.alt')).toHaveCount(0)
     await card.getByTestId('ver-tudo').click()
     await expect(card.locator('.alt')).toHaveText('Outra opção: acme-dados')

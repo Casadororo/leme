@@ -33,6 +33,28 @@ test('a lista inteira e a da resposta não se perdem, também quando chegam no m
   expect(heard(heard({}, turn), all)).toEqual({ last: all, all, turn })
 })
 
+test('uma lembrança se lê sem crase solta e com a data de sempre, também no selo e no cartão da frente', async () => {
+  const { page, main, close } = await launch({ inspect: true })
+  try {
+    await page.getByRole('button', { name: 'Memória', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Memória' })
+    await expect(dialog.getByRole('heading', { name: 'O que eu sei' })).toBeVisible()
+    const fact = { id: 9001, kind: 'correção', text: 'A `tabela_pedidos` mudou em 2026-12-22. Branch fix/2026-12-20-lote, e o `corte no', date: '22/12/2026', origin: 'GitHub', source: null, link: null, seal: 'mergeado ✓ 2026-12-22', checked: '2026-12-23 02:14', gone: null, back: false }
+    const front = { id: 'pedidos', name: 'Pedidos', state: 'aberta', ago: 'agora', card: 'Desde 2026-12-21, a `chave` vale.' }
+    const memory = { query: '', turn: false, fronts: [front], facts: [fact], facts_total: 1, entities: [], entities_total: 0, excerpts: [], note: null }
+    await main(`require('electron').BrowserWindow.getAllWindows()[0].webContents.send('leme:out', ${JSON.stringify({ t: 'memory', memory })})`)
+    const row = dialog.getByTestId('fato-9001')
+    await expect(row.locator('.fato')).toHaveText('A tabela_pedidos mudou em 22/12/2026. Branch fix/2026-12-20-lote, e o corte no')
+    await expect(row.locator('code')).toHaveText('tabela_pedidos')
+    await expect(row.getByTitle('conferido em 23/12/2026 02:14')).toHaveText('mergeado ✓ 22/12/2026')
+    await dialog.locator('summary', { hasText: 'Frentes' }).click()
+    await dialog.getByTestId('frente-pedidos').locator('summary').click()
+    await expect(dialog.locator('.cartao-frente')).toHaveText('Desde 21/12/2026, a chave vale.')
+  } finally {
+    await close()
+  }
+})
+
 test('a tela de memória: as frentes e o cartão, os fatos com o selo e o histórico, as entidades e a busca', async () => {
   const demo = demoDir()
   const { page, close } = await launch({ demo })

@@ -24,7 +24,7 @@ test('o texto exato, o destino e o porquê à vista; «ver tudo» abre a outra o
     await expect(card.getByTestId('texto-do-cartao')).toContainText('Conferir a chave antes de gravar na tabela_pedidos')
     await expect(card.locator('.to b')).toHaveText('acme-loja')
     await expect(card.locator('.to .dim')).toHaveText('coluna de entrada')
-    await expect(card.locator('.why')).toHaveText(/^Escolhi porque .*a alternativa era acme-dados/)
+    await expect(card.locator('.why')).toHaveText(/^Por quê: .*a alternativa era acme-dados/)
     await expect(card.locator('.alt')).toHaveCount(0)
     await card.getByTestId('ver-tudo').click()
     await expect(card.locator('.alt')).toHaveText('Outra opção: acme-dados')
