@@ -107,7 +107,7 @@ test('o cartão que ficou acima do que a tela desenha: a barra e a tecla levam a
 
 for (const [what, ask, open, field] of [
   ['o cartão em edição', 'abre um card no quadro da loja para a dedup em lote', /^Editar/, 'texto da proposta'],
-  ['a resposta com as próprias palavras', 'para conferir a raiz', null, 'resposta'],
+  ['a resposta com as próprias palavras', 'começa um trabalho na loja para conferir a raiz', null, 'resposta'],
 ] as const) {
   test(`${what} não perde o rascunho quando a conversa cresce e larga o que ficou para trás`, async () => {
     test.setTimeout(60_000)
@@ -183,11 +183,14 @@ test('quem lê em cima fica onde está quando a primeira linha desenhada sai da 
   const talk = page.locator('.meio .talk')
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
-    // Cada troca vem depois do começo de um trabalho, que ainda anda.
-    await send(jobs.flatMap((id, i) => [event('trabalho', id), { t: 'mine', text: `pergunta ${i}`, id: `p${i}`, images: [], ws: '' }]))
-    await expect(page.getByText('pergunta 179', { exact: true })).toBeInViewport()
+    // Cada troca vem depois do começo de um trabalho, que ainda anda. Aos poucos, para a conversa largar as de cima.
+    for (let i = 0; i < jobs.length; i += 20) {
+      await send(jobs.slice(i, i + 20).flatMap((id, k) => [event('trabalho', id), { t: 'mine', text: `pergunta ${i + k}`, id: `p${i + k}`, images: [], ws: '' }]))
+      await expect(page.getByText(`pergunta ${i + 19}`, { exact: true })).toBeInViewport()
+    }
     const drawn = () => page.locator('main .mine').count()
     const few = await drawn()
+    expect(few).toBeLessThan(jobs.length)
     // Sobe até as linhas de antes entrarem.
     await expect(async () => {
       await talk.evaluate((el) => el.scrollTo({ top: 0 }))
@@ -197,8 +200,13 @@ test('quem lê em cima fica onde está quando a primeira linha desenhada sai da 
     await page.waitForTimeout(300)
     const many = await drawn()
     const read = await line(page, false)
-    // Termina cada um dos primeiros: o começo dele sai da conversa, seja qual for a primeira linha desenhada.
-    for (const id of jobs.slice(0, 120)) await send([event('tarefa', id)])
+    // Terminam os que começaram acima da vista: o começo de cada um sai da conversa, e um deles é a primeira linha desenhada.
+    const seen = await talk.evaluate((el) => {
+      const top = el.getBoundingClientRect().top
+      return Array.from(el.querySelectorAll('.mine')).findIndex((m) => m.getBoundingClientRect().top > top)
+    })
+    expect(seen).toBeGreaterThan(5)
+    for (const id of jobs.slice(0, jobs.length - many + seen - 1)) await send([event('tarefa', id)])
     await page.waitForTimeout(300)
     expect(await drawn()).toBeGreaterThanOrEqual(many)
     expect(Math.abs((await line(page, true)) - read)).toBeLessThanOrEqual(1)

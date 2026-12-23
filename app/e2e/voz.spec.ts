@@ -57,16 +57,15 @@ for (const where of ['na caixa principal', 'na caixa da ficha']) {
       await page.addInitScript(installVoiceMocks)
       await page.reload()
       await expect(page.getByTestId('link')).toHaveText('ligado')
-      await say(page, 'abre um card no quadro da loja para a dedup em lote')
-      await expect(page.getByTestId('proposta-1')).toBeVisible()
       let box = page.getByLabel('mensagem', { exact: true })
-      let place = page.locator('.meio')
       if (where === 'na caixa da ficha') {
-        await say(page, 'para listar os arquivos da raiz')
+        await say(page, 'começa um trabalho na loja para listar os arquivos da raiz')
         await row(page, 'trabalho').first().locator('.cobre').click()
-        place = page.getByTestId('ficha')
-        box = place.getByLabel(/^perguntar sobre /)
+        box = page.getByTestId('ficha').getByLabel(/^perguntar sobre /)
       }
+      await say(page, 'abre um card no quadro da loja para a dedup em lote')
+      const card = page.locator('.cartao')
+      await expect(card).toBeVisible()
       // A transcrição só volta quando o teste deixa.
       await main(`(() => {
         const w = require('electron').BrowserWindow.getAllWindows()[0].webContents, send = w.send.bind(w)
@@ -74,15 +73,15 @@ for (const where of ['na caixa principal', 'na caixa da ficha']) {
       })()`)
       const dictate = async () => {
         await main('global.chega = null')
-        await place.getByRole('button', { name: 'Falar pelo microfone' }).click()
+        await box.press('Control+Shift+M')
         await expect(page.getByTestId('gravando')).toBeVisible()
         await page.waitForTimeout(700)
         await page.getByTestId('transcrever').click()
         await expect.poll(() => main('!!global.chega')).toBe(true)
       }
       await dictate()
-      await page.getByTestId('proposta-1').getByRole('button', { name: /^Editar/ }).click()
-      const draft = page.getByTestId('proposta-1').getByLabel('texto da proposta')
+      await card.getByRole('button', { name: /^Editar/ }).click()
+      const draft = card.getByLabel('texto da proposta')
       await draft.fill('')
       await page.keyboard.type('antes ')
       await main('global.chega()')

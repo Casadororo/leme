@@ -421,8 +421,12 @@ test('o chat nunca trava: outra frente vai na hora, e a mesma frente entra na re
     // Aberta de novo, a conversa tem a mesma ordem e os mesmos recibos.
     const order = () => page.locator('.column').evaluate((col) => Array.from(col.querySelectorAll('.mine, .recibo, .resposta .text'), (el) => el.textContent))
     let before = await order()
-    const still = async () => JSON.stringify(before) === JSON.stringify((before = await order())) // o texto terminou de aparecer
-    await expect.poll(still, { intervals: [700] }).toBe(true)
+    // O texto terminou de aparecer: duas leituras iguais, com um tempo entre elas também na primeira vez.
+    const still = async () => {
+      await page.waitForTimeout(700)
+      return JSON.stringify(before) === JSON.stringify((before = await order()))
+    }
+    await expect.poll(still).toBe(true)
     await page.reload()
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await expect.poll(order).toEqual(before)
