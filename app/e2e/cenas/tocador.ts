@@ -145,6 +145,7 @@ export class Tocador {
       this.nucleo.step(b).map((o): Out => {
         if (o.t === 'mine') return { ...o, id: id(o.id) }
         if (o.t === 'fate') return { ...o, id: id(o.id) }
+        if (o.t === 'answers') return { ...o, id: id(o.id) }
         if (o.t === 'proposal') return { ...o, from: id(o.from) }
         if (o.t === 'task') return { ...o, task: { ...o.task, from: id(o.task.from) } }
         if (o.t === 'queue') return { ...o, items: o.items.map((q) => ({ ...q, id: id(q.id) })) }

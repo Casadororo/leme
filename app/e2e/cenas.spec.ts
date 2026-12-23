@@ -63,7 +63,8 @@ async function naTela(cena: string, w: World) {
     return []
   })
   for (const [k, what] of [['text', 'a última resposta'], ['event', 'o último resultado']] as const) {
-    const last = w.items.filter((i) => i.k === k).at(-1)
+    // A resposta que só a página dá (o turno sozinho do primeiro uso) não se espera do app.
+    const last = w.items.filter((i) => i.k === k && (i.k !== 'text' || Array.from(t.nucleo.textos.values()).includes(i.text))).at(-1)
     const says = last?.k === 'text' ? last.text : last?.k === 'event' ? (w.tasks[last.task].summary ?? '') : ''
     if (says) want.push([what, says])
   }

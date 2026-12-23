@@ -183,6 +183,14 @@ export class Nucleo {
     return [...this.state(w), ...this.talk(w)]
   }
 
+  /** «entrou às 20:15», em ms: a última vez que foram 20:15 antes da cena. */
+  private hora(says: string): number | null {
+    const [, h, m] = /(\d\d):(\d\d)/.exec(says) ?? []
+    if (!h) return null
+    const at = new Date(this.zero).setHours(Number(h), Number(m), 0, 0)
+    return at > this.zero ? at - 86_400_000 : at
+  }
+
   /** Só manda de novo o que mudou, como o núcleo. */
   private changed(key: string, o: Out): Out[] {
     const now = JSON.stringify(o)
@@ -206,11 +214,17 @@ export class Nucleo {
     const STATES: Record<string, string> = { 'CI vermelho': 'vermelho', 'em revisão': 'revisao', aberto: 'aberto', mergeado: 'entrou' }
     const own = (name: string) => Object.values(w.tasks).find((t) => t.prs?.some((p) => p.name === name))
     outs.push(...this.changed('prs', { t: 'prs', items: w.prs.map((p) => ({ name: p.name, title: p.title, url: `https://github.com/${p.name.replace('#', '/pull/')}`, state: STATES[p.state], what: '', task: own(p.name) ? taskId(own(p.name)!) : null, at: this.ms(0) })), at: this.ms(0) }))
+    // O que «Saiu» sem ser um PR: uma pesquisa que terminou ontem à noite, e que por isso já não está em «Hoje».
+    for (const d of w.items.flatMap((i) => (i.k === 'day' ? i.day.done : [])).filter((d) => !/#\d/.test(d.what))) {
+      const end = (new Date(this.zero).setHours(20, 30, 0, 0) - 86_400_000 - this.zero) / 1000
+      outs.push(...this.changed(`task ${d.title}`, { t: 'task', task: this.task({ id: 'ontem', kind: 'pesquisa', title: d.title, words: d.title, frente: 'geral', place: '', state: 'pronto', start: end - 60, end, progress: 1, steps: [], sources: [], summary: d.what }, w.t) }))
+    }
     outs.push(...this.changed('voice', { t: 'voicestatus', status: voice(w) }))
     outs.push(...this.changed('queue', { t: 'queue', items: w.queue.map((q) => ({ id: w.items.find((i): i is It<'mine'> => i.k === 'mine' && i.text === q.text)?.id ?? null, ws: q.frente, text: q.text })) }))
     const red = w.prs.filter((p) => p.state === 'CI vermelho').map((p) => ({ name: p.name, title: p.title, what: 'o CI está vermelho', url: '', kind: 'travada' }))
     const review = w.items.flatMap((i) => (i.k === 'proposal' && i.p.kind === 'pr' && i.p.status === 'pendente' ? [i.p.to.split(' · ')] : []))
-    outs.push(...this.changed('waiting', { t: 'waiting', items: [...red, ...review.map(([name, title]) => ({ name, title, what: 'pediram mudanças', url: '', kind: 'travada' }))] }))
+    const day = w.items.flatMap((i) => (i.k === 'day' ? i.day.wait.filter((x) => !x.task).map((x) => ({ name: x.title, title: 'Cupom com data de validade', what: x.what, url: `https://github.com/${x.title.replace('#', '/pull/')}`, kind: 'travada' })) : []))
+    outs.push(...this.changed('waiting', { t: 'waiting', items: [...day, ...red, ...review.map(([name, title]) => ({ name, title, what: 'pediram mudanças', url: '', kind: 'travada' }))] }))
     for (const [id, f] of this.born) outs.push(...this.changed(`fate ${id}`, { t: 'fate', id, ...f }))
     return outs
   }
@@ -250,6 +264,7 @@ export class Nucleo {
       cost: usd(t.cost),
       told: [],
       from: this.from(id),
+      proposal: null,
     }
   }
 
@@ -282,6 +297,21 @@ export class Nucleo {
     return { t: 'event', id: ++this.events, at: 0, ws: t.frente, kind, reference: t.title, line, open: `/abrir ${taskId(t)}`, link: null, task: taskId(t), detail: [], items: [], since: null }
   }
 
+  /** Depois do «Começar» e antes da primeira mensagem. */
+  private alone = (w: World) => this.last.has('welcome') && !w.items.some((i) => i.k === 'mine')
+
+  /** A mensagem que o turno responde: a última antes dele que ainda não tem resposta. */
+  private answers(it: Item & { id: string }, w: World, side: string, ws: string): Out[] {
+    return this.once(`answers ${it.id}`, () => {
+      const list = side ? w.side : w.items
+      const mine = list.slice(0, list.findIndex((i) => 'id' in i && i.id === it.id)).filter((i): i is It<'mine'> => i.k === 'mine' && !i.queued).at(-1)?.id
+      const id = mine && !this.answered.has(mine) ? mine : null
+      if (id) this.answered.add(id)
+      return [{ t: 'answers', ws, id }]
+    })
+  }
+  private answered = new Set<string>()
+
   private item(it: Item, w: World, side: string): Out[] {
     const front = 'frente' in it ? side || it.frente : ''
     switch (it.k) {
@@ -295,12 +325,17 @@ export class Nucleo {
               { t: 'front', ws: it.frente, links: [], task: null },
             ])
       case 'think': {
-        if (this.seen.has(`end ${it.id}`)) return []
+        // O núcleo não faz um turno sozinho depois do primeiro uso: a resposta dele é só da página.
+        if (this.seen.has(`end ${it.id}`) || this.alone(w)) return []
         this.turns.set(front, it)
+        const to = this.answers(it, w, side, front)
+        if (to.length) return [...to, ...this.item(it, w, side)]
         return it.lines.length ? this.changed(`think ${it.id}`, { t: 'steps', ws: front, tools: it.lines.map((l) => l.text), line: '' }) : []
       }
       case 'text': {
-        if (this.seen.has(it.id)) return []
+        if (this.seen.has(it.id) || this.alone(w)) return []
+        const to = this.turns.has(front) ? [] : this.answers(it, w, side, front)
+        if (to.length) return [...to, ...this.item(it, w, side)]
         const key = `text ${it.id}`
         const now = visible(it.text, it.start, it.dur, w.t)
         const before = this.last.get(key) ?? ''
@@ -369,7 +404,7 @@ export class Nucleo {
             // Do resumo o núcleo só sabe os PRs, e desde quando; as perguntas e a agenda a tela já tem.
             items: [...it.day.wait, ...it.day.done].flatMap((d) => {
               const pr = /acme\/\w+#\d+/.exec(`${d.title} ${d.what}`)?.[0]
-              return pr ? [{ name: pr, title: d.title === pr ? 'Cupom com data de validade' : d.title, url: `https://github.com/${pr.replace('#', '/pull/')}`, what: [d.title === pr ? 'mudanças pedidas' : 'mergeado'] }] : []
+              return pr ? [{ name: pr, title: d.title === pr ? 'Cupom com data de validade' : d.title, url: `https://github.com/${pr.replace('#', '/pull/')}`, what: [d.title === pr ? 'mudanças pedidas' : 'mergeado'], at: this.hora(d.what) }] : []
             }),
             since: ontem(this.zero, it.day.title),
           },
