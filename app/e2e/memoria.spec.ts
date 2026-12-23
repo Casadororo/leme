@@ -11,7 +11,7 @@ async function ask(page: Page, text: string, done: number) {
   const box = page.getByLabel('mensagem')
   await box.fill(text)
   await box.press('Enter')
-  await expect(page.locator('.done')).toHaveCount(done, { timeout: 30_000 })
+  await expect(page.getByTestId('rodape')).toHaveCount(done, { timeout: 30_000 })
 }
 
 /** As linhas `invalid` que o núcleo gravou no log do demo (a verdade, que o `rebuild` refaz). */
@@ -29,8 +29,8 @@ test('a tela de memória: as frentes e o cartão, os fatos com o selo e o histó
   const demo = demoDir()
   const { page, close } = await launch({ demo })
   try {
-    // Pelo ícone do topo; Esc fecha, e o Ctrl+M abre de novo.
-    await page.getByRole('button', { name: 'Memória (Ctrl+M)' }).click()
+    // Pelo botão da barra; Esc fecha, e o Ctrl+M abre de novo.
+    await page.getByRole('button', { name: 'Memória', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: 'Memória' })
     await expect(dialog.getByRole('heading', { name: 'Frentes' })).toBeVisible()
     await page.keyboard.press('Escape')
@@ -39,14 +39,15 @@ test('a tela de memória: as frentes e o cartão, os fatos com o selo e o histó
     await expect(dialog.getByRole('heading', { name: 'Frentes' })).toBeVisible()
 
     // O cartão da frente se lê e se edita ali, e o núcleo grava no arquivo da frente.
+    await dialog.locator('summary', { hasText: 'Frentes' }).click()
     const front = dialog.getByTestId('frente-pedidos')
     await front.locator('summary').click()
-    await expect(front.locator('.m-card')).toContainText('falta a importação em lote')
+    await expect(front.locator('.cartao-frente')).toContainText('falta a importação em lote')
     await front.getByRole('button', { name: 'Editar o cartão' }).click()
     const text = front.getByRole('textbox', { name: 'Cartão de Pedidos duplicados' })
     await text.fill('# Pedidos duplicados\n\n## Estado\n\nA importação em lote confere a chave desde hoje.\n')
     await front.getByRole('button', { name: 'Salvar' }).click()
-    await expect(front.locator('.m-card')).toContainText('confere a chave desde hoje')
+    await expect(front.locator('.cartao-frente')).toContainText('confere a chave desde hoje')
     const file = path.join(demo, 'data', 'cards', 'pedidos.md')
     expect(fs.readFileSync(file, 'utf8')).toContain('confere a chave desde hoje')
     // Mudou no arquivo enquanto a tela editava: nada se grava, o aviso aparece e o texto fica na caixa.
@@ -62,25 +63,25 @@ test('a tela de memória: as frentes e o cartão, os fatos com o selo e o histó
     await expect.poll(() => fs.readFileSync(file, 'utf8')).toContain('A minha versão')
 
     // Os fatos: o selo chega da conferência, a fonte é o PR, e o que não vale mais fica no histórico.
-    await dialog.getByRole('navigation').getByRole('button', { name: 'Fatos', exact: true }).click()
     const dedup = dialog.getByTestId('fato-1')
-    await expect(dedup.locator('.seal.ok')).toHaveText(/^mergeado ✓/, { timeout: 20_000 })
+    await expect(dedup.locator('.ok')).toHaveText(/^mergeado ✓/, { timeout: 20_000 })
     await expect(dedup.getByRole('link', { name: 'acme/loja#12' })).toBeVisible()
     const old = dialog.getByTestId('fato-6')
-    await expect(old).toHaveClass(/gone/)
+    await expect(old).toHaveClass(/fora/)
     await expect(old).toContainText(/não vale mais desde \d\d\/\d\d\/\d{4}/)
     // «Não vale mais» num fato, e a volta.
     const lot = dialog.getByTestId('fato-2')
     await lot.getByRole('button', { name: 'Não vale mais' }).click()
-    await expect(lot).toHaveClass(/gone/)
-    await lot.getByRole('button', { name: 'Vale de novo' }).click()
-    await expect(lot).not.toHaveClass(/gone/)
+    await expect(lot).toHaveClass(/fora/)
+    await lot.getByRole('button', { name: 'Voltar a valer' }).click()
+    await expect(lot).not.toHaveClass(/fora/)
     expect(marks(demo).filter((m) => m.kind === 'fato' && m.id === '2').map((m) => m.back)).toEqual([false, true])
 
     // As entidades: o clique busca por ela, e a busca traz os fatos e os trechos dela.
-    await dialog.getByRole('navigation').getByRole('button', { name: 'Entidades', exact: true }).click()
+    await dialog.locator('summary', { hasText: 'Entidades' }).click()
     await dialog.getByRole('button', { name: /^pr:acme\/fretes#215/ }).click()
-    await expect(dialog.getByRole('heading', { name: 'Busca: «pr:acme/fretes#215»' })).toBeVisible()
+    await expect(dialog.getByLabel('Buscar na memória')).toHaveValue('pr:acme/fretes#215')
+    await expect(dialog.getByRole('heading', { name: 'Fatos' })).toBeVisible()
     await expect(dialog.getByTestId('fato-4')).toBeVisible()
     await expect(dialog.getByTestId('fato-5')).toBeVisible()
     await expect(dialog.getByTestId('trecho-demo-4')).toBeVisible()
@@ -104,29 +105,31 @@ test('o «lembrou N» abre o que pesou na resposta, e o que não vale mais sai d
     await expect(recalled).toHaveText('lembrou 5')
     // O clique abre a memória, e não os passos do pensamento.
     await recalled.click()
-    await expect(page.locator('.done details')).not.toHaveAttribute('open')
+    await expect(page.locator('.column .dobra.on')).toHaveCount(0)
     const dialog = page.getByRole('dialog', { name: 'Memória' })
-    await expect(dialog.getByRole('heading', { name: 'Desta resposta' })).toBeVisible()
+    await expect(dialog.getByRole('heading', { name: 'Pesou nesta resposta' })).toBeVisible()
     const lot = dialog.getByTestId('fato-2')
     await expect(lot).toContainText('fila de e-mails no lote antigo')
     await expect(dialog.getByTestId('trecho-demo-1')).toBeVisible()
     await lot.getByRole('button', { name: 'Não vale mais' }).click()
-    await expect(lot).toHaveClass(/gone/)
+    await expect(lot).toHaveClass(/fora/)
     // O trecho também sai.
     await dialog.getByTestId('trecho-demo-3').getByRole('button', { name: 'Não vale mais' }).click()
-    await expect(dialog.getByTestId('trecho-demo-3')).toHaveClass(/gone/)
+    await expect(dialog.getByTestId('trecho-demo-3')).toHaveClass(/fora/)
     await page.keyboard.press('Escape')
 
     // A mesma pergunta de novo: o fato e o trecho que não valem mais não pesam nela.
     await ask(page, 'a tabela_pedidos voltou a duplicar linha?', 2)
     await page.getByTestId('lembrou').nth(1).click()
-    await expect(dialog.getByTestId('fato-3')).toBeVisible()
-    await expect(dialog.getByTestId('fato-2')).toHaveCount(0)
+    // Só o que pesou nesta: o resto do que ele sabe vem embaixo, em «Também sei».
+    const weighed = dialog.locator('h3:has-text("Pesou nesta resposta") + ul')
+    await expect(weighed.getByTestId('fato-3')).toBeVisible()
+    await expect(weighed.getByTestId('fato-2')).toHaveCount(0)
     await expect(dialog.getByTestId('trecho-demo-3')).toHaveCount(0)
     // Na lista da primeira resposta, eles continuam, no histórico.
     await page.keyboard.press('Escape')
     await page.getByTestId('lembrou').first().click()
-    await expect(dialog.getByTestId('fato-2')).toHaveClass(/gone/)
+    await expect(weighed.getByTestId('fato-2')).toHaveClass(/fora/)
     await page.keyboard.press('Escape')
 
     // Pela conversa: o que o leme lembra do 215, com os selos.

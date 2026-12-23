@@ -1,7 +1,7 @@
 // O atalho do sistema que traz o leme para a frente. Nenhum teste registra um atalho de verdade na
 // área de trabalho: no demo, o pedido se anota em <demo>/atalho.txt (`main.cjs`), e o caminho do
 // Wayland roda de verdade, com a segunda instância (`leme-app --mostrar`).
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
 import { again, demoDir, launch, removeDir } from './app'
@@ -13,15 +13,22 @@ const asked = (demo: string) => {
 
 const win32 = process.platform === 'win32'
 
+/** O botão da lateral, o painel curto, «Todas as configurações» e a seção Atalho. */
+async function openShortcut(page: Page) {
+  await page.getByRole('button', { name: 'Configurações', exact: true }).click()
+  await page.getByTestId('painel-config').getByRole('button', { name: 'Todas as configurações' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Configurações' })
+  await dialog.getByRole('navigation').getByRole('button', { name: 'Atalho', exact: true }).click()
+  return dialog
+}
+
 test('no X11 e no Windows, o leme pede Ctrl+Alt+Espaço ao sistema, e as configurações mostram as teclas', async () => {
   const demo = demoDir()
   try {
     const { page, close } = await launch({ demo, env: { XDG_SESSION_TYPE: 'x11' } })
     try {
       expect(asked(demo)).toBe('Control+Alt+Space\n')
-      await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
-      const dialog = page.getByRole('dialog', { name: 'Configurações' })
-      await dialog.getByRole('navigation').getByRole('button', { name: 'Atalho', exact: true }).click()
+      const dialog = await openShortcut(page)
       await expect(dialog.getByTestId('atalho').locator('kbd')).toHaveText(['Ctrl', 'Alt', 'Espaço'])
       await expect(dialog.getByText(/^Traz a janela do leme para a frente, de qualquer programa/)).toBeVisible()
       await expect(dialog.getByTestId('atalho-como')).toHaveCount(0)
@@ -41,9 +48,7 @@ test('a segunda instância (--mostrar) acorda o leme aberto com o cursor na caix
     try {
       const box = page.getByLabel('mensagem')
       await box.fill('o lote entra')
-      await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
-      const dialog = page.getByRole('dialog', { name: 'Configurações' })
-      await dialog.getByRole('navigation').getByRole('button', { name: 'Atalho', exact: true }).click()
+      const dialog = await openShortcut(page)
       if (win32) {
         expect(asked(demo)).toBe('Control+Alt+Space\n')
         await expect(dialog.getByTestId('atalho').locator('kbd')).toHaveText(['Ctrl', 'Alt', 'Espaço'])

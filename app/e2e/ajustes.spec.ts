@@ -1,16 +1,20 @@
 // Os ajustes depois da tela nova: a janela sem menu (e as teclas que eram dele), a tela de
 // configurações e cada configuração guardada pelo núcleo, a verificação ortográfica em português, os
-// sons (no fim, nunca pelo que volta ao reabrir), o painel recolhido e os três modos de leitura.
+// sons (no fim, nunca pelo que volta ao reabrir), a lateral larga e os três modos de leitura.
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
 import { demoDir, killCore, launch, removeDir } from './app'
 import { dictionaries } from './dicionarios'
 
-/** Abre a tela de configurações (se fechada) na seção. */
+/** Abre a tela de configurações (se fechada) na seção: o botão da lateral, o painel curto e «Todas as configurações». */
 async function section(page: Page, name: string) {
-  const dialog = page.getByRole('dialog', { name: 'Configurações' })
-  if (!(await dialog.isVisible())) await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
+  const dialog = page.getByTestId('configuracoes')
+  if (!(await dialog.isVisible())) {
+    const quick = page.getByTestId('painel-config')
+    if (!(await quick.isVisible())) await page.getByRole('button', { name: 'Configurações', exact: true }).click()
+    await quick.getByRole('button', { name: 'Todas as configurações' }).click()
+  }
   await dialog.getByRole('navigation').getByRole('button', { name, exact: true }).click()
   await expect(dialog.getByRole('heading', { name })).toBeVisible()
   return dialog
@@ -34,6 +38,9 @@ function attempts(asked: { name: string; at: number }[]): number[] {
   return asked.filter((a, i) => !i || a.at - asked[i - 1].at > 1000).map((a) => a.at)
 }
 
+/** O rodapé de cada resposta que terminou, na conversa. */
+const answers = (page: Page) => page.locator('.column').getByTestId('rodape')
+
 /** Espera a conversa parar de mudar: a resposta aparece no ritmo de leitura, e o que vem depois
  * dela (o fim do turno, o bloco) chega logo atrás. */
 async function settle(page: Page) {
@@ -50,7 +57,7 @@ async function ask(page: Page, text: string, done: number) {
   const box = page.getByLabel('mensagem')
   await box.fill(text)
   await box.press('Enter')
-  await expect(page.locator('.done')).toHaveCount(done, { timeout: 30_000 })
+  await expect(answers(page)).toHaveCount(done, { timeout: 30_000 })
 }
 
 test('a janela sem menu, e as teclas que eram dele: copiar, colar, desfazer, selecionar tudo e o zoom', async () => {
@@ -105,14 +112,20 @@ test('a janela sem menu, e as teclas que eram dele: copiar, colar, desfazer, sel
   }
 })
 
-test('as configurações: abrir pela engrenagem e por Ctrl+,, mudar cada uma, e ficam guardadas ao reabrir', async () => {
+test('as configurações: abrir pelo botão e por Ctrl+,, mudar cada uma, e ficam guardadas ao reabrir', async () => {
   const demo = demoDir()
   try {
     const first = await launch({ demo })
     const page = first.page
     try {
-      // Ctrl+, abre, Esc fecha.
+      // Ctrl+, abre o painel curto, Esc fecha. A porta dele leva à tela inteira, que o Esc também fecha.
       await page.locator('body').press('Control+Comma')
+      const quick = page.getByTestId('painel-config')
+      await expect(quick).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(quick).toBeHidden()
+      await page.locator('body').press('Control+Comma')
+      await quick.getByRole('button', { name: 'Todas as configurações' }).click()
       const dialog = page.getByRole('dialog', { name: 'Configurações' })
       await expect(dialog).toBeVisible()
       await expect(dialog.getByRole('navigation').getByRole('button')).toHaveText(['Aparência', 'Conversa', 'Leitura', 'Editor', 'Sons', 'Voz', 'Notificações', 'Agenda', 'Análises', 'Regras', 'Atalho', 'Sobre'])
@@ -126,15 +139,6 @@ test('as configurações: abrir pela engrenagem e por Ctrl+,, mudar cada uma, e 
       await expect.poll(dark).toBe(false)
       await theme.selectOption('escuro')
       await expect.poll(dark).toBe(true)
-      // As cores: três temas com amostra, o Papel de começo, e a troca é na hora.
-      const looks = await section(page, 'Aparência')
-      await expect(looks.getByRole('radiogroup', { name: 'Cores' }).getByRole('radio')).toHaveText(['Papel', 'Grafite', 'Petróleo'])
-      await expect(looks.getByRole('radio', { name: 'Papel' })).toBeChecked()
-      const bg = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor)
-      const papel = await bg()
-      await looks.getByRole('radio', { name: 'Grafite' }).click()
-      await expect(page.locator('html')).toHaveAttribute('data-palette', 'grafite')
-      await expect.poll(bg).not.toBe(papel)
       // Conversa: o modo de leitura, com a frase do modo escolhido.
       const talk = await section(page, 'Conversa')
       await expect(talk.getByLabel('Modo de leitura')).toHaveValue('no-fim')
@@ -178,7 +182,7 @@ test('as configurações: abrir pela engrenagem e por Ctrl+,, mudar cada uma, e 
       // O núcleo gravou cada uma.
       await expect.poll(() => saved(demo)).toContain('volume = 0.5\n')
       const toml = saved(demo)
-      for (const line of ['theme = "escuro"', 'palette = "grafite"', 'reading = "no-lugar"', 'spellcheck = false', 'languages = ["pt-BR", "es"]', 'folders = ["~/notas"]', 'tone = "bolha"']) {
+      for (const line of ['theme = "escuro"', 'reading = "no-lugar"', 'spellcheck = false', 'languages = ["pt-BR", "es"]', 'folders = ["~/notas"]', 'tone = "bolha"']) {
         expect(toml).toContain(line)
       }
       expect(toml).toMatch(/\[sounds\.task\]\non = true/)
@@ -191,8 +195,7 @@ test('as configurações: abrir pela engrenagem e por Ctrl+,, mudar cada uma, e 
     try {
       const page = again.page
       await expect.poll(() => page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)).toBe(true)
-      await expect(page.locator('html')).toHaveAttribute('data-palette', 'grafite')
-      await expect((await section(page, 'Aparência')).getByRole('radio', { name: 'Grafite' })).toBeChecked()
+      await expect((await section(page, 'Aparência')).getByLabel('Claro ou escuro')).toHaveValue('escuro')
       await expect((await section(page, 'Conversa')).getByLabel('Modo de leitura')).toHaveValue('no-lugar')
       await expect((await section(page, 'Leitura')).getByTestId('pastas').locator('li > span')).toHaveText(['~/notas'])
       await expect((await section(page, 'Editor')).getByRole('switch', { name: 'Verificação ortográfica' })).not.toBeChecked()
@@ -373,7 +376,7 @@ test('o som toca no fim da resposta e não pela conversa que volta ao recarregar
     // Recarregar traz a conversa de volta, com a resposta que terminou: nenhum som.
     await page.reload()
     await expect(page.getByTestId('link')).toHaveText('ligado')
-    await expect(page.locator('.done')).toHaveCount(1)
+    await expect(answers(page)).toHaveCount(1)
     await page.waitForTimeout(500)
     expect(await tones()).toBe(0)
 
@@ -389,7 +392,7 @@ test('o som toca no fim da resposta e não pela conversa que volta ao recarregar
     await expect.poll(() => fs.existsSync(path.join(demo, 'core.pid')), { intervals: [20] }).toBe(false)
     await expect(page.getByTestId('link')).toHaveText('religando')
     await expect(page.getByTestId('link')).toHaveText('ligado')
-    await expect(page.locator('.done')).toHaveCount(2)
+    await expect(answers(page)).toHaveCount(2)
     await page.waitForTimeout(500)
     expect(await tones()).toBe(after)
 
@@ -409,40 +412,34 @@ test('o som toca no fim da resposta e não pela conversa que volta ao recarregar
   }
 })
 
-test('o painel recolhe numa faixa que conta em âmbar o que precisa de você, abre com um clique e fica como estava', async () => {
-  const demo = demoDir()
+test('a lateral alarga pelo botão e por Ctrl+B, e o que precisa de você fica à vista nas duas larguras', async () => {
+  const { page, close } = await launch()
   try {
-    const first = await launch({ demo })
-    try {
-      const page = first.page
-      await page.getByRole('button', { name: 'Recolher as tarefas (Ctrl+B)' }).click()
-      const strip = page.getByTestId('tarefas-recolhidas')
-      await expect(strip).toBeVisible()
-      await expect(page.getByTestId('tarefas')).toBeHidden()
-      // A conversa fica com a largura que era do painel.
-      expect((await page.locator('.main').boundingBox())!.width).toBeGreaterThan(1200)
-      // Um trabalho que pergunta algo: a faixa conta, em âmbar.
-      await ask(page, 'começa um trabalho na loja para conferir a raiz', 1)
-      await expect(strip.getByTestId('recolhidas-precisa')).toHaveText('1', { timeout: 20_000 })
-      await strip.getByRole('button').click()
-      await expect(page.getByTestId('tarefas')).toBeVisible()
-      // Ctrl+B recolhe de novo, e assim fica.
-      await page.locator('body').press('Control+B')
-      await expect(strip).toBeVisible()
-      await expect.poll(() => saved(demo)).toContain('panel_closed = true')
-    } finally {
-      await first.close()
-    }
-    const again = await launch({ demo })
-    try {
-      await expect(again.page.getByTestId('tarefas-recolhidas')).toBeVisible()
-      await again.page.locator('body').press('Control+B')
-      await expect(again.page.getByTestId('tarefas')).toBeVisible()
-    } finally {
-      await again.close()
-    }
+    const side = page.getByTestId('lateral')
+    const width = async () => (await side.boundingBox())!.width
+    const main = async () => (await page.locator('.folha').boundingBox())!.width
+    await expect.poll(width).toBe(288)
+    const narrow = await main()
+    await page.getByRole('button', { name: 'alargar a barra' }).click()
+    await expect.poll(width).toBe(420)
+    // A conversa cede a largura que a barra tomou.
+    await expect.poll(main).toBe(narrow - 132)
+    await page.getByRole('button', { name: 'estreitar a barra' }).click()
+    await expect.poll(width).toBe(288)
+    await expect.poll(main).toBe(narrow)
+    // Um trabalho que pergunta algo: a lateral o diz em «Precisa de você», e a contagem, ao leitor de tela.
+    await ask(page, 'começa um trabalho na loja para conferir a raiz', 1)
+    const needs = side.getByTestId('grupo-precisa').locator('[data-testid^="espera-trabalho:"]')
+    await expect(needs).toHaveCount(1, { timeout: 20_000 })
+    await expect(page.getByTestId('aviso-contador')).toHaveText('1 precisa de você')
+    await page.locator('body').press('Control+B')
+    await expect.poll(width).toBe(420)
+    await expect(needs).toBeInViewport()
+    await page.locator('body').press('Control+B')
+    await expect.poll(width).toBe(288)
+    await expect(needs).toBeInViewport()
   } finally {
-    await removeDir(demo)
+    await close()
   }
 })
 
@@ -472,7 +469,7 @@ test('os três modos de leitura, com uma resposta longa chegando fora do fim', a
     await talk.evaluate((el) => (el.scrollTop = 0))
     await expect(news).toBeVisible()
     await expect(news).toHaveText(/^\d+ novas? ↓$/)
-    await expect(page.locator('.done')).toHaveCount(3)
+    await expect(answers(page)).toHaveCount(3)
     expect(await top()).toBeLessThan(5)
     await news.click()
     await expect.poll(gap).toBeLessThan(40)
@@ -484,7 +481,7 @@ test('os três modos de leitura, com uma resposta longa chegando fora do fim', a
     await expect(page.getByTestId('partial')).toBeVisible()
     await talk.evaluate((el) => (el.scrollTop = 0))
     await expect.poll(gap).toBeLessThan(40)
-    await expect(page.locator('.done')).toHaveCount(4)
+    await expect(answers(page)).toHaveCount(4)
     await expect.poll(gap).toBeLessThan(40)
     await expect(news).toBeHidden()
 
@@ -496,7 +493,7 @@ test('os três modos de leitura, com uma resposta longa chegando fora do fim', a
     await expect(page.getByTestId('partial')).toBeVisible()
     const at = await top()
     await expect(news).toBeVisible()
-    await expect(page.locator('.done')).toHaveCount(5)
+    await expect(answers(page)).toHaveCount(5)
     expect(Math.abs((await top()) - at)).toBeLessThan(5)
     expect(await gap()).toBeGreaterThan(40)
     await news.click()
@@ -511,12 +508,11 @@ test('a janela abre já nas cores da última vez, antes das configurações cheg
   const first = await launch({ demo })
   try {
     const looks = await section(first.page, 'Aparência')
-    await looks.getByRole('radio', { name: 'Petróleo' }).click()
     await looks.getByLabel('Claro ou escuro').selectOption('escuro')
     // O processo principal guarda o tema e a cor de fundo que a tela mostrou, para a janela nascer nela.
     const cache = path.join(demo, 'electron', 'aparencia.json')
-    await expect.poll(() => fs.existsSync(cache) && fs.readFileSync(cache, 'utf8')).toContain('rgb(15, 27, 30)')
-    expect(JSON.parse(fs.readFileSync(cache, 'utf8'))).toEqual({ theme: 'escuro', palette: 'petroleo', layout: 'fio', bg: 'rgb(15, 27, 30)' })
+    await expect.poll(() => fs.existsSync(cache) && fs.readFileSync(cache, 'utf8')).toContain('rgb(14, 15, 16)')
+    expect(JSON.parse(fs.readFileSync(cache, 'utf8'))).toEqual({ theme: 'escuro', bg: 'rgb(14, 15, 16)' })
   } finally {
     await first.close()
   }
@@ -528,14 +524,13 @@ test('a janela abre já nas cores da última vez, antes das configurações cheg
     await again.page.addInitScript(() => {
       requestAnimationFrame(() => {
         ;(window as unknown as { first: unknown }).first = {
-          palette: document.documentElement.dataset.palette,
           bg: getComputedStyle(document.body).backgroundColor,
           dark: matchMedia('(prefers-color-scheme: dark)').matches,
         }
       })
     })
     await again.page.reload()
-    await expect.poll(() => again.page.evaluate(() => (window as unknown as { first?: unknown }).first)).toEqual({ palette: 'petroleo', bg: 'rgb(15, 27, 30)', dark: true })
+    await expect.poll(() => again.page.evaluate(() => (window as unknown as { first?: unknown }).first)).toEqual({ bg: 'rgb(14, 15, 16)', dark: true })
   } finally {
     await again.close()
   }

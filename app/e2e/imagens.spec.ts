@@ -22,7 +22,7 @@ test('a imagem entra colada, arrastada ou anexada, aparece em miniatura, vai ao 
   try {
     const { page } = app
     const box = page.getByLabel('mensagem')
-    const inBox = page.getByTestId('na-caixa').locator('.thumb')
+    const inBox = page.getByTestId('na-caixa').locator('img')
     await picture(page, 'paste')
     await expect(inBox).toHaveCount(1)
     await picture(page, 'drop')
@@ -33,7 +33,7 @@ test('a imagem entra colada, arrastada ou anexada, aparece em miniatura, vai ao 
     await page.getByRole('button', { name: 'Tirar a imagem 2' }).click()
     await expect(inBox).toHaveCount(2)
 
-    const done = await page.locator('.done').count()
+    const done = await page.getByTestId('rodape').count()
     await box.fill('@pedidos o que tem nestas imagens?')
     await box.press('Enter')
     await expect(page.getByTestId('na-caixa')).toHaveCount(0)
@@ -42,7 +42,7 @@ test('a imagem entra colada, arrastada ou anexada, aparece em miniatura, vai ao 
     await expect(mine.locator('img').first()).toHaveAttribute('src', /^data:image\/png;base64,/)
     await expect(mine).toContainText('o que tem nestas imagens?')
     await expect(page.locator('.column')).not.toContainText('[Imagem')
-    await expect(page.locator('.done')).toHaveCount(done + 1, { timeout: 30_000 })
+    await expect(page.getByTestId('rodape')).toHaveCount(done + 1, { timeout: 30_000 })
     await expect(page.locator('.column')).toContainText('Recebi 2 imagem(ns)')
 
     // Guardadas pelo núcleo, a de 2400×1500 reduzida a 1568 no lado maior, e nunca no tela.jsonl.
@@ -68,8 +68,9 @@ test('a imagem entra colada, arrastada ou anexada, aparece em miniatura, vai ao 
     await picture(page, 'paste')
     await expect(inBox).toHaveCount(1)
     await box.press('Enter')
-    await expect(page.locator('.done')).toHaveCount(done + 2, { timeout: 30_000 })
-    await expect(page.locator('.route').last()).toContainText('pedidos')
+    await expect(page.getByTestId('rodape')).toHaveCount(done + 2, { timeout: 30_000 })
+    await expect(page.getByTestId('front')).toHaveText('pedidos')
+    await expect(page.locator('.column .resposta').last()).toHaveAttribute('data-era', 'v:pedidos')
     await expect(page.locator('.mine').last().getByTestId('miniatura')).toHaveCount(1)
 
     // A conversa recarregada pede a imagem ao núcleo pelo id e mostra a miniatura de novo.

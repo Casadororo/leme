@@ -1,5 +1,5 @@
-// O modal do motor de voz: sem o motor o microfone nem é aberto; o download mostra o andamento,
-// sobrevive a fechar o modal, falha com o motivo e tenta de novo. O demo simula tudo sem rede
+// O cartão do motor de voz, acima da caixa: sem o motor o microfone nem é aberto; o download mostra o andamento,
+// sobrevive a fechar o cartão, falha com o motivo e tenta de novo. O demo simula tudo sem rede
 // (`LEME_DEMO_VOZ`), e o estado vem dos arquivos da pasta, conferidos a cada clique.
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
@@ -38,23 +38,35 @@ async function open(voz?: 'ausente' | 'falha') {
 
 const voice = (page: Page) => page.evaluate(() => (window as unknown as { __voice: { opened: number; spoken: unknown[] } }).__voice)
 const modal = (page: Page) => page.getByTestId('modal-voz')
-const value = (page: Page) => modal(page).locator('progress').evaluate((p: HTMLProgressElement) => p.value)
+/** Quanto já baixou, em MB, como o leitor de tela o diz. */
+const value = async (page: Page) => Number(await modal(page).getByRole('progressbar').getAttribute('aria-valuenow'))
 const button = (page: Page, name: string) => modal(page).getByRole('button', { name })
 
-test('sem o motor, o microfone e o atalho abrem o modal sem abrir o microfone; «Agora não» fecha', async () => {
+/** O botão da lateral, o painel curto, «Todas as configurações» e a seção Voz. */
+async function openVoiceSettings(page: Page) {
+  await page.getByRole('button', { name: 'Configurações', exact: true }).click()
+  await page.getByTestId('painel-config').getByRole('button', { name: 'Todas as configurações' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Configurações' })
+  await dialog.getByRole('navigation').getByRole('button', { name: 'Voz', exact: true }).click()
+  return dialog
+}
+
+test('sem o motor, o microfone e o atalho abrem o cartão sem abrir o microfone; «Agora não» fecha', async () => {
   const { page, close } = await open('ausente')
   try {
     await page.getByTestId('mic').click()
     await expect(modal(page)).toHaveAttribute('data-state', 'ausente')
     // O tamanho muda um pouco por sistema (a parte que roda o motor é de cada um).
     await expect(modal(page)).toContainText(/34\d MB/)
-    await expect(modal(page)).toContainText('A sua voz não sai do computador.')
+    await expect(modal(page)).toContainText('a sua voz não sai do computador.')
     await expect(modal(page)).not.toContainText(/whisper|sherpa|supertonic|STT|TTS/i)
     await button(page, 'Agora não').click()
     await expect(modal(page)).toBeHidden()
 
     await page.keyboard.press('Control+Shift+M')
     await expect(modal(page)).toBeVisible()
+    // O Esc do cartão é religado um quadro depois de ele aparecer: espera o quadro, e não um tempo.
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
     await page.keyboard.press('Escape')
     await expect(modal(page)).toBeHidden()
     await expect(page.getByTestId('gravando')).toBeHidden()
@@ -69,8 +81,8 @@ test('baixar: andamento, fechar no meio, reabrir no mesmo download, instalar e �
   try {
     await page.getByTestId('mic').click()
     await button(page, 'Baixar e instalar').click()
-    await expect.poll(() => value(page)).toBeGreaterThan(30_000_000)
-    await expect(page.getByTestId('andamento-voz')).toContainText(/de 34\d MB/)
+    await expect.poll(() => value(page)).toBeGreaterThan(30)
+    await expect(modal(page)).toContainText(/\d+ de 34\d MB/)
     const before = await value(page)
     await button(page, 'Fechar').click()
     await expect(modal(page)).toBeHidden()
@@ -102,7 +114,7 @@ test('falha: diz o motivo em português e «Tentar de novo» termina', async () 
     await page.getByTestId('mic').click()
     await button(page, 'Baixar e instalar').click()
     await expect(modal(page)).toHaveAttribute('data-state', 'falhou', { timeout: 30_000 })
-    await expect(page.getByTestId('motivo-voz')).toHaveText('A conexão caiu no meio do download; confira a internet.')
+    await expect(modal(page).locator('p.mal')).toHaveText('A conexão caiu no meio do download; confira a internet.')
     // Fechado e reaberto, o motivo continua lá.
     await button(page, 'Agora não').click()
     await page.getByTestId('mic').click()
@@ -115,7 +127,7 @@ test('falha: diz o motivo em português e «Tentar de novo» termina', async () 
   }
 })
 
-test('com o modal fechado, a falha o reabre; escrevendo, o fim vem numa linha sem tirar o foco da caixa', async () => {
+test('com o cartão fechado, a falha e o fim o trazem de volta, sem tirar o foco da caixa', async () => {
   const { page, close } = await open('falha')
   try {
     const box = page.getByLabel('mensagem')
@@ -123,21 +135,18 @@ test('com o modal fechado, a falha o reabre; escrevendo, o fim vem numa linha se
     await button(page, 'Baixar e instalar').click()
     await button(page, 'Fechar').click()
     await expect(modal(page)).toBeHidden()
+    await box.fill('rascunho')
     await expect(modal(page)).toHaveAttribute('data-state', 'falhou', { timeout: 30_000 })
-    await expect(button(page, 'Agora não')).toBeFocused()
+    await expect(box).toBeFocused()
 
     await button(page, 'Tentar de novo').click()
     await button(page, 'Fechar').click()
     await expect(modal(page)).toBeHidden()
     await box.fill('rascunho')
-    const line = page.getByTestId('voz-acabou')
-    await expect(line).toContainText('O motor de voz está instalado.', { timeout: 30_000 })
-    await expect(modal(page)).toBeHidden()
+    await expect(modal(page)).toHaveAttribute('data-state', 'pronto', { timeout: 30_000 })
+    await expect(modal(page)).toContainText('O motor está instalado.')
     await expect(box).toBeFocused()
-
-    await line.getByRole('button', { name: 'Abrir' }).click()
-    await expect(line).toBeHidden()
-    await expect(modal(page)).toHaveAttribute('data-state', 'pronto')
+    await expect(box).toHaveValue('rascunho')
     expect((await voice(page)).opened).toBe(0)
     await button(page, 'Gravar agora').click()
     await expect(page.getByTestId('gravando')).toBeVisible()
@@ -146,7 +155,7 @@ test('com o modal fechado, a falha o reabre; escrevendo, o fim vem numa linha se
   }
 })
 
-test('o estado é o da hora do clique: instalado por fora grava direto, pasta apagada mostra o modal', async () => {
+test('o estado é o da hora do clique: instalado por fora grava direto, pasta apagada mostra o cartão', async () => {
   const { page, demo, close } = await open('ausente')
   try {
     installOutside(demo)
@@ -165,7 +174,7 @@ test('o estado é o da hora do clique: instalado por fora grava direto, pasta ap
   }
 })
 
-test('configurações e «Ouvir» offline passam pelo modal; a leitura automática sem o motor não o abre', async () => {
+test('configurações e «Ouvir» offline passam pelo cartão; a leitura automática sem o motor não o abre', async () => {
   const { page, demo, close } = await open()
   try {
     const toml = () => {
@@ -173,9 +182,7 @@ test('configurações e «Ouvir» offline passam pelo modal; a leitura automáti
       return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : ''
     }
     // Com o motor: liga a leitura offline e automática. Depois a pasta some.
-    await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
-    const dialog = page.getByRole('dialog', { name: 'Configurações' })
-    await dialog.getByRole('navigation').getByRole('button', { name: 'Voz', exact: true }).click()
+    const dialog = await openVoiceSettings(page)
     await dialog.getByLabel('Motor de voz').selectOption('local')
     await dialog.getByRole('switch', { name: 'Ler respostas automaticamente' }).click()
     await expect.poll(toml).toContain('tts_auto = true')
@@ -185,18 +192,17 @@ test('configurações e «Ouvir» offline passam pelo modal; a leitura automáti
     const box = page.getByLabel('mensagem')
     await box.fill('a tabela_pedidos voltou a duplicar linha?')
     await box.press('Enter')
-    await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
+    await expect(page.locator('.column').getByTestId('rodape')).toHaveCount(1, { timeout: 30_000 })
     await expect(page.getByTestId('erro-voz')).toContainText('clique em «Ouvir»')
     await expect(modal(page)).toBeHidden()
 
     await page.getByTestId('ouvir').last().click()
     await expect(modal(page)).toHaveAttribute('data-state', 'ausente')
     await button(page, 'Agora não').click()
-    await expect(page.getByTestId('ouvir').last()).toHaveText('Ouvir')
+    await expect(page.getByTestId('ouvir').last()).toHaveAccessibleName('Ouvir resposta')
 
-    // Ligar uma opção que depende do motor abre o modal; só liga com ele pronto.
-    await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
-    await dialog.getByRole('navigation').getByRole('button', { name: 'Voz', exact: true }).click()
+    // Ligar uma opção que depende do motor abre o cartão; só liga com ele pronto.
+    await openVoiceSettings(page)
     await expect(dialog.getByTestId('voz-estado')).toContainText('não instalado')
     await expect(dialog).not.toContainText(/whisper|sherpa|supertonic|STT|TTS|modelos\//i)
     const auto = dialog.getByRole('switch', { name: 'Enviar automaticamente após falar' })
@@ -204,18 +210,18 @@ test('configurações e «Ouvir» offline passam pelo modal; a leitura automáti
     await expect(modal(page)).toHaveAttribute('data-state', 'ausente')
     await expect(auto).not.toBeChecked()
     await button(page, 'Baixar e instalar').click()
-    // Fechado no meio, o modal volta no fim, com o foco em «Fechar», e a opção ainda liga por ele.
+    // Fechado no meio, o cartão volta no fim, sem tomar o foco, e a opção ainda liga por ele.
     await button(page, 'Fechar').click()
     await expect(modal(page)).toBeHidden()
     await expect(modal(page)).toHaveAttribute('data-state', 'pronto', { timeout: 30_000 })
-    await expect(button(page, 'Fechar')).toBeFocused()
+    await expect(button(page, 'Fechar')).not.toBeFocused()
     await button(page, 'Ligar agora').click()
     await expect(auto).toBeChecked()
     await expect.poll(toml).toContain('stt_auto_send = true')
     // A outra opção não se perdeu no caminho.
     expect(toml()).toContain('tts_auto = true')
 
-    // O botão das configurações usa o mesmo modal.
+    // O botão das configurações usa o mesmo cartão.
     fs.rmSync(path.join(demo, 'data', 'modelos'), { recursive: true, force: true })
     await dialog.getByRole('navigation').getByRole('button', { name: 'Sons' }).click()
     await dialog.getByRole('navigation').getByRole('button', { name: 'Voz', exact: true }).click()
@@ -226,7 +232,7 @@ test('configurações e «Ouvir» offline passam pelo modal; a leitura automáti
   }
 })
 
-test('comando próprio em [voz]: nunca vê o modal', async () => {
+test('comando próprio em [voz]: nunca vê o cartão', async () => {
   const { page, demo, close } = await open('ausente')
   try {
     fs.appendFileSync(path.join(demo, 'config', 'config.toml'), '\n[voz]\ncomando_stt = ["true"]\ncomando_tts = ["true"]\n')
