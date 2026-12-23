@@ -251,7 +251,8 @@ export async function launch(
             click: () => fs.writeFileSync(path.join(demo, 'clicar-notificacao'), `${++clicks}\n`),
             main: (expression: string) => inMain(inspect, expression),
             async close() {
-              await browser.close()
+              // Depois de o núcleo reiniciar, o Playwright leva 30 s para se desligar; o app, 0,1 s para sair.
+              await Promise.race([browser.close(), new Promise((r) => setTimeout(r, 1000))])
               if (app.exitCode === null && app.signalCode === null) {
                 const exited = new Promise((r) => app.once('exit', r))
                 if (win32) killApp(app)

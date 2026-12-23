@@ -22,8 +22,8 @@ use crate::settings::{self, Settings};
 use crate::tasks::{self, Seen, Task};
 use crate::worker;
 use crate::{
-    Res, actions, cards, check, context, db, ingest, merge, order, redact, research, slack, time,
-    trust, watch,
+    Res, actions, cards, check, context, db, first, ingest, merge, order, redact, research, slack,
+    time, trust, watch,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -503,6 +503,11 @@ pub enum Out {
     Offline {
         on: bool,
     },
+    /// O primeiro uso: as pastas que o leme achou, para a pessoa marcar o que ele pode ler (`first.rs`). Vazio
+    /// quando não é, ou deixou de ser. Estado, como a agenda.
+    Welcome {
+        first: Option<first::First>,
+    },
     /// Uma imagem que a tela pediu (`In::Image`), como endereço `data:`; vazio se não há mais. Não se
     /// grava em `tela.jsonl`: a conversa guarda só o id.
     Image {
@@ -717,6 +722,16 @@ pub enum In {
         #[cfg_attr(test, ts(optional))]
         text: Option<String>,
     },
+    /// O primeiro uso, «Escolher outra». A tela manda sem a pasta; o app abre a escolha de pasta do sistema e
+    /// a põe aqui. Ela volta na lista, marcada (`Out::Welcome`).
+    Pick {
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional))]
+        folder: Option<String>,
+    },
+    /// O primeiro uso, «Começar»: grava as pastas marcadas, como vieram na lista. O núcleo sai, e o app o
+    /// sobe de novo já com elas.
+    Start { folders: Vec<String> },
     /// Troca as configurações do app: o núcleo grava e manda de volta (`Out::Settings`).
     Settings { settings: Settings },
     /// Muda uma regra de trabalho (`rules::apply`): o núcleo grava e manda a lista (`Out::Rules`).
@@ -866,6 +881,8 @@ pub struct Chat<'a> {
     /// Os PRs que esperam o operador e que a tela já recebeu.
     waiting: Vec<crate::watch::Waiting>,
     pulls: (Vec<crate::watch::Pull>, Option<i64>),
+    /// O que a tela do primeiro uso oferece, enquanto ele dura.
+    first: Option<first::First>,
     /// Desde quando está sem rede.
     offline: Option<i64>,
     /// As regras de trabalho que a tela já recebeu: a conversa as muda noutro processo (`leme mcp`).
@@ -989,6 +1006,10 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
         settings: settings::load(&cfg.conf_dir),
     });
     chat.rules_panel();
+    if !keys && let Some(first) = first::welcome(cfg, &chat.c)? {
+        chat.first = Some(first.clone());
+        chat.tx.show(Out::Welcome { first: Some(first) });
+    }
     chat.tx.show(Out::VoiceStatus {
         status: crate::audio::status(cfg),
         asked: None,
@@ -1151,8 +1172,11 @@ fn due(last: Option<Duration>, looked: Option<Duration>, offline: bool) -> (bool
 /// A cada 5 min, ao lado da conversa: o vigia do gh (os merges e o que mudou nos PRs abertos viram
 /// eventos; na abertura do dia, o resumo) e o ingest (a memória acompanha as outras sessões). A
 /// primeira passada roda ao abrir, o vigia antes, para o resumo chegar logo; para quando `quit` liga.
-/// Sem rede, só o vigia, a cada 20 s.
+/// Sem rede, só o vigia, a cada 20 s. No primeiro uso, espera a escolha das pastas.
 pub fn watcher(cfg: &Config, quit: &AtomicBool) {
+    if let Err(e) = first::wait(cfg, quit) {
+        eprintln!("leme: não conferi o primeiro uso: {e}");
+    }
     let mut last: Option<Instant> = None;
     let mut looked: Option<Instant> = None;
     while !quit.load(Ordering::SeqCst) {
@@ -1223,6 +1247,7 @@ impl<'a> Chat<'a> {
             waiting: Vec::new(),
             pulls: (Vec::new(), None),
             offline: None,
+            first: None,
             rules: Vec::new(),
             rules_trouble: crate::rules::trouble(cfg),
             speech: Arc::default(),
@@ -1239,6 +1264,10 @@ impl<'a> Chat<'a> {
                 task,
             } => {
                 let id = id.filter(|id| brain::is_uuid(id));
+                // Quem já conversa não está mais no primeiro uso.
+                if self.first.take().is_some() {
+                    self.out(Out::Welcome { first: None });
+                }
                 // Mandada de novo depois de uma queda do núcleo: já está gravada.
                 if let Some(id) = &id
                     && requests::known(&self.c, id)?
@@ -1317,6 +1346,30 @@ impl<'a> Chat<'a> {
                 }
                 self.tasks()?;
                 Ok(false)
+            }
+            In::Pick { folder } => {
+                if let (Some(first), Some(f)) = (&mut self.first, folder) {
+                    match first::pick(first, &f) {
+                        Ok(()) => {
+                            let first = self.first.clone();
+                            self.out(Out::Welcome { first });
+                        }
+                        Err(e) => self.note(Level::Warn, e.to_string()),
+                    }
+                }
+                Ok(false)
+            }
+            In::Start { folders } => {
+                let Some(first) = &self.first else {
+                    return Ok(false);
+                };
+                match first::home().and_then(|h| first::start(self.cfg, &h, first, &folders)) {
+                    Ok(()) => Ok(true),
+                    Err(e) => {
+                        self.note(Level::Warn, e.to_string());
+                        Ok(false)
+                    }
+                }
             }
             In::Settings { settings } => {
                 let settings = settings::save(&self.cfg.conf_dir, settings)?;
@@ -4016,6 +4069,7 @@ impl Screen {
                 | Out::Waiting { .. }
                 | Out::Prs { .. }
                 | Out::Offline { .. }
+                | Out::Welcome { .. }
                 | Out::Image { .. }
                 | Out::Memory { .. }
                 | Out::Transcript { .. }

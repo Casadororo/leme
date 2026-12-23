@@ -216,7 +216,8 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
 
 - O CLI não abre trabalho numa pasta sem a confiança respondida. O leme mostra um cartão que diz o
   que liberar significa, e **só o Enter daquele cartão** grava a marca. Só para uma pasta do
-  `repos.toml` que é um repositório git e não é a pasta pessoal nem uma acima dela.
+  `repos.toml` que é um repositório git e não é a pasta pessoal nem uma acima dela. A pasta cujo `.git` é
+  uma ligação, ou usa o de outra pasta (`commondir`), também não: a liberação da outra valeria nela.
 - A escrita muda só `projects[<pasta>].hasTrustDialogAccepted` no `.claude.json` da conta, com o
   mesmo diretório de trava do CLI (`<arquivo>.lock`), relendo sob a trava e trocando o arquivo por
   inteiro (temporário + rename). É um formato interno do CLI (o 2.1.355 não tem comando nem flag para
@@ -234,6 +235,17 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
   - Continuar aquele mesmo trabalho abre a pasta de novo, sem outro cartão, até ele acabar outra vez.
   - Enquanto ela está aberta, um `claude` aberto à mão na pasta não faz a pergunta de confiança.
   - A pasta que o operador liberou de vez, antes, durante ou depois, o leme nunca fecha.
+
+## As pastas do primeiro uso (`src/first.rs`)
+
+- Até a pessoa escolher, o leme só lista os lugares óbvios, um nível, e lê a data do `.git` de cada pasta. Não abre
+  arquivo nenhum delas, não segue as ligações que acha ali, e a tela diz onde ele olhou. As conversas antigas
+  do Claude Code também esperam a escolha, ou a primeira mensagem de quem segue sem escolher.
+- Só o clique em «Começar» grava as pastas, só as da lista e só enquanto é o primeiro uso. O modelo não tem
+  ferramenta para isso.
+- A pasta pessoal, uma acima dela e uma escondida dentro dela (`~/.config`, `~/.ssh`, `AppData`) são recusadas, também quando
+  escolhidas à mão. Do `.git/config` da pasta escolhida sai só o `dono/nome`, porque o endereço pode ter a
+  credencial.
 
 ## O que o projeto pede e ninguém aprovou
 

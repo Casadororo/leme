@@ -1,6 +1,6 @@
 //! As configurações do app (o tema, o modo de leitura da conversa, a verificação ortográfica, as pastas
-//! que o leme lê além dos repositórios, os sons, as notificações do sistema, os
-//! tetos de custo da agenda e os limites das análises nas pastas dos repositórios), em
+//! que o leme lê além dos repositórios, os sons, as notificações do sistema, os tetos de custo da
+//! agenda, os limites das análises nas pastas dos repositórios e o resumo do dia), em
 //! `app.toml` na pasta da configuração (`~/.config/leme`). Quem lê e grava é o núcleo: o app mostra a
 //! tela de configurações e pede a troca (`In::Settings`), e a TUI pode ler o mesmo arquivo. Um campo
 //! que falta vale o padrão; um arquivo que não se lê também, com o aviso no stderr.
@@ -30,6 +30,9 @@ pub struct Settings {
     pub agenda: Agenda,
     /// O tempo parado, os tetos de custo e quantas sessões ficam vivas (`sessions.rs`).
     pub sessions: SessionLimits,
+    /// Abrir o dia com o resumo do que mudou no GitHub (`watch.rs`). Desligado, a conversa abre sem ele, e o
+    /// painel mostra os PRs como sempre.
+    pub day_summary: bool,
 }
 
 impl Default for Settings {
@@ -45,6 +48,7 @@ impl Default for Settings {
             notifications: Notifications::default(),
             agenda: Agenda::default(),
             sessions: SessionLimits::default(),
+            day_summary: true,
         }
     }
 }
@@ -489,6 +493,7 @@ mod tests {
             "".into(),
             "/srv/kb".into(),
         ];
+        s.day_summary = false;
         let saved = save(&dir, s).unwrap();
         assert_eq!(
             saved.folders,

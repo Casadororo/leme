@@ -1776,10 +1776,17 @@ pub fn setup(dir: &Path) -> Res<()> {
     if let Err(e) = loja(&dir.join("loja")) {
         eprintln!("leme: {e}");
     }
-    std::fs::write(
-        conf.join("repos.toml"),
-        format!("\"acme/loja\" = {}\n", toml_str(&dir.join("loja"))),
-    )?;
+    // `LEME_DEMO_PRIMEIRO=1`: ninguém escolheu pasta nenhuma ainda, e a pasta pessoal é a do demo.
+    let home = dir.join("casa");
+    let fresh = std::env::var_os("LEME_DEMO_PRIMEIRO").is_some();
+    if fresh {
+        crate::first::demo_home(&home)?;
+    } else {
+        std::fs::write(
+            conf.join("repos.toml"),
+            format!("\"acme/loja\" = {}\n", toml_str(&dir.join("loja"))),
+        )?;
+    }
     // A loja já é uma pasta liberada, como a de quem abriu o `claude` nela: sem isto, o cartão de um
     // trabalho do demo seria o de liberar.
     let trust = dir.join("claude").join(".claude.json");
@@ -1807,6 +1814,9 @@ pub fn setup(dir: &Path) -> Res<()> {
     // SAFETY: roda no começo do `leme serve`, antes de subir qualquer thread.
     unsafe {
         std::env::set_var("LEME_CONFIG", &conf);
+        if fresh {
+            std::env::set_var("LEME_CASA", &home);
+        }
         std::env::set_var("LEME_DATA", &data);
         std::env::set_var("LEME_CLAUDE", &claude);
         std::env::set_var("LEME_GH", &gh);
@@ -2022,6 +2032,9 @@ fn memory(cfg: &Config) -> Res<()> {
 pub fn events_later(cfg: &Config) {
     // `LEME_DEMO_LENTO_ABRIR` (segundos): o núcleo demora a responder, como num disco lento.
     env_sleep("LEME_DEMO_LENTO_ABRIR");
+    if std::env::var_os("LEME_DEMO_PRIMEIRO").is_some() {
+        return;
+    }
     if let Err(e) = memory(cfg) {
         eprintln!("leme serve: a memória do demo falhou: {e}");
     }
