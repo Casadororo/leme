@@ -636,9 +636,11 @@ function VoiceSection({
           {speaking ? 'Parar' : 'Testar voz'}
         </button>
       </Row>
-      <Row name="Idioma da transcrição" says="Idioma esperado ao falar pelo microfone (Ctrl+Shift+M).">
-        <Choose label="Idioma da transcrição" value={v.stt_lang} list={STT_LANGS} pick={(stt_lang) => set({ stt_lang })} />
-      </Row>
+      {status?.stt_engine === 'comando local' && (
+        <Row name="Idioma da transcrição" says="O idioma que o seu comando de transcrição recebe. O motor do leme reconhece sozinho.">
+          <Choose label="Idioma da transcrição" value={v.stt_lang} list={STT_LANGS} pick={(stt_lang) => set({ stt_lang })} />
+        </Row>
+      )}
       <Row
         name="Enviar automaticamente após falar"
         says="Envia a mensagem logo depois de transcrever. Desligado (padrão), o texto entra na caixa para você revisar. Cartões de aprovação nunca são confirmados por voz."

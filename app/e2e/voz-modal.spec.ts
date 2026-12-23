@@ -7,7 +7,7 @@ import path from 'node:path'
 import { demoDir, launch, removeDir } from './app'
 import { installVoiceMocks } from './voice-mocks'
 
-const ENGINE = ['runtime/libsherpa-onnx-c-api.so', 'runtime/sherpa-onnx-c-api.dll', 'runtime/libsherpa-onnx-c-api.dylib', 'whisper/base-encoder.int8.onnx', 'whisper/base-decoder.int8.onnx', 'whisper/base-tokens.txt'].concat(
+const ENGINE = ['runtime/libsherpa-onnx-c-api.so', 'runtime/sherpa-onnx-c-api.dll', 'runtime/libsherpa-onnx-c-api.dylib', 'parakeet/encoder.int8.onnx', 'parakeet/decoder.int8.onnx', 'parakeet/joiner.int8.onnx', 'parakeet/tokens.txt', 'parakeet/bpe.vocab'].concat(
   ['duration_predictor.int8.onnx', 'text_encoder.int8.onnx', 'vector_estimator.int8.onnx', 'vocoder.int8.onnx', 'tts.json', 'unicode_indexer.bin', 'voice.bin'].map((f) => `supertonic/${f}`),
 )
 
@@ -20,9 +20,9 @@ function installOutside(demo: string) {
   }
 }
 
-async function open(voz?: 'ausente' | 'falha') {
+async function open(voz?: 'ausente' | 'falha', inspect = false) {
   const demo = demoDir()
-  const app = await launch({ demo, env: voz ? { LEME_DEMO_VOZ: voz } : {} })
+  const app = await launch({ demo, inspect, env: voz ? { LEME_DEMO_VOZ: voz } : {} })
   await app.page.addInitScript(installVoiceMocks)
   await app.page.reload()
   await expect(app.page.getByTestId('link')).toHaveText('ligado')
@@ -57,9 +57,9 @@ test('sem o motor, o microfone e o atalho abrem o cartão sem abrir o microfone;
     await page.getByTestId('mic').click()
     await expect(modal(page)).toHaveAttribute('data-state', 'ausente')
     // O tamanho muda um pouco por sistema (a parte que roda o motor é de cada um).
-    await expect(modal(page)).toContainText(/34\d MB/)
+    await expect(modal(page)).toContainText(/62\d MB/)
     await expect(modal(page)).toContainText('a sua voz não sai do computador.')
-    await expect(modal(page)).not.toContainText(/whisper|sherpa|supertonic|STT|TTS/i)
+    await expect(modal(page)).not.toContainText(/whisper|parakeet|sherpa|supertonic|STT|TTS/i)
     await button(page, 'Agora não').click()
     await expect(modal(page)).toBeHidden()
 
@@ -82,7 +82,7 @@ test('baixar: andamento, fechar no meio, reabrir no mesmo download, instalar e �
     await page.getByTestId('mic').click()
     await button(page, 'Baixar e instalar').click()
     await expect.poll(() => value(page)).toBeGreaterThan(30)
-    await expect(modal(page)).toContainText(/\d+ de 34\d MB/)
+    await expect(modal(page)).toContainText(/\d+ de 62\d MB/)
     const before = await value(page)
     await button(page, 'Fechar').click()
     await expect(modal(page)).toBeHidden()
@@ -204,7 +204,7 @@ test('configurações e «Ouvir» offline passam pelo cartão; a leitura automá
     // Ligar uma opção que depende do motor abre o cartão; só liga com ele pronto.
     await openVoiceSettings(page)
     await expect(dialog.getByTestId('voz-estado')).toContainText('não instalado')
-    await expect(dialog).not.toContainText(/whisper|sherpa|supertonic|STT|TTS|modelos\//i)
+    await expect(dialog).not.toContainText(/whisper|parakeet|sherpa|supertonic|STT|TTS|modelos\//i)
     const auto = dialog.getByRole('switch', { name: 'Enviar automaticamente após falar' })
     await auto.click()
     await expect(modal(page)).toHaveAttribute('data-state', 'ausente')
@@ -239,6 +239,30 @@ test('comando próprio em [voz]: nunca vê o cartão', async () => {
     await page.getByTestId('mic').click()
     await expect(page.getByTestId('gravando')).toBeVisible()
     await expect(modal(page)).toBeHidden()
+    await page.keyboard.press('Escape')
+    // Só quem tem o próprio comando escolhe a língua: o motor do leme a reconhece sozinho.
+    const dialog = await openVoiceSettings(page)
+    await dialog.getByLabel('Idioma da transcrição').selectOption('en')
+    await expect.poll(() => fs.readFileSync(path.join(demo, 'config', 'app.toml'), 'utf8')).toContain('stt_lang = "en"')
+  } finally {
+    await close()
+  }
+})
+
+test('o núcleo sabe quando a gravação começa, é cancelada ou some com a janela', async () => {
+  const { page, main, close } = await open(undefined, true)
+  try {
+    await main(`globalThis.ouvindo = []; require('electron').ipcMain.on('leme:in', (_, i) => i.t === 'listen' && ouvindo.push(i.on))`)
+    const heard = () => main('ouvindo.join()')
+    await page.getByTestId('mic').click()
+    await expect(page.getByTestId('gravando')).toBeVisible()
+    await expect.poll(heard).toBe('true')
+    await page.keyboard.press('Escape')
+    await expect.poll(heard).toBe('true,false')
+    await page.getByTestId('mic').click()
+    await expect.poll(heard).toBe('true,false,true')
+    await page.reload()
+    await expect.poll(heard).toBe('true,false,true,false')
   } finally {
     await close()
   }

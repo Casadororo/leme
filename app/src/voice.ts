@@ -10,6 +10,9 @@ import type { Voice } from './protocol/Voice'
 
 type Of<T extends Out['t']> = Extract<Out, { t: T }>
 
+/** A taxa em que se grava. */
+const RATE = 16_000
+
 /** Limite de gravação no cliente (~8 min a 16 kHz mono 16-bit ≈ 15 MB). */
 export const MAX_RECORD_SECS = 480
 
@@ -55,32 +58,13 @@ export function fromBase64(b64: string): ArrayBuffer {
   return out.buffer
 }
 
-/** Reamostra PCM mono `Float32Array` para 16 kHz e gera um WAV PCM 16-bit válido. */
-export function encodeWav16k(chunks: Float32Array[], inputRate: number): Uint8Array {
-  let total = 0
-  for (const c of chunks) total += c.length
-  const joined = new Float32Array(total)
+/** Junta o que se gravou (mono, a 16 kHz) num WAV PCM 16-bit. */
+export function encodeWav16k(chunks: Float32Array[]): Uint8Array {
+  let pcm = new Float32Array(chunks.reduce((n, c) => n + c.length, 0))
   let off = 0
   for (const c of chunks) {
-    joined.set(c, off)
+    pcm.set(c, off)
     off += c.length
-  }
-  const targetRate = 16_000
-  let pcm: Float32Array
-  if (inputRate === targetRate || joined.length === 0) {
-    pcm = joined
-  } else {
-    const ratio = inputRate / targetRate
-    const outLen = Math.max(1, Math.round(joined.length / ratio))
-    pcm = new Float32Array(outLen)
-    for (let i = 0; i < outLen; i++) {
-      const pos = i * ratio
-      const idx = Math.floor(pos)
-      const frac = pos - idx
-      const a = joined[idx] ?? 0
-      const b = joined[idx + 1] ?? a
-      pcm[i] = a + (b - a) * frac
-    }
   }
   // Garante pelo menos 4 amostras para WAV válido mesmo em gravações instantâneas nos testes.
   if (pcm.length < 4) pcm = new Float32Array(4)
@@ -97,8 +81,8 @@ export function encodeWav16k(chunks: Float32Array[], inputRate: number): Uint8Ar
   v.setUint32(16, 16, true)
   v.setUint16(20, 1, true) // PCM
   v.setUint16(22, 1, true) // mono
-  v.setUint32(24, targetRate, true)
-  v.setUint32(28, targetRate * 2, true)
+  v.setUint32(24, RATE, true)
+  v.setUint32(28, RATE * 2, true)
   v.setUint16(32, 2, true)
   v.setUint16(34, 16, true)
   str(36, 'data')
@@ -126,13 +110,15 @@ export async function startRecording(onLevel: (level: number) => void): Promise<
     throw new Error('este ambiente não oferece acesso ao microfone')
   }
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-  const ctx = new AudioContext()
+  // A 16 kHz, a taxa do motor: quem converte o som do aparelho é o Chromium, sem deixar chiado na faixa da voz.
+  const ctx = new AudioContext({ sampleRate: RATE })
   if (ctx.state === 'suspended') await ctx.resume()
   const source = ctx.createMediaStreamSource(stream)
   const analyser = ctx.createAnalyser()
   analyser.fftSize = 512
   // ScriptProcessor funciona em qualquer Electron sob CSP estrita sem worker externo.
-  const proc = ctx.createScriptProcessor(4096, 1, 1)
+  // O bloco é curto (64 ms): ao parar, o que ainda não encheu um se perde.
+  const proc = ctx.createScriptProcessor(1024, 1, 1)
   const silent = ctx.createGain()
   silent.gain.value = 0
 
@@ -175,10 +161,9 @@ export async function startRecording(onLevel: (level: number) => void): Promise<
 
   return {
     async stop() {
-      const rate = ctx.sampleRate || 16_000
       const durationMs = Date.now() - startedAt
       cleanup()
-      const wav = encodeWav16k(chunks, rate)
+      const wav = encodeWav16k(chunks)
       return { wav_b64: toBase64(wav), durationMs }
     },
     cancel() {

@@ -398,13 +398,12 @@ test('Configurações › Voz persistem todas as opções em app.toml ao reabrir
       await voz.getByLabel('Volume da voz').focus()
       await page.keyboard.press('ArrowLeft')
       await page.keyboard.press('ArrowLeft')
-      await voz.getByLabel('Idioma da transcrição').selectOption('en')
       await voz.getByRole('switch', { name: 'Enviar automaticamente após falar' }).click()
       await expect(voz.getByRole('switch', { name: 'Enviar automaticamente após falar' })).toBeChecked()
 
       await expect.poll(() => saved(demo)).toContain('stt_auto_send = true')
       const toml = saved(demo)
-      for (const line of ['tts_auto = true', 'tts_engine = "local"', 'tts_voice = "2"', 'stt_lang = "en"', 'stt_auto_send = true']) {
+      for (const line of ['tts_auto = true', 'tts_engine = "local"', 'tts_voice = "2"', 'stt_auto_send = true']) {
         expect(toml).toContain(line)
       }
     } finally {
@@ -424,7 +423,6 @@ test('Configurações › Voz persistem todas as opções em app.toml ao reabrir
       await expect(voz.getByLabel('Voz', { exact: true })).toHaveValue('2')
       await expect(voz.getByLabel('Velocidade da voz')).toHaveValue('1.1')
       await expect(voz.getByLabel('Volume da voz')).toHaveValue('0.9')
-      await expect(voz.getByLabel('Idioma da transcrição')).toHaveValue('en')
       await expect(voz.getByRole('switch', { name: 'Enviar automaticamente após falar' })).toBeChecked()
     } finally {
       await again.close()

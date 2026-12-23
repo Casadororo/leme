@@ -117,7 +117,7 @@ export function voice(w: World): VoiceStatus {
   return {
     stt_ready: ready,
     tts_local_ready: ready,
-    stt_engine: 'Whisper base (offline)',
+    stt_engine: 'Parakeet v3 (offline)',
     tts_local_engine: 'Supertonic-3 pt-BR (offline)',
     downloading: s === 'baixando' || s === 'instalando',
     installing: s === 'instalando',

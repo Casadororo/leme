@@ -795,6 +795,8 @@ pub enum In {
         #[cfg_attr(test, ts(optional))]
         lang: Option<String>,
     },
+    /// A gravação começou (`on`) ou foi cancelada: o motor de transcrição carrega enquanto se fala.
+    Listen { on: bool },
     /// A tela parou a leitura: o núcleo desiste dos trechos que faltam.
     Hush,
     /// Texto para sintetizar com o motor local (`Out::Speech`), trecho a trecho.
@@ -810,7 +812,7 @@ pub enum In {
         #[cfg_attr(test, ts(optional))]
         rate: Option<f32>,
     },
-    /// Baixa sob demanda o motor neural offline (`sherpa-onnx` + Whisper + Supertonic-3), enviando
+    /// Baixa sob demanda o motor neural offline (`sherpa-onnx` + Parakeet + Supertonic-3), enviando
     /// atualizações de estado em `Out::VoiceStatus`.
     VoiceSetup,
     /// A tela pergunta o estado do motor na hora do clique (`Out::VoiceStatus` com o mesmo id).
@@ -1554,11 +1556,18 @@ impl<'a> Chat<'a> {
                 self.show_memory(note)?;
                 Ok(false)
             }
+            In::Listen { on } => {
+                crate::audio::warm(self.cfg, on);
+                Ok(false)
+            }
             In::Transcribe { wav_b64, lang } => {
+                // Sem os nomes, transcreve do mesmo jeito.
+                let names = crate::audio::spoken_names(db::names(&self.c).unwrap_or_default());
                 let cfg = self.cfg.clone();
                 let tx = self.tx.tx.clone();
                 std::thread::spawn(move || {
-                    let (text, error) = crate::audio::transcribe(&cfg, &wav_b64, lang.as_deref());
+                    let (text, error) =
+                        crate::audio::transcribe(&cfg, &wav_b64, lang.as_deref(), &names);
                     let _ = tx.send(Out::Transcript { text, error });
                 });
                 Ok(false)
