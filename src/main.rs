@@ -342,20 +342,13 @@ fn run(args: &[String]) -> Res<()> {
                         last = Some(m.clone());
                     }
                 });
-                println!(
-                    "STT: {} · TTS local: {}",
-                    st.stt_engine, st.tts_local_engine
-                );
-                if !st.stt_ready || !st.tts_local_ready {
-                    return Err("não consegui concluir a instalação dos motores de voz".into());
+                println!("ditado: {}", st.stt_engine);
+                if !st.stt_ready {
+                    return Err("não consegui concluir a instalação do motor de voz".into());
                 }
             }
             "status" => {
-                let st = audio::status(&cfg);
-                println!(
-                    "STT: {} · TTS local: {}",
-                    st.stt_engine, st.tts_local_engine
-                );
+                println!("ditado: {}", audio::status(&cfg).stt_engine);
             }
             other => {
                 return Err(format!(

@@ -3,31 +3,25 @@
 import { Icon } from './icons'
 import type { VoiceStatus } from './protocol/VoiceStatus'
 
-/** Do que o clique precisa: ouvir a pessoa, ler em voz alta, ou os dois (o botão das configurações). */
-export type Need = 'stt' | 'tts' | 'both'
-
-export const voiceReady = (s: VoiceStatus, need: Need) => (need === 'tts' || s.stt_ready) && (need === 'stt' || s.tts_local_ready)
-
 const mb = (bytes: number) => Math.round(bytes / 1e6)
 export const sentence = (s: string) => `${s.charAt(0).toUpperCase()}${s.slice(1)}.`
 
 type Props = {
   status: VoiceStatus
-  need: Need
-  /** O botão do fim e o que ele faz (gravar, ouvir, ligar a opção); sem ele, só «Fechar». */
+  /** O botão do fim e o que ele faz (gravar, ligar a opção); sem ele, só «Fechar». */
   then: { label: string; go: () => void } | null
   install: () => void
   close: () => void
 }
 
-export default function VoiceCard({ status, need, then, install, close }: Props) {
-  const state = status.downloading ? (status.installing ? 'instalando' : 'baixando') : voiceReady(status, need) ? 'pronto' : status.error ? 'falhou' : 'ausente'
+export default function VoiceCard({ status, then, install, close }: Props) {
+  const state = status.downloading ? (status.installing ? 'instalando' : 'baixando') : status.stt_ready ? 'pronto' : status.error ? 'falhou' : 'ausente'
   const [total, done] = [mb(status.total), mb(status.done)]
   const [title, says] = {
-    ausente: [{ stt: 'Ditar precisa do motor de voz', tts: 'Ouvir precisa do motor de voz', both: 'Baixar o motor de voz' }[need], `São ${total} MB. Ele roda aqui, e a sua voz não sai do computador.`],
+    ausente: ['Ditar precisa do motor de voz', `São ${total} MB. Ele roda aqui, e a sua voz não sai do computador.`],
     baixando: ['Baixando o motor de voz', `${done} de ${total} MB. Pode continuar usando.`],
     instalando: ['Instalando', 'Falta pouco. Pode continuar usando.'],
-    pronto: [{ stt: 'Pronto para ditar', tts: 'Pronto para ouvir', both: 'Pronto' }[need], 'O motor está instalado.'],
+    pronto: ['Pronto para ditar', 'O motor está instalado.'],
     falhou: ['Não deu para instalar', sentence(status.error ?? '')],
   }[state]
   return (

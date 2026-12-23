@@ -1,10 +1,10 @@
-// Voz no app desktop (STT e TTS, headless e mudo): gravação com microfone sintético, cancelar com
-// Esc liberando as tracks, transcrição preenchendo a caixa, envio automático (sem nunca confirmar
-// cartões T2/T3), botão «Ouvir»/«Parar» na resposta (sistema e motor local), leitura automática só
-// em respostas novas (nunca no histórico ao recarregar) e persistência em `app.toml`.
+// O ditado no app desktop (headless e mudo): gravação com microfone sintético, cancelar com Esc
+// liberando as tracks, transcrição preenchendo a caixa, envio automático (sem nunca confirmar
+// cartões T2/T3), o fim da fala ao parar e persistência em `app.toml`.
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
+import { startRecording } from '../src/voice'
 import { demoDir, killCore, launch, reads, removeDir, row, say } from './app'
 import { installVoiceMocks } from './voice-mocks'
 
@@ -305,124 +305,59 @@ test('ditado sem fala, com o envio automático ligado: não envia nada e diz que
   }
 })
 
-test('leitura das respostas: botão Ouvir/Parar (sistema e motor local) e leitura automática só em respostas novas', async () => {
-  const demo = demoDir()
-  const { page, close } = await launch({ demo })
+// O som chega em blocos: o que ainda enche na hora de parar é o fim da fala. Sem abrir o app: o Web Audio é de mentira.
+test('ao parar, espera o bloco com o fim da fala; um atrasado na fila não conta', async () => {
+  const g = globalThis as unknown as Record<string, unknown>
+  type Block = { playbackTime: number; inputBuffer: { getChannelData: () => Float32Array } }
+  const proc = { onaudioprocess: null as ((e: Block) => void) | null, connect() {}, disconnect() {} }
+  const node = { connect() {}, disconnect() {}, gain: { value: 0 } }
+  let size = 0
+  let stopped = false
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: () => (stopped = true) }] }) } } })
+  g.AudioContext = class {
+    currentTime = 1
+    createMediaStreamSource = () => node
+    createAnalyser = () => node
+    createGain = () => node
+    createScriptProcessor = (n: number) => ((size = n), proc)
+    close = async () => {}
+  }
   try {
-    await page.addInitScript(installVoiceMocks)
-    await page.reload()
-    await expect(page.getByTestId('link')).toHaveText('ligado')
-
-    const box = page.getByLabel('mensagem')
-    await box.fill('a tabela_pedidos voltou a duplicar linha?')
-    await box.press('Enter')
-    await expect(answers(page)).toHaveCount(1, { timeout: 30_000 })
-
-    // Botão «Ouvir» na resposta fala com markdown limpo e alterna para «Parar».
-    const listen = page.getByTestId('ouvir').last()
-    await expect(listen).toHaveAccessibleName('Ouvir resposta')
-    await listen.click()
-    await expect(listen).toHaveAccessibleName('Parar leitura')
-    const spoken1 = await page.evaluate(() => (window as unknown as { __voice: { spoken: { text: string; lang: string }[] } }).__voice.spoken)
-    expect(spoken1).toHaveLength(1)
-    expect(spoken1[0].lang).toBe('pt-BR')
-    expect(spoken1[0].text).not.toContain('**')
-    expect(spoken1[0].text).not.toContain('```')
-
-    // Clicar em «Parar» chama speechSynthesis.cancel() e volta para «Ouvir».
-    await listen.click()
-    await expect(listen).toHaveAccessibleName('Ouvir resposta')
-    expect(await page.evaluate(() => (window as unknown as { __voice: { cancels: number } }).__voice.cancels)).toBeGreaterThanOrEqual(1)
-
-    // Liga `tts_auto`: recarregar a página traz a resposta antiga de volta e NÃO pode lê-la.
-    const voz = await openVoiceSettings(page)
-    await voz.getByRole('switch', { name: 'Ler respostas automaticamente' }).click()
-    await expect(voz.getByRole('switch', { name: 'Ler respostas automaticamente' })).toBeChecked()
-    await page.keyboard.press('Escape')
-    await expect.poll(() => saved(demo)).toContain('tts_auto = true')
-
-    await page.reload()
-    await expect(page.getByTestId('link')).toHaveText('ligado')
-    await expect(answers(page)).toHaveCount(1)
-    await page.waitForTimeout(400)
-    expect(await page.evaluate(() => (window as unknown as { __voice: { spoken: unknown[] } }).__voice.spoken.length)).toBe(0)
-
-    // Uma resposta nova depois de `live`: lê automaticamente!
-    await box.fill('e a importação em lote?')
-    await box.press('Enter')
-    await expect(answers(page)).toHaveCount(2, { timeout: 30_000 })
-    await expect.poll(() => page.evaluate(() => (window as unknown as { __voice: { spoken: unknown[] } }).__voice.spoken.length)).toBe(1)
-
-    // A leitura automática e o botão da resposta têm o mesmo id: o botão dela diz «Parar» e para.
-    const tocando = page.getByTestId('ouvir').last()
-    await expect(tocando).toHaveAccessibleName('Parar leitura')
-    await tocando.click()
-    await expect(tocando).toHaveAccessibleName('Ouvir resposta')
-    expect(await page.evaluate(() => (window as unknown as { __voice: { spoken: unknown[] } }).__voice.spoken.length)).toBe(1)
-
-    // Troca para motor local (`In::Speak` -> `Out::Speech` -> Web Audio): «Ouvir» toca o buffer WAV.
-    const voz2 = await openVoiceSettings(page)
-    await voz2.getByLabel('Motor de voz').selectOption('local')
-    await page.keyboard.press('Escape')
-    await page.getByTestId('ouvir').last().click()
-    await expect
-      .poll(() => page.evaluate(() => (window as unknown as { __voice: { localBuffersPlayed: number } }).__voice.localBuffersPlayed))
-      .toBeGreaterThanOrEqual(1)
+    const rec = await startRecording(() => {})
+    const block = (ends: number) => proc.onaudioprocess?.({ playbackTime: ends + size / 16_000, inputBuffer: { getChannelData: () => new Float32Array(size) } })
+    let wav = ''
+    const stopping = rec.stop().then((r) => (wav = r.wav_b64))
+    block(0.9) // acabou antes de parar: estava na fila
+    await new Promise((r) => setTimeout(r, 20))
+    expect([wav, stopped]).toEqual(['', false])
+    block(1.03)
+    await stopping
+    expect(size).toBe(2048)
+    expect(Buffer.from(wav, 'base64').length).toBe(44 + 2 * 2 * size)
+    expect(stopped).toBe(true)
   } finally {
-    await close()
-    await removeDir(demo)
+    Object.defineProperty(globalThis, 'navigator', had)
+    delete g.AudioContext
   }
 })
 
-test('Configurações › Voz persistem todas as opções em app.toml ao reabrir', async () => {
+test('Configurações › Voz persistem em app.toml ao reabrir', async () => {
   const demo = demoDir()
   try {
     const first = await launch({ demo })
     try {
-      const page = first.page
-      await page.addInitScript(installVoiceMocks)
-      await page.reload()
-      await expect(page.getByTestId('link')).toHaveText('ligado')
-
-      const voz = await openVoiceSettings(page)
+      const voz = await openVoiceSettings(first.page)
       await expect(voz.getByTestId('voz-estado')).toContainText('instalado')
-      // A lista do sistema não oferece a voz que manda o texto para fora.
-      await expect(voz.getByLabel('Voz', { exact: true }).locator('option')).toHaveText(['Automática (pt-BR)', 'Maria (pt-BR) (pt-BR)', 'Alex (en-US) (en-US)'])
-      await voz.getByRole('switch', { name: 'Ler respostas automaticamente' }).click()
-      await expect(voz.getByRole('switch', { name: 'Ler respostas automaticamente' })).toBeChecked()
-      await voz.getByLabel('Motor de voz').selectOption('local')
-      await voz.getByLabel('Voz', { exact: true }).selectOption('2')
-      await voz.getByLabel('Velocidade da voz').focus()
-      await page.keyboard.press('ArrowRight')
-      await page.keyboard.press('ArrowRight')
-      await voz.getByLabel('Volume da voz').focus()
-      await page.keyboard.press('ArrowLeft')
-      await page.keyboard.press('ArrowLeft')
       await voz.getByRole('switch', { name: 'Enviar automaticamente após falar' }).click()
-      await expect(voz.getByRole('switch', { name: 'Enviar automaticamente após falar' })).toBeChecked()
-
       await expect.poll(() => saved(demo)).toContain('stt_auto_send = true')
-      const toml = saved(demo)
-      for (const line of ['tts_auto = true', 'tts_engine = "local"', 'tts_voice = "2"', 'stt_auto_send = true']) {
-        expect(toml).toContain(line)
-      }
     } finally {
       await first.close()
     }
 
     const again = await launch({ demo })
     try {
-      const page = again.page
-      await page.addInitScript(installVoiceMocks)
-      await page.reload()
-      await expect(page.getByTestId('link')).toHaveText('ligado')
-
-      const voz = await openVoiceSettings(page)
-      await expect(voz.getByRole('switch', { name: 'Ler respostas automaticamente' })).toBeChecked()
-      await expect(voz.getByLabel('Motor de voz')).toHaveValue('local')
-      await expect(voz.getByLabel('Voz', { exact: true })).toHaveValue('2')
-      await expect(voz.getByLabel('Velocidade da voz')).toHaveValue('1.1')
-      await expect(voz.getByLabel('Volume da voz')).toHaveValue('0.9')
+      const voz = await openVoiceSettings(again.page)
       await expect(voz.getByRole('switch', { name: 'Enviar automaticamente após falar' })).toBeChecked()
     } finally {
       await again.close()

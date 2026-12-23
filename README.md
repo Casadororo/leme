@@ -419,7 +419,7 @@ leme serve --demo /tmp/leme-demo        # o mesmo, com dados e um claude sintét
 Electron com a interface em React + TypeScript + Vite, e o núcleo como processo filho (`leme serve`).
 Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo roda sem janela.
 
-![O app no tema claro: à esquerda, a barra; na folha da conversa, a pergunta num balão, a resposta em markdown (parágrafo com negrito e itálico, títulos, tabela, lista de tarefas, código, citação e link) e o rodapé «lembrou 5» com o «Ouvir»](docs/app.png)
+![O app no tema claro: à esquerda, a barra; na folha da conversa, a pergunta num balão, a resposta em markdown (parágrafo com negrito e itálico, títulos, tabela, lista de tarefas, código, citação e link) e o rodapé «lembrou 5»](docs/app.png)
 
 - **Na primeira vez,** o leme mostra as pastas de trabalho que achou nos lugares de costume (`~/dev`, `~/Documents/GitHub`…),
   sem abrir nenhum arquivo delas, e você marca as que ele pode ler. «Escolher outra» abre a janela de pasta do sistema, e
@@ -566,9 +566,9 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ### Configurações, sons, notificações, leitura e o atalho
 
-![O painel curto das configurações: «Avisar com som quando algo precisa de mim», «Ler as respostas em voz alta», «Enviar o ditado sem conferir», «Abrir o dia com o resumo» e «Todas as configurações»](docs/configuracoes.png)
+![O painel curto das configurações: «Avisar com som quando algo precisa de mim», «Enviar o ditado sem conferir», «Abrir o dia com o resumo» e «Todas as configurações»](docs/configuracoes.png)
 
-- **Configurações** pela porta embaixo na barra ou Ctrl+, (Esc fecha): um painel com as quatro chaves do dia a dia e
+- **Configurações** pela porta embaixo na barra ou Ctrl+, (Esc fecha): um painel com as três chaves do dia a dia e
   «Todas as configurações», a tela inteira, com as seções à esquerda e uma linha por configuração:
   - **Aparência:** o tema, claro, escuro ou o do sistema;
   - **Conversa:** o modo de leitura (abaixo);
@@ -639,12 +639,12 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ### Voz
 
-O microfone (Ctrl+Shift+M) e a leitura em voz alta offline usam um motor de voz que roda no seu
-computador e não vem no pacote. Sem ele, clicar no microfone, usar o atalho, clicar em «Ouvir» (com a
-voz offline escolhida) ou ligar nas configurações uma opção que depende dele abre um cartão acima da caixa, com o
-tamanho do download (cerca de 628 MB no Linux x64) e o botão «Baixar e instalar»; o microfone nem é
-aberto. O andamento aparece no próprio cartão, fechar não para o download, e no fim ele oferece
-«Gravar agora» ou «Ouvir»: nada grava sozinho. Se falhar, ele diz o motivo e oferece «Tentar de novo».
+O microfone (Ctrl+Shift+M) usa um motor de voz que roda no seu computador e não vem no pacote. Sem
+ele, clicar no microfone, usar o atalho ou ligar nas configurações uma opção que depende dele abre um
+cartão acima da caixa, com o tamanho do download (cerca de 499 MB no Linux x64) e o botão «Baixar e
+instalar»; o microfone nem é aberto. O andamento aparece no próprio cartão, fechar não para o download,
+e no fim ele oferece «Gravar agora»: nada grava sozinho. Se falhar, ele diz o motivo e oferece «Tentar
+de novo».
 Com o cartão fechado, ele volta sozinho no fim; se você estiver escrevendo ou gravando, vem uma linha
 com o botão «Abrir», sem tirar o foco.
 O estado é conferido no disco a cada clique, e fechar o leme no meio não deixa um motor pela metade.
@@ -655,9 +655,9 @@ O modelo é o [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-
 
 Pelo terminal, o mesmo se faz com `leme voz baixar` (`leme voz status` mostra o estado); os arquivos
 ficam em `modelos/`, dentro da pasta de dados. Quem prefere o próprio motor põe os comandos em `[voz]`
-no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o cartão.
+no `config.toml` (`comando_stt`, sem shell) e nunca vê o cartão.
 
-![O cartão do motor de voz acima da caixa: «Baixando o motor de voz», «133 de 628 MB. Pode continuar usando.», a barra e «Fechar»](docs/voz-motor-baixando.png)
+![O cartão do motor de voz acima da caixa: «Baixando o motor de voz», «133 de 499 MB. Pode continuar usando.», a barra e «Fechar»](docs/voz-motor-baixando.png)
 
 ### O dia cheio: nada cresce sem teto
 
