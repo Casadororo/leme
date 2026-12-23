@@ -100,7 +100,7 @@ test('abrir a barra ou a lista inteira mostra o que já existia: nada voa de nov
     await page.waitForTimeout(600)
     await page.keyboard.press('Control+b')
     await page.waitForTimeout(600)
-    for (const b of await page.getByRole('button', { name: /^Mostrar as/ }).all()) await b.click()
+    for (const name of ['Mostrar as 6', 'Mostrar as 40']) await page.getByRole('button', { name }).click()
     await expect.poll(() => rows.count()).toBeGreaterThan(some)
     await page.waitForTimeout(600)
     expect(await moves(page, /^l:/, 'voa')).toEqual([])
