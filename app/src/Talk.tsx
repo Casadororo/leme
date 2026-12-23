@@ -97,6 +97,8 @@ export function Rows({ rows: { list, lastAsk, now }, from = 0, going, tasks, ope
       }
       case 'start': {
         const t = r.e.task ? tasks[r.e.task] : undefined
+        // O resultado entra onde o aviso do fim chega, um instante depois: aqui em cima, ele só passaria.
+        if (t && ended(t) && t.kind !== 'analise') return null
         return t ? <Block key={key} t={t} opened={opened} open={does.send} last={last(i)} /> : <Notice key={key} e={r.e} open={does.send} />
       }
       case 'ends':
