@@ -28,8 +28,8 @@ type Props = {
 
 type Mark = (id: string, dirty: boolean) => void
 
-/** A data solta num texto, como no resto do app: dia/mês/ano. A de dentro de um nome (branch, arquivo) fica como é. */
-export const dated = (s: string) => s.replace(/(?<![\w/.-])(\d{4})-(\d\d)-(\d\d)(?![\w/-]|\.\w)/g, '$3/$2/$1')
+/** A data solta num texto, como no resto do app: dia/mês/ano. A de dentro de um nome ou de um endereço fica como é. */
+const dated = (s: string) => s.replace(/(?<=^|[\s("“«–—])((?:19|20)\d\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?![\w/-]|[.:?&=]\w)/g, '$3/$2/$1')
 
 /** O texto de uma lembrança: o código com cara de código, sem as crases, e as datas do jeito de sempre. */
 const said = (s: string) => s.split(/`([^`]+)`/).map((x, i) => (i % 2 ? <code key={i}>{x}</code> : dated(x.replaceAll('`', ''))))
@@ -293,7 +293,7 @@ function Front({ f, note, card, mark }: { f: FrontCard; note: string | null; car
         </summary>
         {draft === null ? (
           <>
-            {f.card.trim() ? <div className="cartao-frente md" dangerouslySetInnerHTML={{ __html: render(dated(f.card)) }} /> : <p className="vazio">Sem cartão ainda.</p>}
+            {f.card.trim() ? <div className="cartao-frente md" dangerouslySetInnerHTML={{ __html: render(f.card, dated) }} /> : <p className="vazio">Sem cartão ainda.</p>}
             <button
               className="ghost"
               onClick={() => {
