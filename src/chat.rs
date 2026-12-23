@@ -7938,7 +7938,7 @@ pub mod tests {
             id: Some(id(n)),
             task: None,
         };
-        r.input(said(1, "VARIAS devagar: soma os pedidos")).unwrap();
+        r.input(said(1, "DEMORADO: soma os pedidos")).unwrap();
         r.input(said(2, "devagar: e o frete?")).unwrap();
         r.halt(&id(1)).unwrap();
         r.halt(&id(9)).unwrap();
@@ -7957,7 +7957,7 @@ pub mod tests {
         // A correção da correção, que ainda não foi oferecida a ninguém, também não começa sozinha: com a primeira
         // ainda por ler, e com ela já lida.
         for (at, text) in [
-            (3, "VARIAS devagar: e a nota?"),
+            (3, "VARIAS DEMORADO: e a nota?"),
             (6, "NO_MEIO E_DEMORA: e a tabela?"),
         ] {
             r.input(said(at, text)).unwrap();
@@ -7982,7 +7982,13 @@ pub mod tests {
         }
         let fates = requests::fates(&r.c).unwrap();
         assert!(fates[2..].iter().all(|f| f.fate == "parado"), "{fates:?}");
-        assert_eq!(fates.len(), 8);
+        let all = requests::these(&r.c, &[1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        assert_eq!(
+            fates.len(),
+            8,
+            "{fates:?} {:?}",
+            all.iter().map(|q| (q.n, q.read)).collect::<Vec<_>>()
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
