@@ -650,6 +650,7 @@ no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o cartã
 - `LEME_DEMO_DIA=cheio` sobe o demo com esse dia (12 trabalhos, 2 pesquisas, 12 prontas, 30 PRs).
 - `LEME_DEMO_PRS=entrou` sobe o demo com um PR de cada estado no painel, e a aprovação e o merge de dois
   PRs que nasceram de um trabalho.
+- `LEME_DEMO_FECHADA=1` sobe o demo com a pasta da loja fechada: o primeiro trabalho nela mostra o cartão de liberar.
 
 ### A barra e a ficha (fase 4)
 

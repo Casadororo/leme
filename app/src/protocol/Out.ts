@@ -73,6 +73,15 @@ confirm: string | null,
  */
 alt: string | null, 
 /**
+ * Card: os quadros para trocar com um clique (`Choice::Board`): o de agora primeiro, a alternativa
+ * e aqueles em que o operador já criou card. Só no cartão que espera.
+ */
+boards: Array<string>, 
+/**
+ * O cartão de liberar uma pasta também aceita «só desta vez» (`Choice::Once`).
+ */
+once: boolean, 
+/**
  * Merge: o que o leme conferiu no PR («CI verde», «1 aprovação», «sem conflito»).
  */
 checks: Array<string>, 

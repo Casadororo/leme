@@ -389,7 +389,10 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
     std::fs::create_dir_all(jobs)?;
     // Com a marca tirada da conta (os testes a tiram), a pasta está fechada, como no CLI.
     let trust = std::fs::read_to_string(demo_dir.join("claude/.claude.json")).unwrap_or_default();
-    if !trust.contains("hasTrustDialogAccepted") {
+    if !trust
+        .replace(' ', "")
+        .contains("\"hasTrustDialogAccepted\":true")
+    {
         eprintln!("Workspace not trusted. Run `claude` in it once and accept the trust prompt.");
         std::process::exit(1);
     }
@@ -1785,7 +1788,9 @@ pub fn setup(dir: &Path) -> Res<()> {
         let loja = crate::trust::name(&dir.join("loja"));
         std::fs::write(
             &trust,
-            json!({"projects": {loja: {"hasTrustDialogAccepted": true}}}).to_string(),
+            // `LEME_DEMO_FECHADA=1`: a pasta espera ser liberada.
+            json!({"projects": {loja: {"hasTrustDialogAccepted": std::env::var_os("LEME_DEMO_FECHADA").is_none()}}})
+                .to_string(),
         )?;
     }
     for (name, card) in CARDS {
@@ -1963,6 +1968,15 @@ fn memory(cfg: &Config) -> Res<()> {
     let now = time::now_ms();
     let ago = |d: i64| now - d * time::DAY_MS;
     let tx = db::write(&c)?;
+    // Cards que já saíram, para o cartão de um novo oferecer os quadros deles. O id antes do 1 não muda o
+    // número da primeira proposta do demo.
+    for (id, board) in [(-1, "acme-fretes"), (0, "acme-site")] {
+        tx.execute(
+            "INSERT OR IGNORE INTO proposal(id, ws, kind, args, args_hash, status)
+             VALUES(?1, 'geral', 'card', json_object('quadro', ?2), '', 'feita')",
+            rusqlite::params![id, board],
+        )?;
+    }
     for (id, kind, text, days, origin, src, keys) in FACTS {
         let f = db::Fact {
             id: *id,
