@@ -74,7 +74,8 @@ export function Rows({ rows: { list, lastAsk, now }, from = 0, going, tasks, ope
   const passes = (r: Row) => r.k === 'ends' || (r.k === 'item' && (r.it.k === 'note' || r.it.k === 'done')) || (r.k === 'start' && !!r.e.task && !!tasks[r.e.task] && !ended(tasks[r.e.task]))
   const last = (i: number) => list.slice(i + 1).every(passes)
   const { chat, only } = going
-  const items = useMemo(() => list.map((r) => (r.k === 'item' ? r.it : ({ k: 'note', level: 'dim', text: '' } as Item))), [list])
+  // O começo de uma tarefa segue sendo ele: é embaixo dele que a resposta dela se escreve.
+  const items = useMemo(() => list.map((r): Item => (r.k === 'item' ? r.it : r.k === 'start' ? { k: 'event', e: r.e } : { k: 'note', level: 'dim', text: '' })), [list])
   const { fates, queue, agenda, offline } = chat
   const said = useMemo(() => receipts(items, { fates, queue, agenda, offline, tasks }), [items, fates, queue, agenda, offline, tasks])
   // O que se escreve agora cresce onde a resposta vai ficar: embaixo da mensagem dela, e acima do cartão que ela propôs.
@@ -95,7 +96,7 @@ export function Rows({ rows: { list, lastAsk, now }, from = 0, going, tasks, ope
         if (it.k === 'done' && before?.k === 'item' && before.it.k === 'text') return null
         const turn = it.k === 'text' && after?.k === 'item' && after.it.k === 'done' ? after.it.turn : undefined
         return (
-          <Entry key={key} it={it} turn={turn} still={it.k === 'text' && !!chat.halted[it.ws ?? '']} keys={it.k === 'card' && it.p === keyCard} age={it.k === 'card' ? age(it.p.at, now) : null} asked={it.k === 'mine' && it.id ? asked.get(it.id) : undefined} receipt={it.k === 'mine' && it.id ? said.get(it.id) : undefined} speaking={it.k === 'text' && it.id === speaking} does={does} />
+          <Entry key={key} it={it} turn={turn} still={it.k === 'text' && !turn && !!chat.halted[it.ws ?? '']} keys={it.k === 'card' && it.p === keyCard} age={it.k === 'card' ? age(it.p.at, now) : null} asked={it.k === 'mine' && it.id ? asked.get(it.id) : undefined} receipt={it.k === 'mine' && it.id ? said.get(it.id) : undefined} speaking={it.k === 'text' && it.id === speaking} does={does} />
         )
       }
       case 'start': {
