@@ -63,7 +63,8 @@ async function naTela(cena: string, w: World) {
     return []
   })
   for (const [k, what] of [['text', 'a última resposta'], ['event', 'o último resultado']] as const) {
-    const last = w.items.filter((i) => i.k === k).at(-1)
+    // A resposta que só a página dá (`FORA.primeiro`) não se espera do app.
+    const last = w.items.filter((i) => i.k === k && (i.k !== 'text' || Array.from(t.nucleo.textos.values()).includes(i.text))).at(-1)
     const says = last?.k === 'text' ? last.text : last?.k === 'event' ? (w.tasks[last.task].summary ?? '') : ''
     if (says) want.push([what, says])
   }
@@ -72,7 +73,8 @@ async function naTela(cena: string, w: World) {
     if (i.k !== 'proposal' || i.p.kind === 'pr') continue
     const card = col.getByTestId(`proposta-${i.p.id.replace(/\D/g, '')}`)
     await expect(card, `${cena}: o cartão ${i.p.id}`).toBeVisible()
-    await expect(card.locator('[data-key="n"]'), `${cena}: o cartão ${i.p.id}, ${i.p.status}`).toHaveCount(i.p.status === 'pendente' ? 1 : 0)
+    const now = { pendente: 'pendente', rodando: 'rodando', feito: 'feita', recusado: 'recusada', expirado: 'expirada' }[i.p.status]
+    await expect(card, `${cena}: o cartão ${i.p.id}, ${i.p.status}`).toHaveClass(new RegExp(`(^| )${now}( |$)`))
   }
   // A lista de trabalhos mostra os primeiros e guarda o resto atrás de um «ver mais».
   const tasks = Object.values(w.tasks).filter((x) => x.state === 'rodando' || (x.question && !x.question.answer))
