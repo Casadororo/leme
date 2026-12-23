@@ -7048,11 +7048,14 @@ pub mod tests {
         for i in inputs {
             let answers = matches!(i, In::Line { .. });
             itx.send(i).unwrap();
-            while answers && !matches!(outs.last(), Some(Out::Done { .. })) {
+            // O fim que vale vem depois do «ocupado»: o de antes é da conversa que voltou ao abrir.
+            let mut busy = false;
+            while answers && !(busy && matches!(outs.last(), Some(Out::Done { .. }))) {
                 outs.push(
                     orx.recv_timeout(Duration::from_secs(60))
                         .expect("o fim do turno"),
                 );
+                busy |= matches!(outs.last(), Some(Out::Busy { busy: true }));
             }
             outs.push(Out::Busy { busy: false });
         }
