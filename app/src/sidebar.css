@@ -32,6 +32,8 @@ button.frente:hover { color: var(--fg); background: color-mix(in srgb, var(--fg)
 .item b, .item:is(.tudo, .espera) :is(.agora, .agora > span) { overflow: hidden; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .lateral:not(.larga) .item.tudo .agora { min-height: 34px; }
 .item:is(.r-pronto, .r-cancelado) b { color: var(--dim); }
+/* Na barra larga, com vários no ar, o que cada um faz pesa tanto quanto o nome. */
+.lateral.larga [data-sec='anda']:not(.tudo) b { color: var(--dim); }
 .item.espera { background: var(--warn-soft); }
 .item.espera b { font-weight: var(--medium); }
 .item button.parar { position: absolute; right: 4px; top: 3px; opacity: 0; background: var(--bg); }

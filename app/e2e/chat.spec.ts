@@ -18,6 +18,8 @@ test('o resultado de uma tarefa entra onde ela acabou, acima do que espera o ope
   expect(rows(begun)).toEqual(['start', 'start'])
   // As que acabam seguidas ficam juntas, no fim da conversa.
   expect(rows(run(begun, answer, event('tarefa', 'a'), event('tarefa', 'b')))).toEqual(['text', 'ends a+b'])
+  // A que terminou em parte, continuou e terminou de novo é uma peça só, a de agora.
+  expect(rows(run(begun, event('tarefa', 'a'), answer, event('tarefa', 'b'), event('tarefa', 'a')))).toEqual(['text', 'ends b+a'])
   // A pergunta e o cartão, com a resposta que o propôs, ficam embaixo do que chega depois deles.
   const waits = run(begun, task('c', 'precisa de você'), event('pergunta', 'c'), event('trabalho', 'd'), answer, card)
   expect(rows(run(waits, event('tarefa', 'a'), event('tarefa', 'b')))).toEqual(['ends a+b', 'ask', 'start', 'text', 'card'])
@@ -419,8 +421,12 @@ test('o chat nunca trava: outra frente vai na hora, e a mesma frente entra na re
     // Aberta de novo, a conversa tem a mesma ordem e os mesmos recibos.
     const order = () => page.locator('.column').evaluate((col) => Array.from(col.querySelectorAll('.mine, .recibo, .resposta .text'), (el) => el.textContent))
     let before = await order()
-    const still = async () => JSON.stringify(before) === JSON.stringify((before = await order())) // o texto terminou de aparecer
-    await expect.poll(still, { intervals: [700] }).toBe(true)
+    // O texto terminou de aparecer: duas leituras iguais, com um tempo entre elas também na primeira vez.
+    const still = async () => {
+      await page.waitForTimeout(700)
+      return JSON.stringify(before) === JSON.stringify((before = await order()))
+    }
+    await expect.poll(still).toBe(true)
     await page.reload()
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await expect.poll(order).toEqual(before)

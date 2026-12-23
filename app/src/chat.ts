@@ -469,6 +469,8 @@ export function layout(items: Item[]): Row[] {
   // O fim de uma ação cujo cartão está à vista na conversa não se repete: o cartão já diz o que houve. O id da tarefa de
   // uma ação começa pelo tipo dela («card:…»), e só ela não tem o que abrir.
   const decided = new Set(items.flatMap((it) => (it.k === 'card' && it.decided ? [it.p.kind] : [])))
+  // A que terminou em parte e continuou termina de novo: é uma peça só, onde ela acabou por último.
+  const final = new Map(items.flatMap((it) => (it.k === 'event' && it.e.kind === 'tarefa' && it.e.task ? [[it.e.task, it.e.id] as const] : [])))
   const rows: Row[] = []
   let before: Item | undefined
   for (const it of items) {
@@ -486,6 +488,7 @@ export function layout(items: Item[]): Row[] {
     else if (START.includes(e.kind) && e.task) {
       if (e.kind === 'analise' || !over.has(e.task)) rows.push({ k: 'start', e })
     } else if (e.kind === 'tarefa') {
+      if (e.task && final.get(e.task) !== e.id) continue
       if ((e.task && analyses.has(e.task)) || (!e.open && decided.has(e.task?.split(':')[0] ?? ''))) continue
       if (last?.k === 'ends') last.es.push(e)
       else rows.push({ k: 'ends', es: [e] })

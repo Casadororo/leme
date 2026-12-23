@@ -399,7 +399,7 @@ export default function App() {
       </span>
       <div className="folha">
         <main className="meio">
-          <div className="talk" ref={reading.talk} onScroll={reading.scroll} data-rola tabIndex={-1}>
+          <div className="talk" ref={reading.talk} onScroll={reading.scroll} onKeyDown={reading.home} data-rola tabIndex={-1}>
             <div className="column">
               {chat.first ? <FirstUse first={chat.first} off={link !== 'ligado'} pick={() => tell({ t: 'pick' })} start={(folders) => tell({ t: 'start', folders }) && setBegan(folders.length)} /> : link === 'ligado' && began > 0 && <Began n={began} />}
               {older.map((a) => (

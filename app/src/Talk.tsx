@@ -215,7 +215,8 @@ const Listen = ({ speaking, go }: { speaking: boolean; go: () => void }) => (
 function Foot({ turn, recall, children }: { turn: Turn; recall: (refs: Memo[]) => void; children?: ReactNode }) {
   const [on, setOn] = useState(false)
   // Uma conversa gravada por uma versão antiga só tem a linha com o tempo e o custo.
-  const work = (turn.work || turn.line).split(' · ').filter((x) => x && !/^(\d+(,\d+)? s|US\$ .*)$/.test(x))
+  // Que dela nasceu um trabalho ou uma pesquisa, quem diz é o recibo da mensagem.
+  const work = (turn.work || turn.line).split(' · ').filter((x) => x && !/^(\d+(,\d+)? s|US\$ .*|(subiu|iniciou) \d.*)$/.test(x))
   const steps = turn.tools.length > 0
   return (
     <>
