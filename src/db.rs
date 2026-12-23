@@ -385,6 +385,17 @@ pub fn insert_event(c: &Connection, e: &Event) -> Res<bool> {
     Ok(added > 0)
 }
 
+/// Os nomes que se dizem numa conversa: as frentes, os repositórios, os quadros e os módulos, os mais usados primeiro.
+pub fn names(c: &Connection) -> Res<Vec<String>> {
+    let mut q = c.prepare(
+        "SELECT name FROM ws UNION ALL SELECT * FROM (
+         SELECT substr(id, instr(id, ':') + 1) FROM entity
+         WHERE kind IN ('repo', 'board', 'modulo') ORDER BY uses DESC LIMIT 200)",
+    )?;
+    let names = q.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    Ok(names)
+}
+
 /// Os fatos válidos (não invalidados, sem `valid_to` vencido) ligados a uma entidade, os mais
 /// recentes primeiro.
 pub fn facts(c: &Connection, entity: &str, limit: usize) -> Res<Vec<Fact>> {

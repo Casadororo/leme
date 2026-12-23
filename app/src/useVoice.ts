@@ -87,6 +87,8 @@ export function useVoice(core: RefObject<Core | null>, settings: RefObject<Setti
     [withVoice],
   )
   const stop = useCallback(() => speaker.current?.stop(), [])
+  /** A gravação começou ou acabou: o motor carrega enquanto se fala. */
+  const listen = useCallback((on: boolean) => core.current?.send({ t: 'listen', on }), [])
   const transcribe = useCallback((wav_b64: string) => core.current?.send({ t: 'transcribe', wav_b64, lang: settings.current?.voice.stt_lang || 'pt' }), [])
   // A leitura automática sem o motor não abre o cartão a cada resposta: avisa uma vez só.
   const told = useRef(false)
@@ -118,5 +120,5 @@ export function useVoice(core: RefObject<Core | null>, settings: RefObject<Setti
     else return false
     return true
   }, [])
-  return { status, speakingId, error, clearError: useCallback(() => setError(null), []), asked, close, install, withVoice, refresh, speak, test, stop, transcribe, onTranscript, auto, hear }
+  return { status, speakingId, error, clearError: useCallback(() => setError(null), []), asked, close, install, withVoice, refresh, speak, test, stop, listen, transcribe, onTranscript, auto, hear }
 }

@@ -27,6 +27,7 @@ export function useDictation(slot: 'main' | 'side', ears: RefObject<Ears>, voice
 
   const idle = (why: Said | null = null) => {
     ears.current.on = undefined
+    now.current.voice.listen(false)
     setState('idle')
     setErr(why)
     if (why) now.current.lost()
@@ -59,6 +60,7 @@ export function useDictation(slot: 'main' | 'side', ears: RefObject<Ears>, voice
     // Dois cliques seguidos não abrem dois microfones.
     if (ears.current.on || gone.current) return
     ears.current.on = () => void finish()
+    voice.listen(true)
     try {
       const r = await startRecording((lvl) => setWave((w) => [...w.slice(1 - WAVE), lvl]))
       if (gone.current) {

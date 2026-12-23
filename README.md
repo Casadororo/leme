@@ -642,18 +642,22 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 O microfone (Ctrl+Shift+M) e a leitura em voz alta offline usam um motor de voz que roda no seu
 computador e não vem no pacote. Sem ele, clicar no microfone, usar o atalho, clicar em «Ouvir» (com a
 voz offline escolhida) ou ligar nas configurações uma opção que depende dele abre um cartão acima da caixa, com o
-tamanho do download (cerca de 347 MB no Linux x64) e o botão «Baixar e instalar»; o microfone nem é
+tamanho do download (cerca de 628 MB no Linux x64) e o botão «Baixar e instalar»; o microfone nem é
 aberto. O andamento aparece no próprio cartão, fechar não para o download, e no fim ele oferece
 «Gravar agora» ou «Ouvir»: nada grava sozinho. Se falhar, ele diz o motivo e oferece «Tentar de novo».
 Com o cartão fechado, ele volta sozinho no fim; se você estiver escrevendo ou gravando, vem uma linha
 com o botão «Abrir», sem tirar o foco.
 O estado é conferido no disco a cada clique, e fechar o leme no meio não deixa um motor pela metade.
 
+O ditado reconhece sozinho a língua em que se fala (25 da Europa, com o português e o inglês) e espera ouvir os
+termos comuns de quem trabalha com código e os nomes que o leme conhece: repositórios, quadros, módulos e frentes.
+O modelo é o [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), da NVIDIA (CC-BY-4.0).
+
 Pelo terminal, o mesmo se faz com `leme voz baixar` (`leme voz status` mostra o estado); os arquivos
 ficam em `modelos/`, dentro da pasta de dados. Quem prefere o próprio motor põe os comandos em `[voz]`
 no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o cartão.
 
-![O cartão do motor de voz acima da caixa: «Baixando o motor de voz», «73 de 347 MB. Pode continuar usando.», a barra e «Fechar»](docs/voz-motor-baixando.png)
+![O cartão do motor de voz acima da caixa: «Baixando o motor de voz», «133 de 628 MB. Pode continuar usando.», a barra e «Fechar»](docs/voz-motor-baixando.png)
 
 ### O dia cheio: nada cresce sem teto
 

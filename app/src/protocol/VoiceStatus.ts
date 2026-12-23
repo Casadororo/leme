@@ -14,7 +14,7 @@ stt_ready: boolean,
  */
 tts_local_ready: boolean, 
 /**
- * Descrição curta do motor STT (ex.: `"Whisper base (offline)"`, `"comando local"`, `"não instalado"`).
+ * Descrição curta do motor STT (ex.: `"Parakeet v3 (offline)"`, `"comando local"`, `"não instalado"`).
  */
 stt_engine: string, 
 /**
