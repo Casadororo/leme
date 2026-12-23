@@ -1176,7 +1176,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
     let re_trabalho_id = regex::Regex::new(r"trabalho:[a-z0-9]+").unwrap();
     let re_waiting = regex::Regex::new(r"decisão do operador: (\d+)").unwrap();
     let re_told = regex::Regex::new(
-        r"\[leme · (?:cartões que esperam|trabalhos em curso|ficou sem destino|espera o operador|pedido )[^\]]*\]",
+        r"\[leme · (?:cartões que esperam|o turno anterior|trabalhos em curso|ficou sem destino|espera o operador|pedido )[^\]]*\]",
     )
     .unwrap();
     let mut checked = false;

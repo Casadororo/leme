@@ -23,8 +23,9 @@ test('o /fundo roda fora da conversa: a conversa segue, a pesquisa fica pronta c
 
     // Com a pesquisa rodando, outra frente conversa.
     await say(page, '@fretes e a cotação dos correios?')
-    await expect(done).toHaveCount(2)
+    await expect(main.locator('.resposta').nth(1)).toContainText('Voltou, mas')
     await is(task, 'rodando')
+    await expect(done).toHaveCount(2)
 
     // Pronta: o resultado na conversa, no lugar em que ela começou; o fim não ganha outra linha.
     await is(task, 'pronto')
