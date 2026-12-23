@@ -1822,6 +1822,9 @@ pub mod tests {
         ] {
             assert_eq!(joins(no), None, "{no}");
         }
+        let mut out = TurnOut::default();
+        out.said_before("[junto: 7]".into(), "Read", &mut |_| panic!("foi à tela"));
+        assert!(out.before.is_empty());
         for held in ["", "[", "[jun", "[junto: 4", "No resp"] {
             assert!(held_back(held), "{held}");
         }

@@ -7711,8 +7711,8 @@ pub mod tests {
         let cfg = config("sem-vaga");
         cfg.ensure_data_dir().unwrap();
         let asks = [
-            "devagar: e o frete?",
-            "devagar: e a nota?",
+            "DEMORADO: e o frete?",
+            "DEMORADO: e a nota?",
             "NO_MEIO: a tabela duplicou?",
             "JUNTO e a outra?",
             "e o prazo?",
@@ -7731,6 +7731,15 @@ pub mod tests {
                 _ => {}
             }
         }
+        // Ela chegou sem esperar uma vaga: nenhuma resposta tinha acabado.
+        let free = (outs.iter())
+            .position(|o| matches!(o, Out::Done { .. }))
+            .unwrap();
+        let fix = asks[3];
+        let read = outs[..free].iter().any(
+            |o| matches!(o, Out::Answers { ws, id, .. } if ws == "geral#3" && by[id].0 == fix),
+        );
+        assert!(read, "{outs:#?}");
         // Quem respondeu à correção foi o turno do pedido 3, e não o que ela abriu para saber de quem era.
         let who = |m: &str| by.values().find(|(text, _)| text == m).unwrap().1.clone();
         assert_eq!(

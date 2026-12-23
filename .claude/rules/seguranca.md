@@ -201,7 +201,11 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
   anterior nesta frente. Se ela ofereceu algo, quem lê é o modelo; o núcleo exige, num trabalho, que ela
   nomeie o repositório. O que já estava na fila quando ela saiu não a responde. Numa conversa marcada, o «sim» curto não abre nem segue uma análise.
 - **Com duas respostas por responder, uma mensagem curta não diz a qual delas é o «sim».** O trabalho vira cartão com
-  Enter, e a análise não segue; a mensagem que diz mais vale como sempre (`order::which`). Cada resposta em andamento tem o seu turno, a sua trava e a sua oferta.
+  Enter, e a análise não segue; a mensagem que diz mais vale como sempre (`order::which`). São duas por responder as que
+  correram ao mesmo tempo, mesmo com outra pergunta dele no meio. Cada resposta em andamento tem o seu turno, a sua trava
+  e a sua oferta.
+- **O «não» que ainda não chegou a quem responde já vale** (`order::hearing`): a mensagem da frente que espera na fila,
+  ou que uma cópia ainda lê, segura o trabalho num cartão e não deixa a análise abrir, se nega ou adia.
 - **Duas respostas ao mesmo tempo não pedem a mesma coisa duas vezes** (`actions::record`). O que uma propõe com outra já
   tendo proposto algo da mesma espécie volta ao modelo uma vez, na mesma gravação do banco, para ele dizer se é o mesmo
   pedido. A mensagem que completa ou corrige um pedido em andamento vai a quem o atende: quem diz isso é o modelo, e na
