@@ -48,6 +48,30 @@ const DONE = { feito: 'feita', recusado: 'recusada', expirado: 'expirada' } as c
 /** O id de uma tarefa da cena no núcleo, que põe o tipo na frente. */
 export const taskId = (t: Task) => `${KIND[t.kind]}:${t.id}`
 const cardId = (id: string) => Number(id.replace(/\D/g, ''))
+
+/** O que nasceu de cada mensagem, pela regra da página: ela olha a ordem em que as coisas chegam, e o núcleo sabe. */
+type Fim = { fate: string; note: string; to: string[] }
+function nasceu(w: World): Map<string, Fim> {
+  const all = new Map<string, Fim>()
+  let mine: { id: string; em: number; answered: boolean } | null = null
+  const add = (id: string, fate: string, to: string[], note = '') => void (all.has(id) || all.set(id, { fate, note, to }))
+  for (const it of w.items) {
+    const em = it.em ?? 0
+    if (it.k === 'mine') {
+      mine = { id: it.id, em, answered: false }
+      const d = it.dest
+      const t = d?.task ? w.tasks[d.task] : undefined
+      if (t) add(it.id, /^virou/.test(d!.say) ? 'trabalho' : 'seguido', [taskId(t)])
+      else if (d?.say.startsWith('lembrete ')) add(it.id, 'agendado', [], d.say.slice(9))
+    } else if (it.k === 'text' && mine) mine.answered = true
+    else if (it.k === 'live' && mine) {
+      const t = w.tasks[it.task]
+      if (t?.kind === 'trabalho' || t?.kind === 'pesquisa') add(mine.id, 'trabalho', [taskId(t)])
+    } else if (it.k === 'batch' && mine) add(mine.id, 'trabalho', it.tasks.map((x) => taskId(w.tasks[x])))
+    else if (it.k === 'proposal' && mine?.answered && em - mine.em < 8 && it.p.kind !== 'pasta' && it.p.kind !== 'pr') add(mine.id, 'cartao', [`proposta:${cardId(it.p.id)}`])
+  }
+  return all
+}
 const usd = (s?: string) => (s ? Number(s.replace('US$ ', '').replace(',', '.')) : null)
 /** O campo que só existe no núcleo que abre a ficha: pelo espalhamento, o tipo de antes dela também o aceita. */
 const of = (ws: string) => ({ ws })
@@ -158,14 +182,20 @@ export class Nucleo {
 
   private state(w: World): Out[] {
     const outs: Out[] = []
+    this.born = nasceu(w)
     for (const t of Object.values(w.tasks)) if (t.state !== 'esperando') outs.push(...this.changed(`task ${t.id}`, { t: 'task', task: this.task(t, w.t) }))
     outs.push(...this.changed('voice', { t: 'voicestatus', status: voice(w) }))
-    outs.push(...this.changed('queue', { t: 'queue', items: w.queue.map((q) => ({ ws: q.frente, text: q.text })) }))
+    outs.push(...this.changed('queue', { t: 'queue', items: w.queue.map((q) => ({ id: w.items.find((i): i is It<'mine'> => i.k === 'mine' && i.text === q.text)?.id ?? null, ws: q.frente, text: q.text })) }))
     const red = w.prs.filter((p) => p.state === 'CI vermelho').map((p) => ({ name: p.name, title: p.title, what: 'o CI está vermelho', url: '', kind: 'travada' }))
     const review = w.items.flatMap((i) => (i.k === 'proposal' && i.p.kind === 'pr' && i.p.status === 'pendente' ? [i.p.to.split(' · ')] : []))
     outs.push(...this.changed('waiting', { t: 'waiting', items: [...red, ...review.map(([name, title]) => ({ name, title, what: 'pediram mudanças', url: '', kind: 'travada' }))] }))
+    for (const [id, f] of this.born) outs.push(...this.changed(`fate ${id}`, { t: 'fate', id, ...f }))
     return outs
   }
+
+  private born = new Map<string, Fim>()
+  /** A mensagem de que isto nasceu. */
+  private from = (id: string) => Array.from(this.born).find(([, f]) => f.to.includes(id))?.[0] ?? null
 
   private task(t: Task, now: number): Seen {
     const over = t.end !== undefined
@@ -197,6 +227,7 @@ export class Nucleo {
       options: asks ? t.question!.options : [],
       cost: usd(t.cost),
       told: [],
+      from: this.from(id),
     }
   }
 
@@ -331,6 +362,7 @@ export class Nucleo {
     const card: Proposal = {
       t: 'proposal',
       id,
+      from: this.from(`proposta:${id}`),
       ws,
       at: this.ms(em),
       kind: p.kind,

@@ -139,7 +139,18 @@ export class Tocador {
     const b = replay(this.scene!, t)
     if (this.hands) await this.antes(a, b)
     this.world = b
-    this.send(this.nucleo.step(b).map((o) => (o.t === 'mine' && o.id ? { ...o, id: this.ids.get(o.id) ?? o.id } : o)))
+    // A tela dá os seus ids às mensagens que os gestos mandam; o núcleo responde com eles.
+    const id = <T extends string | null | undefined>(x: T) => (x ? (this.ids.get(x) ?? x) : x) as T
+    this.send(
+      this.nucleo.step(b).map((o): Out => {
+        if (o.t === 'mine') return { ...o, id: id(o.id) }
+        if (o.t === 'fate') return { ...o, id: id(o.id) }
+        if (o.t === 'proposal') return { ...o, from: id(o.from) }
+        if (o.t === 'task') return { ...o, task: { ...o.task, from: id(o.task.from) } }
+        if (o.t === 'queue') return { ...o, items: o.items.map((q) => ({ ...q, id: id(q.id) })) }
+        return o
+      }),
+    )
     if (this.hands) await this.depois(a, b)
   }
 

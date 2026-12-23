@@ -53,7 +53,9 @@ async function naTela(cena: string, w: World) {
   const says = async () => letras((await t.page.locator('body').textContent()) ?? '')
   if (last?.k === 'text') await expect.poll(says, `${cena}: a última resposta`).toContain(letras(last.text.split('\n')[0]).slice(0, 30))
   for (const id of cards) await expect(t.page.getByTestId(`proposta-${id.replace(/\D/g, '')}`), `${cena}: o cartão ${id}`).toBeVisible()
-  for (const x of tasks) await expect(t.page.locator(`[data-testid="tarefa-${taskId(x)}"], [data-testid="espera-${taskId(x)}"]`).first(), `${cena}: o trabalho ${x.title}`).toBeAttached()
+  // A lista de trabalhos mostra os primeiros e guarda o resto atrás de um «ver mais».
+  const seen = async () => (await Promise.all(tasks.map((x) => t.page.locator(`[data-testid="tarefa-${taskId(x)}"], [data-testid="espera-${taskId(x)}"]`).count()))).filter(Boolean).length
+  await expect.poll(seen, `${cena}: os trabalhos que rodam`).toBeGreaterThanOrEqual(Math.min(2, tasks.length))
 }
 
 /** Espera a tela parar: nenhum movimento, e nada muda de lugar nem de texto. No app, por mais que o tempo em que um cartão
