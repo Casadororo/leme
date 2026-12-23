@@ -271,6 +271,7 @@ export default function App() {
     [say, openSheet],
   )
   const dismiss = useCallback((id: string) => tell({ t: 'dismiss', id }), [tell])
+  const again = useCallback((id: string) => tell({ t: 'again', id }), [tell])
   const answer = useCallback((id: string, text: string) => tell({ t: 'answer', id, text }), [tell])
   // Edita (com texto) ou tira (sem) a mensagem que a tarefa ainda não leu.
   const retell = useCallback((id: string, n: number, text?: string) => tell({ t: 'told', id, n, text }), [tell])
@@ -310,7 +311,7 @@ export default function App() {
   }, [wide, show, openSheet, stop, voice.asked, voice.close])
 
   const speak = voice.speak
-  const does = useMemo<Does>(() => ({ decide, send, go: setWant, recall, invalid, answer, dismiss, speak, retell: (n, text) => !!sheetNow.current && retell(sheetNow.current, n, text) }), [decide, send, recall, invalid, answer, dismiss, speak, retell])
+  const does = useMemo<Does>(() => ({ decide, send, go: setWant, recall, invalid, answer, dismiss, again, speak, retell: (n, text) => !!sheetNow.current && retell(sheetNow.current, n, text) }), [decide, send, recall, invalid, answer, dismiss, again, speak, retell])
 
   // A conversa principal, e a da tarefa aberta ao lado.
   const rows = useRows(chat.items, chat.tasks)

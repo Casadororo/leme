@@ -1,10 +1,14 @@
 // Várias mensagens sem perder o fio: o recibo diz o que cada uma virou, a resposta fica embaixo da mensagem dela sem mover
 // a linha que se lê, e, sem rede, elas esperam e saem sozinhas.
 import { expect, test, type Page } from '@playwright/test'
+import fs from 'node:fs'
+import path from 'node:path'
 import { empty, step, type Chat } from '../src/chat'
 import { receipts } from '../src/Receipt'
-import { is, launch, row, say } from './app'
+import { demoDir, is, launch, row, say } from './app'
 
+/** O arquivo que derruba a rede do demo. */
+const net = (demo: string) => path.join(demo, 'data', 'cerebro', 'rede-caiu.txt')
 const mine = (page: Page, text: string) => page.locator('.column > .minha', { hasText: text })
 
 test('o recibo segue o que nasceu da mensagem: o trabalho anda e termina, o cartão espera e é decidido', async () => {
@@ -53,19 +57,78 @@ test('sem rede, a mensagem fica guardada e sai sozinha na volta, com a que veio 
 })
 
 test('a máquina ficou sem rede: a mensagem nem tenta sair até ela voltar', async () => {
-  const { page, close } = await launch()
+  const demo = demoDir()
+  const { page, close } = await launch({ demo })
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
+    // A janela se engana às vezes: quem liga a faixa é a conferência do núcleo.
+    await page.context().setOffline(true)
+    await page.waitForTimeout(1_500)
+    await expect(page.getByTestId('sem-rede')).toHaveCount(0)
+    await page.context().setOffline(false)
+    fs.writeFileSync(net(demo), '')
     await page.context().setOffline(true)
     await expect(page.getByTestId('sem-rede')).toBeVisible()
     await say(page, 'e a cotação dos correios?')
     await expect(mine(page, 'cotação').getByTestId('fila')).toHaveText('guardada até a rede voltar')
+    fs.rmSync(net(demo))
     await page.context().setOffline(false)
     await expect(page.getByTestId('rodape')).toHaveCount(1, { timeout: 30_000 })
     await expect(page.getByTestId('sem-rede')).toHaveCount(0)
   } finally {
     await close()
   }
+})
+
+test('a rede cai no meio da resposta: a que só leu vai de novo sozinha, e a que já agiu espera o «Tentar de novo»', async () => {
+  test.setTimeout(90_000)
+  for (const text of ['cai no meio: a tabela_pedidos duplicou?', 'cai no meio e guarda o motivo']) {
+    const demo = demoDir()
+    const { page, close } = await launch({ demo })
+    try {
+      await expect(page.getByTestId('link')).toHaveText('ligado')
+      await say(page, text)
+      const said = page.locator('.column .resposta .text')
+      await expect(page.getByTestId('partial')).toContainText('A duplicação voltou pela')
+      await expect(page.getByTestId('sem-rede')).toBeVisible({ timeout: 8_000 })
+      const back = async () => {
+        fs.rmSync(net(demo))
+        await page.evaluate(() => dispatchEvent(new Event('online')))
+        await expect(page.getByTestId('sem-rede')).toHaveCount(0)
+      }
+      const old = said.filter({ hasText: 'Vou conferir a importação da loja.' })
+      if (text.includes('guarda')) {
+        const receipt = mine(page, 'cai no meio').getByTestId('recibo')
+        await expect(receipt).toHaveText('a rede caiu no meioTentar de novo')
+        await back()
+        await receipt.getByRole('button', { name: 'Tentar de novo' }).click()
+        await expect(receipt).toHaveCount(0)
+        await expect(page.getByTestId('rodape')).toHaveCount(2, { timeout: 30_000 })
+        await expect(old).toHaveCount(1)
+      } else {
+        await expect(mine(page, 'cai no meio').getByTestId('fila')).toHaveText('guardada até a rede voltar')
+        await expect(old).toHaveCount(1)
+        await back()
+        await expect(page.getByTestId('rodape')).toHaveCount(1, { timeout: 30_000 })
+        await expect(old).toHaveCount(0)
+      }
+      await expect(mine(page, 'cai no meio')).toHaveCount(1)
+    } finally {
+      await close()
+    }
+  }
+})
+
+test('o pedaço que a rede cortou dá lugar à resposta nova, e o que não é dele fica', async () => {
+  const at = (n: number) => ({ t: 'mine', text: `pergunta ${n}`, id: uuid(n), images: [], ws: '' })
+  const text = (text: string, ws = 'geral') => ({ t: 'text', ws, text, brief: false })
+  const answers = (n: number, again = false) => ({ t: 'answers', ws: 'geral', id: uuid(n), again })
+  const read = (...outs: unknown[]) => outs.reduce((c: Chat, o) => step(c, o as never), empty).items.map((it) => (it.k === 'mine' || it.k === 'text' || it.k === 'note' ? it.text : it.k))
+  const cut = [at(1), answers(1), text('Pronta.'), done('geral'), at(2), answers(2), text('Vou ver.'), text('De outra.', 'loja'), { t: 'queue', items: [{ ws: 'geral', text: '', id: uuid(2) }] }, { t: 'note', level: 'dim', text: 'chegou depois, sobre «pergunta 1»:', ws: 'geral' }, text('A atrasada.')]
+  expect(read(...cut, answers(2, true), text('Inteira.'))).not.toContain('Vou ver.')
+  for (const kept of ['Pronta.', 'De outra.', 'A atrasada.', 'Inteira.']) expect(read(...cut, answers(2, true), text('Inteira.'))).toContain(kept)
+  // O turno que terminou (o «Tentar de novo», a volta de uma análise) não perde nada.
+  expect(read(at(1), answers(1), text('Metade.'), done('geral'), answers(1, true), text('Inteira.'))).toEqual(['pergunta 1', 'Metade.', 'done', 'Inteira.'])
 })
 
 const LINE = 'A importação em lote grava um pedido por linha e só confere a chave depois de gravar, então duas linhas passam. '

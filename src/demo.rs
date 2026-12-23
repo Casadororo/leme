@@ -838,6 +838,17 @@ fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
         line = l;
         break;
     }
+    // Sem rede, o Claude Code avisa cada tentativa e insiste por minutos.
+    if Path::new("rede-caiu.txt").exists() {
+        for i in 1..=2 {
+            demo_out(
+                &json!({"type":"system","subtype":"api_retry","attempt":i,"error_status":null})
+                    .to_string(),
+            );
+        }
+        std::thread::sleep(Duration::from_secs(60));
+        return Ok(());
+    }
     // O leitor que confere de quem é o id do canal (`slack::resolve`): só os canais do demo existem.
     if line.contains("Você confere um destino do Slack") {
         let said = if line.contains("C0LOJA42") && line.contains("slack_read_thread") {
@@ -1584,6 +1595,27 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 "Propus o card abaixo no quadro acme-loja; nada é criado sem a sua decisão.",
             );
             end(18);
+        } else if line.contains("cai no meio")
+            && std::fs::File::create_new("caiu-no-meio.txt").is_ok()
+        {
+            // A rede cai no meio da resposta: o Claude Code emudece, sem aviso nenhum. O teste a religa.
+            std::fs::write("rede-caiu.txt", "")?;
+            say(n, "Vou conferir a importação da loja.");
+            step(
+                n,
+                if line.contains("guarda") {
+                    "guardar_na_memoria"
+                } else {
+                    "recall"
+                },
+            );
+            demo_out(
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"","content":"ok"}]}}"#,
+            );
+            demo_out(
+                &json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"A duplicação voltou pela"}}}).to_string(),
+            );
+            continue;
         } else if line.contains("cai a rede") && !back_online() {
             demo_out(
                 r#"{"type":"result","is_error":true,"total_cost_usd":0,"result":"API Error: Unable to connect to API (ENOTFOUND)"}"#,

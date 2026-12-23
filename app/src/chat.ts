@@ -334,12 +334,16 @@ function apply(c: Chat, o: Action): Chat {
       const live = c.busy && !c.live[o.ws] && !c.partial[o.ws] ? { ...c.live, [o.ws]: { line: '', tools: [], since: Date.now() } } : c.live
       // Um turno que começa não nasce parado: o de antes pode ter acabado sem dizer (sem rede, a mensagem volta à fila).
       const halted = without(c.halted, o.ws)
-      const text = side(o.ws) ? null : late(c.items, o.ws, o.id)
-      if (text === null) return { ...c, answers: { ...c.answers, [o.ws]: o.id }, live, halted }
+      const id = side(o.ws)
+      // Ela já tinha uma resposta pela metade (a rede caiu, o leme fechou): o pedaço dá lugar à nova.
+      const items = o.again ? unfinished(id ? (c.sides[id] ?? []) : c.items, o.ws, o.id) : c.items
+      const text = id ? null : late(items, o.ws, o.id)
+      const kept = o.again ? (id ? { sides: { ...c.sides, [id]: items } } : { items }) : {}
+      if (text === null) return { ...c, ...kept, answers: { ...c.answers, [o.ws]: o.id }, live, halted }
       // O leme fechou ou a rede caiu antes de escrever: a citação que ficou sem resposta sai, e a desta vai para o fim.
-      const alone = c.items.find((it, i): it is Cite => it.k === 'cite' && it.of === o.id && !answers(c.items[i + 1]))
+      const alone = items.find((it, i): it is Cite => it.k === 'cite' && it.of === o.id && !answers(items[i + 1]))
       const cite: Cite = { k: 'cite', id: replyId(o), of: o.id!, text }
-      return { ...c, items: [...c.items.filter((it) => it !== alone), cite], answers: { ...c.answers, [o.ws]: cite.id }, live, halted }
+      return { ...c, items: [...items.filter((it) => it !== alone), cite], answers: { ...c.answers, [o.ws]: cite.id }, live, halted }
     }
     case 'fate':
       return { ...c, fates: { ...c.fates, [o.id]: o } }
@@ -461,6 +465,14 @@ function cut(items: Item[], turn: Turn): Item[] {
   const end = items.findIndex((it) => it.k === 'done' && it.turn === turn)
   const from = items.map((it, i) => (it.k === 'done' && it.turn.ws === turn.ws && i < end ? i : -1)).reduce((a, b) => Math.max(a, b), -1)
   return items.map((it, i) => (i > from && i < end && it.k === 'text' && it.ws === turn.ws ? { ...it, cut: true } : it))
+}
+
+/** A conversa sem o que o turno da mensagem `id` escreveu e não terminou. A resposta atrasada de outra mensagem, que
+ * chegou nele, fica. */
+function unfinished(items: Item[], ws: string, id: string | null): Item[] {
+  const from = items.map((it) => (it.k === 'done' && it.turn.ws === ws) || (it.k === 'mine' && it.id === id)).lastIndexOf(true)
+  const late = (it?: Item) => it?.k === 'note' && it.text.startsWith('chegou depois, sobre ')
+  return items.filter((it, i) => !(i > from && it.k === 'text' && it.ws === ws && !late(items[i - 1])))
 }
 
 /** O que uma resposta escreve: o texto ou o fim do turno. */

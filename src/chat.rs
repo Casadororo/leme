@@ -650,14 +650,17 @@ impl Opened {
             // Rodando, ainda não há resultado: o cartão segue o painel.
             text: match t.state.as_str() {
                 "rodando" => String::new(),
-                _ => (t.text.clone())
+                _ => (t.text.as_deref().map(research::for_screen))
                     .or(t.summary.clone())
                     .unwrap_or_else(|| "(sem resultado)".into()),
             },
             back,
             task: (t.ended_at)
                 .is_some_and(|e| time::now_ms() - e > tasks::SHOWN_MS)
-                .then(|| Box::new(t.clone())),
+                .then(|| {
+                    let text = t.text.as_deref().map(research::for_screen);
+                    Box::new(tasks::Task { text, ..t.clone() })
+                }),
         }
     }
 }
@@ -3618,6 +3621,7 @@ impl<'a> Chat<'a> {
             {
                 t.progress = Some(line);
             }
+            t.text = t.text.as_deref().map(research::for_screen);
             shown.push(t);
         }
         let (changed, gone) = self.tasks.diff(shown);
@@ -4918,13 +4922,34 @@ pub fn said(name: &str, input: &Value) -> String {
             .map(|q| format!(" «{}»", context::cut(q.trim(), 40)))
             .unwrap_or_default()
     };
+    // A busca no código é uma expressão regular: só o que se lê como palavras vai à tela.
+    let words = || {
+        let raw = norm_input["pattern"].as_str().unwrap_or_default();
+        let flags = raw.strip_prefix("(?").and_then(|r| r.split_once(')'));
+        let own = match flags {
+            Some((f, rest)) if f.chars().all(|c| c.is_ascii_lowercase()) => rest,
+            _ => raw,
+        };
+        let own = own
+            .replace("\\b", "")
+            .replace("\\.", ".")
+            .replace('|', " ou ");
+        match own.trim() {
+            q if q.is_empty()
+                || q.contains(['\\', '(', ')', '[', ']', '{', '*', '+', '?', '^', '$']) =>
+            {
+                String::new()
+            }
+            q => format!(" «{}»", context::cut(q, 40)),
+        }
+    };
     let read = tasks::source_of(&norm, &norm_input, &[]);
     match norm.rsplit("__").next().unwrap_or(&norm) {
         "recall" => format!("consultou a memória{}", quoted("texto")),
         "entity" => format!("procurou na memória{}", quoted("entidade")),
         "abrir_memoria" => "abriu uma lembrança".into(),
         "ler_conversa" => "leu uma conversa antiga".into(),
-        "Grep" => format!("buscou{} no código", quoted("pattern")),
+        "Grep" => format!("buscou{} no código", words()),
         "Glob" => format!("listou{}", quoted("pattern")),
         "WebSearch" => format!("buscou na web{}", quoted("query")),
         "Read" | "WebFetch" | "Bash" => match read {
@@ -9771,6 +9796,16 @@ pub mod tests {
         ];
         assert_eq!(samples[0], "leu loja/app.rs");
         assert_eq!(samples[1], "buscou «frete» no código");
+        for (pattern, says) in [
+            ("(?i)frete", "buscou «frete» no código"),
+            (
+                r"\bfrete\b|prazo\.rs",
+                "buscou «frete ou prazo.rs» no código",
+            ),
+            (r"fn \w+_frete\(", "buscou no código"),
+        ] {
+            assert_eq!(said("Grep", &json!({ "pattern": pattern })), says);
+        }
         assert_eq!(samples[3], "conferiu acme/loja#12");
         assert_eq!(samples[6], "consultou a memória «frete»");
         assert_eq!(samples[7], "trabalhou numa análise no loja");

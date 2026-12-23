@@ -11,7 +11,7 @@ import type { Linked } from './protocol/Linked'
 import type { Scheduled } from './protocol/Scheduled'
 import type { SessionRow } from './protocol/SessionRow'
 import type { Task } from './protocol/Task'
-import { elapsed, few, fit, look, over, room, running, share, type Need } from './tasks'
+import { DAY, elapsed, few, fit, look, over, room, running, share, type Need } from './tasks'
 import './sidebar.css'
 
 export type Side = 'memoria' | 'config' | 'prs'
@@ -60,7 +60,8 @@ export default function Sidebar({ tasks, needs, agenda, analyses, prs, front, li
   const run = running(tasks)
   const done = over(tasks, now)
   const busy = analyses.filter((s) => s.busy)
-  const still = analyses.filter((s) => !s.busy)
+  // A que parou há dias não é de hoje: fica à mão, para retomar ou encerrar, com o nome certo.
+  const [still, old] = [true, false].map((today) => analyses.filter((s) => !s.busy && now - s.last_at < DAY === today))
   useTick(run.length > 0, 5000)
   const soon = all.soon || agenda.length <= SOON + 1 ? agenda : agenda.slice(0, SOON)
   const going = run.length + busy.length + agenda.length
@@ -135,6 +136,16 @@ export default function Sidebar({ tasks, needs, agenda, analyses, prs, front, li
               <Analysis key={s.id} s={s} send={send} />
             ))}
             {cut && more('done', done.length + still.length)}
+          </section>
+        )}
+        {old.length > 0 && (
+          <section data-testid="grupo-antes">
+            <h3>
+              Antes <span>{old.length}</span>
+            </h3>
+            {old.map((s) => (
+              <Analysis key={s.id} s={s} send={send} />
+            ))}
           </section>
         )}
       </div>

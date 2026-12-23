@@ -8,8 +8,8 @@ import { ASKS, count, kindOf, named } from './pieces'
 import type { Task } from './protocol/Task'
 import { look, share } from './tasks'
 
-/** `t`: a tarefa que nasceu, com o sinal dela. `card`: o clique leva a ele. */
-export type Receipt = { say: string; icon?: string; tone?: 'ok' | 'espera' | 'erro'; t?: Task; card?: number; test?: string }
+/** `t`: a tarefa que nasceu, com o sinal dela. `card`: o clique leva a ele. `again`: a mensagem que se pode repetir. */
+export type Receipt = { say: string; icon?: string; tone?: 'ok' | 'espera' | 'erro'; t?: Task; card?: number; test?: string; again?: string }
 
 const FEMALE = ['pesquisa', 'analise', 'mensagem']
 const NAME: Record<string, string> = { analise: 'análise' }
@@ -64,7 +64,7 @@ function of(f: Fate, c: Known, cards: Map<string, Card>): Receipt | null {
     case 'agendado':
       return { say: `${c.agenda.find((o) => f.to.includes(o.id))?.kind ?? 'lembrete'} ${f.note}`, icon: 'sino', tone: 'ok' }
     case 'falhou':
-      return { say: 'não deu certo', icon: 'alerta', tone: 'erro' }
+      return { say: f.note || 'não deu certo', icon: 'alerta', tone: 'erro', again: f.id }
     case 'parado':
       return { say: f.note || 'interrompida', icon: 'parar' }
     case 'respondido':
@@ -102,7 +102,7 @@ export function receipts(items: Item[], c: Known): Map<string, Receipt> {
   return out
 }
 
-export function Stub({ r, open, go }: { r: Receipt; open: (line: string) => void; go: (to: Goto) => void }) {
+export function Stub({ r, open, go, again }: { r: Receipt; open: (line: string) => void; go: (to: Goto) => void; again: (id: string) => void }) {
   const { t, card } = r
   const body = (
     <>
@@ -120,5 +120,14 @@ export function Stub({ r, open, go }: { r: Receipt; open: (line: string) => void
       </button>
     )
   }
-  return <span {...what}>{body}</span>
+  return (
+    <span {...what}>
+      {body}
+      {r.again && (
+        <button className="link" onClick={() => again(r.again!)}>
+          Tentar de novo
+        </button>
+      )}
+    </span>
+  )
 }

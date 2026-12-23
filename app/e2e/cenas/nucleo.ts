@@ -318,7 +318,7 @@ export class Nucleo {
       const mine = list.slice(0, list.findIndex((i) => 'id' in i && i.id === it.id)).filter((i): i is It<'mine'> => i.k === 'mine' && !i.queued).at(-1)?.id
       const id = mine && !this.answered.has(mine) ? mine : null
       if (id) this.answered.add(id)
-      return [{ t: 'answers', ws, id }]
+      return [{ t: 'answers', ws, id, again: false }]
     })
   }
   private answered = new Set<string>()
