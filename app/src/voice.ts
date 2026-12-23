@@ -117,7 +117,8 @@ export async function startRecording(onLevel: (level: number) => void): Promise<
   const analyser = ctx.createAnalyser()
   analyser.fftSize = 512
   // ScriptProcessor funciona em qualquer Electron sob CSP estrita sem worker externo.
-  const proc = ctx.createScriptProcessor(4096, 1, 1)
+  // O bloco é curto (64 ms): ao parar, o que ainda não encheu um se perde.
+  const proc = ctx.createScriptProcessor(1024, 1, 1)
   const silent = ctx.createGain()
   silent.gain.value = 0
 

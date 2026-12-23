@@ -346,20 +346,15 @@ pub fn spoken_names(known: impl IntoIterator<Item = String>) -> Vec<String> {
     out
 }
 
-/// O motor só recebe os nomes por arquivo. Sem ele, transcreve do mesmo jeito.
-fn names_file(cfg: &Config, names: &[String]) -> Option<TempAudio> {
-    TempAudio::create(cfg, "nomes", names.join("\n").as_bytes()).ok()
-}
-
 /// A gravação começou ou foi cancelada: o motor de transcrição fica pronto enquanto a pessoa fala.
-pub fn warm(cfg: &Config, names: Vec<String>, on: bool) {
+pub fn warm(cfg: &Config, on: bool) {
     if !is_demo(&cfg.data_dir) && voice_commands(cfg).stt.is_empty() && status(cfg).stt_ready {
-        sherpa::warm(cfg, names, on);
+        sherpa::warm(models_dir(cfg), on);
     }
 }
 
 /// Transcreve um áudio WAV em base64. Devolve `(texto, erro)`.
-/// O texto é sempre redigido contra segredos (`redact::redact`). `names`: ver `warm`. `lang` só vale para o
+/// O texto é sempre redigido contra segredos (`redact::redact`). `names`: ver `spoken_names`. `lang` só vale para o
 /// `comando_stt`: o motor do leme reconhece a língua sozinho.
 pub fn transcribe(
     cfg: &Config,
@@ -414,8 +409,7 @@ pub fn transcribe(
             Err(e) => (String::new(), Some(e)),
         };
     }
-    let names = names_file(cfg, names);
-    match sherpa::transcribe(&models_dir(cfg), &pcm16k, names.as_ref().map(|f| &*f.path)) {
+    match sherpa::transcribe(&models_dir(cfg), &pcm16k, names) {
         Ok(text) => (redact::redact(text.trim()).into_owned(), None),
         Err(e) => (String::new(), Some(e)),
     }
@@ -884,12 +878,18 @@ fn remove_leftovers(base: &Path) {
     for entry in std::fs::read_dir(base).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let ours = [".runtime.tmp-", ".parakeet.tmp-", ".supertonic.tmp-"]
-            .iter()
-            .any(|prefix| {
-                name.strip_prefix(prefix)
-                    .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
-            });
+        // O `.whisper` é de versões antigas.
+        let ours = [
+            ".runtime.tmp-",
+            ".parakeet.tmp-",
+            ".whisper.tmp-",
+            ".supertonic.tmp-",
+        ]
+        .iter()
+        .any(|prefix| {
+            name.strip_prefix(prefix)
+                .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+        });
         if ours {
             let _ = std::fs::remove_dir_all(entry.path());
         }
@@ -1553,10 +1553,7 @@ mod demo {
 /// A biblioteca compartilhada só é mapeada na memória quando o operador usa transcrição ou síntese
 /// neural local; parada, não consome RAM nem atrasa o boot do núcleo.
 mod sherpa {
-    use super::{
-        find_c_api_lib, find_parakeet, find_supertonic, models_dir, names_file, runtime_lib_dir,
-    };
-    use crate::config::Config;
+    use super::{find_c_api_lib, find_parakeet, find_supertonic, runtime_lib_dir};
     use std::ffi::{CStr, CString, c_char, c_float, c_void};
     use std::path::{Path, PathBuf};
     use std::ptr;
@@ -1893,7 +1890,7 @@ mod sherpa {
 
     type FnCreateRec = unsafe extern "C" fn(*const OfflineRecognizerConfig) -> *const c_void;
     type FnDestroyRec = unsafe extern "C" fn(*const c_void);
-    type FnCreateStream = unsafe extern "C" fn(*const c_void) -> *const c_void;
+    type FnCreateStream = unsafe extern "C" fn(*const c_void, *const c_char) -> *const c_void;
     type FnDestroyStream = unsafe extern "C" fn(*const c_void);
     type FnAcceptWave = unsafe extern "C" fn(*const c_void, i32, *const f32, i32);
     type FnDecode = unsafe extern "C" fn(*const c_void, *const c_void);
@@ -2097,7 +2094,7 @@ mod sherpa {
             }
             let create_rec = sym!("SherpaOnnxCreateOfflineRecognizer", FnCreateRec);
             let destroy_rec = sym!("SherpaOnnxDestroyOfflineRecognizer", FnDestroyRec);
-            let create_stream = sym!("SherpaOnnxCreateOfflineStream", FnCreateStream);
+            let create_stream = sym!("SherpaOnnxCreateOfflineStreamWithHotwords", FnCreateStream);
             let destroy_stream = sym!("SherpaOnnxDestroyOfflineStream", FnDestroyStream);
             let accept_wave = sym!("SherpaOnnxAcceptWaveformOffline", FnAcceptWave);
             let decode = sym!("SherpaOnnxDecodeOfflineStream", FnDecode);
@@ -2180,15 +2177,13 @@ mod sherpa {
 
     /// A gravação começou (`on`) ou foi cancelada: o modelo carrega enquanto a pessoa fala, e não depois. Quem chama
     /// não espera, e a ordem das chamadas é a que vale.
-    pub fn warm(cfg: &Config, names: Vec<String>, on: bool) {
+    pub fn warm(base: PathBuf, on: bool) {
         WANTED.store(on, Ordering::SeqCst);
-        let cfg = cfg.clone();
         std::thread::spawn(move || {
             let mut warm = WARM.lock().unwrap_or_else(|e| e.into_inner());
             if WANTED.load(Ordering::SeqCst) && warm.is_none() {
                 // A falha não se diz aqui: `transcribe` tenta de novo e a conta.
-                let names = names_file(&cfg, &names);
-                *warm = load(&models_dir(&cfg), names.as_ref().map(|f| &*f.path)).ok();
+                *warm = load(&base).ok();
             }
             if !WANTED.load(Ordering::SeqCst) {
                 *warm = None;
@@ -2196,8 +2191,7 @@ mod sherpa {
         });
     }
 
-    /// `names`: o arquivo dos nomes a esperar, um por linha; só é lido aqui.
-    fn load(base: &Path, names: Option<&Path>) -> Result<Recognizer, String> {
+    fn load(base: &Path) -> Result<Recognizer, String> {
         let api = cached_api(base)?;
         let dir = find_parakeet(base).ok_or_else(|| {
             "modelo de transcrição não instalado: abra Configurações › Voz para baixar".to_string()
@@ -2224,10 +2218,7 @@ mod sherpa {
         c.model_config.provider = cstr("cpu", &mut bag);
         c.decoding_method = cstr("modified_beam_search", &mut bag);
         c.max_active_paths = 4;
-        if let Some(names) = names {
-            c.hotwords_file = cstr(&names.to_string_lossy(), &mut bag);
-            c.hotwords_score = 1.5;
-        }
+        c.hotwords_score = 1.5;
         // SAFETY: `c` e as CStrings de `bag` vivem até o fim da chamada.
         let ptr = unsafe { (api.create_rec)(&c) };
         if ptr.is_null() {
@@ -2239,7 +2230,7 @@ mod sherpa {
         })
     }
 
-    pub fn transcribe(base: &Path, pcm16k: &[f32], names: Option<&Path>) -> Result<String, String> {
+    pub fn transcribe(base: &Path, pcm16k: &[f32], names: &[String]) -> Result<String, String> {
         // Espera o que ainda carrega; só depois de pegá-lo ele deixa de ser querido, senão a carga o jogaria fora.
         // Usado, ele sai da memória no fim desta função.
         let warm = {
@@ -2247,11 +2238,12 @@ mod sherpa {
             WANTED.store(false, Ordering::SeqCst);
             warm.take()
         };
-        let rec = warm.map_or_else(|| load(base, names), Ok)?;
+        let rec = warm.map_or_else(|| load(base), Ok)?;
+        let names = CString::new(names.join("/")).unwrap_or_default();
         let (api, rec) = (&rec.api, rec.ptr.cast());
         super::transcribe_in_chunks(pcm16k, |pcm16k| {
-            // SAFETY: `rec` é não-nulo e válido.
-            let stream = unsafe { (api.create_stream)(rec) };
+            // SAFETY: `rec` é não-nulo e válido, e `names` é uma CString que vive até o fim da função.
+            let stream = unsafe { (api.create_stream)(rec, names.as_ptr()) };
             if stream.is_null() {
                 return Err("não consegui criar stream de transcrição".into());
             }
@@ -2936,7 +2928,8 @@ mod tests {
         let cfg = test_config("sobras");
         let base = models_dir(&cfg);
         fake_engines(&base).unwrap();
-        let leftovers = [base.join(".parakeet.tmp-4242"), base.join(".runtime.tmp-7")];
+        let leftovers =
+            [".parakeet.tmp-4242", ".whisper.tmp-9", ".runtime.tmp-7"].map(|d| base.join(d));
         for dir in &leftovers {
             std::fs::create_dir_all(dir.join("out")).unwrap();
             std::fs::write(dir.join("archive.tar.bz2"), b"meio arquivo").unwrap();
@@ -3096,7 +3089,7 @@ mod tests {
         let (samples, sr) = real_speech(&base, sentence);
         assert!(sr >= 16_000 && samples.len() > sr as usize);
         let pcm16k = resample_linear(&samples, sr, 16_000);
-        let text = sherpa::transcribe(&base, &pcm16k, None).expect("transcribe");
+        let text = sherpa::transcribe(&base, &pcm16k, &[]).expect("transcribe");
         let low = text.to_lowercase();
         assert!(
             low.contains("estado") && low.contains("pedido"),
@@ -3119,13 +3112,10 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let cfg = test_config("nomes");
-        let names = names_file(&cfg, &spoken_names([])).unwrap();
-        let hear = |names| sherpa::transcribe(&base, &pcm16k, names).unwrap();
-        let (plain, named) = (hear(None), hear(Some(&names.path)));
+        let hear = |names: &[String]| sherpa::transcribe(&base, &pcm16k, names).unwrap();
+        let (plain, named) = (hear(&[]), hear(&spoken_names([])));
         println!("sem os nomes: {plain:?}\ncom os nomes: {named:?}");
         assert!(!plain.contains("pull request") && named.contains("pull request"));
-        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
     fn real_speech(base: &Path, text: &str) -> (Vec<f32>, u32) {
@@ -3162,7 +3152,7 @@ mod tests {
             pcm16k.resize(pcm16k.len() + 8_000, 0.0); // meio segundo de pausa
         }
         let seconds = pcm16k.len() / 16_000;
-        let text = sherpa::transcribe(&base, &pcm16k, None).expect("transcribe");
+        let text = sherpa::transcribe(&base, &pcm16k, &[]).expect("transcribe");
         println!("{seconds} s de ditado: {text}");
         assert!(seconds > 30, "{seconds} s não passa do limite");
         assert!(text.to_lowercase().contains("banco de dados"), "{text}");
@@ -3189,7 +3179,7 @@ mod tests {
             let scaled: Vec<f32> = pcm.iter().map(|s| s * gain).collect();
             parse_wav(&encode_wav(&scaled, 16_000)).unwrap().1
         };
-        let text = |pcm: &[f32]| sherpa::transcribe(&base, pcm, None).expect("transcribe");
+        let text = |pcm: &[f32]| sherpa::transcribe(&base, pcm, &[]).expect("transcribe");
         let mut failed = Vec::new();
         let mut check = |name: String, got: String, ok: bool| {
             println!("{name}: {got:?}");

@@ -1557,12 +1557,12 @@ impl<'a> Chat<'a> {
                 Ok(false)
             }
             In::Listen { on } => {
-                let names = crate::audio::spoken_names(db::names(&self.c)?);
-                crate::audio::warm(self.cfg, names, on);
+                crate::audio::warm(self.cfg, on);
                 Ok(false)
             }
             In::Transcribe { wav_b64, lang } => {
-                let names = crate::audio::spoken_names(db::names(&self.c)?);
+                // Sem os nomes, transcreve do mesmo jeito.
+                let names = crate::audio::spoken_names(db::names(&self.c).unwrap_or_default());
                 let cfg = self.cfg.clone();
                 let tx = self.tx.tx.clone();
                 std::thread::spawn(move || {

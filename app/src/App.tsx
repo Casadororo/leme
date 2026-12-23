@@ -146,6 +146,8 @@ export default function App() {
       goto: setWant,
     })
     core.current = c
+    // A janela recarregada no meio de uma gravação não deixa o motor de voz carregado.
+    c.send({ t: 'listen', on: false })
     asking((id) => c.send({ t: 'image', id }))
     return c.close
   }, []) // eslint-disable-line react-hooks/exhaustive-deps

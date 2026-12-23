@@ -385,12 +385,13 @@ pub fn insert_event(c: &Connection, e: &Event) -> Res<bool> {
     Ok(added > 0)
 }
 
-/// Os nomes que se dizem numa conversa: as frentes, os repositórios, os quadros e os módulos, os mais usados primeiro.
+/// Os nomes que se dizem numa conversa: os repositórios, os quadros e os módulos, os mais usados primeiro, e as
+/// frentes em uso.
 pub fn names(c: &Connection) -> Res<Vec<String>> {
     let mut q = c.prepare(
-        "SELECT name FROM ws UNION ALL SELECT * FROM (
-         SELECT substr(id, instr(id, ':') + 1) FROM entity
-         WHERE kind IN ('repo', 'board', 'modulo') ORDER BY uses DESC LIMIT 200)",
+        "SELECT * FROM (SELECT substr(id, instr(id, ':') + 1) FROM entity
+         WHERE kind IN ('repo', 'board', 'modulo') ORDER BY uses DESC LIMIT 100)
+         UNION ALL SELECT name FROM ws WHERE state <> 'arquivada'",
     )?;
     let names = q.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
     Ok(names)

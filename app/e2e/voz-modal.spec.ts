@@ -20,9 +20,9 @@ function installOutside(demo: string) {
   }
 }
 
-async function open(voz?: 'ausente' | 'falha') {
+async function open(voz?: 'ausente' | 'falha', inspect = false) {
   const demo = demoDir()
-  const app = await launch({ demo, env: voz ? { LEME_DEMO_VOZ: voz } : {} })
+  const app = await launch({ demo, inspect, env: voz ? { LEME_DEMO_VOZ: voz } : {} })
   await app.page.addInitScript(installVoiceMocks)
   await app.page.reload()
   await expect(app.page.getByTestId('link')).toHaveText('ligado')
@@ -239,6 +239,30 @@ test('comando próprio em [voz]: nunca vê o cartão', async () => {
     await page.getByTestId('mic').click()
     await expect(page.getByTestId('gravando')).toBeVisible()
     await expect(modal(page)).toBeHidden()
+    await page.keyboard.press('Escape')
+    // Só quem tem o próprio comando escolhe a língua: o motor do leme a reconhece sozinho.
+    const dialog = await openVoiceSettings(page)
+    await dialog.getByLabel('Idioma da transcrição').selectOption('en')
+    await expect.poll(() => fs.readFileSync(path.join(demo, 'config', 'app.toml'), 'utf8')).toContain('stt_lang = "en"')
+  } finally {
+    await close()
+  }
+})
+
+test('o núcleo sabe quando a gravação começa, é cancelada ou some com a janela', async () => {
+  const { page, main, close } = await open(undefined, true)
+  try {
+    await main(`globalThis.ouvindo = []; require('electron').ipcMain.on('leme:in', (_, i) => i.t === 'listen' && ouvindo.push(i.on))`)
+    const heard = () => main('ouvindo.join()')
+    await page.getByTestId('mic').click()
+    await expect(page.getByTestId('gravando')).toBeVisible()
+    await expect.poll(heard).toBe('true')
+    await page.keyboard.press('Escape')
+    await expect.poll(heard).toBe('true,false')
+    await page.getByTestId('mic').click()
+    await expect.poll(heard).toBe('true,false,true')
+    await page.reload()
+    await expect.poll(heard).toBe('true,false,true,false')
   } finally {
     await close()
   }

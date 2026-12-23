@@ -498,6 +498,13 @@ const VOICE_ENGINES: [string, string][] = [
   ['local', 'Offline (português, no seu computador)'],
 ]
 
+const STT_LANGS: [string, string][] = [
+  ['pt', 'Português'],
+  ['en', 'Inglês'],
+  ['es', 'Espanhol'],
+  ['auto', 'Automático'],
+]
+
 const LOCAL_SPEAKERS: [string, string][] = Array.from({ length: 10 }, (_, i) => [String(i), `Locutor ${i + 1}`])
 
 /** Leitura das respostas em voz alta (TTS) e entrada por microfone (STT): todas as opções vão ao
@@ -629,6 +636,11 @@ function VoiceSection({
           {speaking ? 'Parar' : 'Testar voz'}
         </button>
       </Row>
+      {status?.stt_engine === 'comando local' && (
+        <Row name="Idioma da transcrição" says="O idioma que o seu comando de transcrição recebe. O motor do leme reconhece sozinho.">
+          <Choose label="Idioma da transcrição" value={v.stt_lang} list={STT_LANGS} pick={(stt_lang) => set({ stt_lang })} />
+        </Row>
+      )}
       <Row
         name="Enviar automaticamente após falar"
         says="Envia a mensagem logo depois de transcrever. Desligado (padrão), o texto entra na caixa para você revisar. Cartões de aprovação nunca são confirmados por voz."
