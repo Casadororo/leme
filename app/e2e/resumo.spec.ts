@@ -73,10 +73,11 @@ test('o que muda com o cartão do dia aberto: o PR mergeado, o trabalho que falh
 
     // O que falhou ou parou sozinho espera a pessoa, e sai quando volta a andar; o que ela mesma parou, não.
     const job = (id: string, state: string, summary: string) => ({ t: 'task', task: { id: `trabalho:${id}`, kind: 'trabalho', title: id, ws: 'geral', state, place: 'loja', started_at: at - 9 * 3_600_000, ended_at: at + 60_000, done_at: null, since: '', progress: null, summary, detail: [], text: null, open: `/abrir trabalho:${id}`, link: null, stop: null, plan: [], wanted: [], sources: [], files: [], prs: [], options: [], cost: null, told: [], agenda: null, from: null, proposal: null } })
-    // O que acabou com o leme fechado saiu, ainda que o núcleo só o tenha visto ao abrir.
-    const closed = job('lote', 'pronto', 'Dedup por tenant.')
-    await emit([{ ...closed, task: { ...closed.task, done_at: at - 8 * 3_600_000 } }, job('hoje', 'pronto', 'Acabou depois de abrir.')])
-    await expect(day.getByRole('listitem')).toHaveText([/^Cupom/, 'loteDedup por tenant.'])
+    // O que acabou com o leme fechado saiu, ainda que o núcleo só o tenha visto ao abrir, e ainda que a última mensagem dele
+    // seja de antes da última passada.
+    const before = (hours: number, j: ReturnType<typeof job>) => ({ ...j, task: { ...j.task, done_at: at - hours * 3_600_000 } })
+    await emit([before(8, job('lote', 'pronto', 'Dedup por tenant.')), before(14, job('prazo', 'pronto', 'Prazo certo.')), job('hoje', 'pronto', 'Acabou depois de abrir.')])
+    await expect(day.getByRole('listitem')).toHaveText([/^Cupom/, 'prazoPrazo certo.', 'loteDedup por tenant.'])
     const espera = day.locator('.espera').getByRole('listitem')
     await emit([job('dedup', 'falhou', 'não achei a tabela'), job('frete', 'parado', 'parou sem terminar; escreva a ele para continuar'), job('cupom', 'parado', 'parou a seu pedido')])
     await expect(espera).toHaveText(['dedupfalhou: não achei a tabela', 'freteparou sem terminar; escreva a ele para continuar'])
@@ -93,6 +94,26 @@ test('o que muda com o cartão do dia aberto: o PR mergeado, o trabalho que falh
     await emit([{ t: 'waiting', items: [wait, { ...wait, url: `${pr.url}1`, name: 'acme/loja#501' }] }])
     await expect.poll(async () => (await day.boundingBox())!.height).toBeGreaterThan(tall)
     expect(await top()).toBe(was)
+
+    // Com a lista inteira aberta, o que chega depois também não move a leitura.
+    const many = Array.from({ length: 20 }, (_, i) => ({ ...wait, url: `${pr.url}0${i}`, name: `acme/loja#6${i}` }))
+    await emit([{ t: 'waiting', items: many }])
+    await day.getByRole('button', { name: 'Mostrar as 20' }).click()
+    await expect(espera).toHaveCount(20)
+    await page.getByText('linha 15 da conversa').evaluate((e) => e.scrollIntoView({ block: 'center' }))
+    await page.waitForTimeout(500)
+    const open = await top()
+    await emit([{ t: 'waiting', items: [...many] }])
+    await page.waitForTimeout(300)
+    expect(await top()).toBe(open)
+
+    // No fim da conversa, o cartão que encolhe não a faz parar de seguir o que chega.
+    await page.locator('.meio .talk').evaluate((e) => e.scrollTo(0, e.scrollHeight))
+    await page.waitForTimeout(500)
+    await emit([{ t: 'waiting', items: [wait] }])
+    await expect(espera).toHaveCount(1)
+    await emit(Array.from({ length: 10 }, (_, i) => ({ t: 'text', ws: 'geral', text: `linha ${30 + i} da conversa`, brief: false })))
+    await expect(page.getByText('linha 39 da conversa')).toBeInViewport({ ratio: 1 })
   } finally {
     await close()
   }

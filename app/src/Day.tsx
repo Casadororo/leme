@@ -38,7 +38,8 @@ export function Day({ e, chat, does }: { e: Event; chat: Chat; does: Does }) {
   const jobs = Object.values(chat.tasks)
     .filter((t) => t.kind === 'trabalho' || t.kind === 'pesquisa')
     .map((t) => ({ t, end: t.done_at ?? t.ended_at ?? 0 }))
-    .filter(({ end }) => end > e.since!)
+    // Desde a última passada: pela hora em que o leme viu o fim. A última mensagem de quem parou pode ser de bem antes.
+    .filter(({ t }) => (t.ended_at ?? 0) > e.since!)
     .sort((a, b) => a.end - b.end)
   const wait: Line[] = [
     ...asked(chat).map((x) => ({ key: `${x.to.k}:${x.to.id}`, title: elo(x.title, () => (x.t?.open ? does.send(x.t.open) : does.go(x.to))), what: x.t ? 'responde uma pergunta' : x.what })),
@@ -76,7 +77,9 @@ export function Day({ e, chat, does }: { e: Event; chat: Chat; does: Does }) {
     return at ? [{ key: s.id, title: <b>{s.title}</b>, what: at }] : []
   })
   const done = [...prs, ...works]
-  // O cartão que muda acima da vista não empurra o que se lê: a rolagem anda o mesmo tanto.
+  // O cartão que muda acima da vista não empurra o que se lê: a rolagem anda o mesmo tanto. No fim, quem a leva é a leitura
+  // (`useReading`). As listas abertas ficam aqui para a altura delas também contar.
+  const [full, setFull] = useState<Record<string, boolean>>({})
   const card = useRef<HTMLElement>(null)
   const tall = useRef(0)
   useLayoutEffect(() => {
@@ -84,22 +87,22 @@ export function Day({ e, chat, does }: { e: Event; chat: Chat; does: Does }) {
     tall.current = now
     if (!was || now === was) return
     const talk = card.current?.closest('[data-rola]')
-    if (talk && card.current!.getBoundingClientRect().bottom - (now - was) <= talk.getBoundingClientRect().top) talk.scrollTop += now - was
+    if (talk && talk.scrollHeight - talk.clientHeight - talk.scrollTop >= 2 && card.current!.getBoundingClientRect().bottom - (now - was) <= talk.getBoundingClientRect().top) talk.scrollTop += now - was
   })
   if (!wait.length && !done.length && !next.length) return <Notice e={e} open={does.send} />
   const [title] = /^Desde .*? às \d\d:\d\d/.exec(plain(e)) ?? ['Desde a última vez']
+  const list = (name: string, lines: Line[], className?: string) => <List {...{ name, lines, className }} all={!!full[name]} turn={() => setFull((f) => ({ ...f, [name]: !f[name] }))} />
   return (
     <section className="dia" ref={card} data-testid="dia" data-m="dia" data-home="conversa" aria-label="resumo do dia">
       <h2>{title}</h2>
-      <List name="Espera você" lines={wait} className="espera" />
-      <List name="Saiu" lines={done} />
-      <List name="Vem hoje" lines={next} />
+      {list('Espera você', wait, 'espera')}
+      {list('Saiu', done)}
+      {list('Vem hoje', next)}
     </section>
   )
 }
 
-function List({ name, lines, className }: { name: string; lines: Line[]; className?: string }) {
-  const [all, setAll] = useState(false)
+function List({ name, lines, className, all, turn }: { name: string; lines: Line[]; className?: string; all: boolean; turn(): void }) {
   if (!lines.length) return null
   const cut = lines.length > MANY + 1
   return (
@@ -114,7 +117,7 @@ function List({ name, lines, className }: { name: string; lines: Line[]; classNa
         ))}
       </ul>
       {cut && (
-        <button className="ghost resto" aria-expanded={all} onClick={() => setAll(!all)}>
+        <button className="ghost resto" aria-expanded={all} onClick={turn}>
           {all ? 'Mostrar menos' : `Mostrar as ${lines.length}`}
         </button>
       )}
