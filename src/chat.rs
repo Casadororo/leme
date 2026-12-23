@@ -10763,13 +10763,15 @@ pub mod tests {
             itx.send(line(&format!("{said}: duplicou?"))).unwrap();
             until(&|o| matches!(o, Out::Partial { text, .. } if text == "A tabela du"));
             let t = Instant::now();
-            // Ele leu texto de outras pessoas.
+            // Numa conversa limpa, o turno trouxe texto de outras pessoas (a volta de uma análise).
             let mut session = String::new();
             actions::edit_turn(&actions::turn_file(&cfg, fronts::GERAL), |t| {
                 t["contaminado"] = true.into();
                 session = t["sessao"].as_str().unwrap().into();
             })
             .unwrap();
+            let run = cfg.data_dir.join("run");
+            actions::keep(&run, &session, actions::Kept::Clean).unwrap();
             until(&|o| matches!(o, Out::Offline { on: true }));
             assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
             let answered = |o: &Out| matches!(o, Out::Done { .. });
@@ -10794,7 +10796,7 @@ pub mod tests {
                 assert!(sent().contains("este pedido parou no meio"), "{}", sent());
             } else {
                 until(&|o| matches!(o, Out::Queue { items } if items.len() == 1));
-                let mark = actions::kept(&cfg.data_dir.join("run"), &session);
+                let mark = actions::kept(&run, &session);
                 assert_eq!(mark, actions::Kept::Others, "o texto continua na conversa");
                 back();
                 let new = until(&answered);
