@@ -2,7 +2,7 @@
 // liga o núcleo à tela (o que chega vai ao estado, o que se faz vai a ele) e se decide o que está aberto; cada peça
 // desenha a si mesma.
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import { early, empty, heard, keyFor, nextCard, step, talkItems, type Known } from './chat'
+import { early, empty, heard, keyFor, nextCard, ofTask, step, talkItems, type Known } from './chat'
 import Composer, { SideBox } from './Composer'
 import { connect, type AppInfo, type Core, type Link } from './core'
 import MemoryView from './MemoryView'
@@ -88,6 +88,8 @@ export default function App() {
         (n) => core.current?.notify(n),
       ),
     )
+    // O núcleo que transcrevia morreu com o áudio.
+    const deaf = () => voice.onTranscript.current?.('', 'o leme religou e perdeu esta gravação: grave de novo')
     const c = connect({
       out: (o) => {
         if (o.t === 'image') return arrived(o.id, o.data)
@@ -102,10 +104,14 @@ export default function App() {
         if (o.t === 'mine' || o.t === 'got') setWaits((h) => (h.some((x) => x.id === o.id) ? h.filter((x) => x.id !== o.id) : h))
       },
       link: (l) => {
-        if (l === 'religando') live.current = false // o que se envia agora espera o núcleo que sobe
+        if (l === 'religando') {
+          live.current = false // o que se envia agora espera o núcleo que sobe
+          deaf()
+        }
         setLink(l)
       },
       fresh: () => {
+        deaf() // o que se mandou transcrever com o núcleo caído também se perdeu
         live.current = false
         setLively(false)
         unsaved.current = 0
@@ -150,7 +156,15 @@ export default function App() {
 
   const openSheet = useCallback((id: string | null) => {
     if (id === sheetNow.current) return
+    // Um cartão da ficha em edição a segura: fechá-la perderia o que se escreveu.
+    const draft = document.querySelector<HTMLElement>('.ficha [data-edicao]')
+    if (draft) {
+      setWhy({ text: 'salve ou cancele a edição antes', side: true })
+      return draft.focus()
+    }
     setSheet(id)
+    // O cartão dela que ainda espera volta à conversa. O núcleo não responde a um fechar.
+    if (!id) dispatch({ t: 'side', id: '', task: null, note: null })
     if (id) setPanel((p) => (p === 'config' ? null : p))
     if (id && innerWidth <= NARROW) setWide(false)
     core.current?.send({ t: 'open', id })
@@ -160,7 +174,7 @@ export default function App() {
     (p: Side | null, memos: Memo[] | null = null) => {
       const now = panelNow.current
       const to = p === now && !memos ? null : p
-      if (now === 'memoria' && to !== 'memoria' && held.current?.()) return
+      if (now === 'memoria' && held.current?.()) return
       setPanel(to)
       if (to !== 'memoria') return
       setMemory({})
@@ -195,10 +209,12 @@ export default function App() {
       if (linkNow.current === 'religando' && (key || task)) return false
       if (p && key) {
         const now = Date.now()
-        const seen = inView(`[data-testid="proposta-${p.id}"]`)
+        const at = inView(`[data-testid="proposta-${p.id}"]`)
+        const seen = at === 'inteiro'
+        if (at === 'longe') setWant({ k: 'card', id: String(p.id) })
         // O que se escreve no cartão só vale depois de salvo: decidir agora mandaria o texto de antes.
         const draft = document.querySelector<HTMLElement>(`.column [data-testid="proposta-${p.id}"] [data-edicao]`)
-        const text4 = draft ? 'salve ou cancele a edição antes' : !seen ? 'este cartão ainda espera a sua decisão: tecle de novo para decidir' : early(chatNow.current, now) ? 'o cartão acabou de aparecer: leia e tecle de novo' : null
+        const text4 = draft ? 'salve ou cancele a edição antes' : at === 'coberto' ? 'algo cobre o cartão que espera: feche-o para ler e decidir' : !seen ? 'este cartão ainda espera a sua decisão: tecle de novo para decidir' : early(chatNow.current, now) ? 'o cartão acabou de aparecer: leia e tecle de novo' : null
         setWhy(text4 ? { text: text4, side: !!task } : null)
         if (text4) {
           draft?.focus()
@@ -289,7 +305,10 @@ export default function App() {
   const sideItems = useMemo(() => (sheet ? [...talkItems(sheet, talk ?? []), ...(sideOf ?? [])] : []), [sheet, talk, sideOf])
   const sideRows = useRows(sideItems, chat.tasks)
   const side = chat.side?.id === sheet ? chat.side : null
-  const t: Task | undefined = sheet ? chat.tasks[sheet] : undefined
+  // Ao religar, a tarefa some até o núcleo mandá-la de novo: a ficha fica como estava, com o foco e o que se escreve nela.
+  const shown = useRef<Task>(undefined)
+  const t = sheet ? (chat.tasks[sheet] ?? side?.task?.task ?? (!side && shown.current?.id === sheet ? shown.current : undefined)) : undefined
+  shown.current = t
   // O que o núcleo não abriu, e a tela não conhece, não vira ficha: o motivo vai sob a caixa.
   useEffect(() => {
     // Ao religar, o núcleo abre a ficha antes de mandar a tarefa: ela só fecha se ele disse que não abriu.
@@ -298,7 +317,7 @@ export default function App() {
     openSheet(null)
   }, [sheet, t, side, openSheet])
 
-  const reading = useReading(chat.settings?.reading ?? 'no-fim', chat.items, rows.said + Object.keys({ ...chat.live, ...chat.partial }).filter((ws) => ws !== sheet).length, chat.partial, chat.live)
+  const reading = useReading(chat.settings?.reading ?? 'no-fim', chat.items, rows.keys, rows.said + Object.keys({ ...chat.live, ...chat.partial }).filter((ws) => !ofTask(ws)).length, chat.partial, chat.live)
   jump.current = reading.sent
 
   // Leva ao que espera: a pergunta, o cartão, o pedido ou o fim de uma tarefa. O que não está na conversa (o app reabriu,
@@ -307,7 +326,7 @@ export default function App() {
     if (!want) return
     const home = want.k === 'card' ? Object.keys(chat.sides).find((x) => chat.sides[x].some((it) => it.k === 'card' && String(it.p.id) === want.id)) : undefined
     if (home && sheet !== home) return openSheet(home)
-    const id = { card: `proposta-${want.id}`, question: `pergunta-${rows.lastAsk.get(want.id)}`, request: `pedido-${want.id}` }[want.k as string] ?? `bloco-${want.id}`
+    const id = { card: `proposta-${want.id}`, question: `pergunta-${rows.lastAsk.get(want.id)}`, request: `pedido-${want.id}` }[want.k as string] ?? (chat.tasks[want.id]?.proposal ? `proposta-${chat.tasks[want.id].proposal}` : `bloco-${want.id}`)
     const el = document.querySelector<HTMLElement>(`.column [data-testid="${id}"]`)
     if (el) {
       // Na janela estreita a ficha cobre a conversa.
@@ -316,13 +335,15 @@ export default function App() {
       el.scrollIntoView({ block: 'center' })
       el.toggleAttribute('data-achei', true)
       setTimeout(() => el.toggleAttribute('data-achei', false), 1200)
-    } else if (chat.tasks[want.id]) openSheet(want.id)
+    } else if (reading.from) return reading.all()
+    else if (chat.tasks[want.id]) openSheet(want.id)
     setWant(null)
-  }, [want, rows.lastAsk, sheet, chat.sides, chat.tasks, openSheet])
+  }, [want, rows.lastAsk, sheet, chat.sides, chat.tasks, openSheet, reading.from, reading.all])
   /** Um card, uma mensagem ou um merge não tem ficha: o clique leva ao que ele criou, ou ao cartão. */
   const openTask = useCallback(
     (x: Task) => {
-      if (x.open || x.kind === 'trabalho' || x.kind === 'pesquisa') openSheet(sheetNow.current === x.id ? null : x.id)
+      if (x.proposal && !x.link) setWant({ k: 'task', id: x.id })
+      else if (x.open || x.kind === 'trabalho' || x.kind === 'pesquisa') openSheet(sheetNow.current === x.id ? null : x.id)
       else if (x.link) window.open(x.link.url, '_blank', 'noreferrer')
       else setWant({ k: 'task', id: x.id })
     },
@@ -376,7 +397,7 @@ export default function App() {
                   <Asked a={a} dismiss={dismiss} />
                 </Mine>
               ))}
-              <Rows rows={rows} going={{ chat, not: sheet }} tasks={chat.tasks} opened={sheet} keyCard={nextCard(chat)} asked={waiting} speaking={voice.speakingId} does={does} />
+              <Rows rows={rows} from={reading.from} going={{ chat }} tasks={chat.tasks} opened={sheet} keyCard={nextCard(chat)} asked={waiting} speaking={voice.speakingId} does={does} />
               {waits.map(({ id, text }) => (
                 <Mine key={id} text={text} held />
               ))}

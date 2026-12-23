@@ -142,6 +142,17 @@ test('o teclado: o painel leva o foco e o devolve, e as linhas da barra se alcan
     await job.press('Enter')
     await expect(page.getByTestId('ficha')).toBeVisible()
     await expect(job).toHaveAttribute('aria-expanded', 'true')
+    // A ficha também: o foco entra nela e volta à linha que a abriu; o de quem escreve na caixa fica onde está.
+    const sheet = page.getByTestId('ficha')
+    expect(await sheet.evaluate((el) => el.contains(document.activeElement))).toBe(true)
+    await page.keyboard.press('Escape')
+    await expect(sheet).toHaveCount(0)
+    await expect(job).toBeFocused()
+    await job.press('Enter')
+    await sheet.getByRole('button', { name: 'Fechar' }).focus()
+    await page.keyboard.press('Enter')
+    await expect(sheet).toHaveCount(0)
+    await expect(job).toBeFocused()
   } finally {
     await close()
   }

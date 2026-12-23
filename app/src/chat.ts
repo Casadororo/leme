@@ -133,6 +133,9 @@ export const headed = (p: Proposal) => p.text.startsWith(p.title)
 /** O cartão que espera a decisão, com os botões à mostra. */
 const waits = (it: Item): it is Card => it.k === 'card' && it.decided === null && it.run === null && it.tap === null
 
+/** A conversa é de uma tarefa (`pesquisa:…`, `trabalho:…`), e não de uma frente. */
+export const ofTask = (ws?: string | null) => !!ws?.includes(':')
+
 /** Os cartões não expiram, e pode haver vários esperando: as teclas são do primeiro que chegou depois da
  * última mensagem do operador, e ficam com ele até ele se decidir, para o que chega depois não tomar o
  * Enter dele. Se todos são de antes dela, do último, o mais perto da caixa. `side`: as da conversa da
@@ -227,9 +230,9 @@ const moved = (a: Chat, b: Chat) =>
 
 // ponytail: copia a lista a cada mensagem; uma conversa de dias pede uma estrutura que não copie.
 function apply(c: Chat, o: Action): Chat {
-  // O que é da conversa da tarefa aberta na ficha (a mensagem, a nota, a resposta dela) vai para lá; o resto fica na
-  // principal, que continua à vista.
-  const side = (ws?: string | null) => (c.side && ws === c.side.id ? c.side.id : null)
+  // O que é da conversa de uma tarefa (a mensagem, a nota, a resposta dela) vai para lá, também com a ficha fechada: ao
+  // recarregar, a conversa volta antes de a ficha abrir. O `ws` diz de quem é, como no núcleo (`is_side`).
+  const side = (ws?: string | null) => (ofTask(ws) ? ws! : null)
   const add = (it: Item, ws?: string | null): Chat => {
     const id = side(ws)
     if (id) return { ...c, sides: { ...c.sides, [id]: [...(c.sides[id] ?? []), it] } }
@@ -372,7 +375,8 @@ function apply(c: Chat, o: Action): Chat {
       const at = card(o.id)
       return at && at.it.decided === null
         ? at.put({ ...at.it, p: o, edited: at.it.edited || at.it.p.text !== o.text, tap: null, run: null })
-        : add({ k: 'card', p: o, decided: null, edited: false, tap: null, run: null, checked: null }, o.ws)
+        : // O cartão de uma ficha fechada nasce na principal: na conversa fechada, nada diria que ele espera.
+          add({ k: 'card', p: o, decided: null, edited: false, tap: null, run: null, checked: null }, c.side?.id === o.ws ? o.ws : null)
     }
     case 'running': {
       // Rodando, o cartão deixa de esperar: o «tentar de novo» de uma falha também passa por aqui.

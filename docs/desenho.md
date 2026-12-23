@@ -740,7 +740,7 @@ não é o prazo, são estas quatro coisas:
   cita. Num turno que leu texto de outras pessoas nenhum sai: o cérebro diz qual o operador pode recusar.
 
 **No app (fase 3):** uma tela só. À esquerda, a barra com o trabalho; ao lado, a folha da conversa; a ficha de uma
-tarefa abre à direita dela, sem cobri-la, e a memória, os PRs e as configurações abrem num painel por cima. O visual é
+tarefa abre à direita dela (numa janela estreita, por cima), e a memória, os PRs e as configurações abrem num painel por cima. O visual é
 um, cinza-grafite, claro ou escuro, com o âmbar só para o que precisa do operador. Cada resposta aparece palavra por
 palavra, já em markdown, no app e na TUI: nada do modelo vira HTML ativo (HTML cru escapado,
 imagem como texto, link só http, https e mailto, aberto fora da janela), e o cartão de proposta

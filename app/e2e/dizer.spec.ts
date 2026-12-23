@@ -96,6 +96,13 @@ test('dizer à pesquisa que roda: a mensagem entra depois da leitura de agora e 
     await tell(page, 'e o webhook, precisa mudar também?')
     await expect(page.getByTestId('ficha').locator('.mine')).toHaveText(['e o webhook, precisa mudar também?'])
     await expect(page.getByTestId('ficha').getByTestId('rodape')).toHaveCount(1, { timeout: 20_000 })
+    // Ao recarregar, a conversa volta antes de a ficha abrir: ela continua da pesquisa, e não vai para a principal.
+    await page.reload()
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await expect(page.locator('main .mine')).toHaveText(['/fundo por que a importação em lote duplica?'])
+    await openRow(job)
+    await expect(page.getByTestId('ficha').locator('.mine')).toHaveText(['e o webhook, precisa mudar também?'])
+    await expect(page.getByTestId('ficha').getByTestId('rodape')).toHaveCount(1)
   } finally {
     await close()
   }

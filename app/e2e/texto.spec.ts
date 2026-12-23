@@ -24,11 +24,6 @@ function watch(page: Page) {
     const w = window as unknown as { lost: string[]; moved: string[] }
     w.lost = []
     w.moved = []
-    // A linha nova reserva 24px até ser desenhada (`content-visibility`): medida aqui, antes da pintura,
-    // ela daria um lugar que ninguém vê.
-    const sheet = new CSSStyleSheet()
-    sheet.replaceSync('.column > * { content-visibility: visible !important }')
-    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]
     const seen: string[] = []
     const places: number[] = []
     const flat = (s: string) => s.replace(/\s/g, '')
