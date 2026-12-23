@@ -4,7 +4,7 @@
 // O núcleo fala só pelos tubos dele, uma mensagem JSON por linha: o stdin leva o que a tela manda
 // (`In`) e o stdout traz o que ele responde (`Out`). Sem porta e sem token, só este processo fala com
 // ele; a tela fala com este processo pelo IPC do Electron (preload.cjs).
-const { app, BrowserWindow, Menu, Notification, globalShortcut, ipcMain, nativeTheme, net, protocol, session, shell } = require('electron')
+const { app, BrowserWindow, dialog, Menu, Notification, globalShortcut, ipcMain, nativeTheme, net, protocol, session, shell } = require('electron')
 const { execFile, spawn } = require('node:child_process')
 const { EventEmitter } = require('node:events')
 const fs = require('node:fs')
@@ -33,7 +33,10 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'leme', privileges: { standard: 
 if ((app.isPackaged || demo) && !app.requestSingleInstanceLock()) process.exit(0)
 // O núcleo não herda o token que a atualização põe no ambiente.
 const coreEnv = { ...process.env }
-if (!demo) delete coreEnv.LEME_DEMO
+if (!demo) {
+  delete coreEnv.LEME_DEMO
+  delete coreEnv.LEME_CASA
+}
 const coreName = win32 ? 'leme.exe' : 'leme'
 const coreBin = app.isPackaged
   ? path.join(process.resourcesPath, coreName)
@@ -58,6 +61,7 @@ let agenda = null
 let waiting = null
 let prs = null
 let offline = null
+let welcome = null
 // Os pedidos que esperam uma resposta do operador: estado, como a agenda.
 let asking = null
 // A conversa com o trabalho aberto, inteira a cada mudança: estado, como a agenda.
@@ -110,6 +114,7 @@ function fromCore(line) {
   else if (o.t === 'waiting') waiting = o
   else if (o.t === 'prs') prs = o
   else if (o.t === 'offline') offline = o
+  else if (o.t === 'welcome') welcome = o
   else if (o.t === 'asking') asking = o
   else if (o.t === 'talk') {
     // Duas podem estar abertas, a da principal e a da ficha. A que mudou por último vai por último.
@@ -242,6 +247,7 @@ function startCore() {
     waiting = null
     prs = null
     offline = null
+    welcome = null
     asking = null
     talks.clear()
     voiceStatus = null
@@ -516,16 +522,26 @@ function update() {
   })
 }
 
+// «Escolher outra», no primeiro uso: a escolha de pasta é a do sistema, e o caminho vai ao núcleo, que confere.
+// No demo, nenhuma janela abre: a pasta já vem pronta.
+async function pick() {
+  const { filePaths } = demo
+    ? { filePaths: [path.join(demo, 'casa/acme/atendimento')] }
+    : await dialog.showOpenDialog(win, { properties: ['openDirectory'] })
+  if (filePaths[0] && up) toCore({ t: 'pick', folder: filePaths[0] })
+}
+
 // Só a janela do leme fala com o núcleo. Ao ligar ou recarregar, a tela pede a conversa de novo.
 const fromWindow = (e) => e.sender === win?.webContents
 ipcMain.on('leme:hello', (e) => {
   if (!fromWindow(e) || !up) return
   toScreen({ t: 'fresh' })
-  for (const o of [settings, voiceStatus, about, ...backlog, ...tasks.values(), agenda, waiting, prs, offline, asking, ...talks.values(), rules]) if (o) toScreen(o)
+  for (const o of [settings, voiceStatus, about, ...backlog, ...tasks.values(), agenda, waiting, prs, offline, welcome, asking, ...talks.values(), rules]) if (o) toScreen(o)
   if (!replaying) toScreen({ t: 'live' })
 })
 ipcMain.on('leme:in', (e, i) => {
   if (!fromWindow(e)) return
+  if (i.t === 'pick') return pick()
   if (i.t === 'line' && i.id) unsent.set(i.id, i)
   if (up) toCore(i)
 })
