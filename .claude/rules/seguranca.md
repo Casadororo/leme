@@ -223,11 +223,15 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
   isso): se ele mudar, o trabalho volta a ser recusado e a mensagem de sempre aparece.
 - **«Só desta vez» vale para o trabalho daquele cartão.** O leme guarda que abriu a pasta antes de abri-la,
   e a fecha assim que o trabalho acaba (`trust::close_once`); se o leme estava fechado, quando ele voltar.
-  - A permissão é do trabalho, e não da pasta: outro trabalho nela não começa nem continua (`trust::allows`,
-    em `agents::launch` e ao retomar), e o pedido dele vira o cartão dele.
+  - A permissão é do trabalho, e não da pasta: outro trabalho nela não começa nem continua (`trust::check`,
+    em `agents::launch` e ao retomar), e o pedido dele vira o cartão dele. A pasta que ninguém liberou se
+    recusa ali mesmo, sem esperar o CLI: até ele olhar, o cartão de outro trabalho poderia abri-la.
+  - O registro e a marca mudam e se leem com a mesma trava na mão. Ele guarda o arquivo da conta e o nome da
+    pasta lá, e só sai depois de a marca sair: com o arquivo ilegível ou a conta trocada, a próxima passada
+    tenta de novo.
   - Continuar aquele mesmo trabalho abre a pasta de novo, sem outro cartão, até ele acabar outra vez.
   - Enquanto ela está aberta, um `claude` aberto à mão na pasta não faz a pergunta de confiança.
-  - A pasta que o operador já tinha liberado, o leme nunca fecha.
+  - A pasta que o operador liberou de vez, antes, durante ou depois, o leme nunca fecha.
 
 ## As pastas do primeiro uso (`src/first.rs`)
 
