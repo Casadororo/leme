@@ -6,14 +6,26 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch, order, removeDir } from './app'
+import { demoDir, is, launch, order, removeDir, row } from './app'
 
 async function ask(page: Page, text: string, done: number) {
   const box = page.getByLabel('mensagem')
   await box.fill(text)
   await box.press('Enter')
-  await expect(page.locator('.done')).toHaveCount(done, { timeout: 30_000 })
+  await expect(page.getByTestId('rodape')).toHaveCount(done, { timeout: 30_000 })
 }
+
+/** As configurações inteiras, pelo painel delas, na seção pedida. */
+async function settings(page: Page, section: string) {
+  await page.getByRole('button', { name: 'Configurações', exact: true }).click()
+  await page.getByTestId('painel-config').getByRole('button', { name: 'Todas as configurações' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Configurações' })
+  await dialog.getByRole('navigation').getByRole('button', { name: section, exact: true }).click()
+  return dialog
+}
+
+/** As ordens agendadas na barra. */
+const orders = (page: Page) => page.getByTestId('grupo-rodando').locator('[data-testid^="agendada-"]')
 
 /** As notificações que a tela pediu ao processo principal, na ordem. */
 function notices(demo: string): { group: string; title: string; body: string; to: { k: string; id: string } }[] {
@@ -48,20 +60,21 @@ test('a ordem dada na conversa: no painel, quieta sem novidade, listada e cancel
   const { page, close } = await launch({ env: noon() })
   try {
     await ask(page, 'de 15 em 15 minutos, confere a versão no ar e me chama quando subir', 1)
-    const agenda = page.getByTestId('agendado')
-    const row = agenda.locator('.sched', { hasText: 'deploy de hoje' })
+    const row = orders(page).filter({ hasText: 'deploy de hoje' })
     await expect(row).toContainText('a cada 15 min até achar ou 23:59')
+    // A próxima e a última vez ficam na barra larga.
+    await page.getByRole('button', { name: 'alargar a barra' }).click()
     // A primeira vez roda agora, escondida: sem novidade, nada na conversa nem nas tarefas.
     await expect(row).toContainText(/próxima às \d\d:\d\d · última \d\d:\d\d · sem novidade/, { timeout: 20_000 })
-    await expect(page.locator('.task')).toHaveCount(0)
+    await expect(page.locator('[data-testid^="tarefa-"], [data-testid^="bloco-"]')).toHaveCount(0)
     await expect(page.locator('.event', { hasText: 'deploy de hoje' })).toHaveCount(0)
 
     await ask(page, 'o que está agendado?', 2)
     await expect(page.getByText(/1 ordem agendada/)).toBeVisible()
 
-    await agenda.getByRole('button', { name: 'Cancelar deploy de hoje' }).click()
-    await expect(page.locator('.note', { hasText: 'cancelei «deploy de hoje»' })).toBeVisible()
-    await expect(agenda).toBeHidden()
+    await row.getByRole('button', { name: 'Cancelar deploy de hoje' }).click()
+    await expect(page.locator('.nota', { hasText: 'cancelei «deploy de hoje»' })).toBeVisible()
+    await expect(orders(page)).toHaveCount(0)
   } finally {
     await close()
   }
@@ -80,12 +93,14 @@ test('a novidade vira tarefa pronta, e o lembrete chega na hora, com o som e a n
     await away(page, true)
 
     await ask(page, 'a cada 30 min, confere se o acme/loja#91 foi mergeado e me chama', 1)
-    const task = page.locator('.task', { hasText: 'merge do #91' })
-    await expect(task).toContainText('pronto', { timeout: 20_000 })
-    await expect(task).toContainText('foi mergeado às 14:02')
-    await expect(page.locator('.event', { hasText: 'a ordem «merge do #91» achou novidade' })).toBeVisible()
+    const task = row(page, 'pesquisa').filter({ hasText: 'merge do #91' })
+    await is(task, 'pronto')
+    // O resultado, na conversa.
+    await expect(page.locator('[data-testid^="bloco-pesquisa:"]', { hasText: 'merge do #91' })).toContainText('foi mergeado às 14:02')
+    // Na conversa, a novidade é o resultado da tarefa, uma vez só e sem a linha de aviso repetindo.
+    await expect(page.locator('[data-testid^="bloco-pesquisa:"]', { hasText: 'merge do #91' })).toHaveCount(1)
     // «Até achar»: achou, acabou.
-    await expect(page.getByTestId('agendado')).toBeHidden()
+    await expect(orders(page)).toHaveCount(0)
     // Fora de foco, a novidade notifica no grupo de «precisa de você», e o clique leva à tarefa.
     await expect.poll(() => notices(demo).length).toBe(1)
     const [news] = notices(demo)
@@ -117,7 +132,7 @@ test('com o leme fechado nada roda: ao abrir, uma linha diz o que passou', async
   order(demo, { id: 'agenda:passou', kind: 'lembrete', title: 'revisar o PR do frete', next: Date.now() - 10 * 60_000 })
   const { page, close } = await launch({ demo, env: noon() })
   try {
-    await expect(page.locator('.note', { hasText: 'com o leme fechado: o lembrete «revisar o PR do frete» era hoje às' })).toBeVisible({ timeout: 10_000 })
+    await expect(page.locator('.nota', { hasText: 'com o leme fechado: o lembrete «revisar o PR do frete» era hoje às' })).toBeVisible({ timeout: 10_000 })
     await expect(page.locator('.event.lembrete')).toHaveCount(0)
   } finally {
     await close()
@@ -129,9 +144,7 @@ test('os tetos de custo da agenda nas configurações vão ao app.toml', async (
   const demo = demoDir()
   const { page, close } = await launch({ demo })
   try {
-    await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
-    const dialog = page.getByRole('dialog', { name: 'Configurações' })
-    await dialog.getByRole('navigation').getByRole('button', { name: 'Agenda', exact: true }).click()
+    const dialog = await settings(page, 'Agenda')
     const run = dialog.getByLabel('Teto por vez')
     await expect(run).toHaveValue('0,30')
     await run.fill('0,5')

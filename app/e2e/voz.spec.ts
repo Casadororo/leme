@@ -8,13 +8,21 @@ import path from 'node:path'
 import { demoDir, launch, reads, removeDir } from './app'
 import { installVoiceMocks } from './voice-mocks'
 
+/** O botão da lateral, o painel curto, «Todas as configurações» e a seção Voz. */
 async function openVoiceSettings(page: Page) {
-  const dialog = page.getByRole('dialog', { name: 'Configurações' })
-  if (!(await dialog.isVisible())) await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
+  const dialog = page.getByTestId('configuracoes')
+  if (!(await dialog.isVisible())) {
+    const quick = page.getByTestId('painel-config')
+    if (!(await quick.isVisible())) await page.getByRole('button', { name: 'Configurações', exact: true }).click()
+    await quick.getByRole('button', { name: 'Todas as configurações' }).click()
+  }
   await dialog.getByRole('navigation').getByRole('button', { name: 'Voz', exact: true }).click()
   await expect(dialog.getByRole('heading', { name: 'Voz' })).toBeVisible()
   return dialog
 }
+
+/** O rodapé de cada resposta que terminou, na conversa. */
+const answers = (page: Page) => page.locator('.column').getByTestId('rodape')
 
 const saved = (demo: string) => {
   const f = path.join(demo, 'config', 'app.toml')
@@ -41,19 +49,18 @@ test('microfone: gravar, cancelar com Esc soltando as tracks, e transcrever pree
     await page.keyboard.press('Control+Shift+M')
     await expect(page.getByTestId('gravando')).toBeVisible()
     await page.waitForTimeout(700)
-    // O giro da transcrição é o mesmo dos outros lugares. A barra some em instantes: anota-se ao aparecer.
+    // Enquanto transcreve, a caixa diz. O aviso some em instantes: anota-se ao aparecer.
     await page.evaluate(() =>
       new MutationObserver((_, o) => {
-        const spin = document.querySelector('[data-testid=transcrevendo] .spin')
-        if (!spin) return
-        const css = getComputedStyle(spin)
-        document.body.dataset.giro = `${css.animationName} ${css.animationDuration} ${css.animationTimingFunction}`
+        const line = document.querySelector('[data-testid=transcrevendo]')
+        if (!line) return
+        document.body.dataset.transcrevendo = line.textContent ?? ''
         o.disconnect()
       }).observe(document.body, { childList: true, subtree: true }),
     )
     await page.getByTestId('transcrever').click()
     await expect(page.getByLabel('mensagem')).toHaveValue('qual é o estado do PR do frete?')
-    await expect(page.locator('body')).toHaveAttribute('data-giro', 'rot 1s steps(30)')
+    await expect(page.locator('body')).toHaveAttribute('data-transcrevendo', 'Transcrevendo o que você disse')
     await expect(page.getByLabel('mensagem')).toBeFocused()
     await expect(page.locator('.mine')).toHaveCount(0)
   } finally {
@@ -79,7 +86,7 @@ test('envio automático após falar: a mensagem vai, também com um cartão espe
     await page.waitForTimeout(700)
     await page.getByTestId('transcrever').click()
     await expect(page.locator('.mine').last()).toHaveText('qual é o estado do PR do frete?')
-    await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
+    await expect(answers(page)).toHaveCount(1, { timeout: 30_000 })
 
     // Com um cartão T2 esperando aprovação, o que se fala vai como mensagem, e o cartão continua esperando.
     const box = page.getByLabel('mensagem')
@@ -92,7 +99,7 @@ test('envio automático após falar: a mensagem vai, também com um cartão espe
     await expect(page.getByTestId('gravando')).toBeVisible()
     await page.waitForTimeout(700)
     await page.getByTestId('transcrever').click()
-    await expect(page.locator('.done')).toHaveCount(3, { timeout: 30_000 })
+    await expect(answers(page)).toHaveCount(3, { timeout: 30_000 })
     await expect(box).toHaveValue('')
     await expect(card.getByRole('button', { name: /^Enviar/ })).toBeVisible()
   } finally {
@@ -140,16 +147,18 @@ test('envio automático na conversa de um trabalho: a fala vai a ele, ainda que 
     const box = page.getByLabel('mensagem')
     await box.fill('começa um trabalho na loja para conferir a raiz')
     await box.press('Enter')
-    await expect(page.locator('[data-testid^="pergunta-"]')).toHaveCount(1, { timeout: 20_000 })
+    const ask = page.locator('.column [data-testid^="pergunta-"]')
+    await expect(ask).toHaveCount(1, { timeout: 20_000 })
     await page.getByRole('button', { name: 'A fundo' }).click()
-    await page.locator('[data-testid^="tarefa-trabalho:"]').getByRole('button', { name: 'responder' }).click()
-    await expect(page.getByTestId('tarefa-aberta')).toBeVisible()
-
-    await page.getByTestId('mic').click()
+    await ask.getByRole('button', { name: 'Abrir' }).click()
+    const sheet = page.getByTestId('ficha')
+    // Com o cursor na caixa do trabalho, o atalho dita para ele.
+    await sheet.getByLabel(/^perguntar sobre /).click()
+    await page.keyboard.press('Control+Shift+M')
     await expect(page.getByTestId('gravando')).toBeVisible()
     await page.waitForTimeout(700)
     await page.getByTestId('transcrever').click()
-    await expect(page.locator('.column > .mine').last()).toHaveText('qual é o estado do PR do frete?')
+    await expect(sheet.locator('.mine').last()).toHaveText('qual é o estado do PR do frete?')
     await expect(box).toHaveValue('')
     await expect(page.locator('[data-testid^="tarefa-pesquisa:"]')).toHaveCount(0)
   } finally {
@@ -193,13 +202,13 @@ test('leitura das respostas: botão Ouvir/Parar (sistema e motor local) e leitur
     const box = page.getByLabel('mensagem')
     await box.fill('a tabela_pedidos voltou a duplicar linha?')
     await box.press('Enter')
-    await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
+    await expect(answers(page)).toHaveCount(1, { timeout: 30_000 })
 
     // Botão «Ouvir» na resposta fala com markdown limpo e alterna para «Parar».
     const listen = page.getByTestId('ouvir').last()
-    await expect(listen).toHaveText('Ouvir')
+    await expect(listen).toHaveAccessibleName('Ouvir resposta')
     await listen.click()
-    await expect(listen).toHaveText('Parar')
+    await expect(listen).toHaveAccessibleName('Parar leitura')
     const spoken1 = await page.evaluate(() => (window as unknown as { __voice: { spoken: { text: string; lang: string }[] } }).__voice.spoken)
     expect(spoken1).toHaveLength(1)
     expect(spoken1[0].lang).toBe('pt-BR')
@@ -208,7 +217,7 @@ test('leitura das respostas: botão Ouvir/Parar (sistema e motor local) e leitur
 
     // Clicar em «Parar» chama speechSynthesis.cancel() e volta para «Ouvir».
     await listen.click()
-    await expect(listen).toHaveText('Ouvir')
+    await expect(listen).toHaveAccessibleName('Ouvir resposta')
     expect(await page.evaluate(() => (window as unknown as { __voice: { cancels: number } }).__voice.cancels)).toBeGreaterThanOrEqual(1)
 
     // Liga `tts_auto`: recarregar a página traz a resposta antiga de volta e NÃO pode lê-la.
@@ -220,21 +229,21 @@ test('leitura das respostas: botão Ouvir/Parar (sistema e motor local) e leitur
 
     await page.reload()
     await expect(page.getByTestId('link')).toHaveText('ligado')
-    await expect(page.locator('.done')).toHaveCount(1)
+    await expect(answers(page)).toHaveCount(1)
     await page.waitForTimeout(400)
     expect(await page.evaluate(() => (window as unknown as { __voice: { spoken: unknown[] } }).__voice.spoken.length)).toBe(0)
 
     // Uma resposta nova depois de `live`: lê automaticamente!
     await box.fill('e a importação em lote?')
     await box.press('Enter')
-    await expect(page.locator('.done')).toHaveCount(2, { timeout: 30_000 })
+    await expect(answers(page)).toHaveCount(2, { timeout: 30_000 })
     await expect.poll(() => page.evaluate(() => (window as unknown as { __voice: { spoken: unknown[] } }).__voice.spoken.length)).toBe(1)
 
     // A leitura automática e o botão da resposta têm o mesmo id: o botão dela diz «Parar» e para.
     const tocando = page.getByTestId('ouvir').last()
-    await expect(tocando).toHaveText('Parar')
+    await expect(tocando).toHaveAccessibleName('Parar leitura')
     await tocando.click()
-    await expect(tocando).toHaveText('Ouvir')
+    await expect(tocando).toHaveAccessibleName('Ouvir resposta')
     expect(await page.evaluate(() => (window as unknown as { __voice: { spoken: unknown[] } }).__voice.spoken.length)).toBe(1)
 
     // Troca para motor local (`In::Speak` -> `Out::Speech` -> Web Audio): «Ouvir» toca o buffer WAV.

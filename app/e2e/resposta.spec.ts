@@ -3,7 +3,7 @@
 import { expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch, removeDir } from './app'
+import { asks, demoDir, is, launch, openRow, removeDir, row, tell } from './app'
 
 test('precisa de você, respondido na conversa: a opção leva a resposta e o trabalho termina com o PR', async () => {
   const { page, close } = await launch()
@@ -12,67 +12,70 @@ test('precisa de você, respondido na conversa: a opção leva a resposta e o tr
     const box = page.getByLabel('mensagem')
     await box.fill('começa um trabalho na loja para corrigir a importação')
     await box.press('Enter')
-    const block = page.locator('[data-testid^="bloco-trabalho:"]')
-    await expect(block.locator('.verb')).toHaveText('Trabalhando')
-    // O que ele muda aparece no bloco enquanto roda.
-    await expect(block.locator('.diff')).toContainText('src/importacao.rs', { timeout: 30_000 })
-    // A pergunta: o bloco avisa e a pergunta vem logo abaixo, com as opções.
+    const work = row(page, 'trabalho')
+    await is(work, 'rodando')
+    // O que ele muda aparece na ficha enquanto roda.
+    await openRow(work)
+    const sheet = page.getByTestId('ficha')
+    await expect(sheet.getByTestId('arquivos')).toContainText('src/importacao.rs', { timeout: 30_000 })
+    await sheet.getByRole('button', { name: 'Fechar' }).click()
+    // A pergunta: a barra avisa e a pergunta vem na conversa, com as opções.
     const ask = page.locator('[data-testid^="pergunta-"]')
     await expect(ask.locator('.q')).toHaveText(
       'O lote de exemplo tem 2 pedidos com a mesma chave e valores diferentes. Fico com o primeiro ou com o último?',
       { timeout: 30_000 },
     )
-    await expect(block.locator('.now')).toHaveText('parado numa pergunta · responda logo abaixo ↓')
-    // Parado na pergunta, nada gira.
-    await expect(block.locator('.spin')).toHaveCount(0)
-    await expect(page.getByTestId('espera')).toHaveText('1 precisa de você')
+    await expect(asks(page)).toContainText('pergunta')
+    // Parado na pergunta, nada anda.
+    await expect(page.locator('.marca.m-rodando')).toHaveCount(0)
+    await expect(page.getByTestId('aviso-contador')).toHaveText('1 precisa de você')
     await ask.getByRole('button', { name: 'Ficar com o primeiro' }).click()
     // Respondida: fica o registro, sem nota nenhuma do leme.
-    await expect(ask.locator('header b')).toHaveText('Você respondeu')
-    await expect(ask.locator('.a')).toHaveText('Ficar com o primeiro · o trabalho continuou')
+    await expect(ask.locator('.balao')).toHaveText(/Fico com o primeiro ou com o último\?Ficar com o primeiro$/)
+    await expect(ask.locator(':scope > span')).toHaveText('o trabalho continuou')
+    await expect(ask.getByRole('button')).toHaveCount(0)
     await expect(page.getByText(/levei a sua resposta|próxima pausa/)).toHaveCount(0)
-    // Ele termina: o bloco mostra o resumo, os arquivos e o PR.
-    await expect(block.locator('.verb')).toHaveText('Pronto', { timeout: 30_000 })
-    await expect(block.locator('.prs')).toContainText('acme/loja#91')
-    await expect(block.locator('.diff')).toContainText('tests/importacao.rs')
-    await expect(page.getByTestId('espera')).toHaveCount(0)
+    // Ele termina: o resultado na conversa mostra o resumo, os arquivos e o PR.
+    await is(work, 'pronto', 30_000)
+    const block = page.locator('[data-testid^="bloco-trabalho:"]')
+    await expect(block.getByTestId('prs')).toContainText('loja#91')
+    await expect(block.getByTestId('prs').getByRole('link')).toHaveAttribute('href', 'https://github.com/acme/loja/pull/91')
+    await expect(block.getByTestId('arquivos')).toContainText('tests/importacao.rs')
+    await expect(page.getByTestId('aviso-contador')).toHaveText('')
   } finally {
     await close()
   }
 })
 
-for (const layout of ['fio', 'doca']) {
-  test(`a resposta que não chega reabre a pergunta, com o motivo, e a seguinte chega (${layout})`, async () => {
-    const demo = demoDir()
-    fs.mkdirSync(path.join(demo, 'config'), { recursive: true })
-    fs.writeFileSync(path.join(demo, 'config', 'app.toml'), `layout = "${layout}"\n`)
-    const { page, close } = await launch({ demo })
-    try {
-      const box = page.getByLabel('mensagem')
-      await box.fill('começa um trabalho na loja para conferir a raiz')
-      await box.press('Enter')
-      const ask = page.locator('[data-testid^="pergunta-"]')
-      await expect(ask.locator('header b')).toHaveText('Precisa de você', { timeout: 20_000 })
-      // Sem a pasta do repositório, ele não acorda.
-      const repo = path.join(demo, 'loja')
-      // No Windows, ela fica presa por um instante depois que um processo sai dela.
-      await expect(() => fs.renameSync(repo, `${repo}-fora`)).toPass({ timeout: 10_000 })
-      await ask.getByRole('button', { name: 'Só as visíveis' }).click()
-      await expect(ask.locator('.lost')).toHaveText(/^«Só as visíveis» não chegou: o trabalho não acordou\./, { timeout: 20_000 })
-      await expect(ask.locator('header b')).toHaveText('Precisa de você')
-      await expect(ask.getByRole('button')).toHaveText(['Só as visíveis', 'Incluir as ocultas'])
-      await expect(page.getByText('o trabalho continuou')).toHaveCount(0)
-      // De volta a pasta, a mesma resposta chega.
-      fs.renameSync(`${repo}-fora`, repo)
-      await ask.getByRole('button', { name: 'Só as visíveis' }).click()
-      await expect(ask.locator('.a')).toHaveText('Só as visíveis · o trabalho continuou', { timeout: 20_000 })
-      await expect(ask.locator('.lost')).toHaveCount(0)
-    } finally {
-      await close()
-      await removeDir(demo)
-    }
-  })
-}
+test('a resposta que não chega reabre a pergunta, com o motivo, e a seguinte chega', async () => {
+  const demo = demoDir()
+  const { page, close } = await launch({ demo })
+  try {
+    const box = page.getByLabel('mensagem')
+    await box.fill('começa um trabalho na loja para conferir a raiz')
+    await box.press('Enter')
+    const ask = page.locator('[data-testid^="pergunta-"]')
+    await expect(ask.locator('header')).toContainText('precisa de você', { timeout: 20_000 })
+    // Sem a pasta do repositório, ele não acorda.
+    const repo = path.join(demo, 'loja')
+    // No Windows, ela fica presa por um instante depois que um processo sai dela.
+    await expect(() => fs.renameSync(repo, `${repo}-fora`)).toPass({ timeout: 10_000 })
+    await ask.getByRole('button', { name: 'Só as visíveis' }).click()
+    await expect(ask.locator('.perdida')).toHaveText(/^«Só as visíveis» não chegou: o trabalho não acordou\./, { timeout: 20_000 })
+    await expect(ask.locator('header')).toContainText('precisa de você')
+    await expect(ask.locator('.acoes button')).toHaveText(['Só as visíveis', 'Incluir as ocultas'])
+    await expect(page.getByText('o trabalho continuou')).toHaveCount(0)
+    // De volta a pasta, a mesma resposta chega.
+    fs.renameSync(`${repo}-fora`, repo)
+    await ask.getByRole('button', { name: 'Só as visíveis' }).click()
+    await expect(ask.locator(':scope > span')).toHaveText('o trabalho continuou', { timeout: 20_000 })
+    await expect(ask.locator('.balao')).toHaveText(/Só as visíveis$/)
+    await expect(ask.locator('.perdida')).toHaveCount(0)
+  } finally {
+    await close()
+    await removeDir(demo)
+  }
+})
 
 test('a resposta que espera a vez na fila não reabre a pergunta, demore o que demorar', async () => {
   // Acordar o primeiro segura a fila: a resposta ao segundo espera por ele.
@@ -89,15 +92,18 @@ test('a resposta que espera a vez na fila não reabre a pergunta, demore o que d
       await expect(ask).toHaveCount(n, { timeout: 30_000 })
     }
     await ask.first().getByRole('button', { name: 'Só as visíveis' }).click()
-    await expect(ask.first().locator('.a')).toHaveText('Só as visíveis · o trabalho continuou', { timeout: 20_000 })
+    await expect(ask.first().locator(':scope > span')).toHaveText('o trabalho continuou', { timeout: 20_000 })
+    await expect(ask.first().locator('.balao')).toHaveText(/Só as visíveis$/)
     await ask.last().getByRole('button', { name: 'Incluir as ocultas' }).click()
-    await expect(ask.last().locator('.a')).toHaveText('Incluir as ocultas · entregando…')
+    await expect(ask.last().locator('.balao')).toHaveText(/Incluir as ocultas$/)
+    await expect(ask.last().locator(':scope > span')).toHaveText('entregando')
     await page.waitForTimeout(1_500) // o núcleo já disse que ela está na fila
     await page.clock.fastForward(60_000)
     await page.waitForTimeout(500)
-    await expect(ask.last().locator('.a')).toHaveText('Incluir as ocultas · entregando…')
+    await expect(ask.last().locator(':scope > span')).toHaveText('entregando')
     await expect(ask.last().getByRole('button')).toHaveCount(0)
-    await expect(ask.last().locator('.a')).toHaveText('Incluir as ocultas · o trabalho continuou', { timeout: 30_000 })
+    await expect(ask.last().locator(':scope > span')).toHaveText('o trabalho continuou', { timeout: 30_000 })
+    await expect(ask.last().locator('.balao')).toHaveText(/Incluir as ocultas$/)
   } finally {
     await close()
   }
@@ -111,18 +117,17 @@ test('respondida na conversa do trabalho, a pergunta não mostra a mensagem segu
     await box.fill('começa um trabalho na loja para conferir a raiz')
     await box.press('Enter')
     await expect(ask).toHaveCount(1, { timeout: 30_000 })
-    await page.getByRole('button', { name: 'abrir a conversa do trabalho' }).click()
-    await expect(box).toHaveAttribute('placeholder', 'Mensagem para o trabalho')
-    await box.fill('Só as visíveis')
-    await box.press('Enter')
+    await ask.getByRole('button', { name: 'Abrir' }).click()
+    const sheet = page.getByTestId('ficha')
+    await tell(page, 'Só as visíveis')
     // Com a primeira a caminho, a segunda espera a vez.
-    await expect(page.getByTestId('tarefa-aberta').locator('.state-pill')).toHaveText('rodando')
-    await box.fill('obrigado, quanto tempo levou?')
-    await box.press('Enter')
-    await expect(page.locator('.column > .mine').last()).toHaveText('obrigado, quanto tempo levou?')
-    await page.getByRole('button', { name: '← conversa principal' }).click()
-    await expect(ask.locator('.a')).toContainText('o trabalho continuou')
-    await expect(ask.locator('.a')).toHaveText('o trabalho continuou', { timeout: 500 })
+    await is(row(page, 'trabalho'), 'rodando')
+    await tell(page, 'obrigado, quanto tempo levou?')
+    await expect(sheet.locator('.mine').last()).toHaveText('obrigado, quanto tempo levou?')
+    await sheet.getByRole('button', { name: 'Fechar' }).click()
+    await expect(ask.locator(':scope > span')).toHaveText('o trabalho continuou')
+    // Nem a primeira nem a segunda mensagem aparecem como a resposta: a pergunta fica só citada.
+    await expect(ask.locator('.balao')).toHaveText(/\?$/, { timeout: 500 })
   } finally {
     await close()
   }

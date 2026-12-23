@@ -1,5 +1,5 @@
 // Três ajustes de tela: as pastas da Leitura em linhas de largura inteira (caminho longo cortado no
-// meio, numa linha só), o clique no fundo que fecha as Configurações e a Memória (e o Esc, sem perder
+// meio, numa linha só), o clique no fundo que fecha as Configurações, o Esc que fecha elas e a Memória (sem perder
 // cartão por salvar), e o «Não vale mais» alinhado nas linhas de trecho da Memória. Com
 // `LEME_SHOTS=<pasta>`, grava os prints (rode com `LEME_SCHEME=dark` para o escuro).
 import { expect, test, type Locator, type Page } from '@playwright/test'
@@ -11,11 +11,26 @@ const shot = (page: Page, name: string) => (shots ? page.screenshot({ path: path
 
 const LONG = '~/.claude/plugins/data/um-plugin-com-nome-comprido/uma-pasta/outra-pasta-mais-funda/base'
 
+/** O botão da lateral, o painel curto, «Todas as configurações» e a seção. */
 async function openSettings(page: Page, section: string) {
-  const dialog = page.getByRole('dialog', { name: 'Configurações' })
-  if (!(await dialog.isVisible())) await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
+  const dialog = page.getByTestId('configuracoes')
+  if (!(await dialog.isVisible())) {
+    await page.getByRole('button', { name: 'Configurações', exact: true }).click()
+    await page.getByTestId('painel-config').getByRole('button', { name: 'Todas as configurações' }).click()
+  }
   await dialog.getByRole('navigation').getByRole('button', { name: section, exact: true }).click()
   return dialog
+}
+
+const memoryButton = (page: Page) => page.getByRole('button', { name: 'Memória', exact: true })
+
+/** O cartão da frente «pedidos», em edição, no painel da memória: as frentes vêm recolhidas. */
+async function editFront(dialog: Locator) {
+  await dialog.locator('summary', { hasText: 'Frentes' }).click()
+  const front = dialog.getByTestId('frente-pedidos')
+  await front.locator('summary').click()
+  await front.getByRole('button', { name: 'Editar o cartão' }).click()
+  return front
 }
 
 /** Um clique no fundo escurecido, fora do diálogo (que fica no meio da janela). */
@@ -94,45 +109,35 @@ test('as Configurações fecham com o clique no fundo e com o Esc, e não com o 
   }
 })
 
-test('a Memória fecha com o clique no fundo e com o Esc, e um cartão por salvar não se perde calado', async () => {
+test('a Memória fecha com o Esc, e um cartão por salvar não se perde calado', async () => {
   const { page, close } = await launch()
   try {
     const dialog = page.getByRole('dialog', { name: 'Memória' })
-    const open = () => page.getByRole('button', { name: 'Memória (Ctrl+M)' }).click()
+    const open = () => memoryButton(page).click()
     await open()
     await expect(dialog).toBeVisible()
-    await backdrop(page)
-    await expect(dialog).toBeHidden()
-
-    await open()
     await page.keyboard.press('Escape')
     await expect(dialog).toBeHidden()
 
     await open()
-    const b = (await dialog.locator('.s-body h2').first().boundingBox())!
-    await page.mouse.move(b.x + 4, b.y + 4)
-    await page.mouse.down()
-    await page.mouse.move(8, 8, { steps: 6 })
-    await page.mouse.up()
-    await expect(dialog).toBeVisible()
-
-    // um cartão editado e não salvo: o fundo, o Esc e o X avisam e ficam
-    const front = dialog.getByTestId('frente-pedidos')
-    await front.locator('summary').click()
-    await front.getByRole('button', { name: 'Editar o cartão' }).click()
+    // um cartão editado e não salvo: o Esc, o X, o Ctrl+M e o botão de outro painel avisam, e ela fica
+    const front = await editFront(dialog)
     await front.getByLabel('Cartão de pedidos').fill('texto novo, ainda sem salvar')
-    // dois Esc seguidos, sem clique no meio: o Chrome só segura o primeiro `cancel`
+    // dois Esc seguidos, sem clique no meio
     await page.keyboard.press('Escape')
     await page.keyboard.press('Escape')
     await expect(dialog).toBeVisible()
     await expect(front.getByLabel('Cartão de pedidos')).toHaveValue('texto novo, ainda sem salvar')
-    // trocar de seção ou buscar também não derruba o cartão
-    await dialog.getByRole('navigation').getByRole('button', { name: 'Fatos', exact: true }).click()
-    await expect(dialog.getByRole('status')).toContainText('sem salvar')
-    await expect(dialog.getByTestId('memoria-Frentes')).toBeVisible()
+    // buscar também não derruba o cartão
     await dialog.getByLabel('Buscar na memória').fill('x')
+    await expect(dialog.getByRole('status')).toContainText('sem salvar')
     await expect(dialog.getByLabel('Buscar na memória')).toHaveValue('')
-    for (const leave of [() => backdrop(page), () => page.keyboard.press('Escape'), () => dialog.getByRole('button', { name: 'Fechar' }).click()]) {
+    for (const leave of [
+      () => page.getByRole('button', { name: 'Configurações', exact: true }).click(),
+      () => page.keyboard.press('Control+m'),
+      () => page.keyboard.press('Escape'),
+      () => dialog.getByRole('button', { name: 'Fechar' }).click(),
+    ]) {
       await leave()
       await expect(dialog).toBeVisible()
       await expect(dialog.getByRole('status')).toContainText('sem salvar')
@@ -140,10 +145,10 @@ test('a Memória fecha com o clique no fundo e com o Esc, e um cartão por salva
     await expect(front.getByLabel('Cartão de pedidos')).toHaveValue('texto novo, ainda sem salvar')
     // cancelada a edição, fecha
     await front.getByRole('button', { name: 'Cancelar' }).click()
-    await backdrop(page)
+    await page.keyboard.press('Escape')
     await expect(dialog).toBeHidden()
     // o foco volta ao botão que abriu a tela
-    await expect(page.getByRole('button', { name: 'Memória (Ctrl+M)' })).toBeFocused()
+    await expect(memoryButton(page)).toBeFocused()
   } finally {
     await close()
   }
@@ -152,35 +157,38 @@ test('a Memória fecha com o clique no fundo e com o Esc, e um cartão por salva
 test('o aviso de cartão por salvar fica à vista com a tela rolada', async () => {
   const { page, close } = await launch()
   try {
-    await page.getByRole('button', { name: 'Memória (Ctrl+M)' }).click()
+    await memoryButton(page).click()
     const dialog = page.getByRole('dialog', { name: 'Memória' })
-    const front = dialog.getByTestId('frente-pedidos')
-    await front.locator('summary').click()
-    await front.getByRole('button', { name: 'Editar o cartão' }).click()
+    const front = await editFront(dialog)
     await front.getByLabel('Cartão de pedidos').fill('sem salvar\n'.repeat(80))
-    await dialog.locator('.s-body').evaluate((el) => (el.scrollTop = el.scrollHeight))
-    await backdrop(page)
+    await dialog.evaluate((el) => (el.scrollTop = el.scrollHeight))
+    expect(await dialog.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+    await page.keyboard.press('Escape')
     const note = dialog.getByRole('status')
     await expect(note).toBeInViewport({ ratio: 1 })
-    const [n, body] = [(await note.boundingBox())!, (await dialog.locator('.s-body').boundingBox())!]
-    expect(n.y).toBeGreaterThanOrEqual(body.y)
+    // inteiro abaixo do título e da busca, que ficam presos no alto
+    const [n, head] = [(await note.boundingBox())!, (await dialog.locator('header').boundingBox())!]
+    expect(n.y).toBeGreaterThanOrEqual(head.y + head.height)
   } finally {
     await close()
   }
 })
 
-test('Memória: o «Não vale mais» do trecho alinha com o texto dele', async () => {
+test('Memória: o «Não vale mais» do trecho alinha no fim da linha dele', async () => {
   const { page, close } = await launch({ scale: 2 })
   try {
-    await page.getByRole('button', { name: 'Memória (Ctrl+M)' }).click()
+    await memoryButton(page).click()
     const dialog = page.getByRole('dialog', { name: 'Memória' })
     await dialog.getByLabel('Buscar na memória').fill('pr:215')
     const excerpt = dialog.getByTestId('trecho-demo-4')
     await expect(excerpt).toBeVisible()
     await shot(page, 'memoria-trecho.png')
-    // sem selo antes, o botão recua 8px (o seu preenchimento), e o texto dele começa onde o do trecho começa
-    const x = async (l: Locator) => (await l.boundingBox())!.x
-    expect(await x(excerpt.getByRole('button', { name: 'Não vale mais' }))).toBeCloseTo((await x(excerpt.locator('.m-text'))) - 8, 0)
+    const box = async (l: Locator) => (await l.boundingBox())!
+    const [row, text, button] = [await box(excerpt), await box(excerpt.locator('.fato')), await box(excerpt.getByRole('button', { name: 'Não vale mais' }))]
+    // encostado no fim da linha, ao lado do texto e não sobre ele, e no meio da altura dela (a risca de baixo é da linha)
+    expect(button.x + button.width).toBeCloseTo(row.x + row.width, 0)
+    expect(button.x).toBeGreaterThanOrEqual(text.x + text.width)
+    expect(Math.abs(button.y + button.height / 2 - (row.y + row.height / 2))).toBeLessThanOrEqual(1)
   } finally {
     await close()
   }

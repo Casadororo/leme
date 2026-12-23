@@ -9,7 +9,7 @@ import { launch } from './app'
 test('o resumo fica sozinho na linha dele, sem se juntar aos avisos seguintes', () => {
   const ev = (id: number, kind: string): Item => ({ k: 'event', e: { t: 'event', id, at: 0, ws: null, kind, reference: '', line: '', open: null, link: null, task: null, detail: [] } as Event })
   const rows = layout([ev(1, 'resumo'), ev(2, 'merge'), ev(3, 'github')])
-  expect(rows.map((r) => r.k)).toEqual(['day', 'events'])
+  expect(rows.map((r) => (r.k === 'events' ? r.es.map((e) => e.kind) : r.k))).toEqual([['resumo'], ['merge', 'github']])
 })
 
 test('na abertura do dia, uma linha diz o que mudou desde ontem e abre o detalhe', async () => {
@@ -33,7 +33,7 @@ test('na abertura do dia, uma linha diz o que mudou desde ontem e abre o detalhe
     const box = page.getByLabel('mensagem')
     await box.fill('/hoje')
     await box.press('Enter')
-    await expect(page.locator('.note', { hasText: /^\s*eventos: .*resumo 1/ })).toHaveCount(1)
+    await expect(page.locator('.nota', { hasText: /^\s*eventos: .*resumo 1/ })).toHaveCount(1)
   } finally {
     await close()
   }

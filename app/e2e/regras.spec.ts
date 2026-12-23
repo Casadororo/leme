@@ -6,8 +6,11 @@ import path from 'node:path'
 import { demoDir, launch } from './app'
 
 async function rules(page: Page) {
-  const dialog = page.getByRole('dialog', { name: 'Configurações' })
-  if (!(await dialog.isVisible())) await page.getByRole('button', { name: 'Configurações (Ctrl+,)' }).click()
+  const dialog = page.getByTestId('configuracoes')
+  if (!(await dialog.isVisible())) {
+    await page.getByRole('button', { name: 'Configurações', exact: true }).click()
+    await page.getByTestId('painel-config').getByRole('button', { name: 'Todas as configurações' }).click()
+  }
   await dialog.getByRole('navigation').getByRole('button', { name: 'Regras' }).click()
   return dialog
 }
@@ -87,7 +90,7 @@ test('as regras de trabalho: ver, mudar, desligar, voltar ao padrão, e mudar pe
       const box = page.getByLabel('mensagem')
       await box.fill('a partir de agora usa opus para isso')
       await box.press('Enter')
-      await expect(page.locator('.done')).toHaveCount(1, { timeout: 30_000 })
+      await expect(page.getByTestId('rodape')).toHaveCount(1, { timeout: 30_000 })
       const card = page.getByTestId('proposta-1')
       await expect(card).toContainText('Implementar: Opus, esforço alto')
       expect(saved(demo)).not.toContain('opus')
