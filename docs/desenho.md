@@ -167,8 +167,8 @@ ficam como estavam, e a tela diz de quando são. O que entrou sai do painel à m
 chegou, nem a de um erro dele) liga o `Out::Offline`, e a tela pode dizer «sem rede». O Claude Code insiste por
 uns 3 minutos; o leme acaba o turno na quarta tentativa sem conexão, em uns 7 s (`docs/medidas.md`, seção 11), ou em até
 um minuto a mais quando ele ainda espera os conectores de cards ou do Slack.
-Enquanto isso, o vigia olha o GitHub a cada 20 s em vez de 5 min, e o leme confere o Claude 20 s depois de cada
-conferência (`probe`): uma pergunta curta numa sessão à parte, sem ferramenta, uma por vez, com 20 s de prazo. Um erro
+Enquanto isso, o vigia olha o GitHub a cada 20 s em vez de 5 min, e o leme confere o Claude (`probe`), só com a
+faixa ligada, com uma espera que cresce de 20 s a 5 min conforme o tempo sem rede: uma pergunta curta numa sessão à parte, sem ferramenta, uma por vez, com 20 s de prazo. Um erro
 que o Claude respondeu (o limite da conta) também prova que há rede. A faixa sai com a conferência que dá certo ou com a
 primeira olhada que começou depois da falha.
 

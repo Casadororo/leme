@@ -1195,6 +1195,16 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
     Ok(())
 }
 
+/// Quanto esperar entre uma conferência da rede e outra, sem ela há `off` ms: cada uma sobe um processo, então
+/// a espera cresce com o tempo, de 20 s a 5 min. Quando a tela diz que a máquina está sem rede, 5 min.
+fn probe_every(off: i64, unplugged: bool) -> Duration {
+    let most = OFFLINE_EVERY * 15;
+    match unplugged {
+        true => most,
+        false => Duration::from_millis(off.max(0) as u64 / 10).clamp(OFFLINE_EVERY, most),
+    }
+}
+
 /// O que está na hora de fazer: olhar o GitHub e a passada inteira, com o ingest. `last` e `looked`: há
 /// quanto tempo foi a última passada inteira e a última olhada.
 fn due(last: Option<Duration>, looked: Option<Duration>, offline: bool) -> (bool, bool) {
@@ -2020,9 +2030,8 @@ impl<'a> Chat<'a> {
         }
         // Quem descobre que a rede voltou é a conferência, e não uma mensagem da fila: o Claude Code grava a
         // mensagem na conversa antes de conseguir enviá-la, e cada tentativa deixaria mais uma cópia lá.
-        if self.offline.is_some() {
-            let wait = OFFLINE_EVERY * if self.unplugged { 15 } else { 1 };
-            if self.tried.elapsed() >= wait {
+        if let Some(since) = self.offline {
+            if self.tried.elapsed() >= probe_every(time::now_ms() - since, self.unplugged) {
                 self.probe();
             }
             return;
@@ -10262,6 +10271,13 @@ pub mod tests {
         assert_eq!(on(&unbusy(&rx)), [false]);
         assert!(!OFFLINE.load(Ordering::SeqCst));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+
+        // Uma noite sem rede não sobe um processo a cada 20 s.
+        let min = |n: i64| n * 60_000;
+        assert_eq!(probe_every(0, false), OFFLINE_EVERY);
+        assert_eq!(probe_every(min(10), false), Duration::from_secs(60));
+        assert_eq!(probe_every(min(600), false), Duration::from_secs(300));
+        assert_eq!(probe_every(0, true), Duration::from_secs(300));
 
         // O que o vigia faz: a passada inteira no tempo dela, e sem rede só a olhada, mais vezes.
         let ago = |s: u64| Some(Duration::from_secs(s));
