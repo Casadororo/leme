@@ -197,6 +197,20 @@ fn effort_word(e: &str) -> &str {
     }
 }
 
+/// O detalhe «modelo sonnet · esforço high» como as Configurações dizem o esforço: «esforço alto». No arquivo da tarefa
+/// ele fica como o CLI o conhece (`agents::model_of` o lê de volta).
+pub fn told(detail: &str) -> String {
+    let part = |p: &str| match p.strip_prefix("esforço ") {
+        Some(e) => format!("esforço {}", effort_word(e)),
+        None => p.to_string(),
+    };
+    detail
+        .split(" · ")
+        .map(part)
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 /// «Opus, esforço muito alto».
 fn say(model: &str, effort: &str) -> String {
     let mut c = model.chars();
@@ -607,6 +621,16 @@ mod tests {
         run(&cfg, &proposal(&cfg, &text("", "C.")).unwrap()).unwrap();
         assert_eq!(rule(&cfg, "sua-1").text, "C.");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O detalhe de uma tarefa diz o esforço como as Configurações, e o que já está assim fica igual.
+    #[test]
+    fn the_effort_has_one_name() {
+        let line = "modelo sonnet · esforço xhigh · até US$ 2,00";
+        let shown = "modelo sonnet · esforço muito alto · até US$ 2,00";
+        assert_eq!(told(line), shown);
+        assert_eq!(told(shown), shown);
+        assert_eq!(told("pasta loja"), "pasta loja");
     }
 
     /// O modelo de um tipo: só o que o operador disse muda, e o que vai para a linha de comando tem

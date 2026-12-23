@@ -1331,7 +1331,7 @@ pub fn lines(cfg: &Config, pick: &str, now: i64) -> Vec<String> {
         "{} · {} · {} · {}",
         t.state, t.title, t.place, t.id
     )];
-    out.extend(t.detail.iter().cloned());
+    out.extend(t.detail.iter().map(|d| crate::rules::told(d)));
     out.extend(t.summary.iter().cloned());
     out.push(t.text.clone().unwrap_or_else(|| "sem texto ainda".into()));
     out

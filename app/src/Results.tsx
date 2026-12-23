@@ -10,7 +10,7 @@ import { ASKS, OpenLink, Summary, and, count, ended, kindOf, named, sub, tally, 
 import type { Task } from './protocol/Task'
 import type { Told } from './protocol/Told'
 import type { Does } from './Talk'
-import { elapsed, look, share } from './tasks'
+import { look, share, took } from './tasks'
 
 type Open = (line: string) => void
 type Acts = Pick<Does, 'send' | 'answer' | 'dismiss'>
@@ -65,7 +65,7 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
       <header>
         <Mark look={look(t)} share={share(t)} size={20} />
         <b>{t.title}</b>
-        <span className="dim">{t.state === 'pronto' && t.ended_at ? `em ${elapsed(t.ended_at - t.started_at)}` : named(t.kind, t.state) + (left ? ', fica como está' : '')}</span>
+        <span className="dim">{t.state === 'pronto' && t.ended_at ? `em ${took(t)}` : named(t.kind, t.state) + (left ? ', fica como está' : '')}</span>
       </header>
       {t.summary && <Summary text={t.summary} />}
       {part ? <Parts list={t.wanted} /> : <Files list={t.files} />}

@@ -92,13 +92,12 @@ fn list(c: &Connection, which: &str) -> Res<Vec<Request>> {
         .collect::<Result<_, _>>()?)
 }
 
-/// A mensagem com este uuid já chegou: a tela a mandou de novo depois de uma queda.
-pub fn known(c: &Connection, id: &str) -> Res<bool> {
-    Ok(
-        c.query_row("SELECT count(*) FROM request WHERE id = ?1", [id], |r| {
-            r.get::<_, i64>(0)
-        })? > 0,
-    )
+/// O número da mensagem com este uuid, se ela já chegou.
+pub fn number(c: &Connection, id: &str) -> Res<Option<i64>> {
+    let n = c.query_row("SELECT max(n) FROM request WHERE id = ?1", [id], |r| {
+        r.get(0)
+    });
+    Ok(n?)
 }
 
 /// Grava a mensagem que chegou e devolve o número dela.

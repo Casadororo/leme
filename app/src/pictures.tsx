@@ -3,6 +3,7 @@
 // Na conversa, a tela pede cada imagem ao núcleo pelo id (`In::Image`) e a guarda enquanto a janela
 // está aberta; um clique a abre grande, e o Esc fecha.
 import { useEffect, useRef, useState } from 'react'
+import { modal } from './Panel'
 import type { Pasted } from './protocol/Pasted'
 
 /** O lado maior, em px, e o teto de bytes antes do base64 (o núcleo recusa acima de 3,75 MB). */
@@ -79,7 +80,7 @@ function usePicture(id: string): string | undefined {
 /** A imagem grande, num diálogo: o Esc e o clique fora fecham. */
 export function Big({ url, close }: { url: string; close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => ref.current?.showModal(), [])
+  useEffect(() => modal(ref.current), [])
   return (
     <dialog ref={ref} className="big" data-testid="imagem-aberta" aria-label="Imagem" onClose={close} onClick={(e) => e.target === e.currentTarget && close()}>
       <img src={url} alt="" />

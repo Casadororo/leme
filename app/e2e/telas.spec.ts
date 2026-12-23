@@ -109,6 +109,69 @@ test('as Configurações fecham com o clique no fundo e com o Esc, e não com o 
   }
 })
 
+test('fechado o que se abriu com o mouse, o que se digita vai para a caixa; quem chegou ao botão pelo Tab volta a ele', async () => {
+  const { page, close } = await launch({ env: { LEME_DEMO_PRS: '1' } })
+  try {
+    const [box, painel] = [page.getByLabel('mensagem'), page.locator('.painel-lado')]
+    let typed = ''
+    const lands = async (gone: Locator) => {
+      await expect(gone).toHaveCount(0)
+      await page.keyboard.type('oi ')
+      await expect(box).toHaveValue((typed += 'oi '))
+    }
+    const all = [memoryButton(page), page.getByRole('button', { name: 'Configurações', exact: true }), page.getByTestId('porta-prs')]
+    for (const b of all)
+      for (const leave of [() => page.keyboard.press('Escape'), () => painel.getByRole('button', { name: 'Fechar' }).click(), () => b.click()]) {
+        await b.click()
+        await expect(painel).toBeVisible()
+        await leave()
+        await lands(painel)
+      }
+    // De um painel para o outro, e a tela inteira das Configurações.
+    await all[0].click()
+    await all[1].click()
+    await expect(page.getByTestId('painel-config')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await lands(painel)
+    await openSettings(page, 'Voz')
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('configuracoes')).toHaveCount(0)
+    if (await painel.count()) await page.keyboard.press('Escape')
+    await lands(painel)
+    // Pelo teclado, o botão continua com o foco, para o Tab seguir dali.
+    for (let i = 0; i < 40 && !(await all[0].evaluate((e) => e === document.activeElement)); i++) await page.keyboard.press('Tab')
+    await page.keyboard.press('Enter')
+    await expect(painel).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(painel).toHaveCount(0)
+    await expect(all[0]).toBeFocused()
+  } finally {
+    await close()
+  }
+})
+
+test('um nome comprido não passa da borda em nenhuma tela das Configurações, nem com a janela estreita', async () => {
+  const { page, close } = await launch()
+  try {
+    const dialog = await openSettings(page, 'Voz')
+    const sections = await dialog.getByRole('navigation').getByRole('button').allTextContents()
+    for (const width of [1440, 900]) {
+      await page.setViewportSize({ width, height: 800 })
+      for (const s of sections) {
+        await openSettings(page, s)
+        const over = await dialog.locator('.s-body').evaluate((el) => {
+          for (const o of Array.from(el.querySelectorAll('option'))) o.textContent = 'Uma voz de nome muito comprido, do sistema, em português do Brasil (pt-BR, natural, conectada)'
+          const right = el.getBoundingClientRect().right
+          return { scroll: el.scrollWidth - el.clientWidth, out: Array.from(el.querySelectorAll('select, input, button')).filter((x) => x.getBoundingClientRect().right > right).length }
+        })
+        expect(over, `${s}, ${width}`).toEqual({ scroll: 0, out: 0 })
+      }
+    }
+  } finally {
+    await close()
+  }
+})
+
 test('a Memória fecha com o Esc, e um cartão por salvar não se perde calado', async () => {
   const { page, close } = await launch()
   try {
@@ -147,8 +210,8 @@ test('a Memória fecha com o Esc, e um cartão por salvar não se perde calado',
     await front.getByRole('button', { name: 'Cancelar' }).click()
     await page.keyboard.press('Escape')
     await expect(dialog).toBeHidden()
-    // o foco volta ao botão que abriu a tela
-    await expect(memoryButton(page)).toBeFocused()
+    // aberta com o mouse, o que se digita em seguida vai para a caixa
+    await expect(page.getByLabel('mensagem')).toBeFocused()
   } finally {
     await close()
   }

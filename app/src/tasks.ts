@@ -30,6 +30,9 @@ export function elapsed(ms: number): string {
   return `${Math.floor(s / 3600)} h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}`
 }
 
+/** Quanto durou, ou há quanto tempo roda. Com o leme fechado, `ended_at` é a hora em que ele abriu e viu. */
+export const took = (t: Task) => elapsed((ended(t) ? (t.done_at ?? t.ended_at ?? Date.now()) : Date.now()) - t.started_at)
+
 /** «Hoje», na lateral: o que terminou nas últimas 16 h. */
 export const DAY = 16 * 3_600_000
 

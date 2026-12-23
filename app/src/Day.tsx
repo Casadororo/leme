@@ -53,10 +53,10 @@ export function Day({ e, chat, does }: { e: Event; chat: Chat; does: Does }) {
       key: w.url,
       title: (
         <a className="elo" href={w.url} target="_blank" rel="noreferrer" title={w.title}>
-          {w.name}
+          {w.title || w.name}
         </a>
       ),
-      what: w.what,
+      what: w.title ? `${w.name} ${w.what}` : w.what,
     })),
   ]
   const waits = new Set(chat.waiting.map((w) => w.name))
