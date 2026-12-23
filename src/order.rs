@@ -202,6 +202,17 @@ fn stops(said: &[(String, usize)]) -> bool {
 
 const NO: &[&str] = &["não", "nao", "nem", "nunca"];
 const WAIT: &[&str] = &["espera", "espere", "aguarda", "aguarde"];
+const DROP: &[&str] = &[
+    "cancela", "cancele", "esquece", "esqueça", "esqueca", "deixa", "para", "pare",
+];
+
+/// Uma oração da mensagem começa mandando parar («cancela», «ops, esquece o frete»). Só para a que ainda não foi lida:
+/// na lida, quem entende é o modelo.
+/// ponytail: uma lista curta; «para mim, qual o prazo?» também segura, e o pior caso é um cartão a mais.
+fn drops(said: &[(String, usize)]) -> bool {
+    let opens = |i: usize| i == 0 || said[i - 1].1 != said[i].1;
+    (0..said.len()).any(|i| opens(i) && DROP.contains(&&*said[i].0))
+}
 
 /// Um «não» ou um «espera» logo antes do que se citou, na mesma oração: «não quero cancelar».
 fn held_back(said: &[(String, usize)], at: usize) -> bool {
@@ -227,9 +238,10 @@ pub fn hearing(c: &rusqlite::Connection, mut t: Value) -> Res<Value> {
 fn cited<'a>(t: &'a Value, quote: &str) -> Option<(&'a str, bool)> {
     let all = actions::messages(t);
     let at = all.iter().rposition(|m| quotes(m, quote))?;
-    let coming = t["por_ler"].as_array().into_iter().flatten();
-    let mut after = (all[at + 1..].iter().copied()).chain(coming.filter_map(Value::as_str));
-    Some((all[at], after.any(|m| stops(&words(m)))))
+    let mut coming = (t["por_ler"].as_array().into_iter().flatten()).filter_map(Value::as_str);
+    let off = all[at + 1..].iter().any(|m| stops(&words(m)))
+        || coming.any(|m| stops(&words(m)) || drops(&words(m)));
+    Some((all[at], off))
 }
 
 /// O uuid da mensagem que pediu isto, para a tela ligar uma à outra: a única que traz as palavras `quote`,
@@ -936,7 +948,7 @@ mod tests {
     /// O «não» que ainda espera na fila, ou que uma cópia ainda lê, já segura o trabalho; outra pergunta, não.
     #[test]
     fn a_no_on_its_way_holds_the_work() {
-        let (cfg, _, c) = shop("ordem-nao-a-caminho", true);
+        let (cfg, repo, c) = shop("ordem-nao-a-caminho", false);
         let said = |id: &str, text: &str| requests::add(&c, id, "geral", text, &[], false).unwrap();
         let order = "corrige o frete na loja";
         said("antes", "espera");
@@ -951,12 +963,29 @@ mod tests {
         assert_eq!(go(), (Verdict::Go, true));
         said("nao", "não, faz na outra branch");
         assert_eq!(go(), (Verdict::Card { tainted: false }, false));
-        c.execute(
-            "UPDATE request SET fate = 'respondido' WHERE id = 'nao'",
-            [],
-        )
-        .unwrap();
+        let answered = || {
+            c.execute(
+                "UPDATE request SET fate = 'respondido' WHERE id != 'pedido'",
+                [],
+            )
+        };
+        answered().unwrap();
         assert_eq!(go().0, Verdict::Go, "já respondido, é de outro pedido");
+        // «Cancela» ainda por ler também segura, e o trabalho de verdade não começa.
+        crate::trust::grant(&cfg, &repo).unwrap();
+        for (id, text) in [
+            ("a", "cancela"),
+            ("b", "ops, esquece o frete"),
+            ("c", "para tudo"),
+        ] {
+            said(id, text);
+            assert_eq!(go(), (Verdict::Card { tainted: false }, false), "{text}");
+            let _ = call(&cfg, order, "frete");
+            assert_eq!(started(&repo), 0, "{text}");
+            answered().unwrap();
+        }
+        let line = call(&cfg, order, "frete").unwrap();
+        assert_eq!(started(&repo), 1, "{line}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

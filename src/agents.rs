@@ -4911,6 +4911,14 @@ mod tests {
         assert!(say("cancela", Some(GIVE_UP)).contains("é do operador"));
         assert!(say("tenta", Some(RETRY)).contains("não está liberada"));
 
+        // Um «cancela» que ele ainda não leu também segura o «tentar de novo».
+        let c = db::open(&cfg.db_path()).unwrap();
+        crate::requests::add(&c, "tenta", "geral", "Tenta!", &[], false).unwrap();
+        crate::requests::add(&c, "cancela", "geral", "cancela", &[], false).unwrap();
+        let path_now = crate::actions::turn_path(&cfg);
+        crate::actions::edit_turn(&path_now, |t| t["id"] = "tenta".into()).unwrap();
+        assert!(say("tenta", Some(RETRY)).contains("não pede isso"));
+
         // Com texto de terceiros no turno, nenhuma das duas saídas; antes dele, na conversa, tentar de novo
         // também não, nem com um «não».
         std::fs::remove_file(repo.join("fechada")).unwrap();

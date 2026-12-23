@@ -2103,12 +2103,22 @@ impl<'a> Chat<'a> {
         all
     }
 
+    /// Os pedidos da frente `ws` que esperam na fila na frente do `n`.
+    fn ahead(&self, ws: &str, n: i64) -> Vec<i64> {
+        (self.queue.iter())
+            .filter(|q| q.route.ws == ws && q.n < n && self.in_line(q))
+            .map(|q| q.n)
+            .collect()
+    }
+
     /// A mensagem pode começar agora: na conversa principal da frente, se ela está livre, ou numa cópia dela, ao
     /// lado, até `TOGETHER` respostas ao mesmo tempo. A conversa de uma tarefa é um assunto só, a volta de uma
     /// análise continua a conversa principal, e o `agy` não copia uma conversa.
     fn room(&self, w: &Waiting) -> bool {
         let ws = &w.route.ws;
-        if self.offline.is_some() || w.joins.is_some_and(|n| self.answering(ws, n).is_some()) {
+        // Ela segue um pedido que ainda roda, ou que espera a vez: vai depois dele.
+        let follows = |n| self.answering(ws, n).is_some() || self.ahead(ws, w.n).contains(&n);
+        if self.offline.is_some() || w.joins.is_some_and(follows) {
             return false;
         }
         if !self.running.values().any(|r| r.ws == *ws) {
@@ -2203,6 +2213,14 @@ impl<'a> Chat<'a> {
                     c.note(Level::Warn, format!("erro: {e}"));
                 }
             });
+        }
+        // O pedido que ela seguia na fila começou, ou outro turno o leu: ela vai a quem o responde.
+        for w in &self.queue {
+            let to = w.joins.and_then(|n| self.answering(&w.route.ws, n));
+            if to.is_some_and(|r| !r.inbox.lock().unwrap().offered.contains(&w.id)) {
+                // Sem conseguir oferecer, ela espera a vez na fila.
+                let _ = self.offer(w);
+            }
         }
     }
 
@@ -2805,6 +2823,7 @@ impl<'a> Chat<'a> {
             false => ws.clone(),
         };
         let others = self.under_way(&ws);
+        let ahead = self.ahead(&ws, n);
         let run = cfg.data_dir.join("run");
         let fresh = was.is_none();
         // A conversa de uma tarefa: o cérebro começa sabendo a pergunta e o resultado inteiro; o
@@ -2917,7 +2936,7 @@ impl<'a> Chat<'a> {
         prompt += FORMATO;
         // Por último, o que mais pesa na resposta. A volta de uma análise não é mensagem nova: não se junta a nada.
         let asks = if back.is_some() { 0 } else { n };
-        prompt += &requests::beside(&self.c, &others, asks, sorting, cfg.tz_hours)?;
+        prompt += &requests::beside(&self.c, &others, &ahead, asks, sorting, cfg.tz_hours)?;
         let tail = prompt.split_off(at);
         let anew = (!fresh).then(|| format!("{anew}{prompt}{anew_marks}{tail}"));
         let prompt = format!("{head}{prompt}{marks}{tail}");
@@ -2997,10 +3016,13 @@ impl<'a> Chat<'a> {
             again,
         });
         let heard = self.running[&slot].inbox.clone();
-        let mut beside: Vec<i64> = others.into_iter().filter(|o| *o < asks).collect();
+        let mut beside: Vec<i64> = (others.into_iter().chain(ahead))
+            .filter(|o| *o < asks)
+            .collect();
         if sorting {
-            beside.insert(0, 0);
+            beside.push(0);
         }
+        beside.sort_unstable();
         // Daqui em diante, `ws` é a chave do turno: é por ela que a tela separa o que cada um diz.
         let (front, ws) = (ws, slot);
         let (tx, ended) = (self.tx.clone(), self.ended.0.clone());
@@ -7712,6 +7734,50 @@ pub mod tests {
     }
 
     /// Com três respostas em andamento, a correção ainda chega a quem responde, e o outro assunto espera a vez.
+    #[test]
+    fn what_cancels_a_queued_request_waits_for_it() {
+        brain::tests::use_fake_claude();
+        let cfg = config("cancela-na-fila");
+        cfg.ensure_data_dir().unwrap();
+        let asks = [
+            "DEMORADO: e o frete?",
+            "DEMORADO: e a nota?",
+            "DEMORADO: e a tabela?",
+            "NO_MEIO: corrige o prazo na loja",
+            "JUNTO não, esquece o prazo",
+        ];
+        let outs = run(&cfg, asks.iter().map(|m| line(m)).collect());
+        // Ela só chega a um turno: o do pedido que esperava na fila, depois que ele começa.
+        let told = std::fs::read_to_string(cfg.data_dir.join("cerebro/no-meio.txt")).unwrap();
+        assert!(told.contains("esquece o prazo"), "{told}");
+        let id = |m: &str| {
+            let mine = |o: &Out| match o {
+                Out::Mine { id, text, .. } if text == m => id.clone(),
+                _ => None,
+            };
+            outs.iter().find_map(mine).unwrap()
+        };
+        let by = |m: &str| -> Vec<&str> {
+            let m = id(m);
+            (outs.iter())
+                .filter_map(|o| match o {
+                    Out::Answers { ws, id, .. } if id.as_ref() == Some(&m) => Some(&**ws),
+                    _ => None,
+                })
+                .collect()
+        };
+        let (order, cancel) = (by(asks[3]), by(asks[4]));
+        assert_eq!(cancel.last(), order.last(), "{outs:#?}");
+        let at = |m: &str| {
+            let m = id(m);
+            outs.iter()
+                .rposition(|o| matches!(o, Out::Answers { id, .. } if id.as_ref() == Some(&m)))
+        };
+        assert!(at(asks[3]) < at(asks[4]), "{outs:#?}");
+        assert_eq!(texts(&outs).len(), 4, "{:?}", texts(&outs));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     #[test]
     fn with_no_room_left_a_correction_still_reaches_its_answer() {
         brain::tests::use_fake_claude();

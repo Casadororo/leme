@@ -459,17 +459,29 @@ fn line(r: &Request, tz: i64) -> String {
 /// O que vai com a mensagem `n` que começa com os pedidos `others` ainda em outras respostas da mesma frente. Só a
 /// um que chegou antes dela ela pode se juntar (`brain::JOIN`). `full`: não há vaga para mais uma resposta, e o turno
 /// só diz de quem ela é.
-pub fn beside(c: &Connection, others: &[i64], n: i64, full: bool, tz: i64) -> Res<String> {
-    let all = these(c, others)?;
+pub fn beside(
+    c: &Connection,
+    others: &[i64],
+    ahead: &[i64],
+    n: i64,
+    full: bool,
+    tz: i64,
+) -> Res<String> {
+    let (all, queued) = (these(c, others)?, these(c, ahead)?);
     if all.is_empty() {
         return Ok(String::new());
     }
     let mut out =
         String::from("\n\n[leme · outras respostas suas, ao lado desta, cuidam agora de:");
     out.extend(all.iter().map(|r| line(r, tz)));
+    if !queued.is_empty() {
+        out += "\nE destes, que ainda esperam a vez na fila:";
+        out.extend(queued.iter().map(|r| line(r, tz)));
+    }
     out += "\nElas continuam sozinhas, também onde a conversa mostra uma ferramenta interrompida: não responda \
             nem refaça nada desses pedidos.";
-    if let Some(r) = all.iter().rfind(|r| r.n < n) {
+    let older = all.iter().chain(&queued).filter(|r| r.n < n);
+    if let Some(r) = older.max_by_key(|r| r.n) {
         out += &format!(
             " Antes de qualquer ferramenta, decida: se a mensagem acima completa, corrige, cancela ou responde \
              um deles, ou se você não tem certeza, escreva só {}: {}] (o número do pedido) e mais nada, e quem \

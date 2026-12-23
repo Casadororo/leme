@@ -2412,6 +2412,17 @@ mod tests {
             let e = talk(&cfg, &other, true).unwrap_err().to_string();
             assert!(e.contains(says), "{e}");
         }
+        // Um «cancela» que ele ainda não leu, na fila ou com uma cópia, não deixa abrir.
+        crate::requests::add(&c, "pede", "pedidos", ASK, &[], false).unwrap();
+        crate::requests::add(&c, "cancela", "pedidos", "cancela", &[], false).unwrap();
+        open_turn(&cfg, ASK);
+        let turn = actions::turn_path(&cfg);
+        actions::edit_turn(&turn, |t| t["id"] = "pede".into()).unwrap();
+        let mut good = args.clone();
+        good["ordem"] = json!(ASK);
+        let e = talk(&cfg, &good, true).unwrap_err().to_string();
+        assert!(e.contains("Texto de terceiros"), "{e}");
+        assert!(open_ones(&c).unwrap().is_empty());
     }
 
     /// O que o leme escreve depois de ler texto de outras pessoas vai a uma análise sem a web: a que já
