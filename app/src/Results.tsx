@@ -8,7 +8,7 @@ import { Mark } from './Mark'
 import { Moves } from './Mover'
 import { ASKS, OpenLink, Summary, and, count, ended, kindOf, named, sub, tally, toldState } from './pieces'
 import type { Task } from './protocol/Task'
-import { elapsed, look, share } from './tasks'
+import { look, share, took } from './tasks'
 
 type Open = (line: string) => void
 
@@ -57,7 +57,7 @@ export function Block({ t, opened, open, last }: { t: Task; opened: string | nul
       <header>
         <Mark look={look(t)} share={share(t)} size={20} />
         <b>{t.title}</b>
-        <span className="dim">{t.state === 'pronto' && t.ended_at ? `em ${elapsed(t.ended_at - t.started_at)}` : named(t.kind, t.state)}</span>
+        <span className="dim">{t.state === 'pronto' && t.ended_at ? `em ${took(t)}` : named(t.kind, t.state)}</span>
       </header>
       {t.summary && <Summary text={t.summary} />}
       {part ? <Parts list={t.wanted} /> : <Files list={t.files} />}

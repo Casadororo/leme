@@ -441,6 +441,12 @@ fn worker_mode(args: &[String], all: &str) {
         );
         return;
     }
+    // Ele insiste por minutos, sem dizer nada, também com o stdin fechado.
+    if fs::read_to_string("fora-do-ar").is_ok_and(|s| s == "mudo") {
+        append_line("pid-worker.txt", &std::process::id().to_string());
+        std::thread::sleep(Duration::from_secs(60));
+        return;
+    }
     // O Claude respondeu, com um erro: há rede.
     if fs::read_to_string("fora-do-ar").is_ok_and(|s| s == "limite") {
         out(
