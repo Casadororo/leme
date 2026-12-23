@@ -155,6 +155,10 @@ pub struct Task {
     /// O uuid da mensagem do operador que a pediu. Sem ele, não se sabe qual foi.
     #[serde(default)]
     pub from: Option<String>,
+    /// O cartão que a aprovou, numa ação: é lá que se vê como ela acabou.
+    #[serde(default)]
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub proposal: Option<i64>,
 }
 
 /// Uma mensagem na conversa de uma tarefa. A do operador fica na fila até a próxima pausa de quem

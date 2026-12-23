@@ -1308,7 +1308,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
             );
             say(
                 n,
-                "Comecei a corrigir a importação em lote na acme/loja; ele aparece no painel.",
+                "Comecei a corrigir a importação em lote na acme/loja; ele aparece na barra ao lado.",
             );
             end(20);
         } else if line.contains("a partir de agora usa opus") {
@@ -1326,13 +1326,13 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
         } else if line.contains("o que está agendado") {
             step(n, "agenda");
             let resp = demo_mcp(&exe, "agenda", json!({}));
-            let found = re_agenda_count
-                .find(&resp)
-                .map(|m| m.as_str())
-                .unwrap_or("nada agendado");
+            let found = re_agenda_count.find(&resp).map(|m| m.as_str());
             say(
                 n,
-                &format!("Tem {found}: estão no painel, embaixo, com a próxima vez de cada uma."),
+                &match found {
+                    Some(n) => format!("Tem {n}: na barra ao lado, com a próxima vez de cada uma."),
+                    None => "Não tem nada agendado.".into(),
+                },
             );
             end(8);
         } else if line.contains("cancela a do deploy") {
@@ -1409,7 +1409,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
             );
             say(
                 n,
-                "Comecei a pesquisa; ela aparece aqui embaixo enquanto roda.",
+                "Comecei a pesquisa; ela aparece na barra ao lado enquanto roda.",
             );
             end(12);
         } else if line.contains("/fundo") {
@@ -1421,7 +1421,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
             );
             say(
                 n,
-                "Comecei a pesquisa; ela aparece no painel, e o resultado chega na sua próxima mensagem.",
+                "Comecei a pesquisa; ela aparece na barra ao lado, e o resultado chega aqui.",
             );
             end(12);
         } else if line.contains("na verdade, manda assim") {
@@ -1640,7 +1640,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 );
                 say(
                     n,
-                    "Comecei as settings na acme/loja; o plano e o que ele muda aparecem aqui embaixo.",
+                    "Comecei as settings na acme/loja; o plano e o que ele muda aparecem na barra ao lado.",
                 );
             } else if line.contains("para o trabalho") {
                 step(n, "tarefa");
@@ -1657,7 +1657,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 );
                 say(
                     n,
-                    "Parei o trabalho de listar a raiz; ele fica parado no painel.",
+                    "Parei o trabalho de listar a raiz; ele fica na barra, parado.",
                 );
             } else if line.contains("contar") {
                 step(n, "comecar_trabalho");
@@ -1671,9 +1671,9 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                     if made.contains("ainda não está liberada") {
                         "O trabalho de contar os arquivos ainda não começou: a pasta da acme/loja não está liberada. O Enter no cartão libera a pasta e começa."
                     } else if made.contains("não começou") {
-                        "O trabalho de contar os arquivos parou num aviso antes de começar; dá para tentar de novo ou cancelar aqui embaixo."
+                        "O trabalho de contar os arquivos parou num aviso antes de começar; dá para tentar de novo ou cancelar aqui."
                     } else {
-                        "Comecei a contar os arquivos na acme/loja; o resultado chega no painel quando terminar."
+                        "Comecei a contar os arquivos na acme/loja; o resultado chega aqui quando terminar."
                     },
                 );
             } else if line.contains("conferir") {
@@ -1691,7 +1691,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 );
                 say(
                     n,
-                    "Comecei a conferir a raiz da acme/loja; se ele precisar de você, a pergunta aparece no painel.",
+                    "Comecei a conferir a raiz da acme/loja; se ele precisar de você, pergunta aqui.",
                 );
             } else if line.contains("sugira") {
                 say(
@@ -1707,7 +1707,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 );
                 say(
                     n,
-                    "Comecei a corrigir a importação na acme/loja; o plano e o que ele muda aparecem aqui embaixo.",
+                    "Comecei a corrigir a importação na acme/loja; o plano e o que ele muda aparecem na barra ao lado.",
                 );
             } else {
                 step(n, "comecar_trabalho");
@@ -1718,7 +1718,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 );
                 say(
                     n,
-                    "Comecei a listar a raiz da acme/loja; ele aparece no painel.",
+                    "Comecei a listar a raiz da acme/loja; ele aparece na barra ao lado.",
                 );
             }
             end(20);
@@ -2669,7 +2669,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
         tasks::record_end(cfg, &c, &s)?;
     }
 
-    // `LEME_DEMO_PEDEM=N`: N trabalhos pedem você (o de sempre e mais N-1), para ver a doca com várias perguntas.
+    // `LEME_DEMO_PEDEM=N`: N trabalhos pedem você (o de sempre e mais N-1), para ver várias perguntas juntas.
     let mut more = std::env::var("LEME_DEMO_PEDEM")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
@@ -2796,6 +2796,11 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
     .map(|p| format!("conferiu {p}"))
     .chain(std::iter::repeat_n("subiu um trabalho".to_string(), 4))
     .collect();
+    screen.push(Out::Text {
+        ws: "geral".into(),
+        text: "Subi 4 trabalhos, um por PR com CI vermelho. Daqui eu só aviso o que terminar ou precisar de você; o resto fica na barra ao lado.".into(),
+        brief: false,
+    });
     screen.push(Out::Done {
         ws: "geral".into(),
         tools,
@@ -2808,11 +2813,6 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
         interrupted: false,
         contaminated: false,
         error: None,
-    });
-    screen.push(Out::Text {
-        ws: "geral".into(),
-        text: "Subi 4 trabalhos, um por PR com CI vermelho. Daqui eu só aviso o que terminar ou precisar de você; o resto fica no painel.".into(),
-        brief: false,
     });
     screen.extend((1..=4).filter_map(|i| event(&format!("trabalho:w{i:02}"))));
     let lines: String = screen
@@ -2893,7 +2893,7 @@ mod tests {
         assert_eq!(
             kinds,
             [
-                "tarefa", "tarefa", "tarefa", "tarefa", "mine", "route", "done", "text",
+                "tarefa", "tarefa", "tarefa", "tarefa", "mine", "route", "text", "done",
                 "trabalho", "trabalho", "trabalho", "trabalho"
             ]
         );

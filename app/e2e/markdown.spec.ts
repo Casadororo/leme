@@ -124,17 +124,19 @@ test('no app: a resposta em markdown, o link fora da janela, o cartão com o tex
     const pieces = Array.from({ length: long.length + 1 }, (_, i) => render(long.slice(0, i)))
     const overflow = await page.evaluate((pieces) => {
       const column = document.querySelector('.column')!
+      // Como uma resposta: o texto dentro da caixa dela.
+      const reply = document.createElement('div')
+      reply.className = 'resposta'
       const probe = document.createElement('div')
       probe.className = 'text md'
-      // Fora da vista, a coluna não desenha o item (content-visibility) e ele não teria largura.
-      probe.style.contentVisibility = 'visible'
-      column.append(probe)
+      reply.append(probe)
+      column.append(reply)
       const right = column.getBoundingClientRect().right
       const bad = pieces.filter((html) => {
         probe.innerHTML = html
         return probe.scrollWidth > probe.clientWidth + 1 || probe.getBoundingClientRect().right > right
       })
-      probe.remove()
+      reply.remove()
       return bad.length
     }, pieces)
     expect(overflow).toBe(0)
@@ -143,10 +145,8 @@ test('no app: a resposta em markdown, o link fora da janela, o cartão com o tex
     await box.fill('responde no fio do time que voltou por outro motivo')
     await box.press('Enter')
     const card = page.getByTestId('proposta-1')
-    // Recolhido, o texto que cabe aparece inteiro, como ele é; aberto, o cartão o mostra no bloco.
-    await expect(card.getByTestId('resumo-do-cartao')).toHaveText(/pela \*importação em lote\*, não pelo webhook/)
-    await card.getByTestId('ver-tudo').click()
-    await expect(card.locator('blockquote')).toHaveText(/pela \*importação em lote\*, não pelo webhook/)
+    // O texto que cabe aparece inteiro, como ele é.
+    await expect(card.getByTestId('texto-do-cartao')).toHaveText(/pela \*importação em lote\*, não pelo webhook/)
     await expect(card.locator('blockquote :is(em, strong)')).toHaveCount(0)
 
     // Depois da resposta alta, a conversa continua seguindo o fim: o cartão fica à vista.
@@ -161,13 +161,15 @@ test('no app: o HTML de um texto aparece como texto, e a janela só roda o que �
   const demo = demoDir()
   const { page, close } = await launch({ demo })
   try {
-    await page.getByRole('button', { name: 'Memória (Ctrl+M)' }).click()
-    const front = page.getByRole('dialog', { name: 'Memória' }).locator('[data-testid^="frente-"]').first()
+    await page.getByRole('button', { name: 'Memória', exact: true }).click()
+    const memory = page.getByRole('dialog', { name: 'Memória' })
+    await memory.locator('summary', { hasText: 'Frentes' }).click()
+    const front = memory.locator('[data-testid^="frente-"]').first()
     await front.locator('summary').click()
     await front.getByRole('button', { name: 'Editar o cartão' }).click()
     await front.locator('textarea').fill('veja <code> <u/title=x>sublinhado')
     await front.getByRole('button', { name: 'Salvar' }).click()
-    const card = front.locator('.m-card')
+    const card = front.locator('.cartao-frente')
     await expect(card).toHaveText('veja <code> <u/title=x>sublinhado')
     await expect(card.locator('p > *')).toHaveCount(0)
 
@@ -184,8 +186,8 @@ test('no app: o HTML de um texto aparece como texto, e a janela só roda o que �
           }),
         src,
       )
-    expect(await run('leme://app/aparencia.js')).toBe('rodou')
-    for (const src of [pathToFileURL(outside).href, 'leme://app/..%2fpreload.cjs', 'leme://outro/aparencia.js']) expect(await run(src), src).toBe('barrado')
+    expect(await run('leme://app/inter-OFL.txt')).toBe('rodou')
+    for (const src of [pathToFileURL(outside).href, 'leme://app/..%2fpreload.cjs', 'leme://outro/inter-OFL.txt']) expect(await run(src), src).toBe('barrado')
 
     // Sem clique, nada abre: a página que tenta navegar sozinha fica onde está. Por último, porque o
     // Playwright espera essa navegação, que nunca termina, antes do próximo clique.

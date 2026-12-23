@@ -262,13 +262,13 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
 ## Executar uma ação aprovada
 
 - **O cartão é um só e genérico:** o verbo, o verbo em andamento, o feito, o que se pode trocar e o
-  link vêm do núcleo no protocolo; o app não pergunta o tipo da ação. Nasce recolhido (título, destino e
-  um resumo cortado pelo núcleo do próprio texto exato, nunca escrito à parte pelo cérebro), com o
-  texto inteiro, o porquê e a alternativa em «ver tudo». Um T3 nasce aberto, e um aviso ruim (CI
-  vermelho, conflito) fica à vista nos dois.
-- **«Turno contaminado» não aparece na tela.** No cartão, só quando é a contaminação que faz uma ação T1
-  pedir o Enter («o leme leu mensagens de outras pessoas; confira antes de confirmar»); em T2 e T3 o
-  Enter é a regra. A regra de segurança é a mesma.
+  link vêm do núcleo no protocolo; o app não pergunta o tipo da ação. O texto exato está sempre à vista (nunca um
+  resumo escrito à parte pelo cérebro): inteiro até 320 px, e acima disso rola dentro do cartão, com «ver tudo». O
+  porquê, a alternativa e o nível («visível a outras pessoas») ficam em «ver tudo»; o porquê de um quadro que o leme escolheu, à vista. Um T3 nasce
+  aberto, e «Difícil de desfazer» e um aviso ruim (CI vermelho, conflito) ficam à vista sempre.
+- **«Turno contaminado» não aparece na tela com esse nome.** O cartão diz em palavras: numa ação T1, que é a
+  contaminação que pede o Enter («o leme leu mensagens de outras pessoas; confira antes de confirmar»); em T2 e T3, em
+  que o Enter é a regra, que o texto usa mensagens de outras pessoas. A regra de segurança é a mesma.
 - **O cartão espera até o operador decidir.** Mensagem nova, outro cartão, `/clear` e fechar o leme não o
   expiram. Quem segura a aprovação é o núcleo: ela só vale para os argumentos que a tela mostrou (o
   `args_hash` vai no próprio `UPDATE`, e a aprovação guardada com o banco ocupado leva o dela), as
@@ -279,7 +279,7 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
   - As teclas são de um cartão só, o que as mostra. O que chega ou muda ao lado não as toma: ele fica com
     elas até se decidir.
   - O app manda sempre o id desse cartão, também no `x` e no merge, e só com ele à vista; senão a tecla
-    só leva até ele. O núcleo não escolhe cartão pelo app: da caixa dele vêm só mensagens e comandos.
+    só leva até ele. Coberto por um painel ou pela ficha, ele não está à vista. O núcleo não escolhe cartão pelo app: da caixa dele vêm só mensagens e comandos.
   - Um cartão que chega, muda, volta para perto ou ganha as teclas abre um intervalo (`ENTER_GUARD`) em
     que a tecla não vale, e a tela diz por quê. A tecla presa nunca passa: o app ignora a repetição, e na
     TUI, que não a distingue, cada tecla ignorada renova o intervalo.
@@ -305,14 +305,14 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
   head conferido: não passa pelo `agy`.
 - **O link do que a ação criou** vem do que a ferramenta ou o escritor devolveu, nunca do leitor, e só
   vale `http(s)`; o rótulo é o dito ao propor (limpo pelo núcleo), o da configuração ou o host.
-- **O que o corte esconde se diz.** O núcleo põe ao lado de «ver tudo» o que o resumo não mostra («mais 2
-  linhas, 1 link, menciona @ana»), e um cartão cujo escondido menciona todo mundo (`@channel`, `@here`)
+- **O que o corte esconde se diz.** O cartão cujo texto rola diz ao lado de «ver tudo» que ele continua, com os links e
+  as menções que o núcleo achou no que não coube («o texto continua e tem: 1 link, menciona @ana»), e um cartão cujo escondido menciona todo mundo (`@channel`, `@here`)
   nasce aberto, como um T3. Sem corte, nada se diz.
 - **Depois do portão, nenhum erro é recusa.** Um timeout, uma conexão fechada ou um 502 também chegam
   como resultado de ferramenta com `is_error`, e o servidor pode ter feito a escrita antes de o erro voltar;
   não dá para separar os dois, então o erro depois do portão, o resultado vazio ou cortado e a parada são
   `incerta` («a ferramenta devolveu um erro, e o card pode ter sido criado mesmo assim: confira no destino
-  antes de pedir de novo»), sem «tentar de novo». O texto da própria ferramenta fica em «ver tudo», não
+  antes de pedir de novo»), sem «tentar de novo». O texto da própria ferramenta fica em «O que a ferramenta respondeu», não
   na frase. A palavra «error» no título que o conector devolve não é erro. «Tentar de novo» existe só para
   o que falhou antes do portão. O link vem do campo de link do resultado em JSON (`url`, `permalink`,
   `link`, `html_url`), nunca do título, do texto nem da fala do escritor; sem campo, sem botão.

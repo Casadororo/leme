@@ -18,15 +18,17 @@ test('o que o operador manda guardar vira a linha «guardei na memória», depoi
       await box.press('Enter')
       const kept = page.getByTestId('guardado')
       const said = 'A consulta de pedidos da loja lê a tabela_pedidos sem UNION e sem HAVING, com um nome de aba por consulta.'
-      await expect(kept).toHaveText(`guardei na memória: ${said} desfazer`, { timeout: 30_000 })
-      await expect(page.locator('.done .think-head, .done summary')).toHaveText(/guardou 1 fato/)
+      await expect(kept.locator('span')).toHaveText(`Guardei na memória: ${said}`, { timeout: 30_000 })
+      await expect(kept.getByRole('button', { name: 'Desfazer' })).toBeVisible()
+      await expect(page.getByTestId('rodape')).toContainText('guardou 1 fato')
       // A linha vem depois da resposta e do pensamento.
-      const order = await page.locator('.column .text, .column .done, .column [data-testid="guardado"]').evaluateAll((els) => els.map((e) => e.className || 'guardado'))
-      expect(order.at(-1)).toBe('note kept')
+      const order = await page.locator('.column .text, .column [data-testid="rodape"], .column [data-testid="guardado"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid') ?? 'texto'))
+      expect(order).toContain('rodape')
+      expect(order.at(-1)).toBe('guardado')
       // Desfazer: o núcleo grava a marca do fato no log, e a linha fica riscada, sem o botão.
-      await kept.getByRole('button', { name: 'desfazer' }).click()
+      await kept.getByRole('button', { name: 'Desfazer' }).click()
       await expect(kept.locator('s')).toHaveText(said)
-      await expect(kept).toHaveText(`desfeito: ${said}`)
+      await expect(kept).toHaveText(`Desfeito: ${said}`)
       await expect(kept.getByRole('button')).toHaveCount(0)
       const log = path.join(demo, 'data', 'log')
       await expect

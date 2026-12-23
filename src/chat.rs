@@ -69,7 +69,7 @@ const KEEP: usize = 200;
 
 /// O que o `/fundo` acrescenta à mensagem: a ordem de aprofundar, que vem do operador.
 const FUNDO: &str = "[leme · /fundo: o operador pediu para aprofundar. Chame mcp__leme__aprofundar \
-                     com a pergunta e o contexto: a pesquisa roda fora da conversa, no painel, e o \
+                     com a pergunta e o contexto: a pesquisa roda fora da conversa, na barra, e o \
                      resultado chega numa próxima mensagem.]";
 
 /// O pedido que o cérebro já lia quando o leme fechou.
@@ -94,11 +94,11 @@ const THOUGHT: &str = "[leme · o turno anterior desta frente pensou a fundo. Se
 const HELP: &str =
     "/frente [nome]   lista as frentes, ou passa a falar com uma (cria o cartão se não existe)
 /mover <frente>  reenvia a última mensagem para outra frente (a linha da rota oferece voltar)
-/fundo <pergunta> começa uma pesquisa, que roda no painel fora da conversa
+/fundo <pergunta> começa uma pesquisa, que roda na barra fora da conversa
 /parar [id]      para os turnos rodando e as pesquisas deste leme; com o id, só aquela tarefa
 /abrir <id>      abre a conversa de uma tarefa (o resultado, a pergunta a responder, ou, rodando, o que
                  dizer a ela na próxima pausa); /frente volta
-/tarefas [id]    as tarefas do leme, como no painel; com o id (ou parte do nome), o detalhe
+/tarefas [id]    as tarefas do leme, como na barra; com o id (ou parte do nome), o detalhe
 /agenda          as ordens agendadas e os lembretes; /cancelar <id> tira uma
 /por-que         o que foi junto com a última mensagem
 /custo           quanto custou hoje e nesta conversa
@@ -189,6 +189,13 @@ pub enum Out {
         line: String,
         #[serde(default)]
         back: Option<String>,
+    },
+    /// A que mensagem (`Mine::id`) responde o que vem a seguir da frente `ws`: no começo do turno, e quando
+    /// ele lê outra no meio. Nulo: a nenhuma (a volta de uma análise). Com ela, a tela põe cada resposta
+    /// embaixo da mensagem dela, também com várias ao mesmo tempo.
+    Answers {
+        ws: String,
+        id: Option<String>,
     },
     /// Os passos de ferramenta enquanto o turno anda; a próxima linha os substitui. Turnos de frentes
     /// diferentes andam ao mesmo tempo: o `ws` de `Steps`, `Text`, `Partial` e `Done` diz de qual turno
@@ -614,6 +621,9 @@ pub struct Opened {
     /// A frente da conversa principal, para onde «← conversa principal» e `/frente` voltam; vazia na ficha
     /// (`Out::Side`), que não sai dela.
     pub back: String,
+    /// A tarefa que já saiu do painel (terminou há mais de `tasks::SHOWN_MS`): a tela não a tem mais.
+    #[serde(default)]
+    pub task: Option<Box<tasks::Task>>,
 }
 
 impl Opened {
@@ -634,6 +644,9 @@ impl Opened {
                     .unwrap_or_else(|| "(sem resultado)".into()),
             },
             back,
+            task: (t.ended_at)
+                .is_some_and(|e| time::now_ms() - e > tasks::SHOWN_MS)
+                .then(|| Box::new(t.clone())),
         }
     }
 }
@@ -704,8 +717,8 @@ pub enum In {
         #[cfg_attr(test, ts(optional))]
         enter: Option<bool>,
     },
-    /// O que o operador diz a um trabalho sem abrir a conversa dele: a resposta à pergunta, no bloco, no
-    /// painel ou na doca.
+    /// O que o operador diz a um trabalho sem abrir a conversa dele: a resposta à pergunta, na conversa ou
+    /// na ficha.
     Answer { id: String, text: String },
     /// Edita (com `text`) ou tira (sem) a mensagem `n` que o operador deixou para a tarefa e que ela
     /// ainda não leu (`tasks::retell`).
@@ -2197,6 +2210,8 @@ impl<'a> Chat<'a> {
                 (Some(Opened::of(&s, String::new())), deaf)
             }
             Ok((_, s)) if s.task.kind == "pesquisa" => (Some(Opened::of(&s, String::new())), None),
+            // Uma ação não tem conversa: o que há para ver dela já está na tarefa.
+            Ok((_, s)) if s.task.proposal.is_some() => (None, None),
             Ok((_, s)) => {
                 let why = format!("«{}» não tem uma conversa para abrir", s.task.title);
                 (None, Some(why))
@@ -2521,6 +2536,15 @@ impl<'a> Chat<'a> {
         if self.running.len() == 1 {
             self.out(Out::Busy { busy: true });
         }
+        let asker = match back {
+            Some(_) => None,
+            None => Some(requests::origin(&self.c, n)?),
+        };
+        self.out(Out::Answers {
+            ws: ws.clone(),
+            id: asker,
+        });
+        let heard = self.running[&ws].inbox.clone();
         let (tx, ended) = (self.tx.clone(), self.ended.0.clone());
         let (cfg, back) = (cfg.clone(), back.map(|b| b.task));
         std::thread::spawn(move || {
@@ -2528,6 +2552,10 @@ impl<'a> Chat<'a> {
             let mut shown = String::new();
             let mut lines: Vec<String> = Vec::new();
             let mut show = |e: Event| {
+                // Leu outra mensagem no meio: o que vem agora é a resposta dela.
+                if let id @ Some(_) = heard.lock().unwrap().asker.take() {
+                    tx.send(Out::Answers { ws: ws.clone(), id });
+                }
                 let line = match e {
                     Event::Tool(name, input) => {
                         // A leitura de código fica anotada no turno (a trava do `propor_card`).
@@ -4288,7 +4316,8 @@ fn action_task(cfg: &Config, p: &actions::Proposal) -> Res<Option<std::path::Pat
     let title = match kind {
         "merge" => p.args["alvo"].as_str().unwrap_or("?").to_string(),
         "conferência" => actions::target(p),
-        _ => context::cut(first.unwrap_or("?").trim(), 80),
+        // Sem as marcas do texto («*negrito*»), que num título aparecem cruas.
+        _ => context::cut(first.unwrap_or("?").replace('*', "").trim(), 80),
     };
     let s = tasks::Saved {
         task: Task {
@@ -4300,6 +4329,7 @@ fn action_task(cfg: &Config, p: &actions::Proposal) -> Res<Option<std::path::Pat
             place: actions::target(p),
             started_at: now,
             detail: vec![format!("proposta {} · {}", p.id, actions::title(&p.kind))],
+            proposal: Some(p.id),
             ..Task::default()
         },
         nucleo: Some(std::process::id()),
@@ -4778,11 +4808,11 @@ pub mod tests {
     /// O que foi à tela, sem os `Busy`.
     pub fn unbusy(rx: &Receiver<Out>) -> Vec<Out> {
         rx.try_iter()
-            .filter(|o| !matches!(o, Out::Busy { .. }))
+            .filter(|o| !matches!(o, Out::Busy { .. } | Out::Answers { .. }))
             .collect()
     }
 
-    /// O nome da variante de cada `Out`, na ordem, sem os `Busy`.
+    /// O nome da variante de cada `Out`, na ordem, sem os `Busy` nem os `Answers`.
     pub fn kinds(outs: &[Out]) -> Vec<String> {
         outs.iter()
             .map(|o| {
@@ -4791,7 +4821,7 @@ pub mod tests {
                     .unwrap()
                     .to_string()
             })
-            .filter(|t| t != "busy")
+            .filter(|t| t != "busy" && t != "answers")
             .collect()
     }
 
@@ -5205,7 +5235,7 @@ pub mod tests {
                 let made = crate::mcp::handle(&cfg, &msg).unwrap();
                 let made = made["result"]["content"][0]["text"].as_str().unwrap();
                 assert!(
-                    made.starts_with("comecei «animação» no acme/loja; ele aparece no painel. "),
+                    made.starts_with("comecei «animação» no acme/loja; ele aparece na barra. "),
                     "{made}"
                 );
                 actions::close_turn(&cfg);
@@ -5232,7 +5262,7 @@ pub mod tests {
             assert_eq!(
                 line,
                 Some(format!(
-                    "✓ comecei «animação» no acme/loja; ele aparece no painel{only}"
+                    "✓ comecei «animação» no acme/loja; ele aparece na barra{only}"
                 ))
             );
             assert!(crate::trust::trusted(&cfg, &repo));
@@ -6351,8 +6381,10 @@ pub mod tests {
         }
         assert_eq!(r.pending, ids, "nenhuma mensagem decide nem expira");
         assert!(
-            r.last_prompt
-                .contains(&format!("{} (card novo); {} (card novo)", ids[0], ids[1])),
+            r.last_prompt.contains(&format!(
+                "{} (Criar um card); {} (Criar um card)",
+                ids[0], ids[1]
+            )),
             "o cérebro sabe o que espera: {}",
             r.last_prompt
         );
@@ -6569,7 +6601,10 @@ pub mod tests {
             );
         }
 
-        let again = run(&cfg, vec![]);
+        let mut again = run(&cfg, vec![]);
+        let to = |o: &Out| matches!(o, Out::Answers { id: Some(_), .. });
+        assert!(again.iter().any(to), "a quem cada resposta é também volta");
+        again.retain(|o| !matches!(o, Out::Answers { .. }));
         assert_eq!(
             kinds(&again),
             [
@@ -6915,22 +6950,33 @@ pub mod tests {
     #[test]
     fn a_message_reaches_the_turn_that_is_running() {
         brain::tests::use_fake_claude();
+        // Cada resposta com o número da mensagem a que ela responde: a última que ele tinha lido.
         for (name, first, replies) in [
             (
                 "meio",
                 "NO_MEIO: a tabela duplicou?",
-                &["respondi aos dois"][..],
+                &[(1, "respondi aos dois")][..],
             ),
             (
                 "meio-fim",
                 "NO_MEIO DEPOIS_DO_FIM: a tabela duplicou?",
-                &["respondi ao primeiro", "e ao segundo"][..],
+                &[(0, "respondi ao primeiro"), (1, "e ao segundo")][..],
             ),
         ] {
             let cfg = config(name);
             cfg.ensure_data_dir().unwrap();
             let outs = run(&cfg, vec![line(first), line("e o frete?")]);
-            assert_eq!(texts(&outs), replies, "{outs:#?}");
+            let mut mine: Vec<Option<String>> = vec![];
+            let (mut asker, mut said) = (None, vec![]);
+            for o in &outs {
+                match o {
+                    Out::Mine { id, .. } => mine.push(id.clone()),
+                    Out::Answers { id, .. } => asker = mine.iter().position(|m| m == id),
+                    Out::Text { text, .. } => said.push((asker.unwrap(), text.as_str())),
+                    _ => {}
+                }
+            }
+            assert_eq!(said, replies, "{outs:#?}");
             let done = |o: &&Out| matches!(o, Out::Done { .. });
             assert_eq!(outs.iter().filter(done).count(), 1, "{outs:#?}");
             let queue = outs.iter().rev().find_map(|o| match o {
