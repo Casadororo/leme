@@ -45,17 +45,39 @@ test('cada cena vai até o fim sem erro na tela', async () => {
   }
 })
 
-/** O que o fim da cena tem de mostrar: a última resposta, os cartões que esperam e o que roda ou pergunta. */
+/** O que o fim da cena tem de mostrar, à vista na conversa: o que a pessoa mandou, a última resposta, cada cartão no estado
+ * dele, o resultado e a pergunta dos trabalhos, e o que ainda roda. */
 async function naTela(cena: string, w: World) {
-  const last = w.items.filter((i) => i.k === 'text').at(-1)
-  const cards = w.items.flatMap((i) => (i.k === 'proposal' && i.p.status === 'pendente' && i.p.kind !== 'pasta' && i.p.kind !== 'pr' ? [i.p.id] : []))
-  const tasks = Object.values(w.tasks).filter((x) => x.state === 'rodando' || (x.question && !x.question.answer))
-  const says = async () => letras((await t.page.locator('body').textContent()) ?? '')
-  if (last?.k === 'text') await expect.poll(says, `${cena}: a última resposta`).toContain(letras(last.text.split('\n')[0]).slice(0, 30))
-  for (const id of cards) await expect(t.page.getByTestId(`proposta-${id.replace(/\D/g, '')}`), `${cena}: o cartão ${id}`).toBeVisible()
+  const col = t.page.locator('.column').first()
+  const start = (x: string) => letras(x.split('\n')[0]).slice(0, 28)
+  const seen = () =>
+    col.evaluate((el) => {
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      let out = ''
+      while (walk.nextNode()) if (walk.currentNode.parentElement!.checkVisibility({ opacityProperty: true, visibilityProperty: true })) out += walk.currentNode.nodeValue
+      return out
+    })
+  const want: [string, string][] = w.items.flatMap((i): [string, string][] => {
+    if (i.k === 'mine') return i.queued ? [] : [['a mensagem', i.text]]
+    if (i.k === 'ask' && !w.tasks[i.task].question?.answer) return [['a pergunta', w.tasks[i.task].question!.text]]
+    return []
+  })
+  for (const [k, what] of [['text', 'a última resposta'], ['event', 'o último resultado']] as const) {
+    const last = w.items.filter((i) => i.k === k).at(-1)
+    const says = last?.k === 'text' ? last.text : last?.k === 'event' ? (w.tasks[last.task].summary ?? '') : ''
+    if (says) want.push([what, says])
+  }
+  for (const [what, text] of want) await expect.poll(async () => letras(await seen()), `${cena}: ${what}`).toContain(start(text))
+  for (const i of w.items) {
+    if (i.k !== 'proposal' || i.p.kind === 'pasta' || i.p.kind === 'pr') continue
+    const card = col.getByTestId(`proposta-${i.p.id.replace(/\D/g, '')}`)
+    await expect(card, `${cena}: o cartão ${i.p.id}`).toBeVisible()
+    await expect(card.locator('[data-key="n"]'), `${cena}: o cartão ${i.p.id}, ${i.p.status}`).toHaveCount(i.p.status === 'pendente' ? 1 : 0)
+  }
   // A lista de trabalhos mostra os primeiros e guarda o resto atrás de um «ver mais».
-  const seen = async () => (await Promise.all(tasks.map((x) => t.page.locator(`[data-testid="tarefa-${taskId(x)}"], [data-testid="espera-${taskId(x)}"]`).count()))).filter(Boolean).length
-  await expect.poll(seen, `${cena}: os trabalhos que rodam`).toBeGreaterThanOrEqual(Math.min(2, tasks.length))
+  const tasks = Object.values(w.tasks).filter((x) => x.state === 'rodando' || (x.question && !x.question.answer))
+  const live = async () => (await Promise.all(tasks.map((x) => t.page.locator(`[data-testid="tarefa-${taskId(x)}"], [data-testid="espera-${taskId(x)}"]`).count()))).filter(Boolean).length
+  await expect.poll(live, `${cena}: os trabalhos que rodam`).toBeGreaterThanOrEqual(Math.min(2, tasks.length))
 }
 
 /** Espera a tela parar: nenhum movimento, e nada muda de lugar nem de texto. No app, por mais que o tempo em que um cartão
@@ -93,6 +115,8 @@ test.describe('fotos', () => {
     const out = process.env.LEME_FOTOS!
     const page = await chrome.newPage()
     const mesa = await chrome.newPage()
+    // O Chromium sem janela esconde a barra de rolagem da página: some também no app, que a mostra ao lado da conversa.
+    await t.page.addInitScript(() => addEventListener('DOMContentLoaded', () => document.head.appendChild(document.createElement('style')).append('* { scrollbar-width: none !important }')))
     const all: (Dif & { em: string })[] = []
     const folhas: Folha[] = []
     // Uma cena que para não leva as outras: fica anotada, com o motivo, e a rodada segue.
@@ -321,7 +345,7 @@ function relato(all: (Dif & { em: string })[], paradas: string[], folhas: Folha[
     `# O que difere entre o app e a página\n\n${all.length} diferenças, ${rows.length} distintas.\n`,
     // A imagem é a prova; a lista só explica. O que muda na imagem e não tem linha é um furo da lista.
     '| folha | pontos que mudam | diferenças na lista | |\n|:-|-:|-:|:-|',
-    ...[...folhas].sort((a, b) => b.part - a.part).map((f) => `| ${f.em} | ${(f.part * 100).toFixed(1)}% | ${f.difs} | ${f.part > 0.003 && !f.difs ? 'A IMAGEM MUDA E A LISTA NÃO DIZ POR QUÊ' : ''} |`),
+    ...[...folhas].sort((a, b) => b.part - a.part).map((f) => `| ${f.em} | ${(f.part * 100).toFixed(2)}% | ${f.difs} | ${f.part > 0.0002 && !f.difs ? 'A IMAGEM MUDA E A LISTA NÃO DIZ POR QUÊ' : ''} |`),
     '',
     '| peça | em quê | página | app | vezes | onde ver |\n|:-|:-|:-|:-|-:|:-|',
     ...rows.map(({ d, n }) => `| ${cell(d.onde)} | ${d.que} | ${cell(d.pagina)} | ${cell(d.app)} | ${n} | ${d.em}, ${d.peca} |`),
