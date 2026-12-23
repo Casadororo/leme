@@ -1707,10 +1707,14 @@ impl<'a> Chat<'a> {
                         open.extend(requests::number(&self.c, id)?);
                     }
                 }
+                let mut back = Vec::new();
                 for m in requests::these(&self.c, &open)? {
-                    if !self.is_side(&m.ws) {
+                    // A que o `/mover` mandou de novo é a mesma na tela.
+                    let id = requests::origin(&self.c, m.n)?;
+                    if !self.is_side(&m.ws) && !back.contains(&id) {
+                        back.push(id.clone());
                         self.out(Out::Mine {
-                            id: Some(requests::origin(&self.c, m.n)?),
+                            id: Some(id),
                             text: m.text,
                             images: m.images,
                             ws: String::new(),
@@ -8801,6 +8805,20 @@ pub mod tests {
         assert_eq!((r.queue.len(), r.running.len()), (0, 2));
         r.settle().unwrap();
         assert_eq!((&*rows(&r)[5].1, sent("e os correios?")), ("loja", 1));
+
+        // Respondida, com uma análise dela ainda rodando, e mandada de novo a outra frente: volta uma vez só.
+        let mut study = tasks::Saved::default();
+        study.task.id = "analise:a".into();
+        study.task.from = Some(rows(&r)[5].0.clone());
+        study.espera = Some(tasks::Awaited::default());
+        tasks::save(&tasks::path(&cfg, "analise:a"), &study).unwrap();
+        r.input(In::Online { on: false }).unwrap();
+        r.handle("/mover pedidos").unwrap();
+        assert_eq!((r.queue.len(), rows(&r).len()), (1, 7));
+        assert_eq!(
+            cleared(&mut r),
+            [("e os correios?".to_string(), study.task.from.clone())]
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
