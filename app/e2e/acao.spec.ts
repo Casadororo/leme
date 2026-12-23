@@ -116,6 +116,10 @@ test('falhou: diz o motivo e «tentar de novo» roda de novo com o mesmo texto',
     await card.getByRole('button', { name: /^Criar/ }).click()
     await expect(card.getByTestId('decisao')).toContainText('Não deu certo', { timeout: 10_000 })
     await expect(card.getByTestId('decisao')).toContainText('não chamou a ferramenta')
+    // A linha dela em «Hoje» leva ao cartão, e não a uma ficha que não tem o que mostrar.
+    await page.getByTestId('grupo-terminado').getByRole('button', { name: /, falhou$/ }).first().click()
+    await expect(card).toHaveAttribute('data-achei', '')
+    await expect(page.getByTestId('ficha')).toHaveCount(0)
     fs.rmSync(path.join(demo, 'recusa'))
     await card.getByTestId('tentar-de-novo').click()
     await expect(card.getByTestId('executando')).toHaveText('Criando…', { timeout: 500 })

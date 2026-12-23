@@ -50,7 +50,8 @@ export function useRows(items: Item[], tasks: Record<string, Task>) {
     const t = setTimeout(() => bump((n) => n + 1), next + 100)
     return () => clearTimeout(t)
   }, [next])
-  return { list, lastAsk, said, now }
+  const keys = useMemo(() => list.map(rowKey), [list])
+  return { list, keys, lastAsk, said, now }
 }
 
 /** Quem é a linha, onde quer que ela esteja. */
@@ -60,7 +61,7 @@ function rowKey(r: Row): string | null {
   return it.k === 'card' ? `c:${it.p.id}` : it.k === 'text' ? it.id : it.k === 'kept' ? `k:${it.id}` : it.k === 'mine' && it.id ? it.id : null
 }
 
-export function Rows({ rows: { list, lastAsk, now }, going, tasks, opened = null, keyCard, asked, speaking, does }: { rows: ReturnType<typeof useRows>; /** O que se escreve agora: na principal, o das frentes; na ficha, só o dela (`only`). */ going: Omit<Parameters<typeof Going>[0], 'at'>; tasks: Record<string, Task>; /** A ficha aberta: o resultado dela não oferece abri-la. */ opened?: string | null; /** O cartão que as teclas da caixa vazia decidem. */ keyCard: Proposal | null; /** As mensagens que esperam uma resposta do operador. */ asked: Map<string, Asking>; speaking: string | null; does: Does }) {
+export function Rows({ rows: { list, lastAsk, now }, from = 0, going, tasks, opened = null, keyCard, asked, speaking, does }: { rows: ReturnType<typeof useRows>; /** A primeira linha que se desenha. */ from?: number; /** O que se escreve agora: na principal, o das frentes; na ficha, só o dela (`only`). */ going: Omit<Parameters<typeof Going>[0], 'at'>; tasks: Record<string, Task>; /** A ficha aberta: o resultado dela não oferece abri-la. */ opened?: string | null; /** O cartão que as teclas da caixa vazia decidem. */ keyCard: Proposal | null; /** As mensagens que esperam uma resposta do operador. */ asked: Map<string, Asking>; speaking: string | null; does: Does }) {
   // Um resultado entra acima do que espera: a linha segue a mesma (com o que se digitou nela), seja qual for a posição.
   const keys = new Set<string>()
   // O que vem depois e não conta: outra que terminou, uma nota, o fim do turno e o começo de uma que ainda anda.
@@ -100,7 +101,7 @@ export function Rows({ rows: { list, lastAsk, now }, going, tasks, opened = null
   })
   // Uma lista só: o cartão decidido, que deixa de esperar, continua a mesma peça.
   if (cards) drawn.splice(drawn.length - cards, 0, <Going key="acima" {...going} at={(ws) => own.has(ws)} />)
-  return [...drawn, <Going key="fim" {...going} at={(ws) => !own.has(ws)} />]
+  return [...drawn.slice(from), <Going key="fim" {...going} at={(ws) => !own.has(ws)} />]
 }
 
 /** O pensamento do turno em andamento, por frente: «Pensando», o relógio e os últimos passos em

@@ -1,10 +1,11 @@
 // A ficha: um trabalho ou uma pesquisa aberta ao lado, sem tirar a conversa da tela. O que é, o que faz agora ou a que
 // conclusão chegou, os passos, as fontes, os arquivos e os PRs; embaixo, a conversa sobre ela e a caixa que fala com
 // ela. O pedido, os passos dados, o modelo e o custo ficam recolhidos numa linha só, e só aqui.
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { Files, Now, Parts, Prs, Sources, Steps } from './details'
 import { Icon } from './icons'
 import { Fold, Mark } from './Mark'
+import { useFocus } from './Panel'
 import { ASKS, Summary, count, ended, named } from './pieces'
 import type { Opened } from './protocol/Opened'
 import type { Task } from './protocol/Task'
@@ -31,6 +32,8 @@ type Props = {
 }
 
 export default function Sheet({ t, opened, note, ask, talk, talked, box, close, stop }: Props) {
+  const aside = useRef<HTMLElement>(null)
+  useFocus(aside, true)
   const over = ended(t)
   const asks = t.state === ASKS
   const time = elapsed((t.ended_at ?? Date.now()) - t.started_at)
@@ -41,7 +44,7 @@ export default function Sheet({ t, opened, note, ask, talk, talked, box, close, 
   // O tempo já está no topo; o custo, a pesquisa pronta o diz nos próprios detalhes.
   const foot = [...t.detail, t.cost !== null && !t.detail.some((d) => d.includes('custou')) && `custou US$ ${t.cost.toFixed(2).replace('.', ',')}`].filter(Boolean)
   return (
-    <aside className="ficha" aria-label={t.title} data-testid="ficha" data-m="ficha">
+    <aside className="ficha" ref={aside} tabIndex={-1} aria-label={t.title} data-testid="ficha" data-m="ficha">
       <button className="icone fecha" aria-label="Fechar" title="Fechar (Esc)" onClick={close}>
         <Icon n="x" size={16} />
       </button>

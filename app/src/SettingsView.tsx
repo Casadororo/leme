@@ -339,7 +339,7 @@ function Analyses({ s, change }: { s: Settings; change: (s: Settings) => void })
   const set = (part: Partial<Settings['sessions']>) => change({ ...s, sessions: { ...l, ...part } })
   return (
     <>
-      <Row name="Para depois de" says="Parada esse tempo, a análise escreve na memória da frente um resumo do que fez e para. Ela fica no painel, e a próxima mensagem do assunto a retoma de onde parou.">
+      <Row name="Para depois de" says="Parada esse tempo, a análise escreve na memória da frente um resumo do que fez e para. Ela fica na barra, e a próxima mensagem do assunto a retoma de onde parou.">
         <Count label="Para depois de" value={l.idle_min} unit="min" set={(idle_min) => set({ idle_min })} />
       </Row>
       <Row name="Teto por análise" says="Quanto uma análise pode gastar do começo ao fim. Perto dele, o leme avisa; nele, ela não recebe mais pedidos.">

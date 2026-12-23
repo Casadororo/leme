@@ -8,9 +8,6 @@
 .talk { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-anchor: none; position: relative; display: flex; flex-direction: column; scrollbar-width: thin; scrollbar-gutter: stable both-edges; }
 .column { width: min(var(--col), 100cqi - 2 * var(--side)); margin: 0 auto auto; padding: 36px 0 18px; display: flex; flex-direction: column; gap: var(--gap); }
 .column > * { flex: none; }
-/* Lista longa: do que já ficou para trás, o navegador só desenha o que está à vista. O fim é desenhado sempre: uma peça que
- * acabou de chegar precisa do tamanho de verdade para se mover. */
-.column > :nth-last-child(n + 40) { content-visibility: auto; contain-intrinsic-size: auto 60px; }
 button.novas { position: sticky; bottom: 12px; align-self: center; flex: none; border-radius: 99px; box-shadow: var(--shadow-pop); }
 
 /* ---- o que a pessoa disse ---- */

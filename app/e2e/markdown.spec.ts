@@ -129,8 +129,6 @@ test('no app: a resposta em markdown, o link fora da janela, o cartão com o tex
       reply.className = 'resposta'
       const probe = document.createElement('div')
       probe.className = 'text md'
-      // Fora da vista, a coluna não desenha o item (content-visibility) e ele não teria largura.
-      reply.style.contentVisibility = 'visible'
       reply.append(probe)
       column.append(reply)
       const right = column.getBoundingClientRect().right

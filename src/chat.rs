@@ -2150,6 +2150,8 @@ impl<'a> Chat<'a> {
                 (Some(Opened::of(&s, String::new())), deaf)
             }
             Ok((_, s)) if s.task.kind == "pesquisa" => (Some(Opened::of(&s, String::new())), None),
+            // Uma ação não tem conversa: o que há para ver dela já está na tarefa.
+            Ok((_, s)) if s.task.proposal.is_some() => (None, None),
             Ok((_, s)) => {
                 let why = format!("«{}» não tem uma conversa para abrir", s.task.title);
                 (None, Some(why))
@@ -4253,6 +4255,7 @@ fn action_task(cfg: &Config, p: &actions::Proposal) -> Res<Option<std::path::Pat
             place: actions::target(p),
             started_at: now,
             detail: vec![format!("proposta {} · {}", p.id, actions::title(&p.kind))],
+            proposal: Some(p.id),
             ..Task::default()
         },
         nucleo: Some(std::process::id()),
