@@ -321,7 +321,7 @@ scene('a pesquisa: rodando na barra, pronta, e a conversa dela', async ({ page, 
 })
 
 scene('a pesquisa sem conclusão: onde parou', async ({ page, take }) => {
-  await say(page, '/fundo a remoção de 09/12 está na rcb?')
+  await say(page, '/fundo a remoção de 09/12 está na release?')
   await is(row(page, 'pesquisa'), 'sem conclusão', 30_000)
   await take('pesquisa-sem-conclusao')
 })
@@ -356,7 +356,7 @@ scene('o dia cheio: a barra, larga e na janela estreita', async ({ page, take })
   await take('barra-estreita')
 }, { env: { LEME_DEMO_DIA: 'cheio' } })
 
-for (const [prs, name] of [['1', 'prs'], ['muitos', 'prs-muitos']] as const)
+for (const [prs, name] of [['entrou', 'prs'], ['muitos', 'prs-muitos']] as const)
   scene(`os PRs que esperam você (${prs})`, async ({ page, take }) => {
     await page.getByTestId('porta-prs').click()
     await expect(page.getByTestId('painel-prs')).toBeVisible()

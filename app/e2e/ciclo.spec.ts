@@ -33,7 +33,7 @@ test('a pesquisa sem conclusão: o resultado diz que não achou, e a ficha, o pa
   const { page, close } = await launch()
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
-    await say(page, '/fundo a remoção de 09/12 está na rcb?')
+    await say(page, '/fundo a remoção de 09/12 está na release?')
     const block = page.locator('[data-testid^="bloco-pesquisa:"]')
     await expect(block).toHaveClass(/r-inconclusivo/, { timeout: 30_000 })
     await expect(block.locator('header')).toContainText('sem conclusão')

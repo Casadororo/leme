@@ -114,4 +114,12 @@ from: string | null,
 /**
  * O cartão que a aprovou, numa ação: é lá que se vê como ela acabou.
  */
-proposal: number | null, };
+proposal: number | null, 
+/**
+ * O trabalho que terminou em parte: o que «Pedir o que falta» manda a ele. Sem ele, não há o botão.
+ */
+rest: string | null, 
+/**
+ * O fim (`ended_at`) que o operador deixou como está, em parte: se ele roda de novo, deixa de valer.
+ */
+left: number | null, };

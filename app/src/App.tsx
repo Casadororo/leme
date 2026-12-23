@@ -401,6 +401,7 @@ export default function App() {
         agenda={chat.agenda}
         analyses={chat.analyses}
         prs={chat.waiting.length}
+        pulls={chat.prs.length > 0}
         front={chat.front}
         links={chat.links}
         idle={chat.busy ? 'Respondendo na conversa.' : acting ? 'Fazendo o que você aprovou.' : 'Nenhum trabalho em andamento.'}
@@ -486,7 +487,7 @@ export default function App() {
         )}
       </div>
       {panel === 'memoria' && <MemoryView known={memory} refs={refs} ask={ask} invalid={invalid} card={card} close={close} held={held} />}
-      {panel === 'prs' && <WaitingPanel items={chat.waiting} close={close} />}
+      {panel === 'prs' && <WaitingPanel items={chat.waiting} prs={chat.prs} at={chat.prsAt} close={close} />}
       {panel === 'config' && chat.settings && (
         <QuickSettings
           s={chat.settings}

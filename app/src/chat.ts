@@ -103,6 +103,8 @@ export type Chat = {
   waiting: Waiting[]
   /** O painel dos PRs: os abertos e os que entraram hoje. */
   prs: Pull[]
+  /** Quando o GitHub foi olhado e respondeu, pela última vez. */
+  prsAt: number | null
   /** Os pedidos que esperam uma resposta do operador, o mais antigo primeiro. */
   asking: Asking[]
   /** As regras de trabalho que valem agora, as padrão e as do operador. */
@@ -116,7 +118,7 @@ export type Chat = {
   moves: number
 }
 
-export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs: '', answers: {}, halted: {}, fates: {}, offline: false, front: 'geral', links: [], busy: false, tasks: {}, side: null, sides: {}, talks: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], prs: [], asking: [], rules: [], first: null, tapAt: 0, moves: 0 }
+export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs: '', answers: {}, halted: {}, fates: {}, offline: false, front: 'geral', links: [], busy: false, tasks: {}, side: null, sides: {}, talks: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], prs: [], prsAt: null, asking: [], rules: [], first: null, tapAt: 0, moves: 0 }
 
 const replyIds = new WeakMap<object, string>()
 let replies = 0
@@ -299,7 +301,7 @@ function apply(c: Chat, o: Action): Chat {
     case 'waiting':
       return { ...c, waiting: o.items }
     case 'prs':
-      return { ...c, prs: o.items }
+      return { ...c, prs: o.items, prsAt: o.at }
     case 'offline':
       return { ...c, offline: o.on }
     case 'welcome':
