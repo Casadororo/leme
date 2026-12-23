@@ -806,7 +806,7 @@ tarefa abre à direita dela (numa janela estreita, por cima), e a memória, os P
 um, cinza-grafite, claro ou escuro, com o âmbar só para o que precisa do operador. Cada resposta aparece palavra por
 palavra, já em markdown, no app e na TUI: nada do modelo vira HTML ativo (HTML cru escapado,
 imagem como texto, link só http, https e mailto, aberto fora da janela), e o cartão de proposta
-mostra o texto exato, sem formatar. Enquanto o cérebro pensa, uma linha mostra o passo de agora em palavras de
+mostra o texto exato (o do Slack, com o negrito e os links de cada linha). Enquanto o cérebro pensa, uma linha mostra o passo de agora em palavras de
 trabalho; quando o turno acaba, o rodapé da resposta resume («lembrou 3 · leu 2 arquivos · conferiu 1 PR») e abre os
 passos com um clique, com o tempo e o custo no fim (o «lembrou 3» abre a memória com as lembranças da resposta); cada
 passo diz o que leu («leu src/importacao.rs», «conferiu acme/loja#12»), sem nome de ferramenta nem de modelo.
