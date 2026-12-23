@@ -66,7 +66,7 @@ function of(f: Fate, c: Known, cards: Map<string, Card>): Receipt | null {
     case 'falhou':
       return { say: 'não deu certo', icon: 'alerta', tone: 'erro' }
     case 'parado':
-      return { say: 'interrompida', icon: 'parar' }
+      return { say: f.note || 'interrompida', icon: 'parar' }
     case 'respondido':
       return { say: 'respondida', icon: 'check', tone: 'ok' }
   }

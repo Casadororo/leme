@@ -126,6 +126,13 @@ test('«Guardei na memória» fica com a resposta que guardou, com outra mensage
   expect(chat.items.map((it) => (it.k === 'mine' ? it.text : it.k === 'kept' ? it.id : it.k))).toEqual(['pergunta 1', 'text', 'done', 1, 2, 'pergunta 2'])
 })
 
+test('quem para vê qual mensagem parou no meio e qual nem saiu da fila', () => {
+  const at = (n: number) => ({ t: 'mine', text: `pergunta ${n}`, id: uuid(n), images: [], ws: '' })
+  const fate = (n: number, note: string) => ({ t: 'fate', id: uuid(n), fate: 'parado', note, to: [] })
+  const chat = [at(1), at(2), { t: 'queue', items: [] }, fate(1, ''), fate(2, 'não foi: você parou')].reduce((c, o) => step(c, o as never), empty)
+  expect(Array.from(receipts(chat.items, chat), ([id, r]) => [id, r.say])).toEqual([[uuid(1), 'interrompida'], [uuid(2), 'não foi: você parou']])
+})
+
 test('o recibo do cartão feito diz o que aconteceu', () => {
   const said = (kind: string, done: string, to: string) => {
     const chat = [

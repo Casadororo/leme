@@ -168,7 +168,8 @@ chegou, nem a de um erro dele) liga o `Out::Offline`, e a tela pode dizer «sem 
 uns 3 minutos; o leme acaba o turno na quarta tentativa sem conexão, em uns 7 s (`docs/medidas.md`, seção 11), ou em até
 um minuto a mais quando ele ainda espera os conectores de cards ou do Slack.
 Enquanto isso, o vigia olha o GitHub a cada 20 s em vez de 5 min, e o leme confere o Claude (`probe`), só com a
-faixa ligada, com uma espera que cresce de 20 s a 5 min conforme o tempo sem rede: uma pergunta curta numa sessão à parte, sem ferramenta, uma por vez, com 20 s de prazo. Um erro
+faixa ligada, com uma espera que cresce de 20 s a 5 min conforme o tempo sem rede: uma pergunta curta numa sessão à parte, sem ferramenta, uma por vez, com 20 s de prazo. Ela não sobrevive ao
+leme fechado. No `agy`, em que cada uma deixa uma conversa guardada, a de tempo em tempo é só a cada 5 min. Um erro
 que o Claude respondeu (o limite da conta) também prova que há rede. A faixa sai com a conferência que dá certo. A
 primeira olhada no GitHub que dá certo depois da falha pede uma na hora: com o GitHub no ar e só o Claude fora, a mensagem não sai.
 

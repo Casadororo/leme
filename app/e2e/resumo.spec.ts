@@ -4,7 +4,7 @@
 // ontem às 19:07, e desde então dois PRs ficaram vermelhos, um pediu review e dois entraram.
 import { expect, test } from '@playwright/test'
 import { layout, type Event, type Item } from '../src/chat'
-import { launch, say } from './app'
+import { launch, openRow, say } from './app'
 
 test('o resumo fica sozinho na linha dele, sem se juntar aos avisos seguintes', () => {
   const ev = (id: number, kind: string): Item => ({ k: 'event', e: { t: 'event', id, at: 0, ws: null, kind, reference: '', line: '', open: null, link: null, task: null, detail: [], items: [], since: null } as Event })
@@ -78,6 +78,12 @@ test('o que muda com o cartão do dia aberto: o PR mergeado, o trabalho que falh
     const before = (hours: number, j: ReturnType<typeof job>) => ({ ...j, task: { ...j.task, done_at: at - hours * 3_600_000 } })
     await emit([before(8, job('lote', 'pronto', 'Dedup por tenant.')), before(14, job('prazo', 'pronto', 'Prazo certo.')), job('hoje', 'pronto', 'Acabou depois de abrir.')])
     await expect(day.getByRole('listitem')).toHaveText([/^Cupom/, 'prazoPrazo certo.', 'loteDedup por tenant.'])
+    // Começou há 9 h e acabou há 8, com o leme fechado: durou 1 h, e não até o leme abrir e ver.
+    await emit([{ t: 'event', id: 9002, at, ws: 'geral', kind: 'tarefa', reference: 'trabalho:lote', line: '', open: null, link: null, task: 'trabalho:lote', detail: [], since: null, items: [] }])
+    await expect(page.getByTestId('bloco-trabalho:lote').locator('header .dim')).toHaveText('em 1 h 00')
+    await openRow(page.getByTestId('tarefa-trabalho:lote'))
+    await expect(page.getByTestId('ficha').locator('header p')).toContainText('levou 1 h 00')
+    await page.keyboard.press('Escape')
     const espera = day.locator('.espera').getByRole('listitem')
     await emit([job('dedup', 'falhou', 'não achei a tabela'), job('frete', 'parado', 'parou sem terminar; escreva a ele para continuar'), job('cupom', 'parado', 'parou a seu pedido')])
     await expect(espera).toHaveText(['dedupfalhou: não achei a tabela', 'freteparou sem terminar; escreva a ele para continuar'])

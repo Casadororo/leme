@@ -1084,8 +1084,8 @@ pub fn run_watched(
         if asked.is_none()
             && (cancelled || stop.exists() || task_stop.as_ref().is_some_and(|s| s.exists()))
         {
-            if !sent {
-                // Parado antes do pedido: não há turno para interromper.
+            if !sent || rule["avulsa"] == true {
+                // Parado antes do pedido, ou o que ninguém relê: não há o que esperar de um interrupt.
                 out.stopped = true;
                 break;
             }

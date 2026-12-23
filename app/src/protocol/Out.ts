@@ -189,7 +189,8 @@ task: Opened | null, } | { "t": "side", id: string, task: Opened | null, note: s
  */
 fate: string, 
 /**
- * O que falta decidir, em `espera`; quando, em `agendado` («hoje às 17:30»).
+ * O que falta decidir, em `espera`; quando, em `agendado` («hoje às 17:30»); em `parado`, que ela
+ * nem saiu da fila.
  */
 note: string, 
 /**
