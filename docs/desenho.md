@@ -181,8 +181,9 @@ fechado, ou a máquina dormiu) é a da abertura do dia. Na mesma transação, el
 `resumo`: a linha «desde ontem às 19:07: …» com as mudanças dos PRs abertos e os merges que achou, um
 item por PR (o mergeado com a hora em que entrou), e a lista dos eventos que cobre (`cobre`). O `Out::Event` dele leva
 os itens e o começo do período (`items` e `since`), e com eles o app faz o cartão do dia (`Day.tsx`): «Espera você» são
-as perguntas, os cartões e os PRs que a barra já mostra; «Saiu», os itens que entraram ou trazem uma novidade boa e os trabalhos que
-terminaram naquele período; «Vem hoje», a agenda. As três listas são as de agora, então o que se resolve sai, e no dia seguinte
+as perguntas, os cartões e os PRs que a barra já mostra, e o trabalho ou a pesquisa que falhou ou parou sem o operador mandar; «Saiu», os itens que entraram ou trazem uma novidade boa e os trabalhos que
+terminaram naquele período, pela hora da última mensagem de cada um (`done_at`), e não pela hora em que o leme viu o fim (`ended_at`, de que
+o cérebro depende para receber o resultado); «Vem hoje», a agenda. As três listas são as de agora, então o que se resolve sai, e no dia seguinte
 o resumo volta a ser uma linha. Na TUI ele é sempre a linha. A conversa mostra só o resumo, que
 não se junta aos outros avisos; os eventos cobertos ficam no banco, e o cérebro recebe os do vigia como
 sempre. A anterior é lida dentro da transação: dois núcleos abertos não resumem duas vezes. Sem

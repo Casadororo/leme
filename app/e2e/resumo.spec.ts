@@ -55,3 +55,59 @@ test('na abertura do dia, o cartão diz o que espera você, o que saiu e o que v
     await close()
   }
 })
+
+test('o que muda com o cartão do dia aberto: o PR mergeado, o trabalho que falhou e a linha que se lê', async () => {
+  const { page, main, close } = await launch({ inspect: true, env: { LEME_DEMO_RESUMO: '1' } })
+  try {
+    await expect(page.getByTestId('dia')).toBeVisible()
+    // Daqui em diante, só o que o teste manda no lugar do núcleo.
+    const emit = (outs: unknown[]) => main(`(() => { const w = require('electron').BrowserWindow.getAllWindows()[0].webContents; for (const o of ${JSON.stringify(outs)}) w.send('leme:out', o) })()`)
+    const at = Date.now()
+    const pr = { name: 'acme/loja#50', title: 'Cupom', url: 'https://github.com/acme/loja/pull/50' }
+    const wait = { ...pr, what: 'pronto para o merge', kind: 'pronta' }
+    const day = page.getByTestId('dia')
+    await emit([{ t: 'clear' }, { t: 'waiting', items: [wait] }, { t: 'event', id: 9001, at, ws: null, kind: 'resumo', reference: '', line: '08:00 · desde ontem às 19:07: 1 PR aprovado', open: null, link: null, task: null, detail: [], since: at - 13 * 3_600_000, items: [{ ...pr, what: ['aprovado'], at: null }] }])
+    await expect(day.getByRole('listitem')).toHaveText(['acme/loja#50pronto para o merge'])
+    await emit([{ t: 'waiting', items: [] }, { t: 'prs', items: [{ ...pr, state: 'entrou', what: '', task: null, at }], at }])
+    await expect(day.getByRole('listitem')).toHaveText([/^Cupomacme\/loja#50 entrou às \d\d:\d\d$/])
+
+    // O que falhou ou parou sozinho espera a pessoa, e sai quando volta a andar; o que ela mesma parou, não.
+    const job = (id: string, state: string, summary: string) => ({ t: 'task', task: { id: `trabalho:${id}`, kind: 'trabalho', title: id, ws: 'geral', state, place: 'loja', started_at: at - 9 * 3_600_000, ended_at: at + 60_000, done_at: null, since: '', progress: null, summary, detail: [], text: null, open: `/abrir trabalho:${id}`, link: null, stop: null, plan: [], wanted: [], sources: [], files: [], prs: [], options: [], cost: null, told: [], agenda: null, from: null, proposal: null } })
+    // O que acabou com o leme fechado saiu, ainda que o núcleo só o tenha visto ao abrir.
+    const closed = job('lote', 'pronto', 'Dedup por tenant.')
+    await emit([{ ...closed, task: { ...closed.task, done_at: at - 8 * 3_600_000 } }, job('hoje', 'pronto', 'Acabou depois de abrir.')])
+    await expect(day.getByRole('listitem')).toHaveText([/^Cupom/, 'loteDedup por tenant.'])
+    const espera = day.locator('.espera').getByRole('listitem')
+    await emit([job('dedup', 'falhou', 'não achei a tabela'), job('frete', 'parado', 'parou sem terminar; escreva a ele para continuar'), job('cupom', 'parado', 'parou a seu pedido')])
+    await expect(espera).toHaveText(['dedupfalhou: não achei a tabela', 'freteparou sem terminar; escreva a ele para continuar'])
+    await emit([job('dedup', 'rodando', ''), job('frete', 'rodando', '')])
+    await expect(espera).toHaveCount(0)
+
+    await emit(Array.from({ length: 30 }, (_, i) => ({ t: 'text', ws: 'geral', text: `linha ${i} da conversa`, brief: false })))
+    await expect(page.getByText('linha 29 da conversa')).toBeInViewport()
+    await page.mouse.move(700, 300)
+    await page.mouse.wheel(0, -500)
+    await page.waitForTimeout(500)
+    const top = () => page.getByText('linha 15 da conversa').evaluate((e) => Math.round(e.getBoundingClientRect().top))
+    const [was, tall] = [await top(), (await day.boundingBox())!.height]
+    await emit([{ t: 'waiting', items: [wait, { ...wait, url: `${pr.url}1`, name: 'acme/loja#501' }] }])
+    await expect.poll(async () => (await day.boundingBox())!.height).toBeGreaterThan(tall)
+    expect(await top()).toBe(was)
+  } finally {
+    await close()
+  }
+})
+
+test('à meia-noite, o cartão do dia vira a linha do resumo sem nada chegar', async () => {
+  const { page, close } = await launch({ env: { LEME_DEMO_RESUMO: '1' } })
+  try {
+    await page.clock.install({ time: new Date() })
+    await page.reload()
+    await expect(page.getByTestId('dia')).toBeVisible()
+    await page.clock.fastForward('24:00:00')
+    await expect(page.getByTestId('dia')).toHaveCount(0)
+    await expect(page.locator('.column .event', { hasText: 'desde ontem' })).toBeVisible()
+  } finally {
+    await close()
+  }
+})

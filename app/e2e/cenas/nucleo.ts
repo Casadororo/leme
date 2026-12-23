@@ -257,6 +257,7 @@ export class Nucleo {
       place: t.place,
       started_at: this.ms(t.start),
       ended_at: over ? this.ms(t.end!) : null,
+      done_at: over ? this.ms(t.end!) : null,
       since: `há ${Math.max(0, Math.round((now - t.start) / 60))} min`,
       progress: over || asks ? null : (t.now ?? null),
       summary: asks ? t.question!.text : (t.summary ?? null),

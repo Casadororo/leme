@@ -17,6 +17,7 @@ import type { SessionRow } from './protocol/SessionRow'
 import type { Settings } from './protocol/Settings'
 import type { Task } from './protocol/Task'
 import type { Told } from './protocol/Told'
+import type { Pull } from './protocol/Pull'
 import type { Waiting } from './protocol/Waiting'
 
 type Of<T extends Out['t']> = Extract<Out, { t: T }>
@@ -95,6 +96,8 @@ export type Chat = {
   analyses: SessionRow[]
   /** Os PRs parados por causa do operador, o que mais trava primeiro. */
   waiting: Waiting[]
+  /** O painel dos PRs: os abertos e os que entraram hoje. */
+  prs: Pull[]
   /** Os pedidos que esperam uma resposta do operador, o mais antigo primeiro. */
   asking: Asking[]
   /** As regras de trabalho que valem agora, as padrão e as do operador. */
@@ -108,7 +111,7 @@ export type Chat = {
   moves: number
 }
 
-export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs: '', answers: {}, fates: {}, offline: false, first: null, front: 'geral', links: [], busy: false, tasks: {}, side: null, sides: {}, talks: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], asking: [], rules: [], tapAt: 0, moves: 0 }
+export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs: '', answers: {}, fates: {}, offline: false, first: null, front: 'geral', links: [], busy: false, tasks: {}, side: null, sides: {}, talks: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], prs: [], asking: [], rules: [], tapAt: 0, moves: 0 }
 
 const replyIds = new WeakMap<object, string>()
 let replies = 0
@@ -290,12 +293,12 @@ function apply(c: Chat, o: Action): Chat {
       return { ...c, rules: o.rules }
     case 'waiting':
       return { ...c, waiting: o.items }
+    case 'prs':
+      return { ...c, prs: o.items }
     case 'offline':
       return { ...c, offline: o.on }
     case 'welcome':
       return { ...c, first: o.first }
-    case 'prs':
-      return c // o painel dos PRs, que esta tela ainda não mostra
     case 'asking':
       return { ...c, asking: o.items }
     case 'got':

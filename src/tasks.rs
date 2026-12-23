@@ -103,6 +103,11 @@ pub struct Task {
     pub started_at: i64,
     #[cfg_attr(test, ts(type = "number | null"))]
     pub ended_at: Option<i64>,
+    /// Quando ele de fato acabou (a última mensagem dele). Com o leme fechado, `ended_at` é a hora em que o leme
+    /// abriu e viu.
+    #[serde(default)]
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub done_at: Option<i64>,
     /// `há 12 min`, desde o começo.
     pub since: String,
     /// A linha ao vivo de quem está rodando.
