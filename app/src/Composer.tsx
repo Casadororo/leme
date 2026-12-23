@@ -2,7 +2,7 @@
 // embaixo, por que a tecla não valeu. A da ficha fala com a tarefa aberta, só com texto.
 import { useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { keyFor, nextCard, type Chat } from './chat'
-import { Speaking, SpeakingButtons, useDictation, type Ears } from './Dictation'
+import { Misheard, Speaking, SpeakingButtons, useDictation, type Ears } from './Dictation'
 import { Icon } from './icons'
 import { pick, type Picked } from './pictures'
 import { ended, toldState } from './pieces'
@@ -68,7 +68,7 @@ export default function Composer({
     if (straight(chat, said, text) && send(deep && !said.startsWith('/') ? `/fundo ${said}` : said)) return setDeep(false)
     setText(after(text, said))
     back()
-  })
+  }, () => back())
   const back = useBack(inputRef, d.on)
 
   const go = () => {
@@ -109,7 +109,6 @@ export default function Composer({
     }
   }
   const empty = !text.trim() && !pics.length
-  const err = d.err ?? voice.error
   return (
     <footer className="caixa composer">
       {motor}
@@ -127,6 +126,8 @@ export default function Composer({
           {strip}
         </p>
       )}
+      {d.err && <Misheard said={d.err} again={d.toggle} close={() => (d.hush(), inputRef.current?.focus())} />}
+      {voice.error && <Misheard said={[voice.error]} close={() => (voice.clearError(), inputRef.current?.focus())} />}
       <div className={`caixa-dentro ${d.on ? 'gravando' : ''}`} onDragOver={(e) => e.preventDefault()} onDrop={drop}>
         {pics.length > 0 && (
           <div className="anexos" data-testid="na-caixa">
@@ -142,7 +143,7 @@ export default function Composer({
         )}
         <Speaking d={d} />
         {/* Gravando, o que já se escreveu fica guardado e volta com a transcrição. */}
-        <textarea ref={inputRef} hidden={d.on} aria-label="mensagem" placeholder="Peça, pergunte, corrija" value={text} rows={1} onChange={(e) => setText(e.target.value)} onKeyDown={key} onPaste={paste} autoFocus />
+        <textarea ref={inputRef} hidden={d.on} aria-label="mensagem" placeholder="Peça, pergunte, corrija" value={text} rows={1} onChange={(e) => (setText(e.target.value), d.hush(), voice.clearError())} onKeyDown={key} onPaste={paste} autoFocus />
         <div className="botoes">
           {!d.on && (
             <>
@@ -184,11 +185,6 @@ export default function Composer({
           )}
         </div>
       </div>
-      {err && (
-        <p className="sob mal" data-testid="erro-voz">
-          {err}
-        </p>
-      )}
       {/* O lugar da frase é fixo, no respiro sob a caixa: ela aparecer não empurra a conversa. */}
       <p className="sob tecla" role="status" data-testid="tecla">
         {why && <span className="entra">{why}</span>}
@@ -229,12 +225,13 @@ export function SideBox({
     // A ficha pode ter fechado enquanto se transcrevia: o rascunho a espera.
     setText((drafts[t.id] = after(text, said)))
     back()
-  })
+  }, () => back())
   const back = useBack(input, d.on)
   const go = () => send(text) && setText('')
   return (
     <footer className="caixa do-lado" data-m="caixa-lado">
       {t.kind !== 'trabalho' && <ToldQueue t={t} retell={retell} />}
+      {d.err && <Misheard said={d.err} again={d.toggle} close={() => (d.hush(), input.current?.focus())} />}
       <div className={`caixa-dentro ${d.on ? 'gravando' : ''}`}>
         <Speaking d={d} />
         <textarea
@@ -245,7 +242,7 @@ export function SideBox({
           disabled={off}
           value={text}
           rows={1}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => (setText(e.target.value), d.hush())}
           onKeyDown={(e) => {
             if (e.key !== 'Enter' || e.shiftKey || e.altKey || e.nativeEvent.isComposing) return
             e.preventDefault()
@@ -263,11 +260,6 @@ export function SideBox({
           )}
         </div>
       </div>
-      {d.err && (
-        <p className="sob mal" data-testid="erro-voz">
-          {d.err}
-        </p>
-      )}
       <p className="sob tecla" role="status" data-testid="tecla-ficha">
         {why && <span className="entra">{why}</span>}
       </p>

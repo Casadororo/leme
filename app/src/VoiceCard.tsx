@@ -9,7 +9,7 @@ export type Need = 'stt' | 'tts' | 'both'
 export const voiceReady = (s: VoiceStatus, need: Need) => (need === 'tts' || s.stt_ready) && (need === 'stt' || s.tts_local_ready)
 
 const mb = (bytes: number) => Math.round(bytes / 1e6)
-const sentence = (s: string) => `${s.charAt(0).toUpperCase()}${s.slice(1)}.`
+export const sentence = (s: string) => `${s.charAt(0).toUpperCase()}${s.slice(1)}.`
 
 type Props = {
   status: VoiceStatus

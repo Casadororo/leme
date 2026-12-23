@@ -1,29 +1,35 @@
 // O ditado numa caixa: grava, manda transcrever e devolve o texto à caixa em que se falou. Só uma grava por vez.
 import { useEffect, useRef, useState, type RefObject } from 'react'
+import { Icon } from './icons'
 import type { useVoice } from './useVoice'
+import { sentence } from './VoiceCard'
 import { MAX_RECORD_SECS, startRecording, type Recording } from './voice'
 
 /** Quantas medidas do som a onda mostra, da mais velha à de agora. */
 const WAVE = 48
 
+/** O que houve e, se ajuda, o que fazer. */
+type Said = [string, string?]
+
 /** O que o atalho chama: a caixa que está ditando ou, sem nenhuma, a que tem o cursor. */
 export type Ears = { main?: () => void; side?: () => void; on?: () => void }
 
-/** `got` recebe o que se falou, também se a caixa saiu da tela enquanto se transcrevia. */
-export function useDictation(slot: 'main' | 'side', ears: RefObject<Ears>, voice: ReturnType<typeof useVoice>, got: (said: string) => void) {
+/** `got` recebe o que se falou, também se a caixa saiu da tela enquanto se transcrevia; `lost`, quando não deu. */
+export function useDictation(slot: 'main' | 'side', ears: RefObject<Ears>, voice: ReturnType<typeof useVoice>, got: (said: string) => void, lost: () => void) {
   const [state, setState] = useState<'idle' | 'recording' | 'transcribing'>('idle')
   const [secs, setSecs] = useState(0)
   const [wave, setWave] = useState<number[]>([])
-  const [err, setErr] = useState<string | null>(null)
+  const [err, setErr] = useState<Said | null>(null)
   const rec = useRef<Recording | null>(null)
   const gone = useRef(false)
-  const now = useRef({ got, voice })
-  now.current = { got, voice }
+  const now = useRef({ got, lost, voice })
+  now.current = { got, lost, voice }
 
-  const idle = (why: string | null = null) => {
+  const idle = (why: Said | null = null) => {
     ears.current.on = undefined
     setState('idle')
     setErr(why)
+    if (why) now.current.lost()
   }
   const cancel = () => {
     rec.current?.cancel()
@@ -39,14 +45,14 @@ export function useDictation(slot: 'main' | 'side', ears: RefObject<Ears>, voice
     onTranscript.current = (spoken, error) => {
       onTranscript.current = null
       const said = spoken.trim()
-      idle(error ?? (said ? null : 'não ouvi fala no áudio'))
+      idle(error ? [error] : said ? null : ['não consegui ouvir você', 'Fale um pouco mais alto.'])
       if (!error && said) now.current.got(said)
     }
     try {
       transcribe((await r.stop()).wav_b64)
     } catch (e) {
       onTranscript.current = null
-      idle(e instanceof Error ? e.message : 'erro ao encerrar gravação')
+      idle([e instanceof Error ? e.message : 'erro ao encerrar gravação'])
     }
   }
   const record = async () => {
@@ -64,7 +70,7 @@ export function useDictation(slot: 'main' | 'side', ears: RefObject<Ears>, voice
       setWave([])
       setState('recording')
     } catch (e) {
-      idle(e instanceof Error ? e.message : 'não foi possível abrir o microfone')
+      idle([e instanceof Error ? e.message : 'não foi possível abrir o microfone'])
     }
   }
   const toggle = () => {
@@ -105,7 +111,7 @@ export function useDictation(slot: 'main' | 'side', ears: RefObject<Ears>, voice
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  return { on: state !== 'idle', state, secs, wave, err, toggle, cancel, finish }
+  return { on: state !== 'idle', state, secs, wave, err, hush: () => setErr(null), toggle, cancel, finish }
 }
 type Dictation = ReturnType<typeof useDictation>
 
@@ -136,4 +142,23 @@ export const SpeakingButtons = ({ d }: { d: Dictation }) => (
       Transcrever
     </button>
   </>
+)
+
+/** O que deu errado ao ouvir a pessoa ou ao ler em voz alta, em cima da caixa como o «Sem rede»: fica até ela gravar de
+ * novo, escrever ou fechar. */
+export const Misheard = ({ said: [what, then], again, close }: { said: Said; again?: () => void; close: () => void }) => (
+  <div className="faixa aviso entra" role="status">
+    <Icon n="mic" size={15} />
+    <span data-testid="erro-voz">
+      <b>{sentence(what)}</b> {then}
+    </span>
+    {again && (
+      <button className="link" onClick={again}>
+        Gravar de novo
+      </button>
+    )}
+    <button className="icone" aria-label="Fechar o aviso" title="Fechar" onClick={close}>
+      <Icon n="x" size={14} />
+    </button>
+  </div>
 )

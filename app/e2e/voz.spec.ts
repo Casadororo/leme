@@ -160,7 +160,7 @@ test('o núcleo caiu com a gravação na mão: a caixa volta, com o que havia ne
     await expect(page.getByTestId('transcrevendo')).toHaveCount(0)
     await expect(box).toBeVisible()
     await expect(box).toHaveValue('o que já estava aqui')
-    await expect(page.getByTestId('erro-voz')).toHaveText('o leme religou e perdeu esta gravação: grave de novo')
+    await expect(page.getByTestId('erro-voz')).toHaveText('O leme religou e perdeu esta gravação: grave de novo.')
   } finally {
     await close()
     await removeDir(demo)
@@ -282,9 +282,24 @@ test('ditado sem fala, com o envio automático ligado: não envia nada e diz que
     await expect(page.getByTestId('gravando')).toBeVisible()
     await page.waitForTimeout(700)
     await page.getByTestId('transcrever').click()
-    await expect(page.getByText('não ouvi fala no áudio')).toBeVisible()
+    const said = page.getByTestId('erro-voz')
+    const box = page.getByLabel('mensagem')
+    await expect(said).toHaveText('Não consegui ouvir você. Fale um pouco mais alto.')
     await expect(page.locator('.mine')).toHaveCount(0)
-    await expect(page.getByLabel('mensagem')).toHaveValue('')
+    await expect(box).toHaveValue('')
+    // O aviso fica em cima da caixa, e sai ao gravar de novo, ao escrever ou no fechar.
+    expect((await said.boundingBox())!.y).toBeLessThan((await box.boundingBox())!.y)
+    await page.getByRole('button', { name: 'Gravar de novo' }).click()
+    await expect(page.getByTestId('gravando')).toBeVisible()
+    await expect(said).toHaveCount(0)
+    await page.waitForTimeout(700)
+    await page.getByTestId('transcrever').click()
+    await expect(said).toBeVisible()
+    // O cursor voltou à caixa: escreve sem clicar nela.
+    await expect(box).toBeFocused()
+    await page.keyboard.type('escrevo então')
+    await expect(box).toHaveValue('escrevo então')
+    await expect(said).toHaveCount(0)
   } finally {
     await close()
   }

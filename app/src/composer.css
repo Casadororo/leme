@@ -35,9 +35,13 @@ button.tira { position: absolute; top: -7px; right: -7px; width: 20px; min-heigh
 /* O que se precisa saber antes de escrever, em cima da caixa. */
 .faixa { display: flex; align-items: center; gap: 8px; font-size: var(--t-s); color: var(--dim); min-width: 0; }
 .faixa > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.faixa.semrede { gap: 7px; padding: 8px 14px; background: var(--surface2); border-radius: 10px; }
-.semrede > span { white-space: normal; }
-.semrede b { color: var(--fg); font-weight: var(--strong); }
+.faixa:is(.semrede, .aviso) { gap: 7px; padding: 8px 14px; background: var(--surface2); border-radius: 10px; }
+.faixa:is(.semrede, .aviso) > span { white-space: normal; }
+.faixa b { color: var(--fg); font-weight: var(--strong); }
+.faixa.aviso { padding: 4px 6px 4px 14px; }
+/* O erro de um programa de fora pode vir sem fim: rola, e a caixa não sai da tela. */
+.faixa.aviso > span { flex: 1; max-height: 6.5em; overflow-y: auto; overflow-wrap: anywhere; }
+.faixa.aviso button.link { flex: none; margin: 0 4px; font-size: inherit; }
 .told { display: grid; gap: 3px; font-size: var(--t-s); }
 .told-row { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--dim); }
 .told-row .t-text { color: var(--fg); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -46,6 +50,5 @@ button.tira { position: absolute; top: -7px; right: -7px; width: 20px; min-heigh
 /* O que ela tem a dizer embaixo: o respiro sob a caixa já tem o tamanho da frase. */
 .sob { display: flex; align-items: center; gap: 8px; margin-top: -4px; padding-left: 14px; font-size: var(--t-xs); line-height: 16px; color: var(--dim); }
 .sob button.link { font-size: inherit; }
-.sob.mal { color: var(--fail); }
 .sob.tecla { height: 18px; margin-top: -10px; align-items: flex-end; }
 .caixa.do-lado .sob.tecla { height: 14px; }
