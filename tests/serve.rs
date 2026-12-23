@@ -400,6 +400,56 @@ fn each_message_leads_to_what_was_born_from_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// O dia: o painel com um PR de cada estado, a aprovação e o merge dos que nasceram de um trabalho do
+/// leme na conversa, e o resumo da manhã com os itens.
+#[test]
+fn the_day_has_every_pr_and_the_summary_has_its_items() {
+    let core = |name: &str, var: &str, value: &str| {
+        let dir = std::env::temp_dir().join(format!("leme-serve-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cmd = demo(&dir);
+        cmd.env(var, value);
+        (dir, Core::start(cmd))
+    };
+    let (dir, mut s) = core("prs", "LEME_DEMO_PRS", "entrou");
+    let (mut said, mut prs) = (vec![], Value::Null);
+    while said.len() < 2 || prs["items"].as_array().is_none_or(|p| p.len() < 9) {
+        let v = s.recv();
+        match v["t"].as_str() {
+            Some("event") if v["kind"] == "pr" => said.push(v),
+            Some("prs") => prs = v,
+            _ => {}
+        }
+    }
+    for (v, end) in said.iter().zip([
+        "ana aprovou acme/loja#61",
+        "ana aprovou, e acme/loja#62 entrou",
+    ]) {
+        assert!(v["line"].as_str().unwrap().ends_with(end), "{v}");
+        assert_eq!(v["task"], "trabalho:etiqueta");
+    }
+    assert!(prs["at"].is_i64(), "{prs}");
+    for state in ["vermelho", "revisao", "aberto", "entrou", "review"] {
+        let items = prs["items"].as_array().unwrap();
+        assert!(items.iter().any(|p| p["state"] == state), "{state}: {prs}");
+    }
+    close(s);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let (dir, mut s) = core("resumo", "LEME_DEMO_RESUMO", "1");
+    let day = loop {
+        let v = s.recv();
+        if v["kind"] == "resumo" {
+            break v;
+        }
+    };
+    assert_eq!(day["items"].as_array().unwrap().len(), 5, "{day}");
+    assert_eq!(day["items"][0]["what"], json!(["CI vermelho"]));
+    assert!(day["since"].is_i64(), "{day}");
+    close(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// O `/fundo` não prende o chat: a ferramenta volta na hora com o id e o turno fecha; a pesquisa
 /// roda em segundo plano como tarefa do painel, com o andamento, enquanto outra frente conversa; no
 /// fim ela fica `pronto` com o resumo, e a linha «terminou» chega na conversa. Fechado o núcleo no

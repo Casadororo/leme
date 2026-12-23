@@ -250,6 +250,8 @@ function apply(c: Chat, o: Action): Chat {
       return { ...c, rules: o.rules }
     case 'waiting':
       return { ...c, waiting: o.items }
+    case 'prs':
+      return c // o painel dos PRs, que esta tela ainda não mostra
     case 'asking':
       return { ...c, asking: o.items }
     case 'got':
@@ -374,8 +376,8 @@ export function layout(items: Item[]): Row[] {
     else if (e.kind === 'resumo') rows.push({ k: 'day', e })
     else {
       const k = START.includes(e.kind) && e.task ? 'start' : 'events'
-      // O lembrete fica numa linha só dele, nunca no meio dos avisos seguidos.
-      const alone = (x: Event) => x.kind === 'lembrete' || x.kind === 'analise'
+      // O lembrete, a análise e o que houve com o PR de um trabalho dizem algo na própria linha: ficam sozinhos.
+      const alone = (x: Event) => ['lembrete', 'analise', 'pr'].includes(x.kind)
       if (last?.k === k && !alone(e) && !last.es.some(alone)) last.es.push(e)
       else rows.push({ k, es: [e] })
     }
