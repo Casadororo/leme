@@ -65,7 +65,7 @@ const KEEP: usize = 200;
 
 /// O que o `/fundo` acrescenta à mensagem: a ordem de aprofundar, que vem do operador.
 const FUNDO: &str = "[leme · /fundo: o operador pediu para aprofundar. Chame mcp__leme__aprofundar \
-                     com a pergunta e o contexto: a pesquisa roda fora da conversa, no painel, e o \
+                     com a pergunta e o contexto: a pesquisa roda fora da conversa, na barra, e o \
                      resultado chega numa próxima mensagem.]";
 
 /// O pedido que o cérebro já lia quando o leme fechou.
@@ -90,11 +90,11 @@ const THOUGHT: &str = "[leme · o turno anterior desta frente pensou a fundo. Se
 const HELP: &str =
     "/frente [nome]   lista as frentes, ou passa a falar com uma (cria o cartão se não existe)
 /mover <frente>  reenvia a última mensagem para outra frente (a linha da rota oferece voltar)
-/fundo <pergunta> começa uma pesquisa, que roda no painel fora da conversa
+/fundo <pergunta> começa uma pesquisa, que roda na barra fora da conversa
 /parar [id]      para os turnos rodando e as pesquisas deste leme; com o id, só aquela tarefa
 /abrir <id>      abre a conversa de uma tarefa (o resultado, a pergunta a responder, ou, rodando, o que
                  dizer a ela na próxima pausa); /frente volta
-/tarefas [id]    as tarefas do leme, como no painel; com o id (ou parte do nome), o detalhe
+/tarefas [id]    as tarefas do leme, como na barra; com o id (ou parte do nome), o detalhe
 /agenda          as ordens agendadas e os lembretes; /cancelar <id> tira uma
 /por-que         o que foi junto com a última mensagem
 /custo           quanto custou hoje e nesta conversa
@@ -666,8 +666,8 @@ pub enum In {
         #[cfg_attr(test, ts(optional))]
         enter: Option<bool>,
     },
-    /// O que o operador diz a um trabalho sem abrir a conversa dele: a resposta à pergunta, no bloco, no
-    /// painel ou na doca.
+    /// O que o operador diz a um trabalho sem abrir a conversa dele: a resposta à pergunta, na conversa ou
+    /// na ficha.
     Answer { id: String, text: String },
     /// Edita (com `text`) ou tira (sem) a mensagem `n` que o operador deixou para a tarefa e que ela
     /// ainda não leu (`tasks::retell`).
@@ -5044,7 +5044,7 @@ pub mod tests {
                 let made = crate::mcp::handle(&cfg, &msg).unwrap();
                 let made = made["result"]["content"][0]["text"].as_str().unwrap();
                 assert!(
-                    made.starts_with("comecei «animação» no acme/loja; ele aparece no painel. "),
+                    made.starts_with("comecei «animação» no acme/loja; ele aparece na barra. "),
                     "{made}"
                 );
                 actions::close_turn(&cfg);
@@ -5065,7 +5065,7 @@ pub mod tests {
             });
             assert_eq!(
                 line.as_deref(),
-                Some("✓ comecei «animação» no acme/loja; ele aparece no painel")
+                Some("✓ comecei «animação» no acme/loja; ele aparece na barra")
             );
             assert!(crate::trust::trusted(&cfg, &repo));
             assert!(order::reminder(&r.c, "geral").unwrap().is_empty());

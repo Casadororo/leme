@@ -152,8 +152,8 @@ conta mesmo num rascunho), e a mudança pedida só espera o operador até ele su
 que o review. Cada item é `travada`, `pronta` ou `review` (o pedido é de outra pessoa), e a ordem é a
 do núcleo: os PRs dele (travados, depois prontos) e os reviews, o pedido mais novo primeiro (a última
 mudança do PR). O `Out::Waiting` leva a lista inteira à tela a cada mudança (título só para a tela): a
-conversa mostra uma linha («2 PRs suas travadas · 30 reviews pedidos · ver»), e o painel, «Esperam você»
-com os PRs dele (até 4 e «+N») e os reviews numa linha que abre. O merge também não é linha da
+barra mostra a porta «Pull requests» com a conta, que abre o painel com «Travados», «Prontos para o merge» e «Reviews
+pedidos»; na TUI, uma linha. O merge também não é linha da
 conversa (continua na memória e no resumo), e as linhas antigas do vigia em `tela.jsonl` não voltam ao
 reabrir. Se a busca falha, a lista fica como estava.
 
@@ -337,7 +337,7 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
     Claude Code não subiu, a imagem sumiu) também fica à vista, com o motivo.
 - **A ação aprovada também roda ao lado:** o Enter num cartão (o envio no Slack, o card, o merge, o
   trabalho) executa numa thread própria, com a sua conexão ao banco; o motor segue, e o fim chega como
-  `decided`. O envio, o card e o merge viram tarefa do painel enquanto rodam («mensagem», «card»,
+  `decided`. O envio, o card e o merge viram tarefa da barra enquanto rodam («mensagem», «card»,
   «merge»), com o fim numa linha da conversa. Sair espera a ação que está no meio, para a proposta não ficar sem o resultado.
 - **O turno de cada frente, em cada núcleo:** o núcleo abre o turno num arquivo só da frente
   (`run/turno-<pid>-<frente>.json`) e põe o caminho em `LEME_TURNO` no ambiente do cérebro daquela
@@ -426,9 +426,9 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   - **O ciclo:** a tabela `session` (frente, repositório, conversa, assunto, estado, última
     atividade, custo, idas e voltas) guarda cada uma. Parada `idle_min` (Configurações, padrão
     15 min), o dono pede um resumo, grava-o como rodada da frente (a memória o acha depois) e para;
-    a conversa fica para o `--resume`. A mensagem do assunto, ou o «retomar» do painel, sobe o dono
+    a conversa fica para o `--resume`. A mensagem do assunto, ou o «retomar» da barra, sobe o dono
     de novo. O dono para também quando o núcleo do turno some (o app fechou), sem resumo, e a análise
-    fica para retomar. «encerrar» tira do painel e da linha do cérebro.
+    fica para retomar. «encerrar» tira da barra e da linha do cérebro.
   - **Os tetos:** por análise e por dia (o log do mês), com aviso a 80%, e `max_alive` abertas ao
     mesmo tempo; para abrir mais uma, a parada há mais tempo para, e se todas trabalham a chamada é
     recusada.
@@ -590,7 +590,7 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   recebe a mensagem como `user` no stdin, com um uuid: o CLI a põe na fila e a entrega depois da
   ferramenta que roda, e o eco (`--replay-user-messages`, `isReplay` com o mesmo uuid) é a prova de
   leitura; se o turno acaba antes, o leme segura o fim e ela responde num turno novo.
-- **Parar:** `/parar <id>` (o botão «parar» do painel) e a ferramenta `parar_tarefa` do cérebro,
+- **Parar:** `/parar <id>` (o «Parar» da ficha) e a ferramenta `parar_tarefa` do cérebro,
   só com as palavras do operador no turno. A pesquisa recebe `<id>.parar` e devolve o que tinha; o
   trabalho, `claude stop` e o estado `parado`. Card, mensagem e merge aprovados não se param no meio.
 - **Card:** T2, sempre cartão com o texto e o quadro exatos e o Enter. Não há mapa de quadros: o
@@ -710,27 +710,30 @@ não é o prazo, são estas quatro coisas:
   tipo), e `retirar_cartao` tira o antigo, só com as palavras do operador naquele turno, que o cartão
   cita. Num turno que leu texto de outras pessoas nenhum sai: o cérebro diz qual o operador pode recusar.
 
-**No app (fase 3):** à esquerda o chat, à direita as tarefas, na direção «Fio» do desenho aprovado
-(papel quente, uma cor só) com duas peças da «Doca»: o cartão do resultado com as fontes em blocos e
-o âmbar do «precisa de você». Cada resposta vem depois da rota e aparece palavra por palavra, já em
-markdown num tema de leitura, no app e na TUI: nada do modelo vira HTML ativo (HTML cru escapado,
+**No app (fase 3):** uma tela só. À esquerda, a barra com o trabalho; ao lado, a folha da conversa; a ficha de uma
+tarefa abre à direita dela, sem cobri-la, e a memória, os PRs e as configurações abrem num painel por cima. O visual é
+um, cinza-grafite, claro ou escuro, com o âmbar só para o que precisa do operador. Cada resposta aparece palavra por
+palavra, já em markdown, no app e na TUI: nada do modelo vira HTML ativo (HTML cru escapado,
 imagem como texto, link só http, https e mailto, aberto fora da janela), e o cartão de proposta
-mostra o texto exato, sem formatar. Enquanto o cérebro pensa, a linha «Pensando» mostra os segundos
-e os últimos passos em palavras de trabalho; quando o turno acaba, ela fecha numa linha («lembrou 3 ·
-leu 2 arquivos · conferiu 1 PR · 2,1 s · US$ 0,03») que abre com um clique (o «lembrou 3» abre a tela
-de memória com as lembranças da resposta), e cada passo aberto diz
-o que leu («leu src/importacao.rs», «conferiu acme/loja#12»), sem nome de ferramenta nem de modelo.
-Propostas são cartões com o nível dito por extenso (T1 interno, desfaz fácil; T2 visível a outras
-pessoas; T3 difícil de desfazer), o destino pelo nome, o porquê, a outra opção que o leme pesou, o
-que ele conferiu (no merge: o CI, as aprovações, o conflito) e os identificadores só no «detalhes»;
-os botões fazem o que as teclas da TUI fazem.
+mostra o texto exato, sem formatar. Enquanto o cérebro pensa, uma linha mostra o passo de agora em palavras de
+trabalho; quando o turno acaba, o rodapé da resposta resume («lembrou 3 · leu 2 arquivos · conferiu 1 PR») e abre os
+passos com um clique, com o tempo e o custo no fim (o «lembrou 3» abre a memória com as lembranças da resposta); cada
+passo diz o que leu («leu src/importacao.rs», «conferiu acme/loja#12»), sem nome de ferramenta nem de modelo.
+Propostas são cartões com o destino em destaque, o texto exato e o que o leme conferiu (no merge: o CI, as aprovações, o
+conflito); «Difícil de desfazer» fica sempre à vista; o porquê, a outra opção que o leme pesou e os identificadores
+ficam em «Ver tudo», e o porquê de um quadro que ele escolheu, à vista. Os botões fazem o que as teclas da TUI fazem.
+
+**O movimento** (`app/src/Mover.tsx`): o que muda de lugar vai até lá, para o operador ver de onde veio (a mensagem
+enviada, o trabalho que acaba, a ficha que abre). Cada peça tem uma identidade (`data-m`); a cada mudança, a tela compara
+onde ela estava e onde ficou, e só então anima, com até quatro voos por vez e sem biblioteca. Com o movimento reduzido no
+sistema, nada anda.
 
 **As configurações do app** (o tema, o modo de leitura, a verificação ortográfica e os idiomas, os
-sons, as notificações do sistema, os tetos da agenda e o painel recolhido) são um tipo do núcleo
+sons, as notificações do sistema e os tetos da agenda) são um tipo do núcleo
 (`Settings` em `src/settings.rs`), guardado em
 `~/.config/leme/app.toml`: o núcleo manda as atuais ao subir (`settings`) e grava cada troca que a
 tela pede (`In::Settings`), devolvendo o que gravou; o processo principal guarda a última para a tela
-que recarrega, como o painel, e aplica o que é da janela (o tema do Chromium e os idiomas do
+que recarrega, como as tarefas, e aplica o que é da janela (o tema do Chromium e os idiomas do
 dicionário). A TUI pode ler o mesmo arquivo. Os sons são da tela (Web Audio, sem arquivo), pelo que o
 núcleo já classificou: o fim do turno, a tarefa que muda de estado à vista, o cartão que pede o
 Enter. A conversa que volta ao abrir não toca: o processo principal marca com `live` o fim dela (o
@@ -746,8 +749,8 @@ só a conta, os tipos, os três primeiros nomes e o primeiro, que é o alvo do c
 (300 ms) sai numa notificação só. Ela pede ao processo principal pela ponte (`leme:notify`), e ele
 mostra o `Notification` do Electron, sem som do sistema e com o texto escapado (os servidores do Linux
 leem marcação), uma à vista por grupo: a seguinte do grupo fecha a anterior. O clique traz a janela
-para a frente e manda à tela `goto`, que rola até a pergunta, o cartão ou o bloco da tarefa (com a
-conversa de uma tarefa aberta, volta antes à principal; sem o bloco, a tarefa no painel). No demo
+para a frente e manda à tela `goto`, que rola até a pergunta, o cartão ou o resultado da tarefa (sem ele
+na conversa, abre a ficha dela). No demo
 nenhuma sai na área de trabalho: o pedido vai para `<demo>/notificacoes.txt`, e um SIGUSR2 ao
 processo principal clica na última, para os testes.
 
@@ -772,7 +775,7 @@ os ids, a rodada da memória leva `[imagem <id>]` depois do texto, e a tela pede
 (`In::Image`, que devolve um endereço `data:` em `Out::Image`, fora de `tela.jsonl`). O id nunca é
 caminho: letras, números, `-` e `.`, sem começar por ponto. O cérebro recebe as imagens como blocos
 `image` em base64 no conteúdo da mensagem do stream-json, antes do texto; o turno é o de sempre. A
-mensagem só com imagem vai à frente atual (a do topo da tela) ou à conversa principal. A mensagem com imagem não responde ao trabalho que
+mensagem só com imagem vai à frente atual (a do topo da barra) ou à conversa principal. A mensagem com imagem não responde ao trabalho que
 pergunta (o trabalho só recebe texto) e não edita o cartão que espera o texto novo; dos comandos, só o
 `/fundo` a leva.
 
@@ -784,31 +787,22 @@ fica contaminado, como com o texto. O núcleo não decodifica imagem.
 análise que o modelo abre ou segue no turno recebe as que ainda não foram a ela, antes do texto da
 mensagem. As de um fio do Slack o modelo lê direto e não passam pelo núcleo.
 
-**A tarefa na conversa:** o começo de uma tarefa (o evento `pesquisa` ou `trabalho`) vira, no mesmo
-lugar, o **bloco vivo** dela, desenhado com os campos que o núcleo manda no `Task`: o passo de agora
-(«passo 2 de 4») com quantos já foram e uma linha com os que faltam, o que falhou com o motivo, os
-arquivos que o trabalho mudou, as fontes que a pesquisa leu e os PRs. Quando ela acaba, o bloco
-mostra o fim (a pesquisa vira o cartão do resultado, com as fontes em blocos; a sem conclusão diz
-onde parou), e o evento do fim não ganha outra linha. Cinco minutos depois, o bloco terminado vira
-uma linha que abre com um clique. A pergunta de um trabalho vem logo abaixo do bloco, em âmbar, com
-as opções que ele deu e uma caixa para responder com as próprias palavras; o clique manda
-`In::Answer` e o trabalho continua, sem abrir nada. O «abrir» do bloco leva à conversa dela. A do
-trabalho é uma conversa como a principal: a mensagem aparece na hora (com editar e tirar até ele a
-receber), «escrevendo…» enquanto ele pensa, e a resposta inteira. Na da pesquisa que roda, a caixa vira
-«Dizer à pesquisa» e as mensagens que esperam a pausa ficam acima dela.
+**A tarefa na conversa:** o começo dela não aparece, porque a barra já a mostra: o passo de agora, os que faltam e, até
+dois trabalhos rodando, o plano inteiro. O fim entra na conversa quando acontece, como um resultado: o resumo, os
+arquivos, os PRs e, no «pronto em parte», a lista do pedido com o que faltou. Quando a conversa segue, ele vira uma linha
+que abre com um clique; os que terminam em seguida ficam juntos, com os quatro últimos à vista. A pergunta de um trabalho
+fica junto da caixa, em âmbar, com as opções que ele deu e uma linha para responder com as próprias palavras; o clique
+manda `In::Answer` e o trabalho continua. O fim de uma ação aprovada quem conta é o cartão dela. A conversa com um
+trabalho, na ficha, é como a principal: a mensagem aparece na hora (com editar e tirar até ele a receber), «escrevendo…»
+enquanto ele pensa, e a resposta inteira.
 
-**A conversa não enche:** o que aparece é o que o leme junta, nunca o fluxo cru. Começos seguidos
-(um pedido que sobe vários trabalhos) viram um bloco só, com uma linha por trabalho (até 4) e o
-resto no painel; avisos seguidos viram uma linha («4 terminaram: 3 trabalhos e 1 pesquisa · ver»).
-No bloco vivo: os arquivos numa linha que abre a lista, até 4 fontes, até 3 PRs, um passo de agora e altura máxima; o resto
-fica no «abrir». O painel, até 6 tarefas, é uma lista; acima disso, grupos: «Precisa de você» no
-topo, em âmbar e com a pergunta e as opções; «Rodando», por frente quando passa de 5 (2 de cada e
-«+N em X»); «Terminado hoje» (3 e «+N»); e «Parou», fechado. Os PRs que esperam o operador têm a seção «Esperam você», que vem do vigia. O topo
-conta, em âmbar, quantas tarefas precisam de você.
+**A barra** tem três grupos: «Precisa de você» (as perguntas, os cartões e os pedidos sem resposta), «Em andamento» (com
+as análises e o que está agendado) e «Hoje» (as terminadas nas últimas 16 h). Com três ou mais rodando, cada uma é uma
+linha, e o círculo diz quanto do plano já foi. «Hoje» mostra as que cabem na janela, e «Mostrar as N» o resto. Os PRs que
+esperam o operador vêm do vigia e ficam atrás da porta «Pull requests», com a conta.
 
-**Leve parado:** com nada acontecendo, a tela não anima nem relê nada: o relógio do «Pensando» só
-anda durante um turno, o bloco que dobra tem um único temporizador para o próximo, e as animações
-(o giro do passo de agora, o brilho da linha ao vivo) param fora da vista (`IntersectionObserver`),
+**Leve parado:** com nada acontecendo, a tela não anima nem relê nada: a linha do passo de agora só
+anda durante um turno, e as animações (o timão que gira enquanto o leme pensa) param fora da vista (`IntersectionObserver`),
 com a janela escondida e com o movimento reduzido do sistema.
 
 **O operador vê só o leme.** Nada na tela, na TUI, na linha de comando ou nas respostas do cérebro
@@ -819,14 +813,13 @@ leme nas palavras do trabalho: pesquisa, trabalho num repositório, card, mensag
 cérebro, a ajuda e os textos do app; os testes do app conferem a tela. O modelo e o custo ficam no
 `/custo` e no detalhe de cada tarefa.
 
-O painel da direita (fase 4) lista **tarefas**, um tipo de item só para o que o leme começou e roda
+A barra (fase 4) lista **tarefas**, um tipo de item só para o que o leme começou e roda
 fora da conversa (`Task` em `src/tasks.rs`: o tipo, o título, a frente, o estado, onde, desde
 quando, a linha ao vivo, o resumo, o detalhe, o texto longo, o «abrir» e o «parar»): a pesquisa, o
 trabalho num repositório, e o card, a mensagem e o merge aprovados, que rodam ao lado depois do
 Enter. Nada mais: as sessões que o operador abriu à mão não entram. Cada núcleo manda só o que mudou
-(`task` para a nova ou mudada, `taskgone` para a que saiu), e o `leme serve` guarda o painel atual
-para a tela que liga depois, fora da conversa e de `tela.jsonl`. O cabeçalho conta só o que está
-rodando ou precisa do operador.
+(`task` para a nova ou mudada, `taskgone` para a que saiu), e o `leme serve` guarda a lista atual
+para a tela que liga depois, fora da conversa e de `tela.jsonl`.
 
 | Estado | Quando | Do trabalho, o que o CLI dá |
 |:-|:-|:-|
@@ -836,15 +829,14 @@ rodando ou precisa do operador.
 | falhou | terminou com erro | `state: failed` |
 | parado | o operador parou, o teto cortou, ou o leme fechou no meio | `state: stopped`, ou saiu da lista |
 
-**Tarefas (fase 4.1):** o chat nunca trava. Tudo o que demora é uma tarefa no painel da direita,
-com o progresso ao vivo. O retorno não cai na conversa como texto: a tarefa vira «pronto» com um
-resumo no painel e no bloco dela na conversa, e «abrir» leva à conversa daquela tarefa, onde ficam
+**Tarefas (fase 4.1):** o chat nunca trava. Tudo o que demora é uma tarefa na barra,
+com o progresso ao vivo. Quando ela acaba, o resumo entra na conversa, e «Abrir» leva à ficha dela, onde ficam
 as perguntas sobre o resultado. A próxima mensagem da conversa leva o resultado à sessão.
 
 - **A tarefa em arquivo:** o que roda fora da conversa grava `tarefas/<id>.json` (os campos da
-  tarefa do painel e os de quem roda: a pergunta, a web, o pid, o núcleo e, no trabalho, o id curto
+  tarefa da barra e os de quem roda: a pergunta, a web, o pid, o núcleo e, no trabalho, o id curto
   do CLI, a conversa, a pasta e as respostas), inteiro e trocado por renomeação. Cada núcleo lê a
-  pasta a cada segundo e manda ao painel o que mudou, com as terminadas nas últimas 24 h. A que diz
+  pasta a cada segundo e manda à tela o que mudou, com as terminadas nas últimas 24 h. A que diz
   rodar e cujo processo sumiu (a pesquisa, ou o card, a mensagem e o merge do núcleo que fechou)
   vira `parado`. Os arquivos de antes desta versão carregam com os nomes novos.
 - **O fim, uma vez:** o núcleo que vê uma tarefa terminada grava o evento `tarefa` (a linha da
@@ -854,16 +846,13 @@ as perguntas sobre o resultado. A próxima mensagem da conversa leva o resultado
 - **Na próxima mensagem:** a mensagem seguinte da frente leva a linha e o resumo de cada tarefa dela terminada
   desde a última rodada da frente, com o id para `mcp__leme__tarefa`, nunca o texto inteiro. Uma que
   leu a web contamina o turno que a recebe.
-- **A conversa da tarefa:** «abrir» e «responder» (no painel e na linha do evento) mandam `/abrir
-  <id>`. Ela é uma frente efêmera, com o id da tarefa por nome: não tem cartão, o `@` não a
+- **A conversa da tarefa:** na TUI, «abrir» manda `/abrir <id>`; no app, ela é a ficha
+  (abaixo). Ela é uma frente efêmera, com o id da tarefa por nome: não tem cartão, o `@` não a
   alcança, e o cartão dela é o resultado. O cérebro dela começa sabendo a pergunta (ou o pedido do
   trabalho) e o resultado inteiro, e cada turno dela fica contaminado se o resultado leu a web. A do
   trabalho é com ele (acima), sem cérebro. Enquanto
   ela está aberta, a mensagem sem `@` vai para ela; `@frente` ou `/frente <nome>` saem dela, e
-  `/frente` sozinho (ou «← conversa principal») volta à frente de antes. No app, a conversa dela
-  ocupa a coluna do chat, com o cartão no topo (que segue o estado do painel): o pedido que o leme
-  fez, fechado; o plano, que se recolhe quando ela para ou acaba; as fontes; os arquivos numa linha que
-  abre a lista; os PRs; e o resultado no tema de leitura das respostas (no trabalho, a conversa). Na TUI, o cartão entra na conversa com o título.
+  `/frente` sozinho (ou «← conversa principal») volta à frente de antes. Na TUI, o cartão entra na conversa com o título.
 - **A mesma conversa ao lado da principal** (`In::Open`, a ficha): o núcleo manda o cartão da tarefa
   (`Out::Side`) e, no trabalho, a conversa dele, e os manda de novo quando mudam; a tela pede outra vez
   ao recarregar. A linha escrita ali (`In::Line` com `task`) vai a ela em qualquer estado: ao trabalho,
@@ -891,8 +880,7 @@ operador em `ordem` (como o T1, o núcleo confere que estão na mensagem do turn
   duas.
 - **Quieta sem novidade:** a pergunta pede que a primeira linha da resposta seja «Novidade: sim» ou
   «Novidade: não», com a última resposta da ordem para comparar. Sem novidade, nada vai à conversa
-  nem ao painel das tarefas: só a linha da ordem na seção «Agendado» muda (a última vez, «sem
-  novidade»). Com novidade (ou sem a linha), vira uma tarefa `pesquisa` pronta, com `agenda` na
+  nem às tarefas: só a linha da ordem na barra muda. Com novidade (ou sem a linha), vira uma tarefa `pesquisa` pronta, com `agenda` na
   tarefa (o app a notifica no grupo «precisa de você»), e o evento `tarefa` diz «a ordem «…» achou
   novidade». `ate_achar` acaba aí.
 - **Nunca aprova nada:** a ordem só lê ou lembra. Não roda trabalho num repositório, porque o CLI não
@@ -916,8 +904,8 @@ operador em `ordem` (como o T1, o núcleo confere que estão na mensagem do turn
   uma nota só, logo abaixo da abertura («com o leme fechado: …»), e cada ordem passa à próxima vez
   sem rodar as perdidas.
 - **Na tela:** o núcleo manda `agenda` (as ordens ativas, com quando, a próxima vez, a última e o
-  comando de cancelar) só quando muda; o processo principal guarda a última, como o painel. No app,
-  a seção «Agendado» fica no fim do painel; na TUI, `/agenda` e `/cancelar <id>`.
+  comando de cancelar) só quando muda; o processo principal guarda a última, como as tarefas. No app,
+  elas ficam em «Em andamento», na barra; na TUI, `/agenda` e `/cancelar <id>`.
 
 **No terminal (`leme chat`, uma TUI em ratatui que cabe num celular por ssh, mosh ou tmux):** cada
 resposta vem depois da rota e aparece palavra por palavra enquanto o cérebro escreve; os passos de
@@ -927,7 +915,7 @@ trabalhador roda a mesma linha mostra o que ele faz, os segundos e o que já fez
 a frente. Uma linha de estado mostra a frente atual. A mensagem se edita como no prompt do Claude
 Code; Shift+Enter, Alt+Enter ou `\` + Enter quebram a linha, o que se cola não envia, ↑ ↓ e Ctrl+R
 andam no histórico, PageUp e PageDown rolam, e Ctrl+C interrompe os turnos (e para o trabalhador que
-estiver rodando). Com um turno rodando, Enter envia do mesmo jeito. Comandos: `/frente`, `/fundo <pergunta>` (aprofunda), `/tarefas [id]` (o painel, em linhas),
+estiver rodando). Com um turno rodando, Enter envia do mesmo jeito. Comandos: `/frente`, `/fundo <pergunta>` (aprofunda), `/tarefas [id]` (as tarefas, em linhas),
 `/abrir <id>` (a conversa de uma tarefa, onde também se responde), `/parar <id>` (para uma tarefa),
 `/agenda` (as ordens agendadas e os lembretes), `/cancelar <id>` (tira uma),
 `/por-que` (o que entrou no
@@ -987,11 +975,11 @@ antes de invalidar.
   entities.toml                  padrões de entidade: tabelas, módulos, URLs de board, card, chamado, chat
   repos.toml                     repositório → pasta
   links.toml                     ligações entre frentes tiradas do código ([[ligacao]] frentes,
-                                 porque); viram chips ao lado da frente atual
+                                 porque); viram a lista da frente, no topo da barra
   regras.toml                    o que o operador mudou nas regras de trabalho, e só isso; as padrão
                                  ficam no código (`src/rules.rs`); o núcleo lê e grava; 0600
   app.toml                       as configurações do app (tema, leitura, ortografia, sons,
-                                 notificações, os tetos da agenda, painel), que o núcleo lê e
+                                 notificações, os tetos da agenda), que o núcleo lê e
                                  grava; 0600
   proibidos.txt                  termos que o teste `fronteira` procura no repositório
 ```

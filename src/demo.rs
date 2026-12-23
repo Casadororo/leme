@@ -2582,7 +2582,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
         tasks::record_end(cfg, &c, &s)?;
     }
 
-    // `LEME_DEMO_PEDEM=N`: N trabalhos pedem você (o de sempre e mais N-1), para ver a doca com várias perguntas.
+    // `LEME_DEMO_PEDEM=N`: N trabalhos pedem você (o de sempre e mais N-1), para ver várias perguntas juntas.
     let mut more = std::env::var("LEME_DEMO_PEDEM")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())

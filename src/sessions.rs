@@ -1140,7 +1140,7 @@ fn make_room(cfg: &Config, c: &Connection, limits: &SessionLimits, keep: &str) -
     else {
         return Err(format!(
             "já há {} análises trabalhando, o máximo das Configurações: espere uma terminar ou \
-             peça ao operador para encerrar uma no painel",
+             peça ao operador para encerrar uma na barra",
             live.len()
         )
         .into());

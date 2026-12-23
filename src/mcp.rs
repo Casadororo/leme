@@ -118,10 +118,10 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "comecar_trabalho",
-            "description": "Começa um trabalho de várias etapas na pasta de um repositório, que roda sozinho fora da conversa: código e PR, uma investigação longa, um lote. Nunca para ler ou pesquisar: isso você faz com as suas leituras (código, git, gh) ou com o aprofundar. O leme grava o briefing com o contexto da frente e as rotinas de trabalho, e o trabalho segue as regras do repositório. Só quando o operador pediu: passe em ordem as palavras dele neste turno, literais, ou as palavras com que ele aceitou a oferta que você fez no turno anterior, quaisquer que sejam; o trabalho começa na hora e aparece no painel, ou aparece um cartão que ele confirma com Enter. Um pedido dele que não começou (a pasta ainda fechada, uma falha de fora) fica guardado: quando ele disser que resolveu, chame de novo com as palavras dele, sem perguntar outra vez. Nunca peça a ele uma palavra certa nem explique regra de confirmação. Ideia sua nunca chama esta ferramenta: vai numa frase no fim da resposta. Se o trabalho precisar do operador, a pergunta aparece no painel e ele responde pela conversa da tarefa.",
+            "description": "Começa um trabalho de várias etapas na pasta de um repositório, que roda sozinho fora da conversa: código e PR, uma investigação longa, um lote. Nunca para ler ou pesquisar: isso você faz com as suas leituras (código, git, gh) ou com o aprofundar. O leme grava o briefing com o contexto da frente e as rotinas de trabalho, e o trabalho segue as regras do repositório. Só quando o operador pediu: passe em ordem as palavras dele neste turno, literais, ou as palavras com que ele aceitou a oferta que você fez no turno anterior, quaisquer que sejam; o trabalho começa na hora e aparece na barra, ou aparece um cartão que ele confirma com Enter. Um pedido dele que não começou (a pasta ainda fechada, uma falha de fora) fica guardado: quando ele disser que resolveu, chame de novo com as palavras dele, sem perguntar outra vez. Nunca peça a ele uma palavra certa nem explique regra de confirmação. Ideia sua nunca chama esta ferramenta: vai numa frase no fim da resposta. Se o trabalho precisar do operador, a pergunta aparece na barra e ele responde pela conversa da tarefa.",
             "inputSchema": {"type": "object", "properties": {
                 "repo": repos,
-                "nome": {"type": "string", "description": "nome curto do trabalho, como aparece no painel"},
+                "nome": {"type": "string", "description": "nome curto do trabalho, como aparece na barra"},
                 "briefing": {"type": "string", "description": "o que fazer: o pedido, o que entregar e em que formato, o que é proibido, o critério de parada. O trabalho não tem a memória nem a conversa: ponha aqui o que a memória e a conversa trouxeram."},
                 "itens": {"type": "array", "description": "tudo o que o operador pediu a este trabalho, um item por pedido, sem juntar nem deixar de fora: o leme confere cada um antes de a resposta chegar a ele. Só o que ele pediu, nunca ideia sua", "items": {"type": "object", "properties": {
                     "texto": {"type": "string", "description": "o pedido, curto, como ele entenderia"},
@@ -181,10 +181,10 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "aprofundar",
-            "description": "Passa a pergunta a uma pesquisa com um modelo mais forte e mais tempo, só de leitura e sem memória: ela lê o código e os docs das pastas dos repositórios ou, com web true, só a web, e escreve a resposta com as fontes (arquivo:linha, URL). Nunca os dois: quando a pergunta precisa do código e da web, leia o código você, peça a ela a parte da web e junte os dois na resposta. Roda fora da conversa, no painel do operador: a ferramenta volta na hora, e o resultado chega numa próxima mensagem do operador, com o resumo. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Com web, se você já leu texto de outras pessoas nesta conversa (Slack, card, web), ela vira um cartão com a pergunta e espera o Enter do operador; se a mensagem dele deste turno acaba com a ordem de pesquisar, passe a pergunta como ele a escreveu, tudo o que vem depois de «pesquisa» até o fim da mensagem, e ela começa direto. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
+            "description": "Passa a pergunta a uma pesquisa com um modelo mais forte e mais tempo, só de leitura e sem memória: ela lê o código e os docs das pastas dos repositórios ou, com web true, só a web, e escreve a resposta com as fontes (arquivo:linha, URL). Nunca os dois: quando a pergunta precisa do código e da web, leia o código você, peça a ela a parte da web e junte os dois na resposta. Roda fora da conversa, na barra do operador: a ferramenta volta na hora, e o resultado chega numa próxima mensagem do operador, com o resumo. Use quando a pergunta pede ler muito código ou docs, juntar várias fontes ou raciocinar em vários passos, ou quando a memória voltou fraca e uma leitura sua não resolveu. Com web, se você já leu texto de outras pessoas nesta conversa (Slack, card, web), ela vira um cartão com a pergunta e espera o Enter do operador; se a mensagem dele deste turno acaba com a ordem de pesquisar, passe a pergunta como ele a escreveu, tudo o que vem depois de «pesquisa» até o fim da mensagem, e ela começa direto. Nunca para conversa simples. Leva de 30 s a alguns minutos e custa dezenas de centavos.",
             "inputSchema": {"type": "object", "properties": {
                 "pergunta": {"type": "string", "description": "a pergunta completa, com o contexto que a memória e a conversa já trouxeram: a pesquisa não tem memória. Sem web, ela lê também o histórico (git) e os PRs, as issues e o CI no GitHub (gh), só leitura. Com web, a pergunta vai a buscadores e páginas: ponha só o que pode sair, nunca código, dado ou nome interno"},
-                "titulo": {"type": "string", "description": "o título que o operador vê no painel: curto (até 60 caracteres), de gente, o que a pesquisa quer saber, como «O aviso das settings que vencem é falso positivo?». Nunca o começo da pergunta"},
+                "titulo": {"type": "string", "description": "o título que o operador vê na barra: curto (até 60 caracteres), de gente, o que a pesquisa quer saber, como «O aviso das settings que vencem é falso positivo?». Nunca o começo da pergunta"},
                 "repos": {"type": "array", "items": repos, "description": "os repositórios que a pergunta envolve; vazio, todos. A pasta do leme vai sempre. Com web true, deixe vazio"},
                 "web": {"type": "boolean", "default": false, "description": "true só quando a pergunta pede a web (documentação pública, versão, notícia): a pesquisa lê só a web, sem código, docs nem GitHub"},
                 "complexo": {"type": "boolean", "description": COMPLEX}},
@@ -214,7 +214,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "agendar",
-            "description": "Agenda uma ordem do operador, guardada nesta frente: um lembrete (na hora, uma linha na conversa com o som de «precisa de você») ou uma pesquisa que se repete ou roda numa hora (a mesma do aprofundar, só de leitura, com teto de custo): sem novidade ela fica quieta, e com novidade vira uma tarefa pronta no painel. A ordem salva não aprova nada: na hora ela só lê ou lembra, e o que sair para outras pessoas continua pedindo o Enter. Só quando o operador pediu: passe em ordem as palavras dele neste turno, literais. Converta o que ele disse para os campos: «às 17:30» é hora 17:30; «amanhã às 9h», data e hora; «toda segunda às 9h», dias [seg] e hora 09:00; «de 15 em 15 minutos», cada_min 15 (começa agora); «até o fim do deploy» ou «me chama quando subir», ate_achar true; «hoje», ate 23:59. Na resposta, diga numa frase o que ficou agendado e quando, sem o id.",
+            "description": "Agenda uma ordem do operador, guardada nesta frente: um lembrete (na hora, uma linha na conversa com o som de «precisa de você») ou uma pesquisa que se repete ou roda numa hora (a mesma do aprofundar, só de leitura, com teto de custo): sem novidade ela fica quieta, e com novidade vira uma tarefa pronta na barra. A ordem salva não aprova nada: na hora ela só lê ou lembra, e o que sair para outras pessoas continua pedindo o Enter. Só quando o operador pediu: passe em ordem as palavras dele neste turno, literais. Converta o que ele disse para os campos: «às 17:30» é hora 17:30; «amanhã às 9h», data e hora; «toda segunda às 9h», dias [seg] e hora 09:00; «de 15 em 15 minutos», cada_min 15 (começa agora); «até o fim do deploy» ou «me chama quando subir», ate_achar true; «hoje», ate 23:59. Na resposta, diga numa frase o que ficou agendado e quando, sem o id.",
             "inputSchema": {"type": "object", "properties": {
                 "tipo": {"type": "string", "enum": ["lembrete", "pesquisa"]},
                 "nome": {"type": "string", "description": "nome curto, como o painel mostra e o operador chama («deploy de hoje», «PRs parados»)"},
@@ -248,7 +248,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "tarefa",
-            "description": "O resultado inteiro de uma tarefa do leme (a pesquisa, o trabalho, o card, a mensagem, o merge), pelo id que a mensagem trouxe: o estado, a pergunta e o texto com as fontes. Sem id, a lista das tarefas que rodam e das que acabaram hoje, com o id de cada uma. Só leitura. O id é para as ferramentas: não o diga ao operador, que vê as tarefas no painel.",
+            "description": "O resultado inteiro de uma tarefa do leme (a pesquisa, o trabalho, o card, a mensagem, o merge), pelo id que a mensagem trouxe: o estado, a pergunta e o texto com as fontes. Sem id, a lista das tarefas que rodam e das que acabaram hoje, com o id de cada uma. Só leitura. O id é para as ferramentas: não o diga ao operador, que vê as tarefas na barra.",
             "inputSchema": {"type": "object", "properties": {
                 "id": {"type": "string", "description": "o id, como pesquisa:mj9x2k1f; vazio, a lista"}}},
             "annotations": {"readOnlyHint": true, "openWorldHint": false},
@@ -397,7 +397,7 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 &t,
             )?;
             return Ok(
-                "A pesquisa começou e aparece no painel do operador; o resultado chega na \
+                "A pesquisa começou e aparece na barra do operador; o resultado chega na \
                        sua próxima mensagem. Diga que ela começou, sem o id, e responda o \
                        que já dá para responder; não espere por ela."
                     .into(),
@@ -597,7 +597,7 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 crate::requests::link(&c, from.as_deref(), &o.id, "agendado", &when);
             }
             return Ok(format!(
-                "Agendado: {} «{}», {}. Aparece no painel; diga numa frase o que ficou agendado e \
+                "Agendado: {} «{}», {}. Aparece na barra; diga numa frase o que ficou agendado e \
                  quando, sem o id.",
                 o.kind,
                 o.title,

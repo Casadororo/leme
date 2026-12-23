@@ -1125,7 +1125,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
         tasks::save(&path, &task)?;
         crate::requests::link(&c, task.task.from.as_deref(), &id, "trabalho", "");
         spawn_agy_worker(&id, None)?;
-        return Ok(format!("{line}; ele aparece no painel"));
+        return Ok(format!("{line}; ele aparece na barra"));
     }
     let (off, without) = without_unapproved(cfg, dir);
     let more = start_args(cfg, &path, copy.as_deref(), dir, &off)?;
@@ -1228,10 +1228,10 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
     let tail = match (kept, birth) {
         (Err(e), _) => {
             eprintln!("leme: não gravei o registro de «{}»: {e}", s("nome"));
-            "; não consegui gravar o registro dele, então ele pode não aparecer no painel"
+            "; não consegui gravar o registro dele, então ele pode não aparecer na barra"
         }
         (Ok(()), Birth::Stuck) => "; o painel diz o que dá para fazer",
-        (Ok(()), _) => "; ele aparece no painel",
+        (Ok(()), _) => "; ele aparece na barra",
     };
     Ok(format!("{line}{tail}{without}"))
 }
@@ -3787,7 +3787,7 @@ mod tests {
         cfg.ensure_data_dir().unwrap();
         let args = json!({"repo": "loja", "nome": "listar", "briefing": "Liste a raiz."});
         let said = launch(&cfg, &launch_args(&cfg, &args, "pedidos").unwrap()).unwrap();
-        assert_eq!(said, "comecei «listar» no acme/loja; ele aparece no painel");
+        assert_eq!(said, "comecei «listar» no acme/loja; ele aparece na barra");
         let s = tasks::all(&cfg).pop().unwrap();
         let path = tasks::path(&cfg, &s.task.id);
         // Um trabalho de antes do contrato segue como era: o fim dele é a última mensagem.
@@ -4767,7 +4767,7 @@ mod tests {
         state(r#"{"state":"working","tempo":"active","linkScanPath":"/x.jsonl"}"#);
         assert_eq!(
             launch(&cfg, &args).unwrap(),
-            "comecei «x» no acme/loja; ele aparece no painel. O servidor «leme-app» do projeto ainda \
+            "comecei «x» no acme/loja; ele aparece na barra. O servidor «leme-app» do projeto ainda \
              não foi aprovado, então ele trabalha sem ele"
         );
         let bg = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
@@ -4964,7 +4964,7 @@ mod tests {
             std::fs::write(&state, r#"{"linkScanPath": "x"}"#).unwrap();
             assert_eq!(
                 start.join().unwrap().unwrap(),
-                "comecei «animação» no acme/loja; ele aparece no painel"
+                "comecei «animação» no acme/loja; ele aparece na barra"
             );
         });
         // O evento não se grava: ele começou, e pedir de novo subiria outro.
@@ -5032,7 +5032,7 @@ mod tests {
         .unwrap();
         let (err, text) = call(ask("listar", "começa um trabalho na loja"));
         assert!(!err, "{text}");
-        assert_eq!(text, "comecei «listar» no acme/loja; ele aparece no painel");
+        assert_eq!(text, "comecei «listar» no acme/loja; ele aparece na barra");
         let bg = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
         assert!(
             bg.starts_with("--bg --name leme · listar --model sonnet --effort high --mcp-config ")
@@ -5095,7 +5095,7 @@ mod tests {
         assert_eq!(contract.palavras, ["Liste a raiz, sem mudar nada."]);
         assert_eq!(
             text,
-            "comecei «importação» no acme/loja; ele aparece no painel"
+            "comecei «importação» no acme/loja; ele aparece na barra"
         );
         let p = crate::actions::get(&c, 2).unwrap();
         assert_eq!((p.status.as_str(), p.asked), ("feita", true));
