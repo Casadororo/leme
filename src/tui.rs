@@ -258,6 +258,7 @@ impl App {
             | Out::Got { .. }
             | Out::Side { .. }
             | Out::Fate { .. }
+            | Out::Answers { .. }
             | Out::Asking { .. }
             | Out::Settings { .. }
             | Out::Memory { .. }

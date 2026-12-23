@@ -1,5 +1,5 @@
 // A rolagem da conversa: os três modos de leitura e o botão que conta o que chegou fora da vista.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type UIEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type UIEvent } from 'react'
 import type { Item } from './chat'
 import { calm } from './Mover'
 
@@ -39,6 +39,11 @@ export function useReading(mode: string, shown: Item[], keys: (string | null)[],
   // ser o operador: só rolar para cima deixa de seguir.
   const follow = useRef(true)
   const lastTop = useRef(0)
+  /** O menor fim que a conversa teve desde o último aviso de rolagem: até ele, quem puxa a rolagem é o navegador, porque a
+   * conversa encolheu, e não o operador. */
+  const low = useRef(Infinity)
+  /** Subiu além do que o navegador puxou: foi o operador. */
+  const rose = (el: HTMLElement) => el.scrollTop < Math.min(lastTop.current, low.current - 1)
   // O operador mandou uma mensagem: quando ela aparecer (uma mensagem dele a mais na conversa), a
   // conversa vai ao fim, em qualquer modo.
   const mine = shown.filter((it) => it.k === 'mine').length
@@ -55,6 +60,7 @@ export function useReading(mode: string, shown: Item[], keys: (string | null)[],
   const down = useCallback((el: HTMLElement, soft = false) => {
     toEnd(el, soft)
     lastTop.current = el.scrollTop
+    low.current = Infinity
   }, [])
   const end = useCallback(() => {
     follow.current = true
@@ -72,21 +78,39 @@ export function useReading(mode: string, shown: Item[], keys: (string | null)[],
     while (i > 0 && i < keys.length && keys[i] === null) i++
     return Math.max(0, i)
   }
+  const were = useRef(keys)
   /** Quantas linhas havia quando as de antes entraram: só o que chega depois as tira. */
   const asked = useRef(0)
+  // A primeira pode sair da conversa (o começo de um trabalho que terminou): vale a seguinte que ficou.
+  if (first.current && !keys.includes(first.current)) first.current = were.current.slice(were.current.indexOf(first.current)).find((k) => k !== null && keys.includes(k)) ?? null
+  were.current = keys
   let from = first.current === '' ? 0 : first.current === null ? -1 : keys.indexOf(first.current)
   const long = keys.length - from > 2 * SPAN && keys.length !== asked.current && mode !== 'no-lugar'
-  if (from < 0 || (long && follow.current && talk.current && near(talk.current) && !talk.current.querySelector('[data-edicao]'))) from = at(keys.length - SPAN)
+  if (from < 0 || (long && follow.current && talk.current && near(talk.current) && !talk.current.querySelector('[data-edicao], .livre button'))) {
+    from = at(keys.length - SPAN)
+  }
   first.current = from ? keys[from] : ''
-  // As linhas que entram no alto empurram as outras: a rolagem anda o mesmo tanto, e a que se lê fica parada.
-  const tall = useRef<number | null>(null)
+  // Quem não segue o fim tem a linha que lê parada, chegue o que chegar em cima dela: as mensagens de antes, ou a resposta
+  // que entra embaixo de outra mensagem. A rolagem anda o tanto que a primeira peça à vista andou.
+  const seat = useRef<[HTMLElement, number][]>([])
+  const mark = useCallback((el: HTMLElement) => {
+    const kids = Array.from(el.firstElementChild!.children) as HTMLElement[]
+    const i = kids.findIndex((k) => k.offsetTop + k.offsetHeight > el.scrollTop)
+    seat.current = i < 0 ? [] : kids.slice(i).map((k) => [k, k.offsetTop])
+  }, [])
   const hold = useCallback(() => {
     const el = talk.current
-    if (!el || tall.current === null) return
-    el.scrollTop += (el.firstElementChild as HTMLElement).offsetHeight - tall.current
-    lastTop.current = el.scrollTop
-    tall.current = null
-  }, [])
+    if (el) low.current = Math.min(low.current, bottom(el))
+    // A que se lia pode ter dado lugar a outra (o texto que terminou de chegar): vale a seguinte.
+    const kept = el && seat.current.find(([k]) => k.isConnected)
+    if (kept && kept[0].offsetTop !== kept[1]) {
+      // O que encolheu acima mais do que faltava para o fim: o navegador já puxou a rolagem, e a conta parte de antes dele.
+      el.scrollTop = (el.scrollTop >= bottom(el) - 1 ? Math.max(el.scrollTop, lastTop.current) : el.scrollTop) + kept[0].offsetTop - kept[1]
+      lastTop.current = el.scrollTop
+    }
+    if (el && (!follow.current || modeRef.current === 'no-lugar')) mark(el)
+    else seat.current = []
+  }, [mark])
   useLayoutEffect(hold)
   const drawn = useRef(from)
   drawn.current = from
@@ -94,7 +118,7 @@ export function useReading(mode: string, shown: Item[], keys: (string | null)[],
     if (!drawn.current || !talk.current) return
     first.current = i > 0 ? (keys[at(i)] ?? '') : ''
     asked.current = keys.length
-    tall.current = (talk.current.firstElementChild as HTMLElement).offsetHeight
+    mark(talk.current)
     redraw((n) => n + 1)
   }
   const more = useRef(back)
@@ -106,13 +130,14 @@ export function useReading(mode: string, shown: Item[], keys: (string | null)[],
     if (!el?.firstElementChild) return
     const grow = new ResizeObserver(() => {
       if (follow.current && modeRef.current !== 'no-lugar') down(el, true)
+      else hold()
       // Pouca altura não rola, e sem rolar as de antes nunca entrariam.
       if ((el.firstElementChild as HTMLElement).offsetHeight < 2 * el.clientHeight) more.current(drawn.current - SPAN)
     })
     grow.observe(el.firstElementChild)
     grow.observe(el) // a caixa que cresce encolhe a conversa
     return () => grow.disconnect()
-  }, [down])
+  }, [down, hold])
   // Coisa nova: a linha que chegou, o pedaço de texto, o passo do pensamento. Seguir o fim é do
   // observador de tamanho, que roda depois de o navegador entregar a rolagem do operador: rolar aqui,
   // na hora em que a mensagem chega, desfaria a rolagem para cima que ainda não virou evento.
@@ -146,22 +171,26 @@ export function useReading(mode: string, shown: Item[], keys: (string | null)[],
       follow.current = true
       seen.current = counted.current
       setNews(0)
-    } else if (el.scrollTop < lastTop.current) follow.current = false
+    } else if (rose(el)) follow.current = false
     lastTop.current = el.scrollTop
+    low.current = Infinity
+    hold()
     if (el.scrollTop < el.clientHeight) more.current(drawn.current - SPAN)
-  }, [])
+  }, [hold])
   // Antes de o `Mover` medir onde as peças ficaram. A rolagem para cima que ainda não virou evento vale.
   const settle = useCallback(() => {
     hold()
     const el = talk.current
-    if (el && follow.current && modeRef.current !== 'no-lugar' && el.scrollTop >= lastTop.current - 1) down(el)
+    if (el && follow.current && modeRef.current !== 'no-lugar' && !rose(el)) down(el)
   }, [hold, down])
   const sent = useCallback(() => {
     jump.current = mines.current
   }, [])
   /** Desenha a conversa inteira: o que se procura pode estar acima do que se vê. */
   const all = useCallback(() => more.current(0), [])
-  return { talk, sent, scroll, settle, news, from, all, toEnd: end }
+  /** Home vai ao começo da conversa, e não ao do que está desenhado. */
+  const home = useCallback((e: KeyboardEvent) => void (e.key === 'Home' && e.target === talk.current && all()), [all])
+  return { talk, sent, scroll, home, settle, news, from, all, toEnd: end }
 }
 
 /** O cartão está inteiro à vista na conversa? Se está fora dela, a conversa rola até ele; se um painel ou a ficha o cobre,

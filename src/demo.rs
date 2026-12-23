@@ -291,6 +291,11 @@ fn demo_out(line: &str) {
     let _ = lock.flush();
 }
 
+/// A rede do demo cai numa mensagem, e volta quando ela sai de novo.
+fn back_online() -> bool {
+    std::fs::remove_file("sem-rede.txt").is_ok() || std::fs::write("sem-rede.txt", "").is_err()
+}
+
 fn demo_tell(demo_dir: &Path, jobs: &Path, id: &str, msg: &str) {
     let pasta = std::fs::read_to_string(jobs.join(format!("{id}.pasta"))).unwrap_or_default();
     let slug: String = pasta
@@ -1180,7 +1185,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
     let re_trabalho_id = regex::Regex::new(r"trabalho:[a-z0-9]+").unwrap();
     let re_waiting = regex::Regex::new(r"decisão do operador: (\d+)").unwrap();
     let re_told = regex::Regex::new(
-        r"\[leme · (?:cartões que esperam|trabalhos em curso|ficou sem destino|espera o operador|pedido )[^\]]*\]",
+        r"\[leme · (?:cartões que esperam|o turno anterior|trabalhos em curso|ficou sem destino|espera o operador|pedido )[^\]]*\]",
     )
     .unwrap();
     let mut checked = false;
@@ -1579,7 +1584,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 "Propus o card abaixo no quadro acme-loja; nada é criado sem a sua decisão.",
             );
             end(18);
-        } else if line.contains("cai a rede") {
+        } else if line.contains("cai a rede") && !back_online() {
             demo_out(
                 r#"{"type":"result","is_error":true,"total_cost_usd":0,"result":"API Error: Unable to connect to API (ENOTFOUND)"}"#,
             );

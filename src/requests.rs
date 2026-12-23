@@ -126,6 +126,20 @@ pub fn add(
     Ok(c.last_insert_rowid())
 }
 
+/// As mensagens destes números, na ordem em que chegaram.
+pub fn these(c: &Connection, ns: &[i64]) -> Res<Vec<Request>> {
+    list(
+        c,
+        &format!("n IN (SELECT value FROM json_each('{}'))", json!(ns)),
+    )
+}
+
+/// A mensagem `n`, que ninguém leu ainda, passa para a frente `ws`.
+pub fn change(c: &Connection, n: i64, ws: &str) -> Res<()> {
+    c.execute("UPDATE request SET ws = ?2 WHERE n = ?1", params![n, ws])?;
+    Ok(())
+}
+
 /// Quando a mensagem `n` chegou.
 pub fn came(c: &Connection, n: i64) -> Res<i64> {
     Ok(c.query_row("SELECT at FROM request WHERE n = ?1", [n], |r| r.get(0))?)
@@ -229,6 +243,33 @@ pub fn read(c: &Connection, n: i64) -> Res<bool> {
         params![n, time::now_ms()],
     )?;
     Ok(new == 0)
+}
+
+/// O turno que leu a mensagem `n` não chegou a começar (sem rede): é como se ninguém a tivesse lido.
+pub fn unread(c: &Connection, n: i64) -> Res<()> {
+    c.execute("UPDATE request SET read_at = NULL WHERE n = ?1", [n])?;
+    Ok(())
+}
+
+/// O destino do pedido `n` antes de um turno o mudar (`undo`).
+pub fn before(c: &Connection, n: i64) -> Res<Value> {
+    Ok(c.query_row(
+        "SELECT fate, note FROM request WHERE n = ?1",
+        [n],
+        |r| Ok(json!({"n": n, "fate": r.get::<_, Option<String>>(0)?, "note": r.get::<_, Option<String>>(1)?})),
+    )?)
+}
+
+/// O turno disse o destino destes pedidos e voltou à fila sem responder nada: cada um volta ao que era
+/// (`was`, na ordem em que mudaram). O que o operador dispensou depois fica dispensado.
+pub fn undo(c: &Connection, was: &Value) -> Res<()> {
+    for w in was.as_array().into_iter().flatten().rev() {
+        c.execute(
+            "UPDATE request SET fate = ?2, note = ?3 WHERE n = ?1 AND fate IS NOT 'dispensado'",
+            params![w["n"].as_i64(), w["fate"].as_str(), w["note"].as_str()],
+        )?;
+    }
+    Ok(())
 }
 
 /// O pedido da frente `ws` a que responde a análise que começou em `began`: o que tem as palavras `said`

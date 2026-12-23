@@ -25,6 +25,8 @@ export type Proposal = Of<'proposal'>
 export type Decided = Of<'decided'>
 export type Turn = Of<'done'>
 export type Event = Of<'event'>
+/** O que virou uma mensagem do operador. */
+export type Fate = Of<'fate'>
 
 export type Item =
   /** `images`: os ids das imagens da mensagem, que a tela pede ao núcleo para mostrar. `told`: a
@@ -44,8 +46,11 @@ export type Item =
   | { k: 'note'; level: Level; text: string }
   /** O que o operador mandou guardar na memória, pelo id do fato. */
   | { k: 'kept'; id: number; text: string }
+  /** A mensagem `of`, citada em cima de uma resposta a ela que chegou tarde (`late`). */
+  | { k: 'cite'; id: string; of: string; text: string }
 
 export type Card = Extract<Item, { k: 'card' }>
+type Cite = Extract<Item, { k: 'cite' }>
 
 /** O pensamento de um turno em andamento: a linha contada, os últimos passos em palavras e desde
  * quando (o relógio do «Pensando»). */
@@ -65,6 +70,12 @@ export type Chat = {
   /** A frente do último turno mostrado: a resposta de outra frente que chega no meio vem com o nome
    * dela antes. */
   turnWs: string
+  /** A que mensagem responde o turno de cada frente, pelo id dela. */
+  answers: Record<string, string | null>
+  /** O que virou cada mensagem, pelo id dela. */
+  fates: Record<string, Fate>
+  /** O Claude não responde por falta de rede. */
+  offline: boolean
   front: string
   /** As frentes ligadas à atual (`links.toml`). */
   links: Linked[]
@@ -103,7 +114,7 @@ export type Chat = {
   moves: number
 }
 
-export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, side: null, sides: {}, talks: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], prs: [], asking: [], rules: [], first: null, tapAt: 0, moves: 0 }
+export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs: '', answers: {}, fates: {}, offline: false, front: 'geral', links: [], busy: false, tasks: {}, side: null, sides: {}, talks: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], prs: [], asking: [], rules: [], first: null, tapAt: 0, moves: 0 }
 
 const replyIds = new WeakMap<object, string>()
 let replies = 0
@@ -227,6 +238,8 @@ const moved = (a: Chat, b: Chat) =>
   a.analyses !== b.analyses ||
   a.asking !== b.asking ||
   a.waiting.length !== b.waiting.length ||
+  a.fates !== b.fates ||
+  a.offline !== b.offline ||
   !same(a.live, b.live) ||
   !same(a.partial, b.partial) ||
   (a.tasks !== b.tasks && shape(a.tasks) !== shape(b.tasks))
@@ -241,13 +254,13 @@ function apply(c: Chat, o: Action): Chat {
     if (id) return { ...c, sides: { ...c.sides, [id]: [...(c.sides[id] ?? []), it] } }
     return { ...c, items: [...c.items, it] }
   }
-  // O texto ou o fim de uma frente: sai o que estava ao vivo dela, e, se a conversa mostrava outra
-  // frente, o nome desta vem antes. O cartão que ela já propôs, e que espera, continua embaixo da resposta.
+  // O texto ou o fim de uma frente vai para baixo da mensagem a que responde, e sai o que estava ao vivo dela.
   const answer = (ws: string, it: Item): Chat => {
-    if (side(ws)) return { ...add(it, ws), live: without(c.live, ws), partial: without(c.partial, ws) }
-    const at = tail(c.items, ws)
-    const said: Item[] = ws && ws !== c.turnWs ? [{ k: 'route', ws, why: '', line: `→ ${ws}` }, it] : [it]
-    return { ...c, items: [...c.items.slice(0, at), ...said, ...c.items.slice(at)], turnWs: ws || c.turnWs, live: without(c.live, ws), partial: without(c.partial, ws) }
+    const id = side(ws)
+    const items = id ? (c.sides[id] ?? []) : c.items
+    const at = spot(items, ws, c.answers[ws])
+    const next = [...items.slice(0, at), it, ...items.slice(at)]
+    return { ...c, ...(id ? { sides: { ...c.sides, [id]: next } } : { items: next, turnWs: ws || c.turnWs }), live: without(c.live, ws), partial: without(c.partial, ws) }
   }
   // O último cartão com o id: depois de um `leme rebuild` os ids recomeçam, e um cartão novo não pode
   // cair em cima de um antigo que veio da execução anterior. Ele está na conversa em que nasceu: a
@@ -286,7 +299,7 @@ function apply(c: Chat, o: Action): Chat {
     case 'prs':
       return { ...c, prs: o.items }
     case 'offline':
-      return c // a faixa de sem rede, que esta tela ainda não mostra
+      return { ...c, offline: o.on }
     case 'welcome':
       return { ...c, first: o.first }
     case 'asking':
@@ -314,8 +327,18 @@ function apply(c: Chat, o: Action): Chat {
       return { ...c, live: without(c.live, o.ws), partial: { ...c.partial, [o.ws]: (c.partial[o.ws] ?? '') + o.text } }
     case 'task':
       return { ...c, tasks: { ...c.tasks, [o.task.id]: o.task } }
+    case 'answers': {
+      // O turno começou: já se vê que ele pensa, embaixo da mensagem que o abriu.
+      const live = c.busy && !c.live[o.ws] && !c.partial[o.ws] ? { ...c.live, [o.ws]: { line: '', tools: [], since: Date.now() } } : c.live
+      const text = side(o.ws) ? null : late(c.items, o.ws, o.id)
+      if (text === null) return { ...c, answers: { ...c.answers, [o.ws]: o.id }, live }
+      // O leme pode ter fechado antes de escrever: a citação que ficou sem resposta serve a esta.
+      const alone = c.items.find((it, i): it is Cite => it.k === 'cite' && it.of === o.id && !answers(c.items[i + 1]))
+      const cite: Cite = alone ?? { k: 'cite', id: replyId(o), of: o.id!, text }
+      return { ...c, items: alone ? c.items : [...c.items, cite], answers: { ...c.answers, [o.ws]: cite.id }, live }
+    }
     case 'fate':
-      return c // o recibo de cada mensagem, que a tela ainda não mostra
+      return { ...c, fates: { ...c.fates, [o.id]: o } }
     case 'talk':
       return { ...c, talks: { ...c.talks, [o.id]: o.items } }
     case 'taskgone': {
@@ -325,8 +348,12 @@ function apply(c: Chat, o: Action): Chat {
     }
     case 'quit':
       return c
-    case 'queue':
-      return { ...c, queue: o.items }
+    case 'queue': {
+      let { live, partial, answers } = c
+      // O turno que não saiu por falta de rede devolveu a mensagem à fila: ele não pensa mais.
+      for (const { ws, id } of o.items) if (id && answers[ws] === id) [live, partial, answers] = [without(live, ws), without(partial, ws), without(answers, ws)]
+      return { ...c, queue: o.items, live, partial, answers }
+    }
     case 'clear':
       return { ...c, items: [], live: {}, partial: {}, spoke: {} }
     case 'mine':
@@ -347,20 +374,30 @@ function apply(c: Chat, o: Action): Chat {
     }
     case 'done': {
       const next = answer(o.ws, { k: 'done', turn: o })
-      return { ...next, spoke: without(next.spoke, o.ws) }
+      return { ...next, spoke: without(next.spoke, o.ws), answers: without(next.answers, o.ws) }
     }
     case 'event': {
       const at = START.includes(o.kind) || o.kind === 'pergunta' || o.kind === 'resumo' ? c.items.length : above(c)
       return { ...c, items: [...c.items.slice(0, at), { k: 'event', e: o }, ...c.items.slice(at)] }
     }
     case 'note': {
+      // Que a mensagem espera, quem diz é o recibo dela.
+      if (o.level === 'dim' && o.text.startsWith('na fila: ')) return c
       if (o.level !== 'rule') return add({ k: 'note', level: o.level, text: o.text }, o.ws)
       // A divisa entre a conversa de antes e a de agora: o cartão que ainda espera fica abaixo dela.
       const at = tail(c.items)
       return { ...c, items: [...c.items.slice(0, at), { k: 'note', level: o.level, text: o.text }, ...c.items.slice(at)] }
     }
-    case 'remembered':
-      return add({ k: 'kept', id: o.id, text: o.text }, o.ws)
+    case 'remembered': {
+      // Chega logo depois do fim do turno que guardou, e fica com ele: outra mensagem pode já estar embaixo.
+      const id = side(o.ws)
+      const items = id ? (c.sides[id] ?? []) : c.items
+      const turn = items.map((it) => (it.k === 'done' ? it.turn.ws : null)).lastIndexOf(o.ws)
+      let at = turn < 0 ? items.length : turn + 1
+      while (items[at]?.k === 'kept') at++
+      const next: Item[] = [...items.slice(0, at), { k: 'kept', id: o.id, text: o.text }, ...items.slice(at)]
+      return id ? { ...c, sides: { ...c.sides, [id]: next } } : { ...c, items: next }
+    }
     case 'tap': {
       // O clique já se vê: o cartão recolhe e o botão fica «executando», sem esperar o núcleo.
       const at = card(o.id)
@@ -410,6 +447,33 @@ export function tail(items: Item[], ws?: string): number {
   return at
 }
 
+/** O que uma resposta escreve: o texto ou o fim do turno. */
+const answers = (it?: Item) => it?.k === 'text' || it?.k === 'done'
+
+/** O texto da mensagem `id`, se o que vem agora da frente `ws` é outra resposta a ela, já com uma mensagem mais nova na
+ * conversa (a análise que terminou): lá em cima, quem está no fim não a veria. */
+function late(items: Item[], ws: string, id: string | null): string | null {
+  const at = id ? items.map((it) => (it.k === 'mine' ? it.id : null)).lastIndexOf(id) : -1
+  const [asked, after] = [items[at], items.slice(at + 1)]
+  return asked?.k === 'mine' && after.some((it) => it.k === 'done' && it.turn.ws === ws) && after.some((it) => it.k === 'mine') ? asked.text || 'a imagem que você mandou' : null
+}
+
+/** Onde entra a resposta da frente `ws` à mensagem `id` (ou à citação dela): embaixo dela e do que ela já respondeu, acima
+ * do cartão que ela propôs e das novidades que chegaram enquanto se escrevia. Sem a mensagem, no fim. */
+export function spot(items: Item[], ws: string, id?: string | null): number {
+  let at = id ? items.map((it) => (it.k === 'mine' || it.k === 'cite' ? it.id : null)).lastIndexOf(id) : -1
+  if (at < 0) return tail(items, ws)
+  const told = (it?: Item) =>
+    it && (it.k === 'text' || it.k === 'done' || it.k === 'kept' || it.k === 'route' || (it.k === 'card' && !waits(it)) || (it.k === 'event' && START.includes(it.e.kind)))
+  do at++
+  while (told(items[at]))
+  // O começo de uma tarefa pode chegar antes do fim do turno que a abriu: fica embaixo do que ele diz, e não no meio.
+  const starts = (it?: Item) => it?.k === 'event' && START.includes(it.e.kind)
+  let up = at
+  while (starts(items[up - 1])) up--
+  return items[up - 1].k === 'done' || items[up - 1].k === 'kept' ? at : up
+}
+
 /** Onde entra o que chega de um trabalho: acima do que espera o operador, com a resposta que o propôs. Assim a pergunta e
  * o cartão ficam sempre junto da caixa. */
 function above(c: Chat): number {
@@ -419,7 +483,7 @@ function above(c: Chat): number {
     const next = c.items[at]?.k
     if (waits(it) || (it.k === 'event' && it.e.kind === 'pergunta' && it.e.task && c.tasks[it.e.task]?.state === ASKS)) at = i
     // A resposta com o rodapé dela, logo acima do cartão que ela propôs.
-    else if ((it.k === 'done' && next === 'card') || (it.k === 'text' && (next === 'card' || next === 'done'))) at = i
+    else if ((it.k === 'done' && next === 'card') || (it.k === 'text' && (next === 'card' || next === 'done')) || (it.k === 'cite' && next === 'text')) at = i
     // O começo de uma tarefa e a troca de frente não aparecem na conversa: não separam nada.
     else if (it.k !== 'done' && !(it.k === 'route' && !it.back) && !(it.k === 'event' && it.e.kind !== 'analise' && START.includes(it.e.kind))) break
   }
@@ -441,6 +505,8 @@ export function layout(items: Item[]): Row[] {
   // O fim de uma ação cujo cartão está à vista na conversa não se repete: o cartão já diz o que houve. O id da tarefa de
   // uma ação começa pelo tipo dela («card:…»), e só ela não tem o que abrir.
   const decided = new Set(items.flatMap((it) => (it.k === 'card' && it.decided ? [it.p.kind] : [])))
+  // A que terminou em parte e continuou termina de novo: é uma peça só, onde ela acabou por último.
+  const final = new Map(items.flatMap((it) => (it.k === 'event' && it.e.kind === 'tarefa' && it.e.task ? [[it.e.task, it.e.id] as const] : [])))
   const rows: Row[] = []
   let before: Item | undefined
   for (const it of items) {
@@ -458,6 +524,7 @@ export function layout(items: Item[]): Row[] {
     else if (START.includes(e.kind) && e.task) {
       if (e.kind === 'analise' || !over.has(e.task)) rows.push({ k: 'start', e })
     } else if (e.kind === 'tarefa') {
+      if (e.task && final.get(e.task) !== e.id) continue
       if ((e.task && analyses.has(e.task)) || (!e.open && decided.has(e.task?.split(':')[0] ?? ''))) continue
       if (last?.k === 'ends') last.es.push(e)
       else rows.push({ k: 'ends', es: [e] })

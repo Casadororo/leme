@@ -435,6 +435,19 @@ fn worker_mode(args: &[String], all: &str) {
     }
     append_line("args-worker.txt", all);
     append_line("pedidos-worker.txt", &line);
+    if fs::read_to_string("fora-do-ar").is_ok_and(|s| s == "rede") {
+        out(
+            "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"API Error: Unable to connect to API (ENOTFOUND)\"}",
+        );
+        return;
+    }
+    // O Claude respondeu, com um erro: há rede.
+    if fs::read_to_string("fora-do-ar").is_ok_and(|s| s == "limite") {
+        out(
+            "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"You've hit your session limit\"}",
+        );
+        return;
+    }
     let settings = args
         .windows(2)
         .find(|w| w[0] == "--settings")
@@ -872,7 +885,29 @@ fn brain_mode(args: &[String], all: &str) {
             );
             continue;
         }
-        if line.contains("CAI_A_REDE") {
+        // Sem rede, como o CLI de verdade: avisa cada tentativa sem resposta e segue insistindo por minutos.
+        // `REDE_NO_MEIO`: já com uma ferramenta usada, e ele desiste.
+        let halfway = line.contains("REDE_NO_MEIO");
+        if (line.contains("CAI_A_REDE") || halfway || down.as_deref() == Some("rede"))
+            && !std::path::Path::new("a-rede-voltou").exists()
+        {
+            if halfway {
+                out(
+                    "{\"type\":\"assistant\",\"message\":{\"id\":\"r\",\"usage\":{},\"content\":[{\"type\":\"tool_use\",\"name\":\"mcp__leme__recall\",\"input\":{}}]}}",
+                );
+            }
+            // Ela cai logo depois de o turno começar, e não antes.
+            if line.contains("LOGO CAI_A_REDE") {
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            for i in 1..=4 {
+                out(&format!(
+                    "{{\"type\":\"system\",\"subtype\":\"api_retry\",\"attempt\":{i},\"max_retries\":10,\"error_status\":null,\"error\":\"unknown\"}}"
+                ));
+            }
+            if !halfway {
+                std::thread::sleep(Duration::from_secs(90));
+            }
             out(
                 "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"API Error: Unable to connect to API (ENOTFOUND)\"}",
             );

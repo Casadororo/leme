@@ -19,13 +19,14 @@ const straight = (chat: Chat, said: string, text: string, task?: string) => {
 }
 const after = (text: string, said: string) => (text.trim() ? `${text.trimEnd()} ${said}` : said)
 
-/** Pede o cursor de volta à caixa: ela só o recebe quando a gravação sai e ela reaparece na tela. */
+/** Pede o cursor de volta à caixa: ela só o recebe quando a gravação sai e ela reaparece na tela, e nunca de quem foi
+ * escrever noutro lugar enquanto isso. */
 function useBack(box: RefObject<HTMLTextAreaElement | null>, hidden: boolean) {
   const want = useRef(false)
   useLayoutEffect(() => {
     if (!want.current || hidden) return
     want.current = false
-    box.current?.focus()
+    if (document.activeElement === document.body) box.current?.focus()
   })
   return () => void (want.current = true)
 }
@@ -107,24 +108,23 @@ export default function Composer({
       go()
     }
   }
-  const q = chat.queue
   const empty = !text.trim() && !pics.length
   const err = d.err ?? voice.error
   return (
     <footer className="caixa composer">
       {motor}
+      {chat.offline && (
+        <p className="faixa semrede entra" role="status" data-testid="sem-rede">
+          <Icon n="semrede" size={15} />
+          <span>
+            <b>Sem rede.</b> Pode escrever: as mensagens saem sozinhas na volta.
+          </span>
+        </p>
+      )}
       {strip && (
         <p className="faixa entra" role="status">
           <Icon n={strip.startsWith('Religando') ? 'ligar' : 'relogio'} size={15} />
           {strip}
-        </p>
-      )}
-      {q.length > 0 && (
-        <p className="faixa" data-testid="fila">
-          <Icon n="relogio" size={15} />
-          <span>
-            {q.length} na fila · «{q[0].text}» vai na próxima pausa da resposta, ou logo que ela terminar
-          </span>
         </p>
       )}
       <div className={`caixa-dentro ${d.on ? 'gravando' : ''}`} onDragOver={(e) => e.preventDefault()} onDrop={drop}>

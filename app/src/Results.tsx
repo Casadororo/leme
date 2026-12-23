@@ -115,6 +115,7 @@ const NO_NEWS = 20_000
  * chegou a reabre, com o motivo. */
 export function Ask({ e, t, open, answer, go }: { e: Event; t?: Task; open: boolean; answer: (id: string, text: string) => boolean; go: Open }) {
   const [sent, setSent] = useState(answered.get(e.id))
+  const moves = useContext(Moves)
   // Aberta, a pergunta é a de agora, como as opções: nunca o texto de uma com as respostas de outra.
   const question = (open && t?.summary) || e.line.split('precisa de você: ').slice(1).join('precisa de você: ') || e.line
   const lost = t?.told.filter((m) => m.error).at(-1)
@@ -125,17 +126,19 @@ export function Ask({ e, t, open, answer, go }: { e: Event; t?: Task; open: bool
     const again = () => {
       answered.delete(e.id)
       setSent(undefined)
+      moves()
     }
     if (lost && lost.at >= sent.at) return again()
     const wait = setTimeout(again, Math.max(0, sent.at + NO_NEWS - Date.now()))
     return () => clearTimeout(wait)
-  }, [sent, lost, going, open, e.id])
+  }, [sent, lost, going, open, e.id, moves])
   const reply = (s: string) => {
     if (!t || !s.trim()) return
     const mine = { text: s.trim(), at: Date.now() }
     if (!answer(t.id, mine.text)) return
     answered.set(e.id, mine)
     setSent(mine)
+    moves()
   }
   const title = t?.title ?? e.reference
   if (open && !sent && !going && t) {
@@ -144,7 +147,7 @@ export function Ask({ e, t, open, answer, go }: { e: Event; t?: Task; open: bool
   // Fechada, a que está a caminho já é outra conversa, e não a resposta a ela.
   const said = sent?.text ?? (open ? going?.text : undefined)
   return (
-    <div className="minha respondida" data-testid={`pergunta-${e.id}`} data-m={`r:${e.id}`} data-era={t && `t:${t.id}`} data-home="conversa">
+    <div className="minha respondida" data-testid={`pergunta-${e.id}`} data-m={`r:${e.id}`} data-home="conversa">
       <div className="balao">
         <span className="cita">
           {title}: {question}

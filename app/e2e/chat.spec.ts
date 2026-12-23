@@ -18,6 +18,8 @@ test('o resultado de uma tarefa entra onde ela acabou, acima do que espera o ope
   expect(rows(begun)).toEqual(['start', 'start'])
   // As que acabam seguidas ficam juntas, no fim da conversa.
   expect(rows(run(begun, answer, event('tarefa', 'a'), event('tarefa', 'b')))).toEqual(['text', 'ends a+b'])
+  // A que terminou em parte, continuou e terminou de novo é uma peça só, a de agora.
+  expect(rows(run(begun, event('tarefa', 'a'), answer, event('tarefa', 'b'), event('tarefa', 'a')))).toEqual(['text', 'ends b+a'])
   // A pergunta e o cartão, com a resposta que o propôs, ficam embaixo do que chega depois deles.
   const waits = run(begun, task('c', 'precisa de você'), event('pergunta', 'c'), event('trabalho', 'd'), answer, card)
   expect(rows(run(waits, event('tarefa', 'a'), event('tarefa', 'b')))).toEqual(['ends a+b', 'ask', 'start', 'text', 'card'])
@@ -29,6 +31,17 @@ test('o resultado de uma tarefa entra onde ela acabou, acima do que espera o ope
   const failed = { t: 'decided', id: 1, status: 'falhou', line: 'não enviou', link: null, retry: true, check: false }
   expect(rows(run(empty, answer, card, failed, event('tarefa', 'envio:x')))).toEqual(['text', 'card'])
   expect(rows(run(empty, answer, event('tarefa', 'envio:x')))).toEqual(['text', 'ends envio:x'])
+})
+
+test('o começo de uma tarefa não entra no meio da resposta que a abriu, chegue quando chegar', () => {
+  const [mine, answers, text, done] = [{ t: 'mine', text: 'investiga', id: 'm', images: [], ws: '' }, { t: 'answers', ws: 'geral', id: 'm' }, { t: 'text', ws: 'geral', text: 'Abri uma análise.', brief: false }, { t: 'done', ws: 'geral', tools: [], memory: [], secs: 1, cost: 0, line: '', work: '' }]
+  const begun = { t: 'event', id: 1, at: 0, ws: 'geral', kind: 'analise', line: '', detail: [], items: [], task: 'a' }
+  const kinds = (...outs: unknown[]) => outs.reduce((c: Chat, o) => step(c, o as Parameters<typeof step>[1]), empty).items.map((it) => it.k)
+  for (const outs of [[begun, text, done], [text, begun, done], [text, done, begun]]) {
+    expect(kinds(mine, answers, ...outs)).toEqual(['mine', 'text', 'done', 'event'])
+    // O que ela achou vem embaixo dela.
+    expect(kinds(mine, answers, ...outs, answers, text, done)).toEqual(['mine', 'text', 'done', 'event', 'text', 'done'])
+  }
 })
 
 test('um aviso se lê sem a hora nem a frente que o núcleo põe antes dele', () => {
@@ -358,7 +371,8 @@ test('palavra a palavra: a resposta aparece enquanto é escrita, e o texto intei
         const p = document.querySelector('[data-testid="partial"]')
         if (p) {
           w.seen = true
-          const n = p.textContent!.length
+          // A tabela entra de linha em linha, cada uma inteira: o ritmo é o do texto corrido.
+          const n = p.textContent!.length - (p.querySelector('table')?.textContent!.length ?? 0)
           if (n !== w.sizes.at(-1)) w.sizes.push(n)
         } else if (w.seen && document.querySelectorAll('.column .md').length === before) w.gap = true
       }).observe(document.body, { childList: true, subtree: true, characterData: true })
@@ -379,8 +393,7 @@ test('palavra a palavra: a resposta aparece enquanto é escrita, e o texto intei
     await expect(partial).toHaveCount(0)
     await expect(page.getByTestId('rodape')).toHaveCount(1)
     expect(await page.evaluate(() => (window as unknown as { gap: boolean }).gap)).toBe(false)
-    // No ritmo de leitura: o texto cresce em muitos passos pequenos, nunca de uma vez. (Ele pode
-    // encolher umas letras quando um negrito fecha e os asteriscos somem.)
+    // No ritmo de leitura: o texto cresce em muitos passos pequenos, nunca de uma vez.
     const sizes = await page.evaluate(() => (window as unknown as { sizes: number[] }).sizes)
     expect(sizes.slice(1).filter((n, i) => n > sizes[i]).length).toBeGreaterThan(10)
     expect(Math.max(...sizes.slice(1).map((n, i) => n - sizes[i]))).toBeLessThan(60)
@@ -399,16 +412,35 @@ test('o chat nunca trava: outra frente vai na hora, e a mesma frente entra na re
     await page.getByLabel('mensagem', { exact: true }).fill('@fretes')
     await expect(page.getByRole('button', { name: 'Enviar' })).toBeVisible()
     await say(page, '@fretes e a cotação dos correios?')
-    // As duas respondem ao mesmo tempo, e cada uma diz de que frente é.
-    await expect(page.locator('.de-onde', { hasText: 'fretes' })).toBeVisible()
-    await expect(page.locator('.de-onde', { hasText: 'pedidos' })).toBeVisible()
+    // As duas respondem ao mesmo tempo, cada uma embaixo da mensagem dela.
+    const asks = (text: string) => page.locator('.column > .minha', { hasText: text })
+    const under = (text: string) => asks(text).locator('xpath=following-sibling::*[1][contains(@class, "resposta")]')
+    await expect(under('voltou a duplicar').locator('.passo, .text')).toBeVisible()
+    await expect(under('cotação').locator('.passo, .text')).toBeVisible()
     expect(await page.getByTestId('rodape').count()).toBe(0)
-    // Para a mesma frente, a mensagem entra na resposta em andamento, e a tela diz.
+    // Para a mesma frente, a mensagem entra na resposta em andamento, e o recibo dela diz que espera.
     await say(page, '@pedidos e a importação em lote?')
-    await expect(page.getByText(/^na fila: ele a lê na próxima pausa/)).toBeVisible()
-    // As duas de pedidos terminam numa resposta só; a de fretes, sem esperar por elas.
+    await expect(asks('importação em lote').getByTestId('fila')).toHaveText('na fila, respondo em seguida')
+    // Cada uma termina com a resposta embaixo dela; a de fretes, sem esperar pelas de pedidos. Com a resposta ali, nenhum
+    // recibo repete que foi respondida.
     await expect(page.getByTestId('rodape')).toHaveCount(2, { timeout: 20_000 })
     await expect(page.getByTestId('fila')).toHaveCount(0)
+    await expect(under('cotação').getByTestId('rodape')).toHaveCount(1)
+    await expect(under('importação em lote').getByTestId('rodape')).toHaveCount(1)
+    await expect(under('voltou a duplicar').locator('.text')).toHaveCount(1)
+    await expect(page.getByTestId('recibo')).toHaveCount(0)
+    // Aberta de novo, a conversa tem a mesma ordem e os mesmos recibos.
+    const order = () => page.locator('.column').evaluate((col) => Array.from(col.querySelectorAll('.mine, .recibo, .resposta .text'), (el) => el.textContent))
+    let before = await order()
+    // O texto terminou de aparecer: duas leituras iguais, com um tempo entre elas também na primeira vez.
+    const still = async () => {
+      await page.waitForTimeout(700)
+      return JSON.stringify(before) === JSON.stringify((before = await order()))
+    }
+    await expect.poll(still).toBe(true)
+    await page.reload()
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await expect.poll(order).toEqual(before)
     await expect(page.getByRole('button', { name: /^Parar/ })).toHaveCount(0)
   } finally {
     await close()

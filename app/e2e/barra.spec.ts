@@ -153,6 +153,14 @@ test('o teclado: o painel leva o foco e o devolve, e as linhas da barra se alcan
     await page.keyboard.press('Enter')
     await expect(sheet).toHaveCount(0)
     await expect(job).toBeFocused()
+    // Quem voltou a escrever na caixa com a ficha aberta continua nela, também ao fechar com o mouse.
+    await job.press('Enter')
+    await box(page).click()
+    await page.keyboard.type('olha a ')
+    await sheet.getByRole('button', { name: 'Fechar' }).click()
+    await page.keyboard.type('importação em lote')
+    await expect(box(page)).toHaveValue('olha a importação em lote')
+    await expect(sheet).toHaveCount(0)
   } finally {
     await close()
   }

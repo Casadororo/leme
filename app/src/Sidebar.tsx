@@ -1,7 +1,7 @@
 // A barra ao lado da conversa: o que espera você, o que anda e o que saiu hoje. Uma linha por coisa, e o detalhe na
 // ficha. Até dois trabalhos rodando, a linha deles fica aberta, com os passos; larga (Ctrl+B), cada linha diz o que
 // faz agora ou como terminou. Embaixo, as portas dos painéis. O núcleo decide o estado; aqui só a ordem e quanto cabe.
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Now, Sources, Steps } from './details'
 import { Icon } from './icons'
 import { Helm, Mark } from './Mark'
@@ -73,7 +73,11 @@ export default function Sidebar({ tasks, needs, agenda, analyses, prs, front, li
       {all[key] ? 'Mostrar menos' : `Mostrar as ${n}`}
     </button>
   )
-  const row = (t: Task, rest: { more?: 'agora' | 'tudo'; sum?: boolean }) => <Row key={t.id} t={t} on={opened === t.id} now={now} open={open} send={send} {...rest} />
+  // Nasce da mensagem só quem acabou de chegar: a linha que o limite da lista escondia já existia.
+  const known = useRef(new Set<string>())
+  useEffect(() => void [...Object.keys(tasks), ...agenda.map((s) => s.id)].forEach((id) => known.current.add(id)))
+  const born = (x: Task | Scheduled) => (known.current.has(x.id) ? undefined : (x.from ?? undefined))
+  const row = (t: Task, rest: { more?: 'agora' | 'tudo'; sum?: boolean }) => <Row key={t.id} t={t} from={born(t)} on={opened === t.id} now={now} open={open} send={send} {...rest} />
   return (
     <nav className={`lateral ${wide ? 'larga' : ''}`} aria-label="o seu trabalho" data-testid="lateral">
       <header>
@@ -115,7 +119,7 @@ export default function Sidebar({ tasks, needs, agenda, analyses, prs, front, li
               <Analysis key={s.id} s={s} t={s.task ? tasks[s.task] : undefined} send={send} />
             ))}
             {soon.map((s) => (
-              <Order key={s.id} s={s} wide={wide} send={send} />
+              <Order key={s.id} s={s} from={born(s)} wide={wide} send={send} />
             ))}
             {agenda.length > SOON + 1 && more('soon', agenda.length)}
             {!going && <p className="vazio">{idle}</p>}
@@ -156,11 +160,11 @@ export default function Sidebar({ tasks, needs, agenda, analyses, prs, front, li
   )
 }
 
-function Row({ t, on, now, more, sum, open, send }: { t: Task; on: boolean; now: number; more?: 'agora' | 'tudo'; sum?: boolean; open: (t: Task) => void; send: (line: string) => void }) {
+function Row({ t, from, on, now, more, sum, open, send }: { t: Task; from?: string; on: boolean; now: number; more?: 'agora' | 'tudo'; sum?: boolean; open: (t: Task) => void; send: (line: string) => void }) {
   const over = ended(t)
   const said = t.told.some((m) => m.error)
   return (
-    <article className={`item r-${look(t)} ${on ? 'escolhido' : ''} ${more === 'tudo' ? 'tudo' : ''}`} data-testid={`tarefa-${t.id}`} data-m={`l:${t.id}`} data-home="lateral" data-sec={over ? 'hoje' : 'anda'}>
+    <article className={`item r-${look(t)} ${on ? 'escolhido' : ''} ${more === 'tudo' ? 'tudo' : ''}`} data-testid={`tarefa-${t.id}`} data-m={`l:${t.id}`} data-home="lateral" data-from={from} data-sec={over ? 'hoje' : 'anda'}>
       <button className="cobre" onClick={() => open(t)} aria-expanded={on} aria-label={`${t.title}, ${named(t.kind, t.state)}${said ? ', uma mensagem sua não chegou' : ''}`} title={t.title} />
       <Mark look={look(t)} share={share(t)} size={17} />
       <div className="cresce">
@@ -185,10 +189,10 @@ function Row({ t, on, now, more, sum, open, send }: { t: Task; on: boolean; now:
 }
 
 /** Uma ordem agendada ou um lembrete: espera a hora dela, com a marca tracejada. */
-function Order({ s, wide, send }: { s: Scheduled; wide: boolean; send: (line: string) => void }) {
+function Order({ s, from, wide, send }: { s: Scheduled; from?: string; wide: boolean; send: (line: string) => void }) {
   const rest = [s.next, s.last && `última ${s.last}`, s.ws].filter(Boolean).join(' · ')
   return (
-    <article className="item" title={[s.title, s.when, rest].filter(Boolean).join('\n')} data-testid={`agendada-${s.id}`} data-m={`l:${s.id}`} data-home="lateral" data-sec="anda">
+    <article className="item" title={[s.title, s.when, rest].filter(Boolean).join('\n')} data-testid={`agendada-${s.id}`} data-m={`l:${s.id}`} data-home="lateral" data-from={from} data-sec="anda">
       <Mark look={s.running ? 'rodando' : 'esperando'} size={17} />
       <div className="cresce">
         <b>{s.title}</b>
@@ -207,7 +211,7 @@ function Order({ s, wide, send }: { s: Scheduled; wide: boolean; send: (line: st
 function Analysis({ s, t, send }: { s: SessionRow; t?: Task; send: (line: string) => void }) {
   const [on, setOn] = useState(false)
   return (
-    <article className={`item ${s.busy ? '' : 'r-cancelado'} ${on ? 'escolhido' : ''}`} data-testid={`analise-${s.id}`} data-m={`l:${s.id}`} data-home="lateral" data-sec={s.busy ? 'anda' : 'hoje'}>
+    <article className={`item ${s.busy ? '' : 'r-cancelado'} ${on ? 'escolhido' : ''}`} data-testid={`analise-${s.id}`} data-m={`l:${s.id}`} data-home="lateral" data-from={t?.from ?? undefined} data-sec={s.busy ? 'anda' : 'hoje'}>
       <button className="cobre" onClick={() => setOn(!on)} aria-expanded={on} aria-label={`análise ${s.subject}, ${s.state}`} title={s.subject} />
       <Mark look={s.busy ? 'rodando' : 'cancelado'} size={17} />
       <div className="cresce">

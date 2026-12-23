@@ -6,7 +6,7 @@
 .meio, .ficha { container-type: inline-size; }
 .meio { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .talk { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-anchor: none; position: relative; display: flex; flex-direction: column; scrollbar-width: thin; scrollbar-gutter: stable both-edges; }
-.column { width: min(var(--col), 100cqi - 2 * var(--side)); margin: 0 auto auto; padding: 36px 0 18px; display: flex; flex-direction: column; gap: var(--gap); }
+.column { width: min(var(--col), 100cqi - 2 * var(--side)); margin: 0 auto auto; padding: 36px 0 18px; display: flex; flex-direction: column; gap: var(--gap); position: relative; }
 .column > * { flex: none; }
 button.novas { position: sticky; bottom: 12px; align-self: center; flex: none; border-radius: 99px; box-shadow: var(--shadow-pop); }
 
@@ -16,9 +16,15 @@ button.novas { position: sticky; bottom: 12px; align-self: center; flex: none; b
 .balao p { white-space: pre-wrap; }
 .arroba { color: var(--accent); font-weight: var(--medium); }
 .balao.held { opacity: .6; }
-.balao .cita { display: block; font-size: var(--t-s); color: var(--dim); border-left: 2px solid var(--warn-full); padding-left: 9px; margin: 2px 0 6px; line-height: 1.4; }
-.recibo { display: inline-flex; align-items: center; gap: 5px 8px; min-height: 22px; padding: 0 6px; font-size: var(--t-xs); color: var(--dim); }
-.recibo.espera { color: var(--warn); }
+.cita { display: block; font-size: var(--t-s); color: var(--dim); border-left: 2px solid var(--warn-full); padding-left: 9px; margin: 2px 0 6px; line-height: 1.4; }
+/* Em cima da resposta que chegou tarde: o pedido, numa linha só, junto dela. */
+button.cita { align-self: flex-start; max-width: 100%; min-height: 0; padding-block: 0; border-width: 0 0 0 2px; border-radius: 0; background: none; margin: 0 0 calc(6px - var(--gap)); overflow: hidden; text-overflow: ellipsis; }
+button.cita:hover { color: var(--fg); }
+.recibo { display: inline-flex; align-items: center; gap: 5px; min-height: 22px; padding: 0 6px; font-size: var(--t-xs); color: var(--dim); }
+button.recibo { border: 0; background: none; border-radius: 6px; }
+button.recibo:hover { background: var(--surface2); color: var(--fg); }
+.recibo.ok .ic { color: var(--ok); }
+.recibo.espera { color: var(--warn); line-height: 18px; }
 .recibo.erro { color: var(--fail); }
 .recibo button.link { font-size: inherit; }
 .told-edit { width: min(480px, 60vw); display: flex; flex-wrap: wrap; gap: 8px; }
@@ -113,6 +119,7 @@ button.linha:disabled { opacity: 1; background: none; }
 button.redondo { position: absolute; right: 4px; top: 4px; width: 24px; min-height: 24px; padding: 0; border-radius: 50%; background: var(--prim); color: var(--prim-fg); border: 0; }
 .selo { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); flex: none; }
 .to { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; overflow-wrap: anywhere; }
+.cartao > header .to { display: contents; }
 .cartao header .tier { margin-left: auto; font-size: var(--t-s); color: var(--fail); font-weight: var(--medium); }
 .tier::first-letter { text-transform: uppercase; }
 .cartao-texto { border-left: 2px solid var(--line); padding: 1px 0 1px 14px; margin-left: 13px; overflow-wrap: anywhere; }

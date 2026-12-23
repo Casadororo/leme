@@ -9,7 +9,7 @@
 // data-sec    a lista da lateral em que ela está: quem troca de lista aparece na nova, sem passar por cima das outras
 import { Component, createContext, createRef, type ReactNode } from 'react'
 
-type Was = { r: DOMRect; el: HTMLElement; home: string; sec: string; below: boolean; seen: boolean; voo?: HTMLElement }
+type Was = { r: DOMRect; el: HTMLElement; home: string; sec: string; below: boolean; /** Está à vista, ainda que mal tenha começado a aparecer. */ here: boolean; seen: boolean; voo?: HTMLElement }
 type Props = {
   /** Outro valor: a estrutura mudou. */
   step: string
@@ -69,13 +69,14 @@ export default class Mover extends Component<Props, { nudges: number }> {
       const voo = this.flying.get(m)
       if (voo?.isConnected) {
         const r = voo.getBoundingClientRect()
-        old.set(m, { r, el, home, sec: voo.classList.contains('sob') ? sec : '', below: true, seen: true, voo })
+        old.set(m, { r, el, home, sec, below: true, here: true, seen: true, voo })
         return
       }
       const r = box(el)
       // A linha que ainda está aparecendo conta como nova: nada a move do meio do caminho.
-      const seen = inSight(el, r) && (!sec || +getComputedStyle(el).opacity >= 0.1)
-      old.set(m, { r, el, home, sec, below: !!el.closest('.meio'), seen })
+      const here = inSight(el, r)
+      const seen = here && (!sec || +getComputedStyle(el).opacity >= 0.1)
+      old.set(m, { r, el, home, sec, below: !!el.closest('.meio'), here, seen })
     })
     return old
   }
@@ -125,13 +126,15 @@ export default class Mover extends Component<Props, { nudges: number }> {
       if (going.has(el) || !inSight(el, r)) continue
       let was = old.get(m)
       const born = !was
-      if (!was && from) was = from.split(' ').flatMap((k) => old.get(k) ?? []).find((x) => x.seen)
-      if (sec && (!was?.seen || (!born && was.sec !== sec))) {
-        // Na lateral, a linha nova espera as outras abrirem o lugar dela.
-        this.go(el, r, [{ opacity: 0 }, { opacity: 1 }], { duration: 200, delay: 320, fill: 'backwards', easing: 'ease-out' })
+      if (!was && from) was = from.split(' ').flatMap((k) => old.get(k) ?? []).find((x) => x.here)
+      const known = born ? !!was : was!.seen
+      if (sec && (!known || (!born && was!.sec !== sec))) {
+        // Na lateral, a linha nova espera as outras abrirem o lugar dela. A que troca de lista não sobe: ela já estava ali.
+        if (known) this.go(el, r, [{ opacity: 0 }, { opacity: 1 }], { duration: 200, delay: 320, fill: 'backwards', easing: 'ease-out' })
+        else this.go(el, r, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 260, delay: 240, fill: 'backwards', easing: EASE })
         continue
       }
-      if (!was?.seen) {
+      if (!was || !known) {
         this.go(el, r, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 260, delay: 90, fill: 'backwards', easing: EASE })
         continue
       }
@@ -140,7 +143,7 @@ export default class Mover extends Component<Props, { nudges: number }> {
           this.go(el, r, [{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: 'ease-out' })
           continue
         }
-        this.flying.set(m, this.fly(root, zero, el, r, was, !was.el.isConnected && !born, !!sec || !!was.sec))
+        this.flying.set(m, this.fly(root, zero, el, r, was, !was.el.isConnected && !born))
         continue
       }
       const [dx, dy, grew] = [was.r.left - r.left, was.r.top - r.top, r.height - was.r.height]
@@ -158,7 +161,7 @@ export default class Mover extends Component<Props, { nudges: number }> {
   }
 
   /** A peça vai de uma casa à outra por cima de tudo: um retrato dela voa, e a de verdade aparece quando ele pousa. */
-  fly(root: HTMLElement, zero: DOMRect, el: HTMLElement, r: DOMRect, was: Was, gone: boolean, side: boolean) {
+  fly(root: HTMLElement, zero: DOMRect, el: HTMLElement, r: DOMRect, was: Was, gone: boolean) {
     const ms = 460
     const [dx, dy] = [was.r.left - r.left, was.r.top - r.top]
     const cut = `inset(0 ${Math.max(0, r.width - was.r.width)}px ${Math.max(0, r.height - was.r.height)}px 0 round 14px)`
@@ -168,16 +171,15 @@ export default class Mover extends Component<Props, { nudges: number }> {
       el.cloneNode(true) as HTMLElement,
       r,
       [
-        { transform: `translate(${dx}px,${dy}px)`, clipPath: cut, opacity: side ? 1 : 0.35 },
+        { transform: `translate(${dx}px,${dy}px)`, clipPath: cut, opacity: 0.35 },
         { opacity: 1, offset: 0.15 },
         { transform: 'none', clipPath: 'inset(-12px -12px -12px -12px round 14px)', opacity: 1 },
       ],
       ms,
-      side ? 'voo anda sob' : 'voo anda',
+      'voo anda',
     )
     if (gone) this.ghost(root, zero, was.el, was.r, [{ opacity: 1 }, { opacity: 0 }], 110)
-    if (el.dataset.sec) this.go(el, r, [{ opacity: 0 }, { opacity: 1 }], { duration: 200, delay: 320, fill: 'backwards', easing: 'ease-out' })
-    else this.go(el, r, [{ opacity: 0 }, { opacity: 0 }], { duration: ms })
+    this.go(el, r, [{ opacity: 0 }, { opacity: 0 }], { duration: ms })
     return voo
   }
 

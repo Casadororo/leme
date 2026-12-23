@@ -4,7 +4,8 @@ import { is, launch, openRow, row, say, tell } from './app'
 const TITLE = 'Por que a importação em lote duplica pedido e o webhook não?'
 
 test('o /fundo roda fora da conversa: a conversa segue, a pesquisa fica pronta com o resumo, e a ficha dela responde', async () => {
-  const { page, close } = await launch()
+  // A pesquisa dura o bastante para a outra conversa responder com ela rodando, também numa máquina lenta.
+  const { page, close } = await launch({ env: { LEME_DEMO_LENTO_DEPOIS: '5' } })
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
     const main = page.locator('.meio')
@@ -23,8 +24,9 @@ test('o /fundo roda fora da conversa: a conversa segue, a pesquisa fica pronta c
 
     // Com a pesquisa rodando, outra frente conversa.
     await say(page, '@fretes e a cotação dos correios?')
-    await expect(done).toHaveCount(2)
+    await expect(main.locator('.resposta').nth(1)).toContainText('Voltou, mas')
     await is(task, 'rodando')
+    await expect(done).toHaveCount(2)
 
     // Pronta: o resultado na conversa, no lugar em que ela começou; o fim não ganha outra linha.
     await is(task, 'pronto')

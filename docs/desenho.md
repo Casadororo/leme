@@ -164,10 +164,27 @@ nasceu. O `Out::Prs` leva a lista e a hora da última olhada que deu certo; se a
 ficam como estavam, e a tela diz de quando são. O que entrou sai do painel à meia-noite.
 
 **Sem rede.** Uma mensagem que falha por não alcançar o Claude (`brain::no_network`: nenhuma resposta
-chegou, nem a de um erro dele) liga o `Out::Offline`, e a tela pode dizer «sem rede». Enquanto isso, o vigia
-olha o GitHub a cada 20 s em vez de 5 min. Desliga com a primeira mensagem que dá certo ou com a primeira
-olhada que começou depois da falha. É um aviso, e nada se segura por ele: sem o `gh`, só uma mensagem que
-dá certo diz que a rede voltou.
+chegou, nem a de um erro dele) liga o `Out::Offline`, e a tela pode dizer «sem rede». O Claude Code insiste por
+uns 3 minutos; o leme acaba o turno na quarta tentativa sem conexão, em uns 7 s (`docs/medidas.md`, seção 11), ou em até
+um minuto a mais quando ele ainda espera os conectores de cards ou do Slack.
+Enquanto isso, o vigia olha o GitHub a cada 20 s em vez de 5 min, e o leme confere o Claude (`probe`), só com a
+faixa ligada, com uma espera que cresce de 20 s a 5 min conforme o tempo sem rede: uma pergunta curta numa sessão à parte, sem ferramenta, uma por vez, com 20 s de prazo. Um erro
+que o Claude respondeu (o limite da conta) também prova que há rede. A faixa sai com a conferência que dá certo. A
+primeira olhada no GitHub que dá certo depois da falha pede uma na hora: com o GitHub no ar e só o Claude fora, a mensagem não sai.
+
+- **A mensagem espera na fila** e vai sozinha, na ordem, também depois de fechar e abrir o leme. Ela não serve para
+  conferir a rede: o Claude Code a grava na conversa antes de conseguir enviá-la, e cada tentativa deixaria uma cópia.
+  O destino que o turno já tinha dito volta ao que era (`requests::undo`), senão ela ficaria «respondida» sem resposta. Só volta à fila a do
+  turno que não escreveu nada nem usou ferramenta: o que já tinha usado uma acaba com o erro à vista, porque rodar de novo
+  poderia agir duas vezes. A mensagem que chega com um turno rodando só é entregue enquanto uma ferramenta roda, então
+  um turno que a leu nunca volta à fila.
+- **A resposta com o resultado de uma análise** também espera: o resultado continua gravado na tarefa, e a resposta sai
+  quando a rede volta.
+- **Nenhuma aprovação fica guardada.** Sem rede, o Enter num cartão não faz nada, o cartão continua esperando, e quem
+  aprova é o operador, de novo, com a rede de volta. O mesmo vale para o «tentar de novo». O Enter também confere a rede na
+  hora: se o Claude responde, a faixa some, e o cartão continua esperando. A regra de trabalho e a
+  conferência passam, porque rodam nesta máquina.
+- **Um trabalho em segundo plano que perde a rede** não foi medido, e a tela não promete nada sobre ele.
 
 **O PR que nasceu de um trabalho.** Só dele a aprovação e o merge viram linha da conversa (o evento
 `pr`), na frente do trabalho e com o link; os dois na mesma passada são uma linha só. Nasceu do trabalho
@@ -521,7 +538,8 @@ padrão pela conversa ou em Configurações › Regras.
 ## Rota
 
 Há uma conversa só («geral»). `@frente` no começo da mensagem leva a uma frente que existe, e ela
-segue por 30 min; `/mover` e `/frente <nome>` também. Nada de voto de entidades, margem de BM25 ou
+segue por 30 min; `/mover` e `/frente <nome>` também. A mensagem que ainda espera na fila é ela mesma que o `/mover`
+leva; mandada de novo, seriam dois pedidos iguais. Nada de voto de entidades, margem de BM25 ou
 abertura de assunto: cada camada entre o operador e o modelo perdia o fio sem avisar (o voto de um
 link ou de uma palavra só mandava a mensagem para uma frente sem a conversa). A conversa de uma
 tarefa aberta (`/abrir`) é uma frente efêmera.
@@ -722,7 +740,8 @@ um trabalho do leme que não acabou (~50 ms por leitura, sem modelo); cards só 
 
 **Nas duas telas,** a conversa continua ao reabrir: o núcleo grava o que mandou para a tela em
 `tela.jsonl` e, ao subir, manda de novo tudo desde o último `/clear` (até as últimas 200 mensagens do
-operador). O `/clear` só limpa a tela: o log, o banco e as sessões dos cérebros ficam como estão.
+operador). O `/clear` só limpa a tela: o log, o banco e as sessões dos cérebros ficam como estão, e as
+mensagens que ainda esperam resposta voltam logo abaixo, para a resposta não cair embaixo de outra.
 
 **Um cartão espera até o operador decidir.** Nenhuma mensagem o expira, vários ficam abertos ao mesmo
 tempo, e nem fechar o leme, nem o `/clear`, nem o `leme rebuild` o tira: ao abrir, os que esperam vêm no

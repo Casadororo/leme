@@ -26,7 +26,7 @@ const watch = (page: Page) =>
   })
 const moves = (page: Page, m: RegExp, way: Move['way']) => page.evaluate(() => (window as unknown as { moves: Move[] }).moves).then((all) => all.filter((x) => m.test(x.m) && x.way === way))
 
-test('a mensagem sai da caixa, o trabalho pronto vai da barra à conversa, e nada fica para trás', async () => {
+test('a mensagem sai da caixa, o trabalho nasce dela e vai à barra, o resultado volta à conversa, e nada fica para trás', async () => {
   const { page, close } = await launch({ motion: true })
   try {
     await watch(page)
@@ -36,6 +36,13 @@ test('a mensagem sai da caixa, o trabalho pronto vai da barra à conversa, e nad
     const [sent] = await moves(page, /^(?!v:|l:)/, 'voa')
     expect(sent.dy).toBeGreaterThan(200)
     expect(sent.ms).toBeLessThanOrEqual(460)
+    // A linha do trabalho sai da mensagem que o pediu, à direita, e pousa na barra.
+    await expect.poll(async () => (await moves(page, /^l:trabalho:/, 'voa')).length).toBe(1)
+    const [born] = await moves(page, /^l:trabalho:/, 'voa')
+    expect(born.dx).toBeGreaterThan(200)
+    expect(born.ms).toBe(460)
+    // O rodapé da resposta entra quando ela acaba de aparecer.
+    await expect(page.getByTestId('rodape')).toHaveClass(/entra/)
     await is(row(page, 'trabalho'), 'pronto', 40_000)
     // O resultado sai da linha dele na barra, à esquerda.
     await expect.poll(async () => (await moves(page, /^t:trabalho:/, 'voa')).length).toBe(1)
@@ -67,7 +74,36 @@ test('com o movimento reduzido, e ao reabrir a conversa, nada voa', async () => 
     })
     await page.reload()
     await expect(page.getByTestId('rodape')).toHaveCount(1)
+    await expect(page.getByTestId('rodape')).not.toHaveClass(/entra/)
     expect(await page.evaluate(() => (window as unknown as { moves: unknown[] }).moves)).toEqual([])
+  } finally {
+    await close()
+  }
+})
+
+test('abrir a barra ou a lista inteira mostra o que já existia: nada voa de novo da mensagem', async () => {
+  const { page, main, close } = await launch({ motion: true, inspect: true })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const emit = (outs: unknown[]) => main(`(() => { const w = require('electron').BrowserWindow.getAllWindows()[0].webContents; for (const o of ${JSON.stringify(outs)}) w.send('leme:out', o) })()`)
+    const [from, at] = ['a0000000-0000-4000-8000-000000000001', Date.now()]
+    const job = (i: number) => ({ t: 'task', task: { id: `trabalho:${i}`, kind: 'trabalho', title: `trabalho ${i}`, ws: 'geral', state: 'pronto', place: 'loja', started_at: at - 60_000 * i, ended_at: at - 1000 * i, done_at: null, since: '', progress: null, summary: 'Feito.', detail: [], text: null, open: `/abrir trabalho:${i}`, link: null, stop: null, plan: [], wanted: [], sources: [], files: [], prs: [], options: [], cost: null, told: [], agenda: null, from, proposal: null } })
+    const order = (i: number) => ({ id: `ordem:${i}`, title: `ordem ${i}`, when: 'todo dia às 9:00', next: '', last: null, ws: null, running: false, cancel: `/cancelar ${i}`, from })
+    await emit([{ t: 'clear' }, { t: 'mine', text: 'faz tudo isso', id: from, images: [], ws: '' }, ...Array.from({ length: 40 }, (_, i) => job(i)), { t: 'agenda', items: Array.from({ length: 6 }, (_, i) => order(i)) }])
+    await page.waitForTimeout(800)
+    await expect(page.locator('.voo')).toHaveCount(0)
+    await expect(page.locator(`[data-m="${from}"]`)).toBeInViewport()
+    await watch(page)
+    const rows = page.locator('.lateral [data-m^="l:"]')
+    const some = await rows.count()
+    await page.keyboard.press('Control+b')
+    await page.waitForTimeout(600)
+    await page.keyboard.press('Control+b')
+    await page.waitForTimeout(600)
+    for (const name of ['Mostrar as 6', 'Mostrar as 40']) await page.getByRole('button', { name }).click()
+    await expect.poll(() => rows.count()).toBeGreaterThan(some)
+    await page.waitForTimeout(600)
+    expect(await moves(page, /^l:/, 'voa')).toEqual([])
   } finally {
     await close()
   }

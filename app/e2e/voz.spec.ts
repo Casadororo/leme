@@ -5,7 +5,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, killCore, launch, reads, removeDir } from './app'
+import { demoDir, killCore, launch, reads, removeDir, row, say } from './app'
 import { installVoiceMocks } from './voice-mocks'
 
 /** O botão da lateral, o painel curto, «Todas as configurações» e a seção Voz. */
@@ -49,6 +49,58 @@ test('depois de transcrever, o cursor volta à caixa por mais que ela demore a r
     await close()
   }
 })
+
+for (const where of ['na caixa principal', 'na caixa da ficha']) {
+  test(`o ditado ${where}: quem foi editar um cartão durante a transcrição continua nele`, async () => {
+    const { page, main, close } = await launch({ inspect: true })
+    try {
+      await page.addInitScript(installVoiceMocks)
+      await page.reload()
+      await expect(page.getByTestId('link')).toHaveText('ligado')
+      let box = page.getByLabel('mensagem', { exact: true })
+      if (where === 'na caixa da ficha') {
+        await say(page, 'começa um trabalho na loja para listar os arquivos da raiz')
+        await row(page, 'trabalho').first().locator('.cobre').click()
+        box = page.getByTestId('ficha').getByLabel(/^perguntar sobre /)
+      }
+      await say(page, 'abre um card no quadro da loja para a dedup em lote')
+      const card = page.locator('.cartao')
+      await expect(card).toBeVisible()
+      // A transcrição só volta quando o teste deixa.
+      await main(`(() => {
+        const w = require('electron').BrowserWindow.getAllWindows()[0].webContents, send = w.send.bind(w)
+        w.send = (c, ...o) => (c === 'leme:out' && o[0].t === 'transcript' ? (global.chega = () => send(c, ...o)) : send(c, ...o))
+      })()`)
+      const dictate = async () => {
+        await main('global.chega = null')
+        await box.press('Control+Shift+M')
+        await expect(page.getByTestId('gravando')).toBeVisible()
+        await page.waitForTimeout(700)
+        await page.getByTestId('transcrever').click()
+        await expect.poll(() => main('!!global.chega')).toBe(true)
+      }
+      await dictate()
+      await card.getByRole('button', { name: /^Editar/ }).click()
+      const draft = card.getByLabel('texto da proposta')
+      await draft.fill('')
+      await page.keyboard.type('antes ')
+      await main('global.chega()')
+      await expect(box).toHaveValue('qual é o estado do PR do frete?')
+      await page.keyboard.type('e depois')
+      await expect(draft).toHaveValue('antes e depois')
+      await expect(box).toHaveValue('qual é o estado do PR do frete?')
+      await draft.press('Escape')
+      // Quem só esperou tem o cursor de volta na caixa em que ditou.
+      await box.fill('')
+      await dictate()
+      await main('global.chega()')
+      await expect(box).toHaveValue('qual é o estado do PR do frete?')
+      await expect(box).toBeFocused()
+    } finally {
+      await close()
+    }
+  })
+}
 
 test('microfone: gravar, cancelar com Esc soltando as tracks, e transcrever preenchendo a caixa', async () => {
   const { page, close } = await launch()

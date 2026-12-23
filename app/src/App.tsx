@@ -218,7 +218,7 @@ export default function App() {
         if (at === 'longe') setWant({ k: 'card', id: String(p.id) })
         // O que se escreve no cartão só vale depois de salvo: decidir agora mandaria o texto de antes.
         const draft = document.querySelector<HTMLElement>(`.column [data-testid="proposta-${p.id}"] [data-edicao]`)
-        const text4 = draft ? 'salve ou cancele a edição antes' : at === 'coberto' ? 'algo cobre o cartão que espera: feche-o para ler e decidir' : !seen ? 'este cartão ainda espera a sua decisão: tecle de novo para decidir' : early(chatNow.current, now) ? 'o cartão acabou de aparecer: leia e tecle de novo' : null
+        const text4 = draft ? 'salve ou cancele a edição antes' : at === 'coberto' ? 'algo cobre o cartão que espera: feche-o para ler e decidir' : early(chatNow.current, now) ? 'o cartão acabou de aparecer: leia e tecle de novo' : !seen ? 'este cartão ainda espera a sua decisão: tecle de novo para decidir' : null
         setWhy(text4 ? { text: text4, side: !!task } : null)
         if (text4) {
           draft?.focus()
@@ -333,7 +333,7 @@ export default function App() {
     const home = want.k === 'card' ? Object.keys(chat.sides).find((x) => chat.sides[x].some((it) => it.k === 'card' && String(it.p.id) === want.id)) : undefined
     if (home && sheet !== home) return openSheet(home)
     const id = { card: `proposta-${want.id}`, question: `pergunta-${rows.lastAsk.get(want.id)}`, request: `pedido-${want.id}` }[want.k as string] ?? (chat.tasks[want.id]?.proposal ? `proposta-${chat.tasks[want.id].proposal}` : `bloco-${want.id}`)
-    const el = document.querySelector<HTMLElement>(`.column [data-testid="${id}"]`)
+    const el = document.querySelector<HTMLElement>(want.k === 'mine' ? `.column [data-m="${want.id}"]` : `.column [data-testid="${id}"]`)
     if (el) {
       // Na janela estreita a ficha cobre a conversa.
       if (sheet && !home && innerWidth <= NARROW) openSheet(null)
@@ -355,6 +355,16 @@ export default function App() {
     },
     [openSheet],
   )
+
+  // Sem rede, o núcleo guarda as mensagens e as manda na volta: a tela é quem vê a rede da máquina cair.
+  useEffect(() => {
+    if (link !== 'ligado') return
+    const net = () => core.current?.send({ t: 'online', on: navigator.onLine })
+    if (!navigator.onLine) net()
+    addEventListener('online', net)
+    addEventListener('offline', net)
+    return () => (removeEventListener('online', net), removeEventListener('offline', net))
+  }, [link])
 
   const needs = asked(chat)
   const acting = Object.values(chat.tasks).some((x) => x.state === 'rodando' && x.kind !== 'trabalho' && x.kind !== 'pesquisa')
@@ -395,7 +405,7 @@ export default function App() {
       </span>
       <div className="folha">
         <main className="meio">
-          <div className="talk" ref={reading.talk} onScroll={reading.scroll} data-rola tabIndex={-1}>
+          <div className="talk" ref={reading.talk} onScroll={reading.scroll} onKeyDown={reading.home} data-rola tabIndex={-1}>
             <div className="column">
               {chat.first ? <FirstUse first={chat.first} off={link !== 'ligado'} pick={() => tell({ t: 'pick' })} start={(folders) => tell({ t: 'start', folders }) && (chosen.current = folders.length)} /> : link === 'ligado' && began > 0 && <Began n={began} />}
               {older.map((a) => (
