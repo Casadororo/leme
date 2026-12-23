@@ -396,7 +396,7 @@ export default function App() {
       </span>
       <div className="folha">
         <main className="meio">
-          <div className="talk" ref={reading.talk} onScroll={reading.scroll} data-rola tabIndex={-1}>
+          <div className="talk" ref={reading.talk} onScroll={reading.scroll} onKeyDown={reading.home} data-rola tabIndex={-1}>
             <div className="column">
               {older.map((a) => (
                 <Mine key={a.id} text={a.text}>

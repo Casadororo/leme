@@ -19,13 +19,14 @@ const straight = (chat: Chat, said: string, text: string, task?: string) => {
 }
 const after = (text: string, said: string) => (text.trim() ? `${text.trimEnd()} ${said}` : said)
 
-/** Pede o cursor de volta à caixa: ela só o recebe quando a gravação sai e ela reaparece na tela. */
+/** Pede o cursor de volta à caixa: ela só o recebe quando a gravação sai e ela reaparece na tela, e nunca de quem foi
+ * escrever noutro lugar enquanto isso. */
 function useBack(box: RefObject<HTMLTextAreaElement | null>, hidden: boolean) {
   const want = useRef(false)
   useLayoutEffect(() => {
     if (!want.current || hidden) return
     want.current = false
-    box.current?.focus()
+    if (document.activeElement === document.body) box.current?.focus()
   })
   return () => void (want.current = true)
 }
