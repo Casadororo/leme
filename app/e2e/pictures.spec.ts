@@ -99,14 +99,14 @@ for (const [name, text] of [['rede-no-meio', 'cai no meio: a tabela_pedidos dupl
   })
 }
 
-scene('duas frentes ao mesmo tempo, e uma mensagem na fila', async ({ page, take }) => {
-  await say(page, `@pedidos ${ASK}`)
-  await expect(page.getByRole('button', { name: /^Parar/ })).toBeVisible()
-  await say(page, '@fretes a cotação dos correios já usa a tabela_fretes?')
-  await say(page, '@pedidos e a importação em lote?')
-  await expect(page.getByTestId('fila')).toBeVisible()
-  await expect(page.getByTestId('partial')).toHaveCount(2)
-  await take('app-duas-frentes', 'agora')
+scene('três respostas ao mesmo tempo, e a quarta mensagem na fila', async ({ page, take }) => {
+  await say(page, ASK)
+  await expect(page.getByRole('button', { name: 'Parar', exact: true })).toBeVisible()
+  for (const text of ['e a cotação dos correios, já usa a tabela_fretes?', 'e a importação em lote?', 'qual ficou sendo o prazo de entrega?']) await say(page, text)
+  await expect(page.getByTestId('fila')).not.toHaveCount(0)
+  await expect(page.getByTestId('partial')).not.toHaveCount(0)
+  await page.waitForTimeout(500)
+  await take('ao-lado', 'agora')
 })
 
 scene('a frente da conversa, e as ligadas a ela', async ({ page, take }) => {

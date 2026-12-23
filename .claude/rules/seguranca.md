@@ -172,6 +172,10 @@ núcleo, com teste.
   - **Vai com a tarefa** (`limpa`, em `tasks::Saved` e na ordem da agenda): o pedido de uma pesquisa quem
     escreve é o cérebro, então a conversa que abre a tarefa, a que recebe o resultado e o turno que a lê
     ficam com a marca da conversa que a pediu. A pergunta de um trabalho conta como o resultado dele.
+  - **A resposta que corre ao lado parte da marca da conversa.** Ela é uma cópia da sessão principal, com o texto que
+    a principal já leu: nasce com a marca dela, e a pega de novo quando o Claude Code confirma a mensagem, porque a
+    principal pode ter lido algo entre uma coisa e outra (`actions::inherit_at`). O que a cópia leu marca a principal
+    quando a troca dela chega lá. A cópia não vai ao disco (`--no-session-persistence`).
   - **Na dúvida, marcada:** a sessão sem arquivo (a de antes desta versão) ou com o arquivo ilegível.
   - **O que o operador ditou dispensa o Enter** na pesquisa e na ordem da agenda com a web
     (`actions::dictated`): numa mensagem de uma linha, o texto é tudo o que vem depois de «pesquisa» (ou
@@ -196,6 +200,12 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
 - **Um «sim» curto** (menos de 8 caracteres citados), com qualquer palavra, precisa de uma resposta
   anterior nesta frente. Se ela ofereceu algo, quem lê é o modelo; o núcleo exige, num trabalho, que ela
   nomeie o repositório. O que já estava na fila quando ela saiu não a responde. Numa conversa marcada, o «sim» curto não abre nem segue uma análise.
+- **Com duas respostas por responder, uma mensagem curta não diz a qual delas é o «sim».** O trabalho vira cartão com
+  Enter, e a análise não segue; a mensagem que diz mais vale como sempre (`order::which`). Cada resposta em andamento tem o seu turno, a sua trava e a sua oferta.
+- **Duas respostas ao mesmo tempo não pedem a mesma coisa duas vezes** (`actions::record`). O que uma propõe com outra já
+  tendo proposto algo da mesma espécie volta ao modelo uma vez, na mesma gravação do banco, para ele dizer se é o mesmo
+  pedido. A mensagem que completa ou corrige um pedido em andamento vai a quem o atende: quem diz isso é o modelo, e na
+  dúvida ela se junta, porque agir duas vezes é pior do que demorar.
 - **Um trabalho, só com a conversa limpa** (`actions::third_party`): na marcada, o texto que iria a ele
   pode ter saído do que outra pessoa escreveu, então vira cartão e o operador o lê. A análise não vira
   cartão: na conversa marcada ela perde a web (abaixo, «Análise na pasta»).

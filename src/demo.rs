@@ -1089,7 +1089,17 @@ fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
     Ok(())
 }
 
+/// Como o modelo: avisado de que outra resposta acabou de pedir a mesma espécie de coisa, e sendo outro pedido, chama
+/// de novo (`actions::record`).
 fn demo_mcp(exe: &Path, name: &str, args: Value) -> String {
+    let said = demo_call(exe, name, &args);
+    if said.contains("chame de novo do mesmo jeito") {
+        return demo_call(exe, name, &args);
+    }
+    said
+}
+
+fn demo_call(exe: &Path, name: &str, args: &Value) -> String {
     let mut cmd = Command::new(exe);
     crate::platform::no_window(&mut cmd);
     let Ok(mut child) = cmd
@@ -1238,7 +1248,14 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
             &json!({"type":"user","isReplay":true,"uuid":uuid.unwrap_or_default()}).to_string(),
         );
         n += 1;
-        if line.contains("acabou a análise do pedido") {
+        // A correção do que outra resposta ainda escreve volta a ela (`brain::JOIN`).
+        if line.contains("na verdade")
+            && let Some((_, rest)) = raw.split_once("escreva só [junto: ")
+        {
+            let of = rest.split(']').next().unwrap_or_default();
+            say(n, &format!("[junto: {of}]"));
+            end(2);
+        } else if line.contains("acabou a análise do pedido") {
             if line.contains("confere de novo") && !std::mem::replace(&mut checked, true) {
                 let sid = re_analise_id
                     .captures(line)

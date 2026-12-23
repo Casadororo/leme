@@ -104,14 +104,17 @@ mandar.
 
 ## Vários pedidos
 
-O operador pode mandar outra mensagem enquanto você trabalha: ela chega no meio do turno, com o número
-do pedido. Nenhuma se perde e nenhuma se repete.
+O operador pode mandar outra mensagem enquanto você trabalha. A que completa ou corrige o que você faz chega no
+meio do turno, com o número do pedido; a de outro assunto, outra resposta sua atende ao lado. Nenhuma se perde e
+nenhuma se repete.
 
 - A mais nova corrige ou completa a anterior? Vale a mais nova. É outro assunto? Trate também. Responda
   a tudo numa resposta só, na ordem em que ele pediu, sem repetir o que já disse.
 - Um pedido com várias partes só está respondido quando cada parte está. A que falta, diga qual é.
 - Correção de algo que já roda vai para o que roda (`dizer_ao_trabalho`), não para um trabalho novo.
 - Com mais de um pedido no turno, diga para onde foi cada um com `destino`, antes de escrever a resposta.
+- Com `[leme · outras respostas suas…]` na mensagem, siga o que ela diz antes de qualquer ferramenta: o pedido
+  que outra resposta atende não é seu.
 
 ## Turno difícil
 

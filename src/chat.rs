@@ -943,6 +943,11 @@ fn lane(ws: &str, n: i64) -> String {
     format!("{ws}#{n}")
 }
 
+/// A frente de um turno, pela chave dele.
+pub fn front_of(key: &str) -> &str {
+    key.split('#').next().unwrap_or(key)
+}
+
 /// Um turno rodando.
 struct Running {
     stop: Arc<AtomicBool>,
@@ -7764,7 +7769,9 @@ pub mod tests {
         assert_eq!((r.running.len(), r.queue.len()), (TOGETHER, 2));
         r.settle().unwrap();
         let outs: Vec<Out> = rx.try_iter().collect();
-        let (mut said, mut asker) = (HashMap::new(), HashMap::new());
+        // O que se respondeu a cada mensagem: a principal, livre de novo, atende a que esperava.
+        let (mut said, mut asker) = (HashMap::<String, String>::new(), HashMap::new());
+        let mut now = HashMap::new();
         let (mut open, mut most, mut waited) = (0, 0, vec![]);
         for o in &outs {
             match o {
@@ -7774,20 +7781,20 @@ pub mod tests {
                 Out::Answers { ws, id, .. } => {
                     open += 1;
                     most = most.max(open);
-                    said.insert(ws.clone(), (id.clone().unwrap(), String::new()));
+                    now.insert(ws.clone(), id.clone().unwrap());
                 }
-                Out::Text { ws, text, .. } => said.get_mut(ws).unwrap().1 += text,
+                Out::Text { ws, text, .. } => *said.entry(now[ws].clone()).or_default() += text,
                 Out::Done { .. } => open -= 1,
                 Out::Queue { items } => waited.push(items.len()),
                 _ => {}
             }
         }
         assert_eq!((most, waited), (TOGETHER, vec![1, 2, 1, 0]), "{outs:#?}");
-        let mut answered: Vec<&String> = said.values().map(|(id, _)| &asker[id]).collect();
+        let mut answered: Vec<&String> = said.keys().map(|id| &asker[id]).collect();
         answered.sort();
         answered.dedup();
         assert_eq!(answered.len(), 5, "{said:#?}");
-        assert!(said.values().all(|(_, t)| t.starts_with("resposta")));
+        assert!(said.values().all(|t| t.starts_with("resposta")));
 
         // Cada cópia parte da conversa que já existia, e não vai ao disco.
         let work = brain::work_dir(&cfg).unwrap();
@@ -7800,7 +7807,8 @@ pub mod tests {
 
         r.say("e agora?").unwrap();
         let thread = std::fs::read_to_string(work.join("prompts.txt")).unwrap();
-        // O que a principal respondeu está na própria conversa; o resto chega pelas trocas.
+        // O que a principal respondeu está na própria conversa; o resto chegou a ela pelas trocas, nesta mensagem ou
+        // na que ela atendeu depois de ficar livre.
         let own = |s: &&str| {
             let mut q =
                 r.c.prepare("SELECT src FROM round WHERE text LIKE ?1")
@@ -7808,9 +7816,17 @@ pub mod tests {
             let src: String = q.query_row([format!("%{s}%")], |r| r.get(0)).unwrap();
             src.matches('#').count() == 1
         };
-        let last = thread.lines().last().unwrap();
+        let mine: Vec<String> = (subjects.iter().filter(|s| own(s)))
+            .map(|s| format!(r"devagar: e o {s}?\n\n[leme"))
+            .chain([r"e agora?\n\n[leme".into()])
+            .collect();
+        let read: Vec<&str> = (thread.lines())
+            .filter(|l| mine.iter().any(|m| l.contains(m)))
+            .collect();
+        assert_eq!(read.len(), mine.len(), "{thread}");
         for s in subjects.iter().filter(|s| !own(s)) {
-            assert!(last.contains(&format!("e o {s}?")), "{s}: {last}");
+            let told = format!("e o {s}?\\n\\nresposta");
+            assert!(read.iter().any(|l| l.contains(&told)), "{s}: {read:#?}");
         }
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }

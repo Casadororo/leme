@@ -991,8 +991,8 @@ pub fn record(
         }
         return Err(format!(
             "nada foi feito ainda: outra resposta sua, ao lado desta, acabou de pedir isto: proposta {}. Se é o \
-             mesmo pedido, não faça de novo: diga em uma frase que já está encaminhado. Se é outro, chame de novo \
-             do mesmo jeito.",
+             mesmo pedido, não faça de novo: diga em uma frase que já está encaminhado. Se é outro, chame de novo do \
+             mesmo jeito.",
             names.join("; ")
         )
         .into());

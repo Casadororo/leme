@@ -402,6 +402,7 @@ impl App {
 
     /// A resposta de uma frente chegando depois de a conversa mostrar outra: o nome dela antes.
     fn switch(&mut self, ws: String) -> Vec<(Kind, String)> {
+        let ws = chat::front_of(&ws).to_string();
         if ws.is_empty() || ws == self.turn_ws {
             return vec![];
         }
@@ -552,8 +553,9 @@ impl App {
         going.sort();
         going.dedup();
         for ws in &going {
-            if going.len() > 1 || **ws != self.turn_ws {
-                rows.push(Line::styled(format!("→ {ws}"), dim));
+            let front = chat::front_of(ws);
+            if going.len() > 1 || front != self.turn_ws {
+                rows.push(Line::styled(format!("→ {front}"), dim));
             }
             match (self.partial.get(*ws), self.live.get(*ws)) {
                 // Em markdown, como a resposta inteira que vai substituí-lo.

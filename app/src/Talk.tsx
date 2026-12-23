@@ -2,7 +2,7 @@
 // fazer com cada mensagem.
 import { memo, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import { ActionCard } from './ActionCard'
-import { age, layout, nextAge, ofTask, replyId, spot, type Chat, type Item, type Proposal, type Row, type Turn } from './chat'
+import { age, front, layout, nextAge, ofTask, replyId, spot, type Chat, type Item, type Proposal, type Row, type Turn } from './chat'
 import { Icon } from './icons'
 import { Fold, Helm } from './Mark'
 import { render, tidy } from './markdown'
@@ -28,6 +28,8 @@ const opened = () => {
 /** O que se faz com uma peça da conversa. */
 export type Does = {
   decide: (id: number, c: Choice, text?: string) => void
+  /** Para uma resposta só, a do turno `ws`: as outras em andamento continuam. */
+  halt: (ws: string) => void
   send: (line: string) => boolean
   /** Leva ao que espera, onde quer que esteja. */
   go: (to: Goto) => void
@@ -81,9 +83,10 @@ export function Rows({ rows: { list, lastAsk, now }, from = 0, going, tasks, ope
   const said = useMemo(() => receipts(items, { fates, queue, agenda, offline, tasks }), [items, fates, queue, agenda, offline, tasks])
   // O que se escreve agora cresce onde a resposta vai ficar: embaixo da mensagem dela, e acima do cartão que ela propôs.
   const growing = new Map<number, ReactNode[]>()
-  for (const ws of writing(chat, only)) {
+  const active = writing(chat, only)
+  for (const ws of active) {
     const at = spot(items, ws, chat.answers[ws])
-    growing.set(at, [...(growing.get(at) ?? []), <Going key={`v:${ws}`} chat={chat} ws={ws} named={!only && !chat.answers[ws] && ws !== chat.turnWs} />])
+    growing.set(at, [...(growing.get(at) ?? []), <Going key={`v:${ws}`} chat={chat} ws={ws} named={!only && !chat.answers[ws] && front(ws) !== chat.turnWs} halt={active.length > 1 && chat.answers[ws] ? does.halt : undefined} />])
   }
   const drawn = list.map((r: Row, i) => {
     let key = rowKey(r) ?? `${i}`
@@ -120,7 +123,7 @@ export function Rows({ rows: { list, lastAsk, now }, from = 0, going, tasks, ope
   return [...drawn, null].flatMap((row, i) => (i < from ? [] : [...(growing.get(i) ?? []), row]))
 }
 
-/** As frentes que pensam ou escrevem agora nesta conversa; `only`, a de uma tarefa. A que tem uma análise rodando e ainda
+/** Os turnos que pensam ou escrevem agora nesta conversa; `only`, a de uma tarefa. A que tem uma análise rodando e ainda
  * não escreve fica de fora: a linha da análise mostra o que se faz. */
 function writing(chat: Chat, only?: string): string[] {
   const analyzing = new Set(Object.values(chat.tasks).flatMap((t) => (t.kind === 'analise' && t.state === 'rodando' ? [t.ws ?? ''] : [])))
@@ -129,14 +132,19 @@ function writing(chat: Chat, only?: string): string[] {
   return all.filter((ws) => (only ? ws === only : !ofTask(ws)) && (chat.partial[ws] || !analyzing.has(ws))).sort()
 }
 
-/** O turno de uma frente em andamento: o que ele faz agora, numa linha, até o texto começar e tomar o lugar dela. */
-function Going({ chat, ws, named }: { chat: Chat; ws: string; /** Não se sabe a que mensagem ela responde: diz de que frente é. */ named: boolean }) {
+/** Um turno em andamento: o que ele faz agora, numa linha, até o texto começar e tomar o lugar dela. */
+function Going({ chat, ws, named, halt }: { chat: Chat; ws: string; /** Não se sabe a que mensagem ela responde: diz de que frente é. */ named: boolean; /** Há outra em andamento: esta se para sozinha. */ halt?: Does['halt'] }) {
   const live = chat.live[ws]
   useEffect(() => void wrote.add(ws))
   return (
     <div className="resposta escreve" data-m={`v:${ws}`} data-home="conversa">
-      {named && <p className="de-onde">{ws}</p>}
+      {named && <p className="de-onde">{front(ws)}</p>}
       {chat.partial[ws] ? <Paced text={chat.partial[ws]} ws={ws} testId="partial" still={!!chat.halted[ws]} /> : <Thinking tools={live?.tools.length ? live.tools : live?.line ? [live.line] : []} />}
+      {halt && !chat.halted[ws] && (
+        <button className="parar" aria-label="Parar só esta resposta" title="Parar só esta resposta" onClick={() => halt(ws)}>
+          <Icon n="parar" size={12} />
+        </button>
+      )}
     </div>
   )
 }
@@ -261,7 +269,7 @@ function Foot({ turn, recall, fresh, children }: { turn: Turn; recall: (refs: Me
             {turn.tools.map((t, i) => (
               <li key={i}>{t}</li>
             ))}
-            <li>{[turn.ws !== 'geral' && turn.ws, `${turn.secs.toFixed(1).replace('.', ',')} s`, `US$ ${turn.cost.toFixed(2).replace('.', ',')}`].filter(Boolean).join(' · ')}</li>
+            <li>{[front(turn.ws) !== 'geral' && front(turn.ws), `${turn.secs.toFixed(1).replace('.', ',')} s`, `US$ ${turn.cost.toFixed(2).replace('.', ',')}`].filter(Boolean).join(' · ')}</li>
           </ol>
         </Fold>
       )}
