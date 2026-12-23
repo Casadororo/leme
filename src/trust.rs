@@ -63,7 +63,7 @@ pub fn eligible(cfg: &Config, dir: &Path) -> bool {
     listed && !home.is_some_and(|h| h.starts_with(&real)) && real.join(".git").is_dir()
 }
 
-/// A pasta, ou uma acima dela, tem a marca.
+/// Alguma marca vale para a pasta.
 #[cfg(test)]
 pub fn trusted(cfg: &Config, dir: &Path) -> bool {
     !marked(&file(cfg).unwrap(), &[dir.to_path_buf()])
@@ -82,13 +82,20 @@ fn account(file: &Path) -> Res<serde_json::Value> {
     serde_json::from_str(&text).map_err(|e| format!("não entendi {}: {e}", file.display()).into())
 }
 
-/// As pastas com a marca que valem para `dirs`: cada uma e as de cima.
+/// As pastas com a marca que valem para `dirs`. O CLI sobe de cada uma até a raiz do repositório e para ali:
+/// a marca da pasta que guarda os clones não libera nenhum deles (medido no 2.1.356). Fora de um
+/// repositório, ele sobe até o fim.
 fn marked(file: &Path, dirs: &[PathBuf]) -> Res<Vec<String>> {
     let v = account(file)?;
     let mut all = Vec::new();
     for dir in dirs {
         let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
-        all.extend((real.ancestors().map(name)).filter(|d| v["projects"][d.as_str()][KEY] == true));
+        for d in real.ancestors() {
+            all.extend(Some(name(d)).filter(|n| v["projects"][n.as_str()][KEY] == true));
+            if d.join(".git").exists() {
+                break;
+            }
+        }
     }
     Ok(all)
 }
@@ -176,7 +183,7 @@ fn for_good(marks: &[String], once: &[Opened]) -> bool {
     (marks.iter()).any(|d| once.iter().all(|o| o.folder != *d))
 }
 
-/// Liberada de vez, pela pasta ou por uma acima dela.
+/// Liberada de vez.
 pub fn released(cfg: &Config, c: &Connection, dir: &Path) -> Res<bool> {
     let (marks, once) = now(cfg, c, &[dir.to_path_buf()])?;
     Ok(for_good(&marks, &once))
@@ -656,6 +663,52 @@ mod tests {
         assert!(l.open_now() && l.may(None));
         unused(&l.c, l.approved(true)).unwrap();
         assert!(l.open_now() && l.may(None), "a que ele já tinha liberado");
+    }
+
+    /// O CLI não aceita, para um repositório, a marca da pasta que o guarda: só com ela, ele está fechado, o
+    /// cartão abre de verdade, e aberto para um trabalho não serve a outro. Uma cópia fora do repositório
+    /// vale o que vale a raiz dele, e tentar de novo confere a pasta em que o trabalho vai subir.
+    #[test]
+    fn the_mark_of_the_folder_above_releases_nothing() {
+        crate::brain::tests::use_fake_claude();
+        let mut l = lab("confianca-de-cima");
+        let git = |at: &Path, args: &[&str]| {
+            let id = ["-c", "user.name=x", "-c", "user.email=x@x"];
+            let mut cmd = crate::platform::program("git");
+            let ran = cmd.arg("-C").arg(at).args(id).args(args).output().unwrap();
+            assert!(ran.status.success(), "{args:?}");
+        };
+        std::fs::remove_dir(l.repo.join(".git")).unwrap();
+        git(&l.repo, &["init", "-q"]);
+        git(&l.repo, &["commit", "-q", "--allow-empty", "-m", "x"]);
+        let copy = l.cfg.data_dir.join("copia");
+        git(&l.repo, &["worktree", "add", "-q", copy.to_str().unwrap()]);
+        let may = |l: &Lab, dir: &Path| check(&l.cfg, &l.c, dir, None).is_ok();
+
+        grant(&l.cfg, &l.cfg.data_dir).unwrap();
+        assert!(trusted(&l.cfg, &l.cfg.claude_dir), "fora de um repositório");
+        assert!(!trusted(&l.cfg, &l.repo) && !may(&l, &l.repo) && !may(&l, &copy));
+        let card = l.approved(true);
+        assert!(trusted(&l.cfg, &l.repo) && l.may(Some(card)));
+        assert!(!may(&l, &l.repo) && !may(&l, &copy));
+        l.job(1, Some(card), "pronto");
+        assert!(!l.open_now());
+        l.approved(false);
+        assert!(may(&l, &l.repo) && may(&l, &copy) && may(&l, &l.repo.join(".claude")));
+
+        // O nome passou a ser de outra pasta, aberta só para outro cartão.
+        let mut s = l.job(2, None, tasks::ASKS);
+        (s.cli, s.briefing) = (Some("1a2b3c4d".into()), Some("/nada/b.md".into()));
+        s.pasta = Some(l.repo.display().to_string());
+        let path = tasks::path(&l.cfg, &s.task.id);
+        tasks::save(&path, &s).unwrap();
+        let other = l.cfg.data_dir.join("outra");
+        std::fs::create_dir_all(other.join(".git")).unwrap();
+        l.cfg.repos[0].1 = other.clone();
+        l.approved(true);
+        let e = agents::retry(&l.cfg, &path).unwrap_err().to_string();
+        assert!(e.contains("só para outro trabalho"), "{e}");
+        assert!(!other.join("args-bg.txt").exists());
     }
 
     /// O que não deu para fechar na hora se fecha depois: o arquivo da conta ilegível, a conta trocada nas
