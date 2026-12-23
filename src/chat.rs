@@ -275,6 +275,9 @@ pub enum Out {
         tier: String,
         to: String,
         text: String,
+        /// Mensagem do Slack: o texto como o conector o recebe, que o cartão mostra formatado.
+        #[serde(default)]
+        sent: Option<String>,
         rationale: String,
         contaminated: bool,
         needs_enter: bool,
@@ -4772,6 +4775,7 @@ fn card_out(p: &actions::Proposal) -> Res<Out> {
         title: actions::headline(p),
         tier: format!("{t:?}"),
         to: actions::target(p),
+        sent: (p.kind == "envio").then(|| slack::for_connector(&text)),
         text,
         rationale: p.rationale.clone(),
         contaminated: p.contaminated,

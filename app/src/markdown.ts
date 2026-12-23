@@ -33,26 +33,23 @@ const md = new Marked(options)
 // O cartão do Slack: o endereço de um link fica à vista.
 const slack = new Marked(options, {
   renderer: {
-    link({ href, tokens }) {
-      const text = this.parser.parseInline(tokens)
-      return [href, href.replace(/^(https?:\/\/|mailto:)/, '')].map(esc).includes(text) ? text : `${text} (${esc(href)})`
-    },
+    link: ({ href, text }) => ([href, href.replace(/^(https?:\/\/|mailto:)/, '')].includes(text) ? esc(text) : `${esc(text)} (${esc(href)})`),
   },
 })
-const CODE = '`[^`\\n]+`'
-const END = `(?:[^\\s*\`]|${CODE})`
-const JOINS = '[*_\\p{L}\\p{N}]'
-const BOLD = new RegExp(`\`\`\`[^]*?\`\`\`|${CODE}|(?<!${JOINS})(\\*${END}(?:(?:[^*\`\\n]|${CODE})*${END})?\\*)(?!${JOINS})`, 'gu')
 /** O que se lê, sem espaço, pontuação nem marca de formatação. */
 const read = (s: string) => s.replace(/[\s\p{P}|>`~+=<^]/gu, '')
 
-/** Uma mensagem do Slack como ela chega lá: `*assim*` é negrito (o núcleo a manda assim, `slack::for_connector`).
+/** A mensagem do Slack que o conector recebe (`sent`), com o negrito, o itálico, o código e os links de cada linha. As
+ * linhas ficam como estão escritas: um bloco (lista, citação, tabela) podia pôr texto fora da vista ou trocar um número.
  * `null` se a formatação esconderia alguma palavra: quem aprova lê tudo o que vai sair, e o cartão mostra o texto cru. */
-export function message(text: string): string | null {
-  const html = slack.parse(text.replace(BOLD, (all, bold?: string) => (bold ? `*${bold}*` : all)), { async: false })
+export function message(sent: string): string | null {
+  const inline = (s: string) => s.split('\n').map((l) => slack.parseInline(l, { async: false })).join('\n')
+  const html = sent
+    .split(/(```[^]*?```)/)
+    .flatMap((x, i) => (i % 2 ? `<pre><code>${esc(x.slice(3, -3).replace(/^\n|\n$/g, ''))}</code></pre>` : x.split(/\n{2,}|^\n|\n$/).filter(Boolean).map((p) => `<p>${inline(p)}</p>`)))
+    .join('')
   const seen = new DOMParser().parseFromString(html, 'text/html').body.textContent ?? ''
-  // O número de uma lista é a tela que põe.
-  return read(seen) === read(text.replace(/^\s*\d+[.)] /gm, '')) ? html : null
+  return read(seen) === read(sent) ? html : null
 }
 
 /** O HTML de `text`. Uma cerca de código aberta é código até o fim; o resto do que ainda chega passa antes por `tidy`.

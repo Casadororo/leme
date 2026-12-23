@@ -100,7 +100,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
                 "fio": {"type": "string", "description": "ts da mensagem-mãe, se for resposta num fio"},
                 "canal_nome": {"type": "string", "description": "o nome do canal como o operador o conhece (#loja-suporte) ou o da pessoa, como o Slack mostrou na leitura: o leme o compara com o destino do id e avisa se não for o mesmo"},
                 "fio_inicio": {"type": "string", "description": "as primeiras palavras da mensagem-mãe do fio, como o Slack mostrou: o leme lê o fio e mostra no cartão o começo dele, e só usa este se não conseguir ler"},
-                "texto": {"type": "string", "description": "o texto exato, pronto para enviar, na formatação do Slack: *negrito*, _itálico_, `código`, • nas listas"},
+                "texto": {"type": "string", "description": "o texto exato, pronto para enviar, na formatação do Slack: *negrito*, _itálico_, `código`, • nas listas; um link é [texto](endereço)"},
                 "rotulo": {"type": "string", "description": "como o operador chama o lugar do link do que isto cria, em poucas palavras (vai no botão «Abrir no …»); sem ele, o botão mostra o endereço"},
                 "motivo": {"type": "string"}},
                 "required": ["canal", "texto", "motivo"]},

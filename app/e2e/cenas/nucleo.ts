@@ -437,6 +437,7 @@ export class Nucleo {
       tier: p.tier,
       to: p.to,
       text: p.text,
+      sent: p.kind === 'envio' ? p.text : null,
       rationale: p.why ?? '',
       contaminated: !!p.contaminated,
       needs_enter: true,

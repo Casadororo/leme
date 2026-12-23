@@ -248,27 +248,31 @@ test('no app: o HTML de um texto aparece como texto, e a janela só roda o que �
 
 test('o cartão do Slack mostra a formatação sem esconder nada do que vai sair', async () => {
   const { page, main, close } = await launch({ inspect: true })
-  const show = async (id: number, text: string, kind = 'envio') => {
-    const card = { t: 'proposal', id, ws: 'geral', at: 0, kind, title: 'Enviar no Slack', tier: 'T2', to: '#loja', text, rationale: '', lines: [], boards: [], checks: [], bad: [], needs_enter: true, verb: 'Enviar', doing: 'Enviando', done: 'Enviado', summary: '', whole: true, tier_label: '', open: false }
+  const show = async (id: number, sent: string | null, text = sent) => {
+    const card = { t: 'proposal', id, ws: 'geral', at: 0, kind: sent ? 'envio' : 'card', title: 'Enviar no Slack', tier: 'T2', to: '#loja', text, sent, rationale: '', lines: [], boards: [], checks: [], bad: [], needs_enter: true, verb: 'Enviar', doing: 'Enviando', done: 'Enviado', summary: '', whole: true, tier_label: '', open: false }
     await main(`require('electron').BrowserWindow.getAllWindows()[0].webContents.send('leme:out', ${JSON.stringify(card)})`)
     return page.getByTestId(`proposta-${id}`).getByTestId('texto-do-cartao')
   }
+  const code = (s: string) => `\`\`\`${s}\`\`\``
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
-    const text = await show(1, '*O que muda*\n• o _prazo_ e o `*.csv`\n\n1. *a* e 2 * 3\n\n[a página](https://example.com/x) para <@U0ANA|Ana>, <!channel>')
-    await expect(text.locator('strong')).toHaveText(['O que muda', 'a'])
+    const text = await show(1, '**O que muda**\n• o _prazo_ e o `*.csv`\n\n[a página](https://example.com/x) para <@U0ANA|Ana>, <!channel> e https://example.com/?a=1&b=2')
+    await expect(text.locator('strong')).toHaveText('O que muda')
     await expect(text.locator('em')).toHaveText('prazo')
     await expect(text.locator('code')).toHaveText('*.csv')
-    await expect(text.locator('li')).toHaveText('a e 2 * 3')
     // O endereço de um link e as menções ficam à vista.
-    await expect(text).toContainText('a página (https://example.com/x) para <@U0ANA|Ana>, <!channel>')
+    await expect(text).toContainText('a página (https://example.com/x) para <@U0ANA|Ana>, <!channel> e https://example.com/?a=1&b=2')
+    // As linhas ficam como foram escritas, com os números delas, e nada sai pelo lado.
+    const lines = `10. um\n12. dois\n2026. três\n${'>'.repeat(200)} quatro\n| a | b |`
+    await expect(await show(2, `**oi**\n\n${lines}\n\n${code(`sql\nselect ${'x'.repeat(300)} fim`)}`)).toContainText(lines)
+    const wide = await show(2, `**oi**\n\n${lines}\n\n${code(`sql\nselect ${'x'.repeat(300)} fim`)}`)
+    await expect(wide.locator('strong')).toHaveText('oi')
+    await expect(wide.locator('pre')).toHaveText(/^sql\nselect x+ fim$/)
+    expect(await wide.evaluate((e) => [e, ...Array.from(e.querySelectorAll('*'))].filter((x) => x.scrollWidth > x.clientWidth + 1 && getComputedStyle(x).display !== 'inline').length)).toBe(0)
     // O que a formatação esconderia aparece como está escrito.
-    for (const [i, hidden] of ['*oi*\n\n[nota]: https://example.com/y "z"', '*oi* &#97;migo', '*oi*\n\n```segredo\nx\n```'].entries()) {
-      await expect(await show(10 + i, hidden)).toHaveText(hidden)
-      await expect((await show(10 + i, hidden)).locator('strong')).toHaveCount(0)
-    }
+    await expect(await show(3, '**oi** [a](https://example.com/y "z")')).toHaveText('**oi** [a](https://example.com/y "z")')
     // Os outros cartões continuam com o texto como ele é.
-    await expect(await show(20, '*oi*', 'card')).toHaveText('*oi*')
+    await expect(await show(4, null, '*oi*')).toHaveText('*oi*')
   } finally {
     await close()
   }

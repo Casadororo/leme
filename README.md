@@ -260,7 +260,8 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 - A resposta que ainda está chegando, palavra por palavra, já sai formatada, no app e na TUI. O
   markdown pela metade desenha o que já dá: uma cerca de código aberta é código até o fim, e um `**`
   sem par fica como está.
-- O cartão de proposta não se formata: ele mostra o texto exato que vai sair.
+- O cartão de proposta mostra o texto exato que vai sair. Só o de uma mensagem do Slack se formata, dentro de cada linha,
+  e o endereço de um link fica à vista.
 
 ### Slack e o cartão de envio
 
@@ -470,7 +471,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   (nenhuma imagem remota carrega), e só `http`, `https` e `mailto` saem como link. O clique abre o
   navegador do sistema: a janela nunca navega nem abre outra. No demo, o link só se anota em
   `<pasta>/links-abertos.txt`, sem abrir nada.
-- **O cartão de proposta mostra o texto exato**, sem formatar, porque é o que vai ser enviado.
+- **O cartão de proposta mostra o texto exato**, porque é o que vai ser enviado. O de uma mensagem do Slack mostra o
+  negrito, o itálico, o código e os links como chegam lá; se isso esconderia alguma palavra, mostra o texto cru.
 - **A ficha de uma tarefa** (o clique na barra, ou o «Abrir» da conversa) mostra o resumo, os passos, os arquivos, os
   PRs, as fontes, o que foi pedido a quem fez, o modelo e o custo e, embaixo, a conversa com ela. Enquanto a
   pesquisa roda, a caixa dela leva o que você escreve a ela; a do trabalho é uma conversa com ele, em

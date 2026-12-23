@@ -213,8 +213,8 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
 
 /** O texto que vai sair. O do Slack aparece formatado, como chega lá; os outros, como estão escritos. */
 function Text({ p }: { p: Proposal }) {
-  const html = useMemo(() => (p.kind === 'envio' ? message(p.text) : null), [p.kind, p.text])
-  return html ? <div className="md" dangerouslySetInnerHTML={{ __html: html }} /> : paragraphs(p.text)
+  const html = useMemo(() => (p.sent ? message(p.sent) : null), [p.sent])
+  return html ? <div className="md exact" dangerouslySetInnerHTML={{ __html: html }} /> : paragraphs(p.text)
 }
 
 /** O texto exato, com cada parágrafo no lugar dele: as linhas em branco continuam no texto (quem copia leva o que vai

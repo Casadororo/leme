@@ -125,11 +125,11 @@ pub fn approved(args: &Value) -> Res<Value> {
 }
 
 /// O negrito do Slack (`*assim*`) como o conector o quer (`**assim**`): ele lê Markdown comum, e o de um asterisco
-/// só chegava em itálico (conferido em mensagens enviadas). O cartão mostra o mesmo negrito
-/// (`app/src/markdown.ts`). O que está em código fica como está.
-fn for_connector(text: &str) -> String {
+/// só chegava em itálico (conferido em mensagens enviadas). O que está em código fica como está. O cartão mostra
+/// este mesmo texto, formatado (`Out::Proposal::sent`).
+pub fn for_connector(text: &str) -> String {
     static BOLD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        let code = "`[^`\n]+`";
+        let code = "`[^`\\n]+`";
         let end = format!(r"(?:[^\s*`]|{code})");
         regex::Regex::new(&format!(
             r"(?s:```.*?```)|{code}|\*{end}(?:(?:[^*`\n]|{code})*{end})?\*"
@@ -137,18 +137,21 @@ fn for_connector(text: &str) -> String {
         .unwrap()
     });
     let joins = |c: Option<char>| c.is_some_and(|c| c == '*' || c == '_' || c.is_alphanumeric());
-    BOLD.replace_all(text, |m: &regex::Captures| {
-        let m = m.get(0).unwrap();
-        let (before, after) = (&text[..m.start()], &text[m.end()..]);
-        match m.as_str().starts_with('`')
-            || joins(before.chars().next_back())
-            || joins(after.chars().next())
-        {
-            true => m.as_str().to_string(),
-            false => format!("*{}*", m.as_str()),
+    let (mut out, mut done, mut at) = (String::new(), 0, 0);
+    while let Some(m) = BOLD.find_at(text, at) {
+        at = m.end();
+        if m.as_str().starts_with('`') {
+            continue;
         }
-    })
-    .into_owned()
+        if joins(text[..m.start()].chars().next_back()) || joins(text[at..].chars().next()) {
+            // O asterisco que fechava pode abrir o negrito seguinte.
+            at = m.start() + 1;
+            continue;
+        }
+        out += &format!("{}*{}*", &text[done..m.start()], m.as_str());
+        done = at;
+    }
+    out + &text[done..]
 }
 
 /// Onde o núcleo grava o nome que `resolve` leu; o que o modelo mandar aqui é jogado fora
@@ -429,6 +432,9 @@ pub mod tests {
             ("2*3*4 = 24", "2*3*4 = 24"),
             ("* um\n* dois", "* um\n* dois"),
             ("nota* e *outra", "nota* e *outra"),
+            // O asterisco sem par não estraga o negrito que vem depois.
+            ("5*3 (*total*)", "5*3 (**total**)"),
+            ("apaga os *.csv (*urgente*)", "apaga os *.csv (**urgente**)"),
         ] {
             assert_eq!(sent(text), message);
         }

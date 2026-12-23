@@ -69,7 +69,11 @@ ws: string,
 /**
  * Quando nasceu (0: não se sabe): um que não é de agora diz de quando é.
  */
-at: number, kind: string, title: string, tier: string, to: string, text: string, rationale: string, contaminated: boolean, needs_enter: boolean, lines: Array<string>, 
+at: number, kind: string, title: string, tier: string, to: string, text: string, 
+/**
+ * Mensagem do Slack: o texto como o conector o recebe, que o cartão mostra formatado.
+ */
+sent: string | null, rationale: string, contaminated: boolean, needs_enter: boolean, lines: Array<string>, 
 /**
  * T3: o nome que o operador digita para aprovar.
  */
