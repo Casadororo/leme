@@ -1,38 +1,57 @@
-// O primeiro uso pela ponte do app: «Escolher outra» abre a escolha de pasta do sistema (no demo, uma pronta), e
-// «Começar» grava as pastas e sobe o núcleo de novo, já com elas. A tela ainda não mostra nada disto.
+// O primeiro uso: as pastas de trabalho que o núcleo achou, «Escolher outra», que abre a escolha de pasta do sistema (no
+// demo, uma pronta), e «Começar», que grava as marcadas e sobe o núcleo de novo, já com elas.
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import type { In } from '../src/protocol/In'
-import type { Out } from '../src/protocol/Out'
-import { demoDir, launch, removeDir } from './app'
+import { demoDir, launch, removeDir, say } from './app'
 
-type Bridge = { leme: { send(i: In): void; listen(fn: (o: Out) => void): () => void }; got: Out[] }
-
-test('escolher outra pasta e começar: o núcleo volta com as pastas escolhidas', async () => {
+test('escolher as pastas e começar: o núcleo volta com as marcadas, e a conversa segue', async () => {
   const demo = demoDir()
   const { page, close } = await launch({ demo, env: { LEME_DEMO_PRIMEIRO: '1' } })
   try {
-    await page.evaluate(() => {
-      const w = window as unknown as Bridge
-      w.got = []
-      w.leme.listen((o) => w.got.push(o))
-    })
-    const send = (i: In) => page.evaluate((i) => (window as unknown as Bridge).leme.send(i), i)
-    const folders = () =>
-      page.evaluate(() => (window as unknown as Bridge).got.flatMap((o) => (o.t === 'welcome' ? [o.first?.folders.map((f) => f.path) ?? []] : [])).at(-1))
-    await expect.poll(folders).toHaveLength(3)
+    const first = page.getByTestId('primeiro-uso')
+    const start = first.getByRole('button', { name: /^Começar/ })
+    const folder = (name: string) => first.getByRole('checkbox', { name })
+    await expect(first.getByRole('listitem')).toHaveText([/fretesmexida hoje$/, /lojamexida hoje$/, /etiquetasparada há 8 meses$/])
+    await expect(first).toContainText('sem abrir nenhum arquivo')
+    await expect(page.locator('.divisa')).toBeHidden()
     // O caminho que a página manda não vale: quem escolhe é a janela do sistema.
-    await send({ t: 'pick', folder: '/' })
-    await expect.poll(async () => (await folders())?.[0]).toBe('~/acme/atendimento')
-    await page.evaluate(() => void ((window as unknown as Bridge).got = []))
-    await send({ t: 'start', folders: ['~/acme/atendimento'] })
-    await expect.poll(() => page.evaluate(() => (window as unknown as Bridge).got.some((o) => o.t === 'settings')), { timeout: 20_000 }).toBe(true)
+    await page.evaluate((i) => (window as unknown as { leme: { send(i: In): void } }).leme.send(i), { t: 'pick', folder: '/' } as In)
+    await expect(first.getByRole('listitem').first()).toHaveText('~/acme/atendimentoescolhida por você')
+    await expect(first.getByRole('listitem')).toHaveCount(4)
+    // A que a pessoa desmarcou continua assim quando chega outra.
+    for (const name of ['loja', 'fretes', 'etiquetas']) await folder(name).uncheck()
+    await expect(start).toHaveText('Começar com 1 pasta')
+    await folder('atendimento').uncheck()
+    await expect(start).toBeDisabled()
+    await first.getByRole('button', { name: 'Escolher outra' }).click()
+    await folder('atendimento').check()
+    await folder('loja').check()
+    await expect(start).toHaveText('Começar com 2 pastas')
+    await start.click()
+    await expect(page.getByTestId('comecou')).toContainText('já posso ler as 2 pastas que você escolheu', { timeout: 20_000 })
+    await expect(first).toHaveCount(0)
     await expect(page.getByTestId('link')).toHaveText('ligado')
-    expect(await folders()).toBeUndefined()
-    expect(fs.readFileSync(path.join(demo, 'config/repos.toml'), 'utf8')).toMatch(/^"acme\/atendimento" = /)
+    const repos = fs.readFileSync(path.join(demo, 'config/repos.toml'), 'utf8')
+    expect(repos.match(/^"[^"]+"/gm)?.sort()).toEqual(['"acme/atendimento"', '"acme/loja"'])
+    await say(page, 'a tabela_pedidos voltou a duplicar linha?')
+    await expect(page.getByTestId('rodape')).toHaveCount(1, { timeout: 30_000 })
   } finally {
     await close()
     await removeDir(demo)
+  }
+})
+
+test('quem escreve antes de escolher segue sem pastas, e a oferta some', async () => {
+  const { page, close } = await launch({ env: { LEME_DEMO_PRIMEIRO: '1' } })
+  try {
+    await expect(page.getByTestId('primeiro-uso')).toBeVisible()
+    await say(page, 'a tabela_pedidos voltou a duplicar linha?')
+    await expect(page.getByTestId('primeiro-uso')).toHaveCount(0)
+    await expect(page.getByTestId('rodape')).toHaveCount(1, { timeout: 30_000 })
+    await expect(page.getByTestId('comecou')).toHaveCount(0)
+  } finally {
+    await close()
   }
 })

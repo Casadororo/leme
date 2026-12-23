@@ -257,6 +257,7 @@ test('com o texto ou o quadro em edição, a tecla não decide: nada sai, o foco
     await box.fill('')
     await card.getByRole('button', { name: 'Descartar' }).click()
     await card.getByRole('button', { name: /^Trocar quadro/ }).click()
+    await card.getByRole('button', { name: 'Outro…' }).click()
     await card.locator('input[data-edicao]').fill('acme-dados')
     await box.press('Enter')
     await expect(card.locator('input[data-edicao]')).toBeFocused()

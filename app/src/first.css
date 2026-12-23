@@ -10,3 +10,5 @@
 .oi input { width: 16px; height: 16px; margin: 0; flex: none; accent-color: var(--prim); }
 .oi .acoes { margin-top: 6px; }
 .oi > .onde { font-size: var(--t-s); }
+/* Antes da primeira conversa não há o que reabrir. */
+:is(.oi, .comecou) + .divisa { display: none; }
