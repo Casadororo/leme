@@ -21,7 +21,6 @@ type Props = {
   needs: Need[]
   agenda: Scheduled[]
   analyses: SessionRow[]
-  /** Quantos PRs pedem algo do operador: sem nenhum PR, a porta não aparece. */
   /** Os que pedem ação: é a conta da porta. */
   prs: number
   /** Há algum PR para ver. */

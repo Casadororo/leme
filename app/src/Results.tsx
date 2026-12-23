@@ -22,13 +22,17 @@ const lost = (t: Task) => (ended(t) || t.state === ASKS ? undefined : t.told.fin
 /** O resultado de uma tarefa, e, quando a conversa segue, uma linha, que o clique abre. */
 export function Block({ t, opened, does, last }: { t: Task; opened: string | null; does: Acts; /** É a última coisa da conversa. */ last: boolean }) {
   const open = does.send
-  const [on, setOn] = useState<boolean | null>(null)
+  // Aberto ou recolhido por você, só enquanto este fim é o último: o de um trabalho que rodou de novo se mostra de novo.
+  const [mine, setMine] = useState<{ end: number | null; on: boolean }>()
+  const on = mine?.end === t.ended_at ? mine.on : null
+  const setOn = (v: boolean) => setMine({ end: t.ended_at, on: v })
   const moves = useContext(Moves)
   const part = look(t) === 'parte'
   // Deixado como está neste fim: se ele rodar de novo e parar outra vez em parte, a escolha volta.
   const left = part && t.left !== null && t.left === t.ended_at
   const asks = part && !left
   const more = useSaid(`${t.id} ${t.ended_at}`, t, asks, does.answer)
+  const going = asks && (more.sent || more.going)
   const id = `bloco-${t.id}`
   if (!ended(t)) {
     const m = lost(t)
@@ -70,17 +74,18 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
       {t.summary && <Summary text={t.summary} />}
       {part ? <Parts list={t.wanted} /> : <Files list={t.files} />}
       <Prs list={t.prs} />
-      {asks && more.lost && <Lost m={more.lost} />}
+      {asks && !going && more.lost && <Lost m={more.lost} />}
       <div className="acoes">
         {t.link && <OpenLink l={t.link} />}
-        {asks && (more.sent || more.going) && (
+        {going && (
           <span className="recibo">
             <Icon n="relogio" size={13} />
             entregando
           </span>
         )}
-        {/* Um clique vale por todos: a escolha sai na hora, e só volta se a mensagem não chegar. */}
-        {asks && !more.sent && !more.going && (
+        {/* Um clique vale por todos: a escolha sai na hora, e só volta se a mensagem não chegar. Enquanto isso, nenhum outro
+            botão desliza para baixo do cursor. */}
+        {asks && !going && (
           <>
             {t.rest && (
               <button className="primary" onClick={() => more.say(t.rest!)}>
@@ -90,12 +95,12 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
             <button onClick={() => does.dismiss(t.id) && (setOn(false), moves())}>Deixar como está</button>
           </>
         )}
-        {t.open && opened !== t.id && (
+        {t.open && opened !== t.id && !going && (
           <button className={asks ? 'ghost' : ''} onClick={() => open(t.open!)}>
             Abrir
           </button>
         )}
-        {!last && (
+        {!last && !going && (
           <button className="ghost" onClick={() => (setOn(false), moves())}>
             Recolher
           </button>

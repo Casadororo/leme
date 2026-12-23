@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import fs from 'node:fs'
-import { asks, closed, demoDir, is, launch, openRow, removeDir, row, say, stuck } from './app'
+import { asks, closed, demoDir, is, launch, openRow, removeDir, row, say, stuck, tell } from './app'
 
 const block = '[data-testid^="bloco-trabalho:"]'
 
@@ -182,6 +182,7 @@ test('o pedido conferido: o leme devolve o que falta e só então traz o resulta
 })
 
 test('o trabalho em parte: pedir o que falta uma vez só, ou deixar como está, e fica assim ao reabrir', async () => {
+  test.setTimeout(120_000)
   const demo = demoDir()
   let app = await launch({ demo })
   try {
@@ -192,10 +193,14 @@ test('o trabalho em parte: pedir o que falta uma vez só, ou deixar como está, 
     await is(job, 'pronto em parte', 45_000)
     const result = page.locator(block)
     // Dois cliques seguidos: um pedido só, que vai como a mensagem que se escreve a ele.
-    await result.getByRole('button', { name: 'Pedir o que falta' }).dblclick()
+    // Na ponta do botão, para o segundo não cair no vizinho.
+    const ask = result.getByRole('button', { name: 'Pedir o que falta' })
+    const { width } = (await ask.boundingBox())!
+    await ask.dblclick({ position: { x: width - 4, y: 8 } })
     await expect(result.getByRole('button', { name: 'Pedir o que falta' })).toHaveCount(0)
     await expect(result.getByRole('button', { name: 'Deixar como está' })).toHaveCount(0)
     await is(job, 'rodando', 15_000)
+    await expect(page.getByTestId('ficha')).toHaveCount(0)
     await openRow(job)
     const asked = page.getByTestId('ficha').locator('.mine').filter({ hasText: 'Complete o que faltou: ' })
     await expect(asked).toHaveCount(1)
@@ -206,6 +211,16 @@ test('o trabalho em parte: pedir o que falta uma vez só, ou deixar como está, 
     // Parou em parte outra vez: a escolha volta. Deixado como está, o cartão vira uma linha.
     await is(job, 'pronto em parte', 45_000)
     await expect(result.getByRole('button', { name: 'Pedir o que falta' })).toBeVisible()
+    await result.getByRole('button', { name: 'Deixar como está' }).click()
+    await expect(page.locator(`button${block}`)).toBeVisible()
+    // Escrever a ele na ficha o põe a andar: se ele para em parte de novo, com ela ainda aberta, a escolha volta à vista.
+    await openRow(job)
+    await tell(page, 'tente a homologação outra vez')
+    await is(job, 'rodando', 15_000)
+    await is(job, 'pronto em parte', 45_000)
+    await expect(result.getByRole('button', { name: 'Pedir o que falta' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('ficha')).toHaveCount(0)
     await result.getByRole('button', { name: 'Deixar como está' }).click()
     const kept = async (page: typeof app.page) => {
       const line = page.locator(`button${block}`)
