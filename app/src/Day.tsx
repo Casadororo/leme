@@ -24,7 +24,7 @@ const CUT = /^(parou (sem terminar|antes de começar)|o limite)/
 const MANY = 6
 
 /** « às 08:40», com o dia quando faz mais de um. */
-const came = (at: number, now: number) => {
+export const came = (at: number, now: number) => {
   const [d, hour] = [new Date(at), new Date(at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })]
   return `${now - at < 24 * HOUR ? '' : ` em ${d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}`} às ${hour}`
 }

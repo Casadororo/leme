@@ -180,3 +180,52 @@ test('o pedido conferido: o leme devolve o que falta e só então traz o resulta
     await close()
   }
 })
+
+test('o trabalho em parte: pedir o que falta uma vez só, ou deixar como está, e fica assim ao reabrir', async () => {
+  const demo = demoDir()
+  let app = await launch({ demo })
+  try {
+    const { page } = app
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await say(page, 'começa um trabalho para a conferência do fechamento')
+    const job = row(page, 'trabalho')
+    await is(job, 'pronto em parte', 45_000)
+    const result = page.locator(block)
+    // Dois cliques seguidos: um pedido só, que vai como a mensagem que se escreve a ele.
+    await result.getByRole('button', { name: 'Pedir o que falta' }).dblclick()
+    await expect(result.getByRole('button', { name: 'Pedir o que falta' })).toHaveCount(0)
+    await expect(result.getByRole('button', { name: 'Deixar como está' })).toHaveCount(0)
+    await is(job, 'rodando', 15_000)
+    await openRow(job)
+    const asked = page.getByTestId('ficha').locator('.mine').filter({ hasText: 'Complete o que faltou: ' })
+    await expect(asked).toHaveCount(1)
+    await expect(asked).toContainText('homologação')
+    await expect(asked).not.toContainText('ocupada')
+    await page.keyboard.press('Escape')
+
+    // Parou em parte outra vez: a escolha volta. Deixado como está, o cartão vira uma linha.
+    await is(job, 'pronto em parte', 45_000)
+    await expect(result.getByRole('button', { name: 'Pedir o que falta' })).toBeVisible()
+    await result.getByRole('button', { name: 'Deixar como está' }).click()
+    const kept = async (page: typeof app.page) => {
+      const line = page.locator(`button${block}`)
+      await expect(line).toBeVisible()
+      await is(row(page, 'trabalho'), 'pronto em parte')
+      await expect(page.getByTestId('grupo-precisa')).toHaveCount(0)
+      await line.click()
+      const open = page.locator(`section${block}`)
+      await expect(open.locator('header .dim')).toHaveText('pronto em parte, fica como está')
+      await expect(open.getByRole('button', { name: 'Abrir' })).toBeVisible()
+      await expect(open.getByRole('button', { name: /Pedir o que falta|Deixar como está/ })).toHaveCount(0)
+    }
+    await kept(page)
+    await page.reload()
+    await kept(page)
+    await app.close()
+    app = await launch({ demo })
+    await kept(app.page)
+  } finally {
+    await app.close()
+    await removeDir(demo)
+  }
+})

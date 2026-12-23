@@ -35,7 +35,7 @@ export type Does = {
   invalid: (memo: Memo, back: boolean) => void
   retell: (n: number, text?: string) => boolean
   answer: (id: string, text: string) => boolean
-  dismiss: (id: string) => void
+  dismiss: (id: string) => boolean
   speak: (id: string, text: string) => void
 }
 
@@ -102,10 +102,10 @@ export function Rows({ rows: { list, lastAsk, now }, from = 0, going, tasks, ope
         const t = r.e.task ? tasks[r.e.task] : undefined
         // O resultado entra onde o aviso do fim chega, um instante depois: aqui em cima, ele só passaria.
         if (t && ended(t) && t.kind !== 'analise') return null
-        return t ? <Block key={key} t={t} opened={opened} open={does.send} last={last(i)} /> : <Notice key={key} e={r.e} open={does.send} />
+        return t ? <Block key={key} t={t} opened={opened} does={does} last={last(i)} /> : <Notice key={key} e={r.e} open={does.send} />
       }
       case 'ends':
-        return <Batch key={key} es={r.es} tasks={tasks} last={last(i)} opened={opened} open={does.send} />
+        return <Batch key={key} es={r.es} tasks={tasks} last={last(i)} opened={opened} does={does} />
       case 'ask': {
         const t = r.e.task ? tasks[r.e.task] : undefined
         return <Ask key={key} e={r.e} t={t} open={t?.state === ASKS && lastAsk.get(t.id) === r.e.id} answer={does.answer} go={does.send} />

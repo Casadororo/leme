@@ -699,7 +699,8 @@ pub enum In {
         #[serde(default)]
         id: Option<String>,
     },
-    /// O pedido `id` (`Out::Asking`) já não espera nada do operador.
+    /// O pedido `id` (`Out::Asking`) já não espera nada do operador; com o id de um trabalho que terminou em
+    /// parte, ele fica como está.
     Dismiss { id: String },
     /// A máquina ficou sem rede, ou ela voltou, como a tela o vê. Sem rede, as mensagens esperam na fila.
     Online { on: bool },
@@ -1355,6 +1356,14 @@ impl<'a> Chat<'a> {
                 self.side = id.map(|id| (id, None));
                 self.beside();
                 self.talk();
+                Ok(false)
+            }
+            // O id de uma tarefa leva `:`, que o de um pedido nunca tem.
+            In::Dismiss { id } if id.contains(':') => {
+                if let Err(e) = tasks::leave(self.cfg, &id) {
+                    self.note(Level::Warn, e.to_string());
+                }
+                self.tasks()?;
                 Ok(false)
             }
             In::Dismiss { id } => {
@@ -3416,7 +3425,9 @@ impl<'a> Chat<'a> {
                 self.recorded.insert(asked);
             }
             let stuck = agents::unborn(&s);
+            let rest = tasks::rest(cfg, &s);
             let mut t = s.task;
+            t.rest = rest;
             if t.ended_at.is_some_and(|e| now - e > tasks::SHOWN_MS) {
                 continue;
             }
@@ -8109,6 +8120,75 @@ pub mod tests {
             said.contains(&"não há a tarefa «trabalho:nada»".to_string()),
             "{said:?}"
         );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O trabalho que terminou em parte: o pedido do que faltou, só com os itens, e o «deixar como está», que
+    /// fica gravado até ele rodar de novo.
+    #[test]
+    fn a_partial_job_offers_the_rest_or_stays_as_it_is() {
+        brain::tests::use_fake_claude();
+        let cfg = config("em-parte");
+        cfg.ensure_data_dir().unwrap();
+        let repo = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(&repo).unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let step = |label: &str, state: &str, note: &str| tasks::Step {
+            label: label.into(),
+            state: state.into(),
+            note: Some(note.into()).filter(|n: &String| !n.is_empty()),
+        };
+        let mut job = tasks::tests::research("trabalho:p", "pedidos");
+        job.task.kind = "trabalho".into();
+        job.task.state = tasks::OPEN.into();
+        job.task.ended_at = Some(time::now_ms() - 60_000);
+        job.task.wanted = vec![
+            step("Conferir o total.", "feito", ""),
+            step("Medir o tempo.", "falhou", "a base está ocupada"),
+            step("Olhar o log.", "feito", "não conferi"),
+        ];
+        job.pasta = Some(repo.display().to_string());
+        let path = tasks::path(&cfg, "trabalho:p");
+        tasks::save(&path, &job).unwrap();
+        let shown = |r: &mut Chat| {
+            r.tasks().unwrap();
+            unbusy(&rx).into_iter().rev().find_map(|o| match o {
+                Out::Task { task } => Some((task.rest, task.left == task.ended_at)),
+                _ => None,
+            })
+        };
+        assert_eq!(shown(&mut r), Some((None, false)), "sem conversa com ele");
+        tasks::edit(&path, |s| {
+            (s.cli, s.conversa) = (Some("1a2b3c4d".into()), Some("s-p".into()));
+            Ok(())
+        })
+        .unwrap();
+        let rest = "Complete o que faltou: Medir o tempo.".to_string();
+        assert_eq!(shown(&mut r), Some((Some(rest.clone()), false)));
+
+        let id = || "trabalho:p".to_string();
+        r.input(In::Dismiss { id: id() }).unwrap();
+        assert_eq!(shown(&mut r), Some((Some(rest.clone()), true)));
+        assert_eq!(tasks::load(&path).unwrap().task.left, job.task.ended_at);
+
+        r.input(In::Answer {
+            id: id(),
+            text: rest,
+        })
+        .unwrap();
+        agents::deliver(&cfg, &mut agents::Last::default());
+        let t = tasks::load(&path).unwrap().task;
+        assert_eq!((t.state.as_str(), t.left == t.ended_at), ("rodando", false));
+        assert_eq!(shown(&mut r), Some((None, false)));
+        let sent = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+        assert!(
+            sent.contains("O operador diz: Complete o que faltou: Medir o tempo."),
+            "{sent}"
+        );
+        // Rodando, não há o que deixar como está.
+        r.input(In::Dismiss { id: id() }).unwrap();
+        assert_eq!(tasks::load(&path).unwrap().task.left, t.left);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
