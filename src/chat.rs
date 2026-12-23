@@ -7938,7 +7938,7 @@ pub mod tests {
             id: Some(id(n)),
             task: None,
         };
-        r.input(said(1, "VARIAS devagar: soma os pedidos")).unwrap();
+        r.input(said(1, "DEMORADO: soma os pedidos")).unwrap();
         r.input(said(2, "devagar: e o frete?")).unwrap();
         r.halt(&id(1)).unwrap();
         r.halt(&id(9)).unwrap();

@@ -270,7 +270,8 @@ function told(p: Proposal): [string, string] {
       return [p.done, p.to]
     case 'trabalho':
     case 'liberar':
-      return ['Trabalho começou', `em ${place}`]
+      // O destino de um trabalho é «nome · pasta».
+      return ['Trabalho começou', `em ${p.to.split(' · ').at(-1)}`]
     case 'merge':
       return [place, 'entrou']
     default:

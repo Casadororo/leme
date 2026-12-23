@@ -78,7 +78,7 @@ test('a pasta fechada: o cartão diz o que liberar significa, e o Enter dele lib
     await expect(row(page, 'trabalho')).toHaveCount(1)
     // Um trabalho não tem conferência atrás: o cartão diz o que aconteceu, e não «conferindo…» para sempre.
     await expect(card.getByTestId('conferencia')).toHaveText(/^comecei «contar os arquivos»/)
-    await expect(card.getByTestId('decisao')).toContainText(/^Trabalho começou\s*em /)
+    await expect(card.getByTestId('decisao')).toContainText(/^Trabalho começou\s*em acme\/loja/)
   } finally {
     await close()
     await removeDir(demo)
