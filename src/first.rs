@@ -9,6 +9,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Onde se costuma guardar código, dentro da pasta pessoal.
 const PLACES: [&str; 22] = [
@@ -62,31 +63,42 @@ pub struct First {
 }
 
 /// A pasta pessoal; no demo do primeiro uso, a de mentira.
-fn home() -> Option<PathBuf> {
+pub fn home() -> Res<PathBuf> {
     std::env::var_os("LEME_CASA")
         .map(PathBuf::from)
         .or_else(platform::home_dir)
+        .ok_or_else(|| "não achei a pasta pessoal".into())
+}
+
+/// Já houve uma conversa ou uma mensagem.
+fn said(c: &Connection) -> Res<bool> {
+    let any = "SELECT EXISTS(SELECT 1 FROM brain) OR EXISTS(SELECT 1 FROM request)";
+    Ok(c.query_row(any, [], |r| r.get(0))?)
 }
 
 /// O primeiro uso: nenhuma pasta configurada, e nenhuma conversa nem mensagem ainda.
 fn fresh(cfg: &Config, c: &Connection) -> Res<bool> {
-    let said = "SELECT EXISTS(SELECT 1 FROM brain) OR EXISTS(SELECT 1 FROM request)";
-    Ok(cfg.repos.is_empty()
-        && settings::load(&cfg.conf_dir).folders.is_empty()
-        && !c.query_row(said, [], |r| r.get::<_, bool>(0))?)
+    Ok(cfg.repos.is_empty() && settings::load(&cfg.conf_dir).folders.is_empty() && !said(c)?)
 }
 
 /// O que oferecer, se é o primeiro uso.
 pub fn welcome(cfg: &Config, c: &Connection) -> Res<Option<First>> {
-    let home = fresh(cfg, c)?.then(home).flatten();
+    let home = fresh(cfg, c)?.then(|| home().ok()).flatten();
     Ok(home.map(|h| find(&h, time::now_ms())))
 }
 
-/// Ainda se espera a pessoa escolher as pastas. Até lá, as conversas antigas não se leem: sem saber quais são
-/// os repositórios, cada arquivo citado nelas ficaria na memória com o caminho inteiro, e ninguém o acharia
-/// depois pelo do repositório.
-pub fn pending(cfg: &Config) -> bool {
-    cfg.repos.is_empty() && (db::open(&cfg.db_path()).and_then(|c| fresh(cfg, &c))).unwrap_or(true)
+/// Espera a pessoa escolher as pastas, ou seguir sem elas e mandar uma mensagem. Até lá, as conversas antigas
+/// não se leem: sem saber quais são os repositórios, cada arquivo citado nelas ficaria na memória com o caminho
+/// inteiro, e ninguém o acharia depois pelo do repositório. Uma pasta que entra nas configurações durante a
+/// espera não a acaba: o leme só conhece as pastas quando sobe de novo.
+pub fn wait(cfg: &Config, quit: &AtomicBool) -> Res<()> {
+    let c = db::open(&cfg.db_path())?;
+    if fresh(cfg, &c)? {
+        while !quit.load(Ordering::SeqCst) && !said(&c)? {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+    }
+    Ok(())
 }
 
 fn find(home: &Path, now: i64) -> First {
@@ -149,35 +161,29 @@ fn chosen(folder: &str, home: &Path) -> Res<PathBuf> {
         .ok()
         .filter(|d| dir.is_absolute() && d.is_dir())
         .ok_or_else(|| format!("não achei a pasta {folder}"))?;
-    for h in [Some(home.to_path_buf()), platform::home_dir()] {
-        let Some(h) = h.and_then(|h| std::fs::canonicalize(h).ok()) else {
-            continue;
-        };
-        if h.starts_with(&real) {
-            return Err(format!(
-                "{folder} abriria tudo o que você tem: escolha uma pasta de trabalho dentro dela"
-            )
-            .into());
-        }
-        let hidden = |d: &Path| {
-            let first = d.components().next();
-            first.is_some_and(|c| {
-                let c = c.as_os_str().to_string_lossy();
-                c.starts_with('.') || cfg!(windows) && c.eq_ignore_ascii_case("AppData")
-            })
-        };
-        if real.strip_prefix(&h).is_ok_and(hidden) {
-            return Err(
-                format!("{folder} guarda configurações de programas, e não trabalho").into(),
-            );
-        }
+    let home = std::fs::canonicalize(home)?;
+    if home.starts_with(&real) {
+        return Err(format!(
+            "{folder} abriria tudo o que você tem: escolha uma pasta de trabalho dentro dela"
+        )
+        .into());
+    }
+    let hidden = |d: &Path| {
+        let first = d.components().next();
+        first.is_some_and(|c| {
+            let c = c.as_os_str().to_string_lossy();
+            c.starts_with('.') || cfg!(windows) && c.eq_ignore_ascii_case("AppData")
+        })
+    };
+    if real.strip_prefix(&home).is_ok_and(hidden) {
+        return Err(format!("{folder} guarda configurações de programas, e não trabalho").into());
     }
     Ok(dir)
 }
 
 /// «Escolher outra»: a pasta entra na lista, marcada.
 pub fn pick(first: &mut First, folder: &str) -> Res<()> {
-    let home = home().ok_or("não achei a pasta pessoal")?;
+    let home = home()?;
     let dir = chosen(folder, &home)?;
     let path = shown(&dir, &home);
     match first.folders.iter_mut().find(|f| f.path == path) {
@@ -205,14 +211,13 @@ fn short(key: &str) -> &str {
 }
 
 /// «Começar»: grava as pastas marcadas, que são da lista. O leme as lê ao subir de novo.
-pub fn start(cfg: &Config, first: &First, folders: &[String]) -> Res<()> {
-    let home = home().ok_or("não achei a pasta pessoal")?;
+pub fn start(cfg: &Config, home: &Path, first: &First, folders: &[String]) -> Res<()> {
     let (mut found, mut other) = (Vec::new(), Vec::new());
     for f in &first.folders {
         if !folders.contains(&f.path) {
             continue;
         }
-        let dir = chosen(&f.path, &home)?;
+        let dir = chosen(&f.path, home)?;
         match dir.join(".git").is_dir() {
             true => found.push((remote(&dir), dir)),
             false => other.push(dir.display().to_string()),
@@ -411,9 +416,9 @@ mod tests {
             looked: vec![],
         };
         let list = offered(&["dev/b", "Documents/loja", "dev/loja", "dev/a", "dev/r1"]);
-        assert!(start(&cfg, &list, &["/etc".into()]).is_err());
+        assert!(start(&cfg, &home, &list, &["/etc".into()]).is_err());
         let all: Vec<String> = list.folders.iter().map(|f| f.path.clone()).collect();
-        start(&cfg, &list, &all).unwrap();
+        start(&cfg, &home, &list, &all).unwrap();
         let text = std::fs::read_to_string(cfg.conf_dir.join("repos.toml")).unwrap();
         let repos: BTreeMap<String, String> = toml::from_str(&text).unwrap();
         let want = [
@@ -427,24 +432,76 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
-    /// Quem já mandou uma mensagem não está mais no primeiro uso, mesmo sem a resposta; e as conversas
-    /// antigas esperam a escolha.
+    /// Quem já mandou uma mensagem não está mais no primeiro uso, mesmo sem a resposta.
     #[test]
     fn a_message_ends_the_first_use() {
         let mut cfg = config("primeiro-uso-mensagem");
         cfg.repos.clear();
         cfg.ensure_data_dir().unwrap();
         let c = db::open(&cfg.db_path()).unwrap();
-        assert!(pending(&cfg) && welcome(&cfg, &c).unwrap().is_some());
-        c.execute(
-            "INSERT INTO request(id, ws, text, images, deep, at, core) VALUES('a','geral','oi','[]',0,1,1)",
-            [],
-        )
-        .unwrap();
-        assert!(!pending(&cfg) && welcome(&cfg, &c).unwrap().is_none());
-        c.execute("DELETE FROM request", []).unwrap();
-        cfg.repos = vec![("acme/loja".into(), "/nada".into())];
-        assert!(!pending(&cfg) && welcome(&cfg, &c).unwrap().is_none());
+        assert!(welcome(&cfg, &c).unwrap().is_some());
+        c.execute(SAID, []).unwrap();
+        assert!(welcome(&cfg, &c).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    const SAID: &str = "INSERT INTO request(id, ws, text, images, deep, at, core)
+        VALUES('a','geral','oi','[]',0,1,1)";
+
+    /// As conversas antigas esperam a escolha: nem uma pasta posta nas configurações as solta, porque os
+    /// repositórios ainda não se conhecem. Uma mensagem, sim: a pessoa seguiu sem escolher.
+    #[test]
+    fn past_conversations_wait_for_the_choice() {
+        let mut cfg = config("primeiro-uso-espera");
+        cfg.repos.clear();
+        cfg.claude_dir = cfg.data_dir.join("claude");
+        cfg.ensure_data_dir().unwrap();
+        let old = cfg.claude_dir.join("projects/-src-loja");
+        std::fs::create_dir_all(&old).unwrap();
+        let path = old.join("s1.jsonl");
+        let line = |kind: &str, text: &str| {
+            serde_json::json!({"type": kind, "uuid": kind, "sessionId": "s1", "cwd": "/src/loja",
+                "timestamp": "2026-05-01T12:00:00Z",
+                "message": {"role": kind, "content": [{"type": "text", "text": text}]}})
+        };
+        let text = format!(
+            "{}\n{}\n",
+            line("user", "revisa o frete da loja"),
+            line("assistant", "o frete está certo")
+        );
+        std::fs::write(&path, text).unwrap();
+        let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(day_ago).unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        let read = || c.query_row("SELECT count(*) FROM round", [], |r| r.get::<_, i64>(0));
+        let quit = AtomicBool::new(false);
+        let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+        let (early, late) = std::thread::scope(|s| {
+            s.spawn(|| crate::chat::watcher(&cfg, &quit));
+            // Um erro aqui dentro não pode deixar o vigia rodando: a prova esperaria por ele para sempre.
+            let seen = || -> Res<(i64, i64)> {
+                pause(800);
+                let mut set = settings::load(&cfg.conf_dir);
+                set.folders.push("/src/notas".into());
+                settings::save(&cfg.conf_dir, set)?;
+                pause(1200);
+                let early = read()?;
+                c.execute(SAID, [])?;
+                for _ in 0..100 {
+                    if read()? > 0 {
+                        break;
+                    }
+                    pause(100);
+                }
+                Ok((early, read()?))
+            };
+            let seen = seen();
+            quit.store(true, Ordering::SeqCst);
+            seen.unwrap()
+        });
+        assert_eq!(early, 0, "leu antes da escolha");
+        assert!(late > 0, "não leu depois da mensagem");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

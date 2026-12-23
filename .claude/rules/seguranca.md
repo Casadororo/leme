@@ -239,7 +239,7 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
 
 - Até a pessoa escolher, o leme só lista os lugares óbvios, um nível, e lê a data do `.git` de cada pasta. Não abre
   arquivo nenhum delas, não segue as ligações que acha ali, e a tela diz onde ele olhou. As conversas antigas
-  do Claude Code também esperam a escolha.
+  do Claude Code também esperam a escolha, ou a primeira mensagem de quem segue sem escolher.
 - Só o clique em «Começar» grava as pastas, só as da lista e só enquanto é o primeiro uso. O modelo não tem
   ferramenta para isso.
 - A pasta pessoal, uma acima dela e uma escondida dentro dela (`~/.config`, `~/.ssh`, `AppData`) são recusadas, também quando

@@ -1166,8 +1166,11 @@ fn due(last: Option<Duration>, looked: Option<Duration>, offline: bool) -> (bool
 /// A cada 5 min, ao lado da conversa: o vigia do gh (os merges e o que mudou nos PRs abertos viram
 /// eventos; na abertura do dia, o resumo) e o ingest (a memória acompanha as outras sessões). A
 /// primeira passada roda ao abrir, o vigia antes, para o resumo chegar logo; para quando `quit` liga.
-/// Sem rede, só o vigia, a cada 20 s.
+/// Sem rede, só o vigia, a cada 20 s. No primeiro uso, espera a escolha das pastas.
 pub fn watcher(cfg: &Config, quit: &AtomicBool) {
+    if let Err(e) = first::wait(cfg, quit) {
+        eprintln!("leme: não conferi o primeiro uso: {e}");
+    }
     let mut last: Option<Instant> = None;
     let mut looked: Option<Instant> = None;
     while !quit.load(Ordering::SeqCst) {
@@ -1354,7 +1357,7 @@ impl<'a> Chat<'a> {
                 let Some(first) = &self.first else {
                     return Ok(false);
                 };
-                match first::start(self.cfg, first, &folders) {
+                match first::home().and_then(|h| first::start(self.cfg, &h, first, &folders)) {
                     Ok(()) => Ok(true),
                     Err(e) => {
                         self.note(Level::Warn, e.to_string());

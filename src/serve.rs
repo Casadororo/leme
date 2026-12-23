@@ -8,9 +8,9 @@
 // ponytail: um cliente só, quem subiu o núcleo. Se a TUI ou outra coisa precisar de vários clientes,
 // o caminho é um socket Unix numa pasta 0700 ($XDG_RUNTIME_DIR), nunca uma porta.
 
+use crate::Res;
 use crate::chat::{self, In, Out, STOP};
 use crate::config::Config;
-use crate::{Res, first};
 use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
@@ -28,12 +28,7 @@ pub fn run(cfg: Config, watch: bool) -> Res<()> {
         }
     });
     if watch {
-        std::thread::spawn(move || {
-            while first::pending(cfg) && !QUIT.load(Ordering::SeqCst) {
-                std::thread::sleep(std::time::Duration::from_millis(500));
-            }
-            chat::watcher(cfg, &QUIT);
-        });
+        std::thread::spawn(move || chat::watcher(cfg, &QUIT));
     }
     // A tela. O `Stop` liga o `STOP` direto, porque o motor está preso no turno que ele quer parar.
     std::thread::spawn(move || {
