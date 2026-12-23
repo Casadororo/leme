@@ -1,6 +1,6 @@
 // A caixa de mensagem: texto, imagens, microfone e «A fundo»; em cima dela, o que se precisa saber antes de escrever, e
 // embaixo, por que a tecla não valeu. A da ficha fala com a tarefa aberta, só com texto.
-import { useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { keyFor, nextCard, type Chat } from './chat'
 import { Speaking, SpeakingButtons, useDictation, type Ears } from './Dictation'
 import { Icon } from './icons'
@@ -18,6 +18,17 @@ const straight = (chat: Chat, said: string, text: string, task?: string) => {
   return chat.settings?.voice.stt_auto_send === true && !text.trim() && !(card && keyFor(card, said))
 }
 const after = (text: string, said: string) => (text.trim() ? `${text.trimEnd()} ${said}` : said)
+
+/** Pede o cursor de volta à caixa: ela só o recebe quando a gravação sai e ela reaparece na tela. */
+function useBack(box: RefObject<HTMLTextAreaElement | null>, hidden: boolean) {
+  const want = useRef(false)
+  useLayoutEffect(() => {
+    if (!want.current || hidden) return
+    want.current = false
+    box.current?.focus()
+  })
+  return () => void (want.current = true)
+}
 
 /** A mensagem: Enter envia, com ou sem turno rodando (para outra frente vai direto; para a mesma,
  * espera na fila dela, que aparece acima da caixa); vazia, decide o cartão que espera, como na TUI.
@@ -55,8 +66,9 @@ export default function Composer({
   const d = useDictation('main', ears, voice, (said) => {
     if (straight(chat, said, text) && send(deep && !said.startsWith('/') ? `/fundo ${said}` : said)) return setDeep(false)
     setText(after(text, said))
-    requestAnimationFrame(() => inputRef.current?.focus())
+    back()
   })
+  const back = useBack(inputRef, d.on)
 
   const go = () => {
     // Enter na caixa vazia também vai: é o Enter que aprova o cartão que espera.
@@ -216,8 +228,9 @@ export function SideBox({
     if (straight(chat, said, text, t.id) && send(said)) return
     // A ficha pode ter fechado enquanto se transcrevia: o rascunho a espera.
     setText((drafts[t.id] = after(text, said)))
-    requestAnimationFrame(() => input.current?.focus())
+    back()
   })
+  const back = useBack(input, d.on)
   const go = () => send(text) && setText('')
   return (
     <footer className="caixa do-lado" data-m="caixa-lado">
