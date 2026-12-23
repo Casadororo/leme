@@ -1554,7 +1554,7 @@ mod sherpa {
             .chain(std::iter::once(0))
             .collect();
         // SAFETY: `wide` é uma string UTF-16 terminada em nulo válida.
-        let handle = unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), FLAGS) };
+        let handle = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), FLAGS) };
         if handle.is_null() {
             // SAFETY: lê o último erro da thread atual do Win32.
             let err = unsafe { GetLastError() };
