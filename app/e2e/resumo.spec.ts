@@ -33,7 +33,7 @@ test('na abertura do dia, o cartão diz o que espera você, o que saiu e o que v
     // Os PRs parados por causa do operador, com o que fazer e o link; os que entraram, pelo título.
     await expect(lines('Espera você')).toHaveText([/^acme\/loja#31CI vermelho/, /^acme\/loja#33CI vermelho/, /^acme\/loja#40/])
     await expect(lines('Espera você').getByRole('link').first()).toHaveAttribute('href', 'https://github.com/acme/loja/pull/31')
-    await expect(lines('Saiu')).toHaveText(['Tira a rota antiga de cuponsacme/loja#28 entrou', 'Log do lote por pedidoacme/loja#29 entrou'])
+    await expect(lines('Saiu')).toHaveText([/^Tira a rota antiga de cuponsacme\/loja#28 entrou às \d\d:\d\d$/, /^Log do lote por pedidoacme\/loja#29 entrou às \d\d:\d\d$/])
     await expect(day.getByRole('heading', { name: 'Vem hoje' })).toHaveCount(0)
     // Os avisos que ele cobre (o dos PRs abertos e os dois merges) não aparecem de novo.
     await expect(page.locator('.column .event')).toHaveCount(0)

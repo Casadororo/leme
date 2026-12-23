@@ -2,7 +2,7 @@
 // hoje. Do núcleo vêm os PRs que mudaram e desde quando; as perguntas, os trabalhos e a agenda a tela já tem, e por isso
 // o que se resolve sai da lista.
 import { useState, type ReactNode } from 'react'
-import { plain, type Chat, type Event } from './chat'
+import { HOUR, plain, type Chat, type Event } from './chat'
 import { and } from './pieces'
 import { Notice } from './Results'
 import type { Does } from './Talk'
@@ -20,6 +20,12 @@ export const isToday = (e: Event) => e.kind === 'resumo' && e.since !== null && 
 const NEWS = ['aprovado', 'comentado', 'voltou ao verde']
 /** Quantas linhas uma lista mostra antes do «Mostrar as N». */
 const MANY = 6
+
+/** « às 08:40», com o dia quando faz mais de um. */
+const came = (at: number, now: number) => {
+  const [d, hour] = [new Date(at), new Date(at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })]
+  return `${now - at < 24 * HOUR ? '' : ` em ${d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}`} às ${hour}`
+}
 
 export function Day({ e, chat, does }: { e: Event; chat: Chat; does: Does }) {
   const elo = (title: string, go: () => void) => (
@@ -42,7 +48,7 @@ export function Day({ e, chat, does }: { e: Event; chat: Chat; does: Does }) {
   const waits = new Set(chat.waiting.map((w) => w.name))
   const prs = e.items.flatMap((i): Line[] => {
     const news = i.what.filter((x) => NEWS.includes(x))
-    const what = i.what.includes('mergeado') ? 'entrou' : waits.has(i.name) || !news.length ? null : and(news)
+    const what = i.what.includes('mergeado') ? `entrou${i.at ? came(i.at, e.at) : ''}` : waits.has(i.name) || !news.length ? null : and(news)
     return what ? [{ key: i.url, title: <b>{i.title || i.name}</b>, what: `${i.name} ${what}` }] : []
   })
   const told = new Set(e.items.map((i) => i.name))
@@ -59,7 +65,7 @@ export function Day({ e, chat, does }: { e: Event; chat: Chat; does: Does }) {
   if (!wait.length && !done.length && !next.length) return <Notice e={e} open={does.send} />
   const [title] = /^Desde .*? às \d\d:\d\d/.exec(plain(e)) ?? ['Desde a última vez']
   return (
-    <section className="dia" data-testid="dia" data-m={`e:${e.id}`} data-home="conversa" aria-label="resumo do dia">
+    <section className="dia" data-testid="dia" data-m="dia" data-home="conversa" aria-label="resumo do dia">
       <h2>{title}</h2>
       <List name="Espera você" lines={wait} className="espera" />
       <List name="Saiu" lines={done} />

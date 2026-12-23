@@ -36,7 +36,7 @@ export function FirstUse({ first, off, pick, start }: { first: First; /** O núc
       {!none && (
         <ul>
           {first.folders.map((f) => (
-            <li key={f.path}>
+            <li key={f.path} className={f.at === null ? 'entra' : ''}>
               <label>
                 <input type="checkbox" checked={on.includes(f.path)} onChange={(e) => mark({ ...marks, [f.path]: e.target.checked })} />
                 <code>{f.path}</code>

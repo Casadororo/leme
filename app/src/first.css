@@ -1,6 +1,7 @@
-/* O primeiro uso: a escolha das pastas, no lugar da conversa. */
+/* O primeiro uso: a escolha das pastas, no meio da conversa vazia. */
+.column:has(> .oi) { margin: auto; }
 .oi { width: 100%; max-width: 560px; margin: 0 auto; padding: 8px 0; display: flex; flex-direction: column; gap: 12px; }
-.oi h2 { font-size: 26px; letter-spacing: -.02em; line-height: 1.5; }
+.oi h2 { font-size: 26px; letter-spacing: -.02em; }
 .oi > p { color: var(--dim); text-wrap: pretty; }
 .oi ul { margin-top: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); }
 .oi li + li { border-top: 1px solid var(--line); }
