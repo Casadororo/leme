@@ -1993,32 +1993,43 @@ impl<'a> Chat<'a> {
     }
 
     /// O turno que acabou sem rede e sem rodar nada: a mensagem que o abriu, e as que ele leu no meio, voltam ao
-    /// começo da fila e vão sozinhas quando a rede voltar.
+    /// começo da fila e vão sozinhas quando a rede voltar. A volta de uma análise continua gravada na tarefa, e
+    /// a próxima passada a põe na fila de novo (`analyses`).
     fn wait_for_network(&mut self, e: Ended, heard: VecDeque<Waiting>) -> Res<()> {
+        let (asked, session) = (e.brain.asked.clone(), e.brain.session.clone());
         e.brain.kill();
-        let own = Waiting {
-            n: e.n,
-            id: requests::unread(&self.c, e.n)?,
-            route: Route {
-                ws: e.ws,
-                why: Why::Sticky,
-            },
-            body: e.body,
-            images: e.images,
-            deep: e.deep,
-            moved: e.moved,
-            from: None,
-            back: None,
-        };
+        self.network(false);
+        self.tried = Instant::now();
         for w in heard.into_iter().rev() {
             requests::unread(&self.c, w.n)?;
             self.queue.push_front(w);
         }
-        self.queue.push_front(own);
+        match e.back {
+            Some(task) => {
+                self.unspent(&task)?;
+                self.recorded.remove(&format!("volta {task}"));
+            }
+            None => self.queue.push_front(Waiting {
+                n: e.n,
+                id: requests::unread(&self.c, e.n)?,
+                route: Route {
+                    ws: e.ws.clone(),
+                    why: Why::Sticky,
+                },
+                body: e.body,
+                images: e.images,
+                deep: e.deep,
+                moved: e.moved,
+                from: None,
+                back: None,
+            }),
+        }
         self.queued();
-        self.network(false);
-        self.tried = Instant::now();
-        Ok(())
+        // A resposta atrasada de antes, que chegou nele, não depende da rede.
+        match e.out.ok().and_then(|o| o.late) {
+            Some(late) => self.continuation(&e.ws, &asked, &session, &late),
+            None => Ok(()),
+        }
     }
 
     /// O que ficou por responder de quando o leme fechou volta à fila: ao abrir, e a cada passada, porque
@@ -2684,8 +2695,11 @@ impl<'a> Chat<'a> {
                     late.extend(o.late.take());
                 }
             };
-            // Falhou sem responder nem rodar nada: a mesma sessão tenta mais uma vez.
-            if out.as_ref().is_ok_and(TurnOut::dead_end) && !stop.load(Ordering::SeqCst) {
+            // Falhou sem responder nem rodar nada: a mesma sessão tenta mais uma vez. Sem rede, quem tenta é a
+            // fila (`wait_for_network`).
+            if (out.as_ref()).is_ok_and(|o| o.dead_end() && !o.unplugged())
+                && !stop.load(Ordering::SeqCst)
+            {
                 std::thread::sleep(RETRY_PAUSE);
                 keep(&mut late, &mut out);
                 out = b.turn(&prompt, &pics, &stop, &mut show);
@@ -2772,10 +2786,8 @@ impl<'a> Chat<'a> {
             self.queued();
         }
         let ws = e.ws.clone();
-        let unsent = e.back.is_none()
-            && !self.unlearn.contains(&(ws.clone(), e.body.clone()))
-            && (e.out.as_ref())
-                .is_ok_and(|o| o.dead_end() && o.error.as_deref().is_some_and(brain::no_network));
+        let unsent = !self.unlearn.contains(&(ws.clone(), e.body.clone()))
+            && e.out.as_ref().is_ok_and(|o| o.dead_end() && o.unplugged());
         let done = if unsent {
             self.wait_for_network(e, heard)
         } else {
@@ -2874,7 +2886,7 @@ impl<'a> Chat<'a> {
             error: out.error.as_deref().map(plain_error),
         });
         match &out.error {
-            Some(e) if brain::no_network(e) => self.network(false),
+            Some(_) if out.unplugged() => self.network(false),
             None if confirmed && !out.interrupted => self.network(true),
             _ => {}
         }
@@ -3510,10 +3522,25 @@ impl Chat<'_> {
         Ok(())
     }
 
+    /// Sem rede, a ação da proposta `id` não sai: nem agora, nem sozinha depois, sem o operador à vista. A
+    /// regra e a conferência rodam nesta máquina.
+    fn unplugged_from(&self, id: i64) -> Res<bool> {
+        Ok(self.offline.is_some()
+            && !matches!(&*actions::get(&self.c, id)?.kind, "regra" | "conferencia"))
+    }
+
     /// Aprova o que o operador viu. Um T3 sem o nome digitado continua esperando, com o aviso do que
     /// digitar. Com o banco ocupado além da espera, a aprovação fica guardada e vai de novo sozinha.
     fn approve(&mut self, a: Approval) -> Res<()> {
         let id = a.id;
+        if self.unplugged_from(id)? {
+            self.retry.retain(|r| r.id != id);
+            self.note(
+                Level::Warn,
+                "sem rede: nada foi feito, e o cartão continua esperando. Confirme de novo quando ela voltar",
+            );
+            return self.show(id);
+        }
         let ok = actions::approve(&self.c, self.cfg, id, a.typed.as_deref(), a.seen.as_deref());
         let kept = self.retry.iter().any(|r| r.id == id);
         self.retry.retain(|r| r.id != id);
@@ -3794,6 +3821,17 @@ impl Chat<'_> {
     /// «Tentar de novo» numa ação que falhou antes de escrever: o T3 volta a esperar o nome digitado,
     /// o resto roda de novo com o texto que o operador já tinha aprovado. Uma `incerta` nunca volta.
     fn retry_run(&mut self, id: i64) -> Res<()> {
+        if self.unplugged_from(id)? && actions::get(&self.c, id)?.status == "falhou" {
+            self.out(Out::Decided {
+                id,
+                status: "falhou".into(),
+                line: "sem rede: nada foi feito. Tente de novo quando ela voltar".into(),
+                link: None,
+                retry: true,
+                check: false,
+            });
+            return Ok(());
+        }
         match actions::retry(&self.c, self.cfg, id) {
             Err(e) => self.note(Level::Warn, e.to_string()),
             Ok(p) if p.status == "pendente" => self.wait(id)?,
@@ -8225,6 +8263,152 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// Sem rede, nenhuma ação sai, nem guardada para depois: o cartão continua esperando, e o «tentar de novo»
+    /// volta a ser oferecido.
+    #[test]
+    fn without_network_an_approval_does_nothing_and_the_card_waits() {
+        brain::tests::use_fake_claude();
+        let cfg = config("aprovacao-sem-rede");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        actions::open_turn(&cfg, "geral", "avisa o time").unwrap();
+        let args = json!({"canal": "C1", "texto": "a importação voltou"});
+        let id = actions::propose(&r.c, &cfg, "envio", &args, "avisar", true).unwrap();
+        actions::close_turn(&cfg);
+        read(&mut r, id);
+        unbusy(&rx);
+        let mut decide = |on: bool, choice: Choice| {
+            r.input(In::Online { on }).unwrap();
+            let text = None;
+            let enter = None;
+            r.input(In::Decide {
+                id,
+                choice,
+                text,
+                enter,
+            })
+            .unwrap();
+            // O que ficou guardado com o banco ocupado sai aqui.
+            r.retry().unwrap();
+            r.settle().unwrap();
+            (unbusy(&rx), actions::get(&r.c, id).unwrap().status)
+        };
+        let (outs, status) = decide(false, Choice::Approve);
+        assert_eq!(status, "pendente");
+        assert!(
+            matches!(&outs[..], [Out::Offline { on: true }, Out::Note { text, .. }, Out::Proposal { .. }]
+                if text.contains("sem rede")),
+            "{outs:#?}"
+        );
+        // A volta da rede não aprova nada sozinha: quem aprova é ele, de novo.
+        let (outs, status) = decide(true, Choice::Approve);
+        assert_eq!(status, "feita", "{outs:#?}");
+        let c = db::open(&cfg.db_path()).unwrap();
+        c.execute("UPDATE proposal SET status = 'falhou'", [])
+            .unwrap();
+        let (outs, status) = decide(false, Choice::Retry);
+        assert_eq!(status, "falhou");
+        assert!(
+            matches!(&outs[..], [Out::Offline { on: true }, Out::Decided { status, retry: true, .. }]
+                if status == "falhou"),
+            "{outs:#?}"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O turno que já usou uma ferramenta não volta à fila: de novo, ele poderia agir duas vezes. A resposta
+    /// atrasada que chegou no que voltou aparece.
+    #[test]
+    fn only_a_turn_that_did_nothing_waits_for_the_network() {
+        brain::tests::use_fake_claude();
+        let cfg = config("sem-rede-no-meio");
+        cfg.ensure_data_dir().unwrap();
+        let outs = run(&cfg, vec![line("REDE_NO_MEIO: a tabela duplicou?")]);
+        assert!(
+            last_error(&outs)
+                .flatten()
+                .is_some_and(|e| e.contains("confira a internet")),
+            "{outs:#?}"
+        );
+        assert!(
+            !outs.iter().any(|o| matches!(o, Out::Queue { .. })),
+            "{outs:#?}"
+        );
+        let sent = std::fs::read_to_string(brain::work_dir(&cfg).unwrap().join("prompts.txt"));
+        assert_eq!(sent.unwrap().lines().count(), 1);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+
+        let cfg = config("sem-rede-atrasada");
+        cfg.ensure_data_dir().unwrap();
+        let ((itx, irx), (otx, orx)) = (channel(), channel());
+        let engine = {
+            let cfg = cfg.clone();
+            std::thread::spawn(move || core(&cfg, irx, otx, false).map_err(|e| e.to_string()))
+        };
+        let until = |want: &dyn Fn(&Out) -> bool| {
+            while !want(&orx.recv_timeout(Duration::from_secs(20)).expect("a saída")) {}
+        };
+        itx.send(line("oi")).unwrap();
+        until(&|o| matches!(o, Out::Done { .. }));
+        itx.send(line("ATRASADO_E_CAI CAI_A_REDE: e agora?"))
+            .unwrap();
+        until(&|o| matches!(o, Out::Offline { on: true }));
+        until(&|o| matches!(o, Out::Note { text, .. } if text.contains("sobre «oi»")));
+        until(&|o| matches!(o, Out::Text { text, .. } if text == "resposta atrasada"));
+        itx.send(In::Quit).unwrap();
+        engine.join().unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A rede cai na hora de responder com uma análise: nada vira erro, e a resposta chega sozinha na volta,
+    /// sem outra mensagem.
+    #[test]
+    fn an_analysis_answers_by_itself_when_the_network_is_back() {
+        brain::tests::use_fake_claude();
+        let mut cfg = config("analise-sem-rede");
+        let repo = cfg.data_dir.join("relatorios");
+        std::fs::create_dir_all(&repo).unwrap();
+        cfg.repos = vec![("acme/relatorios".into(), repo)];
+        cfg.ensure_data_dir().unwrap();
+        let ((itx, irx), (otx, orx)) = (channel(), channel());
+        let engine = {
+            let cfg = cfg.clone();
+            std::thread::spawn(move || core(&cfg, irx, otx, false).map_err(|e| e.to_string()))
+        };
+        let until = |want: &dyn Fn(&Out) -> bool| loop {
+            let o = orx.recv_timeout(Duration::from_secs(20)).expect("a saída");
+            assert!(!matches!(o, Out::Done { error: Some(_), .. }), "{o:?}");
+            if want(&o) {
+                break;
+            }
+        };
+        let down = brain::work_dir(&cfg).unwrap().join("fora-do-ar");
+        std::fs::write(&down, "rede").unwrap();
+        let said = "devagar: investiga a lentidão";
+        itx.send(line(said)).unwrap();
+        until(&|o| matches!(o, Out::Busy { busy: true }));
+        let args = json!({"repositorio": "relatorios", "assunto": "demora", "briefing": "x", "ordem": said});
+        as_brain(&cfg, || crate::sessions::ask(&cfg, &args, true)).unwrap();
+        until(&|o| matches!(o, Out::Done { .. }));
+        until(&|o| matches!(o, Out::Offline { on: true }));
+        std::fs::remove_file(&down).unwrap();
+        itx.send(In::Online { on: true }).unwrap();
+        until(&|o| {
+            matches!(
+                o,
+                Out::Done {
+                    contaminated: true,
+                    ..
+                }
+            )
+        });
+        itx.send(In::Quit).unwrap();
+        engine.join().unwrap().unwrap();
+        assert!(tasks::all(&cfg).iter().all(|t| t.espera.is_none()));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// Palavra a palavra: os pedaços vão à tela antes e depois da ferramenta. O texto de antes dela
     /// fica: vai inteiro à tela e a `tela.jsonl`, na ordem, antes dos passos. A memória guarda a
     /// resposta sem a frase que era só andamento.
@@ -9669,20 +9853,26 @@ pub mod tests {
         let done = |o: &Out| matches!(o, Out::Done { .. });
         assert!(!outs.iter().any(done), "nada vira erro: {outs:#?}");
 
-        // Aberto de novo, com a rede de volta: as duas vão, a de antes primeiro.
+        // Aberto de novo ainda sem rede, com mais uma mensagem: as três esperam, e nada vira erro.
+        let outs = run(&cfg, vec![line("e o prazo?")]);
+        assert_eq!(on(&outs), [true]);
+        assert!(!outs.iter().any(done), "{outs:#?}");
+
+        // Aberto de novo, com a rede de volta: as três vão, na ordem, uma vez cada.
         std::fs::write(cfg.data_dir.join("cerebro/a-rede-voltou"), "").unwrap();
         let outs = run(&cfg, vec![]);
-        assert_eq!(answered(&outs), 2, "{outs:#?}");
+        assert_eq!(answered(&outs), 3, "{outs:#?}");
         let sent = std::fs::read_to_string(cfg.data_dir.join("cerebro/prompts.txt")).unwrap();
         let at = |what: &str| sent.rfind(what).unwrap();
         assert!(at("a tabela duplicou?") < at("e o frete?"), "{sent}");
+        assert!(at("e o frete?") < at("e o prazo?"), "{sent}");
 
-        // A tela diz que a máquina ficou sem rede: nem se tenta, até ela voltar. (As duas de antes voltam na conversa.)
+        // A tela diz que a máquina ficou sem rede: nem se tenta, até ela voltar. (As três de antes voltam na conversa.)
         let outs = run(&cfg, vec![In::Online { on: false }, line("oi")]);
-        assert_eq!((answered(&outs), on(&outs)), (2, vec![true]), "{outs:#?}");
+        assert_eq!((answered(&outs), on(&outs)), (3, vec![true]), "{outs:#?}");
         let online = [false, true].map(|on| In::Online { on });
         let outs = run(&cfg, online.into());
-        assert_eq!((answered(&outs), on(&outs)), (3, vec![true, false]));
+        assert_eq!((answered(&outs), on(&outs)), (4, vec![true, false]));
 
         let (tx, rx) = channel();
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);

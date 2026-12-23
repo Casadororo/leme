@@ -164,10 +164,21 @@ nasceu. O `Out::Prs` leva a lista e a hora da última olhada que deu certo; se a
 ficam como estavam, e a tela diz de quando são. O que entrou sai do painel à meia-noite.
 
 **Sem rede.** Uma mensagem que falha por não alcançar o Claude (`brain::no_network`: nenhuma resposta
-chegou, nem a de um erro dele) liga o `Out::Offline`, e a tela pode dizer «sem rede». Enquanto isso, o vigia
-olha o GitHub a cada 20 s em vez de 5 min. Desliga com a primeira mensagem que dá certo ou com a primeira
-olhada que começou depois da falha. É um aviso, e nada se segura por ele: sem o `gh`, só uma mensagem que
-dá certo diz que a rede voltou.
+chegou, nem a de um erro dele) liga o `Out::Offline`, e a tela pode dizer «sem rede». O Claude Code insiste por
+uns 3 minutos; o leme acaba o turno na quarta tentativa sem conexão, em uns 7 s (`docs/medidas.md`, seção 11).
+Enquanto isso, o vigia olha o GitHub a cada 20 s em vez de 5 min. Desliga com a primeira mensagem que dá certo
+ou com a primeira olhada que começou depois da falha; sem o `gh`, só uma mensagem que dá certo diz que a rede voltou.
+
+- **A mensagem espera na fila** e vai sozinha, na ordem, também depois de fechar e abrir o leme. Só volta à fila a do
+  turno que não escreveu nada nem usou ferramenta: o que já tinha usado uma acaba com o erro à vista, porque rodar de novo
+  poderia agir duas vezes. A mensagem que chega com um turno rodando só é entregue enquanto uma ferramenta roda, então
+  um turno que a leu nunca volta à fila.
+- **A resposta com o resultado de uma análise** também espera: o resultado continua gravado na tarefa, e a resposta sai
+  quando a rede volta.
+- **Nenhuma aprovação fica guardada.** Sem rede, o Enter num cartão não faz nada, o cartão continua esperando, e quem
+  aprova é o operador, de novo, com a rede de volta. O mesmo vale para o «tentar de novo». A regra de trabalho e a
+  conferência passam, porque rodam nesta máquina.
+- **Um trabalho em segundo plano que perde a rede** não foi medido, e a tela não promete nada sobre ele.
 
 **O PR que nasceu de um trabalho.** Só dele a aprovação e o merge viram linha da conversa (o evento
 `pr`), na frente do trabalho e com o link; os dois na mesma passada são uma linha só. Nasceu do trabalho

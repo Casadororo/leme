@@ -872,7 +872,25 @@ fn brain_mode(args: &[String], all: &str) {
             );
             continue;
         }
-        if line.contains("CAI_A_REDE") && !std::path::Path::new("a-rede-voltou").exists() {
+        // Sem rede, como o CLI de verdade: avisa cada tentativa sem resposta e segue insistindo por minutos.
+        // `REDE_NO_MEIO`: já com uma ferramenta usada, e ele desiste.
+        let halfway = line.contains("REDE_NO_MEIO");
+        if (line.contains("CAI_A_REDE") || halfway || down.as_deref() == Some("rede"))
+            && !std::path::Path::new("a-rede-voltou").exists()
+        {
+            if halfway {
+                out(
+                    "{\"type\":\"assistant\",\"message\":{\"id\":\"r\",\"usage\":{},\"content\":[{\"type\":\"tool_use\",\"name\":\"mcp__leme__recall\",\"input\":{}}]}}",
+                );
+            }
+            for i in 1..=4 {
+                out(&format!(
+                    "{{\"type\":\"system\",\"subtype\":\"api_retry\",\"attempt\":{i},\"max_retries\":10,\"error_status\":null,\"error\":\"unknown\"}}"
+                ));
+            }
+            if !halfway {
+                std::thread::sleep(Duration::from_secs(90));
+            }
             out(
                 "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0,\"result\":\"API Error: Unable to connect to API (ENOTFOUND)\"}",
             );
