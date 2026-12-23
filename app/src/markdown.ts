@@ -33,7 +33,7 @@ const md = new Marked(options)
 // O cartão do Slack: o endereço de um link fica à vista.
 const slack = new Marked(options, {
   renderer: {
-    link: ({ href, text }) => ([href, href.replace(/^(https?:\/\/|mailto:)/, '')].includes(text) ? esc(text) : `${esc(text)} (${esc(href)})`),
+    link: ({ href, text, raw }) => (!raw.startsWith('[') && [href, href.replace(/^(https?:\/\/|mailto:)/, '')].includes(text) ? esc(text) : `${esc(text)} (${esc(href)})`),
   },
 })
 /** O que se lê, sem espaço, pontuação nem marca de formatação. */
@@ -43,6 +43,8 @@ const read = (s: string) => s.replace(/[\s\p{P}|>`~+=<^]/gu, '')
  * linhas ficam como estão escritas: um bloco (lista, citação, tabela) podia pôr texto fora da vista ou trocar um número.
  * `null` se a formatação esconderia alguma palavra: quem aprova lê tudo o que vai sair, e o cartão mostra o texto cru. */
 export function message(sent: string): string | null {
+  // Um bloco sem fechar, ou com `~~~`, é código no Slack, e aqui perderia os asteriscos.
+  if (/```|^\s*~~~/m.test(sent.replace(/```[^]*?```/g, ''))) return null
   const inline = (s: string) => s.split('\n').map((l) => slack.parseInline(l, { async: false })).join('\n')
   const html = sent
     .split(/(```[^]*?```)/)

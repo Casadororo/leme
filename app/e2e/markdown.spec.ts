@@ -271,6 +271,8 @@ test('o cartão do Slack mostra a formatação sem esconder nada do que vai sair
     expect(await wide.evaluate((e) => [e, ...Array.from(e.querySelectorAll('*'))].filter((x) => x.scrollWidth > x.clientWidth + 1 && getComputedStyle(x).display !== 'inline').length)).toBe(0)
     // O que a formatação esconderia aparece como está escrito.
     await expect(await show(3, '**oi** [a](https://example.com/y "z")')).toHaveText('**oi** [a](https://example.com/y "z")')
+    await expect(await show(5, '```\nrm a*b* c*d*')).toHaveText('```\nrm a*b* c*d*')
+    await expect(await show(6, '**oi** [https://example.com/x](https://example.com/x)')).toHaveText('oi https://example.com/x (https://example.com/x)')
     // Os outros cartões continuam com o texto como ele é.
     await expect(await show(4, null, '*oi*')).toHaveText('*oi*')
   } finally {
