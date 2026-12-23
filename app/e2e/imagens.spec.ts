@@ -63,6 +63,13 @@ test('a imagem entra colada, arrastada ou anexada, aparece em miniatura, vai ao 
     await expect(big.locator('img')).toHaveJSProperty('naturalWidth', 1568)
     await page.keyboard.press('Escape')
     await expect(big).toHaveCount(0)
+    await expect(page.getByLabel('mensagem')).toBeFocused()
+    // Fechada com o clique fora, o cursor também volta à caixa.
+    await mine.getByTestId('miniatura').first().click()
+    await expect(big).toBeVisible()
+    await page.mouse.click(4, 4)
+    await expect(big).toHaveCount(0)
+    await expect(page.getByLabel('mensagem')).toBeFocused()
 
     // Só imagem: vai à frente em que o operador está.
     await picture(page, 'paste')

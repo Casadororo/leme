@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 import { early, empty, heard, keyFor, nextCard, ofTask, step, talkItems, type Known } from './chat'
 import Composer, { SideBox } from './Composer'
 import { connect, type AppInfo, type Core, type Link } from './core'
+import { uncovered } from './focus'
 import MemoryView from './MemoryView'
 import Mover from './Mover'
 import { notifier, type Goto } from './notify'
@@ -162,6 +163,15 @@ export default function App() {
     core.current?.send(i)
     return true
   }, [])
+
+  // Fechado o que estava por cima (a barra larga também), o que ele cobria aparece agora: um cartão que chegou embaixo ainda
+  // não foi lido, e a tecla espera como na chegada dele.
+  useEffect(() => {
+    const on = () => dispatch({ t: 'hold', now: Date.now() })
+    addEventListener('descoberto', on)
+    return () => removeEventListener('descoberto', on)
+  }, [])
+  useEffect(uncovered, [wide])
 
   const openSheet = useCallback((id: string | null) => {
     if (id === sheetNow.current) return

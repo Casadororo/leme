@@ -1290,6 +1290,11 @@ pub fn jobs_line(cfg: &Config) -> String {
     }
 }
 
+/// Os detalhes de uma tarefa como a tela os diz: o esforço com o nome das Configurações.
+pub fn told_detail(t: &Task) -> Vec<String> {
+    t.detail.iter().map(|d| crate::rules::told(d)).collect()
+}
+
 /// As tarefas do `/tarefas` e do `leme tarefas`, como o painel as mostra: as que não acabaram e as
 /// que acabaram nas últimas 24 h, na ordem dele, com o cabeçalho. Com `pick` (o id, ou parte do
 /// título), o detalhe e o texto de uma.
@@ -1331,7 +1336,7 @@ pub fn lines(cfg: &Config, pick: &str, now: i64) -> Vec<String> {
         "{} · {} · {} · {}",
         t.state, t.title, t.place, t.id
     )];
-    out.extend(t.detail.iter().map(|d| crate::rules::told(d)));
+    out.extend(told_detail(t));
     out.extend(t.summary.iter().cloned());
     out.push(t.text.clone().unwrap_or_else(|| "sem texto ainda".into()));
     out

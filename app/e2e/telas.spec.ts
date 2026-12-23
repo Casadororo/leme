@@ -4,7 +4,7 @@
 // `LEME_SHOTS=<pasta>`, grava os prints (rode com `LEME_SCHEME=dark` para o escuro).
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import path from 'node:path'
-import { launch } from './app'
+import { launch, say } from './app'
 
 const shots = process.env.LEME_SHOTS
 const shot = (page: Page, name: string) => (shots ? page.screenshot({ path: path.join(shots, name) }) : undefined)
@@ -145,6 +145,56 @@ test('fechado o que se abriu com o mouse, o que se digita vai para a caixa; quem
     await page.keyboard.press('Escape')
     await expect(painel).toHaveCount(0)
     await expect(all[0]).toBeFocused()
+  } finally {
+    await close()
+  }
+})
+
+test('o foco volta ao campo em que se escrevia: a caixa de um trabalho, o cartão em edição; e a ficha que se abre fica com ele', async () => {
+  const { page, close } = await launch({ env: { LEME_DEMO_DIA: 'cheio' } })
+  try {
+    const [box, painel, sheet] = [page.getByLabel('mensagem', { exact: true }), page.locator('.painel-lado'), page.getByTestId('ficha')]
+    const config = page.getByRole('button', { name: 'Configurações', exact: true })
+    const jobs = page.getByTestId('lateral').getByRole('button', { name: /, rodando$/ })
+    const within = () => sheet.evaluate((el) => el.contains(document.activeElement))
+    await expect(jobs.nth(1)).toBeVisible()
+    await jobs.first().click()
+    const side = page.getByLabel(/^perguntar sobre /)
+    await side.click()
+    await page.keyboard.type('metade ')
+    // Um painel por cima não leva o resto da frase para a conversa principal.
+    await config.click()
+    await expect(painel).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(painel).toHaveCount(0)
+    await page.keyboard.type('para o trabalho')
+    await expect(side).toHaveValue('metade para o trabalho')
+    await expect(box).toHaveValue('')
+    // De uma ficha para outra com o mouse, o foco vai à que abriu; fechada, volta à caixa.
+    const title = await sheet.getByRole('heading', { level: 2 }).textContent()
+    await jobs.nth(1).click()
+    await expect(sheet.getByRole('heading', { level: 2 })).not.toHaveText(title!)
+    await expect.poll(within).toBe(true)
+    await page.keyboard.press('Escape')
+    await expect(sheet).toHaveCount(0)
+    await expect(box).toBeFocused()
+
+    // Um botão da conversa clicado com o painel aberto não prende o que se digita depois do Esc.
+    await say(page, 'abre um card no quadro da loja para a dedup em lote')
+    const card = page.locator('[data-testid^="proposta-"]')
+    await config.click()
+    await card.getByTestId('ver-tudo').click()
+    await page.keyboard.press('Escape')
+    await expect(painel).toHaveCount(0)
+    await expect(box).toBeFocused()
+    // O cartão em edição, também com a tela inteira das Configurações.
+    await card.getByRole('button', { name: 'Editar' }).click()
+    const draft = card.getByLabel('texto da proposta')
+    await expect(draft).toBeFocused()
+    await openSettings(page, 'Voz')
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('configuracoes')).toHaveCount(0)
+    await expect(draft).toBeFocused()
   } finally {
     await close()
   }

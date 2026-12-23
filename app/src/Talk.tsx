@@ -158,7 +158,7 @@ const SHORT = 80
  * frente que volta à tela (ao rolar para cima) enquanto esta se escreve. */
 const resume = (ws: string, text: string) => {
   const m = revealed.get(ws)
-  return m && text.length >= SHORT && m.shown < text.length && text.startsWith(m.text.slice(0, SHORT)) ? m.shown : null
+  return m && m.text.length >= SHORT && m.shown < text.length && text.startsWith(m.text.slice(0, SHORT)) ? m.shown : null
 }
 
 /** As frentes que escreviam nesta tela: o rodapé da resposta que elas terminam entra; o da que já estava lá, não. */

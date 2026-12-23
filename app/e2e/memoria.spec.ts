@@ -39,17 +39,18 @@ test('uma lembrança se lê sem crase solta e com a data de sempre, também no s
     await page.getByRole('button', { name: 'Memória', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: 'Memória' })
     await expect(dialog.getByRole('heading', { name: 'O que eu sei' })).toBeVisible()
-    const fact = { id: 9001, kind: 'correção', text: 'A `tabela_pedidos` mudou em 2026-12-22. Branch fix/2026-12-20-lote, e o `corte no', date: '22/12/2026', origin: 'GitHub', source: null, link: null, seal: 'mergeado ✓ 2026-12-22', checked: '2026-12-23 02:14', gone: null, back: false }
-    const front = { id: 'pedidos', name: 'Pedidos', state: 'aberta', ago: 'agora', card: 'Desde 2026-12-21, a `chave` vale.' }
+    const fact = { id: 9001, kind: 'correção', text: 'A `tabela_pedidos` mudou em 2026-12-22. Branch fix/2026-12-20-lote, https://x.test/r?dia=2026-12-19, pedido 4500-12-34, e o `corte no', date: '22/12/2026', origin: 'GitHub', source: null, link: null, seal: 'mergeado ✓ 2026-12-22', checked: '2026-12-23 02:14', gone: null, back: false }
+    const front = { id: 'pedidos', name: 'Pedidos', state: 'aberta', ago: 'agora', card: 'Desde 2026-12-21, a `chave` vale: `dia = 2026-12-20`, [o painel](https://x.test/r?dia=2026-12-19) e https://x.test/2026-12-18.' }
     const memory = { query: '', turn: false, fronts: [front], facts: [fact], facts_total: 1, entities: [], entities_total: 0, excerpts: [], note: null }
     await main(`require('electron').BrowserWindow.getAllWindows()[0].webContents.send('leme:out', ${JSON.stringify({ t: 'memory', memory })})`)
     const row = dialog.getByTestId('fato-9001')
-    await expect(row.locator('.fato')).toHaveText('A tabela_pedidos mudou em 22/12/2026. Branch fix/2026-12-20-lote, e o corte no')
+    await expect(row.locator('.fato')).toHaveText('A tabela_pedidos mudou em 22/12/2026. Branch fix/2026-12-20-lote, https://x.test/r?dia=2026-12-19, pedido 4500-12-34, e o corte no')
     await expect(row.locator('code')).toHaveText('tabela_pedidos')
     await expect(row.getByTitle('conferido em 23/12/2026 02:14')).toHaveText('mergeado ✓ 22/12/2026')
     await dialog.locator('summary', { hasText: 'Frentes' }).click()
     await dialog.getByTestId('frente-pedidos').locator('summary').click()
-    await expect(dialog.locator('.cartao-frente')).toHaveText('Desde 21/12/2026, a chave vale.')
+    await expect(dialog.locator('.cartao-frente')).toHaveText('Desde 21/12/2026, a chave vale: dia = 2026-12-20, o painel e https://x.test/2026-12-18.')
+    await expect(dialog.locator('.cartao-frente').getByRole('link', { name: 'o painel' })).toHaveAttribute('href', 'https://x.test/r?dia=2026-12-19')
   } finally {
     await close()
   }
