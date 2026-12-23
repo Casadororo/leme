@@ -7768,6 +7768,8 @@ pub mod tests {
         };
         let (order, cancel) = (by(asks[3]), by(asks[4]));
         assert_eq!(cancel.last(), order.last(), "{outs:#?}");
+        // Uma cópia só disse de quem ela é, e não uma atrás da outra enquanto ela espera.
+        assert_eq!(cancel.len(), 2, "{cancel:?}");
         let at = |m: &str| {
             let m = id(m);
             outs.iter()

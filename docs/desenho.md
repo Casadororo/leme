@@ -380,7 +380,8 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
     (`context::unseen`).
   - **Três ao mesmo tempo** (`TOGETHER`). Sem vaga, a mensagem ainda abre uma cópia, uma por vez, que só diz de quem
     ela é (`Chat::sorts`): a correção chega a quem responde em segundos, e o outro assunto (`[junto: 0]`) espera a
-    primeira vaga. A volta de uma análise, a conversa de uma tarefa e o `agy`, que não copia sessão, seguem um por vez.
+    primeira vaga. A cópia também vê os pedidos que esperam na fila: a que cancela ou corrige um deles fica atrás dele
+    e chega a ele assim que ele começa (`Chat::drain`), nunca a outra resposta. A volta de uma análise, a conversa de uma tarefa e o `agy`, que não copia sessão, seguem um por vez.
   - **Um pedido, uma ação.** Cada turno tem o seu arquivo e a sua trava. O que um propõe ou começa com o outro
     no ar volta ao segundo uma vez, dentro da mesma gravação do banco, para ele dizer se é o mesmo pedido
     (`actions::record`). Um «sim» curto com duas respostas por responder não começa nada sozinho: vira cartão

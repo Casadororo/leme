@@ -205,7 +205,9 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
   correram ao mesmo tempo, mesmo com outra pergunta dele no meio. Cada resposta em andamento tem o seu turno, a sua trava
   e a sua oferta.
 - **O «não» que ainda não chegou a quem responde já vale** (`order::hearing`): a mensagem da frente que espera na fila,
-  ou que uma cópia ainda lê, segura o trabalho num cartão e não deixa a análise abrir, se nega ou adia.
+  ou que uma cópia ainda lê, segura o trabalho num cartão e não deixa a análise abrir nem um trabalho parado tentar de
+  novo, se nega, adia ou começa mandando parar («cancela», «esquece»; lista curta, `order::drops`, só para a que ninguém
+  leu ainda: na lida, quem entende é o modelo).
 - **Duas respostas ao mesmo tempo não pedem a mesma coisa duas vezes** (`actions::record`). O que uma propõe com outra já
   tendo proposto algo da mesma espécie volta ao modelo uma vez, na mesma gravação do banco, para ele dizer se é o mesmo
   pedido. A mensagem que completa ou corrige um pedido em andamento vai a quem o atende: quem diz isso é o modelo, e na
