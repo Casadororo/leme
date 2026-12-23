@@ -22,7 +22,7 @@ export default function WaitingPanel({ items, close }: { items: Waiting[]; close
             </h3>
             <ul className="prs">
               {list.map((w) => (
-                <PrRow key={w.url} url={w.url} name={w.name} title={w.title} state={w.what.split(': ')[0]} tone={tone} />
+                <PrRow key={w.url} url={w.url} name={w.name} title={w.title} state={w.what.split(': ')[0]} why={w.what} tone={tone} />
               ))}
             </ul>
           </section>

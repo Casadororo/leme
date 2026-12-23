@@ -611,7 +611,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ![Ficar no lugar: a resposta chega abaixo da vista e a conversa não anda; acima da caixa de mensagem, o botão «1 nova ↓»](docs/novas.png)
 
-- **A barra alarga** pelo botão dela ou Ctrl+B, e fica como você deixou ao reabrir.
+- **A barra alarga** pelo botão dela ou Ctrl+B. Numa janela estreita, ela é uma faixa só com os símbolos, e alargada passa por
+  cima da conversa.
 
 ![A barra larga: cada trabalho em andamento diz o que faz agora, e cada um terminado, como terminou](docs/barra-larga.png)
 
@@ -640,7 +641,7 @@ no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o cartã
 
 ### O dia cheio: nada cresce sem teto
 
-![O demo num dia cheio: na conversa, os terminados em seguida, uma linha cada, o pedido, a resposta «Subi 4 trabalhos…» e a pergunta de um deles junto da caixa; na barra, essa pergunta em «Precisa de você» e 13 trabalhos em andamento, uma linha cada](docs/dia-cheio.png)
+![O demo num dia cheio: na conversa, os terminados em seguida, uma linha cada, o pedido, a resposta «Subi 4 trabalhos…» e a pergunta de um deles junto da caixa; na barra, essa pergunta em «Precisa de você» e 13 trabalhos em andamento, cada um com o círculo do quanto falta](docs/dia-cheio.png)
 
 - **A conversa não enche.** O começo de um trabalho não aparece nela: a barra já o mostra. Os que terminam em seguida
   viram uma linha cada, os quatro últimos à vista e «N prontos antes». Avisos seguidos viram uma linha.
@@ -652,7 +653,7 @@ no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o cartã
 
 ### A barra e a ficha (fase 4)
 
-![A janela estreita (900 px) num dia cheio: a barra continua inteira, e a conversa fica com o resto](docs/barra-estreita.png)
+![A janela estreita (900 px) num dia cheio: a barra vira uma faixa com os símbolos, e a conversa fica com o resto](docs/barra-estreita.png)
 
 - À esquerda da conversa, o que o leme começou e roda fora dela, como tarefas: a **pesquisa** (o
   `/fundo`), o **trabalho** num repositório, e o **card**, a **mensagem** e o **merge** aprovados.

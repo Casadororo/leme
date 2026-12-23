@@ -26,7 +26,8 @@ test('os PRs parados por causa do operador: a porta com a conta, a lista, e some
     await expect(stuck.locator('h3')).toHaveText('Travados 2')
     await expect(stuck.locator('.pr > a')).toHaveText(['loja#31', 'loja#33'])
     await expect(stuck.locator('.pr > span')).toHaveText(['Dedup da importação em lote', 'Prazo de entrega por CEP'])
-    await expect(stuck.locator('.pr > em')).toHaveText(['CI vermelho: ver o que quebrou', 'CI vermelho: ver o que quebrou'])
+    await expect(stuck.locator('.pr > em')).toHaveText(['CI vermelho', 'CI vermelho'])
+    await expect(stuck.locator('.pr > em').first()).toHaveAttribute('title', 'CI vermelho: ver o que quebrou')
     const reviews = list.getByTestId('prs-review')
     await expect(reviews.locator('.pr > a')).toHaveText(['loja#40'])
     await expect(reviews.locator('.pr > span')).toHaveText(['Frete grátis por região'])
@@ -81,7 +82,7 @@ test('2 PRs suas e 30 reviews: a porta conta todos, e a lista separa os dois', a
     // Os PRs dele primeiro, com o motivo, e depois os reviews, o pedido mais novo primeiro.
     const list = page.getByTestId('painel-prs')
     await expect(list.locator('h3')).toHaveText(['Travados 2', 'Reviews pedidos 30'])
-    await expect(list.getByTestId('prs-travada').locator('.pr > em')).toHaveText(['CI vermelho: ver o que quebrou', 'CI vermelho: ver o que quebrou'])
+    await expect(list.getByTestId('prs-travada').locator('.pr > em')).toHaveText(['CI vermelho', 'CI vermelho'])
     const first = list.getByTestId('prs-review').locator('.pr').first()
     await expect(first).toHaveText('loja#100Ajuste 1 das entregasesperando o seu review')
     // Trinta cabem rolando dentro do painel, sem ele passar da janela.

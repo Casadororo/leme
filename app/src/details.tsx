@@ -102,8 +102,8 @@ export const Parts = ({ list }: { list: Step[] }) =>
     </ul>
   ) : null
 
-/** Uma linha de PR: o estado na cor do ponto e em palavras. */
-export const PrRow = ({ url, name, title, state, tone }: { url: string; name: string; title: string; state: string; tone: 'anda' | 'espera' | 'ok' | 'mal' }) => (
+/** Uma linha de PR: o estado na cor do ponto e em palavras. `why`: o estado por extenso, ao parar o mouse. */
+export const PrRow = ({ url, name, title, state, why, tone }: { url: string; name: string; title: string; state: string; why?: string; tone: 'anda' | 'espera' | 'ok' | 'mal' }) => (
   <li className={`pr pr-${tone}`}>
     <i aria-hidden />
     <a href={url} target="_blank" rel="noreferrer" title={name}>
@@ -111,7 +111,7 @@ export const PrRow = ({ url, name, title, state, tone }: { url: string; name: st
       {name.split('/').at(-1)}
     </a>
     <span title={title}>{title}</span>
-    <em>{state}</em>
+    <em title={why}>{state}</em>
   </li>
 )
 

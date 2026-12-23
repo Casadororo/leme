@@ -61,8 +61,8 @@ button.foto { padding: 0; min-height: 0; border-radius: 9px; overflow: hidden; h
 .md :is(ul, ol) { padding-left: 20px; list-style: disc; display: grid; gap: 4px; }
 .md ol { list-style: decimal; }
 .md li > :is(ul, ol) { margin-top: 4px; }
-.md li:is(:has(> input), :has(> p > input)) { list-style: none; margin-left: -20px; }
-.md input[type='checkbox'] { margin: 0 9px 0 0; width: 15px; height: 15px; appearance: none; border: 1.5px solid var(--edge); border-radius: 4px; vertical-align: -2px; }
+.md li:is(:has(> input), :has(> p > input)) { list-style: none; margin-left: -20px; padding-left: 28px; }
+.md input[type='checkbox'] { margin: 0 9px 0 -28px; width: 15px; height: 15px; appearance: none; border: 1.5px solid var(--edge); border-radius: 4px; vertical-align: -2px; }
 .md input:checked { background: var(--ok-full); border-color: var(--ok-full); }
 .md input:checked::before { content: ''; display: block; width: 4px; height: 8px; margin: .5px auto 0; border: solid var(--surface); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .md :not(pre) > code { background: var(--surface2); color: var(--code); padding: 1px 5px; border-radius: 5px; }
