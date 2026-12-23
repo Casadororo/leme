@@ -102,7 +102,10 @@ export default function App() {
         voice.auto.hear(o)
         dispatch(o)
         // Com as pastas ainda por escolher, o «Começar» de antes não valeu.
-        if (o.t === 'welcome' && o.first) chosen.current = 0
+        if (o.t === 'welcome' && o.first) {
+          chosen.current = 0
+          setBegan(0)
+        }
         // A mensagem que esperava sai da espera no mesmo quadro em que entra na conversa; a que não entra (um comando,
         // uma imagem recusada), quando o núcleo diz que a tratou.
         if (o.t === 'mine' || o.t === 'got') setWaits((h) => (h.some((x) => x.id === o.id) ? h.filter((x) => x.id !== o.id) : h))

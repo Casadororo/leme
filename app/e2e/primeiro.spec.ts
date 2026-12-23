@@ -43,6 +43,28 @@ test('escolher as pastas e começar: o núcleo volta com as marcadas, e a conver
   }
 })
 
+test('quando o núcleo morre antes de atender o «Começar», a tela também não diz que já pode ler as pastas', async () => {
+  test.skip(process.platform === 'win32', 'não há como congelar o núcleo')
+  const demo = demoDir()
+  const { page, close } = await launch({ demo, env: { LEME_DEMO_PRIMEIRO: '1' } })
+  try {
+    const first = page.getByTestId('primeiro-uso')
+    await expect(first).toBeVisible()
+    killCore(demo, 'SIGSTOP')
+    await first.getByRole('button', { name: /^Começar/ }).click()
+    killCore(demo, 'SIGKILL')
+    await expect(page.getByTestId('link')).toHaveText('religando')
+    await expect(page.getByTestId('link')).toHaveText('ligado', { timeout: 30_000 })
+    await expect(first).toBeVisible()
+    await say(page, 'a tabela_pedidos voltou a duplicar linha?')
+    await expect(page.getByTestId('rodape')).toHaveCount(1, { timeout: 30_000 })
+    await expect(page.getByTestId('comecou')).toHaveCount(0)
+  } finally {
+    await close()
+    await removeDir(demo)
+  }
+})
+
 test('quem escreve antes de escolher segue sem pastas, e a oferta some', async () => {
   const { page, close } = await launch({ env: { LEME_DEMO_PRIMEIRO: '1' } })
   try {
