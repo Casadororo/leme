@@ -39,6 +39,11 @@ export function useReading(mode: string, shown: Item[], keys: (string | null)[],
   // ser o operador: só rolar para cima deixa de seguir.
   const follow = useRef(true)
   const lastTop = useRef(0)
+  /** O menor fim que a conversa teve desde o último aviso de rolagem: até ele, quem puxa a rolagem é o navegador, porque a
+   * conversa encolheu, e não o operador. */
+  const low = useRef(Infinity)
+  /** Subiu além do que o navegador puxou: foi o operador. */
+  const rose = (el: HTMLElement) => el.scrollTop < Math.min(lastTop.current, low.current - 1)
   // O operador mandou uma mensagem: quando ela aparecer (uma mensagem dele a mais na conversa), a
   // conversa vai ao fim, em qualquer modo.
   const mine = shown.filter((it) => it.k === 'mine').length
@@ -55,6 +60,7 @@ export function useReading(mode: string, shown: Item[], keys: (string | null)[],
   const down = useCallback((el: HTMLElement, soft = false) => {
     toEnd(el, soft)
     lastTop.current = el.scrollTop
+    low.current = Infinity
   }, [])
   const end = useCallback(() => {
     follow.current = true
@@ -80,10 +86,8 @@ export function useReading(mode: string, shown: Item[], keys: (string | null)[],
   were.current = keys
   let from = first.current === '' ? 0 : first.current === null ? -1 : keys.indexOf(first.current)
   const long = keys.length - from > 2 * SPAN && keys.length !== asked.current && mode !== 'no-lugar'
-  const cut = useRef(false)
   if (from < 0 || (long && follow.current && talk.current && near(talk.current) && !talk.current.querySelector('[data-edicao], .livre button'))) {
     from = at(keys.length - SPAN)
-    cut.current = true
   }
   first.current = from ? keys[from] : ''
   // Quem não segue o fim tem a linha que lê parada, chegue o que chegar em cima dela: as mensagens de antes, ou a resposta
@@ -96,6 +100,7 @@ export function useReading(mode: string, shown: Item[], keys: (string | null)[],
   }, [])
   const hold = useCallback(() => {
     const el = talk.current
+    if (el) low.current = Math.min(low.current, bottom(el))
     // A que se lia pode ter dado lugar a outra (o texto que terminou de chegar): vale a seguinte.
     const kept = el && seat.current.find(([k]) => k.isConnected)
     if (kept && kept[0].offsetTop !== kept[1]) {
@@ -105,12 +110,7 @@ export function useReading(mode: string, shown: Item[], keys: (string | null)[],
     if (el && (!follow.current || modeRef.current === 'no-lugar')) mark(el)
     else seat.current = []
   }, [mark])
-  useLayoutEffect(() => {
-    hold()
-    // Sem as linhas de cima, o navegador puxa a rolagem, e isso não é o operador subindo.
-    if (cut.current && talk.current && follow.current && modeRef.current !== 'no-lugar') down(talk.current)
-    cut.current = false
-  })
+  useLayoutEffect(hold)
   const drawn = useRef(from)
   drawn.current = from
   const back = (i: number) => {
@@ -170,8 +170,9 @@ export function useReading(mode: string, shown: Item[], keys: (string | null)[],
       follow.current = true
       seen.current = counted.current
       setNews(0)
-    } else if (el.scrollTop < lastTop.current) follow.current = false
+    } else if (rose(el)) follow.current = false
     lastTop.current = el.scrollTop
+    low.current = Infinity
     hold()
     if (el.scrollTop < el.clientHeight) more.current(drawn.current - SPAN)
   }, [hold])
@@ -179,7 +180,7 @@ export function useReading(mode: string, shown: Item[], keys: (string | null)[],
   const settle = useCallback(() => {
     hold()
     const el = talk.current
-    if (el && follow.current && modeRef.current !== 'no-lugar' && el.scrollTop >= lastTop.current - 1) down(el)
+    if (el && follow.current && modeRef.current !== 'no-lugar' && !rose(el)) down(el)
   }, [hold, down])
   const sent = useCallback(() => {
     jump.current = mines.current

@@ -1,7 +1,7 @@
 // O cartão do dia: na primeira abertura, o que espera a pessoa, o que saiu enquanto o leme esteve fechado e o que vem
 // hoje. Do núcleo vêm os PRs que mudaram e desde quando; as perguntas, os trabalhos e a agenda a tela já tem, e por isso
 // o que se resolve sai da lista.
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { HOUR, plain, type Chat, type Event } from './chat'
 import { and } from './pieces'
 import { Notice } from './Results'
@@ -77,32 +77,20 @@ export function Day({ e, chat, does }: { e: Event; chat: Chat; does: Does }) {
     return at ? [{ key: s.id, title: <b>{s.title}</b>, what: at }] : []
   })
   const done = [...prs, ...works]
-  // O cartão que muda acima da vista não empurra o que se lê: a rolagem anda o mesmo tanto. No fim, quem a leva é a leitura
-  // (`useReading`). As listas abertas ficam aqui para a altura delas também contar.
-  const [full, setFull] = useState<Record<string, boolean>>({})
-  const card = useRef<HTMLElement>(null)
-  const tall = useRef(0)
-  useLayoutEffect(() => {
-    const [now, was] = [card.current?.offsetHeight ?? 0, tall.current]
-    tall.current = now
-    if (!was || now === was) return
-    const talk = card.current?.closest('[data-rola]')
-    if (talk && talk.scrollHeight - talk.clientHeight - talk.scrollTop >= 2 && card.current!.getBoundingClientRect().bottom - (now - was) <= talk.getBoundingClientRect().top) talk.scrollTop += now - was
-  })
   if (!wait.length && !done.length && !next.length) return <Notice e={e} open={does.send} />
   const [title] = /^Desde .*? às \d\d:\d\d/.exec(plain(e)) ?? ['Desde a última vez']
-  const list = (name: string, lines: Line[], className?: string) => <List {...{ name, lines, className }} all={!!full[name]} turn={() => setFull((f) => ({ ...f, [name]: !f[name] }))} />
   return (
-    <section className="dia" ref={card} data-testid="dia" data-m="dia" data-home="conversa" aria-label="resumo do dia">
+    <section className="dia" data-testid="dia" data-m="dia" data-home="conversa" aria-label="resumo do dia">
       <h2>{title}</h2>
-      {list('Espera você', wait, 'espera')}
-      {list('Saiu', done)}
-      {list('Vem hoje', next)}
+      <List name="Espera você" lines={wait} className="espera" />
+      <List name="Saiu" lines={done} />
+      <List name="Vem hoje" lines={next} />
     </section>
   )
 }
 
-function List({ name, lines, className, all, turn }: { name: string; lines: Line[]; className?: string; all: boolean; turn(): void }) {
+function List({ name, lines, className }: { name: string; lines: Line[]; className?: string }) {
+  const [all, setAll] = useState(false)
   if (!lines.length) return null
   const cut = lines.length > MANY + 1
   return (
@@ -117,7 +105,7 @@ function List({ name, lines, className, all, turn }: { name: string; lines: Line
         ))}
       </ul>
       {cut && (
-        <button className="ghost resto" aria-expanded={all} onClick={turn}>
+        <button className="ghost resto" aria-expanded={all} onClick={() => setAll(!all)}>
           {all ? 'Mostrar menos' : `Mostrar as ${lines.length}`}
         </button>
       )}

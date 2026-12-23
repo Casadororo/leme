@@ -173,6 +173,47 @@ test('a conversa que larga as linhas de cima continua no fim, mesmo com uma peç
   }
 })
 
+test('a conversa que encolhe e cresce no mesmo quadro continua no fim, e a roda para cima solta na hora', async () => {
+  // Com o movimento ligado: é ao medir as peças que o navegador corta a rolagem entre uma mudança e outra.
+  const { page, main, close } = await launch({ inspect: true, motion: true })
+  const send = (outs: unknown[]) => main(`(() => { const w = require('electron').BrowserWindow.getAllWindows()[0].webContents; for (const o of ${JSON.stringify(outs)}) w.send('leme:out', o) })()`)
+  const left = () => page.locator('.meio .talk').evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)
+  const mine = (id: string) => ({ t: 'mine', text: `curta ${id}`, id, images: [], ws: '' })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await send(past(20))
+    await expect(page.getByText('pergunta 19', { exact: true })).toBeAttached()
+    // A mensagem `a` encolhe a conversa, como o resultado aberto que vira linha, e algo a faz crescer antes do quadro
+    // seguinte: o navegador corta a rolagem na primeira mudança, e o aviso do corte só chega depois da segunda.
+    await page.evaluate(() => {
+      const sheet = new CSSStyleSheet()
+      sheet.replaceSync('.meio .column { padding-bottom: 400px } .meio .column:has([data-m="a"]) { padding-bottom: 0 }')
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]
+      const col = document.querySelector<HTMLElement>('.meio .column')!
+      new MutationObserver(() => {
+        if (col.querySelector('[data-m="a"]')) col.style.paddingBottom = '300px'
+      }).observe(col, { childList: true })
+    })
+    await expect.poll(left).toBeLessThanOrEqual(1)
+    await send([mine('a')])
+    await expect(page.locator('.meio .column')).toHaveCSS('padding-bottom', '300px')
+    await page.waitForTimeout(700)
+    expect(await left()).toBeLessThanOrEqual(1)
+    await expect(page.getByTestId('novas')).toHaveCount(0)
+
+    // Quem sobe com a roda fica onde parou, chegue o que chegar.
+    await page.mouse.move(800, 400)
+    await page.mouse.wheel(0, -120)
+    await send([mine('c')])
+    await page.waitForTimeout(400)
+    expect(await left()).toBeGreaterThan(100)
+    await send([mine('d')])
+    await expect(page.getByTestId('novas')).toBeVisible()
+  } finally {
+    await close()
+  }
+})
+
 test('quem lê em cima fica onde está quando a primeira linha desenhada sai da conversa, e Home vai ao começo de uma vez', async () => {
   test.setTimeout(60_000)
   const { page, main, close } = await launch({ inspect: true })
