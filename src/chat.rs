@@ -647,7 +647,13 @@ impl Opened {
             back,
             task: (t.ended_at)
                 .is_some_and(|e| time::now_ms() - e > tasks::SHOWN_MS)
-                .then(|| Box::new(t.clone())),
+                .then(|| {
+                    let detail = tasks::told_detail(t);
+                    Box::new(Task {
+                        detail,
+                        ..t.clone()
+                    })
+                }),
         }
     }
 }
@@ -3475,6 +3481,7 @@ impl<'a> Chat<'a> {
                 continue;
             }
             t.since = fronts::ago(now - t.started_at);
+            t.detail = tasks::told_detail(&t);
             // A pesquisa e o trabalho também se abrem rodando: a conversa deles leva o que o operador
             // tem a dizer, na próxima pausa.
             let talks = matches!(t.kind.as_str(), "pesquisa" | "trabalho");

@@ -17,8 +17,10 @@
 .s-info b { font-weight: var(--medium); }
 .s-info p { font-size: var(--t-s); color: var(--dim); }
 .s-ctl { flex: none; display: flex; align-items: center; gap: 8px; max-width: 55%; }
+/* um nome comprido (de voz, de idioma, de pasta) se corta no controle, e não na borda da tela */
+.s-ctl > * { min-width: 0; }
 .s-value { font-size: var(--t-s); color: var(--dim); text-align: right; }
-.settings select { height: 32px; color: var(--fg); background: var(--surface); border: 1px solid var(--edge); border-radius: var(--r-b); padding: 0 8px; font-size: var(--t-s); }
+.settings select { max-width: 100%; height: 32px; text-overflow: ellipsis; color: var(--fg); background: var(--surface); border: 1px solid var(--edge); border-radius: var(--r-b); padding: 0 8px; font-size: var(--t-s); }
 .settings input[type='range'] { width: 180px; accent-color: var(--prim); }
 .s-num { font-size: var(--t-s); color: var(--dim); font-variant-numeric: tabular-nums; min-width: 3.2em; text-align: right; }
 .s-voice-col { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
