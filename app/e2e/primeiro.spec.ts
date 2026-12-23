@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import type { In } from '../src/protocol/In'
-import { demoDir, killCore, launch, removeDir, say } from './app'
+import { corePid, demoDir, killCore, launch, removeDir, say } from './app'
 
 test('escolher as pastas e começar: o núcleo volta com as marcadas, e a conversa segue', async () => {
   const demo = demoDir()
@@ -43,6 +43,29 @@ test('escolher as pastas e começar: o núcleo volta com as marcadas, e a conver
   }
 })
 
+test('quando o núcleo morre antes de atender o «Começar», a tela também não diz que já pode ler as pastas', async () => {
+  test.skip(process.platform === 'win32', 'não há como congelar o núcleo')
+  const demo = demoDir()
+  const { page, close } = await launch({ demo, env: { LEME_DEMO_PRIMEIRO: '1' } })
+  try {
+    const first = page.getByTestId('primeiro-uso')
+    await expect(first).toBeVisible()
+    const pid = corePid(demo)!
+    process.kill(pid, 'SIGSTOP')
+    await first.getByRole('button', { name: /^Começar/ }).click()
+    process.kill(pid, 'SIGKILL')
+    await expect(page.getByTestId('link')).toHaveText('religando')
+    await expect(page.getByTestId('link')).toHaveText('ligado', { timeout: 30_000 })
+    await expect(first).toBeVisible()
+    await say(page, 'a tabela_pedidos voltou a duplicar linha?')
+    await expect(page.getByTestId('rodape')).toHaveCount(1, { timeout: 30_000 })
+    await expect(page.getByTestId('comecou')).toHaveCount(0)
+  } finally {
+    await close()
+    await removeDir(demo)
+  }
+})
+
 test('quem escreve antes de escolher segue sem pastas, e a oferta some', async () => {
   const { page, close } = await launch({ env: { LEME_DEMO_PRIMEIRO: '1' } })
   try {
@@ -56,25 +79,32 @@ test('quem escreve antes de escolher segue sem pastas, e a oferta some', async (
   }
 })
 
-test('quando «Começar» falha, a tela não diz que já pode ler as pastas', async () => {
-  const demo = demoDir()
-  const { page, close } = await launch({ demo, env: { LEME_DEMO_PRIMEIRO: '1' } })
-  try {
-    const first = page.getByTestId('primeiro-uso')
-    await expect(first).toBeVisible()
-    fs.rmSync(path.join(demo, 'casa/Documents/GitHub/loja'), { recursive: true })
-    await first.getByRole('button', { name: /^Começar/ }).click()
-    await expect(page.locator('.nota', { hasText: 'não achei' })).toBeVisible()
-    await say(page, 'a tabela_pedidos voltou a duplicar linha?')
-    await expect(page.getByTestId('rodape')).toHaveCount(1, { timeout: 30_000 })
-    await expect(page.getByTestId('comecou')).toHaveCount(0)
-    // Nem quando o núcleo volta por outro motivo.
-    killCore(demo)
-    await expect(page.getByTestId('link')).toHaveText('religando')
-    await expect(page.getByTestId('link')).toHaveText('ligado', { timeout: 30_000 })
-    await expect(page.getByTestId('comecou')).toHaveCount(0)
-  } finally {
-    await close()
-    await removeDir(demo)
-  }
-})
+for (const back of ['antes', 'depois']) {
+  test(`quando «Começar» falha, a tela não diz que já pode ler as pastas, com o núcleo voltando ${back} da primeira mensagem`, async () => {
+    const demo = demoDir()
+    const { page, close } = await launch({ demo, env: { LEME_DEMO_PRIMEIRO: '1' } })
+    const restart = async () => {
+      killCore(demo)
+      await expect(page.getByTestId('link')).toHaveText('religando')
+      await expect(page.getByTestId('link')).toHaveText('ligado', { timeout: 30_000 })
+    }
+    try {
+      const first = page.getByTestId('primeiro-uso')
+      await expect(first).toBeVisible()
+      fs.rmSync(path.join(demo, 'casa/Documents/GitHub/loja'), { recursive: true })
+      await first.getByRole('button', { name: /^Começar/ }).click()
+      await expect(page.locator('.nota', { hasText: 'não achei' })).toBeVisible()
+      if (back === 'antes') {
+        await restart()
+        await expect(first).toBeVisible()
+      }
+      await say(page, 'a tabela_pedidos voltou a duplicar linha?')
+      await expect(page.getByTestId('rodape')).toHaveCount(1, { timeout: 30_000 })
+      if (back === 'depois') await restart()
+      await expect(page.getByTestId('comecou')).toHaveCount(0)
+    } finally {
+      await close()
+      await removeDir(demo)
+    }
+  })
+}

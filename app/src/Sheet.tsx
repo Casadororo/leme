@@ -10,7 +10,7 @@ import { ASKS, Summary, count, ended, named } from './pieces'
 import type { Opened } from './protocol/Opened'
 import type { Task } from './protocol/Task'
 import Scroll from './Scroll'
-import { elapsed, look, share } from './tasks'
+import { look, share, took } from './tasks'
 import './sheet.css'
 
 type Props = {
@@ -36,7 +36,6 @@ export default function Sheet({ t, opened, note, ask, talk, talked, box, close, 
   useFocus(aside, true)
   const over = ended(t)
   const asks = t.state === ASKS
-  const time = elapsed((t.ended_at ?? Date.now()) - t.started_at)
   // O trabalho responde na conversa embaixo; a pesquisa, com o texto dela.
   const result = over && t.kind !== 'trabalho' ? (opened?.text || t.text) : null
   const brief = opened?.question && opened.question !== t.title ? opened.question : null
@@ -53,7 +52,7 @@ export default function Sheet({ t, opened, note, ask, talk, talked, box, close, 
         <div>
           <h2>{t.title}</h2>
           <p className="dim">
-            {[t.place, `${over ? 'levou' : 'há'} ${time}`].filter(Boolean).join(' · ')}
+            {[t.place, `${over ? 'levou' : 'há'} ${took(t)}`].filter(Boolean).join(' · ')}
             <span className="sr-only">, {named(t.kind, t.state)}</span>
           </p>
         </div>

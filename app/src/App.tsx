@@ -101,6 +101,11 @@ export default function App() {
         ear.hear(o)
         voice.auto.hear(o)
         dispatch(o)
+        // Com as pastas ainda por escolher, o «Começar» de antes não valeu.
+        if (o.t === 'welcome' && o.first) {
+          chosen.current = 0
+          setBegan(0)
+        }
         // A mensagem que esperava sai da espera no mesmo quadro em que entra na conversa; a que não entra (um comando,
         // uma imagem recusada), quando o núcleo diz que a tratou.
         if (o.t === 'mine' || o.t === 'got') setWaits((h) => (h.some((x) => x.id === o.id) ? h.filter((x) => x.id !== o.id) : h))
@@ -244,8 +249,6 @@ export default function App() {
       }
       jump.current()
       if (text.trim() === '/parar') dispatch({ t: 'halt' })
-      // Quem já conversa não espera mais as pastas do «Começar» que o núcleo recusou.
-      chosen.current = 0
       // Se o núcleo cair antes de atender a mensagem, o processo principal a manda ao seguinte.
       const id = crypto.randomUUID()
       if (!live.current) {

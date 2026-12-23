@@ -168,9 +168,10 @@ chegou, nem a de um erro dele) liga o `Out::Offline`, e a tela pode dizer «sem 
 uns 3 minutos; o leme acaba o turno na quarta tentativa sem conexão, em uns 7 s (`docs/medidas.md`, seção 11), ou em até
 um minuto a mais quando ele ainda espera os conectores de cards ou do Slack.
 Enquanto isso, o vigia olha o GitHub a cada 20 s em vez de 5 min, e o leme confere o Claude (`probe`), só com a
-faixa ligada, com uma espera que cresce de 20 s a 5 min conforme o tempo sem rede: uma pergunta curta numa sessão à parte, sem ferramenta, uma por vez, com 20 s de prazo. Um erro
+faixa ligada, com uma espera que cresce de 20 s a 5 min conforme o tempo sem rede: uma pergunta curta numa sessão à parte, sem ferramenta, uma por vez, com 20 s de prazo. Ela não sobrevive ao
+leme fechado. No `agy`, em que cada uma deixa uma conversa guardada, a de tempo em tempo é só a cada 5 min. Um erro
 que o Claude respondeu (o limite da conta) também prova que há rede. A faixa sai com a conferência que dá certo. A
-primeira olhada no GitHub que dá certo depois da falha pede uma na hora: com o GitHub no ar e só o Claude fora, a mensagem não sai.
+primeira olhada no GitHub que dá certo depois da falha pede uma na hora: com o GitHub no ar e só o Claude fora, a mensagem não sai. Quem escreve sem rede também pede uma na hora.
 
 - **A mensagem espera na fila** e vai sozinha, na ordem, também depois de fechar e abrir o leme. Ela não serve para
   conferir a rede: o Claude Code a grava na conversa antes de conseguir enviá-la, e cada tentativa deixaria uma cópia.
@@ -741,7 +742,7 @@ um trabalho do leme que não acabou (~50 ms por leitura, sem modelo); cards só 
 **Nas duas telas,** a conversa continua ao reabrir: o núcleo grava o que mandou para a tela em
 `tela.jsonl` e, ao subir, manda de novo tudo desde o último `/clear` (até as últimas 200 mensagens do
 operador). O `/clear` só limpa a tela: o log, o banco e as sessões dos cérebros ficam como estão, e as
-mensagens que ainda esperam resposta voltam logo abaixo, para a resposta não cair embaixo de outra.
+mensagens que ainda esperam resposta, também a de uma análise que roda, voltam logo abaixo, para a resposta não cair embaixo de outra.
 
 **Um cartão espera até o operador decidir.** Nenhuma mensagem o expira, vários ficam abertos ao mesmo
 tempo, e nem fechar o leme, nem o `/clear`, nem o `leme rebuild` o tira: ao abrir, os que esperam vêm no
