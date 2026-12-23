@@ -1124,6 +1124,14 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
     Ok(())
 }
 
+/// O que está na hora de fazer: olhar o GitHub e a passada inteira, com o ingest. `last` e `looked`: há
+/// quanto tempo foi a última passada inteira e a última olhada.
+fn due(last: Option<Duration>, looked: Option<Duration>, offline: bool) -> (bool, bool) {
+    let whole = last.is_none_or(|t| t >= WATCH_EVERY);
+    let back = offline && looked.is_none_or(|t| t >= OFFLINE_EVERY);
+    (whole || back, whole)
+}
+
 /// A cada 5 min, ao lado da conversa: o vigia do gh (os merges e o que mudou nos PRs abertos viram
 /// eventos; na abertura do dia, o resumo) e o ingest (a memória acompanha as outras sessões). A
 /// primeira passada roda ao abrir, o vigia antes, para o resumo chegar logo; para quando `quit` liga.
@@ -1132,10 +1140,9 @@ pub fn watcher(cfg: &Config, quit: &AtomicBool) {
     let mut last: Option<Instant> = None;
     let mut looked: Option<Instant> = None;
     while !quit.load(Ordering::SeqCst) {
-        let whole = last.is_none_or(|t| t.elapsed() >= WATCH_EVERY);
-        let back =
-            OFFLINE.load(Ordering::SeqCst) && looked.is_none_or(|t| t.elapsed() >= OFFLINE_EVERY);
-        if whole || back {
+        let since = |t: Option<Instant>| t.map(|t| t.elapsed());
+        let (look, whole) = due(since(last), since(looked), OFFLINE.load(Ordering::SeqCst));
+        if look {
             looked = Some(Instant::now());
             let _ = watch::pass(cfg, |a| check::run("gh", a));
         }
@@ -2713,7 +2720,7 @@ impl<'a> Chat<'a> {
         });
         match &out.error {
             Some(e) if brain::no_network(e) => self.network(false),
-            None if confirmed => self.network(true),
+            None if confirmed && !out.interrupted => self.network(true),
             _ => {}
         }
         if let Some(late) = &out.late {
@@ -9415,6 +9422,7 @@ pub mod tests {
             db::set_cursor(&r.c, watch::PRS, at as u64, 0).unwrap();
         };
         r.network(false);
+        assert!(OFFLINE.load(Ordering::SeqCst), "o vigia sabe");
         let since = r.offline.unwrap();
         looked(&r, since - 1);
         r.waiting_panel().unwrap();
@@ -9426,7 +9434,16 @@ pub mod tests {
         looked(&r, since + 1);
         r.waiting_panel().unwrap();
         assert_eq!(on(&unbusy(&rx)), [false]);
+        assert!(!OFFLINE.load(Ordering::SeqCst));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+
+        // O que o vigia faz: a passada inteira no tempo dela, e sem rede só a olhada, mais vezes.
+        let ago = |s: u64| Some(Duration::from_secs(s));
+        assert_eq!(due(None, None, false), (true, true));
+        assert_eq!(due(ago(60), ago(60), false), (false, false));
+        assert_eq!(due(ago(60), ago(60), true), (true, false));
+        assert_eq!(due(ago(60), ago(5), true), (false, false));
+        assert_eq!(due(ago(300), ago(5), true), (true, true));
     }
 
     /// Só duas falhas que não passam trocam a sessão: uma passageira e outra desconhecida, não.
