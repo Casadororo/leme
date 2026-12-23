@@ -192,7 +192,8 @@ primeira olhada no GitHub que dá certo depois da falha pede uma na hora: com o 
   acaba com o erro à vista, porque rodar de novo agiria duas vezes: o texto fica, o recibo diz «a rede caiu no meio», e o
   «Tentar de novo» (`In::Again`) reabre o mesmo pedido, num turno só dele, dizendo ao modelo que confira antes o que já foi feito.
 - **O turno cortado deixa um enchimento na conversa** («No response requested.», do próprio Claude Code), e o modelo às
-  vezes o imita. Uma resposta que é só isso não vai à tela: a mensagem vai de novo, como na falha sem resposta.
+  vezes o imita. Uma resposta que é só isso não vai à tela: a mensagem vai de novo, como na falha sem resposta,
+  ou acaba com o «Tentar de novo» se ele já tinha usado uma ferramenta.
 - **A resposta com o resultado de uma análise** também espera: o resultado continua gravado na tarefa, e a resposta sai
   quando a rede volta.
 - **Nenhuma aprovação fica guardada.** Sem rede, o Enter num cartão não faz nada, o cartão continua esperando, e quem

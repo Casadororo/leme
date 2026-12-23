@@ -10531,7 +10531,7 @@ pub mod tests {
     }
 
     /// O enchimento de um turno cortado, que o modelo imita, não é resposta nem aparece: a mensagem vai de novo
-    /// na mesma sessão, e numa nova se ele insiste.
+    /// na mesma sessão, e numa nova se ele insiste. Se ele já leu algo, quem a manda de novo é o operador.
     #[test]
     fn the_filler_of_a_cut_turn_is_not_an_answer() {
         brain::tests::use_fake_claude();
@@ -10557,6 +10557,13 @@ pub mod tests {
             );
             assert_eq!(saved_session(&cfg).as_ref() == Some(&first), same);
         }
+        let outs = run(&cfg, vec![line("IMITA_SEMPRE DEPOIS_DE_LER: e?")]);
+        assert_eq!(
+            last_error(&outs),
+            Some(Some("o Claude não respondeu".into())),
+            "{outs:#?}"
+        );
+        assert!(!format!("{outs:?}").contains("No resp"), "{outs:#?}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

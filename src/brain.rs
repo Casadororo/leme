@@ -1343,12 +1343,9 @@ impl Brain {
             }
             out.text.push_str(&partial);
         }
-        // Só o enchimento é não ter respondido: quem abriu o turno tenta de novo, como numa falha (`dead_end`).
-        if out.text.trim() == FILLER
-            && out.tools.is_empty()
-            && out.error.is_none()
-            && !out.interrupted
-        {
+        // Só o enchimento é não ter respondido: quem abriu o turno tenta de novo, como numa falha (`dead_end`). Se
+        // ele já usou uma ferramenta, quem tenta de novo é o operador.
+        if out.text.trim() == FILLER && out.error.is_none() && !out.interrupted {
             out.text.clear();
             out.error = Some("o Claude não respondeu".into());
         }

@@ -974,6 +974,11 @@ fn brain_mode(args: &[String], all: &str) {
         let once = line.contains("IMITA_UMA") && !Path::new("imitou").exists();
         if once || (line.contains("IMITA_SEMPRE") && all.contains("--resume")) {
             let _ = fs::write("imitou", "");
+            if line.contains("DEPOIS_DE_LER") {
+                out(&format!(
+                    "{{\"type\":\"assistant\",\"message\":{{\"id\":\"l{n}\",\"usage\":{{}},\"content\":[{{\"type\":\"tool_use\",\"name\":\"mcp__leme__recall\",\"input\":{{}}}}]}}}}"
+                ));
+            }
             delta("No response");
             delta(" requested.");
             out(&format!(
