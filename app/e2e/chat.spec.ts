@@ -18,6 +18,8 @@ test('o resultado de uma tarefa entra onde ela acabou, acima do que espera o ope
   expect(rows(begun)).toEqual(['start', 'start'])
   // As que acabam seguidas ficam juntas, no fim da conversa.
   expect(rows(run(begun, answer, event('tarefa', 'a'), event('tarefa', 'b')))).toEqual(['text', 'ends a+b'])
+  // A que terminou em parte, continuou e terminou de novo é uma peça só, a de agora.
+  expect(rows(run(begun, event('tarefa', 'a'), answer, event('tarefa', 'b'), event('tarefa', 'a')))).toEqual(['text', 'ends b+a'])
   // A pergunta e o cartão, com a resposta que o propôs, ficam embaixo do que chega depois deles.
   const waits = run(begun, task('c', 'precisa de você'), event('pergunta', 'c'), event('trabalho', 'd'), answer, card)
   expect(rows(run(waits, event('tarefa', 'a'), event('tarefa', 'b')))).toEqual(['ends a+b', 'ask', 'start', 'text', 'card'])
