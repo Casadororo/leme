@@ -1,11 +1,11 @@
 // A conversa na tela, feita do que o núcleo manda. Nenhuma regra de produto aqui (o núcleo já
 // decidiu tudo): só onde cada coisa aparece e o que substitui o quê.
-import type { Memory } from './protocol/Memory'
 import type { Goto } from './notify'
 import { ASKS } from './pieces'
 import type { Asking } from './protocol/Asking'
 import type { Choice } from './protocol/Choice'
 import type { Level } from './protocol/Level'
+import type { Memory } from './protocol/Memory'
 import type { Opened } from './protocol/Opened'
 import type { Linked } from './protocol/Linked'
 import type { Out } from './protocol/Out'

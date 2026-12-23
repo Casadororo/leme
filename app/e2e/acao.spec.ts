@@ -176,10 +176,9 @@ test('o corte diz o que esconde, e uma menção a todo mundo escondida abre o ca
     await expect(card.getByTestId('o-que-esconde')).toHaveCount(0)
     // O porquê de um pedido do operador fica no «Ver tudo».
     await expect(card.locator('.why')).toHaveCount(0)
-    // Soft: o nível dito em palavras não aparece em lugar nenhum do cartão novo (defeito anotado); o resto do caso segue.
-    await expect.soft(card.locator('.tier')).toHaveText('visível a outras pessoas', { timeout: 2000 })
     await card.getByTestId('ver-tudo').click()
     await expect(card.locator('.why')).toHaveText('Por quê: a Ana pediu o aviso dos lotes')
+    await expect(card.locator('.tier')).toHaveText('visível a outras pessoas')
     await expect(card.locator('.opens')).toHaveText('Depois: botão «Abrir no conversa»')
     await expect(text).toContainText('@ana')
     // Um texto comprido rola dentro do cartão, que diz que ele continua e o que há nele.
@@ -313,7 +312,7 @@ test('Enter na caixa vazia decide o cartão que a tela marcou, e o que o núcleo
   }
 })
 
-test('um erro da ferramenta depois do portão: não sei se saiu, com o texto dela em «ver tudo», sem refazer', async () => {
+test('um erro da ferramenta depois do portão: não sei se saiu, com o texto dela em «O que a ferramenta respondeu», sem refazer', async () => {
   const demo = demoDir()
   fs.writeFileSync(path.join(demo, 'erro'), '')
   const { page, close } = await launch({ demo })
@@ -322,6 +321,7 @@ test('um erro da ferramenta depois do portão: não sei se saiu, com o texto del
     await card.getByRole('button', { name: /^Criar/ }).click()
     await expect(card.getByTestId('decisao')).toContainText('pode ter sido criado mesmo assim', { timeout: 10_000 })
     await expect(card.getByTestId('decisao')).not.toContainText('timed out')
+    await expect(card.locator('.tool-text summary')).toHaveText('O que a ferramenta respondeu')
     await card.locator('.tool-text summary').click()
     await expect(card.getByTestId('texto-da-ferramenta')).toContainText('Request timed out')
     await expect(card.getByTestId('tentar-de-novo')).toHaveCount(0)

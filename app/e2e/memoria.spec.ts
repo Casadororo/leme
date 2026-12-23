@@ -5,6 +5,8 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
+import { heard } from '../src/chat'
+import type { Memory } from '../src/protocol/Memory'
 import { demoDir, launch, removeDir } from './app'
 
 async function ask(page: Page, text: string, done: number) {
@@ -24,6 +26,12 @@ function marks(demo: string): { kind: string; id: string; back: boolean }[] {
     .map((l) => JSON.parse(l))
     .filter((v) => v.t === 'invalid')
 }
+
+test('a lista inteira e a da resposta não se perdem, também quando chegam no mesmo quadro', () => {
+  const [all, turn] = [{ query: '', turn: false } as Memory, { query: '', turn: true } as Memory]
+  expect(heard(heard({}, all), turn)).toEqual({ last: turn, all, turn })
+  expect(heard(heard({}, turn), all)).toEqual({ last: all, all, turn })
+})
 
 test('a tela de memória: as frentes e o cartão, os fatos com o selo e o histórico, as entidades e a busca', async () => {
   const demo = demoDir()
