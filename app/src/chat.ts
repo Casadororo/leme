@@ -334,12 +334,14 @@ function apply(c: Chat, o: Action): Chat {
     case 'answers': {
       // O turno começou: já se vê que ele pensa, embaixo da mensagem que o abriu.
       const live = c.busy && !c.live[o.ws] && !c.partial[o.ws] ? { ...c.live, [o.ws]: { line: '', tools: [], since: Date.now() } } : c.live
+      // Um turno que começa não nasce parado: o de antes pode ter acabado sem dizer (sem rede, a mensagem volta à fila).
+      const halted = without(c.halted, o.ws)
       const text = side(o.ws) ? null : late(c.items, o.ws, o.id)
-      if (text === null) return { ...c, answers: { ...c.answers, [o.ws]: o.id }, live }
+      if (text === null) return { ...c, answers: { ...c.answers, [o.ws]: o.id }, live, halted }
       // O leme fechou ou a rede caiu antes de escrever: a citação que ficou sem resposta sai, e a desta vai para o fim.
       const alone = c.items.find((it, i): it is Cite => it.k === 'cite' && it.of === o.id && !answers(c.items[i + 1]))
       const cite: Cite = { k: 'cite', id: replyId(o), of: o.id!, text }
-      return { ...c, items: [...c.items.filter((it) => it !== alone), cite], answers: { ...c.answers, [o.ws]: cite.id }, live }
+      return { ...c, items: [...c.items.filter((it) => it !== alone), cite], answers: { ...c.answers, [o.ws]: cite.id }, live, halted }
     }
     case 'fate':
       return { ...c, fates: { ...c.fates, [o.id]: o } }
