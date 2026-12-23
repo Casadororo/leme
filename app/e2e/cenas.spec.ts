@@ -181,6 +181,8 @@ test.describe('filme', () => {
   test.beforeAll(async () => {
     chrome = await chromium.launch({ channel: 'chrome', args: ['--mute-audio'] })
     await t.page.addInitScript(espia)
+    // Os testes sobem o app com menos movimento; aqui é o movimento que se mede.
+    await t.page.emulateMedia({ reducedMotion: 'no-preference' })
   })
   test.afterAll(() => chrome?.close())
 
@@ -232,6 +234,7 @@ test.describe('filme', () => {
         const named = (await movs(t.page)).map((m): Mov => ({ ...m, peca: m.peca && nome(m.peca, m.texto) }))
         const pagina = await movs(page)
         const difs = comparaMovs(pagina, named)
+        if (!pagina.length || !named.length) throw new Error('um dos lados não se mexeu')
         all.push(...difs.map((d) => ({ ...d, cena: s.key })))
         linhas.push(`| ${s.key} | ${pagina.length} | ${named.length} | ${difs.length} |`)
       } catch (e) {
@@ -256,6 +259,7 @@ test.describe('ritmo', () => {
     test.setTimeout(900_000)
     const t = await Tocador.abre()
     await t.page.addInitScript(espia)
+    await t.page.emulateMedia({ reducedMotion: 'no-preference' })
     await t.page.setViewportSize({ width: 1440, height: 900 })
     for (const s of cenas) {
       const zero = Date.now()
@@ -268,6 +272,7 @@ test.describe('ritmo', () => {
       }
       await t.page.waitForTimeout(600)
       const f = (await ritmo(t.page, false)).sort((a, b) => a - b)
+      expect(f.length, `${s.key}: nada se mexeu`).toBeGreaterThan(0)
       const q = (x: number) => (f[Math.min(f.length - 1, Math.floor(f.length * x))] ?? 0).toFixed(1)
       console.log(`${s.key}: ${f.length} quadros, metade até ${q(0.5)} ms, 95% até ${q(0.95)} ms, o pior ${q(1)} ms`)
     }
