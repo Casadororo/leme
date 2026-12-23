@@ -153,7 +153,7 @@ test('o núcleo caiu com a ficha de um trabalho aberta: ela reabre, e o texto da
     await expect(sheet.locator('.mine').last()).toHaveText('Só as visíveis.')
     await expect(sheet.locator('header p')).toHaveText(/, pronto$/, { timeout: 30_000 })
     // E não da conversa: nela, só o pedido que o começou.
-    await expect(page.locator('.column > .minha:not(.respondida)')).toHaveText(['começa um trabalho na loja para conferir a raiz'])
+    await expect(page.locator('main .column > .minha:not(.respondida)')).toHaveText(['começa um trabalho na loja para conferir a raiz'])
   } finally {
     await close()
     await removeDir(demo)

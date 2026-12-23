@@ -97,7 +97,7 @@ test('a análise que roda: a linha na barra, o passo que troca no lugar, a linha
     await box.press('Enter')
     const live = page.getByTestId('grupo-rodando').locator('[data-testid^="analise-s"]')
     await expect(live).toBeVisible({ timeout: 15_000 })
-    await expect(live).toContainText('trabalhando')
+    await expect(live.getByRole('button', { name: 'análise importação lenta, trabalhando' })).toBeVisible()
     await expect(live).toContainText('importação lenta')
     // A barra conta a análise que roda, e não mostra custo falso.
     await expect(page.getByTestId('grupo-rodando').locator('h3')).toContainText('Em andamento')
