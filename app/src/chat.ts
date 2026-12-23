@@ -251,7 +251,8 @@ function apply(c: Chat, o: Action): Chat {
     case 'waiting':
       return { ...c, waiting: o.items }
     case 'prs':
-      return c // o painel dos PRs, que esta tela ainda não mostra
+    case 'offline':
+      return c // o painel dos PRs e a faixa de sem rede, que esta tela ainda não mostra
     case 'asking':
       return { ...c, asking: o.items }
     case 'got':
