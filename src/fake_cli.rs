@@ -271,6 +271,10 @@ fn fake_claude(args: &[String]) {
     }
     if first == Some("mcp") && second == Some("list") {
         append_line("mcp-list.txt", "x");
+        if Path::new("sem-rede").exists() {
+            out("ferramentas-locais: npx ferramentas - ✔ Connected");
+            return;
+        }
         print!(
             "Checking MCP server health…\n\n\
              claude.ai Slack: https://mcp.example/slack - ✔ Connected\n\

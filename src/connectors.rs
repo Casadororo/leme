@@ -169,6 +169,12 @@ fn list(backend: crate::config::Backend, account: &Path, data_dir: &Path) -> Res
     } else {
         parse_list(&out)
     };
+    // Sem rede, o CLI lista só os servidores da máquina, sem dizer nada (medido), e o cérebro subiria sem os
+    // conectores: a lista de antes continua valendo.
+    let account = |names: &[String]| names.iter().any(|n| n.starts_with("claude.ai "));
+    if let Some(before) = load(data_dir, SERVERS).filter(|b| account(b) && !account(&names)) {
+        return Ok(before);
+    }
     save(data_dir, SERVERS, &names)?;
     Ok(names)
 }
@@ -426,6 +432,15 @@ mod tests {
             .to_string();
         assert!(err.contains("«claude_ai_Outro»"), "{err}");
         assert_eq!(calls(), 2, "faltou o conector: refaz a lista uma vez");
+
+        let whole = cached(&cfg);
+        std::fs::write(cfg.data_dir.join("run/sem-rede"), "").unwrap();
+        refresh(&cfg).unwrap();
+        assert_eq!(
+            (calls(), cached(&cfg)),
+            (3, whole),
+            "sem rede, vale a de antes"
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

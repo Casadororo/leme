@@ -7708,7 +7708,7 @@ pub mod tests {
         a.task.ended_at = Some(now);
         a.task.title = "por que duplica?".into();
         a.task.summary = Some("A importação grava antes de conferir.".into());
-        a.task.text = Some("O TEXTO INTEIRO, com as fontes.".into());
+        a.task.text = Some(format!("{}\n\nO TEXTO INTEIRO.", research::WEB_TEXT));
         a.web = true;
         // Dizia rodar, mas o processo sumiu (o leme fechou no meio).
         let mut b = tasks::tests::research("pesquisa:b", "fretes");
@@ -7900,7 +7900,8 @@ pub mod tests {
         a.task.state = "pronto".into();
         a.task.ended_at = Some(time::now_ms());
         a.task.title = "por que duplica?".into();
-        a.task.text = Some("## Resposta direta\n\nO LOTE GRAVA ANTES DE CONFERIR.".into());
+        let found = "## Resposta direta\n\nO LOTE GRAVA ANTES DE CONFERIR.";
+        a.task.text = Some(format!("{}\n\n{found}", research::WEB_TEXT));
         a.web = true;
         tasks::save(&tasks::path(&cfg, "pesquisa:a"), &a).unwrap();
         r.tasks().unwrap();
@@ -7912,7 +7913,8 @@ pub mod tests {
             if open == "/abrir pesquisa:a"))
         );
         assert!(outs.iter().any(|o| matches!(o, Out::Task { task }
-            if task.open.as_deref() == Some("/abrir pesquisa:a"))));
+            if task.open.as_deref() == Some("/abrir pesquisa:a")
+                && task.text.as_deref() == Some(found))));
 
         r.say("/abrir pesquisa:a").unwrap();
         let outs = unbusy(&rx);
@@ -7927,7 +7929,7 @@ pub mod tests {
             .expect("abriu a conversa da tarefa");
         assert_eq!(opened.back, "pedidos");
         assert_eq!(opened.question, "por que duplica?");
-        assert!(opened.text.ends_with("O LOTE GRAVA ANTES DE CONFERIR."));
+        assert_eq!(opened.text, found, "o recado ao modelo não vai à tela");
 
         r.say("e o webhook, também?").unwrap();
         assert!(
@@ -7938,6 +7940,10 @@ pub mod tests {
         );
         assert!(r.last_prompt.contains("## Pergunta\npor que duplica?"));
         assert!(r.last_prompt.contains("O LOTE GRAVA ANTES DE CONFERIR."));
+        assert!(
+            r.last_prompt.contains(research::WEB_TEXT),
+            "e o modelo o lê"
+        );
         let outs = unbusy(&rx);
         assert!(outs.iter().any(|o| matches!(o, Out::Route { ws, why, .. }
             if ws == "pesquisa:a" && why == "conversa da tarefa")));
@@ -10757,6 +10763,13 @@ pub mod tests {
             itx.send(line(&format!("{said}: duplicou?"))).unwrap();
             until(&|o| matches!(o, Out::Partial { text, .. } if text == "A tabela du"));
             let t = Instant::now();
+            // Ele leu texto de outras pessoas.
+            let mut session = String::new();
+            actions::edit_turn(&actions::turn_file(&cfg, fronts::GERAL), |t| {
+                t["contaminado"] = true.into();
+                session = t["sessao"].as_str().unwrap().into();
+            })
+            .unwrap();
             until(&|o| matches!(o, Out::Offline { on: true }));
             assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
             let answered = |o: &Out| matches!(o, Out::Done { .. });
@@ -10781,6 +10794,8 @@ pub mod tests {
                 assert!(sent().contains("este pedido parou no meio"), "{}", sent());
             } else {
                 until(&|o| matches!(o, Out::Queue { items } if items.len() == 1));
+                let mark = actions::kept(&cfg.data_dir.join("run"), &session);
+                assert_eq!(mark, actions::Kept::Others, "o texto continua na conversa");
                 back();
                 let new = until(&answered);
                 assert_eq!(last_error(&new), Some(None), "{new:#?}");

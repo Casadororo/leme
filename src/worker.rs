@@ -892,8 +892,10 @@ pub fn stop_all(run: &Path) -> usize {
 /// `rede` na regra: a conferência da rede. Com pressa, quem espera é um turno mudo ou uma faixa que não veio.
 pub const HURRY: &str = "pressa";
 pub const PATIENT: &str = "calma";
-/// Pronto, o CLI traz a resposta de uma pergunta curta em 0,8 s (medido).
-const ANSWER: Duration = Duration::from_secs(4);
+/// O prazo de quem tem pressa, desde que o CLI subiu, e o mínimo depois de ele ficar pronto: uma máquina lenta não
+/// parece uma rede caída. Medido: com rede, pronto em 0,8 s e a resposta em 1,7 s; sem ela, pronto só em 2,6 s.
+const ANSWER: Duration = Duration::from_millis(5_500);
+const AFTER_READY: Duration = Duration::from_millis(2_500);
 
 /// Roda o pedido com a regra dada. A regra, a contagem e o log do portão ficam em `run/`, de onde o
 /// trabalhador sobe; `<regra>.vivo` marca que ele está rodando, e `<regra>.parar` pede que pare.
@@ -1070,8 +1072,7 @@ pub fn run_watched(
     // lido; `over`: o turno acabou com mensagem por ler, e o CLI abre outro para ela.
     let (mut open, mut told, mut over) = (0usize, tasks::Delivery::default(), None::<Instant>);
     let used = || passes(&rule_path.with_extension("usado"));
-    // A conferência da rede (`Chat::probe`) só quer saber se o Claude responde, e acaba no primeiro sinal. Com
-    // pressa, o prazo dela conta de quando o CLI ficou pronto: uma máquina lenta não parece uma rede caída.
+    // A conferência da rede (`Chat::probe`) só quer saber se o Claude responde, e acaba no primeiro sinal.
     let (checking, mut deadline) = (rule["rede"].is_string(), kind.deadline);
     // O aviso do CLI de que a conta recusou: a hora da volta, se ele a disse.
     let mut rejected: Option<Option<i64>> = None;
@@ -1150,7 +1151,7 @@ pub fn run_watched(
                 break;
             }
             if v["subtype"] == "init" && rule["rede"] == HURRY {
-                deadline = deadline.min(t0.elapsed() + ANSWER);
+                deadline = deadline.min(ANSWER.max(t0.elapsed() + AFTER_READY));
             }
         }
         let blocks = v["message"]["content"]
