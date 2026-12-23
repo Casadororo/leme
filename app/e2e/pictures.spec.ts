@@ -356,7 +356,7 @@ scene('o dia cheio: a barra, larga e na janela estreita', async ({ page, take })
   await take('barra-estreita')
 }, { env: { LEME_DEMO_DIA: 'cheio' } })
 
-for (const [prs, name] of [['1', 'prs'], ['muitos', 'prs-muitos']] as const)
+for (const [prs, name] of [['entrou', 'prs'], ['muitos', 'prs-muitos']] as const)
   scene(`os PRs que esperam você (${prs})`, async ({ page, take }) => {
     await page.getByTestId('porta-prs').click()
     await expect(page.getByTestId('painel-prs')).toBeVisible()

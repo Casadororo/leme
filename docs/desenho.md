@@ -161,7 +161,8 @@ reabrir. Se a busca falha, a lista fica como estava.
 operador, os que pedem a revisão dele e os que entraram hoje, cada um no seu grupo (`vermelho`,
 `revisao`, `aberto`, `entrou`, `review`), com o que fazer em palavras e o trabalho do leme de que
 nasceu. O `Out::Prs` leva a lista e a hora da última olhada que deu certo; se a busca falha, os dois
-ficam como estavam, e a tela diz de quando são. O que entrou sai do painel à meia-noite.
+ficam como estavam, e a tela diz de quando são. O que entrou sai do painel à meia-noite. A tela põe em
+cima os do `Out::Waiting`, que são os da conta da porta, e embaixo o resto do `Out::Prs`, sem repetir.
 
 **Sem rede.** Uma mensagem que falha por não alcançar o Claude (`brain::no_network`: nenhuma resposta
 chegou, nem a de um erro dele) liga o `Out::Offline`, e a tela pode dizer «sem rede». O Claude Code insiste por
@@ -626,7 +627,10 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   espera o que passa sozinho, confere a entrega com um revisor que só lê (o modelo da pesquisa, até US$
   0,40), devolve o que falta (até 2 vezes, e antes se nada mudou) e só então leva ao operador o resultado
   ou a decisão que é dele. Enquanto isso a tarefa segue `rodando`, com a linha do que o leme faz. O que
-  ficou de fora termina em «pronto em parte» (o estado `sem conclusão`), com o item e o motivo. Tudo sai
+  ficou de fora termina em «pronto em parte» (o estado `sem conclusão`), com o item e o motivo. Dali, o
+  operador pede o que falta (`Task::rest`, só os itens, que são do pedido: o motivo é texto do trabalho e não
+  volta a ele como palavra do operador), pelo caminho de toda mensagem, ou o deixa como está (`In::Dismiss`
+  grava `Task::left`, o fim de que ele fala: rodou de novo, não vale mais). Tudo sai
   do disco: com o app fechado no meio, a passada seguinte refaz. Um trabalho começado antes desta versão
   não tem o pedido em itens e termina como antes. No AppImage, que se monta numa pasta que some com o
   app, o servidor e o hook usam uma cópia do núcleo em `<dados>/bin/`.
