@@ -31,6 +31,11 @@ state: string,
  */
 place: string, started_at: number, ended_at: number | null, 
 /**
+ * Quando ele de fato acabou (a última mensagem dele). Com o leme fechado, `ended_at` é a hora em que o leme
+ * abriu e viu.
+ */
+done_at: number | null, 
+/**
  * `há 12 min`, desde o começo.
  */
 since: string, 

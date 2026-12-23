@@ -55,3 +55,21 @@ test('quem escreve antes de escolher segue sem pastas, e a oferta some', async (
     await close()
   }
 })
+
+test('quando «Começar» falha, a tela não diz que já pode ler as pastas', async () => {
+  const demo = demoDir()
+  const { page, close } = await launch({ demo, env: { LEME_DEMO_PRIMEIRO: '1' } })
+  try {
+    const first = page.getByTestId('primeiro-uso')
+    await expect(first).toBeVisible()
+    fs.rmSync(path.join(demo, 'casa/Documents/GitHub/loja'), { recursive: true })
+    await first.getByRole('button', { name: /^Começar/ }).click()
+    await expect(page.locator('.nota', { hasText: 'não achei' })).toBeVisible()
+    await say(page, 'a tabela_pedidos voltou a duplicar linha?')
+    await expect(page.getByTestId('rodape')).toHaveCount(1, { timeout: 30_000 })
+    await expect(page.getByTestId('comecou')).toHaveCount(0)
+  } finally {
+    await close()
+    await removeDir(demo)
+  }
+})

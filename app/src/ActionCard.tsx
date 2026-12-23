@@ -2,7 +2,7 @@
 // pergunta o tipo da ação. O que muda vem do núcleo no protocolo: o verbo («Criar»), o verbo em andamento («Criando…»),
 // o feito («Criado»), o que se pode trocar e o link do que a ação criou. O texto exato está sempre à vista: um comprido
 // demais rola dentro do cartão, que diz que ele continua; decidido, vira uma linha.
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Boards } from './Boards'
 import { headed, type Card, type Proposal } from './chat'
 import { Icon, KIND_ICON } from './icons'
@@ -135,8 +135,10 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
       )}
       {trouble && <Trouble c={c} />}
       <div className="acoes">
+        {/* Cada grupo com a sua `key`: sem ela, «Guardar o texto» viraria «Só desta vez» com o foco nele, e o Enter seguinte
+         * decidiria o cartão. */}
         {draft !== null && waiting ? (
-          <>
+          <Fragment key="edita">
             {/* O texto novo pede a confirmação de novo, no cartão já com ele. */}
             <button className="primary" disabled title="Guarde o texto antes">
               {p.verb}
@@ -145,9 +147,9 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
             <button className="ghost" onClick={() => setDraft(null)}>
               Descartar
             </button>
-          </>
+          </Fragment>
         ) : waiting && p.needs_enter ? (
-          <>
+          <Fragment key="espera">
             <button className="primary" disabled={!named} onClick={approve}>
               {p.verb}
               {(p.confirm ? named : keys) && <kbd> Enter</kbd>}
@@ -178,7 +180,7 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
               </span>
             )}
             {c.edited && <span className="porque aviso">Texto trocado: confirme de novo.</span>}
-          </>
+          </Fragment>
         ) : waiting ? (
           <span className="porque">Vai sem pedir confirmação.</span>
         ) : busy || done ? (

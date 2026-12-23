@@ -55,8 +55,10 @@ export default function App() {
   const panelNow = useRef(panel)
   panelNow.current = panel
   const [setting, setSetting] = useState(false)
-  /** Quantas pastas a pessoa escolheu no primeiro uso, nesta janela. */
+  /** Quantas pastas a pessoa escolheu no primeiro uso, nesta janela: valem quando o núcleo volta com elas. O que ele recusa não
+   * o religa. */
   const [began, setBegan] = useState(0)
+  const chosen = useRef(0)
   // A memória: as lembranças da resposta, se veio do «lembrou N» dela, e a última lista que o núcleo mandou.
   const [refs, setRefs] = useState<Memo[] | null>(null)
   const [memory, setMemory] = useState<Known>({})
@@ -118,6 +120,8 @@ export default function App() {
         ear.fresh()
         voice.auto.fresh()
         dispatch({ t: 'fresh' })
+        if (chosen.current) setBegan(chosen.current)
+        chosen.current = 0
       },
       live: () => {
         live.current = true
@@ -391,7 +395,7 @@ export default function App() {
         <main className="meio">
           <div className="talk" ref={reading.talk} onScroll={reading.scroll} data-rola tabIndex={-1}>
             <div className="column">
-              {chat.first ? <FirstUse first={chat.first} off={link !== 'ligado'} pick={() => tell({ t: 'pick' })} start={(folders) => tell({ t: 'start', folders }) && setBegan(folders.length)} /> : link === 'ligado' && began > 0 && <Began n={began} />}
+              {chat.first ? <FirstUse first={chat.first} off={link !== 'ligado'} pick={() => tell({ t: 'pick' })} start={(folders) => tell({ t: 'start', folders }) && (chosen.current = folders.length)} /> : link === 'ligado' && began > 0 && <Began n={began} />}
               {older.map((a) => (
                 <Mine key={a.id} text={a.text}>
                   <Asked a={a} dismiss={dismiss} />

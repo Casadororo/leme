@@ -44,11 +44,12 @@ export function useRows(items: Item[], tasks: Record<string, Task>) {
   const list = useMemo(() => layout(items), [items])
   const lastAsk = useMemo(() => new Map(list.flatMap((r) => (r.k === 'ask' && r.e.task ? [[r.e.task, r.e.id] as const] : []))), [list])
   const said = list.filter((r) => r.k !== 'item' || (r.it.k !== 'route' && r.it.k !== 'done')).length
-  // O cartão que espera diz de quando é: um relógio só, para o próximo que muda.
+  // O cartão que espera diz de quando é, e o do dia vale até a meia-noite: um relógio só, para o próximo que muda.
   const [, bump] = useState(0)
   const now = Date.now()
   const waiting = items.flatMap((it) => (it.k === 'card' && it.decided === null && it.p.at ? [nextAge(it.p.at, now) - now] : []))
-  const next = Math.min(...waiting)
+  const day = list.some((r) => r.k === 'events' && isToday(r.es[0])) ? new Date(now).setHours(24, 0, 0, 0) - now : Infinity
+  const next = Math.min(day, ...waiting)
   useEffect(() => {
     if (!Number.isFinite(next)) return
     const t = setTimeout(() => bump((n) => n + 1), next + 100)

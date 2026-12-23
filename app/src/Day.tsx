@@ -1,7 +1,7 @@
 // O cartão do dia: na primeira abertura, o que espera a pessoa, o que saiu enquanto o leme esteve fechado e o que vem
 // hoje. Do núcleo vêm os PRs que mudaram e desde quando; as perguntas, os trabalhos e a agenda a tela já tem, e por isso
 // o que se resolve sai da lista.
-import { useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { HOUR, plain, type Chat, type Event } from './chat'
 import { and } from './pieces'
 import { Notice } from './Results'
@@ -18,6 +18,8 @@ export const isToday = (e: Event) => e.kind === 'resumo' && e.since !== null && 
 /** O que mudou num PR e é notícia mesmo que nada espere a pessoa. O resto (CI vermelho, conflito, review pedido) só interessa
  * enquanto espera, e aí está em «Espera você». */
 const NEWS = ['aprovado', 'comentado', 'voltou ao verde']
+/** Como o núcleo diz que uma tarefa parou sem a pessoa mandar. */
+const CUT = /^(parou (sem terminar|antes de começar)|o limite)/
 /** Quantas linhas uma lista mostra antes do «Mostrar as N». */
 const MANY = 6
 
@@ -33,8 +35,19 @@ export function Day({ e, chat, does }: { e: Event; chat: Chat; does: Does }) {
       {title}
     </button>
   )
+  const jobs = Object.values(chat.tasks)
+    .filter((t) => t.kind === 'trabalho' || t.kind === 'pesquisa')
+    .map((t) => ({ t, end: t.done_at ?? t.ended_at ?? 0 }))
+    .filter(({ end }) => end > e.since!)
+    .sort((a, b) => a.end - b.end)
   const wait: Line[] = [
     ...asked(chat).map((x) => ({ key: `${x.to.k}:${x.to.id}`, title: elo(x.title, () => (x.t?.open ? does.send(x.t.open) : does.go(x.to))), what: x.t ? 'responde uma pergunta' : x.what })),
+    // O que falhou, ou parou sem a pessoa mandar: ela decide se continua.
+    ...jobs.flatMap(({ t }): Line[] => {
+      const said = t.summary?.split('\n')[0] ?? ''
+      if (t.started_at > e.at || !(t.state === 'falhou' || (t.state === 'parado' && CUT.test(said)))) return []
+      return [{ key: t.id, title: elo(t.title, () => t.open && does.send(t.open)), what: t.state === 'falhou' && !/^falhou/i.test(said) ? `falhou${said && `: ${said}`}` : said }]
+    }),
     ...chat.waiting.map((w) => ({
       key: w.url,
       title: (
@@ -48,24 +61,35 @@ export function Day({ e, chat, does }: { e: Event; chat: Chat; does: Does }) {
   const waits = new Set(chat.waiting.map((w) => w.name))
   const prs = e.items.flatMap((i): Line[] => {
     const news = i.what.filter((x) => NEWS.includes(x))
-    const what = i.what.includes('mergeado') ? `entrou${i.at ? came(i.at, e.at) : ''}` : waits.has(i.name) || !news.length ? null : and(news)
+    // O aprovado que a pessoa mergeou depois: a hora vem do painel dos PRs.
+    const at = i.at ?? chat.prs.find((p) => p.url === i.url && p.state === 'entrou')?.at
+    const what = at || i.what.includes('mergeado') ? `entrou${at ? came(at, e.at) : ''}` : waits.has(i.name) || !news.length ? null : and(news)
     return what ? [{ key: i.url, title: <b>{i.title || i.name}</b>, what: `${i.name} ${what}` }] : []
   })
   const told = new Set(e.items.map((i) => i.name))
-  const works = Object.values(chat.tasks)
-    .filter((t) => (t.kind === 'trabalho' || t.kind === 'pesquisa') && (t.state === 'pronto' || t.state === 'sem conclusão') && t.ended_at !== null && t.ended_at > e.since! && t.ended_at < e.at && !t.prs.some((p) => told.has(p.name)))
-    .sort((a, b) => a.ended_at! - b.ended_at!)
-    .map((t): Line => ({ key: t.id, title: <b>{t.title}</b>, what: t.summary?.split('\n')[0] ?? t.state }))
+  const works = jobs
+    .filter(({ t, end }) => (t.state === 'pronto' || t.state === 'sem conclusão') && end < e.at && !t.prs.some((p) => told.has(p.name)))
+    .map(({ t }): Line => ({ key: t.id, title: <b>{t.title}</b>, what: t.summary?.split('\n')[0] ?? t.state }))
   // O `when` de uma ordem que se repete diz o ritmo dela, e é o `next` que diz se a próxima é hoje.
   const next = chat.agenda.flatMap((s): Line[] => {
     const at = s.when.startsWith('hoje') ? s.when : s.next.startsWith('próxima às') ? s.next.replace('próxima', 'hoje') : null
     return at ? [{ key: s.id, title: <b>{s.title}</b>, what: at }] : []
   })
   const done = [...prs, ...works]
+  // O cartão que muda acima da vista não empurra o que se lê: a rolagem anda o mesmo tanto.
+  const card = useRef<HTMLElement>(null)
+  const tall = useRef(0)
+  useLayoutEffect(() => {
+    const [now, was] = [card.current?.offsetHeight ?? 0, tall.current]
+    tall.current = now
+    if (!was || now === was) return
+    const talk = card.current?.closest('[data-rola]')
+    if (talk && card.current!.getBoundingClientRect().bottom - (now - was) <= talk.getBoundingClientRect().top) talk.scrollTop += now - was
+  })
   if (!wait.length && !done.length && !next.length) return <Notice e={e} open={does.send} />
   const [title] = /^Desde .*? às \d\d:\d\d/.exec(plain(e)) ?? ['Desde a última vez']
   return (
-    <section className="dia" data-testid="dia" data-m="dia" data-home="conversa" aria-label="resumo do dia">
+    <section className="dia" ref={card} data-testid="dia" data-m="dia" data-home="conversa" aria-label="resumo do dia">
       <h2>{title}</h2>
       <List name="Espera você" lines={wait} className="espera" />
       <List name="Saiu" lines={done} />

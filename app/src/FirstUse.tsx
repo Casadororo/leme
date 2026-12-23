@@ -61,7 +61,7 @@ export function FirstUse({ first, off, pick, start }: { first: First; /** O núc
   )
 }
 
-/** Depois de «Começar», até a primeira mensagem: o que ele já pode ler e o que fazer agora. */
+/** Depois de «Começar», no alto da conversa: o que ele já pode ler e o que fazer agora. */
 export const Began = ({ n }: { n: number }) => (
   <div className="resposta comecou" data-testid="comecou" data-m="comecou" data-home="conversa">
     <p>Pronto: já posso ler {n === 1 ? 'a pasta que você escolheu' : `as ${n} pastas que você escolheu`}.</p>
