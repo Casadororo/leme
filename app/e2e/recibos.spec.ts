@@ -82,6 +82,43 @@ test('duas mensagens lidas de uma vez: a resposta fica embaixo da última, e as 
   expect(Array.from(receipts(chat.items, chat), ([id, r]) => [id, r.say])).toEqual([[uuid(1), 'respondida'], [uuid(2), 'respondida']])
 })
 
+test('a resposta da análise que chega depois de outra mensagem fica no fim, citando o pedido, e o clique volta a ele', async () => {
+  const { page, main, close } = await launch({ inspect: true })
+  const send = (outs: unknown[]) => main(`(() => { const w = require('electron').BrowserWindow.getAllWindows()[0].webContents; for (const o of ${JSON.stringify(outs)}) w.send('leme:out', o) })()`)
+  const turn = (n: number, text: string) => [{ t: 'answers', ws: 'geral', id: uuid(n) }, { t: 'text', ws: 'geral', text, brief: false }, done('geral')]
+  const ask = (n: number, text: string) => [{ t: 'mine', text, id: uuid(n), images: [], ws: '' }]
+  const said = () => page.locator('.column').locator('.balao, .cita, .resposta .text').allInnerTexts()
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const first = [...ask(1, 'investiga na loja por que a importação está lenta'), ...turn(1, 'Abri a análise.')]
+    await send(first)
+    // Sem outra mensagem no meio, a resposta fica no lugar dela, sem citação.
+    await send(turn(1, 'Primeira conclusão.'))
+    await expect.poll(said).toEqual(['investiga na loja por que a importação está lenta', 'Abri a análise.', 'Primeira conclusão.'])
+
+    await send([...ask(2, 'qual é o prazo do frete para o Acre?'), ...turn(2, LINE.repeat(20)), ...turn(1, 'A importação está lenta porque confere a chave pedido a pedido.')])
+    await expect.poll(said).toEqual(['investiga na loja por que a importação está lenta', 'Abri a análise.', 'Primeira conclusão.', 'qual é o prazo do frete para o Acre?', LINE.repeat(20).trim(), 'investiga na loja por que a importação está lenta', 'A importação está lenta porque confere a chave pedido a pedido.'])
+    await expect(page.getByText('confere a chave pedido a pedido')).toBeInViewport({ ratio: 1 })
+    const asked = mine(page, 'investiga na loja')
+    await expect(asked).not.toBeInViewport()
+    await page.getByTestId('cita').click()
+    await expect(asked).toBeInViewport({ ratio: 1 })
+  } finally {
+    await close()
+  }
+})
+
+test('a resposta que chegou tarde e o leme fechou antes de escrever: ao voltar, uma citação só, e a mesma ordem', () => {
+  const turn = [{ t: 'answers', ws: 'geral', id: uuid(1) }, { t: 'text', ws: 'geral', text: 'Tarde.', brief: false }, done('geral')]
+  const at = (n: number) => [{ t: 'mine', text: `pergunta ${n}`, id: uuid(n), images: [], ws: '' }, { t: 'answers', ws: 'geral', id: uuid(n) }, done('geral')]
+  const card = (id: number) => ({ t: 'proposal', id, ws: 'geral', kind: 'card', done: 'Card criado', to: 'Loja', text: '' })
+  const outs = [...at(1), ...at(2), card(7), turn[0], ...turn, card(8), { t: 'event', id: 1, at: 0, ws: 'geral', kind: 'merge', line: 'entrou', items: [], task: null }]
+  const chat = outs.reduce((c, o) => step(c, o as never), empty)
+  // A resposta não entra no meio do que já está junto, e a novidade que chega depois não a separa do cartão que ela propôs.
+  expect(chat.items.map((it) => it.k)).toEqual(['mine', 'done', 'mine', 'event', 'done', 'card', 'cite', 'text', 'done', 'card'])
+})
+
 test('«Guardei na memória» fica com a resposta que guardou, com outra mensagem já embaixo', () => {
   const at = (n: number, ws: string) => [{ t: 'mine', text: `pergunta ${n}`, id: uuid(n), images: [], ws: '' }, { t: 'answers', ws, id: uuid(n) }]
   const kept = (id: number) => ({ t: 'remembered', ws: 'pedidos', id, text: 'um fato' })

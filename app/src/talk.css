@@ -16,7 +16,10 @@ button.novas { position: sticky; bottom: 12px; align-self: center; flex: none; b
 .balao p { white-space: pre-wrap; }
 .arroba { color: var(--accent); font-weight: var(--medium); }
 .balao.held { opacity: .6; }
-.balao .cita { display: block; font-size: var(--t-s); color: var(--dim); border-left: 2px solid var(--warn-full); padding-left: 9px; margin: 2px 0 6px; line-height: 1.4; }
+.cita { display: block; font-size: var(--t-s); color: var(--dim); border-left: 2px solid var(--warn-full); padding-left: 9px; margin: 2px 0 6px; line-height: 1.4; }
+/* Em cima da resposta que chegou tarde: o pedido, numa linha só, junto dela. */
+button.cita { align-self: flex-start; max-width: 100%; min-height: 0; padding-block: 0; border-width: 0 0 0 2px; border-radius: 0; background: none; margin: 0 0 calc(6px - var(--gap)); overflow: hidden; text-overflow: ellipsis; }
+button.cita:hover { color: var(--fg); }
 .recibo { display: inline-flex; align-items: center; gap: 5px; min-height: 22px; padding: 0 6px; font-size: var(--t-xs); color: var(--dim); }
 button.recibo { border: 0; background: none; border-radius: 6px; }
 button.recibo:hover { background: var(--surface2); color: var(--fg); }
