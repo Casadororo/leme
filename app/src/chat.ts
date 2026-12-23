@@ -46,8 +46,11 @@ export type Item =
   | { k: 'note'; level: Level; text: string }
   /** O que o operador mandou guardar na memória, pelo id do fato. */
   | { k: 'kept'; id: number; text: string }
+  /** A mensagem `of`, citada em cima de uma resposta a ela que chegou tarde (`late`). */
+  | { k: 'cite'; id: string; of: string; text: string }
 
 export type Card = Extract<Item, { k: 'card' }>
+type Cite = Extract<Item, { k: 'cite' }>
 
 /** O pensamento de um turno em andamento: a linha contada, os últimos passos em palavras e desde
  * quando (o relógio do «Pensando»). */
@@ -324,9 +327,16 @@ function apply(c: Chat, o: Action): Chat {
       return { ...c, live: without(c.live, o.ws), partial: { ...c.partial, [o.ws]: (c.partial[o.ws] ?? '') + o.text } }
     case 'task':
       return { ...c, tasks: { ...c.tasks, [o.task.id]: o.task } }
-    case 'answers':
+    case 'answers': {
       // O turno começou: já se vê que ele pensa, embaixo da mensagem que o abriu.
-      return { ...c, answers: { ...c.answers, [o.ws]: o.id }, live: c.busy && !c.live[o.ws] && !c.partial[o.ws] ? { ...c.live, [o.ws]: { line: '', tools: [], since: Date.now() } } : c.live }
+      const live = c.busy && !c.live[o.ws] && !c.partial[o.ws] ? { ...c.live, [o.ws]: { line: '', tools: [], since: Date.now() } } : c.live
+      const text = side(o.ws) ? null : late(c.items, o.ws, o.id)
+      if (text === null) return { ...c, answers: { ...c.answers, [o.ws]: o.id }, live }
+      // O leme pode ter fechado antes de escrever: a citação que ficou sem resposta serve a esta.
+      const alone = c.items.find((it, i): it is Cite => it.k === 'cite' && it.of === o.id && !answers(c.items[i + 1]))
+      const cite: Cite = alone ?? { k: 'cite', id: replyId(o), of: o.id!, text }
+      return { ...c, items: alone ? c.items : [...c.items, cite], answers: { ...c.answers, [o.ws]: cite.id }, live }
+    }
     case 'fate':
       return { ...c, fates: { ...c.fates, [o.id]: o } }
     case 'talk':
@@ -437,10 +447,21 @@ export function tail(items: Item[], ws?: string): number {
   return at
 }
 
-/** Onde entra a resposta da frente `ws` à mensagem `id`: embaixo dela e do que ela já respondeu, acima do cartão que ela
- * propôs e das novidades que chegaram enquanto se escrevia. Sem a mensagem, no fim. */
+/** O que uma resposta escreve: o texto ou o fim do turno. */
+const answers = (it?: Item) => it?.k === 'text' || it?.k === 'done'
+
+/** O texto da mensagem `id`, se o que vem agora da frente `ws` é outra resposta a ela, já com uma mensagem mais nova na
+ * conversa (a análise que terminou): lá em cima, quem está no fim não a veria. */
+function late(items: Item[], ws: string, id: string | null): string | null {
+  const at = id ? items.map((it) => (it.k === 'mine' ? it.id : null)).lastIndexOf(id) : -1
+  const [asked, after] = [items[at], items.slice(at + 1)]
+  return asked?.k === 'mine' && after.some((it) => it.k === 'done' && it.turn.ws === ws) && after.some((it) => it.k === 'mine') ? asked.text || 'a imagem que você mandou' : null
+}
+
+/** Onde entra a resposta da frente `ws` à mensagem `id` (ou à citação dela): embaixo dela e do que ela já respondeu, acima
+ * do cartão que ela propôs e das novidades que chegaram enquanto se escrevia. Sem a mensagem, no fim. */
 export function spot(items: Item[], ws: string, id?: string | null): number {
-  let at = id ? items.map((it) => (it.k === 'mine' ? it.id : null)).lastIndexOf(id) : -1
+  let at = id ? items.map((it) => (it.k === 'mine' || it.k === 'cite' ? it.id : null)).lastIndexOf(id) : -1
   if (at < 0) return tail(items, ws)
   const told = (it?: Item) =>
     it && (it.k === 'text' || it.k === 'done' || it.k === 'kept' || it.k === 'route' || (it.k === 'card' && !waits(it)) || (it.k === 'event' && START.includes(it.e.kind)))
@@ -458,7 +479,7 @@ function above(c: Chat): number {
     const next = c.items[at]?.k
     if (waits(it) || (it.k === 'event' && it.e.kind === 'pergunta' && it.e.task && c.tasks[it.e.task]?.state === ASKS)) at = i
     // A resposta com o rodapé dela, logo acima do cartão que ela propôs.
-    else if ((it.k === 'done' && next === 'card') || (it.k === 'text' && (next === 'card' || next === 'done'))) at = i
+    else if ((it.k === 'done' && next === 'card') || (it.k === 'text' && (next === 'card' || next === 'done')) || (it.k === 'cite' && next === 'text')) at = i
     // O começo de uma tarefa e a troca de frente não aparecem na conversa: não separam nada.
     else if (it.k !== 'done' && !(it.k === 'route' && !it.back) && !(it.k === 'event' && it.e.kind !== 'analise' && START.includes(it.e.kind))) break
   }

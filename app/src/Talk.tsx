@@ -44,7 +44,7 @@ export type Does = {
 export function useRows(items: Item[], tasks: Record<string, Task>) {
   const list = useMemo(() => layout(items), [items])
   const lastAsk = useMemo(() => new Map(list.flatMap((r) => (r.k === 'ask' && r.e.task ? [[r.e.task, r.e.id] as const] : []))), [list])
-  const said = list.filter((r) => r.k !== 'item' || (r.it.k !== 'route' && r.it.k !== 'done')).length
+  const said = list.filter((r) => r.k !== 'item' || !['route', 'done', 'cite'].includes(r.it.k)).length
   // O cartão que espera diz de quando é, e o do dia vale até a meia-noite: um relógio só, para o próximo que muda.
   const [, bump] = useState(0)
   const now = Date.now()
@@ -64,7 +64,7 @@ export function useRows(items: Item[], tasks: Record<string, Task>) {
 function rowKey(r: Row): string | null {
   if (r.k !== 'item') return `e:${r.k === 'ends' || r.k === 'events' ? r.es[0].id : r.e.id}`
   const { it } = r
-  return it.k === 'card' ? `c:${it.p.id}` : it.k === 'text' ? it.id : it.k === 'kept' ? `k:${it.id}` : it.k === 'mine' && it.id ? it.id : null
+  return it.k === 'card' ? `c:${it.p.id}` : it.k === 'text' || it.k === 'cite' ? it.id : it.k === 'kept' ? `k:${it.id}` : it.k === 'mine' && it.id ? it.id : null
 }
 
 export function Rows({ rows: { list, lastAsk, now }, from = 0, going, tasks, opened = null, keyCard, asked, speaking, does }: { rows: ReturnType<typeof useRows>; /** A primeira linha que se desenha. */ from?: number; /** O que se escreve agora: na principal, o das frentes; na ficha, só o dela (`only`). */ going: { chat: Chat; only?: string }; tasks: Record<string, Task>; /** A ficha aberta: o resultado dela não oferece abri-la. */ opened?: string | null; /** O cartão que as teclas da caixa vazia decidem. */ keyCard: Proposal | null; /** As mensagens que esperam uma resposta do operador. */ asked: Map<string, Asking>; speaking: string | null; does: Does }) {
@@ -419,6 +419,12 @@ export const Entry = memo(function Entry({ it, turn, keys, age, asked, receipt, 
       return <ActionCard c={it} decide={does.decide} keys={keys} age={age} />
     case 'event':
       return null
+    case 'cite':
+      return (
+        <button className="cita" data-testid="cita" data-m={it.id} data-home="conversa" title="Ir ao seu pedido" onClick={() => does.go({ k: 'mine', id: it.of })}>
+          {it.text}
+        </button>
+      )
     case 'note':
       return it.level === 'rule' ? <p className="divisa" data-m="divisa" data-home="conversa">{opened()}</p> : <p className={`nota ${it.level}`} data-m={replyId(it)} data-home="conversa">{it.text}</p>
     case 'kept':

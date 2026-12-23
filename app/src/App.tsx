@@ -333,7 +333,7 @@ export default function App() {
     const home = want.k === 'card' ? Object.keys(chat.sides).find((x) => chat.sides[x].some((it) => it.k === 'card' && String(it.p.id) === want.id)) : undefined
     if (home && sheet !== home) return openSheet(home)
     const id = { card: `proposta-${want.id}`, question: `pergunta-${rows.lastAsk.get(want.id)}`, request: `pedido-${want.id}` }[want.k as string] ?? (chat.tasks[want.id]?.proposal ? `proposta-${chat.tasks[want.id].proposal}` : `bloco-${want.id}`)
-    const el = document.querySelector<HTMLElement>(`.column [data-testid="${id}"]`)
+    const el = document.querySelector<HTMLElement>(want.k === 'mine' ? `.column [data-m="${want.id}"]` : `.column [data-testid="${id}"]`)
     if (el) {
       // Na janela estreita a ficha cobre a conversa.
       if (sheet && !home && innerWidth <= NARROW) openSheet(null)
