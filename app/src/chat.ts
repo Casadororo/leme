@@ -207,7 +207,7 @@ export function nextAge(at: number, now: number): number {
   return now - at < HOUR ? at + HOUR : new Date(now).setHours(24, 0, 0, 0)
 }
 
-const HOUR = 3_600_000
+export const HOUR = 3_600_000
 
 /** Um passo da conversa. O cartão que chega ou muda, e o que ganha as teclas, abrem o intervalo em que uma
  * tecla não decide. */
