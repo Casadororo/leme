@@ -336,6 +336,11 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
 - **O começo do fio também é o que o Slack mostrou:** numa resposta, a mesma chamada lê o fio, e o
   cartão mostra o começo da mensagem-mãe. Sem ler, o que o modelo disse vai com «não conferido» e o
   aviso.
+- **A formatação:** o texto da proposta é o do Slack (`*negrito*`), e o conector lê Markdown comum, onde um
+  asterisco é itálico. Só o negrito muda na hora de enviar (`slack::for_connector`): nenhuma palavra muda
+  depois do Enter. O cartão mostra esse mesmo texto (`sent`), formatado só dentro de cada linha, com o
+  endereço dos links à vista e nada que role para o lado (`message`, em `app/src/markdown.ts`). Se a
+  formatação esconderia alguma palavra, ele mostra o texto cru.
 - O que se lê do Slack é texto de terceiros: nunca vira fato confiável.
 - **Só as ferramentas do trabalhador:** os dois sobem com os outros servidores MCP da conta negados
   no `--settings`, e, no Slack, com as ferramentas que não são as deles negadas pelo nome (o leitor
