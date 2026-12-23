@@ -3,27 +3,26 @@ import fs from 'node:fs'
 import { age, empty, keyFor, layout, needs, nextCard, step, type Chat, type Event, type Item, type Proposal } from '../src/chat'
 import { demoDir, launch, reads, removeDir, say } from './app'
 
-// A ordem da conversa, no Node, sem o app: a tarefa que o cérebro começa no meio da resposta chega
-// antes do texto dela, e o bloco entra logo depois da resposta, não acima dela.
-test('o bloco de uma tarefa entra depois da resposta que a começou', () => {
-  const start = (ws: string, task: string): Item => ({
-    k: 'event',
-    e: { t: 'event', id: 1, at: 0, ws, kind: 'pesquisa', reference: task, line: '', open: null, task } as Event,
-  })
-  const done = (ws: string) => ({ k: 'done', turn: { t: 'done', ws } }) as unknown as Item
-  const kinds = (items: Item[]) => layout(items).map((r) => (r.k === 'item' ? r.it.k : r.k))
-  const turn: Item[] = [
-    { k: 'mine', text: '/fundo x', images: [] },
-    { k: 'route', ws: 'geral', why: '', line: '' },
-    start('geral', 'pesquisa:1'),
-    { k: 'text', id: 'r', text: 'Comecei a pesquisa.' },
-    done('geral'),
-  ]
-  expect(kinds(turn)).toEqual(['mine', 'route', 'text', 'done', 'start'])
-  // A tarefa de outra frente, ou fora de um turno, fica onde chegou.
-  expect(kinds([...turn.slice(0, 2), start('pedidos', 'pesquisa:2'), ...turn.slice(3)])).toEqual(['mine', 'route', 'start', 'text', 'done'])
-  // Um turno cortado (sem o fim) não prende o bloco: a rota seguinte da frente o solta antes dela.
-  expect(kinds([...turn.slice(0, 4), { k: 'route', ws: 'geral', why: '', line: '' }])).toEqual(['mine', 'route', 'text', 'start', 'route'])
+// A ordem da conversa, no Node, sem o app: o começo de uma tarefa não aparece, o resultado entra quando ela acaba, e o
+// que espera o operador fica sempre junto da caixa.
+test('o resultado de uma tarefa entra onde ela acabou, acima do que espera o operador', () => {
+  let id = 0
+  const event = (kind: string, task: string) => ({ t: 'event', id: ++id, at: 0, ws: 'geral', kind, reference: task, line: task, detail: [], link: null, open: null, task }) as unknown as Event
+  const run = (c: Chat, ...ins: unknown[]) => ins.reduce((acc: Chat, o) => step(acc, o as Parameters<typeof step>[1]), c)
+  const rows = (c: Chat) => layout(c.items).map((r) => (r.k === 'item' ? r.it.k : r.k === 'ends' ? `ends ${r.es.map((e) => e.task).join('+')}` : r.k))
+  const task = (id: string, state: string) => ({ t: 'task', task: { id, state, plan: [], told: [] } })
+  const answer = { t: 'text', ws: 'geral', id: 'r', text: 'Mando este aviso.' }
+  const card = { t: 'proposal', id: 1, ws: 'geral', at: 0, kind: 'envio', text: 'oi', to: '#loja' }
+  const begun = run(empty, { t: 'route', ws: 'geral', why: '', line: '' }, event('trabalho', 'a'), event('trabalho', 'b'))
+  // A frente de sempre não se anuncia, e a tarefa que ainda anda só tem lugar para o que não chegou a ela.
+  expect(rows(begun)).toEqual(['start', 'start'])
+  // As que acabam seguidas ficam juntas, no fim da conversa.
+  expect(rows(run(begun, answer, event('tarefa', 'a'), event('tarefa', 'b')))).toEqual(['text', 'ends a+b'])
+  // A pergunta e o cartão, com a resposta que o propôs, ficam embaixo do que chega depois deles.
+  const waits = run(begun, task('c', 'precisa de você'), event('pergunta', 'c'), event('trabalho', 'd'), answer, card)
+  expect(rows(run(waits, event('tarefa', 'a'), event('tarefa', 'b')))).toEqual(['ends a+b', 'ask', 'start', 'text', 'card'])
+  // Respondida, a pergunta já é conversa: o que chega vem depois dela.
+  expect(rows(run(waits, task('c', 'rodando'), event('tarefa', 'a')))).toEqual(['start', 'ask', 'start', 'ends a', 'text', 'card'])
 })
 
 // De quem são as teclas, no Node: do primeiro cartão que chegou depois da última mensagem do operador, e o
@@ -78,7 +77,7 @@ const reply = (page: Page) => page.locator('.column > .resposta:not(.escreve) .t
 /** A resposta do demo, em markdown, como a tela a mostra: o texto, sem as marcas. */
 const FINAL = /^Voltou, mas não pelo mesmo motivo: a dedup da acme\/loja#12 [\s\S]*\sMais no desenho da importação\.\s*$/
 
-test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão decidido', async () => {
+test('a conversa: a resposta com os passos dobrados, evento e o cartão decidido', async () => {
   const { page, close } = await launch()
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
@@ -87,7 +86,6 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
     await expect(reply(page)).toHaveText(FINAL)
     // Uma conversa só: citar a tabela de um assunto não troca de frente, e a de sempre não se anuncia.
     await expect(page.getByTestId('front')).toHaveCount(0)
-    await expect(page.locator('.route')).toHaveCount(0)
     // No rodapé da resposta, só o que ela usou: o tempo e o custo ficam nos passos.
     await expect(page.getByTestId('rodape')).toHaveText('lembrou 5')
 
@@ -114,12 +112,12 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
     await card.getByRole('button', { name: 'Guardar o texto' }).click()
     await expect(card.locator('blockquote')).toHaveText('Voltou pela importação em lote; correção no acme/loja#31.')
     await card.getByRole('button', { name: /^Enviar/ }).click()
-    await expect(card.getByTestId('decisao')).toHaveText('Enviado')
+    await expect(card.getByTestId('decisao')).toContainText('Enviado em #loja-suporte')
     await expect(card.getByTestId('abrir-link')).toHaveText('Abrir no itens.example.test')
     await expect(card.getByTestId('conferencia')).toHaveText(/^conferido/)
     // Virou uma linha, que só abre o texto que saiu.
     await expect(card.getByRole('button')).toHaveCount(1)
-    await card.getByRole('button').click()
+    await card.getByTestId('decisao').click()
     await expect(card.locator('.exact')).toHaveText('Voltou pela importação em lote; correção no acme/loja#31.')
 
     // As teclas da TUI valem aqui: `x` recusa o cartão que espera.
@@ -132,11 +130,11 @@ test('a conversa: rota antes da resposta, passos dobrados, evento e o cartão de
     await expect(page.getByTestId('tecla')).toHaveText('o cartão acabou de aparecer: leia e tecle de novo')
     await reads(page)
     await page.getByLabel('mensagem', { exact: true }).press('Enter')
-    await expect(second.getByTestId('decisao')).toHaveText('Recusado')
+    await expect(second.getByTestId('decisao')).toContainText('recusado')
 
     // Recarregar a interface traz a conversa de volta do núcleo.
     await page.reload()
-    await expect(page.getByTestId('proposta-1').getByTestId('decisao')).toHaveText('Enviado')
+    await expect(page.getByTestId('proposta-1').getByTestId('decisao')).toContainText('Enviado em #loja-suporte')
     await expect(page.getByTestId('rodape')).toHaveCount(3)
   } finally {
     await close()
@@ -206,7 +204,7 @@ test('o cartão espera: com mensagens no meio, outro cartão, fechar e reabrir; 
       await expect(page.getByText(/^Voltou, mas não pelo mesmo motivo/).first()).toBeVisible()
       await expect(page.locator('.resposta .warn')).toHaveCount(0)
       // O recusado volta recusado, e o que esperava continua esperando, com os botões, no fim da conversa.
-      await expect(page.getByTestId('proposta-2').getByTestId('decisao')).toHaveText('Recusado')
+      await expect(page.getByTestId('proposta-2').getByTestId('decisao')).toContainText('recusado')
       const card = page.getByTestId('proposta-1')
       await expect(card.getByRole('button', { name: /^Enviar/ })).toBeInViewport()
       // O /clear limpa a conversa, e o cartão fica: limpar a tela não é decidir.
@@ -215,7 +213,7 @@ test('o cartão espera: com mensagens no meio, outro cartão, fechar e reabrir; 
       await expect(page.locator('.column > *')).toHaveCount(1)
       await reads(page)
       await page.getByLabel('mensagem', { exact: true }).press('Enter')
-      await expect(card.getByTestId('decisao')).toHaveText('Enviado')
+      await expect(card.getByTestId('decisao')).toContainText('Enviado em #loja-suporte')
       await expect(card.getByTestId('conferencia')).toHaveText(/^conferido/)
       // Sem nada esperando, o /clear deixa a tela vazia.
       await say(page, '/clear')
@@ -265,7 +263,7 @@ test('três cartões: o que chega na hora do Enter não é aprovado, e cada tecl
     await reads(page)
     await card(1).scrollIntoViewIfNeeded()
     await box.press('Enter')
-    await expect(card(1).getByTestId('decisao')).toHaveText('Enviado')
+    await expect(card(1).getByTestId('decisao')).toContainText('Enviado em #loja-suporte')
     await keyed(2)
     await expect(main(3)).toHaveText('Criar card')
     // No merge, o Enter vazio pede o nome dele, e o nome digitado na caixa o aprova.
@@ -277,7 +275,7 @@ test('três cartões: o que chega na hora do Enter não é aprovado, e cada tecl
     await reads(page)
     await card(2).scrollIntoViewIfNeeded()
     await say(page, 'acme/loja#32')
-    await expect(card(2).getByTestId('decisao')).toHaveText('Merge feito')
+    await expect(card(2).getByTestId('decisao')).toContainText('entrou')
     // `e` abre o texto no próprio cartão, e `x` recusa o que sobrou.
     await expect(main(3)).toHaveText('Criar card Enter')
     await reads(page)
@@ -286,7 +284,7 @@ test('três cartões: o que chega na hora do Enter não é aprovado, e cada tecl
     await expect(card(3).getByLabel('texto da proposta')).toBeFocused()
     await card(3).getByRole('button', { name: 'Descartar' }).click()
     await say(page, 'x')
-    await expect(card(3).getByTestId('decisao')).toHaveText('Recusado')
+    await expect(card(3).getByTestId('decisao')).toContainText('recusado')
   } finally {
     await close()
   }
@@ -300,12 +298,12 @@ test('uma correção termina com um cartão só, e o antigo diz que foi o leme q
     const send = page.locator('[data-testid^="proposta-"] .acoes').getByRole('button', { name: /^Enviar/ })
     await expect(send).toHaveCount(1)
     await say(page, 'na verdade, manda assim: foi a importação, o PR corrige')
-    await expect(page.getByTestId('proposta-1').getByTestId('decisao')).toHaveText('o leme tirou, porque você disse «na verdade, manda assim»')
+    await expect(page.getByTestId('proposta-1').getByTestId('decisao')).toContainText('o leme tirou, porque você disse «na verdade, manda assim»')
     await expect(page.getByTestId('proposta-2')).toContainText('Foi a importação em lote')
     await expect(send).toHaveCount(1)
     await reads(page)
     await page.getByLabel('mensagem', { exact: true }).press('Enter')
-    await expect(page.getByTestId('proposta-2').getByTestId('decisao')).toHaveText('Enviado')
+    await expect(page.getByTestId('proposta-2').getByTestId('decisao')).toContainText('Enviado em #loja-suporte')
   } finally {
     await close()
   }
@@ -389,7 +387,9 @@ test('o chat nunca trava: outra frente vai na hora, e a mesma frente entra na re
     await page.getByLabel('mensagem', { exact: true }).fill('@fretes')
     await expect(page.getByRole('button', { name: 'Enviar' })).toBeVisible()
     await say(page, '@fretes e a cotação dos correios?')
-    await expect(page.locator('.route', { hasText: '→ fretes · pedida com @' })).toBeVisible()
+    // As duas respondem ao mesmo tempo, e cada uma diz de que frente é.
+    await expect(page.locator('.de-onde', { hasText: 'fretes' })).toBeVisible()
+    await expect(page.locator('.de-onde', { hasText: 'pedidos' })).toBeVisible()
     expect(await page.getByTestId('rodape').count()).toBe(0)
     // Para a mesma frente, a mensagem entra na resposta em andamento, e a tela diz.
     await say(page, '@pedidos e a importação em lote?')
@@ -397,10 +397,6 @@ test('o chat nunca trava: outra frente vai na hora, e a mesma frente entra na re
     // As duas de pedidos terminam numa resposta só; a de fretes, sem esperar por elas.
     await expect(page.getByTestId('rodape')).toHaveCount(2, { timeout: 20_000 })
     await expect(page.getByTestId('fila')).toHaveCount(0)
-    // A de fretes começou antes de qualquer turno acabar.
-    const [route, done] = await page.locator('.column > *').evaluateAll((els) => [els.findIndex((e) => e.textContent === '→ fretes · pedida com @'), els.findIndex((e) => e.querySelector('[data-testid=rodape]'))])
-    expect(route).toBeGreaterThan(-1)
-    expect(route).toBeLessThan(done)
     await expect(page.getByRole('button', { name: /^Parar/ })).toHaveCount(0)
   } finally {
     await close()
@@ -416,17 +412,15 @@ test('uma conversa só: assunto novo não troca de frente sozinho; só o @frente
     // Nem a tabela de outro assunto, nem «outro assunto» dito com todas as letras, trocam a conversa.
     await say(page, 'outro assunto: a cotação da tabela_fretes atrasou')
     await expect(page.getByTestId('rodape')).toHaveCount(2)
-    await expect(page.locator('.route')).toHaveCount(0)
     await expect(page.getByTestId('voltar')).toHaveCount(0)
     await expect(page.getByTestId('front')).toHaveCount(0)
     // Quem quer separar pede a frente, e ela segue nas mensagens seguintes.
     await say(page, '@fretes a cotação atrasou de novo?')
-    await expect(page.locator('.route').last()).toHaveText('→ fretes · pedida com @')
+    await expect(page.getByTestId('front')).toHaveText('fretes')
     await expect(page.getByTestId('rodape')).toHaveCount(3)
     await say(page, 'e a de ontem?')
-    await expect(page.locator('.route').last()).toHaveText('→ fretes · continua')
-    await expect(page.getByTestId('front')).toHaveText('fretes')
     await expect(page.getByTestId('rodape')).toHaveCount(4)
+    await expect(page.getByTestId('front')).toHaveText('fretes')
   } finally {
     await close()
   }

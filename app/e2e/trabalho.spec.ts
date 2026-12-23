@@ -16,7 +16,7 @@ test('começar um trabalho: direto quando o operador pede; a ideia do leme é um
     await expect(jobs.locator('.tempo')).toHaveText(/^\d+ s$/)
     // A ficha diz onde.
     await openRow(jobs)
-    await expect(page.getByTestId('ficha').locator('header p')).toHaveText(/^loja · há \d+ s$/)
+    await expect(page.getByTestId('ficha').locator('header p')).toHaveText(/^loja · há \d+ s, rodando$/)
     await page.keyboard.press('Escape')
 
     // A ideia é do leme: uma frase de oferta no fim da resposta, sem cartão e sem botão.
@@ -131,7 +131,7 @@ test('o pedido conferido: o leme devolve o que falta e só então traz o resulta
     await result.getByRole('button', { name: 'Abrir' }).click()
     await expect(sheet.locator('.nota').filter({ hasText: 'O leme conferiu e devolveu o que falta' })).toHaveCount(1)
     await expect(sheet.locator('.text').last()).toContainText('O que ficou de fora:')
-    await expect(sheet.locator('header p')).toHaveText(/pronto em parte em /)
+    await expect(sheet.locator('header p')).toHaveText(/levou .*, pronto em parte/)
   } finally {
     await close()
   }

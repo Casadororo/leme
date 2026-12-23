@@ -144,7 +144,7 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
           <>
             <button className="primary" disabled={!named} onClick={approve}>
               {p.verb}
-              {keys && !p.confirm && <kbd>Enter</kbd>}
+              {keys && !p.confirm && <kbd> Enter</kbd>}
             </button>
             {p.swap && (
               <button title={keys ? `${p.swap.label} (${p.swap.key})` : undefined} onClick={() => (setOpen(true), setSwap(''))}>
@@ -216,7 +216,7 @@ function To({ to }: { to: string }) {
   return (
     <span className="to">
       <b>{place}</b>
-      {rest.length > 0 && <span className="dim">{rest.join(' · ')}</span>}
+      {rest.length > 0 && <span className="dim"> {rest.join(' · ')}</span>}
     </span>
   )
 }

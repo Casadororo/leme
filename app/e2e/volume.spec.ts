@@ -7,13 +7,15 @@ test('o dia cheio legível: avisos juntos, os prontos juntos, a pergunta, e a ba
   const { page, close } = await launch({ env: { LEME_DEMO_DIA: 'cheio' } })
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
-    // A conversa: os 4 fins de antes numa linha, e a pergunta.
-    await expect(page.getByTestId('avisos').locator('.event b')).toHaveText('4 terminaram: 3 trabalhos e 1 pesquisa')
-    await page.getByTestId('avisos').getByRole('button', { name: 'ver' }).click()
-    await expect(page.getByTestId('avisos').locator('.evlist li')).toHaveCount(4)
+    // A conversa: os 4 fins de antes juntos, uma linha cada, e a pergunta.
+    const ends = page.getByTestId('lote')
+    await expect(ends).toHaveCount(1)
+    await expect(ends.locator('.linha')).toHaveCount(4)
+    await ends.locator('.linha').first().click()
+    await expect(ends.locator('.resultado')).toHaveCount(1)
     await expect(page.locator('[data-testid^="pergunta-"]')).toHaveCount(1)
-    // Nenhuma linha de começo ou de fim solta: o que aparece é o que o leme juntou.
-    await expect(page.locator('.column > .aviso')).toHaveCount(1)
+    // Nenhum começo e nenhum fim solto: o que aparece é o que o leme juntou.
+    await expect(page.locator('.column > .aviso')).toHaveCount(0)
     await expect(page.getByTestId('aviso-contador')).toHaveText('1 precisa de você')
 
     // A barra: o que precisa de você no topo.
@@ -21,20 +23,22 @@ test('o dia cheio legível: avisos juntos, os prontos juntos, a pergunta, e a ba
     const asks = side.getByTestId('grupo-precisa')
     await expect(asks.locator('.item')).toHaveCount(1)
     await expect(side.locator('section').first()).toHaveAttribute('data-testid', 'grupo-precisa')
-    // Rodando: cada um numa linha, sem os passos.
+    // Rodando: cada um só com o nome (que quebra em duas linhas, no máximo), sem os passos.
     const running = side.getByTestId('grupo-rodando')
     await expect(running.locator('h3')).toHaveText('Em andamento 13')
     await expect(running.locator('.item')).toHaveCount(13)
     await expect(running.locator('.passos')).toHaveCount(0)
-    expect((await running.locator('.item').first().boundingBox())!.height).toBeLessThanOrEqual(40)
+    expect((await running.locator('.item').first().boundingBox())!.height).toBeLessThanOrEqual(50)
     // Hoje: as mais novas e a que não terminou bem; o resto, no botão.
     const done = side.getByTestId('grupo-terminado')
     const all = Number((await done.locator('h3 span').textContent()) ?? 0)
     const few = await done.locator('.item').count()
     expect(few).toBeLessThan(all)
-    await expect(done.locator('.r-cancelado')).toHaveCount(2)
+    const bad = await done.locator('.item:not(.r-pronto)').count()
+    expect(bad).toBeGreaterThan(0)
     await done.getByRole('button', { name: `Mostrar as ${all}` }).click()
     await expect(done.locator('.item')).toHaveCount(all)
+    await expect(done.locator('.item:not(.r-pronto)')).toHaveCount(bad)
     await done.getByRole('button', { name: 'Mostrar menos' }).click()
     await expect(done.locator('.item')).toHaveCount(few)
     // Os PRs vêm do vigia, não das tarefas: uma porta com a conta, sempre à vista embaixo.
@@ -62,7 +66,7 @@ test('o trabalho vivo tem teto: um passo de agora, nada dele na conversa, e os a
 })
 
 test('nada anda sozinho: parada, a tela não anima, e escondida ou com o movimento reduzido nem o que chega', async () => {
-  const { page, main, close } = await launch({ inspect: true })
+  const { page, main, close } = await launch({ inspect: true, motion: true })
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await say(page, 'começa um trabalho na loja para listar os arquivos da raiz')
