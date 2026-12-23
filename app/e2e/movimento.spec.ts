@@ -43,7 +43,7 @@ test('a mensagem sai da caixa, o trabalho pronto vai da barra à conversa, e nad
     expect(done.dx).toBeLessThan(-200)
     // Parada, a tela não guarda retrato nenhum, e toda peça está inteira.
     await expect(page.locator('.voo')).toHaveCount(0)
-    expect(await page.locator('[data-m]').evaluateAll((els) => els.filter((el) => getComputedStyle(el).opacity !== '1' && !el.closest('[disabled]')).map((el) => el.dataset.m))).toEqual([])
+    await expect.poll(() => page.locator('[data-m]').evaluateAll((els) => els.filter((el) => getComputedStyle(el).opacity !== '1' && !el.matches(':disabled')).map((el) => el.dataset.m))).toEqual([])
   } finally {
     await close()
   }
