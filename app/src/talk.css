@@ -142,7 +142,6 @@ button.redondo { position: absolute; right: 4px; top: 4px; width: 24px; min-heig
 .confirma .campo:focus { border-color: var(--accent); outline: 1px solid var(--accent); }
 .confirma .campo.ok, .confirma .campo.ok:focus { border-color: var(--ok-full); outline: 1px solid var(--ok-full); }
 .confirma ~ .acoes button.primary:disabled { opacity: 1; background: var(--surface2); border-color: var(--surface2); color: var(--dim); }
-.campo.troca { flex: 1; min-width: 180px; }
 button.primary:is(.v-rodando, .v-feita) { opacity: 1; }
 button.primary.v-feita { background: var(--ok-soft); border-color: var(--ok-soft); color: var(--ok); }
 button.primary .ic { display: inline-block; vertical-align: -2px; margin-right: 5px; }

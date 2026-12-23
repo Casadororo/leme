@@ -4,6 +4,7 @@ import type { Goto } from './notify'
 import { ASKS } from './pieces'
 import type { Asking } from './protocol/Asking'
 import type { Choice } from './protocol/Choice'
+import type { First } from './protocol/First'
 import type { Level } from './protocol/Level'
 import type { Memory } from './protocol/Memory'
 import type { Opened } from './protocol/Opened'
@@ -16,6 +17,7 @@ import type { SessionRow } from './protocol/SessionRow'
 import type { Settings } from './protocol/Settings'
 import type { Task } from './protocol/Task'
 import type { Told } from './protocol/Told'
+import type { Pull } from './protocol/Pull'
 import type { Waiting } from './protocol/Waiting'
 
 type Of<T extends Out['t']> = Extract<Out, { t: T }>
@@ -94,10 +96,14 @@ export type Chat = {
   analyses: SessionRow[]
   /** Os PRs parados por causa do operador, o que mais trava primeiro. */
   waiting: Waiting[]
+  /** O painel dos PRs: os abertos e os que entraram hoje. */
+  prs: Pull[]
   /** Os pedidos que esperam uma resposta do operador, o mais antigo primeiro. */
   asking: Asking[]
   /** As regras de trabalho que valem agora, as padrão e as do operador. */
   rules: Rule[]
+  /** O primeiro uso: as pastas a oferecer, até a pessoa escolher ou mandar uma mensagem. */
+  first: First | null
   /** Quando o operador decidiu, ou um cartão chegou, mudou ou ganhou as teclas: uma tecla logo depois não
    * decide nada (`early`). */
   tapAt: number
@@ -105,7 +111,7 @@ export type Chat = {
   moves: number
 }
 
-export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs: '', answers: {}, fates: {}, offline: false, front: 'geral', links: [], busy: false, tasks: {}, side: null, sides: {}, talks: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], asking: [], rules: [], tapAt: 0, moves: 0 }
+export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs: '', answers: {}, fates: {}, offline: false, front: 'geral', links: [], busy: false, tasks: {}, side: null, sides: {}, talks: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], prs: [], asking: [], rules: [], first: null, tapAt: 0, moves: 0 }
 
 const replyIds = new WeakMap<object, string>()
 let replies = 0
@@ -204,7 +210,7 @@ export function nextAge(at: number, now: number): number {
   return now - at < HOUR ? at + HOUR : new Date(now).setHours(24, 0, 0, 0)
 }
 
-const HOUR = 3_600_000
+export const HOUR = 3_600_000
 
 /** Um passo da conversa. O cartão que chega ou muda, e o que ganha as teclas, abrem o intervalo em que uma
  * tecla não decide. */
@@ -287,11 +293,12 @@ function apply(c: Chat, o: Action): Chat {
       return { ...c, rules: o.rules }
     case 'waiting':
       return { ...c, waiting: o.items }
+    case 'prs':
+      return { ...c, prs: o.items }
     case 'offline':
       return { ...c, offline: o.on }
-    case 'prs':
     case 'welcome':
-      return c // o painel dos PRs e o primeiro uso, que esta tela ainda não mostra
+      return { ...c, first: o.first }
     case 'asking':
       return { ...c, asking: o.items }
     case 'got':
@@ -371,8 +378,16 @@ function apply(c: Chat, o: Action): Chat {
       const at = tail(c.items)
       return { ...c, items: [...c.items.slice(0, at), { k: 'note', level: o.level, text: o.text }, ...c.items.slice(at)] }
     }
-    case 'remembered':
-      return add({ k: 'kept', id: o.id, text: o.text }, o.ws)
+    case 'remembered': {
+      // Chega logo depois do fim do turno que guardou, e fica com ele: outra mensagem pode já estar embaixo.
+      const id = side(o.ws)
+      const items = id ? (c.sides[id] ?? []) : c.items
+      const turn = items.map((it) => (it.k === 'done' ? it.turn.ws : null)).lastIndexOf(o.ws)
+      let at = turn < 0 ? items.length : turn + 1
+      while (items[at]?.k === 'kept') at++
+      const next: Item[] = [...items.slice(0, at), { k: 'kept', id: o.id, text: o.text }, ...items.slice(at)]
+      return id ? { ...c, sides: { ...c.sides, [id]: next } } : { ...c, items: next }
+    }
     case 'tap': {
       // O clique já se vê: o cartão recolhe e o botão fica «executando», sem esperar o núcleo.
       const at = card(o.id)

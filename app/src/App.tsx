@@ -10,6 +10,7 @@ import Mover from './Mover'
 import { notifier, type Goto } from './notify'
 import { ASKS } from './pieces'
 import type { Ears } from './Dictation'
+import { Began, FirstUse } from './FirstUse'
 import { arrived, asking } from './pictures'
 import type { Choice } from './protocol/Choice'
 import type { In } from './protocol/In'
@@ -54,6 +55,10 @@ export default function App() {
   const panelNow = useRef(panel)
   panelNow.current = panel
   const [setting, setSetting] = useState(false)
+  /** Quantas pastas a pessoa escolheu no primeiro uso, nesta janela: valem quando o núcleo volta com elas. O que ele recusa não
+   * o religa. */
+  const [began, setBegan] = useState(0)
+  const chosen = useRef(0)
   // A memória: as lembranças da resposta, se veio do «lembrou N» dela, e a última lista que o núcleo mandou.
   const [refs, setRefs] = useState<Memo[] | null>(null)
   const [memory, setMemory] = useState<Known>({})
@@ -115,6 +120,8 @@ export default function App() {
         ear.fresh()
         voice.auto.fresh()
         dispatch({ t: 'fresh' })
+        if (chosen.current) setBegan(chosen.current)
+        chosen.current = 0
       },
       live: () => {
         live.current = true
@@ -187,7 +194,7 @@ export default function App() {
 
   // O clique já se vê na tela (`tap`) antes de o núcleo responder; a tecla faz o mesmo.
   const decide = useCallback((id: number, choice: Choice, text?: string, enter?: boolean) => {
-    if (choice === 'approve' || choice === 'refuse' || choice === 'cancel' || choice === 'retry') dispatch({ t: 'tap', id, choice, now: Date.now() })
+    if (choice !== 'edit' && choice !== 'board') dispatch({ t: 'tap', id, choice: choice === 'once' ? 'approve' : choice, now: Date.now() })
     core.current?.send({ t: 'decide', id, choice, text, enter })
   }, [])
   const stop = useCallback(() => core.current?.send({ t: 'stop' }), [])
@@ -232,6 +239,8 @@ export default function App() {
         return true
       }
       jump.current()
+      // Quem já conversa não espera mais as pastas do «Começar» que o núcleo recusou.
+      chosen.current = 0
       // Se o núcleo cair antes de atender a mensagem, o processo principal a manda ao seguinte.
       const id = crypto.randomUUID()
       if (!live.current) {
@@ -293,7 +302,7 @@ export default function App() {
   }, [wide, show, openSheet, stop, voice.asked, voice.close])
 
   const speak = voice.speak
-  const does = useMemo<Does>(() => ({ decide, send, recall, invalid, answer, dismiss, speak, go: (card) => setWant({ k: 'card', id: String(card) }), retell: (n, text) => !!sheetNow.current && retell(sheetNow.current, n, text) }), [decide, send, recall, invalid, answer, dismiss, speak, retell])
+  const does = useMemo<Does>(() => ({ decide, send, go: setWant, recall, invalid, answer, dismiss, speak, retell: (n, text) => !!sheetNow.current && retell(sheetNow.current, n, text) }), [decide, send, recall, invalid, answer, dismiss, speak, retell])
 
   // A conversa principal, e a da tarefa aberta ao lado.
   const rows = useRows(chat.items, chat.tasks)
@@ -398,6 +407,7 @@ export default function App() {
         <main className="meio">
           <div className="talk" ref={reading.talk} onScroll={reading.scroll} onKeyDown={reading.home} data-rola tabIndex={-1}>
             <div className="column">
+              {chat.first ? <FirstUse first={chat.first} off={link !== 'ligado'} pick={() => tell({ t: 'pick' })} start={(folders) => tell({ t: 'start', folders }) && (chosen.current = folders.length)} /> : link === 'ligado' && began > 0 && <Began n={began} />}
               {older.map((a) => (
                 <Mine key={a.id} text={a.text}>
                   <Asked a={a} dismiss={dismiss} />

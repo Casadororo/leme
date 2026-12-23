@@ -1109,6 +1109,15 @@ fn demo_mcp(exe: &Path, name: &str, args: Value) -> String {
     line
 }
 
+/// `LEME_DEMO_FUSO`: o `fuso_horas` do demo, com que um teste fixa a hora que o núcleo vê. O cérebro de mentira
+/// o herda, para falar da mesma hora.
+fn demo_tz() -> i64 {
+    std::env::var("LEME_DEMO_FUSO")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+}
+
 fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
     let exe = std::env::current_exe()?;
     demo_out(r#"{"type":"system","subtype":"init"}"#);
@@ -1363,7 +1372,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
             say(n, "Cancelei a conferência do deploy de hoje.");
             end(8);
         } else if line.contains("me lembra") {
-            let h = time::minute(time::now_ms() + 3_600_000, 0)[11..].to_string();
+            let h = time::minute(time::now_ms() + 3_600_000, demo_tz())[11..].to_string();
             step(n, "agendar");
             demo_mcp(
                 &exe,
@@ -1765,11 +1774,7 @@ pub fn setup(dir: &Path) -> Res<()> {
     let (conf, data) = (dir.join("config"), dir.join("data"));
     std::fs::create_dir_all(&conf)?;
     std::fs::create_dir_all(data.join("cards"))?;
-    // `LEME_DEMO_FUSO`: o `fuso_horas` do demo, com que um teste fixa a hora que o núcleo vê.
-    let tz: i64 = std::env::var("LEME_DEMO_FUSO")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
+    let tz = demo_tz();
     std::fs::write(
         conf.join("config.toml"),
         format!(

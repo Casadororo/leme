@@ -144,6 +144,9 @@ pub struct DayItem {
     pub title: String,
     pub url: String,
     pub what: Vec<String>,
+    /// Quando entrou, o que foi mergeado.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub at: Option<i64>,
 }
 
 pub struct Stats {
@@ -424,6 +427,7 @@ pub fn pass(cfg: &Config, gh: impl Fn(&[&str]) -> Option<String> + Sync) -> Res<
         merges.push(json!({
             "pr": format!("{}#{n}", repo.trim_start_matches("https://github.com/")),
             "url": event.ref_, "titulo": event.payload["title"], "mudou": [KINDS[7].0],
+            "em": event.at,
         }));
     }
     for pr in told.iter().filter(|_| before > 0) {
@@ -806,6 +810,7 @@ pub fn day_items(payload: &Value) -> Vec<DayItem> {
                 .flatten()
                 .map(text)
                 .collect(),
+            at: i["em"].as_i64(),
         })
         .collect()
 }
@@ -1836,12 +1841,18 @@ mod tests {
         };
         assert_eq!(kind, "resumo");
         assert_eq!(*since, Some(yesterday));
-        let items: Vec<_> = items.iter().map(|i| (&*i.name, i.what.join("·"))).collect();
+        let items: Vec<_> = (items.iter())
+            .map(|i| (&*i.name, i.what.join("·"), i.at))
+            .collect();
         assert_eq!(
             items,
             [
-                ("acme/loja#20", "CI vermelho".to_string()),
-                ("acme/loja#12", "mergeado".to_string())
+                ("acme/loja#20", "CI vermelho".to_string(), None),
+                (
+                    "acme/loja#12",
+                    "mergeado".to_string(),
+                    time::parse_iso_ms(&at)
+                )
             ]
         );
         assert!(line.ends_with(&format!(" · {want}")), "{line}");

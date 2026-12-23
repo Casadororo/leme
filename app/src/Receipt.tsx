@@ -1,8 +1,9 @@
 // O recibo embaixo de cada mensagem: o que ela virou, uma vez só. O destino vem do núcleo (`Out::Fate`), e em que pé ele
 // está vem da tarefa ou do cartão que nasceu dela.
-import { START, type Card, type Chat, type Fate, type Item } from './chat'
+import { START, type Card, type Chat, type Fate, type Item, type Proposal } from './chat'
 import { Icon } from './icons'
 import { Mark } from './Mark'
+import type { Goto } from './notify'
 import { ASKS, count, kindOf, named } from './pieces'
 import type { Task } from './protocol/Task'
 import { look, share } from './tasks'
@@ -24,11 +25,18 @@ function stands(t: Task): string {
   return FEMALE.includes(t.kind) ? said.replace(/^(pront|parad)o/, '$1a') : said
 }
 
+/** O que aconteceu, no meio da frase: a mensagem diz onde saiu. */
+function happened({ kind, done, to }: Proposal): string {
+  const [did, place] = [done.toLowerCase(), to.split(' · ')[0]]
+  if (kind === 'trabalho') return 'virou trabalho'
+  return kind === 'envio' ? `${did} ${place.startsWith('#') ? 'no' : 'para'} ${place}` : did
+}
+
 /** O cartão que nasceu dela, na mesma vida: decide-se, roda, fica feito. */
 function carded(c: Card): Receipt | null {
   if (c.tap === 'refuse' || c.decided?.status === 'recusada') return { say: 'recusado', icon: 'x' }
   if (!c.decided) return c.run || c.tap ? { say: 'fazendo', icon: 'seta' } : { say: 'espera você', icon: 'baixo', tone: 'espera', card: c.p.id }
-  if (c.decided.status === 'feita') return { say: 'feito', icon: 'check', tone: 'ok' }
+  if (c.decided.status === 'feita') return { say: happened(c.p), icon: 'check', tone: 'ok' }
   if (c.decided.status === 'falhou') return { say: 'não deu certo', icon: 'alerta', tone: 'erro', card: c.p.id }
   return c.decided.status === 'incerta' ? { say: 'confira no destino', icon: 'alerta', tone: 'espera', card: c.p.id } : null
 }
@@ -94,7 +102,7 @@ export function receipts(items: Item[], c: Known): Map<string, Receipt> {
   return out
 }
 
-export function Stub({ r, open, go }: { r: Receipt; open: (line: string) => void; go: (card: number) => void }) {
+export function Stub({ r, open, go }: { r: Receipt; open: (line: string) => void; go: (to: Goto) => void }) {
   const { t, card } = r
   const body = (
     <>
@@ -107,7 +115,7 @@ export function Stub({ r, open, go }: { r: Receipt; open: (line: string) => void
   const what = { className: `recibo ${r.tone ?? ''}`, 'data-testid': r.test ?? 'recibo' }
   if (t?.open || card !== undefined) {
     return (
-      <button {...what} title={t?.title} onClick={() => (t?.open ? open(t.open) : go(card!))}>
+      <button {...what} title={t?.title} onClick={() => (t?.open ? open(t.open) : go({ k: 'card', id: String(card) }))}>
         {body}
       </button>
     )

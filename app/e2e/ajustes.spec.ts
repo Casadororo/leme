@@ -122,6 +122,11 @@ test('as configurações: abrir pelo botão e por Ctrl+,, mudar cada uma, e fica
       await page.locator('body').press('Control+Comma')
       const quick = page.getByTestId('painel-config')
       await expect(quick).toBeVisible()
+      // O resumo do dia vem ligado, e se desliga aqui ou na tela inteira.
+      const summary = quick.getByLabel('Abrir o dia com o resumo')
+      await expect(summary).toBeChecked()
+      await summary.uncheck()
+      await expect.poll(() => saved(demo)).toMatch(/day_summary = false/)
       await page.keyboard.press('Escape')
       await expect(quick).toBeHidden()
       await page.locator('body').press('Control+Comma')
@@ -144,6 +149,7 @@ test('as configurações: abrir pelo botão e por Ctrl+,, mudar cada uma, e fica
       await expect(talk.getByLabel('Modo de leitura')).toHaveValue('no-fim')
       await talk.getByLabel('Modo de leitura').selectOption('no-lugar')
       await expect(talk.getByText(/nunca anda sozinha/)).toBeVisible()
+      await expect(talk.getByLabel('Abrir o dia com o resumo')).not.toBeChecked()
       // Leitura: as pastas que o leme lê além dos repositórios; vazia de começo, uma ficha por pasta.
       const reading = await section(page, 'Leitura')
       const folders = reading.getByTestId('pastas').locator('li > span')

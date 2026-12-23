@@ -158,17 +158,19 @@ leme entity pr:12          # os fatos válidos da entidade, com selo, acima das 
 ![O painel «Pull requests» sobre a conversa: em «Travados», dois PRs com CI vermelho; em «Reviews pedidos», um esperando o seu review; na barra, a porta «Pull requests 3»](docs/prs.png)
 
 - **O resumo do dia:** na primeira abertura do dia, com o leme fechado desde um dia antes, a
-  primeira passada do vigia vira uma linha no topo da conversa, que diz o que mudou desde a última
-  sessão e não sugere nada: «Desde ontem às 19:07: 2 PRs com CI vermelho · 1 review pedido · 2 PRs
-  mergeados». O «ver» abre o detalhe. A linha fica sozinha (não se junta aos avisos seguintes), toma
-  o lugar das linhas que ela resume, e o `/hoje` continua. O vigia roda antes do ingest e pede os
-  retratos dos merges até 6 de uma vez: medido com 30 merges desde ontem, a linha chegou 10 s depois
+  primeira passada do vigia vira um cartão na conversa, sem sugerir nada. «Espera você» traz as perguntas, os
+  cartões, os PRs que dependem de você, cada um com o link, e o trabalho que falhou ou parou sem você mandar; «Saiu», o que foi mergeado, aprovado ou comentado
+  e os trabalhos que terminaram enquanto o leme esteve fechado; «Vem hoje», o que a agenda ainda roda. O que você
+  resolve sai da lista. O cartão toma o lugar das linhas que ele resume, vira uma linha no dia seguinte, e o `/hoje`
+  continua. Sem nada novo nos PRs, não há cartão. Para a conversa abrir sem ele, desligue «Abrir o dia com o resumo» nas
+  configurações. O vigia roda antes do ingest e pede os
+  retratos dos merges até 6 de uma vez: medido com 30 merges desde ontem, o resumo chegou 10 s depois
   de abrir (eram 22 s com um retrato por vez). Cards que mudaram de coluna e menções no Slack ficam de
   fora: cada leitura é uma chamada de modelo a cada abertura, que o leme não faz sem um pedido seu
   (o leitor do Slack mediu US$ 0,012–0,02 e 24–45 s, em `docs/medidas.md`; o de cards, US$ 0,26 a
   frio, e as ferramentas de leitura dele não dizem o que mudou de coluna).
 
-![A conversa ao abrir: a linha «Desde ontem às 19:07: 2 PRs com CI vermelho · 1 review pedido · 2 PRs mergeados», aberta no «ver», com um PR por linha](docs/resumo-aberto.png)
+![A conversa ao abrir num dia cheio: o cartão «Desde ontem às 19:07», com «Espera você» (uma pergunta, um trabalho que falhou e os PRs, com o link) e «Saiu» (os PRs que entraram e os trabalhos que terminaram)](docs/resumo.png)
 - Fatos e eventos vão para o mesmo log e voltam com `leme rebuild`, com os mesmos ids. Nada se apaga:
   um fato se invalida.
 
@@ -418,6 +420,12 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ![O app no tema claro: à esquerda, a barra; na folha da conversa, a pergunta num balão, a resposta em markdown (parágrafo com negrito e itálico, títulos, tabela, lista de tarefas, código, citação e link) e o rodapé «lembrou 5» com o «Ouvir»](docs/app.png)
 
+- **Na primeira vez,** o leme mostra as pastas de trabalho que achou nos lugares de costume (`~/dev`, `~/Documents/GitHub`…),
+  sem abrir nenhum arquivo delas, e você marca as que ele pode ler. «Escolher outra» abre a janela de pasta do sistema, e
+  «Começar» grava as marcadas no `repos.toml`. Quem escreve antes de escolher segue sem pastas.
+
+  ![A primeira abertura: «Oi. O que eu posso ler?», as pastas achadas com a caixa de marcar e há quanto tempo cada uma foi mexida, «Começar com 2 pastas» e «Escolher outra»](docs/primeiro-uso.png)
+
 - **Uma tela só:** a barra à esquerda, com o seu trabalho, e a conversa ao lado. O detalhe de um trabalho abre
   numa ficha, à direita, sem cobrir a conversa; memória, pull requests e configurações abrem num painel por cima dela.
 - **A barra** tem três grupos: «Precisa de você» (uma pergunta, um cartão, um pedido), «Em andamento» (com os passos à
@@ -550,9 +558,9 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
 ### Configurações, sons, notificações, leitura e o atalho
 
-![O painel curto das configurações: «Avisar com som quando algo precisa de mim», «Ler as respostas em voz alta», «Enviar o ditado sem conferir» e «Todas as configurações»](docs/configuracoes.png)
+![O painel curto das configurações: «Avisar com som quando algo precisa de mim», «Ler as respostas em voz alta», «Enviar o ditado sem conferir», «Abrir o dia com o resumo» e «Todas as configurações»](docs/configuracoes.png)
 
-- **Configurações** pela porta embaixo na barra ou Ctrl+, (Esc fecha): um painel com as três chaves do dia a dia e
+- **Configurações** pela porta embaixo na barra ou Ctrl+, (Esc fecha): um painel com as quatro chaves do dia a dia e
   «Todas as configurações», a tela inteira, com as seções à esquerda e uma linha por configuração:
   - **Aparência:** o tema, claro, escuro ou o do sistema;
   - **Conversa:** o modo de leitura (abaixo);
@@ -691,6 +699,12 @@ no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o cartã
   com o nome `leme · <nome>`, numa cópia só dele dentro do repositório, que segue o `CLAUDE.md`
   daquela pasta e, se ela tem o jeito dela de separar os trabalhos, o jeito dela;
   na tela, é uma linha da barra, com a ficha dele.
+- Numa pasta em que você ainda não deixou o Claude Code trabalhar, o pedido vira um cartão que diz o que liberar
+  significa. «Liberar de vez» (o Enter) a deixa aberta para os próximos; «Só desta vez» vale para esse trabalho, e a
+  pasta fecha de novo quando ele acaba; com «Não», nada começa.
+
+  ![O cartão da pasta fechada: o pedido do trabalho, o aviso do que liberar significa e os botões «Liberar de vez», «Só desta vez», «Não», «Editar» e «Ver tudo»](docs/cartao-liberar.png)
+
 - Quando ele termina, a tarefa fica «pronto» com um resumo de duas linhas, o resultado entra na conversa
   com o resumo, os arquivos e o PR, e a ficha mostra a última mensagem dele inteira. A conversa recebe o
   resumo na próxima mensagem. O resumo é de um Sonnet com esforço médio, sem ferramenta nenhuma, que só lê a
@@ -800,8 +814,11 @@ no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o cartã
   «olha antes») e ele tentar propor sem ter lido código nem aberto análise, o próprio leme recusa e
   manda mapear.
 - Criar card é visível a outras pessoas, então vira sempre um cartão com o texto e o quadro exatos:
-  Enter cria, `e` edita o texto, `q <quadro>` (ou o botão «Trocar quadro») troca o quadro, `x`
-  recusa.
+  Enter cria, `e` edita o texto, `q <quadro>` troca o quadro, `x` recusa. O botão «Trocar quadro» mostra o
+  de agora, a alternativa e aqueles em que você já criou card, a um clique, e «Outro…» para escrever o nome.
+
+  ![O mesmo cartão com «Trocar quadro» aberto: os quadros em botões, o de agora marcado, e «Outro…»](docs/card-quadros.png)
+
 - Quem cria é um trabalhador com só a ferramenta de criar do conector de cards da sua conta, e o
   portão só deixa passar o quadro e o texto aprovados. Depois, outro trabalhador relê o card e
   confere o quadro e o texto; o cartão mostra o resultado («card criado e conferido: …»).

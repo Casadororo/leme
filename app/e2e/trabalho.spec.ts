@@ -73,11 +73,55 @@ test('a pasta fechada: o cartão diz o que liberar significa, e o Enter dele lib
     const card = page.locator('[data-testid^="proposta-"]')
     await expect(card).toContainText('Liberar deixa o leme trabalhar')
     await expect(row(page, 'trabalho')).toHaveCount(0)
-    await card.getByRole('button', { name: /^Liberar e começar/ }).click()
+    await card.getByRole('button', { name: /^Liberar de vez/ }).click()
     await expect(row(page, 'trabalho').locator('b')).toHaveText('contar os arquivos', { timeout: 20_000 })
     await expect(row(page, 'trabalho')).toHaveCount(1)
     // Um trabalho não tem conferência atrás: o cartão diz o que aconteceu, e não «conferindo…» para sempre.
     await expect(card.getByTestId('conferencia')).toHaveText(/^comecei «contar os arquivos»/)
+  } finally {
+    await close()
+    await removeDir(demo)
+  }
+})
+
+test('a pasta fechada, editada: o Enter seguinte não decide nada, nem por um botão que ficou com o foco', async () => {
+  const demo = demoDir()
+  closed(demo)
+  const { page, close } = await launch({ demo })
+  try {
+    await say(page, 'começa um trabalho na loja para contar os arquivos da raiz')
+    const card = page.locator('[data-testid^="proposta-"]')
+    await expect(card).toBeVisible()
+    for (const button of ['Guardar o texto', 'Descartar']) {
+      await card.getByRole('button', { name: 'Editar' }).click()
+      await card.getByRole('textbox').fill('Conte os arquivos da raiz, sem mudar nada.')
+      await card.getByRole('button', { name: button }).click()
+      await expect(card.getByRole('button', { name: 'Só desta vez' })).toBeVisible()
+      await expect(card.locator('button:focus')).toHaveCount(0)
+      await page.keyboard.press('Enter')
+      await page.waitForTimeout(500)
+      await expect(card.getByRole('button', { name: 'Só desta vez' })).toBeEnabled()
+    }
+  } finally {
+    await close()
+    await removeDir(demo)
+  }
+})
+
+test('a pasta fechada, «Só desta vez»: o trabalho começa, e a pasta fecha quando ele acaba', async () => {
+  const demo = demoDir()
+  closed(demo)
+  const { page, close } = await launch({ demo })
+  const open = () => Object.values(JSON.parse(fs.readFileSync(`${demo}/claude/.claude.json`, 'utf8')).projects as Record<string, { hasTrustDialogAccepted?: boolean }>).some((x) => x.hasTrustDialogAccepted)
+  try {
+    await say(page, 'começa um trabalho na loja para contar os arquivos da raiz')
+    const card = page.locator('[data-testid^="proposta-"]')
+    // «Não» fica ao lado das duas escolhas, e o cartão continua a se editar.
+    await expect(card.locator('.acoes button')).toHaveText([/^Liberar de vez/, 'Só desta vez', 'Não', 'Editar', 'Ver tudo'])
+    await card.getByRole('button', { name: 'Só desta vez' }).click()
+    await expect(card.getByTestId('conferencia')).toHaveText(/a pasta foi liberada só para ele$/, { timeout: 20_000 })
+    await is(row(page, 'trabalho'), 'pronto', 30_000)
+    await expect.poll(open, { timeout: 20_000 }).toBe(false)
   } finally {
     await close()
     await removeDir(demo)

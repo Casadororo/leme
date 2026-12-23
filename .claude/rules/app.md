@@ -105,6 +105,9 @@ if (devUrl) {
   no Windows) com as flags headless, a pasta do demo em `--leme-demo` e uma porta livre, conecta por
   `chromium.connectOverCDP` e usa a página da janela. Medido: conecta em ~30 ms; preencher, clicar e
   receber a resposta do núcleo em ~80 ms.
+- **Cenas de uso** (`e2e/cenas.spec.ts`): um núcleo de mentira toca no app o roteiro da página do visual. No CI, cada
+  cena vai até o fim sem erro. Com `LEME_PAGINA=<página>` e `LEME_FOTOS=<pasta>`, `-g fotos` compara as imagens peça por
+  peça, `-g filme` compara os movimentos quadro a quadro, e `LEME_CENAS`, `LEME_TEMAS` e `LEME_MEDIDAS` escolhem um pedaço.
 - **Teste manual de agente** (como o run manual tests): com `npm --prefix app run dev` no ar, o MCP
   `leme-app` do `.mcp.json` (o `chrome-devtools-mcp` com `--browser-url=http://127.0.0.1:9222`)
   enxerga a janela: `list_pages`, `take_snapshot`, `fill`, `click`, `wait_for`, `take_screenshot`.
