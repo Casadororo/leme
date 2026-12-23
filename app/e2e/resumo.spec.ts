@@ -7,9 +7,20 @@ import { layout, type Event, type Item } from '../src/chat'
 import { launch } from './app'
 
 test('o resumo fica sozinho na linha dele, sem se juntar aos avisos seguintes', () => {
-  const ev = (id: number, kind: string): Item => ({ k: 'event', e: { t: 'event', id, at: 0, ws: null, kind, reference: '', line: '', open: null, link: null, task: null, detail: [] } as Event })
+  const ev = (id: number, kind: string): Item => ({ k: 'event', e: { t: 'event', id, at: 0, ws: null, kind, reference: '', line: '', open: null, link: null, task: null, detail: [], items: [], since: null } as Event })
   const rows = layout([ev(1, 'resumo'), ev(2, 'merge'), ev(3, 'github')])
   expect(rows.map((r) => r.k)).toEqual(['day', 'events'])
+})
+
+test('a aprovação e o merge do PR de um trabalho ficam na conversa, cada um na linha dele', async () => {
+  const { page, close } = await launch({ env: { LEME_DEMO_PRS: 'entrou' } })
+  try {
+    const line = (text: string) => page.locator('.column .event', { hasText: text })
+    await expect(line('ana aprovou acme/loja#61')).toBeVisible({ timeout: 20_000 })
+    await expect(line('ana aprovou, e acme/loja#62 entrou')).toBeVisible()
+  } finally {
+    await close()
+  }
 })
 
 test('na abertura do dia, uma linha diz o que mudou desde ontem e abre o detalhe', async () => {

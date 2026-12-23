@@ -647,6 +647,8 @@ no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o cartã
 - **A barra cabe na janela:** com três ou mais em andamento, cada um é uma linha, com o círculo do quanto falta. «Hoje»
   mostra os que cabem e «Mostrar as N». Os PRs que esperam você ficam na porta deles, com a conta.
 - `LEME_DEMO_DIA=cheio` sobe o demo com esse dia (12 trabalhos, 2 pesquisas, 12 prontas, 30 PRs).
+- `LEME_DEMO_PRS=entrou` sobe o demo com um PR de cada estado no painel, e a aprovação e o merge de dois
+  PRs que nasceram de um trabalho.
 
 ### A barra e a ficha (fase 4)
 

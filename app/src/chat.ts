@@ -273,6 +273,8 @@ function apply(c: Chat, o: Action): Chat {
       return { ...c, rules: o.rules }
     case 'waiting':
       return { ...c, waiting: o.items }
+    case 'prs':
+      return c // o painel dos PRs, que esta tela ainda não mostra
     case 'asking':
       return { ...c, asking: o.items }
     case 'got':
@@ -439,8 +441,8 @@ export function layout(items: Item[]): Row[] {
       if ((e.task && analyses.has(e.task)) || (!e.open && decided.has(e.task?.split(':')[0] ?? ''))) continue
       if (last?.k === 'ends') last.es.push(e)
       else rows.push({ k: 'ends', es: [e] })
-      // O lembrete e o resumo do dia ficam numa linha só deles, nunca no meio dos avisos seguidos.
-    } else if (last?.k === 'events' && ![e, ...last.es].some((x) => x.kind === 'lembrete' || x.kind === 'resumo')) last.es.push(e)
+      // O lembrete, o resumo do dia e o que houve com o PR de um trabalho dizem algo na própria linha: ficam sozinhos.
+    } else if (last?.k === 'events' && ![e, ...last.es].some((x) => ['lembrete', 'resumo', 'pr'].includes(x.kind))) last.es.push(e)
     else rows.push({ k: 'events', es: [e] })
   }
   return rows

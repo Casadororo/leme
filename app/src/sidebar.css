@@ -59,6 +59,7 @@ button.frente:hover { color: var(--fg); background: color-mix(in srgb, var(--fg)
   .lateral:not(.larga) { width: 54px; }
   .lateral:not(.larga) :is(h3, .cresce, .tempo, .vazio, .miolo, .frente, footer span, footer em, .marca-leme > span:last-child, section > .ghost, button.parar) { display: none; }
   .lateral:not(.larga) > header { flex-direction: column; gap: 8px; padding: 14px 0 6px; }
+  .lateral:not(.larga) > header > .icone { margin: 0; }
   .lateral:not(.larga) > .rola { gap: 10px; }
   .lateral:not(.larga) section + section { border-top: 1px solid var(--line); padding-top: 10px; }
   .lateral:not(.larga) .item { padding: 7px 10px; }

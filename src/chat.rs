@@ -369,6 +369,12 @@ pub enum Out {
         /// O que o «ver» abre, uma linha por item (os PRs que mudaram); vazio, não há «ver».
         #[serde(default)]
         detail: Vec<String>,
+        /// O resumo do dia (`kind` «resumo»): o que mudou em cada PR, e desde quando.
+        #[serde(default)]
+        items: Vec<crate::watch::DayItem>,
+        #[serde(default)]
+        #[cfg_attr(test, ts(type = "number | null"))]
+        since: Option<i64>,
     },
     /// O cérebro guardou na memória o que o operador mandou (`guardar_na_memoria`): a linha
     /// «guardei na memória», com o desfazer, que tira o fato do que vale.
@@ -472,6 +478,14 @@ pub enum Out {
     /// conversa mostra uma linha só e o painel a lista. Estado, como a agenda.
     Waiting {
         items: Vec<crate::watch::Waiting>,
+    },
+    /// O painel dos PRs (`watch::pulls`): os abertos do operador, os que pedem a revisão dele e os que
+    /// entraram hoje, a lista inteira a cada olhada no GitHub. `at` é a hora da última que deu certo.
+    /// Estado, como a agenda.
+    Prs {
+        items: Vec<crate::watch::Pull>,
+        #[cfg_attr(test, ts(type = "number | null"))]
+        at: Option<i64>,
     },
     /// Uma imagem que a tela pediu (`In::Image`), como endereço `data:`; vazio se não há mais. Não se
     /// grava em `tela.jsonl`: a conversa guarda só o id.
@@ -826,6 +840,7 @@ pub struct Chat<'a> {
     sessions: Vec<crate::sessions::SessionRow>,
     /// Os PRs que esperam o operador e que a tela já recebeu.
     waiting: Vec<crate::watch::Waiting>,
+    pulls: (Vec<crate::watch::Pull>, Option<i64>),
     /// As regras de trabalho que a tela já recebeu: a conversa as muda noutro processo (`leme mcp`).
     rules: Vec<Rule>,
     /// O que impede de ler o arquivo das regras, já dito na conversa.
@@ -1170,6 +1185,7 @@ impl<'a> Chat<'a> {
             since: time::now_ms(),
             sessions: Vec::new(),
             waiting: Vec::new(),
+            pulls: (Vec::new(), None),
             rules: Vec::new(),
             rules_trouble: crate::rules::trouble(cfg),
             speech: Arc::default(),
@@ -3205,12 +3221,20 @@ impl<'a> Chat<'a> {
         Ok(())
     }
 
-    /// Os PRs que esperam o operador, para a linha da conversa e o painel: só quando mudou.
+    /// Os PRs que esperam o operador, para a linha da conversa e o painel, e o painel de todos: cada um
+    /// só quando mudou.
     pub(crate) fn waiting_panel(&mut self) -> Res<()> {
         let items = watch::waiting(&self.c)?;
         if items != self.waiting {
             self.waiting = items.clone();
             self.out(Out::Waiting { items });
+        }
+        let today = time::day_start(time::now_ms(), self.cfg.tz_hours);
+        let pulls = watch::pulls(&self.c, today)?;
+        if pulls != self.pulls {
+            self.pulls = pulls.clone();
+            let (items, at) = pulls;
+            self.out(Out::Prs { items, at });
         }
         Ok(())
     }
@@ -3809,7 +3833,14 @@ fn scan_events(cfg: &Config, c: &Connection, seen: i64) -> Res<(Vec<Out>, i64)> 
             .then(|| tasks::load(&tasks::path(cfg, tasks::task_of(&reference))).ok())
             .flatten()
             .filter(|s| matches!(s.task.kind.as_str(), "card" | "mensagem" | "merge"));
-        let link = made.as_ref().and_then(|s| s.task.link.clone());
+        let link = match &made {
+            Some(s) => s.task.link.clone(),
+            None if kind == "pr" => Some(Link {
+                url: reference.clone(),
+                label: "GitHub".into(),
+            }),
+            None => None,
+        };
         let open = match kind.as_str() {
             "tarefa" if made.is_some() => None,
             "tarefa" => Some(format!("/abrir {}", tasks::task_of(&reference))),
@@ -3820,9 +3851,10 @@ fn scan_events(cfg: &Config, c: &Connection, seen: i64) -> Res<(Vec<Out>, i64)> 
             "tarefa" | "trabalho" | "pesquisa" | "analise" => {
                 Some(tasks::task_of(&reference).to_string())
             }
-            "pergunta" => p["tarefa"].as_str().map(String::from),
+            "pergunta" | "pr" => p["tarefa"].as_str().map(String::from),
             _ => None,
         };
+        let day = kind == "resumo";
         out.push(Out::Event {
             id,
             at,
@@ -3834,6 +3866,8 @@ fn scan_events(cfg: &Config, c: &Connection, seen: i64) -> Res<(Vec<Out>, i64)> 
             link,
             task,
             detail: watch::detail(&p),
+            items: if day { watch::day_items(&p) } else { vec![] },
+            since: p["desde"].as_i64().filter(|_| day),
         });
     }
     Ok((out, last))
@@ -3898,6 +3932,7 @@ impl Screen {
                 | Out::Agenda { .. }
                 | Out::Sessions { .. }
                 | Out::Waiting { .. }
+                | Out::Prs { .. }
                 | Out::Image { .. }
                 | Out::Memory { .. }
                 | Out::Transcript { .. }
@@ -8447,6 +8482,8 @@ pub mod tests {
         let s = Screen::open(&path, tx.clone());
         let event = Out::Event {
             task: None,
+            items: vec![],
+            since: None,
             id: 9,
             at: 0,
             ws: None,

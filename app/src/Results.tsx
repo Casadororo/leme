@@ -221,7 +221,7 @@ export function Notice({ e, open }: { e: Event; open: Open }) {
   return (
     <div className="aviso" data-testid={`aviso-${e.kind}`} data-m={`e:${e.id}`} data-home="conversa">
       <p className={`event ${e.kind}`}>
-        <Icon n={e.kind === 'tarefa' ? 'check' : e.kind === 'lembrete' ? 'sino' : e.kind === 'github' || e.kind === 'resumo' ? 'merge' : 'seta'} size={14} />
+        <Icon n={e.kind === 'tarefa' ? 'check' : e.kind === 'lembrete' ? 'sino' : ['github', 'resumo', 'pr'].includes(e.kind) ? 'merge' : 'seta'} size={14} />
         <span className="ev-line" title={e.line}>
           {plain(e)}
         </span>
