@@ -1,0 +1,128 @@
+/* O que toda peça da tela usa: o botão, o campo, as marcas de estado e as partes de uma tarefa. As cores e as medidas
+ * vêm de `themes.css`. Nada se mexe em laço: o movimento é de quando algo muda, e com movimento reduzido ou a janela
+ * escondida ([data-hidden]) não há nenhum. */
+* , *::before, *::after { box-sizing: border-box; }
+html, body, #root { margin: 0; height: 100%; }
+html { font: 400 var(--t)/1.5 var(--sans); scrollbar-color: var(--line) transparent; }
+body { background: var(--bg); color: var(--fg); letter-spacing: -.006em; -webkit-font-smoothing: antialiased; overflow: hidden; }
+:where(p, h1, h2, h3, h4, h5, ul, ol, dl, dd, pre, blockquote, article, section) { margin: 0; padding: 0; }
+:where(ul, ol) { list-style: none; }
+button, input, textarea, select { font: inherit; color: inherit; letter-spacing: inherit; }
+.ic { display: block; flex: none; }
+
+button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 0 13px; border: 1px solid var(--line); border-radius: var(--r-b); background: var(--surface);
+  font-size: var(--t-s); line-height: 1.3; cursor: pointer; white-space: nowrap; transition: background-color .12s, border-color .12s, color .12s, opacity .12s; }
+button:hover { background: var(--surface2); }
+button:disabled { opacity: .45; cursor: default; }
+button.primary { background: var(--prim); border-color: var(--prim); color: var(--prim-fg); font-weight: var(--medium); position: relative; overflow: hidden; }
+button.primary:hover { background: color-mix(in srgb, var(--prim) 88%, var(--fg)); }
+button.ghost { border-color: transparent; background: transparent; color: var(--dim); padding: 0 10px; }
+button.ghost:hover { color: var(--fg); background: var(--surface2); }
+button.link { min-height: 0; padding: 0; border: 0; background: none; color: var(--accent); }
+button.link:hover { text-decoration: underline; }
+button.icone { width: 30px; min-height: 30px; padding: 0; border-color: transparent; background: transparent; color: var(--dim); }
+button.icone:is(:hover, .on) { color: var(--fg); background: var(--surface2); }
+:is(button, a, input, textarea, select, summary, [tabindex]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:is(.talk, .painel-lado, .ficha):focus { outline: none; }
+kbd { font: 12px var(--sans); opacity: .88; }
+code { font: .88em var(--mono); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+h2 { font-size: 16px; font-weight: var(--strong); line-height: 1.35; }
+h3 { font-size: var(--t-xs); font-weight: var(--strong); color: var(--dim); }
+h3 span { font-weight: 400; margin-left: 3px; }
+.dim { color: var(--dim); }
+.cresce { flex: 1; min-width: 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+/* O botão que cobre a peça inteira, por baixo do que ela tem de clicável. */
+button.cobre { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; padding: 0; border: 0; background: none; border-radius: inherit; }
+/* A peça a que um clique na lateral leva: o contorno acende e apaga. */
+[data-m] { outline: 2px solid transparent; outline-offset: 4px; transition: outline-color .3s; }
+[data-m][data-achei] { outline-color: var(--accent); }
+
+@keyframes entra { from { opacity: 0; transform: translateY(4px); } }
+.entra { animation: entra .24s var(--ease); }
+.dobra { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .22s ease, opacity .18s; }
+.dobra > div { overflow: hidden; min-height: 0; }
+.dobra.on { grid-template-rows: 1fr; opacity: 1; }
+[data-hidden] * { animation: none !important; transition: none !important; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* ---- a marca de uma tarefa ---- */
+.marca { flex: none; display: block; overflow: visible; }
+.marca .trilho { fill: none; stroke: color-mix(in srgb, var(--accent) 28%, var(--line)); stroke-width: 2; }
+.marca .anda { fill: none; stroke: var(--accent); transition: stroke-dashoffset .7s ease-out; }
+.marca.m-esperando .trilho { stroke: var(--edge); stroke-dasharray: 2.6 2.4; }
+.marca.m-parte :is(.trilho, .anda) { stroke: var(--ok-full); }
+.marca .fundo { fill: var(--ok-soft); stroke: none; }
+.marca .sinal { fill: none; stroke: var(--ok); stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.marca.m-espera .fundo { fill: var(--warn-full); }
+.marca.m-espera .sinal { stroke: var(--warn-ink); stroke-width: 2.2; }
+.marca.m-falhou .fundo { fill: var(--fail-soft); }
+.marca.m-falhou .sinal { stroke: var(--fail); }
+.marca:is(.m-cancelado, .m-inconclusivo) .fundo { fill: var(--surface2); }
+.marca:is(.m-cancelado, .m-inconclusivo) .sinal { stroke: var(--dim); }
+.ponto { width: 9px; height: 9px; border-radius: 50%; background: var(--warn-full); flex: none; margin: 0 4px; }
+.timao { display: inline-flex; color: var(--accent); transition: transform .5s cubic-bezier(.3, 1.3, .5, 1); flex: none; }
+
+/* ---- as partes de uma tarefa ---- */
+.agora { display: block; color: var(--dim); font-size: var(--t-s); min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.agora > span { display: block; overflow: hidden; text-overflow: ellipsis; }
+.tempo { font-size: var(--t-xs); color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+button.parar { position: relative; min-height: 26px; padding: 0 7px; border-color: transparent; background: none; color: var(--dim); font-size: var(--t-s); }
+button.parar:hover { color: var(--fail); background: var(--fail-soft); }
+.acoes:empty { display: none; }
+.acoes { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.passos { display: grid; gap: 5px; }
+.passos li { display: flex; flex-wrap: wrap; align-content: flex-start; align-items: baseline; gap: 1px 9px; color: var(--dim); font-size: var(--t-s); transition: color .3s; }
+.passos i { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--edge); flex: none; display: grid; place-items: center; align-self: center; transition: background-color .3s, border-color .3s; }
+.passos .p-feito i { background: var(--ok-soft); border-color: var(--ok-soft); color: var(--ok); }
+.passos .p-agora { color: var(--fg); font-weight: var(--medium); }
+.passos .p-agora i { border: 5px solid var(--accent); }
+.passos .p-falhou i { background: var(--fail-soft); border-color: var(--fail-soft); color: var(--fail); }
+.passos li > span { flex: 1; min-width: 0; }
+.passos em { flex-basis: 100%; padding-left: 25px; font-style: normal; font-weight: 400; color: var(--warn); }
+.fontes { display: flex; flex-wrap: wrap; gap: 6px; }
+.fontes li { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; font-size: var(--t-xs); color: var(--dim); background: var(--surface2); border-radius: 6px; padding: 2px 8px; white-space: nowrap; }
+.fontes li > span { overflow: hidden; text-overflow: ellipsis; }
+.arquivos { display: grid; gap: 3px; font-size: var(--t-s); }
+.arquivos li { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.arquivos code { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; unicode-bidi: plaintext; }
+.arquivos span { font-variant-numeric: tabular-nums; flex: none; }
+.mais { color: var(--ok); }
+.menos { color: var(--fail); }
+.partes { display: grid; gap: 5px; }
+.partes li { display: flex; align-items: baseline; gap: 8px; }
+.partes .ic { align-self: flex-start; margin-top: 3.5px; }
+.partes .ok .ic { color: var(--ok); }
+.partes .falta { color: var(--warn); }
+.partes .falta span { font-weight: var(--medium); }
+.partes em { font-style: normal; font-size: var(--t-s); }
+.prs { display: grid; grid-template-columns: minmax(0, 1fr); }
+.pr { display: flex; align-items: center; gap: 9px; font-size: var(--t-s); min-height: 30px; }
+.pr i { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
+.pr-ok i { background: var(--ok-full); }
+.pr-mal i { background: var(--fail); }
+.pr-espera i { background: var(--warn-full); }
+.pr a { flex: none; }
+.pr span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pr em { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: normal; color: var(--dim); }
+button.resto { justify-self: start; align-self: flex-start; min-height: 28px; margin-left: -10px; }
+.vazio { font-size: var(--t-s); color: var(--dim); }
+
+/* A chave que liga e desliga. */
+.switch { appearance: none; width: 34px; height: 20px; margin: 0; border-radius: 10px; background: var(--edge); position: relative; cursor: pointer; transition: background-color .15s; flex: none; }
+.switch::before { content: ''; position: absolute; width: 16px; height: 16px; border-radius: 50%; background: #fff; top: 2px; left: 2px; transition: transform .15s; }
+.switch:checked { background: var(--prim); }
+.switch:checked::before { transform: translateX(14px); background: var(--prim-fg); }
+
+/* O campo de uma linha: a busca, a resposta livre, o nome que se digita. */
+.campo { width: 100%; height: 32px; border: 1px solid var(--edge); border-radius: var(--r-b); background: var(--surface); padding: 0 11px; font-size: var(--t-s); }
+.campo::placeholder { color: var(--dim); }
+/* Uma linha do leme sobre o que aconteceu; o aviso, em âmbar. */
+.nota { font-size: var(--t-s); color: var(--dim); overflow-wrap: anywhere; }
+.nota.aviso { color: var(--fg); background: var(--warn-soft); border-radius: var(--r-b); padding: 7px 11px; }
+/* O retrato de uma peça que voa de uma casa à outra; o que sai da lateral ou chega nela passa por baixo dos painéis. */
+.voo { position: absolute; z-index: 40; pointer-events: none; }
+.voo.anda { background: var(--surface); border-radius: 8px; }
+.voo.sob { z-index: 5; }

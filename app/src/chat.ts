@@ -5,6 +5,7 @@ import { ASKS } from './pieces'
 import type { Asking } from './protocol/Asking'
 import type { Choice } from './protocol/Choice'
 import type { Level } from './protocol/Level'
+import type { Memory } from './protocol/Memory'
 import type { Opened } from './protocol/Opened'
 import type { Linked } from './protocol/Linked'
 import type { Out } from './protocol/Out'
@@ -31,7 +32,7 @@ export type Item =
   | { k: 'route'; ws: string; why: string; line: string; back?: string | null }
   /** `id`: o da leitura em voz alta deste bloco. `brief`: só uma frase de andamento antes de uma
    * ferramenta. */
-  | { k: 'text'; id: string; text: string; brief?: boolean }
+  | { k: 'text'; id: string; text: string; brief?: boolean; ws?: string }
   | { k: 'done'; turn: Turn }
   /** `edited`: o operador editou o texto e ele voltou do núcleo; pede o Enter de novo. `tap`: o clique
    * que a tela já mostra, antes de o núcleo responder. `run`: o núcleo confirmou que roda (`cancel`:
@@ -63,13 +64,14 @@ export type Chat = {
    * dela antes. */
   turnWs: string
   front: string
-  /** As frentes ligadas à atual (`links.toml`), os chips do topo. */
+  /** As frentes ligadas à atual (`links.toml`). */
   links: Linked[]
   busy: boolean
-  /** As tarefas do painel da direita, pelo id: a última versão de cada uma que o núcleo mandou. */
+  /** As tarefas da lateral, pelo id: a última versão de cada uma que o núcleo mandou. */
   tasks: Record<string, Task>
-  /** A tarefa aberta (`/abrir`): a coluna do chat mostra a conversa dela, com o cartão no topo. */
-  task: Opened | null
+  /** A tarefa que o núcleo abriu na ficha, ao lado: `task` com o pedido e o resultado inteiros. Só `note`: por que não
+   * abriu; `note` com `task`: por que só se lê. */
+  side: { id: string; task: Opened | null; note: string | null } | null
   /** A conversa de cada tarefa aberta, pelo id; a principal fica em `items`. */
   sides: Record<string, Item[]>
   /** A conversa com cada trabalho aberto, pelo id, como o núcleo a guardou. */
@@ -91,15 +93,17 @@ export type Chat = {
   /** Quando o operador decidiu, ou um cartão chegou, mudou ou ganhou as teclas: uma tecla logo depois não
    * decide nada (`early`). */
   tapAt: number
+  /** Quantas vezes a estrutura da tela mudou, e não só um texto dela: é quando as peças andam (`Mover`). */
+  moves: number
 }
 
-export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, task: null, sides: {}, talks: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], asking: [], rules: [], tapAt: 0 }
+export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs: '', front: 'geral', links: [], busy: false, tasks: {}, side: null, sides: {}, talks: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], asking: [], rules: [], tapAt: 0, moves: 0 }
 
 const replyIds = new WeakMap<object, string>()
 let replies = 0
 
-/** O id de uma resposta para a leitura em voz alta: um por `text` que o núcleo manda, o mesmo no botão
- * «Ouvir» e na leitura automática, também quando duas respostas dizem o mesmo. */
+/** O id de uma peça da conversa que o núcleo não numera: um por objeto. O da resposta (um por `text` que o núcleo manda) é o
+ * mesmo no botão «Ouvir» e na leitura automática, também quando duas respostas dizem o mesmo. */
 export function replyId(line: object): string {
   let id = replyIds.get(line)
   if (!id) replyIds.set(line, (id = `reply-${++replies}`))
@@ -120,15 +124,21 @@ export type Action = Out | { t: 'fresh' } | { t: 'tap'; id: number; choice: Choi
 /** O mesmo intervalo do núcleo (`ENTER_GUARD`), com folga para a ida e a volta. */
 export const ENTER_GUARD = 1200
 
+/** O nome da proposta já é a primeira linha do texto dela (um card): quem a apresenta diz o verbo, e não o nome duas vezes. */
+export const headed = (p: Proposal) => p.text.startsWith(p.title)
+
 /** O cartão que espera a decisão, com os botões à mostra. */
 const waits = (it: Item): it is Card => it.k === 'card' && it.decided === null && it.run === null && it.tap === null
 
+/** A conversa é de uma tarefa (`pesquisa:…`, `trabalho:…`), e não de uma frente. */
+export const ofTask = (ws?: string | null) => !!ws?.includes(':')
+
 /** Os cartões não expiram, e pode haver vários esperando: as teclas são do primeiro que chegou depois da
  * última mensagem do operador, e ficam com ele até ele se decidir, para o que chega depois não tomar o
- * Enter dele. Se todos são de antes dela, do último, o mais perto da caixa. Só conta a conversa que está
- * aberta. */
-export function nextCard(c: Chat): Proposal | null {
-  const shown = c.task ? (c.sides[c.task.id] ?? []) : c.items
+ * Enter dele. Se todos são de antes dela, do último, o mais perto da caixa. `side`: as da conversa da
+ * ficha, que tem a caixa dela. */
+export function nextCard(c: Chat, side?: string): Proposal | null {
+  const shown = side ? (c.sides[side] ?? []) : c.items
   let key: Proposal | null = null
   let before = false
   for (let i = shown.length - 1; i >= 0; i--) {
@@ -144,9 +154,6 @@ export function nextCard(c: Chat): Proposal | null {
   }
   return key
 }
-
-/** Quantos cartões esperam na conversa principal: com uma tarefa aberta, eles ficam fora da vista. */
-export const waitingCards = (c: Chat): number => c.items.filter(waits).length
 
 /** O que espera o operador, em qualquer conversa: os pedidos sem resposta dele, os cartões por decidir e
  * as tarefas que perguntam. */
@@ -194,27 +201,47 @@ const HOUR = 3_600_000
 /** Um passo da conversa. O cartão que chega ou muda, e o que ganha as teclas, abrem o intervalo em que uma
  * tecla não decide. */
 export function step(c: Chat, o: Action): Chat {
-  const next = apply(c, o)
-  if (next.items === c.items && next.sides === c.sides && next.task === c.task) return next
-  return o.t === 'proposal' || nextCard(next)?.id !== nextCard(c)?.id ? { ...next, tapAt: Date.now() } : next
+  const after = apply(c, o)
+  const next = moved(c, after) ? { ...after, moves: c.moves + 1 } : after
+  if (next.items === c.items && next.sides === c.sides && next.side === c.side) return next
+  const keyed = (x: Chat) => `${nextCard(x)?.id} ${x.side && nextCard(x, x.side.id)?.id}`
+  return o.t === 'proposal' || keyed(next) !== keyed(c) ? { ...next, tapAt: Date.now() } : next
 }
+
+const shape = (tasks: Chat['tasks']) => Object.values(tasks).map((t) => `${t.id} ${t.state} ${t.plan.length} ${t.told.length}`).join()
+const same = (a: object, b: object) => a === b || Object.keys(a).join() === Object.keys(b).join()
+const moved = (a: Chat, b: Chat) =>
+  a.items !== b.items ||
+  a.sides !== b.sides ||
+  a.talks !== b.talks ||
+  a.side !== b.side ||
+  a.busy !== b.busy ||
+  a.queue !== b.queue ||
+  a.agenda !== b.agenda ||
+  a.analyses !== b.analyses ||
+  a.asking !== b.asking ||
+  a.waiting.length !== b.waiting.length ||
+  !same(a.live, b.live) ||
+  !same(a.partial, b.partial) ||
+  (a.tasks !== b.tasks && shape(a.tasks) !== shape(b.tasks))
 
 // ponytail: copia a lista a cada mensagem; uma conversa de dias pede uma estrutura que não copie.
 function apply(c: Chat, o: Action): Chat {
-  // Com uma tarefa aberta, o que é da conversa dela (a mensagem, a nota, o que vem da frente dela) vai
-  // para a coluna dela; o resto (eventos, cartões, outras frentes) fica na principal.
-  const side = (ws?: string) => (c.task && (ws === undefined || ws === c.task.id) ? c.task.id : null)
-  const add = (it: Item, ws?: string): Chat => {
+  // O que é da conversa de uma tarefa (a mensagem, a nota, a resposta dela) vai para lá, também com a ficha fechada: ao
+  // recarregar, a conversa volta antes de a ficha abrir. O `ws` diz de quem é, como no núcleo (`is_side`).
+  const side = (ws?: string | null) => (ofTask(ws) ? ws! : null)
+  const add = (it: Item, ws?: string | null): Chat => {
     const id = side(ws)
     if (id) return { ...c, sides: { ...c.sides, [id]: [...(c.sides[id] ?? []), it] } }
     return { ...c, items: [...c.items, it] }
   }
   // O texto ou o fim de uma frente: sai o que estava ao vivo dela, e, se a conversa mostrava outra
-  // frente, o nome desta vem antes.
+  // frente, o nome desta vem antes. O cartão que ela já propôs, e que espera, continua embaixo da resposta.
   const answer = (ws: string, it: Item): Chat => {
     if (side(ws)) return { ...add(it, ws), live: without(c.live, ws), partial: without(c.partial, ws) }
-    const items = ws && ws !== c.turnWs ? [...c.items, { k: 'route', ws, why: '', line: `→ ${ws}` } as Item, it] : [...c.items, it]
-    return { ...c, items, turnWs: ws || c.turnWs, live: without(c.live, ws), partial: without(c.partial, ws) }
+    const at = tail(c.items, ws)
+    const said: Item[] = ws && ws !== c.turnWs ? [{ k: 'route', ws, why: '', line: `→ ${ws}` }, it] : [it]
+    return { ...c, items: [...c.items.slice(0, at), ...said, ...c.items.slice(at)], turnWs: ws || c.turnWs, live: without(c.live, ws), partial: without(c.partial, ws) }
   }
   // O último cartão com o id: depois de um `leme rebuild` os ids recomeçam, e um cartão novo não pode
   // cair em cima de um antigo que veio da execução anterior. Ele está na conversa em que nasceu: a
@@ -237,7 +264,7 @@ function apply(c: Chat, o: Action): Chat {
   }
   switch (o.t) {
     case 'fresh':
-      return { ...empty, settings: c.settings, rules: c.rules }
+      return { ...empty, settings: c.settings, rules: c.rules, moves: c.moves }
     case 'hold':
       return { ...c, tapAt: o.now }
     case 'settings':
@@ -262,14 +289,16 @@ function apply(c: Chat, o: Action): Chat {
       // Os passos entram embaixo do texto: o de antes da ferramenta já chegou inteiro e é da conversa.
       // Um bloco só de quebras de linha não vira texto: sem isto, ele tapava os passos.
       return { ...c, partial: c.partial[o.ws]?.trim() ? c.partial : without(c.partial, o.ws), live: { ...c.live, [o.ws]: { line: o.line, tools: o.tools, since: c.live[o.ws]?.since ?? Date.now() } } }
-    case 'front': {
-      const next = { ...c, front: o.ws, links: o.links, task: o.task ?? null }
-      if (!c.task || c.task.id === next.task?.id) return next
-      // Ao sair da conversa de uma tarefa, o cartão dela que ainda espera vem para a principal: numa
-      // conversa fechada, nada diria que ele espera.
-      const side = c.sides[c.task.id] ?? []
-      if (!side.some(waits)) return next
-      return { ...next, items: [...c.items, ...side.filter(waits)], sides: { ...c.sides, [c.task.id]: side.filter((it) => !waits(it)) } }
+    case 'front':
+      return { ...c, front: o.ws, links: o.links }
+    case 'side': {
+      const next = { ...c, side: o.id ? { id: o.id, task: o.task, note: o.note } : null }
+      if (!c.side || c.side.id === o.id) return next
+      // Ao fechar a ficha, o cartão dela que ainda espera vem para a principal: numa conversa fechada, nada diria que
+      // ele espera.
+      const left = c.sides[c.side.id] ?? []
+      if (!left.some(waits)) return next
+      return { ...next, items: [...c.items, ...left.filter(waits)], sides: { ...c.sides, [c.side.id]: left.filter((it) => !waits(it)) } }
     }
     case 'busy':
       return o.busy ? { ...c, busy: true } : { ...c, busy: false, live: {}, partial: {}, spoke: {} }
@@ -277,9 +306,8 @@ function apply(c: Chat, o: Action): Chat {
       return { ...c, live: without(c.live, o.ws), partial: { ...c.partial, [o.ws]: (c.partial[o.ws] ?? '') + o.text } }
     case 'task':
       return { ...c, tasks: { ...c.tasks, [o.task.id]: o.task } }
-    case 'side':
     case 'fate':
-      return c // a ficha ao lado (`In::Open`) e o recibo de cada mensagem: a tela de hoje não os mostra
+      return c // o recibo de cada mensagem, que a tela ainda não mostra
     case 'talk':
       return { ...c, talks: { ...c.talks, [o.id]: o.items } }
     case 'taskgone': {
@@ -294,9 +322,7 @@ function apply(c: Chat, o: Action): Chat {
     case 'clear':
       return { ...c, items: [], live: {}, partial: {}, spoke: {} }
     case 'mine':
-      // O «← conversa principal» manda `/frente`: sair da conversa da tarefa não é uma fala nela.
-      if (c.task && o.text === '/frente') return c
-      return add({ k: 'mine', text: o.text, images: o.images ?? [], id: o.id }, o.ws || undefined)
+      return add({ k: 'mine', text: o.text, images: o.images ?? [], id: o.id }, o.ws)
     case 'image':
       return c // a imagem vai direto às miniaturas (`pictures.tsx`), não à conversa
     case 'memory':
@@ -308,17 +334,23 @@ function apply(c: Chat, o: Action): Chat {
     case 'route':
       return { ...add({ k: 'route', ws: o.ws, why: o.why, line: o.line, back: o.back ?? null }, o.ws), turnWs: o.ws }
     case 'text': {
-      const next = answer(o.ws, { k: 'text', id: replyId(o), text: o.text, brief: o.brief })
+      const next = answer(o.ws, { k: 'text', id: replyId(o), text: o.text, brief: o.brief, ws: o.ws })
       return { ...next, spoke: { ...next.spoke, [o.ws]: true } }
     }
     case 'done': {
       const next = answer(o.ws, { k: 'done', turn: o })
       return { ...next, spoke: without(next.spoke, o.ws) }
     }
-    case 'event':
-      return { ...c, items: [...c.items, { k: 'event', e: o }] }
-    case 'note':
-      return add({ k: 'note', level: o.level, text: o.text }, o.ws || undefined)
+    case 'event': {
+      const at = START.includes(o.kind) || o.kind === 'pergunta' || o.kind === 'resumo' ? c.items.length : above(c)
+      return { ...c, items: [...c.items.slice(0, at), { k: 'event', e: o }, ...c.items.slice(at)] }
+    }
+    case 'note': {
+      if (o.level !== 'rule') return add({ k: 'note', level: o.level, text: o.text }, o.ws)
+      // A divisa entre a conversa de antes e a de agora: o cartão que ainda espera fica abaixo dela.
+      const at = tail(c.items)
+      return { ...c, items: [...c.items.slice(0, at), { k: 'note', level: o.level, text: o.text }, ...c.items.slice(at)] }
+    }
     case 'remembered':
       return add({ k: 'kept', id: o.id, text: o.text }, o.ws)
     case 'tap': {
@@ -335,11 +367,12 @@ function apply(c: Chat, o: Action): Chat {
     case 'proposal': {
       // Editada ou cancelada, a proposta volta com o mesmo id: o cartão que espera muda no lugar e pede
       // a decisão de novo. Um decidido (ou expirado) com o mesmo id fica como está. O novo entra na
-      // conversa da frente que o propôs: com outra tarefa aberta, na principal.
+      // conversa da frente que o propôs.
       const at = card(o.id)
       return at && at.it.decided === null
         ? at.put({ ...at.it, p: o, edited: at.it.edited || at.it.p.text !== o.text, tap: null, run: null })
-        : add({ k: 'card', p: o, decided: null, edited: false, tap: null, run: null, checked: null }, o.ws)
+        : // O cartão de uma ficha fechada nasce na principal: na conversa fechada, nada diria que ele espera.
+          add({ k: 'card', p: o, decided: null, edited: false, tap: null, run: null, checked: null }, c.side?.id === o.ws ? o.ws : null)
     }
     case 'running': {
       // Rodando, o cartão deixa de esperar: o «tentar de novo» de uma falha também passa por aqui.
@@ -357,66 +390,81 @@ function apply(c: Chat, o: Action): Chat {
   }
 }
 
-/** O evento do começo de uma tarefa: a conversa põe o bloco dela nesse lugar. */
+/** A memória que o painel mostra, do que o núcleo devolveu: a última resposta e, das duas listas do painel, a inteira e a
+ * do turno. Elas chegam em respostas separadas, às vezes no mesmo quadro. */
+export type Known = { last?: Memory; all?: Memory; turn?: Memory }
+export const heard = (k: Known, m: Memory): Known => ({ ...k, last: m, ...(m.turn ? { turn: m } : m.query === '' ? { all: m } : {}) })
+
+/** Onde começam os cartões que esperam no fim da conversa; com `ws`, só os desta frente. */
+export function tail(items: Item[], ws?: string): number {
+  let at = items.length
+  while (at > 0 && waits(items[at - 1]) && (ws === undefined || (items[at - 1] as Card).p.ws === ws)) at--
+  return at
+}
+
+/** Onde entra o que chega de um trabalho: acima do que espera o operador, com a resposta que o propôs. Assim a pergunta e
+ * o cartão ficam sempre junto da caixa. */
+function above(c: Chat): number {
+  let at = c.items.length
+  for (let i = at - 1; i >= 0; i--) {
+    const it = c.items[i]
+    const next = c.items[at]?.k
+    if (waits(it) || (it.k === 'event' && it.e.kind === 'pergunta' && it.e.task && c.tasks[it.e.task]?.state === ASKS)) at = i
+    // A resposta com o rodapé dela, logo acima do cartão que ela propôs.
+    else if ((it.k === 'done' && next === 'card') || (it.k === 'text' && (next === 'card' || next === 'done'))) at = i
+    // O começo de uma tarefa e a troca de frente não aparecem na conversa: não separam nada.
+    else if (it.k !== 'done' && !(it.k === 'route' && !it.back) && !(it.k === 'event' && it.e.kind !== 'analise' && START.includes(it.e.kind))) break
+  }
+  return at
+}
+
+/** O evento do começo de uma tarefa. */
 export const START = ['trabalho', 'pesquisa', 'analise']
 
-/** Uma linha da conversa: um item como veio, ou os eventos que a tela junta (o bloco de uma tarefa,
- * o lote de várias, a pergunta, os avisos seguidos), ou o resumo do dia, que fica sozinho. */
-export type Row = { k: 'item'; it: Item } | { k: 'start'; es: Event[] } | { k: 'ask'; e: Event } | { k: 'events'; es: Event[] } | { k: 'day'; e: Event }
+/** Uma linha da conversa: um item como veio, ou os eventos que a tela junta: o começo de uma tarefa (que só diz algo se
+ * uma mensagem não chegou a ela, ou se é uma análise), as que terminaram em seguida, a pergunta e os outros avisos. */
+export type Row = { k: 'item'; it: Item } | { k: 'start'; e: Event } | { k: 'ends'; es: Event[] } | { k: 'ask'; e: Event } | { k: 'events'; es: Event[] }
 
-/** O que a conversa mostra dos eventos: o começo de uma tarefa vira o bloco dela (e o fim dela some,
- * porque o bloco já o mostra), começos seguidos viram um lote, avisos seguidos viram uma linha só.
- * Frases de andamento seguidas viram um parágrafo só. */
+/** O que a conversa mostra dos eventos. O resultado de uma tarefa entra quando ela acaba, e não onde ela começou; o de
+ * uma análise fica no lugar dela. Frases de andamento seguidas viram um parágrafo só. */
 export function layout(items: Item[]): Row[] {
-  const started = new Set(items.flatMap((it) => (it.k === 'event' && START.includes(it.e.kind) && it.e.task ? [it.e.task] : [])))
-  // O fim de uma ação cujo cartão está à vista na conversa não se repete: o cartão já tem o link.
-  const shownLinks = new Set(items.flatMap((it) => (it.k === 'card' && it.decided?.link ? [it.decided.link.url] : [])))
+  const seen = (kinds: string[]) => new Set(items.flatMap((it) => (it.k === 'event' && kinds.includes(it.e.kind) && it.e.task ? [it.e.task] : [])))
+  const [analyses, over] = [seen(['analise']), seen(['tarefa'])]
+  // O fim de uma ação cujo cartão está à vista na conversa não se repete: o cartão já diz o que houve. O id da tarefa de
+  // uma ação começa pelo tipo dela («card:…»), e só ela não tem o que abrir.
+  const decided = new Set(items.flatMap((it) => (it.k === 'card' && it.decided ? [it.p.kind] : [])))
   const rows: Row[] = []
-  const add = (e: Event) => {
-    const last = rows.at(-1)
-    if (e.kind === 'pergunta') rows.push({ k: 'ask', e })
-    else if (e.kind === 'resumo') rows.push({ k: 'day', e })
-    else {
-      const k = START.includes(e.kind) && e.task ? 'start' : 'events'
-      // O lembrete, a análise e o que houve com o PR de um trabalho dizem algo na própria linha: ficam sozinhos.
-      const alone = (x: Event) => ['lembrete', 'analise', 'pr'].includes(x.kind)
-      if (last?.k === k && !alone(e) && !last.es.some(alone)) last.es.push(e)
-      else rows.push({ k, es: [e] })
-    }
-  }
-  // A tarefa que o cérebro começa no meio da resposta chega antes do texto dela: o bloco espera o
-  // fim do turno daquela frente e entra logo depois da resposta que o começou.
-  const open = new Set<string>()
-  const held = new Map<string, Event[]>()
-  const flush = (ws: string) => {
-    held.get(ws)?.forEach(add)
-    held.delete(ws)
-  }
+  let before: Item | undefined
   for (const it of items) {
-    // Uma rota nova da frente fecha o turno anterior dela, mesmo sem o fim (uma execução cortada).
-    if (it.k === 'route') {
-      flush(it.ws)
-      open.add(it.ws)
-    }
+    const last = rows.at(-1)
+    const same = before?.k === it.k
+    before = it
     if (it.k !== 'event') {
-      const last = rows.at(-1)
-      if (it.k === 'text' && it.brief && last?.k === 'item' && last.it.k === 'text' && last.it.brief) last.it = { ...last.it, text: `${last.it.text.trim()} ${it.text.trim()}` }
-      else rows.push({ k: 'item', it })
-      if (it.k === 'done') {
-        open.delete(it.turn.ws)
-        flush(it.turn.ws)
-      }
+      if (same && it.k === 'text' && it.brief && last?.k === 'item' && last.it.k === 'text' && last.it.brief) last.it = { ...last.it, text: `${last.it.text.trim()} ${it.text.trim()}` }
+      // A frente fica na barra: a conversa só diz a que ela trocou sozinha, para se poder voltar.
+      else if (it.k !== 'route' || it.back) rows.push({ k: 'item', it })
       continue
     }
-    const e = it.e
-    if (e.kind === 'tarefa' && e.task && started.has(e.task)) continue
-    if (e.kind === 'tarefa' && e.link && shownLinks.has(e.link.url)) continue
-    // A análise roda dentro do turno: a caixa dela entra na hora, antes da resposta.
-    if (START.includes(e.kind) && e.kind !== 'analise' && e.ws && open.has(e.ws)) held.set(e.ws, [...(held.get(e.ws) ?? []), e])
-    else add(e)
+    const { e } = it
+    if (e.kind === 'pergunta') rows.push({ k: 'ask', e })
+    else if (START.includes(e.kind) && e.task) {
+      if (e.kind === 'analise' || !over.has(e.task)) rows.push({ k: 'start', e })
+    } else if (e.kind === 'tarefa') {
+      if ((e.task && analyses.has(e.task)) || (!e.open && decided.has(e.task?.split(':')[0] ?? ''))) continue
+      if (last?.k === 'ends') last.es.push(e)
+      else rows.push({ k: 'ends', es: [e] })
+      // O lembrete, o resumo do dia e o que houve com o PR de um trabalho dizem algo na própria linha: ficam sozinhos.
+    } else if (last?.k === 'events' && ![e, ...last.es].some((x) => ['lembrete', 'resumo', 'pr'].includes(x.kind))) last.es.push(e)
+    else rows.push({ k: 'events', es: [e] })
   }
-  for (const ws of [...held.keys()]) flush(ws)
   return rows
+}
+
+/** O que um aviso diz, sem a hora nem a frente que o núcleo põe na frente da linha: elas ficam no `title`. */
+export function plain(e: Event): string {
+  const said = e.line.replace(/^(\d{4}-\d\d-\d\d )?\d\d:\d\d · /, '')
+  const text = e.ws && said.startsWith(`${e.ws} · `) ? said.slice(e.ws.length + 3) : said
+  return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
 /** A conversa com um trabalho, nos mesmos itens da principal. */

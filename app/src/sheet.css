@@ -1,0 +1,23 @@
+/* A ficha: o trabalho aberto ao lado da conversa, na mesma folha; na janela estreita, por cima dela. */
+.ficha { width: 460px; flex: none; position: relative; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); background: var(--bg2); --side: 22px; }
+.ficha > .fecha { position: absolute; right: 10px; top: 10px; z-index: 3; }
+.ficha > .topo-detalhe { flex: none; padding: 18px 48px 11px var(--side); border-bottom: 1px solid var(--line); }
+.topo-detalhe { display: flex; align-items: flex-start; gap: 11px; }
+.topo-detalhe > div { flex: 1; min-width: 0; }
+.topo-detalhe .marca { margin-top: 2px; }
+.topo-detalhe p { font-size: var(--t-s); }
+.ficha .column { padding-top: 18px; }
+.ficha .composer { padding-bottom: 14px; }
+.detalhe { display: flex; flex-direction: column; gap: 16px; }
+.detalhe .forte { font-size: 15px; }
+.detalhe .forte .agora { font-size: inherit; color: var(--fg); white-space: normal; }
+.detalhe .passos li { font-size: var(--t-s); }
+.extras { padding-bottom: 16px; }
+.extras > div:first-child { display: flex; flex-wrap: wrap; margin-left: -10px; }
+.detalhe .brief { color: var(--dim); font-size: var(--t-s); border-left: 2px solid var(--line); padding-left: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.detalhe .dobra > div > * { margin-top: 6px; }
+.detalhe .pe { font-size: var(--t-xs); color: var(--dim); overflow-wrap: anywhere; }
+
+@media (max-width: 1000px) {
+  .ficha { position: absolute; right: 0; top: 0; bottom: 0; width: min(440px, 100%); box-shadow: var(--shadow-pop); z-index: 6; }
+}

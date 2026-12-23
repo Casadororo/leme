@@ -24,11 +24,6 @@ function watch(page: Page) {
     const w = window as unknown as { lost: string[]; moved: string[] }
     w.lost = []
     w.moved = []
-    // A linha nova reserva 24px até ser desenhada (`content-visibility`): medida aqui, antes da pintura,
-    // ela daria um lugar que ninguém vê.
-    const sheet = new CSSStyleSheet()
-    sheet.replaceSync('.column > * { content-visibility: visible !important }')
-    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]
     const seen: string[] = []
     const places: number[] = []
     const flat = (s: string) => s.replace(/\s/g, '')
@@ -43,7 +38,7 @@ function watch(page: Page) {
         // texto de cima ainda está sendo revelado; subir é algo que sumiu acima, e o primeiro não se mexe.
         const top = Math.round(b.getBoundingClientRect().top - column.getBoundingClientRect().top)
         const by = places[i] === undefined ? 0 : top - places[i]
-        if (by < -1 || (i === 0 && by > 1)) w.moved.push(`${i}: ${places[i]} → ${top} ${b.className} ${b.textContent!.slice(0, 20)} | ${Array.from(column.querySelectorAll<HTMLElement>(':scope > *, .going > *')).map((e) => `${e.className || e.tagName}:${e.offsetHeight}`).join(' ')}`)
+        if (by < -1 || (i === 0 && by > 1)) w.moved.push(`${i}: ${places[i]} → ${top} ${b.className} ${b.textContent!.slice(0, 20)} | ${Array.from(column.querySelectorAll<HTMLElement>(':scope > *, .resposta > *')).map((e) => `${e.className || e.tagName}:${e.offsetHeight}`).join(' ')}`)
         places[i] = top
       })
     }).observe(document.body, { childList: true, subtree: true, characterData: true })
@@ -58,15 +53,17 @@ const gone = (page: Page) =>
 
 test('texto, ferramentas, texto: nada some nem muda de lugar, e a conversa recarregada e reaberta é a mesma', async () => {
   const demo = demoDir()
-  const texts = (page: Page) => page.locator('.column > .text:not(.note)')
+  const texts = (page: Page) => page.locator('.column .resposta > .text')
   const same = async (page: Page) => {
     await expect(texts(page)).toHaveText([INTRO, ANSWER, LAST])
     // Só a frase de andamento é mais apagada, e só ela não tem «Ouvir».
-    await expect(page.locator('.column > .text.remark')).toHaveText([INTRO])
+    await expect(page.locator('.column .resposta > .text.remark')).toHaveText([INTRO])
     await expect(page.getByTestId('ouvir')).toHaveCount(2)
     // A frase não se repete nos passos.
-    await page.locator('.done summary').last().click()
-    await expect(page.locator('.done ol').last().locator('li')).not.toContainText([INTRO])
+    await page.getByTestId('rodape').last().locator('button[aria-expanded]').first().click()
+    const steps = page.getByTestId('passos-da-resposta').last().locator('li')
+    await expect(steps.first()).toBeVisible()
+    for (const step of await steps.allTextContents()) expect(step).not.toContain(INTRO)
   }
   try {
     let app = await launch({ demo })
@@ -76,9 +73,9 @@ test('texto, ferramentas, texto: nada some nem muda de lugar, e a conversa recar
       await watch(page)
       await say(page, 'me explica passo a passo a duplicação')
       // Os passos entram embaixo do texto de antes deles.
-      await expect(page.locator('.going .think')).toBeVisible()
+      await expect(page.getByTestId('live')).toBeVisible()
       await expect(texts(page)).toHaveText([INTRO])
-      await expect(page.locator('.done')).toHaveCount(1)
+      await expect(page.getByTestId('rodape')).toHaveCount(1)
       await same(page)
       expect(await gone(page)).toEqual({ lost: [], moved: [] })
       await page.reload()
@@ -105,8 +102,8 @@ test('interromper no meio deixa na tela o que já tinha passado', async () => {
     await say(page, 'olha a importação até eu parar')
     await expect(page.getByTestId('partial')).toHaveText('A duplicação voltou pela')
     await say(page, '/parar')
-    await expect(page.locator('.done')).toHaveCount(1)
-    await expect(page.locator('.column > .text:not(.note)')).toHaveText([INTRO, 'A duplicação voltou pela'])
+    await expect(page.getByTestId('rodape')).toHaveCount(1)
+    await expect(page.locator('.column .resposta > .text')).toHaveText([INTRO, 'A duplicação voltou pela'])
     expect((await gone(page)).lost).toEqual([])
   } finally {
     await close()
@@ -118,17 +115,17 @@ test('dez leituras com uma frase antes de cada: um parágrafo de andamento só, 
   const all = Array.from({ length: 10 }, (_, i) => `Vou ver o ponto ${i + 1}.`).join(' ')
   const check = async () => {
     // Um aviso que chega no meio do turno separa o parágrafo; fora isso, é um só.
-    const remarks = page.locator('.column > .text.remark')
+    const remarks = page.locator('.column .resposta > .text.remark')
     expect((await remarks.allTextContents()).map((t) => t.trim()).join(' ')).toBe(all)
     expect(await remarks.count()).toBeLessThanOrEqual(2)
-    await expect(page.locator('.column > .text:not(.note)').last()).toHaveText('Li os dez pontos: a duplicação está na importação em lote.')
+    await expect(page.locator('.column .resposta > .text').last()).toHaveText('Li os dez pontos: a duplicação está na importação em lote.')
     await expect(page.getByTestId('ouvir')).toHaveCount(1)
   }
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await watch(page)
     await say(page, 'faz as dez leituras')
-    await expect(page.locator('.done')).toHaveCount(1, { timeout: 15_000 })
+    await expect(page.getByTestId('rodape')).toHaveCount(1, { timeout: 15_000 })
     await check()
     expect((await gone(page)).lost).toEqual([])
     await page.reload()

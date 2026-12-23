@@ -105,4 +105,8 @@ agenda?: string | null,
 /**
  * O uuid da mensagem do operador que a pediu. Sem ele, não se sabe qual foi.
  */
-from: string | null, };
+from: string | null, 
+/**
+ * O cartão que a aprovou, numa ação: é lá que se vê como ela acabou.
+ */
+proposal: number | null, };

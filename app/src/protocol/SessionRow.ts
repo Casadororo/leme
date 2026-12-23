@@ -23,4 +23,8 @@ resume: string | null,
 /**
  * A linha que «encerrar» manda.
  */
-close: string, };
+close: string, 
+/**
+ * A tarefa do pedido que ela faz agora: é dela o passo de agora e a linha de «parar».
+ */
+task: string | null, };

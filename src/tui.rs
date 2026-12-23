@@ -1111,6 +1111,7 @@ mod tests {
                 question: "por que duplica?".into(),
                 text: "Resposta direta\n\nO lote grava antes.".into(),
                 back: "pedidos".into(),
+                task: None,
             }),
         };
         app.out(front());
@@ -1200,7 +1201,7 @@ mod tests {
             .map(String::from)
             .into();
         let card = [
-            "proposta 1 · envio no Slack · T2",
+            "proposta 1 · Enviar no Slack · T2",
             "  para: C0LOJA42 · no fio 1765800000.000100",
             "  │ A duplicação voltou pela importação em lote, não pelo webhook.",
             "  │ Correção no PR acme/loja#31; aviso aqui quando entrar.",
@@ -1262,7 +1263,7 @@ id: None,
                 detail: None,
                 id: 1,
                 kind: "envio".into(),
-                title: "envio no Slack".into(),
+                title: "Enviar no Slack".into(),
                 tier: "T2".into(),
                 to: "C0LOJA42 · no fio 1765800000.000100".into(),
                 text: card[2..4].join("\n"),
