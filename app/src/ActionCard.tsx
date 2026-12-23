@@ -2,11 +2,12 @@
 // pergunta o tipo da ação. O que muda vem do núcleo no protocolo: o verbo («Criar»), o verbo em andamento («Criando…»),
 // o feito («Criado»), o que se pode trocar e o link do que a ação criou. O texto exato está sempre à vista: um comprido
 // demais rola dentro do cartão, que diz que ele continua; decidido, vira uma linha.
-import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Boards } from './Boards'
 import { headed, type Card, type Proposal } from './chat'
 import { Icon, KIND_ICON } from './icons'
 import { Fold } from './Mark'
+import { message } from './markdown'
 import { OpenLink } from './pieces'
 import { Moves } from './Mover'
 import type { Choice } from './protocol/Choice'
@@ -95,7 +96,7 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
         <textarea className="edita" aria-label="texto da proposta" data-edicao autoFocus value={draft} rows={2} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && (e.preventDefault(), setDraft(null))} />
       ) : (
         <blockquote ref={watch} className={`cartao-texto exact ${titled ? 'com-nome' : ''}`} data-testid="texto-do-cartao" style={expanded ? undefined : { maxHeight: TALL }}>
-          {paragraphs(p.text)}
+          <Text p={p} />
         </blockquote>
       )}
       {waiting && ((chose && !pick) || expanded) && (
@@ -210,6 +211,12 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
   )
 }
 
+/** O texto que vai sair. O do Slack aparece formatado, como chega lá; os outros, como estão escritos. */
+function Text({ p }: { p: Proposal }) {
+  const html = useMemo(() => (p.kind === 'envio' ? message(p.text) : null), [p.kind, p.text])
+  return html ? <div className="md" dangerouslySetInnerHTML={{ __html: html }} /> : paragraphs(p.text)
+}
+
 /** O texto exato, com cada parágrafo no lugar dele: as linhas em branco continuam no texto (quem copia leva o que vai
  * sair), e o respiro entre os parágrafos é o da folha. */
 const paragraphs = (text: string) => text.split(/(\n{2,})/).map((x, i) => (i % 2 ? x : <p key={i}>{x}</p>))
@@ -300,7 +307,9 @@ function Line({ c, status }: { c: Card; status: string }) {
           <p className="dim">
             {p.title} · <span className="to">{p.to}</span>
           </p>
-          <div className="exact">{paragraphs(p.text)}</div>
+          <div className="exact">
+            <Text p={p} />
+          </div>
         </div>
       </Fold>
     </div>

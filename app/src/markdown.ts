@@ -1,9 +1,9 @@
 // A resposta do cérebro em markdown, para a área do texto. Ela pode trazer texto de terceiros (Slack,
 // web), então nada do que vem do modelo vira HTML ativo: HTML cru sai escapado, imagem não carrega
 // (fica o texto alternativo e o endereço, como texto) e link só sai para http, https e mailto, que o
-// processo principal abre no navegador do sistema. O cartão de proposta não passa por aqui: ele
-// mostra o texto exato que vai sair.
-import { Marked, type Token } from 'marked'
+// processo principal abre no navegador do sistema. Dos cartões de proposta, só a mensagem do Slack passa por
+// aqui (`message`); os outros mostram o texto exato que vai sair.
+import { Marked, type MarkedExtension, type Token } from 'marked'
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 
@@ -13,7 +13,7 @@ const raw = (t: Token) => {
   if ('escaped' in t) t.escaped = false
 }
 
-const md = new Marked({
+const options: MarkedExtension = {
   gfm: true,
   // Uma quebra de linha é uma quebra de linha, como na tela de antes e no Obsidian.
   breaks: true,
@@ -27,7 +27,33 @@ const md = new Marked({
     },
     image: ({ href, text }) => `<span class="img">[imagem: ${esc(text)}] ${esc(href)}</span>`,
   },
+}
+const md = new Marked(options)
+
+// O cartão do Slack: o endereço de um link fica à vista.
+const slack = new Marked(options, {
+  renderer: {
+    link({ href, tokens }) {
+      const text = this.parser.parseInline(tokens)
+      return [href, href.replace(/^(https?:\/\/|mailto:)/, '')].map(esc).includes(text) ? text : `${text} (${esc(href)})`
+    },
+  },
 })
+const CODE = '`[^`\\n]+`'
+const END = `(?:[^\\s*\`]|${CODE})`
+const JOINS = '[*_\\p{L}\\p{N}]'
+const BOLD = new RegExp(`\`\`\`[^]*?\`\`\`|${CODE}|(?<!${JOINS})(\\*${END}(?:(?:[^*\`\\n]|${CODE})*${END})?\\*)(?!${JOINS})`, 'gu')
+/** O que se lê, sem espaço, pontuação nem marca de formatação. */
+const read = (s: string) => s.replace(/[\s\p{P}|>`~+=<^]/gu, '')
+
+/** Uma mensagem do Slack como ela chega lá: `*assim*` é negrito (o núcleo a manda assim, `slack::for_connector`).
+ * `null` se a formatação esconderia alguma palavra: quem aprova lê tudo o que vai sair, e o cartão mostra o texto cru. */
+export function message(text: string): string | null {
+  const html = slack.parse(text.replace(BOLD, (all, bold?: string) => (bold ? `*${bold}*` : all)), { async: false })
+  const seen = new DOMParser().parseFromString(html, 'text/html').body.textContent ?? ''
+  // O número de uma lista é a tela que põe.
+  return read(seen) === read(text.replace(/^\s*\d+[.)] /gm, '')) ? html : null
+}
 
 /** O HTML de `text`. Uma cerca de código aberta é código até o fim; o resto do que ainda chega passa antes por `tidy`.
  * `words` muda só as palavras: nem o código nem o endereço de um link. */

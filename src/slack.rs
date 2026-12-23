@@ -116,11 +116,39 @@ pub fn approved(args: &Value) -> Res<Value> {
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or("falta o texto")?;
-    let mut input = json!({"channel_id": canal, "message": crate::actions::plain_text(texto)?});
+    let texto = for_connector(&crate::actions::plain_text(texto)?);
+    let mut input = json!({"channel_id": canal, "message": texto});
     if let Some(fio) = args["fio"].as_str().filter(|s| !s.is_empty()) {
         input["thread_ts"] = fio.into();
     }
     Ok(input)
+}
+
+/// O negrito do Slack (`*assim*`) como o conector o quer (`**assim**`): ele lê Markdown comum, e o de um asterisco
+/// só chegava em itálico (conferido em mensagens enviadas). O cartão mostra o mesmo negrito
+/// (`app/src/markdown.ts`). O que está em código fica como está.
+fn for_connector(text: &str) -> String {
+    static BOLD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let code = "`[^`\n]+`";
+        let end = format!(r"(?:[^\s*`]|{code})");
+        regex::Regex::new(&format!(
+            r"(?s:```.*?```)|{code}|\*{end}(?:(?:[^*`\n]|{code})*{end})?\*"
+        ))
+        .unwrap()
+    });
+    let joins = |c: Option<char>| c.is_some_and(|c| c == '*' || c == '_' || c.is_alphanumeric());
+    BOLD.replace_all(text, |m: &regex::Captures| {
+        let m = m.get(0).unwrap();
+        let (before, after) = (&text[..m.start()], &text[m.end()..]);
+        match m.as_str().starts_with('`')
+            || joins(before.chars().next_back())
+            || joins(after.chars().next())
+        {
+            true => m.as_str().to_string(),
+            false => format!("*{}*", m.as_str()),
+        }
+    })
+    .into_owned()
 }
 
 /// Onde o núcleo grava o nome que `resolve` leu; o que o modelo mandar aqui é jogado fora
@@ -347,7 +375,8 @@ pub fn send(cfg: &Config, args: &Value, watch: Option<&worker::Watch>) -> Res<Do
                 &cfg,
                 &format!(
                     "Leia as mensagens mais recentes {place}. A primeira linha da resposta é SIM se há uma \
-                     mensagem enviada agora com exatamente este texto, senão NÃO:\n{ask}"
+                     mensagem enviada agora com exatamente este texto, senão NÃO (as marcas de negrito, de \
+                     itálico e de link podem vir diferentes):\n{ask}"
                 ),
             )
             .map(|o| o.text);
@@ -382,6 +411,27 @@ pub mod tests {
             })
             .map(|p| serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn the_bold_of_slack_arrives_as_bold() {
+        let sent =
+            |t: &str| approved(&json!({"canal": "C1", "texto": t})).unwrap()["message"].clone();
+        for (text, message) in [
+            ("*Caminho*\n• o _59_ (B3)", "**Caminho**\n• o _59_ (B3)"),
+            ("*a* *b*, *o `x*y` c*.", "**a** **b**, **o `x*y` c**."),
+            // Já no jeito do conector, código, conta, lista e asterisco solto.
+            ("**a** e ***b***", "**a** e ***b***"),
+            (
+                "`*.rs`, `*.ts` e ```\n*x*\n```",
+                "`*.rs`, `*.ts` e ```\n*x*\n```",
+            ),
+            ("2*3*4 = 24", "2*3*4 = 24"),
+            ("* um\n* dois", "* um\n* dois"),
+            ("nota* e *outra", "nota* e *outra"),
+        ] {
+            assert_eq!(sent(text), message);
+        }
     }
 
     /// O cartão mostra de quem é o id, lido no Slack, e não o nome que o modelo deu: com os dois

@@ -184,13 +184,13 @@ test('no app: a resposta em markdown, o link fora da janela, o cartão com o tex
     }, pieces)
     expect(overflow).toBe(0)
 
-    // O cartão de proposta mostra o texto exato que vai sair, sem renderizar.
+    // O cartão de uma mensagem do Slack mostra o texto como ele chega lá.
     await box.fill('responde no fio do time que voltou por outro motivo')
     await box.press('Enter')
     const card = page.getByTestId('proposta-1')
     // O texto que cabe aparece inteiro, como ele é.
-    await expect(card.getByTestId('texto-do-cartao')).toHaveText(/pela \*importação em lote\*, não pelo webhook/)
-    await expect(card.locator('blockquote :is(em, strong)')).toHaveCount(0)
+    await expect(card.getByTestId('texto-do-cartao')).toHaveText(/pela importação em lote, não pelo webhook/)
+    await expect(card.locator('blockquote strong')).toHaveText('importação em lote')
 
     // Depois da resposta alta, a conversa continua seguindo o fim: o cartão fica à vista.
     await expect.poll(() => page.locator('.talk').evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight)).toBeLessThan(40)
@@ -243,5 +243,33 @@ test('no app: o HTML de um texto aparece como texto, e a janela só roda o que �
   } finally {
     await close()
     await removeDir(demo)
+  }
+})
+
+test('o cartão do Slack mostra a formatação sem esconder nada do que vai sair', async () => {
+  const { page, main, close } = await launch({ inspect: true })
+  const show = async (id: number, text: string, kind = 'envio') => {
+    const card = { t: 'proposal', id, ws: 'geral', at: 0, kind, title: 'Enviar no Slack', tier: 'T2', to: '#loja', text, rationale: '', lines: [], boards: [], checks: [], bad: [], needs_enter: true, verb: 'Enviar', doing: 'Enviando', done: 'Enviado', summary: '', whole: true, tier_label: '', open: false }
+    await main(`require('electron').BrowserWindow.getAllWindows()[0].webContents.send('leme:out', ${JSON.stringify(card)})`)
+    return page.getByTestId(`proposta-${id}`).getByTestId('texto-do-cartao')
+  }
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const text = await show(1, '*O que muda*\n• o _prazo_ e o `*.csv`\n\n1. *a* e 2 * 3\n\n[a página](https://example.com/x) para <@U0ANA|Ana>, <!channel>')
+    await expect(text.locator('strong')).toHaveText(['O que muda', 'a'])
+    await expect(text.locator('em')).toHaveText('prazo')
+    await expect(text.locator('code')).toHaveText('*.csv')
+    await expect(text.locator('li')).toHaveText('a e 2 * 3')
+    // O endereço de um link e as menções ficam à vista.
+    await expect(text).toContainText('a página (https://example.com/x) para <@U0ANA|Ana>, <!channel>')
+    // O que a formatação esconderia aparece como está escrito.
+    for (const [i, hidden] of ['*oi*\n\n[nota]: https://example.com/y "z"', '*oi* &#97;migo', '*oi*\n\n```segredo\nx\n```'].entries()) {
+      await expect(await show(10 + i, hidden)).toHaveText(hidden)
+      await expect((await show(10 + i, hidden)).locator('strong')).toHaveCount(0)
+    }
+    // Os outros cartões continuam com o texto como ele é.
+    await expect(await show(20, '*oi*', 'card')).toHaveText('*oi*')
+  } finally {
+    await close()
   }
 })
