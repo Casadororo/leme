@@ -1031,7 +1031,23 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
     });
     // Os cartões que ainda esperam vêm no fim, como estão no banco: é o que o operador tem a decidir.
     let waiting = actions::waiting(&chat.c)?;
+    let mut back = HashSet::new();
     for o in saved(&cfg.data_dir.join(SCREEN), KEEP) {
+        match &o {
+            Out::Mine { id: Some(id), .. } => {
+                back.insert(id.clone());
+            }
+            Out::Fate { id, fate, note, to } => {
+                let f = requests::Fate {
+                    id: id.clone(),
+                    fate: fate.clone(),
+                    note: note.clone(),
+                    to: to.clone(),
+                };
+                chat.fated.insert(id.clone(), f);
+            }
+            _ => {}
+        }
         match &o {
             Out::Proposal { id, .. }
             | Out::Running { id, .. }
@@ -1057,10 +1073,13 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
         ),
         ws: String::new(),
     });
-    // Os recibos de antes já estão na conversa guardada: daqui em diante vai só o que mudar.
-    // ponytail: um que mudou no último segundo antes de uma queda só vai quando mudar de novo.
-    let sent = requests::fates(&chat.c)?.into_iter();
-    chat.fated = sent.map(|f| (f.id.clone(), f)).collect();
+    // Os recibos de antes já estão na conversa guardada: daqui em diante vai só o que mudar, e o que mudou no
+    // último segundo antes de fechar (`fates`). O de uma mensagem que não voltou à tela não vai.
+    for f in requests::fates(&chat.c)? {
+        if !back.contains(&f.id) {
+            chat.fated.insert(f.id.clone(), f);
+        }
+    }
     // Os pedidos que o leme não terminou antes de fechar voltam à fila, na ordem.
     if let Err(e) = chat.pick_up(true) {
         chat.note(Level::Warn, format!("erro nos pedidos: {e}"));
@@ -1636,6 +1655,20 @@ impl<'a> Chat<'a> {
             "/clear" => {
                 self.out(Out::Clear);
                 self.seen.clear();
+                // E o que ainda vai ser respondido: sem a pergunta, a resposta cairia embaixo de outra.
+                let open: Vec<i64> = (self.running.values().map(|r| r.n))
+                    .chain(self.queue.iter().map(|w| w.n))
+                    .collect();
+                for m in requests::these(&self.c, &open)? {
+                    if !self.is_side(&m.ws) {
+                        self.out(Out::Mine {
+                            id: Some(requests::origin(&self.c, m.n)?),
+                            text: m.text,
+                            images: m.images,
+                            ws: String::new(),
+                        });
+                    }
+                }
                 for id in self.pending.clone() {
                     self.show(id)?;
                 }
@@ -1681,7 +1714,7 @@ impl<'a> Chat<'a> {
                             Level::Text,
                             format!("não há a frente «{ws}»; /frente {ws} cria"),
                         );
-                    } else {
+                    } else if !self.move_queued(&ws)? {
                         if let Err(e) = self.unlearn_last(&ws) {
                             self.note(
                                 Level::Warn,
@@ -1928,7 +1961,6 @@ impl<'a> Chat<'a> {
         if shown != id {
             requests::born(&self.c, &shown, &id, requests::SAME, "")?;
         }
-        let ws = route.ws.clone();
         let w = Waiting {
             n,
             id,
@@ -1940,6 +1972,13 @@ impl<'a> Chat<'a> {
             from,
             back: None,
         };
+        self.place(w)?;
+        Ok(shown)
+    }
+
+    /// Começa a mensagem, ou a põe na fila da conversa dela.
+    fn place(&mut self, w: Waiting) -> Res<()> {
+        let ws = w.route.ws.clone();
         if self.running.contains_key(&ws) || self.offline.is_some() {
             // Sem conseguir oferecer, ela espera a vez na fila.
             let soon = self.offer(&w).unwrap_or(false);
@@ -1962,10 +2001,9 @@ impl<'a> Chat<'a> {
                     n => format!("na fila: vai quando os {n} antes dela terminarem"),
                 },
             );
-            return Ok(shown);
+            return Ok(());
         }
-        self.start(w)?;
-        Ok(shown)
+        self.start(w)
     }
 
     /// Começa o que já pode começar da fila: a primeira mensagem de cada frente livre. Sem rede, nada sai: o
@@ -2358,6 +2396,53 @@ impl<'a> Chat<'a> {
         self.out(Out::Queue { items });
     }
 
+    /// `/mover` com a mensagem ainda na fila: ela mesma troca de frente. Mandada de novo, seriam dois pedidos
+    /// iguais, e os dois agiriam. `false` se ela já saiu da fila.
+    fn move_queued(&mut self, to: &str) -> Res<bool> {
+        let Some(last) = &self.last_id else {
+            return Ok(false);
+        };
+        let at = self.queue.iter().position(|w| {
+            self.in_line(w) && requests::origin(&self.c, w.n).is_ok_and(|id| id == *last)
+        });
+        let Some(at) = at else {
+            return Ok(false);
+        };
+        let (id, ws) = (&self.queue[at].id, self.queue[at].route.ws.clone());
+        // Oferecida ao turno que roda lá, ela tem de sair da caixa dele antes de ele a ler.
+        if let Some(r) = self.running.get(&ws)
+            && self.cfg.backend == crate::config::Backend::Claude
+        {
+            let mut inbox = r.inbox.lock().unwrap();
+            let before = inbox.waiting.len();
+            inbox.waiting.retain(|m| m.id != *id);
+            if inbox.waiting.len() == before {
+                drop(inbox);
+                self.note(
+                    Level::Warn,
+                    format!("ela já está indo para «{ws}»: espere a resposta e mova de novo"),
+                );
+                return Ok(true);
+            }
+        }
+        let Some(mut w) = self.queue.remove(at) else {
+            return Ok(false);
+        };
+        requests::change(&self.c, w.n, to)?;
+        let now = time::now_ms();
+        w.from = self.here(now).filter(|h| h != to);
+        w.route = Route {
+            ws: to.into(),
+            why: Why::Moved,
+        };
+        w.moved = true;
+        self.opened = None;
+        self.current = Some((to.into(), now));
+        self.last_round = Some((to.into(), w.body.clone(), None));
+        self.place(w)?;
+        Ok(true)
+    }
+
     /// `/mover` e «voltar para …»: a rodada da mensagem que foi para a frente errada deixa de ser
     /// dela, e com ela o canal e o fio que ensinou. Com a rodada já gravada, pelo id (no banco e no
     /// log, que o `rebuild` aplica por último); com o turno ainda sem rodada (rodando, na fila),
@@ -2570,15 +2655,15 @@ impl<'a> Chat<'a> {
         actions::open_at(&file, &ws, &body, &b.session, kept)?;
         // A volta de uma análise é da mensagem que a pediu, se se sabe qual; o pedido reencontrado pelas
         // palavras (`asked_with`) pode ser outro.
-        let id = match &back {
+        let asker = match &back {
             Some(b) => tasks::load(&tasks::path(cfg, &b.task))
                 .ok()
-                .and_then(|s| s.task.from)
-                .unwrap_or_default(),
-            None => requests::origin(&self.c, n)?,
+                .and_then(|s| s.task.from),
+            None => Some(requests::origin(&self.c, n)?),
         };
         actions::edit_turn(&file, |t| {
-            (t["id"], t["cobra"]) = (id.into(), (!charged.is_empty()).into());
+            t["id"] = asker.clone().unwrap_or_default().into();
+            t["cobra"] = (!charged.is_empty()).into();
         })?;
         // A oferta do turno anterior da frente, que um «sim» curto aceita. O da volta de uma análise já valeu.
         if back.is_none() {
@@ -2618,10 +2703,6 @@ impl<'a> Chat<'a> {
         if self.running.len() == 1 {
             self.out(Out::Busy { busy: true });
         }
-        let asker = match back {
-            Some(_) => None,
-            None => Some(requests::origin(&self.c, n)?),
-        };
         self.out(Out::Answers {
             ws: ws.clone(),
             id: asker,
@@ -8481,6 +8562,127 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// A mensagem que espera na fila é uma só: o `/clear` a devolve à tela, com a que se responde agora, e o
+    /// `/mover` a muda de frente ali mesmo, sem rede ou atrás de um turno. Mandada de novo, ela agiria duas vezes.
+    #[test]
+    fn a_waiting_message_comes_back_after_a_clear_and_moves_without_a_copy() {
+        brain::tests::use_fake_claude();
+        let cfg = thread_config("fila-uma-so");
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let rows = |r: &Chat| -> Vec<(String, String, Option<String>)> {
+            let mut q =
+                r.c.prepare("SELECT id, ws, fate FROM request ORDER BY n")
+                    .unwrap();
+            let l = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
+            l.unwrap().map(Result::unwrap).collect()
+        };
+        let sent = |what: &str| {
+            let all = std::fs::read_to_string(brain::work_dir(&cfg).unwrap().join("prompts.txt"));
+            let all = all.unwrap_or_default();
+            all.lines().filter(|l| l.contains(what)).count()
+        };
+        let cleared = |r: &mut Chat| -> Vec<(String, Option<String>)> {
+            unbusy(&rx);
+            r.handle("/clear").unwrap();
+            let outs = unbusy(&rx);
+            let at = outs.iter().position(|o| *o == Out::Clear).unwrap();
+            let mine = |o: &Out| match o {
+                Out::Mine { text, id, .. } => Some((text.clone(), id.clone())),
+                _ => None,
+            };
+            outs[at..].iter().filter_map(mine).collect()
+        };
+
+        r.input(In::Online { on: false }).unwrap();
+        for text in ["lembra do frete?", "conta os arquivos"] {
+            r.input(line(text)).unwrap();
+        }
+        let ids: Vec<_> = rows(&r).into_iter().map(|(id, ..)| Some(id)).collect();
+        assert_eq!(
+            cleared(&mut r),
+            [
+                ("lembra do frete?".to_string(), ids[0].clone()),
+                ("conta os arquivos".to_string(), ids[1].clone())
+            ]
+        );
+        r.handle("/mover loja").unwrap();
+        assert_eq!((r.queue.len(), rows(&r).len()), (2, 2));
+        r.input(In::Online { on: true }).unwrap();
+        r.settle().unwrap();
+        let done = Some("respondido".to_string());
+        let is = rows(&r).into_iter().map(|(_, ws, fate)| (ws, fate));
+        assert_eq!(
+            is.collect::<Vec<_>>(),
+            [
+                ("geral".to_string(), done.clone()),
+                ("loja".to_string(), done.clone())
+            ]
+        );
+        assert_eq!(
+            (sent("lembra do frete?"), sent("conta os arquivos")),
+            (1, 1)
+        );
+
+        // Atrás de um turno que roda, e já oferecida a ele.
+        r.input(line("@geral devagar: soma os pedidos")).unwrap();
+        r.input(line("e lista a raiz")).unwrap();
+        let shown: Vec<_> = cleared(&mut r).into_iter().map(|(text, _)| text).collect();
+        assert_eq!(shown, ["devagar: soma os pedidos", "e lista a raiz"]);
+        r.handle("/mover pedidos").unwrap();
+        assert_eq!((r.queue.len(), r.running.len()), (0, 2));
+        r.settle().unwrap();
+        assert_eq!((rows(&r).len(), sent("e lista a raiz")), (4, 1));
+        assert_eq!(rows(&r)[3].1, "pedidos");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O recibo que mudou no último segundo antes de fechar chega ao abrir; o que a tela já mostrou não vai de
+    /// novo.
+    #[test]
+    fn a_receipt_that_changed_as_leme_closed_reaches_the_screen() {
+        brain::tests::use_fake_claude();
+        let cfg = config("recibo-fechando");
+        cfg.ensure_data_dir().unwrap();
+        let fates = || {
+            let ((itx, irx), (otx, orx)) = (channel(), channel());
+            let engine = {
+                let cfg = cfg.clone();
+                std::thread::spawn(move || core(&cfg, irx, otx, true).map_err(|e| e.to_string()))
+            };
+            // Duas passadas inteiras depois da abertura.
+            std::thread::sleep(EVENTS_EVERY * 3);
+            itx.send(In::Quit).unwrap();
+            engine.join().unwrap().unwrap();
+            let outs: Vec<Out> = orx.try_iter().collect();
+            let opened = outs
+                .iter()
+                .position(|o| {
+                    matches!(
+                        o,
+                        Out::Note {
+                            level: Level::Rule,
+                            ..
+                        }
+                    )
+                })
+                .unwrap();
+            let fate = |o: &Out| match o {
+                Out::Fate { fate, .. } => Some(fate.clone()),
+                _ => None,
+            };
+            outs[opened..].iter().filter_map(fate).collect::<Vec<_>>()
+        };
+        let outs = run(&cfg, vec![line("oi")]);
+        assert!(
+            !outs.iter().any(|o| matches!(o, Out::Fate { .. })),
+            "{outs:#?}"
+        );
+        assert_eq!(fates(), ["respondido"]);
+        assert!(fates().is_empty(), "esse a tela já tem");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// O turno que já usou uma ferramenta não volta à fila: de novo, ele poderia agir duas vezes. A resposta
     /// atrasada que chegou no que voltou aparece.
     #[test]
@@ -9520,6 +9722,15 @@ pub mod tests {
         std::fs::remove_file(&down).unwrap();
         itx.send(line("voltou?")).unwrap();
         until(&done);
+        // A tela sabe de quem ela é, e não a põe embaixo da última mensagem.
+        let to = until(&|o| matches!(o, Out::Answers { .. }));
+        let asked: String = (db::open(&cfg.db_path()).unwrap())
+            .query_row("SELECT id FROM request WHERE n = 1", [], |r| r.get(0))
+            .unwrap();
+        assert!(
+            matches!(&to, Out::Answers { id: Some(id), .. } if *id == asked),
+            "{to:?}"
+        );
         let back = until(&done);
         assert!(
             matches!(&back, Out::Done { contaminated: true, cost, .. } if *cost > 0.0),

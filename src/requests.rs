@@ -126,6 +126,20 @@ pub fn add(
     Ok(c.last_insert_rowid())
 }
 
+/// As mensagens destes números, na ordem em que chegaram.
+pub fn these(c: &Connection, ns: &[i64]) -> Res<Vec<Request>> {
+    list(
+        c,
+        &format!("n IN (SELECT value FROM json_each('{}'))", json!(ns)),
+    )
+}
+
+/// A mensagem `n`, que ninguém leu ainda, passa para a frente `ws`.
+pub fn change(c: &Connection, n: i64, ws: &str) -> Res<()> {
+    c.execute("UPDATE request SET ws = ?2 WHERE n = ?1", params![n, ws])?;
+    Ok(())
+}
+
 /// Quando a mensagem `n` chegou.
 pub fn came(c: &Connection, n: i64) -> Res<i64> {
     Ok(c.query_row("SELECT at FROM request WHERE n = ?1", [n], |r| r.get(0))?)
