@@ -4,7 +4,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { again, demoDir, launch, removeDir } from './app'
+import { again, demoDir, launch, openRow, removeDir, row, say } from './app'
 
 const asked = (demo: string) => {
   const f = path.join(demo, 'atalho.txt')
@@ -74,6 +74,18 @@ test('a segunda instância (--mostrar) acorda o leme aberto com o cursor na caix
       await page.keyboard.type(' amanhã?')
       await expect(box).toHaveValue('o lote entra amanhã?')
       expect(page.context().pages().filter((p) => !p.url().startsWith('devtools'))).toHaveLength(1)
+
+      // Quem escrevia a uma tarefa quando abriu as configurações também cai na caixa do leme, e não na dela.
+      await say(page, '/fundo por que a importação em lote duplica?')
+      await openRow(row(page, 'pesquisa'))
+      const side = page.getByLabel(/^perguntar sobre /)
+      await side.fill('e o prazo')
+      await openShortcut(page)
+      expect(await again(demo, env)).toBe(0)
+      await expect(dialog).toBeHidden()
+      await page.keyboard.type('oi')
+      await expect(box).toHaveValue('oi')
+      await expect(side).toHaveValue('e o prazo')
     } finally {
       await close()
     }

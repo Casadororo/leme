@@ -57,14 +57,16 @@ export function useFocus(box: RefObject<HTMLElement | null>, polite = false) {
 }
 
 /** Abre um diálogo por cima de tudo, com a mesma volta do foco. O navegador também o devolve ao botão que o abriu, e depois
- * do Esc isso parece coisa do teclado: aqui vale só quem tinha o foco ao abrir. */
+ * do Esc isso parece coisa do teclado: aqui vale quem tinha o foco ao abrir, a não ser que ele já esteja num campo (o
+ * atalho do sistema fecha tudo e põe o cursor na caixa). */
 export function useModal(box: RefObject<HTMLDialogElement | null>) {
   useEffect(() => {
-    const to = take() ?? home()
-    box.current?.showModal()
+    const [el, to] = [box.current, take() ?? home()]
+    el?.showModal()
     return () => {
       uncovered()
-      leave(to)
+      const at = document.activeElement
+      if (!at || el?.contains(at) || !writes(at)) leave(to)
     }
   }, [box])
 }
