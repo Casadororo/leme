@@ -261,6 +261,7 @@ export class Nucleo {
       cost: usd(t.cost),
       told: [],
       from: this.from(id),
+      proposal: null,
     }
   }
 
