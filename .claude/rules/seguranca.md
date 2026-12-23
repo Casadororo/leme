@@ -267,7 +267,7 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
   - As teclas são de um cartão só, o que as mostra. O que chega ou muda ao lado não as toma: ele fica com
     elas até se decidir.
   - O app manda sempre o id desse cartão, também no `x` e no merge, e só com ele à vista; senão a tecla
-    só leva até ele. O núcleo não escolhe cartão pelo app: da caixa dele vêm só mensagens e comandos.
+    só leva até ele. Coberto por um painel ou pela ficha, ele não está à vista. O núcleo não escolhe cartão pelo app: da caixa dele vêm só mensagens e comandos.
   - Um cartão que chega, muda, volta para perto ou ganha as teclas abre um intervalo (`ENTER_GUARD`) em
     que a tecla não vale, e a tela diz por quê. A tecla presa nunca passa: o app ignora a repetição, e na
     TUI, que não a distingue, cada tecla ignorada renova o intervalo.
