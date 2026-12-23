@@ -970,6 +970,21 @@ fn brain_mode(args: &[String], all: &str) {
                 "{{\"type\":\"user\",\"isReplay\":true,\"uuid\":\"{uuid}\",\"message\":{{\"content\":\"x\"}}}}"
             ));
         }
+        // O modelo imita o enchimento que o CLI põe num turno cortado: uma vez, ou sempre na sessão retomada.
+        let once = line.contains("IMITA_UMA") && !Path::new("imitou").exists();
+        if once || (line.contains("IMITA_SEMPRE") && all.contains("--resume")) {
+            let _ = fs::write("imitou", "");
+            delta("No response");
+            delta(" requested.");
+            out(&format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"i{n}\",\"usage\":{{}},\"content\":[{{\"type\":\"text\",\"text\":\"No response requested.\"}}]}}}}"
+            ));
+            out(&format!(
+                "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":{},\"usage\":{{\"output_tokens\":7}}}}",
+                total(n)
+            ));
+            continue;
+        }
         // A rede cai no meio da resposta: o CLI de verdade fica 3 min mudo, sem aviso nenhum. Antes, ele já leu
         // algo e, com `AGINDO`, já guardou algo.
         if line.contains("EMUDECE") && !Path::new("a-rede-voltou").exists() {

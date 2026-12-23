@@ -10527,6 +10527,36 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// O enchimento de um turno cortado, que o modelo imita, não é resposta nem aparece: a mensagem vai de novo
+    /// na mesma sessão, e numa nova se ele insiste.
+    #[test]
+    fn the_filler_of_a_cut_turn_is_not_an_answer() {
+        brain::tests::use_fake_claude();
+        let cfg = config("enchimento");
+        cfg.ensure_data_dir().unwrap();
+        run(&cfg, vec![line("oi")]);
+        let first = saved_session(&cfg).unwrap();
+        let prompts = brain::work_dir(&cfg).unwrap().join("prompts.txt");
+        for (said, times, same) in [
+            ("IMITA_UMA: e agora?", 2, true),
+            ("IMITA_SEMPRE: e?", 3, false),
+        ] {
+            std::fs::remove_file(&prompts).unwrap();
+            let outs = run(&cfg, vec![line(said)]);
+            assert_eq!(last_error(&outs), Some(None), "{outs:#?}");
+            assert!(
+                !texts(&outs).is_empty() && !format!("{outs:?}").contains("No resp"),
+                "{outs:#?}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&prompts).unwrap().lines().count(),
+                times
+            );
+            assert_eq!(saved_session(&cfg).as_ref() == Some(&first), same);
+        }
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// Dois turnos automáticos antes da resposta: os dois aparecem.
     #[test]
     fn two_late_turns_both_show_up() {

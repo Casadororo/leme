@@ -359,6 +359,10 @@ pub struct Inbox {
 /// 0,15 s; pensando, um aviso a cada 1,4 s; e quando a rede cai no meio, o CLI fica 3 min sem dizer nada.
 pub const QUIET: Duration = Duration::from_secs(3);
 
+/// O que o Claude Code põe no lugar da resposta de um turno cortado, ao retomar a conversa. Com alguns deles nela, o
+/// modelo às vezes o imita e deixa um pedido sem resposta (4 em 95 na prova da rede, um depois de três cortes).
+pub const FILLER: &str = "No response requested.";
+
 /// O erro do turno que parou por falta de rede (`no_network`).
 pub const UNPLUGGED: &str = "API Error: Unable to connect to API";
 
@@ -1168,10 +1172,12 @@ impl Brain {
                         && e["delta"]["type"] == "text_delta"
                         && let Some(t) = e["delta"]["text"].as_str()
                     {
+                        // Enquanto pode ser só o enchimento, o pedaço espera.
+                        let held = FILLER.starts_with(partial.trim());
                         partial.push_str(t);
                         // Antes do eco, é um turno que o CLI abriu sozinho: não vai à tela.
-                        if mine {
-                            show(Event::Delta(t));
+                        if mine && !FILLER.starts_with(partial.trim()) {
+                            show(Event::Delta(if held { &partial } else { t }));
                         }
                     }
                 }
@@ -1333,6 +1339,15 @@ impl Brain {
                 out.text.push_str("\n\n");
             }
             out.text.push_str(&partial);
+        }
+        // Só o enchimento é não ter respondido: quem abriu o turno tenta de novo, como numa falha (`dead_end`).
+        if out.text.trim() == FILLER
+            && out.tools.is_empty()
+            && out.error.is_none()
+            && !out.interrupted
+        {
+            out.text.clear();
+            out.error = Some("o Claude não respondeu".into());
         }
         if !out.text.trim().is_empty() {
             show(Event::Text(&out.text));
