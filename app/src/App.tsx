@@ -218,7 +218,7 @@ export default function App() {
         if (at === 'longe') setWant({ k: 'card', id: String(p.id) })
         // O que se escreve no cartão só vale depois de salvo: decidir agora mandaria o texto de antes.
         const draft = document.querySelector<HTMLElement>(`.column [data-testid="proposta-${p.id}"] [data-edicao]`)
-        const text4 = draft ? 'salve ou cancele a edição antes' : at === 'coberto' ? 'algo cobre o cartão que espera: feche-o para ler e decidir' : !seen ? 'este cartão ainda espera a sua decisão: tecle de novo para decidir' : early(chatNow.current, now) ? 'o cartão acabou de aparecer: leia e tecle de novo' : null
+        const text4 = draft ? 'salve ou cancele a edição antes' : at === 'coberto' ? 'algo cobre o cartão que espera: feche-o para ler e decidir' : early(chatNow.current, now) ? 'o cartão acabou de aparecer: leia e tecle de novo' : !seen ? 'este cartão ainda espera a sua decisão: tecle de novo para decidir' : null
         setWhy(text4 ? { text: text4, side: !!task } : null)
         if (text4) {
           draft?.focus()

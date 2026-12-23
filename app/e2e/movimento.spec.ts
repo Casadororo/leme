@@ -80,3 +80,31 @@ test('com o movimento reduzido, e ao reabrir a conversa, nada voa', async () => 
     await close()
   }
 })
+
+test('abrir a barra ou a lista inteira mostra o que já existia: nada voa de novo da mensagem', async () => {
+  const { page, main, close } = await launch({ motion: true, inspect: true })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const emit = (outs: unknown[]) => main(`(() => { const w = require('electron').BrowserWindow.getAllWindows()[0].webContents; for (const o of ${JSON.stringify(outs)}) w.send('leme:out', o) })()`)
+    const [from, at] = ['a0000000-0000-4000-8000-000000000001', Date.now()]
+    const job = (i: number) => ({ t: 'task', task: { id: `trabalho:${i}`, kind: 'trabalho', title: `trabalho ${i}`, ws: 'geral', state: 'pronto', place: 'loja', started_at: at - 60_000 * i, ended_at: at - 1000 * i, done_at: null, since: '', progress: null, summary: 'Feito.', detail: [], text: null, open: `/abrir trabalho:${i}`, link: null, stop: null, plan: [], wanted: [], sources: [], files: [], prs: [], options: [], cost: null, told: [], agenda: null, from, proposal: null } })
+    const order = (i: number) => ({ id: `ordem:${i}`, title: `ordem ${i}`, when: 'todo dia às 9:00', next: '', last: null, ws: null, running: false, cancel: `/cancelar ${i}`, from })
+    await emit([{ t: 'clear' }, { t: 'mine', text: 'faz tudo isso', id: from, images: [], ws: '' }, ...Array.from({ length: 40 }, (_, i) => job(i)), { t: 'agenda', items: Array.from({ length: 6 }, (_, i) => order(i)) }])
+    await page.waitForTimeout(800)
+    await expect(page.locator('.voo')).toHaveCount(0)
+    await expect(page.locator(`[data-m="${from}"]`)).toBeInViewport()
+    await watch(page)
+    const rows = page.locator('.lateral [data-m^="l:"]')
+    const some = await rows.count()
+    await page.keyboard.press('Control+b')
+    await page.waitForTimeout(600)
+    await page.keyboard.press('Control+b')
+    await page.waitForTimeout(600)
+    for (const b of await page.getByRole('button', { name: /^Mostrar as/ }).all()) await b.click()
+    await expect.poll(() => rows.count()).toBeGreaterThan(some)
+    await page.waitForTimeout(600)
+    expect(await moves(page, /^l:/, 'voa')).toEqual([])
+  } finally {
+    await close()
+  }
+})
