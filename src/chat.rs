@@ -48,7 +48,7 @@ pub static CLOSING: AtomicBool = AtomicBool::new(false);
 const CACHE_ALERT: i64 = 4_000;
 const WATCH_EVERY: Duration = Duration::from_secs(5 * 60);
 /// Sem rede, o vigia olha mais vezes: é a primeira olhada que dá certo que diz que ela voltou.
-const OFFLINE_EVERY: Duration = Duration::from_secs(20);
+pub const OFFLINE_EVERY: Duration = Duration::from_secs(20);
 /// O último turno falhou por falta de rede, e nada deu certo depois (`Chat::network`).
 static OFFLINE: AtomicBool = AtomicBool::new(false);
 /// Parado, o motor olha o banco por eventos novos (os vigias gravam de outra thread).
@@ -2177,8 +2177,9 @@ impl<'a> Chat<'a> {
             to: vec![],
         });
         let w = Waiting::kept(r, false);
-        self.current = Some((w.route.ws.clone(), time::now_ms()));
-        self.place(w)
+        // A frente em que o operador está não muda: o clique é numa mensagem que pode ser de outra.
+        let ws = w.route.ws.clone();
+        self.about(&ws, |c| c.place(w))
     }
 
     /// O turno que parou sem rede e sem pedir nenhuma ação: a mensagem que o abriu, e as que ele leu no meio,
@@ -2205,6 +2206,7 @@ impl<'a> Chat<'a> {
             Some(task) => {
                 self.unspent(&task)?;
                 self.recorded.remove(&format!("volta {task}"));
+                self.recorded.insert(format!("refaz {task}"));
             }
             None => self.queue.push_front(Waiting {
                 n: e.n,
@@ -2306,7 +2308,7 @@ impl<'a> Chat<'a> {
                 images: vec![],
                 deep: false,
                 moved: true,
-                again: false,
+                again: self.recorded.remove(&format!("refaz {}", s.task.id)),
                 from: None,
                 back: Some(Back {
                     task: s.task.id.clone(),
@@ -2360,6 +2362,7 @@ impl<'a> Chat<'a> {
         if s.espera.is_some_and(|w| w.idas >= requests::RETRIES) {
             return self.gave_up(&s.task);
         }
+        self.recorded.insert(format!("refaz {id}"));
         self.held.push(id);
         let kept = "guardei o que a análise trouxe: respondo com ela depois da sua próxima mensagem que \
                     der certo";
@@ -2385,6 +2388,10 @@ impl<'a> Chat<'a> {
             return Ok(false);
         };
         if cfg.backend != crate::config::Backend::Claude {
+            return Ok(false);
+        }
+        // A que já parou no meio espera a vez: só um turno dela manda conferir antes o que foi feito (`HALFWAY`).
+        if (requests::these(&self.c, &[w.n])?.pop()).is_some_and(|r| r.read) {
             return Ok(false);
         }
         let now = time::minute(time::now_ms(), cfg.tz_hours);
@@ -2774,7 +2781,8 @@ impl<'a> Chat<'a> {
         let (before_these, charged) = requests::prompt(&self.c, &ws, n, cfg.tz_hours)?;
         prompt += &before_these;
         // Parou com o cérebro já nela: ele pode ter feito parte.
-        if requests::read(&self.c, n)? && back.is_none() {
+        let read = requests::read(&self.c, n)?;
+        if if back.is_some() { again } else { read } {
             prompt += HALFWAY;
         }
         // As sessões da frente: a mensagem que segue o assunto de uma vai para ela.
@@ -3095,8 +3103,21 @@ impl<'a> Chat<'a> {
         } = e;
         let Some(b) = brain else {
             let why = out.err().unwrap_or_default();
-            self.not_begun(n, back, &why)?;
-            return Err(why.into());
+            // A tela já mostrava que ele pensa.
+            self.out(Out::Done {
+                ws,
+                tools: vec![],
+                line: String::new(),
+                work: String::new(),
+                secs: 0.0,
+                cost: 0.0,
+                deep: vec![],
+                memory: vec![],
+                interrupted: false,
+                contaminated: false,
+                error: Some(plain_error(&why)),
+            });
+            return self.not_begun(n, back, &why);
         };
         // O que o turno grava no banco vem depois do `done`, e uma gravação que falha vira nota sem
         // cortar o resto: a resposta já chegou, e os cartões do turno ainda aparecem. A sessão só se
@@ -3283,6 +3304,10 @@ impl<'a> Chat<'a> {
                 fate => fate,
             },
         };
+        if out.unplugged() {
+            // O destino que ele disse antes de a resposta se perder não vale: o pedido falhou, com o «Tentar de novo».
+            requests::undo(&self.c, &turn["destinos"])?;
+        }
         self.settle_requests(n, heard, &charged, &out, fate)?;
         // As que ele leu no meio seguem com a que abriu o turno: ele não respondeu nenhuma.
         if let Some(to) = to {
@@ -3889,31 +3914,7 @@ impl Chat<'_> {
         let watch = Arc::new(worker::Watch::new(|| {}));
         let (cfg, w) = (self.cfg.clone(), watch.clone());
         let thread = Some(std::thread::spawn(move || {
-            let ask = || {
-                let kind = worker::Kind {
-                    model: cfg.fast_model(),
-                    effort: cfg.fast_effort(),
-                    cap_usd: 0.1,
-                    deadline: OFFLINE_EVERY,
-                    // Sem isto, o andamento dele iria ao do turno.
-                    task: Some(&brain::run_dir(&cfg)?.join("rede.json")),
-                    connector: "",
-                };
-                worker::run_watched(
-                    &cfg,
-                    &kind,
-                    "Responda só «ok».",
-                    &json!({"ferramentas": [], "avulsa": true, "rede": pace}),
-                    Some(&w),
-                )
-            };
-            // Um erro que é resposta dele (o limite da conta, o login) também prova que há rede, e na dúvida
-            // também: a mensagem sai e diz o que houve, e sem rede ela volta à fila.
-            let silent = |e: &String| brain::no_network(e) || e == worker::LATE;
-            let up = ask().map_or(true, |o| {
-                !o.stopped && !o.error.as_ref().is_some_and(silent)
-            });
-            let _ = tx.send(up);
+            let _ = tx.send(worker::online(&cfg, pace, Some(&w)));
         }));
         self.probe = Some(Probe {
             up,
@@ -9207,6 +9208,8 @@ pub mod tests {
         until(&|o| matches!(o, Out::Offline { on: true }));
         std::fs::remove_file(&down).unwrap();
         itx.send(In::Online { on: true }).unwrap();
+        // O que a volta cortada tinha escrito dá lugar à resposta nova.
+        until(&|o| matches!(o, Out::Answers { again: true, .. }));
         until(&|o| {
             matches!(
                 o,
@@ -10882,6 +10885,10 @@ pub mod tests {
             actions::edit_turn(&actions::turn_file(&cfg, fronts::GERAL), |t| {
                 t["contaminado"] = true.into();
                 session = t["sessao"].as_str().unwrap().into();
+                // E já tinha dito o destino do pedido, antes de escrever a resposta.
+                let c = db::open(&cfg.db_path()).unwrap();
+                t["destinos"] = json!([requests::before(&c, 1).unwrap()]);
+                assert!(requests::close(&c, 1, "respondido", "").unwrap());
             })
             .unwrap();
             let run = cfg.data_dir.join("run");
@@ -10893,21 +10900,32 @@ pub mod tests {
                 let end = until(&answered);
                 assert_eq!(last_error(&end), Some(Some(HALF_DONE.into())));
                 assert_eq!(texts(&end), ["A tabela du"], "o que ele escreveu fica");
-                let fate = until(&|o| matches!(o, Out::Fate { .. }));
-                let Some(Out::Fate { id, fate, note, .. }) = fate.last() else {
+                let fate = until(&|o| matches!(o, Out::Fate { fate, .. } if fate == "falhou"));
+                let Some(Out::Fate { id, note, .. }) = fate.last() else {
                     unreachable!()
                 };
-                assert_eq!((&**fate, &**note), ("falhou", CUT_OFF));
+                assert_eq!(note, CUT_OFF);
                 back();
                 until(&|o| matches!(o, Out::Offline { on: false }));
                 assert_eq!(sent().lines().count(), 1, "sozinha, ela não vai");
-                // O segundo clique não manda outra.
+                // Com outro turno rodando, ela espera a vez: só o turno dela manda conferir o que já foi feito. O
+                // segundo clique não manda outra.
+                itx.send(line("NO_MEIO: e o frete?")).unwrap();
+                until(&|o| matches!(o, Out::Steps { .. }));
                 for _ in 0..2 {
                     itx.send(In::Again { id: id.clone() }).unwrap();
                 }
+                itx.send(line("e a nota?")).unwrap();
                 until(&answered);
-                assert_eq!(sent().lines().count(), 2);
-                assert!(sent().contains("este pedido parou no meio"), "{}", sent());
+                until(&answered);
+                let heard = std::fs::read_to_string(work.join("no-meio.txt")).unwrap();
+                assert!(
+                    heard.contains("e a nota?") && !heard.contains("EMUDECE"),
+                    "{heard}"
+                );
+                assert_eq!(sent().lines().count(), 3);
+                let last = sent().lines().last().unwrap().to_string();
+                assert!(last.contains("este pedido parou no meio"), "{last}");
             } else {
                 until(&|o| matches!(o, Out::Queue { items } if items.len() == 1));
                 let mark = actions::kept(&run, &session);
@@ -10924,11 +10942,49 @@ pub mod tests {
             engine.join().unwrap().unwrap();
             assert_eq!(
                 outs.iter().filter(|o| answered(o)).count(),
-                1 + usize::from(acts)
+                if acts { 3 } else { 1 }
             );
-            assert_eq!(requests_of(&cfg).len(), 1, "é sempre a mesma mensagem");
+            let kept = if acts { 3 } else { 1 };
+            assert_eq!(requests_of(&cfg).len(), kept, "é sempre a mesma mensagem");
             let _ = std::fs::remove_dir_all(&cfg.data_dir);
         }
+    }
+
+    /// «Tentar de novo» numa mensagem de outra frente não leva o operador para ela.
+    #[test]
+    fn trying_again_keeps_the_front_the_operator_is_in() {
+        brain::tests::use_fake_claude();
+        let cfg = config("de-novo-frente");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, _rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let n = requests::add(&r.c, "a", fronts::GERAL, "guarda o motivo", &[], false).unwrap();
+        requests::close(&r.c, n, "falhou", CUT_OFF).unwrap();
+        r.current = Some(("fretes".into(), time::now_ms()));
+        r.again("a").unwrap();
+        assert!(r.running.contains_key(fronts::GERAL));
+        r.settle().unwrap();
+        assert_eq!(r.current.as_ref().unwrap().0, "fretes");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O cérebro que não sobe acaba o turno na tela, que já mostrava que ele pensa.
+    #[test]
+    fn a_brain_that_does_not_start_ends_the_turn_on_the_screen() {
+        brain::tests::use_fake_claude();
+        let cfg = config("nao-sobe");
+        cfg.ensure_data_dir().unwrap();
+        std::fs::write(cfg.data_dir.join("cerebro"), "").unwrap();
+        let outs = run(&cfg, vec![line("oi")]);
+        let at = |f: &dyn Fn(&Out) -> bool| outs.iter().position(f);
+        let (began, ended) = (
+            at(&|o| matches!(o, Out::Answers { .. })),
+            at(&|o| matches!(o, Out::Done { error: Some(_), .. })),
+        );
+        assert!(began.is_some() && began < ended, "{outs:#?}");
+        let c = db::open(&cfg.db_path()).unwrap();
+        assert_eq!(requests::waiting(&c).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
     /// Um turno mudo pede a conferência uma vez por silêncio. Com rede, o que emudeceu no meio da resposta perdeu

@@ -1111,7 +1111,10 @@ impl Brain {
                 let mut inbox = self.inbox.lock().unwrap();
                 (inbox.silent, inbox.midway) = (quiet.then_some(last), midway);
                 // Um sinal que chegou depois da ordem a desfaz.
-                out.cut = std::mem::take(&mut inbox.cut) && quiet && last.elapsed() >= QUIET;
+                // Nem a do operador, de parar, perde para ela: a mensagem dele não volta sozinha.
+                let stopping = stop.load(Ordering::SeqCst);
+                out.cut =
+                    std::mem::take(&mut inbox.cut) && !stopping && quiet && last.elapsed() >= QUIET;
             }
             if out.cut {
                 out.error = Some(UNPLUGGED.into());

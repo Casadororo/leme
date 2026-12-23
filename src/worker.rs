@@ -897,6 +897,28 @@ pub const PATIENT: &str = "calma";
 const ANSWER: Duration = Duration::from_millis(5_500);
 const AFTER_READY: Duration = Duration::from_millis(2_500);
 
+/// Há rede? Uma pergunta curta ao Claude, numa sessão à parte. Um erro que é resposta dele (o limite da conta, o
+/// login) também prova que há, e na dúvida também: a mensagem sai e diz o que houve, e sem rede ela volta à fila.
+pub fn online(cfg: &Config, pace: &str, watch: Option<&Watch>) -> bool {
+    let ask = || {
+        let kind = Kind {
+            model: cfg.fast_model(),
+            effort: cfg.fast_effort(),
+            cap_usd: 0.1,
+            deadline: crate::chat::OFFLINE_EVERY,
+            // Sem isto, o andamento dele iria ao do turno.
+            task: Some(&crate::brain::run_dir(cfg)?.join("rede.json")),
+            connector: "",
+        };
+        let rule = json!({"ferramentas": [], "avulsa": true, "rede": pace});
+        run_watched(cfg, &kind, "Responda só «ok».", &rule, watch)
+    };
+    let silent = |e: &String| crate::brain::no_network(e) || e == LATE;
+    ask().map_or(true, |o| {
+        !o.stopped && !o.error.as_ref().is_some_and(silent)
+    })
+}
+
 /// Roda o pedido com a regra dada. A regra, a contagem e o log do portão ficam em `run/`, de onde o
 /// trabalhador sobe; `<regra>.vivo` marca que ele está rodando, e `<regra>.parar` pede que pare.
 pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerOut> {

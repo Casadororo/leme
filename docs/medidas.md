@@ -562,9 +562,13 @@ O leme inteiro (o núcleo de verdade, com uma cópia dos dados), antes e depois:
 
 | Até a faixa «Sem rede» | Antes | Recusa | Engole |
 |:-|-:|-:|-:|
-| A rede cai no meio da resposta | 178 s | 7,0 a 7,4 s | 8,6 a 8,8 s |
-| A rede já caiu quando a mensagem sai, com o leme recém-aberto | 65 a 67 s | 6,4 a 7,1 s | 8,2 a 8,3 s |
+| A rede cai no meio da resposta | 178 s | 6,3 a 7,4 s | 8,6 a 8,8 s |
+| A rede já caiu quando a mensagem sai, com o leme recém-aberto | 65 a 67 s | 5,6 a 7,1 s | 8,2 a 8,3 s |
 | Ninguém escrevendo, e a janela avisa | – | 3,6 s | – |
 
-Na volta, a faixa some em 1,6 a 1,9 s com o aviso da janela, e em 21,5 s sem ele (uma vez). Na primeira rajada depois de
+Na volta, a faixa some em 1,4 a 1,9 s com o aviso da janela, e em 21,5 e 21,7 s sem ele. Na primeira rajada depois de
 abrir, as mensagens 2 a 5 aparecem em menos de 0,1 s; antes, em 2 a 3 s, porque o motor esperava o Claude Code subir.
+
+**O enchimento.** Ao retomar uma conversa com um turno cortado, o Claude Code põe nela «No response requested.» no lugar da
+resposta. Depois de alguns, o Sonnet às vezes responde isso a um pedido de verdade: 5 vezes em umas 100 respostas da
+prova, uma delas depois de três cortes. O leme trata como não ter respondido (`brain::FILLER`).
