@@ -5,6 +5,7 @@ import type { Memory } from '../../src/protocol/Memory'
 import type { Memo } from '../../src/protocol/Memo'
 import type { Out } from '../../src/protocol/Out'
 import type { Proposal } from '../../src/chat'
+import type { Scheduled } from '../../src/protocol/Scheduled'
 import type { Settings } from '../../src/protocol/Settings'
 import type { Task as Seen } from '../../src/protocol/Task'
 import type { VoiceStatus } from '../../src/protocol/VoiceStatus'
@@ -48,6 +49,13 @@ const DONE = { feito: 'feita', recusado: 'recusada', expirado: 'expirada' } as c
 /** O id de uma tarefa da cena no núcleo, que põe o tipo na frente. */
 export const taskId = (t: Task) => `${KIND[t.kind]}:${t.id}`
 const cardId = (id: string) => Number(id.replace(/\D/g, ''))
+
+/** «Desde ontem às 19:07», em ms. */
+const ontem = (zero: number, says: string) => {
+  const [h, m] = (/(\d\d):(\d\d)/.exec(says)?.slice(1) ?? [0, 0]).map(Number)
+  const d = new Date(zero)
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1, h, m).getTime()
+}
 
 /** O que nasceu de cada mensagem, pela regra da página: ela olha a ordem em que as coisas chegam, e o núcleo sabe. */
 type Fim = { fate: string; note: string; to: string[] }
@@ -190,6 +198,12 @@ export class Nucleo {
     this.born = nasceu(w)
     // O que só espera, ou espera um cartão, o núcleo não conta como tarefa: é o cartão que aparece.
     for (const t of Object.values(w.tasks)) if (t.state !== 'esperando' && (t.state !== 'atenção' || t.question)) outs.push(...this.changed(`task ${t.id}`, { t: 'task', task: this.task(t, w.t) }))
+    outs.push(...this.changed('offline', { t: 'offline', on: w.offline }))
+    const later = w.items.flatMap((i) => (i.k === 'day' ? i.day.next : []))
+    outs.push(...this.changed('agenda', { t: 'agenda', items: later.map((n, i): Scheduled => ({ id: `a${i + 1}`, kind: 'lembrete', title: n.title, ws: null, when: n.what, next: '', last: null, running: false, cancel: `/agenda cancelar ${i + 1}`, from: null })) }))
+    const STATES: Record<string, string> = { 'CI vermelho': 'vermelho', 'em revisão': 'revisao', aberto: 'aberto', mergeado: 'entrou' }
+    const own = (name: string) => Object.values(w.tasks).find((t) => t.prs?.some((p) => p.name === name))
+    outs.push(...this.changed('prs', { t: 'prs', items: w.prs.map((p) => ({ name: p.name, title: p.title, url: `https://github.com/${p.name.replace('#', '/pull/')}`, state: STATES[p.state], what: '', task: own(p.name) ? taskId(own(p.name)!) : null, at: this.ms(0) })), at: this.ms(0) }))
     outs.push(...this.changed('voice', { t: 'voicestatus', status: voice(w) }))
     outs.push(...this.changed('queue', { t: 'queue', items: w.queue.map((q) => ({ id: w.items.find((i): i is It<'mine'> => i.k === 'mine' && i.text === q.text)?.id ?? null, ws: q.frente, text: q.text })) }))
     const red = w.prs.filter((p) => p.state === 'CI vermelho').map((p) => ({ name: p.name, title: p.title, what: 'o CI está vermelho', url: '', kind: 'travada' }))
@@ -263,7 +277,7 @@ export class Nucleo {
   }
 
   private event(kind: string, t: Task, line: string): Out {
-    return { t: 'event', id: ++this.events, at: 0, ws: t.frente, kind, reference: t.title, line, open: `/abrir ${taskId(t)}`, link: null, task: taskId(t), detail: [] }
+    return { t: 'event', id: ++this.events, at: 0, ws: t.frente, kind, reference: t.title, line, open: `/abrir ${taskId(t)}`, link: null, task: taskId(t), detail: [], items: [], since: null }
   }
 
   private item(it: Item, w: World, side: string): Out[] {
@@ -350,6 +364,12 @@ export class Nucleo {
             link: null,
             task: null,
             detail: [],
+            // Do resumo o núcleo só sabe os PRs, e desde quando; as perguntas e a agenda a tela já tem.
+            items: [...it.day.wait, ...it.day.done].flatMap((d) => {
+              const pr = /acme\/\w+#\d+/.exec(`${d.title} ${d.what}`)?.[0]
+              return pr ? [{ name: pr, title: d.title === pr ? 'Cupom com data de validade' : d.title, url: `https://github.com/${pr.replace('#', '/pull/')}`, what: [d.title === pr ? 'mudanças pedidas' : 'mergeado'] }] : []
+            }),
+            since: ontem(this.zero, it.day.title),
           },
         ])
       // O aviso de texto de outras pessoas não aparece na tela, e a divisa é a linha de abertura (`open`).
