@@ -1047,6 +1047,10 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
         crate::actions::plain_text(shown)?;
     }
     let c = db::open(&cfg.db_path())?;
+    let card = args["liberou"].as_i64();
+    if !crate::trust::allows(cfg, &c, Path::new(s("pasta")), card)? {
+        return Err(Untrusted(s("pasta").into()).into());
+    }
     let folder = cfg.data_dir.join("agentes");
     crate::platform::create_dir_private(&folder)?;
     let now = time::now_ms();
@@ -1181,6 +1185,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
         modelo: Some(s("modelo").into()),
         esforco: Some(s("esforco").into()),
         limpo: Some(false),
+        liberou: card,
         ..Saved::default()
     };
     let mut kept = match cli_id {
@@ -2173,7 +2178,7 @@ fn waking<T>(
         s.task.options.clear();
         Ok((before, s.clone()))
     })?;
-    let woke = wake(&s, before.limpo == Some(true));
+    let woke = crate::trust::again(cfg, &s).and_then(|()| wake(&s, before.limpo == Some(true)));
     let id = woke.as_ref().ok().map(|(id, _)| id.clone());
     let after = tasks::edit(path, |s| {
         match &id {

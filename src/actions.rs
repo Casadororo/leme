@@ -994,7 +994,7 @@ pub fn get(c: &Connection, id: i64) -> Res<Proposal> {
                 status: r.get(6)?,
                 at: pre["turno"].as_i64().unwrap_or(0),
                 from: pre["de"].as_str().map(String::from),
-                once: pre[ONCE] == true,
+                once: pre[ONCE] == 1,
                 result: r.get(8)?,
             })
         },
@@ -1128,15 +1128,16 @@ pub fn editable(p: &Proposal) -> bool {
 }
 
 /// Nas pré-condições de um cartão de liberar: o operador escolheu «Só desta vez».
-pub const ONCE: &str = "uma_vez";
+const ONCE: &str = "uma_vez";
 
-/// Liga ou desliga uma marca nas pré-condições da proposta.
-pub fn mark(c: &Connection, id: i64, key: &str, on: bool) -> Res<()> {
+/// Grava se a liberação vale só desta vez, no cartão que ainda espera a decisão.
+pub fn set_once(c: &Connection, id: i64, once: bool) -> Res<()> {
     c.execute(
-        "UPDATE proposal SET preconditions =
-           json_set(coalesce(preconditions, '{}'), '$.' || ?2, json(iif(?3, 'true', 'false')))
-         WHERE id = ?1",
-        params![id, key, on],
+        &format!(
+            "UPDATE proposal SET preconditions = json_set(coalesce(preconditions, '{{}}'), '$.{ONCE}', ?2)
+             WHERE id = ?1 AND status = 'pendente'"
+        ),
+        params![id, i64::from(once)],
     )?;
     Ok(())
 }

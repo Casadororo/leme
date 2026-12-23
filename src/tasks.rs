@@ -247,6 +247,9 @@ pub struct Saved {
     /// antes de o leme limpar o que abre, e fica como está.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limpo: Option<bool>,
+    /// O trabalho: o cartão que liberou a pasta só para ele (`trust::close_once`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub liberou: Option<i64>,
 }
 
 /// O que o leme precisa para responder ao operador quando a análise acabar (`sessions::ended`).

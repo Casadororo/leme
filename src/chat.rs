@@ -3570,7 +3570,7 @@ impl Chat<'_> {
                 let folder = actions::get(&self.c, id)?.kind == "liberar";
                 let once = choice == Choice::Once;
                 let marked = match (folder, once) {
-                    (true, _) => actions::mark(&self.c, id, actions::ONCE, once),
+                    (true, _) => actions::set_once(&self.c, id, once),
                     (false, true) => Err("só a liberação de uma pasta vale por uma vez".into()),
                     (false, false) => Ok(()),
                 };
@@ -3691,10 +3691,15 @@ impl Chat<'_> {
                     }
                     "liberar" => {
                         trust::open(&cfg, &c, p)?;
-                        let mut said = agents::launch(&cfg, &p.args)?;
-                        if p.once {
-                            said += "; a pasta foi liberada só para ele";
+                        if !p.once {
+                            return agents::launch(&cfg, &p.args)
+                                .map(|s| actions::Done::new(s, None));
                         }
+                        let mut args = p.args.clone();
+                        args["liberou"] = p.id.into();
+                        let said = agents::launch(&cfg, &args)
+                            .inspect_err(|_| drop(trust::unused(&c, p.id)))?;
+                        let said = format!("{said}; a pasta foi liberada só para ele");
                         Ok(actions::Done::new(said, None))
                     }
                     "card" => cards::create(&c, &cfg, p, Some(&watch)),
@@ -5174,7 +5179,12 @@ pub mod tests {
             assert!(order::reminder(&r.c, "geral").unwrap().is_empty());
             assert!(r.pending.is_empty());
             if once {
-                // Outro trabalho na mesma pasta pede o cartão dele, e nada começa.
+                // A pasta é do trabalho deste cartão. Outro nela pede o cartão dele, e nada começa, nem
+                // por um cartão de trabalho que já esperava.
+                assert_eq!(tasks::all(&cfg)[0].liberou, Some(2));
+                let args = actions::get(&r.c, 2).unwrap().args;
+                let e = agents::launch(&cfg, &args).unwrap_err();
+                assert!(e.is::<agents::Untrusted>(), "{e}");
                 let mut msg = msg.clone();
                 msg["params"]["arguments"]["nome"] = "frete".into();
                 actions::open_turn(&cfg, "geral", "otimiza a animação do frete").unwrap();

@@ -63,117 +63,172 @@ pub fn eligible(cfg: &Config, dir: &Path) -> bool {
 }
 
 /// A pasta, ou uma acima dela, já está liberada.
+#[cfg(test)]
 pub fn trusted(cfg: &Config, dir: &Path) -> bool {
-    let v = account(cfg);
+    !marked(cfg, dir).is_empty()
+}
+
+/// As pastas com a marca que valem para `dir`: ela e as de cima.
+fn marked(cfg: &Config, dir: &Path) -> Vec<String> {
+    let text = file(cfg).and_then(|f| std::fs::read_to_string(f).ok());
+    let v: serde_json::Value = text
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
     let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     real.ancestors()
-        .any(|d| v["projects"][name(d)][KEY] == true)
+        .map(name)
+        .filter(|d| v["projects"][d][KEY] == true)
+        .collect()
 }
 
-/// A marca está nesta pasta, e não numa acima dela.
-fn trusted_itself(cfg: &Config, dir: &Path) -> bool {
-    account(cfg)["projects"][name(dir)][KEY] == true
-}
-
-fn account(cfg: &Config) -> serde_json::Value {
-    let text = file(cfg).and_then(|f| std::fs::read_to_string(f).ok());
-    text.and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
-}
-
-/// Nas pré-condições do cartão de liberar: o leme abriu a pasta só para o trabalho dele, e ainda a fecha.
+/// Nas pré-condições de um cartão de «só desta vez»: desde quando a pasta está aberta para o trabalho dele,
+/// e o leme ainda a fecha.
 const OPENED: &str = "aberta";
+/// Quanto esperar o trabalho do cartão chegar ao painel, se o leme caiu enquanto ele começava.
+const STARTING: i64 = 10 * 60_000;
 
-/// Libera a pasta do cartão `p`, que o operador acabou de aprovar. «Só desta vez» deixa a marca de que o
-/// leme a fecha depois (`close_once`), gravada antes de abrir: se ele cair no meio, ela se fecha mesmo
-/// assim. A liberação de sempre vale por cima da de uma vez.
-pub fn open(cfg: &Config, c: &Connection, p: &actions::Proposal) -> Res<()> {
-    let folder = p.args["pasta"].as_str().ok_or("o cartão sem a pasta")?;
-    if p.once {
-        actions::mark(c, p.id, OPENED, true)?;
-        // Já aberta por fora: não é o leme quem a fecha.
-        if !grant(cfg, Path::new(folder))?
-            && opened(c)?.iter().all(|o| o.0 == p.id || o.1 != folder)
-        {
-            actions::mark(c, p.id, OPENED, false)?;
-        }
-        return Ok(());
-    }
-    grant(cfg, Path::new(folder))?;
-    for (id, _) in opened(c)?.into_iter().filter(|o| o.1 == folder) {
-        actions::mark(c, id, OPENED, false)?;
-    }
-    Ok(())
+struct Opened {
+    card: i64,
+    folder: String,
+    at: i64,
 }
 
-/// Os cartões cuja pasta o leme ainda vai fechar: a proposta e a pasta.
-fn opened(c: &Connection) -> Res<Vec<(i64, String)>> {
+/// As pastas abertas só para o trabalho de um cartão.
+fn opened(c: &Connection) -> Res<Vec<Opened>> {
     let sql = format!(
-        "SELECT id, json_extract(args, '$.pasta') FROM proposal
-         WHERE kind = 'liberar' AND json_extract(preconditions, '$.{OPENED}') = 1"
+        "SELECT id, json_extract(args, '$.pasta'), json_extract(preconditions, '$.{OPENED}')
+         FROM proposal WHERE kind = 'liberar' AND json_extract(preconditions, '$.{OPENED}') > 0"
     );
     let rows = (c.prepare_cached(&sql)?)
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map([], |r| {
+            Ok(Opened {
+                card: r.get(0)?,
+                folder: name(Path::new(&r.get::<_, String>(1)?)),
+                at: r.get(2)?,
+            })
+        })?
         .collect::<Result<_, _>>()?;
     Ok(rows)
 }
 
-/// A pasta está aberta só para o trabalho de um cartão: outro trabalho nela pede o cartão dele. Na
-/// dúvida (o banco não respondeu), está.
-pub fn only_once(c: &Connection, folder: &str) -> bool {
-    opened(c).map_or(true, |l| l.iter().any(|o| o.1 == folder))
+/// Grava desde quando a pasta do cartão está aberta (0: não está). `was`: só se ainda for a de antes, porque
+/// outra thread pode tê-la aberto de novo.
+fn set_opened(c: &Connection, card: i64, at: i64, was: Option<i64>) -> Res<()> {
+    c.execute(
+        &format!(
+            "UPDATE proposal SET preconditions =
+               json_set(coalesce(preconditions, '{{}}'), '$.{OPENED}', ?2)
+             WHERE id = ?1 AND (?3 IS NULL OR json_extract(preconditions, '$.{OPENED}') = ?3)"
+        ),
+        rusqlite::params![card, at, was],
+    )?;
+    Ok(())
 }
 
-/// Fecha de novo as pastas liberadas «só desta vez»: quando nenhum trabalho do leme nela está vivo. Um que
-/// acabou ainda pode ser continuado até o leme o encerrar (`agents::sweep`), ou por um dia.
-pub fn close_once(cfg: &Config) -> Res<()> {
-    let c = db::open(&cfg.db_path())?;
-    let now = time::now_ms();
-    let alive = |s: &tasks::Saved| match s.task.ended_at {
-        Some(at) if tasks::ENDED.contains(&s.task.state.as_str()) => {
-            s.limpo != Some(true) && now - at < time::DAY_MS
+/// Liberada de vez, pela pasta ou por uma acima dela: a que o leme só abriu para um trabalho não conta.
+pub fn released(cfg: &Config, c: &Connection, dir: &Path) -> Res<bool> {
+    let once = opened(c)?;
+    Ok((marked(cfg, dir).iter()).any(|d| once.iter().all(|o| o.folder != *d)))
+}
+
+/// Um trabalho do leme pode subir em `dir`? A pasta aberta só para o trabalho de um cartão é dele, e de mais
+/// nenhum. `card`: o cartão que abriu a pasta para este. A que ninguém liberou, quem recusa é o CLI.
+pub fn allows(cfg: &Config, c: &Connection, dir: &Path, card: Option<i64>) -> Res<bool> {
+    let marked = marked(cfg, dir);
+    Ok(marked.is_empty()
+        || released(cfg, c, dir)?
+        || (opened(c)?.iter()).any(|o| Some(o.card) == card && marked.contains(&o.folder)))
+}
+
+/// Libera a pasta do cartão `p`, que o operador aprovou. «Só desta vez» deixa gravado, antes de abrir, que o
+/// leme a fecha: se ele cair no meio, ela se fecha mesmo assim. A que já está liberada de vez não muda, e
+/// a liberação de sempre vale por cima da de uma vez.
+pub fn open(cfg: &Config, c: &Connection, p: &actions::Proposal) -> Res<()> {
+    let dir = Path::new(p.args["pasta"].as_str().ok_or("o cartão sem a pasta")?);
+    if released(cfg, c, dir)? {
+        return Ok(());
+    }
+    if p.once {
+        set_opened(c, p.id, time::now_ms(), None)?;
+    }
+    grant(cfg, dir)?;
+    if !p.once {
+        let dir = name(dir);
+        for o in opened(c)?.into_iter().filter(|o| o.folder == dir) {
+            set_opened(c, o.card, 0, None)?;
         }
-        _ => true,
-    };
-    let mut jobs: Option<Vec<tasks::Saved>> = None;
-    for (id, folder) in opened(&c)? {
-        // O Enter acabou de ser dado, e o trabalho ainda não está no painel.
-        let starting: bool = c.query_row(
-            "SELECT status = 'aprovada' AND decided_at > ?2 FROM proposal WHERE id = ?1",
-            rusqlite::params![id, now - 120_000],
-            |r| r.get(0),
-        )?;
-        let jobs = jobs.get_or_insert_with(|| tasks::all(cfg));
-        let busy = |s: &tasks::Saved| {
-            s.task.kind == "trabalho" && s.pasta.as_deref() == Some(&*folder) && alive(s)
-        };
-        if starting || jobs.iter().any(busy) {
-            continue;
-        }
-        revoke(cfg, Path::new(&folder))?;
-        actions::mark(&c, id, OPENED, false)?;
     }
     Ok(())
 }
 
-/// Tira a marca que o leme pôs na pasta.
-fn revoke(cfg: &Config, dir: &Path) -> Res<()> {
-    match trusted_itself(cfg, dir) {
-        true => write(cfg, dir, false),
-        false => Ok(()),
+/// O trabalho do cartão não começou: a pasta que o leme abriu para ele se fecha na próxima passada
+/// (`close_once`).
+pub fn unused(c: &Connection, card: i64) -> Res<()> {
+    match opened(c)?.iter().find(|o| o.card == card) {
+        Some(o) => set_opened(c, card, 1, Some(o.at)),
+        None => Ok(()),
     }
 }
 
-/// Libera a pasta. Sem efeito (`false`) se ela já está liberada.
-pub fn grant(cfg: &Config, dir: &Path) -> Res<bool> {
-    if trusted(cfg, dir) {
-        return Ok(false);
+/// Um trabalho que volta com uma mensagem. O da pasta aberta só para ele a abre de novo, até acabar outra
+/// vez, porque a decisão do operador foi para ele; outro não aproveita a pasta que não é dele.
+pub fn again(cfg: &Config, s: &tasks::Saved) -> Res<()> {
+    let repo = cfg.repos.iter().find(|(k, _)| s.repos.first() == Some(k));
+    let Some((_, dir)) = repo else {
+        return Ok(());
+    };
+    let c = db::open(&cfg.db_path())?;
+    if let Some(card) = s.liberou {
+        open(cfg, &c, &actions::get(&c, card)?)?;
+    }
+    match allows(cfg, &c, dir, s.liberou)? {
+        true => Ok(()),
+        false => Err(format!(
+            "a pasta {} está liberada só para outro trabalho. Peça um trabalho novo com o que falta: o \
+             cartão dele libera a pasta.",
+            dir.display()
+        )
+        .into()),
+    }
+}
+
+/// Fecha de novo cada pasta aberta «só desta vez», assim que o trabalho dela acaba.
+pub fn close_once(cfg: &Config) -> Res<()> {
+    let c = db::open(&cfg.db_path())?;
+    let once = opened(&c)?;
+    if once.is_empty() {
+        return Ok(());
+    }
+    let jobs = tasks::all(cfg);
+    let alive = |o: &Opened| {
+        let mut own = (jobs.iter())
+            .filter(|s| s.liberou == Some(o.card))
+            .peekable();
+        match own.peek() {
+            Some(_) => own.any(|s| !tasks::ENDED.contains(&s.task.state.as_str())),
+            None => time::now_ms() - o.at < STARTING,
+        }
+    };
+    let (live, over): (Vec<_>, Vec<_>) = once.into_iter().partition(alive);
+    for o in over {
+        let dir = Path::new(&o.folder);
+        if live.iter().all(|l| l.folder != o.folder) && marked(cfg, dir).contains(&o.folder) {
+            write(cfg, dir, false)?;
+        }
+        set_opened(&c, o.card, 0, Some(o.at))?;
+    }
+    Ok(())
+}
+
+/// Põe a marca na pasta. Sem efeito se ela já a tem.
+pub fn grant(cfg: &Config, dir: &Path) -> Res<()> {
+    if marked(cfg, dir).contains(&name(dir)) {
+        return Ok(());
     }
     if !eligible(cfg, dir) {
         return Err(format!("o leme não libera a pasta {}", dir.display()).into());
     }
-    write(cfg, dir, true)?;
-    Ok(true)
+    write(cfg, dir, true)
 }
 
 fn write(cfg: &Config, dir: &Path, on: bool) -> Res<()> {
@@ -365,11 +420,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
-    /// «Só desta vez»: a pasta fica aberta enquanto o trabalho dela está vivo, e fecha quando o leme o
-    /// encerra, sem mexer no resto do arquivo. A que o operador já tinha aberto não é do leme fechar, e a
-    /// liberação de sempre vale por cima.
+    /// «Só desta vez»: a pasta é do trabalho daquele cartão. Ela fecha quando ele acaba, também na cópia em
+    /// que ele trabalha e depois de um começo que falhou, e volta a abrir só para ele. Outro trabalho nela
+    /// não sobe nem continua. A que o operador já tinha aberto não é do leme fechar.
     #[test]
-    fn a_folder_opened_once_closes_after_its_job() {
+    fn a_folder_opened_once_is_only_for_its_job() {
         let mut cfg = config("confianca-uma-vez");
         cfg.claude_dir = cfg.data_dir.join("conta");
         std::fs::create_dir_all(&cfg.claude_dir).unwrap();
@@ -378,64 +433,88 @@ mod tests {
         cfg.repos = vec![("acme/loja".into(), repo.clone())];
         cfg.ensure_data_dir().unwrap();
         std::fs::create_dir_all(cfg.data_dir.join("run")).unwrap();
+        std::fs::create_dir_all(tasks::dir(&cfg)).unwrap();
         let c = db::open(&cfg.db_path()).unwrap();
-        let folder = repo.display().to_string();
         let account = file(&cfg).unwrap();
         std::fs::write(&account, "{\"b\": 1}").unwrap();
         let approved = |once: bool| {
             actions::open_turn(&cfg, "geral", "arruma a loja").unwrap();
-            let a = serde_json::json!({"pasta": folder});
+            let a = serde_json::json!({"pasta": repo});
             let id = actions::propose(&c, &cfg, "liberar", &a, "", true).unwrap();
-            actions::mark(&c, id, actions::ONCE, once).unwrap();
+            actions::set_once(&c, id, once).unwrap();
             actions::decide(&c, &cfg, id, "aprovada").unwrap();
             open(&cfg, &c, &actions::get(&c, id).unwrap()).unwrap();
+            id
         };
-        let old = || {
-            c.execute("UPDATE proposal SET decided_at = 1", []).unwrap();
-        };
-        let now = || {
-            close_once(&cfg).unwrap();
-            (trusted(&cfg, &repo), only_once(&c, &folder))
-        };
-        approved(true);
-        assert_eq!(now(), (true, true), "o trabalho ainda está começando");
-        old();
-        let mut job = tasks::Saved {
-            task: tasks::Task {
-                id: "trabalho:1".into(),
-                kind: "trabalho".into(),
-                state: "rodando".into(),
+        let job = |n: i64, card: Option<i64>, state: &str| {
+            let s = tasks::Saved {
+                task: tasks::Task {
+                    id: format!("trabalho:{n}"),
+                    kind: "trabalho".into(),
+                    state: state.into(),
+                    ..Default::default()
+                },
+                repos: vec!["acme/loja".into()],
+                // A cópia dele, e não a pasta do repositório.
+                pasta: Some(repo.join(".claude/worktrees/x").display().to_string()),
+                liberou: card,
                 ..Default::default()
-            },
-            pasta: Some(folder.clone()),
-            limpo: Some(false),
-            ..Default::default()
+            };
+            tasks::save(&tasks::path(&cfg, &s.task.id), &s).unwrap();
+            s
         };
-        std::fs::create_dir_all(tasks::dir(&cfg)).unwrap();
-        let mut set = |state: &str, ended: Option<i64>, clean: bool| {
-            (job.task.state, job.task.ended_at) = (state.into(), ended);
-            job.limpo = Some(clean);
-            tasks::save(&tasks::path(&cfg, "trabalho:1"), &job).unwrap();
+        let open_now = || {
+            close_once(&cfg).unwrap();
+            trusted(&cfg, &repo)
         };
-        set("rodando", None, false);
-        assert_eq!(now(), (true, true));
-        set("pronto", Some(time::now_ms()), false);
-        assert_eq!(now(), (true, true), "ainda dá para continuá-lo");
-        set("pronto", Some(time::now_ms()), true);
-        assert_eq!(now(), (false, false), "encerrado");
+        let may = |card: Option<i64>| allows(&cfg, &c, &repo, card).unwrap();
+
+        let card = approved(true);
+        assert!(open_now(), "o trabalho ainda está começando");
+        assert!(may(Some(card)) && !may(None) && !may(Some(card + 1)));
+        assert!(!released(&cfg, &c, &repo).unwrap());
+        // O começo falhou e ele tentou de novo: a pasta continua sendo só dele.
+        open(&cfg, &c, &actions::get(&c, card).unwrap()).unwrap();
+        assert!(!may(None));
+        job(1, Some(card), "rodando");
+        let other = job(2, None, "rodando");
+        assert!(open_now());
+        assert!(again(&cfg, &other).is_err(), "outro não aproveita");
+        let mine = job(1, Some(card), "pronto");
+        assert!(!open_now(), "acabou, com outro trabalho ainda rodando");
         let v: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&account).unwrap()).unwrap();
         assert_eq!(v["b"], 1);
 
-        // A de sempre, por cima da de uma vez.
-        approved(true);
+        // Continuado, ela abre só para ele, e fecha outra vez.
+        again(&cfg, &mine).unwrap();
+        assert!(may(Some(card)) && !may(None));
+        job(1, Some(card), "rodando");
+        assert!(open_now());
+        job(1, Some(card), "parado");
+        assert!(!open_now());
+
+        // O começo que falhou de vez, e o leme que caiu no meio de um.
+        let failed = approved(true);
+        unused(&c, failed).unwrap();
+        assert!(!open_now());
+        let lost = approved(true);
+        set_opened(&c, lost, time::now_ms() - STARTING, None).unwrap();
+        assert!(!open_now());
+
+        // Dois cartões: a pasta fica até o último acabar.
+        let (one, two) = (approved(true), approved(true));
+        job(3, Some(one), "pronto");
+        job(4, Some(two), "rodando");
+        assert!(open_now());
+        assert!(may(Some(two)) && !may(Some(one)) && !may(None));
+        // A de sempre vale por cima da de uma vez, e depois dela o leme não fecha mais nada.
         approved(false);
-        old();
-        assert_eq!(now(), (true, false));
-        // Já aberta por fora: a de uma vez não a fecha.
-        approved(true);
-        old();
-        assert_eq!(now(), (true, false));
+        job(4, Some(two), "pronto");
+        assert!(open_now() && may(None));
+        let late = approved(true);
+        unused(&c, late).unwrap();
+        assert!(open_now() && may(None), "a que ele já tinha liberado");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

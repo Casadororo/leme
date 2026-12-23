@@ -294,10 +294,8 @@ const WAITS: &str = "Não diga que começou: diga em uma frase que o trabalho es
 /// Uma pasta fechada que o leme pode liberar: o cartão é o de liberar. A que o operador liberou só para
 /// outro trabalho está fechada para este.
 fn closed(cfg: &Config, c: &rusqlite::Connection, a: &Value) -> bool {
-    let folder = a["pasta"].as_str().unwrap_or_default();
-    let dir = Path::new(folder);
-    crate::trust::eligible(cfg, dir)
-        && (!crate::trust::trusted(cfg, dir) || crate::trust::only_once(c, folder))
+    let dir = Path::new(a["pasta"].as_str().unwrap_or_default());
+    crate::trust::eligible(cfg, dir) && !crate::trust::released(cfg, c, dir).unwrap_or(false)
 }
 
 /// O que dizer ao modelo quando o trabalho `name` já está nesta frente: o Enter dele acabou de ser dado,
@@ -493,11 +491,7 @@ fn start(
         );
     }
     actions::decide(c, cfg, id, "aprovada")?;
-    let folder = a["pasta"].as_str().unwrap_or_default();
     let ran = actions::execute(c, cfg, id, |p| {
-        if crate::trust::only_once(c, folder) {
-            return Err(agents::Untrusted(folder.into()).into());
-        }
         agents::launch(cfg, &p.args).map(|s| actions::Done::new(s, None))
     });
     let error = match ran {
